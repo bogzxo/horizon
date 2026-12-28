@@ -49,6 +49,15 @@ fn top(font: &Font, area: Rect, px: f32) -> f32 {
     area.center().y - font.line_height(px) * 0.5
 }
 
+/// `area` moved so that a text in its middle stands on the same line as `beside` in the middle of the area before, each a font
+/// and a size. The middle of a small text is higher than that, by up to a pixel.
+#[must_use]
+pub fn level(area: Rect, (font, px): (&Font, f32), beside: (&Font, f32)) -> Rect {
+    let base = |font: &Font, px: f32| font.ascent(px) - font.line_height(px) * 0.5;
+    let down = base(beside.0, beside.1) - base(font, px);
+    Rect::new(area.x, area.y + down, area.width, area.height)
+}
+
 /// A text at the left of `area`, cut where it doesn't fit. Answers with where it ends.
 pub fn word(canvas: &mut Canvas, font: &Font, area: Rect, said: &str, px: f32, ink: Color) -> f32 {
     let said = fit(font, said, px, area.width);

@@ -252,7 +252,7 @@ impl LineList {
                 paint_points(canvas, t, line, &mut room);
             }
             let end = parts::word(canvas, line.font(font), room, &line.name, text::NAME, ink);
-            Self::paint_note(canvas, drawn, line, room, end);
+            self.paint_note(canvas, drawn, line, room, end);
         }
     }
 
@@ -333,19 +333,26 @@ impl LineList {
                 t.ink_of(*tone)
             };
             let ink = ink.with_alpha(ink.a * line.strength.strength());
-            let from = parts::word_at_end(canvas, font, *room, said, text::SIDE, ink);
+            let area = parts::level(*room, (font, text::SIDE), self.name_font(drawn, line));
+            let from = parts::word_at_end(canvas, font, area, said, text::SIDE, ink);
             room.width = (from - space::TIGHT - room.x).max(0.0);
         }
     }
 
-    fn paint_note(canvas: &mut Canvas, drawn: &Drawn<'_>, line: &ListLine, room: Rect, end: f32) {
+    /// What the name of a line is written with. What is said beside it stands on the same line.
+    fn name_font<'a>(&'a self, drawn: &Drawn<'a>, line: &ListLine) -> (&'a Font, f32) {
+        if line.is_code { (&self.code, text::SIDE) } else { (line.font(drawn.font), text::NAME) }
+    }
+
+    fn paint_note(&self, canvas: &mut Canvas, drawn: &Drawn<'_>, line: &ListLine, room: Rect, end: f32) {
         let x = end + space::GAP;
         if !line.note.is_empty() && x + icon::USUAL < room.right() {
             let place = Rect::new(x, room.y, room.right() - space::TIGHT - x, room.height);
+            let font = drawn.font;
             parts::word(
                 canvas,
-                drawn.font,
-                place,
+                font,
+                parts::level(place, (font, text::SIDE), self.name_font(drawn, line)),
                 &line.note,
                 text::SIDE,
                 drawn
@@ -369,8 +376,9 @@ impl LineList {
         let [name, wide] = self.shares(font, line, room.width);
         let area = Rect::new(room.x, room.y, name + 0.5, room.height);
         let end = parts::word(canvas, line.font(font), area, &line.name, text::NAME, ink);
-        let mut area = Rect::new(room.right() - wide, room.y, wide, room.height);
-        Self::paint_note(
+        let area = Rect::new(room.right() - wide, room.y, wide, room.height);
+        let mut area = parts::level(area, (&self.code, text::SIDE), self.name_font(drawn, line));
+        self.paint_note(
             canvas,
             drawn,
             line,
@@ -496,7 +504,7 @@ impl LineList {
             },
         );
         if !is_cut {
-            Self::paint_note(canvas, drawn, line, room, left + whole);
+            self.paint_note(canvas, drawn, line, room, left + whole);
         }
     }
 }

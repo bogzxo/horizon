@@ -44,6 +44,8 @@ behaviour Ball for prefabs.ball {
 /// Where the names stand that something is known about, by line and column.
 const HEIGHT: (usize, usize) = (1, 8);
 const SPEED: (usize, usize) = (9, 17);
+/// The end of its line.
+const END: (usize, usize) = (9, 26);
 const TICKS: usize = 600;
 
 /// Height and speed of the ball at every tick, and the ticks at which it touched the ground.
@@ -445,6 +447,7 @@ impl ToolRun {
         let tick = time.map_or(0, |time| time.graph.at() as usize).min(TICKS);
         let now = self.ticks[tick];
         let (height, speed) = (self.word(HEIGHT, "height"), self.word(SPEED, "vy"));
+        let end = self.word(END, "");
         if let (Some(word), Some(ball)) = (height, self.ui.get_mut::<ValueTip<Ball>>(self.ball)) {
             ball.show(word, now);
         }
@@ -456,12 +459,12 @@ impl ToolRun {
             tip: "Why is vy what it is?".to_owned(),
         };
         why.spots = speed.map(spot).into_iter().collect();
-        let sign = |area: Rect| CodeSign {
-            at: vec2(area.right() + 40.0, area.center().y),
+        let sign = |end: Rect| CodeSign {
+            at: vec2(end.x + 16.0, end.center().y),
             icon: Icon::CLOCK,
             tone: Tone::Info,
         };
-        why.signs = speed.map(sign).into_iter().collect();
+        why.signs = end.map(sign).into_iter().collect();
         why.answer = Some(CodeAnswer {
             title: format!("vy is {:.2} at tick {tick}", now[1]),
             place: "Ball.hor, line 10".to_owned(),
