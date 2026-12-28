@@ -5,7 +5,7 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_hidl::Value;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton};
-use horizon_ui::settings::{MemorySource, PageButton, SettingKind, SettingsEvent, SettingsPage, UiSetting};
+use horizon_ui::settings::{MemorySource, PageButton, SettingKind, SettingsEvent, SettingsPage, UiSetting, in_words};
 use horizon_ui::{EventCtx, Widget};
 
 const SCREEN: Rect = Rect::new(0.0, 0.0, 1220.0, 800.0);
@@ -199,4 +199,24 @@ fn a_choice_with_one_that_is_refused_opens_a_list() {
     shown.page.focus_first_row();
     shown.key(Key::Enter);
     assert_eq!(shown.page.open_dropdown_key(), Some("wrap"));
+}
+
+/// What a list of settings writes beside their names.
+#[test]
+fn a_value_is_said_in_a_few_words() {
+    let of = |kind| UiSetting::new("key", "Name", kind, "");
+    let text = |text: &str| Value::String(text.to_owned());
+    let size = of(SettingKind::Number).unit("px");
+    assert_eq!(in_words(&size, &Value::Number(14.0)), "14 px");
+    let delay = of(SettingKind::Number).unit("s");
+    assert_eq!(in_words(&delay, &Value::Number(0.35)), "350 ms");
+    let switch = of(SettingKind::Flag);
+    assert_eq!([true, false].map(|is_on| in_words(&switch, &Value::Bool(is_on))), ["on", "off"]);
+    let choice = of(SettingKind::Choice).choices(["off", "after_delay"]).choice_labels(["Never", "After a delay"]);
+    assert_eq!(in_words(&choice, &text("after_delay")), "After a delay");
+    let word = of(SettingKind::Text);
+    assert_eq!(in_words(&word, &text(" JetBrains Mono ")), "JetBrains Mono");
+    assert_eq!(in_words(&word, &text(&"long ".repeat(20))), "", "it wouldn't fit");
+    // A key or a password is never written anywhere but in its own field.
+    assert_eq!(in_words(&of(SettingKind::Secret), &text("sesame")), "");
 }

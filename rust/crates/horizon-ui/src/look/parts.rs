@@ -44,7 +44,7 @@ pub fn word(canvas: &mut Canvas, font: &Font, area: Rect, said: &str, px: f32, i
     area.x + font.measure(&said, px).x
 }
 
-/// A line of code at the left of `area` in the colors of its `spans`, cut where it doesn't fit. Answers with where it ends.
+/// A line of code in the colors of `spans`, which begin and end at bytes of it. Where it ends.
 pub fn code(
     canvas: &mut Canvas,
     font: &Font,
@@ -54,10 +54,43 @@ pub fn code(
     spans: &[SyntaxSpan],
     px: f32,
 ) -> f32 {
-    let shown = fit(font, code, px, area.width);
+    let parts = spans
+        .iter()
+        .map(|span| (span.start, span.start + span.length, syntax_color(t, span.kind)));
+    in_colors(canvas, font, area, code, px, t.ink(), parts)
+}
+
+/// A word that was looked for: the letters in `marks`, each a start and a length in bytes, have the color of what is chosen.
+/// Where it ends.
+#[expect(clippy::too_many_arguments, reason = "a word and what was found in it")]
+pub fn found(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    said: &str,
+    marks: &[(usize, usize)],
+    px: f32,
+    ink: Color,
+) -> f32 {
+    let parts = marks.iter().map(|&(start, many)| (start, start + many, t.chosen_ink()));
+    in_colors(canvas, font, area, said, px, ink, parts)
+}
+
+/// A text that is cut to its room, with some parts of it in colors of their own.
+fn in_colors(
+    canvas: &mut Canvas,
+    font: &Font,
+    area: Rect,
+    said: &str,
+    px: f32,
+    ink: Color,
+    parts: impl Iterator<Item = (usize, usize, Color)>,
+) -> f32 {
+    let shown = fit(font, said, px, area.width);
     // What stands behind the letters that were kept are the dots.
-    let kept = if shown == code {
-        code.len()
+    let kept = if shown == said {
+        said.len()
     } else {
         shown.trim_end_matches('\u{2026}').len()
     };
@@ -71,15 +104,11 @@ pub fn code(
             from = until;
         }
     };
-    for span in spans {
-        let start = span.start.min(kept);
-        write(start, t.ink());
-        write(
-            (span.start + span.length).min(kept),
-            syntax_color(t, span.kind),
-        );
+    for (start, end, color) in parts {
+        write(start.min(kept), ink);
+        write(end.min(kept), color);
     }
-    write(shown.len(), t.ink());
+    write(shown.len(), ink);
     area.x + font.measure(&shown, px).x
 }
 

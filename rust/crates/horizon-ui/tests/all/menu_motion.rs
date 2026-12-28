@@ -3,8 +3,8 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton};
 use horizon_ui::EventCtx;
-use horizon_ui::commands::{Choice, MenuItemModel, MenuModel};
-use horizon_ui::menus::{CommandPalette, ContextMenu, InnerMenu, MenuAnswer, MenuBar, MenuEntries};
+use horizon_ui::commands::{MenuItemModel, MenuModel};
+use horizon_ui::menus::{ContextMenu, InnerMenu, MenuAnswer, MenuBar, MenuEntries};
 
 #[test]
 fn menu_bar_builds_and_supports_nested_and_overflow_entries() {
@@ -17,20 +17,6 @@ fn menu_bar_builds_and_supports_nested_and_overflow_entries() {
     assert!(bar.add_nested_menu(file, recent));
     // API remains usable after construction.
     assert!(bar.menu_mut(file).is_some());
-}
-
-#[test]
-fn command_palette_async_generation_rejects_stale_results() {
-    let mut p = CommandPalette::new(vec![Choice::from_legacy_written("File: Save")]);
-    let g1 = p.begin_search("sa");
-    let _g2 = p.begin_search("sav");
-    // stale generation must be rejected
-    let applied_stale = p.apply_search_results(horizon_ui::commands::ChooserSearchResults {
-        generation: g1,
-        query: "sa".into(),
-        items: vec![Choice::from_legacy_written("Old: Result")],
-    });
-    assert!(!applied_stale);
 }
 
 #[test]

@@ -29,6 +29,7 @@ pub use edit::LineEdit;
 pub use help::KeyHelp;
 pub use menus::{SettingsMenu, first_sentence};
 pub use model::{
+    in_words,
     RESET_TO_DEFAULT, SettingKind, SettingsTexts, UiSetting, capitalised, in_part, list_items,
     list_line, list_value, pairs_line, pairs_of, pairs_value, parse_list_line, parse_pairs_line,
     part_of, said, trim_number, values_same,
