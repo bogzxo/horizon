@@ -1358,6 +1358,8 @@ pub struct GameEngine {
     physics: FixedStepAccumulator,
     /// The next frame shows the same moment once more, see [`tick_still`](Self::tick_still).
     stands_still: bool,
+    /// The next frame ends a sleep of an application at the time it asked for, and all of that time has passed for it.
+    pub(crate) slept_until_asked: bool,
     /// Whether the last frame was held because its 3D scene isn't whole yet.
     pub(crate) waited: bool,
     /// Seconds of the game that were made behind the cover of a scene and that no frame has shown yet.
@@ -1465,6 +1467,7 @@ impl GameEngine {
             inactive,
             physics,
             stands_still: false,
+            slept_until_asked: false,
             waited: false,
             ahead: 0.,
             unseen: false,
@@ -2412,7 +2415,9 @@ impl GameEngine {
         let real = if elapsed.is_finite() { elapsed.max(0.) } else { 0. };
         let elapsed = self.capture.options().frame_time.filter(|_| !self.stands_still).map_or(real, |fixed| fixed as f32);
         self.runtime += elapsed as f64;
-        let dt = elapsed.min(self.config.max_delta.max(0.));
+        // A window that slept until a time it asked for wakes to all of that time.
+        let most = if std::mem::take(&mut self.slept_until_asked) { f32::INFINITY } else { self.config.max_delta.max(0.) };
+        let dt = elapsed.min(most);
         let _gesture = haptics::Scope::enter(false);
         stages.time(FrameStage::Input, || self.drive_input(elapsed));
         self.haptics.activate(&self.input);
