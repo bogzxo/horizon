@@ -1,31 +1,45 @@
 ---
 name: horizon-games
-description: Load when making or changing a game with the Horizon engine, in 2D or 3D. Covers scenes, prefabs, behaviours, physics, characters, cameras, light, weather, sound, HUD, scene tests, screenshots and frame time.
+description: Load when building or editing 2D or 3D games in the Horizon engine: scenes, prefabs, behaviours, physics, characters, cameras, lighting, weather, audio, HUD, scene tests, headless screenshots, and frame time.
 ---
 
 # Games with Horizon
 
-A game is a folder of text files in HIDL. This skill covers scenes, components and the engine. The skill `hidl` covers the language: load it before you write a script. Every example here is checked and run with this version of the engine.
+Horizon games are folders of HIDL text files. Load the `hidl` skill first for language syntax and types—this skill covers scenes, components, and the engine. Every example is checked and played against this engine version.
 
-## Workflow
+## Load only what you need
 
-1. `hidl check .` after each change. It checks scripts, scenes, prefabs, layouts, file paths and the names between them.
-2. `hidl test .` runs every `test`. One with `@scene(scenes.Main)` plays that scene without a window, faster than real time.
-3. `hidl run . -- --headless-ticks 600` plays ten seconds without a window and prints the output and the errors of scripts.
-4. `horizon-player --project . --render shots --frames 1 --after 2s` writes an image without a window. The program is beside `hidl`. Look at one after each visible change: no check notices a camera that faces a wall.
-5. `hidl fmt .` formats all files. `hidl run .` opens the game and reloads saved scripts, images and models while it runs.
-
-## A game
-
-| File | Content |
+| Read | For |
 | --- | --- |
-| `project.hor` | Name, first scene, and the project's `layers`, `tags` and `actions` |
-| `scenes/*.scene.hor` | The entities of a scene, `scene 3d` or `scene 2d` |
-| `prefabs/*.prefab.hor` | One entity and its children, to place or spawn many times. A part that stands three times in a scene or prefab is one too |
-| `scripts/*.hor` | `behaviour` (logic), `component` (data), functions, tests |
-| `layouts/*.layout.hor` | HUD and menus, shown by a `CanvasLayer` |
+| [scenes.md](references/scenes.md) | Scenes, prefabs, instances, overrides, components, markers, `@fixed` |
+| [scripts.md](references/scripts.md) | Tick order, behaviours, `await`, `once`/`when`, tweens, entity access |
+| [game-2d.md](references/game-2d.md) | Complete 2D game, 2D physics, hitboxes, sprites, tilemaps, `Camera2D` |
+| [input-and-menus.md](references/input-and-menus.md) | Actions, rebinding, HUD, menus, pausing, layouts |
+| [levels-and-saving.md](references/levels-and-saving.md) | Scene transitions, cross-scene state, saves, WebSockets |
+| [physics.md](references/physics.md) | 3D bodies, contacts, raycasts, joints, breakables, explosions |
+| [characters.md](references/characters.md) | Third-person player, animated models, `Locomotion3D`, ragdolls, navmesh |
+| [cameras-and-cutscenes.md](references/cameras-and-cutscenes.md) | Follow cameras, screen raycasts, lens, cutscenes |
+| [light-and-weather.md](references/light-and-weather.md) | Sun, lamps, probes, environment presets, day/night, weather |
+| [landscape.md](references/landscape.md) | Terrain, grass/plants, lakes, rivers, `Path3D` |
+| [effects-and-sound.md](references/effects-and-sound.md) | 3D GPU particles, audio, footsteps, asset paths |
+| [test-and-look.md](references/test-and-look.md) | `@scene` tests, headless `--render` screenshots, debugging |
+| [mistakes.md](references/mistakes.md) | Compile diagnostics and silent runtime traps in games |
+| [speed.md](references/speed.md) | Frame budget, profiling env vars, 3D and script optimization |
+| [publish.md](references/publish.md) | Publishing checklist, `@if` cheats, logs, browser caveats |
+| [components.md](references/components.md) | Component index mapped to each `api-*.md` reference |
 
-This one is complete and needs no assets, as `PrototypeBlock3D` stands in for models. A 2D one is in [game-2d.md](references/game-2d.md).
+Generated API references (`references/api-*.md`, search by symbol or use Hex `docs`): `api-2d-scripts`, `api-2d-components`, `api-2d-effects`, `api-3d-scripts`, `api-3d-physics`, `api-3d-characters`, `api-3d-light`, `api-3d-world`, `api-layouts`, `api-layouts-more`, `api-layouts-tools`, `api-actions`.
+
+## Workflow & project layout
+
+- `hidl check .` validates scripts, scenes, prefabs, layouts, paths, and cross-references.
+- `hidl test .` runs unit and headless `@scene(...)` tests faster than real time.
+- `hidl run . -- --headless-ticks 600` simulates 10 s headlessly and prints logs and script errors.
+- `horizon-player --project . --render shots --frames 1 --after 2s` captures a screenshot without a window (inspect after visible changes).
+- `hidl fmt .` formats all files, and `hidl run .` launches the window with hot reload on save.
+- Project layout: `project.hor` holds manifest/layers/tags/actions, `scenes/*.scene.hor` holds `scene 3d` or `scene 2d`, `prefabs/*.prefab.hor` holds reusable entity trees, `scripts/*.hor` holds `behaviour`/`component`/tests, and `layouts/*.layout.hor` holds HUD/menus via `CanvasLayer`.
+
+## Complete 3D game (asset-free via `PrototypeBlock3D`; 2D in [game-2d.md](references/game-2d.md))
 
 ```hor file=project.hor
 project {
@@ -163,37 +177,12 @@ label coins {
 }
 ```
 
-## Rules
+## Core rules
 
-- `me` is the entity, `this` the behaviour. `me.body` is a component by its name, `nodes.Look` an entity below `me`, `scene.Hero` one at the top of the scene, `world.query(coin)` all with a tag. Names of tags, layers, actions, prefabs and scenes have no quotes.
-- What moves belongs in `on fixed_tick(dt)`, 60 times a second. `on tick(dt)` runs after the physics, for a camera that follows.
-- Everything that is seen in 3D needs a light and a `Camera3D`. An entity looks along its -Z, y is up, one unit is a meter.
-- `rotation` in 3D is a `vec3` of plain degrees, in 2D an angle such as `90deg`. All other angles have a unit, `fov: 60deg`.
-- A `CharacterBody3D` doesn't fall by itself: the script adds gravity, as above. In 2D the `gravity` of the scene does it.
-- `spawn(prefabs.coin, at: place, worth: 5)` passes parameters of the prefab's behaviour and returns nothing. It takes effect at the end of the tick, and so does `destroy(me)`.
-- A sequence is one function with `await 2s`, `await tween(…)` or `await all(…)`, not a counter in `fixed_tick`. Never call a function that waits from `fixed_tick` without a condition: each tick starts another one. Use `once`, `when` or a `Task?`.
-- A layout reads the scene and changes nothing. Put rules into functions that take only values, so that a test needs no scene. Show the keys on the screen, those for walking too.
-- Values in scenes are plain: numbers, vectors, text, colors `0xff8800`, lists, names of enum cases. A script builds everything else.
-
-## References
-
-| Read | When you work on |
-| --- | --- |
-| [scenes.md](references/scenes.md) | Scenes, prefabs, instances, units, layers, tags, markers |
-| [scripts.md](references/scripts.md) | Behaviours, the order of a tick, waiting, `once`, `when`, tweens, what a script reaches |
-| [game-2d.md](references/game-2d.md) | Any 2D game: a complete one, bodies, hits, images, maps, camera |
-| [input-and-menus.md](references/input-and-menus.md) | Actions, keys, rebinding, HUD, menus, settings, layouts |
-| [levels-and-saving.md](references/levels-and-saving.md) | Changing scenes, progress, saved games, connections |
-| [physics.md](references/physics.md) | Bodies, contacts, rays, forces, joints, things that break, explosions |
-| [characters.md](references/characters.md) | Models, animation, walking figures, ragdolls, finding a way |
-| [cameras-and-cutscenes.md](references/cameras-and-cutscenes.md) | Following cameras, blends, cutscenes |
-| [light-and-weather.md](references/light-and-weather.md) | Sun, lamps, rooms, sky, fog, day and night, rain, the look of the image |
-| [landscape.md](references/landscape.md) | Terrain, plants, lakes, rivers |
-| [effects-and-sound.md](references/effects-and-sound.md) | Particles, sound, footsteps |
-| [test-and-look.md](references/test-and-look.md) | Scene tests, screenshots, finding errors |
-| [mistakes.md](references/mistakes.md) | Something is refused, or runs and shows nothing |
-| [speed.md](references/speed.md) | Frame time: what fits, how to measure, what to change |
-| [publish.md](references/publish.md) | Giving the finished game to others |
-| [components.md](references/components.md) | Which component there is for something, with the page of its fields |
-
-The pages `references/api-*.md` list every field with its type, default and meaning: `api-2d-scripts`, `api-2d-components`, `api-2d-effects`, `api-3d-scripts`, `api-3d-physics`, `api-3d-characters`, `api-3d-light`, `api-3d-world`, `api-layouts`, `api-layouts-more`, `api-layouts-tools`, `api-actions`. Search them for a name instead of reading them whole. In Hex the tool `docs` finds a component or a function by its name.
+- `me` is the entity, `this` is the behaviour, `me.body` accesses a component, `nodes.Look` a descendant, `scene.Hero` a root entity, and `world.query(coin)` tagged entities (tags, layers, actions, prefabs, and scenes are unquoted).
+- Put movement in `on fixed_tick(dt)` at 60 Hz and follow cameras in `on tick(dt)` after physics.
+- 3D scenes need a light and a `Camera3D`, use meters with `+Y` up and `-Z` forward, and take plain-degree `vec3` for `rotation` (2D `rotation` and all other angles use units like `90deg` or `fov: 60deg`).
+- `CharacterBody3D` requires manual gravity in scripts, while 2D uses scene `gravity`.
+- `spawn(prefabs.coin, at: p, worth: 5)` returns nothing and both `spawn` and `destroy` apply at tick end.
+- Write sequences with `await`, never frame counters, and guard `await` calls from `fixed_tick` with `once`, `when`, or a `Task?`.
+- Layouts are read-only, pure game rules belong in value functions for unit testing, controls should be shown on screen, and scene files accept plain literals only (no expressions or structs).
