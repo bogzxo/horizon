@@ -7,7 +7,7 @@ use horizon_graphics::Font;
 use crate::Widget;
 use crate::controls::{RowButton, RowFace, ShareBar, Slider, TextArea, TextBox, Tool, Toolbar};
 use crate::details::{Details, Page};
-use crate::lists::{CardGrid, CardSource, Landing, LineBelow, LineList, LineSource};
+use crate::lists::{CardGrid, CardSource, Landing, LineBelow, LineColumn, LineList, LineSource};
 use crate::notices::NoticeCard;
 use crate::recalled::{Recall, Recalled};
 use crate::theme::{Theme, Tone};
@@ -75,6 +75,7 @@ pub struct Rows {
     pub(super) landing: Option<Landing>,
     pub(super) wrong: Option<String>,
     pub(super) offers: Option<&'static str>,
+    pub(super) columns: (&'static str, Vec<LineColumn>),
 }
 
 impl Rows {
@@ -90,7 +91,16 @@ impl Rows {
             landing: None,
             wrong: None,
             offers: None,
+            columns: ("", Vec::new()),
         }
+    }
+
+    /// Columns after the names with what [`ListLine::cells`](crate::lists::ListLine::cells) has for them. `names` is the title of the
+    /// names, and each of the others has a title and its share of the width.
+    #[must_use]
+    pub fn columns(mut self, names: &'static str, columns: &[(&str, f32)]) -> Self {
+        self.columns = (names, columns.iter().map(|(title, share)| LineColumn::new(*title, *share)).collect());
+        self
     }
 
     #[must_use]
@@ -573,6 +583,7 @@ impl Parts<'_> {
             list.set_empty(rows.empty);
             list.set_several(rows.is_several);
             list.set_landing(rows.landing);
+            list.set_columns(rows.columns.0, &rows.columns.1);
             list.show(rows.source, rows.chosen, rows.below);
             list.set_wrong(rows.wrong);
         }
@@ -599,6 +610,7 @@ impl Parts<'_> {
     }
 
     /// The part after this one stands at the right of the one before it, in the same line, as wide as its buttons are.
+    /// The first part of a line is at its left end, and the others are at its right end.
     pub fn along(&mut self) {
         self.new.push(Part { name: "", kind: Kind::Along(None), hosted: Vec::new() });
     }

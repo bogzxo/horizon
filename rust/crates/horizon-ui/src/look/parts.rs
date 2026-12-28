@@ -228,6 +228,13 @@ pub fn codicon(canvas: &mut Canvas, area: Rect, name: &str, px: f32, ink: Color)
     }
 }
 
+/// An icon on a disc in a color that somebody gave it, as the marker of a place has it.
+pub fn disc(canvas: &mut Canvas, area: Rect, icon: Icon, color: Color) {
+    canvas.circle(area.center(), area.width.min(area.height) * 0.5, color);
+    let ink = ink_on(color.with_alpha(1.0));
+    sign(canvas, area, icon, text::SMALL, ink.with_alpha(ink.a * color.a));
+}
+
 /// The same with a character of any font of icons.
 pub fn glyph(canvas: &mut Canvas, area: Rect, font: &Font, character: char, px: f32, ink: Color) {
     let mut bytes = [0; 4];

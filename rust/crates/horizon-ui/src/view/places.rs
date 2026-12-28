@@ -481,6 +481,10 @@ fn in_line(parts: &[Part], bounds: Rect, y: f32, keyboard: Option<Spot>) -> Vec<
         *least += more;
         left -= more;
     }
+    // What nobody takes is between the first one and the others, which end where the line does.
+    if let Some([gap, _]) = wide.get_mut(1) {
+        *gap += left;
+    }
     let mut x = bounds.x + edge;
     let mut places = Vec::with_capacity(parts.len());
     for (part, [wide, _]) in parts.iter().zip(wide) {

@@ -120,7 +120,7 @@ impl Tool {
         }
     }
 
-    /// Quiet words between the buttons.
+    /// Quiet words between the buttons, or in the ink of a [tone](Self::with_tone).
     pub fn words(text: impl Into<String>) -> Self {
         Self {
             shape: ToolShape::Words,
@@ -397,7 +397,7 @@ impl Tool {
                     place,
                     &self.text,
                     text::SIDE,
-                    t.quiet(),
+                    t.ink_of(self.tone),
                 );
             }
             ToolShape::Choice => {

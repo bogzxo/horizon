@@ -245,8 +245,10 @@ impl LogView {
     /// Makes links of the addresses in the text and of the files that are there, looked for in `folders`. The ways that
     /// compilers write a line and a column after a file are known.
     pub fn set_folders(&mut self, folders: Vec<String>) {
-        self.folders = Some(folders);
-        self.over_link = None;
+        if self.folders.as_ref() != Some(&folders) {
+            self.folders = Some(folders);
+            self.over_link = None;
+        }
     }
 
     /// Where the link under the pointer leads.
