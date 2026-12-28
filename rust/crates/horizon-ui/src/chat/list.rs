@@ -9,7 +9,8 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
-use super::host;
+use super::{host, said_by};
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::{TextBox, Tool, Toolbar};
 use crate::lists::{LineList, LinePart, LineSign, LineTool, ListLine};
 use crate::look::{Icon, height, icon, parts, space};
@@ -690,6 +691,14 @@ impl ChatList {
 }
 
 impl Widget for ChatList {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let places = self.places(bounds);
+        let search = self.search.as_ref().map(|field| (field as &dyn Widget, places.search));
+        let parts = [Some((&self.tools as &dyn Widget, places.tools)), search, Some((&self.list, places.list))];
+        let parts = parts.into_iter().flatten().filter_map(|(part, area)| said_by(part, area, &self.words.title));
+        Some(AccessNode::new(Role::Group, &*self.words.title, bounds).with_children(parts))
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.list.theme_changed(theme);
         if let Some(search) = &mut self.search {

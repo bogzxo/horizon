@@ -5,7 +5,8 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
-use super::host;
+use super::{host, said_by};
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::{Breadcrumbs, Tool, Toolbar};
 use crate::look::{Icon, height, icon, line, parts, space, text};
 use crate::theme::Tone;
@@ -237,6 +238,19 @@ impl ChatTitle {
 }
 
 impl Widget for ChatTitle {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let places = self.places(&Font::ui(), bounds);
+        let bar = |bar: &Toolbar, area: Rect| {
+            let is_there = !bar.tools().is_empty();
+            is_there.then(|| said_by(bar, area, &self.name)).flatten()
+        };
+        // Only the whole way has a place, as the names in it are cut where there is no room.
+        let above = self.way.parts().iter().map(|name| AccessNode::new(Role::Link, &**name, places.way));
+        let title = AccessNode::new(Role::Heading, &*self.name, places.name).describing(&*self.about);
+        let parts = bar(&self.before, places.before).into_iter().chain(above).chain([title]).chain(bar(&self.behind, places.behind));
+        Some(AccessNode::new(Role::Group, &*self.name, bounds).with_children(parts))
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         Vec2::new(available.x, Self::HIGH)
     }

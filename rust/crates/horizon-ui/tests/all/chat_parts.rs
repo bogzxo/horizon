@@ -5,6 +5,7 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton};
 use horizon_layout::{Fill, Style};
+use horizon_ui::accessibility::Role;
 use horizon_ui::chat::{ChatCard, ChatCards, ChatTitle, ChatTitleEvent, ChatWork, ChatWorkEvent};
 use horizon_ui::controls::Tool;
 use horizon_ui::look::{Icon, Ink, parts};
@@ -192,4 +193,16 @@ fn a_long_text_ends_with_dots_in_its_last_line() {
     let path = parts::wrap(&font, "D:/a/very/long/path/without/a/single/space\nnext", 14.0, 80.0);
     assert!(path.len() > 3 && path.last().is_some_and(|last| last == "next"), "{path:?}");
     assert_eq!(parts::wrap_some(&font, "", 14.0, 80.0, 2), [""]);
+}
+
+#[test]
+fn both_say_what_they_show_to_somebody_who_doesnt_see_it() {
+    let line = title().access_node(LINE).expect("the line says something");
+    assert_eq!(line.find(Role::Heading, "A test for it").expect("the name").description, "Codex, began 10:33");
+    assert!(line.find(Role::Link, "Sprinting while crouching").is_some() && line.find(Role::Button, "Stop").is_some(), "{line:?}");
+    let cards = work(3).access_node(SIDE).expect("the cards say something");
+    let second = cards.find(Role::ListBoxOption, "Agent 2").expect("a card");
+    assert_eq!((second.value.as_str(), second.place), ("wants to run hidl test scripts/Tests.hor", Some((1, 4))));
+    assert!(second.description.contains("the player has to be slower") && second.description.ends_with("6 200 tokens, +8"), "{second:?}");
+    assert!(cards.find(Role::Heading, "Copies of this chat").is_some() && cards.find(Role::Button, "Stop All").is_some(), "{cards:?}");
 }

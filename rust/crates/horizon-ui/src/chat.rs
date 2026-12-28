@@ -7,11 +7,21 @@ mod work;
 
 use horizon_core::Rect;
 
+use crate::accessibility::AccessNode;
 use crate::{Action, EventCtx, Widget};
 
 pub use list::{ChatGroup, ChatList, ChatListEvent, ChatRow, ChatSummary, ChatWords};
 pub use title::{ChatTitle, ChatTitleEvent};
 pub use work::{ChatCard, ChatCards, ChatWork, ChatWorkEvent};
+
+/// What a part of a larger control says of itself, with a name if it has none of its own.
+fn said_by(part: &dyn Widget, area: Rect, name: &str) -> Option<AccessNode> {
+    let mut node = part.access_node(area)?;
+    if node.name.is_empty() {
+        name.clone_into(&mut node.name);
+    }
+    Some(node)
+}
 
 /// Runs a part of a larger control as if it were a widget of its own, and answers with what it says and whether it took the
 /// event.

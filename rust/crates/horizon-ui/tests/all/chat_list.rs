@@ -5,6 +5,7 @@ use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton};
 use horizon_layout::{Fill, Style};
+use horizon_ui::accessibility::Role;
 use horizon_ui::chat::{ChatGroup, ChatList, ChatListEvent, ChatRow, ChatSummary};
 use horizon_ui::theme::Tone;
 use horizon_ui::{Ui, WidgetId};
@@ -218,4 +219,18 @@ fn many_agents_are_laid_out_only_when_something_changed() {
     let took = began.elapsed();
     assert!(took.as_millis() < 2000, "200 times the same took {took:?}");
     assert_eq!(shown.lines().len(), 2003);
+}
+
+#[test]
+fn the_tree_says_itself_to_somebody_who_doesnt_see_it() {
+    let shown = Shown::new(rows(true), Some(12));
+    let all = shown.ui.access_tree();
+    let found = |role, name: &str| all.iter().find_map(|node| node.find(role, name)).unwrap_or_else(|| panic!("{name} in {all:?}"));
+    let tree = found(Role::Tree, "Chats");
+    let chat = tree.find(Role::TreeItem, "A test for it").expect("the agent");
+    assert_eq!((chat.description.as_str(), chat.is_selected), ("an answer, 9:12", true));
+    let folds: Vec<_> = tree.children.iter().filter_map(|line| Some((line.name.as_str(), line.is_expanded?))).collect();
+    assert_eq!(folds, [("At work", true), ("2 agents,", true), ("2 agents,", false), ("Before today", false)]);
+    assert!(found(Role::Button, "New Chat").place.is_none() && found(Role::Button, "Delete Chat").bounds.width > 0.0);
+    assert!(all.iter().all(|node| node.nameless().is_empty()), "{all:?}");
 }

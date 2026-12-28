@@ -7,7 +7,8 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 
-use super::host;
+use super::{host, said_by};
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::{Tool, Toolbar};
 use crate::look::{Ink, State, control, height, line, parts, space, text};
 use crate::motion::ScrollEase;
@@ -372,6 +373,39 @@ impl ChatWork {
 }
 
 impl Widget for ChatWork {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let font = Font::ui();
+        let (tools, body) = self.places(&font, bounds);
+        self.lay(&font, body.width);
+        let all = self.ids().count();
+        let laid = self.laid.borrow();
+        let mut nth = 0;
+        let parts = laid.1.iter().filter_map(|at| {
+            let place = self.place_of(body, at);
+            match at.block {
+                Block::Card(..) => {
+                    let card = self.card(at.block)?;
+                    let notes = card.notes.iter().map(|(said, _)| said.as_str());
+                    let rest = [card.task.as_str(), card.when.as_str()].into_iter().chain(notes).filter(|said| !said.is_empty());
+                    let node = AccessNode::new(Role::ListBoxOption, &*card.name, place)
+                        .with_value(&*card.says)
+                        .describing(rest.collect::<Vec<_>>().join(", "))
+                        .selected(self.chosen.or(self.shown) == Some(card.id))
+                        .at_level(card.depth)
+                        .placed(nth, all);
+                    nth += 1;
+                    Some(node)
+                }
+                Block::Head(group) => Some(AccessNode::new(Role::Heading, &*self.groups[group].name, place)),
+                Block::Foot => Some(AccessNode::new(Role::Label, &*self.foot, place)),
+                Block::Rule => None,
+            }
+        });
+        let cards = AccessNode::new(Role::ListBox, &*self.says, body).with_children(parts);
+        let bar = if self.tools.tools().is_empty() { None } else { said_by(&self.tools, tools, &self.says) };
+        Some(AccessNode::new(Role::Group, &*self.says, bounds).with_children(bar.into_iter().chain([cards])))
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         available
     }
