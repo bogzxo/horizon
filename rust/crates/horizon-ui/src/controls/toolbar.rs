@@ -12,6 +12,7 @@ use crate::look::{
     Face, Icon, Joins, State, Variant, control, corner, height, line, parts, space, text,
 };
 use crate::theme::{Elevation, Theme, Tone};
+use crate::tip::{self, Said};
 use crate::{Action, EventCtx, Paint, Widget};
 
 /// How wide a switch with letters is.
@@ -50,6 +51,8 @@ pub struct Tool {
     pub tip: String,
     /// What it looks like as long as it isn't chosen. Most have no ground until the pointer is there.
     pub variant: Variant,
+    /// Why it can't be used now, for the tooltip of one that is off.
+    pub why: String,
     /// What its icon says with its color, such as the red of one that ends something.
     pub tone: Tone,
     /// Switched on, or the chosen one of several.
@@ -79,6 +82,7 @@ impl Default for Tool {
             variant: Variant::Ghost,
             tone: Tone::Neutral,
             is_chosen: false,
+            why: String::new(),
             is_off: false,
             begins_group: false,
             opens: false,
@@ -218,6 +222,21 @@ impl Tool {
 
     /// Begins a group of buttons, apart from the ones before it.
     #[must_use]
+    /// Off with the reason for it, or on as long as there is none.
+    #[must_use]
+    pub fn off_because(mut self, why: impl Into<String>) -> Self {
+        self.why = why.into();
+        self.is_off = !self.why.is_empty();
+        self
+    }
+
+    /// Its tooltip, with the reason why it is off.
+    pub(crate) fn says(&self) -> String {
+        let why = if self.is_off { &*self.why } else { "" };
+        let name = if self.tip.is_empty() && !why.is_empty() { &self.text } else { &self.tip };
+        tip::with_why(name, why)
+    }
+
     pub const fn apart(mut self) -> Self {
         self.begins_group = true;
         self
@@ -235,14 +254,13 @@ impl Tool {
         };
         // Two letters say nothing to somebody who hears them.
         let has_name = !self.text.is_empty() && self.shape != ToolShape::Letters;
-        let (name, more) = if has_name {
-            (&self.text, &self.tip)
-        } else {
-            (&self.tip, &self.text)
-        };
+        let tip = Said::of(&self.tip);
+        let (name, more) = if has_name { (&*self.text, tip.name) } else { (tip.name, &*self.text) };
+        let why = if self.is_off { &*self.why } else { "" };
+        let more = [if name == more { "" } else { more }, &tip.rest(), why];
         let mut node = AccessNode::new(role, name, place)
-            .describing(if name == more { "" } else { more })
-            .with_keys(&self.keys)
+            .describing(more.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"))
+            .with_keys(if self.keys.is_empty() { tip.keys } else { &self.keys })
             .disabled(self.is_off);
         if role == Role::Switch {
             return node.checked(self.is_chosen);
@@ -757,6 +775,6 @@ impl Widget for Toolbar {
     fn tooltip_at(&self, bounds: Rect, _point: Vec2) -> Option<String> {
         let _ = bounds;
         let tool = self.tools.get(self.under?)?;
-        (!tool.tip.is_empty()).then(|| tool.tip.clone())
+        Some(tool.says()).filter(|text| !text.is_empty())
     }
 }

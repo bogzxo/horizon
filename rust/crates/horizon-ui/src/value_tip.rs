@@ -543,7 +543,7 @@ impl<M: TipModel> Widget for ValueTip<M> {
 
     fn tooltip_at(&self, _bounds: Rect, point: Vec2) -> Option<String> {
         match self.part_at(point)? {
-            Part::Tool(nth) => Some(self.tools().get(nth)?.tip.clone()),
+            Part::Tool(nth) => Some(self.tools().get(nth)?.says()),
             Part::Line(at) => {
                 let value = self.line(at)?;
                 self.can_write(value).then(|| WRITE.to_owned())

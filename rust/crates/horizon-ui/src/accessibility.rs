@@ -175,6 +175,22 @@ impl AccessNode {
         self
     }
 
+    /// All of it as the text of a tooltip, for somebody who asks with the keyboard what this is.
+    #[must_use]
+    pub fn tip(&self) -> String {
+        let mut text = self.name.clone();
+        if !self.keys.is_empty() {
+            text += &format!(" ({})", self.keys);
+        }
+        for more in [&self.value, &self.description] {
+            if !more.is_empty() && *more != self.name {
+                text += "\n";
+                text += more;
+            }
+        }
+        text
+    }
+
     /// It and all that is in it, each before what is in it.
     pub fn walk(&self) -> impl Iterator<Item = &Self> {
         let mut waiting = vec![self];

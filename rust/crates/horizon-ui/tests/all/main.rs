@@ -71,6 +71,7 @@ mod text_trim_reference;
 mod title_menu_geometry;
 mod tooling_reference;
 mod tooling_transport;
+mod tooltips;
 mod touch_routing;
 mod tree_dock_contracts;
 mod tree_geometry_regression;

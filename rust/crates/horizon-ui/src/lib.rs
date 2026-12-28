@@ -31,6 +31,7 @@ pub mod draw_list;
 pub mod navigation;
 pub mod runtime;
 mod scratch;
+pub mod tip;
 pub mod visual;
 pub mod widget;
 
