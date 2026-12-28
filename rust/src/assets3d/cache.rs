@@ -21,7 +21,8 @@ use crate::desktop::DiskStorage;
 /// textures are made of others, as with the bumps in the roughness since 4, or when it names another mesh, as with glass that has no
 /// bricks since 5. Leaves have pictures without the colour of their holes since 6. Light falls on avatars since 7.
 /// Limbs that hung beside the body hang on it since 8. No light comes through hair since 9.
-pub const RECORD: &str = "record 9";
+/// Since 10, masked wood no longer inherits the light transmission of leaves.
+pub const RECORD: &str = "record 10";
 pub const LIGHT: &str = "light 2";
 /// The record of a picture that a material names itself.
 pub const PICTURE: &str = "picture 1";
