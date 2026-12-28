@@ -58,6 +58,7 @@ test "both coins are there at the start" {
 - Positions aren't exact. Compare with a tolerance.
 - A test fails on a false `assert`, an error in any script of the scene, after its `limit` (60 s), and when the scene changes before its end.
 - **The scene needs a `Camera3D` for models, ragdolls and chunks to be loaded before the test starts.**
+- To test a restart, let it reset the state in place. `change_scene` ends the test.
 - Move the player to the place of interest instead of walking there for a minute.
 - `hidl test . --only coins` runs the tests with this word in their name.
 
@@ -72,6 +73,7 @@ writes `shots/frame_00000.png` and the sound as `shots/sound.wav`. No window ope
 - `--scene scenes/Cave.scene.hor` renders another scene, `--from StartNorth` lets the entity with the tag `player` start at that entity.
 - `--frames 60 --fps 10` makes a series. Look at a few of them to judge a movement.
 - To look from another place, add a scene for it: `scenes/Look.scene.hor` with the prefabs in question, a light and a camera.
+- To see the middle or the end of a game, add such a scene with one more entity, whose behaviour sets the state in `on ready`: `scene.Game.game.points = 990;`.
 - An animation or an effect needs its time: choose `--after` so that it is on screen.
 - With `--render` the options `--headless-ticks` and `--watch` aren't allowed. `hidl run` adds `--watch`, so call `horizon-player` itself.
 

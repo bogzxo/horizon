@@ -14,6 +14,8 @@ A tick is a step of the game, 60 in a second unless `settings { tick_rate: … }
 6. Physics and animation.
 7. `on tick(dt)`: everything has moved. For a camera that follows, or a name above a head.
 
+`spawn` puts the entity into step 5, so `world.query` finds it in the next tick: `await 1fr` before you count what you spawned.
+
 Behaviours run in the order of the scene, a parent before its children. More hooks: `on quit` (up to one second before the game ends),
 `on reload(old)` (after the script was saved in the running game), `on change health(old)` (after each assignment of a new value).
 
@@ -135,6 +137,11 @@ replace a `bool` that remembers it, and are the safe way to call a function that
 `tween(field, to: value, time: 300ms, ease: out_back)` moves a field of an entity, of a component or of `this`: a number, vector,
 angle, color or time. It returns a task, so `await` waits for its end. A second tween of the same field ends the first. `ease` is
 `linear`, or `in_`, `out_` or `in_out_` with `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic`, `bounce`.
+
+## Members
+
+Fields, functions and parameters of a behaviour are public, unlike those of a class. `public:` only marks what others are meant to use. Write `this.` in front of them,
+and leave it out in a `component` or `struct`.
 
 ## What a script reaches
 

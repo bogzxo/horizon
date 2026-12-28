@@ -1,7 +1,7 @@
 # 2D games
 
-The project on this page is complete by itself: a platformer with a hero, a slime and a coin. `Text2D` stands in for images. With an image it is
-`Sprite2D look { asset: "assets/sprites/hero.png" }`, drawn as large as the `size` of the entity.
+The project on this page is complete by itself: a platformer with a hero, a slime and a coin. `Text2D` stands in for images here, and floors aren't drawn.
+With an image it is `Sprite2D look { asset: "assets/sprites/hero.png" }`, drawn as large as the `size` of the entity.
 
 One unit is one pixel, x goes right, y goes up. `position` is a `vec2` and the middle of the entity unless `origin` says otherwise.
 `rotation` is one angle, `90deg`, counter-clockwise.
@@ -183,6 +183,23 @@ stack hud {
 }
 ```
 
+## Blocks and circles without images
+
+There is no block for 2D. A `Sprite2D` without an `asset` shows nothing. Save this as `shapes.hor` beside the folder of the project and run it once from inside: `hidl run ../shapes.hor`.
+
+```hor run
+/// Writes a white point and a white circle.
+func main() {
+    let box = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mP4DwABAQEAHLCMmQAAAABJRU5ErkJggg==";
+    let dot = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAQAAADZc7J/AAAAkUlEQVR42t2VwQ3AIAhF3YzN/mZsRkKbamJpqlXg1M/N6BMBoWgZGima0XjX+zKU9Sk+V5cA0JkwB5CKfknsg9bvHvjhOW4Q3fldkQXINkDuAKhH6ACvGgBuACqA3QCugIiKJ4EmmZEIXFH4BSAcxHAaEwopXMrhz5TwncMNJaGlhZtqQltPGCwJoy1luG6O9wNOJ+r3G2Uv/QAAAABJRU5ErkJggg==";
+    fs.mkdir_all("assets");
+    fs.write_bytes("assets/box.png", crypto.base64_decode(box));
+    fs.write_bytes("assets/dot.png", crypto.base64_decode(dot));
+}
+```
+
+Then a brick is an entity with `size: (36, 10)` and `Sprite2D look { asset: "assets/box.png", tint: 0xff5d5d }`, a ball one with `dot.png` and `smooth: true`.
+
 ## What moves and what touches
 
 | For | Component |
@@ -195,6 +212,9 @@ stack hud {
 | Something to pick up | `distance(…)` in `fixed_tick`, as above. There is no `on_contact` in 2D |
 | A shot, a line of sight | `physics2d.raycast(from, direction, distance, layer)`, `physics2d.overlap(at, radius, layer)` |
 
+- A ball that bounces and breaks things is quickest as arithmetic in `fixed_tick`: move, compare boxes, turn the direction round. The physics tells no script what a
+  `RigidBody2D` met.
+- `me` has no `size` in a script. Keep a size that the script needs as a parameter of the behaviour or a `const`.
 - Arm a `Hitbox2D` only for the blow: `me.blade.active = true; await 100ms; me.blade.active = false;`.
 - A small fast body needs `continuous: true`, or it passes through a thin wall.
 
@@ -210,7 +230,7 @@ stack hud {
 
 ## Camera
 
-`viewport` is how much of the world is seen. `follow: "Hero"` goes after an entity at the top of the scene, `world_bounds` is
+`viewport` is how much of the world is seen. A window of another shape stretches it, so give it the shape of the window, 16:9 as a rule. `follow: "Hero"` goes after an entity at the top of the scene, `world_bounds` is
 x, y, width and height of the part it never leaves. `me.camera.shake(4, time: 200ms)` shakes it.
 `me.camera.screen_to_world(input.pointer())` is where the mouse points.
 

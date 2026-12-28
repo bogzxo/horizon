@@ -57,6 +57,8 @@ behaviour Tower(door: text = "gate") for scenes.Tower {
 
 ## Saving
 
+- **Only a game with a window keeps what it saves.** With `--headless-ticks`, `--render` and in a scene test each start is the first one. `load` after `save` in one
+  test works, and so do rules that take the loaded value as a parameter.
 - `save("name", value)` keeps numbers, text, `bool`, times, vectors, and lists, maps and structs of them. No entities and no objects of
   a class. `save("name", null)` removes it.
 - `load("name")` returns the value or `null`. The type it goes to decides how it is read, so give it one: `let best: Best? = load("best");`.

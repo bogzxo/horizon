@@ -5,7 +5,8 @@ The examples belong to the game in [SKILL.md](../SKILL.md).
 ## Actions
 
 Scripts ask for actions, not for keys. The engine has keys and gamepad buttons for `move_x`, `move_y`, `look_x`, `look_y`, `jump`, `run`, `sprint`,
-`crouch`, `dash`, `fire`, `attack`, `interact`, `quit` and more ([list](api-actions.md)). Others stand in `project.hor`:
+`crouch`, `dash`, `fire`, `attack`, `interact`, `quit` and more ([list](api-actions.md)). In 2D `jump` is also W, Up, Z and K. Others stand in `project.hor`, and
+what stands there replaces all keys that the engine has for this action:
 
 ```hor file=project.hor
 project {
@@ -160,6 +161,7 @@ stack status {
 - `if condition { … } else { … }` holds values or parts, `for item in items { … }` repeats a part, `...name` puts in a `style`.
 - `include hp { file: "hp.layout.hor" }` uses another layout, with a path from this file.
 - `@design { size: (1600, 900), fit: contain }` scales the whole layout with the window. Without it a part keeps its size in points.
+- `text_scale: 1.5` is a heading, `2` a title. Without it a text has the size of the skin.
 - `@preview` holds values for the editor. The game ignores them.
 - To show one part only at times, write `visible: scene.Menu.menu.is_open`. To switch the whole layer: `me.page.visible = false`.
 

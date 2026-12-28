@@ -82,3 +82,80 @@ fn every_link_leads_to_a_page() {
         assert!(page == "SKILL.md" || first.contains(name), "SKILL.md doesn't say when to read {page}");
     }
 }
+
+/// The project of each page, with the scripts beside this test that play it and the files that its scenes name. The page with
+/// a figure needs that of Hex and is left out where Hex isn't beside this repository.
+#[cfg(all(feature = "nanite", feature = "tools"))]
+#[test]
+fn the_games_of_the_skill_can_be_played() {
+    let pages = pages();
+    let game = files(&pages["SKILL.md"]);
+    let root = std::env::temp_dir().join(format!("horizon-skill-{}", std::process::id()));
+    let figure = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hex/src/engine/character/figure.glb"));
+    let mut played = 0;
+    for (page, text) in &pages {
+        let own = files(text);
+        if own.is_empty() || (figure.is_err() && text.contains("Ragdoll3D {")) {
+            continue;
+        }
+        let name = page.trim_start_matches("references/").trim_end_matches(".md");
+        let mut project = if text.contains("The examples belong to the game in") { game.clone() } else { BTreeMap::new() };
+        project.extend(own);
+        let hidden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/skill");
+        if let Ok(script) = fs::read_to_string(hidden.join(format!("{name}.hor"))) {
+            project.insert("scripts/PageTests.hor".to_owned(), script.replace("\r\n", "\n"));
+        }
+        if let Ok(scenes) = fs::read_dir(hidden.join(name).join("scenes")) {
+            for scene in scenes.map(Result::unwrap) {
+                project.insert(format!("scenes/{}", scene.file_name().into_string().unwrap()), read(&scene.path()));
+            }
+        }
+        let folder = root.join(name);
+        let put = |file: &str, content: &[u8]| {
+            let path = folder.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        };
+        for (file, content) in &project {
+            put(file, content.as_bytes());
+            // A page has no models. An empty one stands in for each.
+            for asset in content.split('"').filter(|part| part.starts_with("assets/") && !part.contains(['{', '\n'])) {
+                put(
+                    asset,
+                    match &figure {
+                        Ok(figure) if asset.ends_with("guard.glb") => figure,
+                        _ if asset.ends_with(".glb") => b"glTF\x02\0\0\0\x18\0\0\0\x04\0\0\0JSON{}  ",
+                        _ => b"",
+                    },
+                );
+            }
+        }
+        // One that the game itself plays counts for its own page only.
+        for (file, content) in project.iter().filter(|(file, content)| page == "SKILL.md" || game.get(*file) != Some(*content)) {
+            for test in content.split("\n@scene(scenes.").skip(1) {
+                let scene = test.split([',', ')']).next().unwrap();
+                let sentence = test.split('"').nth(1).unwrap();
+                let output = std::process::Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+                    .args(["--scene", &format!("scenes/{scene}.scene.hor"), "--scene-test", sentence, "--project"])
+                    .arg(&folder)
+                    .output()
+                    .unwrap();
+                let (said, errors) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+                assert!(output.status.success(), "{page}, {file}, {sentence}\n{said}\n{errors}");
+                played += 1;
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(root);
+    assert!(played > 15, "only {played} tests in scenes");
+}
+
+/// The files that a page shows, each in a fence "hor file=PATH".
+#[cfg(all(feature = "nanite", feature = "tools"))]
+fn files(page: &str) -> BTreeMap<String, String> {
+    let fences = page.split("\n```hor file=").skip(1).map(|fence| {
+        let (file, rest) = fence.split_once('\n').expect("a file and its text");
+        (file.to_owned(), format!("{}\n", rest.split("\n```").next().expect("the end of a fence")))
+    });
+    fences.collect()
+}
