@@ -141,6 +141,7 @@ fn distant_blocks_keep_their_positions_when_the_hillside_subdivides() {
                 let p = rock.transform.translation;
                 assert!(cover.rocks.contains(&rock.template));
                 assert!(groups.contains(&rock));
+                assert!(rock.transform.matrix3.y_axis.length() <= 6.5);
                 assert!(tile.shares(p.xz()).unwrap()[3] > 0.0);
                 assert!(p.y < tile.part.surface_at(p.xz()).unwrap().0);
                 seen += 1;

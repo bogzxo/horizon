@@ -98,6 +98,10 @@ pub trait CellSource: Send + Sync {
     fn plant_groups(&self) -> &[PlantGroup] {
         &[]
     }
+    /// Boulders on exposed faces share the colour of the rock underneath.
+    fn rock_templates(&self) -> &[usize] {
+        &[]
+    }
     fn load(&self, key: Node, detail: Detail) -> Cell;
     fn population(&self, key: Node) -> (u64, u64) {
         let cell = self.load(key, Detail::Canopy);
