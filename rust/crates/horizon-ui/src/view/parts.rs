@@ -6,6 +6,7 @@ use horizon_graphics::Font;
 
 use crate::Widget;
 use crate::controls::{RowButton, RowFace, ShareBar, TextArea, TextBox, Tool, Toolbar};
+use crate::details::{Details, Page};
 use crate::lists::{Landing, LineBelow, LineList, LineSource};
 use crate::notices::NoticeCard;
 use crate::recalled::{Recall, Recalled};
@@ -159,6 +160,7 @@ pub(super) enum Hosted {
     Row(RowButton),
     Bar(Toolbar),
     List(Box<LineList>),
+    Details(Box<Details>),
     Notice(Box<NoticeCard>),
     Own(Box<dyn Widget>),
 }
@@ -171,6 +173,7 @@ impl Hosted {
             Self::Row(row) => row,
             Self::Bar(bar) => bar,
             Self::List(list) => &**list,
+            Self::Details(details) => &**details,
             Self::Notice(notice) => &**notice,
             Self::Own(own) => &**own,
         }
@@ -183,6 +186,7 @@ impl Hosted {
             Self::Row(row) => row,
             Self::Bar(bar) => bar,
             Self::List(list) => &mut **list,
+            Self::Details(details) => &mut **details,
             Self::Notice(notice) => &mut **notice,
             Self::Own(own) => &mut **own,
         }
@@ -196,7 +200,7 @@ impl Hosted {
             Self::Bar(_) => Spot::Bar(part),
             Self::List(_) => Spot::List(part),
             Self::Notice(_) => Spot::Notice(part),
-            Self::Own(_) => Spot::Own(part),
+            Self::Details(_) | Self::Own(_) => Spot::Own(part),
         }
     }
 }
@@ -226,6 +230,11 @@ pub(super) enum Kind {
     Message(String, usize),
     Card(String),
     List,
+    Details,
+    /// What comes after it stands at the right, and what is before it has at most so much of the width.
+    Beside(f32),
+    /// Quiet words at the bottom over the whole width, with a line above them.
+    Foot(String),
     /// A thin line.
     Rule,
     Notice {
@@ -504,6 +513,34 @@ impl Parts<'_> {
             list.show(rows.source, rows.chosen, rows.below);
             list.set_wrong(rows.wrong);
         }
+    }
+
+    /// What there is to know about one thing, which has the room that is left and scrolls. [`Said::Details`](super::Said::Details)
+    /// has what somebody wants of it.
+    pub fn details(&mut self, name: &'static str, page: Page) {
+        let code = self.code.clone();
+        let part = self.put(name, Kind::Details, || {
+            let mut details = Details::new();
+            details.set_code_font(&code);
+            vec![Hosted::Details(Box::new(details))]
+        });
+        if let Some(Hosted::Details(details)) = part.hosted.first_mut() {
+            details.show(page);
+        }
+    }
+
+    /// The parts after this one stand beside those before it, with a line between them. What is at the left has `wide`, or less
+    /// where that would be too much of the view.
+    pub fn beside(&mut self, wide: f32) {
+        self.put("beside", Kind::Beside(wide), Vec::new);
+    }
+
+    /// The bottom of a window, over its whole width: quiet words and the buttons that are for all of it. It is the last part.
+    pub fn foot(&mut self, name: &'static str, says: impl Into<String>, tools: Vec<Tool>) {
+        let part = self.put(name, Kind::Foot(says.into()), || {
+            vec![Hosted::Bar(Toolbar::default())]
+        });
+        Self::bar(part, tools);
     }
 
     /// A widget of the model's own, such as a graph. `high` is how much room it has, without one it is what is left.

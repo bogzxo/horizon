@@ -168,6 +168,11 @@ impl LineList {
             let y = place.y - (self.gap(at) * 0.5).round();
             parts::rule(canvas, t, drawn.bounds.x, y, drawn.bounds.width);
         }
+        if line.is_label {
+            let words = self.words(place, at, false);
+            parts::word(canvas, font, words, &line.name, text::SIDE, t.quiet());
+            return;
+        }
         let is_over = drawn.over == Some(at);
         let is_chosen = line.is_selected || (self.chosen == Some(at) && !self.is_several);
         parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });

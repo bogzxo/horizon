@@ -8,7 +8,9 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
 use crate::accessibility::{AccessNode, Role};
-use crate::look::{Face, Icon, Joins, State, Variant, corner, height, line, parts, space, text};
+use crate::look::{
+    Face, Icon, Joins, State, Variant, control, corner, height, line, parts, space, text,
+};
 use crate::theme::{Elevation, Theme, Tone};
 use crate::{Action, EventCtx, Paint, Widget};
 
@@ -27,6 +29,12 @@ pub enum ToolShape {
     Choice,
     /// A switch with two letters in the font of code, such as `.*` for a regular expression.
     Letters,
+    /// A switch that slides, behind its words. `is_chosen` says whether it is on.
+    Switch,
+    /// The value that holds, with an arrow for the list of the others.
+    Opens,
+    /// A name in the font of code that leads to what it names.
+    Link,
 }
 
 /// One button of a [`Toolbar`].
@@ -126,6 +134,33 @@ impl Tool {
         }
     }
 
+    /// A switch behind its words. Without any its tooltip has to say what it switches.
+    pub fn switch(id: impl Into<String>, text: impl Into<String>, is_on: bool) -> Self {
+        Self {
+            shape: ToolShape::Switch,
+            is_chosen: is_on,
+            ..Self::new(id, text)
+        }
+    }
+
+    /// The value that holds, with an arrow for the others.
+    pub fn opens(id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            shape: ToolShape::Opens,
+            opens: true,
+            variant: Variant::Secondary,
+            ..Self::new(id, text)
+        }
+    }
+
+    /// A name that leads to what it names.
+    pub fn link(id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            shape: ToolShape::Link,
+            ..Self::new(id, text)
+        }
+    }
+
     #[must_use]
     pub fn with_icon(mut self, icon: Option<Icon>) -> Self {
         self.icon = icon;
@@ -194,7 +229,9 @@ impl Tool {
             ToolShape::Button => Role::Button,
             ToolShape::Words => Role::Label,
             ToolShape::Choice => Role::RadioButton,
-            ToolShape::Letters => Role::Switch,
+            ToolShape::Letters | ToolShape::Switch => Role::Switch,
+            ToolShape::Opens => Role::ComboBox,
+            ToolShape::Link => Role::Link,
         };
         // Two letters say nothing to somebody who hears them.
         let has_name = !self.text.is_empty() && self.shape != ToolShape::Letters;
@@ -204,11 +241,13 @@ impl Tool {
             (&self.tip, &self.text)
         };
         let mut node = AccessNode::new(role, name, place)
-            .describing(more)
+            .describing(if name == more { "" } else { more })
             .with_keys(&self.keys)
             .disabled(self.is_off);
+        if role == Role::Switch {
+            return node.checked(self.is_chosen);
+        }
         node.is_selected = self.is_chosen;
-        node.is_checked = (self.shape == ToolShape::Letters).then_some(self.is_chosen);
         node
     }
 
@@ -244,7 +283,7 @@ impl Tool {
         let around = |px: f32| font.measure(&self.text, px).x.ceil() + 2.0 * space::INNER;
         match self.shape {
             // An arrow alone is as wide as an icon.
-            ToolShape::Button => {
+            ToolShape::Button | ToolShape::Opens => {
                 let wide = |face| parts::button_width(font, face, self.shown_as());
                 let others = self.among.iter().map(|text| {
                     let mut face = self.face();
@@ -256,13 +295,42 @@ impl Tool {
             ToolShape::Words => around(text::SIDE),
             ToolShape::Choice => around(text::NAME),
             ToolShape::Letters => LETTERS,
+            ToolShape::Switch if self.text.is_empty() => control::SWITCH[0],
+            ToolShape::Switch => {
+                font.measure(&self.text, text::NAME).x.ceil() + space::GAP + control::SWITCH[0]
+            }
+            ToolShape::Link => CODE.measure(&self.text, text::SIDE).x.ceil() + space::GAP,
         }
     }
 
     fn paint(&self, ctx: &mut Paint<'_>, place: Rect, state: State, joins: Joins) {
         let t = ctx.theme;
         match self.shape {
-            ToolShape::Button => {}
+            ToolShape::Button | ToolShape::Opens => {}
+            ToolShape::Switch => {
+                let [wide, high] = control::SWITCH;
+                let track = Rect::new(
+                    place.right() - wide,
+                    (place.center().y - high * 0.5).round(),
+                    wide,
+                    high,
+                );
+                parts::switch(ctx.canvas, t, track, Some(self.is_chosen), state);
+                let mut words = place;
+                words.width = (track.x - space::GAP - place.x).max(0.0);
+                let ink = if state == State::Off { t.quiet() } else { t.ink() };
+                parts::word(ctx.canvas, ctx.font, words, &self.text, text::NAME, ink);
+                return;
+            }
+            ToolShape::Link => {
+                let end = parts::word(ctx.canvas, &CODE, place, &self.text, text::SIDE, t.link());
+                if matches!(state, State::Over | State::Pressed) {
+                    let y = place.center().y + CODE.line_height(text::SIDE) * 0.5;
+                    let line = Rect::new(place.x, y.round(), end - place.x, line::THIN);
+                    ctx.canvas.fill_rect(line, t.link());
+                }
+                return;
+            }
             ToolShape::Words => {
                 return parts::word_in_middle(
                     ctx.canvas,

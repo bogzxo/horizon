@@ -124,7 +124,8 @@ impl CodeEditor {
         }
         let found = self.found_heads();
         let ends = found.iter().skip(1).map(|&(at, _)| at).chain([self.doc.line_count()]);
-        let last = found.iter().zip(ends).filter_map(|(&(at, head), end)| Some(self.heads.heads[head?].first as usize + end - at));
+        // The line of the head itself has no number.
+        let last = found.iter().zip(ends).filter_map(|(&(at, head), end)| Some(self.heads.heads[head?].first as usize + (end - at).saturating_sub(2)));
         last.max().unwrap_or(1)
     }
 
@@ -233,7 +234,7 @@ mod tests {
     fn lines_have_the_numbers_of_their_files() {
         let mut code = excerpts();
         assert_eq!(numbers(&code), [None, Some(40), Some(41), None, None, Some(7), None]);
-        assert_eq!(code.biggest_number(), 43);
+        assert_eq!(code.biggest_number(), 42, "with the blank line");
         code.document_mut().move_to(TextPosition::new(1, 3), false);
         code.insert_text("\nand");
         assert_eq!(numbers(&code), [None, Some(40), Some(41), Some(42), None, None, Some(7), None]);

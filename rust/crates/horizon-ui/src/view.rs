@@ -44,6 +44,7 @@ use horizon_input::{Key, Modifiers};
 pub use host::View;
 pub use parts::{Area, Field, Parts, Rows};
 
+use crate::details::DetailsEvent;
 use crate::lists::{Landing, LinePart, Taken};
 use crate::menus::MenuEntries;
 use crate::notices::Pressed;
@@ -75,6 +76,8 @@ pub enum Said {
     Writing(String),
     /// Something else was typed over a line.
     Wrote(usize, String),
+    /// Something on a page of details.
+    Details(DetailsEvent),
     /// Nobody types over a line any more, and it stays as it was.
     GaveUp,
     /// Up was pressed at the beginning of a text of several lines, or Down at its end, where the model brings back older texts with
