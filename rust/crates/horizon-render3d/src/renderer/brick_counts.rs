@@ -27,6 +27,26 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(64)
 fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = id.x;
+    // Optional pixel probes share this readback. Template and primitive
+    // identify which mesh owns a suspect pixel before temporal filtering.
+    if at < 16u {
+        let q = 257u * 40u + at * 8u;
+        let x = atomicLoad(&totals[q]);
+        let y = atomicLoad(&totals[q+1u]);
+        if x != 0u && x <= u32(view.viewport.x) && y < u32(view.viewport.y) {
+            let prim = textureLoad(final_ids, vec2<u32>(x-1u, y), 0).xy;
+            if prim.x != 0u && prim.x <= VISIBLE_CAP {
+                let found = visible_clusters[prim.x-1u];
+                let object = instances[found.instance];
+                atomicStore(&totals[q+2u], object.mesh);
+                atomicStore(&totals[q+3u], found.instance);
+                atomicStore(&totals[q+4u], found.cluster);
+                atomicStore(&totals[q+5u], triangle(found.cluster, cluster_data(found.cluster), prim.y).material_slot);
+                atomicStore(&totals[q+6u], object.tint);
+                atomicStore(&totals[q+7u], object.user);
+            }
+        }
+    }
     if at >= min(counts[C_VISIBLE], VISIBLE_CAP) { return; }
     let item = visible_clusters[at];
     let h = headers[item.cluster];
@@ -91,7 +111,18 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     });
     let mark = pipeline("mark");
     let measure = pipeline("measure");
-    let bytes = (MESHES * BINS * STRIDE * size_of::<u32>()) as u64;
+    let mut probes = [[0u32; STRIDE]; 16];
+    if let Ok(list) = std::env::var("HORIZON_INSPECT_PIXELS") {
+        for (pair, probe) in list.split_whitespace().zip(&mut probes) {
+            if let Some((x,y)) = pair.split_once(',')
+                && let (Ok(x), Ok(y)) = (x.parse::<u16>(), y.parse::<u16>()) {
+                probe[0] = u32::from(x) + 1;
+                probe[1] = u32::from(y);
+            }
+        }
+    }
+    let limit = (MESHES * BINS * STRIDE * size_of::<u32>()) as u64;
+    let bytes = limit + size_of_val(&probes) as u64;
     let wins = storage_buffer(gpu, "brick masks", u64::from(VISIBLE_CAP) * 4);
     let totals = storage_buffer(gpu, "brick counts", bytes);
     let copy = Late::new(gpu, "brick readback", bytes);
@@ -105,6 +136,7 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
         wgpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
     ]);
     let inputs = group(&measure, 0, &[
+        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.visibility.view) },
         wgpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 2, resource: targets.uniform.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 3, resource: scene.counters.as_entire_binding() },
@@ -113,7 +145,8 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     let geometry = group(&measure, 1, &geometry_entries(scene));
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     encoder.clear_buffer(&wins, 0, None);
-    encoder.clear_buffer(&totals, 0, None);
+    gpu.queue.write_buffer(&totals, limit, bytemuck::cast_slice(&probes));
+    encoder.clear_buffer(&totals, 0, Some(limit));
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&mark);
@@ -131,10 +164,11 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     if gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_err() { return; }
     let _ = copy.take(|data| {
         for (i, row) in bytemuck::cast_slice::<_, u32>(data).chunks_exact(STRIDE).enumerate() {
-            if row[0] != 0 {
+            if i >= MESHES * BINS && row[0] > 0 {
+                eprintln!("Brick pixel {frame} {} {} {:?}", row[0] - 1, row[1], &row[2..]);
+            } else if row[0] != 0 {
                 eprintln!("Brick counts {frame} {} {} {row:?}", i / BINS, i % BINS);
             }
         }
     });
 }
-
