@@ -964,7 +964,11 @@ impl Component for Terrain3D {
         shapes::attach(ctx);
     }
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
-        if !self.heights.is_empty() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let streamed = ctx.resources.get::<crate::scene3d::streaming::Streaming3D>().is_some();
+        #[cfg(target_arch = "wasm32")]
+        let streamed = false;
+        if !self.heights.is_empty() || streamed {
             Physics3D::request(ctx);
         }
     }

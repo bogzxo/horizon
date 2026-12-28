@@ -2,6 +2,8 @@
 mod active;
 mod cover;
 mod mesh;
+#[cfg(test)]
+mod tests;
 mod tile;
 pub use active::ActiveGround;
 pub use cover::Cover;
@@ -94,7 +96,7 @@ impl Land {
 }
 
 #[cfg(test)]
-mod tests {
+mod relief_tests {
     use super::*;
 
     #[test]

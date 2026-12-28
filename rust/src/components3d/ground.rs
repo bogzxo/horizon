@@ -257,6 +257,8 @@ pub(crate) struct GroundAsked {
 
 #[derive(Clone)]
 enum Lies {
+    #[cfg(not(target_arch = "wasm32"))]
+    Streamed(crate::scene3d::streaming::ground::ActiveGround),
     Mask(AssetPath, GroundStamp),
     /// Its vertices know, and from the world into the space of the mesh.
     Vertices(Arc<CollisionMesh>, Affine3),
@@ -349,6 +351,8 @@ impl GroundAsked {
 
     fn most(&self, masks: &GroundMasks3D, place: Vec3, up: Option<f32>) -> Option<(usize, f32)> {
         let shares = match &self.lies {
+            #[cfg(not(target_arch = "wasm32"))]
+            Lies::Streamed(active) => on_slope(only_there(active.shares(place)?, &self.there), &self.steep, up),
             Lies::Mask(mask, stamp) => GroundReader { mask: masks.get(mask), stamp: stamp.clone() }.shares(place, up)?,
             Lies::Vertices(mesh, into) => {
                 on_slope(only_there(shares_of_vertices(mesh, into.transform_point3(place))?, &self.there), &self.steep, up)
@@ -414,6 +418,10 @@ impl Terrain3D {
         let steep = Self::steep(world, &layers);
         let asks = steep.iter().any(|steep| steep[0] > 0.0);
         let up = world.resources.get::<Physics3D>().filter(|_| asks).and_then(|physics| up_at(physics, entity, place));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(active) = crate::scene3d::streaming::ground::ActiveGround::of(world, entity) {
+            return Some(on_slope(only_there(active.shares(place)?, &layers.map(|layer| layer.is_some())), &steep, up));
+        }
         if let Some(reader) = Self::reader(world, entity) {
             return reader.shares(place, up);
         }
@@ -487,12 +495,16 @@ impl Terrain3D {
 
     /// See [`GroundAsked`]. `None` without a ground, or if its vertices say where the layers lie and aren't known yet.
     pub(crate) fn asked(world: &World, entity: EntityId) -> Option<GroundAsked> {
-        let lies = match Self::reader(world, entity) {
+        let authored = || match Self::reader(world, entity) {
             Some(reader) => {
-                Lies::Mask(world.entity(entity)?.enabled_components::<Self>().next()?.mask.clone(), reader.stamp)
+                Some(Lies::Mask(world.entity(entity)?.enabled_components::<Self>().next()?.mask.clone(), reader.stamp))
             }
-            None => Self::vertices(world, entity).map(|(mesh, into)| Lies::Vertices(mesh, into))?,
+            None => Self::vertices(world, entity).map(|(mesh, into)| Lies::Vertices(mesh, into)),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let lies = crate::scene3d::streaming::ground::ActiveGround::of(world, entity).map(Lies::Streamed).or_else(authored)?;
+        #[cfg(target_arch = "wasm32")]
+        let lies = authored()?;
         let layers = Self::layer_ids(world, entity)?;
         // The names stand in the order of the components.
         let named = world.get::<ComponentNames>(entity);
