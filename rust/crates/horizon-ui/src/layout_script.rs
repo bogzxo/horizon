@@ -28,7 +28,9 @@ use crate::theme::SurfaceRole;
 use crate::widget::Action;
 use crate::{Ui, WidgetId};
 
+mod application;
 mod document;
+mod fields;
 mod kinds;
 mod live;
 mod properties;
@@ -45,6 +47,8 @@ use widgets::{Ink, Styled};
 pub use document::{
     Design, LayoutDocument, LayoutScope, LayoutTree, Preview, Reading, TreePart, is_layout_document,
 };
+pub use application::of_application;
+pub use fields::dressed;
 pub use property_help::{
     EVENT_PROPERTIES, KINDS, describe as describe_property, kind_properties,
     knows as knows_property,
@@ -321,6 +325,19 @@ fn run_script_or_undo(
         host.ui.set_hidden_layers(layers);
     }
     outcome
+}
+
+/// In a stack `fill` counts along its line as well: the part takes what the others leave free, and gives back what they need.
+fn share_line(ui: &Ui, parent: Option<WidgetId>, style: &mut Style) {
+    let Some(Layout::Stack { direction, .. }) = parent.and_then(|parent| ui.style(parent)).map(|style| style.layout) else {
+        return;
+    };
+    let fills = match direction {
+        Direction::Vertical => style.fill.vertical(),
+        Direction::Horizontal => style.fill.horizontal(),
+    };
+    let share = if fills { 1.0 } else { 0.0 };
+    (style.grow, style.shrink) = (share, share);
 }
 
 fn widget_handle(scope: u64, index: usize) -> Value {
@@ -2239,7 +2256,9 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             self.roots.push(id);
         }
         self.created.push(id);
-        self.ui.set_style(id, common.style);
+        let mut style = common.style;
+        share_line(self.ui, parent, &mut style);
+        self.ui.set_style(id, style);
         if let Some(visible) = common.visible {
             self.ui.set_visible(id, visible);
         }

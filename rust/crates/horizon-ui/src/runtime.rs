@@ -761,6 +761,19 @@ impl Ui {
         true
     }
 
+    /// Puts the children of a widget into this order. Those that aren't named stay before them.
+    pub fn order_children(&mut self, parent: WidgetId, order: &[WidgetId]) {
+        if self.children(parent).is_none_or(|children| children == order) {
+            return;
+        }
+        let places: HashMap<_, _> = order.iter().enumerate().map(|(place, &id)| (id, place + 1)).collect();
+        if let Some(node) = self.node_mut(parent) {
+            node.children.sort_by_key(|id| places.get(id).copied().unwrap_or(0));
+        }
+        self.layout_changed(parent);
+        self.invalidate();
+    }
+
     /// Take a widget and everything inside it out of the tree. The actions it already emitted stay queued.
     /// Puts a popup away the way C# does: a [`CommandPalette`](crate::menus::CommandPalette) is closed so it plays
     /// its leave animation, it stops taking the pointer, the keyboard and a modal's hold at once, and the widget is

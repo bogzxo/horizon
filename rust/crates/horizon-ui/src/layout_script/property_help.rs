@@ -999,6 +999,11 @@ fn tables() -> &'static Tables {
 #[must_use]
 pub fn describe(kind: Option<&str>, name: &str) -> &'static str {
     let tables = tables();
+    match (kind, name) {
+        (Some(kind), "label") if super::fields::is_one(kind) => return super::fields::LABEL,
+        (Some(kind), "error") if super::fields::is_one(kind) => return super::fields::ERROR,
+        _ => {}
+    }
     kind.and_then(|kind| tables.by_kind.get(kind))
         .and_then(|by_name| by_name.get(name))
         .or_else(|| tables.by_name.get(name))
@@ -1046,6 +1051,9 @@ pub fn kind_properties(kind: &str) -> Option<Vec<String>> {
     let source = format!("let probe = compositor.{kind}({{}});");
     let _ = super::ScriptedLayout::load(&mut ui, &source, "properties", Default::default());
     let mut keys = SEEN.replace(before).unwrap_or_default();
+    if super::fields::is_one(kind) {
+        keys.extend(["label".to_owned(), "error".to_owned()]);
+    }
     keys.sort();
     keys.dedup();
     Some(keys)

@@ -2742,12 +2742,12 @@ struct Host<S> {
     rest: RestWatch,
     start: StartWatch,
 }
-impl GameEngine {
-    /// Own the host event loop. On the web this installs the event callbacks
-    /// and returns, allowing the browser to continue processing the page.
-    pub fn run<S: Scene>(mut self, scene: S) -> Result<(), RunError> {
+/// What the system tells the windows of a program. There is one for the whole program, and [`GameEngine::run`] makes it itself.
+pub struct Events(EventLoop<HostEvent>);
+
+impl Events {
+    pub fn new() -> Result<Self, RunError> {
         StartupTrace::begin();
-        StartupTrace::mark("window host");
         // What a driver answered when it failed is only said there. Somebody who has a logger of their own keeps it.
         let _ = crate::core::logging::install_log_facade(crate::core::logging::LevelFilter::Error);
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -2764,12 +2764,78 @@ impl GameEngine {
         }
         crate::mobile::prepare_event_loop(&mut builder)?;
         let loop_ = builder.build()?;
-        let wake = WakeHandle(loop_.create_proxy());
         #[cfg(target_os = "macos")]
         {
             let asked = loop_.create_proxy();
             horizon_macos::listen(move |what| drop(asked.send_event(HostEvent::Asked(what))));
         }
+        Ok(Self(loop_))
+    }
+}
+
+/// An engine with its window for a program that does something else with its thread as well. The window only moves while the
+/// program [`pump`](Self::pump)s.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub struct Opened<S: Scene>(Host<S>);
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+impl<S: Scene> Opened<S> {
+    /// Handles what has happened to the window, and waits for `most` at the longest if nothing has. Gives whether the window is
+    /// still there.
+    pub fn pump(&mut self, events: &mut Events, most: std::time::Duration) -> Result<bool, RunError> {
+        use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+        // So long that adding it to the clock would be too much.
+        let most = (most < std::time::Duration::from_secs(1 << 32)).then_some(most);
+        let status = events.0.pump_app_events(most, &mut self.0);
+        if let Some(error) = self.0.error.take() {
+            return Err(error);
+        }
+        Ok(matches!(status, PumpStatus::Continue))
+    }
+
+    pub fn engine(&mut self) -> &mut GameEngine {
+        &mut self.0.engine
+    }
+
+    /// Has the scene updated and drawn at the next chance, or wakes up a [`pump`](Self::pump) that waits.
+    pub fn redraw(&self) {
+        if let Some(wake) = self.0.engine.resources.get::<WakeHandle>() {
+            wake.wake();
+        }
+    }
+}
+
+impl GameEngine {
+    /// Own the host event loop. On the web this installs the event callbacks
+    /// and returns, allowing the browser to continue processing the page.
+    pub fn run<S: Scene>(self, scene: S) -> Result<(), RunError> {
+        let events = Events::new()?;
+        let host = self.host(&events, scene);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut host = host;
+            events.0.run_app(&mut host)?;
+            if let Some(error) = host.error {
+                return Err(error);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use winit::platform::web::EventLoopExtWebSys;
+            events.0.spawn_app(host);
+        }
+        Ok(())
+    }
+
+    /// [`run`](Self::run) for a program that keeps its thread. The window is there after the first [`Opened::pump`].
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    pub fn open<S: Scene>(self, events: &Events, scene: S) -> Opened<S> {
+        Opened(self.host(events, scene))
+    }
+
+    fn host<S: Scene>(mut self, events: &Events, scene: S) -> Host<S> {
+        StartupTrace::mark("window host");
+        let wake = WakeHandle(events.0.create_proxy());
         let secondary_queue = SecondaryWindowQueue::with_wake(wake.clone());
         // Editor links request a redraw directly. Scheduler wakes are scoped to resume.
         #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
@@ -2793,7 +2859,7 @@ impl GameEngine {
         if let Some(hook) = frame_log.hook() {
             self.diagnostics.frames.add_hook(hook);
         }
-        let host = Host {
+        Host {
             pacer: Pacer::new(self.config.mode),
             engine: self,
             scene: Some(scene),
@@ -2831,21 +2897,7 @@ impl GameEngine {
             hidden_for_exit: false,
             rest: RestWatch::default(),
             start: StartWatch::default(),
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut host = host;
-            loop_.run_app(&mut host)?;
-            if let Some(error) = host.error {
-                return Err(error);
-            }
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            use winit::platform::web::EventLoopExtWebSys;
-            loop_.spawn_app(host);
-        }
-        Ok(())
     }
 }
 

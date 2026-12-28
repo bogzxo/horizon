@@ -89,7 +89,7 @@ fn said_of(name: String, value: Json) -> Said {
         Json::String(text) => Some(Value::String(text)),
         _ => None,
     };
-    Said { name, value, is_secret: false }
+    Said { name, value, index: None, is_secret: false }
 }
 
 impl Keeper {
@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn a_run_is_played_again_as_it_was() {
         let mut run: Vec<TickInput> = (0..200).map(|tick| if (10..150).contains(&tick) { walks(0.7, tick == 10) } else { walks(0.0, false) }).collect();
-        run[30].said = vec![Said { name: "play".into(), value: None, is_secret: false }, Said { name: "volume".into(), value: Some(Value::Number(0.25)), is_secret: false }];
+        run[30].said = vec![Said { name: "play".into(), value: None, index: None, is_secret: false }, Said { name: "volume".into(), value: Some(Value::Number(0.25)), index: None, is_secret: false }];
         run[31].button = Some("Space".into());
         let (text, mut kept) = kept(run.iter().cloned().enumerate().map(|(tick, input)| (tick as u64, input)));
         assert_eq!(kept.head, head());
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn hidden_text_is_not_kept() {
-        let typed = |text: &str, is_secret| Said { name: "typed".into(), value: Some(Value::String(text.into())), is_secret };
+        let typed = |text: &str, is_secret| Said { name: "typed".into(), value: Some(Value::String(text.into())), index: None, is_secret };
         let input = TickInput { said: vec![typed("open sesame", true), typed("Ada", false)], ..TickInput::default() };
         let (text, mut kept) = kept([(0, input)]);
         assert!(!text.contains("sesame") && text.contains("Ada"), "{text}");

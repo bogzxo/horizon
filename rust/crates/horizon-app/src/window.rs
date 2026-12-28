@@ -1,0 +1,315 @@
+//! What is in the window of a program: its layout, and what goes from there to the scripts and back.
+use crate::asks::{self, Asks};
+use crate::lent::Lent;
+use crate::look::{Look, Wish};
+use crate::tree::{self, Call};
+use hidl_runtime::TaskId;
+use hidl_std::ui;
+use horizon::core::Origin;
+use horizon::layout::Style;
+use horizon::prelude::Rect;
+use horizon_hidl::Value;
+use horizon::ui::layout_script::{LayoutView, Said, TreePart};
+use horizon::ui::notices::NotificationFeed;
+use horizon::ui::platform::{AppearanceSubscription, DialogWakeCallback, PlatformAppearance};
+use horizon::ui::skin::AssetResolver;
+use horizon::ui::theme::Tone;
+use horizon::ui::{Action, Ui, WidgetId};
+use horizon::{Frame, Scene, SceneContext, WakeHandle};
+use std::cell::Cell;
+use std::fmt::Write;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// What the window and the desk both know.
+#[derive(Default)]
+pub struct Shared {
+    /// [`runs`](hidl_runtime::vm::Vm::runs) of the machine when the layout was drawn.
+    pub drawn: Cell<Option<u64>>,
+    /// The exit code that the program closes the window with.
+    pub code: Cell<i64>,
+}
+
+pub struct App {
+    window: Rc<ui::Window>,
+    lent: Lent,
+    shared: Rc<Shared>,
+    folder: PathBuf,
+    ui: Ui,
+    view: Option<LayoutView>,
+    calls: Vec<Call>,
+    /// The calls of the script that aren't through yet, or haven't been asked what became of them.
+    begun: Vec<TaskId>,
+    look: Look,
+    asks: Asks,
+    /// What went wrong, in a corner of the window.
+    wrong: Option<WidgetId>,
+    /// What was wrong with the layout the last time, which is said once.
+    fault: Option<String>,
+    appearance: Option<AppearanceSubscription>,
+    is_closing: bool,
+}
+
+impl App {
+    pub fn new(window: Rc<ui::Window>, lent: Lent, shared: Rc<Shared>, folder: PathBuf) -> Self {
+        Self {
+            window,
+            lent,
+            shared,
+            folder,
+            ui: Ui::new(),
+            view: None,
+            calls: vec![],
+            begun: vec![],
+            look: Look::default(),
+            asks: Asks::default(),
+            wrong: None,
+            fault: None,
+            appearance: None,
+            is_closing: false,
+        }
+    }
+
+    /// Shows the values of the program as they are now. Gives whether there was something new.
+    fn follow(&mut self) -> bool {
+        let layout = self.window.layout.handle();
+        let shared = self.shared.clone();
+        let drawn = self.lent.with(|vm| {
+            if shared.drawn.get() == Some(vm.runs()) {
+                return None;
+            }
+            let drawn = ui::draw(vm, layout, &[]);
+            let drawn = drawn.map_err(|trap| {
+                let why = hidl_cli::fault_text(vm).unwrap_or_else(|| match trap {
+                    hidl_runtime::Trap::Suspended(_) => "Layouts can't wait. Call an `async func` from an event".into(),
+                    trap => trap.to_string(),
+                });
+                vm.forget_fault();
+                why
+            });
+            // Drawing is a call as well.
+            shared.drawn.set(Some(vm.runs()));
+            Some(drawn)
+        });
+        let Some(drawn) = drawn else { return false };
+        let shown = drawn.and_then(tree::ready).and_then(|ready| {
+            let wish = Wish::read(&ready.theme);
+            if wish != self.look.wish {
+                self.look.wish = wish;
+                self.look.dress(&mut self.ui);
+            }
+            match &mut self.view {
+                Some(view) => view.update(&mut self.ui, ready.tree)?,
+                None => self.view = Some(LayoutView::build(&mut self.ui, ready.tree, Some(Rc::new(Folder(self.folder.clone()))))?),
+            }
+            self.calls = ready.calls;
+            Ok(())
+        });
+        match shown {
+            Ok(()) => self.fault = None,
+            Err(why) if self.fault.as_ref() != Some(&why) => {
+                self.tell(&why);
+                self.fault = Some(why);
+            }
+            Err(_) => {}
+        }
+        true
+    }
+
+    /// Whether something still moves, or is to be drawn.
+    pub fn is_busy(&self) -> bool {
+        self.ui.needs_redraw()
+    }
+
+    /// Closes the window as the x in its corner does.
+    pub fn close(&mut self) {
+        self.is_closing = true;
+    }
+
+    /// What is in the window, a part on a line: how deep it is, what it is, its name, what it shows and where it is.
+    pub fn parts(&self) -> String {
+        let mut all = String::new();
+        if let Some(view) = &self.view {
+            self.list(view, &view.tree().root, 0, &mut all);
+        }
+        all
+    }
+
+    fn list(&self, view: &LayoutView, part: &TreePart, depth: usize, all: &mut String) {
+        let widget = view.places().iter().find(|(place, _)| *place == part.at).map(|(_, widget)| *widget);
+        let _ = write!(all, "{:1$}{2}", "", depth * 2, part.kind);
+        if let Some(name) = &part.name {
+            let _ = write!(all, " {name}");
+        }
+        for name in ["label", "title", "text", "placeholder", "value", "index", "selected", "state", "error", "enabled"] {
+            match part.property(name) {
+                Some(Value::String(text)) => drop(write!(all, " {name}={text:?}")),
+                Some(Value::Bool(is)) => drop(write!(all, " {name}={is}")),
+                Some(Value::Number(number)) => drop(write!(all, " {name}={number}")),
+                _ => {}
+            }
+        }
+        if let Some(place) = widget.and_then(|widget| self.ui.bounds(widget)) {
+            let _ = write!(all, " at {:.0},{:.0} {:.0}x{:.0}", place.x, place.y, place.width, place.height);
+        }
+        all.push('\n');
+        for child in &part.children {
+            self.list(view, child, depth + 1, all);
+        }
+    }
+
+    /// Calls the scripts for what somebody has done to a part of the layout. False if the layout wants nothing done for it.
+    fn answer(&mut self, widget: WidgetId, action: &Action) -> bool {
+        let Some(view) = &mut self.view else { return false };
+        let said = view.said(&self.ui, widget, action);
+        let is_meant = !said.is_empty();
+        for said in said {
+            for call in said.name.split(',').filter_map(|call| self.calls.get(call.parse::<usize>().ok()?)) {
+                if let (Some(property), Some(value)) = (&call.property, call.noted(&said)) {
+                    view.note(widget, property, value);
+                }
+                let args = call.args(&said);
+                let (name, function) = (name(&said, call), call.function.handle());
+                match self.lent.with(|vm| vm.start(name, function, &args)) {
+                    Ok(task) => self.begun.push(task),
+                    Err(why) => eprintln!("{why}"),
+                }
+            }
+        }
+        is_meant
+    }
+
+    /// Says what went wrong in the calls that are through.
+    fn hear(&mut self) {
+        let begun = &mut self.begun;
+        let wrong = self.lent.with(|vm| {
+            let mut wrong = vec![];
+            begun.retain(|&task| match vm.take_started(task) {
+                None => true,
+                Some(Ok(_)) => false,
+                Some(Err(why)) => {
+                    vm.heard(task);
+                    wrong.push(why.text);
+                    false
+                }
+            });
+            wrong
+        });
+        for why in wrong {
+            self.tell(&why);
+        }
+    }
+
+    /// Prints it for whoever makes the program, and shows it to whoever uses it, as otherwise nothing would seem to happen.
+    fn tell(&mut self, why: &str) {
+        eprintln!("{why}");
+        let feed = match self.wrong {
+            Some(feed) => feed,
+            None => {
+                let feed = self.ui.add(NotificationFeed::new());
+                self.ui.set_style(feed, Style { anchor: Origin::BottomRight, pivot: Some(Origin::BottomRight), ..Style::default() });
+                self.ui.set_z(feed, asks::ABOVE - 1);
+                *self.wrong.insert(feed)
+            }
+        };
+        if let Some(feed) = self.ui.get_mut::<NotificationFeed>(feed) {
+            feed.show(why, "warning", Tone::Danger, 12.0, vec![]);
+        }
+    }
+
+    fn save_bounds(c: &mut SceneContext<'_>) {
+        if let Some(queue) = c.resources.get::<horizon::desktop::DesktopCommandQueue>() {
+            queue.save_bounds();
+        }
+    }
+}
+
+/// What a call is named by where it fails.
+fn name<'a>(said: &'a Said, call: &'a Call) -> &'a str {
+    call.property.as_deref().unwrap_or(match said.value {
+        Some(_) => "changed",
+        None => "pressed",
+    })
+}
+
+impl Scene for App {
+    fn initialize(&mut self, c: &mut SceneContext<'_>) {
+        if !PlatformAppearance::is_supported() {
+            PlatformAppearance::register_system();
+        }
+        // Somebody may switch the computer to dark while the window rests.
+        let wake = c.resources.get::<WakeHandle>().cloned();
+        self.appearance = Some(PlatformAppearance::subscribe(move |_| {
+            if let Some(wake) = &wake {
+                wake.wake();
+            }
+        }));
+        self.look.dress(&mut self.ui);
+        self.follow();
+    }
+
+    fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+        PlatformAppearance::poll();
+        self.look.dress(&mut self.ui);
+        self.follow();
+        c.update_ui_made_for(&mut self.ui, self.view.as_ref().and_then(|view| view.tree().design), dt);
+        self.asks.note_focus(&self.ui);
+        let actions: Vec<_> = self.ui.drain_actions().collect();
+        for (widget, action) in actions {
+            if !self.answer(widget, &action) && !self.asks.has(widget) && Some(widget) != self.wrong {
+                let _ = c.apply_ui_action(&action);
+            }
+        }
+        self.hear();
+        while let Some(question) = ui::asked() {
+            self.asks.add(question);
+        }
+        let wake = c.resources.get::<WakeHandle>().cloned().map(|wake| Arc::new(move || wake.wake()) as DialogWakeCallback);
+        // What the scripts have changed is laid out with the next frame.
+        if self.follow() | self.asks.follow(&mut self.ui, wake) {
+            c.request_redraw();
+        }
+        if let Some(code) = ui::closing(self.window.world) {
+            self.shared.code.set(code);
+            self.is_closing = true;
+        }
+        if self.is_closing {
+            Self::save_bounds(c);
+            c.exit();
+        }
+    }
+
+    fn draw(&mut self, _: &mut SceneContext<'_>, frame: &mut Frame) {
+        frame.clear_color = self.ui.theme.background;
+        frame.draw_ui_made_for(&mut self.ui, self.view.as_ref().and_then(|view| view.tree().design));
+    }
+
+    fn part_of_a_layout(&self, _: Rect, says: &str) -> Option<Rect> {
+        self.ui.bounds(self.view.as_ref()?.find(says)?)
+    }
+
+    fn close_requested(&mut self, c: &mut SceneContext<'_>) -> bool {
+        Self::save_bounds(c);
+        true
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.asks.end();
+    }
+}
+
+/// The files that a layout names, beside the program.
+struct Folder(PathBuf);
+
+impl AssetResolver for Folder {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.0.join(path)).ok()
+    }
+
+    fn root(&self) -> Option<&std::path::Path> {
+        Some(&self.0)
+    }
+}

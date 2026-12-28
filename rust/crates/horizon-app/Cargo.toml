@@ -1,0 +1,25 @@
+[package]
+name = "horizon-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "horizon-app"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+horizon = { path = "../..", default-features = false, features = ["assets"] }
+horizon-hidl.workspace = true
+horizon-ui.workspace = true
+hidl-cli = { path = "../../../../hidl/rust/crates/hidl-cli" }
+hidl-compiler.workspace = true
+hidl-runtime.workspace = true
+# With all that it has: a program with a window reads files and asks the network like any other.
+hidl-std = { path = "../../../../hidl/rust/crates/hidl-std" }
+hidl-syntax.workspace = true
+
+[lints]
+workspace = true

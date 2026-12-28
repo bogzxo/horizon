@@ -14,6 +14,7 @@ use hidl_syntax::{Ast, NodeId, NodeKind as N, ParseOptions, Span, TokenKind as K
 use horizon_core::{Rect, Vec2};
 use horizon_hidl::Value;
 
+use super::fields::dressed;
 use crate::compositor::UiFit;
 
 /// Deepest nesting of parts, of includes and of an expression.
@@ -417,7 +418,7 @@ impl<'a> Eval<'a> {
             return self.include(id, key, name, made);
         }
         let (properties, unknown, children) = (made.properties, made.unknown, made.children);
-        Ok(TreePart { key, kind: kind.to_owned(), name, properties, unknown, children, at })
+        Ok(dressed(TreePart { key, kind: kind.to_owned(), name, properties, unknown, children, at }))
     }
 
     /// The part another layout is, with what is written here on top of its own.

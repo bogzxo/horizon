@@ -133,6 +133,9 @@ pub use capture::{Capture, CaptureError, CaptureOptions, ShotPlan};
 pub use engine::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform::DeviceRecovery;
+pub use platform::Events;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub use platform::Opened;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use platform::{RenderJob, Rendered, prepare_graphics};
 #[cfg(all(feature = "tools", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
