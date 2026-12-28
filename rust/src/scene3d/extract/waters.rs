@@ -19,6 +19,8 @@ pub struct Seen {
     pub move_on: bool,
     /// Of a world without ticks.
     settled: Waters,
+    #[cfg(not(target_arch = "wasm32"))]
+    lakes: [crate::nature::LakeWaves; 3],
     /// The rivers of the last frame. The renderer keeps those whose cuts it has seen before.
     rivers: Vec<Drawn>,
 }
@@ -70,6 +72,23 @@ impl Seen {
             known.foam = water.as_ref().map_or(0.0, |water| water.foam) * calm;
             self.out.extend(water);
             self.rivers.push(known);
+        }
+    }
+
+    /// The cells publish immutable lakes. Only the displacement field and the
+    /// accumulated wind change with the frame, shared across lakes of similar size.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn stream(&mut self, cells: impl Iterator<Item = Water>, wind: glam::Vec3, seconds: f64) {
+        let air = glam::Vec2::new(wind.x, wind.z);
+        for mut water in cells {
+            if water.river.is_none() {
+                let length = water.size.x.max(water.size.z);
+                let bin = usize::from(length > 362.0) + usize::from(length > 724.0);
+                let fetch = [256.0, 512.0, 1024.0][bin];
+                (water.waves, water.share, water.wind_gone) = self.lakes[bin].sample(seconds, air, fetch);
+            }
+            self.move_on |= water.river.is_some() || water.waves.is_some();
+            self.out.push(water);
         }
     }
 

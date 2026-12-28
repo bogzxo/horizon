@@ -308,11 +308,11 @@ impl Waters {
     pub fn table(&self, basin: &Basin) -> Option<&Arc<WaveTable>> {
         let shape = basin.waves?;
         let moving = self.moving.iter().find(|moving| moving.shape == shape)?;
-        moving.made.get_or_init(|| self.make(moving)).table.as_ref()
+        moving.made.get_or_init(|| Self::make(&self.seas, moving)).table.as_ref()
     }
 
-    fn make(&self, moving: &Moving) -> Made {
-        let [before, now] = &self.seas;
+    fn make(seas: &[Sea; 2], moving: &Moving) -> Made {
+        let [before, now] = seas;
         let last = moving.last.as_ref();
         let wind = now.wind;
         // As long as the wind is the same, so are the waves that it makes.
@@ -387,6 +387,46 @@ impl Waters {
 }
 
 /// The steady part of the wind, along x and z.
+/// A shared spectrum for lakes in a streamed watershed, independent of which
+/// cells are resident. Sample the same spectrum as authored water at fixed
+/// intervals and interpolate displacement in the renderer.
+#[derive(Default)]
+pub struct LakeWaves {
+    sea: Sea,
+    previous: Option<Made>,
+    shape: Option<Shape>,
+}
+
+impl LakeWaves {
+    /// The two displacement fields, the fraction between them and wind travel.
+    /// The fields remain valid for the entire interval, including repeated frames.
+    pub fn sample(&mut self, seconds: f64, wind: Vec2, fetch: f32) -> (Option<Arc<WaveTable>>, f32, DVec2) {
+        const HZ: f64 = 16.0;
+        let Some(shape) = Shape::new(fetch, 1.0, Vec2::X) else { return (None, 1.0, DVec2::ZERO) };
+        if !seconds.is_finite() || !wind.is_finite() {
+            return (None, 1.0, DVec2::ZERO);
+        }
+        let tick = (seconds * HZ).floor() / HZ;
+        let next = tick + HZ.recip();
+        if next != self.sea.seconds || self.shape != Some(shape) {
+            let continuous = self.shape == Some(shape) && self.sea.seconds == tick;
+            let before = if continuous {
+                self.sea
+            } else {
+                Sea { seconds: tick, wind, gone: wind.as_dvec2() * tick }
+            };
+            self.sea = before.after(wind, HZ.recip() as f32);
+            self.shape = Some(shape);
+            let last = if continuous { self.previous.take() } else { None };
+            let movement = Moving { shape, made: OnceCell::new(), last };
+            self.previous = Some(Waters::make(&[before, self.sea], &movement));
+        }
+        let share = ((seconds - tick) * HZ) as f32;
+        let gone = self.sea.gone - wind.as_dvec2() * (next - seconds);
+        (self.previous.as_ref().and_then(|m| m.table.clone()), share, gone)
+    }
+}
+
 fn air(weather: Option<&WeatherNow>) -> Vec2 {
     let speed = weather.map(|now| now.blowing().speed()).unwrap_or_default();
     Vec2::new(speed.x, speed.z)
@@ -421,6 +461,21 @@ mod tests {
     use crate::{Change, Weather, change};
 
     const DT: f32 = 1.0 / 60.0;
+
+    #[test]
+    fn streamed_lakes_share_the_same_wave_interval_across_frames() {
+        let mut waves = LakeWaves::default();
+        let wind = Vec2::new(3.0, -1.0);
+        let (a, _, _) = waves.sample(1.0, wind, 512.0);
+        let (b, share, travel) = waves.sample(1.03125, wind, 512.0);
+        assert_eq!(share, 0.5);
+        assert_eq!(travel, wind.as_dvec2() * 1.03125);
+        let b = b.unwrap();
+        assert!(Arc::ptr_eq(&a.unwrap(), &b));
+        let (c, _, _) = waves.sample(1.0625, wind, 512.0);
+        assert_eq!(b.now, c.unwrap().before);
+        assert!(waves.sample(0.0, Vec2::ZERO, 512.0).0.is_none());
+    }
 
     fn lake(water: Water3D, at: Vec3, wind: f32) -> World {
         let mut world = World::new();

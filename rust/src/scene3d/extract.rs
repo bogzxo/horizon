@@ -792,9 +792,7 @@ impl Extractor3D {
         self.waters.look(world, asked, interpolation);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(cells) = &self.cells {
-            let scene_waters = self.waters.out.len();
-            self.waters.out.extend(cells.waters());
-            self.waters.move_on |= self.waters.out.len() != scene_waters;
+            self.waters.stream(cells.waters(), wind.speed(), self.time);
         }
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
         self.falls.look(self.waters.falls(), camera, self.time, cut, &mut self.flows.out);
