@@ -17,6 +17,7 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, Pointer, ScrollU
 use crate::accessibility::AccessNode;
 use crate::controls::TextBox;
 use crate::fuzzy::fuzzy_score;
+use crate::look::text;
 use crate::motion::Glide;
 use crate::theme::Tone;
 use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
@@ -125,10 +126,20 @@ pub struct ProjectOption {
     pub is_own: bool,
 }
 
-/// How it is with the folder.
+/// Which field the program has something to say about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaysOf {
+    #[default]
+    Folder,
+    Name,
+    Word,
+}
+
+/// How it is with the folder, or with the name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlaceSays {
     pub says: String,
+    pub of: SaysOf,
     pub tone: Tone,
     /// Nothing can be made there.
     pub refuses: bool,
@@ -150,6 +161,8 @@ pub struct NewProject {
     pub language: String,
     pub project_type: String,
     pub name: String,
+    /// What the folder, the files and the code call it.
+    pub word: String,
     pub folder: String,
 }
 
@@ -179,6 +192,7 @@ enum Part {
     Row(usize),
     Type(usize),
     Name,
+    Word,
     Folder,
     Browse,
     Instead,
@@ -209,6 +223,11 @@ pub struct ProjectForm {
     chosen: usize,
     search: TextBox,
     name: TextBox,
+    /// The name in a word that folders and code can have. It is on show as soon as it isn't the name itself.
+    word: TextBox,
+    word_is_own: bool,
+    /// Makes that word.
+    word_of: fn(&str) -> String,
     folder: TextBox,
     /// The folder that the one of the project goes into while nobody writes another.
     parent: String,
@@ -243,6 +262,9 @@ impl ProjectForm {
     pub fn new(languages: Vec<ProjectLanguage>, used: usize) -> Self {
         let mut name = TextBox::new("");
         name.set_max_length(LONGEST_NAME);
+        let mut word = TextBox::new("").bare();
+        word.set_max_length(LONGEST_NAME);
+        word.set_text_scale(text::SMALL / text::NAME);
         let mut folder = TextBox::new("");
         folder.set_max_length(LONGEST_PATH);
         let mut form = Self {
@@ -250,8 +272,11 @@ impl ProjectForm {
             used,
             language: None,
             chosen: 0,
-            search: TextBox::search("Find a language, a project type or a stack"),
+            search: TextBox::search("Search languages, project types and stacks"),
             name,
+            word,
+            word_is_own: false,
+            word_of: str::to_owned,
             folder,
             parent: String::new(),
             folder_is_own: false,
@@ -277,6 +302,15 @@ impl ProjectForm {
         };
         form.look();
         form
+    }
+
+    /// A project may have any name, and `word_of` makes the word from it that its folder and its code can have. Without it that is
+    /// the name.
+    #[must_use]
+    pub fn with_words(mut self, word_of: fn(&str) -> String) -> Self {
+        self.word_of = word_of;
+        self.follow_name();
+        self
     }
 
     /// Other languages or another order, such as once the versions of the tools are known. What was chosen and typed stays.
@@ -306,7 +340,7 @@ impl ProjectForm {
         self.at = None;
         self.has_keyboard = Part::Search;
         self.parent = parent.to_owned();
-        self.folder_is_own = false;
+        (self.folder_is_own, self.word_is_own) = (false, false);
         self.name.set_text(name);
         self.options.values_mut().for_each(|option| option.is_own = false);
         (self.progress, self.failed, self.more) = (None, None, false);
@@ -338,6 +372,16 @@ impl ProjectForm {
     #[must_use]
     pub fn name(&self) -> &str {
         self.name.text()
+    }
+
+    /// What the folder, the files and the code call it.
+    #[must_use]
+    pub fn word(&self) -> &str {
+        self.word.text().trim()
+    }
+
+    fn shows_word(&self) -> bool {
+        self.has_keyboard == Part::Word || self.word() != self.name().trim()
     }
 
     #[must_use]
@@ -434,10 +478,13 @@ impl ProjectForm {
         self.events.push(ProjectFormEvent::Changed);
     }
 
-    /// The folder goes along with the name until somebody writes one.
+    /// The word goes along with the name, and the folder with the word, until somebody writes another one.
     fn follow_name(&mut self) {
+        if !self.word_is_own {
+            self.word.set_text((self.word_of)(self.name.text().trim()));
+        }
         if !self.folder_is_own {
-            let folder = std::path::Path::new(&self.parent).join(self.name.text().trim());
+            let folder = std::path::Path::new(&self.parent).join(self.word());
             self.folder.set_text(folder.to_string_lossy());
         }
     }
@@ -530,6 +577,7 @@ impl ProjectForm {
             language: language.id.clone(),
             project_type: one.id.clone(),
             name: self.name.text().trim().to_owned(),
+            word: self.word().to_owned(),
             folder: self.folder.text().trim().to_owned(),
         };
         self.failed = None;
@@ -596,7 +644,7 @@ impl ProjectForm {
             Part::Cancel if self.progress.is_some() => self.events.push(ProjectFormEvent::Stop),
             Part::Cancel => self.events.push(ProjectFormEvent::Close),
             Part::Create => self.create(),
-            Part::Search | Part::Name | Part::Folder => {}
+            Part::Search | Part::Name | Part::Word | Part::Folder => {}
         }
     }
 
@@ -608,7 +656,8 @@ impl ProjectForm {
         if self.progress.is_some() {
             return vec![Part::Cancel, Part::Output];
         }
-        let mut stops = vec![Part::Name, Part::Folder, Part::Browse];
+        let mut stops = vec![Part::Name, Part::Word, Part::Folder, Part::Browse];
+        stops.retain(|part| *part != Part::Word || self.shows_word());
         let has = |part: Part| self.places(self.bounds).parts.iter().any(|(there, _)| *there == part);
         stops.extend([Part::Instead, Part::GetTool, Part::More].into_iter().filter(|part| has(*part)));
         if self.more {
@@ -627,12 +676,23 @@ impl ProjectForm {
     fn tab(&mut self, by: isize) {
         let stops = self.stops();
         let now = stops.iter().position(|part| *part == self.has_keyboard).unwrap_or(0) as isize;
-        self.has_keyboard = stops[(now + by).rem_euclid(stops.len() as isize) as usize];
+        self.give_keyboard(stops[(now + by).rem_euclid(stops.len() as isize) as usize]);
         match self.has_keyboard {
             Part::Name => self.name.select_all(),
+            Part::Word => self.word.select_all(),
             Part::Folder => self.folder.select_all(),
             Part::Type(_) => self.reveal = true,
             _ => {}
+        }
+    }
+
+    /// Whoever takes the word away and goes on has the one that is made from the name again.
+    fn give_keyboard(&mut self, part: Part) {
+        let was = std::mem::replace(&mut self.has_keyboard, part);
+        if was == Part::Word && part != Part::Word && self.word().is_empty() {
+            self.word_is_own = false;
+            self.follow_name();
+            self.changed();
         }
     }
 
@@ -688,6 +748,7 @@ impl ProjectForm {
         let field = match part {
             Part::Search => &mut self.search,
             Part::Name => &mut self.name,
+            Part::Word => &mut self.word,
             Part::Folder => &mut self.folder,
             _ => {
                 let Some(id) = self.line_of(part).map(str::to_owned) else { return false };
@@ -708,7 +769,8 @@ impl ProjectForm {
                     self.scroll = 0.0;
                     self.look();
                 }
-                Part::Name => {
+                Part::Name | Part::Word => {
+                    self.word_is_own |= part == Part::Word;
                     self.follow_name();
                     self.changed();
                 }
@@ -729,7 +791,7 @@ impl ProjectForm {
     }
 
     fn is_field(&self, part: Part) -> bool {
-        matches!(part, Part::Search | Part::Name | Part::Folder) || self.line_of(part).is_some()
+        matches!(part, Part::Search | Part::Name | Part::Word | Part::Folder) || self.line_of(part).is_some()
     }
 
     fn key(&mut self, ctx: &mut EventCtx, event: &Event, key: Key) -> bool {
@@ -753,7 +815,7 @@ impl ProjectForm {
                         self.press(Part::Row(at));
                     }
                 }
-                Part::Name | Part::Folder | Part::Type(_) | Part::Option(_) => self.create(),
+                Part::Name | Part::Word | Part::Folder | Part::Type(_) | Part::Option(_) => self.create(),
                 _ => self.press(part),
             },
             Key::Space if !self.is_field(part) => self.press(part),
@@ -793,7 +855,7 @@ impl ProjectForm {
                 ctx.focus();
                 self.armed = Some(part);
                 if self.is_field(part) {
-                    self.has_keyboard = part;
+                    self.give_keyboard(part);
                     self.ask_field(ctx, event, part);
                 }
                 true
@@ -822,7 +884,7 @@ impl Widget for ProjectForm {
     }
 
     fn theme_changed(&mut self, theme: &Theme) {
-        for field in [&mut self.search, &mut self.name, &mut self.folder].into_iter().chain(self.lines.values_mut()) {
+        for field in [&mut self.search, &mut self.name, &mut self.word, &mut self.folder].into_iter().chain(self.lines.values_mut()) {
             field.theme_changed(theme);
         }
     }
@@ -876,15 +938,16 @@ impl Widget for ProjectForm {
             self.pointer = None;
         }
         let places = self.places(ctx.bounds);
+        let reached = self.progress.is_none().then_some(self.has_keyboard);
         let ids: Vec<_> = (0..self.options_now().len()).filter_map(|at| Some((Part::Option(at), self.line_of(Part::Option(at))?.to_owned()))).collect();
-        for (part, field) in [(Part::Search, &mut self.search), (Part::Name, &mut self.name), (Part::Folder, &mut self.folder)] {
+        for (part, field) in [(Part::Search, &mut self.search), (Part::Name, &mut self.name), (Part::Word, &mut self.word), (Part::Folder, &mut self.folder)] {
             if let Some(area) = places.area_of(part) {
-                ctx.forward(area, |child| field.tick(child, dt));
+                ctx.forward_to(area, reached == Some(part), |child| field.tick(child, dt));
             }
         }
         for (part, id) in ids {
             if let Some((area, line)) = places.area_of(part).zip(self.lines.get_mut(&id)) {
-                ctx.forward(area, |child| line.tick(child, dt));
+                ctx.forward_to(area, reached == Some(part), |child| line.tick(child, dt));
             }
         }
         let (was, most) = (self.scroll, self.most(&places));
@@ -940,8 +1003,9 @@ impl Widget for ProjectForm {
         Some(
             match self.part_at(point)? {
                 Part::Close => "Close",
-                Part::Back => "Back to the Languages (Esc)",
-                Part::Copy => "Copy the Commands",
+                Part::Back => "Back (Esc)",
+                Part::Copy => "Copy Commands",
+                Part::Word => "Used for the folder, the files and the namespace",
                 _ => return None,
             }
             .to_owned(),

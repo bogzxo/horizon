@@ -92,19 +92,19 @@ fn languages() -> Vec<ProjectLanguage> {
         types,
     };
     let plain = || vec![one_type("program", "Program", "Runs in the terminal", ""), one_type("library", "Library", "For other programs", "")];
-    let games = [("yard", "3D Game", "A yard, a player, coins"), ("coins", "2D Game", "A hero, ground, coins"), (">_", "Terminal Program", "Reads and writes text")];
-    let games = games.map(|(shows, name, about)| ProjectType { thumbnail: Some(Thumbnail::Letters(shows.to_owned())), ..one_type(shows, name, about, "Plain") });
+    let games = [("yard", "3D Game", "A yard, a player, coins"), ("coins", "2D Game", "A hero, ground, coins"), (">_", "Console App", "Reads and writes text")];
+    let games = games.map(|(shows, name, about)| ProjectType { thumbnail: Some(Thumbnail::Letters(shows.to_owned())), ..one_type(shows, name, about, "Templates") });
     let stacks = [
-        ("page", "Web Page", "A page in the browser", "Plain"),
-        ("program", "Node Program", "Runs in the terminal", "Plain"),
-        ("react", "React", "Pages with Vite", "Popular stacks"),
-        ("next", "Next.js", "Pages and server in one", "Popular stacks"),
-        ("vue", "Vue", "Pages with Vite", "Popular stacks"),
-        ("svelte", "SvelteKit", "Pages and server in one", "Popular stacks"),
-        ("express", "Express", "A web server", "Popular stacks"),
+        ("page", "Web Page", "A page in the browser", "Templates"),
+        ("program", "Node.js App", "Runs in the terminal", "Templates"),
+        ("react", "React", "Pages with Vite", "Popular Stacks"),
+        ("next", "Next.js", "Pages and server in one", "Popular Stacks"),
+        ("vue", "Vue", "Pages with Vite", "Popular Stacks"),
+        ("svelte", "SvelteKit", "Pages and server in one", "Popular Stacks"),
+        ("express", "Express", "A web server", "Popular Stacks"),
     ];
     let stacks = stacks.map(|(id, name, about, group)| ProjectType {
-        download: (group != "Plain").then(|| ProjectDownload {
+        download: (group != "Templates").then(|| ProjectDownload {
             from: "registry.npmjs.org".to_owned(),
             says: "About 160 packages, 90 MB, with these commands".to_owned(),
             commands: format!("npm create vite@8.0.2 coin_shop -- --template {id}-ts\nnpm install"),
@@ -142,9 +142,12 @@ fn in_state(state: &str) -> ProjectForm {
     match state {
         "stack" => assert!(form.open_at("ts", Some("react"))),
         "taken" => {
+            // Files and code have a name of their own when the project's isn't one word.
+            form = form.with_words(|name| name.chars().filter(char::is_ascii_alphanumeric).collect());
+            form.begin("Ada's Yard", "D:\\Code");
             assert!(form.open_at("hor", None));
-            let instead = Some("D:\\Code\\coin_shop_2".to_owned());
-            form.set_place(PlaceSays { says: "There are 14 files in it. Hex never writes over them.".to_owned(), tone: Tone::Danger, refuses: true, instead });
+            let instead = Some("D:\\Code\\AdasYard2".to_owned());
+            form.set_place(PlaceSays { says: "There are 14 files in it. Hex never writes over them.".to_owned(), tone: Tone::Danger, refuses: true, instead, ..PlaceSays::default() });
         }
         "missing" => assert!(form.open_at("go", None)),
         "underway" => {

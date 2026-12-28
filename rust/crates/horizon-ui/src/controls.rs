@@ -1891,6 +1891,12 @@ impl TextBox {
         false
     }
 
+    /// How much of the line that the keyboard draws around it is there, for the tests of controls with such a field in them.
+    #[cfg(test)]
+    pub(crate) const fn ring(&self) -> f32 {
+        self.focus_t
+    }
+
     fn ensure_caret_visible(&mut self, font: &Font, px: f32, inner_width: f32) {
         let (caret_x, content_width) = {
             let shown = self.shown_text();

@@ -145,7 +145,7 @@ fn a_project_is_made_with_the_keyboard_alone() {
     rig.keys(&[Key::Up, Key::Down]);
     assert_eq!(rig.form.chosen_type().map(|one| one.id.as_str()), Some("web"), "the one below in a grid of two columns");
     rig.keys(&[Key::Up, Key::Enter]);
-    let wanted = NewProject { language: "rs".to_owned(), project_type: "program".to_owned(), name: "harbour".to_owned(), folder: path("C:/work", "harbour") };
+    let wanted = NewProject { language: "rs".to_owned(), project_type: "program".to_owned(), name: "harbour".to_owned(), word: "harbour".to_owned(), folder: path("C:/work", "harbour") };
     assert_eq!(rig.asked(), [ProjectFormEvent::Create(wanted)]);
 }
 
@@ -204,11 +204,40 @@ fn the_folder_goes_along_with_the_name_until_it_is_written() {
     assert_eq!(rig.form.folder(), path("E:/sea", rig.form.name()));
 }
 
+/// `Ada's Yard` for people, `AdasYard` for the disk and the code.
+#[test]
+fn a_name_that_is_no_word_gets_one_that_can_be_changed() {
+    let mut rig = Rig::new();
+    rig.form = std::mem::replace(&mut rig.form, ProjectForm::new(Vec::new(), 0)).with_words(|name| name.replace(['\'', ' '], ""));
+    rig.form.open_at("ts", None);
+    let name_at = rig.places().area_of(Part::Name);
+    rig.types("Yard");
+    assert_eq!((rig.form.word(), rig.places().area_of(Part::Word)), ("Yard", None), "the name is one itself");
+    rig.types(" of Ada's");
+    assert_eq!((rig.form.word(), rig.form.folder()), ("YardofAdas", path("C:/work", "YardofAdas").as_str()));
+    assert!(rig.places().area_of(Part::Word).is_some());
+    assert_eq!(rig.places().area_of(Part::Name), name_at, "the line that somebody types in stays where it is");
+    rig.keys(&[Key::Tab]);
+    rig.types("Yard1");
+    rig.click(Part::Name);
+    rig.types("x");
+    assert_eq!((rig.form.word(), rig.form.folder()), ("Yard1", path("C:/work", "Yard1").as_str()), "it is somebody's own now");
+    rig.keys(&[Key::Enter]);
+    let asked = rig.asked();
+    let [ProjectFormEvent::Create(wanted)] = &asked[..] else { panic!("{asked:?}") };
+    assert!(wanted.word == "Yard1" && wanted.name.contains("Ada's"), "{wanted:?}");
+    // Whoever takes it away has the one made from the name again.
+    rig.click(Part::Word);
+    rig.form.word.select_all();
+    rig.keys(&[Key::Backspace, Key::Tab]);
+    assert_eq!(rig.form.word(), rig.form.name().replace(['\'', ' '], ""));
+}
+
 #[test]
 fn nothing_is_made_in_a_folder_that_is_taken() {
     let mut rig = Rig::new();
     rig.form.open_at("rs", None);
-    rig.form.set_place(PlaceSays { says: "There are 3 files in it".to_owned(), tone: Tone::Danger, refuses: true, instead: Some(path("C:/work", "my-project-2")) });
+    rig.form.set_place(PlaceSays { says: "There are 3 files in it".to_owned(), tone: Tone::Danger, refuses: true, instead: Some(path("C:/work", "my-project-2")), ..PlaceSays::default() });
     rig.keys(&[Key::Enter]);
     rig.click(Part::Create);
     assert!(rig.asked().is_empty());
@@ -306,7 +335,12 @@ fn nothing_lies_over_anything_else() {
             }),
             ("taken", |form| {
                 assert!(form.open_at("rs", Some("web")));
-                form.set_place(PlaceSays { says: "There are 3 files in it".to_owned(), tone: Tone::Danger, refuses: true, instead: Some("C:/work/other".to_owned()) });
+                form.set_place(PlaceSays { says: "There are 3 files in it".to_owned(), tone: Tone::Danger, refuses: true, instead: Some("C:/work/other".to_owned()), ..PlaceSays::default() });
+            }),
+            ("word", |form| {
+                assert!(form.open_at("rs", Some("web")));
+                form.word.set_text("harbour_1");
+                form.set_place(PlaceSays { says: "It can't be called so".to_owned(), tone: Tone::Danger, refuses: true, of: SaysOf::Word, instead: None });
             }),
             ("failed", |form| {
                 assert!(form.open_at("rs", Some("web")));
@@ -368,4 +402,18 @@ fn both_pages_say_what_is_on_them() {
     assert!(node.find(Role::ListBoxOption, "Web Service").expect("a type").is_selected);
     assert_eq!(node.find(Role::TextInput, "Name").expect("a field").value, "yard");
     assert!(!node.find(Role::Button, "Download and Create").expect("what it does").is_disabled);
+}
+
+#[test]
+fn only_the_field_with_the_keyboard_is_lit() {
+    let mut rig = Rig::new();
+    let rings = |rig: &mut Rig| {
+        (0..60).for_each(|_| rig.tick());
+        [&rig.form.search, &rig.form.name, &rig.form.folder].map(|field| field.ring() > 0.5)
+    };
+    assert_eq!(rings(&mut rig), [true, false, false]);
+    rig.keys(&[Key::Enter]);
+    assert_eq!(rings(&mut rig)[1..], [true, false]);
+    rig.click(Part::Folder);
+    assert_eq!(rings(&mut rig)[1..], [false, true]);
 }
