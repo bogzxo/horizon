@@ -9,7 +9,7 @@ use horizon_tween::{UISpring, UISpringPreset};
 use crate::accessibility::{AccessNode, Role};
 use super::{BASE_TEXT_PX, ease_toward, icon_in, parse_origin, parse_tone, shown};
 use crate::look::{
-    Face, Icon, Joins, OFF, State, Variant, corner, height, icon, line, parts, space, text,
+    Face, Icon, Joins, OFF, State, Variant, corner, height, line, parts, space, text,
 };
 use crate::skin::SurfaceState;
 use crate::theme::{TextRole, Theme, Tone, towards};
