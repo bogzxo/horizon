@@ -30,6 +30,8 @@ const GROUND_ALBEDO = 0.2;
 /// What haze scatters and takes away in a kilometre at the ground. An optical depth of 0.065 in green, as over land on a clear
 /// day, a tenth of it soot, and more in blue than in red (Angstrom's exponent of 1.3). With the 0.01 of the purest air the sky
 /// gave 7,200 lux at noon, half of what is measured.
+// Scale scattering and extinction together so all atmosphere tables use the same aerosol profile.
+const TRIAL_AEROSOL = 1.0;
 const HAZE = vec3<f32>(0.0370, 0.0488, 0.0652);
 const HAZE_LOSS = vec3<f32>(0.0412, 0.0542, 0.0724);
 
@@ -48,7 +50,7 @@ fn below_clouds() -> vec3<f32> {
 struct Air { rayleigh: vec3<f32>, mie: vec3<f32>, loss: vec3<f32> }
 fn air_at(height: f32) -> Air {
     let rayleigh = exp(-height / 8.0);
-    let mie = exp(-height / 1.2);
+    let mie = TRIAL_AEROSOL * exp(-height / 1.2);
     let ozone = max(1.0 - abs(height - 25.0) / 15.0, 0.0);
     let scattered = vec3<f32>(5.802e-3, 13.558e-3, 33.1e-3) * rayleigh;
     return Air(scattered, HAZE * mie, scattered + HAZE_LOSS * mie + vec3<f32>(0.650e-3, 1.881e-3, 0.085e-3) * ozone);
