@@ -48,6 +48,8 @@ What a game or a program has to change when it takes a new version of the engine
 - For editors, `components3d::field_measure` says what a field of a 3D component counts and how far a slider for it goes, next to `field_help`.
 - For editors, **thumbnails of models** are in `assets3d::thumbnails`. `ModelThumbnails` makes those of a project in the background from the files as they are, keeps them in a folder of the program and makes one anew when a file of the model changes. It needs no renderer.
 - `EmptyState` says what a panel is for while there is nothing in it, with one button to begin. `look::files` says what a file is by its name and draws its icon.
+- **A view of a tool is one widget.** Behind the feature `tool-controls`, `view::View` shows a `ViewModel`, which names its parts from top to bottom: a head with buttons, fields to type in, words, a question, lists. The view places and draws them, leads the keyboard, the pointer and the menus to the right part, and tells the model what somebody did. The page `tool-views` of the gallery has two of them.
+- **A list can have any number of lines.** A `LineList` takes a `LineSource` in place of its lines and asks it for those in sight, so a hundred thousand of them are as quick as ten. A line can also have a number, a bold name, a double click, colors in its code and what comes in place of the marked part. `line` gives one of the lines, and `lines` is gone.
 - For programs in Rust, **a window icon can have a drawing for each size.** `WindowIconSource::Ico` takes a Windows icon file, and each window shows the drawing that fits the scale of its display. Second windows have the icon of the first one. `WindowIconSource::load` is told the width in pixels.
 - **The tabs of a `TabStrip` can look another way.** `set_face` takes a `TabFace` with how tall and wide a tab is, where it is closed and how it is painted, and the strip keeps pressing, dragging, closing and scrolling. `look::tabs` has one for files, one for words and the usual one. A `TabItem` can say that something in it isn't saved.
 - A `TitleBar` can do without the hairline along its lower edge (`hairline`).
@@ -72,12 +74,16 @@ What a game or a program has to change when it takes a new version of the engine
 - A `Toolbar` can have words that are no button (`Tool::words`) and a choice of a few that are one piece (`Tool::choice`). A tab can have a quiet word behind its name (`TabItem::with_note`), in a color for what it means (`note_tone`).
 - `units::at_a_glance` shortens the numbers in a value to what fits beside code. `CodeEditor::line_values_between` says where the values behind a line are.
 - **An open `Dropdown` closes when somebody presses beside it** or goes on with Tab. It used to stay open until it was pressed again.
-- **Git Bash no longer loses a letter after its terminal got another size.** It often lost the first key after that, so that `true` ran as `rue`. On Windows `PtyTerminalProcess` now sends a key that writes nothing in front of what is typed next, for it to lose.
+- **Git Bash loses a letter less often after its terminal got another size.** It lost the first key after that nearly every time in our tests, so that `true` ran as `rue`. A `TerminalWidget` now gives it one to lose at its prompt, as soon as it knows from `set_shell_command` that it is such a shell. It still happens now and then.
 - **Ctrl+click in a text leads to a definition or an address also right after another click there.** Within 0.4 s it was taken for a double click, which chose the word.
 - **One scroll bar everywhere,** only a thumb that gets stronger under the pointer: lists, trees, text, the editor, the terminal and what a layout scrolls.
 - Trees, tables, forms, docked panels, floating windows and the keyboard on the screen take their colors, corners and icons from the same table as the buttons. A tree shows the names of Horizon's own icons as well.
 - `Extractor3D::work_to_load` says how much work the meshes are that a scene still waits for, for a bar that shows how far it is.
 - `assets3d::flatten` puts the parts of an imported model together into one mesh, as the cook does it, for a tool that wants to show a model without cooking it.
+
+### Known faults
+
+- Git Bash can still lose the first key after its terminal got another size, at its prompt and in a program such as vim that runs in it. It happens in a console of Windows without Horizon too.
 
 ## Release 17
 

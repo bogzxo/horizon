@@ -78,6 +78,8 @@ pub mod snippets;
 pub mod steps_card;
 pub mod time_graph;
 pub mod tooling;
+#[cfg(feature = "tool-controls")]
+pub mod view;
 
 pub use choices::{SegmentedControl, SegmentedItem};
 pub use controls::{Button, Keycap, ListRow};

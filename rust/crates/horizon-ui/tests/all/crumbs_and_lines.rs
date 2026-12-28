@@ -293,6 +293,20 @@ fn labelled(name: &str) -> ListLine {
 
 /// How many plain areas are drawn, without the letters.
 fn grounds(list: &LineList, bounds: Rect) -> usize {
+    plain(list, bounds, false).len()
+}
+
+/// Where the plain areas begin from the left, in the order they are drawn in.
+fn plain(list: &LineList, bounds: Rect, hovered: bool) -> Vec<f32> {
+    quads(list, bounds, hovered, true)
+}
+
+/// Where each letter begins, from the left.
+fn letters(list: &LineList, bounds: Rect) -> Vec<f32> {
+    quads(list, bounds, false, false)
+}
+
+fn quads(list: &LineList, bounds: Rect, hovered: bool, plain: bool) -> Vec<f32> {
     let mut canvas = Canvas::new();
     let theme = horizon_ui::Theme::default();
     let font = Font::ui();
@@ -304,17 +318,22 @@ fn grounds(list: &LineList, bounds: Rect) -> usize {
         viewport: bounds,
         scale: 1.0,
         focused: false,
-        hovered: false,
+        hovered,
         pressed: false,
         enabled: true,
     });
-    let is_plain = |line: &&String| {
-        line.starts_with("quads Quad ") && line.contains("uv: [0.0, 0.0, 0.0, 0.0]")
+    let is_wanted = |line: &&String| {
+        line.starts_with("quads Quad ") && line.contains("uv: [0.0, 0.0, 0.0, 0.0]") == plain
+    };
+    let from = |line: &String| {
+        let (_, origin) = line.split_once("origin: [")?;
+        origin.split(',').next()?.trim().parse().ok()
     };
     Canvas::render_snapshots([&canvas])[0]
         .iter()
-        .filter(is_plain)
-        .count()
+        .filter(is_wanted)
+        .filter_map(from)
+        .collect()
 }
 
 #[test]
@@ -334,6 +353,72 @@ fn a_name_that_is_cut_is_whole_in_the_tooltip() {
     assert_eq!(tip(120.0, 0).as_deref(), Some(long));
     assert_eq!(tip(1200.0, 0), None);
     assert_eq!(tip(120.0, 1), None, "a line of code is in its file");
+}
+
+#[test]
+fn values_end_below_each_other_whatever_they_were_before() {
+    let bounds = Rect::new(0.0, 0.0, 340.0, 200.0);
+    let last = |before: &str| {
+        let mut list = LineList::new("");
+        list.set_lines(vec![ListLine {
+            name: "height".to_owned(),
+            value: Some(LineValue {
+                before: before.to_owned(),
+                ..LineValue::new("7.27")
+            }),
+            ..ListLine::default()
+        }]);
+        letters(&list, bounds).into_iter().fold(0.0, f32::max)
+    };
+    assert!(last("") > bounds.width * 0.8);
+    assert!(
+        (last("0") - last("")).abs() < 0.6,
+        "{} and {}",
+        last("0"),
+        last("")
+    );
+}
+
+/// A hit that is just in sight stays where it is under the pointer, though the icons of its line take some of the room.
+#[test]
+fn code_stands_still_when_the_icons_of_its_line_come() {
+    let name = "let door = value.of_the_whole_yard(needle, 21, 22, 23, 24, 25, 26, 27);";
+    let marked = name.find("needle").expect("a hit");
+    // Where the hit is at rest and with the pointer on its line, in a list this wide.
+    let places = |wide: f32| {
+        let bounds = Rect::new(0.0, 0.0, wide, 200.0);
+        let mut list = LineList::new("");
+        list.set_lines(vec![ListLine {
+            name: name.to_owned(),
+            is_code: true,
+            marked: marked..marked + "needle".len(),
+            tools: vec![LineTool::new(Icon::CLOSE, "Take It Away")],
+            ..ListLine::default()
+        }]);
+        let mut shown = Shown::new(list, bounds.width, bounds.height);
+        let mark = |shown: &mut Shown, hovered: bool| {
+            let list = shown.ui.get::<LineList>(shown.id).expect("the list");
+            *plain(list, bounds, hovered)
+                .last()
+                .expect("the ground of the hit")
+        };
+        let at_rest = mark(&mut shown, false);
+        let on_it = shown.ui.get::<LineList>(shown.id).expect("the list");
+        let on_it = on_it.place(bounds, 0).center();
+        shown.after(1.0, InputEvent::moved(on_it));
+        (at_rest, mark(&mut shown, true))
+    };
+    let mut seen = Vec::new();
+    for wide in (240..=480).step_by(8) {
+        let (at_rest, on_it) = places(wide as f32);
+        assert_eq!(on_it, at_rest, "in a list {wide} wide");
+        seen.push(at_rest);
+    }
+    let (narrow, wide) = (seen[0], seen[seen.len() - 1]);
+    assert!(
+        wide > narrow + 100.0,
+        "from {narrow}, where the beginning is cut, to {wide}, where it is seen"
+    );
 }
 
 #[test]
