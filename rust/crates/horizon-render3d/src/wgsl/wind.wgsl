@@ -3,10 +3,17 @@
 //
 // A plant asks for the gust at its foot, see gusts.wgsl, so all of it goes the same way, and leans, swings and flutters by the
 // phases it has of its own.
+// Bit 14 marks the sampled canopy and bits 12 and 13 name the last
+// vegetation ring. Ordinary plant parts use their word for a different purpose.
+fn canopy_surface(instance: u32) -> bool {
+    return (instances[instance].user & 0x7000u) == 0x7000u &&
+        (instances[instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
+}
+
 /// Whether the vertices of a cluster move in this frame, or did in the last one.
 fn sways(cluster: u32, instance: u32) -> bool {
-    return !PLAIN_ONLY && max(view.detail.z, view.detail.w) > 0.0 && (instances[instance].flags & INSTANCE_SWAYS) != 0u
-        && (headers[cluster].layout_bits & CLUSTER_SWAYS) != 0u;
+    return !PLAIN_ONLY && max(view.detail.z, view.detail.w) > 0.0 && (canopy_surface(instance) ||
+        ((instances[instance].flags & INSTANCE_SWAYS) != 0u && (headers[cluster].layout_bits & CLUSTER_SWAYS) != 0u));
 }
 
 /// What the wind does to a plant with a phase, 2047 for the most: its stem, its branches and its leaves.
@@ -21,6 +28,7 @@ fn wind_at(phase: u32, gust: i32, slow: bool, before: bool) -> vec3<i32> {
 }
 /// The gust at the foot of a plant.
 fn gust_of(instance: u32, before: bool) -> vec2<i32> {
+    if canopy_surface(instance) { return vec2<i32>(0); }
     let foot = vec2<f32>(instances[instance].world[0].w, instances[instance].world[2].w);
     return gust_at(foot, (instances[instance].flags & INSTANCE_SLOW) != 0u, before);
 }
@@ -34,7 +42,12 @@ fn sway_steps(word: u32, instance: u32, sway: u32, gust: vec2<i32>, before: bool
     let phase = flags >> INSTANCE_PHASE_SHIFT;
     let stem = i32(word & 127u);
     let branch = i32((word >> 7u) & 127u);
-    let leaf = i32((word >> 14u) & 63u) * 2;
+    var leaf = i32((word >> 14u) & 63u) * 2;
+    if slow && (instances[instance].user & 0x3000u) != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
+        // Keep the slow branch swing. Flutter reaches a third of its
+        // previous amplitude only inside the strongest travelling gust.
+        leaf = (leaf * gust.x + 3070) / 6141;
+    }
     let on_branch = phase + (word >> 20u);
     let on_leaf = phase + (word >> 26u);
     let swings = wind_at(on_branch, gust.x, slow, before).y;
@@ -67,6 +80,21 @@ fn bent_by(cluster: u32, data: u32, vertex: u32, instance: u32, gust: vec2<i32>,
     return swayed(cluster, data, vertex, place, instance, gust, before);
 }
 fn swayed(cluster: u32, data: u32, vertex: u32, place: vec3<u32>, instance: u32, gust: vec2<i32>, before: bool) -> vec3<f32> {
+    if canopy_surface(instance) {
+        // A tile has many roots. Sample the same large-tree wind field at
+        // the world vertex so adjacent tiles agree, including the previous
+        // frame used by the motion pass. No extra per-leaf data is needed.
+        let p = on_grid(data, vec3<f32>(place));
+        let air = gust_at(p.xz, true, before);
+        let crown = vec2<i32>(floor(p.xz / 6.0));
+        let phase = (u32(crown.x) * 23u + u32(crown.y) * 37u) & 63u;
+        let bend = wind_at(phase, air.x, true, before);
+        let way = vec2<f32>(way_at(0u, air.y, before)) / 1023.0;
+        // 8 percent of a 14 m crown at full wind, plus its boughs.
+        let along = (1.12 * f32(bend.x) + 0.52 * f32(bend.y)) / 2047.0;
+        let across = f32(wind_at(phase + 16u, air.x, true, before).y) * (0.26 / 2047.0);
+        return p + vec3<f32>(along * way.x - across * way.y, across, along * way.y + across * way.x);
+    }
     let sway = (headers[cluster].layout_bits >> SWAY_SHIFT) & 31u;
     return on_grid(data, vec3<f32>(vec3<i32>(place) + sway_steps(wind_word(cluster, data, vertex), instance, sway, gust, before)));
 }

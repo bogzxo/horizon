@@ -662,8 +662,8 @@ fn what_waits(state: &[u32], slots: &[[u32; 4]], known: &str) -> String {
 }
 
 /// The wind for whoever reads shadows, as shadow.wgsl has it from `SHADOW_WIND` on.
-fn wind_words(wind: &Wind) -> Vec<u32> {
-    let table = wind.table();
+fn wind_words(wind: &Wind, forest: bool) -> Vec<u32> {
+    let table = wind.table_for(forest);
     let low = |word: i32| i32::from(word as u16 as i16);
     let phases = |of: fn(&[i32; 4]) -> i32| table.phases.iter().map(move |words| of(words) as f32 / 2047.0);
     let stems = phases(|words| i32::from(words[0] as u16 as i16));
@@ -887,7 +887,8 @@ impl Shadow {
             }
             if plants {
                 let at = WIND_AT * 4;
-                ctx.gpu.queue.write_buffer(&ctx.scene.shadow_table, at, bytemuck::cast_slice(&wind_words(&ctx.world.wind)));
+                let forest = ctx.world.views.iter().any(|v| v.settings.vegetation.is_some());
+                ctx.gpu.queue.write_buffer(&ctx.scene.shadow_table, at, bytemuck::cast_slice(&wind_words(&ctx.world.wind, forest)));
             }
             (self.epoch, self.frame, self.shown) = (ctx.world.epoch, Some(ctx.frame), true);
         }

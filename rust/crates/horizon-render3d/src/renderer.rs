@@ -361,7 +361,8 @@ impl Render3D {
         // Shadows go by their texels and not by the error of the view, and what they draw stays in the heap like the rest.
         scene.coarser_shadows = self.pressure.heap;
         let mut error_px: f32 = 0.0;
-        let wind = (world.wind.table(), world.wind.reach());
+        let forest = world.views.iter().any(|v| v.settings.vegetation.is_some());
+        let wind = (world.wind.table_for(forest), world.wind.reach());
         let wind_before = self.wind.replace(wind).unwrap_or(wind);
         let clouds = crate::clouds::table(&world.clouds);
         let weather = crate::weather::table(&self.gpu, scene, world);

@@ -51,7 +51,11 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
     }
     if let Some((place, mesh)) = cell.proxy {
         triangles += mesh.header.source_triangles;
-        instances.push(instance(templates[place.template].0, place));
+        let mut proxy = instance(templates[place.template].0, place);
+        // Positions in this mesh are already in world space. Its vertices
+        // sample the gust map directly, unlike a mesh rooted at one foot.
+        proxy.user |= CANOPY_SURFACE;
+        instances.push(proxy);
         meshes.push(mesh);
     }
     Prepared {
@@ -103,7 +107,8 @@ const BAKED_AO: u32 = 1 << 10;
 const STREAMED_TERRAIN: u32 = 1 << 11;
 // Bits 12 and 13 identify the streamed vegetation level for culling diagnostics.
 const VEGETATION_SHIFT: u32 = 12;
-const KEEP_ON_FADE: u32 = 1 | BAKED_AO | STREAMED_TERRAIN | (3 << VEGETATION_SHIFT);
+const CANOPY_SURFACE: u32 = 1 << 14;
+const KEEP_ON_FADE: u32 = 1 | BAKED_AO | STREAMED_TERRAIN | CANOPY_SURFACE | (3 << VEGETATION_SHIFT);
 
 impl Loaded {
     fn slot(&self, i: usize) -> usize {
@@ -511,7 +516,14 @@ fn instance(template: GpuInstance, place: Placement) -> GpuInstance {
     let t = m.translation;
     let world = [rows.x_axis.extend(t.x), rows.y_axis.extend(t.y), rows.z_axis.extend(t.z)].map(Into::into);
     let user = template.user | if (place.tint >> 24) < 255 && place.tint != 0 { BAKED_AO } else { 0 };
-    GpuInstance { world, prev_world: world, max_scale: largest_scale(&m) * template.max_scale, tint: place.tint, user, ..template }
+    let mut flags = template.flags;
+    if flags & INSTANCE_SWAYS != 0 {
+        // The template may stand kilometres away. Its wind phase and
+        // orientation are those of the actual root after placement.
+        flags &= !((63 << INSTANCE_PHASE_SHIFT) | (63 << INSTANCE_TURN_SHIFT));
+        flags |= phase(t.into()) << INSTANCE_PHASE_SHIFT | turn(&m) << INSTANCE_TURN_SHIFT;
+    }
+    GpuInstance { world, prev_world: world, max_scale: largest_scale(&m) * template.max_scale, tint: place.tint, user, flags, ..template }
 }
 
 impl Extractor3D {
@@ -664,6 +676,19 @@ impl Extractor3D {
 mod tests {
     use super::*;
     use crate::scene3d::streaming::CellSource;
+
+    #[test]
+    fn a_streamed_tree_turns_the_wind_into_its_own_axes() {
+        let mut template = GpuInstance::zeroed();
+        template.flags = INSTANCE_VISIBLE | INSTANCE_SWAYS | INSTANCE_SLOW | (63 << INSTANCE_PHASE_SHIFT) | (63 << INSTANCE_TURN_SHIFT);
+        let mut transform = Affine3::IDENTITY;
+        transform.translation = Vec3::new(-36.25, 20.0, 6.0);
+        transform.matrix3 = glam::Mat3::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let tree = instance(template, Placement { template: 0, transform, tint: u32::MAX });
+        assert_eq!((tree.flags >> INSTANCE_PHASE_SHIFT) & 63, phase([-36.25, 20.0, 6.0]));
+        assert_eq!((tree.flags >> INSTANCE_TURN_SHIFT) & 63, 48);
+        assert_ne!(tree.flags & INSTANCE_SLOW, 0);
+    }
 
     struct Example;
 

@@ -41,7 +41,11 @@ pub trait Sways {
     /// time.
     fn reach(&self) -> f32;
     /// What the shaders read for one moment.
-    fn table(&self) -> GpuWind;
+    fn table(&self) -> GpuWind {
+        self.table_for(false)
+    }
+    /// Streamed trees use slower, coherent crown motion on the same gust map.
+    fn table_for(&self, forest: bool) -> GpuWind;
 }
 
 impl Sways for Wind {
@@ -55,7 +59,7 @@ impl Sways for Wind {
         along.hypot(aside).max(aside) * 1.01
     }
 
-    fn table(&self) -> GpuWind {
+    fn table_for(&self, forest: bool) -> GpuWind {
         // The second one makes the number of a gust 1 where it is as strong as usual. The third is metres a second on average.
         let usual = self.strength() * USUAL * FULL as f32;
         let about = [grain(), if usual > 0.0 { 1.0 / usual } else { 0.0 }, self.speed().length(), 0.0];
@@ -74,6 +78,11 @@ impl Sways for Wind {
                 0.65 * part(slow, 1.0) + 0.35 * part(quick, 3.0)
             };
             let [calm, storm] = &TEMPI[at / PHASES];
+            // PACE converts these to 0.20 and 0.31 Hz for the crown
+            // and 0.27 to 0.49 Hz for branches. Grass keeps its own pace.
+            let tree = forest && at >= PHASES;
+            let stem = if tree { [0.34, 0.52] } else { storm.stem };
+            let bough = if tree { [0.45, 0.63] } else { calm.branch };
             let part = |share: f64| (share * FULL).round() as i32;
             let pair = |low: i32, high: i32| low & 0xffff | high << 16;
             // A plant that is turned by an angle sees the wind turned back by it.
@@ -81,7 +90,7 @@ impl Sways for Wind {
             let [cos, sin] = [seen.cos(), seen.sin()].map(|part| (part * TURN).round() as i32);
             [
                 // It leans with the wind and swings about that.
-                pair(part(0.72 + 0.28 * wave(storm.stem)), part(breeze * wave(calm.branch))),
+                pair(part(0.72 + 0.28 * wave(stem)), part(breeze * wave(bough))),
                 pair(part(wave(storm.branch)), part(breeze * wave(calm.leaf))),
                 part(wave(storm.leaf)) & 0xffff,
                 pair(cos, sin),
@@ -319,6 +328,17 @@ pub mod tests {
         assert_eq!(Wind::default().reach(), 0.0);
         assert!(!moves(&Wind { strength: f32::NAN, direction: Vec2::ZERO, ..Wind::default() }));
         assert!(moves(&Wind { strength: 0.2, time: 3.0, ..Wind::default() }));
+    }
+
+    #[test]
+    fn streamed_crowns_and_grass_share_gusts_but_keep_their_own_pace() {
+        let wind = Wind { strength: 0.6, time: 3.8, ..Wind::default() };
+        let normal = wind.table();
+        let forest = wind.table_for(true);
+        assert_eq!(normal.gusts, forest.gusts);
+        assert_eq!(normal.phases[..PHASES], forest.phases[..PHASES]);
+        assert_ne!(normal.phases[PHASES..], forest.phases[PHASES..]);
+        assert_eq!(forest.phases, wind.table_for(true).phases);
     }
 
     #[test]
