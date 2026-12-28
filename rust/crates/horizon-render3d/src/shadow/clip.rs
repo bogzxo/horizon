@@ -236,6 +236,11 @@ impl SunClip {
         self.quick && self.turn.is_some()
     }
 
+    /// A change of origin invalidates all levels even if the light is steady.
+    pub fn has_plane(&self) -> bool {
+        self.axis.is_some()
+    }
+
     /// Whether none of the levels has anything of the frame before, because they are the first or lie on another plane now.
     pub fn is_anew(&self) -> bool {
         self.anew
@@ -295,6 +300,20 @@ impl SunClip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossing_the_depth_anchor_is_not_a_new_sun() {
+        let mut clip = SunClip::default();
+        let sun = Vec3::new(0.64, -0.615, 0.46);
+        assert!(!clip.has_plane());
+        clip.update(sun, Vec3::X * 480.0, false);
+        assert!(clip.has_plane());
+        clip.update(sun, Vec3::X * 128.0, false);
+        assert!(!clip.is_anew());
+        let old_plane = clip.has_plane();
+        clip.update(sun, Vec3::X * 127.0, false);
+        assert!(old_plane && clip.is_anew());
+    }
 
     fn texel_of(view: &LevelView, point: DVec3) -> [f64; 2] {
         let clip = view.view_proj.as_dmat4() * (point - view.origin).extend(1.0);
