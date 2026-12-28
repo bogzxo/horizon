@@ -44,7 +44,7 @@ pub use trusted::own_shader;
 pub use card::{Card, vulkan_refusals};
 pub use heap::Heap;
 pub use caps3d::{Caps3D, HardwareRaster, SoftwareRaster};
-pub use gpu_layer::{GpuLayer, GpuLayers};
+pub use gpu_layer::{GpuLayer, GpuLayers, OwnLayer};
 mod devicons;
 pub use devicons::{DEVICONS, devicon_char};
 mod device;
