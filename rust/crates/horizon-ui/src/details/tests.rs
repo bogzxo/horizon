@@ -10,6 +10,7 @@ use crate::controls::Tool;
 
 const USUAL: Rect = Rect::new(20.0, 10.0, 990.0, 505.0);
 const NARROW: Rect = Rect::new(20.0, 10.0, 420.0, 300.0);
+const CARD: Rect = Rect::new(20.0, 10.0, 340.0, 300.0);
 
 /// An extension with one setting of each kind, and what a tool of a language has to say.
 fn page() -> Page {
@@ -18,6 +19,7 @@ fn page() -> Page {
     let text = Holds::Text { text: "TODO, FIXME".to_owned(), hint: String::new(), is_code: false, is_wrong: false };
     let size = Holds::Number { value: 3.0, range: [0.0, 9.0], step: 1.0, unit: Unit::NONE, has_slider: false, is_whole: true };
     let few = Holds::Choice { names: ["Left", "Right"].map(str::to_owned).to_vec(), chosen: 0 };
+    let ink = Holds::Color { color: Color::rgb8(0x5A, 0xA9, 0xE6), has_opacity: false, offers: vec![Color::BLACK], title: "Of the theme".to_owned() };
     let many = Holds::Choice { names: (0..6).map(|at| format!("Way {at}")).collect(), chosen: 2 };
     page.blocks = vec![
         Block::words("Every TODO and FIXME of the file in a menu to go to, and in Problems if you want them there."),
@@ -27,6 +29,10 @@ fn page() -> Page {
         Block::Row(PageRow::new("size", "Size", size)),
         Block::Row(PageRow::new("side", "Side", few)),
         Block::Row(PageRow::new("way", "Way", many)),
+        Block::Row(PageRow::new("ink", "Ink", ink)),
+        Block::Row(PageRow::new("sign", "Sign", Holds::Button(Tool::opens("signs", "Person"))).with_below(vec![
+            Block::Tools((0..12).map(|at| Tool::new(format!("sign {at}"), format!("{at}"))).collect()),
+        ])),
         Block::section("Commands"),
         Block::Row(PageRow::new("goto", "Go to TODO...", Holds::Keys("Ctrl+Alt+T".to_owned())).with_tool(Tool::new("change", "Change..."))),
         Block::section("Tools"),
@@ -113,6 +119,8 @@ fn each_control_says_what_somebody_wants_and_changes_nothing_by_itself() {
     assert_eq!(rig.press("install"), [DetailsEvent::Pressed("install".to_owned())]);
     assert_eq!(rig.press("trust"), [DetailsEvent::Pressed("trust".to_owned())]);
     assert_eq!(rig.press("spawn"), [DetailsEvent::Pressed("spawn".to_owned())]);
+    assert_eq!(rig.press("signs"), [DetailsEvent::Pressed("signs".to_owned())]);
+    assert_eq!(rig.press("sign 11"), [DetailsEvent::Pressed("sign 11".to_owned())]);
     // The page is as the program described it until it describes another one.
     assert_eq!(*rig.details.page(), page());
     assert_eq!(rig.press("problems"), [DetailsEvent::Switched("problems".to_owned(), true)]);
@@ -167,6 +175,49 @@ fn few_names_stand_beside_each_other_and_many_are_in_a_list() {
 }
 
 #[test]
+fn a_color_is_picked_in_a_card_beside_its_row() {
+    let ink = |code: &str| {
+        let color = crate::dialogs::color_from_hex(code).expect("a color");
+        DetailsEvent::Colored("ink".to_owned(), color)
+    };
+    let mut rig = Rig::new(USUAL);
+    let field = rig.details.access_node(USUAL).unwrap();
+    assert_eq!(field.find(Role::ComboBox, "Ink").unwrap().value, "#5AA9E6");
+    assert_eq!(rig.press("ink"), []);
+    assert!(rig.details.has_menu());
+    // From the field with the colors to the code, which is typed over.
+    for _ in 0..2 {
+        rig.key(Key::Tab, Modifiers::default());
+    }
+    assert!(rig.details.accepts_text());
+    rig.send(InputEvent::Text("#102030".to_owned()), Modifiers::default(), Vec2::ZERO);
+    let events = rig.details.take_events();
+    assert_eq!(events.last(), Some(&ink("#102030")), "{events:?}");
+    rig.key(Key::Enter, Modifiers::default());
+    assert_eq!(rig.details.take_events(), [DetailsEvent::Picked("ink".to_owned())]);
+    assert!(!rig.details.has_menu());
+
+    // Escape gives it back what it had.
+    rig.press("ink");
+    rig.key(Key::Right, Modifiers::default());
+    assert!(matches!(&rig.details.take_events()[..], [DetailsEvent::Colored(..)]));
+    rig.key(Key::Escape, Modifiers::default());
+    assert_eq!(rig.details.take_events(), [ink("#5AA9E6"), DetailsEvent::Picked("ink".to_owned())]);
+}
+
+#[test]
+fn a_program_takes_the_keyboard_to_a_row() {
+    let mut rig = Rig::new(CARD);
+    rig.details.show(Page { is_small: true, ..page() });
+    assert!(rig.details.go_to("tags") && rig.details.accepts_text());
+    assert!(rig.details.go_to("spawn") && !rig.details.accepts_text());
+    rig.tick();
+    let place = rig.details.place_of(CARD, "spawn").unwrap();
+    assert!(CARD.y <= place.y && place.bottom() <= CARD.bottom(), "it is in view: {place:?}");
+    assert!(!rig.details.go_to("nothing"));
+}
+
+#[test]
 fn tab_goes_through_every_control_and_brings_it_into_view() {
     let mut rig = Rig::new(NARROW);
     rig.details.focus_entered(false);
@@ -216,8 +267,9 @@ fn what_is_typed_stays_while_the_page_is_described_again() {
 
 #[test]
 fn nothing_lies_over_anything_else_in_a_narrow_window_either() {
-    for bounds in [USUAL, NARROW] {
-        let rig = Rig::new(bounds);
+    for (bounds, is_small) in [(USUAL, false), (NARROW, false), (CARD, true)] {
+        let mut rig = Rig::new(bounds);
+        rig.details.show(Page { is_small, ..page() });
         let laid = rig.details.laid(bounds.width);
         for (at, one) in laid.slots.iter().enumerate() {
             assert!(one.x >= 0.0 && one.right() <= bounds.width, "{} is at {one:?}", rig.details.slots[at].key);

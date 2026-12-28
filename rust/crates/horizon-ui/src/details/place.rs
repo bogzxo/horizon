@@ -16,6 +16,8 @@ const NAMES: f32 = 164.0;
 const NAMES_SHARE: f32 = 0.34;
 /// Where the title begins.
 const TOP: f32 = space::GAP * 2.0;
+/// The column of the names in a small card.
+const SMALL_NAMES: f32 = 104.0;
 /// The share of the width that a field at the end of a row has.
 const FIELD_SHARE: f32 = 0.34;
 /// From one line of code to the next.
@@ -74,20 +76,24 @@ struct Layer<'a> {
     y: f32,
     /// Where the lines end.
     right: f32,
+    /// See [`Page::is_small`].
+    is_small: bool,
 }
 
 pub(super) fn lay(page: &Page, slots: &[Slot], code: &Font, width: f32) -> Laid {
+    let side = if page.is_small { space::EDGE } else { space::APART };
     let mut layer = Layer {
         laid: Laid { slots: vec![Rect::ZERO; slots.len()], ..Laid::default() },
         slots,
         code,
-        x: space::APART,
-        y: TOP,
-        right: (width - space::APART).max(space::APART + 1.0),
+        x: side,
+        y: if page.is_small { space::NEAR } else { TOP },
+        right: (width - side).max(side + 1.0),
+        is_small: page.is_small,
     };
     layer.head(page);
     layer.blocks(&page.blocks, page.title.is_empty());
-    layer.laid.high = layer.y + space::APART;
+    layer.laid.high = layer.y + if page.is_small { space::INNER } else { space::APART };
     layer.laid
 }
 
@@ -319,8 +325,8 @@ impl Layer<'_> {
 
     fn row(&mut self, row: &PageRow) {
         let top = self.y;
-        let has_column = matches!(row.holds, Holds::Value { .. });
-        let names = NAMES.min(self.wide() * NAMES_SHARE);
+        let has_column = self.is_small || matches!(row.holds, Holds::Value { .. });
+        let names = if self.is_small { SMALL_NAMES } else { NAMES.min(self.wide() * NAMES_SHARE) };
         // The control and the buttons say how much is left for the words, so they come first. They move to the middle later.
         let first = self.laid.aloud.len();
         let mut end = self.tools_at_end(&row.tools, self.right, top);
@@ -337,8 +343,14 @@ impl Layer<'_> {
                 Holds::Number { .. } => Vec2::new(width::NUMBER, height::BUTTON),
                 _ => self.slots[at].size(f32::INFINITY),
             };
-            placed = Rect::new(end - size.x, top, size.x, size.y);
-            end = placed.x - space::APART;
+            if self.is_small {
+                let from = self.x + names;
+                let room = (end - from).max(1.0);
+                placed = Rect::new(from, top, if self.slots[at].fills() { room } else { size.x.min(room) }, size.y);
+            } else {
+                placed = Rect::new(end - size.x, top, size.x, size.y);
+                end = placed.x - space::APART;
+            }
         } else if let Holds::Keys(keys) = &row.holds
             && !keys.is_empty()
         {
@@ -350,16 +362,20 @@ impl Layer<'_> {
         let words_end = if has_column { self.x + names - space::GAP } else { end };
         let words_wide = (words_end - self.x).max(1.0);
         let line = Font::ui().line_height(text::NAME).ceil();
-        let help = if row.help.is_empty() { Vec::new() } else { wrap_lines(&Font::ui(), &row.help, text::SIDE, words_wide) };
+        // In a small card there is only room for it below what the row holds.
+        let help_wide = if self.is_small { (end - self.x - names).max(1.0) } else { words_wide };
+        let help = if row.help.is_empty() { Vec::new() } else { wrap_lines(&Font::ui(), &row.help, text::SIDE, help_wide) };
         let help_line = Font::ui().line_height(text::SIDE).ceil();
-        let words_high = line + help.len() as f32 * help_line + if help.is_empty() { 0.0 } else { space::HAIR };
+        let help_high = help.len() as f32 * help_line + if help.is_empty() { 0.0 } else { space::HAIR };
+        let words_high = line + if self.is_small { 0.0 } else { help_high };
+        let pad = if self.is_small { space::TIGHT } else { pad };
         let high = (words_high + pad * 2.0).max(height::STRIP).max(placed.height + space::NEAR);
         let middle = top + high * 0.5;
         let y = (middle - words_high * 0.5).round();
         let name = Rect::new(self.x, y, words_wide, line);
         self.word(&row.name, name, (text::NAME, Letters::Usual, None));
         if !help.is_empty() {
-            let at = Vec2::new(self.x, name.bottom() + space::HAIR);
+            let at = if self.is_small { Vec2::new(self.x + names, top + high - space::HAIR) } else { Vec2::new(self.x, name.bottom() + space::HAIR) };
             self.lines(help, at, help_line, (text::SIDE, Letters::Usual, Some(Tone::Neutral)));
         }
         if row.is_changed {
@@ -401,6 +417,13 @@ impl Layer<'_> {
         }
         self.laid.aloud.extend(tools);
         self.y = area.bottom();
+        if self.is_small {
+            self.y += if help_high > 0.0 { help_high + space::TIGHT } else { 0.0 };
+            if !row.below.is_empty() {
+                self.opened(&row.below);
+            }
+            return;
+        }
         self.rule();
         if !row.below.is_empty() {
             let was = self.x;
@@ -411,6 +434,18 @@ impl Layer<'_> {
             self.x = was;
             self.rule();
         }
+    }
+
+    /// What belongs to a row in a small card, on a ground of its own with the columns where they are.
+    fn opened(&mut self, blocks: &[Block]) {
+        let (top, ground) = (self.y, self.laid.items.len());
+        self.laid.items.push(Item::Ground(Rect::ZERO));
+        self.y += space::TIGHT;
+        self.blocks(blocks, true);
+        self.y += space::TIGHT;
+        let area = Rect::new(self.x - space::INNER, top, self.wide() + space::INNER * 2.0, self.y - top);
+        self.laid.items[ground] = Item::Ground(area);
+        self.y += space::TIGHT;
     }
 
     fn card(&mut self, title: &str, tone: Tone, (says, path): (&str, &str), tools: &[Tool]) {

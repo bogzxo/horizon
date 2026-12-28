@@ -4,6 +4,7 @@ use horizon_graphics::Font;
 use glam::Vec2;
 
 use super::{Block, DetailsEvent, Holds, Page, PageRow};
+use crate::dialogs::color_to_hex;
 use crate::controls::{NumericBox, TextBox, Tool, ToolShape, Toolbar};
 use crate::{Action, Cursor, Theme, Widget};
 
@@ -25,6 +26,8 @@ pub(super) enum What {
     Tools,
     /// The names of a row, of which one is chosen.
     Choice { row: String, names: Vec<String>, chosen: usize },
+    /// The color of a row.
+    Color { row: String, holds: Holds },
     Row(String),
 }
 
@@ -39,6 +42,7 @@ pub(super) struct Slot {
 pub(super) enum Said {
     Event(DetailsEvent),
     Opens { row: String, names: Vec<String>, chosen: usize },
+    Picks { row: String, holds: Holds },
 }
 
 impl Slot {
@@ -63,10 +67,26 @@ impl Slot {
         self.widget().measure(&Font::ui(), Vec2::new(wide, crate::look::height::BUTTON))
     }
 
+    /// Whether it is a field that gets wider with its room, and not as wide as what it says.
+    pub fn fills(&self) -> bool {
+        match &self.held {
+            Held::Bar(bar) => bar.tools().first().is_some_and(|tool| tool.shape == ToolShape::Opens),
+            Held::Field(_) | Held::Number(_) => true,
+        }
+    }
+
     pub const fn bar(&self) -> Option<&Toolbar> {
         match &self.held {
             Held::Bar(bar) => Some(bar),
             _ => None,
+        }
+    }
+
+    /// Whether a row or a button with this id has it.
+    pub fn is_for(&self, id: &str) -> bool {
+        match &self.what {
+            What::Tools => self.bar().is_some_and(|bar| bar.tools().iter().any(|tool| tool.id == id)),
+            What::Row(row) | What::Choice { row, .. } | What::Color { row, .. } => row == id,
         }
     }
 
@@ -76,7 +96,7 @@ impl Slot {
                 let at = bar.tools().iter().position(|tool| tool.id == id)?;
                 bar.place_of(area, &Font::ui(), at)
             }
-            (What::Row(row) | What::Choice { row, .. }, _) => (row == id).then_some(area),
+            (What::Row(row) | What::Choice { row, .. } | What::Color { row, .. }, _) => (row == id).then_some(area),
             _ => None,
         }
     }
@@ -108,6 +128,9 @@ impl Slot {
                 Ok(at) => DetailsEvent::Chose(row.clone(), at),
                 Err(_) => return Some(Said::Opens { row: row.clone(), names: names.clone(), chosen: *chosen }),
             },
+            (What::Color { row, holds }, _, Action::Custom(_)) => {
+                return Some(Said::Picks { row: row.clone(), holds: holds.clone() });
+            }
             (What::Row(row), Held::Bar(bar), Action::Custom(_)) => {
                 DetailsEvent::Switched(row.clone(), !bar.tools().first()?.is_chosen)
             }
@@ -215,6 +238,12 @@ impl Gathered<'_> {
                 };
                 self.bar(key, what, tools);
             }
+            Holds::Color { color, has_opacity, .. } => {
+                let said = color_to_hex(if *has_opacity { *color } else { color.with_alpha(1.0) });
+                let what = What::Color { row: row.id.clone(), holds: row.holds.clone() };
+                self.bar(key, what, vec![Tool::opens("opens", said).with_swatch(*color).with_tip(row.name.clone())]);
+            }
+            Holds::Button(tool) => self.bar(key, What::Tools, vec![tool.clone()]),
             Holds::Text { text, hint, is_code, is_wrong } => {
                 let made = || {
                     let mut field = TextBox::new("");

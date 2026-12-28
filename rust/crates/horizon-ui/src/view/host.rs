@@ -279,6 +279,13 @@ impl<M: ViewModel> View<M> {
                     self.go(spot, false);
                 }
             }
+            Ask::Within(name, id) => {
+                let spot = Spot::Own(name);
+                self.reach(spot);
+                if let Some(Hosted::Details(details)) = self.hosted_mut(spot) {
+                    details.go_to(&id);
+                }
+            }
             Ask::Reveal(name) => {
                 if let Some(Hosted::List(list)) = self.hosted_mut(Spot::List(name)) {
                     list.reveal();
@@ -750,6 +757,8 @@ impl<M: ViewModel> View<M> {
         let is_writing = match self.hosted(spot) {
             Some(Hosted::List(list)) => list.is_editing(),
             Some(Hosted::Field(field, _)) => field.has_composition(),
+            // The list or the card with colors over a page has every key.
+            Some(Hosted::Details(details)) => details.has_menu(),
             _ => false,
         };
         if !is_writing {
@@ -1001,6 +1010,9 @@ impl<M: ViewModel> Widget for View<M> {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
+        if let Some((_, details)) = self.open_page() {
+            return details.cursor(bounds, point);
+        }
         if !bounds.contains(point) {
             return None;
         }
@@ -1018,6 +1030,9 @@ impl<M: ViewModel> Widget for View<M> {
     }
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        if let Some((_, details)) = self.open_page() {
+            return details.tooltip_at(bounds, point);
+        }
         let Some((spot, area)) = self.under(bounds, point) else {
             return self.message_at(bounds, point);
         };

@@ -19,6 +19,7 @@ impl Details {
                 Aloud::Slot { at, name, help } => all.children.extend(self.slot_aloud(bounds, *at, laid.slots[*at], name, help)),
             }
         }
+        all.children.extend(self.picking.as_ref().and_then(|picking| picking.access_node()));
         all
     }
 
@@ -38,7 +39,7 @@ impl Details {
         }
         if let [one] = &mut *buttons {
             let now = std::mem::replace(&mut one.name, name.to_owned());
-            if one.role == Role::ComboBox {
+            if matches!(one.role, Role::ComboBox | Role::Button) {
                 one.value = now;
             }
             help.clone_into(&mut one.description);

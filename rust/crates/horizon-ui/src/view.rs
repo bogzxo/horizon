@@ -115,6 +115,7 @@ pub struct Asks(Vec<Ask>);
 #[derive(Debug)]
 enum Ask {
     Keyboard(&'static str),
+    Within(&'static str, String),
     Reveal(&'static str),
     RevealAround(&'static str),
     Top(&'static str),
@@ -127,6 +128,11 @@ impl Asks {
     /// Gives a part the keyboard, a field with all of its text chosen.
     pub fn keyboard(&mut self, part: &'static str) {
         self.0.push(Ask::Keyboard(part));
+    }
+
+    /// Gives it to one control of a page of details, by the id of its row or button.
+    pub fn keyboard_in(&mut self, details: &'static str, id: impl Into<String>) {
+        self.0.push(Ask::Within(details, id.into()));
     }
 
     /// Brings the chosen line of a list into view.

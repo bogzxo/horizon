@@ -320,6 +320,8 @@ pub enum Joins {
 #[derive(Clone, Copy, Debug)]
 pub struct Face<'a> {
     pub icon: Option<Icon>,
+    /// A color in the place of an icon.
+    pub swatch: Option<Color>,
     pub text: &'a str,
     /// The keys that do the same.
     pub keys: &'a str,
@@ -346,6 +348,7 @@ impl<'a> Face<'a> {
     pub const fn text(text: &'a str) -> Self {
         Self {
             icon: None,
+            swatch: None,
             text,
             keys: "",
             opens: false,
@@ -428,6 +431,7 @@ impl<'a> Face<'a> {
             } else {
                 0.0
             },
+            if self.swatch.is_some() { control::SWATCH } else { 0.0 },
             font.measure(self.text, self.px).x,
             self.keys_width(font),
             if self.opens {
@@ -495,6 +499,12 @@ impl<'a> Face<'a> {
                 icon_ink,
             );
             x += side + near;
+        }
+        if let Some(color) = self.swatch {
+            let place = Rect::new(x, (row.center().y - control::SWATCH * 0.5).round(), control::SWATCH, control::SWATCH);
+            canvas.rounded_rect(place, corner::FIELD, color.with_alpha(color.a * ink.a));
+            canvas.stroke_rect(place, corner::FIELD, line::THIN, ink.with_alpha(ink.a * 0.25));
+            x += control::SWATCH + near;
         }
         let arrow = self.sized(icon::ARROW);
         let behind = self.keys_width(font) + if self.opens { arrow + near } else { 0.0 };

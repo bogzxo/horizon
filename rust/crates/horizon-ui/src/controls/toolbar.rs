@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use glam::Vec2;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 
@@ -45,14 +45,16 @@ pub struct Tool {
     pub id: String,
     pub text: String,
     pub icon: Option<Icon>,
+    /// A color before its text, for one that leads to a color.
+    pub swatch: Option<Color>,
     /// The keys that do the same, on the button itself.
     pub keys: String,
     /// What it does, for the tooltip.
     pub tip: String,
-    /// What it looks like as long as it isn't chosen. Most have no ground until the pointer is there.
-    pub variant: Variant,
     /// Why it can't be used now, for the tooltip of one that is off.
     pub why: String,
+    /// What it looks like as long as it isn't chosen. Most have no ground until the pointer is there.
+    pub variant: Variant,
     /// What its icon says with its color, such as the red of one that ends something.
     pub tone: Tone,
     /// Switched on, or the chosen one of several.
@@ -77,12 +79,13 @@ impl Default for Tool {
             id: String::new(),
             text: String::new(),
             icon: None,
+            swatch: None,
             keys: String::new(),
             tip: String::new(),
+            why: String::new(),
             variant: Variant::Ghost,
             tone: Tone::Neutral,
             is_chosen: false,
-            why: String::new(),
             is_off: false,
             begins_group: false,
             opens: false,
@@ -172,6 +175,12 @@ impl Tool {
     }
 
     #[must_use]
+    pub const fn with_swatch(mut self, color: Color) -> Self {
+        self.swatch = Some(color);
+        self
+    }
+
+    #[must_use]
     pub const fn among(mut self, words: &'static [&'static str]) -> Self {
         self.among = words;
         self
@@ -213,15 +222,6 @@ impl Tool {
         self
     }
 
-    /// Leaves its place empty until the pointer comes near.
-    #[must_use]
-    pub const fn shy(mut self) -> Self {
-        self.is_shy = true;
-        self
-    }
-
-    /// Begins a group of buttons, apart from the ones before it.
-    #[must_use]
     /// Off with the reason for it, or on as long as there is none.
     #[must_use]
     pub fn off_because(mut self, why: impl Into<String>) -> Self {
@@ -237,6 +237,15 @@ impl Tool {
         tip::with_why(name, why)
     }
 
+    /// Leaves its place empty until the pointer comes near.
+    #[must_use]
+    pub const fn shy(mut self) -> Self {
+        self.is_shy = true;
+        self
+    }
+
+    /// Begins a group of buttons, apart from the ones before it.
+    #[must_use]
     pub const fn apart(mut self) -> Self {
         self.begins_group = true;
         self
@@ -271,7 +280,7 @@ impl Tool {
 
     pub(crate) fn face(&self) -> Face<'_> {
         let mut face = Face::text(&self.text).with_keys(&self.keys);
-        (face.icon, face.opens) = (self.icon, self.opens);
+        (face.icon, face.swatch, face.opens) = (self.icon, self.swatch, self.opens);
         face
     }
 
