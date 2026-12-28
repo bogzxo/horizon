@@ -110,7 +110,9 @@ fn falloff(instance: u32) -> f32 {
 /// or of one of its clusters.
 fn sway_room(instance: u32, bits: u32) -> f32 {
     if (instances[instance].user & 0x7000u) == 0x7000u && (instances[instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
-        return select(0.0, 2.0, max(view.detail.z, view.detail.w) > 0.0);
+        // Full lean and bough swing projected on either horizontal axis:
+        // hypot(2.1 + 0.34, 0.22) with 1% for the quantised direction.
+        return select(0.0, 2.5, max(view.detail.z, view.detail.w) > 0.0);
     }
     if (instances[instance].flags & INSTANCE_SWAYS) == 0u || (bits & CLUSTER_SWAYS) == 0u { return 0.0; }
     return exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0) * 1.001 * max(view.detail.z, view.detail.w);

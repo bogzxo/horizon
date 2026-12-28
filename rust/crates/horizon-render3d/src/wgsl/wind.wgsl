@@ -40,12 +40,14 @@ fn sway_steps(word: u32, instance: u32, sway: u32, gust: vec2<i32>, before: bool
     let flags = instances[instance].flags;
     let slow = (flags & INSTANCE_SLOW) != 0u;
     let phase = flags >> INSTANCE_PHASE_SHIFT;
-    let stem = i32(word & 127u);
+    var stem = i32(word & 127u);
     let branch = i32((word >> 7u) & 127u);
     var leaf = i32((word >> 14u) & 63u) * 2;
     if slow && (instances[instance].user & 0x3000u) != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
-        // Keep the slow branch swing. Flutter reaches a third of its
-        // previous amplitude only inside the strongest travelling gust.
+        // Transfer the lost flutter to coherent bending. Even at full
+        // strength the stem and leaf weights still sum to at most 253.
+        // A zero stem weight keeps the roots pinned.
+        stem += (stem * 2) / 3;
         leaf = (leaf * gust.x + 3070) / 6141;
     }
     let on_branch = phase + (word >> 20u);
@@ -90,10 +92,13 @@ fn swayed(cluster: u32, data: u32, vertex: u32, place: vec3<u32>, instance: u32,
         let phase = (u32(crown.x) * 23u + u32(crown.y) * 37u) & 63u;
         let bend = wind_at(phase, air.x, true, before);
         let way = vec2<f32>(way_at(0u, air.y, before)) / 1023.0;
-        // 8 percent of a 14 m crown at full wind, plus its boughs.
-        let along = (1.12 * f32(bend.x) + 0.52 * f32(bend.y)) / 2047.0;
-        let across = f32(wind_at(phase + 16u, air.x, true, before).y) * (0.26 / 2047.0);
-        return p + vec3<f32>(along * way.x - across * way.y, across, along * way.y + across * way.x);
+        // Wind bends a crown down as well as along the travelling front.
+        // Keep the independent branch motion smaller than the shared lean.
+        let lean = 2.1 * f32(bend.x) / 2047.0;
+        let along = lean + 0.34 * f32(bend.y) / 2047.0;
+        let across = f32(wind_at(phase + 16u, air.x, true, before).y) * (0.22 / 2047.0);
+        let drop = lean * lean / 28.0;
+        return p + vec3<f32>(along * way.x - across * way.y, across - drop, along * way.y + across * way.x);
     }
     let sway = (headers[cluster].layout_bits >> SWAY_SHIFT) & 31u;
     return on_grid(data, vec3<f32>(vec3<i32>(place) + sway_steps(wind_word(cluster, data, vertex), instance, sway, gust, before)));

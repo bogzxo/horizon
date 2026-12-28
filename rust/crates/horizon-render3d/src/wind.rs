@@ -90,14 +90,27 @@ impl Sways for Wind {
             let [cos, sin] = [seen.cos(), seen.sin()].map(|part| (part * TURN).round() as i32);
             [
                 // It leans with the wind and swings about that.
-                pair(part(0.72 + 0.28 * wave(stem)), part(breeze * wave(bough))),
+                pair(part(if tree { 0.86 + 0.14 * wave(stem) } else { 0.72 + 0.28 * wave(stem) }), part(breeze * wave(bough))),
                 pair(part(wave(storm.branch)), part(breeze * wave(calm.leaf))),
                 part(wave(storm.leaf)) & 0xffff,
                 pair(cos, sin),
             ]
         });
         let gusts = self.gusts();
-        let word = |number: usize| gusts.cell([number % CELLS, number / CELLS]);
+        // Tree drag grows roughly with the square of the local air speed.
+        // Keep the same moving fronts, wind direction and grass samples.
+        // At steady wind there is no contrast to increase between gusts.
+        let peak = (self.strength() * 1023.0).max(1.0);
+        let drag = if self.gusts.is_finite() { self.gusts.clamp(0.0, 1.0) } else { 1.0 } * 0.85;
+        let word = |number: usize| {
+            let word = gusts.cell([number % CELLS, number / CELLS]);
+            if !forest {
+                return word;
+            }
+            let strength = (word >> 22) as f32;
+            let response = strength * (1.0 - drag * (1.0 - strength / peak).max(0.0));
+            (word & 0x003f_ffff) | ((response.round() as u32) << 22)
+        };
         let gusts = std::array::from_fn(|at| std::array::from_fn(|part| word(at * 4 + part)));
         GpuWind { about, phases, gusts }
     }
@@ -193,7 +206,11 @@ pub mod tests {
             .map(|part| part >> 11)
         };
         let phase = flags >> INSTANCE_PHASE_SHIFT;
-        let [stem, branch, leaf] = [word & 127, word >> 7 & 127, (word >> 14 & 63) * 2].map(|weight| weight as i32);
+        let [mut stem, branch, mut leaf] = [word & 127, word >> 7 & 127, (word >> 14 & 63) * 2].map(|weight| weight as i32);
+        if slow && instance.user & 0x3000 != 0 && flags & (INSTANCE_WHOLE | INSTANCE_PART) == 0 {
+            stem += (stem * 2) / 3;
+            leaf = (leaf * gust + 3070) / 6141;
+        }
         let (on_branch, on_leaf) = (phase + (word >> 20), phase + (word >> 26));
         let across = (branch * at(on_branch + 16)[1] + leaf * at(on_leaf + 16)[2]) / 2;
         let along = stem * at(phase)[0] + branch * at(on_branch)[1] + leaf * at(on_leaf)[2];
@@ -335,10 +352,51 @@ pub mod tests {
         let wind = Wind { strength: 0.6, time: 3.8, ..Wind::default() };
         let normal = wind.table();
         let forest = wind.table_for(true);
-        assert_eq!(normal.gusts, forest.gusts);
+        let mut largest_drop = 0;
+        for (original, crown) in normal.gusts.iter().flatten().zip(forest.gusts.iter().flatten()) {
+            assert_eq!(original & 0x003f_ffff, crown & 0x003f_ffff);
+            assert!(crown <= original);
+            largest_drop = largest_drop.max((original >> 22) - (crown >> 22));
+        }
+        assert!(largest_drop > 100);
+        let steady = Wind { gusts: 0.0, ..wind };
+        assert_eq!(steady.table().gusts, steady.table_for(true).gusts);
         assert_eq!(normal.phases[..PHASES], forest.phases[..PHASES]);
         assert_ne!(normal.phases[PHASES..], forest.phases[PHASES..]);
         assert_eq!(forest.phases, wind.table_for(true).phases);
+    }
+
+    #[test]
+    fn gusts_move_the_stand_without_moving_the_roots_or_exceeding_the_bounds() {
+        let flags = swaying(10, 0) | INSTANCE_SLOW;
+        let mut plant = standing([0., 0.], flags);
+        let mut top = 0.0_f32;
+        let mut travel = [0.0_f32; 2];
+        let mut last = [[0.0_f32; 32]; 2];
+        for tick in 0..=24 {
+            let wind = Wind::new(0.6, 75., tick as f64 * 0.5);
+            let table = wind.table_for(true);
+            for i in 0..32 {
+                plant.world[2][3] = (i as f32 - 16.) * 3.;
+                for (j, user) in [0, 2 << 12].into_iter().enumerate() {
+                    plant.user = user;
+                    let shift = |word| steps(word, &plant, 12, &table).map(|x| x as f32 / 4096.);
+                    assert_eq!(shift(0), [0.; 3]);
+                    assert!(shift(0x000f_ffff).into_iter().all(|v| v.abs() <= wind.reach()));
+                    let z = shift(127)[2];
+                    top = top.max(z);
+                    if tick > 0 {
+                        travel[j] += (z - last[j][i]).abs();
+                    }
+                    last[j][i] = z;
+                }
+            }
+        }
+        assert!(top > 0.7 && travel[1] > 1.5 * travel[0], "peak {top}, half-second travel {travel:?}");
+        let shader = include_str!("wgsl/wind.wgsl");
+        assert!(shader.contains("stem += (stem * 2) / 3;"));
+        assert!(shader.contains("leaf = (leaf * gust.x + 3070) / 6141;"));
+        assert!((2.1_f32 + 0.34).hypot(0.22) * 1.01 < 2.5);
     }
 
     #[test]
