@@ -11,7 +11,7 @@ use crate::shaders::{COMMON, DETAIL, GEOMETRY, GUSTS, RASTER, RESOLVE, TYPES, WI
 
 const V: ShaderStages = ShaderStages::VERTEX;
 
-const VIEW: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, V), uniform_offset::<GpuRasterParams>(1, V)];
+const VIEW: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, ShaderStages::VERTEX_FRAGMENT), uniform_offset::<GpuRasterParams>(1, V)];
 const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, DETAIL, RASTER, RESOLVE];
 
 /// By bin.

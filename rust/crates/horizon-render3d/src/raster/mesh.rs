@@ -12,7 +12,10 @@ use crate::shaders::{COMMON, DETAIL, ENABLE_MESH_SHADER, GEOMETRY, GUSTS, MESH, 
 const T: ShaderStages = ShaderStages::TASK;
 const M: ShaderStages = ShaderStages::MESH;
 
-const VIEW: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, M), uniform_offset::<GpuRasterParams>(1, T.union(M))];
+const VIEW: &[BindGroupLayoutEntry] = &[
+    uniform::<GpuView>(0, M.union(ShaderStages::FRAGMENT)),
+    uniform_offset::<GpuRasterParams>(1, T.union(M)),
+];
 const SHADER: &[&str] = &[ENABLE_MESH_SHADER, COMMON, TYPES, GEOMETRY, GUSTS, WIND, DETAIL, RASTER, RESOLVE, MESH];
 
 /// By bin.
