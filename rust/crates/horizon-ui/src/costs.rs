@@ -217,7 +217,7 @@ mod tests {
     impl Widget for Two {
         fn paint(&self, ctx: &mut Paint<'_>) {
             for x in [0., 5.] {
-                ctx.canvas.fill_rect(Rect::new(x, 0., 4., 4.), Color::WHITE);
+                ctx.canvas.fill_rect(Rect::new(ctx.bounds.x + x, ctx.bounds.y, 4., 4.), Color::WHITE);
             }
         }
         fn measure(&self, _: &horizon_graphics::Font, _: Vec2) -> Vec2 {
