@@ -307,8 +307,9 @@ fn the_plate_covers_no_text_that_nobody_points_at() {
     assert_eq!(plate_of(&widget, ctx.bounds), None);
     let (widget, ctx) = pane_with(&[("make", &format!("{long}\r\n{long}\r\n"), Some(1))]);
     let area = widget.with_blocks(ctx.bounds, |layout| layout.plate.as_ref().map(|plate| plate.area)).expect("beside the command");
-    let row = widget.origin(ctx.bounds).y + widget.cell_size().y * 0.5;
-    assert!((area.center().y - row).abs() < area.height * 0.5, "{area:?} is on the command's row at {row}");
+    let (row, high) = (widget.origin(ctx.bounds).y, widget.cell_size().y);
+    // The rows above and below go on under it, so it stays inside of its own.
+    assert!(area.y >= row && area.bottom() <= row + high, "{area:?} is on the command's row at {row}, {high} high");
 }
 
 /* Folded blocks against the view: bounds, pointer, copy, eviction, resize, pictures */

@@ -30,6 +30,8 @@ const LIT: f32 = 0.025;
 /// How high a button of the plate is, and the room around it.
 const PLATE_BUTTON: f32 = 26.0;
 const PLATE_ROOM: f32 = 3.0;
+/// The room around a button while the plate is as high as the row of the command.
+const PLATE_ROOM_ON_ROW: f32 = 1.0;
 /// A command says that it runs once it has for this long, so a short one doesn't flash up words.
 const RUNS_AFTER: Duration = Duration::from_secs(2);
 
@@ -391,8 +393,9 @@ impl TerminalWidget {
         layout
     }
 
-    /// Where the plate of a block is: below the end of its command if nothing is written there, else on the command. It
-    /// covers no text by itself, only while somebody points at the block.
+    /// Where the plate of a block is: below the end of its command if nothing is written there, else on the command, and
+    /// then no higher than its row, so that the rows beside it can be read. It covers no text by itself, only while somebody
+    /// points at the block.
     fn lay_out_plate(&self, block: &CommandBlock, is_pointed: bool, right: f32, bounds: Rect, layout: &Layout) -> Option<Plate> {
         let (cell, origin, ui) = (self.cell_size(), self.origin(bounds), Font::ui());
         let actions = self.buttons_of(block);
@@ -414,22 +417,22 @@ impl TerminalWidget {
         };
         let below = origin.y + (begins + 1) as f32 * cell.y + line::MARK;
         let covers = begins + 1 + (high / cell.y).ceil() as i64;
-        let on_the_command = origin.y + begins as f32 * cell.y + (cell.y - high) * 0.5;
-        let has_room = |y: f32| y + high <= bounds.bottom();
-        let y = if has_room(below) && (is_free(begins + 1, covers) || layout.head.is_some() && is_pointed) {
-            below
-        } else if is_free(begins, begins) || is_pointed {
-            on_the_command.clamp(bounds.y, (bounds.bottom() - high).max(bounds.y))
-        } else {
-            return None;
-        };
+        let on_the_command = origin.y + begins as f32 * cell.y;
+        let (y, high, room) =
+            if below + high <= bounds.bottom() && (is_free(begins + 1, covers) || layout.head.is_some() && is_pointed) {
+                (below, high, PLATE_ROOM)
+            } else if is_free(begins, begins) || is_pointed {
+                (on_the_command, cell.y.min(high), PLATE_ROOM_ON_ROW)
+            } else {
+                return None;
+            };
 
         let area = Rect::new(x, y, wide, high);
         let mut at = x + PLATE_ROOM;
         let buttons = actions
             .into_iter()
             .map(|action| {
-                let button = Rect::new(at, y + PLATE_ROOM, width_of(&action), PLATE_BUTTON);
+                let button = Rect::new(at, y + room, width_of(&action), high - room * 2.0);
                 at = button.right();
                 (button, action)
             })
