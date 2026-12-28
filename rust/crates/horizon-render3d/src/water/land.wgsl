@@ -1,5 +1,6 @@
 // land.wgsl: terrain reflected by water outside the depth image, and shelter from the wind.
 // The nearest sun grid has two extra planes, the unswept surface and the canopy above it.
+const TRIAL_AEROSOL = 1.0;
 const TRIAL_WATER_LAND = 1.0;
 const TRIAL_WATER_WIND = 1.0;
 const TRIAL_WATER_DEPTH = 1.0;
@@ -76,7 +77,13 @@ fn reflected_land(p: vec3<f32>, way: vec3<f32>, sky: vec3<f32>, spread: f32) -> 
     let lit = max(0.0, dot(n, sun)) * swept_sun(base, delta, bank.top, 0u) * sun_past_clouds(hit, sun);
     let diffuse = sky_irradiance(sky_light, n) * environment.gi_intensity + environment.ambient * PI;
     let land = albedo * (sky_light.sun * lit + diffuse) * ((1.0 - 0.35 * trees.a) / PI);
-    return mix(sky, land, best * exp(-far * 0.00024));
+    // Approximate the short path in the valley with the same mean RGB
+    // extinction per kilometre as atmosphere.wgsl. The water pass already
+    // adds the local fog between the eye and the water, once.
+    let km = max(0.0, (view.camera_pos.y + p.y + bank.top) * 0.0005);
+    let loss = 0.017487 * exp(-km / 8.0) + 0.055933 * TRIAL_AEROSOL * exp(-km / 1.2);
+    let through = exp(-loss * 0.001 * (length(p) + far)) * (1.0 - fog_between(p, hit));
+    return mix(sky, land, best * through);
 }
 
 // The short waves travel with the wind above the lake. A bank or trees
