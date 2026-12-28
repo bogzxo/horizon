@@ -18,6 +18,11 @@ pub struct Land {
     phase: f32,
 }
 
+// Distance up the side of a fold, from zero in the valley to one at the crest.
+fn flank(turns: f32) -> f32 {
+    1.0 - 2.0 * (turns - turns.floor() - 0.5).abs()
+}
+
 fn smooth(low: f32, high: f32, x: f32) -> f32 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -47,14 +52,28 @@ impl Land {
             590.0 * (noise(p, 1170.0, s ^ 91) - 0.5),
             1140.0 * (noise(p, 1370.0, s ^ 79) - 0.5) + 202.0 * (noise(q, 384.0, s ^ 65) - 0.5),
         );
-        let band = fold.y / 1792.0 + self.phase;
-        let r = 1.0 - 2.0 * (band - band.floor() - 0.5).abs();
-        let uplift = 58.0 + 315.0 * noise(fold, 1420.0, s ^ 37);
+        let r = flank(fold.y / 1792.0 + self.phase);
+        let uplift = 121.0 + 292.0 * noise(fold, 1420.0, s ^ 37);
         let base = 255.0 * (noise(p, 2660.0, s ^ 123) - 0.5);
-        let foothills = 83.0 * (noise(fold, 482.0, s ^ 373) - 0.5);
-        let elevation = base + foothills + uplift * r * r * (3.0 - 2.0 * r) - 76.0;
-        // Analytic cross-strike slope keeps the population pass to one sample per site.
-        let grade = uplift * 6.0 * r * (1.0 - r) / 896.0;
+        let shoulder = noise(fold, 482.0, s ^ 373);
+        // Shorter spurs cross the main range at an angle. A saddle in
+        // one range can reveal the crest of the other behind it.
+        let across = 0.86 * fold.x - 0.51 * fold.y + 310.0 * (shoulder - 0.5);
+        let spur = flank(across / 1064.0 - 1.73 * self.phase);
+        let rise = (37.0 + 129.0 * shoulder) * smooth(0.03, 0.58, r);
+        let foothills = 69.0 * (shoulder - 0.5) + rise * (smooth(0.0, 1.0, spur) - 0.34);
+        // Expose a hard bed on parts of the flank. Its upper lip wanders
+        // across the contour and ends where the bed thins out.
+        let bed = noise(q, 276.0, s ^ 211);
+        let lip = 0.43 + 0.25 * shoulder + 0.10 * (bed - 0.5);
+        let thickness = 0.20 * uplift * smooth(0.35, 0.81, bed);
+        let cliff = smooth(lip - 0.042, lip + 0.042, r);
+        let wall = (uplift - thickness) * smooth(0.0, 1.0, r) + thickness * cliff;
+        let elevation = base + foothills + wall - 93.0;
+        // The population pass only needs a broad measure of exposure.
+        // Collision, rock and tree limits use the actual carved slope.
+        let grade = (uplift - thickness) * 6.0 * r * (1.0 - r) / 896.0
+            + rise * 3.0 * spur * (1.0 - spur) / 532.0;
         let rain = noise(p, 356.0, s ^ 53);
         let wetness = (0.65 - 0.48 * r + 0.56 * (rain - 0.5)).clamp(0.0, 1.0);
         Hillside { p, seed: s, rain, elevation, grade, wetness, fold }
@@ -89,7 +108,7 @@ impl Hillside {
         let bent = drainage + Vec2::X * (65.0 * (noise(p, 146.0, self.seed ^ 407) - 0.5));
         let channel = (noise(bent, 166.0, self.seed ^ 89) - 0.5).abs();
         let incised = 1.0 - smooth(0.0, 0.27, channel);
-        self.elevation - 29.0 * self.grade * incised
+        self.elevation - 37.0 * self.grade * incised
             + 10.0 * (noise(self.fold, 104.0, self.seed ^ 61) - 0.5)
             + 2.1 * (noise(p, 34.0, self.seed ^ 73) - 0.5)
     }
@@ -97,14 +116,24 @@ impl Hillside {
     pub(super) fn density(&self) -> f32 {
         let p = self.p;
         let s = self.seed;
-        let opening = noise(self.fold * Vec2::new(0.7, 1.3), 215.0, s) * 0.53
-            + noise(p, 85.0, s ^ 72) * 0.26
-            + noise(self.fold, 31.0, s ^ 74) * 0.14
-            + noise(p, 12.0, s ^ 75) * 0.07;
-        let shelter = 0.15 * (self.wetness - 0.4) + 0.09 * smooth(0.12, 0.34, self.grade) - 0.11 * smooth(195.0, 335.0, self.elevation);
-        // Leave occasional isolated trees in meadows. The continuous transition
-        // provides a band of intermediate densities for shrubs along the edge.
-        0.004 + 0.996 * smooth(0.36, 0.57, opening + shelter)
+        // A clearing follows the long axis of the hill. Break its rim
+        // into fingers of trees and gaps a few crowns wide.
+        let hillside = noise(self.fold * Vec2::new(0.78, 1.23), 201.0, s);
+        let stand = noise(p, 84.0, s ^ 72);
+        let grove = noise(self.fold, 29.0, s ^ 74);
+        let fringe = noise(p, 11.0, s ^ 75);
+        let shelter = 0.15 * (self.wetness - 0.4) + 0.055 * smooth(0.14, 0.36, self.grade)
+            - 0.12 * smooth(250.0, 435.0, self.elevation);
+        let border = 0.57 * hillside + 0.26 * stand + 0.17 * grove + shelter;
+        let rim = border + 0.10 * (fringe - 0.5);
+        let wood = smooth(0.43, 0.546, rim);
+        let hollow = smooth(0.74, 0.93, 1.0 - grove + 0.16 * (0.5 - fringe));
+        let island = smooth(0.80, 0.97, grove + 0.15 * (fringe - 0.5)) * smooth(0.29, 0.46, border);
+        let density = (wood * (1.0 - hollow)).max(island);
+        // A thin fringe leaves room for isolated trees without scattering
+        // the same number through the centre of every meadow.
+        let lone = 0.024 * smooth(0.27, 0.44, rim) * smooth(0.35, 0.8, fringe);
+        density + (1.0 - density) * lone
     }
 
     pub(super) fn biome(&self) -> f32 {
@@ -122,12 +151,37 @@ mod relief_tests {
     use super::*;
 
     #[test]
+    fn small_gaps_and_wide_meadows_break_up_the_same_wood() {
+        let land = Land::new(112, 4831);
+        let mut gaps = 0;
+        let mut meadows = 0;
+        for z in -12..12 {
+            let mut width = None;
+            for x in -384..384 {
+                let p = Vec2::new(8.0 * x as f32, 131.0 * z as f32);
+                if land.density(p) < 0.18 {
+                    if let Some(metres) = &mut width {
+                        *metres += 8;
+                    }
+                } else {
+                    // Exclude openings clipped by either end of the transect.
+                    gaps += usize::from(matches!(width, Some(16..=48)));
+                    meadows += usize::from(matches!(width, Some(120..)));
+                    width = Some(0);
+                }
+            }
+        }
+        assert!(gaps > 10 && meadows > 10, "{gaps} gaps, {meadows} meadows");
+    }
+
+    #[test]
     fn drainage_and_cells_share_the_same_heights() {
         for seed in [0, 73, 4831, u32::MAX] {
             let small = Land::new(112, seed);
             let large = Land::new(352, seed);
             let mut min = f32::INFINITY;
             let mut max = f32::NEG_INFINITY;
+            let mut scarps = 0;
             let mut meadow = 0;
             let mut forest = 0;
             for x in -32..32 {
@@ -137,7 +191,9 @@ mod relief_tests {
                     assert_eq!(y.to_bits(), large.height(p).to_bits());
                     min = min.min(y);
                     max = max.max(y);
-                    assert!(small.slope(p).is_finite());
+                    let slope = small.slope(p);
+                    assert!(slope.is_finite());
+                    scarps += usize::from(slope.length() > 0.85);
                     let d = small.density(p);
                     assert!((0.0..=1.0).contains(&d));
                     assert!((0.0..=1.0).contains(&small.biome(p)));
@@ -145,7 +201,8 @@ mod relief_tests {
                     forest += usize::from(d > 0.85);
                 }
             }
-            assert!(max - min > 200.0 && meadow > 120 && forest > 600);
+            assert!(max - min > 300.0 && meadow > 120 && forest > 600);
+            assert!(scarps > 5 && scarps < 1024, "seed {seed}, {scarps} steep samples");
         }
     }
 }
