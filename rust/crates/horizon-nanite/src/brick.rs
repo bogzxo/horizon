@@ -48,6 +48,8 @@ use crate::payload::{
 };
 use crate::{CookError, CookOptions, Jobs, NaniteMesh, ROOT_ERROR};
 
+mod refine;
+
 /// Bricks of a cluster. Each takes 4 of its 64 vertices.
 pub const BRICKS: usize = 16;
 /// Clusters that share a leaf of the hierarchy.
@@ -198,6 +200,7 @@ impl Full {
 
 struct Level {
     cell: f32,
+    origin: Vec3,
     bricks: Vec<Brick>,
 }
 
@@ -803,7 +806,10 @@ pub fn far(
         return Ok(cooked);
     }
     let source = Arc::new(Source::of(mesh.clone(), covers, solid, options.mixed_bricks, workers)?);
-    let levels = levels(&source, &cooked, &sizes, options.last_bricks, workers)?;
+    let mut levels = levels(&source, &cooked, &sizes, options.last_bricks, workers)?;
+    if options.bricks != Default::default() {
+        refine::apply(&source, &cooked, &mut levels, options.bricks, workers)?;
+    }
     let Some(finest) = levels.last().map(|l| l.cell) else {
         return Ok(cooked);
     };
@@ -915,7 +921,7 @@ fn levels(
             levels.clear();
             wanted = 0;
         }
-        levels.push(Level { cell, bricks });
+        levels.push(Level { cell, origin: lo, bricks });
         if count as f32 <= size.cut as f32 * WORTH {
             wanted = levels.len();
         }
@@ -1153,19 +1159,25 @@ fn gather(source: &Source, slab: &Slab, origin: Vec3, cell: f32) -> FxHashMap<IV
     found
 }
 
-/// The cells the surface goes through. Where it covers only part of a cell, the cell is drawn that much smaller, so that a crown
-/// is neither thinner nor thicker than its leaves and a twig stays one line.
-///
-/// A trunk or a branch is different: it has to be as thick as it is, without holes and with a straight outline. So the cells
-/// are full whose middle is inside. A branch may be too thin to have any of those, and is treated like leaves then.
-fn voxelise(source: &Arc<Source>, origin: Vec3, cell: f32, workers: Workers) -> Result<Vec<Brick>, CookError> {
+fn gather_all(
+    source: &Arc<Source>, origin: Vec3, cell: f32, workers: Workers,
+) -> Result<FxHashMap<IVec3, Building>, CookError> {
     let slabs = source.slabs(origin, cell, if workers.is_some() { SLABS } else { 1 });
     let own = source.clone();
     let made = spread(workers, slabs.len(), move |slab| gather(&own, &slabs[slab], origin, cell))?;
     let mut made = made.into_iter();
     let mut found = made.next().unwrap_or_default();
     made.for_each(|more| found.extend(more));
-    let found = Arc::new(found);
+    Ok(found)
+}
+
+/// The cells the surface goes through. Where it covers only part of a cell, the cell is drawn that much smaller, so that a crown
+/// is neither thinner nor thicker than its leaves and a twig stays one line.
+///
+/// A trunk or a branch is different: it has to be as thick as it is, without holes and with a straight outline. So the cells
+/// are full whose middle is inside. A branch may be too thin to have any of those, and is treated like leaves then.
+fn voxelise(source: &Arc<Source>, origin: Vec3, cell: f32, workers: Workers) -> Result<Vec<Brick>, CookError> {
+    let found = Arc::new(gather_all(source, origin, cell, workers)?);
     let mut places: Vec<IVec3> = found.keys().copied().collect();
     places.sort_by_key(|at| morton(at.as_dvec3()));
     let places = Arc::new(places);
@@ -1206,6 +1218,10 @@ fn voxelise(source: &Arc<Source>, origin: Vec3, cell: f32, workers: Workers) -> 
         thickness = (thickness * share.powf(-1.4)).clamp(0.1, 1.5);
         before = Some((wrong, std::mem::replace(&mut chosen, choose(thickness))));
     }
+    Ok(shade_cells(source, &found, &places, chosen))
+}
+
+fn shade_cells(source: &Source, found: &FxHashMap<IVec3, Building>, places: &[IVec3], chosen: Vec<Full>) -> Vec<Brick> {
     let mut owed_slots = [0.0f32; 256];
     let mut bricks = Vec::with_capacity(places.len());
     for (at, full) in places.iter().zip(chosen) {
@@ -1250,7 +1266,7 @@ fn voxelise(source: &Arc<Source>, origin: Vec3, cell: f32, workers: Workers) -> 
         }
         bricks.push(Brick { at: *at, full, sum: brick.sum, slot, looks, look_slots, density });
     }
-    Ok(bricks)
+    bricks
 }
 
 /// The place of a cell of a brick in the lattice.
@@ -1358,7 +1374,8 @@ struct Made {
 }
 
 /// `winds` has a wind word for each brick, or nothing for what doesn't sway.
-fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], winds: &[u32], colors: bool) -> Made {
+fn make(cooked: &NaniteMesh, level: &Level, bricks: &[Brick], winds: &[u32], colors: bool) -> Made {
+    let cell = level.cell;
     let header = &cooked.header;
     let sway = if winds.is_empty() { 0 } else { header.flags & (CLUSTER_SWAYS | 31 << SWAY_SHIFT | 31 << ROOM_SHIFT) };
     let layout = vertex_layout(colors, sway != 0) | sway;
@@ -1387,7 +1404,7 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], winds: &[u32], colors:
     let mut words = vec![];
     let last: Vec<u32> = winds.iter().flat_map(|word| [*word; LOOKS]).collect();
     write_cluster(header.grid_origin, step, &vertices, &triangles, layout, &last, &mut words);
-    words.extend(lo.extend(cell).to_array().map(f32::to_bits));
+    words.extend(level.origin.extend(cell).to_array().map(f32::to_bits));
     for brick in bricks {
         let at = brick.at.as_uvec3();
         let place = at.x | at.y << 11 | at.z << 22;
@@ -1401,7 +1418,7 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], winds: &[u32], colors:
 
     // The cells of the border reach out of the mesh by less than a pixel, which no test has to know.
     let boxes = bricks.iter().map(|brick| {
-        let from = lo + brick.at.as_vec3() * 4.0 * cell;
+        let from = level.origin + brick.at.as_vec3() * 4.0 * cell;
         (from.clamp(lo, hi).as_dvec3(), (from + 4.0 * cell).clamp(lo, hi).as_dvec3())
     });
     let (cull_center, half_extent) = enclose_boxes(boxes);
@@ -1478,11 +1495,11 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
         let start = clusters.len();
         let parent_error = if number == 0 { ROOT_ERROR } else { levels[number - 1].cell };
         let fades = if number + 1 < levels.len() { CLUSTER_FADES } else { CLUSTER_NEAR_FADES };
-        let words = winds.as_ref().map_or(vec![], |winds| winds.words(level, cooked.header.bounds_min.into()));
+        let words = winds.as_ref().map_or(vec![], |winds| winds.words(level, level.origin));
         for (set, bricks) in level.bricks.chunks(BRICKS * SET).enumerate() {
             let own = |at: usize| words.chunks(BRICKS).nth(set * SET + at).unwrap_or_default();
             let made: Vec<Made> =
-                bricks.chunks(BRICKS).enumerate().map(|(at, b)| make(&cooked, level.cell, b, own(at), colors)).collect();
+                bricks.chunks(BRICKS).enumerate().map(|(at, b)| make(&cooked, level, b, own(at), colors)).collect();
             let size: usize = made.iter().map(|m| m.words.len()).sum();
             if used[used.len() - 1] + size > PAGE_WORDS as usize {
                 page_data.resize(used.len() * PAGE_WORDS as usize, 0);
@@ -1705,6 +1722,34 @@ mod tests {
                 assert!(bricks == voxelise(&alone, origin, cell), "along axis {axis} at {cell} m");
             }
         }
+    }
+
+    #[test]
+    fn extra_brick_sizes_keep_the_original_cut_and_round_trip() {
+        let mesh = Arc::new(bush(4_000));
+        let plain = cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap();
+        let build = |bricks| {
+            let options = CookOptions { bricks, ..Default::default() };
+            far(&mesh, plain.clone(), Arc::new(|_, _| true), &options, &SerialJobs).unwrap()
+        };
+        let sizes = |mesh: &NaniteMesh| {
+            let mut cells: Vec<_> = mesh.clusters.iter().filter(|c| c.layout_bits & CLUSTER_BRICKS != 0)
+                .map(|c| c.self_error).collect();
+            cells.sort_by(f32::total_cmp);
+            cells.dedup();
+            cells
+        };
+        let original = sizes(&build(Default::default()));
+        assert!(original.len() >= 2);
+        let fine_mm = (original[0] * 600.0) as u16;
+        let refined = build(crate::BrickOptions { gaps: 1, fine_mm, offsets: true });
+        let mut expected = original.clone();
+        expected.insert(1, (original[0] * original[1]).sqrt());
+        expected.insert(0, f32::from(fine_mm) * 0.001);
+        assert_eq!(sizes(&refined), expected);
+        let mut file = vec![];
+        refined.write(&mut file).unwrap();
+        assert_eq!(NaniteMesh::read(&file).unwrap().clusters, refined.clusters);
     }
 
     #[test]

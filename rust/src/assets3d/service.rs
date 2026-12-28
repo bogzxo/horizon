@@ -27,7 +27,7 @@ use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::rig3d::RigFile;
-use crate::render3d::nanite::{CollisionMesh, CookOptions, Jobs};
+use crate::render3d::nanite::{BrickOptions, CollisionMesh, CookOptions, Jobs};
 use crate::render3d::trial::KEEP_SCENE;
 use crate::scene::World;
 use crate::terrain::Heights;
@@ -234,7 +234,8 @@ impl CookService {
     /// A `.hmesh` file is used as it is, whatever the options say.
     pub fn request(&mut self, source: MeshSource, options: CookOptions) -> CookTicket {
         self.tickets += 1;
-        self.start(self.tickets, source, as_tried(options), Keep::Final);
+        let options = as_tried(&source, options);
+        self.start(self.tickets, source, options, Keep::Final);
         CookTicket(self.tickets)
     }
 
@@ -257,7 +258,7 @@ impl CookService {
         let Some(key) = self.meshes.tickets.get(&ticket.0).map(|holder| &holder.key) else { return false };
         // Ground under a brush is another one in the next frame, and its coarser levels take five times as long as the finest.
         let finest_only = keep == Keep::Passing && matches!(source, MeshSource::Terrain(_));
-        let options = as_tried(CookOptions { finest_only, ..options });
+        let options = as_tried(&source, CookOptions { finest_only, ..options });
         // What is kept already is as good as a passing step.
         if *key == request_key(&source, &options, Keep::Final) || *key == request_key(&source, &options, keep) {
             return true;
@@ -617,8 +618,42 @@ impl CookService {
     }
 }
 
+/// HORIZON_BRICK_MODELS lists project paths and the gaps and millimetres to try on each.
+/// For example, "models/oak.gltf=1/36;models/stand.gltf=6/0". Every part uses its file's entry.
+fn brick_choices(list: &str, file: &str) -> Option<(u8, u16)> {
+    list.split(';').find_map(|entry| {
+        let (path, sizes) = entry.trim().split_once('=')?;
+        if path != file {
+            return None;
+        }
+        let (gaps, mm) = sizes.split_once('/')?;
+        Some((gaps.parse().ok()?, mm.parse().ok()?))
+    })
+}
+
+/// Freeze the choices on the request so the cache and the worker use the same ones.
+fn tried_bricks(source: &MeshSource, mut bricks: BrickOptions) -> BrickOptions {
+    use crate::render3d::trial::{BRICK_FINE, BRICK_OFFSETS, BRICK_STEPS};
+    static MODELS: OnceLock<String> = OnceLock::new();
+    let MeshSource::File(path) = source else { return bricks };
+    if !BRICK_FINE.on() && !BRICK_OFFSETS.on() && !BRICK_STEPS.on() {
+        return bricks;
+    }
+    let list = MODELS.get_or_init(|| std::env::var("HORIZON_BRICK_MODELS").unwrap_or_default());
+    if let Some((gaps, mm)) = brick_choices(list, path.split().0) {
+        if BRICK_STEPS.on() {
+            bricks.gaps |= gaps;
+        }
+        if BRICK_FINE.on() && mm != 0 {
+            bricks.fine_mm = mm;
+        }
+        bricks.offsets |= BRICK_OFFSETS.on();
+    }
+    bricks
+}
+
 /// The options with what a trial changes in them.
-fn as_tried(options: CookOptions) -> CookOptions {
+fn as_tried(source: &MeshSource, options: CookOptions) -> CookOptions {
     use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, LAST_TRIANGLES, MIXED_BRICKS, PACKED_MESHES};
     crate::render3d::trial::begin();
     let mixed_bricks = options.mixed_bricks || MIXED_BRICKS.on();
@@ -627,6 +662,7 @@ fn as_tried(options: CookOptions) -> CookOptions {
     let last_triangles = options.last_triangles || LAST_TRIANGLES.on();
     CookOptions {
         packed: options.packed || PACKED_MESHES.on(),
+        bricks: tried_bricks(source, options.bricks),
         mixed_bricks,
         cut_leaves,
         last_bricks,
@@ -637,8 +673,8 @@ fn as_tried(options: CookOptions) -> CookOptions {
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks, last_triangles, finest_only } = options;
-    let tried = (packed, mixed_bricks, cut_leaves, last_bricks, last_triangles, finest_only);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only } = options;
+    let tried = (packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only);
     let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, tried);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
@@ -1266,6 +1302,24 @@ impl Jobs for Lanes {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brick_sizes_belong_to_the_requested_file_and_cache_entry() {
+        let list = "other/tree.gltf=6/0;models/tree.gltf=1/36";
+        let file = AssetPath::new("models/tree.gltf#Oak");
+        assert_eq!(brick_choices(list, file.split().0), Some((1, 36)));
+        assert_eq!(brick_choices(list, "other/tree.gltf"), Some((6, 0)));
+        assert_eq!(brick_choices(list, "tree.gltf"), None);
+        let key = |bricks| super::super::key::Key::new("mesh").cooker(&CookOptions { bricks, ..Default::default() }).finish();
+        let basic = BrickOptions::default();
+        let ids = [
+            key(basic), key(BrickOptions { offsets: true, ..basic }),
+            key(BrickOptions { gaps: 1, ..basic }), key(BrickOptions { fine_mm: 36, ..basic }),
+        ];
+        for (index, id) in ids.iter().enumerate() {
+            assert!(!ids[..index].contains(id));
+        }
+    }
 
     #[test]
     fn each_job_of_a_cook_counts_for_its_progress() {

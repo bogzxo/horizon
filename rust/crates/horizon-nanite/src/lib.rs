@@ -57,6 +57,17 @@ pub const MIN_GRID_STEP: f32 = 1.0 / 16_384.0;
 /// The BVH never gets deeper, so the renderer can record a fixed number of levels.
 pub const MAX_BVH_LEVELS: u32 = 10;
 
+/// Extra brick levels and packing choices for a mesh. Zeroes keep the ordinary cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrickOptions {
+    /// Bit zero adds the geometric mean of the two finest sizes, bit one the next pair, and so on.
+    pub gaps: u8,
+    /// One more level below the ordinary finest size, in millimetres. Zero leaves it out.
+    pub fine_mm: u16,
+    /// Try other ways of grouping whole octants into bricks without changing the cells.
+    pub offsets: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CookOptions {
     /// How far, in metres, the collision mesh may be from the source.
@@ -70,6 +81,7 @@ pub struct CookOptions {
     pub packed: bool,
     /// The cells of a brick can be of different materials, such as bark and needles. Without it each brick has one.
     pub mixed_bricks: bool,
+    pub bricks: BrickOptions,
     /// Leaves that are pictures on cards are cut out along their outline, see [`outline`]. More triangles, but the holes cost nothing.
     pub cut_leaves: bool,
     /// Bricks go on getting coarser when all of them fit a cluster, down to one or two. For meadows, where every clump of grass is a
@@ -131,7 +143,7 @@ impl From<PlantKind> for PlantSway {
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false, last_bricks: false, last_triangles: false, finest_only: false }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, bricks: BrickOptions::default(), cut_leaves: false, last_bricks: false, last_triangles: false, finest_only: false }
     }
 }
 

@@ -532,6 +532,21 @@ pub static MIXED_BRICKS: Switch = Switch::new(
     0.0,
     "",
 );
+pub static BRICK_STEPS: Switch = Switch::new(
+    "brick_steps",
+    "From the next cook on. Fill the gaps between brick sizes selected in HORIZON_BRICK_MODELS",
+    [0.0, 1.0, 1.0], 0.0, "",
+);
+pub static BRICK_OFFSETS: Switch = Switch::new(
+    "brick_offsets",
+    "From the next cook on. Group whole octants into fewer bricks for the meshes in HORIZON_BRICK_MODELS",
+    [0.0, 1.0, 1.0], 0.0, "",
+);
+pub static BRICK_FINE: Switch = Switch::new(
+    "brick_fine",
+    "From the next cook on. Add the finer cell size given in HORIZON_BRICK_MODELS",
+    [0.0, 1.0, 1.0], 0.0, "",
+);
 pub static CUT_LEAVES: Switch = Switch::new(
     "cut_leaves",
     "From the next cook on. 1 cuts leaves on cards out along their outline, so that small ones need no pixel shader, 0 leaves the cards",
@@ -1338,7 +1353,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 189] = [
+pub static ALL: [&Switch; 192] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
@@ -1347,7 +1362,7 @@ pub static ALL: [&Switch; 189] = [
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
-    &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
+    &PACKED_MESHES, &MIXED_BRICKS, &BRICK_STEPS, &BRICK_OFFSETS, &BRICK_FINE, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &PLANT_TILES,
     &WIND_MOTION,
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
