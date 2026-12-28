@@ -86,6 +86,35 @@ fn a_mouth_rounds_only_where_the_surfaces_meet() {
 }
 
 #[test]
+fn all_sixty_four_surfaces_survive_a_change_of_cell_level() {
+    let mut network = Network::default();
+    for z in 0..8 {
+        for x in 0..8 {
+            network.add(Water {
+                position: Vec3::new(x as f32 + 0.5, 0.0, z as f32 + 0.5) * CELL,
+                size: Vec3::splat(24.0),
+                is_disc: true,
+                ..Water::default()
+            });
+        }
+    }
+    let parent = Node { x: 0, z: 0, level: 3 };
+    assert_eq!(network.mask(parent), u64::MAX);
+    assert_eq!(network.cells(parent).len(), 64);
+    let mut union = 0;
+    for child in parent.children() {
+        let mask = network.mask(child);
+        assert_eq!(mask.count_ones(), 16);
+        union |= mask;
+    }
+    assert_eq!(union, network.mask(parent));
+    assert_eq!(network.mask(Node { x: 7, z: 7, level: 0 }), 1 << 63);
+    // The last cell beyond the lake still receives valley slopes but has no water draw.
+    assert!(network.nearby.contains_key(&(8, 7)));
+    assert_eq!(network.mask(Node { x: 8, z: 7, level: 0 }), 0);
+}
+
+#[test]
 fn river_sections_end_at_grid_lines_in_both_directions() {
     let p = Vec2::new(-333.0, 169.0);
     let q = Vec2::new(508.0, -32.0);

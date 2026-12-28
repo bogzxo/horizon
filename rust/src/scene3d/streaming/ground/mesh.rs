@@ -31,6 +31,19 @@ fn vertex(p: Vec2, detail: Detail, height: &impl Fn(Vec2) -> f32) -> f32 {
     height(p)
 }
 
+// Refine the grid only where the water surface intersects the node.
+// A 256 m shore still uses the same eight metre samples as the grouped
+// trees. Limit the next levels to 64 intervals per side, as on a near tile.
+pub(super) fn streamed_grid(key: Node, detail: Detail, world: &super::super::World) -> Part {
+    if detail == Detail::Canopy && key.level > 0 && world.network.mask(key) != 0 {
+        let step = (key.size() / 64.0).max(CELL / 16.0);
+        let min = (key.min() / step).as_ivec2();
+        let area = Area::new(min, min + glam::IVec2::splat((key.size() / step) as i32 + 1));
+        return Part::sample(area, step, |p| world.height(p));
+    }
+    grid(key, detail, |p| world.height(p))
+}
+
 pub(super) fn grid(key: Node, detail: Detail, height: impl Fn(Vec2) -> f32) -> Part {
     let cell = if detail == Detail::Canopy { key.size() / 16.0 } else { step(detail) };
     let min = (key.min() / cell).as_ivec2();
