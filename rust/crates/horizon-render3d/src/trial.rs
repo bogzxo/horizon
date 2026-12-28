@@ -1237,6 +1237,14 @@ pub static WIND_MOTION: Switch = Switch::new(
     1.0,
     "TRIAL_WIND_MOTION",
 );
+pub static ROCK_FACES: Switch = Switch::new(
+    "rock_faces", "Break high ridges along faults and expose layered stone when the world loads",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_ROCK_FACES",
+);
+pub static SHORE_MIX: Switch = Switch::new(
+    "shore_mix", "Vary the width of gravel and wet soil when the world loads",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_SHORE_MIX",
+);
 pub static ROCK_LEDGES: Switch = Switch::new(
     "rock_ledges",
     "Layer exposed cliffs with broad steps and fine seams when the world loads",
@@ -1372,7 +1380,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 196] = [
+pub static ALL: [&Switch; 198] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
@@ -1385,7 +1393,7 @@ pub static ALL: [&Switch; 196] = [
     &PLANT_TILES,
     &WIND_MOTION,
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
-    &ROCK_LEDGES,
+    &ROCK_LEDGES, &ROCK_FACES, &SHORE_MIX,
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,

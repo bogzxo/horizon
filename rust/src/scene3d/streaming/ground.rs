@@ -18,6 +18,8 @@ pub struct Land {
     phase: f32,
     // All cells in a world must see the same rock, even during a trial.
     ledges: bool,
+    faces: bool,
+    shore_mix: bool,
     pub(super) crown_gaps: bool,
 }
 
@@ -72,6 +74,8 @@ impl Land {
             seed,
             phase: noise(Vec2::ZERO, 1.0, seed ^ 141),
             ledges: crate::render3d::trial::ROCK_LEDGES.on(),
+            faces: crate::render3d::trial::ROCK_FACES.on(),
+            shore_mix: crate::render3d::trial::SHORE_MIX.on(),
             crown_gaps: crate::render3d::trial::CROWN_GAPS.on(),
         }
     }
@@ -167,6 +171,30 @@ impl Land {
         Hillside { p, seed: s, rain, elevation, grade, wetness, hollow, fold, sunny, mountain }
     }
 
+    // Cut the cap after carving the valley, before measuring the slope
+    // for roots and scree. A cut cannot cross the 285 m refinement limit.
+    pub(super) fn outcrop(&self, p: Vec2, bank: f32, bed: f32) -> f32 {
+        if !self.faces || bed <= 320.0 || bank <= 48.0 {
+            return bed;
+        }
+        let strength = smooth(320.0, 442.0, bed) * smooth(48.0, super::water::VALLEY, bank);
+        let strike = 0.8 * p.x - 0.6 * p.y;
+        let cross = 0.6 * p.x + 0.8 * p.y;
+        let fault = noise(p, 178.0, self.seed ^ 0x5f13) - 0.5;
+        let bend = noise(Vec2::new(strike, cross * 0.53), 78.0, self.seed ^ 0x5f17) - 0.5;
+        // Oblique joints cut a succession of unequal wedges out of the
+        // crest. The two faces meet in a sharp crease at their intersection.
+        let a = flank((strike + 109.0 * fault + 29.0 * bend) / 193.0 + self.phase);
+        let b = flank((cross + 0.47 * strike - 87.0 * fault) / 147.0 - self.phase);
+        let wedge = (a + 0.24 * bend).min(0.23 + b + 0.32 * fault);
+        // Dip the bedding through both sides of a ridge. Its displaced
+        // lip has a steep scarp and a longer bench on the uphill side.
+        let level = bed + 0.105 * p.x - 0.14 * p.y + 53.0 * fault;
+        let layer = (level / 137.0 + self.phase).rem_euclid(1.0);
+        let bench = 48.0 * (smooth(0.32, 0.61, layer) - layer);
+        bed + strength * (bench + 43.0 * (wedge - 0.43)).clamp(-32.0, 32.0)
+    }
+
     // One broad formation spans six 16 m intervals on a two-to-one
     // slope. Smaller strata follow the same dip in the terrain shader.
     fn profile(&self, p: Vec2, height: f32) -> (f32, f32) {
@@ -206,7 +234,7 @@ impl Land {
     }
 
     pub(super) fn bed_slope(&self, p: Vec2) -> Vec2 {
-        let bed = |q| self.hillside(q).height(f32::INFINITY);
+        let bed = |q| self.outcrop(q, f32::INFINITY, self.hillside(q).height(f32::INFINITY));
         let diff = |d| bed(p + d) - bed(p - d);
         Vec2::new(diff(Vec2::X), diff(Vec2::Y)) * 0.5
     }
@@ -224,7 +252,7 @@ impl Land {
     }
 
     pub fn height(&self, p: Vec2) -> f32 {
-        let bed = self.hillside(p).height(f32::INFINITY);
+        let bed = self.outcrop(p, f32::INFINITY, self.hillside(p).height(f32::INFINITY));
         self.relief(p, f32::INFINITY, bed, || self.bed_slope(p)).0
     }
 
@@ -342,7 +370,7 @@ mod relief_tests {
 
     #[test]
     fn upper_beds_do_not_move_channels_or_low_openings() {
-        let land = Land { ledges: false, ..Land::new(112, 4831) };
+        let land = Land { ledges: false, faces: false, ..Land::new(112, 4831) };
         let mut raised = 0;
         for z in -32..32 {
             for x in -32..32 {

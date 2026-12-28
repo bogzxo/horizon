@@ -46,7 +46,13 @@ fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
     // exposures interrupt the transition without changing the height grid.
     let weathered = 0.19 * (stone - 0.5) + 0.16 * (fracture - 0.5) + 0.08 * (exposure - 0.5);
     let face = smooth(0.84, 1.21, grade + weathered);
-    let loose = site.scree * (0.38 + 0.49 * stone);
+    let loose = if world.land.faces {
+        let debris = smooth(0.12, 0.69, fracture + 0.4 * (stone - 0.5));
+        let chute = site.runoff * smooth(0.24, 0.63, grade) * smooth(230.0, 390.0, site.height);
+        site.scree.max(0.78 * chute) * (0.25 + 0.72 * debris)
+    } else {
+        site.scree * (0.38 + 0.49 * stone)
+    };
     let face = face + (1.0 - face) * loose;
     // Loose stone accumulates below a ledge. Look uphill in world metres,
     // including across tile boundaries, irrespective of the current grid.
@@ -57,7 +63,8 @@ fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
     let rise = world.bed_height(p + site.slope * (run / grade)) - site.height;
     let ledge = smooth(0.09, 0.43, rise / run - grade);
     let apron = smooth(0.17, 0.43, grade) * (1.0 - smooth(0.59, 0.77, grade));
-    let scree = apron * ledge * smooth(0.18, 0.68, stone) * (0.21 + 0.16 * exposure);
+    let depth = if world.land.faces { 0.21 + 0.56 * exposure } else { 0.21 + 0.16 * exposure };
+    let scree = apron * ledge * smooth(0.18, 0.68, stone) * depth;
     face + (1.0 - face) * scree
 }
 
@@ -69,9 +76,16 @@ fn material(p: Vec2, site: Site, world: &World, talus: f32) -> [u8; 4] {
     // sedge almost to the water, interrupting a continuous band of mud.
     let shore = if site.bank < 8.0 {
         let pocket = noise(p, 12.0, seed ^ 0x20ad);
-        let margin = 0.72 + 5.1 * pocket * pocket + 1.9 * stone;
-        let shallow = 1.0 - smooth(0.04, 0.23 + 0.58 * pocket, site.bank_height);
-        (1.0 - smooth(0.0, margin, site.bank)) * (0.41 + 0.59 * shallow)
+        if world.land.shore_mix {
+            let bar = smooth(0.30, 0.87, pocket + 0.46 * (stone - 0.5));
+            let flat = 1.0 - smooth(0.08, 0.45, site.bank_height);
+            let margin = 0.35 + (0.66 + 2.7 * bar) * flat;
+            (1.0 - smooth(0.0, margin, site.bank)) * (0.22 + 0.78 * bar)
+        } else {
+            let margin = 0.72 + 5.1 * pocket * pocket + 1.9 * stone;
+            let shallow = 1.0 - smooth(0.04, 0.23 + 0.58 * pocket, site.bank_height);
+            (1.0 - smooth(0.0, margin, site.bank)) * (0.41 + 0.59 * shallow)
+        }
     } else {
         0.0
     };
@@ -82,6 +96,12 @@ fn material(p: Vec2, site: Site, world: &World, talus: f32) -> [u8; 4] {
         * (1.0 - smooth(0.22, 0.52, site.slope.length()))
         * (1.0 - site.trees);
     let damp = smooth(0.39, 0.92, site.wetness) * (0.16 + 0.41 * stone);
+    // Moist roots support grass well above the exposed strip of mud.
+    let damp = if world.land.shore_mix {
+        damp * (0.18 + 0.82 * smooth(1.0, 26.0, site.bank))
+    } else {
+        damp
+    };
     let soil = (1.0 - rock) * shore.max(damp.max(0.9 * worn));
     let litter = (1.0 - rock - soil) * smooth(0.12, 0.84, site.trees) * (0.73 + 0.27 * noise(p, 8.5, seed ^ 0x2023));
     // RGB blends the four materials. Alpha carries the very same density
@@ -314,6 +334,39 @@ impl Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shore_soil_varies_along_a_flat_bank_and_gives_way_to_grass() {
+        let mut world = World::new(8, 4831);
+        world.land.shore_mix = true;
+        let mut site = world.sample(Vec2::ZERO);
+        site.slope = Vec2::ZERO;
+        site.wetness = 1.0;
+        site.trees = 0.0;
+        site.scree = 0.0;
+        site.understory = 1.0;
+        let mut low = u8::MAX;
+        let mut high = 0;
+        let mut grass_sites = 0;
+        for x in 0..128 {
+            let p = Vec2::X * (4 * x) as f32;
+            site.bank = 0.0;
+            site.bank_height = 0.0;
+            let [_, soil, _, blades] = material(p, site, &world, 0.0);
+            assert_eq!(blades, 0);
+            low = low.min(soil);
+            high = high.max(soil);
+            site.bank = 4.0;
+            site.bank_height = 0.55;
+            let [_, earth, _, grass] = material(p, site, &world, 0.0);
+            if earth < 64 {
+                assert!(grass >= 250);
+                grass_sites += 1;
+            }
+        }
+        assert!(low < 100 && high > 210);
+        assert!(grass_sites > 64);
+    }
 
     #[test]
     fn dry_open_hills_keep_grass_up_to_the_rock_face() {
