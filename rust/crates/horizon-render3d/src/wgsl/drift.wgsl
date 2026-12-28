@@ -60,6 +60,17 @@ fn tall_meadow(place: vec2<f32>) -> f32 {
     return smoothstep(0.16, 0.84, hills(p / vec2<f32>(2.7, 4.6)) + 0.32 * fray);
 }
 
+// Height and gradients of the two scales in tall_meadow, in world XZ.
+// Fade each scale only when its footprint becomes smaller than a pixel.
+fn meadow_relief(place: vec2<f32>, pixel: f32) -> vec3<f32> {
+    let p = aslant(place);
+    let stand = patch_relief(p / vec2<f32>(2.7, 4.6)) * (1.0 - smoothstep(1.8, 5.7, pixel));
+    let fray = patch_relief(p * vec2<f32>(1.7, 0.92)) * (1.0 - smoothstep(0.37, 1.35, pixel));
+    let height = stand.x + 0.32 * fray.x;
+    let slope = stand.yz / vec2<f32>(2.7, 4.6) + 0.32 * fray.yz * vec2<f32>(1.7, 0.92);
+    return vec3<f32>(height, 0.8 * slope.x - 0.6 * slope.y, 0.6 * slope.x + 0.8 * slope.y);
+}
+
 // Dry stalks and olive leaves grow together. Fade the smallest changes
 // first so a distant hillside keeps the same mean colour.
 fn meadow_color(place: vec2<f32>, covers: f32, density: f32) -> vec3<f32> {

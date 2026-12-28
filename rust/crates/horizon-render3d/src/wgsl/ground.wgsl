@@ -177,6 +177,11 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
 
     var orm: array<vec4<f32>, 4>;
     var moves: array<Moves, 4>;
+    let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
+    var stand = vec3<f32>(0.0);
+    if terrain && share.x > TRACE {
+        stand = meadow_relief(place, pixel);
+    }
     var score = vec4<f32>(-8.0);
     for (var i = 0u; i < 4u; i++) {
         if share[i] <= TRACE { continue; }
@@ -202,6 +207,9 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         moves[i] = way;
         score[i] = share[i] + 0.5 + (orm[i].a - 0.5) * layer.reserved.x;
     }
+    // The same patches that grow taller blades project above nearby
+    // soil and stone. Keep the physical surface in the terrain grid.
+    if terrain { score.x += 0.46 * stand.x * s.color.a; }
     // Close by, one ends where the other begins. From afar a pixel has a bit of both, and a hard edge would flicker.
     let band = mix(mix(0.6, 0.04, saturate(material.metallic)), 0.6, smoothstep(0.02, 0.25, covers));
     let top = max(max(score.x, score.y), max(score.z, score.w));
@@ -260,17 +268,24 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         // The fourth channel of the terrain mask is density. Low grass
         // shows more of the soil, even beyond the last clump mesh.
         let density = clamp(s.color.a, 0.0, 1.0);
-        let patches = meadow_color(place, covers, density);
-        let stand = patch_relief(aslant(place) / vec2<f32>(4.2, 6.3)) * (1.0 - smoothstep(1.2, 4.2, covers));
-        let coarse_tuft = patch_relief(place * vec2<f32>(0.72, 0.46)) * (1.0 - smoothstep(0.32, 1.1, covers));
-        let wave = carried(place, 0u, 0.45, 0.0, false).xz * (1.0 - smoothstep(2.0, 7.5, covers));
-        let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
-        let grain = meadow_grain(place, pixel, wave);
-        let mass = 0.67 * stand;
-        let shape = coarse_tuft + vec3<f32>(mass.x, 0.8 * mass.y - 0.6 * mass.z, 0.6 * mass.y + 0.8 * mass.z);
-        let gap = smoothstep(0.02, 0.41, -grain.x - 0.16 * shape.x);
-        let slope = shape.yz * 0.21 + grain.yz * 0.46 - wave * (0.15 + 0.08 * shape.x);
-        let value = 0.39 * shape.x + 0.86 * grain.x - 0.24 * gap;
+        let patches = meadow_color(place, min(covers, 1.62 * pixel), density);
+        // At a distance the eye sees the sunlit side of each tussock.
+        // A second, broader scale survives across the valley. It also
+        // breaks up the wind front as it crosses shorter grass.
+        let across = aslant(aslant(place)) / vec2<f32>(6.8, 10.3);
+        let mass = patch_relief(across) * (1.0 - smoothstep(4.0, 12.0, pixel));
+        let wave = carried(place, 0u, 0.45, 0.0, false).xz * (1.0 - smoothstep(2.7, 8.5, pixel));
+        let bends = dot(wave, vec2<f32>(way_at(0u, 0, false)) / 1023.0);
+        var grain = vec3<f32>(0.0);
+        if pixel < 0.54 { grain = meadow_grain(place, pixel, wave); }
+        let distant = smoothstep(0.037, 0.34, pixel);
+        let gap = smoothstep(0.02, 0.41, -grain.x - 0.19 * stand.x);
+        let large = vec2<f32>(0.28 * mass.y - 0.96 * mass.z, 0.96 * mass.y + 0.28 * mass.z);
+        let slope = stand.yz * (0.51 + 0.46 * distant) + large * (0.11 + 0.12 * distant)
+            + grain.yz * 0.46 - wave * (0.21 + 0.23 * distant + 0.12 * stand.x);
+        let hollow = max(0.0, -stand.x - 0.09);
+        let value = (0.38 + 0.34 * distant) * stand.x + (0.19 + 0.23 * distant) * mass.x
+            + 0.86 * grain.x - 0.24 * gap + distant * (bends * (0.29 + 0.21 * mass.x) - 0.29 * hollow);
         // Looking through the blades we see shaded roots and dead stems.
         // As the tufts thin out, the ground takes on the light of their tips.
         let remaining = meadow_roots(length(s.position));
@@ -282,7 +297,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let roots = remaining * shade;
         let under = mix(stand_mean(density), vec3<f32>(0.106, 0.092, 0.076), roots);
         g.color *= mix(vec3<f32>(1.0), patches * under * max(0.21, 1.0 + density * value), meadow);
-        g.occlusion *= 1.0 - meadow * (0.37 * density * gap + 0.29 * roots);
+        g.occlusion *= 1.0 - meadow * (0.37 * density * gap + 0.29 * roots + 0.28 * distant * hollow);
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (density * meadow);
         g.roughness = mix(g.roughness, max(g.roughness, 0.86), meadow);
     }
@@ -310,8 +325,8 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let chip = fine * (1.0 - apron * smoothstep(0.12, 0.55, covers));
         let slope = 0.41 * broad * planes + 0.29 * chip * (a * chips.y + b * chips.z);
         normal -= stone * (slope - s.normal * dot(slope, s.normal));
-        let relief = broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.19 * edge) + 0.32 * chip * chips.x;
-        let mineral = vec3<f32>(0.94, 0.96, 0.99) + weather.x * vec3<f32>(0.32, 0.2, 0.11);
+        let relief = broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.34 * edge) + 0.32 * chip * chips.x;
+        let mineral = vec3<f32>(0.49, 0.54, 0.62) + weather.x * vec3<f32>(0.20, 0.14, 0.09);
         g.color *= mix(vec3<f32>(1.0), mineral * (1.0 + relief), stone);
         g.occlusion *= 1.0 + stone * min(relief, 0.0);
     }

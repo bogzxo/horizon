@@ -672,7 +672,8 @@ fn shoot_of(root: Grown, blade: u32) -> Grown {
 // Two diverging fans stand for a clump. At each step they cover a wider
 // patch. Their roots stay on the terrain triangle as the camera moves.
 fn tuft_corner(vertex: u32, tier: u32) -> Blade {
-    let spacing = field.patches.w * f32(1u << tier);
+    let step_size = field.patches.w * f32(1u << tier);
+    let spacing = select(step_size, ceil(step_size), tier == 2u);
     let width = max(1u, u32(ceil(f32(field.size.x - 1u) * field.spacing / spacing)));
     let index = vertex / 6u;
     let cell = vec2<u32>(index % width, index / width);
@@ -704,8 +705,12 @@ fn tuft_corner(vertex: u32, tier: u32) -> Blade {
     // The ground carries the mass. Only narrow wisps project beyond it.
     // Widening these in proportion to the area would leave dark wedges.
     let steep = abs(dot(normalize(foot), here.normal));
-    let spread = min(0.18 * spacing, 1.6 * pixel_at(distance)) * growth * projected_width(distance, steep);
-    let height = field.blade_height * here.tall * growth * (0.79 + 0.42 * b.y + side * 0.12);
+    // At a crest the far clumps project against the sky. Keep their
+    // silhouettes even at a grazing angle, where the mass lies edge on.
+    let rim = (1.0 - smoothstep(0.13, 0.53, steep)) * smoothstep(87.0, 248.0, distance);
+    let width_scale = mix(projected_width(distance, steep), 0.86, rim);
+    let spread = min((0.18 + 0.11 * rim) * spacing, 1.6 * pixel_at(distance)) * growth * width_scale;
+    let height = field.blade_height * here.tall * growth * (0.79 + 0.42 * b.y + side * 0.12 + 0.55 * rim);
     let base = across * spread * (0.5 * edge + 0.24 * side);
     let lean = across * (0.36 * side) + bend * (0.58 * b.y - 0.29);
     let offset = mix(base, lean * height, t);
