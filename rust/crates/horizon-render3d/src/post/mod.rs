@@ -332,8 +332,9 @@ impl Post {
         let shortest = ctx.targets.size[0].min(ctx.targets.size[1]);
         let mut daylight = None;
         if settings.auto_exposure && settings.vegetation.is_some() && crate::trial::CANOPY_LIGHT.on() {
-            let seen = ctx.seen_environment();
-            daylight = daylight_meter(seen.sun_color, -seen.sun_direction[1], ctx.closed());
+            // Clouds dim the sun in seen_environment already. Start with
+            // the unattenuated light so the weather only enters once.
+            daylight = daylight_meter(environment.sun_color, -environment.sun_direction[1], ctx.closed());
         }
         let inputs = PostInputs {
             seconds: ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST),
