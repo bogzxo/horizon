@@ -54,14 +54,14 @@ fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
         return face;
     }
     let run = 11.0 + 14.0 * fracture;
-    let rise = world.height(p + site.slope * (run / grade)) - site.height;
+    let rise = world.bed_height(p + site.slope * (run / grade)) - site.height;
     let ledge = smooth(0.09, 0.43, rise / run - grade);
     let apron = smooth(0.17, 0.43, grade) * (1.0 - smooth(0.59, 0.77, grade));
     let scree = apron * ledge * smooth(0.18, 0.68, stone) * (0.21 + 0.16 * exposure);
     face + (1.0 - face) * scree
 }
 
-fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
+fn material(p: Vec2, site: Site, world: &World, talus: f32) -> [u8; 4] {
     let seed = world.seed;
     let stone = noise(p, 21.0, seed ^ 0x2001);
     let rock = rock_share(p, site, stone, world);
@@ -104,7 +104,7 @@ fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
     let leaves = litter * (1.0 - 0.72 * moss);
     // A film of earth carried down the cliff records the wet streak in
     // the existing soil layer. Take its share from rock alone.
-    let silt = rock * 0.14 * site.runoff;
+    let silt = rock * (0.14 * site.runoff + talus * (0.16 + 0.19 * stone));
     [
         (255.0 * leaves) as u8,
         (255.0 * (soil + silt)) as u8,
@@ -148,7 +148,7 @@ impl Tile {
         world: &World,
         mut visit: impl FnMut(Vec2, Site),
     ) -> Self {
-        let part = super::mesh::streamed_grid(key, detail, world);
+        let (part, sites) = super::mesh::streamed_grid(key, detail, world);
         let mut hash = blake3::Hasher::new();
         hash.update(b"streamed height field");
         hash.update(&part.cell().to_le_bytes());
@@ -188,16 +188,17 @@ impl Tile {
         for z in 0..n {
             for x in 0..n {
                 let p = key.min() + Vec2::new(x as f32, z as f32) * part.cell();
-                let site = world.sample(p);
+                let (site, rock) = sites[z * n + x];
                 bank_height.push(site.bank_height);
                 if x % stride == 0 && z % stride == 0 {
                     visit(p, site);
                     habitat.push(Vec2::new(site.trees, site.biome));
                 }
-                // A coarse triangle spans several gullies. The normal and rock
-                // mask both come from the fine carved slope at its corners.
-                normals.push(Vec3::new(-site.slope.x, 1.0, -site.slope.y).normalize());
-                let color = material(p, site, world);
+                // Flat shelves of exposed rock remain bare even where
+                // the lip bends the surface normal towards the sky.
+                let slope = world.land.rock_slope(p, site.slope, rock);
+                normals.push(Vec3::new(-slope.x, 1.0, -slope.y).normalize());
+                let color = material(p, site, world, rock.talus);
                 paint.push(color);
                 if let Some(field) = &grass {
                     let growth = f32::from(color[3]) / 255.0;
@@ -326,16 +327,16 @@ mod tests {
         site.scree = 0.0;
         site.bank = 100.0;
         site.slope = Vec2::X * 0.8;
-        let [_, _, rock, blades] = material(p, site, &world);
+        let [_, _, rock, blades] = material(p, site, &world, 0.0);
         assert!(rock < 100 && blades > 120);
         site.slope = Vec2::X * 1.56;
-        let [_, _, rock, blades] = material(p, site, &world);
+        let [_, _, rock, blades] = material(p, site, &world, 0.0);
         assert_eq!((rock, blades), (255, 0));
         site.runoff = 1.0;
-        let [_, earth, stone, blades] = material(p, site, &world);
+        let [_, earth, stone, blades] = material(p, site, &world, 0.0);
         assert!(earth > 30 && stone > 210 && blades == 0);
         site.slope = Vec2::X * 0.15;
         site.scree = 1.0;
-        assert!(material(p, site, &world)[2] >= 80);
+        assert!(material(p, site, &world, 0.0)[2] >= 80);
     }
 }

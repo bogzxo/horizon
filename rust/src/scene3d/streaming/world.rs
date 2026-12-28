@@ -1,5 +1,5 @@
 //! Canonical world samples used by the cell builder, vegetation and terrain queries.
-use super::{Detail, ground::Land, plants::noise, water::Network};
+use super::{Detail, ground::{Land, Rock}, plants::noise, water::Network};
 use glam::Vec2;
 
 pub struct World {
@@ -11,6 +11,7 @@ pub struct World {
 #[derive(Clone, Copy, Debug)]
 pub struct Site {
     pub height: f32,
+    /// Slope of the carved hillside before the upper rock breaks into ledges.
     pub slope: Vec2,
     pub wetness: f32,
     /// Fallen rock and streaks of water from the same eroded gully.
@@ -34,9 +35,24 @@ impl World {
         Self { seed, land, network: Network::new(&land, side, seed) }
     }
 
-    pub fn height(&self, p: Vec2) -> f32 {
+    pub(super) fn bed_height(&self, p: Vec2) -> f32 {
         let shore = self.network.bank(p, self.seed);
         shore.carve(self.land.hillside(p).height(shore.distance))
+    }
+
+    fn bed_slope(&self, p: Vec2, distance: f32) -> Vec2 {
+        if distance < super::water::VALLEY + 1.0 {
+            let diff = |d| self.bed_height(p + d) - self.bed_height(p - d);
+            Vec2::new(diff(Vec2::X), diff(Vec2::Y)) * 0.5
+        } else {
+            self.land.bed_slope(p)
+        }
+    }
+
+    pub fn height(&self, p: Vec2) -> f32 {
+        let shore = self.network.bank(p, self.seed);
+        let bed = shore.carve(self.land.hillside(p).height(shore.distance));
+        self.land.relief(p, shore.distance, bed, || self.bed_slope(p, shore.distance)).0
     }
 
     pub fn surface(&self, p: Vec2, detail: Detail) -> (f32, Vec2) {
@@ -44,13 +60,12 @@ impl World {
     }
 
     pub fn sample(&self, p: Vec2) -> Site {
+        self.sample_rock(p).0
+    }
+
+    pub(super) fn sample_rock(&self, p: Vec2) -> (Site, Rock) {
         let shore = self.network.bank(p, self.seed);
-        let slope = if shore.distance < super::water::VALLEY + 1.0 {
-            let diff = |d| self.height(p + d) - self.height(p - d);
-            Vec2::new(diff(Vec2::X), diff(Vec2::Y)) * 0.5
-        } else {
-            self.land.slope(p)
-        };
+        let slope = self.bed_slope(p, shore.distance);
         let hillside = self.land.hillside(p);
         let grade = slope.length();
         let wet = (1.0 - shore.distance / 28.0).clamp(0.0, 1.0);
@@ -68,8 +83,9 @@ impl World {
         let bushes = ((shore.distance - 1.2) / 2.0).clamp(0.0, 1.0)
             * understory
             * (0.024 + 0.95 * wet + 0.88 * edge + 0.63 * thicket * thicket).min(1.0);
-        let height = shore.carve(hillside.height(shore.distance));
-        Site {
+        let bed = shore.carve(hillside.height(shore.distance));
+        let (height, rock) = self.land.relief(p, shore.distance, bed, || slope);
+        let site = Site {
             height,
             bank_height: shore.bank_height(height),
             slope,
@@ -82,6 +98,7 @@ impl World {
             bushes,
             understory,
             biome: hillside.biome(),
-        }
+        };
+        (site, rock)
     }
 }
