@@ -566,4 +566,10 @@ fn the_words_about_a_conflict_have_their_spaces() {
     let begins = over::begins(&said);
     assert_eq!(begins[0], 0.0);
     assert!(begins[1] > wide("from") + 2.0, "{begins:?}");
+    // The dot between the counts stands in the middle of its room.
+    let said = [("1 merged", ()), ("  \u{b7}  ", ()), ("1 needs you", ())];
+    let begins = over::begins(&said.map(|(text, ink)| (text.to_owned(), ink)));
+    let dot = wide("1 merged  \u{b7}") - wide("\u{b7}");
+    assert!(dot - wide("1 merged") > 4.0, "{begins:?}");
+    assert!(begins[2] - dot - wide("\u{b7}") > 4.0, "{begins:?}");
 }

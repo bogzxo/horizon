@@ -478,13 +478,19 @@ impl Over<'_> {
         );
         if pane == Pane::Result {
             // How far the merge is matters more than what is said beside the name.
-            let mut end = room.right();
-            for (said, tone) in self.standing().iter().rev() {
-                let place = Rect::new(room.x, room.y, (end - room.x).max(0.0), room.height);
+            let standing = self.standing();
+            let begins = begins(&standing);
+            let last = standing.last().zip(begins.last());
+            let wide = last.map_or(0.0, |((said, _), at)| {
+                at + font.measure(said, text::SIDE).x
+            });
+            let from = (room.right() - wide).max(room.x);
+            for ((said, tone), at) in standing.iter().zip(begins) {
+                let place = Rect::new(from + at, room.y, (wide - at).max(0.0), room.height);
                 let ink = theme.ink_of(*tone);
-                end = parts::word_at_end(ctx.canvas, &font, place, said, text::SIDE, ink);
+                parts::word(ctx.canvas, &font, place, said, text::SIDE, ink);
             }
-            room.width = (end - space::EDGE - room.x).max(0.0);
+            room.width = (from - space::EDGE - room.x).max(0.0);
         }
         let end = parts::word(ctx.canvas, &bold, room, name, text::SIDE, theme.ink());
         let rest = Rect::new(
@@ -858,7 +864,7 @@ fn listed(names: &[&str]) -> String {
 
 /// Where each piece of a line begins. It is measured with what stands before it, since a space at the end of a text has no
 /// width.
-pub(super) fn begins(said: &Said) -> Vec<f32> {
+pub(super) fn begins<T>(said: &[(String, T)]) -> Vec<f32> {
     let font = Font::ui();
     let wide = |piece: &str| font.measure(piece.trim_end(), text::SIDE).x;
     let mut line = String::new();
