@@ -1,5 +1,6 @@
 //! Streaming static geometry. The source owns the world index. Only the worker expands it into placements.
 //! A tile retains its parent until one change can replace it with all four children.
+use crate::render3d::vegetation::Vegetation;
 use glam::{Affine3, Mat3, Vec2, Vec3};
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -19,8 +20,6 @@ mod tests;
 pub use plants::{Biome, CrownProfile, Member, PlantGroup, Shrub};
 
 pub(super) const CELL: f32 = 128.0;
-const DETAIL: f32 = 256.0;
-const GROUPS: f32 = 2048.0;
 const MARGIN: f32 = 32.0;
 
 /// Optional world resource. Mesh names refer to the scene's static mesh templates.
@@ -98,6 +97,7 @@ impl Node {
 pub(super) struct View {
     pub eye: Vec2,
     pub ahead: Vec2,
+    pub vegetation: Vegetation,
 }
 
 type Cut = HashMap<Node, Detail>;
@@ -106,7 +106,7 @@ fn select(node: Node, view: View, active: &Cut, next: &mut Cut) {
     let d = node.distance(view.eye).min(node.distance(view.ahead));
     if node.level > 0 {
         let margin = if active.contains_key(&node) { 0.0 } else { MARGIN };
-        if d < (node.size() * 8.0).max(3072.0) + margin {
+        if d < (node.size() * 8.0).max(view.vegetation.canopy) + margin {
             for child in node.children() {
                 select(child, view, active, next);
             }
@@ -116,9 +116,9 @@ fn select(node: Node, view: View, active: &Cut, next: &mut Cut) {
     let was = active.get(&node);
     let detail = if node.level != 0 {
         Detail::Canopy
-    } else if d < DETAIL + if was == Some(&Detail::Trees) { MARGIN } else { 0.0 } {
+    } else if d < view.vegetation.individual + if was == Some(&Detail::Trees) { MARGIN } else { 0.0 } {
         Detail::Trees
-    } else if d < GROUPS + if was.is_some_and(|d| *d != Detail::Canopy) { MARGIN } else { 0.0 } {
+    } else if d < view.vegetation.groups + if was.is_some_and(|d| *d != Detail::Canopy) { MARGIN } else { 0.0 } {
         Detail::Groups
     } else {
         Detail::Canopy

@@ -88,6 +88,18 @@ impl Budget {
     pub fn limit(&mut self, threshold_px: f32, bricks: bool) {
         let shapes = crate::trial::MOST_PX.get();
         let pixels = if bricks { shapes.min(crate::trial::BRICK_PX.get()) } else { shapes };
+        self.pixel_limit(threshold_px, pixels);
+    }
+
+    pub fn limit_for(&mut self, settings: &crate::api::Settings3D, bricks: bool) {
+        if let Some(tier) = settings.vegetation {
+            self.pixel_limit(settings.threshold_px, tier.brick_px);
+        } else {
+            self.limit(settings.threshold_px, bricks);
+        }
+    }
+
+    fn pixel_limit(&mut self, threshold_px: f32, pixels: f32) {
         self.most = (pixels / threshold_px.max(1e-3)).clamp(1.0, Self::MOST);
         self.coarser = self.coarser.min(self.most);
     }

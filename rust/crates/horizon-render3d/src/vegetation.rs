@@ -1,0 +1,59 @@
+//! Streaming distances in metres and geometry budgets for a view with vegetation.
+use crate::api::Settings3D;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vegetation {
+    pub individual: f32,
+    pub groups: f32,
+    pub canopy: f32,
+    pub brick_px: f32,
+    /// Target for the visible list. Its physical capacity stays the same for all views.
+    pub clusters: u32,
+    error: f32,
+    triangles: u32,
+    falloff: f32,
+}
+
+impl Vegetation {
+    pub fn for_foliage(amount: f32) -> Self {
+        // Match the four foliage presets, before the scene multiplies the amount.
+        let (individual, groups, canopy, brick_px, clusters, error, triangles, falloff) = if amount > 1.5 {
+            (256., 2048., 3072., 1.5, 400_000, 0.6, 13_000_000, 0.)
+        } else if amount >= 0.8 {
+            (160., 1536., 2304., 2.5, 190_000, 1.1, 4_500_000, 720.)
+        } else if amount >= 0.5 {
+            (128., 1152., 1792., 2.75, 136_000, 1.25, 3_000_000, 560.)
+        } else {
+            (96., 768., 1280., 3., 96_000, 1., 2_000_000, 420.)
+        };
+        Self { individual, groups, canopy, brick_px, clusters, error, triangles, falloff }
+    }
+
+    pub fn apply(self, settings: &mut Settings3D) {
+        settings.vegetation = Some(self);
+        settings.threshold_px = self.error;
+        settings.triangle_budget = self.triangles;
+        settings.lod_distance = self.falloff;
+        settings.coarser_leaves = self.falloff > 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vegetation_presets_keep_the_same_levels_and_leave_room_for_motion() {
+        let mut last = 0;
+        for amount in [0.35, 0.6, 1.0, 2.5] {
+            let mut settings = Settings3D::default();
+            let tier = Vegetation::for_foliage(amount);
+            tier.apply(&mut settings);
+            assert!(tier.individual > 64.0 && tier.individual < tier.groups && tier.groups < tier.canopy);
+            assert!(tier.clusters > last && tier.clusters < horizon_nanite::gpu::VISIBLE_CAP);
+            assert!(settings.threshold_px <= tier.brick_px && settings.triangle_budget > 0);
+            assert_eq!(settings.vegetation, Some(tier));
+            last = tier.clusters;
+        }
+    }
+}

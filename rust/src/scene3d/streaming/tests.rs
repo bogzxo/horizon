@@ -115,7 +115,7 @@ fn every_placement_is_counted_once() {
 }
 
 fn apply(config: &Streaming3D, cut: &mut Cut, eye: Vec2, ahead: Vec2) {
-    let plans = plan(&config.source.roots(), View { eye, ahead }, cut);
+    let plans = plan(&config.source.roots(), View { eye, ahead, vegetation: Vegetation::for_foliage(1.0) }, cut);
     for p in plans {
         for k in p.remove {
             assert!(cut.remove(&k).is_some());
@@ -135,6 +135,29 @@ fn apply(config: &Streaming3D, cut: &mut Cut, eye: Vec2, ahead: Vec2) {
                 assert!(matches!(cut.get(&node), Some(Detail::Trees | Detail::Groups)));
             }
         }
+    }
+}
+
+#[test]
+fn preset_changes_keep_the_ground_and_all_three_plant_levels() {
+    let roots = example(10_000_000, 112).source.roots();
+    let mut last = [0, 0];
+    for amount in [0.35, 0.6, 1.0, 2.5] {
+        let eye = Vec2::splat(64.0);
+        let view = View { eye, ahead: eye, vegetation: Vegetation::for_foliage(amount) };
+        let mut cut = Cut::new();
+        for &root in &roots {
+            select(root, view, &Cut::new(), &mut cut);
+        }
+        let mut counts = [0; 3];
+        for (&key, &kind) in &cut {
+            counts[kind as usize] += 1;
+            if key.distance(eye) <= 64.0 {
+                assert_eq!(kind, Detail::Trees);
+            }
+        }
+        assert!(counts[0] >= last[0] && counts[1] > last[1] && counts[2] > 0);
+        last = [counts[0], counts[1]];
     }
 }
 

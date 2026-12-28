@@ -382,6 +382,8 @@ pub struct Settings3D {
     /// back to `threshold_px` when there is room. It follows the picture within about a second. It grows to 4 pixels at most, and
     /// to 2 where plants are made of cubes further away. What is still too much is drawn, and `Stats3D::over_budget` says so.
     pub triangle_budget: u32,
+    /// Distances and geometry limits of a streamed world.
+    pub vegetation: Option<crate::vegetation::Vegetation>,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
     /// same error everywhere. Leaves only follow it with `coarser_leaves`, but `triangle_budget` makes them coarser
     /// like everything else.
@@ -467,6 +469,7 @@ impl Default for Settings3D {
         Self {
             threshold_px: 1.0,
             triangle_budget: 0,
+            vegetation: None,
             lod_distance: 0.0,
             coarser_leaves: false,
             render_scale: 1.0,

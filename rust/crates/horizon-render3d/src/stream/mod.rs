@@ -262,7 +262,7 @@ impl Stream {
     pub fn prepare(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, jobs: &Arc<dyn PageJobs>) {
         if self.residency.is_none() {
             let mut residency = Residency::new(scene.capacity.heap_pages);
-            residency.shares = crate::trial::SMALL_PAGES.on();
+            residency.shares = world.views.iter().any(|v| v.settings.vegetation.is_some()) || crate::trial::SMALL_PAGES.on();
             self.residency = Some(residency);
             self.preset = scene.most_heap_pages;
             // An instance whose mesh has no record yet has a record of zeros, which leads to node 0. That

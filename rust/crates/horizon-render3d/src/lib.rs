@@ -62,6 +62,7 @@ pub mod sky;
 pub mod stream;
 pub mod tracks;
 pub mod trial;
+pub mod vegetation;
 pub mod view;
 pub mod water;
 pub mod weather;

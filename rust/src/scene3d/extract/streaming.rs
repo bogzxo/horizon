@@ -226,11 +226,11 @@ impl Resident {
         }
     }
 
-    fn request(&mut self, eye: Vec2) {
+    fn request(&mut self, eye: Vec2, vegetation: crate::render3d::vegetation::Vegetation) {
         let delta = eye - self.last.replace(eye).unwrap_or(eye);
         let lead = if delta.length() < 64.0 { (delta * 24.0).clamp_length_max(128.0) } else { Vec2::ZERO };
-        let view = View { eye, ahead: eye + lead };
-        if self.request.is_none_or(|v| v.eye.distance(eye) >= 12.0 || v.ahead.distance(view.ahead) >= 48.0) {
+        let view = View { eye, ahead: eye + lead, vegetation };
+        if self.request.is_none_or(|v| v.vegetation != vegetation || v.eye.distance(eye) >= 12.0 || v.ahead.distance(view.ahead) >= 48.0) {
             let Some(loader) = &self.loader else { return };
             loader.update(view);
             self.request = Some(view);
@@ -501,6 +501,7 @@ impl Extractor3D {
         world: &World,
         own: Option<(EntityId, Camera)>,
         views: &[ViewRequest3D],
+        look: Option<&Environment3D>,
     ) -> Option<(EntityId, Camera)> {
         let Some(config) = world.resources.get::<Streaming3D>() else {
             if let Some(mut resident) = self.cells.take() {
@@ -568,7 +569,10 @@ impl Extractor3D {
                 }
             }
             r.refresh_ground(self);
-            r.request(eye);
+            let amount = views.first().map_or(1.0, |request| {
+                quality_of(request, look).and_then(Quality3D::settings).map_or(request.settings.foliage, |s| s.foliage)
+            });
+            r.request(eye, crate::render3d::vegetation::Vegetation::for_foliage(amount));
             r.advance(self, start + Duration::from_micros(370));
             r.upload(self, start + Duration::from_micros(760));
             for (&template, earths) in &mut r.earths {

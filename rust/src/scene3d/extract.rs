@@ -780,7 +780,7 @@ impl Extractor3D {
 
         let own = self.own_camera(world, interpolation);
         #[cfg(not(target_arch = "wasm32"))]
-        let own = self.stream_cells(world, own, views);
+        let own = self.stream_cells(world, own, views, look);
         {
             let _slow = SlowRender::scope("3D scene", "put plants where they grow");
             self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
@@ -887,7 +887,11 @@ impl Extractor3D {
                     None => self.views.push(now),
                 }
                 let inside = look.and_then(|look| with_volumes(look, &self.volumes, camera.position, files));
-                let mut settings = settings_of(request, inside.as_ref().map(|(inside, _)| inside).or(look));
+                #[cfg(not(target_arch = "wasm32"))]
+                let streaming = self.cells.is_some();
+                #[cfg(target_arch = "wasm32")]
+                let streaming = false;
+                let mut settings = settings_for(request, inside.as_ref().map(|(inside, _)| inside).or(look), streaming);
                 let response = inside.as_ref().map(|(inside, _)| inside).or(look).map_or(0.0, |look| look.grading.storm_response);
                 match (inside, look) {
                     (Some((_, colors)), _) => settings.look = colors,
@@ -2109,10 +2113,21 @@ fn with_fog_of(inside: &GpuEnvironment, scene: GpuEnvironment) -> GpuEnvironment
 /// before the ones in front of it: what the host has, the quality for the card, the scene's quality and its single values,
 /// the quality a player or a script chose, their single values, and what an editor tries out.
 fn settings_of(request: &ViewRequest3D, look: Option<&Environment3D>) -> Settings3D {
-    let mut settings = request.settings.clone();
+    settings_for(request, look, false)
+}
+
+fn quality_of(request: &ViewRequest3D, look: Option<&Environment3D>) -> Option<Quality3D> {
     let scene = look.map_or(Quality3D::Auto, |look| look.quality);
-    let chosen = [request.quality, scene, request.for_card].into_iter().find(|quality| *quality != Quality3D::Auto);
+    [request.quality, scene, request.for_card].into_iter().find(|quality| *quality != Quality3D::Auto)
+}
+
+fn settings_for(request: &ViewRequest3D, look: Option<&Environment3D>, streaming: bool) -> Settings3D {
+    let mut settings = request.settings.clone();
+    let chosen = quality_of(request, look);
     chosen.unwrap_or_default().apply(&mut settings);
+    if streaming {
+        crate::render3d::vegetation::Vegetation::for_foliage(settings.foliage).apply(&mut settings);
+    }
     // Without a quality the host has said itself how much it is.
     if chosen.is_some() {
         settings.geometry_heap_bytes = settings.geometry_heap_bytes.max(request.mesh_room);

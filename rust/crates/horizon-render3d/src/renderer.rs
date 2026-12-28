@@ -225,8 +225,16 @@ impl Render3D {
         }
         let stream = passes.stream.stats();
         let counters = (0..world.views.len()).filter_map(|view| passes.stream.counters(view));
-        read_counters(&mut self.stats, counters.clone());
-        self.pressure.update(counters.map(fullest).fold(0.0, f32::max));
+        read_counters(&mut self.stats, counters);
+        // Reserve headroom for changes of view and for both sides of a streaming transition.
+        let pressure = world.views.iter().enumerate().filter_map(|(i, view)| {
+            let counts = passes.stream.counters(i)?;
+            let used = fullest(counts);
+            Some(view.settings.vegetation.map_or(used, |tier| {
+                used.max(counts[C_VISIBLE as usize] as f32 / tier.clusters.max(1) as f32)
+            }))
+        });
+        self.pressure.update(pressure.fold(0.0, f32::max));
         let is_sudden = world.views.iter().any(Forecast::is_sudden);
         self.pressure.update_heap([stream.pages_missing, stream.pages_again], stream.pages_free, scene.most_heap_pages, is_sudden);
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
@@ -234,7 +242,7 @@ impl Render3D {
         let bricks = self.forecast.has_bricks();
         self.stats.over_budget = false;
         for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
-            state.budget.limit(view.settings.threshold_px, bricks);
+            state.budget.limit_for(&view.settings, bricks);
             let triangles = passes.stream.counters(number).map_or(0, |counters| counters[C_TRIANGLES as usize]);
             state.budget.update(triangles, view.settings.triangle_budget, hold, self.pressure.coarser());
             self.stats.over_budget |= state.budget.is_over(view.settings.triangle_budget);
@@ -254,7 +262,7 @@ impl Render3D {
             }
             let known = self.views.get_mut(number).map(|state| &mut state.budget);
             let Some(budget) = known.or_else(|| self.firsts.last_mut().map(|(_, budget)| budget)) else { continue };
-            budget.limit(view.settings.threshold_px, bricks);
+            budget.limit_for(&view.settings, bricks);
             self.forecast.look(world, view, view::render_size(view));
             if view.settings.triangle_budget > 0 {
                 budget.expect(self.forecast.triangles(), view.settings.triangle_budget, view.cut || is_first);
@@ -412,7 +420,8 @@ impl Render3D {
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
             uniform.glow[0] = world.shares.glow();
             uniform.clouds = clouds;
-            let brick_limit = self.pressure.brick_limit(crate::trial::CUBE_PX.get());
+            let pixels = view.settings.vegetation.map_or_else(|| crate::trial::CUBE_PX.get(), |tier| tier.brick_px);
+            let brick_limit = self.pressure.brick_limit(pixels);
             uniform.glow[1] = view::cubes_count(view.settings.threshold_px, brick_limit, crate::trial::CUBE_LEAST.get());
             uniform.glow[2] = if view.count_culling { 1.0 } else { 0.0 };
             uniform.weather = weather;
