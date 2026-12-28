@@ -96,6 +96,8 @@ pub struct RenderWorld3D {
     /// An emitter may come at any moment and is over soon, as when something breaks. So the particle pipelines are made ahead.
     pub bursts: bool,
     pub waters: Vec<Water>,
+    /// The level has lakes or rivers even when their cells have yet to arrive.
+    pub streams_water: bool,
     /// What has come into them since the last world.
     pub splashes: Vec<Splash>,
     /// What presses on grass and snow.
@@ -146,6 +148,7 @@ impl RenderWorld3D {
         self.emitters.clear();
         self.bursts = false;
         self.waters.clear();
+        self.streams_water = false;
         self.splashes.clear();
         self.ground.clear();
         self.seconds = 0.0;

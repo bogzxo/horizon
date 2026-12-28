@@ -11,8 +11,13 @@ pub(super) struct Basin {
     pub rivers: Vec<Vec<Vec2>>,
 }
 
+/// At this size there is room for at least one outlet inside the margin.
+pub(super) fn has_basins(side: i32) -> bool {
+    side >= 16
+}
+
 pub(super) fn route(land: &Land, side: i32, seed: u32) -> Vec<Basin> {
-    if side < 16 {
+    if !has_basins(side) {
         return vec![];
     }
     // Bound the routing grid even when the configured world spans hundreds of kilometres.

@@ -841,6 +841,10 @@ impl Extractor3D {
             out.light_probes.extend_from_slice(&self.light_probes);
             out.emitters.extend_from_slice(&self.flows.out);
             out.waters.extend_from_slice(&self.waters.out);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                out.streams_water = world.resources.get::<super::streaming::Streaming3D>().is_some_and(|cells| cells.source.has_water());
+            }
             out.splashes.extend_from_slice(&self.splashes.out);
             out.ground.presses.extend_from_slice(&self.tracks.out.presses);
             (out.ground.remembers, out.ground.fills) = (self.tracks.out.remembers, self.tracks.out.fills);

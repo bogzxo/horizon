@@ -936,7 +936,22 @@ struct Needs {
 
 impl Needs {
     fn of(world: &RenderWorld3D, plants: bool) -> Self {
+        // The lake, its tributaries and the plants on its banks can all arrive in different frames.
+        // The river pipeline draws both kinds of water. Without plant shadows the shader reads no wind.
+        if world.streams_water {
+            return Self { rivers: true, plants: crate::trial::PLANT_SHADOWS.on() };
+        }
         Self { rivers: world.waters.iter().any(|water| water.river.is_some()), plants }
+    }
+
+    fn at_load(world: &RenderWorld3D, always: bool) -> Option<Self> {
+        if always {
+            return Some(Self { rivers: true, plants: true });
+        }
+        if !world.streams_water && world.waters.is_empty() {
+            return None;
+        }
+        Some(Self::of(world, world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0)))
     }
 
     fn pipeline(self, gpu: &Gpu, layouts: &[wgpu::BindGroupLayout]) -> wgpu::ComputePipeline {
@@ -1048,10 +1063,11 @@ impl Lakes {
 
     /// The pipelines, ahead of the first frame, if the world has water or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        let water = always || !world.waters.is_empty();
-        let sways = always || world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
         let Self { kit, lights, .. } = self;
-        let rivers = always || Needs::of(world, sways).rivers;
+        let needs = Needs::at_load(world, always);
+        let water = needs.is_some();
+        let sways = needs.is_some_and(|n| n.plants);
+        let rivers = needs.is_some_and(|n| n.rivers);
         let new = |plants: bool| Needs { rivers, plants }.pipeline(gpu, &PASSES[LIGHT_STAGE].bind_group_layouts(&gpu.device));
         // The others come when a scene needs them, and know from here on that a window goes on meanwhile.
         lights.0.iter_mut().flatten().for_each(|light| light.prepare(false, || unreachable!()));

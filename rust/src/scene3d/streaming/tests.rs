@@ -33,6 +33,12 @@ fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
 }
 
 #[test]
+fn water_is_known_before_loading_the_first_cell() {
+    assert!(!example(5_000, 12).source.has_water());
+    assert!(example(5_000, 16).source.has_water());
+}
+
+#[test]
 fn a_reloaded_cell_has_the_same_plants_and_ground() {
     let config = example(100_000, 12);
     let key = Node { x: -1, z: 0, level: 0 };
