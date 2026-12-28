@@ -805,7 +805,10 @@ impl Extractor3D {
         if let Some(sky) = &sky {
             under::fog(sky, &mut environment);
         }
-        self.tracks.look(world, sky.as_ref(), !self.grass.is_empty(), crate::render3d::trial::TRACKS.on());
+        let grass = !self.grass.is_empty();
+        #[cfg(not(target_arch = "wasm32"))]
+        let grass = grass || self.cells.as_ref().is_some_and(|cells| cells.has_grass());
+        self.tracks.look(world, sky.as_ref(), grass, crate::render3d::trial::TRACKS.on());
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {

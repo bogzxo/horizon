@@ -67,6 +67,8 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
             assert_eq!((field.samples[n * n + i / 32] >> (i % 32)) & 1, u32::from(tile.part.is_rising(z, x)));
         }
         let weights = tile.shares(p.xz()).unwrap();
+        let selected = weights[field.under[i] as usize];
+        assert!(weights.iter().all(|&w| w <= selected + 0.00001));
         assert!((weights.iter().sum::<f32>() - 1.0).abs() < 0.00001);
     }
     let cooked = tile.cook().unwrap();

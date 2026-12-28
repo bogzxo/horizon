@@ -72,12 +72,14 @@ impl Tile {
                 patch_size: 8.0,
                 patch_height: 0.66,
                 patch_color: 0.74,
+                own: [0.0, 0.2],
                 root: [0.035, 0.066, 0.012],
                 tip: [0.175, 0.246, 0.043],
                 ..Default::default()
             }
         });
         let mut samples = if grass.is_some() { vec![0; n * n + (n * n).div_ceil(32)] } else { vec![] };
+        let mut under = Vec::with_capacity(if grass.is_some() { n * n } else { 0 });
         for z in 0..n {
             for x in 0..n {
                 let p = key.min() + Vec2::new(x as f32, z as f32) * part.cell();
@@ -85,6 +87,11 @@ impl Tile {
                 let color = material(p, site, world.seed);
                 paint.push(color);
                 if let Some(field) = &grass {
+                    let [red, green, blue, _] = color;
+                    let base = 255 - (red + green + blue);
+                    let layers = [base, red, green, blue];
+                    let dominant = (0..4).max_by_key(|&i| layers[i]).unwrap();
+                    under.push(dominant as u8);
                     let meadow = 1.0 - f32::from(color[0]) / 255.0;
                     let growth = smooth(0.1, 2.7, site.bank) * (1.0 - f32::from(color[2]) / 255.0) * meadow * meadow;
                     let height = (part.at(z, x) - field.low) / field.range;
@@ -99,6 +106,7 @@ impl Tile {
         }
         if let Some(field) = &mut grass {
             field.samples = samples.into();
+            field.under = under.into();
         }
         Self { template, key, part, grass, shape, paint }
     }

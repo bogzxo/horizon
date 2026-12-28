@@ -277,7 +277,7 @@ pub struct GrassField {
     /// Samples in a row, and rows.
     pub size: [u32; 2],
     /// See [`GrassField::sample`] and [`GrassField::shorter`]. A new `Arc` is uploaded, and the same one is not looked at again.
-    /// Terrain grids without a material table can append one diagonal bit per
+    /// Terrain grids can append one diagonal bit per
     /// sample, packed in rows of 32 bits across the full array.
     pub samples: Arc<[u32]>,
     /// For each sample which of `earths` lies there, or [`NO_EARTH`]. Empty if nobody knows it of any.
@@ -353,9 +353,19 @@ impl GrassField {
         samples > 0 && self.samples.len() as u64 >= samples && self.blades >= 1.0 && self.reach > 0.0 && self.spacing > 0.0
     }
 
+    fn has_diagonals(&self) -> bool {
+        let n = u64::from(self.size[0]) * u64::from(self.size[1]);
+        n > 0 && (self.samples.len() as u64).checked_sub(n) == Some(n.div_ceil(32))
+    }
+
     /// What it stands on, if that is known of every sample.
     fn known(&self) -> &[Earth] {
-        if self.under.len() == self.samples.len() { &self.earths[..self.earths.len().min(NO_EARTH as usize)] } else { &[] }
+        let n = u64::from(self.size[0]) * u64::from(self.size[1]);
+        if self.under.len() as u64 == n && (self.samples.len() as u64 == n || self.has_diagonals()) {
+            &self.earths[..self.earths.len().min(NO_EARTH as usize)]
+        } else {
+            &[]
+        }
     }
 
     /// Its lowest and its highest corner.
@@ -655,10 +665,7 @@ impl GpuField {
                 if field.patch_size > 0.0 { 1.0 / field.patch_size.max(0.5) } else { 0.0 },
                 field.patch_height.clamp(0.0, 0.95),
                 field.patch_color.clamp(0.0, 1.0),
-                {
-                    let n = field.size[0] as usize * field.size[1] as usize;
-                    if field.under.is_empty() && field.samples.len() == n + n.div_ceil(32) { 1.0 } else { 0.0 }
-                },
+                if field.has_diagonals() { 1.0 } else { 0.0 },
             ],
         }
     }

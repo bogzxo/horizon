@@ -177,11 +177,13 @@ fn earth_at(place: vec3<f32>, covers: f32) -> Earth {
     let f = at - cell;
     var sum = vec4<f32>(0.0);
     var gives = 0.0;
+    let n = field.size.x * field.size.y;
+    let under_start = n + select(0u, (n + 31u) >> 5u, field.patches.w > 0.0);
     for (var i = 0u; i < 4u; i++) {
         let side = vec2<f32>(f32(i & 1u), f32(i >> 1u));
         let p = vec2<u32>(min(cell + side, last));
         let index = p.y * field.size.x + p.x;
-        let number = (samples[field.size.x * field.size.y + (index >> 2u)] >> ((index & 3u) * 8u)) & 255u;
+        let number = (samples[under_start + (index >> 2u)] >> ((index & 3u) * 8u)) & 255u;
         if number >= field.earths { continue; }
         let found = earth_colors[number];
         if found.a < 0.0 { continue; }
