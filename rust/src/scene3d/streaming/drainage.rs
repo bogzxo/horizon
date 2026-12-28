@@ -96,7 +96,7 @@ pub(super) fn route(land: &Land, side: i32, seed: u32) -> Vec<Basin> {
             used.extend(indices.iter().copied().filter(|&i| point(i).distance(center) > radius * 0.5));
             let mut path: Vec<_> = indices.into_iter().map(point).collect();
             path.push(center);
-            // Cut corners twice. Add a smaller bend in world coordinates, independent of tile boundaries.
+            // Round the route before bending it in world coordinates.
             for _ in 0..2 {
                 let mut rounded = vec![path[0]];
                 for pair in path.windows(2) {
@@ -106,11 +106,7 @@ pub(super) fn route(land: &Land, side: i32, seed: u32) -> Vec<Basin> {
                 rounded.push(center);
                 path = rounded;
             }
-            for p in &mut path {
-                let wiggle = Vec2::new(noise(*p, 177.0, seed ^ 7), noise(*p, 168.0, seed ^ 8)) - Vec2::splat(0.5);
-                *p += wiggle * 44.0 * (p.distance(center) / radius).min(1.0);
-            }
-            basin.rivers.push(path);
+            basin.rivers.push(meander(&path, radius, seed));
             if basin.rivers.len() == 3 {
                 break;
             }
@@ -118,4 +114,43 @@ pub(super) fn route(land: &Land, side: i32, seed: u32) -> Vec<Basin> {
         basins.push(basin);
     }
     basins
+}
+
+/// Bend along the valley normal. Measure from the mouth so a different
+/// source upstream leaves the lower course and its floodplain in place.
+fn meander(path: &[Vec2], radius: f32, seed: u32) -> Vec<Vec2> {
+    let end = path.len() - 1;
+    let mouth = path[end];
+    let mut phase = std::f32::consts::TAU * noise(mouth, 343.0, seed ^ 71);
+    let mut bends = path.to_vec();
+    for i in (1..end).rev() {
+        let p = path[i];
+        let wave = 355.0 + 225.0 * noise(p, 480.0, seed ^ 7);
+        phase += std::f32::consts::TAU * path[i + 1].distance(p) / wave;
+        let incoming = (p - path[i - 1]).normalize_or_zero();
+        let outgoing = (path[i + 1] - p).normalize_or_zero();
+        let across = (incoming + outgoing).normalize_or_zero().perp();
+        // A tight bend already turns far enough. Avoid folding the inner bank.
+        let room = (incoming.dot(outgoing) * 2.0 - 1.0).clamp(0.0, 1.0);
+        let taper = ((p.distance(mouth) / radius - 0.32) * 1.6).clamp(0.0, 1.0);
+        let reach = (p.distance(path[0]) / 135.0).min(1.0);
+        let height = 0.044 + 0.041 * noise(p, 270.0, seed ^ 8);
+        bends[i] += across * (room * reach * taper * height * wave * phase.sin());
+    }
+    // Filter abrupt changes in curvature before splitting at tile boundaries.
+    let mut result = bends.clone();
+    for i in 1..end {
+        result[i] = bends[i] * 0.5 + (bends[i - 1] + bends[i + 1]) * 0.25;
+    }
+    result
+}
+
+#[test]
+fn a_straight_valley_has_bends_and_keeps_its_endpoints() {
+    let line: Vec<_> = (0..=64).map(|i| Vec2::new(i as f32 * 32.0, 0.0)).collect();
+    let bends = meander(&line, 240.0, 4831);
+    assert_eq!(bends.first(), line.first());
+    assert_eq!(bends.last(), line.last());
+    assert!(bends.iter().any(|v| v.y > 12.0) && bends.iter().any(|v| v.y < -12.0));
+    assert!(bends.windows(2).all(|v| v[1].x > v[0].x));
 }

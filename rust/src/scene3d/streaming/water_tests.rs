@@ -35,7 +35,10 @@ fn channels_join_level_lakes_and_cross_cells_continuously() {
                 if c.slope >= -0.045 {
                     assert!(c.speed < 1.6 && c.fallen == 0.0, "foam on a calm reach");
                 }
-                assert!(c.half > MARGIN);
+                assert!(c.half > MARGIN && c.half <= MAX_HALF);
+                if waters.iter().any(|lake| lake.is_disc && c.middle.xz().distance(lake.position.xz()) <= lake.size.x * 0.5 + c.half) {
+                    assert_eq!(c.middle.y, cuts.last().unwrap().middle.y);
+                }
             }
             assert!(waters.iter().any(|lake| lake.is_disc
                 && lake.position.y == outlet.middle.y
@@ -47,7 +50,7 @@ fn channels_join_level_lakes_and_cross_cells_continuously() {
 
 #[test]
 fn inside_bends_have_a_shallow_shelf_and_both_banks_return_to_the_hillside() {
-    let sample = |distance, deposit| Bank { distance, level: 7.0, depth: 4.0, deposit }.carve(28.0);
+    let sample = |distance, deposit| Bank { distance, level: 7.0, depth: 4.0, deposit, ripple: 0.0 }.carve(28.0);
     assert!(sample(-2.0, 1.0) > sample(-2.0, 0.0));
     assert!(sample(6.0, 1.0) < sample(6.0, 0.0));
     for s in [0.0, 0.5, 1.0] {
@@ -55,6 +58,19 @@ fn inside_bends_have_a_shallow_shelf_and_both_banks_return_to_the_hillside() {
         assert_eq!(sample(VALLEY, s), 28.0);
         assert!((sample(VALLEY - 0.01, s) - 28.0).abs() < 0.001);
     }
+}
+
+#[test]
+fn a_mouth_rounds_only_where_the_surfaces_meet() {
+    let bank = Bank { distance: 0.0, level: 4.0, depth: 4.0, deposit: 0.0, ripple: 0.0 };
+    let lake = Bank { depth: 15.0, deposit: 1.0, ..bank };
+    let join = bank.inlet(lake);
+    assert_eq!(join.distance, -4.0);
+    assert_eq!(join.deposit, 0.5);
+    assert_eq!(bank.inlet(Bank { level: 2.0, ..lake }).distance, 0.0);
+    assert_eq!(bank.inlet(Bank { distance: 17.0, ..lake }).distance, 0.0);
+    let hillside = |ripple| Bank { distance: 45.0 - ripple, ripple, ..bank }.carve(95.0);
+    assert_eq!(hillside(-3.0), hillside(3.0));
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::{collections::HashMap, sync::Arc};
 const FRESH: Vec3 = Vec3::new(0.0052, 0.0105, 0.0084);
 const CLARITY: f32 = 1.25;
 const MARGIN: f32 = 11.0;
+const MAX_HALF: f32 = MARGIN + 41.0;
 pub(super) const VALLEY: f32 = 96.0;
 
 fn smooth(x: f32) -> f32 {
@@ -26,9 +27,34 @@ pub(super) struct Bank {
     pub depth: f32,
     // 0 at a cut bank, 1 across a point bar.
     deposit: f32,
+    // Displacement of the waterline from the broad outline of the valley.
+    ripple: f32,
 }
 
 impl Bank {
+    // A smooth union widens the mouth by at most four metres. Both meshes
+    // extend farther than that beyond the waterline. Never join two levels
+    // unless they already coincide.
+    fn inlet(self, lake: Self) -> Self {
+        let nearest = if self.distance < lake.distance { self } else { lake };
+        if self.level != lake.level || (self.distance - lake.distance).abs() >= 16.0 {
+            return nearest;
+        }
+        let extent = 16.0 * smooth((VALLEY - self.distance.max(lake.distance)) / 16.0);
+        if extent <= 0.0 {
+            return nearest;
+        }
+        let t = (0.5 + 0.5 * (self.distance - lake.distance) / extent).clamp(0.0, 1.0);
+        let blend = |a: f32, b: f32| a + t * (b - a);
+        Self {
+            distance: blend(self.distance, lake.distance) - extent * t * (1.0 - t),
+            level: self.level,
+            depth: blend(self.depth, lake.depth),
+            deposit: blend(self.deposit, lake.deposit),
+            ripple: blend(self.ripple, lake.ripple),
+        }
+    }
+
     pub fn carve(self, relief: f32) -> f32 {
         let d = self.distance;
         if d >= VALLEY {
@@ -37,14 +63,15 @@ impl Bank {
         if d <= 0.0 {
             return self.level - (-d * (0.56 - 0.37 * self.deposit)).min(self.depth);
         }
-        // A shallow beach on the inside and a short steep face on the outside.
-        // Above high water a second terrace blends out into the original hillside.
-        let shelf = 5.0 + 25.0 * self.deposit;
-        let rise = (0.31 - 0.245 * self.deposit) * d.min(shelf);
-        let terrace = 1.7 * smooth((d - shelf) / 6.0) + 0.04 * (d - shelf - 6.0).max(0.0);
-        let shoulder = self.level + rise + terrace;
-        let spread = 41.0 + (VALLEY - 41.0) * self.deposit;
-        shoulder + (relief - shoulder) * smooth((d - shelf) / (spread - shelf))
+        // Keep bars and wrack near the shore. Letting the same ripples
+        // displace a steep valley side magnifies a metre into a deep groove.
+        let d = d + self.ripple * smooth(d / 24.0) * smooth((VALLEY - d) / 24.0);
+        let shelf = 6.0 + 16.0 * self.deposit;
+        let rise = (0.29 - 0.22 * self.deposit) * shelf * (1.0 - (-d / shelf).exp());
+        let shoulder = self.level + rise + 2.0 * smooth((d - shelf) / 23.0);
+        // The shoulder returns to the original relief over the whole valley.
+        // Its reach must not oscillate with the curvature of each section.
+        shoulder + (relief - shoulder) * smooth((d - 3.0) / (VALLEY - 3.0))
     }
 }
 
@@ -83,14 +110,14 @@ fn river(land: &Land, basin: &drainage::Basin, path: &[Vec2], seed: u32) -> Wate
     let points = split(&path[..=end.max(1)]);
     let n = points.len();
     let mut levels = vec![basin.level; n];
-    // Keep the inlet level under the lake and limit falls to a fraction of the segment length.
-    for i in (0..n - 1).rev() {
+    // A bend can leave the disc again. Stay level from the first overlap
+    // of either bank, including the full segment that crosses the rim.
+    let rim = points.iter().position(|p| p.distance(basin.center) <= basin.radius + MAX_HALF).unwrap_or(n);
+    for i in (0..rim.saturating_sub(1)).rev() {
         let p = points[i];
         let ds = p.distance(points[i + 1]);
-        if p.distance(basin.center) > basin.radius {
-            let target = land.height(p) - 1.4;
-            levels[i] = target.clamp(levels[i + 1] + 0.0008 * ds, levels[i + 1] + 0.18 * ds);
-        }
+        let target = land.height(p) - 1.4;
+        levels[i] = target.clamp(levels[i + 1] + 0.0008 * ds, levels[i + 1] + 0.18 * ds);
     }
     let mut gone = 0.0;
     let mut cuts = Vec::with_capacity(n);
@@ -217,7 +244,8 @@ impl Network {
 
     pub fn bank(&self, p: Vec2, seed: u32) -> Bank {
         let key = (p / CELL).floor().as_ivec2();
-        let mut best = Bank { distance: f32::INFINITY, level: 0.0, depth: 0.0, deposit: 0.0 };
+        let mut best = Bank { distance: f32::INFINITY, level: 0.0, depth: 0.0, deposit: 0.0, ripple: 0.0 };
+        let mut lake = best;
         let Some(entries) = self.nearby.get(&(key.x, key.y)) else {
             return best;
         };
@@ -239,10 +267,11 @@ impl Network {
                     prev.along.perp_dot(next.along) / (next.gone - prev.gone).max(4.0)
                 };
                 let turn = curvature(i) * (1.0 - t) + curvature(i + 1) * t;
-                let inside = (turn * a.along.lerp(b.along, t).perp_dot(lateral) * 4.0).clamp(-1.0, 1.0);
+                let across = a.along.lerp(b.along, t).perp_dot(lateral).clamp(-24.0, 24.0);
+                let inside = (turn * across * 4.0).clamp(-1.0, 1.0);
                 let deposit = (0.11 + 0.79 * bars + 0.43 * inside + 0.18 * rough).clamp(0.0, 1.0);
-                let width =
-                    (a.half + (b.half - a.half) * t - MARGIN + rough * 5.8 + wrack * 1.8 - 4.5 * smooth((deposit - 0.52) / 0.45)).max(5.0);
+                let channel = a.half + (b.half - a.half) * t - MARGIN;
+                let width = (channel + rough * 5.8 + wrack * 1.8 - 4.5 * smooth((deposit - 0.52) / 0.45)).max(5.0);
                 let end = (cuts.last().unwrap().gone - cuts[0].gone).min(60.0);
                 let inlet = (end - a.gone - (b.gone - a.gone) * t).max(0.0) / end.max(0.01);
                 let head = (cuts[0].middle.xz() - p).dot(cuts[0].along) + 4.0;
@@ -255,17 +284,22 @@ impl Network {
                     level: middle.y,
                     depth: 4.0,
                     deposit,
+                    ripple: width - channel,
                 }
             } else {
                 let r = water.size.x * 0.5;
-                let edge =
-                    r * (0.53 + 0.32 * noise(p, r * 0.6, seed ^ 511) + 0.12 * noise(p, 92.0, seed ^ 333)) + rough * 8.0 + wrack * 2.0;
-                Bank { distance: p.distance(water.position.xz()) - edge.min(r - 2.0), level: water.position.y, depth: 15.0, deposit: bars }
+                let outline = r * (0.53 + 0.32 * noise(p, r * 0.6, seed ^ 511) + 0.12 * noise(p, 92.0, seed ^ 333));
+                let edge = (outline + rough * 8.0 + wrack * 2.0).min(r - 6.0);
+                let distance = p.distance(water.position.xz()) - edge;
+                if distance < lake.distance {
+                    lake = Bank { distance, level: water.position.y, depth: 15.0, deposit: bars, ripple: edge - outline };
+                }
+                continue;
             };
             if here.distance < best.distance {
                 best = here;
             }
         }
-        best
+        best.inlet(lake)
     }
 }
