@@ -10,8 +10,10 @@ use horizon::prelude::*;
 use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::lists::{Landing, LineSign, LineValue, ListLine};
 use horizon_ui::look::{Icon, Ink, line, space, text};
+use horizon_ui::menus::MenuEntries;
 use horizon_ui::pane::{Panes, UiPane};
 use horizon_ui::prelude::*;
+use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Parts, Rows, Said, View, ViewModel};
 
 use crate::{Control, GalleryScene};
