@@ -23,6 +23,8 @@
 //! `shadow.wgsl` is what lighting calls. Where a page is missing it takes the next coarser one.
 
 mod clip;
+mod distant;
+pub use distant::{SunGround, SPACING as SUN_SPACING};
 mod local;
 mod passes;
 mod still;
@@ -273,6 +275,7 @@ const HOLD: [u32; 2] = [1, 8];
 
 /// The atlas and the buffers that go with it. Everything about its pages is on the GPU.
 struct Pool {
+    distant: Option<distant::Distant>,
     /// Pages a row and a column of the atlas.
     size: [u32; 2],
     /// How many at its end are for plants that sway.
@@ -353,7 +356,9 @@ impl Pool {
         scene.shadow_atlas = atlas.clone();
         let hides = says_what_hides();
         let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
-        scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths);
+        let distant = crate::trial::DISTANT_SUN.on().then(distant::Distant::default);
+        let extra = if distant.is_some() { distant::WORDS } else { 0 };
+        scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths + extra);
         scene.shadow_views = views_buffer(gpu);
         let draw_mask = scene.shadow_news.drawn.insert(uniform_buffer(gpu, "shadow draw masks", u64::from(MASK_WORDS) * 3 * 4)).clone();
         scene.changed();
@@ -363,6 +368,7 @@ impl Pool {
             size,
             plants,
             hides,
+            distant,
             atlas,
             under_size,
             under: depth("shadow atlas under the movers", under_size),
@@ -839,7 +845,8 @@ impl Shadow {
             self.plants = ctx.scene.plants_sway && ctx.scene.finds_plants && crate::trial::PLANT_SHADOWS.on();
         }
         let plants = self.plants;
-        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants;
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants
+            && kit.pool.distant.is_some() == crate::trial::DISTANT_SUN.on();
         let mut everything = false;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
@@ -854,6 +861,9 @@ impl Shadow {
         if first {
             // After a frame without, nobody knows what has moved.
             everything |= !self.shown || self.frame.is_none_or(|f| f.wrapping_add(1) != ctx.frame);
+            if let Some(field) = self.kit.as_mut().and_then(|kit| kit.pool.distant.as_mut()) {
+                field.update(ctx, everything);
+            }
             // A mesh that comes to be drawn gives a shadow to instances that didn't move, and that is frames after the
             // world named it.
             let arrived = std::mem::replace(&mut self.meshes, meshes) != meshes;
@@ -1145,6 +1155,9 @@ impl Shadow {
         let drift = if sun { state.clip.drift() } else { 0.0 };
         sampled[7].light = (sun && drift == 0.0).into();
         sampled[8].light = drift.to_bits();
+        if sun && kit.pool.distant.is_some() && ctx.world.sun_ground.is_some() {
+            sampled[9].light = (ctx.scene.shadow_table.size() / 4 - distant::WORDS) as u32;
+        }
         state.geometry = geometry;
 
         let mut lights = 0;

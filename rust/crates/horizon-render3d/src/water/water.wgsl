@@ -420,7 +420,10 @@ fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
     if any(sky_light.sun > vec3<f32>(0.0)) && sun_down > 0.0 {
         light.open = sky_light.sun * sun_down * sun_past_clouds(p, -environment.sun_direction);
         light.from_sun = light.open;
-        if (environment.flags & SUN_SHADOWS) != 0u { light.from_sun *= select(0.0, 1.0, sun_lit_now(p, up, environment.sun_direction)); }
+        if (environment.flags & SUN_SHADOWS) != 0u {
+            let visible = select(0.0, 1.0, sun_lit_now(p, up, environment.sun_direction));
+            light.from_sun *= distant_sun(visible, p, view.camera_pos, 1.0, -environment.sun_direction.y);
+        }
     }
     if inputs.gi != GI_OFF {
         light.from_above += sky_irradiance(sky_light, up) * environment.gi_intensity;
@@ -432,7 +435,10 @@ fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
 /// How much brighter or darker the light of the sun is on what lies below the surface, as a factor for all its light.
 fn sun_below(w: Water, cut: u32, under: Under, wide: f32, light: OnWater) -> f32 {
     if !under.is_ground || under.down <= 0.0 || under.down >= PATTERN_DEPTH || all(light.from_sun <= vec3<f32>(0.0)) { return 1.0; }
-    if (environment.flags & SUN_SHADOWS) != 0u && !sun_lit_now(under.place, vec3<f32>(0.0, 1.0, 0.0), environment.sun_direction) { return 1.0; }
+    if (environment.flags & SUN_SHADOWS) != 0u {
+        let visible = select(0.0, 1.0, sun_lit_now(under.place, vec3<f32>(0.0, 1.0, 0.0), environment.sun_direction));
+        if distant_sun(visible, under.place, view.camera_pos, 1.0, -environment.sun_direction.y) < 0.5 { return 1.0; }
+    }
     // Only the part that comes from the sun has the pattern.
     let of_sun = dot(light.from_sun, LUMA) / max(dot(light.from_sun + light.from_above, LUMA), 1.0e-6);
     return mix(1.0, pattern_at(w, cut, under, wide), of_sun);
@@ -643,7 +649,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     lit.reflected = vec3<f32>(mirrors);
     lit.boost = vec3<f32>(mirrors / (F0 * table.x + table.y));
     lit.diffuse = vec3<f32>(white * (1.0 - mirrors));
-    let point = Point(lit_at, to_eye, lit, roughness, 0.0, 1.0, false, vec3<f32>(0.0));
+    let point = Point(lit_at, to_eye, lit, roughness, 0.0, 1.0, false, 1.0, vec3<f32>(0.0));
 
     let through = (1.0 - mirrors) * (1.0 - foam);
     var fog = vec4<f32>(0.0);

@@ -93,6 +93,46 @@ fn shadow_offset(position: vec3<f32>, texel: f32) -> f32 {
 fn sun_clip(level: u32, position: vec3<f32>) -> vec3<f32> {
     return (shadow_views[level].view_proj * vec4<f32>(position - shadow_views[level].origin, 1.0)).xyz;
 }
+// The light word of level 9 points past the page tables to the shadow
+// heights swept in shadow/distant.rs. All views share one world-space map.
+const TRIAL_DISTANT_SUN = 0.0;
+
+fn swept_sun(base: u32, delta: vec2<f32>, y: f32, level: u32) -> f32 {
+    let step_m = f32(32u << (2u * level));
+    let p = clamp(delta / step_m + 96.0, vec2<f32>(0.0), vec2<f32>(190.999));
+    let grid = vec2<u32>(p);
+    let at = base + 4u + (level * 192u + grid.y) * 192u + grid.x;
+    let f = fract(p);
+    let top = vec4<f32>(bitcast<f32>(shadow_table[at]), bitcast<f32>(shadow_table[at + 1u]),
+        bitcast<f32>(shadow_table[at + 192u]), bitcast<f32>(shadow_table[at + 193u]));
+    // Filter comparisons so that a missing neighbour cannot pull down a ridge.
+    let lit = smoothstep(vec4<f32>(-0.09 * step_m), vec4<f32>(0.03 * step_m), vec4<f32>(y) - top);
+    return mix(mix(lit.x, lit.y, f.x), mix(lit.z, lit.w, f.x), f.y);
+}
+
+// Fade from the pages at the edge of their last projection. At this scale
+// a crown covers less than a texel. Estimate the fraction of its leaves in
+// sunlight from the depth overhead and the longer path at a grazing angle.
+fn distant_sun(pages: f32, position: vec3<f32>, eye: vec3<f32>, crown: f32, elevation: f32) -> f32 {
+    if TRIAL_DISTANT_SUN == 0.0 { return pages; }
+    let base = shadow_views[9].light;
+    if base == 0u { return pages; }
+    let clip = abs(sun_clip(9u, position).xy);
+    let edge = smoothstep(0.80, 0.995, max(clip.x, clip.y));
+    if edge == 0.0 { return pages; }
+    let centre = vec2<f32>(bitcast<f32>(shadow_table[base]), bitcast<f32>(shadow_table[base + 1u]));
+    let delta = (eye.xz - centre) + position.xz;
+    let distance_m = max(abs(delta.x), abs(delta.y));
+    let level = select(select(0u, 1u, distance_m > 2944.0), 2u, distance_m > 11776.0);
+    let y = eye.y + position.y;
+    var light = swept_sun(base, delta, y, level);
+    let past = smoothstep(78.0, 92.0, distance_m / f32(32u << (2u * level)));
+    if past > 0.0 && level < 2u { light = mix(light, swept_sun(base, delta, y, level + 1u), past); }
+    if level == 2u { light = mix(light, 1.0, past); }
+    let exposed = pow(max(crown, 0.0001), 0.55 / max(elevation, 0.18));
+    return mix(pages, light * exposed, edge * TRIAL_DISTANT_SUN);
+}
+
 fn sun_texel(clip: vec3<f32>) -> vec2<f32> {
     return (clip.xy * vec2<f32>(0.5, -0.5) + 0.5) * f32(SUN_PAGES * SHADOW_PAGE);
 }

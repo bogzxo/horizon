@@ -283,7 +283,13 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     if has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE) {
         g.color = brick_colour(found.hit, s, g.color);
     }
-    g.occlusion *= plant_visibility(found.hit, s);
+    let sky = plant_visibility(found.hit, s);
+    g.occlusion *= sky;
+    // Standard materials have no clearcoat. Keep the shelter of a streamed
+    // crown here so terrain and buildings never receive its self-shadow.
+    if kind == STANDARD && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance) {
+        g.coat_roughness = 1.0 - sky;
+    }
     fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness), bumps, dry_inside(material)), s.to_eye);
 }
 

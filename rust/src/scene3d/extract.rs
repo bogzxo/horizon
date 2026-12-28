@@ -840,7 +840,10 @@ impl Extractor3D {
                 }));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(cells) = &self.cells { out.grass.extend(cells.grass()); }
+            if let Some(cells) = &self.cells {
+                out.grass.extend(cells.grass());
+                out.sun_ground.clone_from(&cells.sun_ground);
+            }
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
             out.sharper.extend(self.textures.sharper());
