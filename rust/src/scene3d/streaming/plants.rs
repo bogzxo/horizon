@@ -518,7 +518,7 @@ impl CellSource for Terrain {
             let field = (key.level == 0).then(|| self.crown_field(key, detail));
             cell.proxy = super::canopy::build(key, b.canopy, world, tile, field.as_ref(), &forest);
         }
-        cell.sun_columns = forest;
+        cell.sun_columns = forest.into_iter().map(|top| top.color.extend(top.height)).collect();
         cell
     }
 }
