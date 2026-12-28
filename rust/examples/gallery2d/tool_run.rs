@@ -415,6 +415,7 @@ impl ToolRun {
         let mut ui = Ui::new();
         let tests = ui.add(View::of(Checks::new()));
         let code = ui.add(code);
+        ui.set_font(code, Some(Font::mono()));
         let why = ui.add(CodeLayer::of(why, Font::mono()));
         let ball = ui.add(ValueTip::of(ball));
         let time = ui.add(TimePanel::of(Travel::new(&ticks, &touched)));

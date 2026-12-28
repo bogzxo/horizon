@@ -130,6 +130,9 @@ impl ToolTexts {
 
         let mut ui = Ui::new();
         let (compare, merge) = (ui.add(compare), ui.add(merge));
+        for id in [compare, merge] {
+            ui.set_font(id, Some(Font::mono()));
+        }
         ui.set_focus(Some(merge));
         Self { ui, compare, merge }
     }
