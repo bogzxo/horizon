@@ -238,6 +238,8 @@ pub const VIEW_PLANT_HISTORY: u32 = 512;
 pub const VIEW_BRICK_DEPTH: u32 = 1024;
 /// Optional staggered retest of repeatedly hidden, stationary grouped vegetation.
 pub const VIEW_BRICK_RETRY: u32 = 2048;
+/// Four bits for the streamed forest cut. Zero selects the ordinary view cut.
+pub const VIEW_FOREST_SHIFT: u32 = 12;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 

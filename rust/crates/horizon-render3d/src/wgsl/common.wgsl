@@ -65,6 +65,7 @@ const VIEW_CANOPY_LIGHT = 32u;
 const VIEW_STREAMED_AIR = 64u; const VIEW_FINE_AIR = 128u;
 const VIEW_LANDSCAPE_SKY = 256u;
 const VIEW_PLANT_HISTORY = 512u; const VIEW_BRICK_DEPTH = 1024u; const VIEW_BRICK_RETRY = 2048u;
+const VIEW_FOREST_SHIFT = 12u;
 // Hagemeier and Leuschner (2019), sections 3.1 and 3.2, https://doi.org/10.3390/f10100925
 // For a Poisson count of leaves with mean transmission 0.053, 4.55 layers
 // leave 1.345% of the sky. Sun flecks still come from the actual shadow pages.

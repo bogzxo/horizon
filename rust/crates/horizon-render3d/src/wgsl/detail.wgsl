@@ -87,6 +87,20 @@ fn error_scale(instance: u32) -> f32 {
         // A zero scale in an ordinary view leaves its projection alone.
         let ratio = select(view.weather.reserved.x, view.weather.reserved.y, ring == 2u);
         scale *= select(1.0, ratio, ratio > 0.0);
+        // The same per-instance cut must reach node traversal, page requests,
+        // both sides of a fade and rasterization. Codes 2..4 reach inward
+        // from the furthest groups. Code 5 takes only distant roots, and
+        // code 6 also doubles the near pixel limit on the host.
+        let cut = (view.flags >> VIEW_FOREST_SHIFT) & 15u;
+        if cut > 0u && view.detail.y > 0.0 && (instances[instance].user & 0xc800u) == 0u {
+            let preset = instances[instance].max_scale * view.weather.reserved.w;
+            scale = preset * select(1.0, ratio, ratio > 0.0);
+            if ring == 2u && distance > 400.0 && cut > 1u {
+                let band = smoothstep(400.0, 720.0, distance);
+                let steps = max(0.0, f32(cut) - 4.0 + band * 3.0);
+                scale *= select(exp2(-steps), exp2(-32.0), cut >= 5u);
+            }
+        }
         // Pressure::near_scale includes the same list relief as the rest
         // of the view. Give up the extra detail gradually from 24 to 48 m.
         if distance < 48.0 && view.detail.y > 0.0 {

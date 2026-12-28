@@ -9,6 +9,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod brick_counts;
+mod forest_pressure;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -90,6 +91,7 @@ pub struct Render3D {
     generations: u64,
     frame: u32,
     pressure: Pressure,
+    forest: forest_pressure::ForestPressure,
     forecast: Forecast,
     picks: Picks,
     closing: Closing,
@@ -132,6 +134,7 @@ impl Render3D {
             generations: 0,
             frame: 0,
             pressure: Pressure::default(),
+            forest: Default::default(),
             forecast: Forecast::default(),
             picks: Picks::default(),
             closing: Closing::default(),
@@ -243,15 +246,33 @@ impl Render3D {
         let counters = (0..world.views.len()).filter_map(|view| passes.stream.counters(view));
         read_counters(&mut self.stats, counters);
         // Reserve headroom for changes of view and for both sides of a streaming transition.
+        let bounded = crate::trial::FOREST_PRESSURE.on() && world.views.iter().any(|v| v.settings.vegetation.is_some());
+        let mut forest = None;
+        let mut capacity = 0.0_f32;
         let pressure = world.views.iter().enumerate().filter_map(|(i, view)| {
             let counts = passes.stream.counters(i)?;
             let used = fullest(counts);
+            if let Some(tier) = view.settings.vegetation.filter(|_| bounded) {
+                capacity = capacity.max(used);
+                let count = counts[C_VISIBLE as usize];
+                let target = tier.clusters.max(1);
+                let share = count as f32 / target as f32;
+                if forest.is_none_or(|(highest, _, _)| share > highest) {
+                    forest = Some((share, count, target));
+                }
+                return None;
+            }
             Some(view.settings.vegetation.map_or(used, |tier| {
                 used.max(counts[C_VISIBLE as usize] as f32 / tier.clusters.max(1) as f32)
             }))
         });
         let anticipate = crate::trial::NEAR_PRESSURE.on() && world.views.iter().any(|v| v.settings.vegetation.is_some());
         self.pressure.update(pressure.fold(0.0, f32::max), anticipate);
+        if !bounded || world.views.iter().any(|v| v.cut) {
+            self.forest = Default::default();
+        } else if let Some((_, count, target)) = forest {
+            self.forest.update(count, target, capacity);
+        }
         let is_sudden = world.views.iter().any(Forecast::is_sudden);
         self.pressure.update_heap([stream.pages_missing, stream.pages_again], stream.pages_free, scene.most_heap_pages, is_sudden);
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
@@ -467,7 +488,9 @@ impl Render3D {
             uniform.glow[0] = world.shares.glow();
             uniform.clouds = clouds;
             let pixels = view.settings.vegetation.map_or_else(|| crate::trial::CUBE_PX.get(), |tier| tier.brick_px);
-            let brick_limit = self.pressure.brick_limit(pixels);
+            let bounded = view.settings.vegetation.is_some() && crate::trial::FOREST_PRESSURE.on();
+            let near = if bounded { self.forest.near() } else { self.pressure.coarser() };
+            let brick_limit = if bounded { pixels * near } else { self.pressure.brick_limit(pixels) };
             uniform.glow[1] = view::cubes_count(view.settings.threshold_px, brick_limit, crate::trial::CUBE_LEAST.get());
             uniform.glow[2] = if view.count_culling { 1.0 } else { 0.0 };
             if view.settings.vegetation.is_some() && jitter != Vec2::ZERO {
@@ -476,9 +499,9 @@ impl Render3D {
             if scene_frame.is_some() && crate::trial::BRICK_COUNTS.get() > 0.0 &&
                 inputs.frame > 0 && inputs.frame % (crate::trial::BRICK_COUNTS.get() as u32).max(1) == 0
             {
-                eprintln!("Brick time {} scene {:.7} wind {:.7} jitter {:?} error {} limit {} pressure {} budget {}",
+                eprintln!("Brick time {} scene {:.7} wind {:.7} jitter {:?} error {} limit {} pressure {} budget {} forest_cut {}",
                     inputs.frame, world.seconds, world.wind.time, jitter, view.settings.threshold_px,
-                    brick_limit, self.pressure.coarser(), state.budget.coarser);
+                    brick_limit, near, state.budget.coarser, if bounded { self.forest.code() } else { 0 });
             }
             if retry && uniform.flags & VIEW_PLANT_HISTORY != 0 && may_retry_bricks(view) {
                 uniform.flags |= VIEW_BRICK_RETRY;
@@ -494,7 +517,11 @@ impl Render3D {
                 let ratio = |pixels: f32| if pixels > 0.0 { tier.brick_px / pixels.max(0.5) } else { 1.0 };
                 uniform.weather.reserved[0] = ratio(crate::trial::TREE_PX.get());
                 uniform.weather.reserved[1] = ratio(crate::trial::GROVE_PX.get());
-                if crate::trial::NEAR_DETAIL.on() {
+                if bounded {
+                    uniform.flags |= self.forest.code() << VIEW_FOREST_SHIFT;
+                    uniform.weather.reserved[3] = preset_leaf_scale(focal, brick_limit, uniform.glow[1]);
+                    uniform.weather.reserved[2] = Pressure::default().near_scale(focal, uniform.detail[1], uniform.glow[1], true) / near;
+                } else if crate::trial::NEAR_DETAIL.on() {
                     uniform.weather.reserved[3] = preset_leaf_scale(focal, tier.brick_px, uniform.glow[1]);
                 }
             }
@@ -622,6 +649,7 @@ impl Render3D {
         self.uploads.epoch = 0;
         self.views.clear();
         self.pressure = Pressure::default();
+        self.forest = Default::default();
         self.forecast.forget();
     }
 
