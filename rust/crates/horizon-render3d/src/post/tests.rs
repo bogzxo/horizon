@@ -554,7 +554,7 @@ fn exposure_follows_a_brighter_sky_without_steps() {
         let (step, mut before) = (0.05f32, None);
         for top in (0..40).map(|i| 11.0 + step * i as f32) {
             // Three quarters of the pixels at 64 cd/m², the others evenly over the 1.5 stops below the brightest.
-            let mut image = Counted { exposure: 0.0, mean: 0.0, measured: 0.0, ground_gain: 0.0, bins: [0; 64] };
+            let mut image = Counted { exposure: 0.0, mean: 0.0, measured: 0.0, ground_gain: 0.0, bins: [0; 64], sky: 0 };
             for light in (0..12_000).map(|i| if i < 9_000 { 6.0 } else { top - 1.5 * (i - 9_000) as f32 / 3_000.0 }) {
                 let at = (light + 8.0) * 63.0 / 24.0;
                 let upper = (at.fract() * 16.0 + 0.5) as u32;

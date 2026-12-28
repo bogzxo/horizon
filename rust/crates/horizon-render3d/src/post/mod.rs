@@ -464,7 +464,7 @@ impl Post {
             bind(gpu, "tone map", &self.draw_layout, &entries)
         };
         let count = |picture: &wgpu::TextureView| {
-            make(COUNT, &[(0, inputs.clone()), (1, counted.clone()), (2, Texture(picture))])
+            make(COUNT, &[(0, inputs.clone()), (1, counted.clone()), (2, Texture(picture)), (4, depth.clone())])
         };
         let places = [0, 1, HDR, FOCUSED, BLURRED];
         Groups {
