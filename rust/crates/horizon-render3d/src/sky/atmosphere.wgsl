@@ -302,10 +302,15 @@ fn cs_air(@builtin(global_invocation_id) id: vec3<u32>) {
     // Where a ray through the screen is at depth 1. It starts at the camera.
     let at = view.inv_view_proj * vec4<f32>(place * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 1.0, 1.0);
     let direction = normalize(at.xyz / at.w);
-    let ray = Ray(inputs.altitude, direction.y);
+    // Here depth comes from the surface. A valley below sea level still
+    // has air all the way to its floor. height_after keeps the optical
+    // coefficients at sea level below the datum. Sky rays keep the globe.
+    let terrain = (view.flags & VIEW_STREAMED_AIR) != 0u;
+    let altitude = select(inputs.altitude, clamp(view.camera_pos.y * 0.001, -1.0, SPACE - 1.0), terrain);
+    let ray = Ray(altitude, direction.y);
     let nu = clamp(dot(direction, inputs.to_sun), -1.0, 1.0);
     let ground = to_ground(ray);
-    let end = select(ground, to_space(ray), ground < 0.0);
+    let end = select(ground, to_space(ray), ground < 0.0 || terrain);
     let light = outer() * inputs.intensity * sky_share();
     let dull = below_clouds() * 0.75;
     var m = March(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));

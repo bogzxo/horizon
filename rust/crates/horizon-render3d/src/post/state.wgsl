@@ -2,14 +2,14 @@
 struct PostInputs {                   // 112 bytes, uniform
     seconds: f32,                     // since the last frame
     bias: f32,                        // stops
-    automatic: u32,
+    automatic: u32,                   // 0 manual, 1 automatic, 2 automatic in daylight
     cut: u32,                         // the image has nothing to do with the last one
     keep_history: u32,
     stride: u32,                      // of the pixels that are counted
     threshold: f32,
     bloom_intensity: f32,
     curve: u32,                       // for tone_map_linear
-    ev100: f32,                       // where the exposure isn't automatic
+    ev100: f32,                       // manual value or lower limit in daylight
     memory: u32,                      // whether TAA knows the jumps of each pixel for eight frames
     ignored: f32,                     // the share of the picture at each end that says nothing about how bright it is
     white: mat3x3<f32>,               // the white balance, for light
@@ -38,6 +38,18 @@ fn over_threshold(light: vec3<f32>, threshold: f32) -> vec3<f32> {
     let over = max(soft, brightness - threshold);
     return light * (over / (1.0 + over / MOST_GLOW) / max(brightness, 1.0e-4));
 }
+// Under trees the eye can see a piece of sunlit ground many stops above
+// the shade. Bend only the highlights before the display curve loses all
+// their colour. Use one scale for RGB so a bright leaf keeps its hue.
+fn daylight_highlights(light: vec3<f32>, mode: u32, ev100: f32, mean: f32) -> vec3<f32> {
+    if mode != 2u { return light; }
+    let high = max(light.r, max(light.g, light.b));
+    let excess = max(high - 0.45, 0.0);
+    let shoulder = excess / (1.0 + 0.68 * excess);
+    let shade = 1.0 - smoothstep(0.5, 3.0, mean - (ev100 - 3.0));
+    return light * (1.0 - shade * ((excess - shoulder) / max(high, 0.45)));
+}
+
 /// pcg3d (Jarzynski and Olano 2020).
 fn random_bits(seed: vec3<u32>) -> vec3<u32> {
     var v = seed * 1664525u + 1013904223u;

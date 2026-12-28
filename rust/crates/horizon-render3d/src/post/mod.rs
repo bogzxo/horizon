@@ -38,6 +38,15 @@ use crate::trial::GLOW_KEPT;
 use crate::view::ORTHO_FAR;
 use crate::{Camera, Projection3D, RenderWorld3D, Settings3D, View3D};
 
+/// Meter a grey card in open daylight. Allow seven stops of adaptation
+/// below it, so a handful of bright gaps cannot turn the floor white.
+/// Overcast skies and low suns lower the limit along with the light.
+fn daylight_meter(sun: [f32; 3], elevation: f32, closed: f32) -> Option<f32> {
+    let lux = sun[0] * 0.2126 + sun[1] * 0.7152 + sun[2] * 0.0722;
+    let level = lux * elevation.max(0.0) * (1.0 - closed);
+    (level > 0.0).then(|| (level * (0.18 / std::f32::consts::PI)).log2() + 3.0 - 7.0)
+}
+
 /// Seconds. A frame that took longer, because something was loaded, doesn't make the exposure jump.
 const LONGEST: f32 = 0.1;
 /// Metres around a surface that can close it off.
@@ -321,17 +330,23 @@ impl Post {
         view.cuts = ctx.view.cut || ctx.view.covered || ctx.targets.begins;
         let environment = ctx.environment();
         let shortest = ctx.targets.size[0].min(ctx.targets.size[1]);
+        let mut daylight = None;
+        if settings.auto_exposure && settings.vegetation.is_some() && crate::trial::CANOPY_LIGHT.on() {
+            // Clouds dim the sun in seen_environment already. Start with
+            // the unattenuated light so the weather only enters once.
+            daylight = daylight_meter(environment.sun_color, -environment.sun_direction[1], ctx.closed());
+        }
         let inputs = PostInputs {
             seconds: ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST),
             bias: environment.exposure_bias,
-            automatic: settings.auto_exposure.into(),
+            automatic: if daylight.is_some() { 2 } else { settings.auto_exposure.into() },
             cut: view.cuts.into(),
             keep_history: (view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1)).into(),
             stride: stride(shortest),
             threshold: settings.bloom_threshold.max(0.0),
             bloom_intensity: if switches[2] { settings.bloom_intensity / GLOW_IN_ALL } else { 0.0 },
             curve: curve(environment.tone_map) as u32,
-            ev100: settings.exposure_ev100,
+            ev100: daylight.unwrap_or(settings.exposure_ev100),
             memory: settings.taa_memory.into(),
             ignored: settings.exposure_ignored.clamp(0.0, MOST_IGNORED),
             white: white::balance(settings.white_temperature, settings.white_tint)

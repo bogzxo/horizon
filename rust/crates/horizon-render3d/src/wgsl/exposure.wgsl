@@ -62,12 +62,16 @@ fn cs_exposure_adapt() {
     }
     var now = counted.now;
     if total > 0.0 {
+        let daylight = inputs.automatic == 2u;
+        // Very dark gaps between leaves carry little information about daylight.
+        // Keep the bright end in the meter so small sun flecks can restrain it.
+        let low = select(inputs.ignored, max(0.40, inputs.ignored), daylight);
         var before = 0.0;
         var sum = 0.0;
         var weights = 0.0;
         var brightest = LOWEST;
         for (var i = 0u; i < BINS; i++) {
-            let weight = max(min(before + bins[i], (1.0 - inputs.ignored) * total) - max(before, inputs.ignored * total), 0.0);
+            let weight = max(min(before + bins[i], (1.0 - inputs.ignored) * total) - max(before, low * total), 0.0);
             sum += weight * (LOWEST + f32(i) * A_BIN);
             weights += weight;
             // The place within the bin where the brightest that counts lies. By whole bins the limit would jump by 0.38 stops, and
@@ -79,7 +83,8 @@ fn cs_exposure_adapt() {
             before += bins[i];
         }
         now.measured = sum / weights;
-        let right = max(now.measured, brightest - HEADROOM);
+        var right = max(now.measured, brightest - HEADROOM);
+        if daylight { right = max(right, inputs.ev100 - 3.0); }
         let rate = select(inputs.to_darker, inputs.to_brighter, right > now.mean);
         let left = select(exp(-rate * inputs.seconds), 0.0, now.known == 0u || inputs.cut != 0u);
         now.mean = mix(right, now.mean, left);

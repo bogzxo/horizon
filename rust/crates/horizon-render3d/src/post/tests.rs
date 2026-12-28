@@ -3,6 +3,19 @@
 mod camera;
 mod shown;
 
+#[test]
+fn the_daylight_meter_follows_the_sun_and_clouds() {
+    let full = daylight_meter([80_000.0; 3], 0.6, 0.0).unwrap();
+    assert!((7.3..7.6).contains(&full));
+    for (elevation, cover) in [(0.3, 0.0), (0.6, 0.5)] {
+        let dim = daylight_meter([80_000.0; 3], elevation, cover).unwrap();
+        assert!((full - dim - 1.0).abs() < 1e-5);
+    }
+    assert_eq!(daylight_meter([80_000.0; 3], -0.1, 0.0), None);
+    assert_eq!(daylight_meter([80_000.0; 3], 0.6, 1.0), None);
+    assert_eq!(daylight_meter([0.0; 3], 0.6, 0.0), None);
+}
+
 use glam::{DVec2, DVec3, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;

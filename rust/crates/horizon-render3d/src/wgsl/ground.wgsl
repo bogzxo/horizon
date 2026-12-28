@@ -355,6 +355,10 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.roughness = mix(g.roughness, min(0.32, g.roughness), wet);
     }
     g.normal = normalize(normal);
-    if terrain { g.occlusion *= stand_sky(s.stand); }
+    if terrain {
+        g.occlusion *= stand_sky(s.stand);
+        // Bare ground has no clearcoat. Carry the shade separately from material AO.
+        g.coat_roughness = s.stand * TRIAL_PLANT_SKY;
+    }
     fill(found.pixel, GROUND, weathered(GROUND, g, s, soaked, lost, 0.0), s.to_eye);
 }

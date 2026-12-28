@@ -199,12 +199,6 @@ fn sight(at: vec3<f32>) -> vec3<f32> {
 }
 const TRIAL_PLANT_SKY = 0.0;
 
-// Hagemeier and Leuschner (2019), sections 3.1 and 3.2, https://doi.org/10.3390/f10100925
-// For a Poisson count of leaves with mean transmission 0.053, 4.55 layers
-// leave 1.345% of the sky. Sun flecks still come from the actual shadow pages.
-const LEAF_TRANSMISSION = 0.053;
-const CLOSED_LAYERS = 4.55;
-
 fn stand_sky(density: f32) -> f32 {
     if (view.flags & VIEW_CANOPY_LIGHT) == 0u || TRIAL_PLANT_SKY == 0.0 || density <= 0.0 { return 1.0; }
     let layers = CLOSED_LAYERS * clamp(density, 0.0, 1.0);

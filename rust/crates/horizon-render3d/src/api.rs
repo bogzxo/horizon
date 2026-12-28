@@ -375,6 +375,15 @@ pub enum GiMode {
     Probes,
 }
 
+/// Resolution of the atmosphere in a streamed landscape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LandscapeLight {
+    #[default]
+    Basic,
+    Quality,
+    Cinematic,
+}
+
 /// Everything about one view that is a matter of taste or speed. What the scene looks like, such as the
 /// sun and the fog, is in `GpuEnvironment`.
 #[derive(Clone, Debug, PartialEq)]
@@ -387,6 +396,7 @@ pub struct Settings3D {
     pub triangle_budget: u32,
     /// Distances and geometry limits of a streamed world.
     pub vegetation: Option<crate::vegetation::Vegetation>,
+    pub landscape_light: LandscapeLight,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
     /// same error everywhere. Leaves only follow it with `coarser_leaves`, but `triangle_budget` makes them coarser
     /// like everything else.
@@ -473,6 +483,7 @@ impl Default for Settings3D {
             threshold_px: 1.0,
             triangle_budget: 0,
             vegetation: None,
+            landscape_light: LandscapeLight::Basic,
             lod_distance: 0.0,
             coarser_leaves: false,
             render_scale: 1.0,
@@ -580,6 +591,7 @@ impl Settings3D {
     /// The geometry heap is cut to what the device can bind.
     pub fn high() -> Self {
         Self {
+            landscape_light: LandscapeLight::Quality,
             threshold_px: 0.7,
             triangle_budget: 6_000_000,
             lod_distance: 250.0,
