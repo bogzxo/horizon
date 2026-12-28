@@ -29,7 +29,7 @@ const STEPS: [Step; 7] = [Step::Models, Step::Shapes, Step::Textures, Step::Shad
 type Seconds = [f32; STEPS.len()];
 
 /// The seconds of each step at a first start, with nothing compiled or cooked, and at any other one. A small room on an RTX 3060.
-const FIRST: Seconds = [1.5, 0.2, 0.5, 8.0, 0.4, 5.0, 0.2];
+const FIRST: Seconds = [1.5, 0.2, 0.5, 8.0, 0.4, 7.0, 0.2];
 const LATER: Seconds = [0.3, 0.1, 0.2, 1.0, 0.3, 0.5, 0.2];
 /// How many pipelines a first scene needs, before a start has counted them.
 const PIPELINES: u32 = 115;

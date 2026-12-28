@@ -346,11 +346,71 @@ pub struct SceneRenderer3D {
     card: Option<CardLog>,
     /// The last frame, while the light of its probes has yet to be written.
     unwritten: Option<WorldFrame3D>,
-    /// Since when a covered picture has lacked nothing but the first light of some probes, the last frame in which it did, and for how many
-    /// seconds of that no frame stood still.
-    dark: Option<(Stopwatch, Stopwatch, f32)>,
+    /// The last frame of a covered picture that lacked nothing but light, and how long it has waited for that.
+    dawn: Option<(Stopwatch, Dawn)>,
     /// The last frame of a covered picture, and how long it has waited for geometry in vain.
     patience: Option<(Stopwatch, Patience)>,
+}
+
+/// How long a loading screen waits for the light of the probes. First until each has some, as what they would light has only an estimate
+/// before that. In a large scene that takes minutes, so it only waits a while once those around the camera have it. Then a moment more, in
+/// which the walls lose their blotches: the first light of a probe is that of few rays, and its neighbours even it out.
+#[derive(Debug, Default)]
+struct Dawn {
+    /// All seconds, those without light in which no frame stood still, and those since each probe has some.
+    since: f32,
+    dark: f32,
+    evens: f32,
+    is_lit: bool,
+    is_over: bool,
+}
+
+impl Dawn {
+    /// Seconds that a cover stays for nothing but light once the probes around the camera have some. The others go by an estimate then.
+    const LONGEST_DARK: f32 = 5.0;
+    /// Seconds that it stays when all have some. After two nobody sees a blotch, and from then on the light only gets a little brighter,
+    /// which takes twenty more.
+    const LONGEST_EVENS: f32 = 2.0;
+    /// Seconds after which a cover comes off in any case once nothing but light is missing, also when no probe around the camera has any.
+    /// On a very busy computer the light of the sky is better to look at than a loading screen.
+    const LONGEST: f32 = 15.0;
+
+    /// Whether it waits on, `elapsed` seconds after the last frame. `is_near` is whether the probes around the camera have light, and
+    /// `is_done` whether nothing about the light changes any more.
+    fn waits(&mut self, is_dark: bool, is_near: bool, is_done: bool, elapsed: f32) -> bool {
+        if is_dark && self.is_lit {
+            // Other probes than before.
+            *self = Self::default();
+        }
+        if self.is_over {
+            return false;
+        }
+        self.since += elapsed;
+        // The first faces with light may hold up a frame for seconds on a busy computer, and no light comes in meanwhile.
+        let counts = elapsed.min(STANDS_STILL);
+        let is_enough = if is_dark {
+            self.dark += counts;
+            is_near && self.dark >= Self::LONGEST_DARK
+        } else {
+            self.evens += if self.is_lit { counts } else { 0.0 };
+            self.is_lit = true;
+            is_done || self.evens >= Self::LONGEST_EVENS
+        };
+        self.is_over = is_enough || self.since >= Self::LONGEST;
+        !self.is_over
+    }
+
+    /// How much of the wait is over, from 0 to 1. `progress` is that of the light itself.
+    fn share(&self, progress: f32) -> f32 {
+        const DARK: f32 = Dawn::LONGEST_DARK / (Dawn::LONGEST_DARK + Dawn::LONGEST_EVENS);
+        if self.is_over {
+            1.0
+        } else if self.is_lit {
+            (DARK + (1.0 - DARK) * self.evens / Self::LONGEST_EVENS).min(0.99)
+        } else {
+            DARK * progress.max(self.dark / Self::LONGEST_DARK).min(1.0)
+        }
+    }
 }
 
 /// How long a loading screen waits for pages of geometry that can't come. In a scene that is larger than the memory for geometry some
@@ -661,14 +721,9 @@ const SMOOTH: u32 = QUIET + 40;
 /// Seconds after which it is over in any case. The exposure is then within a hundredth of where it goes: it gets
 /// used to the dark at a rate of 1 a second.
 const LONGEST: f32 = 5.0;
-/// Seconds that a cover stays for nothing but light once the probes around the camera have some. The others go by an estimate then.
-const LONGEST_DARK: f32 = 5.0;
 /// What a frame counts at most of the time that a scene is held for. When the graphics card is busy with something else one can take many
 /// seconds, and the scene would be shown without its light.
 pub(crate) const STANDS_STILL: f32 = 1.0;
-/// Seconds after which a cover comes off in any case once nothing but light is missing, also when no probe around the camera has any.
-/// On a very busy computer the light of the sky is better to look at than a loading screen.
-const LONGEST_COVERED: f32 = 15.0;
 /// Seconds that a program which ends waits at most until its light is written.
 const LONGEST_JOBS: f32 = 5.0;
 
@@ -701,7 +756,7 @@ impl SceneRenderer3D {
             wind: None,
             card: CardLog::on(device),
             unwritten: None,
-            dark: None,
+            dawn: None,
             patience: None,
         }
     }
@@ -844,7 +899,7 @@ impl SceneRenderer3D {
         // The first step of a game may put the camera somewhere else, and what is seen from there has yet to come.
         let jumped = frame.views.iter().any(|view| view.covered && view.is_sudden());
         if jumped {
-            (self.patience, self.dark) = (None, None);
+            (self.patience, self.dawn) = (None, None);
         }
         let pages = [self.render.stats().pages_resident, self.render.stats().pages_missing];
         frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
@@ -878,29 +933,26 @@ impl SceneRenderer3D {
         [gives_up, patience.gets_finer(stats, asked, elapsed) && !(gives_up && stats.pages_missing > 0)]
     }
 
-    /// Whether the cover of a scene stays because the light probes have no light yet. What they would light has only an estimate
-    /// then. In a large scene that takes minutes, so it only waits a while once those around the camera have some.
+    /// Whether the cover of a scene stays because its light isn't there yet, see [`Dawn`]. Light that was kept needs no wait.
     fn waits_for_light(&mut self, frame: &WorldFrame3D, lacks: bool) -> bool {
-        if !(self.render.is_dark() && frame.views.iter().any(|view| view.covered)) {
-            self.dark = None;
-        } else if let Some((_, last, waited)) = &mut self.dark {
-            // The first faces with light may hold up a frame for seconds on a busy computer, and no light comes in meanwhile.
-            *waited += last.lap().min(STANDS_STILL);
-        } else if !lacks {
-            self.dark = Some((Stopwatch::start(), Stopwatch::start(), 0.0));
+        let is_dark = self.render.is_dark();
+        if !frame.views.iter().any(|view| view.covered) {
+            self.dawn = None;
+        } else if self.dawn.is_none() && is_dark && !lacks {
+            self.dawn = Some((Stopwatch::start(), Dawn::default()));
         }
-        let is_enough = |waited: f32| self.render.has_first_light() && waited >= LONGEST_DARK;
-        self.dark.as_ref().is_some_and(|(since, _, waited)| !is_enough(*waited) && since.elapsed() < LONGEST_COVERED)
+        let (is_near, is_done) = (self.render.has_first_light(), self.render.light_progress().0 >= 1.0);
+        self.dawn.as_mut().is_some_and(|(last, dawn)| dawn.waits(is_dark, is_near, is_done, last.lap()))
     }
 
-    /// How far a loading screen is with the light that it waits for, see [`waits_for_light`](Self::waits_for_light). It ends when all is
-    /// there or the time for it is up.
+    /// How far a loading screen is with the light that it waits for, from 0 to 1.
     fn light_share(&self) -> f32 {
-        if !self.render.is_dark() {
-            return 1.0;
+        let progress = self.render.light_progress().0;
+        match &self.dawn {
+            Some((_, dawn)) => dawn.share(progress),
+            None if self.render.is_dark() => Dawn::default().share(progress),
+            None => 1.0,
         }
-        let waited = self.dark.as_ref().map_or(0.0, |(.., waited)| waited / LONGEST_DARK);
-        self.render.light_progress().0.max(waited).min(0.99)
     }
 
     /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it
@@ -1030,6 +1082,40 @@ mod tests {
     /// `[there, missing]`, and whether those can't come.
     fn pages([pages_resident, pages_missing]: [u32; 2], pages_stuck: bool) -> Stats3D {
         Stats3D { pages_resident, pages_missing, pages_stuck, ..Default::default() }
+    }
+
+    /// It stays until each probe has light and two seconds more, in which the walls lose their blotches, and its share never goes back.
+    #[test]
+    fn a_loading_screen_waits_for_even_light_but_not_for_ever() {
+        const FRAME: f32 = 0.05;
+        // `at` says after so many seconds whether it is dark, whether those nearby have light and whether all is done.
+        let seconds = |dawn: &mut Dawn, at: &dyn Fn(f32) -> [bool; 3]| {
+            let mut share = 0.0;
+            let frames = (0..1_000).take_while(|frame| {
+                let [is_dark, is_near, is_done] = at(*frame as f32 * FRAME);
+                let waits = dawn.waits(is_dark, is_near, is_done, FRAME);
+                let now = dawn.share(0.0);
+                assert!(now >= share && (now < 1.0) == waits, "{share} and then {now}");
+                share = now;
+                waits
+            });
+            frames.count() as f32 * FRAME
+        };
+        let near = |seconds: f32, other: f32| (seconds - other).abs() < 0.2;
+        let mut room = Dawn::default();
+        let after = seconds(&mut room, &|at| [at < 3.0, at > 1.0, false]);
+        assert!(near(after, 5.0), "{after}");
+        // Then it is over, unless there are other probes.
+        assert!(!room.waits(false, true, false, FRAME) && room.waits(true, false, false, FRAME));
+        let after = seconds(&mut Dawn::default(), &|at| [at < 3.0, at > 1.0, at > 3.5]);
+        assert!(near(after, 3.5), "light that is done needs no more: {after}");
+        let after = seconds(&mut Dawn::default(), &|at| [true, at > 1.0, false]);
+        assert!(near(after, 5.0), "a large scene has probes without light for minutes: {after}");
+        let after = seconds(&mut Dawn::default(), &|_| [true, false, false]);
+        assert!(near(after, 15.0), "a busy computer: {after}");
+        // One frame that takes four seconds doesn't decide.
+        let mut busy = Dawn::default();
+        assert!(busy.waits(false, true, false, FRAME) && busy.waits(false, true, false, 4.0) && busy.share(0.0) < 1.0);
     }
 
     #[test]
