@@ -1,6 +1,7 @@
 //! Opens the window that a program asks for, and has it work while the program waits.
 use crate::asks;
 use crate::lent::Lent;
+use crate::saves::Saves;
 use crate::steps::Steps;
 use crate::window::{App, Shared};
 use hidl_runtime::vm::Vm;
@@ -18,6 +19,7 @@ struct Open {
     window: Rc<Window>,
     shared: Rc<Shared>,
     lent: Lent,
+    saves: Option<Saves>,
 }
 
 #[derive(Default)]
@@ -52,7 +54,8 @@ impl Desk {
                 let app = App::new(window.clone(), lent.clone(), shared.clone(), folder);
                 let engine = engine.open(&events, app);
                 self.events = Some(events);
-                self.open = Some(Open { engine, window, shared, lent });
+                let saves = Saves::of_the_program(shared.wake.clone());
+                self.open = Some(Open { engine, window, shared, lent, saves });
             }
             Err(why) => window.fail(why),
         }
@@ -80,6 +83,11 @@ impl Host for Desk {
             std::thread::sleep(most.min(Duration::from_millis(1)));
             return;
         };
+        if let (Some(saves), Some(app)) = (&mut open.saves, open.engine.engine().top_scene_mut::<App>())
+            && let Some(done) = saves.go_on(vm, || app.let_go())
+        {
+            app.reloaded(done);
+        }
         if open.shared.drawn.get() != Some(vm.runs()) {
             open.engine.redraw();
         }

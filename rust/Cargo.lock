@@ -2308,6 +2308,8 @@ dependencies = [
  "horizon",
  "horizon-hidl",
  "horizon-ui",
+ "notify",
+ "rfd",
 ]
 
 [[package]]

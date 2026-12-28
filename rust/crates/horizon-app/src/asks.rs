@@ -10,6 +10,7 @@ use horizon::ui::platform::{
 };
 use horizon::ui::{Ui, WidgetId};
 use std::collections::VecDeque;
+use std::io::IsTerminal;
 
 /// Over everything that a layout has.
 pub const ABOVE: i32 = 1_000_000;
@@ -19,6 +20,16 @@ enum Up {
     Here(WidgetId),
     /// The system has a window of its own for it.
     There(PendingDialogSlot),
+}
+
+/// Says in a window of the system why a published program ended. It has no terminal, so nobody would know otherwise.
+pub fn tell_failure(why: &str) {
+    if is_quiet() || std::io::stderr().is_terminal() {
+        return;
+    }
+    let name = std::env::current_exe().ok().and_then(|own| Some(own.file_stem()?.to_string_lossy().into_owned()));
+    let dialog = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error);
+    dialog.set_title(name.unwrap_or_else(|| "Error".into())).set_description(why).show();
 }
 
 /// The questions of a program. One after the other, as the next one may not be needed any more.

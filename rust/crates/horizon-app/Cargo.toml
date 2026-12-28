@@ -20,6 +20,10 @@ hidl-runtime.workspace = true
 # With all that it has: a program with a window reads files and asks the network like any other.
 hidl-std = { path = "../../../../hidl/rust/crates/hidl-std" }
 hidl-syntax.workspace = true
+# Tells which scripts and layouts were saved.
+notify = "9"
+# Shows why a published program can't start, since it has no terminal.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 [lints]
 workspace = true

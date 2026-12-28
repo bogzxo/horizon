@@ -2,6 +2,7 @@
 use crate::asks::{self, Asks};
 use crate::lent::Lent;
 use crate::look::{Look, Wish};
+use crate::saves::Done;
 use crate::tree::{self, Call};
 use hidl_runtime::TaskId;
 use hidl_std::ui;
@@ -20,7 +21,7 @@ use std::cell::Cell;
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// What the window and the desk both know.
 #[derive(Default)]
@@ -29,6 +30,8 @@ pub struct Shared {
     pub drawn: Cell<Option<u64>>,
     /// The exit code that the program closes the window with.
     pub code: Cell<i64>,
+    /// Wakes the window up, from any thread.
+    pub wake: Arc<OnceLock<WakeHandle>>,
 }
 
 pub struct App {
@@ -116,6 +119,31 @@ impl App {
             Err(_) => {}
         }
         true
+    }
+
+    /// Forgets the functions of the scripts, before others take their place. The layout is drawn again then and has the new ones.
+    pub fn let_go(&mut self) {
+        self.calls.clear();
+        self.shared.drawn.set(None);
+    }
+
+    /// Says how it went with what was saved.
+    pub fn reloaded(&mut self, done: Done) {
+        match done {
+            Done::Taken(missed) => {
+                self.forget_what_was_wrong();
+                eprintln!("Reloaded");
+                missed.iter().for_each(|why| eprintln!("{why}"));
+            }
+            Done::Refused(why) => self.tell(&format!("Not reloaded\n{why}")),
+        }
+    }
+
+    fn forget_what_was_wrong(&mut self) {
+        self.fault = None;
+        if let Some(feed) = self.wrong.take() {
+            self.ui.remove(feed);
+        }
     }
 
     /// Whether something still moves, or is to be drawn.
@@ -247,6 +275,9 @@ impl Scene for App {
         }
         // Somebody may switch the computer to dark while the window rests.
         let wake = c.resources.get::<WakeHandle>().cloned();
+        if let Some(wake) = &wake {
+            let _ = self.shared.wake.set(wake.clone());
+        }
         self.appearance = Some(PlatformAppearance::subscribe(move |_| {
             if let Some(wake) = &wake {
                 wake.wake();

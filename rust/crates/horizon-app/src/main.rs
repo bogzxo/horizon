@@ -11,6 +11,7 @@ mod asks;
 mod desk;
 mod lent;
 mod look;
+mod saves;
 mod steps;
 mod tree;
 mod window;
@@ -19,7 +20,15 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     hidl_std::ui::set_host(Some(Box::new(desk::Desk::new())));
-    let code = hidl_cli::try_run_bundled_self().unwrap_or_else(|| hidl_cli::run_cli_args(std::env::args_os().skip(1)));
+    let code = match hidl_cli::run_bundled_self() {
+        Some(Ok(code)) => code,
+        Some(Err(why)) => {
+            eprintln!("{why}");
+            asks::tell_failure(&why);
+            1
+        }
+        None => hidl_cli::run_cli_args(std::env::args_os().skip(1)),
+    };
     hidl_std::ui::set_host(None);
     ExitCode::from(code.clamp(0, 255) as u8)
 }
