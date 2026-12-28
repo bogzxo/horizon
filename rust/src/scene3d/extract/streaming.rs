@@ -18,6 +18,7 @@ struct Prepared {
     meshes: Vec<Arc<NaniteMesh>>,
     waters: Vec<Arc<Water>>,
     trees: u64,
+    surface_trees: u64,
     bushes: u64,
     triangles: u64,
     instances: Vec<GpuInstance>,
@@ -53,7 +54,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         instances.push(instance(templates[place.template].0, place));
         meshes.push(mesh);
     }
-    Prepared { heights, tile: cell.tile, ground, meshes, waters: cell.waters, trees: cell.trees, bushes: cell.bushes, triangles, instances }
+    Prepared { heights, tile: cell.tile, ground, meshes, waters: cell.waters, trees: cell.trees, surface_trees: cell.surface_trees, bushes: cell.bushes, triangles, instances }
 }
 
 struct Upload {
@@ -73,6 +74,7 @@ struct Loaded {
     slots: Vec<u32>,
     kind: Detail,
     trees: u64,
+    surface_trees: u64,
     bushes: u64,
     count: usize,
     triangles: u64,
@@ -118,7 +120,8 @@ impl Loaded {
             if incoming {
                 instance.flags |= INSTANCE_VISIBLE;
                 if instance.user & STREAMED_TERRAIN == 0 {
-                    instance.user |= (1 + self.kind as u32) << VEGETATION_SHIFT;
+                    let ring = if self.surface_trees > 0 && i + 1 == self.count && self.meshes.len() > 1 { 2 } else { self.kind.ring() };
+                    instance.user |= (1 + ring as u32) << VEGETATION_SHIFT;
                 }
             }
             let masked = if instance.user & 0xffff0000 == 0x53540000 {
@@ -268,8 +271,10 @@ impl Resident {
 
     fn remove(&mut self, key: Node) -> Loaded {
         let old = self.cells.remove(&key).expect("a node is retired once");
-        self.count[old.kind as usize] -= old.trees;
-        self.bushes[old.kind as usize] -= old.bushes;
+        self.count[old.kind.ring()] -= old.trees - old.surface_trees;
+        self.count[2] -= old.surface_trees;
+        let shrub_ring = if old.kind.undergrowth() { old.kind.ring() } else { 2 };
+        self.bushes[shrub_ring] -= old.bushes;
         self.grass.remove(&key);
         for water in &old.waters {
             if let Some((_, count)) = self.waters.iter_mut().find(|(w, _)| Arc::ptr_eq(w, water)) {
@@ -376,6 +381,7 @@ impl Resident {
                             slots: vec![],
                             kind: *kind,
                             trees: cell.trees,
+                            surface_trees: cell.surface_trees,
                             bushes: cell.bushes,
                             count,
                             triangles: cell.triangles,
@@ -464,8 +470,10 @@ impl Resident {
                     }
                 }
                 self.mesh_bytes += entry.mesh_bytes;
-                self.count[entry.kind as usize] += entry.trees;
-                self.bushes[entry.kind as usize] += entry.bushes;
+                self.count[entry.kind.ring()] += entry.trees - entry.surface_trees;
+                self.count[2] += entry.surface_trees;
+                let shrub_ring = if entry.kind.undergrowth() { entry.kind.ring() } else { 2 };
+                self.bushes[shrub_ring] += entry.bushes;
                 self.instances += entry.count;
                 self.triangles += entry.triangles;
                 self.integrated += 1;

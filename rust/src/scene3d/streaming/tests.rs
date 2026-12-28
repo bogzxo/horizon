@@ -85,6 +85,28 @@ fn bushes_keep_their_size_and_location_when_a_cell_switches_to_proxies() {
 }
 
 #[test]
+fn each_stand_changes_once_as_the_canopy_takes_over() {
+    let config = population(100_000, 8, 4_000);
+    let key = Node { x: -1, z: 0, level: 0 };
+    let full = config.source.load(key, Detail::Groups);
+    let mut previous = full.plants;
+    let mut fractions = vec![];
+    for step in 0..4 {
+        let cell = config.source.load(key, Detail::Crowns(step));
+        assert_eq!(cell.trees, full.trees);
+        assert_eq!(cell.bushes, full.bushes);
+        assert_eq!(cell.plants.len() as u64 * 10 + cell.surface_trees, cell.trees);
+        assert_eq!(cell.proxy.is_some(), step > 0);
+        assert!(cell.tile.as_ref().unwrap().grass.is_none());
+        assert!(cell.plants.iter().all(|p| previous.contains(p)));
+        fractions.push(cell.surface_trees);
+        previous = cell.plants;
+    }
+    assert!(fractions.windows(2).all(|pair| pair[1] > pair[0]));
+    assert!(!previous.is_empty());
+}
+
+#[test]
 fn every_placement_is_counted_once() {
     let config = population(500_000, 24, 5_000);
     let world = World::new(24, 73);
@@ -159,7 +181,7 @@ fn preset_changes_keep_the_ground_and_all_three_plant_levels() {
         }
         let mut counts = [0; 3];
         for (&key, &kind) in &cut {
-            counts[kind as usize] += 1;
+            counts[kind.ring()] += 1;
             if key.distance(eye) <= 64.0 {
                 assert_eq!(kind, Detail::Trees);
             }

@@ -61,6 +61,17 @@ struct Stand {
     tint: u32,
 }
 
+impl Stand {
+    // A position has one rank even if two neighbouring tiles sample its crown.
+    fn in_surface(&self, detail: Detail) -> bool {
+        match detail {
+            Detail::Canopy => true,
+            Detail::Crowns(step) => hash(self.spot.x.to_bits() ^ self.spot.y.to_bits().rotate_left(13)) & 3 < u32::from(step),
+            _ => false,
+        }
+    }
+}
+
 struct Stands {
     groups: Vec<Stand>,
     // Resume the same random sequence when placing the bushes underneath.
@@ -282,13 +293,16 @@ impl Terrain {
         Stands { groups, state }
     }
 
-    fn crown_field(&self, key: Node) -> super::canopy::Field {
+    fn crown_field(&self, key: Node, detail: Detail) -> super::canopy::Field {
         let mut field = super::canopy::Field::new(key);
         let half = self.biome.side / 2;
         for z in (key.z - 1).max(-half)..=(key.z + 1).min(half - 1) {
             for x in (key.x - 1).max(-half)..=(key.x + 1).min(half - 1) {
                 let entry = self.stands(Node { x, z, level: 0 });
                 for stand in &entry.get().unwrap().groups {
+                    if !stand.in_surface(detail) {
+                        continue;
+                    }
                     if (stand.spot - key.min()).clamp(Vec2::ZERO, Vec2::splat(CELL)).distance_squared(stand.spot - key.min()) > 32.0 * 32.0
                     {
                         continue;
@@ -316,12 +330,17 @@ impl Terrain {
             state = state.wrapping_add(0x9e3779b9);
             unit(hash(state))
         };
-        for &Stand { spot, group, yaw, scale, tint } in &stands.groups {
+        for stand in &stands.groups {
+            let &Stand { spot, group, yaw, scale, tint } = stand;
+            if stand.in_surface(detail) {
+                out.surface_trees += b.groups[group].members.len() as u64;
+                continue;
+            }
             let group = &b.groups[group];
             let (y, grad) = world.surface(spot, detail);
             let pos = Vec3::new(spot.x, y, spot.y);
             let tint = super::visibility::tint(tint, world.sample(spot).trees);
-            if detail == Detail::Groups {
+            if detail != Detail::Trees {
                 out.plants.push(placed(group.template, pos, yaw, scale, grad, tint));
             } else {
                 let rotation = Mat3::from_rotation_y(yaw) * scale;
@@ -332,7 +351,7 @@ impl Terrain {
                 }
             }
         }
-        if !b.shrubs.is_empty() {
+        if detail.undergrowth() && !b.shrubs.is_empty() {
             let mut left = 0;
             let mut centre = base;
             let mut axis = Vec2::X;
@@ -428,16 +447,16 @@ impl CellSource for Terrain {
         // Only switch the centre patch. Forcing individual trees on a whole view would
         // invalidate the working set and hide material differences behind page faults.
         let detail = if key.level == 0 && key.x == 0 && key.z == 0 { self.comparison.unwrap_or(detail) } else { detail };
-        if detail == Detail::Canopy
+        if detail != Detail::Canopy {
+            self.grow(key, detail, &mut cell);
+        }
+        if (detail == Detail::Canopy || cell.surface_trees > 0)
+            && cell.trees > 0
             && let Some(tile) = &cell.tile
         {
-            if cell.trees > 0 {
-                let field = (key.level == 0).then(|| self.crown_field(key));
-                cell.proxy = super::canopy::build(key, b.canopy, world, tile, field.as_ref());
-            }
-            return cell;
+            let field = (key.level == 0).then(|| self.crown_field(key, detail));
+            cell.proxy = super::canopy::build(key, b.canopy, world, tile, field.as_ref());
         }
-        self.grow(key, detail, &mut cell);
         cell
     }
 }

@@ -43,6 +43,22 @@ pub enum Detail {
     Trees,
     Groups,
     Canopy,
+    /// No undergrowth. The index gives the fraction of stands in the sampled surface in quarters.
+    Crowns(u8),
+}
+
+impl Detail {
+    pub(super) fn ring(self) -> usize {
+        match self {
+            Self::Trees => 0,
+            Self::Groups | Self::Crowns(_) => 1,
+            Self::Canopy => 2,
+        }
+    }
+
+    pub(super) fn undergrowth(self) -> bool {
+        matches!(self, Self::Trees | Self::Groups)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +76,8 @@ pub struct Cell {
     pub terrain: Vec<Placement>,
     pub plants: Vec<Placement>,
     pub trees: u64,
+    /// In a mixed cell only, how many trees belong to the surface instead of the groups.
+    pub surface_trees: u64,
     pub bushes: u64,
 }
 
@@ -122,8 +140,18 @@ fn select(node: Node, view: View, active: &Cut, next: &mut Cut) {
         Detail::Canopy
     } else if d < view.vegetation.individual + if was == Some(&Detail::Trees) { MARGIN } else { 0.0 } {
         Detail::Trees
-    } else if d < view.vegetation.groups + if was.is_some_and(|d| *d != Detail::Canopy) { MARGIN } else { 0.0 } {
+    } else if d < view.vegetation.groups + if was.is_some_and(|d| d.undergrowth()) { MARGIN } else { 0.0 } {
         Detail::Groups
+    } else if view.vegetation.crowns > view.vegetation.groups
+        && d < view.vegetation.crowns + if was.is_some_and(|d| *d != Detail::Canopy) { MARGIN } else { 0.0 }
+    {
+        // Stagger the last change over one cell. Keep the previous step at its
+        // boundary to prevent small camera movements from reloading a strip.
+        let step = (4.0 + (d - view.vegetation.crowns) / (CELL / 4.0)).clamp(0.0, 3.0);
+        match was {
+            Some(Detail::Crowns(old)) if (step - *old as f32).abs() <= 0.65 => Detail::Crowns(*old),
+            _ => Detail::Crowns(step.round() as u8),
+        }
     } else {
         Detail::Canopy
     };

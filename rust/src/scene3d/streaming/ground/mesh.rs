@@ -7,7 +7,7 @@ use crate::terrain::{Area, Part, on_cell};
 fn step(detail: Detail) -> f32 {
     match detail {
         Detail::Trees => 2.0,
-        Detail::Groups | Detail::Canopy => CELL / 16.0,
+        Detail::Groups | Detail::Canopy | Detail::Crowns(_) => CELL / 16.0,
     }
 }
 

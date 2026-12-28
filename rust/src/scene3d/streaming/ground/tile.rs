@@ -77,7 +77,7 @@ impl Tile {
         let mut paint = Vec::with_capacity(n * n);
         let mut habitat = Vec::with_capacity(17 * 17);
         let stride = (n - 1) / 16;
-        let mut grass = (detail != Detail::Canopy).then(|| {
+        let mut grass = detail.undergrowth().then(|| {
             let low = part.numbers().iter().copied().fold(f32::INFINITY, f32::min);
             let high = part.numbers().iter().copied().fold(f32::NEG_INFINITY, f32::max);
             GrassField {

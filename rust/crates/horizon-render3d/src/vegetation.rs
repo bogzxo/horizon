@@ -5,6 +5,8 @@ use crate::api::Settings3D;
 pub struct Vegetation {
     pub individual: f32,
     pub groups: f32,
+    /// Keep grouped tree bricks after the undergrowth falls below a few pixels.
+    pub crowns: f32,
     pub canopy: f32,
     pub brick_px: f32,
     /// Target for the visible list. Its physical capacity stays the same for all views.
@@ -29,7 +31,8 @@ impl Vegetation {
         } else {
             (96., 640., 1280., 3., 96_000, 1., 2_000_000, 420.)
         };
-        Self { individual, groups, canopy, brick_px, clusters, error, triangles, falloff }
+        let crowns = if amount > 1.5 { 2240.0 } else if amount >= 0.8 { 1984.0 } else { groups };
+        Self { individual, groups, crowns, canopy, brick_px, clusters, error, triangles, falloff }
     }
 
     pub fn apply(self, settings: &mut Settings3D) {
@@ -64,7 +67,7 @@ mod tests {
             let mut settings = Settings3D::default();
             let tier = Vegetation::for_foliage(amount);
             tier.apply(&mut settings);
-            assert!(tier.individual > 64.0 && tier.individual < tier.groups && tier.groups < tier.canopy);
+            assert!(tier.individual > 64.0 && tier.individual < tier.groups && tier.groups <= tier.crowns && tier.crowns < tier.canopy);
             assert!(tier.clusters > last && tier.clusters < horizon_nanite::gpu::VISIBLE_CAP);
             assert!(settings.threshold_px <= tier.brick_px && settings.triangle_budget > 0);
             assert_eq!(settings.vegetation, Some(tier));
