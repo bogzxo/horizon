@@ -552,7 +552,7 @@ fn is_rising([low, along_x, along_z, high]: [f32; 4]) -> bool {
 }
 
 /// The height at a place within a cell, and how much it rises for one cell along x and z.
-fn on_cell(corners: [f32; 4], at: Vec2) -> (f32, Vec2) {
+pub fn on_cell(corners: [f32; 4], at: Vec2) -> (f32, Vec2) {
     let [low, along_x, along_z, high] = corners;
     if is_rising(corners) {
         let slope = if at.x >= at.y {

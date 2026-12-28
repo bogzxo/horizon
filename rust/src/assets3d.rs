@@ -38,7 +38,7 @@ pub mod clips;
 #[cfg(not(target_arch = "wasm32"))]
 mod flatten;
 #[cfg(not(target_arch = "wasm32"))]
-mod ground;
+pub(crate) mod ground;
 mod key;
 #[cfg_attr(target_arch = "wasm32", path = "assets3d/kitchen_web.rs")]
 mod kitchen;
