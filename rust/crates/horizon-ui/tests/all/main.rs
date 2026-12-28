@@ -49,6 +49,7 @@ mod scripted_assets;
 mod settings_around;
 mod settings_localization;
 mod skin_pack;
+mod settings_carry;
 mod skin_pack_reference;
 mod sonnet_property_help;
 mod sonnet_script_locale;

@@ -5,7 +5,7 @@ use horizon_hidl::Value;
 
 use super::around::PageButton;
 use super::model::{SettingKind, UiSetting, said};
-use super::page::{Entry, SettingsPage};
+use super::page::{Entry, SettingsPage, Target};
 use super::said::resolved;
 use crate::accessibility::{AccessNode, Role};
 
@@ -44,7 +44,16 @@ impl SettingsPage {
         if let (SettingKind::Flag, Some(Value::Bool(is_on))) = (setting.kind, value) {
             node = node.checked(*is_on);
         }
-        node.with_children(setting.buttons.iter().map(|button| AccessNode::new(Role::Button, resolved(button), place)))
+        if setting.buttons.is_empty() {
+            return node;
+        }
+        let font = Font::ui();
+        let geo = self.row_geo(index, place, &font);
+        let buttons = self.row_parts(index, place, &geo, &font).into_iter().filter_map(|(target, place)| match target {
+            Target::Button(at) => Some(AccessNode::new(Role::Button, resolved(setting.buttons.get(at)?), place)),
+            _ => None,
+        });
+        node.with_children(buttons)
     }
 
     fn row_nodes(&self, bounds: Rect) -> Vec<AccessNode> {

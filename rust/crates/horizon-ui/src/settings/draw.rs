@@ -251,15 +251,15 @@ impl SettingsPage {
     pub(super) fn nav_rects(&self, nav: Rect, items: &[NavItem]) -> Vec<Rect> {
         let h = self.nav_item_height();
         let mut y = nav.y - self.nav_scroll;
-        let place = |(at, item): (usize, &NavItem)| {
-            if at > 0 && item.folded.is_some() {
+        let place = |item: &NavItem| {
+            if item.folded.is_some() {
                 y += space::INNER * self.zoom;
             }
             let place = Rect::new(nav.x, y, nav.width, h);
             y += h;
             place
         };
-        items.iter().enumerate().map(place).collect()
+        items.iter().map(place).collect()
     }
 
     pub(super) fn nav_total(&self) -> f32 {
@@ -736,16 +736,10 @@ impl SettingsPage {
                 let indent = if item.indent { space::STEP * z } else { 0.0 };
                 let mut room = Rect::new(r.x + edge + indent, r.y, (r.width - edge * 2.0 - indent).max(1.0), r.height);
                 if item.count > 0 {
-                    let from = parts::word_at_end(c, font, room, &item.count.to_string(), px, theme.chosen_ink());
+                    let from = parts::word_at_end(c, parts::bold(), room, &item.count.to_string(), px, theme.chosen_ink());
                     room.width = (from - room.x - space::NEAR * z).max(1.0);
                 }
-                let ink = if item.lit {
-                    theme.chosen_ink()
-                } else if is_part {
-                    theme.ink()
-                } else {
-                    theme.quiet()
-                };
+                let ink = if item.lit || is_part { theme.ink() } else { theme.quiet() };
                 let font = if is_part { parts::bold() } else { font };
                 let end = parts::word(c, font, room, &item.label, px, ink);
                 // Every part can be folded, but only one that is or that somebody looks at says so.
@@ -875,22 +869,18 @@ impl SettingsPage {
         } else {
             title.rsplit(" · ").next().unwrap_or_default().to_owned()
         };
-        let name = Rect::new(
-            rect.x + left,
-            rect.y + self.heading_top(),
-            (rect.width - left - right).max(1.0),
-            self.heading_line(),
-        );
+        let (says, line) = (self.section_says(group), self.help_line(&Font::ui()));
+        // From below, as there is less above the first one.
+        let high = self.heading_line() + if says.is_some() { line } else { 0.0 };
+        let name = Rect::new(rect.x + left, rect.bottom() - space::INNER * z - high, (rect.width - left - right).max(1.0), self.heading_line());
         if self.collapsible_sections {
             let place = Rect::new(name.x - 20.0 * z, name.y, 18.0 * z, name.height);
             chevron(c, place, !self.folded.contains(group), z, theme.quiet());
         }
         parts::word(c, parts::bold(), name, &resolved(&shown), self.heading_px(), theme.ink());
-        if let Some(says) = self.section_says(group) {
-            let px = self.help_px();
-            let font = Font::ui();
-            let below = Rect::new(name.x, name.bottom(), name.width, self.help_line(&font));
-            parts::word(c, &font, below, &says, px, theme.quiet());
+        if let Some(says) = says {
+            let below = Rect::new(name.x, name.bottom(), name.width, line);
+            parts::word(c, &Font::ui(), below, &says, self.help_px(), theme.quiet());
         }
     }
 

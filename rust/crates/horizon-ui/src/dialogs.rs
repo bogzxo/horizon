@@ -31,6 +31,9 @@ const ENTER: &str = "Enter";
 /// The room around code on its ground.
 const CODE_PAD: f32 = space::GAP;
 const SCROLL_W: f32 = 6.0;
+/// A line of a list of facts, and the most of its width that what belongs to the name takes.
+const FACT_ROW: f32 = 24.0;
+const FACT_SHARE: f32 = 0.6;
 /// The sentences of a dialog are a little weaker than its title and its buttons.
 const WORDS_STRENGTH: f32 = 0.86;
 const SHAKE_DURATION: f32 = 0.34;
@@ -124,7 +127,9 @@ fn draw_left_text(canvas: &mut Canvas, font: &Font, text: &str, rect: Rect, px: 
     });
 }
 
-pub(crate) fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
+/// `text` in lines that are no wider than `max_width`.
+#[must_use]
+pub fn wrap_lines(font: &Font, text: &str, px: f32, max_width: f32) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -213,6 +218,8 @@ struct Laid {
     heading: Vec<String>,
     lines: Vec<String>,
     code: Vec<String>,
+    /// Where the list of facts begins, from the beginning of the text.
+    facts: Option<f32>,
     /// Where the text begins, how high it is and how much of that is seen.
     text: f32,
     text_high: f32,
@@ -788,6 +795,7 @@ pub struct Dialog {
     message: String,
     /// What is shown letter by letter on a ground of its own: a command, a path, an address.
     code: String,
+    facts: Vec<(String, String)>,
     /// How far the text is scrolled, which only one has that doesn't fit.
     scrolled: f32,
     /// Escape closes it without an answer.
@@ -844,6 +852,7 @@ impl Dialog {
             heading: heading.into(),
             message: message.into(),
             code: String::new(),
+            facts: Vec::new(),
             scrolled: 0.0,
             can_be_left: false,
             choices,
@@ -1037,6 +1046,14 @@ impl Dialog {
         self
     }
 
+    /// Lists names with what belongs to them below the text, such as the settings that would change and what they become. Names are
+    /// on the left and the rest is on the right, and a long list scrolls while the buttons stay in sight.
+    #[must_use]
+    pub fn with_facts(mut self, facts: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.facts = facts.into_iter().collect();
+        self
+    }
+
     /// Lets Escape close the question without an answer, for one whose answers all change something. The last answer isn't
     /// the one that changes nothing then.
     #[must_use]
@@ -1098,6 +1115,11 @@ impl Dialog {
 
     pub fn set_message(&mut self, message: impl Into<String>) {
         self.message = message.into();
+    }
+
+    /// What [`with_facts`](Self::with_facts) was given.
+    pub fn facts(&self) -> &[(String, String)] {
+        &self.facts
     }
 
     /// What [`with_code`](Self::with_code) was given.
@@ -1453,6 +1475,10 @@ impl Dialog {
         self.scaled(text::SIDE)
     }
 
+    fn fact_high(&self) -> f32 {
+        self.scaled(FACT_ROW)
+    }
+
     /// Lays the card out for a place that is `room` large.
     fn lay(&self, font: &Font, room: Vec2) -> Laid {
         let most = room.x.max(220.0);
@@ -1476,7 +1502,9 @@ impl Dialog {
             code.len() as f32 * self.code_font().line_height(self.code_px()) + CODE_PAD * 2.0
         };
         let between = if words > 0.0 && block > 0.0 { DIALOG_GAP } else { 0.0 };
-        let text_high = words + between + block;
+        let above = words + between + block;
+        let facts = (!self.facts.is_empty()).then_some(if above > 0.0 { above + DIALOG_GAP } else { 0.0 });
+        let text_high = facts.map_or(above, |from| from + self.facts.len() as f32 * self.fact_high());
 
         let mut y = DIALOG_PAD + heading.len() as f32 * font.line_height(self.heading_px());
         if !heading.is_empty() && text_high > 0.0 {
@@ -1496,7 +1524,7 @@ impl Dialog {
             y
         };
         y += DIALOG_PAD;
-        Laid { size: Vec2::new(width, y + foot), heading, lines, code, text, text_high, seen, body, foot: y, buttons, rows }
+        Laid { size: Vec2::new(width, y + foot), heading, lines, code, facts, text, text_high, seen, body, foot: y, buttons, rows }
     }
 
     /// The most that the text can be scrolled in `container`.
@@ -1734,6 +1762,9 @@ impl Dialog {
     /// The message and the code below it, from `y` on.
     #[allow(clippy::too_many_arguments)] // all of it is where and how, for the two places that draw it
     fn paint_text(&self, canvas: &mut Canvas, font: &Font, code_font: &Font, t: &Theme, laid: &Laid, x: f32, mut y: f32, inner: f32) {
+        if let Some(from) = laid.facts {
+            self.paint_facts(canvas, font, t, x, y + from, inner);
+        }
         let ink = t.ink();
         for line in &laid.lines {
             let _ = canvas.text(font, line, Vec2::new(x, y), self.text_px(), ink.with_alpha(ink.a * WORDS_STRENGTH));
@@ -1751,6 +1782,22 @@ impl Dialog {
         for (at, line) in laid.code.iter().enumerate() {
             let from = Vec2::new(ground.x + CODE_PAD, ground.y + CODE_PAD + at as f32 * high);
             let _ = canvas.text(code_font, line, from, self.code_px(), ink);
+        }
+    }
+
+    fn paint_facts(&self, canvas: &mut Canvas, font: &Font, t: &Theme, x: f32, y: f32, inner: f32) {
+        let (px, high) = (self.text_px(), self.fact_high());
+        for (at, (name, says)) in self.facts.iter().enumerate() {
+            let top = y + at as f32 * high;
+            if at > 0 {
+                parts::rule(canvas, t, x, top, inner);
+            }
+            let top = top + (high - font.line_height(px)) / 2.0;
+            let says = parts::fit(font, says, px, inner * FACT_SHARE);
+            let wide = font.measure(&says, px).x;
+            let name = parts::fit(font, name, px, inner - wide - DIALOG_GAP);
+            let _ = canvas.text(font, &name, Vec2::new(x, top), px, t.quiet());
+            let _ = canvas.text(font, &says, Vec2::new(x + inner - wide, top), px, t.ink());
         }
     }
 
@@ -1789,7 +1836,8 @@ impl Widget for Dialog {
         // Without a heading the text itself is what it is called.
         let (name, says) = if self.heading.is_empty() { (&self.message, "") } else { (&self.heading, &*self.message) };
         let node = AccessNode::new(Role::AlertDialog, &**name, self.card_rect(&font, container));
-        Some(node.with_value(&*self.code).describing(says).with_children(answers))
+        let facts = self.facts.iter().map(|(name, says)| AccessNode::new(Role::Row, &**name, Rect::ZERO).with_value(&**says));
+        Some(node.with_value(&*self.code).describing(says).with_children(facts.chain(answers)))
     }
 
     fn theme_changed(&mut self, theme: &Theme) {

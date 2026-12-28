@@ -148,3 +148,23 @@ fn more_text_than_there_is_room_for_scrolls_and_the_buttons_stay() {
     press(&mut short, window, InputEvent::Scroll(Scroll::lines(Vec2::new(0.0, -2.0))));
     assert_eq!(short.scrolled(), 0.0);
 }
+
+#[test]
+fn a_list_of_facts_grows_until_it_scrolls_and_the_buttons_stay() {
+    let font = Font::inter();
+    let asks = |count: usize| {
+        let facts = (0..count).map(|at| (format!("Editor \u{b7} Setting {at}"), "Off \u{2192} On".to_owned()));
+        Dialog::new("Import settings?", "What isn't listed stays.", vec![DialogChoice::new("Import"), DialogChoice::new("Cancel")]).with_facts(facts)
+    };
+    let highs = [0, 1, 4].map(|count| asks(count).card_rect(&font, WINDOW).height);
+    assert_eq!(highs[2] - highs[1], 72.0, "a line for each");
+    assert!(highs[1] > highs[0] + 24.0, "and room above the first");
+    let mut long = asks(200);
+    let card = long.card_rect(&font, WINDOW);
+    assert!(card.bottom() <= WINDOW.bottom() && long.button_rects(&font, WINDOW).iter().all(|button| button.bottom() <= card.bottom()));
+    let wheel = InputEvent::Scroll(Scroll::lines(Vec2::new(0.0, -3.0)));
+    press(&mut long, WINDOW, wheel);
+    assert!(long.scrolled() > 0.0);
+    let node = long.access_node(WINDOW).expect("a question");
+    assert_eq!(node.children.iter().filter(|child| child.value == "Off \u{2192} On").count(), 200, "all of them are said");
+}

@@ -97,6 +97,10 @@ pub struct UiSetting {
     pub shown_times: f32,
     /// The value `depends_on` has to have for the row to do anything, for one that isn't a switch.
     pub depends_value: String,
+    /// It is only right on this computer or only for whoever uses it, so [`SettingsPage::values_to_take_along`] leaves it out.
+    ///
+    /// [`SettingsPage::values_to_take_along`]: super::page::SettingsPage::values_to_take_along
+    pub stays_here: bool,
 }
 
 impl UiSetting {
@@ -186,6 +190,11 @@ impl UiSetting {
     pub fn pair_placeholders(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.key_placeholder = key.into();
         self.value_placeholder = value.into();
+        self
+    }
+    /// For a folder, the name of a device and the like. A `Secret` stays here anyway.
+    pub fn stays_here(mut self) -> Self {
+        self.stays_here = true;
         self
     }
     pub fn read_only(mut self) -> Self {

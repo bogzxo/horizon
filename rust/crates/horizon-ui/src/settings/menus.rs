@@ -341,17 +341,19 @@ impl SettingsPage {
         self.setting(key).map(|setting| setting.title.clone())
     }
 
-    /// What a row's sentence says: its first sentence, all of it while a word of the search is only in the rest.
+    /// What a row's sentence says: all of a short help, and of a long one the first sentence, or all of it while a word of the
+    /// search is only in the rest.
     /// `None` for a row with no sentence or none on the page.
     pub fn help_shown(&self, key: &str) -> Option<String> {
         let setting = self.setting(key)?;
         (!setting.help.is_empty() && !self.compact_rows).then(|| self.help_for(setting))
     }
 
-    /// The sentence a row shows: the first of its help, or all of it when the search found a word only in the rest.
+    /// The sentence a row shows: all of a short help, and the first one of a long help, or all of it when the search found a word
+    /// only in the rest.
     pub(super) fn help_for(&self, setting: &UiSetting) -> String {
         let short = first_sentence(&setting.help);
-        if short.len() == setting.help.len() {
+        if short.len() == setting.help.len() || setting.help.len() <= SHORT_HELP {
             return short.to_owned();
         }
         let short_lower = short.to_lowercase();
@@ -385,6 +387,9 @@ impl SettingsPage {
 }
 
 use super::search;
+
+/// What a row says of a setting in one line, or two on a narrow page. Longer texts are cut after their first sentence.
+const SHORT_HELP: usize = 170;
 
 /// The first sentence of a help text, up to a stop, question mark or exclamation mark with a space and then a capital
 /// letter or a digit after it, all of it when there's no such stop. A stop inside a name (`.editorconfig`, `1.5`) has

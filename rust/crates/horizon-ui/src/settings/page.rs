@@ -171,6 +171,8 @@ const SHORT: usize = 13;
 const NARROW: f32 = 480.0;
 /// Over the heading of a section.
 const OVER_HEADING: f32 = space::APART - space::HAIR;
+/// The same over the first one, which has the line below the search above it and no row.
+const OVER_FIRST: f32 = 16.0;
 /// How long a revealed row flashes, as `SettingRow.FLASH_TIME` does.
 pub(super) const FLASH_SECONDS: f32 = 0.8;
 /// How bright a flash starts, of the accent's own alpha, as `SettingRow.FLASH_STRENGTH` does.
@@ -957,31 +959,27 @@ impl SettingsPage {
         let (Some(setting), Some(usual)) = (self.setting(key), self.defaults.get(key)) else {
             return self.texts.reset_to_default.clone();
         };
-        let said_text = match usual {
-            Value::Bool(on) => Some(if *on {
-                self.texts.on.clone()
-            } else {
-                self.texts.off.clone()
-            }),
-            Value::Number(n) if setting.slider => Some(said(setting, *n as f32)),
-            Value::Number(n) => {
-                let written = setting.number_text(*n as f32);
-                Some(if setting.unit.is_empty() {
-                    written
-                } else {
-                    format!("{written} {}", setting.unit)
-                })
-            }
-            Value::String(text) if !text.is_empty() && !setting.choices.is_empty() => {
-                Some(setting.label_of(text))
-            }
-            Value::String(text) if !text.is_empty() => Some(text.clone()),
-            _ => None,
-        };
-        match said_text {
+        match self.said_value(setting, usual) {
             Some(said_text) => SettingsTexts::fill(&self.texts.reset_to, &[("value", &said_text)]),
             None => self.texts.reset_to_default.clone(),
         }
+    }
+
+    /// A value as the page says it, "On", "15 px" or a choice's label. `None` for one that is empty.
+    pub(super) fn said_value(&self, setting: &UiSetting, value: &Value) -> Option<String> {
+        let text = match value {
+            Value::Bool(on) => if *on { &self.texts.on } else { &self.texts.off }.clone(),
+            Value::Number(n) if setting.slider => said(setting, *n as f32),
+            Value::Number(n) => {
+                let written = setting.number_text(*n as f32);
+                if setting.unit.is_empty() { written } else { format!("{written} {}", setting.unit) }
+            }
+            Value::String(text) if !setting.choices.is_empty() => setting.label_of(text),
+            Value::String(text) => text.clone(),
+            Value::Object(_) => pairs_of(Some(value)).into_iter().map(|(name, value)| format!("{name} = {value}")).collect::<Vec<_>>().join(", "),
+            _ => list_items(Some(value)).join(", "),
+        };
+        (!text.is_empty()).then_some(text)
     }
 
     /// Whether a row's controls are faint, its switch is off or it can't be edited.
@@ -2695,11 +2693,6 @@ impl SettingsPage {
         crate::look::parts::bold().line_height(self.heading_px()).ceil()
     }
 
-    /// Where the name of a section begins in the area of its heading.
-    pub(super) fn heading_top(&self) -> f32 {
-        OVER_HEADING * self.zoom
-    }
-
     /// What the heading of a section says of its settings, `None` for a section that is only a panel of the program.
     pub(super) fn section_says(&self, group: &str) -> Option<String> {
         let own = || self.settings.iter().filter(|setting| setting.group == group);
@@ -2714,7 +2707,8 @@ impl SettingsPage {
         match entry {
             Entry::Heading(group) => {
                 let says = if self.section_says(group).is_some() { self.help_line(font) } else { 0.0 };
-                (OVER_HEADING + space::INNER) * z + self.heading_line() + says
+                let over = if self.entries.first() == Some(entry) { OVER_FIRST } else { OVER_HEADING };
+                (over + space::INNER) * z + self.heading_line() + says
             }
             Entry::Advanced(_) => 30.0 * z,
             Entry::Nothing => 96.0 * z,
