@@ -88,6 +88,17 @@ impl FloatingCard {
         self.held.is_some()
     }
 
+    /// Where a card of `size` belongs that is about something small at `about`: beside it, on the side with more room, and inside of
+    /// `room` as a whole as long as that is large enough.
+    #[must_use]
+    pub fn beside(about: Rect, size: Vec2, room: Rect) -> Rect {
+        let goes_left = about.x - room.x > room.right() - about.right();
+        let x = if goes_left { about.x - space::GAP - size.x } else { about.right() + space::GAP };
+        let last = room.max() - size;
+        let at = Vec2::new(x, about.y - height::STRIP).min(last).max(room.min());
+        Rect::from_min_size(at.round(), size)
+    }
+
     const fn note_high(&self) -> f32 {
         if self.note.is_empty() { 0.0 } else { NOTE_H }
     }

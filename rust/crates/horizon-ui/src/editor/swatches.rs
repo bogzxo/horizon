@@ -183,35 +183,44 @@ impl CodeEditor {
         x - GAP + side * 0.2
     }
 
-    /// [`replace_swatch_color`](Self::replace_swatch_color) for a picker that is being dragged: `swatch` is
-    /// brought up to date with the rewritten literal, so the next colour goes to the same place. Put the whole
-    /// pick between [`begin_live_edit`](Self::begin_live_edit) and [`end_live_edit`](Self::end_live_edit) for
-    /// one undo step.
-    pub fn replace_swatch_color_live(&mut self, swatch: &mut HidlSwatch, color: Color) -> bool {
-        if !self.replace_swatch_color(swatch, color) {
-            return false;
-        }
-        let now = self
-            .swatches()
-            .iter()
-            .find(|s| s.line == swatch.line && s.column == swatch.column)
-            .copied();
-        match now {
-            Some(now) => {
-                *swatch = now;
-                true
-            }
-            None => false,
-        }
+    /// Begins to pick another color for `swatch`. `None` when its text is no longer where it said.
+    pub fn begin_pick(&self, swatch: HidlSwatch) -> Option<SwatchPick> {
+        let line = (swatch.line < self.doc.line_count()).then(|| self.doc.line_at(swatch.line))?;
+        let literal = line.get(swatch.column..swatch.column + swatch.length)?.to_owned();
+        Some(SwatchPick { swatch, literal, wrote: None })
     }
 
-    /// Start a run of edits that undo as one. Every call needs its [`end_live_edit`](Self::end_live_edit).
-    pub fn begin_live_edit(&mut self) {
-        self.doc.begin_undo_group();
-    }
-
-    pub fn end_live_edit(&mut self) {
+    /// Writes a color that is being picked. All that one pick writes is one step of undo, unless something else was changed in between.
+    /// False when the color is no longer where it was.
+    pub fn write_pick(&mut self, pick: &mut SwatchPick, color: Color) -> bool {
+        let goes_on = pick.wrote == Some(self.doc.version());
+        if goes_on {
+            self.doc.continue_undo_group();
+        } else {
+            self.doc.begin_undo_group();
+        }
+        let before = self.doc.version();
+        let is_written = self.replace_swatch_color(&pick.swatch, color);
         self.doc.end_undo_group();
+        if self.doc.version() != before {
+            pick.wrote = Some(self.doc.version());
+        }
+        let now = self.swatches().iter().find(|s| s.line == pick.swatch.line && s.column == pick.swatch.column).copied();
+        if let Some(now) = now {
+            pick.swatch = now;
+        }
+        is_written && now.is_some()
+    }
+
+    /// Brings back what stood there before the pick, letter by letter, and leaves no step of undo of it.
+    pub fn take_pick_back(&mut self, pick: &SwatchPick) {
+        if pick.wrote == Some(self.doc.version()) {
+            self.doc.forget_last_step();
+        } else if pick.wrote.is_some() && self.begin_pick(pick.swatch).is_some() {
+            let start = TextPosition::new(pick.swatch.line, pick.swatch.column);
+            let end = TextPosition::new(pick.swatch.line, pick.swatch.column + pick.swatch.length);
+            self.apply_edit(&horizon_text::TextEdit { start, end, text: pick.literal.clone() });
+        }
     }
 
     /// Rewrites the colour literal of a swatch with another colour: `vec(r, g, b)` stays three
@@ -246,6 +255,23 @@ impl CodeEditor {
     }
 }
 
+/// A color in the code while somebody picks another one for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwatchPick {
+    pub swatch: HidlSwatch,
+    /// What stood there.
+    literal: String,
+    /// The version of the text after what was written last.
+    wrote: Option<u64>,
+}
+
+impl SwatchPick {
+    /// Whether it says how see-through it is, or could. A `vec(r, g, b)` stays one.
+    pub fn takes_opacity(&self) -> bool {
+        self.literal.matches(',').count() >= 3 || !self.literal.contains('(') || self.literal.starts_with("rgb") || self.literal.starts_with("hsl")
+    }
+}
+
 /// `color` as the vector that `literal` is, `None` when it isn't one.
 fn vector_like(literal: &str, color: Color) -> Option<String> {
     let (open, close) = (literal.find('(')?, literal.rfind(')')?);
@@ -259,4 +285,64 @@ fn vector_like(literal: &str, color: Color) -> Option<String> {
         channels.push(channel(color.a.clamp(0., 1.)));
     }
     Some(format!("{}({})", &literal[..open], channels.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: &str = "let sand = vec(1.00, 0.5, 0.25);\nlet moss = vec(0.2, 0.4, 0.3, 0.5);\n";
+
+    fn editor() -> CodeEditor {
+        let mut editor = CodeEditor::new(CODE);
+        editor.set_file_path("Dune.hor");
+        editor
+    }
+
+    fn pick(editor: &CodeEditor, at: usize) -> SwatchPick {
+        let swatch = editor.swatches()[at];
+        editor.begin_pick(swatch).expect("the color is there")
+    }
+
+    #[test]
+    fn a_whole_pick_is_one_step_of_undo() {
+        let mut editor = editor();
+        let mut picked = pick(&editor, 0);
+        assert!(!picked.takes_opacity() && pick(&editor, 1).takes_opacity());
+        for red in [0.9, 0.6, 0.3] {
+            assert!(editor.write_pick(&mut picked, Color::rgb(red, 0.5, 0.25)));
+        }
+        assert!(editor.document().text().starts_with("let sand = vec(0.3, 0.5, 0.25);"));
+        editor.document_mut().undo();
+        assert_eq!(editor.document().text(), CODE);
+    }
+
+    #[test]
+    fn a_pick_that_is_taken_back_leaves_nothing() {
+        let mut editor = editor();
+        let mut picked = pick(&editor, 0);
+        editor.take_pick_back(&picked);
+        assert_eq!(editor.document().text(), CODE);
+        editor.write_pick(&mut picked, Color::BLACK);
+        editor.write_pick(&mut picked, Color::WHITE);
+        editor.take_pick_back(&picked);
+        assert_eq!(editor.document().text(), CODE, "with the noughts that somebody wrote");
+        editor.document_mut().undo();
+        editor.document_mut().redo();
+        assert_eq!(editor.document().text(), CODE, "and no step to take back or to bring again");
+    }
+
+    #[test]
+    fn a_pick_keeps_what_was_changed_beside_it() {
+        let mut editor = editor();
+        let mut picked = pick(&editor, 0);
+        editor.write_pick(&mut picked, Color::BLACK);
+        let end = editor.document().text().len();
+        let line = editor.document().line_count() - 1;
+        let at = TextPosition::new(line, editor.document().line_at(line).len());
+        editor.apply_edit(&horizon_text::TextEdit { start: at, end: at, text: "// dune".into() });
+        assert!(editor.document().text().len() > end);
+        editor.take_pick_back(&picked);
+        assert_eq!(editor.document().text(), format!("{CODE}// dune"));
+    }
 }
