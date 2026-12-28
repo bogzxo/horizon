@@ -49,6 +49,7 @@ pub mod log_view;
 pub mod look;
 pub mod menus;
 pub mod motion;
+pub mod palette;
 pub mod panels;
 pub mod terminal_widget;
 pub mod tree_widget;
