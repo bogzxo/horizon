@@ -8,7 +8,7 @@ use horizon::prelude::*;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::overlay::{
-    Clicks, FlatSight, Form, Handle, HandleForm, Handles, Knob, Line, Pull, PullStep, Shape, Shapes, Sight, Snap, Span, Tip, guide, note_beside, stepped,
+    Clicks, FlatSight, Form, Handle, HandleForm, Handles, Knob, Line, Pull, PullStep, Shape, Shapes, Snap, Span, Tip, guide, note_beside, stepped,
 };
 use horizon_ui::prelude::*;
 use horizon_ui::{Cursor, EventCtx, Paint, Theme};

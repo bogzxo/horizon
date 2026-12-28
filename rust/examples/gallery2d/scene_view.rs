@@ -62,7 +62,7 @@ impl SceneViewPage {
     }
 
     fn mark(&mut self, found: Option<EntityId>) {
-        let name = found.and_then(|id| Some(self.world.get(id)?.name().to_owned()));
+        let name = found.and_then(|id| Some(self.world.entity(id)?.name.clone()));
         if let Some(label) = self.ui.get_mut::<Label>(self.says) {
             label.set_text(name.unwrap_or_else(|| "Nothing".into()));
         }
