@@ -263,7 +263,7 @@ impl Environment3D {
             // The planet atmosphere covers long paths. A shallow layer of
             // damp air in the valleys also sees shadows from trees and clouds.
             look.fog = EnvironmentFog3D {
-                density: 0.000012,
+                density: 0.000005,
                 height: 0.0,
                 falloff: 1.0 / 175.0,
                 anisotropy: 0.58,
@@ -298,8 +298,8 @@ fn streamed_daylight_is_shared_by_the_presets_and_preserves_authored_weather() {
         }
         Environment3D::streamed_daylight(&mut world);
         let look = world.get::<Environment3D>(id).unwrap();
-        assert_eq!((look.quality, look.gi.mode, look.sky.intensity), (quality, Gi3D::Sky, 0.85));
-        assert_eq!(look.fog.density, 0.000012);
+        assert_eq!((look.quality, look.gi.mode, look.sky.intensity), (quality, Gi3D::Sky, 0.74));
+        assert_eq!(look.fog.density, 0.000005);
         assert_eq!(look.fog.falloff, 1.0 / 175.0);
         assert_eq!(world.get::<DirectionalLight3D>(id).unwrap().illuminance, 80_000.0);
         let expected = if quality == Quality3D::Cinematic { 0.7 } else { 0.28 };

@@ -38,16 +38,19 @@ fn over_threshold(light: vec3<f32>, threshold: f32) -> vec3<f32> {
     let over = max(soft, brightness - threshold);
     return light * (over / (1.0 + over / MOST_GLOW) / max(brightness, 1.0e-4));
 }
-// Under trees the eye can see a piece of sunlit ground many stops above
-// the shade. Bend only the highlights before the display curve loses all
-// their colour. Use one scale for RGB so a bright leaf keeps its hue.
-fn daylight_highlights(light: vec3<f32>, mode: u32, ev100: f32, mean: f32) -> vec3<f32> {
-    if mode != 2u { return light; }
-    let high = max(light.r, max(light.g, light.b));
-    let excess = max(high - 0.45, 0.0);
-    let shoulder = excess / (1.0 + 0.68 * excess);
-    let shade = 1.0 - smoothstep(0.5, 3.0, mean - (ev100 - 3.0));
-    return light * (1.0 - shade * ((excess - shoulder) / max(high, 0.45)));
+// The ACES fit loses the darkest gaps and turns a bright green leaf
+// yellow as the channels roll over separately. Shape both ends in scene
+// light with a single scale for RGB. Keep zero black and allow the sun
+// and reflections much brighter than the metered sky to reach white.
+fn daylight_response(light: vec3<f32>, mode: u32, curve: u32) -> vec3<f32> {
+    if mode != 2u || curve != 2u { return light; }
+    let peak = max(light.r, max(light.g, light.b));
+    let level = mix(dot(light, vec3<f32>(0.2126, 0.7152, 0.0722)), peak, 0.4);
+    let low = level / 0.007;
+    let toe = 1.0 + 0.85 / (1.0 + low * low);
+    let excess = max(level - 0.22, 0.0);
+    let shoulder = excess / (1.0 + 1.2 * excess) + 0.06 * excess * excess / (8.0 + excess);
+    return light * (toe * (1.0 - (excess - shoulder) / max(level, 0.22)));
 }
 
 /// pcg3d (Jarzynski and Olano 2020).

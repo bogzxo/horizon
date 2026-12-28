@@ -331,7 +331,9 @@ impl Post {
         let environment = ctx.environment();
         let shortest = ctx.targets.size[0].min(ctx.targets.size[1]);
         let mut daylight = None;
-        if settings.auto_exposure && settings.vegetation.is_some() && crate::trial::CANOPY_LIGHT.on() {
+        if settings.auto_exposure && settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
+            && crate::trial::DAYLIGHT_METER.on()
+        {
             // Clouds dim the sun in seen_environment already. Start with
             // the unattenuated light so the weather only enters once.
             daylight = daylight_meter(environment.sun_color, -environment.sun_direction[1], ctx.closed());

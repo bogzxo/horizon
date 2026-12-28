@@ -21,6 +21,9 @@ const PARTS = 16.0;
 const GREY = 0.18;
 /// Stops from there up to the brightest that counts. More of them would come out white.
 const HEADROOM = 3.0;
+// Three stops over grey put a daylit cloud at 239 on the ACES curve.
+// Leave more room above the last retained bin for silver edges and glints.
+const TRIAL_DAYLIGHT_STOPS = 1.65;
 /// Below this mean, 4 cd/m² as in a dim room, a dark scene stays darker than grey, by this part of the stops it is below.
 const DIM = 2.0;
 const KEPT_DARK = 0.33;
@@ -83,11 +86,20 @@ fn cs_exposure_adapt() {
             before += bins[i];
         }
         now.measured = sum / weights;
-        var right = max(now.measured, brightest - HEADROOM);
+        var right = max(now.measured, brightest - select(HEADROOM, TRIAL_DAYLIGHT_STOPS, daylight));
         if daylight { right = max(right, inputs.ev100 - 3.0); }
         let rate = select(inputs.to_darker, inputs.to_brighter, right > now.mean);
-        let left = select(exp(-rate * inputs.seconds), 0.0, now.known == 0u || inputs.cut != 0u);
-        now.mean = mix(right, now.mean, left);
+        // A camera leaving a wood can lose its TAA history in one step.
+        // Keep the eye's history across that cut and limit its speed even
+        // in a long frame. A new view still starts at its measured value.
+        let fresh = now.known == 0u || (inputs.cut != 0u && !daylight);
+        let left = select(exp(-rate * inputs.seconds), 0.0, fresh);
+        var next = mix(right, now.mean, left);
+        if daylight && !fresh {
+            let step = min(0.12, 3.0 * inputs.seconds);
+            next = clamp(next, now.mean - step, now.mean + step);
+        }
+        now.mean = next;
         now.known = 1u;
     }
     now.exposure = GREY * exp2(inputs.bias - now.mean - KEPT_DARK * max(DIM - now.mean, 0.0));

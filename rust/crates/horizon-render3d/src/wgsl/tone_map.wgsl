@@ -21,7 +21,7 @@ fn fs_tone_map(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let uv = at.xy / vec2<f32>(textureDimensions(color));
         light += textureSampleLevel(bloom, linear, uv, 0.0).rgb * inputs.bloom_intensity;
     }
-    light = daylight_highlights(light, inputs.automatic, inputs.ev100, adapted.mean);
+    light = daylight_response(light, inputs.automatic, inputs.curve);
     let shown = tone_map_linear(max(inputs.white * light, vec3<f32>(0.0)), inputs.curve);
     return vec4<f32>(dithered(shown, pixel), 1.0);
 }

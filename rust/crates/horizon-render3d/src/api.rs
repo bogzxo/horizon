@@ -542,7 +542,7 @@ impl Settings3D {
     pub const STREAMED_DAY: StreamedDaylight = StreamedDaylight {
         sun: [1.0, 0.99, 0.97],
         lux: 80_000.0,
-        sky: 0.85,
+        sky: 0.74,
         indirect: 0.8,
         clouds: 0.28,
         wind: 0.16,
