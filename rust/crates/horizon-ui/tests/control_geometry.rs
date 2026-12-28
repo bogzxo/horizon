@@ -1686,7 +1686,10 @@ fn a_modal_dialog_keeps_press_release_and_wheel_from_what_is_behind_it_to_the_en
         Dialog::new(
             "Delete?",
             "This cannot be undone.",
-            vec![DialogChoice::new("Delete"), DialogChoice::new("Keep")],
+            vec![
+                DialogChoice::new("Delete"),
+                DialogChoice::new("Keep Changes"),
+            ],
         ),
         true,
     )));
@@ -1886,7 +1889,10 @@ fn a_theme_sets_the_text_of_a_dialog_and_its_hit_rects_follow_it_without_compoun
         Dialog::new(
             "Delete?",
             "This cannot be undone, and so it asks.",
-            vec![DialogChoice::new("Delete"), DialogChoice::new("Keep")],
+            vec![
+                DialogChoice::new("Delete"),
+                DialogChoice::new("Keep Changes"),
+            ],
         )
     };
     let geometry = |d: &Dialog| (d.card_rect(&font, SCREEN), d.button_rects(&font, SCREEN));

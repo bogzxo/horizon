@@ -38,7 +38,7 @@ impl Ink {
             "warning" => Ok(Self::Warning),
             "info" => Ok(Self::Info),
             other => Err(format!(
-                "'{other}' is not an ink role (default, muted, accent, success, warning, danger, info, on_accent)."
+                "'{other}' isn't an ink role (default, muted, accent, success, warning, danger, info, on_accent)."
             )),
         }
     }

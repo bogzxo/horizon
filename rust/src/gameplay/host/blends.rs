@@ -195,7 +195,7 @@ impl GameplayHost {
     fn preset(&self, path: &str) -> Result<EnvironmentPreset3D, String> {
         let files = &self.environments;
         if !files.iter().any(|file| file.1 == path) {
-            return Err(format!("there is no preset `{path}`. The presets of the project are behind `environments.`"));
+            return Err(format!("preset `{path}` not found. Presets are listed under `environments.`"));
         }
         let assets = self.assets.as_ref().ok_or("the game has no files")?;
         let named = |name: &str| files.iter().find(|file| file.0 == name).map(|file| file.1.clone());
@@ -219,7 +219,7 @@ impl GameplayHost {
                 None => Ok(preset),
             }) {
                 Ok(preset) => presets.push((AssetPath::new(&path), preset)),
-                Err(why) => self.say(format!("A preset of the environment can't be used. {why}")),
+                Err(why) => self.say(format!("Can't apply the environment preset. {why}")),
             }
         }
         world.resources.insert(EnvironmentPresets3D::new(presets));
@@ -238,7 +238,7 @@ impl GameplayHost {
             Ok(read) => read,
             Err(why) => {
                 self.vm.end_task(request.task, PortableValue::Bool(false));
-                self.say(format!("`environment.blend_to` changes nothing, {why}"));
+                self.say(format!("`environment.blend_to` has no effect: {why}"));
                 return;
             }
         };

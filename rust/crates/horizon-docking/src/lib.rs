@@ -699,7 +699,7 @@ impl DockWorkspace {
     /// Registers a pane.
     pub fn register_pane(&mut self, pane: DockPane) -> Result<(), String> {
         if pane.id.trim().is_empty() {
-            return Err("pane id must not be empty".into());
+            return Err("pane ID can't be empty".into());
         }
         if self.pane_map.contains_key(&pane.id) {
             return Err(format!("pane '{}' is already registered", pane.id));

@@ -541,8 +541,8 @@ behaviour Probe {
     game.steps(10);
     assert_eq!(number(&game, "tick"), 10.0);
     let said = game.host.take_output();
-    assert!(said.contains("tween of `distance`: 'distance' can only be read."), "{said}");
-    assert!(said.contains("tween of `height`: the fields of a struct can't be changed"), "{said}");
+    assert!(said.contains("tween of `distance`: 'distance' is read-only."), "{said}");
+    assert!(said.contains("tween of `height`: Fields of a struct can't be changed"), "{said}");
 }
 
 /// What a script writes into a component is another kind of value until the component has made its own of it.
@@ -1476,7 +1476,7 @@ fn a_player_changes_a_key_and_finds_it_again() {
     std::fs::write(folder.join("options.json"), "{ broken").unwrap();
     let mut game = start("K");
     assert_eq!(buttons(&mut game), Some(vec!["K".into(), "E".into()]));
-    assert!(game.host.take_output().contains("keys can't be read"));
+    assert!(game.host.take_output().contains("Can't read the key bindings"));
     drop(game);
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -1501,7 +1501,7 @@ fn a_player_has_so_long_to_press_a_key() {
         game.host.step(&mut game.world, DT, &input).unwrap();
         (game.host.wants_button(), game.text("shown"))
     };
-    let waits = (true, "Press a key".to_owned());
+    let waits = (true, "Press the new shortcut".to_owned());
     assert_eq!(tick(&mut game, true, None), waits);
     assert_eq!(tick(&mut game, false, None), waits);
     assert_eq!(tick(&mut game, false, Some("E")), (false, "E".into()));
@@ -1734,7 +1734,7 @@ fn a_past_that_comes_out_another_way_is_said_and_not_shown() {
     game.host.step_back(&mut game.world, 1).unwrap();
     there(&mut game, 120);
     let said = game.host.take_output();
-    assert_eq!(said.matches("tick 60 was another one").count(), 1, "{said}");
+    assert_eq!(said.matches("replay of tick 60 differs").count(), 1, "{said}");
     // No way is made up, and no other script is tried out from a tick that nobody knows.
     assert!(game.host.entity_trail(&mut game.world, probe).iter().all(|pose| pose.tick >= 120));
     assert!(game.host.preview_replay(&mut game.world, DT, probe, 100, &ReplayChange::default()).is_err());
@@ -1871,7 +1871,7 @@ fn a_line_from_outside_runs_in_the_game_and_leaves_nothing_behind() {
     let read = |game: &Game, code: &str| Question::new(code).and_then(|asked| game.host.ask(&asked)).map(|answer| answer.text);
     let n = read(&game, "P.probe.n").unwrap();
     assert_eq!(read(&game, "[scene.P.probe.n, P.probe.n + 1 > 0, \"x\"]"), Ok(format!("[{n}, true, \"x\"]")));
-    assert!(read(&game, "[P.probe.n, spawn(1)]").unwrap_err().contains("would run something"));
+    assert!(read(&game, "[P.probe.n, spawn(1)]").unwrap_err().contains("has side effects"));
     // Scripts that are saved afterwards still come into the game.
     game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Probe.hor", script(1000))]).unwrap();
     game.steps(2);

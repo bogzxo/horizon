@@ -68,7 +68,7 @@ impl Presenter {
         };
         let most = gpu.device.limits().max_texture_dimension_2d;
         if size.contains(&0) || size.iter().any(|side| *side > most) {
-            return Err(RunError::Render(format!("a frame can't have {}x{} pixels, each side has 1 to {most}", size[0], size[1])));
+            return Err(RunError::Render(format!("invalid frame size {}x{}. Each side must be 1 to {most} pixels", size[0], size[1])));
         }
         let mut presenter = Self::on_device(instance, None, gpu, false, Self::diagnostics_enabled(), None)?;
         presenter.resize(size);
@@ -87,10 +87,10 @@ impl GameEngine {
     /// another place are drawn until nothing is missing in them, and only then in a file.
     pub fn render<S: Scene>(mut self, scene: S, job: &RenderJob) -> Result<Rendered, RunError> {
         if !RATES.contains(&job.fps) {
-            return Err(RunError::Render(format!("{} frames a second are not possible, only {} to {}", job.fps, RATES.start(), RATES.end())));
+            return Err(RunError::Render(format!("invalid frame rate {}. Use {} to {} fps", job.fps, RATES.start(), RATES.end())));
         }
         std::fs::create_dir_all(&job.folder)
-            .map_err(|why| RunError::Render(format!("the frames can't be written to {}: {why}", job.folder.display())))?;
+            .map_err(|why| RunError::Render(format!("can't write frames to {}: {why}", job.folder.display())))?;
         super::prepare_graphics();
         event_clock();
         let step = 1.0 / job.fps;
@@ -117,7 +117,7 @@ impl GameEngine {
         let written = writers.finish()?;
         let done = result?;
         if written < done.frames {
-            return Err(RunError::Render(format!("only {written} of {} frames are in {}", done.frames, job.folder.display())));
+            return Err(RunError::Render(format!("only {written} of {} frames written to {}", done.frames, job.folder.display())));
         }
         Ok(done)
     }
@@ -167,11 +167,11 @@ impl Film<'_> {
             }
             if said.elapsed() > Duration::from_secs(5) {
                 said = Instant::now();
-                log_info!("[Render] {} of {} frames.", done.frames, job.frames);
+                log_info!("[Render] {} of {} frames", done.frames, job.frames);
             }
         }
         if done.unfinished > 0 {
-            log_warning!("In {} of {} frames something was still missing or coarser than it should be.", done.unfinished, done.frames);
+            log_warning!("Content was missing or not at full detail in {} of {} frames.", done.unfinished, done.frames);
         }
         Ok(done)
     }
@@ -240,7 +240,7 @@ impl Film<'_> {
             if since.elapsed() > patience {
                 if !self.hurries {
                     log_warning!(
-                        "The film goes on although {} models and textures, {} pages of geometry and {} light probes are missing. None of them came for {:.0} s.",
+                        "Rendering continues without {} models and textures, {} geometry pages and {} light probes. Nothing was loaded for {:.0} s.",
                         lack.loading,
                         lack.pages,
                         lack.light,
@@ -379,7 +379,7 @@ mod tests {
         impl Scene for Empty {}
         let job = RenderJob { folder: "nowhere".into(), size: [64, 64], scale: None, fps: 0.0, frames: 1, after: 0.0 };
         let why = GameEngine::new(crate::EngineConfig::new("test", 64, 64)).render(Empty, &job).unwrap_err();
-        assert!(why.to_string().contains("0 frames a second"), "{why}");
+        assert!(why.to_string().contains("invalid frame rate 0"), "{why}");
         assert!(!Path::new("nowhere").exists());
     }
 }

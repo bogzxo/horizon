@@ -281,7 +281,7 @@ impl fmt::Display for Error {
         if self.line > 0 {
             write!(
                 f,
-                "{} (line {}, col {})",
+                "{} (line {}, column {})",
                 self.message, self.line, self.column
             )
         } else {
@@ -676,12 +676,12 @@ impl Runtime {
         mut host: Host,
     ) -> Result<value::V, Error> {
         let Value::Function(f) = function else {
-            return Err(Error::new("That isn't a function.", 0, 0));
+            return Err(Error::new("Not a function.", 0, 0));
         };
         let Some(closure) = f.handle.as_ref().and_then(|handle| self.core.closure_for(handle)) else {
             return Err(Error::new(
                 format!(
-                    "'{}' can't be called, it didn't come out of this runtime.",
+                    "Can't call '{}': it belongs to a different runtime.",
                     f.name.as_deref().unwrap_or("func")
                 ),
                 0,
@@ -704,7 +704,7 @@ impl Runtime {
                 0,
                 0,
             )),
-            None => Err(Error::new(format!("There is no '{name}' to call."), 0, 0)),
+            None => Err(Error::new(format!("Function '{name}' not found."), 0, 0)),
         }
     }
 
@@ -768,7 +768,7 @@ fn writer_type(value: &Value) -> &'static str {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
         Value::Number(_) => "a number",
-        Value::String(_) => "a text",
+        Value::String(_) => "text",
         Value::Array(_) => "a list",
         Value::Object(_) => "an object",
         Value::Vector(_) => "a vector",
@@ -781,7 +781,7 @@ fn writer_type(value: &Value) -> &'static str {
 /// value it declared). Nothing can call the host from here.
 pub fn parse(source: &str) -> Result<Value, Error> {
     Runtime::new().run(source, |name, _| {
-        Err(format!("no host available in parse() for '{name}'"))
+        Err(format!("parse() has no host for '{name}'"))
     })
 }
 

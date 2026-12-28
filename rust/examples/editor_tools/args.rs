@@ -90,7 +90,10 @@ pub fn parse(
     let mut dap_arguments: Vec<String> = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
+        let mut value = |name: &str| {
+            args.next()
+                .ok_or_else(|| format!("{name} requires a value"))
+        };
         match arg.as_str() {
             "--root" => options.root = PathBuf::from(value("--root")?),
             "--lsp" => lsp_command = Some(value("--lsp")?),

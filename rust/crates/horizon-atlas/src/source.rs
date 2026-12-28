@@ -106,7 +106,7 @@ impl GridSpriteSheet {
     ) -> Result<(Self, GridAnimationManager), Error> {
         if !source.dir_exists(dir) {
             return Err(Error::Io(format!(
-                "Failed to find directory '{dir}' to load sprite!"
+                "Can't find the folder '{dir}' of the sprite"
             )));
         }
         load_grid_sheet(dir, def_file, seed, |p| read_bytes(source, p))

@@ -392,7 +392,7 @@ fn single_pictures_are_read_and_packed() {
     assert_eq!((packed.width, packed.name.as_str(), &packed.pixels[..4]), (2, "orm", &[255, 50, 60, 255][..]));
     assert_eq!(pack_orm("orm", [None, None, None]).unwrap(), None);
     let error = read_image("a.png", b"nothing").unwrap_err().to_string();
-    assert!(error.contains("neither a PNG"), "{error}");
+    assert!(error.contains("isn't a PNG or JPEG"), "{error}");
 }
 
 #[test]
@@ -1079,12 +1079,12 @@ fn packed_views_that_lie_are_errors() {
         ("byteOffset", json!(u64::MAX), "past the end"),
         ("byteLength", json!(100_000), "past the end"),
         ("buffer", json!(9), "past the end"),
-        ("count", json!(u64::MAX), "too large"),
-        ("count", json!(4_000_000), "more than its bytes"),
-        ("count", json!(5), "another length"),
-        ("byteStride", json!(0), "another length"),
+        ("count", json!(u64::MAX), "out of range"),
+        ("count", json!(4_000_000), "more data than its size"),
+        ("count", json!(5), "decompressed size"),
+        ("byteStride", json!(0), "decompressed size"),
         ("mode", json!("WAVES"), "described wrongly"),
-        ("filter", json!("OCTAHEDRAL"), "doesn't go with"),
+        ("filter", json!("OCTAHEDRAL"), "doesn't match its stride"),
         ("byteLength", json!(3), "damaged"),
     ] {
         let message = refused(name, value.clone());

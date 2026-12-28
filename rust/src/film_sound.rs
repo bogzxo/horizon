@@ -74,7 +74,7 @@ impl FilmSound {
         self.is_over = true;
         let Some(tape) = self.file.take() else { return };
         match tape.close() {
-            Ok(()) => crate::core::log_info!("The sound of the film is in {}.", self.path.display()),
+            Ok(()) => crate::core::log_info!("Film sound written to {}", self.path.display()),
             Err(why) => crate::core::log_warning!("The sound of the film can't be written to {}: {why}.", self.path.display()),
         }
     }

@@ -97,7 +97,7 @@ fn rows() -> MenuEntries<u32> {
     for at in 0..14 {
         rows.add(format!("Command {at}"), at).shortcut = format!("Ctrl+{at}");
     }
-    rows.add("Continue Merge", 20).off_because("conflicts are left");
+    rows.add("Continue Merge", 20).off_because("unresolved conflicts");
     rows
 }
 
@@ -157,7 +157,7 @@ impl ViewModel for Tools {
     fn build(&self, parts: &mut Parts) {
         parts.tools("bar", vec![Tool::new("add", "Add").with_tip("Add one"), Tool::switch("grid", "Grid", true).at_end()]);
         parts.below();
-        parts.head("names", "Names", vec![Tool::words("3")]);
+        parts.head("names", "Symbols", vec![Tool::words("3")]);
         parts.field("filter", Field { hint: "Filter", is_search: true, ..Field::new("") });
         parts.list("list", Rows::new(self.lines.clone()).chosen(Some(2)));
         parts.beside(260.0);
@@ -247,7 +247,7 @@ fn controls() -> Vec<(&'static str, Box<dyn FnOnce(&mut Ui)>)> {
     let mut around = ContextMenu::new(rows().into_parts().0);
     around.open_at(Vec2::new(300.0, 100.0));
     let choices = vec![DialogChoice::new("Save"), DialogChoice::new("Don't Save"), DialogChoice::new("Cancel")];
-    let mut steps = StepsCard::new("First Steps", vec![Step::new("Open it", "In the Explorer."), Step::new("Run it", "Press F5.")]);
+    let mut steps = StepsCard::new("First Steps", vec![Step::new("Open", "In the Explorer."), Step::new("Run it", "Press F5.")]);
     steps.button = "Next".to_owned();
     let bar = vec![Tool::new("undo", "Undo").with_tip("Take it back"), Tool::new("save", "Save").off_because("Nothing changed."), Tool::choice("a", "A", true)];
     vec![

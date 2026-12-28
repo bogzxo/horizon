@@ -381,7 +381,7 @@ impl SpriteSheetDefinition {
         let current_dir = crate::aseprite::parent_virtual_path(source_name);
         let globals = horizon_hidl::run_with_host_and_resolver(
             source,
-            |_name, _args| Err("host calls not supported in sprite definition load".to_string()),
+            |_name, _args| Err("host calls aren't supported in a sprite definition".to_string()),
             |inc| {
                 let target = if current_dir.is_empty() {
                     crate::aseprite::normalize_virtual_path(inc)
@@ -404,7 +404,7 @@ impl SpriteSheetDefinition {
             .into_iter()
             .find(|(k, _)| k == "sheet")
             .map(|(_, v)| v)
-            .ok_or_else(|| Error::Io(format!("{source_name}: missing top-level 'sheet' object")))?;
+            .ok_or_else(|| Error::Io(format!("{source_name}: top-level 'sheet' object missing")))?;
         let Value::Object(sheet_obj) = sheet else {
             return Err(Error::Io(format!(
                 "{source_name}: 'sheet' must be an object"
@@ -423,7 +423,7 @@ impl SpriteSheetDefinition {
         for (image_name, image_value) in images {
             let Value::Object(image_obj) = image_value else {
                 return Err(Error::Io(format!(
-                    "{source_name}: image '{image_name}' must be object"
+                    "{source_name}: image '{image_name}' must be an object"
                 )));
             };
             def.read_image(root_base, source_name, image_name, image_obj, byte_resolver)?;
@@ -457,12 +457,12 @@ impl SpriteSheetDefinition {
             Value::Object(obj) => {
                 let Some(Value::String(s)) = get_value(obj, "sheet") else {
                     return Err(Error::Io(format!(
-                        "{source_name}: inherit.sheet must be string"
+                        "{source_name}: inherit.sheet must be text"
                     )));
                 };
                 let scale = match get_value(obj, "scale") {
                     Some(v) => number(v).ok_or_else(|| {
-                        Error::Io(format!("{source_name}: inherit.scale must be number"))
+                        Error::Io(format!("{source_name}: inherit.scale must be a number"))
                     })? as f32,
                     None => 0.0f32,
                 };
@@ -470,7 +470,7 @@ impl SpriteSheetDefinition {
             }
             _ => {
                 return Err(Error::Io(format!(
-                    "{source_name}: inherit must be string or object"
+                    "{source_name}: inherit must be text or an object"
                 )));
             }
         };
@@ -578,7 +578,7 @@ impl SpriteSheetDefinition {
     ) -> Result<(), Error> {
         let Some(Value::String(file)) = get_value(image, "file") else {
             return Err(Error::Io(format!(
-                "{source_name}: image '{image_name}' missing file"
+                "{source_name}: image '{image_name}' has no file"
             )));
         };
         let current_dir = crate::aseprite::parent_virtual_path(source_name);
@@ -610,7 +610,7 @@ impl SpriteSheetDefinition {
                 Value::String(s) if s == "layers" => {
                     if !is_aseprite(&image_path) {
                         return Err(Error::Io(format!(
-                            "{source_name}: image '{image_name}' uses layer themes but is not an aseprite file"
+                            "{source_name}: image '{image_name}' uses layer themes, but isn't an Aseprite file"
                         )));
                     }
                     let ase = if let Some(br) = byte_resolver.as_deref_mut() {
@@ -624,7 +624,7 @@ impl SpriteSheetDefinition {
                     let layers: Vec<_> = ase.top_level_layers().collect();
                     if layers.is_empty() {
                         return Err(Error::Io(format!(
-                            "{source_name}: image '{image_name}' has themes on layers and '{image_path}' has no layers"
+                            "{source_name}: image '{image_name}' uses layer themes, but '{image_path}' has no layers"
                         )));
                     }
                     for (idx, layer) in layers.into_iter().enumerate() {
@@ -638,13 +638,13 @@ impl SpriteSheetDefinition {
                 Value::Object(obj) => {
                     if block == (0, 0) {
                         return Err(Error::Io(format!(
-                            "{source_name}: image '{image_name}' with themes needs block"
+                            "{source_name}: image '{image_name}' with themes requires block"
                         )));
                     }
                     for (name, idx) in obj {
                         let Some(n) = number(idx) else {
                             return Err(Error::Io(format!(
-                                "{source_name}: {image_name}.themes.{name} must be number"
+                                "{source_name}: {image_name}.themes.{name} must be a number"
                             )));
                         };
                         if fallback.is_empty() {
@@ -665,7 +665,7 @@ impl SpriteSheetDefinition {
         if let Some(fb_value) = get_value(image, "fallback") {
             let Value::String(fb) = fb_value else {
                 return Err(Error::Io(format!(
-                    "{source_name}: {image_name}.fallback must be string"
+                    "{source_name}: {image_name}.fallback must be text"
                 )));
             };
             if !themes.contains_key(fb) {
@@ -696,7 +696,7 @@ impl SpriteSheetDefinition {
         }
         let scale = match get_value(image, "scale") {
             Some(v) => number(v).ok_or_else(|| {
-                Error::Io(format!("{source_name}: {image_name}.scale must be number"))
+                Error::Io(format!("{source_name}: {image_name}.scale must be a number"))
             })? as f32,
             None => 0.0f32,
         };
@@ -705,18 +705,18 @@ impl SpriteSheetDefinition {
         if let Some(v) = get_value(image, "states") {
             let Value::Object(obj) = v else {
                 return Err(Error::Io(format!(
-                    "{source_name}: {image_name}.states must be object"
+                    "{source_name}: {image_name}.states must be an object"
                 )));
             };
             if block == (0, 0) {
                 return Err(Error::Io(format!(
-                    "{source_name}: image '{image_name}' with states needs block"
+                    "{source_name}: image '{image_name}' with states requires block"
                 )));
             }
             for (name, idx) in obj {
                 let Some(n) = number(idx) else {
                     return Err(Error::Io(format!(
-                        "{source_name}: {image_name}.states.{name} must be number"
+                        "{source_name}: {image_name}.states.{name} must be a number"
                     )));
                 };
                 states.insert(name.clone(), n as i32);
@@ -725,7 +725,7 @@ impl SpriteSheetDefinition {
 
         let Some(sprites) = get_obj(image, "sprites") else {
             return Err(Error::Io(format!(
-                "{source_name}: image '{image_name}' missing sprites"
+                "{source_name}: image '{image_name}' has no sprites"
             )));
         };
 
@@ -739,7 +739,7 @@ impl SpriteSheetDefinition {
         for (sprite_name, sprite_value) in sprites {
             let Value::Object(sprite_obj) = sprite_value else {
                 return Err(Error::Io(format!(
-                    "{source_name}: sprite '{sprite_name}' must be object"
+                    "{source_name}: sprite '{sprite_name}' must be an object"
                 )));
             };
             let (mut sprite, sprite_block) = read_sprite(
@@ -893,7 +893,7 @@ fn read_sprite(
     let (x, y) = if let Some(v) = get_value(props, "cell") {
         if cell == (0, 0) {
             return Err(Error::Io(format!(
-                "{source_name}: sprite '{name}' uses cell but image has no cell"
+                "{source_name}: sprite '{name}' uses cell, but the image has no cell"
             )));
         }
         let c =
@@ -902,34 +902,34 @@ fn read_sprite(
     } else {
         let x = get_value(props, "x")
             .and_then(number)
-            .ok_or_else(|| Error::Io(format!("{source_name}: sprite '{name}' missing x")))?
+            .ok_or_else(|| Error::Io(format!("{source_name}: sprite '{name}' has no x")))?
             as i32;
         let y = get_value(props, "y")
             .and_then(number)
-            .ok_or_else(|| Error::Io(format!("{source_name}: sprite '{name}' missing y")))?
+            .ok_or_else(|| Error::Io(format!("{source_name}: sprite '{name}' has no y")))?
             as i32;
         (x, y)
     };
 
     let width = match get_value(props, "w") {
         Some(v) => number(v).ok_or_else(|| {
-            Error::Io(format!("{source_name}: {name}.w must be number"))
+            Error::Io(format!("{source_name}: {name}.w must be a number"))
         })? as i32,
         None if image_size.0 > 0 => image_size.0,
         None => {
             return Err(Error::Io(format!(
-                "{source_name}: sprite '{name}' missing w"
+                "{source_name}: sprite '{name}' has no w"
             )));
         }
     };
     let height = match get_value(props, "h") {
         Some(v) => number(v).ok_or_else(|| {
-            Error::Io(format!("{source_name}: {name}.h must be number"))
+            Error::Io(format!("{source_name}: {name}.h must be a number"))
         })? as i32,
         None if image_size.1 > 0 => image_size.1,
         None => {
             return Err(Error::Io(format!(
-                "{source_name}: sprite '{name}' missing h"
+                "{source_name}: sprite '{name}' has no h"
             )));
         }
     };
@@ -961,13 +961,13 @@ fn read_sprite(
     };
     let sprite_block = match get_value(props, "block") {
         Some(v) => number(v).ok_or_else(|| {
-            Error::Io(format!("{source_name}: {name}.block must be number"))
+            Error::Io(format!("{source_name}: {name}.block must be a number"))
         })? as i32,
         None => 0,
     };
     let sprite_scale = match get_value(props, "scale") {
         Some(v) => number(v).ok_or_else(|| {
-            Error::Io(format!("{source_name}: {name}.scale must be number"))
+            Error::Io(format!("{source_name}: {name}.scale must be a number"))
         })? as f32,
         None => scale,
     };
@@ -1008,7 +1008,7 @@ fn read_sprite(
         .unwrap_or(0);
     let default_time = match get_value(props, "time") {
         Some(v) => number(v).ok_or_else(|| {
-            Error::Io(format!("{source_name}: {name}.time must be number"))
+            Error::Io(format!("{source_name}: {name}.time must be a number"))
         })? as f32,
         None => {
             if frame_durations.is_empty() {

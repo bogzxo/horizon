@@ -174,7 +174,7 @@ impl<F: Eq + Hash + Clone> ScriptedScreens<F> {
             Ok(layout) => Some(layout),
             Err(message) => {
                 let name = owner.borrow().name().to_owned();
-                (self.problem)(format!("{name}: {} didn't build, {message}", source.path));
+                (self.problem)(format!("{name}: can't build {}: {message}", source.path));
                 None
             }
         }
@@ -222,7 +222,7 @@ impl<F: Eq + Hash + Clone> ScriptedScreens<F> {
     ) -> Option<&ScriptedLayout> {
         let Some(panel) = ui.get_mut::<TabPanel>(tabs) else {
             (self.problem)(format!(
-                "{}: a page needs a tab panel to go in.",
+                "{}: a page requires a tab panel as its parent.",
                 owner.borrow().name()
             ));
             return None;

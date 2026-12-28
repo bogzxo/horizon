@@ -507,7 +507,7 @@ impl GamepadBindings {
                     mask |= input.bit();
                 } else {
                     problems.push(format!(
-                        "'{name}' is bound to '{part}', which isn't an input of a gamepad."
+                        "'{name}' is bound to '{part}', which isn't a gamepad input."
                     ));
                     known = false;
                 }
@@ -517,7 +517,7 @@ impl GamepadBindings {
             }
             if !keys.is_empty() && mask != 0 {
                 problems.push(format!(
-                    "'{name}' has '{chord}', which mixes keys with the buttons of a gamepad."
+                    "'{name}': '{chord}' combines keys and gamepad buttons."
                 ));
             } else if !keys.is_empty() {
                 if !chords.contains(&keys) {
@@ -728,7 +728,7 @@ impl std::fmt::Display for InvalidActionName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "'{}' can't be the name of an action, it has to be an identifier.",
+            "'{}' isn't a valid action name. It must be an identifier.",
             self.0
         )
     }

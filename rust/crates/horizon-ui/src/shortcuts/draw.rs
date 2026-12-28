@@ -9,7 +9,7 @@ use crate::{Paint, Theme, Widget};
 
 /// Where the columns begin, as shares of the width.
 const COLUMNS: [f32; 4] = [0.0, 0.54, 0.72, 0.89];
-const NAMES: [&str; 4] = ["Command", "Keys", "Where", "From"];
+const NAMES: [&str; 4] = ["Command", "Keys", "When", "Source"];
 /// How far the contents are from the sides.
 const EDGE: f32 = space::EDGE + space::NEAR;
 const PLATE: f32 = height::FOOT;
@@ -65,7 +65,7 @@ impl ShortcutsPage {
 
     fn clash_words(&self) -> String {
         match self.count(|row| row.clashes) {
-            0 => "no clash".to_owned(),
+            0 => "no conflicts".to_owned(),
             clashes => format!("{clashes} clash"),
         }
     }
@@ -75,8 +75,8 @@ impl ShortcutsPage {
         if let Some(question) = &self.question {
             let others = question.others.join(", ");
             let them = if question.others.len() == 1 { others.as_str() } else { "Them" };
-            let buttons = vec![format!("Take It From {them}"), "Keep Both".to_owned(), "Cancel".to_owned()];
-            let says = format!("{} is on {others} already.", shown(&question.keys));
+            let buttons = vec![format!("Reassign from {them}"), "Keep Both".to_owned(), "Cancel".to_owned()];
+            let says = format!("{} is already assigned to {others}.", shown(&question.keys));
             return Some((says, Tone::Warning, buttons));
         }
         let keys = format_chord(self.pressed?);
@@ -93,33 +93,33 @@ impl ShortcutsPage {
         let keys = shown(&keys);
         let (says, tone) = if found.iter().any(|row| row.clashes) {
             (
-                format!("{many} have {keys}, and some of them can be meant at the same time."),
+                format!("{many} use {keys}. Some of them are active in the same context."),
                 Tone::Warning,
             )
         } else {
             (
-                format!("{many} have {keys}. They never meet, each holds in a place of its own."),
+                format!("{many} use {keys}, each in a different context."),
                 Tone::Info,
             )
         };
-        Some((says, tone, vec!["Change the Keys".to_owned()]))
+        Some((says, tone, vec!["Change Shortcut".to_owned()]))
     }
 
     pub(super) fn hint(&self) -> (&str, Tone) {
         if self.taking.is_some() {
             return match self.first {
-                Some(_) => ("Another key within a second makes it a sequence of two", Tone::Neutral),
-                None => ("Press the new keys. Esc leaves them as they are", Tone::Neutral),
+                Some(_) => ("Press another key within 1 s for a key sequence", Tone::Neutral),
+                None => ("Press the new shortcut. Esc cancels", Tone::Neutral),
             };
         }
         if !self.says.0.is_empty() {
             return (&self.says.0, self.says.1);
         }
         if self.shown.is_empty() {
-            return ("Press other keys, or type a name to look for commands", Tone::Neutral);
+            return ("Press a different shortcut, or type to search commands", Tone::Neutral);
         }
         (
-            "Enter gives the chosen command new keys, Delete takes them away. Press keys to see what is on them",
+            "Enter changes the shortcut, Delete removes it. Press a shortcut to find its commands",
             Tone::Neutral,
         )
     }
@@ -256,8 +256,8 @@ impl ShortcutsPage {
             if self.shown.is_empty() {
                 let area = Rect::new(places.columns[0].x, list.y, list.width, self.row);
                 let says = match self.pressed {
-                    Some(keys) => format!("Nothing is on {}", shown(&format_chord(keys))),
-                    None => "No command has that name".to_owned(),
+                    Some(keys) => format!("No command uses {}", shown(&format_chord(keys))),
+                    None => "No matching commands".to_owned(),
                 };
                 parts::word(canvas, font, area, &says, text::NAME, theme.quiet());
             }
@@ -407,7 +407,7 @@ impl ShortcutsPage {
                 x += wide + space::TIGHT;
             }
             if row.keys.is_empty() && is_chosen && row.fixed.is_none() {
-                parts::word(canvas, font, keys, "none, Enter gives it some", text::SIDE, theme.quiet());
+                parts::word(canvas, font, keys, "Unassigned", text::SIDE, theme.quiet());
             } else if is_over && row.fixed.is_none() {
                 let state = self.state(Part::Edit(at), over);
                 parts::button(
@@ -458,10 +458,10 @@ impl ShortcutsPage {
                 parts::word(canvas, font, room, &said, text::SIDE, theme.ink());
             }
             None => {
-                parts::word(canvas, font, room, "Press the keys", text::SIDE, theme.quiet());
+                parts::word(canvas, font, room, "Press a shortcut", text::SIDE, theme.quiet());
             }
         }
     }
 }
 
-const PUT_BACK: &str = "Put Back All Defaults";
+const PUT_BACK: &str = "Reset All Shortcuts";

@@ -33,7 +33,7 @@ impl Level {
     /// What a level is called on screen.
     pub fn name(self) -> &'static str {
         match self {
-            Self::FirstSteps => "First steps",
+            Self::FirstSteps => "Getting Started",
             Self::MakingAGame => "Making a game",
             Self::LightAndEffects => "Light and effects",
             Self::AllTogether => "All together",
@@ -210,7 +210,7 @@ const TESTS: &[TestDef] = &[
     entry(
         "shapes",
         Level::FirstSteps,
-        "Shapes",
+        "Editing",
         "Flat coloured shapes with no texture anywhere. Lines, boxes and discs in one draw call, debug overlays over bouncing balls and a bar graph.",
         &[
             "Canvas::rect",
@@ -408,7 +408,7 @@ const TESTS: &[TestDef] = &[
         Level::MakingAGame,
         "Things to pull at",
         "A plan of a room. Its furniture is moved with arrows and corners, keeps to its neighbours and to a grid, and goes exactly as far as somebody types meanwhile.",
-        &["Handles", "Pull", "Snap", "Shapes", "FlatSight"],
+        &["Handles", "Pull", "Snap", "Editing", "FlatSight"],
         "tool_overlay.rs",
         "",
         SceneKind::ToolOverlay,
@@ -560,7 +560,7 @@ const TESTS: &[TestDef] = &[
     entry(
         "render-scale",
         Level::LightAndEffects,
-        "Render scale",
+        "Render Scale",
         "Change the world resolution under native UI.",
         &["TileMapComponent", "Presentation2D"],
         "worlds.rs",
@@ -677,7 +677,7 @@ const TESTS: &[TestDef] = &[
     entry(
         "check-render-scale",
         Level::Checks,
-        "Render scale",
+        "Render Scale",
         "Cycle native, CAS, nearest, bilinear and automatic scene scales.",
         &["capture_pixels", "Presentation2D"],
         "pictures.rs",

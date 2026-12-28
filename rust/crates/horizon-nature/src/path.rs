@@ -124,7 +124,7 @@ impl From<Line> for Laid {
 impl TryFrom<Laid> for Line {
     type Error = &'static str;
     fn try_from(laid: Laid) -> Result<Self, Self::Error> {
-        Self::new(laid).ok_or("a path needs two points that are apart, and a closed one three")
+        Self::new(laid).ok_or("a path requires at least 2 different points, a closed path at least 3")
     }
 }
 

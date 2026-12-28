@@ -37,7 +37,7 @@ pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Importe
 
     let known: HashSet<&str> = materials.iter().map(|m| m.name.as_str()).collect();
     for missing in clean.materials.iter().filter(|m| !known.contains(m.as_str())) {
-        model.warnings.push(format!("There is no material {missing}."));
+        model.warnings.push(format!("Material {missing} not found."));
     }
     let used: HashSet<usize> = parts.iter().filter_map(|p| p.mesh.material_id).collect();
     let mut images = Images::new(name, files);
@@ -177,12 +177,12 @@ impl Clean {
             }
             "f" => {
                 if rest.split_whitespace().nth(2).is_none() {
-                    return Err("a face needs three corners".into());
+                    return Err("a face requires at least 3 corners".into());
                 }
                 self.text.push('f');
                 for corner in rest.split_whitespace() {
                     let [v, vt, vn] =
-                        place(corner, *counts, totals).ok_or_else(|| format!("{corner} is not a corner of a face"))?;
+                        place(corner, *counts, totals).ok_or_else(|| format!("{corner} isn't a valid face corner"))?;
                     // The first UV and normal of the clean text are not of the file.
                     let _ = write!(self.text, " {v}/{}/{}", vt + 1, vn + 1);
                 }
@@ -210,8 +210,8 @@ fn numbers<const N: usize>(text: &str) -> Result<[f32; N], String> {
     let mut words = text.split_whitespace();
     let mut values = [0.0; N];
     for value in &mut values {
-        let word = words.next().ok_or_else(|| format!("{N} numbers belong here"))?;
-        *value = word.parse().ok().filter(|v: &f32| v.is_finite()).ok_or_else(|| format!("{word} is not a number"))?;
+        let word = words.next().ok_or_else(|| format!("expected {N} numbers"))?;
+        *value = word.parse().ok().filter(|v: &f32| v.is_finite()).ok_or_else(|| format!("{word} isn't a number"))?;
     }
     Ok(values)
 }
@@ -250,9 +250,9 @@ fn append(
 ) -> Result<(), String> {
     let count = part.positions.len() / 3;
     let first = u32::try_from(mesh.positions.len()).ok().filter(|f| f.checked_add(count as u32).is_some());
-    let first = first.ok_or("it has too many vertices")?;
+    let first = first.ok_or("too many vertices")?;
     if part.texcoords.len() != count * 2 || part.normals.len() != count * 3 {
-        return Err("its vertices have no UVs or normals".into());
+        return Err("the vertices have no UVs or normals".into());
     }
     let positions: Vec<Vec3> = part.positions.as_chunks().0.iter().copied().map(Vec3::from_array).collect();
     // OBJ counts V from the bottom of the picture, and glTF from the top.
@@ -269,11 +269,11 @@ fn append(
     let mut rest = part.indices.as_slice();
     while !rest.is_empty() {
         // No list of sizes means that all faces are triangles.
-        let (face, after) = rest.split_at_checked(arities.next().unwrap_or(3)).ok_or("a face has no end")?;
+        let (face, after) = rest.split_at_checked(arities.next().unwrap_or(3)).ok_or("unterminated face")?;
         rest = after;
         let line = lines.next().unwrap_or_default();
         if !cutter.cut(face, &positions) {
-            warnings.push(format!("The face in line {line} crosses itself or has no area. Its triangles can overlap."));
+            warnings.push(format!("The face in line {line} is self-intersecting or has no area. Its triangles can overlap."));
         }
         // A corner that is named twice makes triangles that are only a line.
         let whole = |t: &&[u32; 3]| t[0] != t[1] && t[1] != t[2] && t[2] != t[0];
@@ -476,7 +476,7 @@ fn read_material(
     let path = |line: &Option<String>| line.as_deref().and_then(|line| inside(folder, &texture(line).0).ok());
     let cut_out = path(&from.dissolve_texture).is_some_and(|cut| path(&from.diffuse_texture) == Some(cut));
     if used && from.dissolve_texture.is_some() && !cut_out {
-        model.warnings.push(format!("The opacity texture of {} is not imported.", from.name));
+        model.warnings.push(format!("The opacity texture of {} isn't supported.", from.name));
     }
     let color = |c: Option<[f32; 3]>| c.map(Vec3::from);
     // Values above 1 are how exporters write bright lights.

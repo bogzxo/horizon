@@ -114,15 +114,15 @@ fn write_layers(bits: u32) -> Value {
 fn read_layer(value: &Value) -> Result<u32, String> {
     match value {
         Value::Number(n) if n.fract() == 0.0 && (1.0..=32.0).contains(n) => Ok(1 << (*n as u32 - 1)),
-        Value::Number(n) => Err(format!("there is no layer {n}, they go from 1 to 32")),
-        _ => Err("a layer is a number from 1 to 32".into()),
+        Value::Number(n) => Err(format!("layer {n} doesn't exist. Use 1 to 32")),
+        _ => Err("a layer must be a number from 1 to 32".into()),
     }
 }
 
 fn read_layers(value: &Value) -> Result<u32, String> {
     match value {
         Value::Number(n) if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n) => Ok(*n as u32),
-        Value::Number(n) => Err(format!("{n} is no set of 32 layers")),
+        Value::Number(n) => Err(format!("{n} isn't a valid layer mask (32 bits)")),
         Value::String(word) if word == ALL => Ok(u32::MAX),
         Value::Array(list) => list.iter().try_fold(0, |bits, layer| Ok(bits | read_layer(layer)?)),
         // `(1, 3)` and `[1, 3]` mean the same.
@@ -253,7 +253,7 @@ fn list<T: Component, V: 'static>(
         Value::Array(list) => list.iter().map(read).collect::<Result<Vec<V>, String>>(),
         // `(1, 0.5)` and `[1, 0.5]` mean the same.
         Value::Vector(numbers) => numbers.iter().map(|number| read(&Value::Number(f64::from(*number)))).collect(),
-        one => Err(format!("expected a list, found {}", describe(one))),
+        one => Err(format!("expected a list, got {}", describe(one))),
     };
     of.property(
         name,

@@ -85,10 +85,10 @@ const FULL: GraphicsOptions = GraphicsOptions {
 fn small() -> Settings {
     Settings::new(
         vec![
-            Setting::choice("pipeline", "Pipeline", "Rendering", ["Fast", "Fancy"], 1),
+            Setting::choice("pipeline", "Pipeline", "Rendering", ["Performance", "Fancy"], 1),
             Setting::choice(
                 "upscaler",
-                "Scaler",
+                "Upscaler",
                 "Rendering",
                 ["Native", "Nearest", "CAS"],
                 0,
@@ -99,7 +99,7 @@ fn small() -> Settings {
                 .with_unit("x", 2),
         ],
         vec![
-            Preset::new("Low", "Fast").with("pipeline", &[0.0]),
+            Preset::new("Low", "Performance").with("pipeline", &[0.0]),
             Preset::new("High", "Fancy").with("pipeline", &[1.0]),
             Preset::new("Best", "Best scaler")
                 .with("pipeline", &[1.0])
@@ -303,7 +303,7 @@ fn the_rows_are_the_display_and_the_scale_and_nothing_vendor() {
             "composition"
         ]
     );
-    assert_eq!(settings.groups(), ["Display", "Render scale"]);
+    assert_eq!(settings.groups(), ["Display", "Render Scale"]);
     let scalers = &settings.get("scaler").unwrap().choices;
     assert_eq!(scalers, &["Bilinear", "Nearest", "CAS", "GSR 1", "FSR 1"]);
 }
@@ -314,7 +314,7 @@ fn wasm_has_no_display_rows() {
     let settings = rows::build(&state(), &[], GraphicsOptions::default());
     assert!(settings.get("monitor").is_none() && settings.get("mode").is_none());
     assert!(settings.get("policy").is_some());
-    assert_eq!(settings.groups(), ["Render scale"]);
+    assert_eq!(settings.groups(), ["Render Scale"]);
 }
 
 #[test]
@@ -379,7 +379,7 @@ fn a_display_without_video_modes_has_no_exclusive_mode_to_pick() {
         },
     );
     let refusal = settings.stage("mode", 2.0).unwrap_err().to_string();
-    assert!(refusal.contains("no video modes"), "{refusal}");
+    assert!(refusal.contains("No video modes"), "{refusal}");
 }
 
 #[test]
@@ -1109,7 +1109,7 @@ mod project_launch {
             defaults: Values::from([("policy".into(), 2.)]),
             presets: [
                 ("Balanced".into(), Values::from([("scale".into(), 65.)])),
-                ("Fast".into(), Values::from([("scale".into(), 50.)])),
+                ("Performance".into(), Values::from([("scale".into(), 50.)])),
             ]
             .into(),
         }
@@ -1197,7 +1197,7 @@ mod project_launch {
             Arc::new(storage.clone()),
             root,
             saved,
-            Some("Fast"),
+            Some("Performance"),
             "scale=60",
             |_| None,
         )
@@ -1273,13 +1273,13 @@ mod project_launch {
             Arc::new(disk.clone()),
             "other",
             "saved",
-            Some("Fast"),
+            Some("Performance"),
             "scale=70",
             env,
         )
         .unwrap();
         let r = args.install(&mut rig.menu).unwrap();
-        assert_eq!(r.preset.as_deref(), Some("Fast"));
+        assert_eq!(r.preset.as_deref(), Some("Performance"));
         assert_eq!(r.requested["scale"], 70.);
         assert!(
             Launch::load_with(Arc::new(disk.clone()), "other", "saved", None, "", env).is_err()

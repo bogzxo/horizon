@@ -181,14 +181,14 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
         return Err(MotionError::FourLegs);
     }
     let odd = |message: &str| MotionError::Damaged { name: clip.name.clone(), message: message.into() };
-    let flat = || odd("one of the two figures has no legs that one could measure");
+    let flat = || odd("one of the characters has no measurable legs");
     let (to, rest) = (&to.rig, &to.stance);
     let (theirs, ours) = (axes(&from.stance, body).ok_or_else(flat)?, axes(rest, own).ok_or_else(flat)?);
     let turn = Quat::from_mat3(&(ours * theirs.transpose())).normalize();
     let source = Stand::of(&from.stance, body, &from.rig, turn).ok_or_else(flat)?;
     // Upright, so that its ground is a height.
     let upright = Quat::from_rotation_arc(ours.y_axis.normalize(), Vec3::Y);
-    let source = Stand { turn: upright * source.turn, ..Stand::of(&from.stance, body, &from.rig, upright * turn).ok_or(odd("it doesn't stand"))? };
+    let source = Stand { turn: upright * source.turn, ..Stand::of(&from.stance, body, &from.rig, upright * turn).ok_or(odd("the character isn't upright"))? };
     let target = Stand::of(rest, own, to, upright).ok_or_else(flat)?;
 
     let whole = clip.seconds.max(0.0);
@@ -196,13 +196,13 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
     let seconds = (ends - starts).abs();
     // A pose that stands still has no length, and all of it may be taken.
     if how.part.is_some() && (seconds.is_nan() || seconds <= 0.0) {
-        return Err(odd("nothing of it lies in the part that is wanted"));
+        return Err(odd("the selected range contains no animation"));
     }
     let rate = if how.rate.is_finite() { how.rate.clamp(1.0, 240.0) } else { 30.0 };
     // 1.6 - 0.7 is a little more than 0.9, and that is no reason for one more frame.
     let steps = (seconds * rate - 0.001).ceil().max(1.0);
     if steps as usize > MOST_FRAMES {
-        return Err(odd("it is longer than an hour"));
+        return Err(odd("longer than an hour"));
     }
     let times: Vec<f32> = (0..=steps as usize).map(|step| seconds * step as f32 / steps).collect();
     let apart = (seconds / steps).max(1.0e-4);
@@ -250,7 +250,7 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
         });
     }
     if frames.iter().any(|f| !f.legs.is_finite() || f.feet.iter().chain(&f.hands).any(|at| !at.is_finite()) || f.since.iter().any(|q| !q.is_finite())) {
-        return Err(odd("its joints go to places that are not finite"));
+        return Err(odd("joint positions aren't finite"));
     }
     for frame in 1..frames.len() {
         let (before, now) = frames.split_at_mut(frame);
@@ -454,7 +454,7 @@ impl Came {
         }
         let last = names.pop()?;
         let names = if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) };
-        Some(format!("{} of {} moved bones came along, without {names}", self.along, self.along + self.left.len()))
+        Some(format!("transferred {} of {} animated bones. Skipped: {names}", self.along, self.along + self.left.len()))
     }
 }
 

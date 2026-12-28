@@ -307,7 +307,7 @@ impl UiSetting {
     /// (found whatever the case), lists and pairs are trimmed and cleaned the way a person typing them means.
     pub fn coerce(&self, value: &Value) -> Result<Value, String> {
         if self.read_only {
-            return Err(format!("{} is only to read", self.title));
+            return Err(format!("{} is read-only", self.title));
         }
         match self.kind {
             SettingKind::Flag => match value {
@@ -315,9 +315,9 @@ impl UiSetting {
                 Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
                     "true" | "on" | "yes" => Ok(Value::Bool(true)),
                     "false" | "off" | "no" => Ok(Value::Bool(false)),
-                    _ => Err(format!("{text:?} isn't on or off")),
+                    _ => Err(format!("{text:?} isn't a boolean")),
                 },
-                other => Err(format!("{} isn't on or off", write_value(other))),
+                other => Err(format!("{} isn't a boolean", write_value(other))),
             },
             SettingKind::Number | SettingKind::Whole => {
                 let number = match value {
@@ -329,7 +329,7 @@ impl UiSetting {
                     other => return Err(format!("{} isn't a number", write_value(other))),
                 };
                 if !number.is_finite() {
-                    return Err("a number can't be infinite or missing".to_owned());
+                    return Err("a number must be finite".to_owned());
                 }
                 Ok(Value::Number(f64::from(self.kept(number))))
             }
@@ -349,7 +349,7 @@ impl UiSetting {
             },
             SettingKind::Choice | SettingKind::Cards => {
                 let Value::String(text) = value else {
-                    return Err(format!("{} isn't one of the choices", write_value(value)));
+                    return Err(format!("{} isn't a valid option", write_value(value)));
                 };
                 if self.choices.is_empty() {
                     return Ok(value.clone());
@@ -359,7 +359,7 @@ impl UiSetting {
                     .find(|c| c.as_str() == text)
                     .or_else(|| self.choices.iter().find(|c| c.eq_ignore_ascii_case(text)))
                     .map(|c| Value::String(c.clone()))
-                    .ok_or_else(|| format!("{text:?} isn't one of the choices"))
+                    .ok_or_else(|| format!("{text:?} isn't a valid option"))
             }
             SettingKind::Flags => {
                 let Value::Array(items) = value else {
@@ -368,13 +368,13 @@ impl UiSetting {
                 let mut on = Vec::new();
                 for item in items {
                     let Value::String(text) = item else {
-                        return Err(format!("{} isn't one of the choices", write_value(item)));
+                        return Err(format!("{} isn't a valid option", write_value(item)));
                     };
                     let found = self
                         .choices
                         .iter()
                         .position(|c| c.eq_ignore_ascii_case(text))
-                        .ok_or_else(|| format!("{text:?} isn't one of the choices"))?;
+                        .ok_or_else(|| format!("{text:?} isn't a valid option"))?;
                     on.push(found);
                 }
                 on.sort_unstable();
@@ -392,18 +392,18 @@ impl UiSetting {
                         .iter()
                         .map(|item| item.as_f64().map(|n| n as f32))
                         .collect::<Option<_>>()
-                        .ok_or_else(|| "a vector is numbers".to_owned())?,
+                        .ok_or_else(|| "a vector consists of numbers".to_owned())?,
                     other => return Err(format!("{} isn't a vector", write_value(other))),
                 };
                 if numbers.len() != self.component_count() {
                     return Err(format!(
-                        "a vector of {} numbers, not {}",
+                        "expected a vector of {} numbers, got {}",
                         self.component_count(),
                         numbers.len()
                     ));
                 }
                 if numbers.iter().any(|n| !n.is_finite()) {
-                    return Err("a number can't be infinite or missing".to_owned());
+                    return Err("a number must be finite".to_owned());
                 }
                 Ok(Value::Vector(
                     numbers.into_iter().map(|n| self.kept(n)).collect(),
@@ -417,7 +417,7 @@ impl UiSetting {
             SettingKind::Pairs => match value {
                 Value::Object(_) => Ok(pairs_value(pairs_of(Some(value)))),
                 Value::String(line) => Ok(parse_pairs_line(line)),
-                other => Err(format!("{} isn't pairs", write_value(other))),
+                other => Err(format!("{} isn't a list of pairs", write_value(other))),
             },
         }
     }
@@ -660,7 +660,7 @@ impl Default for SettingsTexts {
         let s = |text: &str| text.to_owned();
         Self {
             title: s("Settings"),
-            search_placeholder: s("Search the settings"),
+            search_placeholder: s("Search settings"),
             commonly_used: s("Commonly used"),
             filter_common: s("Commonly used settings"),
             reset_to_default: s(RESET_TO_DEFAULT),
@@ -683,32 +683,32 @@ impl Default for SettingsTexts {
             differs_many: s("{count} of {total} differ from the default"),
             filter_id: s("Setting by ID"),
             filter_section: s("Settings in a section"),
-            clear_tooltip: s("Clear the search"),
-            close_tooltip: s("Close the settings"),
+            clear_tooltip: s("Clear Search"),
+            close_tooltip: s("Close Settings"),
             nothing_found: s("No settings match \"{query}\""),
             clear_search: s("Clear the Search"),
             found_one: s("{count} setting found"),
             found_many: s("{count} settings found"),
             reset_setting: s("Reset setting"),
-            copy_id: s("Copy setting ID"),
-            copy_line: s("Copy as HIDL line"),
-            copy_value: s("Copy value"),
-            between: s("Between {least} and {most}"),
-            nothing_to_pick: s("nothing to pick from"),
+            copy_id: s("Copy Setting ID"),
+            copy_line: s("Copy as HIDL"),
+            copy_value: s("Copy Value"),
+            between: s("Range: {least} to {most}"),
+            nothing_to_pick: s("no options"),
             add_item: s("Add Item"),
             pair_key: s("Item"),
             pair_value: s("Value"),
-            edit_item: s("Edit item"),
-            remove_item: s("Remove item"),
+            edit_item: s("Edit Item"),
+            remove_item: s("Remove Item"),
             pair_ok: s("OK"),
             pair_cancel: s("Cancel"),
             reset_all_title: s("Reset all settings?"),
-            reset_all_text_one: s("{count} setting is reset to its default value."),
-            reset_all_text_many: s("{count} settings are reset to their default values."),
-            reset_all_yes: s("Reset all"),
+            reset_all_text_one: s("Resets {count} setting to its default value."),
+            reset_all_text_many: s("Resets {count} settings to their default values."),
+            reset_all_yes: s("Reset All"),
             reset_all_no: s("Cancel"),
-            press_a_key: s("Press a key"),
-            clear_key: s("Clear the key"),
+            press_a_key: s("Press the new shortcut"),
+            clear_key: s("Remove Shortcut"),
         }
     }
 }

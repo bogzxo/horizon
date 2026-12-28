@@ -119,7 +119,7 @@ impl ViewModel for Names {
         self.built.set(self.built.get() + 1);
         parts.head(
             HEAD,
-            "Names",
+            "Symbols",
             vec![
                 Tool::new("again", "")
                     .with_icon(Some(Icon::REFRESH))
@@ -647,7 +647,7 @@ impl ViewModel for Told {
     type Pick = ();
 
     fn build(&self, parts: &mut Parts) {
-        let tools = self.offers.then(|| Tool::new("all", "Search them too"));
+        let tools = self.offers.then(|| Tool::new("all", "Search These Files"));
         parts.words_with(COUNT, self.says, Tone::Neutral, tools.into_iter().collect());
         parts.list(NAMES, Rows::new(Rc::new(Vec::<ListLine>::new())));
     }
@@ -699,12 +699,12 @@ fn a_view_says_its_parts_to_somebody_who_doesnt_see_them() {
     shown.key(Key::Down);
     let all = shown.ui.access_tree();
     let [view] = &all[..] else { panic!("{all:?}") };
-    assert_eq!((view.role, view.name.as_str()), (Role::Group, "Names"));
+    assert_eq!((view.role, view.name.as_str()), (Role::Group, "Symbols"));
     let found = |role, name: &str| {
         view.find(role, name)
             .unwrap_or_else(|| panic!("{name} in {view:?}"))
     };
-    found(Role::Heading, "Names");
+    found(Role::Heading, "Symbols");
     found(Role::TextInput, "Filter");
     found(Role::TextInput, "In");
     found(Role::Label, "100000 names");
@@ -713,7 +713,7 @@ fn a_view_says_its_parts_to_somebody_who_doesnt_see_them() {
     // An icon is called what its help says, a switch with two letters too.
     found(Role::Button, "Read Again");
     assert_eq!(found(Role::Switch, "Match Case").is_checked, Some(false));
-    let list = found(Role::Tree, "Names");
+    let list = found(Role::Tree, "Symbols");
     assert!(
         list.is_focused && !found(Role::TextInput, "Filter").is_focused,
         "Down went into the list"

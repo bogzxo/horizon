@@ -617,11 +617,11 @@ impl ColorPicker {
             Part::Shade => "Saturation and Brightness".to_owned(),
             Part::Hue => "Hue".to_owned(),
             Part::Opacity | Part::Percent => "Opacity".to_owned(),
-            Part::Hex => "Code of the Color\nTwo digits each for red, green and blue, and two more for the opacity".to_owned(),
-            Part::Exposure => "Brighter than White\nIn stops of exposure, 1 EV is twice as bright".to_owned(),
-            Part::Before => "As It Was Before (Esc)".to_owned(),
+            Part::Hex => "Hex Color Code\nTwo digits each for red, green, blue and an optional alpha".to_owned(),
+            Part::Exposure => "HDR Intensity\nIn stops of exposure. +1 EV doubles the brightness".to_owned(),
+            Part::Before => "Restore Previous Color (Esc)".to_owned(),
             Part::Swatch(at) => self.swatches.get(at).map(|color| color_to_hex(color.with_alpha(1.0))).unwrap_or_default(),
-            Part::Brush => "Take a Color from the Screen".to_owned(),
+            Part::Brush => "Pick a Color from the Screen".to_owned(),
         }
     }
 
@@ -921,7 +921,7 @@ mod tests {
     fn full() -> ColorPicker {
         let orange = Color::rgb8(0xD9, 0x7F, 0x35);
         let scene = vec![Color::rgb8(0x7D, 0xA0, 0xC9), Color::rgb8(0x3E, 0x5A, 0x43)];
-        ColorPicker::new(orange).with_original(Some(orange)).with_intensity(true).with_swatches("In this scene", scene).with_brush()
+        ColorPicker::new(orange).with_original(Some(orange)).with_intensity(true).with_swatches("Colors in This Scene", scene).with_brush()
     }
 
     #[test]

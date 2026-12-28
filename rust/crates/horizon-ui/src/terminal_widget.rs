@@ -2654,7 +2654,7 @@ impl Widget for TerminalWidget {
         let name = Some(self.title().trim()).filter(|title| !title.is_empty()).unwrap_or("Terminal");
         let node = AccessNode::new(Role::Terminal, name, bounds).with_value(screen.trim_end());
         Some(match self.ended_with() {
-            Some(code) => node.describing(format!("ended with {code}")),
+            Some(code) => node.describing(format!("exit code {code}")),
             None => node,
         })
     }

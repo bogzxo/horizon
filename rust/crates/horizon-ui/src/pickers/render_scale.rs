@@ -10,7 +10,7 @@ use crate::{Action, Cursor, EventCtx, Paint, Widget};
 
 const SCALE_VALUES: &[f32] = &[0.0, 1.0, 0.9, 0.8, 0.75, 0.7, 0.6, 0.5, 0.4, 0.33, 0.25];
 const SCALE_LABELS: &[&str] = &[
-    "Auto 720p",
+    "Auto (720p)",
     "Native",
     "90%",
     "80%",
@@ -30,7 +30,7 @@ const SHARPNESS_LABELS: &[&str] = &[
     "sharpness 0.75",
     "sharpness 1",
 ];
-const COMPOSITION_LABELS: &[&str] = &["UI at full size", "Whole frame"];
+const COMPOSITION_LABELS: &[&str] = &["UI at native resolution", "Entire frame"];
 const GAP: f32 = 8.0;
 const ROW_GAP: f32 = 6.0;
 const READOUT_H: f32 = 20.0;
@@ -187,22 +187,22 @@ impl RenderScalePlan {
         let pct = (self.effective_scale * 100.0).round() as u32;
         let policy = match self.policy {
             RenderScalePolicy::Automatic => format!("Auto {short_edge}p ({pct}%)"),
-            RenderScalePolicy::Density => format!("By density {pct}%"),
+            RenderScalePolicy::Density => format!("By display density, {pct}%"),
             RenderScalePolicy::Manual => format!("{pct}%"),
             RenderScalePolicy::Native => "Native".to_owned(),
         };
         if !self.active {
             return format!(
-                "{policy}, drawn at {} x {} as it is",
+                "{policy}, rendered at {} x {} without scaling",
                 self.output_width, self.output_height
             );
         }
         let ui = match self.composition {
-            RenderComposition::WholeFrame => "the whole frame",
-            RenderComposition::NativeOverlay => "the scene, UI at full size",
+            RenderComposition::WholeFrame => "entire frame",
+            RenderComposition::NativeOverlay => "scene only, UI at native resolution",
         };
         format!(
-            "{policy} of {ui}, {} x {} to {} x {} with {}",
+            "{policy}, {ui}: {} x {} upscaled to {} x {} with {}",
             self.scene_width,
             self.scene_height,
             self.output_width,

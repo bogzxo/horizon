@@ -76,7 +76,7 @@ pub(crate) fn read_float(value: &Value) -> Result<f32, String> {
     if n.is_finite() {
         Ok(n)
     } else {
-        Err("the number does not fit a float".to_owned())
+        Err("the number is out of range for a float".to_owned())
     }
 }
 
@@ -85,9 +85,9 @@ pub(crate) fn read_angle(value: &Value) -> Result<f32, String> {
     match value {
         Value::Measure(n, Unit::Degrees) => read_float(&Value::Number(*n)),
         Value::Number(_) => {
-            Err(format!("an angle is written with its unit, as {}deg", horizon_hidl::write_value(value)))
+            Err(format!("an angle requires the unit deg: {}deg", horizon_hidl::write_value(value)))
         }
-        other => Err(format!("expected an angle such as 90deg, found {}", describe(other))),
+        other => Err(format!("expected an angle such as 90deg, got {}", describe(other))),
     }
 }
 
@@ -95,12 +95,12 @@ pub(crate) fn read_angle(value: &Value) -> Result<f32, String> {
 fn read_number(value: &Value) -> Result<f64, String> {
     match value {
         Value::Number(n) if n.is_finite() => Ok(*n),
-        Value::Number(_) => Err("the number is not finite".to_owned()),
+        Value::Number(_) => Err("the number isn't finite".to_owned()),
         Value::Measure(n, unit) => {
             let n = horizon_hidl::write_value(&Value::Number(*n));
-            Err(format!("this is a number without a unit, so {n} and not {n}{}", unit.ending()))
+            Err(format!("expected a number without a unit: {n}, not {n}{}", unit.ending()))
         }
-        other => Err(format!("expected a number, found {}", describe(other))),
+        other => Err(format!("expected a number, got {}", describe(other))),
     }
 }
 
@@ -109,7 +109,7 @@ pub(crate) fn read_int(value: &Value) -> Result<i32, String> {
     if n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) {
         Ok(n as i32)
     } else {
-        Err("the number does not fit a whole number".to_owned())
+        Err("the number is out of range for an integer".to_owned())
     }
 }
 
@@ -117,14 +117,14 @@ pub(crate) fn read_bool(value: &Value) -> Result<bool, String> {
     match value {
         Value::Bool(b) => Ok(*b),
         Value::Number(n) => Ok(*n != 0.0),
-        other => Err(format!("expected true or false, found {}", describe(other))),
+        other => Err(format!("expected true or false, got {}", describe(other))),
     }
 }
 
 pub(crate) fn read_text(value: &Value) -> Result<&str, String> {
     match value {
         Value::String(s) => Ok(s),
-        other => Err(format!("expected text, found {}", describe(other))),
+        other => Err(format!("expected text, got {}", describe(other))),
     }
 }
 
@@ -133,7 +133,7 @@ fn floats(value: &Value) -> Result<Vec<f32>, String> {
         Value::Vector(v) => Ok(v.clone()),
         Value::Array(items) => items.iter().map(read_float).collect(),
         other => Err(format!(
-            "expected a vector like (1, 2), found {}",
+            "expected a vector such as (1, 2), got {}",
             describe(other)
         )),
     }
@@ -142,7 +142,7 @@ fn floats(value: &Value) -> Result<Vec<f32>, String> {
 pub(crate) fn read_vec2(value: &Value) -> Result<Vec2, String> {
     match floats(value)?.as_slice() {
         [x, y, ..] => Ok(Vec2::new(*x, *y)),
-        _ => Err("a vector here needs two numbers".to_owned()),
+        _ => Err("expected a vector with 2 numbers".to_owned()),
     }
 }
 
@@ -150,14 +150,14 @@ pub(crate) fn read_vec2(value: &Value) -> Result<Vec2, String> {
 pub(crate) fn read_vec3(value: &Value) -> Result<Vec3, String> {
     match floats(value)?.as_slice() {
         &[x, y, z] => Ok(Vec3::new(x, y, z)),
-        other => Err(format!("expected three numbers like (1, 2, 3), found {}", other.len())),
+        other => Err(format!("expected three numbers, for example (1, 2, 3), found {}", other.len())),
     }
 }
 
 pub(crate) fn read_vec4(value: &Value) -> Result<[f32; 4], String> {
     match floats(value)?.as_slice() {
         [a, b, c, d, ..] => Ok([*a, *b, *c, *d]),
-        _ => Err("a vector here needs four numbers".to_owned()),
+        _ => Err("expected a vector with 4 numbers".to_owned()),
     }
 }
 
@@ -166,14 +166,14 @@ pub(crate) fn read_uint(value: &Value) -> Result<u32, String> {
     if (0.0..=f64::from(u32::MAX)).contains(&n) {
         Ok(n as u32)
     } else {
-        Err("the number is not a whole number from 0 to 4294967295".to_owned())
+        Err("expected an integer from 0 to 4294967295".to_owned())
     }
 }
 
 pub(crate) fn read_color(value: &Value) -> Result<Color, String> {
     if let Value::Number(value) = value {
         if !(0.0..=16_777_215.0).contains(value) || value.fract() != 0.0 {
-            return Err("an RGB color must be a whole number from 0x000000 through 0xffffff".into());
+            return Err("an RGB color must be an integer from 0x000000 to 0xffffff".into());
         }
         let rgb = *value as u32;
         return Ok(Color::rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
@@ -181,7 +181,7 @@ pub(crate) fn read_color(value: &Value) -> Result<Color, String> {
     match floats(value)?.as_slice() {
         [r, g, b] => Ok(Color::rgba(*r, *g, *b, 1.0)),
         [r, g, b, a, ..] => Ok(Color::rgba(*r, *g, *b, *a)),
-        _ => Err("a colour needs three or four numbers".to_owned()),
+        _ => Err("a color requires 3 or 4 numbers".to_owned()),
     }
 }
 
@@ -191,9 +191,9 @@ pub(crate) fn read_choice(value: &Value, names: &[&str]) -> Result<usize, String
         Value::String(name) => names
             .iter()
             .position(|n| n == name)
-            .ok_or_else(|| format!("'{name}' is not one of {}", names.join(", "))),
+            .ok_or_else(|| format!("'{name}' must be one of {}", names.join(", "))),
         other => Err(format!(
-            "expected one of {}, found {}",
+            "expected one of {}, got {}",
             names.join(", "),
             describe(other)
         )),

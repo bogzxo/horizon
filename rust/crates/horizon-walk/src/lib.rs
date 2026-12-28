@@ -35,9 +35,9 @@ pub enum WalkError {
 impl std::fmt::Display for WalkError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Size => write!(f, "the box needs a size, of at most {} tiles", ground::MOST_TILES),
-            Self::Figure => write!(f, "`radius` and `height` have to be larger than nothing"),
-            Self::TooMuch => write!(f, "there is too much in one place"),
+            Self::Size => write!(f, "the box requires a size of at most {} tiles", ground::MOST_TILES),
+            Self::Figure => write!(f, "`radius` and `height` must be greater than 0"),
+            Self::TooMuch => write!(f, "too much geometry in one place"),
             Self::Other(what) => write!(f, "{what}"),
         }
     }

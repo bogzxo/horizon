@@ -1199,7 +1199,7 @@ impl Grass {
             if full < wanted && !self.told {
                 self.told = true;
                 log_warning!(
-                    "A field of grass asks for more blades than there is room for, so it is thinner: all {} blades of a square metre are there up to {full:.0} m and not up to {wanted:.0}. Fewer or wider `blades`, or a shorter `reach`, leave it as it is written.",
+                    "The grass field exceeds the blade limit and is thinned out: full density of {} blades per m² up to {full:.0} m, not {wanted:.0} m. Reduce `blades` or `reach`, or use wider blades.",
                     field.blades
                 );
             }

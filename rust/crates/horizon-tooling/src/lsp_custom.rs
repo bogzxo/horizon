@@ -77,10 +77,10 @@ impl fmt::Display for CustomError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Encode(why) => write!(f, "the request could not be written: {why}"),
-            Self::Reserved(method) => write!(f, "'{method}' is kept by the client itself"),
+            Self::Reserved(method) => write!(f, "'{method}' is reserved by the client"),
             Self::Remote(error) => write!(f, "{} ({})", error.message, error.code),
             Self::Stopped(why) => f.write_str(why),
-            Self::Cancelled => f.write_str("the request was cancelled"),
+            Self::Cancelled => f.write_str("the request was canceled"),
             Self::Malformed { method, message } => {
                 write!(f, "'{method}' answered with something unexpected: {message}")
             }

@@ -73,7 +73,7 @@ pub fn list_of(model: &str) -> String {
 impl ClipList {
     pub fn read(text: &str) -> Result<Self, String> {
         if text.len() > MOST_BYTES {
-            return Err("it is larger than 4 MB".into());
+            return Err("exceeds 4 MB".into());
         }
         let value = horizon_hidl::read_data(NAME, text).map_err(|e| format!("line {}: {e}", e.line))?;
         let all = fields(&value, "the list")?;
@@ -88,29 +88,29 @@ impl ClipList {
             let way = match text_of(entry, "way", &what)?.as_deref() {
                 None | Some("in_place") => Way::InPlace,
                 Some("root") => Way::Root,
-                Some(other) => return Err(format!("{what} has the way {other}. It can be in_place or root")),
+                Some(other) => return Err(format!("{what}: invalid root motion mode {other}. Use in_place or root")),
             };
             let feet = match find(entry, "hold_feet") {
                 None => true,
                 Some(Value::Bool(feet)) => *feet,
-                Some(_) => return Err(format!("{what}: hold_feet is true or false")),
+                Some(_) => return Err(format!("{what}: hold_feet must be true or false")),
             };
             let part = match find(entry, "part") {
                 None => None,
                 Some(Value::Array(times)) => match times[..] {
                     [Value::Number(start), Value::Number(end)] if start >= 0.0 && end >= 0.0 && end != start => Some([start as f32, end as f32]),
-                    _ => return Err(format!("{what}: part is where it begins and where it ends, in seconds")),
+                    _ => return Err(format!("{what}: part must be the start and end time in seconds")),
                 },
-                Some(_) => return Err(format!("{what}: part is where it begins and where it ends, in seconds")),
+                Some(_) => return Err(format!("{what}: part must be the start and end time in seconds")),
             };
             if list.clips.iter().any(|clip| clip.name == name) {
-                return Err(format!("two clips are called {name}"));
+                return Err(format!("duplicate clip name {name}"));
             }
             let from = text_of(entry, "from", &what)?.unwrap_or_default();
             list.clips.push(TakenClip { name, file, from, how: Carry { way, feet, part, ..Carry::default() } });
         }
         if list.clips.len() > MOST_CLIPS {
-            return Err(format!("it has more than {MOST_CLIPS} clips"));
+            return Err(format!("more than {MOST_CLIPS} clips"));
         }
         for (number, entry) in items(all, "events")?.iter().enumerate() {
             let what = format!("event {}", number + 1);
@@ -120,12 +120,12 @@ impl ClipList {
             let name = text_of(entry, "name", &what)?.ok_or_else(|| format!("{what} has no name"))?;
             let time = match find(entry, "time") {
                 Some(Value::Number(time)) if *time >= 0.0 && time.is_finite() => *time as f32,
-                _ => return Err(format!("{what}: time says when it is, in seconds from where the clip begins")),
+                _ => return Err(format!("{what}: time must be the seconds since the start of the clip")),
             };
             list.events.push(ClipEvent3D { clip, name, time });
         }
         if list.events.len() > MOST_EVENTS {
-            return Err(format!("it has more than {MOST_EVENTS} events"));
+            return Err(format!("more than {MOST_EVENTS} events"));
         }
         Ok(list)
     }
@@ -161,7 +161,7 @@ impl ClipList {
 fn fields<'a>(value: &'a Value, what: &str) -> Result<&'a [(String, Value)], String> {
     match value {
         Value::Object(fields) => Ok(fields),
-        _ => Err(format!("{what} is not in braces")),
+        _ => Err(format!("{what} must be in braces")),
     }
 }
 
@@ -173,7 +173,7 @@ fn items<'a>(fields: &'a [(String, Value)], name: &str) -> Result<&'a [Value], S
     match find(fields, name) {
         None => Ok(&[]),
         Some(Value::Array(items)) => Ok(items),
-        Some(_) => Err(format!("{name} is a list in square brackets")),
+        Some(_) => Err(format!("{name} must be a list in square brackets")),
     }
 }
 
@@ -181,13 +181,13 @@ fn text_of(fields: &[(String, Value)], name: &str, what: &str) -> Result<Option<
     match find(fields, name) {
         None => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(_) => Err(format!("{what}: {name} is a text in quotes")),
+        Some(_) => Err(format!("{what}: {name} must be text in quotes")),
     }
 }
 
 fn only(fields: &[(String, Value)], known: &[&str], what: &str) -> Result<(), String> {
     match fields.iter().find(|(key, _)| !known.contains(&key.as_str())) {
-        Some((key, _)) => Err(format!("{what} has a field {key} that nobody knows. There are {}", known.join(", "))),
+        Some((key, _)) => Err(format!("{what}: unknown field {key}. Available: {}", known.join(", "))),
         None => Ok(()),
     }
 }
@@ -224,15 +224,15 @@ pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, fi
     let bytes = match files.read(list) {
         Ok(bytes) => bytes,
         Err(error) => {
-            model.warnings.push(format!("{list} can't be read: {error}"));
+            model.warnings.push(format!("Can't read {list}: {error}"));
             return vec![];
         }
     };
-    let read = String::from_utf8(bytes).map_err(|_| "it is no text".to_string()).and_then(|text| ClipList::read(&text));
+    let read = String::from_utf8(bytes).map_err(|_| "not a text file".to_string()).and_then(|text| ClipList::read(&text));
     let read = match read {
         Ok(read) => read,
         Err(message) => {
-            model.warnings.push(format!("{list}: {message}. The model comes without its clips."));
+            model.warnings.push(format!("{list}: {message}. The model is loaded without its clips."));
             return vec![];
         }
     };
@@ -245,7 +245,7 @@ pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, fi
     let mut open: HashMap<&str, Result<(Motion, Body), String>> = HashMap::new();
     for clip in &read.clips {
         let motion = open.entry(&clip.file).or_insert_with(|| {
-            let bytes = files.read(&clip.file).map_err(|error| format!("{} can't be read: {error}", clip.file))?;
+            let bytes = files.read(&clip.file).map_err(|error| format!("Can't read {}: {error}", clip.file))?;
             let folder = clip.file.rsplit_once('/').map_or("", |(folder, _)| folder);
             let beside = rig3d::file_of(&clip.file);
             let theirs = rig3d::read_beside(&beside, files).map_err(|message| format!("{beside}: {message}"))?;
@@ -282,8 +282,8 @@ pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, fi
     events.retain(|event| {
         let ClipEvent3D { clip, name, time } = event;
         let wrong = match model.clips.iter().find(|own| own.name == *clip) {
-            None => format!("there is no clip {clip}"),
-            Some(own) if *time > own.seconds => format!("{clip} is over after {:.2} s", own.seconds),
+            None => format!("clip {clip} not found"),
+            Some(own) if *time > own.seconds => format!("{clip} ends at {:.2} s", own.seconds),
             Some(_) => return true,
         };
         model.warnings.push(format!("The event {name} at {time} s is missing: {wrong}."));
@@ -331,20 +331,20 @@ mod tests {
     fn a_wrong_list_says_what_is_wrong() {
         let says = |text: &str| ClipList::read(&format!("let clips = {text};")).unwrap_err();
         for (text, wanted) in [
-            ("[]", "the list is not in braces"),
-            ("{ clip: [] }", "the list has a field clip that nobody knows. There are clips, events"),
+            ("[]", "the list must be in braces"),
+            ("{ clip: [] }", "the list: unknown field clip. Available: clips, events"),
             ("{ clips: [{ file: \"a.glb\" }] }", "clip 1 has no name"),
-            ("{ clips: [{ name: \"a\", file: 3 }] }", "clip 1: file is a text in quotes"),
-            ("{ clips: [{ name: \"a\", file: \"a\", way: \"up\" }] }", "clip 1 has the way up. It can be in_place or root"),
+            ("{ clips: [{ name: \"a\", file: 3 }] }", "clip 1: file must be text in quotes"),
+            ("{ clips: [{ name: \"a\", file: \"a\", way: \"up\" }] }", "clip 1: invalid root motion mode up. Use in_place or root"),
             (
                 "{ clips: [{ name: \"a\", file: \"a\", part: [2, 2] }] }",
-                "clip 1: part is where it begins and where it ends, in seconds",
+                "clip 1: part must be the start and end time in seconds",
             ),
-            ("{ clips: [{ name: \"a\", file: \"a\" }, { name: \"a\", file: \"b\" }] }", "two clips are called a"),
+            ("{ clips: [{ name: \"a\", file: \"a\" }, { name: \"a\", file: \"b\" }] }", "duplicate clip name a"),
             ("{ events: [{ name: \"a\", time: 1 }] }", "event 1 has no clip"),
             (
                 "{ events: [{ clip: \"a\", name: \"a\", time: -1 }] }",
-                "event 1: time says when it is, in seconds from where the clip begins",
+                "event 1: time must be the seconds since the start of the clip",
             ),
         ] {
             assert_eq!(says(text), wanted);

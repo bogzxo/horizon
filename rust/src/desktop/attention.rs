@@ -105,7 +105,7 @@ impl PlatformAttention {
     fn provider(feature: &'static str) -> Result<Arc<dyn AttentionProvider>, PlatformError> {
         Self::current().ok_or(PlatformError::Unsupported {
             feature,
-            reason: "no attention provider is registered for this platform",
+            reason: "no attention provider on this platform",
         })
     }
 
@@ -263,14 +263,14 @@ impl PlatformNotifications {
     fn provider() -> Result<Arc<dyn NotificationProvider>, PlatformError> {
         let provider = Self::current().ok_or(PlatformError::Unsupported {
             feature: "notifications",
-            reason: "no notification provider is registered for this platform",
+            reason: "no notification provider on this platform",
         })?;
         if provider.is_supported() {
             Ok(provider)
         } else {
             Err(PlatformError::Unsupported {
                 feature: "notifications",
-                reason: "the provider cannot post here (not bundled, or the service is missing)",
+                reason: "the provider can't post notifications (app not bundled, or the service is missing)",
             })
         }
     }
@@ -281,7 +281,7 @@ impl PlatformNotifications {
 
     pub fn post(request: &NotificationRequest) -> Result<(), PlatformError> {
         if request.id.is_empty() {
-            return Err(PlatformError::invalid("notification", "it needs an id"));
+            return Err(PlatformError::invalid("notification", "id required"));
         }
         Self::provider()?.post(request)
     }

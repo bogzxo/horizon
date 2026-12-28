@@ -29,7 +29,7 @@ fn is_worth_it(before: u64, after: u64) -> bool {
 }
 
 fn damaged() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "a file of the game is damaged")
+    io::Error::new(io::ErrorKind::InvalidData, "a game file is damaged")
 }
 
 /// Fills `into` as far as `from` has bytes.
@@ -68,7 +68,7 @@ fn pack(blocks: &[u8]) -> io::Result<Vec<(u32, Vec<u8>)>> {
             .collect();
         let mut out = Vec::with_capacity(all.len());
         for worker in workers {
-            out.extend(worker.join().map_err(|_| io::Error::other("a thread that packs files stopped"))??);
+            out.extend(worker.join().map_err(|_| io::Error::other("a compression thread stopped"))??);
         }
         Ok(out)
     })
@@ -139,7 +139,7 @@ impl<R: Fn(u64, &mut [u8]) -> io::Result<()>> Squeezed<R> {
             return Ok(Err(read));
         }
         if &end[8..] != MAGIC {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "a file of the game was made for another version of it"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "a game file was created for a different version of the game"));
         }
         let mut size = [0; 8];
         size.copy_from_slice(&end[..8]);

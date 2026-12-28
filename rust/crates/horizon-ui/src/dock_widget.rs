@@ -440,13 +440,13 @@ impl DockHost {
 
     pub fn register_pane(&self, mut pane: DockPane, mut view: DockPaneView) -> Result<(), String> {
         if pane.id.trim().is_empty() {
-            return Err("dock pane id must not be empty".into());
+            return Err("the dock pane id must not be empty".into());
         }
         if view.id.is_empty() {
             view.id = pane.id.clone();
         }
         if view.id != pane.id {
-            return Err("dock pane view id must match pane id".into());
+            return Err("the dock pane view id must match the pane id".into());
         }
         pane.closable = view.closable;
         pane.can_float = view.can_float;

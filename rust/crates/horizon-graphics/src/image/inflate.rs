@@ -21,7 +21,7 @@ pub(super) fn zlib_inflate(source: &[u8], output: &mut [u8]) -> Result<(), Strin
         return Err("zlib header check failed".into());
     }
     if flg & 0x20 != 0 {
-        return Err("zlib preset dictionaries are not supported".into());
+        return Err("zlib preset dictionaries aren't supported".into());
     }
 
     let mut bits = Bits::new(&source[2..]);

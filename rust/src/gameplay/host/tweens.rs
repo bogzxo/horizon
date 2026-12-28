@@ -59,9 +59,9 @@ pub(super) fn easing_of(ease: &Value) -> Result<Easing, String> {
         Value::Null => Ok(Easing::Linear),
         Value::Text(ease) => {
             let known = EASINGS.iter().find(|(name, _)| *name == ease.as_str());
-            known.map(|(_, easing)| *easing).ok_or_else(|| format!("there is no curve `{}`", ease.as_str()))
+            known.map(|(_, easing)| *easing).ok_or_else(|| format!("easing curve `{}` not found", ease.as_str()))
         }
-        _ => Err("`ease` is the name of a curve".into()),
+        _ => Err("`ease` must be the name of an easing curve".into()),
     }
 }
 
@@ -335,7 +335,7 @@ impl GameplayHost {
         let is_color = place.component.as_ref().is_some_and(|ty| ty.kind_of(name) == Some(PropertyKind::Color));
         let heap = self.vm.heap();
         let fields = heap.object(target).map_err(|trap| trap.to_string())?;
-        let now = fields.get(name).ok_or("there is no such field")?;
+        let now = fields.get(name).ok_or("field not found")?;
         // The checker says so too, unless it was reached through a `dynamic`.
         if fields.shape().is_some() {
             return Err(Trap::ReadOnlyRecord.to_string());
@@ -343,9 +343,9 @@ impl GameplayHost {
         if let Some(reason) = self.vm.read_only(target, name) {
             return Err(reason.to_string());
         }
-        let (form, from) = Form::of(now, is_color).ok_or("it holds nothing that has values in between")?;
-        let to = form.read(heap, &to).ok_or("it can't become what `to` says")?;
-        let length = f64::from(seconds(&time).ok_or("`time` is a time, such as `0.5s`")?);
+        let (form, from) = Form::of(now, is_color).ok_or("the value can't be interpolated")?;
+        let to = form.read(heap, &to).ok_or("the value can't be changed to the type of `to`")?;
+        let length = f64::from(seconds(&time).ok_or("`time` must be a duration such as `0.5s`")?);
         let easing = easing_of(&ease)?;
         // The later one goes on from where the field is, and who waited for the other one goes on too.
         let vm = &mut self.vm;

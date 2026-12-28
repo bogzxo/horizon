@@ -782,7 +782,7 @@ fn a_file_that_changed_since_the_action_was_offered_stops_all_of_it() {
                 path: "b.rs".into()
             }
         )
-        .contains("ask again")
+        .contains("Try again")
     );
 }
 

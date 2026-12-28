@@ -158,7 +158,7 @@ fn utf8(bytes: &[u8]) -> Result<&str, DataError> {
         let (line, column) = position(valid, valid.len());
         let length = e.error_len().unwrap_or(1);
         DataError {
-            message: format!("The data is not valid UTF-8. Line {line}, column {column}."),
+            message: format!("Invalid UTF-8 in line {line}, column {column}."),
             line,
             column,
             length,
@@ -553,7 +553,7 @@ impl Reader {
         };
         let from = self.offset(token.pos.line, token.pos.column);
         if self.chars.get(from) != Some(&'"') {
-            return Err(self.error(token, "A text is written in double quotes."));
+            return Err(self.error(token, "A text must be in double quotes."));
         }
         let to = self.offset(token.end.line, token.end.column);
         let chars = &self.chars[from + 1..to.saturating_sub(1).max(from + 1)];
@@ -761,7 +761,7 @@ pub fn serialize<T: ToHidl + ?Sized>(
     }
     let value = value
         .to_hidl()
-        .ok_or_else(|| DataError::plain("Expected HIDL data to write, there is nothing."))?;
+        .ok_or_else(|| DataError::plain("No HIDL data to write."))?;
     declaration(
         name,
         &json_of(&value, 0)?,

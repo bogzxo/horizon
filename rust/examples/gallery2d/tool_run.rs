@@ -143,7 +143,7 @@ impl ViewModel for Checks {
             ],
             tools: vec![
                 Tool::new("debug", "Debug").with_variant(Variant::Secondary),
-                Tool::new("again", "Run Again").with_variant(Variant::Ghost),
+                Tool::new("again", "Rerun").with_variant(Variant::Ghost),
             ],
             ..LineBelow::default()
         });
@@ -480,7 +480,7 @@ impl ToolRun {
                     Some(Key::Enter),
                 ),
                 (
-                    Tool::new("earlier", "Earlier").with_variant(Variant::Ghost),
+                    Tool::new("earlier", "Previous Write").with_variant(Variant::Ghost),
                     Some(Key::Left),
                 ),
             ],

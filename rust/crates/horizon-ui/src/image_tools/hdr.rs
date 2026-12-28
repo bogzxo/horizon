@@ -266,9 +266,9 @@ impl HdrBuffer {
             _ => return Err("not a PFM file".to_owned()),
         };
         let number = |s: Option<String>| s.and_then(|s| s.parse::<f64>().ok());
-        let width = number(word(&mut at)).ok_or("bad width")?;
-        let height = number(word(&mut at)).ok_or("bad height")?;
-        let scale = number(word(&mut at)).ok_or("bad scale")?;
+        let width = number(word(&mut at)).ok_or("invalid width")?;
+        let height = number(word(&mut at)).ok_or("invalid height")?;
+        let scale = number(word(&mut at)).ok_or("invalid scale")?;
         if !(1.0..=16384.0).contains(&width) || !(1.0..=16384.0).contains(&height) {
             return Err("size out of range".to_owned());
         }
@@ -279,7 +279,7 @@ impl HdrBuffer {
         // One whitespace byte follows the scale and then the pixels begin
         let data = bytes.get(at + 1..).ok_or("no pixel data")?;
         if data.len() < w * h * channels * 4 {
-            return Err("pixel data is cut short".to_owned());
+            return Err("pixel data is truncated".to_owned());
         }
         let little = scale < 0.0;
         let read = |i: usize| -> f32 {
@@ -312,7 +312,7 @@ impl HdrBuffer {
             h as u32,
             rgba,
             "PFM",
-            "Portable float map, 32-bit float",
+            "Portable FloatMap, 32-bit float",
         ))
     }
 

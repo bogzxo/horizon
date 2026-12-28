@@ -121,7 +121,7 @@ impl From<Course> for Line {
 impl TryFrom<Line> for Course {
     type Error = &'static str;
     fn try_from(line: Line) -> Result<Self, Self::Error> {
-        Self::new(line).ok_or("a river needs an open path with a width that doesn't go straight down")
+        Self::new(line).ok_or("a river requires an open path with a width that isn't vertical")
     }
 }
 

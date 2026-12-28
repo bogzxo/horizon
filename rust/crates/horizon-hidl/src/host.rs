@@ -309,7 +309,7 @@ pub trait HostValue: std::any::Any {
 
     /// Sets a member. The error text is what the script's error says. Nothing can be set unless this says it can.
     fn set(&mut self, member: &str, _value: &Value) -> Result<(), String> {
-        Err(format!("{member} of a {} can't be set.", self.type_name()))
+        Err(format!("{member} of {} is read-only.", self.type_name()))
     }
 
     /// [`set`](HostValue::set) with the host values a script sets it to kept (`panel.root = component`). It

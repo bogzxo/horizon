@@ -91,7 +91,7 @@ impl Repeat {
             return Ok(());
         }
         Err(match then.flatten() {
-            Some(_) => format!("differs between tick {} and {}", at as u32 * self.run.every, self.ticks),
+            Some(_) => format!("difference between tick {} and {}", at as u32 * self.run.every, self.ticks),
             None => format!("the first run ended before tick {}", self.ticks),
         }
         .into())
@@ -100,13 +100,13 @@ impl Repeat {
     pub fn finish(self) -> Result<(), Box<dyn Error>> {
         let Some(first) = &self.first else {
             std::fs::write(&self.path, serde_json::to_vec(&self.run)?)?;
-            println!("wrote down {} ticks with {} sums and {} tasks", self.ticks, self.run.sums.len(), self.run.ends.len());
+            println!("recorded {} ticks with {} checksums and {} tasks", self.ticks, self.run.sums.len(), self.run.ends.len());
             return Ok(());
         };
         if first.sums.len() > self.run.sums.len() {
-            return Err(format!("this run ended after {} ticks, before the first one", self.ticks).into());
+            return Err(format!("this run ended after {} ticks, before the first run", self.ticks).into());
         }
-        println!("repeats over {} ticks, {} sums are the same", self.ticks, self.run.sums.len());
+        println!("deterministic over {} ticks, {} checksums identical", self.ticks, self.run.sums.len());
         Ok(())
     }
 }
@@ -126,7 +126,7 @@ fn state_of(host: &GameplayHost, world: &World) -> Result<Vec<u8>, Box<dyn Error
 fn difference(then: &[u8], now: &[u8]) -> String {
     let Some(at) = then.iter().zip(now).position(|(a, b)| a != b).or((then.len() != now.len()).then(|| then.len().min(now.len())))
     else {
-        return "the states are the same".into();
+        return "states are identical".into();
     };
     let names = |state: &[u8]| {
         let text = |byte: &u8| byte.is_ascii_graphic() || *byte == b' ';
@@ -136,7 +136,7 @@ fn difference(then: &[u8], now: &[u8]) -> String {
     };
     let near = |state: &[u8]| state[at.min(state.len())..(at + 80).min(state.len())].escape_ascii().to_string();
     format!(
-        "the states differ at byte {at} of {} and {}\n  after {}\n  then {}\n  now  {}",
+        "states differ at byte {at} of {} and {}\n  after {}\n  first run:  {}\n  second run: {}",
         then.len(),
         now.len(),
         names(now),

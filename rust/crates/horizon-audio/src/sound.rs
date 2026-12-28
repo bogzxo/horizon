@@ -53,7 +53,7 @@ impl Sound {
     ) -> Result<Self, AudioError> {
         if samples.len() % 2 != 0 {
             return Err(AudioError::InvalidFormat(
-                "A sound is a left and a right sample a frame.".into(),
+                "Sound data requires a left and a right sample per frame.".into(),
             ));
         }
         let name: String = name.into();

@@ -123,7 +123,7 @@ impl Parser {
         if stack::used(self.base) > self.budget {
             let pos = self.pos();
             return Err(Error::new(
-                format!("This is nested too deeply to read (line {}).", pos.line),
+                format!("Nested too deeply (line {}).", pos.line),
                 pos.line,
                 pos.column,
             ));
@@ -136,7 +136,7 @@ impl Parser {
             let pos = self.pos();
             return Err(Error::new(
                 format!(
-                    "More than {MAX_CHAIN} of these in a row, split it up (line {}).",
+                    "More than {MAX_CHAIN} consecutive operators or calls. Split the expression (line {}).",
                     pos.line
                 ),
                 pos.line,
@@ -259,7 +259,7 @@ impl Parser {
         let token = self.peek();
         Error::new(
             format!(
-                "Expected {expected} but found {} at line {}, column {}.",
+                "Expected {expected}, got {} at line {}, column {}.",
                 Self::describe(&token.tok),
                 token.pos.line,
                 token.pos.column
@@ -296,7 +296,7 @@ impl Parser {
             }
             Tok::Word(w) => Err(Error::new(
                 format!(
-                    "'{w}' is a word of the language, a variable can't be called that (line {}).",
+                    "'{w}' is a keyword and can't be a variable name (line {}).",
                     pos.line
                 ),
                 pos.line,
@@ -382,7 +382,7 @@ impl Parser {
         if !self.eat_sym("=") {
             if constant {
                 return Err(Error::new(
-                    format!("The constant '{name}' needs a value (line {}).", pos.line),
+                    format!("Constant '{name}' requires a value (line {}).", pos.line),
                     pos.line,
                     pos.column,
                 ));
@@ -433,32 +433,25 @@ impl Parser {
         let mut names = Vec::new();
         let mut spans = Vec::new();
         while !self.is_sym(close) {
-            let what = if list {
-                "the name of an item"
-            } else {
-                "the name of a key"
-            };
+            let what = if list { "an item name" } else { "a key name" };
             let token = self.peek().clone();
             let name = self.name(what)?.0;
             spans.push((name.clone(), Self::span_of(&token)));
             names.push(name);
             if !self.eat_sym(",") && !self.is_sym(close) {
-                return Err(self.unexpected(&format!("',' or '{close}' between the names")));
+                return Err(self.unexpected(&format!("',' or '{close}'")));
             }
         }
         let closing = self.pos();
         self.advance();
         if names.is_empty() {
             return Err(Error::new(
-                format!(
-                    "There are no names to declare in there (line {}).",
-                    closing.line
-                ),
+                format!("No names to declare (line {}).", closing.line),
                 closing.line,
                 closing.column,
             ));
         }
-        self.expect_sym("=", "'=' and what to take the names out of")?;
+        self.expect_sym("=", "'=' and a value to destructure")?;
         let first = self.pos();
         let value = self.expression()?;
         let site = self.tracking.then(|| Site {
@@ -486,7 +479,7 @@ impl Parser {
             return Ok(Stmt::Delete(name));
         }
         if !plain {
-            return Err(self.unexpected("the name of the variable, or the key, to delete"));
+            return Err(self.unexpected("a variable or key to delete"));
         }
         let target = self.call_member()?;
         let inner = match &target {
@@ -496,7 +489,7 @@ impl Parser {
         if !matches!(inner, Expr::Member { .. } | Expr::Index { .. }) {
             return Err(Error::new(
                 format!(
-                    "delete takes a variable, a key of an object or an item of a list (line {}).",
+                    "delete expects a variable, an object key or a list item (line {}).",
                     keyword.line
                 ),
                 keyword.line,
@@ -543,7 +536,7 @@ impl Parser {
         let mut body = Vec::new();
         while !self.is_sym("}") {
             if self.at_eof() {
-                return Err(self.unexpected("'}' to close the block"));
+                return Err(self.unexpected("'}' at the end of the block"));
             }
             if let Some(stmt) = self.statement()? {
                 body.push(stmt);
@@ -729,7 +722,7 @@ impl Parser {
             return Ok(cond);
         }
         let then = self.assignment()?;
-        self.expect_sym(":", "':' between the two sides of the ?")?;
+        self.expect_sym(":", "':' in the conditional expression")?;
         let otherwise = self.assignment()?;
         Ok(Self::located(
             pos,
@@ -888,7 +881,7 @@ impl Parser {
         while !self.is_sym(")") {
             args.push(self.expression()?);
             if !self.eat_sym(",") && !self.is_sym(")") {
-                return Err(self.unexpected("',' or ')' in the arguments"));
+                return Err(self.unexpected("',' or ')' after the argument"));
             }
         }
         self.advance();
@@ -974,7 +967,7 @@ impl Parser {
         if !(1..=4).contains(&components.len()) {
             return Err(Error::new(
                 format!(
-                    "A vector has 1 to 4 numbers, not {} (line {}).",
+                    "A vector must have 1 to 4 numbers, got {} (line {}).",
                     components.len(),
                     pos.line
                 ),
@@ -990,7 +983,7 @@ impl Parser {
         let mut entries = Vec::new();
         while !self.is_sym("}") {
             if self.at_eof() {
-                return Err(self.unexpected("'}' to close the object"));
+                return Err(self.unexpected("'}' at the end of the object"));
             }
             if self.eat_sym("...") {
                 entries.push(ObjectEntry::Spread(self.expression()?));
@@ -1018,7 +1011,7 @@ impl Parser {
                 let key = match &token.tok {
                     Tok::Text(t) => t.clone(),
                     Tok::Word(w) => w.clone(),
-                    _ => return Err(self.unexpected("the name of a property")),
+                    _ => return Err(self.unexpected("a property name")),
                 };
                 self.advance();
                 let (value, value_span, literal) = if self.eat_sym(":") {
@@ -1059,7 +1052,7 @@ impl Parser {
         let mut items = Vec::new();
         while !self.is_sym("]") {
             if self.at_eof() {
-                return Err(self.unexpected("']' to close the list"));
+                return Err(self.unexpected("']' at the end of the list"));
             }
             let first = self.peek().clone();
             let item = if self.eat_sym("...") {
@@ -1132,7 +1125,7 @@ impl Parser {
             }
             if i >= chars.len() {
                 return Err(Error::new(
-                    format!("A {{ in the template at line {} is never closed.", at.line),
+                    format!("Unterminated {{ in the template at line {}.", at.line),
                     at.line,
                     at.column,
                 ));
@@ -1142,7 +1135,7 @@ impl Parser {
                 Parser::new(tokenize(&inside, start_line, start_column)?, base, budget);
             holes.push(parser.expression()?);
             if !parser.at_eof() {
-                return Err(parser.unexpected("'}' to end the expression in the template"));
+                return Err(parser.unexpected("'}' at the end of the expression in the template"));
             }
             i = advance(i, i + 1, &mut line, &mut column);
             from = i;

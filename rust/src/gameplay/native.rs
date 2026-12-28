@@ -190,7 +190,7 @@ impl Declarations {
         let function = |id: u32| {
             ((id as usize) < mir.functions.len())
                 .then_some(FnId(id))
-                .ok_or_else(|| format!("its declarations name function {id}, which it lacks"))
+                .ok_or_else(|| format!("the declarations refer to function {id}, which is missing"))
         };
         let mut catalog = Catalog {
             behaviours: Vec::with_capacity(self.behaviours.len()),
@@ -226,7 +226,7 @@ impl Declarations {
         let mut globals = BTreeMap::new();
         for (name, id) in self.globals {
             if id as usize >= mir.globals.len() {
-                return Err(format!("its declarations name global {id}, which it lacks"));
+                return Err(format!("the declarations refer to global {id}, which is missing"));
             }
             globals.insert(name, Global(id));
         }
@@ -258,7 +258,7 @@ fn image_program(sources: &[ScriptSource], rules: &Rules) -> Result<Program, Gam
     let program = compile_for_image(transform_sources(sources, rules)?, rules)?;
     if !reads_back(&program) {
         return Err(GameplayError::Native(
-            "the program cannot be read back from its MIR text".into(),
+            "can't rebuild the program from its MIR".into(),
         ));
     }
     Ok(program)
@@ -302,20 +302,20 @@ impl NativeImage {
         let own = files
             .values()
             .find(|file| file.path == PRELUDE_PATH)
-            .ok_or("it lacks the gameplay prelude (make it with horizon-player --emit-hni)")?;
+            .ok_or("the gameplay prelude is missing (create the image with horizon-player --emit-hni)")?;
         if !own.text.starts_with(prelude(project.is_3d)) {
-            return Err("it was built by another version of the engine".into());
+            return Err("built by a different version of the engine".into());
         }
         // The sources are what the game is and what the VM would run. An image of others is stale.
         let texts = Rules::of(project).and_then(|rules| transform_sources(&project.scripts, &rules)).map_err(|e| e.to_string())?;
         let declarations = own.text.strip_prefix(&texts[0].1).and_then(|rest| rest.strip_prefix(DECLARATIONS));
-        let declarations = declarations.ok_or("it was built from other scenes")?;
+        let declarations = declarations.ok_or("built from different scenes")?;
         let same = files.len() == texts.len()
             && texts[1..]
                 .iter()
                 .all(|(path, text)| files.values().any(|file| file.path == *path && file.text == *text));
         if !same {
-            return Err("it was built from other sources".into());
+            return Err("built from different sources".into());
         }
         let declarations: Declarations = serde_json::from_str(declarations.trim_end())
             .map_err(|e| format!("its declarations are damaged: {e}"))?;
@@ -407,7 +407,7 @@ mod platform {
     }
 
     fn unsupported() -> String {
-        format!("NativeAOT images are not supported on {}", std::env::consts::OS)
+        format!("NativeAOT images aren't supported on {}", std::env::consts::OS)
     }
 
     pub fn build(_: &Program) -> Result<NativeBuild, GameplayError> {

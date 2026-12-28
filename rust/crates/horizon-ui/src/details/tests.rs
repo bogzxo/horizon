@@ -15,7 +15,7 @@ const CARD: Rect = Rect::new(20.0, 10.0, 340.0, 300.0);
 /// An extension with one setting of each kind, and what a tool of a language has to say.
 fn page() -> Page {
     let mut page = Page::new("todo", "TODO list", "2.0.0, comes with Hex");
-    page.tools = vec![Tool::switch("on", "", true).with_tip("Runs")];
+    page.tools = vec![Tool::switch("on", "", true).with_tip("Running")];
     let text = Holds::Text { text: "TODO, FIXME".to_owned(), hint: String::new(), is_code: false, is_wrong: false };
     let size = Holds::Number { value: 3.0, range: [0.0, 9.0], step: 1.0, unit: Unit::NONE, has_slider: false, is_whole: true };
     let few = Holds::Choice { names: ["Left", "Right"].map(str::to_owned).to_vec(), chosen: 0 };
@@ -36,8 +36,8 @@ fn page() -> Page {
         Block::section("Commands"),
         Block::Row(PageRow::new("goto", "Go to TODO...", Holds::Keys("Ctrl+Alt+T".to_owned())).with_tool(Tool::new("change", "Change..."))),
         Block::section("Tools"),
-        Block::Row(PageRow::value("Runs with", "Python 3.15.2").at("C:/Python315/python.exe").with_tool(Tool::new("other", "Change..."))),
-        Block::Row(PageRow::value("Debugs with", "missing").in_tone(Tone::Warning).with_below(vec![
+        Block::Row(PageRow::value("Runtime", "Python 3.15.2").at("C:/Python315/python.exe").with_tool(Tool::new("other", "Change..."))),
+        Block::Row(PageRow::value("Debugger", "missing").in_tone(Tone::Warning).with_below(vec![
             Block::words("With debugpy, F5 stops at your breakpoints."),
             Block::Command { text: "python -m pip install debugpy".to_owned(), tools: vec![Tool::new("copy", "Copy"), Tool::new("install", "Install")] },
         ])),
@@ -224,13 +224,13 @@ fn a_name_says_what_it_means_and_a_value_that_is_cut_says_all_of_it() {
     let mut page = Page::new("part", "coins", "label");
     page.is_small = true;
     page.blocks = vec![
-        Block::Row(PageRow::value("text", "").at(long).tipped("the words it shows")),
+        Block::Row(PageRow::value("text", "").at(long).tipped("Text of the label")),
         Block::Row(PageRow::value("short", "COINS")),
     ];
     let mut details = Details::new();
     details.show(page);
     let laid = details.laid(CARD.width);
-    assert_eq!(laid.tips.iter().map(|(_, tip)| &**tip).collect::<Vec<_>>(), ["the words it shows", long]);
+    assert_eq!(laid.tips.iter().map(|(_, tip)| &**tip).collect::<Vec<_>>(), ["Text of the label", long]);
     for (area, tip) in &laid.tips {
         assert_eq!(details.tooltip_at(CARD, CARD.min() + area.center()).as_ref(), Some(tip));
     }
@@ -361,16 +361,16 @@ fn a_screen_reader_hears_the_page_from_the_top_with_every_control_called_like_it
     let field = all.find(Role::TextInput, "Tags").expect("the field");
     assert_eq!(field.value, "TODO, FIXME");
     assert_eq!(all.find(Role::Switch, "In Problems").unwrap().is_checked, Some(false));
-    assert_eq!(all.find(Role::Switch, "Runs").unwrap().is_checked, Some(true));
+    assert_eq!(all.find(Role::Switch, "Running").unwrap().is_checked, Some(true));
     assert_eq!(all.find(Role::ComboBox, "Way").unwrap().value, "Way 2");
     assert_eq!(all.find(Role::Group, "Side").unwrap().children.len(), 2);
-    let missing = all.find(Role::Row, "Debugs with").unwrap();
+    let missing = all.find(Role::Row, "Debugger").unwrap();
     assert_eq!(missing.value, "missing");
     assert_eq!(all.find(Role::Row, "Go to TODO...").unwrap().keys, "Ctrl+Alt+T");
     assert_eq!(all.find(Role::ProgressIndicator, "Installing").unwrap().value, "40 %");
     let order: Vec<_> = all.children.iter().map(|part| part.name.as_str()).collect();
     let at = |name: &str| order.iter().position(|part| *part == name).unwrap();
-    assert!(at("Tags") < at("In Problems") && at("Debugs with") < at("Copy") && at("Copy") < at("Do you trust it?"), "{order:?}");
+    assert!(at("Tags") < at("In Problems") && at("Debugger") < at("Copy") && at("Copy") < at("Do you trust it?"), "{order:?}");
 }
 
 #[test]

@@ -223,12 +223,12 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     let corrupt = |what: &str| SnapshotError::CorruptData(format!("3D physics: {what}"));
     let word = |at: usize| Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
     if bytes.get(..8) != Some(&MAGIC) {
-        return Err(corrupt("this state was made by another version of the engine, or it is none of the physics"));
+        return Err(corrupt("the snapshot was created by a different version of the engine or isn't a physics snapshot"));
     }
-    let (Some(world), Some(sum)) = (word(8), word(16)) else { return Err(corrupt("the header is cut off")) };
+    let (Some(world), Some(sum)) = (word(8), word(16)) else { return Err(corrupt("incomplete header")) };
     let mut rest = &bytes[HEADER..];
     if checksum(world, rest) != sum {
-        return Err(corrupt("the checksum is wrong"));
+        return Err(corrupt("invalid checksum"));
     }
     let holes: Holes = read(&mut rest)?;
 
@@ -236,7 +236,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     let mut content = rest.to_vec();
     for at in &holes.worlds {
         let at = *at as usize;
-        let place = content.get_mut(at..at.saturating_add(8)).ok_or_else(|| corrupt("an id lies outside"))?;
+        let place = content.get_mut(at..at.saturating_add(8)).ok_or_else(|| corrupt("an ID is out of range"))?;
         place.copy_from_slice(&world.to_le_bytes());
     }
     let mut full = Vec::with_capacity(content.len());
@@ -245,7 +245,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     let mut from = 0;
     for (at, shape) in &holes.shapes {
         let at = *at as usize;
-        full.extend_from_slice(content.get(from..at).ok_or_else(|| corrupt("a shape lies outside"))?);
+        full.extend_from_slice(content.get(from..at).ok_or_else(|| corrupt("a shape is out of range"))?);
         from = at;
         let key = shape.order();
         if let std::collections::btree_map::Entry::Vacant(entry) = built.entry(key) {
@@ -262,7 +262,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     let mut rest = &full[..];
     let mut read: In = read(&mut rest)?;
     if !rest.is_empty() {
-        return Err(corrupt("there is more than one state in it"));
+        return Err(corrupt("the data contains more than one snapshot"));
     }
     read.narrow.set_query_dispatcher(Shapes);
     let shape_of = |((index, generation), built): ((u32, u32), Built)| {
@@ -331,7 +331,7 @@ fn missing(key: ShapeKey) -> SnapshotError {
     SnapshotError::CodecDecode {
         kind: "resource",
         tag: "physics3d".into(),
-        message: format!("the static shape {hash} isn't registered"),
+        message: format!("static shape {hash} isn't registered"),
     }
 }
 

@@ -354,8 +354,8 @@ impl FindState {
         let (all, more) = (self.matches.len(), if self.scan_complete { "" } else { "+" });
         match self.current_match_index(doc) {
             Some(at) => format!("{} of {all}{more}", at + 1),
-            None if all == 0 && self.scan_complete => "No hits".to_owned(),
-            None if all == 1 && self.scan_complete => "1 hit".to_owned(),
+            None if all == 0 && self.scan_complete => "No results".to_owned(),
+            None if all == 1 && self.scan_complete => "1 match".to_owned(),
             None => format!("{all}{more} hits"),
         }
     }
@@ -444,17 +444,17 @@ impl FindState {
         let mac = cfg!(target_os = "macos");
         match button {
             FindButton::QueryBox | FindButton::ReplaceBox => "",
-            FindButton::Case => "Upper and lower case count (Alt+C)",
-            FindButton::WholeWord => "Whole words only (Alt+W)",
-            FindButton::Regex => "Regular expression (Alt+R)",
-            FindButton::InSelection => "Only in what is selected (Alt+L)",
-            FindButton::KeepCase => "Keep the capitals of what is replaced (Alt+P)",
-            FindButton::Prev => "Previous (Shift+Enter)",
-            FindButton::Next => "Next (Enter)",
+            FindButton::Case => "Match Case (Alt+C)",
+            FindButton::WholeWord => "Match Whole Word (Alt+W)",
+            FindButton::Regex => "Use Regular Expression (Alt+R)",
+            FindButton::InSelection => "Find in Selection (Alt+L)",
+            FindButton::KeepCase => "Preserve Case (Alt+P)",
+            FindButton::Prev => "Previous Match (Shift+Enter)",
+            FindButton::Next => "Next Match (Enter)",
             FindButton::Close => "Close (Esc)",
-            FindButton::ReplaceOne => "Replace this one (Enter in the lower field)",
-            FindButton::ReplaceAll if mac => "Replace all (Cmd+Enter in the lower field)",
-            FindButton::ReplaceAll => "Replace all (Ctrl+Enter in the lower field)",
+            FindButton::ReplaceOne => "Replace (Enter in the Replace field)",
+            FindButton::ReplaceAll if mac => "Replace All (Cmd+Enter in the Replace field)",
+            FindButton::ReplaceAll => "Replace All (Ctrl+Enter in the Replace field)",
         }
     }
 
@@ -971,7 +971,7 @@ mod tests {
 
         editor.find.query.set_text("four");
         editor.find.sync_matches(&editor.doc);
-        assert_eq!(editor.find.says_count(&editor.doc), "No hits");
+        assert_eq!(editor.find.says_count(&editor.doc), "No results");
         assert!(!editor.find.is_enabled(FindButton::Next) && editor.find.is_enabled(FindButton::Close));
     }
 

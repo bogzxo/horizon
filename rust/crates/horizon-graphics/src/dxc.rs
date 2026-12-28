@@ -24,8 +24,8 @@ pub(crate) fn note(is_there: bool) {
 pub(crate) fn what_is_missing() -> Option<String> {
     let folder = || std::env::current_exe().ok()?.parent().map(|folder| folder.display().to_string());
     IS_MISSING.load(Ordering::Relaxed).then(|| match folder() {
-        Some(folder) => format!("{FILE} is missing or damaged. It belongs in {folder}"),
-        None => format!("{FILE} is missing or damaged. It belongs beside the program"),
+        Some(folder) => format!("{FILE} is missing or damaged. Expected in {folder}"),
+        None => format!("{FILE} is missing or damaged. Expected next to the program"),
     })
 }
 

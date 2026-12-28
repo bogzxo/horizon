@@ -1320,7 +1320,7 @@ mod tests {
         let poster = Poster {
             name: "valley",
             says: "Main.scene.hor is open, 3 changes on main, 2 hours ago",
-            button: Face::text("Go On").with_keys("Enter"),
+            button: Face::text("Continue").with_keys("Enter"),
             is_chosen: true,
             state: State::Rest,
         };

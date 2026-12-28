@@ -147,7 +147,7 @@ impl PrimedSource {
             .is_none_or(|t| t > inner.max_total)
         {
             let message = format!(
-                "the {} byte limit of the source would be exceeded by {} bytes",
+                "exceeds the limit of {} bytes by {} bytes",
                 inner.max_total,
                 bytes.len()
             );

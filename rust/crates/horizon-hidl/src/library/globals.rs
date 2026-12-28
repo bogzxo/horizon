@@ -66,7 +66,7 @@ pub(super) fn call(it: &mut Interp, name: &str, args: &Args) -> Res<V> {
             V::List(items) => Ok(V::Num(items.borrow().len() as f64)),
             V::Str(text) => Ok(V::Num(text.chars().count() as f64)),
             V::Obj(map) => Ok(V::Num(map.borrow().len() as f64)),
-            other => Err(args.wrong(format!("a {} has no length.", type_name(&other)))),
+            other => Err(args.wrong(format!("{} has no length.", type_name(&other)))),
         },
         "keys" => Ok(V::list(
             args.object(0)?.borrow().keys().map(V::text).collect(),
@@ -108,7 +108,7 @@ pub(super) fn call(it: &mut Interp, name: &str, args: &Args) -> Res<V> {
             }
             V::Str(text) => Ok(V::Bool(text.contains(args.text(1)?))),
             host @ V::Host(_) => Ok(V::Bool(crate::interp::contains(&host, &args.get(1))?)),
-            other => Err(args.wrong(format!("a {} has nothing to look in.", type_name(&other)))),
+            other => Err(args.wrong(format!("{} can't be searched.", type_name(&other)))),
         },
         // range(n) is 0 up to n, range(a, b) is a up to b, range(a, b, step) in steps
         "range" => {
@@ -119,10 +119,10 @@ pub(super) fn call(it: &mut Interp, name: &str, args: &Args) -> Res<V> {
             };
             let step = args.number_or(2, 1.0)?;
             if step == 0.0 || step.is_nan() {
-                return Err(args.wrong("a step of 0 never gets anywhere."));
+                return Err(args.wrong("the step can't be 0."));
             }
             if (to - from) / step > 10_000_000.0 {
-                return Err(args.wrong("that is too many numbers for one list."));
+                return Err(args.wrong("too many numbers for a list."));
             }
             let mut out = Vec::new();
             let mut value = from;
@@ -142,7 +142,7 @@ pub(super) fn call(it: &mut Interp, name: &str, args: &Args) -> Res<V> {
             Ok(merged)
         }
         "error" => Err(crate::Error::new(
-            args.text_or(0, "The script said stop.")?.to_string(),
+            args.text_or(0, "Stopped by the script.")?.to_string(),
             0,
             0,
         )),
@@ -165,7 +165,7 @@ pub(super) fn call(it: &mut Interp, name: &str, args: &Args) -> Res<V> {
             }
             Ok(V::text(it.core.user_text()))
         }
-        other => Err(args.wrong(format!("there is no function '{other}'."))),
+        other => Err(args.wrong(format!("function '{other}' not found."))),
     }
 }
 

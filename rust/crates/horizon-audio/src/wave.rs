@@ -7,9 +7,7 @@ use crate::{AudioError, Sound};
 pub fn decode_wav(bytes: &[u8], name: impl Into<String>) -> Result<Sound, AudioError> {
     let name = name.into();
     if bytes.len() < 12 || !tag(bytes, 0, b"RIFF") || !tag(bytes, 8, b"WAVE") {
-        return Err(AudioError::InvalidFormat(
-            "it isn't a RIFF WAVE file.".into(),
-        ));
+        return Err(AudioError::InvalidFormat("not a RIFF WAVE file.".into()));
     }
 
     let mut format: u16 = 0;
@@ -24,7 +22,7 @@ pub fn decode_wav(bytes: &[u8], name: impl Into<String>) -> Result<Sound, AudioE
         let remaining = bytes.len() - at - 8;
         if raw_size > remaining {
             return Err(AudioError::InvalidFormat(
-                "it has a chunk larger than the file.".into(),
+                "a chunk is larger than the file.".into(),
             ));
         }
         let chunk = &bytes[at + 8..at + 8 + raw_size];
@@ -47,7 +45,7 @@ pub fn decode_wav(bytes: &[u8], name: impl Into<String>) -> Result<Sound, AudioE
             .checked_add(8)
             .and_then(|v| v.checked_add(raw_size))
             .and_then(|v| v.checked_add(raw_size & 1))
-            .ok_or_else(|| AudioError::InvalidFormat("it has an invalid chunk size.".into()))?;
+            .ok_or_else(|| AudioError::InvalidFormat("invalid chunk size.".into()))?;
         if next > bytes.len() {
             break;
         }
@@ -55,37 +53,35 @@ pub fn decode_wav(bytes: &[u8], name: impl Into<String>) -> Result<Sound, AudioE
     }
 
     let data =
-        data.ok_or_else(|| AudioError::InvalidFormat("it has no format or no samples.".into()))?;
+        data.ok_or_else(|| AudioError::InvalidFormat("missing format or sample data.".into()))?;
     if channels < 1 || rate < 1 || data.is_empty() {
         return Err(AudioError::InvalidFormat(
-            "it has no format or no samples.".into(),
+            "missing format or sample data.".into(),
         ));
     }
     if format != 1 && format != 3 {
         return Err(AudioError::Unsupported(format!(
-            "its samples are kind {format}, only plain whole numbers and floats are read."
+            "unsupported sample format {format}. Use PCM or float."
         )));
     }
 
     let bytes_per_sample = (bits / 8) as usize;
     if bits % 8 != 0 || !(1..=4).contains(&bytes_per_sample) || (format == 3 && bits != 32) {
         return Err(AudioError::Unsupported(format!(
-            "its samples are {bits} bits."
+            "unsupported bit depth: {bits}."
         )));
     }
 
     let frame_bytes = bytes_per_sample
         .checked_mul(channels as usize)
-        .ok_or_else(|| AudioError::InvalidFormat("it has an invalid frame size.".into()))?;
+        .ok_or_else(|| AudioError::InvalidFormat("invalid frame size.".into()))?;
     if frame_bytes == 0 {
-        return Err(AudioError::InvalidFormat(
-            "it has an invalid frame size.".into(),
-        ));
+        return Err(AudioError::InvalidFormat("invalid frame size.".into()));
     }
     let frame_count = data.len() / frame_bytes;
-    let total_samples = frame_count.checked_mul(2).ok_or_else(|| {
-        AudioError::InvalidFormat("it has too many samples to fit in memory.".into())
-    })?;
+    let total_samples = frame_count
+        .checked_mul(2)
+        .ok_or_else(|| AudioError::InvalidFormat("too large to fit in memory.".into()))?;
 
     let mut samples = vec![0i16; total_samples];
     let payload_len = frame_count * frame_bytes;

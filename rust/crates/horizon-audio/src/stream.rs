@@ -27,7 +27,7 @@ pub trait AudioStream {
     fn seek(&mut self, seconds: f64) -> Result<(), AudioError> {
         let _ = seconds;
         Err(AudioError::Unsupported(
-            "this stream can only be played from its start.".into(),
+            "this stream only supports playback from the start.".into(),
         ))
     }
 }

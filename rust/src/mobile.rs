@@ -61,10 +61,10 @@ use winit::window::Window;
 pub enum MobileError {
     /// Android makes an event loop from the `AndroidApp` it passed to `android_main`.
     #[error(
-        "no AndroidApp is installed, call mobile::android::install(app) in android_main before running the engine"
+        "no AndroidApp installed. Call mobile::android::install(app) in android_main before you start the engine"
     )]
     AppNotInstalled,
-    #[error("an AndroidApp is installed already, a process has one activity")]
+    #[error("an AndroidApp is already installed. A process can only have one activity")]
     AppAlreadyInstalled,
     #[error(transparent)]
     Platform(#[from] PlatformError),

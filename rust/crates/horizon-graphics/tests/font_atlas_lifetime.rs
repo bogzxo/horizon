@@ -225,7 +225,7 @@ fn atlas_eviction_keeps_held_canvas_pixels_and_reacquires_on_fresh_page() {
     let _guard = lock_atlas_test();
     let baseline = Font::from_bytes(INTER_BYTES).expect("baseline face");
     let mut held = Canvas::new();
-    held.text(&baseline, "Keep", Vec2::new(10., 10.), 61., Color::WHITE);
+    held.text(&baseline, "Keep Changes", Vec2::new(10., 10.), 61., Color::WHITE);
     let held_len = held.len();
     assert_eq!(held_len, 4 * quads_per_letter(&baseline, 61.));
     let held_before = Canvas::render_snapshots([&held]);
@@ -274,7 +274,7 @@ fn atlas_eviction_keeps_held_canvas_pixels_and_reacquires_on_fresh_page() {
     drop(churn);
 
     let mut reacquired = Canvas::new();
-    reacquired.text(&baseline, "Keep", Vec2::new(10., 10.), 61., Color::WHITE);
+    reacquired.text(&baseline, "Keep Changes", Vec2::new(10., 10.), 61., Color::WHITE);
     assert_eq!(reacquired.len(), held_len);
 
     // The retired page held by `held` must remain byte-for-byte unchanged even after

@@ -88,7 +88,7 @@ impl CardMemory {
 impl fmt::Display for CardMemory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mb = |bytes: u64| bytes as f64 / 1e6;
-        writeln!(f, "Card memory: {:.0} MB in use of {:.0} MB taken", mb(self.used()), mb(self.reserved))?;
+        writeln!(f, "GPU memory: {:.0} MB used, {:.0} MB reserved", mb(self.used()), mb(self.reserved))?;
         for owner in &self.owners {
             write!(f, "{:>8.1} MB {}:", mb(owner.bytes), owner.name)?;
             for (label, count, bytes) in owner.parts.iter().take(6) {

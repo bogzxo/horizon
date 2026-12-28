@@ -143,22 +143,22 @@ impl Run {
     /// What is wrong with it before anything runs.
     pub fn refuses(&self) -> Option<String> {
         if self.ticks > MOST_TICKS {
-            return Some(format!("{} ticks are too many at once, {MOST_TICKS} are possible", self.ticks));
+            return Some(format!("{} ticks exceed the maximum of {MOST_TICKS} per call", self.ticks));
         }
         if self.every == Some(0) || self.film.as_ref().is_some_and(|film| film.every == Some(0)) {
-            return Some("every has to be 1 tick or more".into());
+            return Some("every must be at least 1 tick".into());
         }
         if let Some(film) = &self.film
             && let Some(every) = film.every
             && self.ticks / every >= MOST_FRAMES
         {
-            return Some(format!("that would be {} frames, {MOST_FRAMES} are possible", self.ticks / every + 1));
+            return Some(format!("{} frames exceed the maximum of {MOST_FRAMES}", self.ticks / every + 1));
         }
         if self.looks.len() as u32 >= MOST_FRAMES {
-            return Some(format!("those are {} looks, {MOST_FRAMES} are possible", self.looks.len()));
+            return Some(format!("{} samples exceed the maximum of {MOST_FRAMES}", self.looks.len()));
         }
         if self.ticks == 0 && !self.events.is_empty() {
-            return Some("nothing is pressed in a run without ticks".into());
+            return Some("input requires at least 1 tick".into());
         }
         self.events.iter().find_map(|event| {
             let all = [
@@ -171,10 +171,10 @@ impl Run {
                 event.scroll.is_some(),
             ];
             match all.into_iter().filter(|given| *given).count() {
-                1 if event.at >= self.ticks => Some(format!("an input comes at tick {}, but only {} ticks run", event.at, self.ticks)),
+                1 if event.at >= self.ticks => Some(format!("an input is set for tick {}, but only {} ticks run", event.at, self.ticks)),
                 1 => None,
-                0 => Some("an input needs an action, key, text, click, click_on, move_to, look or scroll".into()),
-                _ => Some("each input has one of action, key, text, click, click_on, look and scroll, so write two of them".into()),
+                0 => Some("an input requires an action, key, text, click, click_on, move_to, look or scroll".into()),
+                _ => Some("an input can have only one of action, key, text, click, click_on, look and scroll. Use two inputs instead".into()),
             }
         })
     }
@@ -209,9 +209,9 @@ mod tests {
     #[test]
     fn a_run_that_makes_no_sense_is_refused_before_it_begins() {
         let press = |press: Press| Run { ticks: 10, events: vec![press], ..Run::default() }.refuses();
-        assert!(press(Press::default()).unwrap().contains("needs an action"));
+        assert!(press(Press::default()).unwrap().contains("requires an action"));
         let two = Press { key: Some("Space".into()), text: Some("a".into()), ..Press::default() };
-        assert!(press(two).unwrap().contains("write two"));
+        assert!(press(two).unwrap().contains("Use two inputs"));
         let late = Press { at: 10, key: Some("Space".into()), ..Press::default() };
         assert!(press(late).unwrap().contains("only 10 ticks"));
         assert!(Run { ticks: MOST_TICKS + 1, ..Run::default() }.refuses().is_some());

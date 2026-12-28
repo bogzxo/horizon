@@ -219,7 +219,7 @@ impl GameplayHost {
         }
         asked.into_iter().rev().for_each(|one| self.sounds.ask(one));
         if let Some(file) = nowhere {
-            self.say(format!("play_sound {file}: the place it is to be heard from is not a number"));
+            self.say(format!("play_sound {file}: the position isn't finite"));
         }
         Ok(())
     }

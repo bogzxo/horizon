@@ -200,7 +200,7 @@ impl SerializeSeq for Things<'_> {
 macro_rules! not_on_the_way {
     ($($name:ident($($kind:ty),*) $(-> $out:ty)?;)*) => {
         $(fn $name(self, $(_: $kind),*) -> Result<not_on_the_way!(@ $($out)?), Error> {
-            Err(Error::custom("the physics world isn't laid out as expected"))
+            Err(Error::custom("unexpected layout of the physics world"))
         })*
     };
     (@) => { () };
@@ -224,7 +224,7 @@ impl<'a> Serializer for Way<'a> {
 
     fn serialize_seq(self, len: Option<usize>) -> Result<Things<'a>, Error> {
         let (Some(len), Some(list)) = (len, self.list) else {
-            return Err(Error::custom("the physics world isn't laid out as expected"));
+            return Err(Error::custom("unexpected layout of the physics world"));
         };
         write(&(len as u64), self.out)?;
         let kept = list.kept.lock().unwrap_or_else(PoisonError::into_inner);

@@ -206,7 +206,7 @@ impl ImageInspector {
             }
             ImageTool::ToneMap => {
                 self.change_look(HdrLook::next_tone_map);
-                return self.is_hdr().then(|| format!("Tone map {}", self.look.tone_map_name()));
+                return self.is_hdr().then(|| format!("Tone mapping: {}", self.look.tone_map_name()));
             }
             ImageTool::Overlay(overlay) => {
                 return self.toggle(overlay).map(|is_on| format!("{} {}", overlay.name(), on(is_on)));
@@ -491,7 +491,7 @@ mod tests {
         assert!(color(&view, 0)[0] > plain[0]);
         assert_eq!(view.press(ImageTool::Exposure, BOUNDS).as_deref(), Some("Exposure +0.00 EV, Reinhard"));
         assert_eq!((view.look().ev, color(&view, 0)), (0.0, plain));
-        assert_eq!(view.press(ImageTool::ToneMap, BOUNDS).as_deref(), Some("Tone map ACES"));
+        assert_eq!(view.press(ImageTool::ToneMap, BOUNDS).as_deref(), Some("Tone mapping: ACES"));
         assert_eq!(button(&view, ImageTool::ToneMap).text, "ACES");
 
         // Each key has a button that does the same.
@@ -510,7 +510,7 @@ mod tests {
         // Another image begins anew, and one that isn't HDR has no buttons for its light.
         view.show(Image::solid(horizon_core::Color::WHITE), "");
         assert!(!view.is_hdr());
-        assert_eq!(view.tools().iter().map(|tool| tool.id.as_str()).collect::<Vec<_>>(), ["Fit", "1:1", "-", "+", "Turn", "α", "Grid"]);
+        assert_eq!(view.tools().iter().map(|tool| tool.id.as_str()).collect::<Vec<_>>(), ["Fit", "1:1", "-", "+", "Rotate", "α", "Grid"]);
         assert_eq!(view.press(ImageTool::Brighter, BOUNDS), None);
         assert_eq!(view.look(), &HdrLook::default());
         assert_eq!(view.press(ImageTool::Grid, BOUNDS).as_deref(), Some("Pixel grid off"));

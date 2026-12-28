@@ -82,7 +82,7 @@ fn film(root: &Path, name: &str, backend: &str) -> Vec<Frame> {
         .unwrap();
     let said = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{backend}: {said}");
-    assert!(!said.contains("still missing") && !said.contains("The film goes on although"), "{backend}: {said}");
+    assert!(!said.contains("not at full detail") && !said.contains("Rendering continues without"), "{backend}: {said}");
     let written = fs::read_dir(&folder).unwrap().filter(|file| file.as_ref().unwrap().path().extension().is_some_and(|end| end == "png"));
     assert_eq!(written.count(), FRAMES, "{backend}: {said}");
     (0..FRAMES).map(|number| Frame::read(&folder.join(format!("frame_{number:05}.png")))).collect()

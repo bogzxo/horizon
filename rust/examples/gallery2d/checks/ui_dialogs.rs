@@ -67,7 +67,7 @@ fn questions() -> Vec<(Dialog, Rect)> {
     let run = Dialog::danger_confirm(
         "Run a task of this folder?",
         "Nobody has said yet that this folder can be trusted. The shell would run",
-        "Run It",
+        "Run",
         "Don't Run",
     )
     .with_code("cargo run --release --package river_run --example the_long_way_round -- --scene D:\\Games\\river_run\\scenes\\Main.scene.hor");
@@ -76,7 +76,7 @@ fn questions() -> Vec<(Dialog, Rect)> {
     let narrow = Dialog::new(
         "Trust river_run?",
         "Git runs these files when something is committed.",
-        vec![DialogChoice::new("Trust and Continue").risky(true), DialogChoice::new("Commit without the Project's Hooks"), DialogChoice::new("Cancel")],
+        vec![DialogChoice::new("Trust and Continue").risky(true), DialogChoice::new("Commit without Hooks"), DialogChoice::new("Cancel")],
     )
     .with_card_width(280.0);
     let known = Dialog::info("Hex is up to date", "5.0 is the newest there is.");

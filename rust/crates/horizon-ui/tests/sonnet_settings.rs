@@ -669,7 +669,7 @@ fn the_menu_key_opens_a_rows_menu_and_enter_picks_from_it() {
     driver.press(Key::Menu);
     assert!(driver.page.menu_open());
     let labels = driver.page.open_menu_model().map(|m| m.labels().join("|"));
-    assert_eq!(Some("Copy setting ID|Copy as HIDL line".to_owned()), labels);
+    assert_eq!(Some("Copy Setting ID|Copy as HIDL".to_owned()), labels);
     driver.press(Key::Escape);
     assert!(!driver.page.menu_open());
     assert!(!driver.page.take_events().contains(&SettingsEvent::Close));
@@ -891,23 +891,23 @@ fn the_pointer_resting_on_a_part_of_the_page_explains_it() {
     let mut driver = Driver::new(page);
 
     let said = driver.tooltips();
-    assert!(said.contains("Between 1 and 16"), "{said:?}");
+    assert!(said.contains("Range: 1 to 16"), "{said:?}");
     assert!(
         said.contains("Wraps long lines. Off keeps them on one line."),
         "{said:?}"
     );
     assert!(said.contains("Reset to Off"), "{said:?}");
     assert!(said.contains("Filter settings"), "{said:?}");
-    assert!(said.contains("Close the settings"), "{said:?}");
+    assert!(said.contains("Close Settings"), "{said:?}");
     // A sentence that is all there is shown has nothing more to say
     assert!(!said.contains("How wide a tab is"), "{said:?}");
 
     driver.page.set_search("tab");
     let said = driver.tooltips();
-    assert!(said.contains("Clear the search"), "{said:?}");
+    assert!(said.contains("Clear Search"), "{said:?}");
 
     assert_eq!(
-        Some("Between 1 and 16".to_owned()),
+        Some("Range: 1 to 16".to_owned()),
         driver.page.range_text("tab_size")
     );
     assert_eq!(None, driver.page.range_text("font"));
@@ -1172,7 +1172,7 @@ fn a_file_that_cannot_be_read_is_never_written_over_and_the_change_waits_for_it(
     assert!(source.has_pending());
     assert_eq!(original, files.text(&path));
     assert_eq!(1, told.borrow().len());
-    assert!(told.borrow()[0].contains("couldn't keep the settings"));
+    assert!(told.borrow()[0].contains("Can't save the settings"));
     // What was asked is what the page shows meanwhile
     assert_eq!(Some(Value::Number(8.0)), source.get("tab_size"));
     source.set("wrap_code", Value::Bool(true));
@@ -1882,7 +1882,7 @@ fn a_file_that_does_not_read_is_left_alone_and_the_change_is_written_on_top_of_t
     assert_eq!(BROKEN, files.text(&path));
     assert_eq!(1, told.borrow().len());
     assert!(
-        told.borrow()[0].contains("left as it is"),
+        told.borrow()[0].contains("was not changed"),
         "{:?}",
         told.borrow()
     );

@@ -301,7 +301,7 @@ fn the_profile_list_finds_by_id_or_name_merges_discovered_ones_and_makes_the_men
     assert!(set.menu().is_empty());
     assert!(!set.shows_picker());
 
-    assert!(set.add(TerminalProfile::new("Mine", "mine").with_icon("terminal-cmd")));
+    assert!(set.add(TerminalProfile::new("Current", "mine").with_icon("terminal-cmd")));
     assert!(
         !set.add(TerminalProfile::new("Other", "x").with_id("MINE")),
         "an id once"
@@ -351,7 +351,7 @@ fn the_profile_list_finds_by_id_or_name_merges_discovered_ones_and_makes_the_men
     assert!(set.shows_picker());
     let menu = set.menu();
     assert_eq!(set.len(), menu.len());
-    assert_eq!("Mine", menu[0].label);
+    assert_eq!("Current", menu[0].label);
     assert_eq!("terminal-cmd", menu[0].icon);
     assert_eq!("mine", menu[0].id);
     assert_eq!("terminal", menu.last().unwrap().icon, "the one a profile has that names none");
@@ -699,7 +699,7 @@ mod hidl {
     fn a_session_is_written_and_read_back_the_same() {
         let session = a_session();
         let text = session.write();
-        assert!(text.starts_with("// The tabs that were open when the terminal last closed"));
+        assert!(text.starts_with("// Open tabs of the last terminal session."));
         assert!(text.contains("#define dusk\n"));
         assert!(text.contains("let session = "));
         let back = Session::read(&text).expect("reads");

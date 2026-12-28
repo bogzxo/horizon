@@ -369,7 +369,7 @@ impl fmt::Display for BridgeHostError {
             Self::QueueFull(name) => write!(f, "{name} queue is full"),
             Self::InvalidSize => write!(f, "invalid frame/viewport size"),
             Self::Disconnected => write!(f, "bridge disconnected"),
-            Self::Cancelled => write!(f, "bridge cancelled"),
+            Self::Cancelled => write!(f, "bridge canceled"),
         }
     }
 }
@@ -981,7 +981,7 @@ impl Bridge2DSession {
                 {
                     Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "shared memory frames need files, which a browser does not have",
+                        "shared memory frames aren't available in a browser",
                     ))
                 }
             }
@@ -1249,7 +1249,7 @@ pub mod native {
         if !addr.ip().is_loopback() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "the bridge only connects to this computer",
+                "the bridge only accepts connections from this computer",
             ));
         }
         tcp_connection(TcpStream::connect(addr)?)

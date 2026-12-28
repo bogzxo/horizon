@@ -385,7 +385,7 @@ impl Widget for PeekView {
         }
         Self::cross(head)
             .contains(point)
-            .then(|| "Close (Escape)".to_owned())
+            .then(|| "Close (Esc)".to_owned())
     }
 
     fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<crate::ContextMenuEntry> {

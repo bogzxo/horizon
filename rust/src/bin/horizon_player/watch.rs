@@ -115,7 +115,7 @@ impl Saved {
             now = ScriptProject::scan(&self.files);
         }
         for path in paths.iter().filter(|path| now.unreadable.contains(path)) {
-            eprintln!("{path} isn't reloaded, it is no text in UTF-8");
+            eprintln!("{path} not reloaded: not UTF-8");
         }
         let mut scripts = scripts(&now);
         for path in &now.unreadable {
@@ -134,14 +134,14 @@ impl Saved {
         let others: Vec<_> = paths.iter().filter(|path| !is_script(path) && self.files.0.join(path).is_file()).collect();
         for path in others {
             if path == "project.hor" {
-                eprintln!("project.hor counts from the next start");
+                eprintln!("Changes in project.hor take effect after a restart");
                 continue;
             }
             self.send(&BridgeMessage::ReloadAsset { path: path.clone(), request_id: None })?;
             if path.ends_with(".scene.hor") {
-                eprintln!("{path} is shown when the game goes to this scene again");
+                eprintln!("Changes in {path} take effect the next time the scene is loaded");
             } else if path.ends_with(".prefab.hor") {
-                eprintln!("{path} counts for what is spawned from now on");
+                eprintln!("Changes in {path} apply to newly spawned entities");
             }
         }
         if !sources.is_empty() {
@@ -186,12 +186,12 @@ fn line(answer: BridgeMessage) -> Option<String> {
                 (true, None) => format!("Reloaded {what}"),
                 (true, Some(why)) => format!("Reloaded {what}, but {why}"),
                 (false, why) => {
-                    format!("Not reloaded, {}\nThe game goes on with the scripts it has", why.unwrap_or_default())
+                    format!("Not reloaded: {}\nThe game continues with the previous scripts", why.unwrap_or_default())
                 }
             })
         }
         BridgeMessage::TimeTravelState { ok: false, error, .. } => {
-            Some(format!("Not reloaded, {}", error.unwrap_or_default()))
+            Some(format!("Not reloaded: {}", error.unwrap_or_default()))
         }
         _ => None,
     }

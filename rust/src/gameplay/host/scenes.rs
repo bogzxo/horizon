@@ -138,18 +138,18 @@ impl GameplayHost {
         let (path, given, fade) = (get("scene"), get("values"), get("fade"));
         let known = |path: &str| self.rules.scenes.iter().any(|(_, known)| known == path);
         let Value::Text(path) = &path else {
-            return Ok(Some(format!("change_scene needs a scene, {}", self.name_scenes())));
+            return Ok(Some(format!("change_scene requires a scene, {}", self.name_scenes())));
         };
         let path = path.as_str().to_owned();
         if !known(&path) {
-            return Ok(Some(format!("change_scene knows no scene \"{path}\", {}", self.name_scenes())));
+            return Ok(Some(format!("change_scene: scene \"{path}\" not found, {}", self.name_scenes())));
         }
         let fade = match fade {
             Value::Null => None,
             Value::Seconds(time) => Some(time as f32),
             Value::Milliseconds(time) => Some(time as f32 / 1000.0),
             Value::Frames(frames) => Some(frames as f32 / 60.0),
-            _ => return Ok(Some("the fade of change_scene is a time, such as `0.5s`".into())),
+            _ => return Ok(Some("the fade of change_scene must be a duration such as `0.5s`".into())),
         };
         self.vm.set_global(values, given)?;
         self.wishes.scene = Some(SceneChange { path, fade: fade.map(|time| time.max(0.0)) });
@@ -159,8 +159,8 @@ impl GameplayHost {
     fn name_scenes(&self) -> String {
         let names: Vec<_> = self.rules.scenes.iter().map(|(name, _)| format!("scenes.{name}")).collect();
         match names.is_empty() {
-            true => "and the project has none".into(),
-            false => format!("such as {}", names.join(", ")),
+            true => "but the project has none".into(),
+            false => format!("for example {}", names.join(", ")),
         }
     }
 

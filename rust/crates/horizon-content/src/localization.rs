@@ -39,7 +39,7 @@ impl Clone for Others {
 
 impl std::fmt::Debug for Others {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Others")
+        f.debug_struct("Other")
             .field("read", &self.map().len())
             .finish()
     }
@@ -302,7 +302,7 @@ impl Localization {
         self.load(source, folder, language)
             .map_err(|error| match error {
                 ContentError::NotFound { path } => {
-                    format!("There is no {language} in {folder}, there is no {path}.")
+                    format!("Language {language} not found in {folder}: {path} doesn't exist.")
                 }
                 other => other.to_string(),
             })
@@ -473,7 +473,7 @@ fn read_texts(source: &dyn ContentSource, file: &str) -> Result<Texts, ContentEr
     let mut resolver = SourceIncludeResolver::in_folder(source, "");
     let result = horizon_hidl::run_with_host_and_resolver(
         &text,
-        |name, _| Err(format!("{name} is not available while reading texts")),
+        |name, _| Err(format!("{name} isn't available in language files")),
         |include| resolver.resolve(include),
     );
     let globals = match result {
@@ -481,7 +481,7 @@ fn read_texts(source: &dyn ContentSource, file: &str) -> Result<Texts, ContentEr
         Err(error) => {
             return Err(match resolver.take_blocked() {
                 Some(pending) => pending,
-                None => ContentError::InvalidData(format!("{file} didn't run, {error}")),
+                None => ContentError::InvalidData(format!("Can't evaluate {file}: {error}")),
             });
         }
     };
@@ -496,9 +496,9 @@ pub fn parse_localization_hor(
     file: &str,
 ) -> Result<BTreeMap<String, String>, String> {
     let globals = horizon_hidl::run_with_host(source, |name, _| {
-        Err(format!("{name} is not available while reading texts"))
+        Err(format!("{name} isn't available in language files"))
     })
-    .map_err(|error| format!("{file} didn't run, {error}"))?;
+    .map_err(|error| format!("Can't evaluate {file}: {error}"))?;
     texts_of(&globals, file)
 }
 
@@ -508,7 +508,7 @@ fn texts_of(globals: &[(String, Value)], file: &str) -> Result<Texts, String> {
         .iter()
         .find(|(name, _)| name == STRINGS_KEY)
         .and_then(|(_, value)| value.as_object())
-        .ok_or_else(|| format!("{file} has to declare an object called {STRINGS_KEY}."))?;
+        .ok_or_else(|| format!("{file} must declare an object named {STRINGS_KEY}."))?;
     let mut texts = BTreeMap::new();
     flatten(strings, "", &mut texts, file)?;
     Ok(texts)
@@ -536,7 +536,7 @@ fn flatten(
                 let mut joined = String::new();
                 for (i, line) in lines.iter().enumerate() {
                     let Value::String(line) = line else {
-                        return Err(format!("{file} has a line of {key} that isn't a text."));
+                        return Err(format!("{file}: a line of {key} isn't text."));
                     };
                     if i > 0 {
                         joined.push('\n');
@@ -547,7 +547,7 @@ fn flatten(
             }
             _ => {
                 return Err(format!(
-                    "{file} has {key} as something that isn't a text, a list of lines of one, or an object of them."
+                    "{file}: {key} must be text, a list of lines or an object."
                 ));
             }
         }

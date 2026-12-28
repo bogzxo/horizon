@@ -143,7 +143,7 @@ impl GamepadValue {
         let value = reader.value()?;
         reader.skip();
         if reader.at < reader.chars.len() {
-            return Err(reader.error("there is more after the value"));
+            return Err(reader.error("unexpected content after the value"));
         }
         Ok(value)
     }
@@ -164,7 +164,7 @@ impl GamepadValue {
             reader.skip();
             let name = reader.word();
             if name.is_empty() {
-                return Err(reader.error("expected the name of a variable"));
+                return Err(reader.error("expected a variable name"));
             }
             reader.skip();
             if !reader.eat('=') {
@@ -273,7 +273,7 @@ impl Reader {
     fn value(&mut self) -> Result<GamepadValue, String> {
         self.skip();
         match self.peek() {
-            None => Err(self.error("a value is missing")),
+            None => Err(self.error("expected a value")),
             Some('{') => self.object(),
             Some('[') => self.list(),
             Some(quote @ ('"' | '\'')) => self.string(quote).map(GamepadValue::Text),
@@ -285,7 +285,7 @@ impl Reader {
                     "false" => Ok(GamepadValue::Bool(false)),
                     "null" => Ok(GamepadValue::Null),
                     _ => Err(self.error(&format!(
-                        "'{word}' is code, and only the data of HIDL is read here"
+                        "'{word}' isn't allowed: only HIDL data is supported here"
                     ))),
                 }
             }
@@ -306,7 +306,7 @@ impl Reader {
             .ok()
             .filter(|n| n.is_finite())
             .map(GamepadValue::Number)
-            .ok_or_else(|| self.error(&format!("'{text}' is not a number")))
+            .ok_or_else(|| self.error(&format!("'{text}' isn't a number")))
     }
 
     fn string(&mut self, quote: char) -> Result<String, String> {
@@ -314,7 +314,7 @@ impl Reader {
         let mut text = String::new();
         loop {
             match self.peek() {
-                None => return Err(self.error("a text is not closed")),
+                None => return Err(self.error("unterminated text")),
                 Some(c) if c == quote => {
                     self.at += 1;
                     return Ok(text);
@@ -326,7 +326,7 @@ impl Reader {
                         Some('r') => text.push('\r'),
                         Some('t') => text.push('\t'),
                         Some(c) => text.push(c),
-                        None => return Err(self.error("a text is not closed")),
+                        None => return Err(self.error("unterminated text")),
                     }
                     self.at += 1;
                 }
@@ -365,7 +365,7 @@ impl Reader {
             let key = match self.peek() {
                 Some(quote @ ('"' | '\'')) => self.string(quote)?,
                 Some(c) if c.is_alphanumeric() || c == '_' => self.word(),
-                _ => return Err(self.error("expected the name of a property")),
+                _ => return Err(self.error("expected a property name")),
             };
             self.skip();
             if !self.eat(':') {
@@ -462,7 +462,7 @@ impl GamepadBindings {
             Some(mode) if mode.eq_ignore_ascii_case("axial") => {
                 self.deadzone_mode = DeadzoneMode::Axial
             }
-            Some(mode) => problems.push(format!("'{mode}' isn't a way to cut a dead zone.")),
+            Some(mode) => problems.push(format!("'{mode}' isn't a valid dead zone mode.")),
             None => {}
         }
         let Some(GamepadValue::Object(saved)) = value.get(KEY_ACTIONS) else {
@@ -471,7 +471,7 @@ impl GamepadBindings {
         for (action, inputs) in saved {
             match inputs {
                 GamepadValue::Text(names) => self.apply_description(action, names, problems),
-                _ => problems.push(format!("The inputs of '{action}' aren't a text.")),
+                _ => problems.push(format!("The inputs of '{action}' must be texts.")),
             }
         }
     }
@@ -522,7 +522,7 @@ impl Gamepads {
                 .and_then(|n| n.parse::<usize>().ok())
                 .filter(|&n| n <= crate::gamepad::SLOT_AT_MOST);
             let (Some(slot), GamepadValue::Object(_)) = (slot, pad) else {
-                problems.push(format!("'{key}' isn't the slot of a gamepad."));
+                problems.push(format!("'{key}' isn't a gamepad slot."));
                 continue;
             };
             // Slots are their place in the list, so the ones in between have to be there too.
@@ -569,7 +569,7 @@ impl Gamepads {
             .rev()
             .find(|(name, _)| name == FILE_VARIABLE)
         else {
-            problems.push(format!("The file doesn't declare '{FILE_VARIABLE}'."));
+            problems.push(format!("'{FILE_VARIABLE}' is missing in the file."));
             return false;
         };
         self.apply(value, problems);
@@ -594,7 +594,7 @@ impl Gamepads {
         match std::fs::read(path) {
             Ok(bytes) => self.load_text(&String::from_utf8_lossy(&bytes), problems),
             Err(_) => {
-                problems.push(format!("There is no file at '{}'.", path.display()));
+                problems.push(format!("File not found: '{}'.", path.display()));
                 false
             }
         }

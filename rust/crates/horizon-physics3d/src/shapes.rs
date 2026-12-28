@@ -195,7 +195,7 @@ const SIZES: usize = 8;
 
 impl std::fmt::Debug for WorkedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let has = |is_there: bool| if is_there { "worked out" } else { "not yet" };
+        let has = |is_there: bool| if is_there { "calculated" } else { "pending" };
         write!(f, "mesh {}, hull {}", has(self.mesh.get().is_some()), has(self.hull.get().is_some()))
     }
 }

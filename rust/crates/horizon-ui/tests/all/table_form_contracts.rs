@@ -90,7 +90,7 @@ fn near(a: f32, b: f32) -> bool {
 
 fn wide_table(rows: usize) -> TableView {
     TableView::from_rows(
-        vec![("Name", 200.0), ("Size", 200.0), ("Kind", 200.0)],
+        vec![("Name", 200.0), ("Size", 200.0), ("Type", 200.0)],
         (0..rows)
             .map(|i| vec![format!("n{i}"), format!("{i}"), format!("k{i}")])
             .collect(),
@@ -315,7 +315,7 @@ fn a_value_that_is_no_card_is_flagged_and_a_card_clears_it() {
     panel.validate_choices();
     assert_eq!(
         panel.error("mode"),
-        Some("'Insane' is not one of the choices")
+        Some("'Insane' isn't a valid option")
     );
     panel.set_value("mode", FormValue::Text("High".into()));
     panel.validate_choices();

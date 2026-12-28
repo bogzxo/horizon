@@ -205,7 +205,7 @@ fn values() -> Vec<ListLine> {
             value: Some(LineValue::new("7.5")),
             keeps_room: true,
             tools: vec![
-                LineTool::new(Icon::ADD, "Watch it"),
+                LineTool::new(Icon::ADD, "Add to Watch"),
                 LineTool::new(Icon::CLOSE, "Take it away"),
             ],
             ..ListLine::default()
@@ -607,7 +607,7 @@ fn chats() -> Vec<ListLine> {
     };
     let summary = ListLine {
         name: "2 agents".to_owned(),
-        note: "1 needs you".to_owned(),
+        note: "1 unresolved".to_owned(),
         note_tone: Tone::Warning,
         opens: Some(true),
         is_summary: true,

@@ -50,7 +50,7 @@ impl ProcessSettings {
                 Some((name, value)) if is_setting(name.trim()) => (name.trim(), value.trim()),
                 _ => {
                     settings.problems.push(format!(
-                        "{SETTINGS_FILE} line {} isn't a HORIZON_NAME=value line, it's skipped.",
+                        "{SETTINGS_FILE} line {}: expected HORIZON_NAME=value. Line ignored.",
                         index + 1
                     ));
                     continue;
@@ -74,7 +74,7 @@ impl ProcessSettings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(e) => Self {
                 values: BTreeMap::new(),
-                problems: vec![format!("{} couldn't be read, {e}.", path.display())],
+                problems: vec![format!("Can't read {}: {e}.", path.display())],
             },
         }
     }

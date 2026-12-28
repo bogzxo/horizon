@@ -1541,7 +1541,7 @@ impl GameEngine {
                 }
                 self.script = Some(ScriptPlayer::new(script));
             }
-            Some(Err(error)) => eprintln!("[Input] the input script can't be read: {error}"),
+            Some(Err(error)) => eprintln!("[Input] Can't read the input script: {error}"),
             None => {}
         }
         self
@@ -1638,7 +1638,7 @@ impl GameEngine {
         {
             let path = options.film_sound.clone();
             if path.is_some() && options.frame_time.is_none() {
-                crate::core::log_warning!("HORIZON_FILM_SOUND needs HORIZON_FRAME_TIME, or nobody knows how long a picture is seen.");
+                crate::core::log_warning!("HORIZON_FILM_SOUND requires HORIZON_FRAME_TIME.");
             }
             self.film_sound = path.filter(|_| options.frame_time.is_some()).map(crate::film_sound::FilmSound::new);
         }
@@ -2320,7 +2320,7 @@ impl GameEngine {
         self.sounds_told = (self.runtime, all);
         if let Some((most, name)) = sizes.first().filter(|_| is_other) {
             let mb = |bytes: usize| bytes as f64 / 1e6;
-            crate::core::log_info!("[Memory] {} decoded sounds take {:.1} MB, the largest is {name} with {:.1} MB.", sizes.len(), mb(all), mb(*most));
+            crate::core::log_info!("[Memory] {} decoded sounds use {:.1} MB. Largest: {name} with {:.1} MB.", sizes.len(), mb(all), mb(*most));
         }
     }
 
@@ -2859,17 +2859,17 @@ impl GameEngine {
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
             let (held, (meshes, textures)) = (start.held, left);
-            let begun = start.begun.map_or(String::new(), |after| format!(" Its first step was made after {after:.1} s."));
+            let begun = start.begun.map_or(String::new(), |after| format!(" First tick after {after:.1} s."));
             if drawn && whole && goes_without {
                 crate::core::log_warning!(
-                    "The 3D scene was held for {held:.1} s and is shown without all of its geometry, because the rest can't come. The memory for geometry is full, or a file can't be read. The renderer lacks {missing} pages and holds {pages}.{begun}",
+                    "Showing the 3D scene after {held:.1} s with incomplete geometry. Geometry memory is full, or a file can't be read. Missing pages: {missing}, loaded: {pages}.{begun}",
                 );
             } else if drawn && whole {
-                crate::core::log_info!("[Startup] the 3D scene was held for {held:.1} s and is shown whole.{begun}");
+                crate::core::log_info!("[Startup] 3D scene fully loaded after {held:.1} s.{begun}");
             } else {
                 crate::core::log_warning!(
-                    "The 3D scene is shown although it isn't whole after {held:.1} s. The renderer {}, {meshes} meshes and {textures} textures are still being loaded, and it lacks {missing} pages of geometry and holds {pages}.{begun}",
-                    if drawn { "has drawn it" } else { "hasn't drawn it" },
+                    "Showing the 3D scene after {held:.1} s although loading isn't finished. The renderer {}. Still loading: {meshes} meshes, {textures} textures. Missing geometry pages: {missing}, loaded: {pages}.{begun}",
+                    if drawn { "has drawn a frame" } else { "hasn't drawn a frame" },
                 );
             }
             let is_whole = drawn && whole;

@@ -82,7 +82,7 @@ impl Awaited {
                     Err(error) => break Err(error),
                 }
             };
-            let stream = stream.map_err(|_| "the debugger ended or never got in touch".to_owned());
+            let stream = stream.map_err(|_| "the debugger exited or didn't connect".to_owned());
             *answer.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(stream);
             answer.1.notify_all();
         })?;
@@ -397,7 +397,7 @@ impl DebugSession {
                         .and_then(|value| writer.write_message(&value));
                     if sent.is_err() {
                         writing.with(|client, _| {
-                            client.closed(Some("the pipe to the debugger broke"))
+                            client.closed(Some("the connection to the debugger was lost"))
                         });
                         writing.wake();
                         break;

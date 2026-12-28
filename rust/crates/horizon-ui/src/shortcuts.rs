@@ -202,7 +202,7 @@ pub struct ShortcutsPage {
 
 impl Default for ShortcutsPage {
     fn default() -> Self {
-        let mut field = TextBox::search("A command, or press keys");
+        let mut field = TextBox::search("Search commands, or press a shortcut");
         field.set_max_length(LONGEST_SEARCH);
         Self {
             title: "Keyboard Shortcuts".to_owned(),
@@ -831,10 +831,10 @@ impl Widget for ShortcutsPage {
     fn tooltip_at(&self, _bounds: Rect, point: Vec2) -> Option<String> {
         let says = match self.part_at(point)? {
             Part::Close => "Close (Esc)",
-            Part::Changed => "Only those with keys of your own (@modified)",
-            Part::Clashes => "Only those that share their keys with another command (@conflicts)",
-            Part::Edit(_) => "Change the Keys (Enter)",
-            Part::PutBackAll => "Every command gets the keys back that it came with",
+            Part::Changed => "Show only modified shortcuts (@modified)",
+            Part::Clashes => "Show only conflicting shortcuts (@conflicts)",
+            Part::Edit(_) => "Change Shortcut (Enter)",
+            Part::PutBackAll => "Reset all shortcuts to their defaults",
             Part::Column(_) | Part::Plate(_) => return None,
         };
         Some(says.to_owned())
@@ -848,16 +848,16 @@ impl Widget for ShortcutsPage {
         if row.fixed.is_some() {
             return Vec::new();
         }
-        let mut entries = vec![ContextMenuEntry::new("change", "Change the Keys").with_shortcut("Enter")];
+        let mut entries = vec![ContextMenuEntry::new("change", "Change Shortcut").with_shortcut("Enter")];
         if let Some(keys) = row.keys.first() {
-            entries.push(ContextMenuEntry::new("clear", "Take the Keys Away").with_shortcut("Delete"));
+            entries.push(ContextMenuEntry::new("clear", "Remove Shortcut").with_shortcut("Delete"));
             if self.pressed.is_none() {
                 let shown = draw::shown(keys);
-                entries.push(ContextMenuEntry::new("same", format!("Show All With {shown}")));
+                entries.push(ContextMenuEntry::new("same", format!("Show Commands with {shown}")));
             }
         }
         if row.from == KeysFrom::Own {
-            entries.push(ContextMenuEntry::new("put_back", "Put Back the Default").with_shortcut("Backspace"));
+            entries.push(ContextMenuEntry::new("put_back", "Reset to Default").with_shortcut("Backspace"));
         }
         entries
     }

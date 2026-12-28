@@ -160,10 +160,10 @@ fn a_test_says_why_it_failed_and_where() {
     assert!(at == line("scripts/Game.hor", 19) && !why.starts_with('V'), "{why} {at}");
     // An `assert` says both sides, and what the test has to say about it.
     let isnt = fails("let door = scene.Door.door;\nassert door.is_open;", "60s");
-    assert_eq!(isnt, ("`door.is_open` isn't so".into(), line(tests, 5)));
+    assert_eq!(isnt, ("`door.is_open` is false".into(), line(tests, 5)));
     let (why, at) = fails("let hero = scene.Hero.hero;\nawait 3fr;\nassert hero.jumps == 2, \"not a jump\";", "60s");
     assert_eq!(at, line(tests, 6));
-    assert!(["not a jump", "`hero.jumps == 2` isn't so", "left:  0", "right: 2"].iter().all(|part| why.contains(part)), "{why}");
+    assert!(["not a jump", "`hero.jumps == 2` is false", "left:  0", "right: 2"].iter().all(|part| why.contains(part)), "{why}");
     // Nobody waits for it, so a game would go on.
     let (why, _) = fails("scene.Door.door.creak();\nawait 1s;", "60s");
     assert!(why.contains("it creaks"), "{why}");
@@ -173,23 +173,23 @@ fn a_test_says_why_it_failed_and_where() {
 #[test]
 fn a_test_that_does_not_end_fails_at_its_line() {
     let at = |line: u32| json!({ "file": "scripts/Tests.hor", "line": line });
-    assert_eq!(fails("var n = 0;\nawait 700ms;", "500ms"), ("not done after 0.5 s, it waits".into(), at(5)));
+    assert_eq!(fails("var n = 0;\nawait 700ms;", "500ms"), ("timed out after 0.5 s while waiting".into(), at(5)));
     // A tick that has run so much would never end, and that is known long before the time is over.
     let (why, place) = fails("var n = 0;\nwhile n >= 0 { n = 1 - n; }", "60s");
-    assert_eq!((why.as_str(), place), ("Step budget of 100000000 instructions exceeded: is there an infinite loop?", at(5)));
+    assert_eq!((why.as_str(), place), ("Limit of 100000000 instructions exceeded. Check for an infinite loop", at(5)));
     // One that has long to do with little of a script takes its time.
     let sorts = "let all: list<int> = []; for i in 0..100_000 { all.push(i * 7919 % 100_003); }\nwhile all.length > 0 { core.list.sort(all); }";
     let (why, place) = fails(sorts, "500ms");
-    assert_eq!((why.as_str(), place), ("not done after 0.5 s, it runs", at(5)));
+    assert_eq!((why.as_str(), place), ("timed out after 0.5 s while running", at(5)));
     passes("await 400ms;");
 }
 
 #[test]
 fn a_test_ends_with_its_scene_and_its_game() {
     let (why, _) = fails("change_scene(scenes.Cellar);\nawait 1s;", "60s");
-    assert!(why.starts_with("the game went to another scene before the test was over"), "{why}");
+    assert!(why.starts_with("the scene changed before the test finished"), "{why}");
     let (why, _) = fails("quit();\nawait 1s;", "60s");
-    assert_eq!(why, "the game ended before the test was over");
+    assert_eq!(why, "the game ended before the test finished");
     // It is over with the same tick.
     passes("change_scene(scenes.Cellar);");
 }

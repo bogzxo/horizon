@@ -51,13 +51,13 @@ fn pair(item: &Item<'_>, what: &str) -> Read<(i32, i32)> {
         Value::Vector(items) if items.len() == 2 => whole(&items[0]).zip(whole(&items[1])),
         _ => None,
     };
-    both.ok_or_else(|| (item.span, format!("{what} is two whole numbers, such as (16, 16)")))
+    both.ok_or_else(|| (item.span, format!("{what} must be 2 integers, such as (16, 16)")))
 }
 
 fn size(item: &Item<'_>) -> Read<Vec2> {
     match pair(item, "A size")? {
         (width @ 1..=4096, height @ 1..=4096) => Ok(Vec2::new(width as f32, height as f32)),
-        _ => Err((item.span, "A size goes from 1 to 4096 pixels".into())),
+        _ => Err((item.span, "A size must be from 1 to 4096 pixels".into())),
     }
 }
 
@@ -68,7 +68,7 @@ impl<'e, 'a> Fields<'e, 'a> {
     fn of(item: &'e Item<'a>, what: &str) -> Read<Self> {
         match &item.value {
             Value::Block(entries) => Ok(Self(entries)),
-            _ => Err((item.span, format!("{what} is a block, `{{ … }}`"))),
+            _ => Err((item.span, format!("{what} must be a block: `{{ … }}`"))),
         }
     }
 
@@ -84,14 +84,14 @@ impl<'e, 'a> Fields<'e, 'a> {
     fn flag(&self, key: &str, otherwise: bool) -> Read<bool> {
         self.get(key).map_or(Ok(otherwise), |item| match item.value {
             Value::Bool(value) => Ok(value),
-            _ => Err((item.span, format!("`{key}` is true or false"))),
+            _ => Err((item.span, format!("`{key}` must be true or false"))),
         })
     }
 
     fn pixels(&self, key: &str) -> Read<f32> {
         self.get(key).map_or(Ok(0.0), |item| match whole(item) {
             Some(pixels @ 0..=4096) => Ok(pixels as f32),
-            _ => Err((item.span, format!("`{key}` is a number of pixels"))),
+            _ => Err((item.span, format!("`{key}` must be a number of pixels"))),
         })
     }
 }
@@ -126,21 +126,21 @@ fn way(flip_x: bool, flip_y: bool, quarters: u8) -> TileFlip {
 fn sign(entry: &Entry<'_>) -> Read<char> {
     let mut letters = entry.key.chars();
     let letter = letters.next().filter(|letter| letters.next().is_none() && !letter.is_whitespace() && *letter != EMPTY);
-    letter.ok_or_else(|| (entry.key_span, format!("A kind of tile is one sign, and not \"{}\"", entry.key)))
+    letter.ok_or_else(|| (entry.key_span, format!("The symbol of a tile type must be a single character, not \"{}\"", entry.key)))
 }
 
 /// A kind of tile, with its way.
 fn kind(fields: &Fields<'_, '_>, span: Span, set: &TileSetInfo, directory: &str) -> Read<(TileDef, TileFlip)> {
-    let at = fields.get("tile").ok_or_else(|| (span, "A kind of tile says which one of the picture it is, `tile: (0, 0)`".to_owned()))?;
+    let at = fields.get("tile").ok_or_else(|| (span, "A tile type requires its position in the image: `tile: (0, 0)`".to_owned()))?;
     let (column @ 0.., row @ 0..) = pair(at, "A tile")? else {
-        return Err((at.span, "Tiles are counted from (0, 0), column and row".into()));
+        return Err((at.span, "Tile positions start at (0, 0): column, row".into()));
     };
     let quarters = match fields.get("turn").map(|item| (&item.value, item.span)) {
         None => 0,
         Some((Value::Number(turn), _)) if turn.unit == "deg" && [0.0, 90.0, 180.0, 270.0].contains(&turn.value()) => {
             (turn.value() / 90.0) as u8
         }
-        Some((_, span)) => return Err((span, "A tile is turned by 90deg, 180deg or 270deg".into())),
+        Some((_, span)) => return Err((span, "A tile can only be rotated by 90deg, 180deg or 270deg".into())),
     };
     let mut properties = HashMap::new();
     if fields.flag("solid", false)? {
@@ -183,7 +183,7 @@ fn rows<'e>(fields: &Fields<'e, '_>) -> Read<Rows<'e>> {
         None => Vec::new(),
         Some(Item { value: Value::List(rows), .. }) => {
             let text = |row: &'e Item<'_>| {
-                let Value::Text(whole) = &row.value else { return Err((row.span, "A row is a text".to_owned())) };
+                let Value::Text(whole) = &row.value else { return Err((row.span, "A row must be text".to_owned())) };
                 let text = whole.trim_start_matches(EMPTY);
                 // An editor may keep `at` when somebody rubs out what lies on the left. A row that is too long for this
                 // ends too far away as well.
@@ -193,7 +193,7 @@ fn rows<'e>(fields: &Fields<'e, '_>) -> Read<Rows<'e>> {
             };
             rows.iter().map(text).collect::<Read<_>>()?
         }
-        Some(item) => return Err((item.span, "`rows` is a list of texts".into())),
+        Some(item) => return Err((item.span, "`rows` must be a list of texts".into())),
     };
     Ok(Rows { top: -1 - y, texts })
 }
@@ -208,18 +208,18 @@ impl TileMap {
         };
         let data = data::read(text).map_err(|found| {
             let first = found.into_iter().next();
-            wrong(first.map_or_else(|| (Span::default(), "This is no map".to_owned()), |first| (first.span, first.message)))
+            wrong(first.map_or_else(|| (Span::default(), "Not a tilemap".to_owned()), |first| (first.span, first.message)))
         })?;
         Self::from_data(&data, path).map_err(wrong)
     }
 
     fn from_data(data: &data::Data<'_>, path: &str) -> Read<Self> {
         if data.kind != "tiles" {
-            return Err((data.kind_span, "A map begins with `tiles {`".into()));
+            return Err((data.kind_span, "A tilemap must start with `tiles {`".into()));
         }
         let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
         let fields = Fields(&data.entries);
-        let cell = fields.get("size").ok_or_else(|| (data.kind_span, "The map has no `size` for its cells".to_owned()))?;
+        let cell = fields.get("size").ok_or_else(|| (data.kind_span, "The tilemap has no `size` for its cells".to_owned()))?;
         let cell = size(cell)?;
 
         let mut signs = HashMap::new();
@@ -229,7 +229,7 @@ impl TileMap {
             let fields = Fields::of(&entry.item, "A set")?;
             let image = match fields.get("image").map(|item| &item.value) {
                 Some(Value::Text(image)) => image.clone(),
-                _ => return Err((entry.key_span, format!("The set '{}' has no `image`", entry.key))),
+                _ => return Err((entry.key_span, format!("Tile set '{}' has no `image`", entry.key))),
             };
             let tile = fields.get("size").map_or(Ok(cell), size)?;
             let mut set = TileSetInfo {
@@ -250,12 +250,12 @@ impl TileMap {
             };
             for entry in fields.block("kinds")? {
                 let sign = sign(entry)?;
-                let fields = Fields::of(&entry.item, "A kind of tile")?;
+                let fields = Fields::of(&entry.item, "A tile type")?;
                 let (tile, way) = kind(&fields, entry.item.span, &set, directory)?;
                 set.tiles.insert(painted.kinds.len() as u32 + 1 - set.first_gid, tile);
                 painted.kinds.push((sign, way));
                 if signs.insert(sign, painted.kinds.len() as u32).is_some() {
-                    return Err((entry.key_span, format!("Another set has a kind '{sign}' already")));
+                    return Err((entry.key_span, format!("Symbol '{sign}' is already used in another tile set")));
                 }
             }
             // Each kind says itself where it is in the picture.
@@ -269,7 +269,7 @@ impl TileMap {
             layers.push((entry, rows(&fields)?, fields));
         }
         let (left, top, width, height) = Self::reach_of(layers.iter().map(|(_, rows, _)| rows)).ok_or_else(|| {
-            (data.kind_span, format!("The tiles of this map lie too far apart, it has more than {MOST} cells"))
+            (data.kind_span, format!("The tilemap exceeds the limit of {MOST} cells"))
         })?;
         let mut map = Self {
             path: path.to_owned(),
@@ -309,7 +309,7 @@ impl TileMap {
                 for (at, sign) in (start..).zip(text.chars()).filter(|(_, sign)| *sign != EMPTY) {
                     let known = plain.get(sign as usize).copied().or_else(|| signs.get(&sign).copied());
                     let gid = known.filter(|gid| *gid != 0);
-                    let gid = gid.ok_or_else(|| (*span, format!("There is no kind '{sign}' in `sets`")))?;
+                    let gid = gid.ok_or_else(|| (*span, format!("Tile type '{sign}' not found in `sets`")))?;
                     gids[at] = gid;
                     flips[at] = ways[gid as usize - 1];
                 }
@@ -646,15 +646,15 @@ tiles {
     #[test]
     fn what_is_wrong_is_said_with_its_line() {
         for (out, put, wanted) in [
-            ("tiles {", "tile {", "line 2: A map begins"),
-            (".##...~~..", ".x", "line 22: There is no kind 'x'"),
-            ("T: {", "\"#\": {", "line 15: Another set has a kind '#'"),
-            ("\"~\": {", "\"~~\": {", "line 11: A kind of tile is one sign"),
-            ("{ tile: (5, 1), flip_x: true, wet: true }", "{ solid: true }", "line 11: A kind of tile says"),
-            ("turn: 90deg", "turn: 45deg", "line 15: A tile is turned"),
-            ("at: (-2, 1)", "at: (-2, 1.5)", "line 19: `at` is two whole"),
-            ("at: (-2, 1)", "at: (-900000, 900000)", "too far apart"),
-            ("visible: false", "visible: 0", "line 27: `visible` is true or false"),
+            ("tiles {", "tile {", "line 2: A tilemap must start"),
+            (".##...~~..", ".x", "line 22: Tile type 'x' not found"),
+            ("T: {", "\"#\": {", "line 15: Symbol '#' is already used"),
+            ("\"~\": {", "\"~~\": {", "line 11: The symbol of a tile type must be a single character"),
+            ("{ tile: (5, 1), flip_x: true, wet: true }", "{ solid: true }", "line 11: A tile type requires its position"),
+            ("turn: 90deg", "turn: 45deg", "line 15: A tile can only be rotated"),
+            ("at: (-2, 1)", "at: (-2, 1.5)", "line 19: `at` must be 2 integers"),
+            ("at: (-2, 1)", "at: (-900000, 900000)", "exceeds the limit"),
+            ("visible: false", "visible: 0", "line 27: `visible` must be true or false"),
         ] {
             let text = CAVE.replacen(out, put, 1);
             assert_ne!(text, CAVE, "{out}");

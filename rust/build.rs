@@ -52,7 +52,7 @@ fn put_version_in(release: &str) {
             "horizon-player.exe has no version, the resource compiler of the Windows SDK didn't run: {error}"
         );
         println!(
-            "cargo:warning=horizon-player.exe has no version, because the resource compiler of the Windows SDK didn't run: {error}"
+            "cargo:warning=horizon-player.exe has no version because the resource compiler of the Windows SDK didn't run: {error}"
         );
     }
 }

@@ -113,7 +113,7 @@ impl GameEngine {
             while let Some(wanted) = self.resources.get_mut::<Unseen>().and_then(|unseen| unseen.wanted.pop_front()) {
                 if let Err(RunError::DeviceLost(why)) = self.draw_unseen(&mut presenter, wanted) {
                     // The next frame gets another device.
-                    crate::core::log_warning!("The graphics card was lost: {why}");
+                    crate::core::log_warning!("Graphics device lost: {why}");
                     presenter = None;
                 }
             }
@@ -166,7 +166,7 @@ impl GameEngine {
         let Some(presenter) = presenter else { return Ok(()) };
         let most = presenter.gpu.device.limits().max_texture_dimension_2d;
         if size.contains(&0) || size.iter().any(|side| *side > most) {
-            refuse(wanted, format!("a frame can't have {}x{} pixels, each side has 1 to {most}", size[0], size[1]));
+            refuse(wanted, format!("invalid frame size {}x{}. Each side must be 1 to {most} pixels", size[0], size[1]));
             return Ok(());
         }
         // The interface takes as much of the frame at every size as it does at 1080p.
@@ -257,7 +257,7 @@ impl GameEngine {
         }
         presenter.finish_captures();
         drawn?;
-        let capture = told.recv_timeout(Duration::from_secs(10)).map_err(|_| RunError::Render("the frame never came back from the graphics card".into()))?;
+        let capture = told.recv_timeout(Duration::from_secs(10)).map_err(|_| RunError::Render("the graphics device didn't return the frame".into()))?;
         let saved = capture.and_then(|capture| capture.save_png(&frame.file));
         saved.map_err(|why| RunError::Render(why.to_string()))
     }
@@ -312,7 +312,7 @@ impl GameEngine {
                 #[cfg(feature = "nanite")]
                 let counts = film.engine.resources.get::<crate::render3d::Stats3D>().map(|stats| {
                     let mut counts = stats.culled().to_vec();
-                    counts.extend([("pages of geometry", stats.pages_resident), ("pages missing", stats.pages_missing), ("light probes", stats.light_probes)]);
+                    counts.extend([("loaded geometry pages", stats.pages_resident), ("missing geometry pages", stats.pages_missing), ("light probes", stats.light_probes)]);
                     counts
                 });
                 #[cfg(not(feature = "nanite"))]

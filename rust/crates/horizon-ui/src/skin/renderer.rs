@@ -327,7 +327,7 @@ impl SkinRenderer {
                     let label = theme_name.unwrap_or(art);
                     return Err(SkinLoadError {
                         message: format!(
-                            "The theme '{label}' draws with the art '{art}', which the sprite sheet hasn't got. It has: {}.",
+                            "Theme '{label}' uses the sprite '{art}', which doesn't exist in the sprite sheet. Available: {}.",
                             has.join(", ")
                         ),
                     });

@@ -135,7 +135,7 @@ impl MeshLibrary3D for CookService {
             Some(CookState::Ready(cooked)) => MeshState3D::Ready(cooked.into()),
             Some(CookState::Failed(failure)) => MeshState3D::Failed(failure.to_string()),
             Some(CookState::Waiting | CookState::Cooking { .. }) => MeshState3D::Waiting,
-            None => MeshState3D::Failed("its ticket is unknown".into()),
+            None => MeshState3D::Failed("unknown ticket".into()),
         }
     }
 

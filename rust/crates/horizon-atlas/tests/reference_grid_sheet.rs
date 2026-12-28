@@ -113,8 +113,8 @@ fn every_required_field_missing_is_an_error_that_names_it() {
     // `Error::Io` of the crate displays as `i/o error: {message}` (`Error`'s `Display`), so the
     // path comes right after that, and nothing else sits between them.
     assert!(error_of(&with(SIZE, SIZE, "")).starts_with("i/o error: definition.hor: sprite."));
-    assert!(error_of("let other = 1").contains("no 'sprite' object"));
-    assert!(error_of("let sprite = 3").contains("'sprite' is not an object"));
+    assert!(error_of("let other = 1").contains("'sprite' object missing"));
+    assert!(error_of("let sprite = 3").contains("'sprite' isn't an object"));
 }
 
 #[test]
@@ -124,20 +124,20 @@ fn a_size_with_a_side_missing_or_not_a_number_is_an_error_that_names_it() {
     assert!(error_of(&with(SIZE, "{}", "{}")).contains("sprite.grid_size.w is missing"));
     assert!(
         error_of(&with("{ w: \"wide\", h: 8 }", SIZE, "{}"))
-            .contains("sprite.sprite_size.w is not a number")
+            .contains("sprite.sprite_size.w isn't a number")
     );
     assert!(
         error_of(&with(SIZE, "{ w: 4, h: true }", "{}"))
-            .contains("sprite.grid_size.h is not a number")
+            .contains("sprite.grid_size.h isn't a number")
     );
 }
 
 #[test]
 fn a_field_of_the_wrong_kind_is_an_error_even_where_c_sharp_skips_it() {
-    assert!(error_of(&with("8", SIZE, "{}")).contains("sprite.sprite_size is not an object"));
-    assert!(error_of(&with(SIZE, "16", "{}")).contains("sprite.grid_size is not an object"));
-    assert!(error_of(&with(SIZE, SIZE, "[1, 2]")).contains("sprite.animations is not an object"));
-    assert!(error_of(&with(SIZE, SIZE, "\"none\"")).contains("sprite.animations is not an object"));
+    assert!(error_of(&with("8", SIZE, "{}")).contains("sprite.sprite_size isn't an object"));
+    assert!(error_of(&with(SIZE, "16", "{}")).contains("sprite.grid_size isn't an object"));
+    assert!(error_of(&with(SIZE, SIZE, "[1, 2]")).contains("sprite.animations isn't an object"));
+    assert!(error_of(&with(SIZE, SIZE, "\"none\"")).contains("sprite.animations isn't an object"));
 }
 
 #[test]
@@ -147,9 +147,9 @@ fn an_animation_that_is_wrong_says_which_and_what() {
     let no_y = with(SIZE, SIZE, "{ ok: { x: 0, y: 0 }, hop: { x: 1 } }");
     assert!(error_of(&no_y).contains("sprite.animations.hop.y is missing"));
     let bad_y = with(SIZE, SIZE, "{ hop: { x: 1, y: \"down\" } }");
-    assert!(error_of(&bad_y).contains("sprite.animations.hop.y is not a number"));
+    assert!(error_of(&bad_y).contains("sprite.animations.hop.y isn't a number"));
     let bad_length = with(SIZE, SIZE, "{ hop: { x: 0, y: 0, length: \"four\" } }");
-    assert!(error_of(&bad_length).contains("sprite.animations.hop.length is not a number"));
+    assert!(error_of(&bad_length).contains("sprite.animations.hop.length isn't a number"));
 }
 
 #[test]

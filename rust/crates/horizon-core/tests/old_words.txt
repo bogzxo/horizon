@@ -1,0 +1,29 @@
+# Words that no text for a person has, one a line. The tests in Hex and in HIDL take the same list.
+# Instead: error, "shared with the project", continues, viewport or image, screenshot, "not found", automatically.
+any more
+anybody
+as well as it can
+cancelled
+centre
+colour
+everybody
+favourite
+first of all
+goes on
+grey
+isn't there
+it is called
+meanwhile
+mistake
+mistakes
+nobody
+on this computer
+picture
+pictures
+please
+simply
+somebody
+sorry
+to begin with
+what it is called
+whatever

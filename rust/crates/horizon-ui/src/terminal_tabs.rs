@@ -175,7 +175,7 @@ impl TerminalTabs {
             #[cfg(not(target_arch = "wasm32"))]
             wsl_prefetch: None,
             strip: Strip::default(),
-            empty: EmptyState::new("terminal", "No terminal is open", "").with_button("New Terminal"),
+            empty: EmptyState::new("terminal", "No terminal open", "").with_button("New Terminal"),
         };
         tabs.sync_strip();
         tabs
@@ -538,7 +538,7 @@ impl TerminalTabs {
             if let Some(Err(error)) = folder.as_deref().map(shells::write_scripts) {
                 // The shell starts without them.
                 bridge.push_event(ProcessEvent::Error(format!(
-                    "the scripts for the shells can't be written, {error}"
+                    "can't write the shell integration scripts: {error}"
                 )));
             }
             shells::start(&profile, cwd.as_deref(), folder.as_deref())
@@ -550,7 +550,7 @@ impl TerminalTabs {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn ensure_shell_in_active_pane(&mut self, profile: Option<&TerminalProfile>, cwd: Option<&str>) -> std::io::Result<bool> {
         let Some(tab_id) = self.active_tab else {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no terminal tab is open"));
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no open terminal"));
         };
         let attached = self.active_pane().is_some_and(TerminalWidget::transport_attached);
         if attached {
@@ -560,7 +560,7 @@ impl TerminalTabs {
             .or_else(|| self.profile_of(tab_id))
             .or_else(|| self.profiles.usual())
             .cloned()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no shell profile is available"))?;
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no shell profile available"))?;
         let folder = cwd
             .filter(|s| !s.is_empty())
             .map(str::to_owned)

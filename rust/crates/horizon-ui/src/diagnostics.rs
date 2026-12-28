@@ -1014,7 +1014,7 @@ impl Widget for PerformanceOverlay {
                     b.width - 180.0,
                 );
                 let hint = format!(
-                    "{} detail  {} pause",
+                    "{} details  {} pause",
                     key_name(self.toggle_key),
                     key_name(self.pause_key)
                 );
@@ -1187,7 +1187,7 @@ impl Widget for PerformanceOverlay {
                             Self::format_bytes(s.render_stats.upload_bytes)
                         )
                     } else {
-                        "RenderStats n/a (not supplied)".to_string()
+                        "RenderStats: no data".to_string()
                     },
                     Vec2::new(left.x, mem_y + 30.0),
                     11.0,
@@ -1206,7 +1206,7 @@ impl Widget for PerformanceOverlay {
                             s.pipelines
                         )
                     } else {
-                        "GPU mem n/a (not supplied)".to_string()
+                        "GPU memory: no data".to_string()
                     },
                     Vec2::new(left.x, mem_y + 46.0),
                     11.0,
@@ -1244,11 +1244,11 @@ impl Widget for PerformanceOverlay {
                             }
                         }
                         if line.ends_with(':') {
-                            line.push_str(" none timed");
+                            line.push_str(" none measured");
                         }
                         line
                     }
-                    None => "Stages n/a (frame hooks not wired)".to_string(),
+                    None => "Stages: no data (frame hooks not connected)".to_string(),
                 };
                 draw_text_clamped(
                     ctx.canvas,
@@ -1264,7 +1264,7 @@ impl Widget for PerformanceOverlay {
                         "Work {} active, {} waiting, {} awaiting pump, done {} failed {}  slow frames {}",
                         w.active, w.waiting, w.awaiting_pump, w.completed, w.failed, s.slow_frames
                     ),
-                    None => format!("Work n/a  slow frames {}", s.slow_frames),
+                    None => format!("Work: no data  slow frames {}", s.slow_frames),
                 };
                 draw_text_clamped(
                     ctx.canvas,
@@ -1341,7 +1341,7 @@ impl Widget for PerformanceOverlay {
                     draw_text_clamped(
                         ctx.canvas,
                         ctx.font,
-                        "No GPU pass timings supplied.",
+                        "No GPU pass timings.",
                         Vec2::new(pass_area.x + 8.0, pass_area.y + 8.0),
                         11.0,
                         muted,

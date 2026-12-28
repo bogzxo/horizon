@@ -114,15 +114,15 @@ impl FrameLog {
         let Some(path) = self.path.take() else { return };
         let rows = std::mem::take(&mut self.rows.0.lock().unwrap_or_else(PoisonError::into_inner).1);
         match std::fs::write(&path, table(&rows)) {
-            Ok(()) => crate::core::log_info!("{} frames are in {}.", rows.len(), path.display()),
-            Err(why) => crate::core::log_warning!("The frames can't be written to {}: {why}.", path.display()),
+            Ok(()) => crate::core::log_info!("{} frames written to {}", rows.len(), path.display()),
+            Err(why) => crate::core::log_warning!("Can't write frame log to {}: {why}", path.display()),
         }
         #[cfg(feature = "nanite")]
         if !self.culling.is_empty() {
             let path = path.with_extension("culling.csv");
             match std::fs::write(&path, table_of_culling(&std::mem::take(&mut self.culling))) {
-                Ok(()) => crate::core::log_info!("What culling left out is in {}.", path.display()),
-                Err(why) => crate::core::log_warning!("What culling left out can't be written to {}: {why}.", path.display()),
+                Ok(()) => crate::core::log_info!("Culling statistics written to {}", path.display()),
+                Err(why) => crate::core::log_warning!("Can't write culling statistics to {}: {why}", path.display()),
             }
         }
         let passes = std::mem::take(&mut self.passes);
@@ -131,8 +131,8 @@ impl FrameLog {
         }
         let path = path.with_extension("passes.csv");
         match std::fs::write(&path, table_of_passes(&passes)) {
-            Ok(()) => crate::core::log_info!("The GPU time of each pass is in {}.", path.display()),
-            Err(why) => crate::core::log_warning!("The passes can't be written to {}: {why}.", path.display()),
+            Ok(()) => crate::core::log_info!("GPU pass timings written to {}", path.display()),
+            Err(why) => crate::core::log_warning!("Can't write GPU pass timings to {}: {why}", path.display()),
         }
     }
 }
@@ -140,15 +140,15 @@ impl FrameLog {
 fn words(happened: &Happened) -> String {
     let mut text = String::new();
     let Happened { step, later, ticks, made, pipelines, pages_missing, probe_faces, card_ms, .. } = happened;
-    let _ = write!(text, "The game went on by {:.1} ms in {ticks} ticks", step * 1e3);
+    let _ = write!(text, "Game time advanced by {:.1} ms in {ticks} ticks", step * 1e3);
     if *later != 0.0 {
-        let _ = write!(text, ", the picture by {:+.1} more", later * 1e3);
+        let _ = write!(text, ", rendering by {:+.1} ms more", later * 1e3);
     }
     text.push('.');
     if made.buffers + made.textures + made.heaps > 0 {
         let _ = write!(
             text,
-            " {} buffers with {:.1} MiB, {} textures and {} heaps were made in {:.1} ms.",
+            " Created {} buffers ({:.1} MiB), {} textures and {} heaps in {:.1} ms.",
             made.buffers,
             made.buffer_bytes as f64 / f64::from(1 << 20),
             made.textures,
@@ -157,16 +157,16 @@ fn words(happened: &Happened) -> String {
         );
     }
     if *pipelines > 0 {
-        let _ = write!(text, " {pipelines} pipelines were compiled.");
+        let _ = write!(text, " Compiled {pipelines} pipelines.");
     }
     if *pages_missing > 0 {
-        let _ = write!(text, " {pages_missing} pages of meshes are missing.");
+        let _ = write!(text, " Missing mesh pages: {pages_missing}.");
     }
     if *probe_faces > 0 {
-        let _ = write!(text, " {probe_faces} faces of light probes were drawn.");
+        let _ = write!(text, " Rendered light probe faces: {probe_faces}.");
     }
     if *card_ms > 0.0 {
-        let _ = write!(text, " The card took {card_ms:.1} ms for a frame shortly before.");
+        let _ = write!(text, " GPU time of a recent frame: {card_ms:.1} ms.");
     }
     text
 }
@@ -275,8 +275,8 @@ mod tests {
         let text = words(&Happened { step: 0.0061, ticks: 1, made, pipelines: 3, ..Default::default() });
         assert_eq!(
             text,
-            "The game went on by 6.1 ms in 1 ticks. 40 buffers with 3.0 MiB, 0 textures and 2 heaps were made in 1.5 ms. \
-             3 pipelines were compiled."
+            "Game time advanced by 6.1 ms in 1 ticks. Created 40 buffers (3.0 MiB), 0 textures and 2 heaps in 1.5 ms. \
+             Compiled 3 pipelines."
         );
     }
 }

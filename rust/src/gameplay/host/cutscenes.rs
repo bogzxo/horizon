@@ -135,8 +135,7 @@ impl GameplayHost {
             *skipped = 0.0;
             self.vm.cancel_task(scene);
             self.say(format!(
-                "The cutscene went on for {PATIENCE} seconds of the game after it was skipped, so it was stopped in its middle. \
-                 It waits for something that doesn't come. `within` ends such a wait, as in `await this.arrived() within 10s`."
+                "The cutscene was stopped {PATIENCE} s after it was skipped: it still waited for something. Limit the wait with `within`, for example `await this.arrived() within 10s`."
             ));
         }
     }

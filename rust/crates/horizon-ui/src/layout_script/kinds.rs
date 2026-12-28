@@ -79,7 +79,7 @@ pub(super) fn reject(widget: &str, props: Props<'_>, gaps: &[(&str, &str)]) -> R
     for (key, _) in obj {
         if let Some((_, needs)) = gaps.iter().find(|(gap, _)| gap == key) {
             return Err(format!(
-                "{widget} property '{key}' can't be done by the Rust control yet, it needs {needs}."
+                "{widget} property '{key}' isn't supported yet. It requires {needs}."
             ));
         }
     }
@@ -282,7 +282,7 @@ impl LayoutHost<'_, '_, '_> {
             props,
             &[(
                 "show",
-                "nothing: show is a function the C# component has, call NotificationFeed::show on the widget",
+                "a function `show`. Call NotificationFeed::show on the widget",
             )],
         )?;
         check_props(
@@ -348,7 +348,7 @@ impl LayoutHost<'_, '_, '_> {
         };
         match (region, file) {
             (Some(_), Some(_)) => {
-                Err("compositor.image takes a region of the skin or a file, not both.".to_owned())
+                Err("compositor.image expects either a skin region or a file, not both.".to_owned())
             }
             (Some(region), None) => {
                 let renderer = self.skin.as_ref().map(|skin| skin.renderer().clone());
@@ -360,12 +360,12 @@ impl LayoutHost<'_, '_, '_> {
             (None, Some(file)) => {
                 if prop_value(props, "animated").is_some() && animated {
                     return Err(
-                        "compositor.image can't animate a file, only a region of the skin."
+                        "compositor.image can only animate a skin region, not a file."
                             .to_owned(),
                     );
                 }
                 let assets = self.assets.clone().ok_or_else(|| {
-                    "compositor.image needs the layout to be loaded with assets to read a file from."
+                    "compositor.image requires assets to read a file. Load the layout with an asset source."
                         .to_owned()
                 })?;
                 let bytes = assets
@@ -389,11 +389,11 @@ impl LayoutHost<'_, '_, '_> {
             &[
                 (
                     "icon_file",
-                    "an icon from a file on WindowPanel, only TitleBar has one",
+                    "icon_file on WindowPanel. Only TitleBar supports it",
                 ),
                 (
                     "pixel_sized",
-                    "a pixel-sized switch on WindowPanel, only TitleBar has one",
+                    "a size in pixels on WindowPanel. Only TitleBar supports it",
                 ),
             ],
         )?;
@@ -501,7 +501,7 @@ impl LayoutHost<'_, '_, '_> {
             props,
             &[(
                 "view_size",
-                "a value to set: the size of the view is only read, with the drawing's own view_size",
+                "a writable view_size. It is read-only",
             )],
         )?;
         check_props(

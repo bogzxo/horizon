@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn a_sentence_is_found_over_the_end_of_a_line_and_shown_from_its_beginning() {
         let text = "## Numbers\n\nA number has no sign at first, which is said here at some length and for no reason. Two whole numbers\ndivide to a whole number, as in C. An `int` goes\ninto a float.\n\n- one\n- two\n";
-        let docs = Docs::read(&[("Types", text)]);
+        let docs = Docs::read(&[("Typing", text)]);
         let said = docs.search("whole number division int", 5);
         assert_eq!(said.lines().next(), Some("Types > Numbers: Two whole numbers divide to a whole number, as in C. An `int` goes into a float."), "{said}");
         assert_eq!(paragraphs(&docs.sections[1].text)[1..], ["- one", "- two"]);

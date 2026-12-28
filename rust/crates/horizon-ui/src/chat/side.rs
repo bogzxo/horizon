@@ -412,9 +412,9 @@ impl ChatSide {
 
     fn lines_says(&self, file: &ChatFile) -> String {
         match (self.as_lines.contains(&file.path), file.parts.len().saturating_sub(PARTS)) {
-            (true, _) => "Show the entities".to_owned(),
-            (false, 0) => "Show the lines".to_owned(),
-            (false, more) => format!("Show the lines, they have {more} more"),
+            (true, _) => "Show Entities".to_owned(),
+            (false, 0) => "Show Lines".to_owned(),
+            (false, more) => format!("Show Lines ({more} more)"),
         }
     }
 
@@ -658,7 +658,7 @@ impl ChatSide {
         }
         if file.lines.len() > LINES {
             let row = Rect::new(ground.x + space::EDGE, ground.bottom() - CODE, ground.width - space::EDGE, CODE);
-            let more = format!("{} more, the file has them", counted(file.lines.len() - LINES));
+            let more = format!("{} more in the file", counted(file.lines.len() - LINES));
             parts::word(c, font, row, &more, text::SIDE, t.quiet());
         }
     }

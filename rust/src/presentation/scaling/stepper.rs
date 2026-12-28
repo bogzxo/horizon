@@ -221,7 +221,7 @@ pub fn resolve_available_plan(
         scene_extent: requested.output_extent,
         effective_scale: 1.0,
         prepass_extent: None,
-        fallback: Some("no working upscaler is available, rendering at native resolution"),
+        fallback: Some("No upscaler available. Rendering at native resolution"),
         ..requested
     }
 }
@@ -230,18 +230,18 @@ pub fn resolve_available_plan(
 fn unavailable_reason(wanted: Option<FrameScalerMode>, used: Option<FrameScalerMode>) -> &'static str {
     use FrameScalerMode::{Cas, Fsr1, Fxaa, Gsr1, Linear, Point};
     match (wanted, used) {
-        (Some(Fsr1), Some(Cas)) => "FSR 1 is unavailable, CAS does it instead",
-        (Some(Fsr1), Some(Linear)) => "FSR 1 is unavailable, Bilinear does it instead",
-        (Some(Gsr1), Some(Cas)) => "GSR 1 is unavailable, CAS does it instead",
-        (Some(Gsr1), Some(Linear)) => "GSR 1 is unavailable, Bilinear does it instead",
-        (Some(Point), Some(Cas)) => "Nearest is unavailable, CAS does it instead",
-        (Some(Point), Some(Linear)) => "Nearest is unavailable, Bilinear does it instead",
-        (Some(Fxaa), Some(Cas)) => "FXAA is unavailable, CAS does it instead",
-        (Some(Fxaa), Some(Linear)) => "FXAA is unavailable, Bilinear does it instead",
-        (Some(Cas), Some(Linear)) => "CAS is unavailable, Bilinear does it instead",
-        (Some(Linear), Some(Cas)) => "Bilinear is unavailable, CAS does it instead",
-        (None, Some(Cas)) => "the plain resolve is unavailable, CAS does it instead",
-        (None, Some(Linear)) => "the plain resolve is unavailable, Bilinear does it instead",
-        _ => "the requested upscaler is unavailable, another does it instead",
+        (Some(Fsr1), Some(Cas)) => "FSR 1 isn't available. Using CAS",
+        (Some(Fsr1), Some(Linear)) => "FSR 1 isn't available. Using bilinear",
+        (Some(Gsr1), Some(Cas)) => "GSR 1 isn't available. Using CAS",
+        (Some(Gsr1), Some(Linear)) => "GSR 1 isn't available. Using bilinear",
+        (Some(Point), Some(Cas)) => "Nearest isn't available. Using CAS",
+        (Some(Point), Some(Linear)) => "Nearest isn't available. Using bilinear",
+        (Some(Fxaa), Some(Cas)) => "FXAA isn't available. Using CAS",
+        (Some(Fxaa), Some(Linear)) => "FXAA isn't available. Using bilinear",
+        (Some(Cas), Some(Linear)) => "CAS isn't available. Using bilinear",
+        (Some(Linear), Some(Cas)) => "Bilinear isn't available. Using CAS",
+        (None, Some(Cas)) => "The resolve pass isn't available. Using CAS",
+        (None, Some(Linear)) => "The resolve pass isn't available. Using bilinear",
+        _ => "The selected upscaler isn't available. Using another one",
     }
 }

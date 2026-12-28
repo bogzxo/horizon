@@ -419,7 +419,7 @@ behaviour Boss() {
     let mut above = None;
     for name in ["Tree", "Branch", "Twig", "Leaf"] {
         let entity = world.spawn(name);
-        world.add(entity, binding("Ends")).unwrap();
+        world.add(entity, binding("Stopping")).unwrap();
         world.set_parent(entity, above).unwrap();
         above = Some(entity);
     }
@@ -926,7 +926,7 @@ fn an_hpak_with_a_native_image_runs_as_on_the_vm() {
     // There is no compiler behind an image: new sources are refused and the game goes on.
     let sources = native.sources().to_vec();
     let error = native.reload_scripts(&mut world, &sources).unwrap_err();
-    assert!(error.to_string().contains("cannot be reloaded"), "{error}");
+    assert!(error.to_string().contains("can't be reloaded"), "{error}");
     native.step(&mut world, DT, &TickInput::default()).unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
@@ -974,7 +974,7 @@ fn a_damaged_pack_ends_the_player_with_a_message() {
     let player = Command::new(env!("CARGO_BIN_EXE_horizon-player")).arg("--pack").arg(&pack).output().unwrap();
     let said = String::from_utf8_lossy(&player.stderr).into_owned();
     assert_eq!(player.status.code(), Some(1), "{said}");
-    assert!(said.contains("the game's files are damaged or incomplete"), "{said}");
+    assert!(said.contains("the game files are damaged or incomplete"), "{said}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1018,7 +1018,7 @@ behaviour Counter() for prefabs.Unit {
     for (sources, image, why) in [
         (&sources, damaged.as_slice(), ""),
         (&sources, &image[..image.len() / 2], ""),
-        (&edited, image.as_slice(), "other sources"),
+        (&edited, image.as_slice(), "different sources"),
         (&sources, b"not an image".as_slice(), "magic"),
         (&sources, raw.as_slice(), "prelude"),
     ] {

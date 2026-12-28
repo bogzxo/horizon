@@ -746,7 +746,7 @@ fn adaptive_policy_is_exposed_at_index_4_preserving_existing_indices() {
     assert_eq!(policy.choices[0], "Native");
     assert_eq!(policy.choices[1], "Automatic");
     assert_eq!(policy.choices[2], "Manual");
-    assert_eq!(policy.choices[3], "By density");
+    assert_eq!(policy.choices[3], "By display density");
     assert_eq!(policy.choices[4], "Adaptive");
     assert_eq!(policy.running_index(), 4);
 
@@ -928,7 +928,7 @@ fn gamepad_bumpers_cycle_presets_and_keyboard_gamepad_is_suppressed() {
     assert!(menu.handle_gamepad(&mut compositor, &rb2));
     assert_eq!(
         menu.settings().active_preset().map(|p| p.name.as_str()),
-        Some("Fast")
+        Some("Performance")
     );
 
     let mut lb = InputState::default();

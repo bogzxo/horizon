@@ -18,13 +18,13 @@ const MOST_STEPS: usize = 80;
 /// Why something can't be changed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RigEditError {
-    #[error("The model has several bones named {0}, so the rig file can't say which one is meant.")]
+    #[error("Several bones of the model are named {0}, so the rig file is ambiguous. Rename them.")]
     SameName(String),
-    #[error("The model has no such bone.")]
+    #[error("The model has no bone with this name.")]
     NoBone,
-    #[error("This bone has no collider of its own. It goes along with the bone above it.")]
+    #[error("This bone has no collider. It moves with its parent.")]
     NoCollider,
-    #[error("The ragdoll begins at this bone, so there is no joint that could have limits.")]
+    #[error("This bone is the root of the ragdoll and has no joint, so it can't have limits.")]
     NoJoint,
 }
 

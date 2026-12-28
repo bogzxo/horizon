@@ -70,7 +70,7 @@ impl Rebound {
         let mut problem = None;
         let mut kept = kept.map_or_else(Options::default, |text| {
             serde_json::from_str(&text).unwrap_or_else(|error| {
-                problem = Some(format!("The player's keys can't be read, so the game has its own. {error}"));
+                problem = Some(format!("Can't read the key bindings of the player. Using the defaults. {error}"));
                 Options::default()
             })
         });
@@ -121,7 +121,7 @@ fn take(heap: &Heap, map: Handle<Map>) -> Result<Buttons, Trap> {
 /// loses that one.
 fn rebound(heap: &mut Heap, args: &[Value]) -> Result<Value, Error> {
     let [Value::Map(map), Value::Text(action), button, way] = args else {
-        return Err(Error::Failed("input.rebind needs an action and a button".into()));
+        return Err(Error::Failed("input.rebind expects an action and a button".into()));
     };
     // Whoever waited for a button and got none changes nothing.
     if *button == Value::Null {
@@ -135,7 +135,7 @@ fn rebound(heap: &mut Heap, args: &[Value]) -> Result<Value, Error> {
 /// The buttons after an action got those of the project back.
 fn reset(heap: &mut Heap, args: &[Value]) -> Result<Value, Error> {
     let [Value::Map(map), Value::Map(own), Value::Text(action)] = args else {
-        return Err(Error::Failed("input.reset needs an action".into()));
+        return Err(Error::Failed("input.reset expects an action".into()));
     };
     let (mut all, own) = (take(heap, *map)?, take(heap, *own)?);
     change_back(&mut all, &own, action.as_str()).map_err(Error::Failed)?;
@@ -166,20 +166,20 @@ fn line(buttons: &[Button]) -> String {
 
 fn change(all: &mut Buttons, action: &str, button: &Value, way: &Value) -> Result<(), String> {
     let Value::Text(name) = button else {
-        return Err("a button is a text such as \"Space\", \"Mouse.Left\" or \"Pad.A\"".into());
+        return Err("a button must be text, for example \"Space\", \"Mouse.Left\" or \"Pad.A\"".into());
     };
     let Some(button) = Button::parse(name.as_str()) else {
-        return Err(format!("there is no button \"{}\", they are called as in project.hor", name.as_str()));
+        return Err(format!("button \"{}\" not found. Use a name as in project.hor", name.as_str()));
     };
     if WITHOUT.contains(&action) {
-        return Err(format!("{action} follows the mouse and has no button"));
+        return Err(format!("{action} is bound to mouse movement and has no button"));
     }
     if !all.contains_key(action) {
         return Err(format!("the project has no action {action}"));
     }
     let is_back = matches!(way, Value::Text(way) if way.as_str() == "minus");
     let entry = if is_back { format!("-{action}") } else { action.to_owned() };
-    let Some(had) = all.get(&entry) else { return Err(format!("{action} has only one way")) };
+    let Some(had) = all.get(&entry) else { return Err(format!("{action} has only one direction")) };
     let had: Vec<_> = read(had).collect();
     if had.first() == Some(&button) {
         return Ok(());
@@ -287,11 +287,11 @@ mod tests {
     fn what_can_not_be_is_said() {
         let mut all = buttons();
         let mut say = |action: &str, button: Value, way: Value| change(&mut all, action, &button, &way).unwrap_err();
-        assert!(say("jump", text("Spcae"), Value::Null).contains("no button \"Spcae\""));
+        assert!(say("jump", text("Spcae"), Value::Null).contains("button \"Spcae\" not found"));
         assert!(say("fly", text("E"), text("plus")).contains("no action fly"));
-        assert!(say("jump", text("E"), text("minus")).contains("only one way"));
-        assert!(say("look_x", text("E"), Value::Null).contains("follows the mouse"));
-        assert!(say("jump", Value::Int(3), Value::Null).contains("a text such as"));
+        assert!(say("jump", text("E"), text("minus")).contains("only one direction"));
+        assert!(say("look_x", text("E"), Value::Null).contains("is bound to mouse movement"));
+        assert!(say("jump", Value::Int(3), Value::Null).contains("must be text, for example"));
         assert_eq!(all, buttons());
     }
 }

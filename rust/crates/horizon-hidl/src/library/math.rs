@@ -60,7 +60,7 @@ fn each(args: &Args, name: &str, f: impl Fn(f64) -> f64) -> Res<V> {
         V::Num(n) => Ok(V::Num(f(n))),
         V::Vec(v) => Ok(V::Vec(v.map(|x| f(f64::from(x)) as f32))),
         other => Err(args.wrong(format!(
-            "math.{name} takes a number or a vector, not {}.",
+            "math.{name} expects a number or a vector, got {}.",
             type_name(&other)
         ))),
     }
@@ -78,14 +78,14 @@ fn combine(name: &str, a: &V, b: &V, f: impl Fn(f64, f64) -> f64) -> Res<V> {
             Ok(V::Vec(out))
         }
         _ => fail(format!(
-            "math.{name} takes two numbers or two vectors of the same size."
+            "math.{name} expects two numbers or two vectors of the same size."
         )),
     }
 }
 
 fn fold(args: &Args, name: &str, f: impl Fn(f64, f64) -> f64 + Copy) -> Res<V> {
     if args.len() == 0 {
-        return Err(args.wrong("give it something to compare."));
+        return Err(args.wrong("at least one argument required."));
     }
     // A single list is folded over its items
     let items: Vec<V> = match (args.len(), args.get(0)) {
@@ -151,7 +151,7 @@ pub(super) fn call(it: &mut Interp, name: &str, args: &Args) -> Res<V> {
         "distance" => {
             let (a, b) = (args.vector(0)?, args.vector(1)?);
             if a.n != b.n {
-                return Err(args.wrong("the two vectors have to be the same size."));
+                return Err(args.wrong("the vectors must have the same size."));
             }
             let mut difference = a;
             for i in 0..a.n {
@@ -173,7 +173,7 @@ pub(super) fn call(it: &mut Interp, name: &str, args: &Args) -> Res<V> {
         "dot" => {
             let (a, b) = (args.vector(0)?, args.vector(1)?);
             if a.n != b.n {
-                return Err(args.wrong("the two vectors have to be the same size."));
+                return Err(args.wrong("the vectors must have the same size."));
             }
             Ok(V::Num(f64::from(
                 a.as_slice()
@@ -218,6 +218,6 @@ pub(super) fn call(it: &mut Interp, name: &str, args: &Args) -> Res<V> {
             let at = ((it.core.random() * items.len() as f64) as usize).min(items.len() - 1);
             Ok(items[at].clone())
         }
-        other => Err(args.wrong(format!("there is no function '{other}'."))),
+        other => Err(args.wrong(format!("function '{other}' not found."))),
     }
 }

@@ -82,14 +82,14 @@ fn a_question_that_cannot_be_undone_has_the_careful_answer_where_enter_is() {
 fn escape_answers_nothing_where_every_answer_changes_something() {
     let changed = || {
         Dialog::new(
-            "Gate.hor changed outside of Hex",
+            "Gate.hor has changed on disk",
             "",
-            vec![DialogChoice::new("Take the File").risky(true), DialogChoice::new("Compare").aside(), DialogChoice::new("Keep Mine")],
+            vec![DialogChoice::new("Reload from Disk").risky(true), DialogChoice::new("Compare").aside(), DialogChoice::new("Keep My Version")],
         )
         .that_can_be_left()
     };
     assert_eq!(answered(changed(), Key::Escape), None);
-    assert_eq!(answered(changed(), Key::Enter).as_deref(), Some("Keep Mine"));
+    assert_eq!(answered(changed(), Key::Enter).as_deref(), Some("Keep My Version"));
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn buttons_that_do_not_fit_beside_each_other_stand_below_each_other() {
     let dialog = Dialog::new(
         "Run the hooks of the project?",
         "",
-        vec![DialogChoice::new("Trust and Continue").risky(true), DialogChoice::new("Commit without the Project's Hooks"), DialogChoice::new("Cancel")],
+        vec![DialogChoice::new("Trust and Continue").risky(true), DialogChoice::new("Commit without Hooks"), DialogChoice::new("Cancel")],
     );
     let card = dialog.card_rect(&font, narrow);
     let buttons = dialog.button_rects(&font, narrow);

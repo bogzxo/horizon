@@ -378,7 +378,7 @@ fn a_problem_names_its_operand() {
     let everything = cut("everything", [3.0; 3], [0.0; 3]);
     let problem = combine(&block, &[fine.clone(), everything]).unwrap_err();
     assert_eq!(problem, CsgError::NothingLeft { operand: "everything".into() });
-    assert_eq!(problem.to_string(), "everything: nothing is left after it is cut out");
+    assert_eq!(problem.to_string(), "everything: the subtraction leaves nothing");
 
     let mut open = cut("open", [0.5; 3], [-1.0; 3]);
     open.mesh.indices.pop();

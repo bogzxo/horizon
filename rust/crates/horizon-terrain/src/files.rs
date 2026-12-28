@@ -24,9 +24,9 @@ pub enum FileError {
 impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Exr(why) => write!(f, "it can't be read as EXR, {why}"),
-            Self::Size(x, y) => write!(f, "it has {x} times {y} pixels and not {TILE} times {TILE}"),
-            Self::Channel => write!(f, "it has no channel Y or R with the heights"),
+            Self::Exr(why) => write!(f, "can't read the EXR file: {why}"),
+            Self::Size(x, y) => write!(f, "the size is {x} x {y} pixels, expected {TILE} x {TILE}"),
+            Self::Channel => write!(f, "no height channel (Y or R)"),
         }
     }
 }

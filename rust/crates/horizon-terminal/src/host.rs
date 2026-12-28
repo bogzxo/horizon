@@ -382,7 +382,7 @@ impl PtyTerminalProcess {
                 let command = config.command.clone();
                 let running = start(config, &bridge, &started, &shutdown, writer, typed);
                 running.map(Some).map_err(|error| {
-                    std::io::Error::new(error.kind(), format!("{command} can't be started, {error}"))
+                    std::io::Error::new(error.kind(), format!("Can't start {command}: {error}"))
                 })
             });
             match running {
@@ -430,7 +430,7 @@ impl PtyTerminalProcess {
         if !self.is_running() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
-                "program ended",
+                "the process exited",
             ));
         }
         let writer = self
@@ -439,7 +439,7 @@ impl PtyTerminalProcess {
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "writer lock"))?;
         writer
             .send(bytes.to_vec())
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "program ended"))
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the process exited"))
     }
 
     pub fn send_ctrl_c(&self) -> std::io::Result<()> {
@@ -995,7 +995,7 @@ mod tests {
             command: "no-such-program".to_owned(),
             ..Default::default()
         });
-        says(&process, "no-such-program can't be started");
+        says(&process, "Can't start no-such-program");
         let (mut events, end) = (Vec::new(), Instant::now() + Duration::from_secs(40));
         while events.len() < 2 {
             assert!(Instant::now() < end, "{events:?}");
@@ -1005,7 +1005,7 @@ mod tests {
         let [TerminalEvent::Error(error), TerminalEvent::Exit(Some(NOT_STARTED))] = &events[..] else {
             panic!("{events:?}");
         };
-        assert!(error.starts_with("no-such-program can't be started, "), "{error}");
+        assert!(error.starts_with("Can't start no-such-program: "), "{error}");
         assert!(!process.is_running());
     }
 }

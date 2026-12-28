@@ -433,7 +433,10 @@ fn theme_art_override_selects_the_named_layer_and_rejects_unknown_art() {
     let err = Skin::load_themed("s/skin.hor", &assets, Some("bad"))
         .unwrap_err()
         .message;
-    assert!(err.contains("ghost") && err.contains("hasn't got"), "{err}");
+    assert!(
+        err.contains("ghost") && err.contains("doesn't exist in the"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -450,7 +453,7 @@ fn unselected_theme_with_missing_base_fails_on_default_load() {
         ("themes/lost.hor", r#"let theme = { base: "nowhere" };"#),
     ]);
     let err = SkinPack::load("skin.hor", &assets).unwrap_err().message;
-    assert!(err.contains("hasn't got"), "{err}");
+    assert!(err.contains("doesn't exist in the"), "{err}");
 }
 
 #[test]
@@ -460,7 +463,7 @@ fn theme_rejects_skin_only_properties_and_bad_field_types() {
     )
     .unwrap_err()
     .message;
-    assert!(refused.contains("belongs in the skin"), "{refused}");
+    assert!(refused.contains("to the skin"), "{refused}");
 
     for bad in [
         r#"let skin = { themes: 5 };"#,

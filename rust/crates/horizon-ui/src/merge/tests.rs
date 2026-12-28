@@ -407,8 +407,8 @@ fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
     assert_eq!(
         shown.heads(),
         [
-            "Both sides changed weather.change in line 3",
-            "1 merged by itself  \u{b7}  1 needs you"
+            "Both sides modified weather.change in line 3",
+            "1 resolved automatically  \u{b7}  1 unresolved"
         ]
     );
     // Somebody who doesn't see it hears the same.
@@ -417,8 +417,8 @@ fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
     assert!(all.nameless().is_empty(), "{:?}", all.nameless());
     let text = all.find(Role::MultilineTextInput, "Result");
     let standing = &text.expect("the result").description;
-    assert_eq!(standing, "1 merged by itself  \u{b7}  1 needs you");
-    let card = all.find(Role::Group, "Both sides changed weather.change in line 3");
+    assert_eq!(standing, "1 resolved automatically  \u{b7}  1 unresolved");
+    let card = all.find(Role::Group, "Both sides modified weather.change in line 3");
     let card = card.expect("the card");
     let count = |role| card.walk().filter(|node| node.role == role).count();
     assert_eq!((count(Role::Row), count(Role::Button)), (3, 3));
@@ -426,7 +426,7 @@ fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
         shown.said(),
         [
             "depth from gate, time from main",
-            "not decided yet, main stands here for now"
+            "unresolved, main is shown for now"
         ]
     );
     let take = |choice| Spot::Take(2, choice);
@@ -452,7 +452,7 @@ fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
     assert_eq!(shown.said()[1], "from gate");
     assert_eq!(
         shown.heads(),
-        ["", "1 merged by itself  \u{b7}  all decided"]
+        ["", "1 resolved automatically  \u{b7}  all resolved"]
     );
     assert_eq!(shown.spots(), [mine], "the other one can still be had");
     assert!(shown.view().undo());
@@ -480,10 +480,10 @@ fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
 #[test]
 fn a_line_that_one_side_took_out_has_a_row_to_press() {
     let mut shown = Window::new(opened("a\nb\nc\nd\n", "a\nc\nd\n", "a\nchanged\nc\nd\n"));
-    assert_eq!(shown.said(), ["not decided yet, main has nothing here"]);
+    assert_eq!(shown.said(), ["unresolved, main is empty here"]);
     assert_eq!(
         shown.heads()[0],
-        "main took out what gate changed before line 2"
+        "main removed lines that gate changed before line 2"
     );
     write(shown.view(), |text| {
         text.move_to(TextPosition::new(2, 0), false)
@@ -507,14 +507,14 @@ fn a_line_that_one_side_took_out_has_a_row_to_press() {
         shown.spots()
     );
     shown.press(Spot::Take(1, MergeChoice::Mine));
-    assert_eq!(shown.said(), ["taken out, as in main"]);
+    assert_eq!(shown.said(), ["removed, from main"]);
 }
 
 #[test]
 fn a_file_without_lines_is_a_question() {
     let mut view = Merge::default();
     let question = MergeQuestion {
-        title: "Both sides changed gate.png".to_owned(),
+        title: "Both sides modified gate.png".to_owned(),
         says: "It has no lines that could be merged.".to_owned(),
         answers: ["Keep the File of main", "Keep the File of gate"].map(str::to_owned),
     };
@@ -567,7 +567,7 @@ fn the_words_about_a_conflict_have_their_spaces() {
     assert_eq!(begins[0], 0.0);
     assert!(begins[1] > wide("from") + 2.0, "{begins:?}");
     // The dot between the counts stands in the middle of its room.
-    let said = [("1 merged", ()), ("  \u{b7}  ", ()), ("1 needs you", ())];
+    let said = [("1 merged", ()), ("  \u{b7}  ", ()), ("1 unresolved", ())];
     let begins = over::begins(&said.map(|(text, ink)| (text.to_owned(), ink)));
     let dot = wide("1 merged  \u{b7}") - wide("\u{b7}");
     assert!(dot - wide("1 merged") > 4.0, "{begins:?}");

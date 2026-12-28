@@ -231,7 +231,7 @@ impl std::fmt::Display for Error {
                 "crop {x},{y} {width}x{height} is outside {src_width}x{src_height} image"
             ),
             Error::AtlasFull { width, height } => {
-                write!(f, "atlas {width}x{height} has no room for region")
+                write!(f, "no space for region in atlas {width}x{height}")
             }
             Error::Io(msg) => write!(f, "i/o error: {msg}"),
         }

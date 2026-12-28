@@ -241,7 +241,7 @@ impl Made {
                 if matches!(&self.cooked, Some(Ok(cooked)) if cooked.is(rig)) {
                     return;
                 }
-                Cooked::of(rig).ok_or_else(|| "its cooked file is of another kind".to_owned())
+                Cooked::of(rig).ok_or_else(|| "invalid cooked file".to_owned())
             }
             Err(why) => Err(why),
         });

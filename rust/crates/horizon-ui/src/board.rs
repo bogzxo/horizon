@@ -353,9 +353,9 @@ impl Board {
         let share = format!("{} %", says.0);
         self.zooms.borrow_mut().set_tools(vec![
             Tool::new(OUT, "").with_icon(Some(Icon::DASH)).with_tip("Smaller"),
-            Tool::new(WHOLE, share).among(SHARES).with_tip("A pixel for each unit"),
+            Tool::new(WHOLE, share).among(SHARES).with_tip("Show at 100%, one pixel per unit"),
             Tool::new(IN, "").with_icon(Some(Icon::ADD)).with_tip("Larger"),
-            Tool::new(FIT, "Fit").apart().chosen(says.1).with_tip("All of it in sight, also when the window changes"),
+            Tool::new(FIT, "Fit").apart().chosen(says.1).with_tip("Fit to view, also when the window is resized"),
         ]);
     }
 

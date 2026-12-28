@@ -40,9 +40,7 @@ impl std::fmt::Display for SoundFlow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} breaks in {} blocks with a reserve of {:.0} ms, the longest {:.0} ms. {} because the thread came late (at most \
-             {:.0} ms after the block before), {} because a block took too long (at most {:.1} ms). {} blocks without the game's \
-             newest changes, {} without music that was still being read",
+            "{} dropouts in {} blocks with a buffer of {:.0} ms, longest {:.0} ms. Late thread: {} (up to {:.0} ms after the previous block). Slow block: {} (up to {:.1} ms). Blocks without the latest game state: {}, with missing music data: {}",
             self.breaks(),
             self.blocks,
             self.reserve,

@@ -614,7 +614,7 @@ fn a_member_that_is_not_there_is_a_fault_when_a_script_sets_or_reads_it() {
     let deep = "scene 3d
         entity Probe { Probe probe {}, Purse purse {} }
         entity A { tags: [crate], OmniLight3D look {}, Collider3D hull {} }";
-    let at = "has no 'at', it is called 'position'.";
+    let at = "has no 'at'. Use 'position'.";
     for (scene, line, why) in [
         (flat, "it.look.order = 3;", "Sprite2D has no member 'order'. Did you mean 'order_in_layer'?"),
         (flat, "this.seen = it.look.tnit;", "Sprite2D has no member 'tnit'. Did you mean 'tint'?"),
@@ -629,11 +629,11 @@ fn a_member_that_is_not_there_is_a_fault_when_a_script_sets_or_reads_it() {
         (deep, "it.transform.at = vec3(3, 1, 0);", &format!("Transform3D {at}")),
         (deep, "this.seen = it.transform.at;", &format!("Transform3D {at}")),
         (deep, "it.world_positon = vec3(3, 1, 0);", "'A' has no member 'world_positon'. Did you mean 'world_position'?"),
-        (deep, "it.transform.forward = vec3(1, 0, 0);", "V004 'forward' can only be read."),
-        (deep, "it.id = 3;", "V004 'id' can only be read."),
-        (deep, "it.transform.matrix = 3; it.transform.position = vec3(0, 0, 0);", "V004 'matrix' can only be read."),
-        (flat, "it.id = 3;", "V004 'id' can only be read."),
-        (flat, "it.look.smooth = true;", "V004 'smooth' can only be read."),
+        (deep, "it.transform.forward = vec3(1, 0, 0);", "V004 'forward' is read-only."),
+        (deep, "it.id = 3;", "V004 'id' is read-only."),
+        (deep, "it.transform.matrix = 3; it.transform.position = vec3(0, 0, 0);", "V004 'matrix' is read-only."),
+        (flat, "it.id = 3;", "V004 'id' is read-only."),
+        (flat, "it.look.smooth = true;", "V004 'smooth' is read-only."),
         (deep, "it.look.brightness = 3;", "OmniLight3D has no member 'brightness'."),
         (deep, "it.hull.radus = 3;", "Collider3D has no member 'radus'. Did you mean 'radius'?"),
     ] {
@@ -692,7 +692,7 @@ fn a_player_changes_a_key() {
 fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
     let deep = "scene 3d entity Probe { Probe probe {} }";
     let flat = "scene 2d entity Probe { Probe probe {} }";
-    let at = "has no 'at', it is called 'position'.";
+    let at = "has no 'at'. Use 'position'.";
     let cases: [(&str, &str, &str); 13] = [
         (deep, "me.transform.at = vec3(3, 1, 0);", &format!("P007 'me.transform' {at}")),
         (deep, "this.seen = me.transform.at;", &format!("P007 'me.transform' {at}")),
@@ -700,7 +700,7 @@ fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
         (deep, "me.at = vec3(3, 1, 0);", &format!("P007 'me' {at}")),
         (deep, "scene.Probe.at = vec3(3, 1, 0);", &format!("P007 'scene.Probe' {at}")),
         (deep, "me.transform.scael = vec3(1, 1, 1);", "T019 'me.transform' has no member 'scael'. Did you mean 'scale'?"),
-        (deep, "me.transform.forward = vec3(1, 0, 0);", "T010 'forward' can only be read."),
+        (deep, "me.transform.forward = vec3(1, 0, 0);", "T010 'forward' is read-only."),
         (deep, "this.seen = physics3d.gravity;", "T019 'physics3d' has no member 'gravity'."),
         (deep, "input.capture(true);", "T019 'input' has no member 'capture'. Did you mean 'capture_mouse'?"),
         (deep, "pipeline3d.exposure = 1.0;", "T019 'pipeline3d' has no member 'exposure'."),
@@ -1667,7 +1667,7 @@ behaviour Probe(mood: Mood = calm, title: text = \"\", moods: list<text> = []) {
     ] {
         let (failures, text) = load(scene);
         assert_eq!((failures.len(), text.as_str()), (wrong, seen), "{scene} {failures:?}");
-        assert!(failures.iter().all(|(_, field, error)| field == "Probe.mood" && error.contains("without quotes")));
+        assert!(failures.iter().all(|(_, field, error)| field == "Probe.mood" && error.contains("have no quotes")));
     }
 }
 
@@ -2469,7 +2469,7 @@ fn a_model_that_arrives_is_not_there_in_the_ticks_before_it() {
     let status = game.host.time_travel_status();
     assert_eq!((status.differs, status.exact_from), (None, 90));
     let said = game.host.take_output();
-    assert_eq!(said.matches("the ticks before 90 can't be played again").count(), 1, "{said}");
+    assert_eq!(said.matches("Ticks before 90 can't be replayed").count(), 1, "{said}");
 
     // One that arrives while somebody looks at the past is there from then on, whichever tick comes next.
     game.host.rewind_to_tick(&mut game.world, 100).unwrap();
@@ -3210,7 +3210,7 @@ fn a_script_finds_what_is_below_its_entity_by_name_and_by_its_way() {
     game.world.set_parent(hat, Some(right)).unwrap();
     game.host.set_script_field(probe, "probe", "ask", &Value::Bool(true)).unwrap();
     let fault = game.host.fixed_tick(&mut game.world, DT, &TickInput::default()).unwrap_err();
-    let why = "2 entities below this one are called 'Hat'. Write `me.Left.Hat` or `me.Right.Hat`";
+    let why = "2 child entities are named 'Hat'. Use `me.Left.Hat` or `me.Right.Hat`";
     assert!(fault.message.contains(why), "{}", fault.message);
 }
 

@@ -88,7 +88,7 @@ impl DistanceFieldFont {
                     .find(|p| p.id == page_id)
                     .map(|p| p.file.clone())
                     .unwrap_or_default(),
-                reason: "page image not attached to BitmapFont".into(),
+                reason: "the page image isn't attached to the BitmapFont".into(),
             });
         };
 

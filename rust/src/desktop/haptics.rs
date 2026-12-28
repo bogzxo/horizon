@@ -276,7 +276,7 @@ impl HapticGate {
         let Some(provider) = provider else {
             return HapticOutcome::Unsupported(PlatformError::unsupported(
                 "haptics",
-                "no haptics provider is registered for this platform",
+                "no haptics provider on this platform",
             ));
         };
         if !policy.allows(pattern) {
@@ -443,7 +443,7 @@ mod web {
         pub fn new() -> Result<Self, PlatformError> {
             lookup().map(|_| Self(())).ok_or(PlatformError::unsupported(
                 "browser haptics",
-                "navigator.vibrate is not in this browser",
+                "navigator.vibrate isn't available in this browser",
             ))
         }
 
@@ -479,7 +479,7 @@ mod web {
         fn perform(&self, pattern: HapticPattern) -> Result<(), PlatformError> {
             let (navigator, vibrate) = lookup().ok_or(PlatformError::unsupported(
                 "browser haptics",
-                "navigator.vibrate is not in this browser",
+                "navigator.vibrate isn't available in this browser",
             ))?;
             let pulse: Array = Self::pulse(pattern)
                 .iter()
@@ -488,7 +488,7 @@ mod web {
             match vibrate.call1(&navigator, &pulse) {
                 Ok(accepted) if accepted.as_bool() == Some(false) => Err(PlatformError::backend(
                     "browser haptics",
-                    "the browser refused to vibrate (it needs a touch on the page first)",
+                    "the browser blocked vibration. It requires a touch on the page first",
                 )),
                 Ok(_) => Ok(()),
                 Err(error) => Err(PlatformError::backend(

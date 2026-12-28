@@ -413,7 +413,7 @@ pub fn known_by_place(model: &ImportedModel, by_hand: &ByHand) -> Option<String>
     let name = |role: Role| Some(format!("{} is {}", role.says(), rig.joints[mapping.body.get(role)?].name));
     let mut said: Vec<String> = others.into_iter().filter_map(name).collect();
     if !fingers.is_empty() {
-        said.push(format!("and {} joints of fingers", fingers.len()));
+        said.push(format!("and {} finger joints", fingers.len()));
     }
     Some(format!("The names of these bones don't say what they are, so they were found by where they lie: {}.", said.join(", ")))
 }

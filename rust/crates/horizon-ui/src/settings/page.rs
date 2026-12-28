@@ -2223,7 +2223,7 @@ impl SettingsPage {
                     texts.iter().map(|t| t.trim().parse::<f32>().ok()).collect();
                 match parsed {
                     Some(numbers) => Value::Vector(numbers),
-                    None => return refuse(self, "a vector is numbers".to_owned()),
+                    None => return refuse(self, "a vector consists of numbers".to_owned()),
                 }
             }
             SettingKind::List => {

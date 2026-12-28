@@ -324,7 +324,7 @@ impl Field {
         let light = Target { view: view(TextureViewDimension::D2Array, 0, held.layers()), texture: texture.clone() };
         if probes > 0 {
             let megabytes = f64::from(size[0] * size[1]) * 8.0 * f64::from(held.layers() + 1) / f64::from(1 << 20);
-            horizon_core::log_info!("The light of {probes} probes is kept in {} parts and takes {megabytes:.1} MB.", held.layers());
+            horizon_core::log_info!("Light probe cache: {probes} probes in {} parts, {megabytes:.1} MB.", held.layers());
         }
         Self {
             generation,

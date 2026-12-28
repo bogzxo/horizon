@@ -41,10 +41,10 @@ fn reason() -> LineBelow {
             BelowText::new("coins is 0, not 1", Some(Tone::Danger)),
             BelowText::link("Doors.hor, line 19"),
         ],
-        rest: "in the output".to_owned(),
+        rest: "see Output".to_owned(),
         tools: vec![
-            Tool::new("debug", "Debug").with_tip("Runs it in the debugger"),
-            Tool::new("again", "Run Again"),
+            Tool::new("debug", "Debug").with_tip("Runs in the debugger"),
+            Tool::new("again", "Rerun"),
         ],
     }
 }

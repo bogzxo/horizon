@@ -227,7 +227,10 @@ impl<M: CompareModel> CompareView<M> {
         let right_editor = editor(&after_text);
         let mut view = Self {
             model,
-            sides: [CompareSide::new("Before", ""), CompareSide::new("Now", "")],
+            sides: [
+                CompareSide::new("Before", ""),
+                CompareSide::new("Current", ""),
+            ],
             look: CompareLook::default(),
             is_editable: false,
             compared: Compared::default(),
@@ -398,7 +401,7 @@ impl<M: CompareModel> CompareView<M> {
     /// Which of the changes it is at.
     pub fn summary(&self) -> String {
         match self.compared.hunks.len() {
-            0 if self.only_space => "only whitespace changed".to_owned(),
+            0 if self.only_space => "whitespace changes only".to_owned(),
             0 => "no changes".to_owned(),
             count => format!("change {} of {count}", self.current.min(count - 1) + 1),
         }

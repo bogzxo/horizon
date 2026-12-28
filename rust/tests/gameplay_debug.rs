@@ -1177,9 +1177,9 @@ component Marks {"#,
         for (question, why) in [
             ("nothere", "Unknown name 'nothere'"),
             ("this.nothere", "Walker has no member 'nothere'."),
-            ("this.count = 3", "a watch changes nothing, set the value of the variable instead"),
+            ("this.count = 3", "a watch can't change anything. Set the value of the variable instead"),
             ("1 +", "Expected an expression"),
-            ("LIMIT / 0", "Nothing can be divided by 0."),
+            ("LIMIT / 0", "Division by zero."),
             ("LIMIT / (me.marks.count - 2)", "Division by zero: 9 / 0"),
         ] {
             let answer = game.answer("evaluate", json!({"expression":question,"frameId":frame}));
@@ -1194,7 +1194,7 @@ component Marks {"#,
         let object = this["variablesReference"].clone();
         assert_eq!(set(&mut game, &object, "count", "9 * 5 - 5"), "40");
         assert_eq!(set(&mut game, &object, "count", "\"x\""), "Field 'count' of Walker is int, not text");
-        assert_eq!(set(&mut game, &object, "mood", "Mood.calm"), "a new object exists only for the watch, not in the script");
+        assert_eq!(set(&mut game, &object, "mood", "Mood.calm"), "the new object would only exist in the watch, not in the script");
         assert_eq!(game.value("this.count"), "40");
         let bag = part(&mut game, &object, "bag")["variablesReference"].clone();
         assert_eq!(set(&mut game, &bag, "weight", "3"), "3");
@@ -1202,7 +1202,7 @@ component Marks {"#,
         assert_eq!(set(&mut game, &items, "1", "50"), "50");
         assert_eq!(game.value("this.bag"), "Bag { items: [1, 50], weight: 3 }");
         let spot = part(&mut game, &object, "spot")["variablesReference"].clone();
-        assert!(set(&mut game, &spot, "x", "5").contains("set the variable that has it"));
+        assert!(set(&mut game, &spot, "x", "5").contains("Set the variable that contains it"));
         assert_eq!(set(&mut game, &locals, "v", "4"), "4");
         assert_eq!(set(&mut game, &locals, "v", "\"four\""), "the variable has a value of type int, not text");
         let place = if in_space { ("(1, 2, 3)", "vec3(1, 2, 3)") } else { ("(1, 2)", "vec2(1, 2)") };
@@ -1502,7 +1502,7 @@ fn a_state_of_a_breakpoint_that_may_be_another_one_says_so() {
         game.host.take_output();
         assert_eq!(game.host.load_state(&mut game.world, "here").unwrap().tick, 5);
         let said = game.host.take_output();
-        assert_eq!(said.contains("may not be exactly what it was"), is_new, "{said}");
+        assert_eq!(said.contains("may differ"), is_new, "{said}");
         (0..3).for_each(|_| game.step());
     }
     game.breakpoints(&[line]);

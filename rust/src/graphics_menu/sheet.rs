@@ -929,7 +929,7 @@ impl GraphicsMenu {
                 self.phase = ApplyPhase::Rejected(
                     self.settings
                         .preset_rejection()
-                        .unwrap_or("The preset could not be staged.")
+                        .unwrap_or("Can't select the preset.")
                         .to_owned(),
                 );
             } else {
@@ -980,7 +980,7 @@ impl GraphicsMenu {
                 self.launch_pending = false;
                 if reverting {
                     // Going back failed too: there is nothing more to do than say so.
-                    self.phase = ApplyPhase::Rejected(format!("Could not go back: {reason}"));
+                    self.phase = ApplyPhase::Rejected(format!("Can't revert: {reason}"));
                 } else {
                     self.phase = ApplyPhase::Rejected(reason);
                 }
@@ -1145,7 +1145,7 @@ impl GraphicsMenu {
                     .unwrap_or_default();
                 self.rows[row].refused = Some(format!(
                     "{choice} is unavailable. {reason} {} {now}.",
-                    if moved { "Selected" } else { "Kept" }
+                    if moved { "Selected" } else { "Unchanged:" }
                 ));
             }
             Err(rejection) => self.rows[row].refused = Some(rejection.to_string()),
@@ -1485,9 +1485,9 @@ impl GraphicsMenu {
             label.size = 13.0;
             label.color = Some(caution());
         }
-        let keep = ui.add_child(confirm_box, Button::new("Keep").with_variant(Variant::Primary));
+        let keep = ui.add_child(confirm_box, Button::new("Keep Changes").with_variant(Variant::Primary));
         ui.set_style(keep, fixed(100.0, 32.0));
-        let go_back = ui.add_child(confirm_box, Button::new("Go back"));
+        let go_back = ui.add_child(confirm_box, Button::new("Revert"));
         ui.set_style(go_back, fixed(100.0, 32.0));
         ui.set_visible(confirm_box, false);
 
@@ -1523,7 +1523,7 @@ impl GraphicsMenu {
         }
 
         // What is running
-        let heading = ui.add_child(scroll, Label::new("Running now"));
+        let heading = ui.add_child(scroll, Label::new("Active"));
         ui.set_style(heading, fixed(inner - 12.0, HEADING_HEIGHT));
         if let Some(label) = ui.get_mut::<Label>(heading) {
             label.size = 16.0;
@@ -1637,7 +1637,7 @@ impl GraphicsMenu {
                 ..Style::default()
             },
         );
-        let reset = ui.add_child(footer, Button::new("Reset defaults"));
+        let reset = ui.add_child(footer, Button::new("Reset to Defaults"));
         ui.set_style(reset, fixed(120.0, 34.0));
         let discard = ui.add_child(footer, Button::new("Discard"));
         ui.set_style(discard, fixed(90.0, 34.0));
@@ -1719,21 +1719,21 @@ impl GraphicsMenu {
         let status = if applying {
             "Applying…".to_owned()
         } else if confirming {
-            "Display changed. Keep it?".to_owned()
+            "Display settings changed. Keep them?".to_owned()
         } else if rejected.is_some() {
-            "Could not apply. See details.".to_owned()
+            "Can't apply the settings. See details.".to_owned()
         } else if pending {
-            "Changes ready to apply.".to_owned()
+            "Pending changes.".to_owned()
         } else if let Some(preview) = preview {
             preview
         } else if self.phase == ApplyPhase::Applied {
             match &self.save_note {
                 Some(Ok(())) => "Applied and saved.".to_owned(),
-                Some(Err(error)) => format!("Applied, not saved: {error}"),
-                None => "Applied. It lasts until the program ends.".to_owned(),
+                Some(Err(error)) => format!("Applied, but not saved: {error}"),
+                None => "Applied until the program exits.".to_owned(),
             }
         } else {
-            "Nothing staged.".to_owned()
+            "No pending changes.".to_owned()
         };
         let status_color = if rejected.is_some() || matches!(self.save_note, Some(Err(_))) {
             caution()
@@ -1742,7 +1742,7 @@ impl GraphicsMenu {
         };
         let confirm_text = self.confirm.as_ref().map(|confirm| {
             format!(
-                "Keep these display settings? Going back in {} s.",
+                "Keep these display settings? Reverting in {} s.",
                 confirm.remaining.ceil().max(0.0) as u32
             )
         });
@@ -1786,7 +1786,7 @@ impl GraphicsMenu {
             } else if setting.pending() {
                 (
                     format!(
-                        "On apply: {}   (running {})",
+                        "After Apply: {}   (active: {})",
                         setting.requested_text(),
                         setting.running_text()
                     ),
@@ -1835,7 +1835,7 @@ impl GraphicsMenu {
         let recovery = issue
             .as_deref()
             .and_then(|reason| self.recovery_hint.as_mut().and_then(|hint| hint(reason)))
-            .unwrap_or_else(|| "Edit the settings or choose Discard to keep what runs.".to_owned());
+            .unwrap_or_else(|| "Edit the settings, or select Discard to keep the active ones.".to_owned());
         ui.set_visible(self.issue, issue_visible);
         if let (Some(text), Some(label)) = (issue, ui.get_mut::<Label>(self.issue)) {
             label.set_text(format!("{text}\n{recovery}"));

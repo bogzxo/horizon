@@ -327,7 +327,7 @@ fn what_a_layout_does_wrong_is_said_once() {
         step(&mut host, &mut world);
     }
     let said = host.take_output();
-    assert_eq!(said, "layouts/hud.layout.hor:19:32: There is no 'kes'\n");
+    assert_eq!(said, "layouts/hud.layout.hor:19:32: 'kes' not found\n");
     // With a mistake in the file the layout from before stays.
     project.write("layout\nstack hud { colour: 0xffffff }");
     step(&mut host, &mut world);

@@ -374,12 +374,12 @@ impl Settings {
         for (at, item) in items.iter().enumerate() {
             if item.id.is_empty() || item.id.contains([';', '=', ' ', '\t', '\r', '\n']) {
                 return Err(format!(
-                    "An id can't be empty or hold ';', '=' or white space: '{}'.",
+                    "An ID can't be empty or contain ';', '=' or whitespace: '{}'.",
                     item.id
                 ));
             }
             if items[..at].iter().any(|other| other.id == item.id) {
-                return Err(format!("Repeated setting id {}.", item.id));
+                return Err(format!("Duplicate setting ID {}.", item.id));
             }
             if item.kind == Kind::Choice && item.choices.is_empty() {
                 return Err(format!("{} needs at least one option.", item.id));
@@ -390,7 +390,7 @@ impl Settings {
                 .iter()
                 .any(|other| other.name.eq_ignore_ascii_case(&preset.name))
             {
-                return Err(format!("Repeated preset {}.", preset.name));
+                return Err(format!("Duplicate preset {}.", preset.name));
             }
         }
         Ok(Self {
@@ -658,7 +658,7 @@ impl Settings {
         }
         if !skipped.is_empty() {
             self.preset_rejection = Some(format!(
-                "{}: nothing available for {}.",
+                "{}: no option available for {}.",
                 preset.name,
                 skipped.join(", ")
             ));

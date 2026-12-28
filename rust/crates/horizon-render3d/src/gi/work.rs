@@ -1177,7 +1177,7 @@ impl Work {
         let (grids, left_out) = Grid::all(&world.light_probes);
         if left_out > 0 {
             log_warning!(
-                "{left_out} light probe volumes are left out. There can be {MOST_VOLUMES} of them, with {MOST_PROBES} probes in all, so a larger `spacing` or fewer volumes help."
+                "{left_out} light probe volumes are disabled. The limit is {MOST_VOLUMES} volumes with {MOST_PROBES} probes in total. Increase `spacing` or remove volumes."
             );
         }
         self.made_for.clone_from(&world.light_probes);

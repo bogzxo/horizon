@@ -287,7 +287,7 @@ impl Widget for SpriteSheetView {
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
         let cell = self.cell_at(bounds, point, false).filter(|_| self.from.is_none())?;
-        Some(format!("Frame {cell}\nA press begins the animation here, dragging on goes to its last frame"))
+        Some(format!("Frame {cell}\nClick to set the first frame, drag to select the range"))
     }
 
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {

@@ -77,15 +77,15 @@ fn check(_: &Bindings, heap: &Heap, args: &[Value]) -> Result<Value, Error> {
     let mut left: Vec<Value> = args.to_vec();
     let mut seen: Vec<Value> = vec![];
     let no = |what: &str| {
-        let rule = "it keeps numbers, texts, lists, maps and structs";
-        Err(Error::Failed(format!("save can't keep {what}, {rule}")))
+        let rule = "only numbers, texts, lists, maps and structs can be saved";
+        Err(Error::Failed(format!("can't save {what}: {rule}")))
     };
     while let Some(value) = left.pop() {
         match &value {
             Value::Object(object) => {
                 let fields = heap.object(*object)?;
                 if fields.closed().is_some() {
-                    return no("an entity or a part of one");
+                    return no("an entity or a component");
                 }
                 if seen.contains(&value) {
                     continue;
@@ -137,7 +137,7 @@ impl Saves {
         let bytes = match PlatformStorage::current().read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                let problem = format!("The game's save can't be read, so nothing is saved this time. {error}");
+                let problem = format!("Can't read the save file. Saving is disabled for this session. {error}");
                 return (saves(None), Kept::new(), Some(problem));
             }
         };
@@ -151,11 +151,11 @@ impl Saves {
         let aside = aside.into_iter().find(|aside| !PlatformStorage::exists(aside)).unwrap_or_default();
         match PlatformStorage::write_bytes(&aside, &bytes).and_then(|()| PlatformStorage::delete(&path)) {
             Ok(()) => {
-                let problem = format!("The game's save is damaged. It is now {}, and the game begins without it.", aside.display());
+                let problem = format!("The save file is damaged. It was moved to {}. The game starts without it.", aside.display());
                 (saves(Some(path)), Kept::new(), Some(problem))
             }
             Err(error) => {
-                let problem = format!("The game's save is damaged, and nothing is saved this time to leave it as it is. {error}");
+                let problem = format!("The save file is damaged. To preserve it, saving is disabled for this session. {error}");
                 (saves(None), Kept::new(), Some(problem))
             }
         }
@@ -249,7 +249,7 @@ impl Drop for GameplayHost {
 
 fn write(path: &std::path::Path, text: &str) -> Option<String> {
     let done = PlatformStorage::write_string(path, text);
-    done.err().map(|error| format!("The game could not be saved. {error}"))
+    done.err().map(|error| format!("Can't save the game. {error}"))
 }
 
 /// Writes on a thread of its own, so that no picture waits for the disk.

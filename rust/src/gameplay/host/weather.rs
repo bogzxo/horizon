@@ -18,7 +18,7 @@ const DRY_TIME: usize = 9;
 /// What can only be read.
 const TRACES: [&str; 3] = ["wetness", "puddles", "snow_depth"];
 
-const NO_WEATHER: &str = "This scene has no `Environment3D` that is switched on. Give one of its entities `Environment3D environment { },`.";
+const NO_WEATHER: &str = "The scene has no enabled `Environment3D`. Add `Environment3D environment { },` to an entity.";
 
 /// Gives the scene's `Environment3D` its weather, if scripts ask for it and the scene says nothing of it.
 pub(super) fn ensure_weather(world: &mut World) {
