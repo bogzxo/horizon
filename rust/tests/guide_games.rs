@@ -263,9 +263,9 @@ fn the_test_of_the_2d_game_plays_it() {
     let (_, files) = sections.iter().find(|(title, _)| title == "A test that plays").unwrap();
     let ends = |name: &str, files: &BTreeMap<String, String>| {
         let mut game = Game::new(name, files);
-        game.host.run_test("test_the_hero_takes_a_coin").unwrap();
+        game.host.run_test("the hero takes a coin").unwrap();
         for _ in 0..240 {
-            // A test that throws ends the tick with a fault, and its end says what it threw.
+            // An `assert` that isn't so ends the tick with a fault, and the end of the test says what it told.
             let ran = game.host.step(&mut game.world, DT, &TickInput::default());
             if let Some(end) = game.host.test_end(&game.world) {
                 assert!((60..=62).contains(&game.host.tick()), "{} ticks", game.host.tick());
@@ -278,8 +278,10 @@ fn the_test_of_the_2d_game_plays_it() {
     assert_eq!(ends("2d-test", files), TestEnd::Passed);
     let mut slow = files.clone();
     let hero = slow.get_mut("scripts/PlayerController.hor").unwrap();
-    *hero = hero.replace("speed: f32 = 180", "speed: f32 = 18");
-    let failed = TestEnd::Failed { why: "0 coins, not 1".into(), at: Some(("scripts/Tests.hor".into(), 9)) };
+    let (before, behind) = hero.split_once("speed: f32 in 10 to 600 = 180,").expect("the speed of the hero");
+    *hero = format!("{before}speed: f32 in 10 to 600 = 18,{behind}");
+    let why = "`scene.Hero.purse.coins == 1` isn't so\n  left:  0\n  right: 1".into();
+    let failed = TestEnd::Failed { why, at: Some(("scripts/Tests.hor".into(), 8)) };
     assert_eq!(ends("2d-test-slow", &slow), failed);
 }
 

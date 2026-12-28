@@ -588,7 +588,7 @@ mod tests {
             (".git/hooks/check.hor".into(), "func bad() {}\n".into()),
             ("target/gen.hor".into(), "func gen() {}\n".into()),
             ("build/out.hor".into(), "func out() {}\n".into()),
-            ("settings.hor".into(), "#define dusk\n".into()),
+            ("scripts/Settings.hor".into(), "public var volume: int = 5;\n".into()),
             ("project.hor".into(), "project {}\n".into()),
             ("project.lock.hor".into(), "lock {}\n".into()),
             ("layouts/hud.layout.hor".into(), "func hud() {}\n".into()),
@@ -598,7 +598,7 @@ mod tests {
         ]);
         let scanned = ScriptProject::scan(&files);
         let paths: Vec<&str> = scanned.scripts.iter().map(|s| s.path.as_str()).collect();
-        assert_eq!(paths, vec!["Game.hor"]);
+        assert_eq!(paths, vec!["scripts/Settings.hor", "Game.hor"]);
         assert_eq!(scanned.prefabs.len(), 1);
     }
 

@@ -60,6 +60,8 @@ pub(super) enum Todo {
     Breaks(usize, usize),
     Figures(usize, usize),
     Tasks,
+    /// What came over the network by the start of this tick.
+    Outside,
     /// The round of the started calls that are through.
     Started,
     Timers(Vec<Waiting>),
@@ -187,6 +189,11 @@ fn leaves(message: &Json) -> bool {
 }
 
 impl GameplayHost {
+    /// Whether a debugger has the machine count what the scripts cost.
+    pub(in crate::gameplay) fn is_counted(&self) -> bool {
+        self.stops.guest.as_ref().is_some_and(Guest::is_counting)
+    }
+
     /// Whether a debugger has stopped a script in the middle of a tick. The world must not step and nothing
     /// else of the game may move until [`go_on`](Self::go_on) says how far the tick got.
     pub fn is_stopped(&self) -> bool {
@@ -303,10 +310,11 @@ impl GameplayHost {
                 Todo::Breaks(at, from) => host.tell_breaks(world, at, from),
                 Todo::Figures(at, from) => host.tell_figures(world, at, from),
                 Todo::Tasks => host.resume_tasks(),
+                Todo::Outside => host.deliver_outside(world, true).map(drop),
                 Todo::Started => {
                     // What stopped went on by now and may have ended others.
                     host.forget_ended();
-                    host.deliver_started()
+                    host.deliver_started(world)
                 }
                 Todo::Timers(ready) => host.resume_timers(world, &ready).and_then(|()| host.resume_ready(world)),
                 Todo::EnableChanges(from) => host.run_enable_changes(world, from),
@@ -712,7 +720,7 @@ impl GameplayHost {
         let files = before.mir().files.values();
         let modules: Vec<Module<'_>> =
             files.map(|file| Module { path: &file.path, source: &file.text }).collect();
-        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
+        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d, self.rules.may_connect));
         let prepared = self.vm.prepare_symbols(&resolution, symbols);
         let prepared = prepared.map_err(|e| GameplayError::Reload(hidl_debug::describe_reload_error(&e)))?;
         let applied = self.vm.apply_reload(prepared);

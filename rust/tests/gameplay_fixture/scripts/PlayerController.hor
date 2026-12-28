@@ -1,6 +1,6 @@
 // Gameplay of the arena: a component and the behaviour that drives the player.
 component Health {
-    @range(1, 999) max: int = 100,
+    max: int in 1 to 999 = 100,
     current: int = this.max,
 }
 

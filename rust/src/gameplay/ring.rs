@@ -16,7 +16,7 @@ use std::{collections::VecDeque, rc::Rc, time::Duration};
 
 use hidl_runtime::{
     TaskId,
-    vm::{Checkpoint, LineCount},
+    vm::{Checkpoint, LineCount, Reach},
 };
 use horizon_hidl::Value;
 use horizon_scene::{EntityId, KeptWorld, Passes, World, shelf::Shelf};
@@ -819,7 +819,10 @@ impl GameplayHost {
         // One that isn't in here goes on, however fast it is this time.
         let ends = given.ends.iter().map(|&(task, computed)| (task, (tick, computed))).collect();
         let before = self.vm_mut().set_task_ends(Some(ends));
+        // What the scripts send has been sent the first time.
+        let reach = self.vm_mut().set_reach(Reach::Machine);
         let ran = self.step(world, given.dt, &given.input);
+        self.vm_mut().set_reach(reach);
         self.vm_mut().set_task_ends(before);
         ran.map_err(|fault| GameplayError::Script(fault.to_string()))
     }
@@ -860,9 +863,9 @@ impl GameplayHost {
             self.lines_watched = Some(Instant::now());
         }
     }
-    /// Stops counting when nobody asked for a while.
+    /// Stops counting when nobody asked for a while. A debugger that counts too has its numbers from the same place.
     pub(super) fn forget_lines(&mut self) {
-        if self.lines_watched.is_some_and(|asked| asked.elapsed() > WATCH) {
+        if self.lines_watched.is_some_and(|asked| asked.elapsed() > WATCH) && !self.is_counted() {
             self.lines_watched = None;
             self.vm_mut().disable_counters();
         }
