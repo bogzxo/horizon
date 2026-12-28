@@ -27,6 +27,9 @@ override EACH_ASKS: bool = false;
 override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs. With 2 they do so after two reads.
 const TRIAL_SUN_TILES = 0u;
+const TRIAL_CLOUD_TILES = 0u;
+// One receiver per 2 by 2 square. The second word is free in a view without lamps.
+var<workgroup> cloud_light: array<f32, 16>;
 /// Of each pixel, with 1 in `w` where there is a surface and 2 where it is a leaf.
 var<workgroup> places: array<vec4<f32>, 64>;
 var<workgroup> normals: array<vec3<f32>, 64>;
@@ -266,6 +269,12 @@ fn cs_tile_bits(
     }
     places[index] = vec4<f32>(mine.position, select(select(0.0, 1.0, is_there), 2.0, mine.leaf));
     normals[index] = mine.normal;
+    let first_pixel = index & ~9u;
+    let square = (index >> 4u) * 4u + ((index >> 1u) & 3u);
+    let share_cloud = TRIAL_CLOUD_TILES != 0u && froxel.light_count == 0u && view.clouds.cover > 0.0;
+    if share_cloud && index == first_pixel && is_there {
+        cloud_light[square] = sun_past_clouds(mine.position, -environment.sun_direction);
+    }
     workgroupBarrier();
 
     if index < 8u { rows[index] = around_row(index); }
@@ -293,7 +302,13 @@ fn cs_tile_bits(
         workgroupBarrier();
         sun_hides = atomicLoad(&sun_arrives) == 0u;
     }
-    if is_there && sun_shines && !sun_hides && dot(sunny, sun) < TURNED_AWAY {
+    // Beyond the coarsest clipmap the swept shadow has full weight. Leave a margin for the filter.
+    var beyond = false;
+    if TRIAL_CLOUD_TILES != 0u && TRIAL_DISTANT_SUN == 1.0 && shadow_views[9].light != 0u && is_there {
+        beyond = any(abs(sun_clip(9u, mine.position).xy) > vec2<f32>(1.02));
+    }
+    if beyond { bits.x = ALL_SUN << LAMP_SUN; }
+    if !beyond && is_there && sun_shines && !sun_hides && dot(sunny, sun) < TURNED_AWAY {
         let least = dot(min(tile.normal_lo * sun, tile.normal_hi * sun), vec3<f32>(1.0));
         // The box around the normals doesn't know the other side of a leaf.
         if least < TRIAL_TILE_AWAY + 1.0e-3 || dot(sunny, mine.normal) < 0.0 {
@@ -386,6 +401,14 @@ fn cs_tile_bits(
         if is_there { count_calm(index, asking); }
     }
     if !is_there { return; }
+    if share_cloud {
+        let start = places[first_pixel];
+        let delta = start.xyz - mine.position;
+        if start.w > 0.0 && dot(delta, delta) < 16.0 {
+            // Sky and depth breaks use the original calculation. Keep the tile flags clear.
+            bits.y = 0x10000u | (pack2x16float(vec2<f32>(cloud_light[square], 0.0)) & 0xffffu);
+        }
+    }
     bits.y |= atomicLoad(&about_tile);
     textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
     if COUNTS_READS {
