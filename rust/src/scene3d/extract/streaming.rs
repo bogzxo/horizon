@@ -1,6 +1,7 @@
 //! Apply changes to instance ranges without rebuilding the list of instances.
 use super::*;
 use crate::render3d::shadow::{SUN_SPACING, SunGround};
+use crate::render3d::material::{Crown, CrownTable};
 use crate::render3d::{nanite::NaniteMesh, water::Water};
 use crate::scene3d::streaming::Change;
 use crate::scene3d::streaming::ground::{ActiveGround, Tile};
@@ -160,7 +161,41 @@ impl Loaded {
     }
 }
 
+// The same tree can be a mesh on its own or one of several in a group.
+// Work in each mesh's coordinate system. Placement rotation, scale and
+// translation are applied later, exactly as they are to the leaf normals.
+fn crown_table(config: &Streaming3D, models: &[(GpuInstance, u64)]) -> Option<Arc<CrownTable>> {
+    let mut profiles = BTreeMap::new();
+    for group in config.source.plant_groups() {
+        let mut trees = Vec::with_capacity(group.members.len());
+        for member in &group.members {
+            let shape = &member.crown;
+            let centre = if shape.pointed { 0.56 } else { 0.68 };
+            let tree = Crown {
+                centre: Vec3::Y * (shape.height * centre),
+                radius: shape.radius,
+                depth: shape.height * (1.0 - centre),
+                color: shape.color,
+            };
+            if let Some((model, _)) = models.get(member.template) {
+                profiles.entry(model.mesh).or_insert_with(|| vec![tree]);
+            }
+            trees.push(Crown {
+                centre: Vec3::from(member.offset) + tree.centre * member.scale,
+                radius: tree.radius * member.scale,
+                depth: tree.depth * member.scale,
+                ..tree
+            });
+        }
+        if let Some((model, _)) = models.get(group.template) {
+            profiles.insert(model.mesh, trees);
+        }
+    }
+    (!profiles.is_empty()).then(|| Arc::new(CrownTable::new(profiles)))
+}
+
 pub(super) struct Resident {
+    pub(super) crowns: Option<Arc<CrownTable>>,
     pub(super) sun_ground: Option<Arc<SunGround>>,
     active: ActiveGround,
     grass: BTreeMap<Node, Arc<Tile>>,
@@ -218,6 +253,7 @@ impl Resident {
         });
         Self {
             sun_ground: None,
+            crowns: None,
             active: config.active.clone(),
             grass: BTreeMap::new(),
             earths: BTreeMap::new(),
@@ -581,6 +617,7 @@ impl Extractor3D {
                         (self.instances[i], triangles)
                     })
                     .collect();
+                r.crowns = crown_table(config, &models);
                 r.loader = Some(Loader::start(config.source.clone(), move |cell| prepare(cell, &models)));
                 r.ground_runs = templates
                     .iter()
