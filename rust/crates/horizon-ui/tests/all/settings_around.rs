@@ -127,6 +127,20 @@ fn one_scope_alone_is_no_choice() {
 }
 
 #[test]
+fn a_long_scope_name_shows_its_full_name_in_a_tooltip() {
+    let long = "For windows_dark_project_with_a_long_name";
+    let mut page = page();
+    page.set_scopes(vec!["All Projects".to_owned(), long.to_owned()], 0);
+    let mut shown = Shown::new(page);
+    let at = shown.press_along(28.0, &SettingsEvent::Scope(1)).expect("the project scope");
+    shown.give(InputEvent::moved(at), Modifiers::default());
+    assert_eq!(shown.page.tooltip(), Some(long));
+    let other = shown.press_along(28.0, &SettingsEvent::Scope(0)).expect("the first scope");
+    shown.give(InputEvent::moved(other), Modifiers::default());
+    assert_eq!(shown.page.tooltip(), None);
+}
+
+#[test]
 fn a_button_of_the_foot_comes_after_the_last_row() {
     let mut page = page();
     let buttons = [
