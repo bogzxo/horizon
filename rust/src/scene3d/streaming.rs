@@ -66,6 +66,10 @@ pub struct Cell {
 pub trait CellSource: Send + Sync {
     fn roots(&self) -> Vec<Node>;
     fn count(&self) -> u64;
+    /// Whether to prepare water pipelines before the first cells arrive. This must not load a cell.
+    fn has_water(&self) -> bool {
+        false
+    }
     fn bushes(&self) -> u64 {
         0
     }

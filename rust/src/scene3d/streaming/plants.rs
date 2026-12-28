@@ -397,6 +397,9 @@ impl CellSource for Terrain {
     fn count(&self) -> u64 {
         self.biome.trees
     }
+    fn has_water(&self) -> bool {
+        drainage::has_basins(self.biome.side)
+    }
     fn bushes(&self) -> u64 {
         self.biome.bushes
     }

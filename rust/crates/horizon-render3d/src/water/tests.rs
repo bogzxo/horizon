@@ -18,6 +18,22 @@ fn lake(size: Vec3, waves: Option<WaveTable>) -> Water {
 }
 
 #[test]
+fn a_river_can_arrive_after_its_lake_without_another_pipeline() {
+    let mut world = RenderWorld3D::default();
+    assert_eq!(Needs::at_load(&world, false), None);
+    world.streams_water = true;
+    let expected = Needs { rivers: true, plants: crate::trial::PLANT_SHADOWS.on() };
+    assert_eq!(Needs::at_load(&world, false), Some(expected));
+    world.waters.push(Water::default());
+    assert_eq!(Needs::of(&world, false), expected);
+    assert_eq!(Needs::of(&world, true), expected);
+    world.clear();
+    assert_eq!(Needs::at_load(&world, false), None);
+    world.waters.push(Water::default());
+    assert_eq!(Needs::at_load(&world, false), Some(Needs { rivers: false, plants: false }));
+}
+
+#[test]
 fn rings_fit_together_and_cover_the_water() {
     for (size, eye) in [
         (Vec3::new(400.0, 9.0, 300.0), Vec3::new(13.37, 1.7, -4.2)),

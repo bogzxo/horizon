@@ -2929,7 +2929,8 @@ impl GameEngine {
         mobile.attach_to_engine(&mut self);
         self.resources.insert(wake);
         self.resources.insert(secondary_queue.clone());
-        let frame_log = crate::frame_log::FrameLog::new(self.capture_options().frame_log.clone());
+        let capture = self.capture_options();
+        let frame_log = crate::frame_log::FrameLog::new(capture.frame_log.clone(), capture.time_steps);
         if let Some(hook) = frame_log.hook() {
             self.diagnostics.frames.add_hook(hook);
         }
@@ -3484,7 +3485,7 @@ impl<S: Scene> Host<S> {
             happened.water = [water.visible, water.omitted, water.wave_layers, water.unsimulated, water.ring_limit];
             happened.probe_faces = stats.light_probe_faces;
             happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
-            self.frame_log.note_passes(&stats.gpu_ms);
+            self.frame_log.note_passes(&stats.gpu_ms, &stats.gpu_parts);
             if let Some(left_out) = &stats.left_out {
                 self.frame_log.note_culling(left_out, stats.culling_ms());
             }

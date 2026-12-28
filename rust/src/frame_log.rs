@@ -41,13 +41,16 @@ pub(crate) struct Happened {
 /// Rows that are made room for, so that the table seldom has to move while the game runs. Ten minutes at 165 a second.
 const ROOM: usize = 100_000;
 
+type Timings = Vec<(usize, Vec<(&'static str, f32)>)>;
+
 pub(crate) struct FrameLog {
     path: Option<PathBuf>,
     before: Made,
     compiled: u32,
     watches: bool,
     rows: Arc<Rows>,
-    passes: Vec<(usize, Vec<(&'static str, f32)>)>,
+    passes: Timings,
+    parts: Option<Timings>,
     #[cfg(feature = "nanite")]
     culling: Vec<(usize, Culled3D, f32)>,
 }
@@ -63,8 +66,18 @@ impl FrameHook for Rows {
 }
 
 impl FrameLog {
-    pub(crate) fn new(path: Option<PathBuf>) -> Self {
-        Self { path, before: Made::default(), compiled: 0, watches: false, rows: Arc::default(), passes: vec![], #[cfg(feature = "nanite")] culling: vec![] }
+    pub(crate) fn new(path: Option<PathBuf>, time_steps: bool) -> Self {
+        Self {
+            parts: (time_steps && path.is_some()).then(Vec::new),
+            path,
+            before: Made::default(),
+            compiled: 0,
+            watches: false,
+            rows: Arc::default(),
+            passes: vec![],
+            #[cfg(feature = "nanite")]
+            culling: vec![],
+        }
     }
 
     /// The other half of it, for the profiler, if there is a table to write.
@@ -98,10 +111,14 @@ impl FrameLog {
 
     /// Takes in the GPU time of each pass, for a table of its own.
     #[cfg_attr(not(feature = "nanite"), allow(dead_code))]
-    pub(crate) fn note_passes(&mut self, passes: &[(&'static str, f32)]) {
+    pub(crate) fn note_passes(&mut self, passes: &[(&'static str, f32)], parts: &[(&'static str, f32)]) {
         if self.path.is_some() && !passes.is_empty() {
             let frame = self.rows.0.lock().unwrap_or_else(PoisonError::into_inner).1.len();
             self.passes.push((frame, passes.to_vec()));
+            // These times are already included in the passes. Keep their sum out of the frame total.
+            if let Some(rows) = &mut self.parts {
+                rows.push((frame, parts.to_vec()));
+            }
         }
     }
 
@@ -133,6 +150,13 @@ impl FrameLog {
         let passes = std::mem::take(&mut self.passes);
         if passes.is_empty() {
             return;
+        }
+        if let Some(parts) = self.parts.take().filter(|rows| rows.iter().any(|(_, parts)| !parts.is_empty())) {
+            let file = path.with_extension("parts.csv");
+            match std::fs::write(&file, table_of_passes(&parts)) {
+                Ok(()) => crate::core::log_info!("GPU times within passes written to {}", file.display()),
+                Err(why) => crate::core::log_warning!("Can't write GPU times within passes to {}: {why}", file.display()),
+            }
         }
         let path = path.with_extension("passes.csv");
         match std::fs::write(&path, table_of_passes(&passes)) {
@@ -260,6 +284,17 @@ mod tests {
         let (names, line) = text.trim_end().split_once('\n').unwrap();
         assert_eq!(line, "7,15,1,2,3,4,5,24,10,2,3,4,5,6,9,8,0.250");
         assert_eq!(names.split(',').count(), line.split(',').count());
+    }
+
+    #[test]
+    fn times_within_a_pass_share_its_frame_and_stay_out_of_its_total() {
+        let path = Some(PathBuf::from("frames.csv"));
+        assert!(FrameLog::new(None, true).parts.is_none());
+        assert!(FrameLog::new(path.clone(), false).parts.is_none());
+        let mut log = FrameLog::new(path, true);
+        log.note_passes(&[("lighting", 2.0)], &[("lighting: shadow bits", 0.75), ("lighting: drawing", 1.25)]);
+        assert_eq!(table_of_passes(&log.passes), "frame,lighting\n0,2.000\n");
+        assert_eq!(table_of_passes(&log.parts.unwrap()), "frame,lighting: shadow bits,lighting: drawing\n0,0.750,1.250\n");
     }
 
     #[test]
