@@ -74,7 +74,11 @@ impl Tile {
                     let site = world.sample(p);
                     let exposure = smooth(-65.0, 230.0, site.height);
                     let steep = smooth(0.48, 1.05, site.slope.length() + 0.09 * exposure);
-                    if site.bank < 3.0 || rand(13) >= steep * (0.66 + 0.3 * exposure) {
+                    // Below a gully the largest blocks come to rest on
+                    // the shallower toe of the fan, beyond the cliff.
+                    let toe = smooth(0.07, 0.59, site.scree) * (1.0 - smooth(0.37, 0.84, site.slope.length()));
+                    let blocks = (steep * (0.66 + 0.3 * exposure)).max(0.74 * toe);
+                    if site.bank < 3.0 || rand(13) >= blocks {
                         continue;
                     }
                     let Some((y, slope)) = self.part.surface_at(p) else { continue };

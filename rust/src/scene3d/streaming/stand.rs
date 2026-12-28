@@ -137,6 +137,8 @@ mod tests {
             height: -100.0,
             slope: Vec2::ZERO,
             wetness: 0.46,
+            scree: 0.0,
+            runoff: 0.0,
             water: None,
             bank: 500.0,
             bank_height: 8.0,

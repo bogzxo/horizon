@@ -126,7 +126,7 @@ fn river(land: &Land, basin: &drainage::Basin, path: &[Vec2], seed: u32) -> Wate
     for i in (0..rim.saturating_sub(1)).rev() {
         let p = points[i];
         let ds = p.distance(points[i + 1]);
-        let target = land.height(p) - 1.4;
+        let target = land.watershed(p) - 1.4;
         levels[i] = target.clamp(levels[i + 1] + 0.0008 * ds, levels[i + 1] + 0.18 * ds);
     }
     let mut gone = 0.0;

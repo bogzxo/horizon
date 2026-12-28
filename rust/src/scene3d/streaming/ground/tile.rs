@@ -46,6 +46,8 @@ fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
     // exposures interrupt the transition without changing the height grid.
     let weathered = 0.19 * (stone - 0.5) + 0.16 * (fracture - 0.5) + 0.08 * (exposure - 0.5);
     let face = smooth(0.84, 1.21, grade + weathered);
+    let loose = site.scree * (0.38 + 0.49 * stone);
+    let face = face + (1.0 - face) * loose;
     // Loose stone accumulates below a ledge. Look uphill in world metres,
     // including across tile boundaries, irrespective of the current grid.
     if !(0.17..0.77).contains(&grade) || site.bank < 3.0 || stone < 0.18 {
@@ -85,7 +87,15 @@ fn material(p: Vec2, site: Site, world: &World) -> [u8; 4] {
     // litter. Keep blade density unchanged where moss replaces leaves.
     let moss = smooth(0.46, 0.88, site.wetness) * smooth(0.48, 0.84, noise(p, 6.0, seed ^ 0x2024));
     let leaves = litter * (1.0 - 0.61 * moss);
-    [(255.0 * leaves) as u8, (255.0 * soil) as u8, (255.0 * rock) as u8, (255.0 * density + 0.5) as u8]
+    // A film of earth carried down the cliff records the wet streak in
+    // the existing soil layer. Take its share from rock alone.
+    let silt = rock * 0.14 * site.runoff;
+    [
+        (255.0 * leaves) as u8,
+        (255.0 * (soil + silt)) as u8,
+        (255.0 * (rock - silt)) as u8,
+        (255.0 * density + 0.5) as u8,
+    ]
 }
 
 fn dominant([red, green, blue, _]: &[u8; 4]) -> u8 {
@@ -293,6 +303,8 @@ mod tests {
         site.trees = 0.0;
         site.wetness = 0.18;
         site.understory = 0.0;
+        site.runoff = 0.0;
+        site.scree = 0.0;
         site.bank = 100.0;
         site.slope = Vec2::X * 0.8;
         let [_, _, rock, blades] = material(p, site, &world);
@@ -300,5 +312,11 @@ mod tests {
         site.slope = Vec2::X * 1.56;
         let [_, _, rock, blades] = material(p, site, &world);
         assert_eq!((rock, blades), (255, 0));
+        site.runoff = 1.0;
+        let [_, earth, stone, blades] = material(p, site, &world);
+        assert!(earth > 30 && stone > 210 && blades == 0);
+        site.slope = Vec2::X * 0.15;
+        site.scree = 1.0;
+        assert!(material(p, site, &world)[2] >= 80);
     }
 }
