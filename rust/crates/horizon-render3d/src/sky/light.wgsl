@@ -3,7 +3,7 @@
 struct SkyLight {                     // 192 bytes, uniform
     sun: vec3<f32>, mode: u32,        // lux that arrive at the camera across the sun's direction; SKY_*
     ground: vec3<f32>, altitude: f32, // light that leaves the ground below the horizon; km above it
-    outer: vec3<f32>, pad: u32,       // lux of the sun above the atmosphere
+    outer: vec3<f32>, landscape: u32,       // lux of the sun above the atmosphere
     sh: array<vec4<f32>, 9>,          // see sky_irradiance
 }
 const SKY_NONE = 0u; const SKY_ATMOSPHERE = 1u; const SKY_COLOR = 2u;

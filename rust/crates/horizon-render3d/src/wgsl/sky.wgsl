@@ -131,7 +131,7 @@ fn cloud_light(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>, seen:
     let thin = mix(mix(CLOUD_THIN_BRIGHTNESS.x, CLOUD_THIN_BRIGHTNESS.y, heavy), SHELF_CLOUD_THIN_BRIGHTNESS, front.shelf);
     // The leading edge of the shelf cloud is its darkest part.
     let shade = (1.0 - 0.5 * front.shelf) * (1.0 - 0.35 * front.shelf * exp(-front.behind / 2600.0));
-    let own = plain * mix(thin, dark, thick) * shade * (1.0 + bulges) + from_sun * (1.0 - 0.9 * front.shelf);
+    var own = plain * mix(thin, dark, thick) * shade * (1.0 + bulges) + from_sun * (1.0 - 0.9 * front.shelf);
     // Far away single clouds can't be told apart any more, and the haze has the colour of all of them.
     var opacity = cloud_dense(field, cover);
     if TRIAL_CLOUD_EDGE < 1.0 {
@@ -140,6 +140,27 @@ fn cloud_light(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>, seen:
         let width = mix(1.0, TRIAL_CLOUD_EDGE, weight) * CLOUD_SOFT;
         let middle = cloud_edge(cover) + 0.5 * CLOUD_SOFT;
         opacity = smoothstep(middle - 0.5 * width, middle + 0.5 * width, field);
+    }
+    if sky_light.landscape != 0u {
+        // Follow the same half-density contour as the broad shadow on
+        // the ground. The visible rim is much thinner than that shadow.
+        let fair = (1.0 - front.shelf) * (1.0 - heavy) * (1.0 - smoothstep(0.62, 0.96, cover));
+        let detail = smoothstep(0.0, 0.12, direction.y) * smoothstep(0.0, 0.20, to_sun.y) * fair;
+        let middle = cloud_edge(cover) + 0.5 * CLOUD_SOFT;
+        let half_width = 0.26 * TRIAL_CLOUD_EDGE * CLOUD_SOFT;
+        opacity = mix(opacity, smoothstep(middle - half_width, middle + half_width, field), detail);
+
+        // At an exposed edge the density falls off towards the sun.
+        // Along a dark base there is water both above and sunward.
+        let body = smoothstep(-0.02, 0.17, field - middle);
+        let above_rim = max(towards_sun - middle + 0.025, 0.0);
+        let facing = smoothstep(-0.055, 0.085, field - towards_sun);
+        let rim = (1.0 - body) * (0.18 + 0.82 * facing);
+        let sunward = (0.24 + 0.76 * rim) * exp(-14.0 * above_rim);
+        let bounce = mix(vec3<f32>(0.98), vec3<f32>(0.34, 0.39, 0.48), body);
+        let base = plain * bounce * (1.0 - 0.46 * bulges);
+        let edge = sky_light.sun * view.clouds.gain * sunward * (0.085 + 0.16 * pow(across, 12.0));
+        own = mix(own, base + edge, detail);
     }
     let hides = mix(smoothstep(0.0, 1.0, cover) * 0.9, opacity, near);
     // Thin clouds are bright close to the sun, thick ones let nothing of it through.
@@ -158,7 +179,13 @@ fn under_clouds(behind: vec3<f32>, disc: vec3<f32>, direction: vec3<f32>, to_sun
     // What bulges down is darker on the side that is seen, and what lies behind it a little brighter.
     let nearer = place - normalize(direction.xz + vec2<f32>(1.0e-5, 0.0)) * (seen.wide * 0.05 * view.clouds.per_metre);
     let bulges = clamp((field - cloud_field(nearer, 4.0)) * 2.2, -0.5, 0.5);
-    let light = cloud_light(behind, direction, to_sun, seen, field, cloud_mass(place), cloud_field(place + towards, 4.0), bulges);
+    var sunward = cloud_field(place + towards, 4.0);
+    if sky_light.landscape != 0u && (view.flags & VIEW_FINE_AIR) != 0u {
+        // Include the first 45 m above the base. A thin edge can see the
+        // sun through a gap that the coarser 180 m sample steps across.
+        sunward = mix(sunward, cloud_field(place + towards * 0.25, 5.0), 0.55);
+    }
+    let light = cloud_light(behind, direction, to_sun, seen, field, cloud_mass(place), sunward, bulges);
     return light.rgb + disc * exp(-SUN_DISC_EXTINCTION * light.a);
 }
 
