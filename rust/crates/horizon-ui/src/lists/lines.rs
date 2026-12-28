@@ -1254,24 +1254,25 @@ impl LineList {
 
 impl Widget for LineList {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let view = self.below_titles(bounds);
         // Of a list with very many lines only those in sight are made.
         let seen: Vec<_> = self
             .in_sight(bounds)
-            .map(|(at, place)| (at, place, self.line(at)))
+            .filter_map(|(at, place)| Some((at, place, place.intersection(view)?, self.line(at))))
             .collect();
         let is_tree = seen
             .iter()
             .any(|(.., line)| line.opens.is_some() || line.depth > 0);
         let role = if is_tree { Role::Tree } else { Role::ListBox };
-        let lines = seen.iter().map(|(at, place, line)| {
-            let (at, place) = (*at, *place);
+        let lines = seen.iter().map(|(at, place, shown, line)| {
+            let (at, place, shown) = (*at, *place, *shown);
             let tools = self.tools(place, at).zip(&line.tools);
-            let tools = tools.map(|(place, tool)| {
-                let mut node = AccessNode::new(Role::Button, &*tool.tip, place);
+            let tools = tools.filter_map(|(place, tool)| {
+                let mut node = AccessNode::new(Role::Button, &*tool.tip, place.intersection(view)?);
                 node.is_checked = tool.is_on.then_some(true);
-                node
+                Some(node)
             });
-            line.access_node(place, is_tree, &self.columns)
+            line.access_node(shown, is_tree, &self.columns)
                 .selected(if self.is_several {
                     line.is_selected
                 } else {
