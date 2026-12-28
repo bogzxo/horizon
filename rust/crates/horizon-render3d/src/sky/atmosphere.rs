@@ -64,7 +64,8 @@ struct SkyInputs {
     // Include this in the cache key. A trial change updates the sky and its
     // reflections together, while the transmittance tables remain valid.
     landscape: u32,
-    pad: [u32; 3],
+    daylight: u32,
+    pad: [u32; 2],
 }
 
 impl SkyInputs {
@@ -83,7 +84,8 @@ impl SkyInputs {
             // As coarse as the shares, so that a sky that hardly changes keeps its tables.
             closed: (closed * 512.0).round() / 512.0,
             landscape: 0,
-            pad: [0; 3],
+            daylight: 0,
+            pad: [0; 2],
         }
     }
 }
@@ -452,10 +454,10 @@ impl Atmosphere {
         let Some(view) = &tables.views[ctx.view_index] else { return };
         let mut inputs = SkyInputs::new(&environment, &shares, ctx.closed(), ctx.view.camera.position.y);
         let settings = &ctx.view.settings;
-        inputs.landscape = u32::from(
-            settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
-                && environment.flags & SUN_IS_MOON == 0 && crate::trial::CLOUD_LIGHT.on(),
-        );
+        let day = settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
+            && environment.flags & SUN_IS_MOON == 0;
+        inputs.landscape = u32::from(day && crate::trial::CLOUD_LIGHT.on());
+        inputs.daylight = u32::from(day);
         // The faces of a cube take the sky as the last view had it, or both would make it anew in every frame.
         if let Held::Atmosphere(held) = self.held
             && ctx.targets.capture
