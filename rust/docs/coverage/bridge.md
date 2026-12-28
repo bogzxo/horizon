@@ -28,8 +28,9 @@ Not ported on purpose: the debugger messages (`IBridgeDebugger.cs`, `get_scene_t
 | `src/session.rs` | `MemoryLink` (portable duplex, `set_waker`), `Bridge2DSession`, `SimulatedHost`, `native::LocalBridgeServer` (feature `native-transport`, loopback only). |
 | `src/transport.rs`, `src/windows_pipe.rs` | Endpoints, `BridgeConnection`, sockets, loopback TCP. The Windows pipe (tokio, safe, one shared reactor thread while any pipe is open) is isolated in its own file. |
 | `src/pump.rs`, `src/client.rs` | `spawn_pump`, `PumpHandle`, `spawn_io_pump`, `BridgeClient`, `ConnectOptions`. Opt-in, no I/O until called. |
+| `src/editor.rs` | `GameDoor` (feature `editor`), the end of an editor that starts games: a pipe of the system for the same user, and a word for each start that the game says with `hello`. |
 | `src/shared_ring.rs`, `src/frame_ring.rs` | File-backed ring with the C# header layout, and the in-process ring for the `"cpu"` transport. |
-| `tests/protocol.rs`, `stream.rs`, `reconnect.rs`, `pump.rs`, `waker.rs`, `game_agent.rs`, `shared_ring.rs`, `csharp_layout.rs`, `windows_pipe.rs` | Test sources, see below. Also unit tests inside `src/shared_ring.rs` and `src/lib.rs`. |
+| `tests/protocol.rs`, `stream.rs`, `reconnect.rs`, `pump.rs`, `waker.rs`, `game_agent.rs`, `shared_ring.rs`, `csharp_layout.rs`, `windows_pipe.rs`, `game_door.rs` | Test sources, see below. Also unit tests inside `src/shared_ring.rs` and `src/lib.rs`. |
 
 ## What was missing and is now closed
 

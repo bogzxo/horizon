@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::render::{Film, Until};
-use super::{GameEngine, Presenter, RunError};
+use super::{GameEngine, Presenter, RunError, gpu_probe};
 use crate::Scene;
 use crate::capture::{Capture, CaptureError, Sink};
 
@@ -280,6 +280,8 @@ impl GameEngine {
                 film.engine.tick_still();
                 film.settle(Until::Whole)?;
                 film.smooth(&mut vec![])?;
+                // The 3D renderer times its own steps. Without one a frame is timed from its first command to its last.
+                film.presenter.probe = Some(gpu_probe::Probe::of_trial(&film.presenter.gpu));
                 let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
                 let mut steps = std::collections::BTreeMap::<String, f32>::new();
                 for _ in 0..frames {
@@ -292,14 +294,18 @@ impl GameEngine {
                     if let Some(why) = film.presenter.device_lost() {
                         return Err(RunError::DeviceLost(why));
                     }
+                    let whole = film.presenter.probe.as_mut().and_then(|probe| probe.frame_ms(&film.presenter.gpu));
                     #[cfg(feature = "nanite")]
                     if let Some(stats) = film.engine.resources.get::<crate::render3d::Stats3D>().filter(|stats| !stats.gpu_ms.is_empty()) {
                         gpu.push(stats.gpu_ms.iter().map(|(_, ms)| ms).sum());
                         for (name, ms) in &stats.gpu_ms {
                             *steps.entry((*name).to_owned()).or_default() += ms;
                         }
+                        continue;
                     }
+                    gpu.extend(whole.map(|ms| ms as f32));
                 }
+                film.presenter.probe = None;
                 let measured = gpu.len().max(1) as f32;
                 let mut steps: Vec<_> = steps.into_iter().map(|(name, ms)| (name, ms / measured)).collect();
                 steps.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -311,7 +317,8 @@ impl GameEngine {
                 });
                 #[cfg(not(feature = "nanite"))]
                 let counts: Option<Vec<_>> = None;
-                let draw_calls = film.engine.diagnostics.snapshot().counters.map_or(0, |counters| counters.draw_calls as u32);
+                let drawn = &film.presenter.stats;
+                let draw_calls = (drawn.world_draws.draw_calls + drawn.ui_draws.draw_calls) as u32;
                 Ok(UnseenTimes { gpu: spread(gpu), cpu: spread(cpu).unwrap_or_default(), steps, counts: counts.unwrap_or_default(), draw_calls })
             },
         );

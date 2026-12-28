@@ -8,7 +8,7 @@
 //!
 //! - **Runtime**: [`runtime`] (the tree, focus, capture), [`widget`] (the widget contract), [`navigation`] (keyboard
 //!   and gamepad focus), [`compositor`] (modules and windows over a `Ui`), [`layout_script`] (`.hor` layout files).
-//! - **Controls**: [`controls`], [`choices`] and [`lists`] (lists, tables, tabs, dropdowns), [`menus`], [`dialogs`],
+//! - **Controls**: [`controls`], [`choices`] and [`lists`] (lists, tables, tabs, dropdowns), [`chat`], [`menus`], [`dialogs`],
 //!   [`pickers`], [`forms`], [`settings`], [`display`], [`log_view`], [`time_graph`], [`motion`], [`notices`] and [`code_preview`].
 //! - **Containers**: [`panels`] (panels, windows, tab panels, scrolling), [`containers`], [`dock_widget`].
 //! - **Editors**: [`editor`] and its services ([`editor_services`], [`snippets`], [`multibuffer`], [`rich_text`]),
@@ -19,6 +19,8 @@
 //! - **Look**: [`theme`], [`look`] (sizes, icons and the drawing of the controls), [`skin`], [`draw_list`], [`design`] (the interactive design tools) and [`diagnostics`].
 
 pub mod accessibility;
+#[cfg(feature = "tool-controls")]
+pub mod chat;
 pub mod choices;
 pub mod code_preview;
 pub mod commands;

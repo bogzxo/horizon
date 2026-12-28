@@ -80,6 +80,7 @@ impl GameEngine {
             external_memory_kind: None,
             hdr: Some(false),
             debugger: None,
+            word: None,
         }
     }
     pub(crate) fn connect_environment_bridge(&mut self) {

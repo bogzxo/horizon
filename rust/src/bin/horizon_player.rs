@@ -1432,7 +1432,11 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         engine.install_audio(AudioConfig::auto());
     }
     let link = match &options.bridge {
-        Some(endpoint) => Some(bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?),
+        Some(endpoint) => {
+            // All ends of its pipe may be taken for a moment.
+            let options = bridge::ConnectOptions { timeout: Duration::from_secs(2), ..bridge::ConnectOptions::default() };
+            Some(bridge::spawn_io_pump(bridge::connect_with_retry(endpoint, options)?)?)
+        }
         #[cfg(feature = "scripting")]
         None => own_debugger.or(saved_files),
         #[cfg(not(feature = "scripting"))]
@@ -1457,6 +1461,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             external_memory_kind: None,
             hdr: None,
             debugger: Some("hidl".into()),
+            word: bridge::editor_word(),
         }));
         if let Err(e) = hello {
             eprintln!("horizon-player: the editor left while the game loaded: {e}");

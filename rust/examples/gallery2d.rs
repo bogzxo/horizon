@@ -88,6 +88,9 @@ mod terminals;
 #[path = "gallery2d/town.rs"]
 mod town;
 #[cfg(feature = "tool-controls")]
+#[path = "gallery2d/chat_views.rs"]
+mod chat_views;
+#[cfg(feature = "tool-controls")]
 #[path = "gallery2d/tool_run.rs"]
 mod tool_run;
 #[cfg(feature = "tool-controls")]
@@ -559,11 +562,13 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         #[cfg(feature = "tool-controls")]
         SceneKind::ToolViews => Box::new(tool_views::ToolViews::new()),
         #[cfg(feature = "tool-controls")]
+        SceneKind::ChatViews => Box::new(chat_views::ChatViews::new()),
+        #[cfg(feature = "tool-controls")]
         SceneKind::ToolTexts => Box::new(tool_texts::ToolTexts::new()),
         #[cfg(feature = "tool-controls")]
         SceneKind::ToolRun => Box::new(tool_run::ToolRun::new()),
         #[cfg(not(feature = "tool-controls"))]
-        SceneKind::ToolViews | SceneKind::ToolTexts | SceneKind::ToolRun => Box::new(unsupported::UnsupportedScene::new(
+        SceneKind::ToolViews | SceneKind::ChatViews | SceneKind::ToolTexts | SceneKind::ToolRun => Box::new(unsupported::UnsupportedScene::new(
             test.name,
             "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
         )),

@@ -203,6 +203,7 @@ impl CommandPalette {
                 parts::sign(canvas, place, sign, icon::USUAL, ink);
             }
             Some(LineSign::File(kind)) => kind.paint(canvas, place, icon::USUAL, kind.color(theme)),
+            Some(LineSign::Dot(tone, is_filled)) => parts::point(canvas, place.center(), theme.ink_of(tone), is_filled),
             None => {}
         }
     }

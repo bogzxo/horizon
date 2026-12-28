@@ -1314,7 +1314,7 @@ impl Presenter {
             && self
                 .probe
                 .as_ref()
-                .is_some_and(|p| !p.diagnostics_enabled())
+                .is_some_and(|p| !p.stays())
         {
             self.probe = None;
         }

@@ -44,6 +44,8 @@ pub struct Code {
     project: Arc<dyn Project>,
     files: Arc<Files>,
     offered: Mutex<Offered>,
+    /// Why files weren't checked, each reason as it was said once.
+    reasons: Mutex<HashSet<String>>,
 }
 
 /// Repairs as they were listed, so that one can be chosen by its number.
@@ -322,7 +324,7 @@ fn count_of(count: usize, one: &str) -> String {
 impl Code {
     #[must_use]
     pub fn new(project: Arc<dyn Project>, files: Arc<Files>) -> Self {
-        Self { project, files, offered: Mutex::default() }
+        Self { project, files, offered: Mutex::default(), reasons: Mutex::default() }
     }
 
     /// Runs one of the tools for code. None for a tool that isn't one.
@@ -521,7 +523,9 @@ impl Code {
             lines.note("The language server isn't done with it, so ask for problems in a moment.");
         }
         if let Some(why) = unknown {
-            lines.note(&format!("Not checked. {why}"));
+            // It is the same for every file of that kind, so one time is enough.
+            let is_new = self.reasons.lock().unwrap_or_else(PoisonError::into_inner).insert(why.clone());
+            lines.note(&if is_new { format!("Not checked. {why} If the project is built, build finds its errors all the same.") } else { "Not checked.".to_owned() });
         }
         lines.finish("Ask for problems.")
     }
@@ -530,6 +534,10 @@ impl Code {
         if !changed.not_saved.is_empty() {
             let names: Vec<String> = changed.not_saved.iter().map(|path| self.show(path)).collect();
             said.push_str(&format!("\nThe person has unsaved text in {}, so the change is in the editor and not on the disk yet.", names.join(", ")));
+        }
+        if !changed.formatted.is_empty() {
+            let names: Vec<String> = changed.formatted.iter().map(|path| self.show(path)).collect();
+            said.push_str(&format!("\n{} was formatted as on every save, so read it again before you change it further.", names.join(", ")));
         }
     }
 
@@ -834,6 +842,7 @@ impl Code {
                 full.push(format!("{shown} ({count} lines)"));
                 continue;
             }
+            self.project.has_seen(path);
             said.push_str(&format!("== {shown}, {count} {}\n{text}\n\n", if count == 1 { "line" } else { "lines" }));
         }
         let some = |names: &[String]| {
@@ -874,6 +883,7 @@ impl Code {
             }
             return Ok(Answer::text(shown).with_image(mime, &bytes));
         }
+        self.project.has_seen(path);
         let text = self.project.text(path)?;
         Ok(Answer::text(numbered(&text, from, lines, MOST_TEXT - 200)))
     }
@@ -913,6 +923,9 @@ impl Code {
         }
         let is_there = path.exists();
         let shown = self.show(&path);
+        if let Some(changed) = is_there.then(|| self.project.meanwhile(&path)).flatten() {
+            return Err(format!("{changed}\nNothing was changed. Send it again if it still fits, and leave the work of the others as it is."));
+        }
         let old = if is_there { Some(self.project.text(&path)?) } else { None };
         if asked.delete {
             let Some(before) = old else { return Err(format!("{shown} isn't there.")) };

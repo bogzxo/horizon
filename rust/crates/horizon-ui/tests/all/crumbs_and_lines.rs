@@ -5,7 +5,7 @@ use std::rc::Rc;
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
-use horizon_input::{InputEvent, InputState, Key, MouseButton};
+use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton};
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::Breadcrumbs;
 use horizon_ui::lists::{LineGraph, LineList, LinePart, LineSign, LineTool, LineValue, ListLine};
@@ -526,4 +526,97 @@ fn a_line_can_have_the_sign_of_a_file_and_a_graph_before_it() {
         LineSign::Icon(Icon::FILE, Ink::Tone(Tone::Neutral)),
         Some(3)
     ));
+}
+
+/// Two chats, the first one with a line that stands for the two below it.
+fn chats() -> Vec<ListLine> {
+    let two_rows = |name: &str, depth: usize| ListLine {
+        name: name.to_owned(),
+        second: Some("reads Gate.hor".to_owned()),
+        says: vec![("4 min".to_owned(), Tone::Neutral)],
+        sign: Some(LineSign::Dot(Tone::Info, true)),
+        depth,
+        is_inner: depth > 0,
+        ..ListLine::default()
+    };
+    let summary = ListLine {
+        name: "2 agents".to_owned(),
+        note: "1 needs you".to_owned(),
+        note_tone: Tone::Warning,
+        opens: Some(true),
+        is_summary: true,
+        depth: 1,
+        ..ListLine::default()
+    };
+    vec![
+        two_rows("The gate", 0),
+        summary,
+        two_rows("Its sound", 2),
+        two_rows("Its light", 2),
+        two_rows("The bridge", 0),
+    ]
+}
+
+fn chat_list() -> LineList {
+    let mut list = LineList::new("No chat yet")
+        .with_wide_grounds()
+        .with_step(12.0);
+    list.set_lines(chats());
+    list
+}
+
+#[test]
+fn lines_with_a_second_row_are_higher_and_found_where_they_are() {
+    let list = chat_list();
+    let bounds = Rect::new(0.0, 0.0, 300.0, 400.0);
+    let places: Vec<Rect> = list.in_sight(bounds).map(|(_, place)| place).collect();
+    assert_eq!(places.len(), 5);
+    assert!(places[0].height > places[1].height * 1.5, "{places:?}");
+    for (at, pair) in places.windows(2).enumerate() {
+        assert_eq!(pair[0].bottom(), pair[1].y, "after line {at}");
+    }
+    for (at, place) in places.iter().enumerate() {
+        assert_eq!(list.at(bounds, place.center()), Some(at));
+    }
+    // One pixel of the first line is still in sight, and then none.
+    let mut list = chat_list();
+    let low = Rect::new(0.0, 0.0, 300.0, 60.0);
+    let first = |list: &LineList| list.in_sight(low).next().map(|(at, _)| at);
+    list.autoscroll_at(low, Vec2::new(10.0, 10.0), Vec2::new(0.0, places[0].height - 1.0));
+    assert_eq!(first(&list), Some(0));
+    list.autoscroll_at(low, Vec2::new(10.0, 10.0), Vec2::new(0.0, 1.0));
+    assert_eq!(first(&list), Some(1));
+}
+
+#[test]
+fn a_line_that_stands_for_others_opens_wherever_it_is_pressed() {
+    let mut shown = Shown::new(chat_list(), 300.0, 400.0);
+    let bounds = Rect::new(0.0, 0.0, 300.0, 400.0);
+    let middle = |shown: &Shown, at: usize| {
+        let list: &LineList = shown.ui.get(shown.id).unwrap();
+        list.place(bounds, at).center()
+    };
+    let [first, summary, sound] = [0, 1, 2].map(|at| middle(&shown, at));
+    assert_eq!(shown.press(first), [Action::Selected(0)]);
+    assert_eq!(shown.press(summary), [Action::Command(1)]);
+    let chosen = |shown: &Shown| shown.ui.get::<LineList>(shown.id).unwrap().chosen();
+    assert_eq!(chosen(&shown), Some(0), "what is read stays chosen");
+    // From an agent the left arrow goes to the line that folds it.
+    assert_eq!(shown.press(sound), [Action::Selected(2)]);
+    shown.ui.set_focus(Some(shown.id));
+    shown.key(Key::Left);
+    assert_eq!(shown.key(Key::Left), [Action::Command(1)]);
+}
+
+#[test]
+fn a_second_row_that_is_cut_is_in_the_tooltip() {
+    let mut list = chat_list();
+    let bounds = Rect::new(0.0, 0.0, 300.0, 400.0);
+    let first = list.place(bounds, 0).center();
+    assert_eq!(list.tooltip_at(bounds, first), None);
+    let mut lines = chats();
+    let long = "changes the script of the gate and of the bridge behind it, step 3 of 14";
+    lines[0].second = Some(long.to_owned());
+    list.set_lines(lines);
+    assert_eq!(list.tooltip_at(bounds, first), Some(format!("The gate\n{long}")));
 }

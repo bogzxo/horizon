@@ -147,6 +147,19 @@ impl Breadcrumbs {
         (&self.says, self.tone)
     }
 
+    /// Whether the arrow keys have no word left to go to on this side, so that a bar of several parts goes on in the next.
+    #[must_use]
+    pub fn is_at_end(&self, forward: bool) -> bool {
+        let last = self.parts.len().saturating_sub(1);
+        let at = self.at.unwrap_or(last);
+        if forward { at >= last } else { at == 0 }
+    }
+
+    /// The arrow keys begin at this side of the way.
+    pub fn go_to_end(&mut self, last: bool) {
+        self.at = if last { self.parts.len().checked_sub(1) } else { (!self.parts.is_empty()).then_some(0) };
+    }
+
     fn px(&self) -> f32 {
         text::NAME
             * if self.text_scale > 0.0 {

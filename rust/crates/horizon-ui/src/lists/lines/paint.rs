@@ -25,6 +25,8 @@ const BEFORE: f32 = 0.35;
 const MORE: &str = "\u{2026}";
 /// How much of its color lies behind a label.
 const LABEL: f32 = 0.2;
+/// How much of the ink lies on a line under the pointer that has a ground of its own already.
+const OVER: f32 = 0.045;
 
 /// The byte a line of code is shown from so that its marked part is in `room`, `at` the place of a byte: the beginning when it
 /// fits, else a word a little before that part, or earlier where the rest of the line is short, so that no room is left over.
@@ -175,7 +177,13 @@ impl LineList {
         }
         let is_over = drawn.over == Some(at);
         let is_chosen = line.is_selected || (self.chosen == Some(at) && !self.is_several);
-        parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
+        if self.is_wide {
+            Self::paint_wide_ground(canvas, drawn, place, line.is_inner, [is_chosen, is_over]);
+        } else {
+            parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
+        }
+        // Where the whole width says it, the words keep their colors.
+        let is_chosen = is_chosen && !self.is_wide;
         let strength = line.strength.strength();
         let faded = |ink: Color| ink.with_alpha(ink.a * strength);
         let ink = match (line.tone, is_chosen, line.is_quiet) {
@@ -188,29 +196,24 @@ impl LineList {
         if self.is_several && drawn.has_keyboard && self.chosen == Some(at) && !is_chosen {
             parts::ring(canvas, t, place, t.radius(corner::FIELD));
         }
-        let mut x = line.from(place);
+        let row = line.first_row(place);
+        let mut x = self.from(line, place);
         if let Some(number) = line.number {
             let end = x - space::GAP;
-            let room = Rect::new(place.x, place.y, end - place.x, place.height);
+            let room = Rect::new(place.x, row.y, end - place.x, row.height);
             let said = number.now.to_string();
             parts::word_at_end(canvas, font, room, &said, text::SIDE, t.quiet());
         }
-        let before = Rect::new(x, place.y, icon::ARROW, place.height);
+        let before = Rect::new(x, row.y, icon::ARROW, row.height);
         if let Some(is_open) = line.opens {
             parts::fold(canvas, t, before, is_open);
         } else if let Some((tone, is_filled)) = line.point {
-            let (ink, middle) = (t.ink_of(tone), before.center());
-            if is_filled {
-                canvas.circle(middle, control::POINT, ink);
-            } else {
-                let ring = Rect::from_center_size(middle, Vec2::splat(control::POINT * 2.0));
-                canvas.stroke_rect(ring, control::POINT, line::CARET, ink);
-            }
+            parts::point(canvas, before.center(), t.ink_of(tone), is_filled);
         }
         if line.has_room() {
             x += icon::ARROW + space::NEAR;
         }
-        let area = Rect::new(x, place.y, icon::USUAL, place.height);
+        let area = Rect::new(x, row.y, icon::USUAL, row.height);
         match line.sign {
             Some(LineSign::Icon(sign, by)) => {
                 let ink = if by == Ink::Code(SyntaxKind::Name) {
@@ -224,6 +227,10 @@ impl LineList {
             }
             Some(LineSign::File(kind)) => {
                 kind.paint(canvas, area, icon::USUAL, faded(kind.color(t)));
+            }
+            Some(LineSign::Dot(tone, is_filled)) => {
+                let middle = Vec2::new(area.x + control::POINT, area.center().y);
+                parts::point(canvas, middle, t.ink_of(tone), is_filled);
             }
             None => {}
         }
@@ -253,6 +260,24 @@ impl LineList {
             }
             let end = parts::word(canvas, line.font(font), room, &line.name, text::NAME, ink);
             self.paint_note(canvas, drawn, line, room, end);
+        }
+        if let Some(second) = &line.second {
+            let ink = if is_chosen { ink } else { t.quiet() };
+            parts::word(canvas, font, self.second_row(line, place), second, text::SIDE, ink);
+        }
+    }
+
+    /// The ground of a line that goes from edge to edge, for one that is chosen or under the pointer.
+    fn paint_wide_ground(canvas: &mut Canvas, drawn: &Drawn<'_>, place: Rect, is_inner: bool, [is_chosen, is_over]: [bool; 2]) {
+        let t = drawn.t;
+        let ground = Rect::new(drawn.bounds.x, place.y, drawn.bounds.width, place.height);
+        if is_over || is_inner {
+            canvas.fill_rect(ground, t.card());
+        }
+        if is_chosen {
+            canvas.fill_rect(ground, t.chosen());
+        } else if is_over && is_inner {
+            canvas.fill_rect(ground, t.ink().with_alpha(OVER));
         }
     }
 
@@ -323,8 +348,10 @@ impl LineList {
             .map(|(said, _)| font.measure(said, text::SIDE).x + space::TIGHT)
             .sum();
         // A name is worth more than what is said of it. Of a line of code there is mostly enough to see either way.
+        // With a second row there is always something to read, so there the name gives way.
         let has_room = line.is_code
             || line.says_first
+            || line.second.is_some()
             || line.font(font).measure(&line.name, text::NAME).x + space::GAP + wide <= room.width;
         for (said, tone) in line.says.iter().rev().filter(|_| has_room) {
             let ink = if is_chosen && *tone == Tone::Neutral {
@@ -336,6 +363,9 @@ impl LineList {
             let area = parts::level(*room, (font, text::SIDE), self.name_font(drawn, line));
             let from = parts::word_at_end(canvas, font, area, said, text::SIDE, ink);
             room.width = (from - space::TIGHT - room.x).max(0.0);
+        }
+        if line.second.is_some() && !line.says.is_empty() {
+            room.width = (room.width - space::TIGHT).max(0.0);
         }
     }
 
@@ -349,17 +379,10 @@ impl LineList {
         if !line.note.is_empty() && x + icon::USUAL < room.right() {
             let place = Rect::new(x, room.y, room.right() - space::TIGHT - x, room.height);
             let font = drawn.font;
-            parts::word(
-                canvas,
-                font,
-                parts::level(place, (font, text::SIDE), self.name_font(drawn, line)),
-                &line.note,
-                text::SIDE,
-                drawn
-                    .t
-                    .quiet()
-                    .with_alpha(drawn.t.quiet().a * line.strength.strength()),
-            );
+            let place = parts::level(place, (font, text::SIDE), self.name_font(drawn, line));
+            let ink = drawn.t.ink_of(line.note_tone);
+            let ink = ink.with_alpha(ink.a * line.strength.strength());
+            parts::word(canvas, font, place, &line.note, text::SIDE, ink);
         }
     }
 
