@@ -159,9 +159,9 @@ pub enum HotKeyParseError {
     #[error("no key")]
     Empty,
     /// A part before the last that is not Ctrl, Alt, Shift or Win.
-    #[error("{0:?} is not a modifier")]
+    #[error("{0:?} isn't a modifier")]
     NotAModifier(String),
-    #[error("{0:?} is not a key")]
+    #[error("{0:?} isn't a key")]
     UnknownKey(String),
 }
 
@@ -389,7 +389,7 @@ impl HotKeys {
     pub fn register_key(&self, key: HotKey) -> Result<HotKeyId, PlatformError> {
         let backend = PlatformHotKeys::current().ok_or(PlatformError::Unsupported {
             feature: "hot key",
-            reason: "no hot key backend is registered for this platform",
+            reason: "no hot key backend on this platform",
         })?;
         let id = loop {
             let next = self.last.fetch_add(1, Ordering::Relaxed).wrapping_add(1);

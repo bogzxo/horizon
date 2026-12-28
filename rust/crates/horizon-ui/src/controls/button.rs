@@ -183,7 +183,7 @@ impl Button {
             return Ok(());
         }
         let icon = Icon::named(name.split('~').next().unwrap_or(name));
-        self.icon = Some(icon.ok_or_else(|| format!("'{name}' is not an icon"))?);
+        self.icon = Some(icon.ok_or_else(|| format!("icon '{name}' not found"))?);
         Ok(())
     }
 
@@ -353,7 +353,7 @@ impl Button {
     /// unknown name leaves the button as it was and says so.
     pub fn set_align(&mut self, name: &str) -> Result<(), String> {
         self.align = parse_origin(name).ok_or_else(|| {
-            format!("align must be an origin name like center, left, top_left (got '{name}')")
+            format!("align must be an origin name such as center, left or top_left (got '{name}')")
         })?;
         Ok(())
     }
@@ -382,7 +382,7 @@ impl Button {
     pub fn set_tone_name(&mut self, name: &str) -> Result<(), String> {
         let known = "neutral, accent, success, warning, danger, info";
         self.tone = parse_tone(name)
-            .ok_or_else(|| format!("tone has to be one of: {known} (got '{name}')"))?;
+            .ok_or_else(|| format!("tone must be one of: {known} (got '{name}')"))?;
         Ok(())
     }
 
@@ -448,7 +448,7 @@ impl Button {
     pub fn set_indicator_name(&mut self, names: &str) -> Result<(), String> {
         let known = "none, left, right, top, bottom, horizontal, vertical, all";
         self.indicator = ResizeEdges::from_names(names)
-            .ok_or_else(|| format!("indicator has to be one of: {known} (got '{names}')"))?;
+            .ok_or_else(|| format!("indicator must be one of: {known} (got '{names}')"))?;
         Ok(())
     }
 

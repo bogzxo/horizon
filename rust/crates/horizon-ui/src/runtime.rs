@@ -5065,11 +5065,11 @@ impl Ui {
             return Ok(false);
         }
         if !self.is_alive(id) {
-            return Err("the widget is gone".to_owned());
+            return Err("the widget no longer exists".to_owned());
         }
         if name == "shown" {
             let VisualValue::Bool(shown) = value else {
-                return Err("`shown` takes true or false".to_owned());
+                return Err("`shown` expects true or false".to_owned());
             };
             self.show(id, shown, false);
             return Ok(true);

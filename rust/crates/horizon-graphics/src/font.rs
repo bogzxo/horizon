@@ -977,7 +977,7 @@ impl Font {
         Self::from_file(FontBytes::Program(bytes), 0)
     }
     fn from_file(bytes: FontBytes, index: u32) -> Result<Self, &'static str> {
-        let face = rustybuzz::Face::from_slice(&bytes, index).ok_or("font has no OpenType face")?;
+        let face = rustybuzz::Face::from_slice(&bytes, index).ok_or("the font has no OpenType face")?;
         let tables = face.tables();
         let color = tables.colr.is_some() || tables.cbdt.is_some() || tables.sbix.is_some();
         let raster = font_raster::FontRaster::new(&face)?;

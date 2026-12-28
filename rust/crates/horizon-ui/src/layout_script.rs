@@ -270,7 +270,7 @@ fn run_script(
     if is_layout_document(source) {
         let shared = host.include_resolver.clone();
         let files = |path: &str| {
-            let shared = shared.as_ref().ok_or("nothing reads files here")?;
+            let shared = shared.as_ref().ok_or("can't read files: no asset source")?;
             let source = (**shared.borrow_mut())(path)?;
             LayoutDocument::parse(&source).map(std::sync::Arc::new)
         };
@@ -468,7 +468,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
 
     fn property(&mut self, args: &[Value]) -> Result<Value, String> {
         let [handle, Value::String(key), rest @ ..] = args else {
-            return Err("Expected a widget and property".into());
+            return Err("expected a widget and a property".into());
         };
         let id = self.resolve_widget(handle, key)?;
         // The old name of `scale`, still read so old layouts load (C# `spr_scale`).
@@ -535,7 +535,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                         } else if let Some(kind) = self.host_kind_of(id) {
                             if !kind.set(self.ui, id, key, value)? {
                                 return Err(format!(
-                                    "Cannot set widget property '{key}' on a component of the host's"
+                                    "Can't set property '{key}' on a host component"
                                 ));
                             }
                         } else {
@@ -567,12 +567,12 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             "shown" => Value::Bool(self.ui.is_shown(id)),
             "progress" => Value::Number(
                 read::<ProgressBar>(self.ui, id)
-                    .ok_or("Expected a progress bar")?
+                    .ok_or("expected a progress bar")?
                     .value as f64,
             ),
             "show_text" => Value::Bool(
                 read::<ProgressBar>(self.ui, id)
-                    .ok_or("Expected a progress bar")?
+                    .ok_or("expected a progress bar")?
                     .show_text,
             ),
             "state" => scripted::changed_value(self.ui, id),
@@ -581,7 +581,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 None => match self.host_kind_of(id) {
                     Some(kind) => kind
                         .get(self.ui, id, key)?
-                        .ok_or_else(|| format!("Cannot read widget property '{key}'"))?,
+                        .ok_or_else(|| format!("Can't read widget property '{key}'"))?,
                     None => self.get_control_property(id, key)?,
                 },
             },
@@ -680,14 +680,14 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             Some(value) => to_vec2(value, "size")?,
             None => {
                 return Err(
-                    "compositor.design needs the size of the screen the layout was made for."
+                    "compositor.design requires `size`, the screen size of the layout."
                         .to_owned(),
                 );
             }
         };
         if size.x <= 0.0 || size.y <= 0.0 {
             return Err(
-                "compositor.design needs a size bigger than nothing either way.".to_owned(),
+                "compositor.design requires a width and height greater than 0.".to_owned(),
             );
         }
         let fit = match prop_value(props, "fit") {
@@ -705,7 +705,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         self.saved_layers
             .get_or_insert_with(|| self.ui.hidden_layers().map(str::to_owned).collect());
         let [Value::Array(layers)] = args else {
-            return Err("compositor.hidden_layers expects one list of the layers that start out hidden: [\"code\", \"table\"].".to_owned());
+            return Err("compositor.hidden_layers expects a list of the layers hidden at start: [\"code\", \"table\"].".to_owned());
         };
         let mut named = Vec::with_capacity(layers.len());
         for layer in layers {
@@ -728,7 +728,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
     fn set_text(&mut self, args: &[Value]) -> Result<Value, String> {
         let [widget, text] = args else {
             return Err(
-                "compositor.set_text expects a widget and the text it should say.".to_owned(),
+                "compositor.set_text expects a widget and text.".to_owned(),
             );
         };
         let id = self.resolve_widget(widget, "widget")?;
@@ -751,7 +751,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         } else if let Some(textbox) = control_mut::<TextBox>(self.ui, id).ok() {
             textbox.set_text(text);
         } else {
-            return Err("compositor.set_text works on a label, a button or a textbox.".to_owned());
+            return Err("compositor.set_text requires a label, a button or a textbox.".to_owned());
         }
         Ok(Value::Null)
     }
@@ -759,12 +759,12 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
     /// `compositor.form_get(form, "key")` is what a field of a form is set to, null when it isn't.
     fn form_get(&mut self, args: &[Value]) -> Result<Value, String> {
         let [form, key] = args else {
-            return Err("compositor.form_get expects a form and the key of a field.".to_owned());
+            return Err("compositor.form_get expects a form and a field key.".to_owned());
         };
         let id = self.resolve_widget(form, "form")?;
         let key = to_text(key, "key")?;
         let form = read::<FormPanel>(self.ui, id)
-            .ok_or_else(|| "compositor.form_get works on a form.".to_owned())?;
+            .ok_or_else(|| "compositor.form_get requires a form.".to_owned())?;
         let kind = form.fields().iter().find(|f| f.key == key).map(|f| &f.kind);
         Ok(form
             .value(&key)
@@ -775,14 +775,14 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
     fn set_parts(&mut self, args: &[Value]) -> Result<Value, String> {
         let [widget, parts] = args else {
             return Err(
-                "compositor.set_parts expects a breadcrumbs row and the list of parts of its path."
+                "compositor.set_parts expects a breadcrumbs component and a list of path segments."
                     .to_owned(),
             );
         };
         let id = self.resolve_widget(widget, "widget")?;
         self.save_control(id);
         let Value::Array(parts) = parts else {
-            return Err("compositor.set_parts needs the parts as a list of texts.".to_owned());
+            return Err("compositor.set_parts expects the path segments as a list of texts.".to_owned());
         };
         let parts = parts
             .iter()
@@ -790,7 +790,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             .collect::<Result<Vec<_>, _>>()?;
         match self.ui.get_mut::<Breadcrumbs>(id) {
             Some(crumbs) => crumbs.set(parts),
-            None => return Err("compositor.set_parts works on a breadcrumbs row.".to_owned()),
+            None => return Err("compositor.set_parts requires a breadcrumbs component.".to_owned()),
         }
         Ok(Value::Null)
     }
@@ -802,7 +802,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
     fn draw_call(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         let what = name.trim_start_matches("compositor.");
         let Some((widget, rest)) = args.split_first() else {
-            return Err(format!("compositor.{what} expects the drawing first."));
+            return Err(format!("compositor.{what} expects the drawing as its first argument."));
         };
         let id = self.resolve_widget(widget, "drawing")?;
         let shape = |count: usize, wants: &str| -> Result<(), String> {
@@ -814,11 +814,11 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         };
         let command = match what {
             "draw_clear" => {
-                shape(0, "nothing else")?;
+                shape(0, "no other arguments")?;
                 Drawn::Clear
             }
             "draw_rect" => {
-                shape(3, "its min, its max and a color")?;
+                shape(3, "min, max and a color")?;
                 Drawn::Rect(
                     live::down(to_vec2(&rest[0], "min")?),
                     live::down(to_vec2(&rest[1], "max")?),
@@ -826,7 +826,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 )
             }
             "draw_frame" => {
-                shape(4, "its min, its max, a thickness and a color")?;
+                shape(4, "min, max, a thickness and a color")?;
                 Drawn::Frame(
                     live::down(to_vec2(&rest[0], "min")?),
                     live::down(to_vec2(&rest[1], "max")?),
@@ -837,7 +837,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             "draw_line" => {
                 shape(
                     4,
-                    "where it starts, where it ends, a thickness and a color",
+                    "start, end, a thickness and a color",
                 )?;
                 Drawn::Line(
                     live::down(to_vec2(&rest[0], "from")?),
@@ -847,7 +847,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 )
             }
             "draw_text" => {
-                shape(4, "the text, where it goes, its size and a color")?;
+                shape(4, "text, a position, a size and a color")?;
                 Drawn::Text(
                     to_text(&rest[0], "text")?,
                     live::down(to_vec2(&rest[1], "at")?),
@@ -856,7 +856,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 )
             }
             "draw_fit" => {
-                shape(3, "the min and max of what to show and a margin")?;
+                shape(3, "min and max of the visible area and a margin")?;
                 Drawn::Fit(
                     live::down(to_vec2(&rest[0], "min")?),
                     live::down(to_vec2(&rest[1], "max")?),
@@ -867,7 +867,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         };
         self.save_control(id);
         let Ok(drawing) = control_mut::<DrawingPanel>(self.ui, id) else {
-            return Err(format!("compositor.{what} works on a drawing."));
+            return Err(format!("compositor.{what} requires a drawing."));
         };
         match command {
             Drawn::Clear => drawing.clear(),
@@ -914,7 +914,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
     /// `compositor.find("name")` is the widget a layout or the program named, or null.
     fn find_widget(&mut self, args: &[Value]) -> Result<Value, String> {
         let [name] = args else {
-            return Err("compositor.find expects the name of a widget.".to_owned());
+            return Err("compositor.find expects a widget name.".to_owned());
         };
         let Some(id) = self.ui.find(&to_text(name, "name")?) else {
             return Ok(Value::Null);
@@ -948,7 +948,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
     /// A list of the widgets a script names, by handle, for a property that takes components (`wrap_around`).
     fn widget_list(&self, value: &Value, key: &str) -> Result<Vec<WidgetId>, String> {
         let Value::Array(items) = value else {
-            return Err(format!("{key} takes a list of components."));
+            return Err(format!("{key} expects a list of components."));
         };
         items
             .iter()
@@ -972,7 +972,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         }
         let assets = self.assets.as_ref().ok_or_else(|| {
             format!(
-                "title bar icon_file '{}' needs the layout to have assets to read it from, give the layout options an asset resolver",
+                "can't read icon_file '{}' of the title bar: the layout has no asset resolver. Set one in the layout options",
                 bar.icon_file
             )
         })?;
@@ -1681,7 +1681,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             .map(f64::from)
             .unwrap_or(f64::INFINITY);
         if number.min > number.max {
-            return Err("Minimum exceeds maximum".into());
+            return Err("the minimum exceeds the maximum".into());
         }
         for (key, value) in props.unwrap_or_default() {
             if !matches!(key.as_str(), "value" | "min" | "max" | "empty") {
@@ -1863,7 +1863,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             props,
             &[(
                 "get",
-                "nothing: get is a function the C# component has, call compositor.form_get(form, key)",
+                "a function `get`. Call compositor.form_get(form, key)",
             )],
         )?;
         check_props(
@@ -1892,11 +1892,11 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                     .collect::<Result<_, _>>()?,
             );
         } else if prop_value(props, "fields").is_some() {
-            return Err("the fields of a form are a list of objects.".to_owned());
+            return Err("the fields of a form must be a list of objects.".to_owned());
         }
         if let Some(values) = prop_value(props, "values") {
             let Value::Object(entries) = values else {
-                return Err("the values of a form are an object, a key a field.".to_owned());
+                return Err("the values of a form must be an object with one entry per field.".to_owned());
             };
             let mut set = BTreeMap::new();
             for (key, value) in entries {
@@ -1930,29 +1930,29 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         let tabs = self.resolve_widget(tabs, "tabs")?;
         let title = to_text(title, "title")?;
         let template = control_mut::<TabPanel>(self.ui, tabs)
-            .map_err(|_| "compositor.add_page needs a tab panel".to_owned())?
+            .map_err(|_| "compositor.add_page requires a tab panel".to_owned())?
             .template()
             .to_owned();
         if template.is_empty() {
             return Err(
-                "A tab panel has pages added to it but doesn't say what from, it needs a template."
+                "The tab panel has no template. compositor.add_page requires one."
                     .to_owned(),
             );
         }
         if self.include_depth >= MAX_INCLUDE_DEPTH {
             return Err(format!(
-                "compositor.add_page exceeded max depth ({MAX_INCLUDE_DEPTH}) while adding '{template}'"
+                "compositor.add_page exceeded the maximum depth ({MAX_INCLUDE_DEPTH}) while adding '{template}'"
             ));
         }
         let key = normalize_include_key(&template);
         if self.include_stack.contains(&key) {
             return Err(format!(
-                "compositor.add_page cycle detected for '{template}'"
+                "compositor.add_page: circular include of '{template}'"
             ));
         }
         let source = {
             let shared = self.include_resolver.clone().ok_or_else(|| {
-                "compositor.add_page needs a layout resolver callback to read the template"
+                "compositor.add_page requires a layout resolver to read the template"
                     .to_owned()
             })?;
             let mut resolver = shared.borrow_mut();
@@ -1985,7 +1985,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             self.roots.retain(|id| !made_ids.contains(id));
             result?;
             return Err(format!(
-                "A tab page's template makes one page, '{template}' made {made}."
+                "The template of a tab page must create exactly one page. '{template}' created {made}."
             ));
         }
         let page = self.ui.children(tabs).and_then(|all| all.last().copied());
@@ -1995,12 +1995,12 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         }
         crate::panels::sync_tab_pages(self.ui, tabs);
         let _ = widgets_before;
-        let page = page.ok_or("The tab page was not made")?;
+        let page = page.ok_or("the tab page wasn't created")?;
         let index = self
             .widgets
             .iter()
             .position(|id| *id == page)
-            .ok_or("The tab page is not a widget of this layout")?;
+            .ok_or("the tab page isn't a widget of this layout")?;
         Ok(widget_handle(self.scope, index))
     }
 
@@ -2011,18 +2011,18 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
         };
         if self.include_depth >= MAX_INCLUDE_DEPTH {
             return Err(format!(
-                "compositor.include exceeded max depth ({MAX_INCLUDE_DEPTH}) while including '{file}'"
+                "compositor.include exceeded the maximum depth ({MAX_INCLUDE_DEPTH}) while including '{file}'"
             ));
         }
         let key = normalize_include_key(&file);
         if self.include_stack.contains(&key) {
-            return Err(format!("compositor.include cycle detected for '{file}'"));
+            return Err(format!("compositor.include: circular include of '{file}'"));
         }
         let source = {
             let shared = self
                 .include_resolver
                 .clone()
-                .ok_or_else(|| "compositor.include needs a layout resolver callback".to_owned())?;
+                .ok_or_else(|| "compositor.include requires a layout resolver".to_owned())?;
             let mut resolver = shared.borrow_mut();
             (**resolver)(&file)?
         };
@@ -2290,7 +2290,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 && self.ui.get::<DrawingPanel>(id).is_none()
             {
                 return Err(
-                    "on_pointer and on_key are events of a drawing, which no other component raises."
+                    "only a drawing has the events on_pointer and on_key."
                         .to_owned(),
                 );
             }
@@ -2359,7 +2359,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 "preserve_focus" => out.preserve_focus = Some(to_bool(value, key)?),
                 key if key.starts_with("on_") => {
                     let event = LayoutEvent::from_property(key)
-                        .ok_or_else(|| format!("'{key}' is not an event a component has."))?;
+                        .ok_or_else(|| format!("'{key}' isn't an event of a component."))?;
                     out.handlers.push((event, self.handler_ref(key, value)?));
                 }
                 _ => {}
@@ -2377,13 +2377,12 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             Value::Function(function) => {
                 if !self.keep_functions {
                     return Err(format!(
-                        "{key} is a function, which only a ScriptedLayout keeps the script alive to call; \
-                         load the layout with ScriptedLayout::load or name a handler: {key}: \"handler\"."
+                        "{key} is a function. Only a ScriptedLayout can call it. Load the layout with ScriptedLayout::load, or use a handler name: {key}: \"handler\"."
                     ));
                 }
                 if function.handle.is_none() {
                     return Err(format!(
-                        "{key} is a function of the library, which can't be a handler; write func() {{ ... }}."
+                        "{key}: a library function can't be a handler. Use func() {{ ... }}."
                     ));
                 }
                 Ok(HandlerRef::Function {
@@ -2392,7 +2391,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
                 })
             }
             _ => Err(format!(
-                "{key} must be the name of a handler or a function."
+                "{key} must be a handler name or a function."
             )),
         }
     }
@@ -2404,7 +2403,7 @@ impl<'a, 'q, 'r> LayoutHost<'a, 'q, 'r> {
             .and_then(|token| token.split_once(':'))
             .ok_or_else(|| format!("{what} must be a widget reference"))?;
         if scope.parse::<u64>().ok() != Some(self.scope) {
-            return Err(format!("{what} belongs to another layout"));
+            return Err(format!("{what} belongs to a different layout"));
         }
         index
             .parse::<usize>()
@@ -2707,7 +2706,7 @@ fn chosen_index(props: Props<'_>, options: &[String]) -> Result<Option<usize>, S
             .iter()
             .position(|option| *option == wanted)
             .map(Some)
-            .ok_or_else(|| format!("value '{wanted}' is not one of the options."));
+            .ok_or_else(|| format!("value '{wanted}' isn't one of the options."));
     }
     match prop_f32(props, "index")? {
         Some(index) if index >= 0.0 && (index as usize) < options.len() => Ok(Some(index as usize)),
@@ -2738,13 +2737,13 @@ fn parse_glass(value: &Value) -> Result<Option<GlassParams>, String> {
                     "radius" => glass.radius = to_f32(entry, key)?.max(0.0),
                     "tint" => glass.tint = to_color(entry, key)?,
                     other => {
-                        return Err(format!("glass has no property called '{other}'."));
+                        return Err(format!("glass has no property '{other}'."));
                     }
                 }
             }
         }
         _ => {
-            return Err("glass must be a blur, true, false or an object.".to_owned());
+            return Err("glass must be a number (blur radius), true, false or an object.".to_owned());
         }
     }
     Ok(Some(glass))
@@ -2757,7 +2756,7 @@ fn parse_surface_role(value: &Value) -> Result<Option<SurfaceRole>, String> {
     let name = to_text(value, "surface_role")?;
     SurfaceRole::from_name(&name).ok_or_else(|| {
         let names: Vec<&str> = SurfaceRole::ALL.iter().map(|role| role.name()).collect();
-        format!("surface_role has to be one of: none, {}.", names.join(", "))
+        format!("surface_role must be one of: none, {}.", names.join(", "))
     })
 }
 
@@ -2821,9 +2820,9 @@ fn parse_props<'a>(name: &str, args: &'a [Value]) -> Result<Props<'a>, String> {
         [Value::Object(obj)] => Ok(Some(obj.as_slice())),
         [Value::Null] => Ok(None),
         [_] => Err(format!(
-            "{name} expects nothing, or one object with properties to set."
+            "{name} expects no argument or one object of properties."
         )),
-        _ => Err(format!("{name} expects at most one object argument.")),
+        _ => Err(format!("{name} expects at most one argument, an object.")),
     }
 }
 
@@ -2849,7 +2848,7 @@ fn check_props(
         if common && Visual::handles(key) {
             continue;
         }
-        return Err(format!("{widget} has no property called '{key}'."));
+        return Err(format!("{widget} has no property '{key}'."));
     }
     Ok(())
 }
@@ -2920,14 +2919,14 @@ fn to_vec2(value: &Value, what: &str) -> Result<Vec2, String> {
     match value {
         Value::Vector(values) => match values.as_slice() {
             [x, y] | [x, y, _] | [x, y, _, _] => Ok(Vec2::new(*x, *y)),
-            _ => Err(format!("{what} must be a vec(x, y) or number")),
+            _ => Err(format!("{what} must be a vec(x, y) or a number")),
         },
         Value::Array(values) => match values.as_slice() {
             [x, y, ..] => Ok(Vec2::new(to_f32(x, what)?, to_f32(y, what)?)),
-            _ => Err(format!("{what} must be a vec(x, y) or number")),
+            _ => Err(format!("{what} must be a vec(x, y) or a number")),
         },
         Value::Number(n) => Ok(Vec2::splat(*n as f32)),
-        _ => Err(format!("{what} must be a vec(x, y) or number")),
+        _ => Err(format!("{what} must be a vec(x, y) or a number")),
     }
 }
 
@@ -2961,7 +2960,7 @@ fn to_insets(value: &Value, what: &str) -> Result<Insets, String> {
 }
 
 fn to_color(value: &Value, what: &str) -> Result<Color, String> {
-    const SHAPE: &str = "must be a vec(r,g,b) or vec(r,g,b,a)";
+    const SHAPE: &str = "must be a vec(r, g, b) or vec(r, g, b, a)";
     match value {
         Value::Vector(values) => match values.as_slice() {
             [r, g, b] => Ok(Color::rgba(*r, *g, *b, 1.0)),
@@ -3022,22 +3021,22 @@ fn parse_origin(value: &Value, what: &str) -> Result<Origin, String> {
         "bottom" => Ok(Origin::Bottom),
         "bottom_right" => Ok(Origin::BottomRight),
         _ => Err(format!(
-            "{what} must be an origin name like top_left, center, bottom_right (got '{text}')"
+            "{what} must be an origin name such as top_left, center or bottom_right (got '{text}')"
         )),
     }
 }
 
 fn control_mut<T: crate::Widget>(ui: &mut Ui, id: WidgetId) -> Result<&mut T, String> {
     if ui.get::<T>(id).is_some() {
-        return ui.get_mut::<T>(id).ok_or_else(|| "Missing widget".into());
+        return ui.get_mut::<T>(id).ok_or_else(|| "missing widget".into());
     }
     if ui.get::<Styled<T>>(id).is_some() {
         return Ok(&mut ui.get_mut::<Styled<T>>(id).unwrap().inner);
     }
     if ui.get::<SkinnedSurface<T>>(id).is_none() {
-        return Err(format!("Expected {}", std::any::type_name::<T>()));
+        return Err(format!("expected {}", std::any::type_name::<T>()));
     }
     ui.get_mut::<SkinnedSurface<T>>(id)
         .map(|s| &mut s.inner)
-        .ok_or_else(|| format!("Expected {}", std::any::type_name::<T>()))
+        .ok_or_else(|| format!("expected {}", std::any::type_name::<T>()))
 }

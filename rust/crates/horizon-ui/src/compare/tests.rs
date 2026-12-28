@@ -42,7 +42,7 @@ impl CompareModel for Versions {
         let put_back = (
             Does::PutBack,
             ChangeButton {
-                label: "Put Back",
+                label: "Restore",
                 tip: "What was there before",
             },
         );
@@ -377,14 +377,14 @@ fn unchanged_lines_are_folded_on_both_sides_and_open_with_a_click() {
     assert_eq!(hidden, 3, "above, between and below");
     // The rows count as people do, each side in its own lines. Ten lines stay around a change.
     let says = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(at, pane)| rig.diff().says_hidden(at, pane));
-    let first = "lines 2 to 90 are the same";
+    let first = "lines 2 to 90 unchanged";
     assert_eq!(
         says,
         [
             first,
             first,
-            "lines 112 to 190 are the same",
-            "lines 113 to 191 are the same"
+            "lines 112 to 190 unchanged",
+            "lines 113 to 191 unchanged"
         ]
     );
     rig.is_level();
@@ -427,7 +427,7 @@ fn whitespace_at_the_ends_of_lines_can_be_left_out() {
     rig.looks(SPACE);
     assert_eq!(
         (rig.diff().hunks().len(), rig.diff().summary()),
-        (0, "only whitespace changed".to_owned())
+        (0, "whitespace changes only".to_owned())
     );
     assert_eq!(rig.is_level(), 4);
     rig.looks(CompareLook::default());
@@ -647,7 +647,7 @@ fn both_texts_and_what_can_be_done_say_what_they_are_to_somebody_who_doesnt_see_
     let all = &tree[0];
     assert!(all.nameless().is_empty(), "{:?}", all.nameless());
     assert!(all.find(Role::Document, "Before").is_some());
-    assert!(all.find(Role::MultilineTextInput, "Now").is_some());
+    assert!(all.find(Role::MultilineTextInput, "Current").is_some());
     let take = all.find(Role::Button, "Take").expect("a button");
     assert_eq!(take.description, "Keep this change");
 

@@ -255,8 +255,8 @@ fn one_cutscene_plays_at_a_time_and_nothing_is_saved_meanwhile() {
         }"#;
     let mut game = stage("", OPENS, more);
     play_to(&mut game, ENOUGH);
-    let expected = "A cutscene plays already. `await` its `play` first, or ask `cutscene.playing`., \
-                    Nothing can be saved while a cutscene plays. Save before it, or once its `play` is over., \
+    let expected = "Another cutscene is already playing. `await` its `play` first, or check `cutscene.playing`., \
+                    Can't save during a cutscene. Save before it starts or after its `play` has finished., \
                     the gate is open, play gave true, null, 4, ";
     assert_eq!(game.text("said"), expected);
     is_back(&mut game, "through");
@@ -298,7 +298,7 @@ fn a_skipped_cutscene_without_an_end_is_stopped() {
     assert_eq!(game.text("said"), "play gave false, ");
     is_back(&mut game, "without an end");
     let said = game.host.take_output();
-    assert!(said.contains("The cutscene went on for 120 seconds"), "{said}");
+    assert!(said.contains("The cutscene was stopped 120 s after it was skipped"), "{said}");
 }
 
 /// What somebody sees and hears of it in a tick.
@@ -448,5 +448,5 @@ fn a_camera_that_is_switched_off_is_not_shown() {
     assert!(seen.iter().all(|view| view.0 == "Near"), "{seen:?}");
     assert_eq!(game.text("said"), "cut false in 6 far false in 6 ");
     let said = game.host.take_output();
-    assert_eq!(said, "`show`: the camera of `Far` is switched off, so nothing can be seen through it.\n");
+    assert_eq!(said, "`show`: the camera of `Far` is disabled.\n");
 }

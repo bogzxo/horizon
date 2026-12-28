@@ -40,7 +40,7 @@ impl Rest {
     pub fn faults(&self) -> Vec<String> {
         let mut faults = Vec::new();
         for asker in self.askers.iter().filter(|asker| asker.soonest < OFTEN) {
-            faults.push(format!("{} asked {} times for a frame in {:.3} s", asker.place, asker.times, asker.soonest));
+            faults.push(format!("{} requested {} frames in {:.3} s", asker.place, asker.times, asker.soonest));
         }
         for (kind, times) in &self.measured {
             faults.push(format!("{kind} was measured {times} times"));
@@ -49,7 +49,7 @@ impl Rest {
             faults.push(format!("{} texts were laid out again", self.shaped));
         }
         if self.other > 0 && self.askers.is_empty() {
-            faults.push(format!("{} frames looked other than the one before, and nobody had asked for them", self.other));
+            faults.push(format!("{} frames changed although no frame was requested", self.other));
         }
         faults
     }
@@ -139,9 +139,9 @@ mod tests {
     #[test]
     fn a_control_that_never_rests_is_named_with_its_line() {
         let said = faults(true);
-        assert!(said.iter().any(|fault| fault.contains("at_rest.rs") && fault.contains("30 times")), "{said:?}");
+        assert!(said.iter().any(|fault| fault.contains("at_rest.rs") && fault.contains("30 frames")), "{said:?}");
         let silent = faults(false);
-        assert!(silent.iter().any(|fault| fault.contains("nobody had asked")), "{silent:?}");
+        assert!(silent.iter().any(|fault| fault.contains("no frame was requested")), "{silent:?}");
     }
 
     #[test]

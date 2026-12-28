@@ -95,7 +95,7 @@ pub(super) fn read_text(
     let bytes = backend.read(path).map_err(|error| error.to_string())?;
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|_| format!("{} is not UTF-8 text.", path.display()))
+        .map_err(|_| format!("{} isn't UTF-8.", path.display()))
 }
 
 pub(super) fn write_text(
@@ -327,7 +327,7 @@ pub fn read_render_scale(
             "Fsr1" => FrameScalerMode::Fsr1,
             other => {
                 problems.push(format!(
-                    "Upscaler {other} is not in this engine, CAS is used."
+                    "Upscaler {other} isn't supported. Using CAS."
                 ));
                 FrameScalerMode::Cas
             }

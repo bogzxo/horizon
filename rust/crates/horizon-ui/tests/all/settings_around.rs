@@ -100,7 +100,7 @@ fn chosen<'a>(shown: &'a Shown, key: &str) -> Option<&'a str> {
 #[test]
 fn a_scope_in_the_head_is_chosen_with_the_pointer_and_the_keyboard() {
     let mut page = page();
-    page.set_scopes(vec!["Mine".to_owned(), "This Project".to_owned()], 0);
+    page.set_scopes(vec!["Current".to_owned(), "This Project".to_owned()], 0);
     let mut shown = Shown::new(page);
     assert!(shown.press_along(28.0, &SettingsEvent::Scope(1)).is_some());
     assert_eq!(shown.page.scopes().1, 1);
@@ -119,7 +119,7 @@ fn a_scope_in_the_head_is_chosen_with_the_pointer_and_the_keyboard() {
 #[test]
 fn one_scope_alone_is_no_choice() {
     let mut page = page();
-    page.set_scopes(vec!["Mine".to_owned()], 0);
+    page.set_scopes(vec!["Current".to_owned()], 0);
     assert!(page.scopes().0.is_empty());
     let mut shown = Shown::new(page);
     shown.page.focus_search();
@@ -130,7 +130,7 @@ fn one_scope_alone_is_no_choice() {
 fn a_button_of_the_foot_comes_after_the_last_row() {
     let mut page = page();
     let buttons = [
-        PageButton::new("Open as a File").with_tip("The file itself"),
+        PageButton::new("Open Settings File").with_tip("The file itself"),
         PageButton::new("Shortcuts"),
     ];
     page.set_foot("settings.hor, saved", buttons.into());
@@ -224,7 +224,7 @@ fn a_value_is_said_in_a_few_words() {
 /// A row that means nothing without a certain choice takes no room, and a search finds it all the same.
 #[test]
 fn a_row_that_only_counts_with_another_choice_comes_and_goes_with_it() {
-    let row = |key: &str, kind, choices: [&str; 2]| UiSetting::new(key, key, kind, "").group("Looks").choices(choices);
+    let row = |key: &str, kind, choices: [&str; 2]| UiSetting::new(key, key, kind, "").group("Appearance").choices(choices);
     let settings = vec![
         row("theme", SettingKind::Choice, ["plain", "glass"]),
         row("tint", SettingKind::Cards, ["sky", "sea"]).only_with("theme", "glass"),

@@ -39,10 +39,10 @@ pub fn vulkan_refusals(adapter: &wgpu::Adapter) -> String {
         };
         let results: Vec<_> = refusals.iter().map(of).collect();
         let memory = budget_on_vulkan(adapter).map_or_else(
-            || "The driver doesn't say how much memory of the card is taken".to_owned(),
-            |(used, most)| format!("This program has {} MiB of the card's memory and may have {}", used >> 20, most >> 20),
+            || "GPU memory usage unknown".to_owned(),
+            |(used, most)| format!("GPU memory used by this program: {} MiB of {} available", used >> 20, most >> 20),
         );
-        format!(" Vulkan said {}. {memory}.", results.join(", then "))
+        format!(" Vulkan returned {}. {memory}.", results.join(", then "))
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
     {

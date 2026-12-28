@@ -311,7 +311,7 @@ impl Kitchen {
         let now = || Some(self.cache_file(name)).filter(|file| self.is_there(file));
         let mut mended = locked(&self.mended);
         if mended.insert(file.into()) {
-            crate::core::log_warning!("{} is damaged or gone. It is made again.", file.display());
+            crate::core::log_warning!("{} is damaged or missing. Rebuilding it.", file.display());
             locked(&self.damaged).insert(file.into());
             if now().is_none() {
                 if self.bring.as_ref().is_some_and(|bring| bring(file)) {
@@ -372,7 +372,7 @@ impl Kitchen {
             if let Some(jobs) = lanes(live)
                 && let Err(why) = kitchen.cook(&from, &with, Keep::Final, live, &jobs)
             {
-                crate::core::log_warning!("It couldn't be made again. {why}");
+                crate::core::log_warning!("Rebuild failed: {why}");
             }
         });
         match source {
@@ -576,7 +576,7 @@ impl Kitchen {
         let from = source.clone();
         let mender = self.mender(move |kitchen, live| {
             if let Err(why) = kitchen.cook_picture(&from, kind, live) {
-                crate::core::log_warning!("It couldn't be made again. {why}");
+                crate::core::log_warning!("Rebuild failed: {why}");
             }
         });
         // To take a large picture apart only to see that it is in the cache would take longer than all else.
@@ -783,7 +783,7 @@ impl Kitchen {
             if let Some(file) = &rig {
                 match rig3d::read_beside(file, &reader) {
                     Ok(read) => rig_file = read,
-                    Err(message) => model.warnings.push(format!("{file}: {message}. The model goes by what the engine finds.")),
+                    Err(message) => model.warnings.push(format!("{file}: {message}. Using automatic settings for the model.")),
                 }
             }
             let hung = horizon_motion::hang_together(&mut model, &rig_file.bones);
@@ -809,7 +809,7 @@ impl Kitchen {
         }
         let mut warnings = std::mem::take(&mut model.warnings);
         if mesh.rig.is_none() && !model.clips.is_empty() {
-            warnings.push(format!("The model needs more than {MAX_BONES} bones. It stands still."));
+            warnings.push(format!("The model requires more than {MAX_BONES} bones. It isn't animated."));
         }
         // The parts are not needed any more, and the cook wants the memory.
         drop(model);
@@ -1074,7 +1074,7 @@ impl Kitchen {
             let [leaves, clusters, bricks, file] =
                 [leaves, clusters - leaves, bricks - clusters, all - bricks].map(|t| t.as_secs_f32());
             crate::core::log_info!(
-                "The mesh of {source} with {} triangles took {:.1} s to cook. Its leaves took {leaves:.1} s, its clusters {clusters:.1} s, its bricks {bricks:.1} s and its file {file:.1} s.",
+                "Cooked the mesh of {source} ({} triangles) in {:.1} s: leaves {leaves:.1} s, clusters {clusters:.1} s, bricks {bricks:.1} s, file {file:.1} s.",
                 mesh.indices.len(),
                 all.as_secs_f32(),
             );

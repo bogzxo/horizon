@@ -406,7 +406,7 @@ impl<'a> Interp<'a> {
     fn check_stack(&self) -> Res<()> {
         if crate::stack::used(self.stack_base) > self.stack_budget {
             return fail(
-                "This nests too deeply to run, an expression or a block inside too many others.",
+                "Expressions or blocks are nested too deeply.",
             );
         }
         Ok(())
@@ -414,7 +414,7 @@ impl<'a> Interp<'a> {
 
     pub fn check_cancel(&self) -> Res<()> {
         match &self.core.cancel {
-            Some(flag) if flag.load(Ordering::Relaxed) => fail("Stopped before it was done."),
+            Some(flag) if flag.load(Ordering::Relaxed) => fail("Execution was stopped."),
             _ => Ok(()),
         }
     }
@@ -500,7 +500,7 @@ impl<'a> Interp<'a> {
             }
             Stmt::Delete(name) => {
                 let Some(owner) = resolve(env, name) else {
-                    return fail(format!("There is no '{name}' to delete."));
+                    return fail(format!("'{name}' not found, so it can't be deleted."));
                 };
                 owner.vars.borrow_mut().remove(name);
                 Ok(V::Null)
@@ -564,7 +564,7 @@ impl<'a> Interp<'a> {
                 V::Vec(v) => v.as_slice().iter().map(|n| V::Num(f64::from(*n))).collect(),
                 other => {
                     return fail(format!(
-                        "Only a list or a vector can be taken apart with [ ], not {}.",
+                        "Destructuring with [ ] requires a list or a vector, got {}.",
                         type_name(other)
                     ));
                 }
@@ -589,7 +589,7 @@ impl<'a> Interp<'a> {
                     for name in names {
                         let member = host
                             .try_borrow_mut()
-                            .map_err(|_| Error::new("That host value is busy.", 0, 0))?
+                            .map_err(|_| Error::new("This host value is in use.", 0, 0))?
                             .get(name);
                         let item = self.core.host_member(member, name, &self.core.user);
                         declare(env, name, item, constant)?;
@@ -597,7 +597,7 @@ impl<'a> Interp<'a> {
                 }
                 other => {
                     return fail(format!(
-                        "Only an object can be taken apart with {{ }}, not {}.",
+                        "Destructuring with {{ }} requires an object, got {}.",
                         type_name(other)
                     ));
                 }
@@ -647,7 +647,7 @@ impl<'a> Interp<'a> {
         while is_truthy(&self.eval(cond, env)?) {
             if turn >= MAX_LOOP_TURNS {
                 return fail(format!(
-                    "A while loop ran {MAX_LOOP_TURNS} times and showed no sign of stopping."
+                    "A while loop exceeded {MAX_LOOP_TURNS} iterations."
                 ));
             }
             turn += 1;
@@ -664,7 +664,7 @@ impl<'a> Interp<'a> {
         loop {
             if turn >= MAX_LOOP_TURNS {
                 return fail(format!(
-                    "A do while loop ran {MAX_LOOP_TURNS} times and showed no sign of stopping."
+                    "A do-while loop exceeded {MAX_LOOP_TURNS} iterations."
                 ));
             }
             turn += 1;
@@ -705,7 +705,7 @@ impl<'a> Interp<'a> {
                 .collect(),
             V::Num(n) if *n > 50_000_000.0 => {
                 return fail(format!(
-                    "A for loop can count to 50000000 at the most, not {}.",
+                    "A for loop can have at most 50000000 iterations, got {}.",
                     fmt_num(*n)
                 ));
             }
@@ -714,7 +714,7 @@ impl<'a> Interp<'a> {
                 .collect(),
             other => {
                 return fail(format!(
-                    "A for loop can walk a list, an object, a text or a number, not {}.",
+                    "A for loop requires a list, an object, text or a number, got {}.",
                     type_name(other)
                 ));
             }
@@ -807,7 +807,7 @@ impl<'a> Interp<'a> {
                         other => fail(format!("{} can't be negated.", type_name(&other))),
                     },
                     "+" => Ok(operand),
-                    other => fail(format!("'{other}' can't be put in front of a value.")),
+                    other => fail(format!("Operator '{other}' can't be used as a prefix.")),
                 }
             }
             Expr::Binary { op, left, right } => self.eval_binary(op, left, right, env),
@@ -897,7 +897,7 @@ impl<'a> Interp<'a> {
                     }
                     other => {
                         return fail(format!(
-                            "Only an object can be spread into an object, not {}.",
+                            "Only an object can be spread into an object, got {}.",
                             type_name(&other)
                         ));
                     }
@@ -949,7 +949,7 @@ impl<'a> Interp<'a> {
                     }
                     other => {
                         return fail(format!(
-                            "Only a list can be spread into a list, not {}.",
+                            "Only a list can be spread into a list, got {}.",
                             type_name(&other)
                         ));
                     }
@@ -970,10 +970,10 @@ impl<'a> Interp<'a> {
             match self.eval(component, env)? {
                 V::Vec(v) => values.extend_from_slice(v.as_slice()),
                 V::Num(n) => values.push(n as f32),
-                other => return fail(format!("vec takes numbers, not {}.", type_name(&other))),
+                other => return fail(format!("vec expects numbers, got {}.", type_name(&other))),
             }
             if values.len() > 4 {
-                return fail("vec takes 4 numbers at the most.");
+                return fail("vec expects at most 4 numbers.");
             }
         }
         // One number is a square vector, vec(8) is vec(8, 8)
@@ -983,7 +983,7 @@ impl<'a> Interp<'a> {
         match VecN::from_slice(&values) {
             Some(v) => Ok(V::Vec(v)),
             None => fail(format!(
-                "A vector has 2, 3 or 4 numbers, not {}.",
+                "A vector must have 2 to 4 numbers, got {}.",
                 values.len()
             )),
         }
@@ -1057,7 +1057,7 @@ impl<'a> Interp<'a> {
                 let name = text_of(key);
                 let member = host
                     .try_borrow_mut()
-                    .map_err(|_| Error::new("That host value is busy.", 0, 0))?
+                    .map_err(|_| Error::new("This host value is in use.", 0, 0))?
                     .get(&name);
                 Ok(self.core.host_member(member, &name, &self.core.user))
             }
@@ -1092,7 +1092,7 @@ impl<'a> Interp<'a> {
                     && lookup(env, named).is_none()
                 {
                     return fail(format!(
-                        "There is no '{named}' to get '{key}' from, nothing of that name was declared.{}",
+                        "'{named}' isn't declared, so '{key}' can't be read.{}",
                         crate::suggest::nearest(
                             named,
                             visible_names(env).iter().map(String::as_str)
@@ -1100,7 +1100,7 @@ impl<'a> Interp<'a> {
                     ));
                 }
                 fail(format!(
-                    "There is nothing to get '{key}' from, the value is null. a?.b is null when a is."
+                    "Can't read '{key}' of null. Use a?.b to get null instead."
                 ))
             }
             _ => Ok(V::Null),
@@ -1117,7 +1117,7 @@ impl<'a> Interp<'a> {
                 let key = self.eval(index, env)?;
                 self.assign_member(object, &key, value, env)
             }
-            _ => fail("Only a variable, a property or an item of a list can be assigned to."),
+            _ => fail("Only a variable, a property or a list item can be assigned."),
         }
     }
 
@@ -1140,7 +1140,7 @@ impl<'a> Interp<'a> {
                 let key = text_of(key);
                 let live = self.core.export_live(&value);
                 host.try_borrow_mut()
-                    .map_err(|_| Error::new("That host value is busy.", 0, 0))?
+                    .map_err(|_| Error::new("This host value is in use.", 0, 0))?
                     .set_live(&key, &live)
                     .or_else(|message| fail(message))?;
                 Ok(value)
@@ -1165,7 +1165,7 @@ impl<'a> Interp<'a> {
                 // Vectors are values, not things. The whole vector with one number changed goes back where it came from
                 let V::Num(number) = value else {
                     return fail(format!(
-                        "A component of a vector has to be a number, not {}.",
+                        "A vector component must be a number, got {}.",
                         type_name(&value)
                     ));
                 };
@@ -1177,14 +1177,14 @@ impl<'a> Interp<'a> {
                     Expr::Ident(_) | Expr::Member { .. } | Expr::Index { .. }
                 ) {
                     return fail(
-                        "A component can only be changed on a vector that is kept somewhere.",
+                        "Vector components can only be changed on a stored vector.",
                     );
                 }
                 self.assign_to(object, V::Vec(changed), env)?;
                 Ok(value)
             }
             other => fail(format!(
-                "Nothing can be assigned into {}.",
+                "Can't assign to a member of {}.",
                 type_name(other)
             )),
         }
@@ -1199,7 +1199,7 @@ impl<'a> Interp<'a> {
                 optional,
             } => (object, V::text(name), *optional),
             Expr::Index { object, index } => (object, self.eval(index, env)?, false),
-            _ => return fail("delete takes a variable, a key of an object or an item of a list."),
+            _ => return fail("delete expects a variable, an object key or a list item."),
         };
         match self.eval(object, env)? {
             V::Obj(map) => {
@@ -1213,7 +1213,7 @@ impl<'a> Interp<'a> {
             }
             V::Null if optional => Ok(V::Null),
             other => fail(format!(
-                "Nothing can be deleted out of {}, only a key of an object or an item of a list.",
+                "Can't delete from {}. Only object keys and list items can be deleted.",
                 type_name(&other)
             )),
         }
@@ -1283,7 +1283,7 @@ impl<'a> Interp<'a> {
             // A bare name nobody declared and the host would not answer: C# says "There is no 'x' to call, nothing of
             // that name was declared" and what it nearly was, the host's own reason is kept after it
             Err(e) if plain => fail(format!(
-                "There is no '{name}' to call, nothing of that name was declared and the host had no answer: {e}{}",
+                "Function '{name}' not found: {e}{}",
                 crate::suggest::nearest(name, visible_names(env).iter().map(String::as_str))
             )),
             Err(e) => fail(format!("Host call '{name}' failed: {e}")),
@@ -1314,7 +1314,7 @@ impl<'a> Interp<'a> {
                 }
             }
             other => fail(format!(
-                "That isn't a function, it is {}.",
+                "Not a function, it is {}.",
                 type_name(other)
             )),
         }
@@ -1325,7 +1325,7 @@ impl<'a> Interp<'a> {
     fn call_native(&mut self, index: usize, name: &str, args: &[V]) -> Res<V> {
         self.check_cancel()?;
         let Some(mut function) = self.core.natives.get_mut(index).and_then(Option::take) else {
-            return fail(format!("'{name}' is being called from inside itself."));
+            return fail(format!("'{name}' can't be called recursively."));
         };
         let result = match &mut function {
             NativeFn::Plain(call) => {
@@ -1347,7 +1347,7 @@ impl<'a> Interp<'a> {
     fn call_closure(&mut self, closure: &Rc<Closure>, args: Vec<V>) -> Res<V> {
         if self.depth >= MAX_CALL_DEPTH {
             return fail(format!(
-                "Calls went {MAX_CALL_DEPTH} deep, a function that calls itself and never stops?"
+                "Maximum call depth of {MAX_CALL_DEPTH} exceeded. Possibly infinite recursion."
             ));
         }
         self.check_cancel()?;
@@ -1413,11 +1413,11 @@ impl<'a> Interp<'a> {
             };
         };
         if self.files.contains(&resolved) {
-            return fail(format!("'{path}' includes itself, round and round."));
+            return fail(format!("Circular include of '{path}'."));
         }
         if self.files.len() >= MAX_INCLUDE_DEPTH {
             return fail(format!(
-                "Includes went {MAX_INCLUDE_DEPTH} files deep, '{path}' is one too many."
+                "Maximum include depth of {MAX_INCLUDE_DEPTH} exceeded at '{path}'."
             ));
         }
         let source = resolver(&resolved)
@@ -1513,7 +1513,7 @@ fn component_index(name: &str, count: usize) -> Res<usize> {
         _ => usize::MAX,
     };
     if slot >= count {
-        return fail(format!("A vector of {count} has no '{name}'."));
+        return fail(format!("A vector with {count} components has no '{name}'."));
     }
     Ok(slot)
 }
@@ -1522,7 +1522,7 @@ fn component_index(name: &str, count: usize) -> Res<usize> {
 pub(crate) fn index_of(key: &V, count: usize) -> Res<usize> {
     let V::Num(number) = key else {
         return fail(format!(
-            "A list is indexed with a number, not {}.",
+            "A list index must be a number, got {}.",
             type_name(key)
         ));
     };
@@ -1532,7 +1532,7 @@ pub(crate) fn index_of(key: &V, count: usize) -> Res<usize> {
     }
     if index < 0 || index >= count as i64 {
         return fail(format!(
-            "There is no item {} in a list of {count}.",
+            "Index {} is out of range. The list has {count} items.",
             fmt_num(*number)
         ));
     }
@@ -1547,7 +1547,7 @@ pub(crate) fn contains(container: &V, item: &V) -> Res<bool> {
         V::Str(text) => match item {
             V::Str(piece) => Ok(text.contains(&**piece)),
             other => fail(format!(
-                "Only a text can be in a text, not {}.",
+                "Only text can be searched in text, got {}.",
                 type_name(other)
             )),
         },
@@ -1558,7 +1558,7 @@ pub(crate) fn contains(container: &V, item: &V) -> Res<bool> {
             };
             let found = host
                 .try_borrow_mut()
-                .map_err(|_| Error::new("That host value is busy.", 0, 0))?
+                .map_err(|_| Error::new("This host value is in use.", 0, 0))?
                 .get(&name);
             Ok(!matches!(
                 found,
@@ -1567,7 +1567,7 @@ pub(crate) fn contains(container: &V, item: &V) -> Res<bool> {
         }
         V::Null => Ok(false),
         other => fail(format!(
-            "Nothing is in {}, 'in' looks in an object, a list or a text.",
+            "'in' requires an object, a list or text, got {}.",
             type_name(other)
         )),
     }
@@ -1593,13 +1593,13 @@ pub(crate) fn operate(op: &str, l: &V, r: &V) -> Res<V> {
                 ">" => Ok(V::Bool(order.is_gt())),
                 "<=" => Ok(V::Bool(order.is_le())),
                 ">=" => Ok(V::Bool(order.is_ge())),
-                _ => fail(format!("Two texts can't be put through '{op}'.")),
+                _ => fail(format!("Operator '{op}' can't be applied to texts.")),
             }
         }
         (V::Bool(a), V::Bool(b)) => match op {
             "|" => Ok(V::Bool(*a | *b)),
             "&" => Ok(V::Bool(*a & *b)),
-            _ => fail(format!("Two booleans can't be put through '{op}'.")),
+            _ => fail(format!("Operator '{op}' can't be applied to booleans.")),
         },
         (V::List(a), V::List(b)) if op == "+" => {
             let mut joined = a.borrow().0.clone();
@@ -1623,7 +1623,7 @@ fn operate_numbers(op: &str, a: f64, b: f64) -> Res<V> {
         ">=" => V::Bool(a >= b),
         "&" => V::Bool(a != 0.0 && b != 0.0),
         "|" => V::Bool(a != 0.0 || b != 0.0),
-        _ => return fail(format!("Two numbers can't be put through '{op}'.")),
+        _ => return fail(format!("Operator '{op}' can't be applied to numbers.")),
     })
 }
 
@@ -1647,7 +1647,7 @@ fn operate_vectors(op: &str, l: &V, r: &V) -> Res<V> {
         ),
         _ => {
             return fail(format!(
-                "{} and {} can't be put through '{op}'.",
+                "Operator '{op}' can't be applied to {} and {}.",
                 type_name(l),
                 type_name(r)
             ));
@@ -1655,7 +1655,7 @@ fn operate_vectors(op: &str, l: &V, r: &V) -> Res<V> {
     };
     if a.n != b.n {
         return fail(format!(
-            "A vector of {} and a vector of {} don't go together.",
+            "Can't combine a vector of {} with a vector of {}.",
             a.n, b.n
         ));
     }
@@ -1666,7 +1666,7 @@ fn operate_vectors(op: &str, l: &V, r: &V) -> Res<V> {
             "-" => a.c[i] - b.c[i],
             "*" => a.c[i] * b.c[i],
             "/" => a.c[i] / b.c[i],
-            _ => return fail(format!("Two vectors can't be put through '{op}'.")),
+            _ => return fail(format!("Operator '{op}' can't be applied to vectors.")),
         };
     }
     Ok(V::Vec(out))

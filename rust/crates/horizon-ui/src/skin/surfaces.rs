@@ -129,7 +129,7 @@ impl SurfaceStyles {
     pub fn read(value: &Value) -> Result<Self, SkinLoadError> {
         let Some(roles) = value.as_object().filter(|r| r.len() <= MAX_SURFACE_ROLES) else {
             return Err(SkinLoadError::new(format!(
-                "surface_styles has to be an object with up to {MAX_SURFACE_ROLES} roles."
+                "surface_styles must be an object with up to {MAX_SURFACE_ROLES} roles."
             )));
         };
         let mut styles = Self::default();
@@ -147,7 +147,7 @@ impl SurfaceStyles {
     ) -> Result<[Option<SurfacePaint>; SurfaceState::COUNT], SkinLoadError> {
         let Some(states) = states.as_object() else {
             return Err(SkinLoadError::new(format!(
-                "surface_styles.{role} has to be an object of states."
+                "surface_styles.{role} must be an object of states."
             )));
         };
         let mut paints = [None; SurfaceState::COUNT];
@@ -155,17 +155,17 @@ impl SurfaceStyles {
             let at = format!("surface_styles.{role}.{key}");
             let state = SurfaceState::from_name(key).ok_or_else(|| {
                 SkinLoadError::new(format!(
-                    "{at}: '{key}' isn't a state of a surface, normal, hover, pressed, default, disabled, selected, selected_unfocused or inactive."
+                    "{at}: '{key}' isn't a surface state. Use normal, hover, pressed, default, disabled, selected, selected_unfocused or inactive."
                 ))
             })?;
             let Some(properties) = entry.as_object() else {
                 return Err(SkinLoadError::new(format!(
-                    "{at} has to give one object for this state."
+                    "{at} must have an object for this state."
                 )));
             };
             if paints[state as usize].is_some() {
                 return Err(SkinLoadError::new(format!(
-                    "{at} has to give one object for this state."
+                    "{at} must have an object for this state."
                 )));
             }
             paints[state as usize] = Some(Self::read_paint(&at, properties)?);
@@ -179,14 +179,14 @@ impl SurfaceStyles {
                 .iter()
                 .find(|(name, _)| name == key)
                 .map(|(_, value)| {
-                    parse_color(value).map(Color::clamped).ok_or_else(|| {
-                        SkinLoadError::new(format!("{at}.{key} has to be a colour."))
-                    })
+                    parse_color(value)
+                        .map(Color::clamped)
+                        .ok_or_else(|| SkinLoadError::new(format!("{at}.{key} must be a color.")))
                 })
                 .transpose()
         };
-        let top =
-            color("top")?.ok_or_else(|| SkinLoadError::new(format!("{at} needs a top colour.")))?;
+        let top = color("top")?
+            .ok_or_else(|| SkinLoadError::new(format!("{at} requires a top color.")))?;
         let bottom = color("bottom")?.unwrap_or(top);
         let (upper, lower) = (color("upper")?, color("lower")?);
         let split = match (upper, lower) {
@@ -194,14 +194,14 @@ impl SurfaceStyles {
             (None, None) => None,
             _ => {
                 return Err(SkinLoadError::new(format!(
-                    "{at} needs both upper and lower colours for a split ramp."
+                    "{at} requires upper and lower colors for a split gradient."
                 )));
             }
         };
         let radius = match properties.iter().find(|(name, _)| name == "radius") {
             Some((_, value)) => value
                 .as_f64()
-                .ok_or_else(|| SkinLoadError::new(format!("{at}.radius has to be a number.")))?
+                .ok_or_else(|| SkinLoadError::new(format!("{at}.radius must be a number.")))?
                 .max(0.0) as f32,
             None => 0.0,
         };

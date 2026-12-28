@@ -609,7 +609,7 @@ fn who_has_no_arms_is_told_what_is_missing() {
     let mut own = mapping.body;
     own.joints.remove(&Role::UpperArm(Side::Left));
     let error = carry_over(&from, &body, &clip, &chair, &own, &Carry::default()).unwrap_err();
-    assert_eq!(error.to_string(), "these bones are not known: left upper arm");
+    assert_eq!(error.to_string(), "missing bones: left upper arm");
     // Matched by hand.
     let mut own = own;
     let lever = chair.rig.joints.iter().position(|joint| joint.name == "Lever").unwrap();
@@ -661,14 +661,14 @@ fn a_bvh_is_read() {
 fn a_broken_bvh_says_where() {
     let says = |text: &str| read("a.bvh", text.as_bytes(), &NoFiles, &ByHand::new()).unwrap_err().to_string();
     for (from, to, wanted) in [
-        ("HIERARCHY", "HELLO", "a.bvh: it doesn't begin with HIERARCHY, so it is no .bvh"),
-        ("10 -5 0", "10 x 0", "a.bvh: line 8: \"x\" is no number, and an offset should be one"),
-        ("10 -5 0", "10 NaN 0", "a.bvh: line 8: an offset is not finite"),
-        ("CHANNELS 3", "CHANNELS 300", "a.bvh: line 9: a joint has 0 to 9 channels"),
-        ("Frames: 3", "Frames: 9999999", "a.bvh: frame 4 of 9999999: it ends where a value should be"),
-        ("0.0333333", "-1", "a.bvh: line 18: the time of a frame makes no sense"),
-        ("Zposition", "Zposture", "a.bvh: line 5: \"Zposture\" is no channel"),
-        ("MOTION", "}", "a.bvh: line 16: a bracket is closed that was never opened"),
+        ("HIERARCHY", "HELLO", "a.bvh: not a .bvh file: HIERARCHY missing at the start"),
+        ("10 -5 0", "10 x 0", "a.bvh: line 8: \"x\" isn't a number, expected an offset"),
+        ("10 -5 0", "10 NaN 0", "a.bvh: line 8: an offset isn't finite"),
+        ("CHANNELS 3", "CHANNELS 300", "a.bvh: line 9: a joint must have 0 to 9 channels"),
+        ("Frames: 3", "Frames: 9999999", "a.bvh: frame 4 of 9999999: unexpected end of file, expected a value"),
+        ("0.0333333", "-1", "a.bvh: line 18: invalid frame time"),
+        ("Zposition", "Zposture", "a.bvh: line 5: \"Zposture\" isn't a valid channel"),
+        ("MOTION", "}", "a.bvh: line 16: unmatched closing bracket"),
     ] {
         assert_eq!(says(&BVH.replacen(from, to, 1)), wanted);
     }
@@ -851,7 +851,7 @@ fn a_bone_that_somebody_mapped_counts_before_all_others() {
 
     let said = Mapping::of(&rig, &ByHand::from([(arm, "Lever".into())]));
     assert_eq!((said.body.get(arm), said.by[&arm]), (Some(lever), MappedBy::Hand));
-    assert_eq!((said.state(arm), said.says(arm)), (MappingState::Mapped, "Mapped by you.".into()));
+    assert_eq!((said.state(arm), said.says(arm)), (MappingState::Mapped, "Mapped manually.".into()));
     assert_eq!(said.body, guessed.body, "nothing else changes by that");
     assert_eq!((said.role_of(lever), said.role_of(9999)), (Some(arm), None));
 
@@ -901,7 +901,7 @@ fn what_looks_wrong_about_a_bone_is_said() {
     });
     let found = doubts(&long);
     assert!(matches!(found[..], [(role, Doubt::Uneven(times))] if role == foot && (times - 1.4).abs() < 0.01), "{found:?}");
-    assert!(long.says(foot).starts_with("It is 1.4 times as long"), "{}", long.says(foot));
+    assert!(long.says(foot).starts_with("1.4 times as long"), "{}", long.says(foot));
     let high = of(&|rig| {
         let foot = joint_named(rig, &mixamo(foot));
         rig.joints[foot].rest.translation *= -1.0;
@@ -1508,8 +1508,8 @@ fn bones_that_do_not_come_along_are_named() {
     let still = Keys { between: Between::Linear, times: vec![0.0, 1.0], values: vec![from.rig.joints[hand].rest.rotation; 2] };
     clip.tracks.push((hand as u32, Track::Rotation(still)));
     let came = moved_bones(&from, &body, &clip, &bare, &Body::of(&bare.rig));
-    assert_eq!(came.says(4).unwrap(), "1 of 4 moved bones came along, without Lid, Jaw and Lip");
-    assert_eq!(came.says(1).unwrap(), "1 of 4 moved bones came along, without Lid and 2 more");
+    assert_eq!(came.says(4).unwrap(), "transferred 1 of 4 animated bones. Skipped: Lid, Jaw and Lip");
+    assert_eq!(came.says(1).unwrap(), "transferred 1 of 4 animated bones. Skipped: Lid and 2 more");
     // Nor does the end of a bone count that the clip holds still in another pose, but one that moves does.
     let mut ends = motion(person(USUAL, unreal));
     let head = body.get(Role::Head).unwrap() as u32;

@@ -27,7 +27,7 @@ fn rows() -> Vec<Shortcut> {
     };
     let fixed = Shortcut {
         from: KeysFrom::Added("Vim".to_owned()),
-        fixed: Some("Vim sets these itself".to_owned()),
+        fixed: Some("Defined by the extension Vim".to_owned()),
         ..row("Normal Mode", "Vim", &["Ctrl+["])
     };
     let keys = |on: &'static str| [on];
@@ -244,7 +244,7 @@ fn others_that_have_the_keys_lose_them_or_keep_them() {
         shown.page.ask("save", "Ctrl+T", vec!["Go to All".to_owned()]);
         let (says, _, buttons) = shown.page.plate_says().unwrap();
         assert!(
-            says.contains("Go to All") && buttons[0] == "Take It From Go to All",
+            says.contains("Go to All") && buttons[0] == "Reassign from Go to All",
             "{says} {buttons:?}"
         );
         for _ in 0..rights {
@@ -265,7 +265,7 @@ fn keys_of_something_that_was_added_stay_as_they_are() {
         assert!(!shown.page.takes_keys());
     }
     shown.page.for_chosen(|id| ShortcutsEvent::Clear { id });
-    assert_eq!(shown.page.hint(), ("Vim sets these itself", Tone::Warning));
+    assert_eq!(shown.page.hint(), ("Defined by the extension Vim", Tone::Warning));
     assert!(shown.events().is_empty());
 }
 

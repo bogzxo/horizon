@@ -700,10 +700,10 @@ fn finder<'a, 'b>(finders: &'b mut Vec<(EntityId, Finder<'a>)>, area: &'a Area) 
 fn no_ground(world: &World, one: &One, why: NoGround) -> String {
     let name = world.entity(one.id).map_or("", |entity| entity.name.as_str());
     match why {
-        NoGround::Outside => format!("'{name}' stands in no `NavMesh3D`, so it finds no way."),
+        NoGround::Outside => format!("'{name}' isn't inside a `NavMesh3D` and can't find a path."),
         NoGround::TooLarge => {
             let (radius, height) = (one.radius, one.height);
-            format!("No `NavMesh3D` here is wide enough for this figure (radius {radius}, height {height}). '{name}' finds no way.")
+            format!("No `NavMesh3D` fits an agent with radius {radius} and height {height}. '{name}' can't find a path.")
         }
     }
 }

@@ -104,7 +104,7 @@ pub fn safe_area_check(snapshot: &MobileSnapshot) -> DeviceCheck {
     if !snapshot.platform.is_mobile() {
         return DeviceCheck::skip(
             "display.safe-area",
-            "nothing covers the screen of a desktop or a browser",
+            "not applicable on desktop and in browsers",
         );
     }
     let finite = [a.left, a.top, a.right, a.bottom]
@@ -139,7 +139,7 @@ pub fn storage_check(storage: &dyn StorageBackend) -> DeviceCheck {
     const NAME: &str = "storage.saves";
     let folder = match storage.state("device-checks") {
         Ok(folder) => folder,
-        Err(e) => return DeviceCheck::fail(NAME, format!("the state folder: {e}")),
+        Err(e) => return DeviceCheck::fail(NAME, format!("state folder: {e}")),
     };
     let path = folder.join("save.txt");
     let write = |text: &str, commit: bool| -> Result<(), String> {
@@ -157,17 +157,17 @@ pub fn storage_check(storage: &dyn StorageBackend) -> DeviceCheck {
         write("first", true)?;
         write("second", true)?;
         if storage.read(&path).map_err(|e| e.to_string())? != b"second" {
-            return Err("a committed save didn't read back".into());
+            return Err("a committed save can't be read back".into());
         }
         write("abandoned", false)?;
         if storage.read(&path).map_err(|e| e.to_string())? != b"second" {
-            return Err("a save that was never committed replaced the one before".into());
+            return Err("an uncommitted save replaced the previous one".into());
         }
         let beside = std::fs::read_dir(&folder)
             .map(|entries| entries.flatten().filter(|e| e.path() != path).count())
             .unwrap_or(0);
         if beside > 0 {
-            return Err(format!("{beside} files left beside the save"));
+            return Err(format!("{beside} temporary files left next to the save"));
         }
         let outside = folder
             .join("..")
@@ -176,13 +176,13 @@ pub fn storage_check(storage: &dyn StorageBackend) -> DeviceCheck {
             .join("..")
             .join("outside.txt");
         if storage.begin_write(&outside).is_ok() {
-            return Err("a path outside the app's folders was allowed".into());
+            return Err("a path outside the app folders was accepted".into());
         }
         if storage.exists(&outside) {
-            return Err("exists said yes to a path outside the app's folders".into());
+            return Err("exists returned true for a path outside the app folders".into());
         }
         Ok(format!(
-            "commit and abandon in {}, outside paths refused ({})",
+            "commit and abandon in {}, outside paths rejected ({})",
             folder.display(),
             storage.kind()
         ))
@@ -200,18 +200,17 @@ pub fn nested_cache_check(storage: &dyn StorageBackend) -> DeviceCheck {
     const NAME: &str = "storage.nested-cache";
     let nested = match storage.cache("Horizon/Horizon.Testing") {
         Ok(nested) if nested.is_dir() => nested,
-        Ok(nested) => return DeviceCheck::fail(NAME, format!("{} was not made", nested.display())),
+        Ok(nested) => {
+            return DeviceCheck::fail(NAME, format!("{} wasn't created", nested.display()));
+        }
         Err(e) => return DeviceCheck::fail(NAME, e.to_string()),
     };
     for bad in ["../x", "/x", "a/../../x", ""] {
         if storage.cache(bad).is_ok() {
-            return DeviceCheck::fail(NAME, format!("cache('{bad}') was allowed"));
+            return DeviceCheck::fail(NAME, format!("cache('{bad}') was accepted"));
         }
     }
-    DeviceCheck::pass(
-        NAME,
-        format!("{}, climbing names refused", nested.display()),
-    )
+    DeviceCheck::pass(NAME, format!("{}, parent paths rejected", nested.display()))
 }
 
 /// Every check, in the order of the report.
@@ -333,7 +332,7 @@ impl DeviceChecksScene {
 
     #[cfg(target_arch = "wasm32")]
     fn write_report(_folder: &Path, _checks: &[DeviceCheck]) -> Result<(), String> {
-        Err("a browser has no folder to write to".into())
+        Err("a browser has no writable folder".into())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -359,7 +358,7 @@ impl Scene for DeviceChecksScene {
                 Some(s) => run_all(s, ctx.viewport.size(), ctx.scale_factor, storage.as_ref()),
                 None => vec![DeviceCheck::fail(
                     "platform.snapshot",
-                    "no MobileSnapshot in the engine's resources, the host never called MobileServices::attach_to_engine",
+                    "no MobileSnapshot in the engine resources. The host must call MobileServices::attach_to_engine",
                 )],
             };
             if let Some(folder) = &self.report_folder {
@@ -403,7 +402,7 @@ impl Scene for DeviceChecksScene {
             None => line(
                 canvas,
                 &format!(
-                    "device checks run on frame {CHECK_FRAME}, now {}",
+                    "device checks run in frame {CHECK_FRAME}, current frame: {}",
                     self.frames
                 ),
                 Color::WHITE,
@@ -435,7 +434,7 @@ impl Scene for DeviceChecksScene {
                 if let Some(written) = &self.written {
                     let text = match written {
                         Ok(()) => "report written".to_owned(),
-                        Err(e) => format!("report not written, {e}"),
+                        Err(e) => format!("can't write the report: {e}"),
                     };
                     line(canvas, &text, Color::rgb8(150, 155, 165));
                 }

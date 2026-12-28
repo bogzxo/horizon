@@ -63,7 +63,7 @@ mod native {
         })?;
         let cache = cache_folder_beside(&files).ok_or(PlatformError::Unsupported {
             feature: "app storage",
-            reason: "the files folder has no parent to find the cache beside",
+            reason: "the files folder has no parent for the cache folder",
         })?;
         MobileStorageRoots::new(&files, &cache)
     }

@@ -142,10 +142,7 @@ impl ScriptOwner for LocalOwner {
         _arguments: &[Value],
         _host: &mut HostCall<'_>,
     ) -> Result<Value, String> {
-        Err(format!(
-            "{} has no script to call a function of the owner's in.",
-            self.name
-        ))
+        Err(format!("{} has no script with owner functions.", self.name))
     }
 
     fn fail(&mut self, message: String) {
@@ -332,24 +329,24 @@ impl LayoutHost<'_, '_, '_> {
     /// The `ui.*` calls of a script that has its layout as `ui`.
     pub(super) fn ui_call(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         let Some(view) = self.scripted.as_mut() else {
-            return Err(format!("{name} needs a layout that is a ScriptedLayout."));
+            return Err(format!("{name} requires a ScriptedLayout."));
         };
         let Some(Value::Number(handle)) = args.first() else {
             return Err(format!("{name} expects the layout as its first argument."));
         };
         if *handle as u64 != view.handle {
             return Err(format!(
-                "{name} was given a layout other than the one being run."
+                "{name} was called with a layout other than the running one."
             ));
         }
         match (name, &args[1..]) {
             ("ui.get", [part]) => {
                 let part = match part {
                     Value::String(part) => part.clone(),
-                    _ => return Err("ui.get expects the name of a part.".to_owned()),
+                    _ => return Err("ui.get expects a component name.".to_owned()),
                 };
                 let Some(id) = view.parts.get(&part).copied() else {
-                    return Err(format!("the layout has nothing called '{part}'."));
+                    return Err(format!("the layout has no component '{part}'."));
                 };
                 let index = match self.widgets.iter().position(|w| *w == id) {
                     Some(index) => index,
@@ -380,9 +377,7 @@ impl LayoutHost<'_, '_, '_> {
                 view.requests.push(ViewRequest::Resize(function.clone()));
                 Ok(Value::Null)
             }
-            _ => Err(format!(
-                "{name} isn't something a layout can do with these arguments."
-            )),
+            _ => Err(format!("{name} doesn't support these arguments.")),
         }
     }
 }
@@ -556,7 +551,7 @@ impl Callback {
             (Self::Custom(f), Action::Custom(name)) => f(ui, name),
             (Self::Any(f), action) => f(ui, widget, action),
             (callback, action) => Err(format!(
-                "a handler for a {} was given {action:?}",
+                "a handler for {} received {action:?}",
                 callback.kind()
             )),
         }
@@ -606,7 +601,7 @@ impl KeyChord {
                 "shift" => chord.shift = true,
                 "alt" | "option" => chord.alt = true,
                 "ctrl" | "control" | "cmd" | "command" | "meta" => chord.ctrl = true,
-                other => return Err(format!("'{other}' is not a modifier key.")),
+                other => return Err(format!("'{other}' isn't a modifier key.")),
             }
         }
         chord.key = canonical_key(key)?;
@@ -654,7 +649,7 @@ fn canonical_key(name: &str) -> Result<String, String> {
             if function_key || single {
                 other
             } else {
-                return Err(format!("'{name}' is not a key name."));
+                return Err(format!("'{name}' isn't a key name."));
             }
         }
     };
@@ -1057,12 +1052,7 @@ impl ScriptedLayout {
                 HandlerRef::Name(name) => {
                     let Some(mut callback) = self.callbacks.remove(&name) else {
                         let doing = format!("running handler '{name}' for a drawing");
-                        self.check(
-                            &doing,
-                            Err(format!(
-                                "the program has not registered a handler called '{name}'"
-                            )),
-                        );
+                        self.check(&doing, Err(format!("handler '{name}' isn't registered")));
                         return;
                     };
                     let outcome = match (&mut callback, pointer) {
@@ -1070,7 +1060,7 @@ impl ScriptedLayout {
                         (Callback::Custom(f), None) => f(ui, key),
                         (Callback::Any(f), _) => f(ui, widget, &Action::Custom(key.to_owned())),
                         (other, _) => Err(format!(
-                            "a {} handler can't take what a drawing's {} brings",
+                            "a handler for {} can't receive {} of a drawing",
                             other.kind(),
                             if pointer.is_some() { "pointer" } else { "key" }
                         )),
@@ -1372,12 +1362,7 @@ impl ScriptedLayout {
     ) {
         let Some(mut callback) = self.callbacks.remove(name) else {
             let doing = format!("running handler '{name}' for a {what}");
-            self.check(
-                &doing,
-                Err(format!(
-                    "the program has not registered a handler called '{name}'"
-                )),
-            );
+            self.check(&doing, Err(format!("handler '{name}' isn't registered")));
             return;
         };
         let outcome = match (widget, action) {
@@ -1386,7 +1371,7 @@ impl ScriptedLayout {
             _ => match &mut callback {
                 Callback::Pressed(f) => f(ui),
                 other => Err(format!(
-                    "a {} handler can't be bound to a key",
+                    "a handler for {} can't be bound to a key",
                     other.kind()
                 )),
             },

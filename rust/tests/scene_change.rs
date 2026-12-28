@@ -347,7 +347,7 @@ fn the_history_begins_with_the_scene() {
 fn what_no_scene_is_ends_in_a_fault() {
     let script = "namespace Doors;\nfunc none(): text? => null;\nbehaviour Menu() { on ready { let to: dynamic = none(); change_scene(to); } }";
     let mut game = Game::new(&[("scripts/Game.hor", script), ("scenes/menu.scene.hor", MENU)]);
-    assert_eq!(game.play(3), "fault: change_scene needs a scene, such as scenes.menu\n");
+    assert_eq!(game.play(3), "fault: change_scene requires a scene, for example scenes.menu\n");
     assert_eq!(game.host.take_scene(), None);
 }
 

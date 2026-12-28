@@ -36,7 +36,7 @@ impl LayoutScope for Game {
             (0, "Hero" | "Ada") => Ok(Reading::Handle(1)),
             (1, "stats" | "purse") => Ok(Reading::Handle(2)),
             (2, name) => self.stats.borrow().get(name).cloned().ok_or(format!("'stats' has no '{name}'")),
-            _ => Err(format!("There is no '{name}'")),
+            _ => Err(format!("'{name}' not found")),
         }
     }
     fn query(&self, tag: &str) -> Option<Reading> {
@@ -196,18 +196,18 @@ fn numbers_are_what_they_are_in_a_script() {
 fn mistakes_are_named_with_their_place() {
     let game = Game::with(&[("hp", Reading::Int(5))]);
     for (part, says) in [
-        ("labl a { }", "2:1: A layout has no part 'labl'. Did you mean 'label'?"),
+        ("labl a { }", "2:1: Unknown layout element 'labl'. Did you mean 'label'?"),
         ("label a { txt: \"a\" }", "2:11: 'label' has no property 'txt'. Did you mean 'text'?"),
-        ("label a { anchor: \"top\" }", "2:19: Write top without the quotes"),
+        ("label a { anchor: \"top\" }", "2:19: Remove the quotes around top"),
         ("label a { anchor: topp }", "Did you mean 'top'?"),
-        ("label a { text: hello }", "2:17: Write a text in quotes, \"hello\""),
-        ("label a { color: (1, 1, 1) }", "2:18: 'color' is a color, written 0xRRGGBB, or 0xRRGGBBAA to see through it"),
-        ("label a { color: 0xfff }", "2:18: A color has six digits, or eight to see through it"),
+        ("label a { text: hello }", "2:17: Expected text in quotes: \"hello\""),
+        ("label a { color: (1, 1, 1) }", "2:18: 'color' must be a color, 0xRRGGBB, or 0xRRGGBBAA with opacity"),
+        ("label a { color: 0xfff }", "2:18: A color must have 6 digits, or 8 with alpha"),
         ("label a { parent: b }", "'label' has no property 'parent'"),
-        ("button a { on click => b() }", "A layout of a game shows and can't do anything yet"),
-        ("label a: big { }", "2:10: There is no style 'big'"),
+        ("button a { on click => b() }", "Event handlers aren't supported in game layouts"),
+        ("label a: big { }", "2:10: Style 'big' not found"),
         ("label a { text: print(1) }", "A layout can't call 'print'"),
-        ("label a { text: \"a\"; bold }", "Entries are separated with ',' and not with ';'"),
+        ("label a { text: \"a\"; bold }", "Entries are separated by ',', not ';'"),
         ("label a { } label b { }", ""),
     ] {
         let source = format!("layout\n{part}");

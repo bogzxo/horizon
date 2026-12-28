@@ -37,7 +37,7 @@ pub(super) enum Pane {
 const PANES: [Pane; 4] = [Pane::Current, Pane::Result, Pane::Incoming, Pane::Base];
 
 /// Who the rows belong to that stand for a conflict where a text has no line of it.
-const NOTHING: &str = "nothing of a conflict";
+const NOTHING: &str = "no lines in this conflict";
 
 /// The colors of the sides and of the state a conflict is in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

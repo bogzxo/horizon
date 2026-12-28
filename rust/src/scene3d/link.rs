@@ -452,7 +452,7 @@ impl CardLog {
         let Some(report) = self.device.generate_allocator_report() else { return };
         if std::mem::replace(&mut self.held, report.total_reserved_bytes) != report.total_reserved_bytes {
             let used = report.total_allocated_bytes >> 20;
-            crate::core::log_info!("[Memory] the graphics card holds {} MiB, {used} of them in use.", report.total_reserved_bytes >> 20);
+            crate::core::log_info!("[Memory] GPU memory: {} MiB reserved, {used} in use.", report.total_reserved_bytes >> 20);
         }
         if self.lists {
             // The answer comes with the next frame, so the first list may have nothing of the scene yet.
@@ -464,7 +464,7 @@ impl CardLog {
             kinds.extend(render.holds());
             if let Some(card) = CardMemory::of(&self.device) {
                 self.listed = Some((Stopwatch::start(), card.used()));
-                crate::core::log_info!("[Memory] what the program holds:\n{}", Listed { kinds, card });
+                crate::core::log_info!("[Memory] Allocations by type:\n{}", Listed { kinds, card });
             }
         }
     }
@@ -625,7 +625,7 @@ impl Making3D {
             let recorded = started.elapsed();
             device.submit(encoder);
             crate::core::log_info!(
-                "[Startup] the 3D renderer was made beside the window: pipelines of all scenes {:.0} ms, waited {:.0} ms for the scene, its pipelines {:.0} ms, first frame {:.0} ms, submit {:.0} ms.",
+                "[Startup] 3D renderer created in the background: pipelines of all scenes {:.0} ms, waited {:.0} ms for the scene, pipelines of the scene {:.0} ms, first frame {:.0} ms, submit {:.0} ms.",
                 begun * 1000.0,
                 (asked - begun) * 1000.0,
                 (pipelines - asked) * 1000.0,
@@ -751,7 +751,7 @@ impl SceneRenderer3D {
             if !rehearsal.is_over() {
                 return None;
             }
-            crate::core::log_info!("[Startup] the pipelines of the 3D renderer took {:.0} ms.", started.elapsed() * 1000.0);
+            crate::core::log_info!("[Startup] Pipelines of the 3D renderer: {:.0} ms.", started.elapsed() * 1000.0);
             let mut made = Self::on(device);
             // By now the scene may have grass, whose pipelines haven't been ordered yet. They are when it is drawn.
             made.render.make(first, false);

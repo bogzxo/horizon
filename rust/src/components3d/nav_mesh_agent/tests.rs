@@ -206,7 +206,7 @@ fn who_is_too_large_or_outside_is_told_once() {
     assert!(!scene.wait(giant, order, 60).0);
     let problems = scene.problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("radius 0.8, height 1.8"), "{problems:?}");
+    assert!(problems[0].contains("radius 0.8 and height 1.8"), "{problems:?}");
 }
 
 #[test]

@@ -632,20 +632,20 @@ impl DebugView {
         match self {
             Self::Lit | Self::Clusters | Self::Triangles | Self::Lighting => &[],
             Self::Culling => &[
-                ([0.90, 0.62, 0.00], "Outside the view frustum (rising lines)"),
-                ([0.34, 0.71, 0.91], "Occluded, hidden behind something (falling lines)"),
-                ([0.80, 0.47, 0.65], "Backfacing, turned away (level lines)"),
-                ([0.94, 0.89, 0.26], "Smaller than a pixel (squares)"),
+                ([0.90, 0.62, 0.00], "Outside the view frustum (diagonal lines, rising)"),
+                ([0.34, 0.71, 0.91], "Occluded by other geometry (diagonal lines, falling)"),
+                ([0.80, 0.47, 0.65], "Backfacing (horizontal lines)"),
+                ([0.94, 0.89, 0.26], "Smaller than 1 pixel (squares)"),
             ],
             Self::Lod => &[
-                ([0.99, 0.91, 0.14], "LOD 0, the mesh as it was made"),
+                ([0.99, 0.91, 0.14], "LOD 0, source mesh"),
                 ([0.63, 0.85, 0.22], "LOD 1"),
                 ([0.29, 0.76, 0.43], "LOD 2"),
                 ([0.12, 0.63, 0.53], "LOD 3"),
                 ([0.15, 0.50, 0.56], "LOD 4"),
                 ([0.21, 0.36, 0.55], "LOD 5"),
                 ([0.27, 0.20, 0.49], "LOD 6"),
-                ([0.40, 0.06, 0.45], "LOD 7 and coarser"),
+                ([0.40, 0.06, 0.45], "LOD 7 and higher"),
             ],
             Self::Overdraw => &[
                 ([0.26, 0.04, 0.41], "1 triangle on the pixel"),
@@ -656,7 +656,7 @@ impl DebugView {
             ],
             Self::Normals => &[([1.0, 0.5, 0.5], "+X"), ([0.5, 1.0, 0.5], "+Y, up"), ([0.5, 0.5, 1.0], "+Z")],
             Self::RoughnessMetallic => &[
-                ([0.0, 0.0, 0.0], "Smooth, no metal"),
+                ([0.0, 0.0, 0.0], "Smooth, non-metallic"),
                 ([0.0, 1.0, 0.0], "Rough"),
                 ([0.0, 0.0, 1.0], "Smooth metal"),
                 ([0.0, 1.0, 1.0], "Rough metal"),

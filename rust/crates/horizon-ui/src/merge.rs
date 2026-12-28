@@ -170,7 +170,7 @@ impl<M: MergeModel> MergeView<M> {
             model,
             shown: Shown::Nothing,
             path: String::new(),
-            sides: ["Mine", "Theirs", "Before"].map(|name| CompareSide::new(name, "")),
+            sides: ["Current", "Incoming", "Before"].map(|name| CompareSide::new(name, "")),
             blocks: Vec::new(),
             selected_block: 0,
             showing_base: false,
@@ -909,7 +909,7 @@ impl<M: MergeModel> Widget for MergeView<M> {
                     ctx.canvas,
                     &Font::ui(),
                     row,
-                    "No merge is open",
+                    "No merge editor open",
                     text::NAME,
                     theme.quiet(),
                 );

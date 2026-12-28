@@ -179,13 +179,13 @@ impl TextureFile {
         for anew in [false, true] {
             let part = super::kitchen::fetch(&file, (whole - wanted) as u64, wanted, anew).await?;
             if part.whole != whole as u64 {
-                return Err(failure("it doesn't have all of its levels"));
+                return Err(failure("mipmaps are missing"));
             }
             if let Some(levels) = levels_of(&part.bytes, self.kind, self.size, size) {
                 return Ok(if blocks { levels } else { unpacked(&levels) });
             }
         }
-        Err(failure("it is damaged"))
+        Err(failure("the file is damaged"))
     }
 }
 
@@ -447,7 +447,7 @@ mod native {
                 return Ok(image.pixels);
             }
             let from = image::RgbaImage::from_raw(image.width, image.height, image.pixels);
-            let from = from.ok_or_else(|| failure(&"its size is wrong"))?;
+            let from = from.ok_or_else(|| failure(&"invalid size"))?;
             Ok(image::imageops::resize(&from, width, high, image::imageops::FilterType::Triangle).into_raw())
         };
         let (bare, flat) = (orm.is_none(), height.is_none());
@@ -505,7 +505,7 @@ mod native {
         /// some workers read one at the same time, so only what is wanted is kept.
         fn read(&self, file: &Path, largest: u32) -> Result<CookedTexture, CookFailure> {
             let failure = |e: png::DecodingError| file_failure(file, e);
-            let other = || file_failure(file, "this is not the texture that was cooked");
+            let other = || file_failure(file, "not the cooked texture");
             let bytes = crate::assets3d::shipped::read(file).map_err(|e| file_failure(file, e))?;
             let mut sheet = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().map_err(failure)?;
             let is_ours = sheet.info().size() == (self.size, height(self.size))

@@ -206,9 +206,9 @@ impl Own {
             let choice = &self.items[at];
             let now = is_used(choice);
             if now && rows.is_empty() {
-                rows.push(PaletteRow::head("Last used"));
+                rows.push(PaletteRow::head("Recently used"));
             } else if was_used && !now && !choice.header {
-                rows.push(PaletteRow::head("Everything else"));
+                rows.push(PaletteRow::head("Other"));
             }
             was_used = now;
             rows.push(self.row(choice, typed));
@@ -295,7 +295,7 @@ impl CommandPalette {
                 keys.map(|(keys, does)| (keys.to_owned(), does.to_owned())).to_vec(),
                 String::new(),
             ),
-            empty: "Nothing fits".to_owned(),
+            empty: "No matches".to_owned(),
             chosen: None,
             is_theirs: false,
             takes_text: false,

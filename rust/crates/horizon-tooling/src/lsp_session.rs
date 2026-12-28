@@ -788,7 +788,7 @@ impl LanguageSession {
                 if !self.options.allow_workspace_edits {
                     return RequestOutcome::Reply(Some(json!({
                         "applied": false,
-                        "failureReason": "This language server session cannot edit workspace files."
+                        "failureReason": "This language server session can't edit workspace files."
                     })));
                 }
                 let mut edit = params

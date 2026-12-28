@@ -203,7 +203,7 @@ fn native_functions_get_checked_arguments() {
     assert!(
         error
             .message
-            .contains("argument 1 has to be a number, not text"),
+            .contains("argument 1 must be a number, got text"),
         "{}",
         error.message
     );
@@ -290,7 +290,7 @@ fn each_turn_of_a_for_has_its_own_variable() {
 fn runaway_loops_are_stopped() {
     let error = error_of("while (true) { }");
     assert!(
-        error.message.contains("showed no sign of stopping"),
+        error.message.contains("exceeded"),
         "{}",
         error.message
     );
@@ -357,7 +357,7 @@ fn lists_are_shared() {
 fn list_index_out_of_range_says() {
     let error = error_of("[1, 2][5]");
     assert!(
-        error.message.contains("no item 5 in a list of 2"),
+        error.message.contains("Index 5 is out of range. The list has 2 items"),
         "{}",
         error.message
     );
@@ -460,7 +460,7 @@ fn include_runs_another_file() {
         .run_with_resolver("include(\"loop.hor\")", |_, _| Ok(Value::Null), files)
         .unwrap_err();
     assert!(
-        error.message.contains("includes itself"),
+        error.message.contains("Circular include"),
         "{}",
         error.message
     );

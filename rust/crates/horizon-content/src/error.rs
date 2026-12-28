@@ -69,11 +69,11 @@ impl ContentError {
 impl fmt::Display for ContentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ContentError::NotFound { path } => write!(f, "Content '{path}' was not found."),
+            ContentError::NotFound { path } => write!(f, "'{path}' not found."),
             ContentError::InvalidPath { reason, .. } => write!(f, "{reason}"),
             ContentError::Io { path, message } => write!(f, "Reading '{path}' failed: {message}"),
             ContentError::InvalidData(message) => write!(f, "{message}"),
-            ContentError::Pending { path } => write!(f, "Content '{path}' is still loading."),
+            ContentError::Pending { path } => write!(f, "'{path}' is still loading."),
         }
     }
 }

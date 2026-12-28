@@ -195,7 +195,7 @@ fn a_damaged_file_is_put_aside() {
         let mut game = Game::new(&folder.file(), &once("println(load(\"level\") ?? 0); save(\"level\", 1);"));
         let said = game.play(1);
         let aside = folder.0.join(format!("save.damaged-{number}.json"));
-        assert!(said.starts_with("The game's save is damaged. It is now "), "{said}");
+        assert!(said.starts_with("The save file is damaged. It was moved to "), "{said}");
         assert!(said.ends_with("without it.\n0\n") && said.contains(&aside.display().to_string()), "{said}");
         assert_eq!(fs::read_to_string(aside).unwrap(), "{ \"level\": 3, \"na");
         game.end();
@@ -208,22 +208,22 @@ fn what_cannot_be_kept_is_refused() {
     let folder = Folder::new("refused");
     let line = |value: &str| format!("keep({value});\n}}\nfunc keep(value: dynamic) {{ save(\"a\", value);");
     for (body, said) in [
-        (line("me"), "an entity or a part of one"),
-        (line("[1, new { who: me }]"), "an entity or a part of one"),
+        (line("me"), "an entity or a component"),
+        (line("[1, new { who: me }]"), "an entity or a component"),
         (line("(x: int) => x"), "a function"),
         (line("new { f: (x: int) => x }"), "a function"),
     ] {
         let text = Game::new(&folder.file(), &once(&body)).play(2);
-        assert!(text.contains(&format!("save can't keep {said}")), "{body}: {text}");
+        assert!(text.contains(&format!("can't save {said}")), "{body}: {text}");
     }
     let host = |script: &str| {
         let sources = vec![ScriptSource::new("scripts/Test.hor", script)];
         GameplayHost::for_project(ScriptProject { scripts: sources, ..ScriptProject::default() }, None)
     };
     for (body, said) in [
-        ("save(\"a\", (x: int) => x);", "`save` can't keep a function."),
-        ("save(\"a\", this);", "`save` can't keep an object of a class."),
-        ("let n: int = load(\"n\");", "`load` gives `null` if nothing was saved, so the type is `int?`"),
+        ("save(\"a\", (x: int) => x);", "`save` can't store a function."),
+        ("save(\"a\", this);", "`save` can't store an object of a class."),
+        ("let n: int = load(\"n\");", "`load` returns `null` if nothing was saved. Use the type `int?`"),
         ("save(\"a\");", ""),
     ] {
         let Err(error) = host(&once(body)) else { panic!("{body} is taken") };
@@ -239,7 +239,7 @@ fn a_disk_that_takes_nothing_does_not_end_the_game() {
     fs::write(&folder.0, "").unwrap();
     let mut game = Game::new(&folder.file(), &once("save(\"a\", 1);\nprintln(load(\"a\"));"));
     let said = game.play(1) + &game.end();
-    assert!(said.starts_with("1\nThe game could not be saved. "), "{said}");
+    assert!(said.starts_with("1\nCan't save the game. "), "{said}");
     let _ = fs::remove_file(&folder.0);
 }
 

@@ -133,7 +133,7 @@ impl LayoutView {
         host.handlers = std::mem::take(&mut self.handlers);
         let mut set = || {
             for (path, name, value) in changes {
-                let handle = self.handles.get(path).cloned().ok_or("no such part")?;
+                let handle = self.handles.get(path).cloned().ok_or("component not found")?;
                 host.property(&[handle, Value::String((*name).to_owned()), (*value).clone()])?;
             }
             Ok(())

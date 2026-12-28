@@ -84,7 +84,7 @@ fn entries_are_pairs() {
 fn a_misspelt_name_says_so() {
     let error = error_of("func damage_of(m) { return 1; } damage_off(2)");
     assert!(
-        error.message.contains("There is no 'damage_off'"),
+        error.message.contains("Function 'damage_off' not found"),
         "{}",
         error.message
     );
@@ -96,7 +96,7 @@ fn a_misspelt_name_says_so() {
 
     let error = error_of("let state = { a: 1 }; stat.a");
     assert!(
-        error.message.contains("There is no 'stat'"),
+        error.message.contains("'stat' isn't declared"),
         "{}",
         error.message
     );
@@ -115,11 +115,7 @@ fn a_misspelt_name_says_so() {
 
     // a name that is there and null is still null, the message says so
     let error = error_of("let x = null; x.y");
-    assert!(
-        error.message.contains("the value is null"),
-        "{}",
-        error.message
-    );
+    assert!(error.message.contains("of null"), "{}", error.message);
 }
 
 #[test]
@@ -145,7 +141,7 @@ fn to_text_writes_a_value_as_the_source_that_declares_it() {
 fn a_name_nobody_declared_keeps_the_reason_the_host_gave() {
     let error = error_of("damage_off(2)");
     assert!(
-        error.message.contains("There is no 'damage_off' to call"),
+        error.message.contains("Function 'damage_off' not found"),
         "{}",
         error.message
     );

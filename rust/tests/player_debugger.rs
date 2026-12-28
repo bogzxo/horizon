@@ -360,7 +360,7 @@ fn a_game_does_not_wait_for_a_debugger_that_is_gone() {
             }
             let beside = game.beside.join().unwrap();
             assert!(printed.contains("\n60 "), "{case}: {printed}\n{beside}");
-            let told = printed.contains("no debugger came within 10 s");
+            let told = printed.contains("no debugger connected within 10 s");
             assert_eq!(told, case == "silent", "{printed}\n{beside}");
             let _ = fs::remove_dir_all(root);
         })
@@ -521,7 +521,7 @@ fn a_player_waits_for_its_debugger_no_longer_than_ten_seconds() {
     reader.join().unwrap().unwrap();
     let mut said = String::new();
     child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
-    assert_eq!(said.matches("no debugger came within 10 s").count(), 1, "{said}");
+    assert_eq!(said.matches("no debugger connected within 10 s").count(), 1, "{said}");
     let _ = fs::remove_dir_all(root);
 }
 

@@ -63,13 +63,13 @@ pub enum CsgError {
     #[error("{operand}: the result is not a closed surface")]
     NotClosed { operand: String },
     /// Also for a part that is itself put together of blocks which meet in a line only.
-    #[error("{operand}: only a closed mesh that touches itself nowhere can be cut or joined")]
+    #[error("{operand}: Boolean operations require a closed mesh without self-intersections")]
     Open { operand: String },
-    #[error("{operand}: its scale or position leaves it no volume")]
+    #[error("{operand}: has no volume at this scale or position")]
     Flat { operand: String },
-    #[error("{operand}: nothing is left after it is cut out")]
+    #[error("{operand}: the subtraction leaves nothing")]
     NothingLeft { operand: String },
-    #[error("{operand}: the result needs more than 256 materials")]
+    #[error("{operand}: the result exceeds the limit of 256 materials")]
     TooManySlots { operand: String },
     #[error("{operand}: {source}")]
     Shape { operand: String, source: ShapeError },
@@ -99,7 +99,7 @@ impl BlockTree {
 
     /// One closed mesh in the block's own space and real size.
     pub fn mesh(&self) -> Result<TriMesh, CsgError> {
-        self.mesh_of("the block")
+        self.mesh_of("block")
     }
 
     fn mesh_of(&self, name: &str) -> Result<TriMesh, CsgError> {
@@ -125,9 +125,9 @@ pub fn combine(base: &TriMesh, operands: &[CsgOperand]) -> Result<TriMesh, CsgEr
     }
     let mut slots = Vec::new();
     let part = Part::new(base, &Affine3A::IDENTITY, false, &mut slots);
-    let base = part.map_err(|problem| problem("the block"))?;
+    let base = part.map_err(|problem| problem("block"))?;
     let colors = operands.iter().any(|operand| operand.mesh.colors.is_some()) || base.colors;
-    let mut solid = base.solid().ok_or_else(|| CsgError::Open { operand: "the block".into() })?;
+    let mut solid = base.solid().ok_or_else(|| CsgError::Open { operand: "block".into() })?;
     let mut parts = Vec::with_capacity(operands.len());
     for operand in operands.iter().filter(|operand| !operand.mesh.is_empty()) {
         let inside_out = operand.operation == CsgOperation::Subtract;
@@ -162,7 +162,7 @@ pub fn combine(base: &TriMesh, operands: &[CsgOperand]) -> Result<TriMesh, CsgEr
             return Err(CsgError::NotClosed { operand: part.0.name.clone() });
         }
     }
-    Err(CsgError::NotClosed { operand: "all together".into() })
+    Err(CsgError::NotClosed { operand: "combined shape".into() })
 }
 
 /// What is wrong with a mesh, once told its name.
@@ -182,8 +182,8 @@ pub(crate) struct Stock {
 impl Stock {
     pub fn new(mesh: &TriMesh, place: &Affine3A) -> Result<Self, CsgError> {
         let mut slots = Vec::new();
-        let part = Part::new(mesh, place, false, &mut slots).map_err(|problem| problem("the model"))?;
-        let solid = part.solid().ok_or_else(|| CsgError::Open { operand: "the model".into() })?;
+        let part = Part::new(mesh, place, false, &mut slots).map_err(|problem| problem("model"))?;
+        let solid = part.solid().ok_or_else(|| CsgError::Open { operand: "model".into() })?;
         Ok(Self { solid, slots, colors: part.colors, low: part.low, high: part.high })
     }
 
@@ -200,13 +200,13 @@ impl Stock {
     /// What of it lies inside of `body`, `None` if nothing does. Faces where `body` cuts through it have the slot, the
     /// normals and the UVs of `body`.
     pub fn inside(&self, body: &TriMesh) -> Result<Option<TriMesh>, CsgError> {
-        let operand = || String::from("the model");
+        let operand = || String::from("model");
         let mut slots = self.slots.clone();
-        let part = Part::new(body, &Affine3A::IDENTITY, false, &mut slots).map_err(|problem| problem("the piece"))?;
+        let part = Part::new(body, &Affine3A::IDENTITY, false, &mut slots).map_err(|problem| problem("piece"))?;
         if self.high.cmplt(part.low).any() || part.high.cmplt(self.low).any() {
             return Ok(None);
         }
-        let other = part.solid().ok_or_else(|| CsgError::Open { operand: "the piece".into() })?;
+        let other = part.solid().ok_or_else(|| CsgError::Open { operand: "piece".into() })?;
         let run = || compute_boolean(&self.solid, &other, OpType::Intersect);
         match catch_unwind(AssertUnwindSafe(run)) {
             Ok(Ok(solid)) => {

@@ -29,7 +29,7 @@ fn agent(id: u64, of: u64, name: &str, is_busy: bool) -> ChatRow {
 
 /// Two chats at work of which the first has agents, one of them with an agent of its own, and an old one.
 fn rows(is_busy: bool) -> Vec<ChatRow> {
-    let holds = ChatSummary { name: "2 agents,".to_owned(), note: "1 needs you".to_owned(), tone: Tone::Warning, more: "1 at work".to_owned() };
+    let holds = ChatSummary { name: "2 agents,".to_owned(), note: "1 unresolved".to_owned(), tone: Tone::Warning, more: "1 at work".to_owned() };
     vec![
         ChatRow { holds: holds.clone(), ..chat(1, "The gate") },
         agent(11, 1, "Where it opens", false),
@@ -44,7 +44,7 @@ impl Shown {
     fn new(rows: Vec<ChatRow>, shown: Option<u64>) -> Self {
         let mut list = ChatList::new();
         let group = |name: &str, starts_closed| ChatGroup { name: name.to_owned(), starts_closed, ..ChatGroup::default() };
-        list.set_groups(vec![group("At work", false), group("Before today", true)]);
+        list.set_groups(vec![group("Running", false), group("Older", true)]);
         list.set_rows(rows, shown, false);
         let mut ui = Ui::new();
         let id = ui.add(list);
@@ -95,11 +95,11 @@ impl Shown {
 #[test]
 fn what_belongs_to_a_chat_is_open_while_something_goes_on_there() {
     let mut shown = Shown::new(rows(true), Some(2));
-    let open = ["At work", "The gate", "2 agents,", "Where it opens", "A test for it", "2 agents,", "The lamp", "Before today"];
+    let open = ["Running", "The gate", "2 agents,", "Where it opens", "A test for it", "2 agents,", "The lamp", "Older"];
     assert_eq!(shown.lines(), open, "the agents of an agent that has nothing to do stay folded");
     // All are done, so they fold by themselves.
     shown.list().set_rows(rows(false), Some(2), false);
-    assert_eq!(shown.lines(), ["At work", "The gate", "2 agents,", "The lamp", "Before today"]);
+    assert_eq!(shown.lines(), ["Running", "The gate", "2 agents,", "The lamp", "Older"]);
     // One of them is shown now.
     shown.list().set_rows(rows(false), Some(121), false);
     assert_eq!(shown.lines().len(), 9);
@@ -113,7 +113,7 @@ fn what_the_person_folds_or_opens_stays_that_way() {
     let more = |shown: &mut Shown| shown.list().lines()[2].says.clone();
     assert_eq!(more(&mut shown), []);
     assert_eq!(shown.press(MouseButton::Left, line), []);
-    assert_eq!(shown.lines(), ["At work", "The gate", "2 agents,", "The lamp", "Before today"]);
+    assert_eq!(shown.lines(), ["Running", "The gate", "2 agents,", "The lamp", "Older"]);
     assert_eq!(more(&mut shown), [("1 at work".to_owned(), Tone::Neutral)], "it says what isn't shown any more");
     let mut busier = rows(true);
     busier[1].is_busy = true;
@@ -137,7 +137,7 @@ fn a_press_opens_a_chat_and_the_middle_button_closes_it() {
     assert_eq!(shown.press(MouseButton::Middle, test), [ChatListEvent::Close(12)]);
     let cross = Vec2::new(ROOM.width - 22.0, test.y - 8.0);
     assert_eq!(shown.press(MouseButton::Left, cross), [ChatListEvent::Close(12)]);
-    let head = shown.middle("Before today");
+    let head = shown.middle("Older");
     assert_eq!(shown.press(MouseButton::Left, head), []);
     assert_eq!(shown.lines().last().map(String::as_str), Some("The beam"));
 }
@@ -230,7 +230,7 @@ fn the_tree_says_itself_to_somebody_who_doesnt_see_it() {
     let chat = tree.find(Role::TreeItem, "A test for it").expect("the agent");
     assert_eq!((chat.description.as_str(), chat.is_selected), ("an answer, 9:12", true));
     let folds: Vec<_> = tree.children.iter().filter_map(|line| Some((line.name.as_str(), line.is_expanded?))).collect();
-    assert_eq!(folds, [("At work", true), ("2 agents,", true), ("2 agents,", false), ("Before today", false)]);
+    assert_eq!(folds, [("Running", true), ("2 agents,", true), ("2 agents,", false), ("Older", false)]);
     assert!(found(Role::Button, "New Chat").place.is_none() && found(Role::Button, "Delete Chat").bounds.width > 0.0);
     assert!(all.iter().all(|node| node.nameless().is_empty()), "{all:?}");
 }

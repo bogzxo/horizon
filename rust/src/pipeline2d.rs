@@ -79,7 +79,7 @@ pub enum RenderPipeline {
 }
 
 impl RenderPipeline {
-    pub const NAMES: [&'static str; 3] = ["Fast", "Fancy", "Performance"];
+    pub const NAMES: [&'static str; 3] = ["Performance", "Fancy", "Performance"];
 
     pub const fn is_lean(self) -> bool {
         matches!(self, Self::Fast | Self::Performance)

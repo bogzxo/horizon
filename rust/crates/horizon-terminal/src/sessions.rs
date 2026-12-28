@@ -421,7 +421,7 @@ mod hidl_text {
         /// The session as a file of its own (`Write`): a comment, `#define dusk` and `let session = { ... };`.
         pub fn write(&self) -> String {
             format!(
-                "// The tabs that were open when the terminal last closed, put back as it starts (restore_sessions in settings.hor).\n#define dusk\n\nlet session = {};\n",
+                "// Open tabs of the last terminal session. Restored on start if restore_sessions is on in settings.hor.\n#define dusk\n\nlet session = {};\n",
                 horizon_hidl::write_value(&self.to_value())
             )
         }

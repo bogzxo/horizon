@@ -325,7 +325,11 @@ fn themes_come_from_the_file_and_the_folder_and_a_base_is_known() {
         Some("lost"),
     )
     .unwrap_err();
-    assert!(lost.message.contains("hasn't got"), "{}", lost.message);
+    assert!(
+        lost.message.contains("doesn't exist in the"),
+        "{}",
+        lost.message
+    );
 }
 
 #[test]

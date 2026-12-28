@@ -442,7 +442,7 @@ impl HidlDocument {
         for (i, declaration) in self.declarations.iter().enumerate() {
             if !is_identifier(&declaration.name) {
                 return Err(Error::new(
-                    format!("'{}' isn't a name a variable can have.", declaration.name),
+                    format!("'{}' isn't a valid variable name.", declaration.name),
                     0,
                     0,
                 ));

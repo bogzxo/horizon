@@ -62,7 +62,7 @@ use game::entry_scene_from_manifest;
 use hidl_compiler::packages::{Code, Purpose, Settings};
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--from ENTITY] [--pack FILE.hpak] [--bridge ENDPOINT [--no-window]] [--unsaved FOLDER] [--headless-ticks N] [--render FOLDER [--size WxH] [--fps N] [--frames N] [--after TIME] [--scale N]] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--scene-test NAME [--test-limit TIME]] [--keep-inputs FILE] [--play-inputs FILE] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--snapshots true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A game that neither of them looks\n                  into keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --snapshots     whether an editor can save snapshots of the game and load them again\n  --from          let the entity tagged player begin where this one of the scene stands, such as StartNorth\n                  or Yard.StartNorth\n  --render        write frames of the game into this folder without a window, 30 of them at 1920x1080 and\n                  60 a second unless --frames, --size and --fps say otherwise, and the sound that belongs\n                  to them. The game runs for the time behind --after before the first one. The interface is\n                  as large in the frame as at 1080p, or --scale times its own size\n  --no-window     with --bridge, make no window. The game stands still until ticks are asked for over the bridge, and\n                  a frame is drawn when one is\n  --unsaved       with --project, files in this folder stand for those of the project with the same path, for an\n                  editor whose text isn't written yet\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --watch         with --project, take files that are saved while the game runs, and say so on standard\n                  error. Scripts, pictures, sounds and models change in the game at once\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --scene-test    with --scene, run this test of the scripts in it without a window, as `hidl test` does, and\n                  say on standard output how it went. It may take 60s, or the time behind --test-limit. With\n                  --dap it runs under a debugger for as long as that wants\n  --keep-inputs   write what is pressed into this file, tick by tick, but no text that its field hides. With it the\n                  game can be played again when its program has ended\n  --play-inputs   play what such a file says, with the same chance, before anybody else plays\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--from ENTITY] [--pack FILE.hpak] [--bridge ENDPOINT [--no-window]] [--unsaved FOLDER] [--headless-ticks N] [--render FOLDER [--size WxH] [--fps N] [--frames N] [--after TIME] [--scale N]] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--scene-test NAME [--test-limit TIME]] [--keep-inputs FILE] [--play-inputs FILE] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--snapshots true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  --code, --history, --history-memory and --snapshots override the run and build blocks of the project.\n  --code          machine or interpreted. Interpreted scripts run without native code and are much slower\n  --history       time an editor or debugger can rewind, for example 30s. 0s turns it off. Without an editor or\n                  debugger, the history is only kept if this option is set\n  --history-memory  memory limit of the history in MB. The oldest entries are removed first\n  --snapshots     whether an editor can save and load snapshots of the game\n  --from          spawn the entity tagged player at this entity of the scene, for example StartNorth\n                  or Yard.StartNorth\n  --render        render frames and sound to this folder without a window. Default: 30 frames at 1920x1080 and\n                  60 fps, change with --frames, --size and --fps. --after sets the time before the first frame.\n                  The UI scales with the resolution (1 at 1080p), --scale sets a different factor\n  --no-window     with --bridge: run without a window. Ticks and frames only run when requested over the bridge\n  --unsaved       with --project: files in this folder replace project files with the same path. Used by editors\n                  for unsaved text\n  --wait-for-debugger  with --bridge: wait up to 10 s for the breakpoints of a debugger before the first tick\n  --dap           use the Debug Adapter Protocol on stdin and stdout and wait for the debugger\n  --watch         with --project: hot-reload scripts, textures, sounds and models when files are saved. Reports\n                  to stderr\n  --repeat        with --headless-ticks: play with generated input. The first run writes FILE, later runs compare\n                  against it\n  --scene-test    with --scene: run this script test without a window, like `hidl test`, and print the result.\n                  Limited to 60s or --test-limit. No limit with --dap\n  --keep-inputs   record input to this file, tick by tick, for --play-inputs. Text in hidden fields is not\n                  recorded\n  --play-inputs   replay a recorded input file with the same random seed, then hand over control\n  --emit-hni      write a NativeAOT image of the scripts for this CPU architecture and exit. The game loads it\n                  from __hpak__/native/<arch>.hni\n  --emit-shaders  write the recently compiled DX12 shaders and exit. Shipped as\n                  shaders.dxil next to the executable, they shorten the first start";
 
 #[derive(Clone)]
 struct Options {
@@ -187,7 +187,7 @@ fn options() -> Result<Option<Options>, String> {
             watch = true;
             continue;
         }
-        let key = argument.to_str().ok_or("argument name must be UTF-8")?;
+        let key = argument.to_str().ok_or("arguments must be UTF-8")?;
         let value = args
             .next()
             .ok_or_else(|| format!("missing value for {key}"))?;
@@ -234,20 +234,20 @@ fn options() -> Result<Option<Options>, String> {
         }
         let value = value
             .into_string()
-            .map_err(|_| format!("{key} value must be UTF-8"))?;
+            .map_err(|_| format!("the value of {key} must be UTF-8"))?;
         match key {
             "--scene" => scene = Some(value),
             "--bridge" => bridge = Some(value),
             #[cfg(feature = "scripting")]
             "--from" => from = Some(value),
             "--headless-ticks" => {
-                headless_ticks = Some(value.parse().map_err(|_| "invalid headless tick count")?)
+                headless_ticks = Some(value.parse().map_err(|_| "invalid value for --headless-ticks")?)
             }
             "--verify-replay" => {
-                verify_replay = Some(value.parse().map_err(|_| "invalid replay tick count")?)
+                verify_replay = Some(value.parse().map_err(|_| "invalid value for --verify-replay")?)
             }
             #[cfg(feature = "scripting")]
-            "--sums-every" => sums_every = value.parse().map_err(|_| "invalid tick count")?,
+            "--sums-every" => sums_every = value.parse().map_err(|_| "invalid number of ticks")?,
             "--size" | "--fps" | "--frames" | "--after" | "--scale" => {
                 frame_option(&mut frames, key, &value)?;
                 of_frames = Some(key.to_owned());
@@ -255,17 +255,17 @@ fn options() -> Result<Option<Options>, String> {
             #[cfg(feature = "scripting")]
             "--history" => {
                 let time = seconds(&value).filter(|time| time.as_secs_f64() <= 600.0);
-                history = Some(time.ok_or("--history is a time such as 30s or 1500ms, up to 600s, and 0s for none")?);
+                history = Some(time.ok_or("--history expects a duration such as 30s or 1500ms, at most 600s. 0s disables the history")?);
             }
             #[cfg(feature = "scripting")]
             "--history-memory" => {
-                let mb: usize = value.parse().ok().filter(|mb| (1..=65_536).contains(mb)).ok_or("--history-memory is a number of megabytes from 1 to 65536")?;
+                let mb: usize = value.parse().ok().filter(|mb| (1..=65_536).contains(mb)).ok_or("--history-memory expects a number of megabytes from 1 to 65536")?;
                 history_memory = Some(mb << 20);
             }
             #[cfg(feature = "scripting")]
-            "--snapshots" => snapshots = Some(value.parse().map_err(|_| "--snapshots is true or false")?),
+            "--snapshots" => snapshots = Some(value.parse().map_err(|_| "--snapshots expects true or false")?),
             #[cfg(feature = "scripting")]
-            "--code" => code = Some(Code::parse(&value).ok_or("--code is machine or interpreted")?),
+            "--code" => code = Some(Code::parse(&value).ok_or("--code expects machine or interpreted")?),
             #[cfg(feature = "scripting")]
             "--keep-state" => keep_state = Some(value.parse().map_err(|_| "invalid tick")?),
             #[cfg(feature = "scripting")]
@@ -282,14 +282,14 @@ fn options() -> Result<Option<Options>, String> {
         #[cfg(not(feature = "scripting"))]
         let is_looked_into = false;
         if headless_ticks.is_some() || bridge.is_some() || is_looked_into {
-            return Err("--render draws a game that nobody looks into, so there is no --headless-ticks, --bridge, --dap or --watch beside it".into());
+            return Err("--render can't be combined with --headless-ticks, --bridge, --dap or --watch".into());
         }
         frames.folder = folder;
     } else if let Some(key) = of_frames {
         return Err(format!("{key} requires --render"));
     }
     if no_window && (bridge.is_none() || headless_ticks.is_some()) {
-        return Err("--no-window requires --bridge, and whoever is behind it says how many ticks there are".into());
+        return Err("--no-window requires --bridge, which controls the ticks".into());
     }
     if unsaved.is_some() && project.is_none() {
         return Err("--unsaved requires --project".into());
@@ -305,7 +305,7 @@ fn options() -> Result<Option<Options>, String> {
     if scene_test.is_some() {
         // With --no-window somebody lets it run tick by tick and looks into it meanwhile.
         if scene.is_none() || !no_window && (headless_ticks.is_some() || is_rendered || bridge.is_some() || watch) {
-            return Err("--scene-test requires --scene, and nobody looks into a test or says how long it runs, except with --no-window or a debugger with --dap".into());
+            return Err("--scene-test requires --scene and can't be combined with --headless-ticks, --bridge or --watch. --no-window and --dap are allowed".into());
         }
         if !no_window {
             // It has no window and nobody plays, and it runs until the test is over.
@@ -314,10 +314,10 @@ fn options() -> Result<Option<Options>, String> {
     }
     #[cfg(feature = "scripting")]
     if watch && (project.is_none() || bridge.is_some() || dap) {
-        return Err("--watch requires --project, and neither --bridge nor --dap, whose editor saves files itself".into());
+        return Err("--watch requires --project and can't be combined with --bridge or --dap".into());
     }
     if project.is_some() && pack.is_some() {
-        return Err("pass either --project or --pack, not both".into());
+        return Err("use either --project or --pack, not both".into());
     }
     if project.is_none() && pack.is_none() && emit_shaders.is_none() {
         #[cfg(feature = "scripting")]
@@ -326,7 +326,7 @@ fn options() -> Result<Option<Options>, String> {
                 pack = Some(found);
             } else {
                 return Err(
-                    "missing --project or --pack (and no game.hpak beside executable)".into(),
+                    "missing --project or --pack (no game.hpak next to the executable)".into(),
                 );
             }
         }
@@ -392,12 +392,12 @@ fn frame_option(frames: &mut RenderJob, key: &str, value: &str) -> Result<(), St
     match key {
         "--size" => {
             let sides = value.split_once('x').and_then(|(width, height)| Some([width.parse().ok()?, height.parse().ok()?]));
-            frames.size = sides.filter(|sides| !sides.contains(&0)).ok_or("--size is a size in pixels such as 3840x2160")?;
+            frames.size = sides.filter(|sides| !sides.contains(&0)).ok_or("--size expects a size in pixels such as 3840x2160")?;
         }
-        "--fps" => frames.fps = above_zero(value.parse().ok()).ok_or("--fps is a number of frames a second")?,
-        "--frames" => frames.frames = value.parse().ok().filter(|count| *count > 0).ok_or("--frames is a number of frames")?,
-        "--after" => frames.after = seconds(value).ok_or("--after is a time such as 2s or 500ms")?.as_secs_f64(),
-        _ => frames.scale = Some(above_zero(value.parse().ok()).ok_or("--scale is a number such as 1 or 1.5")? as f32),
+        "--fps" => frames.fps = above_zero(value.parse().ok()).ok_or("--fps expects a number")?,
+        "--frames" => frames.frames = value.parse().ok().filter(|count| *count > 0).ok_or("--frames expects a number")?,
+        "--after" => frames.after = seconds(value).ok_or("--after expects a duration such as 2s or 500ms")?.as_secs_f64(),
+        _ => frames.scale = Some(above_zero(value.parse().ok()).ok_or("--scale expects a number such as 1 or 1.5")? as f32),
     }
     Ok(())
 }
@@ -582,7 +582,7 @@ fn entity_argument(
                 .or_else(|| world.find(name))
         }
     };
-    found.ok_or_else(|| format!("unknown entity {wanted}"))
+    found.ok_or_else(|| format!("entity {wanted} not found"))
 }
 
 #[cfg(feature = "scripting")]
@@ -655,7 +655,7 @@ fn pick_at(
             };
             camera.screen_to_world(Vec2::new(x as f32, y as f32), viewport)
         }
-        _ => return Err("pick_at needs 'world_x' and 'world_y', or 'x' and 'y'".into()),
+        _ => return Err("pick_at requires 'world_x' and 'world_y', or 'x' and 'y'".into()),
     };
     if args.get("pause").and_then(bridge::json::Value::as_bool) == Some(true) {
         host.pause();
@@ -883,7 +883,7 @@ fn handle_time_travel(
             Ok(bridge::json::json!({
                 "status": status_json(&host.time_travel_status()),
                 "state": state_json(host, &loaded),
-                "note": host.holds_saves().then_some("The game writes no saves until it is started again, so that an old state can't take the place of what the player has reached."),
+                "note": host.holds_saves().then_some("Saving is disabled until the game is restarted. Otherwise the restored state would overwrite the progress of the player."),
             }))
         }
         "rename_state" => {
@@ -898,7 +898,7 @@ fn handle_time_travel(
             let name = state_name(args)?;
             match host.delete_state(name) {
                 true => Ok(bridge::json::json!({ "status": status_json(&host.time_travel_status()) })),
-                false => Err(format!("there is no state \"{name}\"")),
+                false => Err(format!("snapshot \"{name}\" not found")),
             }
         }
         "states" => Ok(states_json(host)),
@@ -1044,7 +1044,7 @@ fn wait_for_models(engine: &mut GameEngine) {
             break;
         }
         if began.elapsed() > LONGEST {
-            eprintln!("horizon-player: after {} s models are still missing, the game starts without them", LONGEST.as_secs());
+            eprintln!("horizon-player: models still not loaded after {} s. Starting without them", LONGEST.as_secs());
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -1095,7 +1095,7 @@ fn replay(
         // The history gets to a tick by playing those before it again, and that has to be the same one too.
         host.rewind_to_tick(world, start + u64::from(ticks))?;
         if expected != state_bytes(&host, world)? {
-            return Err(format!("the history leads to another tick {} than the one that was played", start + u64::from(ticks)).into());
+            return Err(format!("the history leads to a different tick {} than the recorded one", start + u64::from(ticks)).into());
         }
         host.rewind_to_tick(world, start)?;
         for _ in 0..ticks {
@@ -1165,13 +1165,13 @@ fn why_no_scene(project: &std::path::Path) -> String {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return format!("'{}' is no project, it has no file project.hor", project.display());
+            return format!("'{}' isn't a project. It has no project.hor", project.display());
         }
         Err(error) => return format!("{}: {error}", path.display()),
     };
     let module = hidl_compiler::Module { path: "project.hor", source: &text };
     match hidl_compiler::packages::parse_manifest(module) {
-        Ok(_) => format!("{} names no entry_scene, and there is no --scene", path.display()),
+        Ok(_) => format!("{} has no entry_scene, and --scene is missing", path.display()),
         Err(wrong) => {
             let line = 1 + text[..wrong.start.min(text.len())].matches('\n').count();
             format!("{}:{line}: {} {}", path.display(), wrong.code, wrong.message)
@@ -1183,8 +1183,8 @@ fn why_no_scene(project: &std::path::Path) -> String {
 fn scene_in(project: &std::path::Path, scene: &str) -> Result<String, Box<dyn std::error::Error>> {
     let path = project.join(scene);
     let path = dunce::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let relative = path.strip_prefix(project).map_err(|_| "scene path must be inside the project")?;
-    Ok(relative.to_str().ok_or("scene path must be UTF-8")?.replace('\\', "/"))
+    let relative = path.strip_prefix(project).map_err(|_| "the scene path must be inside the project")?;
+    Ok(relative.to_str().ok_or("the scene path must be UTF-8")?.replace('\\', "/"))
 }
 
 /// The device is made while the project is read. On a Mac the window makes its own.
@@ -1321,7 +1321,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             // A game runs also where nothing can be written.
             match kept_inputs::Keeper::create(path, &head) {
                 Ok(made) => keeper = Some(Rc::new(RefCell::new(made))),
-                Err(why) => eprintln!("horizon-player: the inputs aren't kept: {}: {why}", path.display()),
+                Err(why) => eprintln!("horizon-player: can't record the input: {}: {why}", path.display()),
             }
         }
         files
@@ -1496,7 +1496,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                         Some(rest) => engine.scenes.commands.request_redraw_after(rest),
                         None => {
                             let limit = DEBUGGER_LIMIT.as_secs();
-                            let why = format!("no debugger came within {limit} s, the game starts without waiting");
+                            let why = format!("no debugger connected within {limit} s. Starting without it");
                             eprintln!("horizon-player: {why}");
                             dap::warn(&why);
                             host.await_debugger(false);
@@ -1620,7 +1620,7 @@ fn emit_shaders(output: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
     shader_store::keep_in(horizon::desktop::PlatformPaths::cache("Horizon")?.join("shaders"));
     let shaders = shader_store::recent();
     if shaders.is_empty() {
-        return Err("no program of the engine drew with DX12 here in the last days".into());
+        return Err("no recent DX12 shader cache of an engine program found".into());
     }
     std::fs::write(output, &shaders)?;
     println!("wrote shaders {} ({} bytes)", output.display(), shaders.len());
@@ -1693,7 +1693,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(job) = &options.render {
         let rendered = engine.render(game, job)?;
         progress.result.borrow().clone()?;
-        println!("wrote {} frames into {}", rendered.frames, job.folder.display());
+        println!("{} frames written to {}", rendered.frames, job.folder.display());
         return Ok(());
     }
     if let Some(ticks) = options.headless_ticks {
@@ -1742,7 +1742,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(repeat) = repeat {
             repeat.finish()?;
         }
-        let world = engine.scenes.world_mut().ok_or("scene did not start")?;
+        let world = engine.scenes.world_mut().ok_or("the scene didn't start")?;
         let completed = progress.ticks.get();
         #[cfg(feature = "scripting")]
         let script_summary = gameplay
@@ -1779,7 +1779,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         // Who runs a game without a window goes by the number it ends with. The fault itself was printed in its tick.
         #[cfg(feature = "scripting")]
         if gameplay.as_ref().is_some_and(|host| host.borrow().fault().is_some()) {
-            return Err("the game stopped at a script fault".into());
+            return Err("the game stopped at a script error".into());
         }
     } else {
         engine.run(game)?;
@@ -1823,10 +1823,10 @@ fn for_the_player(why: &str, log: Option<&std::path::Path>) -> String {
     }
     #[cfg(feature = "scripting")]
     if why.starts_with(Pack::DAMAGED) {
-        said += ".\n\nCopy or download the whole game again.";
+        said += ".\n\nReinstall or download the game again.";
     }
     if let Some(log) = log {
-        said += &format!("\n\nWhat the game printed is in {}", log.display());
+        said += &format!("\n\nThe output of the game is in {}", log.display());
     }
     said
 }
@@ -1849,10 +1849,10 @@ fn main() -> ExitCode {
                 Ok(result) => result,
                 Err(fault) => {
                     if by_hand {
-                        tell("The game had to stop", "Something in the game went wrong.", log);
+                        tell("The Game Stopped", "An error occurred in the game.", log);
                     }
                     #[cfg(feature = "scripting")]
-                    dap::end(Some("the game had to stop, something in it went wrong"));
+                    dap::end(Some("the game stopped because of an error"));
                     std::panic::resume_unwind(fault);
                 }
             }
@@ -1865,7 +1865,7 @@ fn main() -> ExitCode {
             // Only the program was copied and not the file beside it. Who opened it can't do anything with the usage.
             #[cfg(feature = "scripting")]
             if env::args_os().len() == 1 && opened_from_desktop(unseen) {
-                tell("The game can't run", &format!("{} (game.hpak is missing)", Pack::DAMAGED), log);
+                tell("Can't Start the Game", &format!("{} (game.hpak not found)", Pack::DAMAGED), log);
             }
             Err(format!("{error}\n{USAGE}").into())
         }
@@ -1882,7 +1882,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("horizon-player: {error}");
             if by_hand {
-                tell("The game can't run", &error.to_string(), log);
+                tell("Can't Start the Game", &error.to_string(), log);
             }
             ExitCode::FAILURE
         }
@@ -1899,9 +1899,9 @@ mod tests {
         let said = for_the_player(&why, Some("Dash.log".as_ref()));
         let paragraphs: Vec<_> = said.split("\n\n").collect();
         assert_eq!(paragraphs, [
-            "The game's files are damaged or incomplete (truncated index).",
-            "Copy or download the whole game again.",
-            "What the game printed is in Dash.log",
+            "The game files are damaged or incomplete (truncated index).",
+            "Reinstall or download the game again.",
+            "The output of the game is in Dash.log",
         ]);
         // Another fault doesn't get better with a new copy.
         assert_eq!(for_the_player("no graphics card was found", None), "No graphics card was found");

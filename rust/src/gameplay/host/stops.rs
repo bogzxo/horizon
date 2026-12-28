@@ -28,7 +28,7 @@ impl fmt::Display for Halt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Fault(fault) => fault.fmt(f),
-            Self::Stopped => f.write_str("the script is stopped"),
+            Self::Stopped => f.write_str("script paused"),
         }
     }
 }
@@ -170,7 +170,7 @@ impl Stops {
     }
     /// Answers a debugger that has nothing to say any more. Leaving is always fine.
     fn dismiss(&mut self, request: &Json) {
-        self.answer(request, (!leaves(request)).then_some("another debugger came"));
+        self.answer(request, (!leaves(request)).then_some("another debugger connected"));
     }
     fn say(&mut self, to: Option<u64>, mut message: Json) {
         if let Some(to) = to {
@@ -416,7 +416,7 @@ impl GameplayHost {
 
     pub(crate) fn between_ticks(&self) -> Result<(), GameplayError> {
         match self.is_stopped() {
-            true => Err(GameplayError::Snapshot("a script is stopped in the middle of a tick".into())),
+            true => Err(GameplayError::Snapshot("a script is paused in the middle of a tick".into())),
             false => Ok(()),
         }
     }
@@ -669,7 +669,7 @@ impl GameplayHost {
         self.stops.again = false;
         self.stops.for_fault = self.vm.newest_program().symbols().is_some();
         if ran.is_ok() && !self.is_stopped() {
-            self.say(format!("tick {} failed, but not when it ran once more, so the game goes on", before + 1));
+            self.say(format!("tick {} failed, but not when replayed. The game continues", before + 1));
         }
         ran
     }

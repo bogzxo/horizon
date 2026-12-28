@@ -2905,7 +2905,7 @@ pub struct FileFilter {
 }
 
 impl FileFilter {
-    pub const ALL_FILES: &'static str = "All files";
+    pub const ALL_FILES: &'static str = "All Files";
 
     pub fn all() -> Self {
         Self {
@@ -3144,7 +3144,7 @@ impl FileSystem for MemoryFileSystem {
     fn list_dir(&self, path: &str) -> Result<Vec<FileEntry>, String> {
         let dir = normalize_portable_path(path);
         if !self.dirs.contains(&dir) {
-            return Err(format!("{dir} does not exist"));
+            return Err(format!("{dir} doesn't exist"));
         }
         let mut out = Vec::new();
         for d in &self.dirs {
@@ -4012,9 +4012,9 @@ impl FileChooser {
 
     fn name_placeholder(&self) -> &'static str {
         match self.mode {
-            FileBrowseMode::Save => "The file's name",
-            FileBrowseMode::Folder => "A folder in here, or a path",
-            FileBrowseMode::Open => "A name, or a path",
+            FileBrowseMode::Save => "File name",
+            FileBrowseMode::Folder => "Folder in this folder, or a path",
+            FileBrowseMode::Open => "Name or path",
         }
     }
 
@@ -4024,7 +4024,7 @@ impl FileChooser {
         } else {
             match self.mode {
                 FileBrowseMode::Save => "Save",
-                FileBrowseMode::Folder => "Choose",
+                FileBrowseMode::Folder => "Select",
                 FileBrowseMode::Open => "Open",
             }
         }
@@ -4040,7 +4040,7 @@ impl FileChooser {
         let listed = match self.fs.list_dir(target) {
             Ok(list) => list,
             Err(err) => {
-                self.message = format!("{target} can't be read, {err}");
+                self.message = format!("Can't read {target}: {err}");
                 return;
             }
         };
@@ -4122,9 +4122,9 @@ impl FileChooser {
         self.empty_note = if dir_count + file_count > 0 {
             String::new()
         } else if filtered_out {
-            format!("No {} in here", self.filter_name())
+            format!("No {} in this folder", self.filter_name())
         } else if self.mode == FileBrowseMode::Folder {
-            "There are no folders in here".to_string()
+            "No folders in this folder".to_string()
         } else {
             "This folder is empty".to_string()
         };
@@ -4295,7 +4295,7 @@ impl FileChooser {
             FileBrowseMode::Folder => false,
         };
         if !takes {
-            self.message = format!("there's nothing at {at}");
+            self.message = format!("Path not found: {at}");
             self.path_input.set_text(&self.folder);
             return None;
         }
@@ -4314,9 +4314,9 @@ impl FileChooser {
         self.naming_folder = true;
         self.name_before_folder = self.name_input.text.clone();
         self.name_input.set_text("");
-        self.name_input.placeholder = "The new folder's name, Enter makes it".to_string();
+        self.name_input.placeholder = "Folder name. Press Enter to create it".to_string();
         self.focus = ChooserFocus::Name;
-        self.message = "name the folder".to_string();
+        self.message = "Enter a folder name".to_string();
     }
 
     pub fn stop_naming(&mut self) {
@@ -4337,16 +4337,16 @@ impl FileChooser {
             || trimmed == ".."
             || trimmed.contains(['/', '\\', '\0'])
         {
-            self.message = "that can't be a folder's name".to_string();
+            self.message = "Invalid folder name".to_string();
             return false;
         }
         let target = self.fs.join(&self.folder, trimmed);
         if self.fs.exists(&target) {
-            self.message = format!("there's a {trimmed} here already");
+            self.message = format!("{trimmed} already exists in this folder");
             return false;
         }
         if let Err(err) = self.fs.create_dir(&target) {
-            self.message = format!("no folder could be made here, {err}");
+            self.message = format!("Can't create the folder: {err}");
             return false;
         }
         self.stop_naming();
@@ -4369,9 +4369,9 @@ impl FileChooser {
         let typed = self.name_input.text.trim().to_string();
         if typed.is_empty() {
             self.message = if self.mode == FileBrowseMode::Save {
-                "it needs a name".to_string()
+                "Enter a file name".to_string()
             } else {
-                "pick a file".to_string()
+                "Select a file".to_string()
             };
             return None;
         }
@@ -4396,7 +4396,7 @@ impl FileChooser {
                     }
                     return self.activate_index(idx);
                 }
-                self.message = format!("there's no {typed} here");
+                self.message = format!("{typed} not found in this folder");
                 return None;
             }
             return Some(self.finish_picked(candidate));
@@ -4412,7 +4412,7 @@ impl FileChooser {
         }
         if let Some(parent) = self.fs.parent(&save_path) {
             if !self.fs.is_dir(&parent) {
-                self.message = format!("there's no folder {parent}");
+                self.message = format!("Folder not found: {parent}");
                 return None;
             }
         }
@@ -4428,7 +4428,7 @@ impl FileChooser {
                 .unwrap_or(&save_path)
                 .to_string();
             self.confirming_overwrite = Some(save_path);
-            self.message = format!("{name} is there already, Save again to replace it");
+            self.message = format!("{name} already exists. Select Save again to replace it");
             return None;
         }
 
@@ -4464,7 +4464,7 @@ impl FileChooser {
                 return None;
             }
         }
-        self.message = format!("there's no folder {typed} here");
+        self.message = format!("Folder {typed} not found in this folder");
         None
     }
 
@@ -4959,7 +4959,7 @@ impl Widget for FileChooser {
         let hidden = if self.show_hidden { Variant::Chosen } else { Variant::Secondary };
         paint_button(ctx, lo.hidden_btn, Face::text("Hidden files"), hidden, usual, false);
         parts::word(ctx.canvas, ctx.font, lo.message_rect, &self.message, text::SIDE, t.held());
-        paint_button(ctx, lo.new_folder_btn, Face::text("New folder"), Variant::Secondary, usual, false);
+        paint_button(ctx, lo.new_folder_btn, Face::text("New Folder"), Variant::Secondary, usual, false);
         paint_button(ctx, lo.cancel_btn, Face::text("Cancel"), Variant::Secondary, usual, false);
         paint_button(ctx, lo.accept_btn, Face::text(self.accept_label()), Variant::Primary, usual, false);
     }

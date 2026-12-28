@@ -41,13 +41,13 @@ impl EnvironmentPreset3D {
             let own = Self::new(&read.fields);
             let of_a_scene = |name: &&(String, Value)| !name.0.contains('.') && !matches!(&*name.0, "time_of_day" | "day_length");
             if let Some((field, _)) = own.fields.iter().find(of_a_scene) {
-                return Err(format!("{path}: `{field}` is no field of a preset. It belongs to the `Environment3D` of a scene"));
+                return Err(format!("{path}: presets have no field `{field}`. Set it on the `Environment3D` of a scene"));
             }
             all = all.on(&own);
             let Some(base) = read.base else { return Ok(all) };
-            path = named(&base).ok_or_else(|| format!("{path}: there is no preset `environments.{base}`, which this one builds on"))?;
+            path = named(&base).ok_or_else(|| format!("{path}: base preset `environments.{base}` not found"))?;
         }
-        Err(format!("{path}: the presets that it builds on go round in a circle"))
+        Err(format!("{path}: circular base presets"))
     }
 
     /// The value of a field, if the preset has one.

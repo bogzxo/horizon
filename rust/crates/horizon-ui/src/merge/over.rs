@@ -43,19 +43,17 @@ impl Spot {
     pub(super) fn tip(self, sides: &[CompareSide; 3]) -> Option<String> {
         let [mine, theirs, _] = sides;
         match self {
-            Self::Take(_, MergeChoice::Mine) => Some(format!(
-                "Put what {} has here into the result (Alt+1)",
-                mine.name
-            )),
-            Self::Take(_, MergeChoice::Theirs) => Some(format!(
-                "Put what {} has here into the result (Alt+2)",
-                theirs.name
-            )),
+            Self::Take(_, MergeChoice::Mine) => {
+                Some(format!("Accept the change of {} (Alt+1)", mine.name))
+            }
+            Self::Take(_, MergeChoice::Theirs) => {
+                Some(format!("Accept the change of {} (Alt+2)", theirs.name))
+            }
             Self::Take(..) => Some(format!(
-                "Both after each other, {} first (Alt+3). With Alt+4 {} comes first",
+                "Accept both changes, {} first (Alt+3). Alt+4 puts {} first",
                 mine.name, theirs.name
             )),
-            Self::Look(_) => Some("Go to this conflict".to_owned()),
+            Self::Look(_) => Some("Go to Conflict".to_owned()),
             Self::Side(_) => None,
         }
     }
@@ -254,7 +252,7 @@ impl Over<'_> {
             .min((wide - 2.0 * space::GAP) / 3.0 - 2.0 * space::EDGE - space::APART)
             .max(0.0);
         let take = |side: &CompareSide| {
-            format!("Take {}", parts::fit(&font, &side.name, text::NAME, most))
+            format!("Accept {}", parts::fit(&font, &side.name, text::NAME, most))
         };
         let mut x = foot.x + space::GAP;
         let mut button = |choice: MergeChoice, said: String| {
@@ -411,7 +409,7 @@ impl Over<'_> {
             Pane::Current => (&mine.name, &mine.says),
             Pane::Incoming => (&theirs.name, &theirs.says),
             Pane::Base => (&before.name, &before.says),
-            Pane::Result => ("Result", "you can type in here"),
+            Pane::Result => ("Result", "editable"),
         }
     }
 
@@ -514,14 +512,14 @@ impl Over<'_> {
         let all = count(&|_| true);
         let mut said = Vec::new();
         if by_itself > 0 {
-            said.push((format!("{by_itself} merged by itself"), Tone::Success));
+            said.push((format!("{by_itself} resolved automatically"), Tone::Success));
         }
         match open {
             0 if all == 0 => said.push(("No conflicts".to_owned(), Tone::Neutral)),
-            0 if by_itself < all => said.push(("all decided".to_owned(), Tone::Success)),
+            0 if by_itself < all => said.push(("all resolved".to_owned(), Tone::Success)),
             0 => {}
-            1 => said.push(("1 needs you".to_owned(), Tone::Warning)),
-            _ => said.push((format!("{open} need you"), Tone::Warning)),
+            1 => said.push(("1 unresolved".to_owned(), Tone::Warning)),
+            _ => said.push((format!("{open} unresolved"), Tone::Warning)),
         }
         if said.len() == 2 {
             said.insert(1, ("  \u{b7}  ".to_owned(), Tone::Neutral));
@@ -558,7 +556,7 @@ impl Over<'_> {
                         canvas,
                         &Font::ui(),
                         room,
-                        "nothing here",
+                        "no lines",
                         text::SIDE,
                         theme.quiet(),
                     );
@@ -605,20 +603,16 @@ impl Over<'_> {
         let theirs = || (self.sides[1].name.clone(), Ink::Theirs);
         let quiet = |said: &str| (said.to_owned(), Ink::Quiet);
         let is_empty = block.text.is_empty();
-        let from = if is_empty {
-            "taken out, as in "
-        } else {
-            "from "
-        };
+        let from = if is_empty { "removed, from " } else { "from " };
         match block.choice {
             MergeChoice::Unresolved => {
                 let stands = if is_empty {
-                    "has nothing here"
+                    "is empty here"
                 } else {
-                    "stands here for now"
+                    "is shown for now"
                 };
                 vec![quiet(&format!(
-                    "not decided yet, {} {stands}",
+                    "unresolved, {} {stands}",
                     self.sides[0].name
                 ))]
             }
@@ -626,8 +620,8 @@ impl Over<'_> {
             MergeChoice::Theirs => vec![quiet(from), theirs()],
             MergeChoice::BothMineFirst => vec![quiet("both, "), mine(), quiet(" first")],
             MergeChoice::BothTheirsFirst => vec![quiet("both, "), theirs(), quiet(" first")],
-            MergeChoice::Custom if is_empty => vec![quiet("taken out by you")],
-            MergeChoice::Custom => vec![quiet("changed by you")],
+            MergeChoice::Custom if is_empty => vec![quiet("removed by you")],
+            MergeChoice::Custom => vec![quiet("edited by you")],
             MergeChoice::ByValue => {
                 let list = block.values.as_ref().map_or(&[][..], |values| &values.list);
                 self.note_of_values(list)
@@ -658,7 +652,9 @@ impl Over<'_> {
             let comma = if at > 0 { ", " } else { "" };
             let [mine, theirs] = self.sides_named();
             match from {
-                [true, true] => said.push((format!("{comma}{names} the same in both"), Ink::Quiet)),
+                [true, true] => {
+                    said.push((format!("{comma}{names} identical in both"), Ink::Quiet))
+                }
                 [true, false] => said.extend([(format!("{comma}{names} from "), Ink::Quiet), mine]),
                 _ => said.extend([(format!("{comma}{names} from "), Ink::Quiet), theirs]),
             }
@@ -783,7 +779,7 @@ impl Over<'_> {
             );
             end = place.right();
         }
-        let hint = "or change the line yourself";
+        let hint = "or edit the line";
         let rest = Rect::new(
             end + space::GAP,
             card.foot.y,
@@ -816,16 +812,18 @@ impl Over<'_> {
         let words = |said: String| (said, false);
         if mine_lines.is_empty() {
             return vec![words(format!(
-                "{mine} took out what {theirs} changed before {place}"
+                "{mine} removed lines that {theirs} changed before {place}"
             ))];
         }
         if theirs_lines.is_empty() {
             return vec![words(format!(
-                "{theirs} took out what {mine} changed in {place}"
+                "{theirs} removed lines that {mine} changed in {place}"
             ))];
         }
         if base_lines.as_ref().is_some_and(Vec::is_empty) {
-            return vec![words(format!("Both sides wrote something new in {place}"))];
+            return vec![words(format!(
+                "Both sides added different content in {place}"
+            ))];
         }
         match block.values.as_ref() {
             Some(Values {
@@ -843,7 +841,7 @@ impl Over<'_> {
     }
 }
 
-const TAKE: &str = "Take this one";
+const TAKE: &str = "Accept This Change";
 
 fn count_of_values(count: usize) -> String {
     match count {

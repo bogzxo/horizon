@@ -84,7 +84,7 @@ pub(crate) fn list_member(target: &V, name: &str) -> Res<V> {
                     .chain(list::METHODS.iter().copied())
                     .collect();
                 fail(format!(
-                    "A list has no '{name}'.{} It has {}.",
+                    "A list has no member '{name}'.{} Available: {}.",
                     suggest::nearest(name, everything.iter().copied()),
                     suggest::listed(&everything)
                 ))
@@ -96,7 +96,7 @@ pub(crate) fn list_member(target: &V, name: &str) -> Res<V> {
 /// `text.length`, or a method read without being called.
 pub(crate) fn text_member(target: &V, name: &str) -> Res<V> {
     let V::Str(text) = target else {
-        return fail("Not a text.");
+        return fail("Not text.");
     };
     match name {
         "length" | "count" => Ok(V::Num(text.chars().count() as f64)),
@@ -108,7 +108,7 @@ pub(crate) fn text_member(target: &V, name: &str) -> Res<V> {
                     .chain(text::METHODS.iter().copied())
                     .collect();
                 fail(format!(
-                    "A text has no '{name}'.{} It has {}.",
+                    "A text has no member '{name}'.{} Available: {}.",
                     suggest::nearest(name, everything.iter().copied()),
                     suggest::listed(&everything)
                 ))
@@ -145,15 +145,12 @@ impl Args<'_> {
     fn wanted(&self, i: usize, what: &str) -> crate::Error {
         if i < self.values.len() {
             self.wrong(format!(
-                "argument {} has to be {what}, not {}.",
+                "argument {} must be {what}, got {}.",
                 i + 1,
                 type_name(&self.values[i])
             ))
         } else {
-            self.wrong(format!(
-                "argument {} is missing, it has to be {what}.",
-                i + 1
-            ))
+            self.wrong(format!("argument {} is missing. Expected {what}.", i + 1))
         }
     }
 
@@ -187,7 +184,7 @@ impl Args<'_> {
     pub fn text(&self, i: usize) -> Res<&str> {
         match self.values.get(i) {
             Some(V::Str(s)) => Ok(s),
-            _ => Err(self.wanted(i, "a text")),
+            _ => Err(self.wanted(i, "text")),
         }
     }
 

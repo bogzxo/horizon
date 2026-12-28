@@ -29,10 +29,10 @@ impl<'a> Bones<'a> {
             let (Some(joints), Some(weights)) = (of(Semantic::Joints(set)), of(Semantic::Weights(set))) else { break };
             let (joints, weights) = (file.elements(joints, &[Type::Vec4])?, file.elements(weights, &[Type::Vec4])?);
             if joints.count != vertices || weights.count != vertices {
-                return Err("its vertices and their bones are not the same number".into());
+                return Err("number of vertices and bone weights differ".into());
             }
             if joints.is_float() {
-                return Err("its joints are not whole numbers".into());
+                return Err("joint indices must be integers".into());
             }
             sets.push((joints, weights));
         }
@@ -65,7 +65,7 @@ pub(super) fn read_skins(file: &File<'_>, places: &HashMap<usize, usize>) -> Res
             let Some(place) = places.get(&joint.value()) else { return Ok(None) };
             let bind = binds.as_ref().map_or(Mat4::IDENTITY, |b| Mat4::from_cols_array(&b.floats::<16>(at)));
             if !bind.is_finite() {
-                return Err("a skin has a matrix that is not finite".to_string());
+                return Err("a skin contains a matrix that isn't finite".to_string());
             }
             Ok(Some((*place, Affine3A::from_mat4(bind))))
         });
@@ -129,11 +129,11 @@ pub(super) fn read_clips(file: &File<'_>, places: &HashMap<usize, usize>) -> Res
             }
         }
         if shapes {
-            warnings.push(format!("The clip {} changes morph targets, which are not imported.", clip.name));
+            warnings.push(format!("Clip {}: morph targets aren't supported and were skipped.", clip.name));
         }
         if broken {
             warnings.push(format!(
-                "The clip {} has keys that are not numbers or not in order. They are left out.",
+                "Clip {}: invalid or unordered keys were removed.",
                 clip.name
             ));
         }

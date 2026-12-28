@@ -377,7 +377,7 @@ impl<'de> Deserialize<'de> for Ground {
         if shelf::is_read() {
             let ((low, high, figure), number) = <(Box3, u32)>::deserialize(from)?;
             let mut ground = Self::new(low, high, figure).map_err(D::Error::custom)?;
-            ground.mesh = shelf::get(number).ok_or_else(|| D::Error::custom("the tiles of a ground are missing"))?;
+            ground.mesh = shelf::get(number).ok_or_else(|| D::Error::custom("the tiles of the navigation mesh are missing"))?;
             return Ok(ground);
         }
         let ((low, high, figure), full) = <(Box3, Full)>::deserialize(from)?;

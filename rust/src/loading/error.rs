@@ -44,12 +44,12 @@ impl LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Cancelled => f.write_str("the load was cancelled"),
-            Self::Superseded => f.write_str("a newer load replaced it"),
+            Self::Cancelled => f.write_str("loading canceled"),
+            Self::Superseded => f.write_str("replaced by a newer load"),
             Self::Content { failed, missing } => {
                 write!(
                     f,
-                    "{} file(s) failed and {} are missing",
+                    "{} file(s) failed, {} missing",
                     failed.len(),
                     missing.len()
                 )?;
@@ -61,8 +61,8 @@ impl fmt::Display for LoadError {
                 }
                 Ok(())
             }
-            Self::Work(message) => write!(f, "loading work failed: {message}"),
-            Self::Build(message) => write!(f, "building the scene failed: {message}"),
+            Self::Work(message) => write!(f, "loading failed: {message}"),
+            Self::Build(message) => write!(f, "can't build the scene: {message}"),
         }
     }
 }

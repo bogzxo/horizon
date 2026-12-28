@@ -132,7 +132,7 @@ fn work(many: u64) -> ChatWork {
     let mut work = ChatWork::new();
     work.set_head("4 min of work", vec![Tool::new("stop", "Stop All")]);
     let cards = (1..=many).map(|id| card(id, &format!("Agent {id}"))).collect();
-    let copies = ChatCards { name: "Copies of this chat".to_owned(), cards: vec![ChatCard { id: 90, name: "Another try".to_owned(), ..ChatCard::default() }] };
+    let copies = ChatCards { name: "Copies of This Chat".to_owned(), cards: vec![ChatCard { id: 90, name: "Another try".to_owned(), ..ChatCard::default() }] };
     work.set(vec![ChatCards { name: String::new(), cards }, copies], None, "Up to 4 agents work for a chat at once.");
     work
 }
@@ -204,5 +204,5 @@ fn both_say_what_they_show_to_somebody_who_doesnt_see_it() {
     let second = cards.find(Role::ListBoxOption, "Agent 2").expect("a card");
     assert_eq!((second.value.as_str(), second.place), ("wants to run hidl test scripts/Tests.hor", Some((1, 4))));
     assert!(second.description.contains("the player has to be slower") && second.description.ends_with("6 200 tokens, +8"), "{second:?}");
-    assert!(cards.find(Role::Heading, "Copies of this chat").is_some() && cards.find(Role::Button, "Stop All").is_some(), "{cards:?}");
+    assert!(cards.find(Role::Heading, "Copies of This Chat").is_some() && cards.find(Role::Button, "Stop All").is_some(), "{cards:?}");
 }

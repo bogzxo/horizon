@@ -202,7 +202,7 @@ impl Progress {
         let before = self.shown;
         self.shown += (self.share - self.shown) * (1.0 - (-elapsed / FOLLOWS).exp());
         if (self.shown * 20.0) as u32 > (before * 20.0) as u32 && StartupTrace::is_on() {
-            crate::core::log_info!("[Startup] the loading screen is at {:.0} % ({}).", self.shown * 100.0, self.says().whole());
+            crate::core::log_info!("[Startup] loading screen at {:.0} % ({})", self.shown * 100.0, self.says().whole());
         }
     }
 
@@ -258,7 +258,7 @@ impl Progress {
         let kept = Kept { starts: self.kept.map_or(1, |kept| kept.starts.saturating_add(1)), pipelines, seconds };
         if StartupTrace::is_on() {
             let steps: String = STEPS.iter().zip(&self.parts).map(|(step, part)| format!(" {step:?} {:.2} s, alone {:.2} s.", part.runs, part.told)).collect();
-            crate::core::log_info!("[Startup] the steps of loading with {} pipelines ran for{steps}", self.seen.compiled);
+            crate::core::log_info!("[Startup] loading steps with {} pipelines:{steps}", self.seen.compiled);
         }
         kept.write(key);
     }
@@ -355,7 +355,7 @@ mod tests {
         let text = |seconds: f32| &*frames[(seconds / FRAME) as usize].1;
         assert_eq!([text(1.2), text(2.6), text(6.1), text(10.0)], [
             "Loading models, 14 of 26",
-            "Loading textures, 66 of 80",
+            "Loading textures: 66 of 80",
             "Compiling shaders, 76 of 100",
             "Computing lighting, 39 %",
         ]);

@@ -43,7 +43,7 @@ impl MenuBar {
         let (state, model) = (&self.controller.state, &self.controller.model);
         let more = model.more();
         let titles = self.title_rects(bounds, &self.popup_font).into_iter().map(|(at, place)| {
-            let name = if at == more { "More menus".to_owned() } else { shown_label(&model.menus[at].title).0 };
+            let name = if at == more { "More Menus".to_owned() } else { shown_label(&model.menus[at].title).0 };
             let is_open = state.open == Some(at);
             let inside = if is_open { self.open_node(bounds) } else { None };
             AccessNode::new(Role::MenuItem, name, place).expanded(Some(is_open)).with_children(inside)

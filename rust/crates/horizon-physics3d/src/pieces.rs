@@ -472,7 +472,7 @@ impl State {
             let least = sound.map(|fragments| fragments.bonds.iter().map(|bond| bond.area).fold(f32::INFINITY, f32::min));
             thing.weakest = least.map_or(f32::INFINITY, |least| least * thing.setup.toughness * 0.5);
             if sound.is_none() {
-                let message = "It can't break, because what was made of its pieces is damaged. Cook it again.".into();
+                let message = "The object can't break: its cooked pieces are damaged. Cook it again.".into();
                 problems.push(crate::Problem3D { entity: *id, message });
                 thing.known = Some(SharedData::new(crate::ShapeData::Pieces(Vec::new())));
             }

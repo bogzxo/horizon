@@ -171,7 +171,7 @@ fn wait<T>(
         match ask() {
             Some(CookState::Ready(done)) => return Some(Ok(done)),
             Some(CookState::Failed(why)) => return Some(Err(why.to_string())),
-            None => return Some(Err("it was forgotten".into())),
+            None => return Some(Err("unloaded".into())),
             Some(CookState::Waiting | CookState::Cooking { .. }) => {}
         }
         if !go_on() {

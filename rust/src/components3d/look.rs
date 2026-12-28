@@ -38,7 +38,7 @@ impl LookFile {
                 let brightest = |[r, g, b, _]: &[u8; 4]| *r.max(g).max(b);
                 let shades = picture.rgba().as_chunks::<4>().0.iter().map(brightest).collect();
                 let mask = DirtMask::new(size, shades);
-                let mask = mask.ok_or_else(|| format!("a mask has at most 4096 pixels each way, and this one {} x {}", size[0], size[1]))?;
+                let mask = mask.ok_or_else(|| format!("a mask can have at most 4096 pixels per side, this one has {} x {}", size[0], size[1]))?;
                 Ok(Self::Dirt(Mask(Arc::new(mask))))
             }
         }

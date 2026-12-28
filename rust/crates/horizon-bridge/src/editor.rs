@@ -235,7 +235,7 @@ struct Half {
 
 /// The connection was ended from this side.
 fn ended() -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, "the connection to the game has ended")
+    io::Error::new(io::ErrorKind::BrokenPipe, "the connection to the game was closed")
 }
 
 impl Half {

@@ -83,7 +83,7 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
     };
     let (vertices, triangles) = (total(|m| m.positions.len()), total(|m| m.indices.len()));
     if triangles.max(vertices / 3) > MOST_TRIANGLES {
-        return Err(format!("its nodes have {triangles} triangles together, and {MOST_TRIANGLES} is the most"));
+        return Err(format!("the nodes have {triangles} triangles in total. The maximum is {MOST_TRIANGLES}"));
     }
 
     let mut all = TriMesh {
@@ -108,7 +108,7 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
             _ => (places[at], vec![]),
         };
         if !place.is_finite() {
-            return Err(format!("the place of the node {} is not a number", node.name));
+            return Err(format!("the position of node {} isn't finite", node.name));
         }
         let determinant = place.matrix3.determinant();
         if determinant == 0.0 {
@@ -123,7 +123,7 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
             slots.push(match known {
                 Some(known) => known,
                 None => {
-                    let new = u8::try_from(materials.len()).map_err(|_| "it uses more than 256 materials")?;
+                    let new = u8::try_from(materials.len()).map_err(|_| "more than 256 materials")?;
                     slot_of.insert(material, new);
                     materials.push(material);
                     all.slots.push(slot.clone());
@@ -156,18 +156,18 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
             if mirrored { [a, c, b] } else { [a, b, c] }
         }));
         for slot in &mesh.triangle_slots {
-            let slot = slots.get(usize::from(*slot)).ok_or("a triangle has a slot that is not there")?;
+            let slot = slots.get(usize::from(*slot)).ok_or("a triangle uses a material slot that doesn't exist")?;
             all.triangle_slots.push(*slot);
         }
     }
     if !all.positions.iter().all(|p| p.is_finite()) {
-        return Err("its nodes are scaled out of all bounds".into());
+        return Err("the scale of the nodes is out of range".into());
     }
     match bones {
         Some(bones) if bones.all.len() <= MAX_BONES && !all.indices.is_empty() => {
             let rig = bones.rig();
             if !rig.is_sound() {
-                return Err("its bones or clips have numbers that are not finite".into());
+                return Err("bones or clips contain values that aren't finite".into());
             }
             all.rig = Some(Arc::new(rig));
         }

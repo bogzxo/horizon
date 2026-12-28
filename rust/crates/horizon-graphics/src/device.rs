@@ -18,7 +18,7 @@ pub enum GraphicsError {
     Adapter(#[from] wgpu::RequestAdapterError),
     #[error("WebGPU device unavailable: {0}")]
     Device(#[from] wgpu::RequestDeviceError),
-    #[error("invalid render size {width} x {height}, maximum dimension is {limit}")]
+    #[error("invalid render size {width} × {height}. The maximum is {limit}")]
     Size { width: u32, height: u32, limit: u32 },
     #[error("GPU readback failed: {0}")]
     Readback(String),
@@ -38,7 +38,7 @@ pub enum GraphicsError {
         texture_height: u32,
     },
     #[error(
-        "readback byte range offset {offset} length {length} is outside the {buffer_size}-byte source"
+        "readback of {length} bytes at offset {offset} exceeds the source ({buffer_size} bytes)"
     )]
     BufferRange {
         offset: u64,
@@ -48,7 +48,7 @@ pub enum GraphicsError {
     #[error("readback source is not readable: {0}")]
     ReadbackSource(String),
     /// DX12 has no shader compiler for 3D.
-    #[error("Can't draw 3D. {0}.")]
+    #[error("Can't draw 3D: {0}.")]
     NoCompiler(String),
 }
 
@@ -77,7 +77,7 @@ fn log_3d(gpu: &GraphicsDevice, caps: Caps3D) {
     let info = gpu.adapter.get_info();
     let (hardware, software) = caps.raster();
     horizon_core::log_info!(
-        "3D on {} ({:?}): {hardware:?}, small clusters {software:?}",
+        "3D renderer on {} ({:?}): {hardware:?}, software rasterizer for small clusters: {software:?}",
         info.name,
         info.backend
     );
@@ -192,8 +192,7 @@ impl GraphicsDevice {
             }
             if dxc.is_none() {
                 horizon_core::log_info!(
-                    "no dxcompiler.dll beside the program or at HORIZON_DXC: on DX12, 3D runs \
-                     without mesh shaders and 64-bit atomics"
+                    "dxcompiler.dll not found next to the program or in HORIZON_DXC. On DX12, 3D runs without mesh shaders and 64-bit atomics"
                 );
             }
             Self::windows_instance_3d(dxc.as_deref())
@@ -257,7 +256,7 @@ impl GraphicsDevice {
             && no_dx12
         {
             // wgpu drops the whole backend when the library does not load.
-            horizon_core::log_warning!("DX12 did not start with {}, trying without it", path.display());
+            horizon_core::log_warning!("Can't start DX12 with {}. Retrying without it", path.display());
             crate::dxc::note(false);
             return Self::windows_instance(None, flags);
         }

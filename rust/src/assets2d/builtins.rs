@@ -515,7 +515,7 @@ fn physics_body() -> ComponentType<horizon_physics2d::RigidBody2D> {
     ComponentType::new(PHYSICS_BODY, || RigidBody2D::new(BodyKind::Dynamic))
         .category("Physics 2D")
         .choice(
-            "Kind",
+            "Type",
             SIMULATION_TYPES,
             |b| match b.kind {
                 BodyKind::Static => 0,
@@ -762,7 +762,7 @@ fn tile_map() -> ComponentType<crate::components2d::TileMapComponent> {
         .accepts("ParallaxOrigin", PropertyKind::Vec2)
         .finish(|s, ctx, props| {
             let path = props::find(props, "Asset")
-                .ok_or("a Tilemap2D needs `asset`")?;
+                .ok_or("Tilemap2D requires `asset`")?;
             s.asset_path = props::read_text(path)?.to_owned();
             s.parallax_origin = props::find(props, "ParallaxOrigin")
                 .map(props::read_vec2)
@@ -1096,7 +1096,7 @@ fn particle_emitter() -> ComponentType<crate::components2d::ParticleEmitter> {
             }
             let seed = match props::find(p, "Seed") {
                 Some(Value::Number(n)) if n.fract() == 0. && (0. ..=MOST_SEED as f64).contains(n) => *n as u64,
-                Some(_) => return Err(format!("a seed is a whole number from 0 to {MOST_SEED}")),
+                Some(_) => return Err(format!("a seed must be an integer from 0 to {MOST_SEED}")),
                 None => s.seed(),
             };
             if seed != s.seed() || capacity != s.simulator().maximum() {

@@ -44,7 +44,7 @@ class CutsceneView { public:
     var playing: bool = false;
     var _scene: dynamic = null;
     func play(task: dynamic, skip: dynamic = null, letterbox: dynamic = null, controls: dynamic = null): dynamic {
-        if this.playing { throw "A cutscene plays already. `await` its `play` first, or ask `cutscene.playing`."; }
+        if this.playing { throw "Another cutscene is already playing. `await` its `play` first, or check `cutscene.playing`."; }
         let over = all();
         cutscene_wanted = new { scene: task, skip: skip, letterbox: letterbox, controls: controls, task: over };
         this.playing = true;
@@ -76,7 +76,7 @@ func change_scene(scene: dynamic, values: dynamic, fade: dynamic) {
 }
 // What the game keeps, as JSON by name. The host writes it down when `saves_changed` says so.
 func save(name: text, value: dynamic) {
-    if cutscene.playing { throw "Nothing can be saved while a cutscene plays. Save before it, or once its `play` is over."; }
+    if cutscene.playing { throw "Can't save during a cutscene. Save before it starts or after its `play` has finished."; }
     if value == null { saves = core.map.without(saves, name); } else {
         __check_saved(value);
         saves[name] = json.stringify(value);

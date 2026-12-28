@@ -58,7 +58,7 @@ pub fn slot_size(width: u32, height: u32) -> io::Result<u64> {
     }
     if width > MAX_RING_SIDE || height > MAX_RING_SIDE {
         return Err(invalid(format!(
-            "Frame dimensions {width}x{height} are over the {MAX_RING_SIDE} pixel limit."
+            "Frame size {width}x{height} exceeds the limit of {MAX_RING_SIDE} pixels."
         )));
     }
     let raw = u64::from(width) * 4 * u64::from(height);
@@ -74,7 +74,7 @@ pub fn total_bytes(width: u32, height: u32, slot_count: usize) -> io::Result<u64
     let total = FRAME_RING_HEADER_SIZE as u64 + slot_size(width, height)? * slot_count as u64;
     if total > MAX_RING_BYTES {
         return Err(invalid(format!(
-            "A ring of {total} bytes is over the {MAX_RING_BYTES} byte limit."
+            "A ring of {total} bytes exceeds the limit of {MAX_RING_BYTES} bytes."
         )));
     }
     Ok(total)
@@ -396,7 +396,7 @@ impl SharedFrameRingReader {
         let file = OpenOptions::new().read(true).open(&path)?;
         let length = file.metadata()?.len();
         if length < FRAME_RING_HEADER_SIZE as u64 {
-            return Err(corrupt("Preview ring is shorter than its header."));
+            return Err(corrupt("The preview ring is shorter than its header."));
         }
         let magic = read_i32(&file, OFFSET_MAGIC)? as u32;
         let version = read_i32(&file, OFFSET_VERSION)? as u32;
@@ -430,7 +430,9 @@ impl SharedFrameRingReader {
         }
         let needed = FRAME_RING_HEADER_SIZE as u64 + slot_size as u64 * slot_count as u64;
         if needed > MAX_RING_BYTES || length < needed {
-            return Err(corrupt("Preview ring is shorter than its header says."));
+            return Err(corrupt(
+                "The preview ring is shorter than declared in its header.",
+            ));
         }
         Ok(Self {
             file,

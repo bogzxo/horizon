@@ -133,7 +133,7 @@ fn a_long_menu_has_a_letter_for_each_row() {
     const ROWS: [&str; 21] = [
         "Next Conflict", "Previous Conflict", "Accept Current Change", "Accept Incoming Change", "Accept Both Changes", "Open Merge Editor",
         "Continue Merge", "Abort Merge", "Show Changes", "Commit...", "Pull", "Push", "Sync", "Fetch", "Switch Branch...", "New Branch...",
-        "Branches", "This File", "Last Commit", "Stashes", "Tags",
+        "Branches", "Current File", "Last Commit", "Stashes", "Tags",
     ];
     let given = letters(&menu("", &ROWS));
     let mut each: Vec<_> = given.chars().collect();

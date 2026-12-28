@@ -23,15 +23,15 @@ pub type ClipboardWakeCallback = Arc<dyn Fn() + Send + Sync>;
 /// Errors returned by clipboard operations and image codec conversions.
 #[derive(Debug, Error)]
 pub enum ClipboardError {
-    #[error("clipboard is unavailable: {0}")]
+    #[error("the clipboard isn't available: {0}")]
     Unavailable(String),
-    #[error("clipboard operation is unsupported: {0}")]
+    #[error("unsupported clipboard operation: {0}")]
     Unsupported(&'static str),
-    #[error("requested clipboard content is not available")]
+    #[error("the clipboard doesn't contain this format")]
     ContentNotAvailable,
-    #[error("clipboard is currently occupied by another application")]
+    #[error("the clipboard is in use by another application")]
     Occupied,
-    #[error("invalid image or clipboard payload: {0}")]
+    #[error("invalid image or clipboard data: {0}")]
     InvalidData(String),
     #[error(transparent)]
     Image(#[from] ImageError),

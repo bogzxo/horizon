@@ -120,7 +120,7 @@ impl GameEngine {
         let editor = self
             .resources
             .get_mut::<EditorBridge>()
-            .ok_or("no editor client")?;
+            .ok_or("no editor connected")?;
         if editor.is_connected() {
             return Ok(());
         }

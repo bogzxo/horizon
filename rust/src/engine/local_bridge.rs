@@ -145,7 +145,7 @@ impl LocalBridge {
         let answers = match (&mut self.driver, asked) {
             (Some(driver), asked) => driver(engine, asked),
             (None, Some((request_id, _))) => {
-                vec![bridge::drive::Driven { request_id, result: Err("this game can't be played from outside".into()) }]
+                vec![bridge::drive::Driven { request_id, result: Err("this game can't be controlled remotely".into()) }]
             }
             (None, None) => return Ok(()),
         };

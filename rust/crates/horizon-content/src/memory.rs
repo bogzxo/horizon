@@ -153,9 +153,8 @@ impl MemorySource {
                 "A package path must be relative.",
             ));
         };
-        let relative = strip_prefix_path(path, root).ok_or_else(|| {
-            ContentError::invalid_path(path, "The path is outside of the package.")
-        })?;
+        let relative = strip_prefix_path(path, root)
+            .ok_or_else(|| ContentError::invalid_path(path, "The path is outside the package."))?;
         normalize_relative(&relative).map(Cow::Owned)
     }
 

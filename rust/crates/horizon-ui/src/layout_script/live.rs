@@ -199,7 +199,7 @@ fn form_value(kind: Option<&FormKind>, key: &str, v: &Value) -> Result<FormValue
         ),
         _ => {
             return Err(format!(
-                "{what} must be a number, a flag, a text, a list or an object"
+                "{what} must be a number, a boolean, text, a list or an object"
             ));
         }
     })
@@ -232,7 +232,7 @@ pub(super) fn button_side(name: &str) -> Result<bool, String> {
         "right" => Ok(true),
         "left" => Ok(false),
         other => Err(format!(
-            "'{other}' isn't a side for the button of a text box, left or right."
+            "'{other}' isn't a valid side for the button of a textbox. Use left or right."
         )),
     }
 }
@@ -241,7 +241,7 @@ pub(super) fn button_side(name: &str) -> Result<bool, String> {
 /// step, components }`, the way C# reads one.
 pub(super) fn form_field(item: &Value) -> Result<FormField, String> {
     let Value::Object(entries) = item else {
-        return Err("the fields of a form are a list of objects.".to_owned());
+        return Err("the fields of a form must be a list of objects.".to_owned());
     };
     let get = |name: &str| entries.iter().find(|(k, _)| k == name).map(|(_, v)| v);
     let text = |name: &str| -> Result<Option<String>, String> {
@@ -249,7 +249,7 @@ pub(super) fn form_field(item: &Value) -> Result<FormField, String> {
     };
     let key = text("key")?.unwrap_or_default();
     if key.is_empty() {
-        return Err("a field of a form needs a key.".to_owned());
+        return Err("a form field requires a key.".to_owned());
     }
     let kind_name = text("kind")?.unwrap_or_else(|| "text".to_owned());
     let choices = match get("choices") {
@@ -277,7 +277,7 @@ pub(super) fn form_field(item: &Value) -> Result<FormField, String> {
         "cards" => FormKind::Cards { choices },
         other => {
             return Err(format!(
-                "'{other}' isn't a kind of field, number, whole, flag, text, choice, flags, vec, pairs, list or secret."
+                "'{other}' isn't a field type. Use number, whole, flag, text, choice, flags, vec, pairs, list or secret."
             ));
         }
     };
@@ -328,7 +328,7 @@ impl LayoutHost<'_, '_, '_> {
         // The ones every component has, with the y of a script's world turned over.
         match k {
             "anchor" | "pivot" | "fill" | "padding" => {
-                let style = self.ui.style_mut(id).ok_or("Missing widget")?;
+                let style = self.ui.style_mut(id).ok_or("missing widget")?;
                 match k {
                     "anchor" => style.anchor = parse_origin(v, k)?,
                     "pivot" => style.pivot = Some(parse_origin(v, k)?),
@@ -377,7 +377,7 @@ impl LayoutHost<'_, '_, '_> {
                     if panel_set(&mut c.backdrop, k, v)? {
                         return Ok(true);
                     }
-                    let style = self.ui.style_mut(id).ok_or("Missing widget")?;
+                    let style = self.ui.style_mut(id).ok_or("missing widget")?;
                     return layout_set(style, k, v);
                 }
             }
@@ -424,7 +424,7 @@ impl LayoutHost<'_, '_, '_> {
                 "proxy_path" => bar.proxy_path = to_text(v, k)?,
                 "document_modified" => bar.document_modified = to_bool(v, k)?,
                 "spacing" | "stretch" => {
-                    let style = self.ui.style_mut(id).ok_or("Missing widget")?;
+                    let style = self.ui.style_mut(id).ok_or("missing widget")?;
                     return layout_set(style, k, v);
                 }
                 _ => return Ok(false),
@@ -482,7 +482,7 @@ impl LayoutHost<'_, '_, '_> {
                 "pan" => d.pan = down(to_vec2(v, k)?),
                 "navigable" => d.pannable = to_bool(v, k)?,
                 "color" => d.background = Some(to_color(v, k)?),
-                "view_size" => return Err("view_size is only read, it can't be set.".to_owned()),
+                "view_size" => return Err("view_size is read-only.".to_owned()),
                 _ => return Ok(false),
             }
             return Ok(true);
@@ -685,7 +685,7 @@ impl LayoutHost<'_, '_, '_> {
             return Ok(true);
         }
         if self.ui.get::<RegionImage>(id).is_some() {
-            let image = self.ui.get_mut::<RegionImage>(id).ok_or("Missing widget")?;
+            let image = self.ui.get_mut::<RegionImage>(id).ok_or("missing widget")?;
             match k {
                 "region" => image.region = to_text(v, k)?,
                 "tint" => image.tint = to_color(v, k)?,
@@ -700,7 +700,7 @@ impl LayoutHost<'_, '_, '_> {
                 "file" => {
                     let file = to_text(v, k)?;
                     let assets = self.assets.clone().ok_or_else(|| {
-                        "image file needs the layout to be loaded with assets to read a file from."
+                        "an image file requires assets. Load the layout with an asset source."
                             .to_owned()
                     })?;
                     let bytes = assets
@@ -761,13 +761,13 @@ impl LayoutHost<'_, '_, '_> {
                 "row_width" => f.set_row_width(to_f32(v, k)?.max(0.0)),
                 "fields" => {
                     let Value::Array(items) = v else {
-                        return Err("the fields of a form are a list of objects.".to_owned());
+                        return Err("the fields of a form must be a list of objects.".to_owned());
                     };
                     f.set_fields(items.iter().map(form_field).collect::<Result<_, _>>()?);
                 }
                 "values" => {
                     let Value::Object(entries) = v else {
-                        return Err("the values of a form are an object, a key a field.".to_owned());
+                        return Err("the values of a form must be an object with one entry per field.".to_owned());
                     };
                     let mut values = BTreeMap::new();
                     for (key, value) in entries {
@@ -785,7 +785,7 @@ impl LayoutHost<'_, '_, '_> {
             if panel_set(control_mut::<Panel>(self.ui, id)?, k, v)? {
                 return Ok(true);
             }
-            let style = self.ui.style_mut(id).ok_or("Missing widget")?;
+            let style = self.ui.style_mut(id).ok_or("missing widget")?;
             return layout_set(style, k, v);
         }
         Ok(false)
@@ -794,7 +794,7 @@ impl LayoutHost<'_, '_, '_> {
     /// Reads a property of a component by the name C# gives it, `None` when the component has none by that name.
     pub(super) fn get_live_property(&self, id: WidgetId, k: &str) -> Result<Option<Value>, String> {
         let ui = &*self.ui;
-        let style = ui.style(id).ok_or("Missing widget")?;
+        let style = ui.style(id).ok_or("missing widget")?;
         match k {
             "anchor" => return Ok(Some(Value::String(origin_name(style.anchor).to_owned()))),
             "pivot" => {
@@ -1120,6 +1120,6 @@ impl LayoutHost<'_, '_, '_> {
 fn texts_of(v: &Value, k: &str) -> Result<Vec<String>, String> {
     match v {
         Value::Array(items) => items.iter().map(|x| to_text(x, k)).collect(),
-        _ => Err(format!("{k} needs an array")),
+        _ => Err(format!("{k} expects an array")),
     }
 }

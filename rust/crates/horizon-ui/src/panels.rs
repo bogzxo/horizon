@@ -4519,10 +4519,10 @@ pub fn add_tab_page(
     resolver: Option<&mut crate::layout_script::IncludeResolver<'_>>,
     title: &str,
 ) -> Result<crate::layout_script::UiLayout, String> {
-    let panel = tab_panel_mut(ui, tabs).ok_or("add_tab_page needs a tab panel")?;
+    let panel = tab_panel_mut(ui, tabs).ok_or("add_tab_page requires a tab panel")?;
     if panel.template.is_empty() {
         return Err(
-            "A tab panel has pages added to it but doesn't say what from, it needs a template."
+            "The tab panel has no template. compositor.add_page requires one."
                 .into(),
         );
     }
@@ -4534,7 +4534,7 @@ pub fn add_tab_page(
             ui.remove(*root);
         }
         return Err(format!(
-            "A tab page's template makes one page, this one made {}.",
+            "The template of a tab page must create exactly one page. This one created {}.",
             page.roots.len()
         ));
     }

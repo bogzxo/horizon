@@ -109,12 +109,12 @@ impl Marks {
 
     fn line(&self) -> String {
         match self.differ {
-            0 => "All pixels are the same".to_owned(),
+            0 => "No pixel differences".to_owned(),
             1 => "1 pixel differs".to_owned(),
             differ => {
                 let part = differ as f64 * 100.0 / self.of as f64;
-                let part = if part < 0.1 { "less than 0.1".to_owned() } else { format!("{part:.1}") };
-                format!("{differ} pixels differ, {part} %")
+                let part = if part < 0.1 { "< 0.1".to_owned() } else { format!("{part:.1}") };
+                format!("{differ} pixels differ ({part}%)")
             }
         }
     }
@@ -152,7 +152,7 @@ impl ImagePair {
     }
 
     fn difference(&self) -> String {
-        self.marks.as_ref().map_or_else(|| "These versions can't be compared".to_owned(), Marks::line)
+        self.marks.as_ref().map_or_else(|| "Can't compare these versions".to_owned(), Marks::line)
     }
 
     /// What is said about the only version there is.
@@ -409,9 +409,9 @@ impl Widget for ImagePairView {
     }
 
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
-        let node = AccessNode::new(Role::Group, "Comparison of two images", bounds);
+        let node = AccessNode::new(Role::Group, "Image comparison", bounds);
         let Some(pair) = &self.pair else {
-            return Some(node.with_value("Reading both versions"));
+            return Some(node.with_value("Loading both versions"));
         };
         let parts = self.parts(bounds);
         let images = pair.versions.iter().zip(parts).filter_map(|(version, part)| {
@@ -429,7 +429,7 @@ impl Widget for ImagePairView {
         }
         ctx.canvas.fill_rect(bounds, t.background);
         let Some(pair) = &self.pair else {
-            Self::paint_reason(ctx.canvas, t, bounds, "Reading both versions...");
+            Self::paint_reason(ctx.canvas, t, bounds, "Loading both versions...");
             return;
         };
         let parts = self.parts(bounds);
@@ -517,13 +517,13 @@ mod tests {
     #[test]
     fn the_pixels_that_differ_are_counted_and_a_larger_version_differs_where_it_is_larger() {
         let marks = |after| pair(red(4, 4), Some(Ok(after))).difference();
-        assert_eq!(marks(image(4, 4, |_, _| RED)), "All pixels are the same");
+        assert_eq!(marks(image(4, 4, |_, _| RED)), "No pixel differences");
         assert_eq!(marks(image(4, 4, |x, y| if (x, y) == (1, 2) { [201, 0, 0, 255] } else { RED })), "1 pixel differs");
-        assert_eq!(marks(image(4, 6, |_, _| RED)), "8 pixels differ, 33.3 %");
+        assert_eq!(marks(image(4, 6, |_, _| RED)), "8 pixels differ (33.3%)");
 
         // The color behind what is transparent isn't seen, so another one is no difference.
         let clear = |color| Some(Ok(image(2, 2, move |_, _| color)));
-        assert_eq!(pair(clear(CLEAR), clear([0; 4])).difference(), "All pixels are the same");
+        assert_eq!(pair(clear(CLEAR), clear([0; 4])).difference(), "No pixel differences");
     }
 
     #[test]
@@ -534,11 +534,11 @@ mod tests {
 
         let mut view = ImagePairView::new();
         let bounds = Rect::new(0.0, 0.0, 401.0, 300.0);
-        assert_eq!(view.access_node(bounds).unwrap().value, "Reading both versions");
+        assert_eq!(view.access_node(bounds).unwrap().value, "Loading both versions");
         view.set_pair(pair(red(4, 2), Some(Err("It is no image".to_owned()))));
         assert!(view.has_two());
         let node = view.access_node(bounds).unwrap();
-        assert_eq!((node.value.as_str(), node.description.as_str()), ("4 × 2   100%", "These versions can't be compared"));
+        assert_eq!((node.value.as_str(), node.description.as_str()), ("4 × 2   100%", "Can't compare these versions"));
         let says: Vec<_> = node.children.iter().map(|image| (image.name.as_str(), image.description.as_str())).collect();
         assert_eq!(says, [("Index · 4 × 2 · 9 B", ""), ("Working Tree", "It is no image")]);
     }

@@ -404,7 +404,7 @@ impl Parser {
                 _ => break,
             };
             if min > MAX_REPEAT || max.is_some_and(|m| m > MAX_REPEAT) {
-                return fail("too big number for repeat range");
+                return fail("repeat count too large");
             }
             if let Some(m) = max
                 && m < min
@@ -468,7 +468,7 @@ impl Parser {
             '.' => Node::Any(flags.dotall),
             '^' => Node::Assert(Assert::Bol),
             '$' => Node::Assert(Assert::Eol),
-            '*' | '+' | '?' => return fail("target of repeat operator is not specified"),
+            '*' | '+' | '?' => return fail("nothing to repeat"),
             '\\' => self.parse_escape(flags)?,
             other => Node::Char(other, flags.ci),
         };
@@ -603,7 +603,7 @@ impl Parser {
 
     fn braced_hex(&mut self) -> PResult<char> {
         let v = self.hex_digits(8).ok_or_else(|| RegexError {
-            message: "too short digits".into(),
+            message: "too few digits".into(),
         })?;
         if !self.eat('}') || v > 0x7fff_ffff {
             return fail("invalid code point value");
@@ -634,7 +634,7 @@ impl Parser {
             }
             'u' => {
                 let v = self.hex_digits(4).ok_or_else(|| RegexError {
-                    message: "too short digits".into(),
+                    message: "too few digits".into(),
                 })?;
                 char::from_u32(v).unwrap_or('\u{fffd}')
             }
@@ -653,7 +653,7 @@ impl Parser {
             }
             'c' => {
                 let Some(d) = self.next() else {
-                    return fail("too short control sequence");
+                    return fail("incomplete control sequence");
                 };
                 char::from_u32((d as u32) & 0x1f).unwrap_or('\0')
             }
@@ -685,19 +685,19 @@ impl Parser {
 
     fn ref_target(&mut self, call: bool) -> PResult<RefTarget> {
         let Some(open) = self.next() else {
-            return fail("invalid backref number/name");
+            return fail("invalid backreference");
         };
         let close = match open {
             '<' => '>',
             '\'' => '\'',
-            _ => return fail("invalid backref number/name"),
+            _ => return fail("invalid backreference"),
         };
         let mut name = String::new();
         loop {
             match self.next() {
                 Some(d) if d == close => break,
                 Some(d) => name.push(d),
-                None => return fail("invalid backref number/name"),
+                None => return fail("invalid backreference"),
             }
         }
         // Recursion levels (\k<n+0>) are not supported, a plain relative or absolute number is.
@@ -717,18 +717,18 @@ impl Parser {
             .trim_start_matches(['+', '-'])
             .parse()
             .map_err(|_| RegexError {
-                message: "invalid backref number/name".into(),
+                message: "invalid backreference".into(),
             })?;
         let idx = match sign {
             Some('-') => {
                 if n == 0 || n > self.ngroups {
-                    return fail("invalid backref number/name");
+                    return fail("invalid backreference");
                 }
                 self.ngroups + 1 - n
             }
             Some('+') => {
                 if !call || n == 0 {
-                    return fail("invalid backref number/name");
+                    return fail("invalid backreference");
                 }
                 self.ngroups + n
             }
@@ -739,7 +739,7 @@ impl Parser {
 
     fn parse_escape(&mut self, flags: Flags) -> PResult<Node> {
         let Some(c) = self.next() else {
-            return fail("end pattern at escape");
+            return fail("pattern ends with an escape character");
         };
         Ok(match c {
             'd' => self.prop_node(Prop::Digit, false),
@@ -830,7 +830,7 @@ impl Parser {
                 }
                 if n > 9 && n > self.total_groups {
                     self.pos = start;
-                    return fail("invalid backref number/name");
+                    return fail("invalid backreference");
                 }
                 Node::Backref(RefTarget::Index(n), flags.ci)
             }
@@ -874,7 +874,7 @@ impl Parser {
             return Ok(ClassAtom::Char(c));
         }
         let Some(e) = self.next() else {
-            return fail("end pattern at escape");
+            return fail("pattern ends with an escape character");
         };
         Ok(match e {
             'd' => ClassAtom::Item(Item::Prop(Prop::Digit, false)),
@@ -942,7 +942,7 @@ impl Parser {
                             match self.class_atom(c2)? {
                                 ClassAtom::Char(b) => {
                                     if b < a {
-                                        return fail("empty range in char class");
+                                        return fail("empty range in a character class");
                                     }
                                     ands.last_mut().map(|u| u.push(Item::Range(a, b)));
                                     pushed = true;
@@ -1292,7 +1292,7 @@ impl Lower<'_> {
         match t {
             RefTarget::Index(i) => {
                 if *i > self.ngroups {
-                    return fail("invalid backref number/name");
+                    return fail("invalid backreference");
                 }
                 Ok(vec![*i])
             }
@@ -1607,7 +1607,7 @@ impl Regex {
         };
         let root = parser.parse_alt(Flags::default())?;
         if parser.pos < parser.src.len() {
-            return fail("unmatched close parenthesis");
+            return fail("unmatched )");
         }
         let ngroups = parser.ngroups;
         let mut lower = Lower {
@@ -1637,7 +1637,7 @@ impl Regex {
         for (at, g) in calls {
             let target = lower.group_start[g];
             if target == NONE {
-                return fail("never ending recursion");
+                return fail("infinite recursion");
             }
             lower.prog[at] = Inst::Call {
                 target,

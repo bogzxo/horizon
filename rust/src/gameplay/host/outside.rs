@@ -39,7 +39,7 @@ impl Question {
     /// What is wrong with it if nobody could ever answer it.
     pub fn new(expression: &str) -> Result<Self, String> {
         if expression.len() > LONGEST {
-            return Err(format!("an expression has at most {LONGEST} characters"));
+            return Err(format!("an expression can have at most {LONGEST} characters"));
         }
         let source = format!("let asked = {expression};");
         let parsed = hidl_syntax::parse(&source, ParseOptions::default());
@@ -51,7 +51,7 @@ impl Question {
             [only] => ast.nodes[only].children.last().copied(),
             _ => None,
         };
-        let root = only.ok_or_else(|| format!("`{expression}` isn't one expression"))?;
+        let root = only.ok_or_else(|| format!("`{expression}` isn't a single expression"))?;
         Ok(Self { ast, root, width: WIDTH })
     }
 
@@ -122,12 +122,12 @@ impl Reader<'_> {
 
     fn answer(&self, question: &Question, node: NodeId, depth: usize) -> Result<Vm, String> {
         if depth > DEEPEST {
-            return Err("the expression is too deep".into());
+            return Err("the expression is nested too deeply".into());
         }
         let ast = &question.ast;
         let here = &ast.nodes[node];
         let part = |at: usize| {
-            let child = *here.children.get(at).ok_or("something is missing in the expression")?;
+            let child = *here.children.get(at).ok_or("the expression is incomplete")?;
             self.answer(question, child, depth + 1).map(|value| self.inside(value))
         };
         let operator = here.operator.and_then(|span| span.text(ast.source())).unwrap_or_default();
@@ -136,7 +136,7 @@ impl Reader<'_> {
             N::Name => self.named(question.text(node)),
             N::Group => part(0),
             N::Member => {
-                let name = here.name.and_then(|span| span.text(ast.source())).ok_or("a name is missing after the dot")?;
+                let name = here.name.and_then(|span| span.text(ast.source())).ok_or("missing name after the dot")?;
                 let of = part(0)?;
                 self.member(&of, name).ok_or_else(|| self.lacks(question.text(here.children[0]), &of, name))
             }
@@ -146,7 +146,7 @@ impl Reader<'_> {
                 ("-", Vm::Int(value)) => Ok(Vm::Int(value.wrapping_neg())),
                 ("-", Vm::F64(value)) => Ok(Vm::F64(-value)),
                 ("-", Vm::F32(value)) => Ok(Vm::F32(-value)),
-                _ => Err(format!("`{operator}` can't stand before `{}`", question.text(here.children[0]))),
+                _ => Err(format!("`{operator}` can't be applied to `{}`", question.text(here.children[0]))),
             },
             N::Binary => {
                 let left = part(0)?;
@@ -172,9 +172,9 @@ impl Reader<'_> {
             N::Conditional => match part(0)? {
                 Vm::Bool(true) => part(1),
                 Vm::Bool(false) => part(2),
-                _ => Err("what stands before the `?` is neither true nor false".into()),
+                _ => Err("the condition before `?` isn't a boolean".into()),
             },
-            _ => Err(format!("`{}` would run something, and values are only read here", question.text(node))),
+            _ => Err(format!("`{}` has side effects. Only values can be read here", question.text(node))),
         }
     }
 
@@ -191,7 +191,7 @@ impl Reader<'_> {
             "<=" => Binary::Le,
             ">" => Binary::Gt,
             ">=" => Binary::Ge,
-            _ => return Err(format!("`{operator}` isn't known here")),
+            _ => return Err(format!("operator `{operator}` isn't supported here")),
         };
         self.vm.debug_binary(known, left, right).map_err(|trap| trap.to_string())
     }
@@ -209,7 +209,7 @@ impl Reader<'_> {
             _ => {}
         }
         let scene = anchor.get("scene").cloned().unwrap_or(Vm::Null);
-        self.member(&scene, name).ok_or_else(|| format!("there is no `{name}`, neither as an entity of the scene nor as something that scripts know"))
+        self.member(&scene, name).ok_or_else(|| format!("`{name}` isn't an entity of the scene or a known name"))
     }
 
     fn member(&self, of: &Vm, name: &str) -> Option<Vm> {
@@ -231,18 +231,18 @@ impl Reader<'_> {
             return format!("`{what}` is null");
         }
         let Vm::Object(object) = of else { return format!("`{what}` has no `{name}`") };
-        let Ok(object) = self.vm.heap().object(*object) else { return format!("`{what}` is gone") };
+        let Ok(object) = self.vm.heap().object(*object) else { return format!("`{what}` no longer exists") };
         let has = object.iter().filter(|(key, value)| !key.as_str().starts_with(['$', '_']) && !matches!(value, Vm::Closure(_)));
         let mut has: Vec<&str> = has.map(|(key, _)| key.as_str()).collect();
         if has.is_empty() {
-            let when = if what == "scene" { ". Its entities are there after the first tick" } else { "" };
-            return format!("`{what}` has nothing in it, so no `{name}` either{when}");
+            let when = if what == "scene" { ". Entities are available after the first tick" } else { "" };
+            return format!("`{what}` is empty and has no `{name}`{when}");
         }
         has.sort_unstable();
         const SHOWN: usize = 24;
         let more = if has.len() > SHOWN { format!(" and {} more", has.len() - SHOWN) } else { String::new() };
         has.truncate(SHOWN);
-        format!("`{what}` has no `{name}`. It has {}{more}", has.join(", "))
+        format!("`{what}` has no `{name}`. Available: {}{more}", has.join(", "))
     }
 }
 
@@ -266,11 +266,11 @@ impl GameplayHost {
     /// [`outside_end`](Self::outside_end) gives. It may also be statements, and one alone needs no semicolon.
     pub fn run_outside(&mut self, world: &mut World, code: &str) -> Result<(), GameplayError> {
         if self.test.is_some() {
-            return Err(GameplayError::Script("a test or another line runs already".into()));
+            return Err(GameplayError::Script("a test or another expression is already running".into()));
         }
         let path = self.assets.as_ref().map(|assets| assets.name().to_owned()).unwrap_or_default();
         let scene = self.rules.scenes.iter().find(|(_, file)| *file == path).map(|(name, _)| name.clone());
-        let scene = scene.ok_or_else(|| GameplayError::Script(format!("`{path}` is no scene of the project")))?;
+        let scene = scene.ok_or_else(|| GameplayError::Script(format!("`{path}` isn't a scene of the project")))?;
         let code = code.trim();
         let statements = |code: &str, end: &str| format!("namespace Outside;\n@scene(scenes.{scene}) test {ENTITY} {{\n{code}{end}\n}}\n");
         let taken = match code.ends_with([';', '}']) {
@@ -310,7 +310,7 @@ impl GameplayHost {
                 Some((_, line)) if line > FIRST => format!("line {}: {why}", line + 1 - FIRST),
                 _ => why,
             }),
-            TestEnd::Stopped { .. } => Err("it was stopped".into()),
+            TestEnd::Stopped { .. } => Err("stopped".into()),
         })
     }
 
@@ -356,11 +356,11 @@ fn in_the_line(why: GameplayError, lines: usize) -> GameplayError {
         Some(format!("line {}: {said}", (line.parse::<usize>().ok()? + 1).saturating_sub(FIRST).clamp(1, lines.max(1))))
     };
     let said: Vec<String> = problems.iter().map(|problem| own(problem).unwrap_or_else(|| problem.clone())).collect();
-    GameplayError::Script(format!("this line of HIDL isn't right. {}", said.join("\n")))
+    GameplayError::Script(format!("Invalid HIDL expression. {}", said.join("\n")))
 }
 
 fn literal(text: &str) -> Result<Vm, String> {
-    let wrong = || format!("`{text}` can't be read");
+    let wrong = || format!("can't read `{text}`");
     let number = text.replace('_', "");
     Ok(match text {
         "true" => Vm::Bool(true),
@@ -369,7 +369,7 @@ fn literal(text: &str) -> Result<Vm, String> {
         _ if text.starts_with('"') && text.ends_with('"') && text.len() > 1 => {
             let inner = &text[1..text.len() - 1];
             if inner.contains(['\\', '{']) {
-                return Err(format!("{text} can't be read here, only plain text"));
+                return Err(format!("can't read {text} here. Only plain text is supported"));
             }
             Vm::Text(inner.into())
         }

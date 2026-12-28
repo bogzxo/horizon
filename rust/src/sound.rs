@@ -206,7 +206,7 @@ mod imp {
         pub fn mix_offline(&self, output: &mut [f32]) -> Result<bool, AudioError> {
             if self.device.is_wanted() {
                 return Err(AudioError::Device(
-                    "cannot run deterministic offline mix while an output device is open".into(),
+                    "can't mix offline while an output device is open".into(),
                 ));
             }
             if self.is_paused() {
@@ -234,7 +234,7 @@ mod imp {
             }
             let quiet = self.told.1.is_none_or(|told| told.elapsed() >= Duration::from_secs(5));
             if let Some(flow) = self.device.flow().filter(|flow| quiet && flow.breaks() > self.told.0) {
-                log_info!("[Sound] {flow}.");
+                log_info!("[Sound] {flow}");
                 self.told = (flow.breaks(), Some(Instant::now()));
             }
         }
@@ -242,7 +242,7 @@ mod imp {
         /// Stops the device and all playing mixer voices. Safe to call multiple times.
         pub fn shutdown(&mut self) {
             if let Some(flow) = self.device.flow() {
-                log_debug!("[Sound] {flow}.");
+                log_debug!("[Sound] {flow}");
             }
             let _ = self.device.stop();
             self.mixer.stop_all();

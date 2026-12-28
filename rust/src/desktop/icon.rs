@@ -87,7 +87,7 @@ impl WindowIconSource {
             Self::Rgba(image) => image.clone(),
             Self::Ico(file) => decode(
                 icon_frame(file, pixels)
-                    .ok_or_else(|| PlatformError::invalid("window icon", "it isn't an icon file"))?,
+                    .ok_or_else(|| PlatformError::invalid("window icon", "not an icon file"))?,
             )?,
         };
         Icon::from_rgba(image.rgba, image.width, image.height)
@@ -110,17 +110,17 @@ fn resolve(path: &Path) -> PathBuf {
 /// icon from the app bundle (as C# does, which skips it there), Wayland from the app id.
 pub fn window_icon_support() -> Result<(), &'static str> {
     if cfg!(target_arch = "wasm32") {
-        Err("a browser tab's icon is the page's, not the window's")
+        Err("the icon of a browser tab is set by the page, not by the window")
     } else if cfg!(any(target_os = "android", target_os = "ios")) {
-        Err("a phone's icon is the app's")
+        Err("the icon on mobile is set by the app")
     } else if cfg!(target_os = "macos") {
-        Err("macOS takes the icon from the app bundle")
+        Err("macOS uses the icon of the app bundle")
     } else if cfg!(windows) {
         Ok(())
     } else if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         && std::env::var("WINIT_UNIX_BACKEND").map_or(true, |b| b != "x11")
     {
-        Err("Wayland compositors take the icon from the application id")
+        Err("Wayland compositors use the icon of the application ID")
     } else {
         Ok(())
     }

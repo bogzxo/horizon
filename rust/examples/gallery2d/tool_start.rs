@@ -51,7 +51,7 @@ fn page() -> StartPage<String> {
             next: "Run a program".to_owned(),
             tip: "Prints the next high tide".to_owned(),
             does: "run a program".to_owned(),
-            hide: Some(("Hide First Steps".to_owned(), HIDE.to_owned())),
+            hide: Some(("Hide Getting Started".to_owned(), HIDE.to_owned())),
         }),
         more: vec![line(Icon::GEAR, "Settings")],
         cards: vec![

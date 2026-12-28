@@ -284,7 +284,7 @@ impl SmartBlockState {
         if has_output {
             actions.push(action(BlockActionKind::CopyOutput, "Copy Output", false));
         }
-        actions.push(action(BlockActionKind::Rerun, "Run Again", false));
+        actions.push(action(BlockActionKind::Rerun, "Rerun", false));
         if has_output || block.end_row > block.prompt_row.max(block.input_row) {
             actions.push(action(
                 BlockActionKind::ToggleCollapse,

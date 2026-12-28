@@ -198,7 +198,7 @@ impl PackedIndex {
         match serde_json::from_slice(text) {
             Ok::<Self, _>(read) if read.cooker == Some(cooker()) => read,
             _ => {
-                crate::core::log_warning!("The cooked models were made by another version of the engine. Publish the game again.");
+                crate::core::log_warning!("The cooked models were created by a different version of the engine. Publish the game again.");
                 Self::default()
             }
         }
@@ -322,6 +322,6 @@ pub(super) fn tell_of_wind(source: &MeshSource, packed: &PackedMesh, plant: Opti
             format!("wind: {} sway: {}", format!("{:?}", plant.kind).to_lowercase(), plant.sway())
         });
         let path = path.as_str();
-        crate::core::log_warning!("{path} moves as it was packed, because no scene has it with `{wanted}`.");
+        crate::core::log_warning!("{path} uses its packaged animation settings: no scene uses it with `{wanted}`.");
     }
 }

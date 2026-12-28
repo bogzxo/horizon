@@ -58,7 +58,7 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "api-layouts",
         "Layouts: what every part has, and the parts of a HUD",
         &[
-            "CanvasLayer", "What every part has", "label", "button", "toggle", "slider", "progress_bar", "image", "panel", "group",
+            "CanvasLayer", "Properties of every element", "label", "button", "toggle", "slider", "progress_bar", "image", "panel", "group",
             "stack", "grid", "include",
         ],
     ),

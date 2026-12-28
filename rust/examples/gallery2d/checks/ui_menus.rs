@@ -79,10 +79,10 @@ fn git() -> MenuEntries<&'static str> {
     let mut rows = MenuEntries::new();
     rows.add_head("Merge of gate, 2 conflicts left");
     rows.add("Next Conflict", "Next Conflict").shortcut = "F8".to_owned();
-    rows.add("Continue Merge", "Continue Merge").off_because("conflicts are left");
+    rows.add("Continue Merge", "Continue Merge").off_because("unresolved conflicts");
     rows.add("Abort Merge", "Abort Merge").is_destructive = true;
     rows.add_separator();
-    rows.add("Pull", "Pull").end = "nothing new".to_owned();
+    rows.add("Pull", "Pull").end = "up to date".to_owned();
     let push = rows.add("Push", "Push");
     (push.end, push.end_tone) = ("2 commits".to_owned(), Tone::Accent);
     rows.add("Commit...", "Commit...").shortcut = "Ctrl+Enter".to_owned();

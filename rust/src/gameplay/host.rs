@@ -197,7 +197,7 @@ pub enum GameplayError {
 impl fmt::Display for GameplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Compile(problems) => write!(f, "scripts did not compile:\n{}", problems.join("\n")),
+            Self::Compile(problems) => write!(f, "script compilation failed:\n{}", problems.join("\n")),
             Self::Vm(trap) => write!(f, "script runtime: {trap}"),
             Self::Script(message) => write!(f, "script failed: {message}"),
             Self::Snapshot(message) => write!(f, "snapshot: {message}"),
@@ -1226,8 +1226,8 @@ fn transform(source: &ScriptSource, rules: &Rules, offered: &[(&str, char)]) -> 
 /// What didn't come out of a scene or prefab as it is written, a sentence for each.
 pub fn scene_problems(report: &SpawnReport) -> Vec<String> {
     let failures = report.failures.iter().map(|(entity, _, why)| format!("{entity}: {}", why.trim_end_matches('.')));
-    let components = report.unknown_components.iter().map(|name| format!("There is no component '{name}'"));
-    let fields = report.unknown_properties.iter().map(|field| format!("Nothing has the field '{field}'"));
+    let components = report.unknown_components.iter().map(|name| format!("Unknown component '{name}'"));
+    let fields = report.unknown_properties.iter().map(|field| format!("Field '{field}' not found"));
     let mut said = std::collections::HashSet::new();
     failures.chain(components).chain(fields).filter(|problem| said.insert(problem.clone())).collect()
 }
@@ -1414,7 +1414,7 @@ impl GameplayHost {
         assets: Option<SceneAssets>,
     ) -> Result<Self, GameplayError> {
         if !project.unreadable.is_empty() {
-            let told = project.unreadable.iter().map(|path| format!("{path}: this is no UTF-8 text"));
+            let told = project.unreadable.iter().map(|path| format!("{path}: not UTF-8"));
             return Err(GameplayError::Compile(told.collect()));
         }
         let program = compile(&project.scripts, &Rules::of(&project)?)?;
@@ -1509,7 +1509,7 @@ impl GameplayHost {
         let environments = project.environments.clone();
         let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, saves, manifest, seed, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
-            return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
+            return Err(GameplayError::Script("a 3D project requires an engine with the feature `nanite`".into()));
         }
         let mut registry = Registry::standard();
         if !layers.is_empty() {
@@ -1651,12 +1651,12 @@ impl GameplayHost {
             names
                 .get(name)
                 .copied()
-                .ok_or_else(|| GameplayError::Script(format!("prelude lacks {name}")))
+                .ok_or_else(|| GameplayError::Script(format!("the prelude has no {name}")))
         };
         let object = |vm: &Vm, name: &str| -> Result<Handle<Object>, GameplayError> {
             match vm.global(find(name)?)? {
                 Value::Object(h) => Ok(*h),
-                _ => Err(GameplayError::Script(format!("prelude {name} is not an object"))),
+                _ => Err(GameplayError::Script(format!("{name} in the prelude isn't an object"))),
             }
         };
         let anchor = object(vm, "anchor")?;
@@ -1675,7 +1675,7 @@ impl GameplayHost {
         let presets = object(vm, "pipeline_presets")?;
         let spawn_queue = find("spawn_queue")?;
         let destroy_queue = find("destroy_queue")?;
-        let asked = Asked::find(names).ok_or_else(|| GameplayError::Script("prelude lacks change_scene".into()))?;
+        let asked = Asked::find(names).ok_or_else(|| GameplayError::Script("the prelude has no change_scene".into()))?;
         let scenes = object(vm, "scenes")?;
         let heap = vm.heap_mut();
         heap.set_field(anchor, "pipeline", Value::Object(pipeline))?;
@@ -2211,7 +2211,7 @@ impl GameplayHost {
                 let several = self.several(&f.reason, instance);
                 format!("{} {}", f.reason.code(), several.unwrap_or_else(|| hidl_debug::describe_reason(&f.reason)))
             }
-            None => "script trapped".into(),
+            None => "script error".into(),
         };
         ScriptFault {
             tick,
@@ -3582,7 +3582,7 @@ impl GameplayHost {
     }
 
     fn give_field(&mut self, index: usize, object: Handle<Object>, name: &str, value: &Doc) -> Result<(), String> {
-        let ty = self.type_of_field(index, name).ok_or("there is no such field")?;
+        let ty = self.type_of_field(index, name).ok_or("field not found")?;
         has_unit_of(value, ty.as_deref())?;
         self.set_field_of(object, name, value, ty.as_deref())
     }
@@ -3893,7 +3893,7 @@ impl GameplayHost {
             };
             return Ok((instance, make, vec![arg]));
         }
-        Err(fail(format!("'{type_name}' is not a behaviour or component of the scripts")))
+        Err(fail(format!("'{type_name}' isn't a behaviour or component of the scripts")))
     }
 
     /// The hooks the behaviour `type_name` defines, as [`Instance::hooks`] keeps them.
@@ -5068,7 +5068,7 @@ impl GameplayHost {
         field: &str,
         value: &Doc,
     ) -> Result<(), GameplayError> {
-        let missing = || GameplayError::Reload(format!("no field {instance}.{field} on this entity"));
+        let missing = || GameplayError::Reload(format!("this entity has no field {instance}.{field}"));
         let view = self.state.views.get(&entity).ok_or_else(missing)?;
         let heap = self.vm.heap();
         let Some(&Value::Object(object)) = heap.object(view.handle)?.get(instance) else {
@@ -5097,7 +5097,7 @@ impl GameplayHost {
     pub(crate) fn reloadable(&self) -> Result<(), GameplayError> {
         match self.tier {
             ScriptTier::Native { .. } => Err(GameplayError::Reload(
-                "the scripts run from a NativeAOT image, which cannot be reloaded".into(),
+                "scripts in a NativeAOT image can't be reloaded".into(),
             )),
             _ => Ok(()),
         }
@@ -5773,7 +5773,7 @@ fn install_standard_library(vm: &mut Vm, may_connect: bool) -> Result<(), Gamepl
         #[cfg(feature = "network")]
         return hidl_std::install_with_links(vm).map_err(failed);
         #[cfg(not(feature = "network"))]
-        return Err(GameplayError::Script("`uses: [net]` needs an engine with its `network` feature".into()));
+        return Err(GameplayError::Script("`uses: [net]` requires an engine with the feature `network`".into()));
     }
     let exports: Vec<_> = hidl_std::exports().collect();
     vm.install_core(&exports).map_err(failed)

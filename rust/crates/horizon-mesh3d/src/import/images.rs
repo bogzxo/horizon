@@ -21,7 +21,7 @@ const MOST_PIXELS_PER_BYTE: u64 = 9_000;
 pub fn read_image(name: &str, bytes: &[u8]) -> Result<ImportedImage, ImportError> {
     let mut model = ImportedModel::default();
     Images::new(name, &NoFiles).decode(name, bytes, &mut model)?;
-    let message = |model: &mut ImportedModel| model.warnings.pop().unwrap_or_else(|| "no picture".into());
+    let message = |model: &mut ImportedModel| model.warnings.pop().unwrap_or_else(|| "no image".into());
     model.images.pop().ok_or_else(|| ImportError::Damaged { name: name.into(), message: message(&mut model) })
 }
 
@@ -120,7 +120,7 @@ impl<'a> Images<'a> {
         into: &mut ImportedModel,
     ) -> Result<Option<ImageIndex>, ImportError> {
         let Some(format @ (ImageFormat::Png | ImageFormat::Jpeg)) = image::guess_format(bytes).ok() else {
-            into.warnings.push(format!("Texture {name} is neither a PNG nor a JPEG."));
+            into.warnings.push(format!("Texture {name} isn't a PNG or JPEG file."));
             return Ok(None);
         };
         // The header alone gives the size, so a lie about it is found before it costs memory.
@@ -133,13 +133,13 @@ impl<'a> Images<'a> {
         };
         let pixels = u64::from(width) * u64::from(height);
         if pixels == 0 || width.max(height) > MAX_SIDE || pixels > bytes.len() as u64 * MOST_PIXELS_PER_BYTE {
-            into.warnings.push(format!("Texture {name} says it has {width} by {height} pixels, which cannot be."));
+            into.warnings.push(format!("Texture {name} has an invalid size: {width} x {height} pixels."));
             return Ok(None);
         }
         self.pixels += pixels;
         self.bytes += bytes.len() as u64;
         if self.pixels > FREE_PIXELS + self.bytes * PIXELS_PER_BYTE {
-            return Err(self.damaged(format!("with {name} the textures are far larger than their files explain")));
+            return Err(self.damaged(format!("the decoded size of the textures with {name} exceeds the limit for their file size")));
         }
         let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
         let mut limits = Limits::default();
@@ -183,7 +183,7 @@ impl<'a> Images<'a> {
         // Each combination is one more picture of the size of its parts, and a file could name very many.
         self.pixels += u64::from(width) * u64::from(height);
         if self.pixels > FREE_PIXELS + self.bytes * PIXELS_PER_BYTE {
-            return Err(self.damaged("its materials combine more textures than its files explain"));
+            return Err(self.damaged("the combined textures of the materials exceed the limit for their file size"));
         }
         let mut pixels = vec![255; width as usize * height as usize * 4];
         for (to, channel) in channels.iter().enumerate() {

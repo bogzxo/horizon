@@ -205,7 +205,7 @@ impl TextureTable {
                     }
                     Some(CookState::Failed(why)) => tell(named, &why.to_string()),
                     Some(_) => {}
-                    None => tell(named, "it cannot be loaded"),
+                    None => tell(named, "loading failed"),
                 }
             }
         }

@@ -243,7 +243,7 @@ fn launch(command: &str, arguments: &[String], root_directory: &str) -> io::Resu
         }),
         _ => {
             end(&mut child);
-            Err(io::Error::other("it has no pipes"))
+            Err(io::Error::other("the process has no pipes"))
         }
     }
 }
@@ -293,8 +293,9 @@ where
             let mut writer = ContentLengthWriter::new(output);
             for message in receiver {
                 if writer.write_message(&message.to_value()).is_err() {
-                    let _ = writing
-                        .with(|client, _| client.closed(Some("the pipe to the server broke")));
+                    let _ = writing.with(|client, _| {
+                        client.closed(Some("the connection to the language server was lost"))
+                    });
                     writing.wake();
                     break;
                 }
@@ -375,13 +376,13 @@ impl LanguageServer {
                     connect(&shared, receiver, input, output);
                 }
                 Err(error) => {
-                    let why = format!("its process can't be started, {error}");
+                    let why = format!("can't start the process: {error}");
                     shared.with(|client, _| client.closed(Some(&why)));
                     shared.wake();
                 }
             });
         if let Err(error) = starting {
-            let why = format!("there is no thread to start it, {error}");
+            let why = format!("can't create a thread: {error}");
             server.shared.with(|client, _| client.closed(Some(&why)));
         }
         server
@@ -1079,7 +1080,7 @@ mod tests {
         };
         hears();
         let why = server.failure().expect("it failed");
-        assert!(why.starts_with("its process can't be started, "), "{why}");
+        assert!(why.starts_with("can't start the process: "), "{why}");
         assert!(!server.is_running() && server.process_id().is_none());
         hears(); // also for somebody who only listens now
     }
@@ -1101,7 +1102,7 @@ mod tests {
         until(|| server.state() == ClientState::Failed);
         assert_eq!(
             server.failure().as_deref(),
-            Some("its process can't be started, the test says so")
+            Some("can't start the process: the test says so")
         );
 
         // One that nobody wants any more isn't waited for either, and is ended as soon as it is there

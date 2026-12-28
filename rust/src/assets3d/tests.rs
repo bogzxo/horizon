@@ -836,7 +836,7 @@ fn blocks_of_one_shape_share_a_mesh() {
     assert_ne!(cook(&mut service, block(BlockShape::Wedge, 1.0)).unwrap().id, one.id);
 
     // Two blocks that cannot be, for two reasons.
-    for (x, reason) in [(f32::NAN, "not a finite number"), (-1.0, "must be from")] {
+    for (x, reason) in [(f32::NAN, "isn't a finite number"), (-1.0, "must be between")] {
         let failure = cook(&mut service, block(BlockShape::Box, x)).err().unwrap();
         assert!(matches!(failure, CookFailure::Block(_)) && failure.to_string().contains(reason), "{failure}");
     }
@@ -905,7 +905,7 @@ fn a_model_cannot_leave_its_project() {
     project.write("models/a.mtl", "newmtl m\nmap_Kd ../../secret.png\n");
     let mut service = project.service();
     let failure = cook(&mut service, file("models/a.obj")).err().unwrap();
-    assert!(matches!(failure, CookFailure::Import(_)) && failure.to_string().contains("leads out"), "{failure}");
+    assert!(matches!(failure, CookFailure::Import(_)) && failure.to_string().contains("is outside"), "{failure}");
     for path in ["../secret.obj", "C:/secret.obj", "/secret.obj", "", "models/", "../secret.hmesh"] {
         assert!(matches!(cook(&mut service, file(path)), Err(CookFailure::File { .. })), "{path}");
     }
@@ -1256,7 +1256,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     // Two layers, and one of them has two users.
     set.acquire(&others[0]).unwrap();
     let full = set.acquire(&others[1]).unwrap_err().to_string();
-    assert!(full.contains("d.png") && full.contains("all 2 layers"), "{full}");
+    assert!(full.contains("d.png") && full.contains("All 2 layers"), "{full}");
     set.release(color.id);
     assert_eq!(set.handle(color.id), 0x8000);
     set.release(color.id);
@@ -1712,7 +1712,7 @@ fn a_model_that_moves_becomes_one_mesh_with_bones() {
             node(None, Affine3A::from_translation(Vec3::splat(99.0)), Some(0), Some(0)),
         ],
         skins: vec![ImportedSkin { joints: vec![(0, binds[0]), (2, binds[1])] }],
-        clips: vec![Clip { name: "Turn".into(), seconds: 1.0, tracks: vec![(0, Track::Rotation(keys))] }],
+        clips: vec![Clip { name: "Rotate".into(), seconds: 1.0, tracks: vec![(0, Track::Rotation(keys))] }],
         ..ImportedModel::default()
     };
     let (all, _) = flatten(&model).unwrap();
@@ -1908,7 +1908,7 @@ fn a_model_goes_by_the_rig_file_beside_it() {
     project.write("art/giant.rig.hor", "let rig = {");
     let (_, broken) = cooked();
     assert_eq!(broken.rig_file, None);
-    assert!(broken.warnings[0].contains("The model goes by what the engine finds."), "{:?}", broken.warnings);
+    assert!(broken.warnings[0].contains("Using automatic settings for the model."), "{:?}", broken.warnings);
 
     std::fs::remove_file(project.0.join("art/giant.rig.hor")).unwrap();
     let (_, again) = cooked();
@@ -1991,7 +1991,7 @@ fn a_replaced_ticket_keeps_its_mesh_until_the_next_is_ready() {
     bad.parts[0].block.spec.size = Vec3::splat(100.0);
     assert!(service.replace(ticket, MeshSource::Cut(bad), options.clone(), Keep::Final));
     let failure = cooked(&service, ticket).err().expect("nothing is left of the wall");
-    assert_eq!(failure.to_string(), "Window 0: nothing is left after it is cut out");
+    assert_eq!(failure.to_string(), "Window 0: the subtraction leaves nothing");
     assert_eq!(shown(&service), last);
     // And the way back.
     assert!(service.replace(ticket, windows(1, 0.0), options.clone(), Keep::Final));

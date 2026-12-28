@@ -83,7 +83,7 @@ impl fmt::Display for AssetError {
                 message,
             } => write!(f, "'{path}' is not a usable {kind}: {message}"),
             Self::Limit { path, message } => write!(f, "'{path}' is too large: {message}"),
-            Self::Released { scope } => write!(f, "the assets of '{scope}' were released"),
+            Self::Released { scope } => write!(f, "the assets of '{scope}' were unloaded"),
         }
     }
 }

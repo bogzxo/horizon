@@ -77,8 +77,8 @@ impl ToolImages {
         };
         let mut pair = ImagePairView::new();
         pair.set_pair(ImagePair::new([
-            version("Last commit", "214 B", false),
-            version("Now", "231 B", true),
+            version("Last Commit", "214 B", false),
+            version("Current", "231 B", true),
         ]));
         pair.has_checks = true;
 

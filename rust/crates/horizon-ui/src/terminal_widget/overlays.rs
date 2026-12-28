@@ -1822,7 +1822,7 @@ impl TerminalWidget {
         let end = parts::word_at_end(canvas, &font, inside, &label, text::SIDE, ink);
         let room = Rect::new(inside.x, inside.y, (end - space::GAP - inside.x).max(0.0), inside.height);
         if looked_for.is_empty() {
-            parts::word(canvas, &font, room, "Find in this terminal", text::NAME, theme.quiet());
+            parts::word(canvas, &font, room, "Find in terminal", text::NAME, theme.quiet());
         }
         // The end of what is typed stays in sight, where the caret is.
         let used = font.offset_of(looked_for, looked_for.len(), text::NAME);

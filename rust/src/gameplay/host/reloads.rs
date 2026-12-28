@@ -222,7 +222,7 @@ impl GameplayHost {
                     return;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    Err(GameplayError::Reload("the compiler ended without an answer".into()))
+                    Err(GameplayError::Reload("the compiler exited without a result".into()))
                 }
             },
         };

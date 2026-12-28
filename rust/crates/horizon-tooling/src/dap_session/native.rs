@@ -158,12 +158,12 @@ impl DebugReverseRequest {
     /// The `runInTerminal` this is, or why it isn't one that can be done.
     pub fn run_in_terminal(&self) -> Result<RunInTerminal, String> {
         if self.command != "runInTerminal" {
-            return Err("That is not a runInTerminal request.".to_owned());
+            return Err("Not a runInTerminal request.".to_owned());
         }
         let text = |key: &str| self.arguments.get(key).and_then(Value::as_str);
         let working_directory = text("cwd").unwrap_or_default().to_owned();
         if working_directory.contains('\0') {
-            return Err("The working directory is not a path.".to_owned());
+            return Err("The working directory isn't a path.".to_owned());
         }
         let arguments = self
             .arguments
@@ -180,7 +180,7 @@ impl DebugReverseRequest {
                     .as_str()
                     .filter(|a| a.len() <= MOST_TERMINAL_ARGUMENT_BYTES && !a.contains('\0'))
                     .map(str::to_owned)
-                    .ok_or("An argument is not text or is too long.")
+                    .ok_or("An argument isn't text or is too long.")
             })
             .collect::<Result<_, _>>()?;
         if arguments[0].is_empty() {
@@ -189,14 +189,14 @@ impl DebugReverseRequest {
         let mut environment = Vec::new();
         if let Some(object) = self.arguments.get("env").and_then(Value::as_object) {
             if object.len() > MOST_TERMINAL_VARIABLES {
-                return Err("The request sets too many variables.".to_owned());
+                return Err("The request sets too many environment variables.".to_owned());
             }
             for (name, value) in object {
                 if name.is_empty()
                     || name.contains(['=', '\0'])
                     || name.len() > MOST_TERMINAL_ARGUMENT_BYTES
                 {
-                    return Err(format!("'{name}' is not a name of a variable."));
+                    return Err(format!("'{name}' isn't a valid environment variable name."));
                 }
                 let value = match value {
                     Value::Null => None,
@@ -205,7 +205,7 @@ impl DebugReverseRequest {
                     {
                         Some(text.clone())
                     }
-                    _ => return Err(format!("The value of '{name}' is not text.")),
+                    _ => return Err(format!("The value of '{name}' isn't text.")),
                 };
                 environment.push((name.clone(), value));
             }
@@ -957,7 +957,7 @@ impl DebugClient {
             .iter()
             .any(|p| p.wanted.line == line && p.verified)
         {
-            self.run_to_failed("The debugger could not place a breakpoint at the cursor.");
+            self.run_to_failed("The debugger can't set a breakpoint at the cursor.");
             return;
         }
         let host = target.host;
@@ -1087,9 +1087,9 @@ impl DebugClient {
             return;
         }
         let why = if routed {
-            "too many requests are waiting"
+            "too many pending requests"
         } else {
-            "not done here"
+            "not supported"
         };
         self.next_seq += 1;
         let own = self.next_seq;

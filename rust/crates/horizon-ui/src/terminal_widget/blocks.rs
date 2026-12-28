@@ -71,9 +71,9 @@ pub fn duration_in_words(duration: Duration) -> String {
 pub fn running_in_words(duration: Duration) -> String {
     let seconds = duration.as_secs();
     match seconds {
-        0..60 => format!("runs {seconds} s"),
-        60..3600 => format!("runs {} min", seconds / 60),
-        _ => format!("runs {} h {} min", seconds / 3600, seconds / 60 % 60),
+        0..60 => format!("running for {seconds} s"),
+        60..3600 => format!("running for {} min", seconds / 60),
+        _ => format!("running for {} h {} min", seconds / 3600, seconds / 60 % 60),
     }
 }
 
@@ -257,7 +257,7 @@ impl TerminalWidget {
     fn words_of(&self, block: &CommandBlock) -> Vec<String> {
         let took = self.block_duration(block);
         match self.state_of(block) {
-            CommandState::Typed if self.ghost_text().is_some() => vec!["Right takes it".to_owned()],
+            CommandState::Typed if self.ghost_text().is_some() => vec!["Right arrow accepts".to_owned()],
             CommandState::Typed | CommandState::Unknown => Vec::new(),
             CommandState::Runs => took
                 .filter(|took| *took >= RUNS_AFTER)
@@ -268,7 +268,7 @@ impl TerminalWidget {
                 let took = took.map(duration_in_words);
                 // What the tests came to says more than the code that their program ends with.
                 let ended = self.features.results.get(&self.block_id(block)).cloned().or(match state {
-                    CommandState::Failed(code) => Some(format!("ended with {code}")),
+                    CommandState::Failed(code) => Some(format!("exit code {code}")),
                     _ => None,
                 });
                 let all: Vec<&str> = [self.began_at(block), took.as_deref(), ended.as_deref()]

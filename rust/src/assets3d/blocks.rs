@@ -95,7 +95,7 @@ fn read(path: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTextur
     file.read_at(length - bytes.len() as u64, &mut bytes).ok()?;
     let levels = levels_of(&bytes, texture.kind, texture.size, size);
     if levels.is_none() {
-        crate::core::log_warning!("{} is damaged. It is made again.", path.display());
+        crate::core::log_warning!("{} is damaged. Rebuilding it.", path.display());
     }
     levels
 }

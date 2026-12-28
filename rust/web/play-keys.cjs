@@ -186,7 +186,7 @@ const fail = error => {
         await other.goto(second.address);
         await other.waitForFunction(() => document.documentElement.dataset.game === 'failed', null, { timeout: 30_000 }).catch(() => {});
         const says = await other.locator('#message').innerText();
-        if (says.includes('The game had to stop.') && says.includes('NobodyKnowsThis')) console.log('ok: a game that stops says why');
+        if (says.includes('The game stopped') && says.includes('NobodyKnowsThis')) console.log('ok: a game that stops says why');
         else fail(`a game that stops says "${says}"`);
         second.close();
         await other.close();
@@ -195,7 +195,7 @@ const fail = error => {
         await page.evaluate(async () => (await import('/horizon-page.js')).leave());
         await page.waitForFunction(() => document.documentElement.dataset.game === 'ended', null, { timeout: 30_000 }).catch(() => {});
         const last = await page.locator('#message').innerText();
-        if (!last.includes('The game is over.')) fail(`a game that has ended says "${last}"`);
+        if (!last.includes('The game has ended')) fail(`a game that has ended says "${last}"`);
         heard = '';
         await page.locator('#again').click({ timeout: 5_000 });
         await hears(nothing, 'the game begins again after its end');

@@ -160,7 +160,7 @@ impl Package {
     /// The number of the mesh with this name.
     fn place(&self, part: &str) -> Result<usize, ImportError> {
         let place = self.parts.iter().position(|name| name == part);
-        place.ok_or_else(|| self.damaged(format!("it has no mesh with the name {part}")))
+        place.ok_or_else(|| self.damaged(format!("mesh {part} not found")))
     }
 
     fn used_materials(&self, part: Option<usize>) -> HashSet<usize> {
@@ -223,7 +223,7 @@ impl Package {
         // without it the whole sheet would show.
         if blended && material.opacity == 1.0 && map.is_some_and(has_holes) {
             material.alpha_cutout = 0.5;
-            model.warnings.push(format!("{} blends by its texture. It is cut out at half of that.", material.name));
+            model.warnings.push(format!("{} uses alpha blending. Imported as cutout with a threshold of half its opacity.", material.name));
         }
         if through.is_none() {
             material.translucency = super::light_through(&material, &model.images);
@@ -253,7 +253,7 @@ impl Package {
         model.nodes = match part {
             Some(_) => {
                 if root.nodes.iter().any(|n| n.skin.is_some()) || !root.animations.is_empty() {
-                    model.warnings.push("Only the whole model moves. This part of it stands still.".into());
+                    model.warnings.push("Only animations of the entire model are supported. This part isn't animated.".into());
                 }
                 model.meshes.iter_mut().for_each(|mesh| mesh.mesh.influences.clear());
                 let name = model.meshes.first().map(|mesh| mesh.name.clone()).unwrap_or_default();
@@ -286,10 +286,10 @@ fn split(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
         let word = bytes.get(at..at.checked_add(4)?)?;
         Some(u32::from_le_bytes(word.try_into().ok()?) as usize)
     };
-    let short = || "the file ends too early".to_string();
+    let short = || "unexpected end of file".to_string();
     match word(4).ok_or_else(short)? {
         2 => {}
-        version => return Err(format!("glTF version {version} is not supported")),
+        version => return Err(format!("glTF version {version} isn't supported")),
     }
     let length = word(8).ok_or_else(short)?;
     if length > bytes.len() {
@@ -317,7 +317,7 @@ fn check_extensions(root: &json::Root, model: &mut ImportedModel) -> Result<()> 
     let looks = |name: &str| name.starts_with("KHR_materials_") || name == "KHR_lights_punctual";
     for name in &root.extensions_required {
         if !KNOWN_EXTENSIONS.contains(&name.as_str()) && !looks(name) {
-            return Err(format!("it needs the glTF extension {name}, which is not supported"));
+            return Err(format!("requires the unsupported glTF extension {name}"));
         }
     }
     let missing: Vec<_> =
@@ -363,7 +363,7 @@ fn read_buffers(
             },
         };
         if (bytes.len() as u64) < buffer.byte_length.0 {
-            return Err(damaged(format!("buffer {index} has {} bytes, not {}", bytes.len(), buffer.byte_length.0)));
+            return Err(damaged(format!("buffer {index} has {} bytes, expected {}", bytes.len(), buffer.byte_length.0)));
         }
         buffers.push(bytes);
     }
@@ -374,7 +374,7 @@ fn read_buffers(
 fn data_uri(uri: &str) -> Option<Result<Vec<u8>>> {
     uri.get(..5).filter(|scheme| scheme.eq_ignore_ascii_case("data:"))?;
     let Some((_, text)) = uri.split_once(";base64,") else {
-        return Some(Err("a data URI is not in base64".into()));
+        return Some(Err("a data URI isn't valid Base64".into()));
     };
     // The crate looks for the scheme in lower case.
     let uri = format!("data:;base64,{text}");
@@ -390,13 +390,13 @@ pub(super) struct File<'a> {
 }
 
 pub(super) fn get<'a, T>(list: &'a [T], index: &Index<T>, kind: &str) -> Result<&'a T> {
-    list.get(index.value()).ok_or_else(|| format!("there is no {kind} {}", index.value()))
+    list.get(index.value()).ok_or_else(|| format!("{kind} {} not found", index.value()))
 }
 
 pub(super) fn valid<T: Copy>(value: &Checked<T>, what: &str) -> Result<T> {
     match value {
         Checked::Valid(value) => Ok(*value),
-        Checked::Invalid => Err(format!("an accessor has no valid {what}")),
+        Checked::Invalid => Err(format!("an accessor has an invalid {what}")),
     }
 }
 
@@ -423,13 +423,13 @@ impl<'a> Rows<'a> {
         let stride = view.byte_stride.map_or(size, |s| s.0);
         // A row can't start before the one above it ends, or a few bytes would make any number of rows.
         if stride < size || stride > 252.max(size) {
-            return Err(format!("a buffer view has a stride of {stride} for {size} bytes"));
+            return Err(format!("a buffer view has a stride of {stride} for elements of {size} bytes"));
         }
         let from = usize::try_from(offset).ok().and_then(|at| bytes.get(at..));
         let needed = count.checked_sub(1).map_or(Some(0), |last| last.checked_mul(stride)?.checked_add(size));
         match (from, needed) {
             (Some(bytes), Some(needed)) if needed <= bytes.len() => Ok(Self { bytes, stride, component }),
-            _ => Err("an accessor reaches past the end of its buffer view".into()),
+            _ => Err("an accessor exceeds its buffer view".into()),
         }
     }
 
@@ -473,21 +473,21 @@ impl<'a> File<'a> {
             return Ok(bytes);
         }
         let view = get(&self.root.buffer_views, view, "buffer view")?;
-        let buffer = self.buffers.get(view.buffer.value()).ok_or("a buffer view names a buffer that is not there")?;
+        let buffer = self.buffers.get(view.buffer.value()).ok_or("a buffer view refers to a missing buffer")?;
         let start = view.byte_offset.unwrap_or_default().0;
         let range = start
             .checked_add(view.byte_length.0)
             .and_then(|end| Some(usize::try_from(start).ok()?..usize::try_from(end).ok()?));
         range
             .and_then(|range| buffer.get(range))
-            .ok_or_else(|| "a buffer view reaches past the end of its buffer".into())
+            .ok_or_else(|| "a buffer view exceeds its buffer".into())
     }
 
     pub(super) fn elements(&self, accessor: &Index<json::Accessor>, types: &[Type]) -> Result<Elements<'a>> {
         let accessor = get(&self.root.accessors, accessor, "accessor")?;
         let kind = valid(&accessor.type_, "type")?;
         if !types.contains(&kind) {
-            return Err(format!("an accessor of {kind:?} is used where {types:?} belongs"));
+            return Err(format!("an accessor has the type {kind:?}, expected {types:?}"));
         }
         let component = valid(&accessor.component_type, "component type")?.0;
         let width = kind.multiplicity();
@@ -509,7 +509,7 @@ impl<'a> File<'a> {
                     usize::try_from(sparse.count.0).map_err(|_| "a sparse accessor has too many elements")?;
                 let places = valid(&sparse.indices.component_type, "index type")?.0;
                 if !matches!(places, ComponentType::U8 | ComponentType::U16 | ComponentType::U32) {
-                    return Err("a sparse accessor has places that are not whole numbers".into());
+                    return Err("the indices of a sparse accessor must be integers".into());
                 }
                 let places =
                     Rows::new(self, &sparse.indices.buffer_view, sparse.indices.byte_offset.0, replaced, 1, places)?;
@@ -523,7 +523,7 @@ impl<'a> File<'a> {
                 )?;
                 let rising = (1..replaced).all(|i| places.integer(i - 1, 0) < places.integer(i, 0));
                 if !rising || replaced.checked_sub(1).is_some_and(|last| places.integer(last, 0) as usize >= count) {
-                    return Err("a sparse accessor replaces elements that are not there, or not in order".into());
+                    return Err("the indices of a sparse accessor are out of range or unordered".into());
                 }
                 Some((replaced, places, values))
             }
@@ -655,7 +655,7 @@ fn read_textures(
         let name = name_or(material.name.as_deref(), "Material", index);
         model
             .warnings
-            .push(format!("The textures of {name} use different UVs. All of them get those of the first one."));
+            .push(format!("The textures of {name} use different UV sets. All use the set of the first texture."));
     }
     let mut found = [None; 5];
     for (found, reference) in found.iter_mut().zip(&references) {
@@ -681,7 +681,7 @@ fn read_texture(
     let texture = get(&file.root.textures, texture, "texture").map_err(damaged)?;
     // Textures in a format of an extension have no source, or one that is not there.
     let Some(image) = file.root.images.get(texture.source.value()) else {
-        model.warnings.push("A texture has no PNG or JPEG.".into());
+        model.warnings.push("A texture has no PNG or JPEG image.".into());
         return Ok(None);
     };
     let at = texture.source.value();
@@ -828,7 +828,7 @@ fn read_mesh(
     }
     if whole.influences.iter().any(|influence| influence.weights == [0; 4]) {
         if whole.influences.iter().any(|influence| *influence == TOO_FAR) {
-            model.warnings.push(format!("{name} goes with more than {MAX_BONES} joints. It stands still."));
+            model.warnings.push(format!("{name} uses more than {MAX_BONES} joints. It isn't animated."));
             whole.influences.clear();
         } else {
             // A part without bones beside one with them.
@@ -839,10 +839,10 @@ fn read_mesh(
     for (found, what) in [
         (
             tangents,
-            "brings its own tangents, which are made again from its UVs. Normal maps can differ a little where UVs are mirrored",
+            "has its own tangents. They are recalculated from the UVs. Normal maps can differ slightly at mirrored UVs",
         ),
-        (targets, "has morph targets, which are not imported"),
-        (other_modes, "has points or lines, which are not imported"),
+        (targets, "has morph targets, which aren't supported"),
+        (other_modes, "has points or lines, which aren't supported"),
     ] {
         if found {
             model.warnings.push(format!("{name} {what}."));
@@ -882,18 +882,18 @@ fn read_primitive(
     let colors = attribute(Semantic::Colors(0), &[Type::Vec3, Type::Vec4])?;
     for other in [&normals, &uvs, &colors].into_iter().flatten() {
         if other.count != positions.count {
-            return Err(format!("its attributes have {} and {} elements", positions.count, other.count));
+            return Err(format!("number of attribute elements differs: {} and {}", positions.count, other.count));
         }
     }
     let bones = Bones::new(file, primitive, positions.count)?;
     let indices = primitive.indices.as_ref().map(|indices| file.elements(indices, &[Type::Scalar])).transpose()?;
     if indices.as_ref().is_some_and(Elements::is_float) {
-        return Err("its indices are not whole numbers".into());
+        return Err("indices must be integers".into());
     }
     let listed = indices.as_ref().map_or(positions.count, |i| i.count);
     let count = if mode == Mode::Triangles { listed / 3 } else { listed.saturating_sub(2) };
     // Nothing was allocated so far. The sum of all primitives has to be explained by the size of the file.
-    *budget = budget.checked_sub(count as u64).ok_or("it draws far more triangles than its data explains")?;
+    *budget = budget.checked_sub(count as u64).ok_or("the number of triangles exceeds the available data")?;
 
     // Primitives often share one long list of vertices, so only those that are used are read.
     let mut mesh = TriMesh { colors: colors.is_some().then(Vec::new), ..Default::default() };
@@ -903,7 +903,7 @@ fn read_primitive(
         for (corner, at) in face.iter_mut().zip(corners(mode, triangle)) {
             let vertex = indices.as_ref().map_or(at as u32, |i| i.integer(at));
             if vertex as usize >= positions.count {
-                return Err(format!("an index names vertex {vertex} of {}", positions.count));
+                return Err(format!("an index refers to vertex {vertex} of {}", positions.count));
             }
             *corner = *places.entry(vertex).or_insert_with(|| {
                 let vertex = vertex as usize;
@@ -928,7 +928,7 @@ fn read_primitive(
         }
     }
     if mesh.positions.iter().any(|p| !p.is_finite()) {
-        return Err("a position is not a finite number".into());
+        return Err("a position isn't finite".into());
     }
     match normals {
         // glTF asks for flat faces when a mesh has no normals. A few damaged ones are only repaired.
@@ -947,7 +947,7 @@ fn append(whole: &mut TriMesh, part: TriMesh, slot: u8) -> Result<()> {
     let first = u32::try_from(whole.positions.len())
         .ok()
         .filter(|first| first.checked_add(part.positions.len() as u32).is_some());
-    let first = first.ok_or("it has too many vertices")?;
+    let first = first.ok_or("too many vertices")?;
     if part.colors.is_some() || whole.colors.is_some() {
         let mut colors = whole.colors.take().unwrap_or_else(|| vec![[255; 4]; whole.positions.len()]);
         colors.extend(part.colors.unwrap_or_else(|| vec![[255; 4]; part.positions.len()]));
@@ -975,7 +975,7 @@ fn read_nodes(root: &json::Root) -> Result<(Vec<ImportedNode>, Vec<usize>)> {
             match parents.get_mut(child.value()) {
                 Some(parent @ None) => *parent = Some(index),
                 Some(Some(_)) => return Err(format!("node {} has more than one parent", child.value())),
-                None => return Err(format!("node {index} has a child {} that is not there", child.value())),
+                None => return Err(format!("node {index} has a missing child {}", child.value())),
             }
         }
     }
@@ -992,7 +992,7 @@ fn read_nodes(root: &json::Root) -> Result<(Vec<ImportedNode>, Vec<usize>)> {
     };
     let mut order = below(&tops);
     if order.len() != root.nodes.len() {
-        return Err("its nodes are children of each other in a ring".into());
+        return Err("the node hierarchy is circular".into());
     }
     let scene = match &root.scene {
         Some(scene) => Some(get(&root.scenes, scene, "scene")?),
@@ -1001,7 +1001,7 @@ fn read_nodes(root: &json::Root) -> Result<(Vec<ImportedNode>, Vec<usize>)> {
     if let Some(scene) = scene {
         let mut chosen: Vec<usize> = scene.nodes.iter().map(Index::value).collect();
         if let Some(wrong) = chosen.iter().find(|n| parents.get(**n).is_none_or(Option::is_some)) {
-            return Err(format!("the scene starts with node {wrong}, which is not there or has a parent"));
+            return Err(format!("the scene refers to node {wrong}, which is missing or has a parent"));
         }
         let mut seen = vec![false; root.nodes.len()];
         chosen.retain(|node| !std::mem::replace(&mut seen[*node], true));
@@ -1015,7 +1015,7 @@ fn read_nodes(root: &json::Root) -> Result<(Vec<ImportedNode>, Vec<usize>)> {
             let mesh =
                 node.mesh.as_ref().map(|mesh| get(&root.meshes, mesh, "mesh").map(|_| mesh.value())).transpose()?;
             let transform =
-                local_transform(node).ok_or_else(|| format!("node {index} has a transform that is not finite"))?;
+                local_transform(node).ok_or_else(|| format!("the transform of node {index} isn't finite"))?;
             let skin =
                 node.skin.as_ref().map(|skin| get(&root.skins, skin, "skin").map(|_| skin.value())).transpose()?;
             Ok(ImportedNode { name: name_or(node.name.as_deref(), "Node", index), parent, transform, mesh, skin })

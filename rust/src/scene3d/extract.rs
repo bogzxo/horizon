@@ -915,8 +915,8 @@ impl Extractor3D {
         let entities = room(&self.instances) + room(&self.slots) + slots + room(&self.has) + room(&self.sights) + room(&self.heads);
         vec![
             ("shapes, lights and materials of the scene", entities + room(&self.lights) + room(&self.light_ids) + room(&self.dirty)),
-            ("the same on its way to the renderer", self.ring.held()),
-            ("textures on their way", self.textures.held()),
+            ("the same in transfer to the renderer", self.ring.held()),
+            ("textures in transfer", self.textures.held()),
         ]
     }
 

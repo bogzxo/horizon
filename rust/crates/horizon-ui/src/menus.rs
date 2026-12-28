@@ -1225,7 +1225,7 @@ impl MenuBar {
             ShortcutResolve::ChordMissed { first, second } => {
                 self.chord_hint = Some(ChordHint {
                     text: format!(
-                        "{} {} is not a command",
+                        "{} {} isn't a command",
                         crate::commands::format_key_stroke(first),
                         crate::commands::format_key_stroke(second)
                     ),

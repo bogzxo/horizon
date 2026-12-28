@@ -92,10 +92,10 @@ impl GameplayHost {
         self.states_allowed()?;
         let name = name.trim();
         if name.is_empty() {
-            return Err(refused("a state needs a name"));
+            return Err(refused("a snapshot requires a name"));
         }
         if self.last.is_some() {
-            return Err(refused("the scene is ending, and a state can't be made of that"));
+            return Err(refused("can't create a snapshot while the scene is ending"));
         }
         self.ring.note_arrivals(world);
         let before = self.tick().saturating_sub(1);
@@ -126,16 +126,16 @@ impl GameplayHost {
     pub fn exchange_state(&mut self, world: &mut World, name: &str, keep: Option<&str>) -> Result<SavedState, GameplayError> {
         self.states_allowed()?;
         let kept = self.states.kept.iter().find(|kept| kept.told.name == name.trim()).cloned();
-        let kept = kept.ok_or_else(|| refused(format!("there is no state \"{}\"", name.trim())))?;
+        let kept = kept.ok_or_else(|| refused(format!("snapshot \"{}\" not found", name.trim())))?;
         if self.last.is_some() {
-            return Err(refused("the scene is ending, and no state can be loaded into that"));
+            return Err(refused("can't restore a snapshot while the scene is ending"));
         }
         if let Some(why) = self.why_not(&kept) {
             return Err(refused(why));
         }
         let keep = keep.map(str::trim);
         if keep == Some("") {
-            return Err(refused("a state needs a name"));
+            return Err(refused("a snapshot requires a name"));
         }
         self.ring.note_arrivals(world);
         let is_doubtful = !kept.ticks.is_empty() && kept.doubts != self.ring.doubts();
@@ -155,7 +155,7 @@ impl GameplayHost {
         }
         if is_doubtful {
             self.say(format!(
-                "the state \"{}\" was made in the middle of a second that is played again for it, and since then something was loaded or ticks came out another way. So the game may not be exactly what it was",
+                "snapshot \"{}\" was created between two recorded states and is restored by replay. The replay may differ, because assets were loaded or ticks diverged since then",
                 kept.told.name
             ));
         }
@@ -175,7 +175,7 @@ impl GameplayHost {
             }
         }
         if self.saves.hold() {
-            self.say("A state was loaded, so the game writes no saves until it is started again.".into());
+            self.say("A snapshot was restored. Saving is disabled until the game is restarted.".into());
         }
         Ok(kept.told)
     }
@@ -214,8 +214,8 @@ impl GameplayHost {
         }
         let (name, then, now) = (&kept.told.name, &kept.told.scene, self.scene_name());
         Some(match *then == now {
-            true => format!("the scene {now} has begun anew since \"{name}\" was made, which belongs to the time before"),
-            false => format!("\"{name}\" was made in {then}, and the game is in {now}"),
+            true => format!("scene {now} was restarted after snapshot \"{name}\" was created"),
+            false => format!("snapshot \"{name}\" belongs to {then}, but the current scene is {now}"),
         })
     }
 
@@ -231,13 +231,13 @@ impl GameplayHost {
     pub fn rename_state(&mut self, name: &str, new: &str) -> Result<SavedState, GameplayError> {
         let (name, new) = (name.trim(), new.trim());
         if new.is_empty() {
-            return Err(refused("a state needs a name"));
+            return Err(refused("a snapshot requires a name"));
         }
         if name != new && self.states.kept.iter().any(|kept| kept.told.name == new) {
-            return Err(refused(format!("there is a state \"{new}\" already")));
+            return Err(refused(format!("snapshot \"{new}\" already exists")));
         }
         let kept = self.states.kept.iter_mut().find(|kept| kept.told.name == name);
-        let kept = kept.ok_or_else(|| refused(format!("there is no state \"{name}\"")))?;
+        let kept = kept.ok_or_else(|| refused(format!("snapshot \"{name}\" not found")))?;
         kept.told.name = new.to_owned();
         Ok(kept.told.clone())
     }
@@ -264,11 +264,11 @@ impl GameplayHost {
         let is_held = self.is_stopped() || self.fault.is_some();
         let (tick, whole, ticks, next) = if is_held {
             let tick = self.tick().saturating_sub(1);
-            self.reachable(tick).map_err(|_| refused("the game stands in the middle of a tick, and without a history nobody knows how it began"))?;
+            self.reachable(tick).map_err(|_| refused("the game is paused in the middle of a tick. Without a history, the start of the tick can't be restored"))?;
             if !self.ring.leads_to(tick) {
-                return Err(refused("the game stands in the middle of a tick, and its history can't be played again exactly, so nobody knows how it began"));
+                return Err(refused("the game is paused in the middle of a tick, and its history can't be replayed exactly, so the start of the tick can't be restored"));
             }
-            let missing = || refused(format!("nothing leads to tick {tick}"));
+            let missing = || refused(format!("tick {tick} can't be reached"));
             let first = self.ring.last_whole(tick).ok_or_else(missing)?;
             let whole = first.whole.clone().ok_or_else(missing)?;
             let ticks = (first.tick + 1..=tick).filter_map(|tick| Some(self.ring.get(tick)?.given.clone())).collect();

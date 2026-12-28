@@ -175,8 +175,8 @@ impl GameSceneCatalog {
         let place = source.unwrap_or(Self::FILE_NAME);
         let globals = horizon_hidl::run_with_host_and_resolver(
             text,
-            |call, _| Err(format!("`{call}` is not available in a scene catalog")),
-            |include| Err(format!("cannot include '{include}' when parsing text")),
+            |call, _| Err(format!("`{call}` isn't available in a scene catalog")),
+            |include| Err(format!("can't include '{include}' when parsing from text")),
         )
         .map_err(|e| CatalogError::Invalid(format!("{place}: {e}")))?;
         let scenes = globals.iter().find(|(k, _)| k == "scenes").map(|(_, v)| v);
@@ -190,9 +190,7 @@ impl GameSceneCatalog {
     ) -> Result<Self, CatalogError> {
         let invalid = |message: String| CatalogError::Invalid(format!("{place}: {message}"));
         let Some(items) = scenes.and_then(Value::as_array) else {
-            return Err(invalid(
-                "expected `let scenes = [ ... ];`, a list of scenes.".to_owned(),
-            ));
+            return Err(invalid("expected `let scenes = [ ... ];`".to_owned()));
         };
         let mut list: Vec<GameSceneEntry> = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
@@ -201,23 +199,23 @@ impl GameSceneCatalog {
             };
             let field = |key: &str| object.iter().find(|(k, _)| k == key).map(|(_, v)| v);
             let id = required_text(field("id"))
-                .ok_or_else(|| invalid(format!("scene {index} needs a `id` that is text.")))?;
+                .ok_or_else(|| invalid(format!("scene {index} requires an `id` (text).")))?;
             if !Self::is_valid_id(id) {
                 return Err(invalid(format!(
-                    "scene id '{id}' may only use lowercase letters, digits and hyphens."
+                    "scene ID '{id}' is invalid. Use only lowercase letters, digits and hyphens."
                 )));
             }
             if list.iter().any(|s| s.id == id) {
-                return Err(invalid(format!("scene id '{id}' is there twice.")));
+                return Err(invalid(format!("duplicate scene ID '{id}'.")));
             }
             let title = required_text(field("title"))
-                .ok_or_else(|| invalid(format!("scene {index} needs a `title` that is text.")))?;
+                .ok_or_else(|| invalid(format!("scene {index} requires a `title` (text).")))?;
             let optional = |key: &str| -> Result<Option<String>, CatalogError> {
                 match field(key) {
                     None => Ok(None),
                     Some(value) => required_text(Some(value))
                         .map(|t| Some(t.to_owned()))
-                        .ok_or_else(|| invalid(format!("`{key}` of scene '{id}' should be text."))),
+                        .ok_or_else(|| invalid(format!("`{key}` of scene '{id}' must be text."))),
                 }
             };
             list.push(GameSceneEntry {
@@ -239,7 +237,7 @@ impl GameSceneCatalog {
     /// still being fetched is an error with [`CatalogError::is_pending`].
     pub fn load(store: &ContentStore, path: &str) -> Result<Self, CatalogError> {
         let run = run_script(store, path, |call, _| {
-            Err(format!("`{call}` is not available in a scene catalog"))
+            Err(format!("`{call}` isn't available in a scene catalog"))
         })?;
         Self::from_value(run.global("scenes"), &run.path, Some(&run.path))
     }
@@ -296,14 +294,14 @@ impl GameSceneCatalog {
         };
         if !Self::is_valid_id(wanted) {
             return Err(format!(
-                "'{wanted}' isn't a scene id, they use lowercase letters, digits and hyphens."
+                "'{wanted}' isn't a valid scene ID. Use only lowercase letters, digits and hyphens."
             ));
         }
         match self.find(wanted) {
             Some(entry) => Ok(Some(entry)),
             None => {
                 let known = if self.scenes.is_empty() {
-                    "there are none".to_owned()
+                    "none".to_owned()
                 } else {
                     self.scenes
                         .iter()
@@ -312,7 +310,7 @@ impl GameSceneCatalog {
                         .join(", ")
                 };
                 Err(format!(
-                    "There is no scene '{wanted}' in {} ({known}).",
+                    "Scene '{wanted}' not found in {}. Available: {known}.",
                     self.source.as_deref().unwrap_or(Self::FILE_NAME)
                 ))
             }

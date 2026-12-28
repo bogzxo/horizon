@@ -344,7 +344,7 @@ fn nothing_lies_over_anything_else() {
             }),
             ("failed", |form| {
                 assert!(form.open_at("rs", Some("web")));
-                form.fail("It didn't work", "The disk is full");
+                form.fail("It didn't work", "Disk full");
             }),
         ] {
             let mut rig = Rig::new();

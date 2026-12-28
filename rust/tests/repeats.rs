@@ -38,7 +38,7 @@ fn compare(project: &Path, folder: &Path, ticks: u32, every: u32, more: [&[&str]
     if well {
         return Ok(());
     }
-    let ticks = said.split_once("differs between tick ").and_then(|(_, rest)| {
+    let ticks = said.split_once("difference between tick ").and_then(|(_, rest)| {
         let (from, rest) = rest.split_once(" and ")?;
         let to: String = rest.chars().take_while(char::is_ascii_digit).collect();
         Some((from.parse().ok()?, to.parse().ok()?))

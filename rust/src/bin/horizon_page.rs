@@ -88,5 +88,5 @@ mod page {
 /// In a browser the page calls `start`.
 fn main() {
     #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("horizon-page runs only in a browser, build it for wasm32-unknown-unknown");
+    eprintln!("horizon-page only runs in a browser. Build it for wasm32-unknown-unknown");
 }

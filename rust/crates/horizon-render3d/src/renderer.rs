@@ -888,8 +888,8 @@ impl Uploads {
         }
         let room = scene.capacity.instances.min(needed);
         if (room as usize) < world.instances.len() && !std::mem::replace(&mut self.told, true) {
-            let why = if needed == room { "there can't be more in one scene" } else { "the device has no larger buffers" };
-            log_warning!("Only {room} of {} instances are drawn, because {why}.", world.instances.len());
+            let why = if needed == room { "the limit per scene is reached" } else { "the device doesn't support larger buffers" };
+            log_warning!("Only {room} of {} instances are rendered: {why}.", world.instances.len());
         }
         let write = |first: u32, end: u32| {
             let items = &world.instances[first as usize..end as usize];
@@ -947,7 +947,7 @@ impl Uploads {
         self.lights = lamps.len();
         if world.lights.len() > MAX_LIGHTS as usize && !std::mem::replace(&mut self.told_lights, true) {
             let which = if by_place { "nearest" } else { "first" };
-            log_warning!("Only the {which} {MAX_LIGHTS} of {} lights shine, because there can't be more at the same time.", world.lights.len());
+            log_warning!("Only the {which} {MAX_LIGHTS} of {} lights are active, the maximum at a time.", world.lights.len());
         }
         if self.lights == 0 {
             return;

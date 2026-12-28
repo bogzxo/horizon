@@ -47,13 +47,13 @@ fn numbers(value: &Value) -> Result<Values, String> {
                 choices
                     .iter()
                     .position(|choice| name.eq_ignore_ascii_case(choice))
-                    .ok_or_else(|| format!("Invalid choice '{name}' for {id}"))?
+                    .ok_or_else(|| format!("Invalid value '{name}' for {id}"))?
                     as f32
             }
             _ => return Err(format!("Expected a graphics value for {id}")),
         };
         if !value.is_finite() || out.insert(id.clone(), value).is_some() {
-            return Err(format!("Invalid or repeated value for {id}"));
+            return Err(format!("Invalid or duplicate value for {id}"));
         }
     }
     Ok(out)
@@ -144,7 +144,7 @@ impl Project {
         let mut seen = BTreeSet::new();
         for (key, value) in object(&root)? {
             if !seen.insert(key) {
-                return Err(format!("Repeated field {key}"));
+                return Err(format!("Duplicate field {key}"));
             }
             match (key.as_str(), value) {
                 ("version", Value::Number(1.0)) | ("defaultPreset", Value::Null) => {}
@@ -153,11 +153,15 @@ impl Project {
                 ("presets", v) => {
                     for (name, values) in object(v)? {
                         if p.presets.insert(name.clone(), numbers(values)?).is_some() {
-                            return Err(format!("Repeated preset {name}"));
+                            return Err(format!("Duplicate preset {name}"));
                         }
                     }
                 }
-                _ => return Err(format!("Invalid project graphics field {key}")),
+                _ => {
+                    return Err(format!(
+                        "Unknown field in the graphics settings of the project: {key}"
+                    ));
+                }
             }
         }
         Ok(p)
@@ -224,7 +228,7 @@ fn replace(
     let mut w = storage.begin_write(path).map_err(|e| e.to_string())?;
     w.write_all(source.as_bytes()).map_err(|e| e.to_string())?;
     if prefs::read_text(storage, path)?.as_deref() != previous {
-        return Err(format!("{} changed during save", path.display()));
+        return Err(format!("{} was changed while saving", path.display()));
     }
     w.commit().map_err(|e| e.to_string())?;
     Ok(source)
@@ -246,7 +250,7 @@ fn parse_values(text: &str) -> Result<Values, String> {
         }
         for (id, v) in values {
             if out.insert(id.clone(), v).is_some() {
-                return Err(format!("Repeated graphics setting {id}"));
+                return Err(format!("Duplicate graphics setting {id}"));
             }
         }
     }
@@ -296,7 +300,10 @@ impl Launch {
         }
         let path = saved_path.into();
         if path == root.join(FILE_NAME) {
-            return Err("Project and saved graphics paths must differ".into());
+            return Err(
+                "The graphics settings of the project and of the user must have different paths"
+                    .into(),
+            );
         }
         let project = Project::load(storage.as_ref(), &root)?;
         let previous = prefs::read_text(storage.as_ref(), &path)?;
@@ -344,7 +351,9 @@ impl Launch {
             || staged.has_pending()
             || menu.phase() == &super::ApplyPhase::Applying
         {
-            return Err("Graphics launch requires an idle menu with no pending edits".into());
+            return Err(
+                "Can't apply launch options while the graphics menu has pending changes".into(),
+            );
         }
         self.project.validate(&staged)?;
         for (id, &v) in &self.saved {

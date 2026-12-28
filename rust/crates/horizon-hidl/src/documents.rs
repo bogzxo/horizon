@@ -87,7 +87,7 @@ pub fn read_preset(text: &str) -> Result<Preset, DataError> {
         next += 1;
         let Some(wrong) = token else { return Ok(&tokens[next - 1]) };
         let span = Span { start: wrong.index, end: wrong.index + wrong.length };
-        Err(at(text, span, format!("{wanted} belongs here, as in `environment Storm {{ fog: {{ density: 0.05 }}, }}`")))
+        Err(at(text, span, format!("Expected {wanted}, for example `environment Storm {{ fog: {{ density: 0.05 }}, }}`")))
     };
     let kind = expect(Identifier, Some("environment"), "`environment`")?;
     let name = expect(Identifier, None, "The name of the preset")?;
