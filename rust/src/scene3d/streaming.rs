@@ -6,6 +6,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 
+mod canopy;
 mod drainage;
 pub mod ground;
 mod plants;
@@ -69,6 +70,10 @@ pub trait CellSource: Send + Sync {
         0
     }
     fn load(&self, key: Node, detail: Detail) -> Cell;
+    fn population(&self, key: Node) -> (u64, u64) {
+        let cell = self.load(key, Detail::Canopy);
+        (cell.trees, cell.bushes)
+    }
 }
 
 impl Node {

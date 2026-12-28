@@ -129,8 +129,8 @@ fn turning_in_flight_and_teleporting_preserves_population() {
     for x in [0.0, 4.17, 8.34, 4.17, -10_000.0, 20_000.0] {
         let eye = Vec2::new(x, 300.0);
         apply(&config, &mut cut, eye, eye + Vec2::X * 100.0);
-        let sum = cut.keys().map(|k| config.source.load(*k, Detail::Canopy).trees).sum::<u64>();
+        let sum = cut.keys().map(|k| config.source.population(*k).0).sum::<u64>();
         assert_eq!(sum, 100_000_000);
-        assert_eq!(cut.keys().map(|k| config.source.load(*k, Detail::Canopy).bushes).sum::<u64>(), 1_000_000);
+        assert_eq!(cut.keys().map(|k| config.source.population(*k).1).sum::<u64>(), 1_000_000);
     }
 }

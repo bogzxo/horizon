@@ -45,6 +45,8 @@ struct Terrain {
     biome: Biome,
     world: OnceLock<World>,
     counts: OnceLock<[Vec<u64>; 2]>,
+    comparison: Option<Detail>,
+    isolate: Option<Detail>,
 }
 
 impl Biome {
@@ -67,10 +69,23 @@ impl Biome {
         {
             return Err("invalid terrain or plant templates");
         }
+        // Diagnostics keep the camera, sun, seed and ground unchanged.
+        let ring = |key| match std::env::var(key).as_deref() {
+            Ok("trees") => Some(Detail::Trees),
+            Ok("groups") => Some(Detail::Groups),
+            Ok("canopy") => Some(Detail::Canopy),
+            _ => None,
+        };
         Ok(Streaming3D {
             active: Default::default(),
             names: self.names.clone(),
-            source: Arc::new(Terrain { biome: self, world: OnceLock::new(), counts: OnceLock::new() }),
+            source: Arc::new(Terrain {
+                biome: self,
+                world: OnceLock::new(),
+                counts: OnceLock::new(),
+                comparison: ring("HORIZON_COMPARE_CELL"),
+                isolate: ring("HORIZON_ISOLATE_RING"),
+            }),
         })
     }
 }
@@ -241,12 +256,16 @@ impl CellSource for Terrain {
     fn bushes(&self) -> u64 {
         self.biome.bushes
     }
+    fn population(&self, key: Node) -> (u64, u64) {
+        let trees = self.groups(key) * self.biome.groups[0].members.len() as u64;
+        let bushes = self.amount(key, &self.counts.get_or_init(|| self.index())[1]);
+        (trees, bushes)
+    }
+
     fn load(&self, key: Node, detail: Detail) -> Cell {
         let b = &self.biome;
-        let mut cell = Cell { trees: self.groups(key) * b.groups[0].members.len() as u64, ..Cell::default() };
-        if b.bushes > 0 {
-            cell.bushes = self.amount(key, &self.counts.get_or_init(|| self.index())[1]);
-        }
+        let (trees, bushes) = self.population(key);
+        let mut cell = Cell { trees, bushes, ..Cell::default() };
         let world = self.world();
         cell.waters = world.network.cells(key);
         if detail != Detail::Canopy {
@@ -255,10 +274,26 @@ impl CellSource for Terrain {
                 tile.scatter(&b.cover, world, &mut cell.plants);
             }
             cell.tile = Some(Arc::new(tile));
-        } else if !cell.waters.is_empty() {
+        } else if !cell.waters.is_empty()
+            || samples(key.min()).map(|p| world.land.density(key.min() + (p - key.min()) * (1 << key.level) as f32)).any(|v| v < 0.08)
+        {
             cell.tile = Some(Arc::new(ground::Tile::shore(key, b.terrain, world)));
         } else {
             world.land.triangulate(key, detail, b.terrain, |p| world.height(p), &mut cell.terrain);
+        }
+        if self.isolate.is_some_and(|selected| selected != detail) {
+            return cell;
+        }
+        // Only switch the centre patch. Forcing individual trees on a whole view would
+        // invalidate the working set and hide material differences behind page faults.
+        let detail = if key.level == 0 && key.x == 0 && key.z == 0 { self.comparison.unwrap_or(detail) } else { detail };
+        if detail == Detail::Canopy
+            && let Some(tile) = &cell.tile
+        {
+            if cell.trees > 0 {
+                cell.proxy = super::canopy::build(key, b.patches[0].template, world, tile);
+            }
+            return cell;
         }
         for flip in [false, true] {
             if detail == Detail::Canopy && cell.trees != 0 {

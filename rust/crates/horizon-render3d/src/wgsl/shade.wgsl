@@ -195,6 +195,43 @@ fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
     textureStore(hdr, pixel, vec4<f32>(light, 1.0));
 }
 
+/// The four samples partition the covered area. Use projected area to keep
+/// one piece of stem from colouring the entire pixel when viewed from above.
+fn brick_colour(h: Hit, s: Surface, primary: vec3<f32>) -> vec3<f32> {
+    let first = h.vertices.x;
+    let m = instances[h.instance].world;
+    let way = sight(h.world * h.lambda.value);
+    let local = m[0].xyz * way.x + m[1].xyz * way.y + m[2].xyz * way.z;
+    let slots = brick_look(h.cluster, h.data, first);
+    let tint = instances[h.instance].tint;
+    let dye = select(unpack4x8unorm(tint).rgb, vec3<f32>(1.0), tint == 0u);
+    let words = attribute_words(h.cluster);
+    let bits = headers[h.cluster].layout_bits;
+    let painted = words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u;
+    var sum = vec3<f32>(0.0);
+    var area = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let v = first + i;
+        let weight = abs(dot(local, normal_of(h.cluster, h.data, v)));
+        var color = primary;
+        if v != h.look {
+            let slot = slot_in(slots, v, h.material_slot);
+            let mat = materials[material_of(h.instance, slot)];
+            var other = s;
+            other.uv = uv_of(h.cluster, h.data, v);
+            other.material_slot = slot;
+            color = mat.base_color.rgb * dye * sample_surface(COLOR_MAP, mat.base_color_map, mapping_of(mat, other), other, vec4<f32>(1.0)).rgb;
+            if painted {
+                color *= unpack4x8unorm(geometry_heap[attributes_at(h.cluster, h.data) + 2u + v * words]).rgb;
+            }
+        }
+        sum += weight * color;
+        area += weight;
+    }
+    return select(primary, sum / max(area, 1.0e-6), area > 1.0e-6);
+}
+
+
 fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     let found = find(group, local, kind);
     if !found.there { return; }
@@ -242,6 +279,9 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
             g.coat_roughness = material.clearcoat_roughness;
         }
         if kind == FOLIAGE { g.clearcoat = material.reserved.x; }
+    }
+    if has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE) {
+        g.color = brick_colour(found.hit, s, g.color);
     }
     fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness), bumps, dry_inside(material)), s.to_eye);
 }
