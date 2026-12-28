@@ -68,6 +68,19 @@ const ROW = 10u;
 var<workgroup> near: array<vec4<f32>, 100>;
 /// As the texture holds it.
 var<workgroup> near_motion: array<u32, 100>;
+const TRIAL_TAA_CHANNELS = 0u;
+var<workgroup> channels: array<vec3<f32>, 100>;
+var<workgroup> velocity: array<vec2<f32>, 100>;
+
+fn movement(i: u32) -> vec2<f32> {
+    if TRIAL_TAA_CHANNELS != 0u { return velocity[i]; }
+    return unpack2x16float(near_motion[i]);
+}
+
+fn sample_channels(i: u32) -> vec3<f32> {
+    if TRIAL_TAA_CHANNELS != 0u { return channels[i]; }
+    return to_channels(near[i].xyz);
+}
 const WIDE = 12u;
 /// Of the group and the two pixels around it, what they show now and `gone`. Only with `TRIAL_LEFT_TILES`.
 var<workgroup> near_gone: array<vec4<f32>, 144>;
@@ -257,7 +270,13 @@ fn cs_taa(
     for (var i = index; i < 100u; i += 64u) {
         let at = clamp(corner + vec2<i32>(vec2<u32>(i % ROW, i / ROW)), vec2<i32>(0), size - 1);
         near[i] = vec4<f32>(into_curve(textureLoad(color, at, 0).rgb, exposure), textureLoad(depth, at, 0));
-        near_motion[i] = textureLoad(motion, at, 0).x;
+        let bits = textureLoad(motion, at, 0).x;
+        if TRIAL_TAA_CHANNELS != 0u {
+            channels[i] = to_channels(near[i].xyz);
+            velocity[i] = unpack2x16float(bits);
+        } else {
+            near_motion[i] = bits;
+        }
     }
     workgroupBarrier();
     let pixel = vec2<i32>(group.xy * 8u + local.xy);
@@ -273,7 +292,7 @@ fn cs_taa(
     var mean = vec3<f32>(0.0);
     var squares = vec3<f32>(0.0);
     var nearest = near[middle].w;
-    var moved = unpack2x16float(near_motion[middle]);
+    var moved = movement(middle);
     var least = moved;
     var largest = moved;
     for (var y = 0u; y < 3u; y++) {
@@ -282,7 +301,7 @@ fn cs_taa(
             let c = near[i];
             mean += c.xyz / 9.0;
             squares += c.xyz * c.xyz / 9.0;
-            let its = unpack2x16float(near_motion[i]);
+            let its = movement(i);
             least = min(least, its);
             largest = max(largest, its);
             // An edge moves with what is in front, also where the pixel itself shows what is behind.
@@ -390,7 +409,7 @@ fn cs_taa(
         var high = vec3<f32>(0.0);
         for (var y = 0u; y < 3u; y++) {
             let i = (local.y + y) * ROW + local.x;
-            let three = array(to_channels(near[i].xyz), to_channels(near[i + 1u].xyz), to_channels(near[i + 2u].xyz));
+            let three = array(sample_channels(i), sample_channels(i + 1u), sample_channels(i + 2u));
             filtered += (three[0] * across.x + three[1] * across.y + three[2] * across.z) * along[y];
             low = min(low, min(three[0], min(three[1], three[2])));
             high = max(high, max(three[0], max(three[1], three[2])));

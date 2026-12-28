@@ -20,7 +20,17 @@ fn depth_at(at: vec2<u32>) -> f32 {
     if any(at >= textureDimensions(scene_depth)) { return NEAREST; }
     return textureLoad(scene_depth, at, 0);
 }
+const TRIAL_HZB_FOOTPRINT = 0u;
 fn farthest_of_four(p: vec2<u32>) -> f32 {
+    if TRIAL_HZB_FOOTPRINT != 0u {
+        let size = textureDimensions(scene_depth);
+        if any(p >= size) { return NEAREST; }
+        if all(p + 1u < size) {
+            let top = min(textureLoad(scene_depth, p, 0), textureLoad(scene_depth, p + vec2<u32>(1u, 0u), 0));
+            let bottom = min(textureLoad(scene_depth, p + vec2<u32>(0u, 1u), 0), textureLoad(scene_depth, p + 1u, 0));
+            return min(top, bottom);
+        }
+    }
     return min(min(depth_at(p), depth_at(p + vec2<u32>(1u, 0u))),
                min(depth_at(p + vec2<u32>(0u, 1u)), depth_at(p + vec2<u32>(1u, 1u))));
 }
@@ -90,6 +100,7 @@ fn cs_hzb_still(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
 fn keep(id: vec2<u32>) -> f32 {
     let at = id.y * textureDimensions(mip_0).x + id.x;
     let was = remembered[at];
+    if TRIAL_HZB_FOOTPRINT != 0u && still.step == STILL_BEFORE { return min(was.x, was.y); }
     var far = farthest_of_four(id * 2u);
     switch still.step {
         case STILL_BEFORE: { far = min(was.x, was.y); }

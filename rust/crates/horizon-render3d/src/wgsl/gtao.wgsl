@@ -43,6 +43,7 @@ const STEPS = 6u;
 const FADE = 0.6;
 /// `gtao_once` and `gtao_open` in trial.rs.
 const TRIAL_GTAO_ONCE = 0u;
+const TRIAL_GTAO_CENTRE = 0u;
 const TRIAL_GTAO_OPEN = 0u;
 
 fn is_ortho() -> bool { return (view.flags & VIEW_ORTHO) != 0u; }
@@ -444,6 +445,12 @@ fn cs_gtao_spread(@builtin(global_invocation_id) id: vec3<u32>) {
         let odd = vec2<u32>(part & 1u, part >> 1u);
         let pixel = id.xy * 2u + odd;
         var sum = vec4<f32>(0.0);
+        // At the sampled pixel only the first texel can contribute. Its
+        // weight divides out. Sky can retain old occlusion for a later leaf.
+        if TRIAL_GTAO_CENTRE != 0u && part == 0u {
+            textureStore(closed_out, pixel, select(vec4<f32>(0.0), closed[0], !open && surface[0].w > 0.0));
+            continue;
+        }
         let d = select(textureLoad(depth, min(pixel, size - 1u), 0), 0.0, open);
         if d > 0.0 {
             let plane = plane_at(pixel, distance_of(d), world_normal_at(pixel));

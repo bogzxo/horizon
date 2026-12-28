@@ -21,17 +21,33 @@ fn cs_known(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicMax(&bins[key.x], key.y);
 }
 
+const TRIAL_WINNER_QUADS = 0u;
+
 @compute @workgroup_size(8, 8)
 fn cs_winners(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= textureDimensions(ids)) { return; }
     let pixel = textureLoad(ids, id.xy, 0).xy;
     let index = pixel.x;
     if index == 0u || index > VISIBLE_CAP { return; }
+    // A matching neighbour with a lower index takes care of this bit.
+    // Following matches always ends within the quad. Brick records need
+    // an exact brick match too, even for pixels of the same cluster.
+    var duplicate = false;
+    if TRIAL_WINNER_QUADS != 0u {
+        let left = textureLoad(ids, id.xy - vec2<u32>(id.x & 1u, 0u), 0).xy;
+        let above = textureLoad(ids, id.xy - vec2<u32>(0u, id.y & 1u), 0).xy;
+        let x = (id.x & 1u) != 0u && left.x == index;
+        let y = (id.y & 1u) != 0u && above.x == index;
+        duplicate = x || y;
+        if duplicate && (arrayLength(&bins) <= BRICK_RECORDS ||
+            (x && left.y / 6u == pixel.y / 6u) || (y && above.y / 6u == pixel.y / 6u)) { return; }
+    }
     let item = submitted[index - 1u];
     if arrayLength(&bins) > BRICK_RECORDS && (clusters[item.cluster].layout_bits & CLUSTER_BRICKS) != 0u {
         let key = brick_key(item, objects[item.instance]);
         atomicOr(&bins[key.x], 1u << (pixel.y / 6u));
     }
+    if duplicate { return; }
     let bit = winner_bit(item.instance, item.cluster);
     atomicOr(&bins[3u * VISIBLE_CAP + (bit >> 5u)], 1u << (bit & 31u));
 }

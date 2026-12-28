@@ -371,6 +371,30 @@ pub static CHAINS_BY_TURNS: Switch = Switch::new(
     1.0,
     "",
 );
+pub static CULL_CORNERS: Switch = Switch::new(
+    "cull_corners", "Share projection terms between the eight corners of a visibility box",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_CULL_CORNERS",
+);
+pub static HZB_FOOTPRINT: Switch = Switch::new(
+    "hzb_footprint", "Check all four depth taps together except along odd image edges",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_HZB_FOOTPRINT",
+);
+pub static WINNER_QUADS: Switch = Switch::new(
+    "winner_quads", "Record equal cluster and brick winners once along each edge of a pixel quad",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_WINNER_QUADS",
+);
+pub static GTAO_CENTRE: Switch = Switch::new(
+    "gtao_centre", "Keep the occlusion texel at its own surface without reconstructing its plane",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_GTAO_CENTRE",
+);
+pub static TAA_CHANNELS: Switch = Switch::new(
+    "taa_channels", "Share curved RGB and unpacked motion across the temporal filter neighbourhood",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_TAA_CHANNELS",
+);
+pub static FOG_COLUMNS: Switch = Switch::new(
+    "fog_columns", "Share the farthest visible fog slice across four cells of a column",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_FOG_COLUMNS",
+);
 pub static GTAO_ONCE: Switch = Switch::new(
     "gtao_once",
     "Soft shading. 1 reads the normals of the half-size texels from one image that its first pass leaves, 0 finds them anew each time",
@@ -1234,12 +1258,13 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 169] = [
+pub static ALL: [&Switch; 175] = [
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &NEAR_PRESSURE, &PLANT_SHADOW_M,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAGES, &SUN_WORK,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
+    &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &PLANT_TILES,
@@ -1309,6 +1334,7 @@ pub fn set(text: &str) -> Result<(), String> {
 fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     let day = crate::Settings3D::STREAMED_DAY;
     match switch.name {
+        "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" => 1.0,
         "aerosol" => day.aerosol,
         "cloud_edge" => day.cloud_edge,
         "plant_sky" => day.plant_sky,
@@ -1574,6 +1600,20 @@ mod tests {
             assert_eq!(value("", true, false), 0.0);
             assert_eq!(value("canopy_light=0", true, true), 0.0);
             assert_eq!(value("canopy_light=1", true, false), 1.0);
+        }
+    }
+
+    #[test]
+    fn streamed_filter_controls_change_only_their_own_pass() {
+        let usual = with_defaults("", false, true, true).unwrap();
+        let ordinary = with_defaults("", false, false, false).unwrap();
+        for switch in [&CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS, &FOG_BEHIND] {
+            let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
+            assert_eq!((ordinary[index], usual[index]), (0.0, 1.0));
+            let mut off = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();
+            assert_eq!(off[index], 0.0);
+            off[index] = 1.0;
+            assert_eq!(off, usual);
         }
     }
 

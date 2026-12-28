@@ -151,13 +151,24 @@ fn last_slice(column: vec2<u32>, size: vec3<f32>) -> f32 {
     return fog_slice(-(froxel.view * vec4<f32>(at.xyz / at.w, 1.0)).z) * size.z;
 }
 
+const TRIAL_FOG_COLUMNS = 0u;
+var<workgroup> last_visible: array<f32, 16>;
+
 @compute @workgroup_size(4, 4, 4)
-fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
+fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) index: u32) {
     let texels = textureDimensions(fog_out);
-    if any(id >= texels) { return; }
     let size = vec3<f32>(texels);
     let skips = fog.skips != 0u;
-    if skips && f32(id.z) > last_slice(id.xy, size) + SPARE {
+    var last = size.z;
+    if skips && TRIAL_FOG_COLUMNS != 0u {
+        // The four depths of a column have the same footprint in the depth pyramid.
+        if index < 16u && all(id.xy < texels.xy) { last_visible[index] = last_slice(id.xy, size); }
+        workgroupBarrier();
+        last = last_visible[index % 16u];
+    }
+    if any(id >= texels) { return; }
+    if skips && TRIAL_FOG_COLUMNS == 0u { last = last_slice(id.xy, size); }
+    if skips && f32(id.z) > last + SPARE {
         textureStore(fog_out, id, vec4<f32>(0.0));
         return;
     }

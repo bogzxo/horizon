@@ -103,6 +103,7 @@ struct ScreenBox { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, crosses_near: boo
 
 // Set only by shadow/lights.wgsl. The sun has an affine projection and no near plane.
 const VIEW_SUN_STRIPS = 0x00800000u;
+const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
     if (view.flags & VIEW_SUN_STRIPS) != 0u {
         let middle = view_proj * vec4<f32>(box.center, 1.0);
@@ -110,6 +111,36 @@ fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
         let at = (middle.xy * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
         let half = reach.xy * 0.5 * view.viewport.xy;
         return ScreenBox(at - half, at + half, middle.z + reach.z, false);
+    }
+    if TRIAL_CULL_CORNERS != 0u {
+        // The two corners of each edge differ only in the last column
+        // product. Keep all eight perspective divides and near-plane tests.
+        let lo = box.center - box.extent;
+        let hi = box.center + box.extent;
+        let x0 = view_proj[0] * lo.x;
+        let x1 = view_proj[0] * hi.x;
+        let y0 = view_proj[1] * lo.y;
+        let y1 = view_proj[1] * hi.y;
+        let z0 = view_proj[2] * lo.z;
+        let z1 = view_proj[2] * hi.z;
+        var low = vec2<f32>(1e30);
+        var high = vec2<f32>(-1e30);
+        var closest = 0.0;
+        for (var i = 0u; i < 4u; i++) {
+            let xy = select(x0, x1, (i & 1u) != 0u) + select(y0, y1, i >= 2u);
+            let a = xy + z0 + view_proj[3];
+            let b = xy + z1 + view_proj[3];
+            if a.z >= a.w || b.z >= b.w { return ScreenBox(low, high, closest, true); }
+            let p = a.xyz / a.w;
+            let q = b.xyz / b.w;
+            low = min(low, min(p.xy, q.xy));
+            high = max(high, max(p.xy, q.xy));
+            closest = max(closest, max(p.z, q.z));
+        }
+        let scale = vec2<f32>(0.5, -0.5);
+        let start = (vec2<f32>(low.x, high.y) * scale + 0.5) * view.viewport.xy;
+        let end = (vec2<f32>(high.x, low.y) * scale + 0.5) * view.viewport.xy;
+        return ScreenBox(start, end, closest, false);
     }
     var out = ScreenBox(vec2<f32>(1e30), vec2<f32>(-1e30), 0.0, false);
     for (var i = 0u; i < 8u; i++) {
