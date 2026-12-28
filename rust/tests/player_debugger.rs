@@ -588,3 +588,74 @@ fn a_published_game_records_only_for_a_debugger() {
     let _ = child.wait();
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The editor lies in front of its game, or somebody has minimized it, and still sees its variables, steps through a script and gets
+/// an answer when it asks for a frame.
+#[cfg(windows)]
+#[test]
+fn a_minimized_game_answers_its_editor() {
+    let root = project("minimized", FLAT);
+    let (mut child, mut editor) = connected(&root, |bridge| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_horizon-player"));
+        command.arg("--project").arg(&root).args(["--scene", "scenes/Main.scene.hor"]).args([bridge[0], bridge[1], bridge[4]]);
+        command.env("HORIZON_WINDOW", "background").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    });
+    editor.ask("initialize", json!({}));
+    editor.ask("attach", json!({}));
+    editor.ask("configurationDone", json!({}));
+    // The window appears with its first frame.
+    let minimize = format!(
+        r#"Add-Type -Name W -Namespace T -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n); [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);'
+        foreach ($i in 1..300) {{
+            $h = (Get-Process -Id {}).MainWindowHandle
+            if ($h -ne 0) {{ [void][T.W]::ShowWindow($h, 7); if ([T.W]::IsIconic($h)) {{ exit 0 }} }}
+            Start-Sleep -Milliseconds 100
+        }}
+        exit 1"#,
+        child.id()
+    );
+    let minimized = Command::new("powershell").args(["-NoProfile", "-Command", &minimize]).status().unwrap();
+    assert!(minimized.success(), "the window isn't minimized");
+    // What the game still sent while it was seen.
+    std::thread::sleep(Duration::from_millis(500));
+    editor.read();
+
+    let count = editor.breakpoint("this.ticks += 1;", "true");
+    assert_eq!(editor.stop(), ("breakpoint".into(), count));
+    assert_eq!(editor.value("this.weight"), "3");
+    editor.ask("next", json!({"threadId":1}));
+    assert_eq!(editor.stop(), ("step".into(), count + 1));
+    let ticks: u64 = editor.value("this.ticks").parse().unwrap();
+    editor.ask("continue", json!({"threadId":1}));
+    assert_eq!(editor.stop(), ("breakpoint".into(), count));
+    assert_eq!(editor.value("this.ticks"), ticks.to_string());
+    editor.ask("disconnect", json!({}));
+
+    let film = bridge::drive::Film { folder: root.join("film").display().to_string(), size: [64, 64], ..Default::default() };
+    let run = bridge::drive::Run { film: Some(film), ..Default::default() };
+    editor.link.send(&BridgeMessage::Drive { request_id: 7, what: bridge::drive::Drive::Run(run) }).unwrap();
+    let answer = editor.wait("answer about a frame", |editor| {
+        editor.other.iter().find_map(|message| match message {
+            BridgeMessage::Driven(driven) if driven.request_id == 7 => Some(driven.result.clone()),
+            _ => None,
+        })
+    });
+    assert!(format!("{answer:?}").contains("covered or minimized"), "{answer:?}");
+
+    // It also ends when it is told to.
+    editor.link.send(&BridgeMessage::Control { action: BridgeControlAction::Stop, value: None }).unwrap();
+    let begun = Instant::now();
+    let ended = loop {
+        if let Some(ended) = child.try_wait().unwrap() {
+            break Some(ended);
+        }
+        if begun.elapsed() > Duration::from_secs(20) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(ended.is_some_and(|ended| ended.success()), "{ended:?}");
+    let _ = fs::remove_dir_all(&root);
+}

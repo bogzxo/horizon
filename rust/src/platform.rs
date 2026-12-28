@@ -2775,6 +2775,9 @@ struct Host<S> {
     presenter: Option<Presenter>,
     next_device: NextDevice,
     last: Option<Instant>,
+    /// When a game that an editor asks last went on without being seen.
+    #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+    covered: Option<Instant>,
     error: Option<RunError>,
     occluded: bool,
     /// The system asked to close the window, and the scene is asked with the next paint.
@@ -2942,6 +2945,8 @@ impl GameEngine {
             presenter: None,
             next_device: NextDevice::from_env(),
             last: None,
+            #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+            covered: None,
             error: None,
             occluded: false,
             asks_to_close: false,
@@ -3450,6 +3455,46 @@ impl<S: Scene> Host<S> {
         if resized {
             self.resize();
         }
+    }
+    /// A game that an editor started goes on while its window is covered or minimized, without drawing. The editor lies in front
+    /// of it while somebody looks at variables or steps through a script, and its questions are read in the ticks. Says when the
+    /// next one is due. Any other game rests, and so does this one while the device is away.
+    #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+    fn go_on_covered(&mut self, events: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        const EVERY: Duration = Duration::from_micros(16_667);
+        let goes_on = self.hidden()
+            && !self.suspended
+            && !self.hidden_for_exit
+            && self.presenter.is_some()
+            && self.engine.resources.contains::<crate::engine::LocalBridge>();
+        if !goes_on {
+            self.covered = None;
+            return None;
+        }
+        if let Some(next) = self.covered.map(|last| last + EVERY).filter(|next| *next > now) {
+            return Some(next);
+        }
+        let elapsed = self.covered.replace(now).map_or(0., |last| now.duration_since(last).as_secs_f32());
+        self.engine.tick(elapsed);
+        self.captures.append(&mut self.engine.scenes.commands.captures);
+        // Whoever asked for a picture would wait until somebody uncovers the window.
+        Readbacks::refuse(std::mem::take(&mut self.captures), || {
+            crate::CaptureError::Readback("the window is covered or minimized".into())
+        });
+        let commands = &mut self.engine.scenes.commands;
+        let resized = self.window.as_ref().is_some_and(|window| apply_window_commands(window, commands, &mut self.clipboard));
+        self.pacer.end_look(now, commands);
+        self.engine.process_close_request();
+        if self.engine.exiting() {
+            self.hide_for_exit();
+            self.secondary.close_all();
+            events.exit();
+            return None;
+        }
+        if resized {
+            self.resize();
+        }
+        Some(now + EVERY)
     }
     /// Says what happened in the frame that is about to end, if anybody wants to know.
     fn note_frame(&mut self, elapsed: f32) {
@@ -3979,6 +4024,10 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         let in_use = self.focused || self.secondary.has_keyboard() || test_level() == Some(WindowLevel::AlwaysOnTop);
         #[cfg(target_arch = "wasm32")]
         let in_use = self.focused;
+        #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+        {
+            due = due.into_iter().chain(self.go_on_covered(events, now)).min();
+        }
         let mut wake = self.pacer.schedule(now, in_use, self.hidden());
         let rests = matches!(wake, Wake::Idle | Wake::At(_)) && !self.hidden() && self.presenter.is_some();
         if let Some(at) = self.looks.next(self.last).filter(|_| rests) {
