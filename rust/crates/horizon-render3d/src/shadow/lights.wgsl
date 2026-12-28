@@ -7,6 +7,10 @@
 var<private> view: GpuView;
 var<private> looking_through: u32;
 // Cached caster lists outlive this gust and have to cover later gusts.
+// Shadow pages can outlive the current wind.
+fn parent_room(instance: u32, mesh: GpuMesh, index: u32, number: u32, center: vec3<f32>, extent: vec3<f32>, before: bool) -> Room {
+    return room_of(instance, center, extent, mesh.flags);
+}
 fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
     return room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
 }

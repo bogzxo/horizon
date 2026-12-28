@@ -5,7 +5,7 @@ use horizon_nanite::NaniteMesh;
 
 // Match cluster_room and check it independently against the integer
 // vertex path. Winds are in mesh space, before the instance transform.
-fn bounds(c: &GpuClusterHeader, i: &GpuInstance, table: &GpuWind) -> (Vec3, Vec3) {
+fn bounds(c: &GpuClusterHeader, low: u8, i: &GpuInstance, table: &GpuWind) -> (Vec3, Vec3) {
     let slow = i.flags & INSTANCE_SLOW != 0;
     let [g, aside] = gust([i.world[0][3], i.world[2][3]], slow, table);
     let phase = ((i.flags >> INSTANCE_PHASE_SHIFT) & 63) as usize + if slow { 64 } else { 0 };
@@ -25,7 +25,7 @@ fn bounds(c: &GpuClusterHeader, i: &GpuInstance, table: &GpuWind) -> (Vec3, Vec3
     let swing = (451 * (2047 - g) + 2047 * g + 2047) >> 11;
     let unit = 2f32.powi((c.layout_bits >> ROOM_SHIFT & 31) as i32 - 16) / 128.;
     let high = unit * c.counts[3] as f32;
-    let a = pair[0] as f32 * bend * (high - unit) / 268435456.;
+    let a = pair[0] as f32 * bend * (unit * f32::from(low - 1)) / 268435456.;
     let b = pair[1] as f32 * bend * high / 268435456.;
     let flap = high * (branch + leaf) as f32 * swing as f32 / 268435456.;
     let power = (c.layout_bits >> SWAY_SHIFT & 31).min(27);
@@ -37,7 +37,7 @@ fn bounds(c: &GpuClusterHeader, i: &GpuInstance, table: &GpuWind) -> (Vec3, Vec3
 #[test]
 #[ignore = "HORIZON_SWAY_MESHES lists cooked trees and bushes"]
 fn tight_sway_contains_every_vertex_and_occupied_cell() {
-    let mut checks = [0u64; 2];
+    let mut checks = [0u64; 3];
     for path in std::env::split_paths(&std::env::var_os("HORIZON_SWAY_MESHES").unwrap()) {
         let mesh = NaniteMesh::read(&std::fs::read(&path).unwrap()).unwrap();
         assert_ne!(mesh.header.flags & CLUSTER_SWAYS, 0);
@@ -50,6 +50,16 @@ fn tight_sway_contains_every_vertex_and_occupied_cell() {
                 assert_ne!(c.counts[3], 0);
             }
         }
+        let mut parents = parents::Parents::new(&headers, NONE, mesh.pages.len(), mesh.bvh.len());
+        let mut partial = parents::Parents::new(&headers, NONE, mesh.pages.len(), mesh.bvh.len());
+        for (n, page) in mesh.pages.iter().enumerate() {
+            let start = page.first_cluster as usize;
+            let packed = &headers[start..start + page.cluster_count as usize];
+            parents.add(n, start, packed);
+            if n % 2 == 0 { partial.add(n, start, packed); }
+        }
+        parents.build(&mesh.bvh, &headers);
+        partial.build(&mesh.bvh, &headers);
         for strength in [0.0, 0.04, 0.17, 0.4, 0.75, 1.] {
             for t in 0..4u32 {
                 let wind = Wind { direction: Vec2::from_angle(2.1 * t as f32), strength,
@@ -60,11 +70,50 @@ fn tight_sway_contains_every_vertex_and_occupied_cell() {
                 i.user = 4096;
                 i.world[0][3] = -152.37;
                 i.world[2][3] = 137.625;
+                let envelope = |p: GpuBvhChild| {
+                    let mut c = GpuClusterHeader::zeroed();
+                    c.layout_bits = mesh.header.flags;
+                    c.group = p.child;
+                    c.counts[3] = p.max_parent_error as u8;
+                    c.cull_center = p.center;
+                    c.half_extent = p.half_extent;
+                    bounds(&c, p.lod_sphere[0] as u8, &i, &table)
+                };
+                let mut contains = |(center, half): (Vec3, Vec3), (p, h): (Vec3, Vec3)| {
+                    let delta = (p - center).abs() + h - half;
+                    assert!(delta.max_element() <= 2e-5, "{} hierarchy {strength} {t} {delta:?}", mesh.source);
+                    checks[2] += 1;
+                };
+                for hierarchy in [&parents, &partial] {
+                    for (id, node) in mesh.bvh.iter().enumerate() {
+                        for (k, entry) in node.children.iter().enumerate() {
+                            if entry.child == NONE { continue; }
+                            let outer = envelope(hierarchy.at(id + 1, k));
+                            if id == 0 { contains(envelope(hierarchy.at(0, 0)), outer); }
+                            if entry.child >> 31 == 0 {
+                                let next = entry.child as usize;
+                                for (j, child) in mesh.bvh[next].children.iter().enumerate() {
+                                    if child.child != NONE { contains(outer, envelope(hierarchy.at(next + 1, j))); }
+                                }
+                            } else {
+                                let first = (entry.child & 0x3ffffff) as usize;
+                                let end = first + ((entry.child >> 26 & 31) + 1) as usize;
+                                for c in &headers[first..end] {
+                                    if c.layout_bits & CLUSTER_SWAYS == 0 {
+                                        contains(outer, (Vec3::from(c.cull_center), Vec3::from(c.half_extent)));
+                                    } else if std::ptr::eq(hierarchy, &parents) || c.page % 2 == 0 {
+                                        contains(outer, bounds(c, c.counts[3], &i, &table));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 for c in &headers {
                     if c.layout_bits & CLUSTER_SWAYS == 0 { continue; }
                     let data = &page(c)[c.data_offset as usize..];
                     let r = ClusterReader::new(data, c).unwrap();
-                    let (center, half) = bounds(c, &i, &table);
+                    let (center, half) = bounds(c, c.counts[3], &i, &table);
                     let power = (c.layout_bits >> SWAY_SHIFT & 31).min(27);
                     let offset = |vertex| Vec3::from_array(steps(r.last_word(vertex), &i, power, &table).map(|v| v as f32)) * f32::from_bits(data[3]);
                     let check = |p: Vec3, radius: f32| {
@@ -92,7 +141,7 @@ fn tight_sway_contains_every_vertex_and_occupied_cell() {
                 }
             }
         }
-        println!("{} cumulative vertex and cell samples {checks:?}", mesh.source);
+        println!("{} cumulative vertex, cell and parent samples {checks:?}", mesh.source);
     }
     assert!(checks.iter().all(|n| *n > 0));
 }

@@ -34,6 +34,7 @@ use crate::{PageJobs, RenderWorld3D};
 
 mod ranges;
 mod motion;
+mod parents;
 mod readback;
 mod reader;
 mod residency;
@@ -107,6 +108,7 @@ struct Mesh {
     asset: Arc<dyn MeshAsset>,
     headers: Range<u32>,
     nodes: Range<u32>,
+    parents: Option<parents::Parents>,
     /// Virtual numbers of its pages. A coarsest level that shares a page has the number behind the last one.
     pages: Range<u32>,
     coarsest: Coarsest,
@@ -130,8 +132,9 @@ impl Mesh {
 
     /// What the shaders know of it while so many of [`MESH_COMING`] instances aren't drawn.
     fn record(&self, left: u32) -> GpuMesh {
-        let record = gpu_mesh(self.asset.header(), self.headers.start, self.nodes.start);
-        GpuMesh { flags: record.flags | left << MESH_COMING_SHIFT, ..record }
+        let record = gpu_mesh(self.asset.header(), self.headers.start, self.nodes.end - self.asset.bvh().len() as u32);
+        let extra = if self.parents.is_some() { parents::PRESENT } else { 0 };
+        GpuMesh { flags: record.flags | extra | left << MESH_COMING_SHIFT, ..record }
     }
 }
 
@@ -494,7 +497,15 @@ impl Stream {
             }
             return refuse("the cluster headers of all meshes exceed the buffer size");
         };
-        let Some(nodes) = self.nodes.take(nodes, most(size_of::<GpuBvhNode>())) else {
+        let limit = most(size_of::<GpuBvhNode>());
+        let scales = (31 << SWAY_SHIFT) | (31 << ROOM_SHIFT);
+        let flags = asset.header().flags;
+        let moving = nodes != 0 && flags & CLUSTER_SWAYS != 0 && asset.clusters().iter().all(|c| {
+            c.layout_bits & CLUSTER_SWAYS == 0 || (flags ^ c.layout_bits) & scales == 0
+        });
+        let extra = if moving { self.nodes.take(nodes.saturating_mul(2).saturating_add(1), limit) } else { None };
+        let extended = extra.is_some();
+        let Some(nodes) = extra.or_else(|| self.nodes.take(nodes, limit)) else {
             self.headers.give_back(headers);
             if self.let_go(gpu, scene, usize::MAX) {
                 return self.register(gpu, scene, handle, asset);
@@ -544,7 +555,13 @@ impl Stream {
             scene.changed();
         }
         write_items(gpu, &scene.headers, headers.start, &rebased);
-        write_items(gpu, &scene.bvh_nodes, nodes.start, asset.bvh());
+        let mut parents = extended.then(|| {
+            parents::Parents::new(&rebased, pages.end, asset.pages().len(), asset.bvh().len())
+        });
+        if let Some(p) = &mut parents {
+            p.refresh(gpu, scene, asset.as_ref(), nodes.start);
+        }
+        write_items(gpu, &scene.bvh_nodes, nodes.end - asset.bvh().len() as u32, asset.bvh());
 
         let id = self.meshes.iter().position(Option::is_none).unwrap_or(self.meshes.len());
         if id == self.meshes.len() {
@@ -580,7 +597,7 @@ impl Stream {
         let replaces = self.entries.get(&handle).is_some_and(|entry| entry.shown.is_some());
         let whole = if replaces && pages.len() <= WHOLE as usize { pages.clone() } else { 0..0 };
         let since = self.frame;
-        self.meshes[id] = Some(Mesh { handle, asset: asset.clone(), headers, nodes, pages, coarsest, levels, whole, since });
+        self.meshes[id] = Some(Mesh { handle, asset: asset.clone(), headers, nodes, parents, pages, coarsest, levels, whole, since });
         // Counts from now on, though the mesh isn't drawn yet: the frame that first draws it is told the
         // number of levels before its pages arrive.
         self.levels = self.levels.max(levels);
@@ -743,12 +760,19 @@ impl Stream {
         let mut scratch = Vec::new();
         residency.upload(ctx.frame, self.uploads, |change| {
             if let Change::Fill { mesh, page, ref block, .. } = change {
-                if let Some(mesh) = &self.meshes[mesh as usize] {
+                if let Some(mesh) = &mut self.meshes[mesh as usize] {
                     motion::upload(ctx.gpu, scene, mesh, page, block, &mut scratch);
                 }
             }
             apply(ctx.gpu, scene, reader, table, change);
         });
+        if !scratch.is_empty() {
+            for mesh in self.meshes.iter_mut().flatten() {
+                if let Some(p) = &mut mesh.parents {
+                    p.refresh(ctx.gpu, scene, mesh.asset.as_ref(), mesh.nodes.start);
+                }
+            }
+        }
         self.stats.pages_resident = residency.resident_pages() + self.shared.count();
 
         let mut at = 0;

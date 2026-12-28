@@ -18,6 +18,30 @@ fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
         if before { return Room(c.cull_center, c.half_extent); }
         return room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
     }
+    return moving_room(instance, c, before, code);
+}
+
+// Index zero holds the entire instance. After it come the eight children
+// per node, in the reverse order immediately below the mesh's bvh_base.
+fn parent_room(instance: u32, mesh: GpuMesh, index: u32, number: u32, center: vec3<f32>, extent: vec3<f32>, before: bool) -> Room {
+    if (view.flags & VIEW_PARENT_SWAY) == 0u || (mesh.flags & 32768u) == 0u ||
+        (instances[instance].flags & INSTANCE_SWAYS) == 0u || instances[instance].pose != 0u ||
+        (instances[instance].user & 0x7000u) == 0x7000u || max(view.detail.z, view.detail.w) == 0.0 {
+        return room_of(instance, center, extent, mesh.flags);
+    }
+    let bounds = bvh_nodes[mesh.bvh_base - 1u - index].children[number];
+    var c: GpuClusterHeader;
+    c.cull_center = bounds.center;
+    c.half_extent = bounds.half_extent;
+    c.group = bounds.child;
+    c.layout_bits = mesh.flags;
+    c.counts = u32(bounds.max_parent_error) << 24u;
+    return moving_room(instance, c, before, u32(bounds.lod_sphere.x));
+}
+
+fn moving_room(instance: u32, c: GpuClusterHeader, before: bool, lowest: u32) -> Room {
+    let code = c.counts >> 24u;
+    let flags = instances[instance].flags;
     let slow = (flags & INSTANCE_SLOW) != 0u;
     let foot = vec2<f32>(instances[instance].world[0].w, instances[instance].world[2].w);
     let gust = gust_at(foot, slow, before);
@@ -35,7 +59,7 @@ fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
     let swing = (451 * (2047 - gust.x) + 2047 * gust.x + 2047) >> 11u;
     let unit = exp2(f32((c.layout_bits >> ROOM_SHIFT) & 31u) - 16.0) / 128.0;
     let high = unit * f32(code);
-    let offsets = vec2<f32>(pair * bend) * vec2<f32>(high - unit, high) / 268435456.0;
+    let offsets = vec2<f32>(pair * bend) * vec2<f32>(unit * f32(lowest - 1u), high) / 268435456.0;
     let lean = 0.5 * (offsets.x + offsets.y);
     let flap = high * f32((branch + leaf) * swing) / 268435456.0;
     let along = 0.5 * (offsets.y - offsets.x) + flap;

@@ -42,7 +42,7 @@ pub(super) fn pack(c: &mut GpuClusterHeader, page: &[u32]) {
     c.counts[3] = 1 + (unit * 128.0).floor() as u8;
 }
 
-pub(super) fn upload(gpu: &Gpu, scene: &SceneResources, mesh: &Mesh, page: u32, block: &[u8], scratch: &mut Vec<GpuClusterHeader>) {
+pub(super) fn upload(gpu: &Gpu, scene: &SceneResources, mesh: &mut Mesh, page: u32, block: &[u8], scratch: &mut Vec<GpuClusterHeader>) {
     if mesh.asset.header().flags & CLUSTER_SWAYS == 0 { return; }
     let record = &mesh.asset.pages()[(page - mesh.pages.start) as usize];
     let first = record.first_cluster;
@@ -61,6 +61,9 @@ pub(super) fn upload(gpu: &Gpu, scene: &SceneResources, mesh: &Mesh, page: u32, 
         }
         if c.child_page != NONE { c.child_page += mesh.pages.start; }
         scratch.push(c);
+    }
+    if let Some(p) = &mut mesh.parents {
+        p.add((page - mesh.pages.start) as usize, first as usize, scratch);
     }
     write_items(gpu, &scene.headers, mesh.headers.start + first, scratch);
 }

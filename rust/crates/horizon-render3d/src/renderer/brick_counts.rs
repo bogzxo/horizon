@@ -72,6 +72,7 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     atomicAdd(&totals[base + 36u], 1u);
+    if mask != 0u { atomicAdd(&totals[base + 37u], 1u); }
     let data = cluster_data(item.cluster);
     let lattice = lattice_of(item.cluster, data);
     let grid = heap_vec4(lattice);
@@ -85,10 +86,19 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         kept = atomicLoad(&wins[VISIBLE_CAP + at]);
     }
     let summary = 257u * 40u + 16u * 8u;
+    let pass_base = summary + 16u + 8u * u32(at >= first_count);
+    atomicAdd(&totals[pass_base], 1u);
+    atomicAdd(&totals[pass_base + 1u], u32(mask != 0u));
     for (var i = 0u; i < min(n / 6u, 16u); i++) {
         let words = lattice + 4u + i * BRICK_WORDS;
         let occupied = u32(geometry_heap[words] != 0u) | (u32(geometry_heap[words + 1u] != 0u) << 1u);
         let halves = occupied & (kept >> (2u * i));
+        let touched = select(0u, countOneBits(geometry_heap[words]), (halves & 1u) != 0u)
+                    + select(0u, countOneBits(geometry_heap[words + 1u]), (halves & 2u) != 0u);
+        atomicAdd(&totals[pass_base + 2u], 1u);
+        atomicAdd(&totals[pass_base + 3u], u32(halves == 0u));
+        atomicAdd(&totals[pass_base + 4u], touched);
+        atomicAdd(&totals[pass_base + 5u], u32((mask & (1u << i)) != 0u));
         atomicAdd(&totals[summary], 1u);
         atomicAdd(&totals[summary + 1u], u32(at < first_count));
         atomicAdd(&totals[summary + 6u], countOneBits(occupied));
@@ -154,7 +164,7 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     }
     let limit = (MESHES * BINS * STRIDE * size_of::<u32>()) as u64;
     let summary = limit + size_of_val(&probes) as u64;
-    let bytes = summary + (2 * STRIDE * size_of::<u32>()) as u64;
+    let bytes = summary + (4 * STRIDE * size_of::<u32>()) as u64;
     let dump = std::env::var_os("HORIZON_BRICK_DEPTH_FILE");
     let depth_bytes = if dump.is_some() { u64::from(targets.size[0]) * u64::from(targets.size[1]) * 4 } else { 0 };
     let slots = u64::from(VISIBLE_CAP) * 4;
@@ -217,6 +227,9 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
                 eprintln!("Brick mask {frame} {row:?}");
             } else if i == MESHES * BINS + 17 {
                 eprintln!("Brick lists {frame} overflow {} candidates {} {} visible {}", row[0], row[1], row[2], row[3]);
+            } else if i >= MESHES * BINS + 18 {
+                eprintln!("Brick pass {frame} {} clusters {} won {} bricks {} rejected {} cells {} winners {}",
+                    i - MESHES * BINS - 17, row[0], row[1], row[2], row[3], row[4], row[5]);
             } else if i >= MESHES * BINS && row[0] > 0 {
                 eprintln!("Brick pixel {frame} {} {} {:?}", row[0] - 1, row[1], &row[2..]);
             } else if i < MESHES * BINS && (row[0] != 0 || row[4] != 0) {

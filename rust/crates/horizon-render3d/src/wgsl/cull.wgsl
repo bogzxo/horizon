@@ -277,14 +277,18 @@ fn judge_instance(instance: u32) -> u32 {
     // A mesh that isn't registered yet has an empty record, whose nodes would be those of another mesh.
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return DROP; }
     if steps_aside(instance) { return DROP; }
-    let room = room_of(instance, meshes[mesh].bounds_center, meshes[mesh].half_extent, meshes[mesh].flags);
+    let room = parent_room(instance, meshes[mesh], 0u, 0u, meshes[mesh].bounds_center, meshes[mesh].half_extent, false);
     let box = world_box(instances[instance].world, view.camera_pos, room.center, room.extent);
     if LEFT_OUT {
         atomicAdd(&counters[C_WHY_INSTANCES + select(WHY_OUTSIDE, select(WHY_DRAWN, WHY_HIDDEN, is_behind(box)), in_frustum(box))], 1u);
         return SEEN;
     }
     if !in_frustum(box) { return DROP; }
-    if !is_occluded(instance, room.center, room.extent, box) { return SEEN; }
+    var prior = room;
+    if params.pass_index == 0u && (view.flags & VIEW_PARENT_SWAY) != 0u {
+        prior = parent_room(instance, meshes[mesh], 0u, 0u, meshes[mesh].bounds_center, meshes[mesh].half_extent, true);
+    }
+    if !is_occluded(instance, prior.center, prior.extent, box) { return SEEN; }
     return select(DROP, LATER, params.pass_index == 0u);
 }
 
@@ -326,7 +330,7 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local
 const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 
 /// Which list a child of a node goes to.
-fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
+fn judge_child(node: GpuBvhChild, instance: u32, index: u32, number: u32) -> u32 {
     if node.child == NONE { return DROP; }
     let world = instances[instance].world;
     if !may_refine(sphere_of(instance, node.lod_sphere), node.max_parent_error * max(cubes_count(), 1.0) * stretch_of(instance), world,
@@ -334,10 +338,14 @@ fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
         return DROP;
     }
     if LEFT_OUT { return select(CLUSTERS_NOW, NODES_NOW, (node.child >> 31u) == 0u); }
-    let room = room_of(instance, node.center, node.half_extent, meshes[instances[instance].mesh].flags);
+    let room = parent_room(instance, meshes[instances[instance].mesh], index, number, node.center, node.half_extent, false);
     let box = world_box(world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return DROP; }
-    let hidden = is_occluded(instance, room.center, room.extent, box);
+    var prior = room;
+    if params.pass_index == 0u && (view.flags & VIEW_PARENT_SWAY) != 0u {
+        prior = parent_room(instance, meshes[instances[instance].mesh], index, number, node.center, node.half_extent, true);
+    }
+    let hidden = is_occluded(instance, prior.center, prior.extent, box);
     if hidden && params.pass_index == 1u { return DROP; }
     if (node.child >> 31u) == 0u { return select(NODES_NOW, NODES_LATER, hidden); }
     return CLUSTERS_NOW + select(params.pass_index, 1u, hidden);
@@ -352,7 +360,7 @@ struct Child { kind: u32, instance: u32, child: u32, count: u32 }
 fn look_at(item: GpuWorkItem, number: u32) -> Child {
     let mesh = instances[item.instance].mesh;
     let node = bvh_nodes[meshes[mesh].bvh_base + item.index].children[number];
-    let kind = judge_child(node, item.instance);
+    let kind = judge_child(node, item.instance, item.index + 1u, number);
     if kind == DROP || kind < CLUSTERS_NOW { return Child(kind, item.instance, node.child, 1u); }
     // A leaf holds bits 0..26 first cluster of the group, bits 26..31 cluster count - 1.
     let first = meshes[mesh].cluster_base + (node.child & 0x3ffffffu);

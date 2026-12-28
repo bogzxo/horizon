@@ -242,6 +242,8 @@ pub const VIEW_BRICK_RETRY: u32 = 2048;
 pub const VIEW_FOREST_SHIFT: u32 = 12;
 /// Cull a plant at its bent position.
 pub const VIEW_TIGHT_SWAY: u32 = 65536;
+/// Use the hierarchy of stem and leaf weight intervals for camera culling.
+pub const VIEW_PARENT_SWAY: u32 = 131072;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 

@@ -50,9 +50,9 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         // The second pass is dispatched by `GpuFrameArgs::occluded_instances`.
         kind: PassKind::Compute,
-        max_storage: 5,
+        max_storage: 6,
         shader: &[COMMON, CAMERA, crate::shaders::GUSTS, DETAIL, CULL],
-        groups: &[VIEW, &[storage(0, C), storage(1, C)], &[storage_mut(0, C), storage_mut(2, C), storage_mut(3, C)]],
+        groups: &[VIEW, &[storage(0, C), storage(1, C), storage(2, C)], &[storage_mut(0, C), storage_mut(2, C), storage_mut(3, C)]],
     },
     PassDesc {
         entry: "cs_node_cull",
@@ -368,7 +368,7 @@ impl Cull {
         SceneGroups {
             generation: scene.generation(),
             instances: [
-                bind(INSTANCES, 1, &[(0, &s.instances), (1, &s.meshes)]),
+                bind(INSTANCES, 1, &[(0, &s.instances), (1, &s.meshes), (2, &s.bvh_nodes)]),
                 bind(INSTANCES, 2, &[(0, &s.work_queue), (2, &s.counters), (3, &s.node_args[0])]),
             ],
             // A level writes the arguments of the next one, which are in the other buffer.
