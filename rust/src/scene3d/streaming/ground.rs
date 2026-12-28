@@ -167,22 +167,14 @@ impl Land {
         Hillside { p, seed: s, rain, elevation, grade, wetness, hollow, fold, sunny, mountain }
     }
 
-    // Tilt the bedding across the divide. The weak layer retreats below
-    // each harder lip. Two sets of joints cut through several beds, leaving
-    // a fan of angular debris immediately below the break in the wall.
+    // One broad formation spans six 16 m intervals on a two-to-one
+    // slope. Smaller strata follow the same dip in the terrain shader.
     fn profile(&self, p: Vec2, height: f32) -> (f32, f32) {
-        let q = Vec2::new(0.88 * p.x - 0.475 * p.y, 0.475 * p.x + 0.88 * p.y);
-        let bend = noise(q, 73.0, self.seed ^ 0x351) - 0.5;
-        let rib = flank((q.x + 0.24 * height + 34.0 * bend) / 71.0 + self.phase);
-        let joint = flank((q.y - 0.38 * q.x + 0.10 * height + 11.0 * bend) / 29.0 - self.phase);
-        let cleft = (1.0 - smooth(0.0, 0.26, rib)) * (0.6 + 0.4 * joint);
-        let dip = 0.13 * q.x - 0.085 * q.y + 12.0 * bend + 4.0 * joint;
-        let bed = ((height + dip) / 46.0 + self.phase).rem_euclid(1.0);
-        let lip = 37.0 * (smooth(0.30, 0.59, bed) - bed);
-        let toe = smooth(0.015, 0.19, bed) * (1.0 - smooth(0.19, 0.39, bed));
-        let talus = toe * (0.36 + 0.64 * cleft);
-        let blocks = 13.0 * (rib - 0.5) - 10.0 * cleft + 5.0 * (joint - 0.5);
-        (lip + blocks + talus * (3.0 + 5.0 * joint), talus)
+        let dip = 0.018 * p.x - 0.024 * p.y;
+        let bed = ((height + dip) / 192.0 + self.phase).rem_euclid(1.0);
+        let lip = 84.0 * (smooth(0.30, 0.70, bed) - bed);
+        let toe = smooth(0.02, 0.24, bed) * (1.0 - smooth(0.24, 0.42, bed));
+        (lip, toe)
     }
 
     pub(super) fn relief(&self, p: Vec2, bank: f32, bed: f32, slope: impl FnOnce() -> Vec2) -> (f32, Rock) {

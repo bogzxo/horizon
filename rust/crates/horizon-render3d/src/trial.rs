@@ -1187,10 +1187,10 @@ pub static WIND_MOTION: Switch = Switch::new(
 );
 pub static ROCK_LEDGES: Switch = Switch::new(
     "rock_ledges",
-    "Break steep high rock into beds and fallen blocks when the world loads",
+    "Layer exposed cliffs with broad steps and fine seams when the world loads",
     [0.0, 1.0, 1.0],
-    1.0,
-    "",
+    0.0,
+    "TRIAL_ROCK_LEDGES",
 );
 pub static TURF_LAYER: Switch = Switch::new(
     "turf_layer", "Read a single projected grass layer directly where no other layer enters the blend",

@@ -20,6 +20,7 @@ const MATERIAL_VERTEX_MASK = 8u;
 const TRACE = 0.004;
 const TRIAL_DISTANT_GRASS = 1u;
 const TRIAL_LAYER_READS = 1u;
+const TRIAL_ROCK_LEDGES = 0u;
 const TRIAL_MEADOW_COVER = 1u;
 const TRIAL_TURF_LAYER = 1u;
 const TRIAL_LAYER_BOUNDS = 1u;
@@ -455,10 +456,22 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let chips = patch_relief((q.xy + q.z * vec2<f32>(-0.74, 0.41)) / mix(1.75, 0.48, apron));
         let chip = fine * (1.0 - apron * smoothstep(0.12, 0.55, covers));
         let ledge = 0.23 * beds.z * bedding + 0.15 * beds.y * b;
-        let slope = 0.30 * broad * planes + 0.29 * chip * (a * chips.y + b * chips.z)
+        var slope = 0.30 * broad * planes + 0.29 * chip * (a * chips.y + b * chips.z)
             + scale * ledge + 0.61 * exposed * ribs;
+        var strata = 0.0;
+        if TRIAL_ROCK_LEDGES != 0u && p.y > 300.0 {
+            // The narrow beds follow the dip of the 192 m formation.
+            // Fade each frequency before a pixel spans half its period.
+            let dip = vec3<f32>(0.018, 1.0, -0.024);
+            let altitude = dot(dip, p) + 1.4 * weather.x;
+            let bands = vec2<f32>(0.19634954, 0.57119866) * altitude;
+            let resolved = vec2<f32>(1.0) - smoothstep(vec2<f32>(5.0, 1.6), vec2<f32>(15.0, 5.1), vec2<f32>(pixel));
+            let weight = resolved * smoothstep(300.0, 400.0, p.y) * exposed;
+            slope += dip * dot(weight * vec2<f32>(0.37, 0.19), cos(bands));
+            strata = dot(weight * vec2<f32>(0.19, 0.10), sin(bands));
+        }
         normal -= stone * (slope - s.normal * dot(slope, s.normal));
-        let relief = broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.16 * edge) + 0.32 * chip * chips.x
+        let relief = strata + broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.16 * edge) + 0.32 * chip * chips.x
             + scale * (0.36 * beds.x - 0.21 * split + 0.23 * weather.x)
             + exposed * (0.76 * (abs(cut) - 0.20) - 0.09) - 0.29 * seam;
         // A narrow wash of silt in the rock mask follows the carved
