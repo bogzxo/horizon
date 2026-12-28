@@ -75,14 +75,17 @@ fn meadow_relief(place: vec2<f32>, pixel: f32) -> vec3<f32> {
 // first so a distant hillside keeps the same mean colour.
 fn meadow_color(place: vec2<f32>, covers: f32, density: f32) -> vec3<f32> {
     let p = aslant(place);
-    let broad = hills(p / vec2<f32>(32.0, 21.0)) - 0.5;
+    // A dry reach crosses several smaller patches. Keep its seed and
+    // extent common to the blade tips and the field beyond them.
+    let reach = hills(aslant(p) / vec2<f32>(91.0, 63.0)) - 0.5;
+    let broad = hills(p / vec2<f32>(32.0, 21.0) + 1.43 * reach) - 0.5;
     let growth = (hills(aslant(p) / vec2<f32>(2.4, 5.2) + 8.2 * broad) - 0.5)
         * (1.0 - smoothstep(0.7, 2.0, covers));
     let band = (hills(p / vec2<f32>(0.53, 1.37) + 1.7 * growth) - 0.5)
         * (1.0 - smoothstep(0.14, 0.53, covers));
-    let straw = 0.32 * (0.71 - density) + 0.36 * broad + 0.63 * growth + 0.53 * band;
-    let green = mix(vec3<f32>(0.48, 0.59, 0.56), vec3<f32>(0.68, 0.70, 0.61), smoothstep(-0.44, 0.02, straw));
-    let stems = mix(green, vec3<f32>(1.06, 0.88, 0.71), smoothstep(0.02, 0.43, straw));
+    let straw = 0.28 * (0.77 - density) + 0.47 * reach + 0.45 * broad + 0.55 * growth + 0.47 * band;
+    let green = mix(vec3<f32>(0.57, 0.57, 0.46), vec3<f32>(0.83, 0.68, 0.52), smoothstep(-0.42, 0.04, straw));
+    let stems = mix(green, vec3<f32>(1.17, 0.83, 0.64), smoothstep(0.04, 0.45, straw));
     return stems * (1.0 + 0.24 * band + 0.13 * growth);
 }
 
