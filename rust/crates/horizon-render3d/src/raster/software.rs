@@ -22,9 +22,16 @@ pub(crate) mod tests;
 const C: ShaderStages = ShaderStages::COMPUTE;
 const SLOTS: usize = 2048;
 const VIEW: &[BindGroupLayoutEntry] = &[
-    uniform::<GpuView>(0, C), uniform_offset::<GpuRasterParams>(1, C), uniform::<[[u32; 8]; SLOTS]>(2, C), texture_load(3, C),
+    uniform::<GpuView>(0, C), uniform_offset::<GpuRasterParams>(1, C), uniform::<[[u32; 8]; SLOTS]>(2, C), texture_load(3, C), texture_depth(4, C),
 ];
 const MAPS: &[BindGroupLayoutEntry] = &map_bindings(C);
+// The prepass writes one survivor mask per visible slot after the bins.
+// Reuse the same binding to keep all three paths within eight buffers.
+const SOFTWARE_GEOMETRY: [BindGroupLayoutEntry; 7] = {
+    let mut bindings = geometry_bindings(C, C);
+    bindings[5] = storage_mut(5, C);
+    bindings
+};
 
 const fn variant(
     also: &'static [&'static str],
@@ -37,24 +44,24 @@ const fn variant(
 /// S64, S64T and S32, in this order.
 pub const PASSES: &[PassDesc] = &[
     variant(
-        &[],
+        &["cs_brick_mask"],
         &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE64],
-        &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)], MAPS],
+        &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C)], MAPS],
     ),
     variant(
-        &["cs_forget"],
+        &["cs_brick_mask", "cs_forget"],
         &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE64_TEXTURE],
         &[
             VIEW,
-            &geometry_bindings(C, C),
+            &SOFTWARE_GEOMETRY,
             &[storage_texture(0, C, StorageTextureAccess::Atomic, TextureFormat::R64Uint)],
             MAPS,
         ],
     ),
     variant(
-        &[],
+        &["cs_brick_mask"],
         &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE32],
-        &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)], MAPS],
+        &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C)], MAPS],
     ),
 ];
 
@@ -214,6 +221,7 @@ impl Cutouts {
 struct Variant {
     layouts: Vec<wgpu::BindGroupLayout>,
     pipeline: wgpu::ComputePipeline,
+    mask: wgpu::ComputePipeline,
     /// Of `cs_forget`.
     forget: Option<wgpu::ComputePipeline>,
     /// Each with the generation it was made for.
@@ -249,9 +257,13 @@ impl Variant {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let (pipeline, forget) = join(|| pipeline(desc.entry), || desc.also.first().map(|entry| pipeline(entry)));
+        let (pipeline, (mask, forget)) = join(
+            || pipeline(desc.entry),
+            || (pipeline("cs_brick_mask"), desc.also.get(1).map(|entry| pipeline(entry))),
+        );
         Self {
             pipeline,
+            mask,
             forget,
             layouts,
             geometry: None,
@@ -302,6 +314,7 @@ impl Variant {
                     wgpu::BindGroupEntry { binding: 1, resource: params.binding() },
                     wgpu::BindGroupEntry { binding: 2, resource: cutouts.buffer.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ctx.targets.hzb.view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&ctx.targets.depth.view) },
                 ],
             });
             *view = Some((ctx.targets.generation(), group));
@@ -401,6 +414,12 @@ impl Software {
         if forget && let Some(pipeline) = &variant.forget {
             compute.set_pipeline(pipeline);
             compute.dispatch_workgroups(pixels.size[0].div_ceil(8), pixels.size[1].div_ceil(8), 1);
+        }
+        if pass == Occlusion::Second && ctx.view.settings.vegetation.is_some()
+            && ctx.view.settings.occlusion_culling && crate::trial::BRICK_DEPTH.on()
+        {
+            compute.set_pipeline(&variant.mask);
+            compute.dispatch_workgroups_indirect(&ctx.scene.frame_args, offset_of!(GpuFrameArgs, software) as u64);
         }
         compute.set_pipeline(&variant.pipeline);
         for phase in 0..if two_phases { 2 } else { 1 } {

@@ -596,8 +596,8 @@ fn a_wrong_last_hzb_hides_nothing() {
     }
 }
 
-/// Mark the room as streamed geometry so every losing cluster takes
-/// the delayed path. Compare each current depth bit with the unculled cut.
+/// Even in a streamed view, ordinary triangles retain their HZB test.
+/// No instance and cluster may be admitted in both passes.
 #[test]
 #[ignore = "needs a GPU"]
 fn plant_history_survives_a_cut_and_a_replaced_instance() {
@@ -623,6 +623,10 @@ fn plant_history_survives_a_cut_and_a_replaced_instance() {
             }
             let uniform = rig.draw(0, shot);
             assert_eq!(uniform.flags & VIEW_PLANT_HISTORY != 0, frame != 0 && frame != 4);
+            let mut unique = std::collections::HashSet::new();
+            for v in rig.visible() {
+                assert!(unique.insert((v.instance, v.cluster)), "duplicate admission on frame {frame}");
+            }
             let (counters, _) = rig.compare(0, &uniform, "plant history");
             delayed += counters[(C_CLUSTERS + 1) as usize];
             rig.end_frame();

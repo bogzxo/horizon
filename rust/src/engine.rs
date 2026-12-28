@@ -1650,12 +1650,24 @@ impl GameEngine {
     pub fn secondary_windows(&self) -> Option<&crate::secondary::SecondaryWindowQueue> {
         self.resources.get()
     }
+    // A comparison of two fixed-step takes must not count the time
+    // spent waiting for pipelines and meshes as part of the flight.
+    fn capture_clock(&self) -> f64 {
+        #[cfg(feature = "nanite")]
+        if self.capture.options().frame_time.is_some() && crate::render3d::trial::SCENE_CLOCK.on()
+            && self.scenes.depth() != 0
+        {
+            return self.scenes.time();
+        }
+        self.runtime
+    }
+
     /// Next screenshot or quit time, in seconds from the start of the run.
     pub fn capture_deadline(&self) -> Option<f64> {
         if self.scenes.commands.exit {
             None
         } else {
-            self.capture.deadline()
+            self.capture.deadline().map(|t| t + (self.runtime - self.capture_clock()))
         }
     }
     pub fn capture_options(&self) -> &CaptureOptions {
@@ -2762,8 +2774,8 @@ impl GameEngine {
         } else if !self.scenes.commands.pending.is_empty() {
             self.scenes.commands.request_redraw()
         }
-        self.capture
-            .advance(self.runtime, &mut self.scenes.commands);
+        let capture_clock = self.capture_clock();
+        self.capture.advance(capture_clock, &mut self.scenes.commands);
         #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
         if let (Some(film), Some(mixer)) =
             (&mut self.film_sound, self.resources.get::<std::sync::Arc<horizon_audio::AudioMixer>>())

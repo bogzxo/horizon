@@ -604,7 +604,7 @@ impl Cull {
             use horizon_nanite::gpu::VISIBLE_CAP;
             // The clear touches only the prediction bits after the three lists.
             let offset = u64::from(VISIBLE_CAP) * 3 * 4;
-            ctx.encoder.clear_buffer(&ctx.scene.raster_list, offset, None);
+            ctx.encoder.clear_buffer(&ctx.scene.raster_list, offset, Some(u64::from(VISIBLE_CAP) / 8 * 4));
             let (scene, view) = self.groups(ctx.view_index);
             let [x, y] = ctx.targets.size.map(|n| n.div_ceil(8));
             let compute = self.begin(ctx, WINNERS);

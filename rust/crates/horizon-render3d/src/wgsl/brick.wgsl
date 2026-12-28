@@ -34,31 +34,159 @@ fn crown_offset(place: u32, cell: u32) -> vec3<f32> {
 
 @group(0) @binding(3) var brick_hzb: texture_2d<f32>;
 
-// A lane draws a 4 by 2 slice. All eight centres, including their offsets,
-// are inside the box with half lengths (2, 1, 0.5) in lattice space.
-// Project the differences about the middle and use the closest w both
-// for the perspective divide and the largest possible splat radius.
-fn hidden_slice(first: vec4<f32>, dx: vec4<f32>, dy: vec4<f32>, dz: vec4<f32>, radius: vec2<f32>) -> bool {
-    let center = first + 1.5 * dx + 0.5 * dy;
-    let bound = 2.0 * abs(dx) + abs(dy) + 0.5 * abs(dz);
-    let near = center.w - bound.w;
+@group(0) @binding(4) var plant_depth: texture_depth_2d;
+const BRICK_MASKS = VISIBLE_CAP * 3u + VISIBLE_CAP / 8u;
+
+// The pyramid already contains the minimum of every full 2 by 2 tile.
+// Only the edge tiles can include pixels outside the rectangle. Check
+// those against native depth when the pyramid alone cannot reject them.
+fn behind_leaves(lo: vec2<u32>, hi: vec2<u32>, depth: f32) -> bool {
+    let first = lo >> vec2<u32>(1u);
+    let last = hi >> vec2<u32>(1u);
+    if any(last - first >= vec2<u32>(8u)) { return false; }
+    for (var i = 0u; i < 8u; i++) {
+        let y = first.y + i;
+        if y > last.y { break; }
+        for (var k = 0u; k < 8u; k++) {
+            let x = first.x + k;
+            if x > last.x { break; }
+            let tile = vec2<u32>(x, y);
+            if textureLoad(brick_hzb, tile, 0).x > depth { continue; }
+            let low = max(lo, tile * 2u);
+            let high = min(hi, tile * 2u + 1u);
+            if all(high > low) { return false; }
+            if textureLoad(plant_depth, low, 0) <= depth || textureLoad(plant_depth, high, 0) <= depth {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Test the occupied part of two layers. Even a completely displaced
+// partial cell stays within half a step of its original centre.
+fn hidden_half(item: GpuVisibleCluster, half_index: u32) -> bool {
+    let brick = half_index >> 1u;
+    if (brick + 1u) * BRICK_TRIANGLES > triangle_count(item.cluster) { return true; }
+    let data = cluster_data(item.cluster);
+    let lattice = lattice_of(item.cluster, data);
+    let words = lattice + 4u + brick * BRICK_WORDS;
+    let bits = geometry_heap[words + (half_index & 1u)];
+    if bits == 0u { return true; }
+    let rows = (bits | (bits >> 16u)) & 65535u;
+    let pairs = rows | (rows >> 8u);
+    let columns = (pairs | (pairs >> 4u)) & 15u;
+    let low = vec3<f32>(vec3<u32>(firstTrailingBit(columns), firstTrailingBit(rows) >> 2u, firstTrailingBit(bits) >> 4u));
+    let high = vec3<f32>(vec3<u32>(firstLeadingBit(columns), firstLeadingBit(rows) >> 2u, firstLeadingBit(bits) >> 4u));
+    let extent = (high - low + 1.0) * 0.5;
+    let packed = geometry_heap[words + 2u];
+    let place = vec3<f32>(vec3<u32>(packed, packed >> 11u, packed >> 22u) & vec3<u32>(2047u, 2047u, 1023u)) * 4.0;
+    var start = heap_vec4(lattice);
+    if sways(item.cluster, item.instance) {
+        let word = wind_word(item.cluster, data, brick << 2u);
+        let steps = sway_steps(word, item.instance, (headers[item.cluster].layout_bits >> SWAY_SHIFT) & 31u, gust_of(item.instance, false), false);
+        start = vec4<f32>(start.xyz + vec3<f32>(steps) * heap_vec4(data).w, start.w);
+    }
+    let origin = place + vec3<f32>(0.0, 0.0, f32(half_index & 1u) * 2.0);
+    let world = instances[item.instance].world;
+    let p = start.xyz + (origin + low + extent) * start.w;
+    let center = view.view_proj * vec4<f32>(to_world(world, p) - view.camera_pos, 1.0);
+    let dx = (view.view_proj * vec4<f32>(world[0].x, world[1].x, world[2].x, 0.0)) * start.w;
+    let dy = (view.view_proj * vec4<f32>(world[0].y, world[1].y, world[2].y, 0.0)) * start.w;
+    let dz = (view.view_proj * vec4<f32>(world[0].z, world[1].z, world[2].z, 0.0)) * start.w;
+    let bound = extent.x * abs(dx) + extent.y * abs(dy) + extent.z * abs(dz);
+    let rounding = 1.0e-6 * (length(view.camera_pos) + abs(center.w) + 1.0);
+    let near = center.w - bound.w - rounding;
     if near <= view.near { return false; }
     let ndc = center.xy / center.w;
     let scale = 0.5 * view.viewport.xy;
     let at = (ndc * vec2<f32>(1.0, -1.0) + 1.0) * scale;
-    let span = 2.0 * abs(dx.xy - ndc * dx.w) + abs(dy.xy - ndc * dy.w) + 0.5 * abs(dz.xy - ndc * dz.w);
-    let half_size = (span * scale + radius) / near + 0.03125;
-    let end = vec2<u32>(view.viewport.xy) - 1u;
-    let lo = min(vec2<u32>(max(at - half_size, vec2<f32>(0.0))), end);
-    let hi = min(vec2<u32>(max(at + half_size, vec2<f32>(0.0))), end);
-    let size = hi - lo;
-    let mip = min(firstLeadingBit(max(1u, max(size.x, size.y))), view.hzb_mips - 1u);
-    let a = lo >> vec2<u32>(mip + 1u);
-    let b = hi >> vec2<u32>(mip + 1u);
-    let far = min(
-        min(textureLoad(brick_hzb, a, i32(mip)).x, textureLoad(brick_hzb, b, i32(mip)).x),
-        min(textureLoad(brick_hzb, vec2<u32>(a.x, b.y), i32(mip)).x, textureLoad(brick_hzb, vec2<u32>(b.x, a.y), i32(mip)).x));
-    return (center.z + bound.z) * 1.00001 < far * near;
+    let sx = abs(dx.xy - ndc * dx.w);
+    let sy = abs(dy.xy - ndc * dy.w);
+    let sz = abs(dz.xy - ndc * dz.w);
+    let span = extent.x * sx + extent.y * sy + extent.z * sz;
+    // The raster widens oblique splats at the start of each row. Bound
+    // that derivative even if the first cell in a row is empty.
+    let up = vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y);
+    let half_cell = 0.5 * CELL_GROWTH * start.w * instances[item.instance].max_scale * length(up) * scale.y;
+    let closest = center.w - 4.0 * (abs(dx.w) + abs(dy.w) + abs(dz.w));
+    if closest <= view.near { return false; }
+    let change = 4.0 * (sx + sy + sz) / closest;
+    let derivative = max(sx, max(sy, sz)) + change * max(abs(dx.w), max(abs(dy.w), abs(dz.w)));
+    let radius = max(vec2<f32>(half_cell), derivative * (0.5125 * scale));
+    let reach = ((span + rounding * (2.0 + abs(ndc))) * scale + radius) / near + 0.03125;
+    let limit = view.viewport.xy - 1.0;
+    let lo = vec2<u32>(clamp(ceil(at - reach - 0.5), vec2<f32>(0.0), limit));
+    let hi = vec2<u32>(clamp(floor(at + reach - 0.5), vec2<f32>(0.0), limit));
+    return behind_leaves(lo, hi, (center.z + bound.z) * 1.00001 / near);
+}
+
+const RETRIES = BRICK_MASKS + VISIBLE_CAP;
+var<workgroup> half_mask: atomic<u32>;
+var<workgroup> wait_for_turn: u32;
+
+// Only a second-pass loser can extend the run. First-pass admission,
+// a missing frame or any change of level breaks it. The first lane to
+// claim a slot this frame owns the record. Collisions draw immediately.
+fn retry_later(item: GpuVisibleCluster) -> bool {
+    let model = instances[item.instance];
+    if (model.user & 8192u) == 0u || model.pose != 0u || (model.user >> 16u) != 0u
+        || any(model.world[0] != model.prev_world[0]) || any(model.world[1] != model.prev_world[1])
+        || any(model.world[2] != model.prev_world[2]) { return false; }
+    let bit = winner_bit(item.instance, item.cluster);
+    let word = atomicLoad(&raster_list[3u * VISIBLE_CAP + (bit >> 5u)]);
+    if (word & (1u << (bit & 31u))) != 0u { return false; }
+    let slot = RETRIES + (bit & (VISIBLE_CAP - 1u)) * 4u;
+    let now = view.frame << 2u;
+    let old = atomicExchange(&raster_list[slot], now);
+    if (old & ~3u) == now { return false; }
+    let position = bitcast<u32>(model.world[0].w) ^ (bitcast<u32>(model.world[2].w) * 0x9e3779b9u)
+        ^ (bitcast<u32>(model.world[1].w) * 0x85ebca6bu) ^ model.entity ^ model.tint;
+    let same = atomicLoad(&raster_list[slot + 1u]) == item.instance
+        && atomicLoad(&raster_list[slot + 2u]) == item.cluster
+        && atomicLoad(&raster_list[slot + 3u]) == position;
+    let run = select(1u, min((old & 3u) + 1u, 3u), same && (old & ~3u) + 4u == now);
+    atomicStore(&raster_list[slot + 1u], item.instance);
+    atomicStore(&raster_list[slot + 2u], item.cluster);
+    atomicStore(&raster_list[slot + 3u], position);
+    atomicStore(&raster_list[slot], now | run);
+    return run == 3u && ((view.frame + bit) & 3u) != 0u;
+}
+
+// Same indirect grid as the software raster. One lane decides for four
+// raster lanes. Empty halves never enter the cell or pixel loops.
+@compute @workgroup_size(32)
+fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let entry = counters[C_RASTER_P1 + BIN_SOFTWARE] + group.y * 128u + group.x;
+    var visible = NONE;
+    var item = GpuVisibleCluster(0u, 0u);
+    var plant = false;
+    if entry < counters[C_RASTER + BIN_SOFTWARE] {
+        let at = atomicLoad(&raster_list[BIN_SOFTWARE * VISIBLE_CAP + entry]);
+        item = visible_clusters[at];
+        if has_bricks(item.cluster) {
+            visible = at;
+            let flags = instances[item.instance].flags;
+            let ring = (instances[item.instance].user >> 12u) & 3u;
+            plant = ring != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
+        }
+    }
+    if local == 0u {
+        atomicStore(&half_mask, 0u);
+        wait_for_turn = 0u;
+        if plant && (view.flags & VIEW_BRICK_RETRY) != 0u && retry_later(item) {
+            wait_for_turn = 1u;
+            atomicAdd(&raster_list[RETRIES + 4u * VISIBLE_CAP], triangle_count(item.cluster) / BRICK_TRIANGLES);
+        }
+    }
+    workgroupBarrier();
+    if visible != NONE && wait_for_turn == 0u && (!plant || !hidden_half(item, local)) {
+        atomicOr(&half_mask, 1u << local);
+    }
+    workgroupBarrier();
+    if local == 0u && visible != NONE {
+        atomicStore(&raster_list[BRICK_MASKS + visible], atomicLoad(&half_mask));
+    }
 }
 
 /// 8 invocations a brick, each with 8 of its cells.
@@ -128,9 +256,6 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let dz = abs(step_z.xy - ndc * step_z.w);
         let span = max(dx, max(dy, dz)) * (0.25 * view.viewport.xy);
         stretch = max(stretch, span * (1.025 / max(half_cell, 1.0e-6)));
-    }
-    if crown && raster.second_pass == 1u && (view.flags & VIEW_BRICK_DEPTH) != 0u {
-        if hidden_slice(first, step_x, step_y, step_z, stretch * max(reaches.x, reaches.y)) { return; }
     }
     var remaining = cells;
     while remaining != 0u {

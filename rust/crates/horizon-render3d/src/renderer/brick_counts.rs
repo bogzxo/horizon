@@ -12,10 +12,15 @@ const SOURCE: &str = r#"
 @group(0) @binding(2) var<uniform> view: GpuView;
 @group(0) @binding(3) var<storage, read> counts: array<u32>;
 @group(0) @binding(4) var<storage, read_write> totals: array<atomic<u32>>;
+@group(0) @binding(5) var depth_image: texture_depth_2d;
 
 @compute @workgroup_size(8, 8)
 fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= textureDimensions(final_ids)) { return; }
+    if arrayLength(&wins) > 2u * VISIBLE_CAP {
+        let address = 2u * VISIBLE_CAP + id.y * textureDimensions(final_ids).x + id.x;
+        atomicStore(&wins[address], bitcast<u32>(textureLoad(depth_image, id.xy, 0)));
+    }
     let prim = textureLoad(final_ids, id.xy, 0).xy;
     if prim.x > 0u && prim.x <= VISIBLE_CAP {
         atomicOr(&wins[prim.x - 1u], 1u << (prim.y / 6u));
@@ -69,8 +74,26 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
     let projected = 2.0 * grid.w * model.max_scale * length(up) * view.viewport.y;
     let moving = sways(item.cluster, item.instance);
     let all_hidden = mask == 0u;
+    let first_count = counts[C_RASTER_P1] + counts[C_RASTER_P1+1u] + counts[C_RASTER_P1+2u];
+    var kept = 0xffffffffu;
+    if at >= first_count && (view.flags & VIEW_BRICK_DEPTH) != 0u {
+        kept = atomicLoad(&wins[VISIBLE_CAP + at]);
+    }
+    let summary = 257u * 40u + 16u * 8u;
     for (var i = 0u; i < min(n / 6u, 16u); i++) {
         let words = lattice + 4u + i * BRICK_WORDS;
+        let occupied = u32(geometry_heap[words] != 0u) | (u32(geometry_heap[words + 1u] != 0u) << 1u);
+        let halves = occupied & (kept >> (2u * i));
+        atomicAdd(&totals[summary], 1u);
+        atomicAdd(&totals[summary + 1u], u32(at < first_count));
+        atomicAdd(&totals[summary + 6u], countOneBits(occupied));
+        if halves == 0u {
+            atomicAdd(&totals[summary + 2u], 1u);
+            atomicAdd(&totals[summary + 3u], u32((mask & (1u << i)) != 0u));
+            continue;
+        }
+        atomicAdd(&totals[summary + 4u], u32(halves != occupied));
+        atomicAdd(&totals[summary + 5u], countOneBits(halves));
         let packed = geometry_heap[words + 2u];
         let place = vec3<f32>(vec3<u32>(packed, packed >> 11u, packed >> 22u) & vec3<u32>(2047u, 2047u, 1023u));
         var center = grid.xyz + (place * 4.0 + 2.0) * grid.w;
@@ -122,10 +145,14 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
         }
     }
     let limit = (MESHES * BINS * STRIDE * size_of::<u32>()) as u64;
-    let bytes = limit + size_of_val(&probes) as u64;
-    let wins = storage_buffer(gpu, "brick masks", u64::from(VISIBLE_CAP) * 4);
+    let summary = limit + size_of_val(&probes) as u64;
+    let bytes = summary + (2 * STRIDE * size_of::<u32>()) as u64;
+    let dump = std::env::var_os("HORIZON_BRICK_DEPTH_FILE");
+    let depth_bytes = if dump.is_some() { u64::from(targets.size[0]) * u64::from(targets.size[1]) * 4 } else { 0 };
+    let slots = u64::from(VISIBLE_CAP) * 4;
+    let wins = storage_buffer(gpu, "brick masks", 2 * slots + depth_bytes);
     let totals = storage_buffer(gpu, "brick counts", bytes);
-    let copy = Late::new(gpu, "brick readback", bytes);
+    let copy = Late::new(gpu, "brick readback", bytes + depth_bytes);
     let group = |p: &wgpu::ComputePipeline, i, entries: &[wgpu::BindGroupEntry<'_>]| {
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("brick counts"), layout: &p.get_bind_group_layout(i), entries,
@@ -134,6 +161,7 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     let mark_inputs = group(&mark, 0, &[
         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.visibility.view) },
         wgpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&targets.depth.view) },
     ]);
     let inputs = group(&measure, 0, &[
         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.visibility.view) },
@@ -144,7 +172,15 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     ]);
     let geometry = group(&measure, 1, &geometry_entries(scene));
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.clear_buffer(&wins, 0, None);
+    encoder.clear_buffer(&wins, 0, Some(slots));
+    encoder.copy_buffer_to_buffer(&scene.raster_list, 3 * slots + slots / 8, &wins, slots, slots);
+    encoder.clear_buffer(&totals, summary, None);
+    encoder.copy_buffer_to_buffer(&scene.counters, 4 * u64::from(C_OVERFLOW), &totals, summary + 32, 4);
+    encoder.copy_buffer_to_buffer(&scene.counters, 4 * u64::from(C_CLUSTERS), &totals, summary + 36, 12);
+    let after_masks = 4 * slots + slots / 8;
+    if scene.raster_list.size() > after_masks && crate::trial::BRICK_RETRY.on() {
+        encoder.copy_buffer_to_buffer(&scene.raster_list, after_masks + 4 * slots, &totals, summary + 28, 4);
+    }
     gpu.queue.write_buffer(&totals, limit, bytemuck::cast_slice(&probes));
     encoder.clear_buffer(&totals, 0, Some(limit));
     {
@@ -158,13 +194,26 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
         pass.dispatch_workgroups(VISIBLE_CAP.div_ceil(64), 1, 1);
     }
     encoder.copy_buffer_to_buffer(&totals, 0, &copy.buffer, 0, bytes);
+    if depth_bytes != 0 {
+        encoder.copy_buffer_to_buffer(&wins, 2 * slots, &copy.buffer, bytes, depth_bytes);
+    }
     gpu.queue.submit([encoder.finish()]);
     copy.state.store(Late::RECORDED, Ordering::Release);
     copy.map();
     if gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_err() { return; }
     let _ = copy.take(|data| {
-        for (i, row) in bytemuck::cast_slice::<_, u32>(data).chunks_exact(STRIDE).enumerate() {
-            if i >= MESHES * BINS && row[0] > 0 {
+        if let Some(path) = dump {
+            use std::io::Write;
+            if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(&data[bytes as usize..])) {
+                eprintln!("Brick depth {frame} could not be saved, {error}");
+            }
+        }
+        for (i, row) in bytemuck::cast_slice::<_, u32>(&data[..bytes as usize]).chunks_exact(STRIDE).enumerate() {
+            if i == MESHES * BINS + 16 {
+                eprintln!("Brick mask {frame} {row:?}");
+            } else if i == MESHES * BINS + 17 {
+                eprintln!("Brick lists {frame} overflow {} candidates {} {} visible {}", row[0], row[1], row[2], row[3]);
+            } else if i >= MESHES * BINS && row[0] > 0 {
                 eprintln!("Brick pixel {frame} {} {} {:?}", row[0] - 1, row[1], &row[2..]);
             } else if row[0] != 0 {
                 eprintln!("Brick counts {frame} {} {} {row:?}", i / BINS, i % BINS);

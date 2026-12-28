@@ -236,6 +236,8 @@ pub const VIEW_LANDSCAPE_SKY: u32 = 256;
 pub const VIEW_PLANT_HISTORY: u32 = 512;
 /// The second software raster pass can read this frame's depth pyramid.
 pub const VIEW_BRICK_DEPTH: u32 = 1024;
+/// Optional staggered retest of repeatedly hidden, stationary grouped vegetation.
+pub const VIEW_BRICK_RETRY: u32 = 2048;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 

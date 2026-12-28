@@ -39,6 +39,14 @@ use crate::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
 
+fn may_retry_bricks(view: &View3D) -> bool {
+    let a = &view.camera;
+    let b = &view.previous;
+    !view.cut && !view.freeze_culling && a.projection == b.projection && a.near == b.near
+        && a.position.distance_squared(b.position) < 0.75 * 0.75
+        && a.rotation.dot(b.rotation).abs() > 0.99999
+}
+
 struct ViewState {
     resources: ViewResources,
     /// Of the last frame, in NDC.
@@ -350,8 +358,26 @@ impl Render3D {
         #[cfg(not(target_arch = "wasm32"))]
         if let [state] = self.views.as_slice() {
             let period = crate::trial::BRICK_COUNTS.get() as u32;
-            if period > 0 && state.age > 0 && state.age % period == 0 {
-                brick_counts::report(&self.gpu, scene, &state.resources, self.frame - 1);
+            let sample = state.last.frame;
+            if period > 0 && state.age > 0 && sample > 0 && sample % period == 0 {
+                brick_counts::report(&self.gpu, scene, &state.resources, sample);
+            }
+        }
+        // Allocate the retry table only for its trial. A cut starts with
+        // fresh evidence even when the frame clock also starts over.
+        let retry = world.views.len() == 1 && world.views[0].settings.vegetation.is_some()
+            && crate::trial::BRICK_RETRY.on() && crate::trial::BRICK_DEPTH.on() && crate::trial::PLANT_HISTORY.on();
+        if retry {
+            let start = u64::from(VISIBLE_CAP * 4 + VISIBLE_CAP / 8) * 4;
+            let bytes = start + u64::from(VISIBLE_CAP) * 16 + 4;
+            if scene.raster_list.size() < bytes {
+                scene.raster_list = storage_buffer(&self.gpu, "raster list with brick history", bytes);
+                scene.changed();
+            }
+            if world.views[0].cut {
+                encoder.clear_buffer(&scene.raster_list, start, None);
+            } else {
+                encoder.clear_buffer(&scene.raster_list, bytes - 4, Some(4));
             }
         }
         self.gpu.inputs.free();
@@ -413,10 +439,12 @@ impl Render3D {
             if state.resources.frozen.is_some() {
                 sw_max_px = view::only_bricks(sw_max_px);
             }
-            let jitter = if view::is_jittered(view) { view::jitter(state.age, size) } else { Vec2::ZERO };
+            let scene_frame = view.seconds.filter(|step| *step > 0.0 && crate::trial::SCENE_CLOCK.on())
+                .map(|step| (world.seconds / f64::from(step)).round() as u32);
+            let jitter = if view::is_jittered(view) { view::jitter(scene_frame.unwrap_or(state.age), size) } else { Vec2::ZERO };
             let jitter = self.held.jitter.unwrap_or(jitter);
             let inputs = ViewInputs {
-                frame: self.held.noise.unwrap_or(self.frame),
+                frame: self.held.noise.or(scene_frame).unwrap_or(self.frame),
                 instance_count: scene.instances_of(world),
                 page_capacity: scene.capacity.virtual_pages,
                 size,
@@ -437,6 +465,16 @@ impl Render3D {
             uniform.glow[2] = if view.count_culling { 1.0 } else { 0.0 };
             if view.settings.vegetation.is_some() && jitter != Vec2::ZERO {
                 uniform.glow[3] = ((inputs.frame.wrapping_mul(3) & 7) as f32) / 8.0;
+            }
+            if scene_frame.is_some() && crate::trial::BRICK_COUNTS.get() > 0.0 &&
+                inputs.frame > 0 && inputs.frame % (crate::trial::BRICK_COUNTS.get() as u32).max(1) == 0
+            {
+                eprintln!("Brick time {} scene {:.7} wind {:.7} jitter {:?} error {} limit {} pressure {} budget {}",
+                    inputs.frame, world.seconds, world.wind.time, jitter, view.settings.threshold_px,
+                    brick_limit, self.pressure.coarser(), state.budget.coarser);
+            }
+            if retry && uniform.flags & VIEW_PLANT_HISTORY != 0 && may_retry_bricks(view) {
+                uniform.flags |= VIEW_BRICK_RETRY;
             }
             uniform.weather = weather;
             if let Some(tier) = view.settings.vegetation {
@@ -1696,6 +1734,24 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plant_history_restarts_after_camera_changes() {
+        let mut v = View3D { cut: false, ..Default::default() };
+        v.previous = v.camera;
+        assert!(may_retry_bricks(&v));
+        v.cut = true;
+        assert!(!may_retry_bricks(&v));
+        v.cut = false;
+        v.camera.position.x += 1.0;
+        assert!(!may_retry_bricks(&v));
+        v.camera = v.previous;
+        v.camera.rotation *= glam::Quat::from_rotation_y(0.02);
+        assert!(!may_retry_bricks(&v));
+        v.camera = v.previous;
+        v.camera.near *= 2.0;
+        assert!(!may_retry_bricks(&v));
+    }
 
     #[test]
     fn the_jitter_stays_in_the_pixel_and_covers_it() {

@@ -554,7 +554,10 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     // Nothing else can draw the cells of a brick.
     if (c.layout_bits & CLUSTER_BRICKS) != 0u && view.sw_max_px > 0.0 { bin = BIN_SOFTWARE; }
     if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
-    if (view.flags & VIEW_PLANT_HISTORY) != 0u && (instances[instance].user & 12288u) != 0u
+    // Keep the previous HZB path for triangles. Deferring all masked
+    // leaves would move the near occluders out of the first pass.
+    if (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
+        && (instances[instance].user & 12288u) != 0u
         && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
         // A new instance or LOD may have no history at all. It must
         // still go through the second pass, never directly to DROP.
