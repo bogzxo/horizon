@@ -429,7 +429,7 @@ impl<M: ViewModel> View<M> {
     }
 
     /// What has the keyboard while the view has it: what had it last, else the first text to type in, a
-    /// list, or a notice.
+    /// list, a notice, or a widget of its own such as an image. Buttons are for who goes to them.
     pub fn spot(&self) -> Option<Spot> {
         if let Some(spot) = self
             .has_keyboard
@@ -441,11 +441,13 @@ impl<M: ViewModel> View<M> {
         let is_typed = |spot: &&Spot| matches!(spot, Spot::Field(_) | Spot::Area(_));
         let is_list = |spot: &&Spot| matches!(spot, Spot::List(_));
         let is_notice = |spot: &&Spot| matches!(spot, Spot::Notice(_));
+        let is_own = |spot: &&Spot| matches!(spot, Spot::Own(_));
         let first = stops
             .iter()
             .find(is_typed)
             .or_else(|| stops.iter().find(is_list));
         let first = first.or_else(|| stops.iter().find(is_notice));
+        let first = first.or_else(|| stops.iter().find(is_own));
         first.or(stops.first()).copied()
     }
 
