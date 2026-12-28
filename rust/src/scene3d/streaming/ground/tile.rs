@@ -19,6 +19,7 @@ pub struct Tile {
     pub shape: ShapeKey,
     paint: Vec<[u8; 4]>,
     habitat: Vec<Vec2>,
+    edge_normals: Vec<Vec3>,
 }
 
 impl PartialEq for Tile {
@@ -28,6 +29,7 @@ impl PartialEq for Tile {
             && self.part == other.part
             && self.paint == other.paint
             && self.habitat == other.habitat
+            && self.edge_normals == other.edge_normals
             && self.grass.as_ref().map(|g| &g.samples) == other.grass.as_ref().map(|g| &g.samples)
     }
 }
@@ -39,6 +41,26 @@ fn material(p: Vec2, site: Site, seed: u32) -> [u8; 4] {
     let soil = (1.0 - rock) * shore.max(0.42 * smooth(0.54, 0.92, site.wetness) * stone);
     let litter = (1.0 - rock - soil) * smooth(0.12, 0.84, site.trees) * (0.73 + 0.27 * noise(p, 8.5, seed ^ 0x2023));
     [(255.0 * litter) as u8, (255.0 * soil) as u8, (255.0 * rock) as u8, 255]
+}
+
+// Side, then distance along the side. Corners use the horizontal sides.
+fn edge(n: usize, x: usize, z: usize) -> Option<usize> {
+    if z == 0 {
+        Some(x)
+    } else if z == n - 1 {
+        Some(n + x)
+    } else if x == 0 {
+        Some(2 * n + z)
+    } else if x == n - 1 {
+        Some(3 * n + z)
+    } else {
+        None
+    }
+}
+
+fn dominant([red, green, blue, _]: &[u8; 4]) -> u8 {
+    let layers = [255 - (red + green + blue), *red, *green, *blue];
+    (0..4).max_by_key(|&i| layers[i]).unwrap() as u8
 }
 
 impl Tile {
@@ -83,7 +105,7 @@ impl Tile {
             }
         });
         let mut samples = if grass.is_some() { vec![0; n * n + (n * n).div_ceil(32)] } else { vec![] };
-        let mut under = Vec::with_capacity(if grass.is_some() { n * n } else { 0 });
+        let mut edge_normals = vec![Vec3::Y; 4 * n];
         for z in 0..n {
             for x in 0..n {
                 let p = key.min() + Vec2::new(x as f32, z as f32) * part.cell();
@@ -91,14 +113,12 @@ impl Tile {
                 if x % stride == 0 && z % stride == 0 {
                     habitat.push(Vec2::new(site.trees, site.biome));
                 }
+                if let Some(i) = edge(n, x, z) {
+                    edge_normals[i] = Vec3::new(-site.slope.x, 1.0, -site.slope.y).normalize();
+                }
                 let color = material(p, site, world.seed);
                 paint.push(color);
                 if let Some(field) = &grass {
-                    let [red, green, blue, _] = color;
-                    let base = 255 - (red + green + blue);
-                    let layers = [base, red, green, blue];
-                    let dominant = (0..4).max_by_key(|&i| layers[i]).unwrap();
-                    under.push(dominant as u8);
                     let meadow = 1.0 - f32::from(color[0]) / 255.0;
                     let growth = smooth(0.1, 2.7, site.bank) * (1.0 - f32::from(color[2]) / 255.0) * meadow * meadow;
                     let height = (part.at(z, x) - field.low) / field.range;
@@ -112,10 +132,30 @@ impl Tile {
             }
         }
         if let Some(field) = &mut grass {
+            // The fine border already lies on the coarser line. Interpolate its
+            // light and layer masks on the same line, including the skirt.
+            for along in 0..n {
+                let offset = along % stride;
+                if offset == 0 {
+                    continue;
+                }
+                let t = offset as f32 / stride as f32;
+                for (x, z, dx, dz) in [(along, 0, 1, 0), (along, n - 1, 1, 0), (0, along, 0, 1), (n - 1, along, 0, 1)] {
+                    let at = |i| (x - offset * dx + i * dx, z - offset * dz + i * dz);
+                    let (ax, az) = at(0);
+                    let (bx, bz) = at(stride);
+                    let a = edge_normals[edge(n, ax, az).unwrap()];
+                    let b = edge_normals[edge(n, bx, bz).unwrap()];
+                    edge_normals[edge(n, x, z).unwrap()] = a.lerp(b, t).normalize();
+                    let (a, b) = (paint[az * n + ax], paint[bz * n + bx]);
+                    paint[z * n + x] =
+                        std::array::from_fn(|i| ((a[i] as usize * (stride - offset) + b[i] as usize * offset) / stride) as u8);
+                }
+            }
             field.samples = samples.into();
-            field.under = under.into();
+            field.under = paint.iter().map(dominant).collect();
         }
-        Self { template, key, part, grass, shape, paint, habitat }
+        Self { template, key, part, grass, shape, paint, habitat, edge_normals }
     }
 
     /// Tree density and biome, sampled at 17 by 17 points on every level.
@@ -127,11 +167,16 @@ impl Tile {
     pub fn mesh(&self) -> nanite::mesh3d::TriMesh {
         let mut mesh = crate::assets3d::ground::mesh_of(&self.part);
         let n = self.part.area().size().x as usize;
-        let color = |p: &Vec3| {
+        let mut colors = Vec::with_capacity(mesh.positions.len());
+        for (p, normal) in mesh.positions.iter().zip(&mut mesh.normals) {
             let at = ((Vec2::new(p.x, p.z) - self.key.min()) / self.part.cell()).as_uvec2();
-            self.paint[at.y as usize * n + at.x as usize]
-        };
-        mesh.colors = Some(mesh.positions.iter().map(color).collect());
+            let (x, z) = (at.x as usize, at.y as usize);
+            if let Some(i) = edge(n, x, z) {
+                *normal = self.edge_normals[i];
+            }
+            colors.push(self.paint[z * n + x]);
+        }
+        mesh.colors = Some(colors);
         mesh
     }
 

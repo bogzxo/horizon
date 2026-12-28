@@ -89,6 +89,32 @@ fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
 }
 
 #[test]
+fn light_and_materials_agree_across_fine_and_coarse_edges() {
+    let world = World::new(12, 4831);
+    let key = Node { x: -2, z: -3, level: 0 };
+    let tile = Tile::new(key, Detail::Trees, 0, &world);
+    let fine = tile.mesh();
+    for east in [false, true] {
+        let neighbour = if east { Node { x: key.x + 1, ..key } } else { Node { z: key.z + 1, ..key } };
+        let other = Tile::new(neighbour, Detail::Groups, 0, &world);
+        let coarse = other.mesh();
+        for i in 0..=64 {
+            let index = if east { 65 * i + 64 } else { 65 * 64 + i };
+            let p = fine.positions[index].xz();
+            let start = (i / 4).min(15);
+            let step = if east { 17 } else { 1 };
+            let a = coarse.normals[start * step];
+            let b = coarse.normals[(start + 1) * step];
+            let expected = a.lerp(b, (i - start * 4) as f32 * 0.25).normalize();
+            assert!(fine.normals[index].distance(expected) < 1.0e-5);
+            for (a, b) in tile.shares(p).unwrap().into_iter().zip(other.shares(p).unwrap()) {
+                assert!((a - b).abs() <= 3.0 / 255.0);
+            }
+        }
+    }
+}
+
+#[test]
 fn carved_beds_cross_cell_edges_and_terminate_in_lakes() {
     for seed in [0, 73, 4831] {
         let source = World::new(80, seed);
