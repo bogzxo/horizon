@@ -159,6 +159,14 @@ impl TextArea {
         blank.map_or(0, |(at, letter)| at + letter.len_utf8())..caret
     }
 
+    /// Has another text from here on, with the caret at its start. Undo doesn't bring back the one before.
+    pub fn begin(&mut self, text: &str) {
+        self.code.set_text(text);
+        self.code.document_mut().set_close_pairs(false);
+        self.known = (text.to_owned(), self.code.document().version());
+        self.go_to_start();
+    }
+
     /// Takes over what was typed. True when the text is another one.
     fn has_changed(&mut self) -> bool {
         let document = self.code.document();
@@ -267,9 +275,11 @@ impl TextArea {
     /// so one that has all its rows on show gets those two on top, and has nothing to scroll.
     fn rooms(&self, field: Rect) -> (Rect, Rect) {
         let shown = self.rows_shown(field) as f32 * self.row_height();
-        let free = if self.is_bare { 0.0 } else { ((field.height - shown) * 0.5).max(0.0) };
+        // A field that is higher than its text begins at the top.
+        let most = if self.is_bare { 0.0 } else { PAD_Y.max((LEAST_HEIGHT - self.row_height()) * 0.5) };
+        let top = field.y + ((field.height - shown) * 0.5).clamp(0.0, most);
         let width = (field.width - self.edge().x * 2.0).max(0.0);
-        let seen = Rect::new(field.x + self.edge().x, field.y + free, width, shown);
+        let seen = Rect::new(field.x + self.edge().x, top, width, shown);
         let height = if self.scrolls(field) {
             shown
         } else {

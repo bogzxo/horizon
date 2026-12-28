@@ -1477,7 +1477,7 @@ impl CodeEditor {
     }
 
     fn line_spans(&self, line: usize) -> &[SyntaxSpan] {
-        self.syntax().line(line)
+        if self.highlight { self.syntax().line(line) } else { &[] }
     }
 
     fn apply_language_comments(doc: &mut TextDocument, lang: Language) {

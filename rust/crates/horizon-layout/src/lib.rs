@@ -26,11 +26,11 @@ pub enum Fill {
 }
 
 impl Fill {
-    fn horizontal(self) -> bool {
+    pub fn horizontal(self) -> bool {
         matches!(self, Self::Horizontal | Self::Both)
     }
 
-    fn vertical(self) -> bool {
+    pub fn vertical(self) -> bool {
         matches!(self, Self::Vertical | Self::Both)
     }
 }

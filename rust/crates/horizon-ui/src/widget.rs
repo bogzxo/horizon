@@ -778,6 +778,13 @@ pub trait Widget: std::any::Any {
         (false, false)
     }
 
+    /// The pointer came over the area this widget scrolls, or left it. Of areas inside one another only the
+    /// innermost that has something to scroll is told, once for each change and not for every move of the pointer.
+    /// Returns whether the widget wants to be painted again.
+    fn scroll_area_hovered(&mut self, _is_over: bool) -> bool {
+        false
+    }
+
     /// Move the content offset by pixels. Returns whether it changed.
     fn autoscroll_at(&mut self, _bounds: Rect, _anchor: Vec2, _delta_px: Vec2) -> bool {
         false

@@ -230,6 +230,8 @@ pub struct Ui {
     navigation_selection: Option<WidgetId>,
     reveal_selection: bool,
     hovered: Option<WidgetId>,
+    /// The innermost widget under the pointer that has something to scroll, see [`Widget::scroll_area_hovered`].
+    scroll_area: Option<WidgetId>,
     capture: Option<WidgetId>,
     blocked_releases: Vec<(PointerKind, u64, horizon_input::MouseButton)>,
     /// The last press that went into a popup or a modal widget, and which one, until it is let go.
@@ -380,6 +382,7 @@ impl Ui {
             navigation_selection: None,
             reveal_selection: false,
             hovered: None,
+            scroll_area: None,
             capture: None,
             blocked_releases: Vec::new(),
             pressed_above: None,
@@ -785,6 +788,19 @@ impl Ui {
         true
     }
 
+    /// Puts the children of a widget into this order. Those that aren't named stay before them.
+    pub fn order_children(&mut self, parent: WidgetId, order: &[WidgetId]) {
+        if self.children(parent).is_none_or(|children| children == order) {
+            return;
+        }
+        let places: HashMap<_, _> = order.iter().enumerate().map(|(place, &id)| (id, place + 1)).collect();
+        if let Some(node) = self.node_mut(parent) {
+            node.children.sort_by_key(|id| places.get(id).copied().unwrap_or(0));
+        }
+        self.layout_changed(parent);
+        self.invalidate();
+    }
+
     /// Take a widget and everything inside it out of the tree. The actions it already emitted stay queued.
     /// Puts a popup away: a [`CommandPalette`](crate::palette::CommandPalette) is closed and fades, it stops taking the pointer, the keyboard and a modal's hold at once, and the widget is
     /// removed once it has gone. Anything else, or with motion off, is removed now.
@@ -853,6 +869,9 @@ impl Ui {
         }
         if self.hovered.is_some_and(|h| removed.contains(&h)) {
             self.hovered = None;
+        }
+        if self.scroll_area.is_some_and(|area| removed.contains(&area)) {
+            self.scroll_area = None;
         }
         if self.capture.is_some_and(|c| removed.contains(&c)) {
             self.capture = None;
@@ -1451,9 +1470,42 @@ impl Ui {
         self.apply_frame_output(out);
         self.process_window_actions();
         self.sanitize_state();
+        self.follow_scroll_area();
         if before != (self.focused, self.hovered, self.capture) {
             self.invalidate();
         }
+    }
+
+    /// Tells the area the pointer scrolls in that it is there, and the one before that it went.
+    fn follow_scroll_area(&mut self) {
+        let area = self.scroll_area_under_pointer();
+        if area == self.scroll_area {
+            return;
+        }
+        let left = std::mem::replace(&mut self.scroll_area, area);
+        for (id, is_over) in [(left, false), (area, true)] {
+            if id.and_then(|id| self.node_mut(id)).is_some_and(|node| node.widget.scroll_area_hovered(is_over)) {
+                self.invalidate();
+            }
+        }
+    }
+
+    fn scroll_area_under_pointer(&self) -> Option<WidgetId> {
+        let mut next = self.hovered;
+        while let Some(id) = next {
+            let node = self.node(id)?;
+            if node.widget.can_autoscroll_at(node.bounds, self.last_pointer).1 {
+                return Some(id);
+            }
+            // A text area scrolls by itself and says so in this way only. What scrolls round a popup isn't under the
+            // pointer, though the popup belongs to it.
+            let scrolls_by_itself = node.children.is_empty() && node.widget.accepts_scroll_in(node.bounds);
+            if node.widget.popup_overlay() || scrolls_by_itself {
+                return None;
+            }
+            next = node.parent;
+        }
+        None
     }
 
     /// Standalone hosts can supply both factors before the first update.

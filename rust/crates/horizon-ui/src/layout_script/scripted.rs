@@ -430,6 +430,8 @@ pub(super) fn changed_value(ui: &Ui, id: WidgetId) -> Value {
         Value::Vector(vec![c.r, c.g, c.b, c.a])
     } else if let Some(e) = read::<crate::editor::CodeEditor>(ui, id) {
         Value::String(e.document().text())
+    } else if let Some(area) = read::<crate::controls::TextArea>(ui, id) {
+        Value::String(area.text().to_owned())
     } else if let Some(collapsible) = read::<Collapsible>(ui, id) {
         Value::Bool(collapsible.is_expanded())
     } else {

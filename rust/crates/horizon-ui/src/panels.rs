@@ -4594,8 +4594,8 @@ struct TouchScroll {
 /// ([`set_content_height`](Self::set_content_height)), moves them up by
 /// [`offset`](Self::offset) and cuts them off at the panel's bounds. The panel owns the
 /// scrolling: the wheel (notches ease, trackpads move by the pixel), the draggable overlay
-/// bar along the right that fades in while scrolling or hovered without reserving layout
-/// width, and the programmatic `scroll_*` calls. Every change of offset emits [`Action::Changed`].
+/// bar along the right that shows while scrolling and while the pointer is over the area, without
+/// reserving layout width, and the programmatic `scroll_*` calls. Every change of offset emits [`Action::Changed`].
 ///
 /// It has to be given a height; a scroll panel as tall as its content has nothing to scroll.
 #[derive(Clone, Debug)]
@@ -4647,6 +4647,8 @@ pub struct ScrollPanel {
     bar_alpha: f32,
     lit: f32,
     over_bar: bool,
+    /// The pointer is over what this panel scrolls, and over no smaller area in it that scrolls as well.
+    over_area: bool,
     drag: Option<BarDrag>,
 }
 
@@ -4701,6 +4703,7 @@ impl ScrollPanel {
             finger: false,
             idle: 0.0,
             quiet_for: Self::HIDE_DELAY,
+            over_area: false,
             momentum: false,
             last_scroll: 0.0,
             content_height: 0.0,
@@ -5343,6 +5346,15 @@ impl Widget for ScrollPanel {
         )
     }
 
+    fn scroll_area_hovered(&mut self, is_over: bool) -> bool {
+        self.over_area = is_over;
+        if !is_over {
+            // Nobody has to wait for the bar to go once the pointer has left.
+            self.quiet_for = Self::HIDE_DELAY;
+        }
+        is_over || self.bar_alpha > 0.0
+    }
+
     fn autoscroll_at(&mut self, bounds: Rect, _anchor: Vec2, delta_px: Vec2) -> bool {
         self.sync_viewport(bounds);
         let before = self.offset;
@@ -5639,7 +5651,8 @@ impl Widget for ScrollPanel {
             ctx.request_smooth();
         }
 
-        // The bar shows while scrolling, dragged or under the pointer and fades out after.
+        // The bar shows while scrolling, dragged or with the pointer over the area, and fades out after. It is thicker
+        // under the pointer.
         let content = self.content_rect(ctx.bounds);
         let has_bar = self.has_bar(content);
         let keep_lit = has_bar && (self.drag.is_some() || (ctx.hovered && self.over_bar));
@@ -5659,12 +5672,13 @@ impl Widget for ScrollPanel {
             lit
         };
         let moving = self.is_scrolling() || self.finger;
+        let stays = moving || keep_lit || (has_bar && self.over_area);
         if moving || keep_lit {
             self.quiet_for = 0.0;
-        } else if self.bar_alpha > 0.0 {
+        } else if self.bar_alpha > 0.0 && !stays {
             self.quiet_for += dt.max(0.0);
         }
-        let shown = if moving || keep_lit || self.quiet_for < Self::HIDE_DELAY {
+        let shown = if stays || self.quiet_for < Self::HIDE_DELAY {
             1.0
         } else {
             0.0
@@ -5676,7 +5690,7 @@ impl Widget for ScrollPanel {
             if a < 0.01 { 0.0 } else { a }
         };
         let waiting =
-            !moving && !keep_lit && self.bar_alpha > 0.0 && self.quiet_for < Self::HIDE_DELAY;
+            !stays && self.bar_alpha > 0.0 && self.quiet_for < Self::HIDE_DELAY;
         let animating = lit != self.lit || alpha != self.bar_alpha || waiting;
         self.lit = lit;
         self.bar_alpha = if has_bar { alpha } else { 0.0 };
@@ -5714,6 +5728,105 @@ mod navigation_scroll {
         );
         assert!(panel.reveal_descendant(view, Rect::new(0., -275., 160., 25.)));
         assert_eq!(panel.offset(), 0.);
+    }
+}
+
+#[cfg(test)]
+mod bar_under_the_pointer {
+    use super::*;
+    use crate::at_rest::leave_alone;
+    use crate::controls::Label;
+    use horizon_graphics::Canvas;
+    use horizon_input::InputState;
+    use horizon_layout::Style;
+
+    const VIEW: Rect = Rect::new(0., 0., 400., 300.);
+    const AWAY: Vec2 = Vec2::new(390., 290.);
+
+    fn tall(height: f32) -> Style {
+        Style { size: Vec2::new(280., height), ..Style::default() }
+    }
+
+    /// A window with a scroll area 200 high at the top, and nothing under it.
+    struct Window {
+        ui: Ui,
+        area: WidgetId,
+        input: InputState,
+    }
+
+    impl Window {
+        fn new(content: f32) -> Self {
+            let mut ui = Ui::new();
+            let area = ui.add(ScrollPanel::new());
+            ui.set_style(area, Style { anchor: Origin::TopLeft, ..tall(200.) });
+            let rows = ui.add_child(area, Label::new("Rows"));
+            ui.set_style(rows, Style { anchor: Origin::TopLeft, ..tall(content) });
+            let mut window = Self { ui, area, input: InputState::default() };
+            window.point(AWAY);
+            window
+        }
+
+        /// Moves the pointer and draws until nobody asks for another frame. Returns how many frames were asked for.
+        fn point(&mut self, at: Vec2) -> usize {
+            self.input.push(InputEvent::moved(at));
+            for asked in 0..600 {
+                self.ui.update(&self.input, VIEW, 1. / 60.);
+                self.input.end_frame();
+                self.ui.draw(&mut Canvas::new(), 1.);
+                if !self.ui.needs_redraw() && self.ui.redraw_after_seconds().is_none() {
+                    return asked;
+                }
+            }
+            panic!("the window never came to rest");
+        }
+
+        fn bar(&self, area: WidgetId) -> f32 {
+            self.ui.get::<ScrollPanel>(area).unwrap().bar_alpha
+        }
+    }
+
+    #[test]
+    fn nothing_shows_when_all_of_it_fits() {
+        let mut window = Window::new(80.);
+        window.point(Vec2::new(50., 50.));
+        assert_eq!(window.bar(window.area), 0.);
+    }
+
+    #[test]
+    fn the_bar_shows_anywhere_over_the_area_and_moves_in_it_ask_for_no_frame() {
+        let mut window = Window::new(900.);
+        assert_eq!(window.bar(window.area), 0.);
+        window.point(Vec2::new(20., 20.));
+        assert_eq!(window.bar(window.area), 1.);
+        for x in 21..60 {
+            assert_eq!(window.point(Vec2::new(x as f32, 40.)), 0, "a move to {x} asked for a frame");
+        }
+        assert_eq!(window.bar(window.area), 1.);
+    }
+
+    #[test]
+    fn the_bar_fades_when_the_pointer_leaves_and_then_the_window_rests() {
+        let mut window = Window::new(900.);
+        window.point(Vec2::new(20., 20.));
+        assert!(window.point(AWAY) > 2, "it went at once and didn't fade");
+        assert_eq!(window.bar(window.area), 0.);
+        let rest = leave_alone(&mut window.ui, VIEW);
+        assert!(rest.askers.is_empty() && rest.other == 0, "{rest:?}");
+    }
+
+    #[test]
+    fn of_areas_in_one_another_the_innermost_that_can_scroll_shows_its_bar() {
+        let mut window = Window::new(900.);
+        let inner = window.ui.add_child(window.area, ScrollPanel::new());
+        window.ui.set_style(inner, Style { anchor: Origin::TopLeft, ..tall(100.) });
+        let content = window.ui.add_child(inner, Label::new("Inner rows"));
+        window.ui.set_style(content, tall(500.));
+        window.point(Vec2::new(50., 50.));
+        assert_eq!((window.bar(inner), window.bar(window.area)), (1., 0.));
+
+        window.ui.set_style(content, tall(40.));
+        window.point(Vec2::new(51., 50.));
+        assert_eq!((window.bar(inner), window.bar(window.area)), (0., 1.), "all of the inner one fits now");
     }
 }
 

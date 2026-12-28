@@ -751,6 +751,8 @@ const RUST_HELP: &[(&str, &str)] = &[
     ("badge.text", "the letters or the number in it"),
     ("code.text", "the code it shows"),
     ("code_editor.text", "what is in it at the start"),
+    ("text_area.text", "what is in it at the start"),
+    ("text_area.read_only", "whether the text can only be read, selected and copied"),
     (
         "preserve_focus",
         "whether a press on it, or on anything inside it, leaves the keyboard with whatever has it now, for a toolbar over a text one is typing in",
@@ -925,6 +927,7 @@ pub const KINDS: &[&str] = &[
     "window",
     "tree_view",
     "code_editor",
+    "text_area",
     "breadcrumbs",
     "drawing",
     "dock_workspace",
@@ -999,6 +1002,11 @@ fn tables() -> &'static Tables {
 #[must_use]
 pub fn describe(kind: Option<&str>, name: &str) -> &'static str {
     let tables = tables();
+    match (kind, name) {
+        (Some(kind), "label") if super::fields::is_one(kind) => return super::fields::LABEL,
+        (Some(kind), "error") if super::fields::is_one(kind) => return super::fields::ERROR,
+        _ => {}
+    }
     kind.and_then(|kind| tables.by_kind.get(kind))
         .and_then(|by_name| by_name.get(name))
         .or_else(|| tables.by_name.get(name))
@@ -1046,6 +1054,9 @@ pub fn kind_properties(kind: &str) -> Option<Vec<String>> {
     let source = format!("let probe = compositor.{kind}({{}});");
     let _ = super::ScriptedLayout::load(&mut ui, &source, "properties", Default::default());
     let mut keys = SEEN.replace(before).unwrap_or_default();
+    if super::fields::is_one(kind) {
+        keys.extend(["label".to_owned(), "error".to_owned()]);
+    }
     keys.sort();
     keys.dedup();
     Some(keys)

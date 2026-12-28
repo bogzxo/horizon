@@ -327,12 +327,18 @@ impl LayoutHost<'_, '_, '_> {
     ) -> Result<bool, String> {
         // The ones every component has, with the y of a script's world turned over.
         match k {
-            "anchor" | "pivot" | "fill" | "padding" => {
+            "fill" => {
+                let mut style = *self.ui.style(id).ok_or("Missing widget")?;
+                style.fill = parse_fill(v)?;
+                share_line(self.ui, self.ui.parent(id), &mut style);
+                *self.ui.style_mut(id).ok_or("Missing widget")? = style;
+                return Ok(true);
+            }
+            "anchor" | "pivot" | "padding" => {
                 let style = self.ui.style_mut(id).ok_or("Missing widget")?;
                 match k {
                     "anchor" => style.anchor = parse_origin(v, k)?,
                     "pivot" => style.pivot = Some(parse_origin(v, k)?),
-                    "fill" => style.fill = parse_fill(v)?,
                     _ => style.padding = to_insets(v, k)?,
                 }
                 return Ok(true);
