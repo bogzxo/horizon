@@ -5,6 +5,7 @@
 //! (`LineHighlights`) and behind a piece of one (`RangeHighlights`), and folding by level or from
 //! a language server (`FoldAll`, `CanFold`, `SetNativeFoldingRanges`).
 
+use super::folding::NativeFolds;
 use horizon_syntax::FoldKind;
 
 use super::*;
@@ -58,12 +59,6 @@ struct HoverAnchor {
     contents: String,
 }
 
-#[derive(Clone, Debug)]
-struct NativeFolds {
-    ranges: Vec<FoldingRange>,
-    complete: bool,
-}
-
 /// The completions the host supplied, kept so typing on narrows them here instead of closing the
 /// list until the host answers again.
 #[derive(Clone, Debug)]
@@ -88,7 +83,7 @@ pub(super) struct Hosting {
     /// The runs of lines are in order and none meets another one.
     highlights_in_order: bool,
     range_highlights: Vec<RangeHighlight>,
-    native_folds: Option<NativeFolds>,
+    pub(super) native_folds: Option<Arc<NativeFolds>>,
     pub(super) native_rev: u64,
     narrowing: Option<Narrowing>,
 }
@@ -855,46 +850,14 @@ impl CodeEditor {
     /// Ranges that are empty or past the end of the text are left out.
     pub fn set_native_folding_ranges(
         &mut self,
-        ranges: Option<Vec<FoldingRange>>,
+        native: Option<Vec<FoldingRange>>,
         supplement: bool,
     ) {
-        self.hosting.native_folds = ranges.map(|ranges| NativeFolds {
-            ranges: ranges
-                .into_iter()
-                .filter(|range| range.end > range.start)
-                .collect(),
-            complete: !supplement,
-        });
+        let ranges = |ranges: Vec<FoldingRange>| ranges.into_iter().filter(|range| range.end > range.start).collect();
+        self.hosting.native_folds =
+            native.map(|native| Arc::new(NativeFolds { ranges: ranges(native), complete: !supplement }));
         self.hosting.native_rev = self.hosting.native_rev.wrapping_add(1);
         self.annotations.request_redraw();
-    }
-
-    /// The folds the editor finds, with the server's ranges put in for them or beside them.
-    pub(super) fn merge_native_folds(&self, found: Vec<FoldRange>) -> Vec<FoldRange> {
-        let Some(native) = self.hosting.native_folds.as_ref() else {
-            return found;
-        };
-        let lines = self.doc.line_count();
-        let kind_of = |kind: &Option<String>| match kind.as_deref() {
-            Some("comment") => FoldKind::Comment,
-            Some("region") => FoldKind::Region,
-            Some("imports") => FoldKind::Imports,
-            _ => FoldKind::Braces,
-        };
-        let theirs = native
-            .ranges
-            .iter()
-            .filter(|range| range.end < lines)
-            .map(|range| FoldRange {
-                start: range.start,
-                end: range.end,
-                kind: kind_of(&range.kind),
-            });
-        let mut ranges = if native.complete { Vec::new() } else { found };
-        ranges.extend(theirs);
-        ranges.sort_by_key(|fold| (fold.start, fold.end));
-        ranges.dedup_by_key(|fold| (fold.start, fold.end));
-        ranges
     }
 
     /// Puts the caret at the partner of the bracket it touches, on the same side of it. `false`
@@ -969,7 +932,7 @@ impl CodeEditor {
     fn ranges_of_kind(&self, kind: FoldKind) -> Vec<(usize, usize)> {
         self.ensure_syntax_folds();
         let cache = self.cache.borrow();
-        let folds = cache.syntax_folds.iter().filter(|fold| fold.kind == kind && fold.end > fold.start);
+        let folds = cache.folds.ranges.iter().filter(|fold| fold.kind == kind && fold.end > fold.start);
         folds.map(|fold| (fold.start, fold.end)).collect()
     }
 
@@ -1015,7 +978,7 @@ impl CodeEditor {
         let caret = self.doc.caret().line;
         let parent = {
             let cache = self.cache.borrow();
-            let around = cache.syntax_folds.iter().filter(|fold| fold.start < caret && caret <= fold.end);
+            let around = cache.folds.ranges.iter().filter(|fold| fold.start < caret && caret <= fold.end);
             around.map(|fold| fold.start).max()
         };
         let Some(line) = parent else {
@@ -1042,7 +1005,7 @@ impl CodeEditor {
         self.ensure_syntax_folds();
         let caret = self.doc.caret().line;
         let cache = self.cache.borrow();
-        let around = (cache.syntax_folds.iter())
+        let around = (cache.folds.ranges.iter())
             .filter(|fold| fold.end > fold.start && fold.start <= caret && caret <= fold.end);
         let start = around.min_by_key(|fold| fold.end - fold.start)?.start;
         cache.fold_from(start).map(|fold| (start, fold.end))
@@ -1054,7 +1017,8 @@ impl CodeEditor {
         let folds: Vec<(usize, usize)> = self
             .cache
             .borrow()
-            .syntax_folds
+            .folds
+            .ranges
             .iter()
             .filter(|fold| fold.end > fold.start)
             .map(|fold| (fold.start, fold.end))

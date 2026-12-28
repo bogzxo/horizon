@@ -1,6 +1,6 @@
 //! How a long file gets its colours while the grammar hasn't read all of it. The lines on screen are read on
 //! their own as soon as they are drawn, and the rest follows on a thread, a part at a time.
-use super::{READ_ON_LINES, Syntax};
+use super::{GLIMPSE_LINES, READ_ON_LINES, Syntax};
 use horizon_syntax::{ReadPart, SyntaxSpan, TextEdit, TextMateHighlighter, UnreadPart};
 use horizon_text::TextDocument;
 use std::cell::{Ref, RefCell};
@@ -10,8 +10,6 @@ use std::ops::Range;
 const PART_LINES: usize = 4_096;
 /// How far above the screen a line is looked for that the reading can begin at.
 const BEGIN_WITHIN: usize = 200;
-/// The most lines that are read on their own. More only come between two rows when text is folded.
-const GLIMPSE_LINES: usize = 1_000;
 
 /// What a frame spends on the reading where there are no threads, in steps of [`READ_ON_LINES`].
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,6 +104,7 @@ impl Glimpse {
                 old_end_line: edit.old_end_line - self.start,
                 new_end_line: edit.new_end_line - self.start,
             },
+            usize::MAX,
         );
         true
     }
