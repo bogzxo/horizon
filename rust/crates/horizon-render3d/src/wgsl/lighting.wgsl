@@ -32,7 +32,7 @@ const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const TRIAL_LEAF_LIGHT = 1.0;
 const TRIAL_SKY_FILL = 1.0;
 const TRIAL_CROWN_NORMALS = 1.0;
-const TRIAL_CROWN_RELIEF = 0.0;
+const TRIAL_BRANCH_LIGHT = 0.0;
 const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -663,7 +663,7 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     // A distant clump includes leaves lit from behind even if its mean
     // normal faces away. Thin upper branches let more of that light through.
     let crown = kind == 0u && (packed & 128u) != 0u;
-    if TRIAL_CROWN_RELIEF != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u &&
+    if TRIAL_BRANCH_LIGHT != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u &&
         (crown || kind == CLASS_FOLIAGE) && inputs.capture == 0u {
         let sun = -environment.sun_direction;
         // Fade into the forward lobe only as the view turns toward the

@@ -27,6 +27,7 @@ struct CrownTable {
 @group(2) @binding(3) var<uniform> crowns: CrownTable;
 const TRIAL_CROWN_NORMALS = 1.0;
 const TRIAL_CROWN_FILL = 0.0;
+const TRIAL_BRANCH_LIGHT = 0.0;
 const TRIAL_CROWN_RELIEF = 0.0;
 
 // Share the transition with the light under nearby leaves.
@@ -422,7 +423,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         g.color = surface.color;
         g.normal = surface.normal;
         s.color.a = surface.open;
-        if bark && TRIAL_CROWN_RELIEF != 0.0 && TRIAL_CROWN_NORMALS != 0.0 &&
+        if bark && TRIAL_BRANCH_LIGHT != 0.0 && TRIAL_CROWN_NORMALS != 0.0 &&
             (view.flags & VIEW_LANDSCAPE_SKY) != 0u && dot(s.position, s.position) > 256.0 {
             // A cell of solid wood can be inside a crown. Keep its normal
             // and the exposed trunk below the lowest branches.
