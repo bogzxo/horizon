@@ -5,7 +5,10 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 
+pub mod ground;
 mod plants;
+mod world;
+pub use world::{Site, World};
 #[cfg(test)]
 mod tests;
 pub use plants::{Biome, Member, Patch, PlantGroup};
@@ -44,8 +47,9 @@ pub struct Placement {
     pub tint: u32,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct Cell {
+    pub waters: Vec<Arc<crate::render3d::water::Water>>,
     pub terrain: Vec<Placement>,
     pub plants: Vec<Placement>,
     pub trees: u64,

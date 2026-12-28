@@ -33,7 +33,10 @@ fn a_reloaded_cell_has_the_same_plants_and_ground() {
     assert_eq!(first.plants.len(), groups.plants.len() * 10);
     assert_eq!(first.terrain, groups.terrain);
     drop(groups);
-    assert_eq!(first, config.source.load(key, Detail::Trees));
+    let again = config.source.load(key, Detail::Trees);
+    assert_eq!(first.plants, again.plants);
+    assert_eq!(first.terrain, again.terrain);
+    assert_eq!(first.trees, again.trees);
     for tree in first.plants {
         let p = tree.transform.translation;
         let (height, _) = plants::ground(Vec2::new(p.x, p.z), 73);
