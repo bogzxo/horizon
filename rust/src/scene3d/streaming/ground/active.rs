@@ -1,4 +1,4 @@
-use super::super::{CELL, Node, Streaming3D};
+use super::super::{CELL, Detail, Node, Streaming3D};
 use super::Tile;
 use crate::scene::{EntityId, World};
 use glam::{Vec2, Vec3};
@@ -28,7 +28,7 @@ impl ActiveGround {
         }
         for (owner, tile) in added {
             state.owner = Some(owner);
-            if tile.grass.is_some() {
+            if tile.detail == Detail::Trees {
                 changed = true;
                 state.near.insert(tile.key, tile.clone());
             }
@@ -54,14 +54,38 @@ impl ActiveGround {
     }
 
     fn tile(&self, p: Vec2) -> Option<Arc<Tile>> {
+        if !p.is_finite() {
+            return None;
+        }
         let key = (p / CELL).floor().as_ivec2();
         let state = self.0.read().unwrap();
-        (0..=6).find_map(|level| {
-            let span = 1 << level;
-            let x = key.x.div_euclid(span) * span;
-            let z = key.y.div_euclid(span) * span;
-            state.tiles.get(&Node { x, z, level }).cloned()
-        })
+        let find = |key: glam::IVec2| {
+            (0..=6).find_map(|level| {
+                let span = 1 << level;
+                let x = key.x.div_euclid(span) * span;
+                let z = key.y.div_euclid(span) * span;
+                state.tiles.get(&Node { x, z, level }).cloned()
+            })
+        };
+        // The final row and column belong to the published surface even if
+        // the next cell is outside the world or still waiting to be loaded.
+        if let Some(tile) = find(key) {
+            return Some(tile);
+        }
+        let edge = p.cmpeq(key.as_vec2() * CELL);
+        let west = key.x.saturating_sub(1);
+        let north = key.y.saturating_sub(1);
+        if edge.x
+            && let Some(tile) = find(glam::IVec2::new(west, key.y))
+        {
+            return Some(tile);
+        }
+        if edge.y
+            && let Some(tile) = find(glam::IVec2::new(key.x, north))
+        {
+            return Some(tile);
+        }
+        if edge.all() { find(glam::IVec2::new(west, north)) } else { None }
     }
 
     pub fn surface(&self, p: Vec2) -> Option<(f32, Vec2)> {
