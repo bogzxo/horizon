@@ -189,14 +189,8 @@ impl Tile {
 
     /// Interpolate the vertex mask on the same triangle that the physics ray hit.
     pub(crate) fn shares(&self, p: Vec2) -> Option<[f32; 4]> {
-        let at = (p - self.key.min()) / self.part.cell();
+        let (z, x, f) = self.part.cell_at(p)?;
         let n = self.part.area().size().x as usize;
-        if !at.is_finite() || at.min_element() < 0.0 || at.max_element() > (n - 1) as f32 {
-            return None;
-        }
-        let base = at.floor().min(Vec2::splat((n - 2) as f32));
-        let f = at - base;
-        let (x, z) = (base.x as usize, base.y as usize);
         let i = z * n + x;
         let [a, b, c, d] = [i, i + 1, i + n, i + n + 1].map(|j| {
             let [r, g, b, _] = self.paint[j];
