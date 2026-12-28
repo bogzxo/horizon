@@ -227,13 +227,17 @@ struct SunLevel {
 }
 
 /// The spare table may represent any sun level. Use its actual texel size.
-/// The gaps between whole crowns make straight edges across a forest
-/// floor. Keep the leaf shadows close up and simplify the outer levels.
+/// Whole crowns keep the caster lists bounded on a drive through dense
+/// trees. The intermediate setting preserves the finer cuts close up.
 fn plant_shadow_scale(texel: f64, crowns: u32) -> f32 {
-    if crowns == 0 || texel < 0.25 {
+    if crowns == 0 || (crowns == 1 && texel < 0.25) {
         1.0
-    } else if texel < 0.5 {
+    } else if crowns == 1 && texel < 0.5 {
         0.5
+    } else if crowns == 3 && texel <= 0.0625 {
+        // Four texels of error on levels zero to five. At the edge of
+        // that range a page spans eight metres and covers most of a tree.
+        0.25
     } else {
         // Keep ROOT_ERROR above the refinement threshold. Zero would
         // reject even the root and remove the caster altogether.

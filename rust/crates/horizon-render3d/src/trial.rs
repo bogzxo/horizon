@@ -328,9 +328,9 @@ pub static SUN_STRIPS: Switch = Switch::new(
 );
 pub static SUN_CROWNS: Switch = Switch::new(
     "sun_crowns",
-    "Streamed sun casters. 1 keeps leaf detail near and uses whole crowns far away, 0 follows texel size everywhere",
-    [0.0, 1.0, 1.0],
-    1.0,
+    "Streamed sun casters. 0 follows texel size, 1 keeps fine detail near, 2 uses whole crowns, 3 allows four texels near and whole crowns far",
+    [0.0, 3.0, 1.0],
+    2.0,
     "",
 );
 pub static SUN_PAGES: Switch = Switch::new(
