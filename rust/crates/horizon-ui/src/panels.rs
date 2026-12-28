@@ -5683,7 +5683,7 @@ impl Widget for ScrollPanel {
         } else {
             0.0
         };
-        let alpha = if shown > self.bar_alpha {
+        let alpha = if shown >= self.bar_alpha {
             shown
         } else {
             let a = self.bar_alpha * (-Self::HIDE_RATE * dt.max(0.0)).exp();
@@ -5772,8 +5772,10 @@ mod bar_under_the_pointer {
             for asked in 0..600 {
                 self.ui.update(&self.input, VIEW, 1. / 60.);
                 self.input.end_frame();
+                // Drawing answers what was asked for, so this looks before it.
+                let has_changed = self.ui.needs_redraw();
                 self.ui.draw(&mut Canvas::new(), 1.);
-                if !self.ui.needs_redraw() && self.ui.redraw_after_seconds().is_none() {
+                if !has_changed && self.ui.redraw_after_seconds().is_none() {
                     return asked;
                 }
             }

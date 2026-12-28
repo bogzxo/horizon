@@ -168,7 +168,7 @@ fn a_command_says_when_it_began_how_long_it_took_and_how_it_ended() {
     for width in (100..900).rev().step_by(20) {
         let narrow = Rect::new(0.0, 0.0, width as f32, 500.0);
         widget.tick(&mut context_of(narrow), 0.016);
-        let said = words_at_the_right(&widget, narrow).into_iter().find(|says| says.contains("ended")).unwrap_or_default();
+        let said = words_at_the_right(&widget, narrow).into_iter().find(|says| says.contains("exit code")).unwrap_or_default();
         if seen.last() != Some(&said) {
             seen.push(said);
         }

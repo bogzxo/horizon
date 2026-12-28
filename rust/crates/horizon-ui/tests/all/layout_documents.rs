@@ -205,7 +205,7 @@ fn mistakes_are_named_with_their_place() {
         ("label a { color: 0xfff }", "2:18: A color must have 6 digits, or 8 with alpha"),
         ("label a { parent: b }", "'label' has no property 'parent'"),
         ("button a { on click => b() }", "Event handlers aren't supported in game layouts"),
-        ("label a: big { }", "2:10: Style 'big' not found"),
+        ("label a: big { }", "2:10: Unknown style 'big'"),
         ("label a { text: print(1) }", "A layout can't call 'print'"),
         ("label a { text: \"a\"; bold }", "Entries are separated by ',', not ';'"),
         ("label a { } label b { }", ""),
