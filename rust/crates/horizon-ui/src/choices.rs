@@ -1744,6 +1744,9 @@ pub struct TabItem<T = String> {
     pub note: String,
     /// What the note means, quiet unless it is said.
     pub note_tone: Tone,
+    /// A dot before the title in a color for how what is in it stands, such as green for a command that passed. Only
+    /// [`look::tabs::STATES`](crate::look::tabs::STATES) shows it.
+    pub dot: Option<Tone>,
 }
 
 impl<T> TabItem<T> {
@@ -1758,7 +1761,13 @@ impl<T> TabItem<T> {
             unsaved: false,
             note: String::new(),
             note_tone: Tone::Neutral,
+            dot: None,
         }
+    }
+
+    pub fn with_dot(mut self, dot: Option<Tone>) -> Self {
+        self.dot = dot;
+        self
     }
 
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
@@ -2045,6 +2054,12 @@ impl<T> TabStrip<T> {
 
     pub fn tabs_mut(&mut self) -> &mut [TabItem<T>] {
         &mut self.tabs
+    }
+
+    /// Shows other tabs, for a program that keeps them itself. How far the row is scrolled along stays as it was.
+    pub fn set_tabs(&mut self, tabs: Vec<TabItem<T>>, active: Option<usize>) {
+        self.active = active.filter(|active| *active < tabs.len());
+        self.tabs = tabs;
     }
 
     pub fn len(&self) -> usize {

@@ -43,7 +43,8 @@ fn defaults_and_platform_zoom_help_match_csharp() {
     assert_eq!(win.text_scale, 0.16);
     assert_eq!(win.scale, 1.0);
     assert_eq!(win.scrollback, 5000);
-    assert!(win.minimap);
+    // It takes twelve columns from the shell, so it is there only for somebody who wants it.
+    assert!(!win.minimap);
     assert!(win.animations);
     assert_eq!(win.animation_time, 0.16);
     assert_eq!(win.cursor_glide, DEFAULT_CURSOR_GLIDE);

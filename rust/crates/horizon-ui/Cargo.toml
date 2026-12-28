@@ -57,8 +57,9 @@ horizon-ui = { path = ".", features = ["tool-controls"] }
 [features]
 # The terminal's settings, keys and sessions read from and written as HIDL files.
 terminal-hidl = ["horizon-terminal/hidl"]
-# The views of a tool, with heads, fields, buttons and long lists in one widget. A finished game has none of them.
-tool-controls = []
+# The views of a tool, with heads, fields, buttons and long lists in one widget. A finished game has none of them. The terminals of a
+# tool read their keys as HIDL.
+tool-controls = ["terminal-hidl"]
 
 [lints]
 workspace = true

@@ -1363,6 +1363,7 @@ pub struct TabShown<'a> {
     pub label: &'a str,
     pub note: &'a str,
     pub note_tone: Tone,
+    pub dot: Option<Tone>,
     /// What the program wrote into the tab as its icon.
     pub icon: &'a str,
     pub is_active: bool,
@@ -1422,6 +1423,7 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
             label: &tab.label,
             note: &tab.note,
             note_tone: tab.note_tone,
+            dot: tab.dot,
             icon: &tab.icon,
             is_active: self.active() == Some(index),
             is_closable: tab.closable,

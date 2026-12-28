@@ -23,7 +23,7 @@ use horizon::{
     },
 };
 
-fn caption(f: &mut Frame, line: &str) {
+pub fn caption(f: &mut Frame, line: &str) {
     let _ = f
         .ui_canvas
         .text(&Font::ui(), line, vec2(26., 86.), 18., Color::WHITE);

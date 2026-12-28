@@ -31,10 +31,12 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, Pointer, Scroll};
 
-use crate::look::{State, parts};
+use crate::accessibility::{AccessNode, Role};
+use crate::look::{Ink, State, parts};
 use crate::theme::{Theme, towards};
-use crate::{Action, EventCtx, Paint, Widget};
+use crate::{Action, Cursor, EventCtx, Paint, Widget};
 
+mod blocks;
 mod completer;
 mod emulator;
 mod features;
@@ -50,6 +52,7 @@ mod program_tests;
 mod splits;
 mod transport;
 
+pub use blocks::{CommandState, duration_in_words, running_in_words};
 pub use completer::ShellCompleter;
 pub use emulator::EmulatorSource;
 pub use features::{ACTION_BLOCK_PREFIX, FeatureSettings};
@@ -84,8 +87,6 @@ const CLICK_SECONDS: f64 = 0.35;
 const SCROLL_BAR_WIDTH: f32 = 6.0;
 const MIN_COLUMNS: usize = 2;
 const MIN_ROWS: usize = 1;
-/// Width of the gutter the shell's command marks are drawn in, on the left of the cells.
-const GUTTER: f32 = 6.0;
 /// How long the pane flashes when the program rings the bell.
 const BELL_FLASH: f32 = 0.18;
 /// A frame the program asked to have shown whole (mode 2026) is held for this long at the most.
@@ -1335,24 +1336,17 @@ impl Default for TerminalPalette {
 }
 
 impl TerminalPalette {
-    /// The colours a theme gives a terminal: the surface is the ground and the text the ink, the
-    /// accent the cursor and the selection the theme's own. The sixteen come from the theme's tones
-    /// (danger red, success green, warning yellow, link blue), the bright eight a step towards the text.
+    /// The colors a theme gives a terminal. It has the ground and the ink of the window, the accent for the cursor and the selection
+    /// of the theme. The sixteen are those that the rest of the window says the same with: red for what is wrong, green for what
+    /// passed, yellow for what waits, and the blue of links. Magenta and cyan are colors of its code, and the bright eight are a
+    /// step closer to the ink.
     #[must_use]
     pub fn from_theme(theme: &Theme) -> Self {
-        let ground = theme.panel().with_alpha(1.0);
+        let ground = theme.window().with_alpha(1.0);
         let ink = theme.ink().with_alpha(1.0);
         let dark = theme.is_dark();
-        let magenta = if dark {
-            Color::rgb8(198, 120, 221)
-        } else {
-            Color::rgb8(136, 57, 168)
-        };
-        let cyan = if dark {
-            Color::rgb8(86, 182, 194)
-        } else {
-            Color::rgb8(0, 128, 144)
-        };
+        let magenta = theme.ink_by(Ink::Code(horizon_syntax::SyntaxKind::Keyword)).with_alpha(1.0);
+        let cyan = theme.ink_by(Ink::Code(horizon_syntax::SyntaxKind::Type)).with_alpha(1.0);
         let black = if dark {
             towards(ground, ink, 0.1)
         } else {
@@ -1365,9 +1359,9 @@ impl TerminalPalette {
         };
         let base = [
             black,
-            theme.danger.with_alpha(1.0),
-            theme.success.with_alpha(1.0),
-            theme.warning().with_alpha(1.0),
+            theme.wrong().with_alpha(1.0),
+            theme.go().with_alpha(1.0),
+            theme.held().with_alpha(1.0),
             theme.link().with_alpha(1.0),
             magenta,
             cyan,
@@ -2080,14 +2074,11 @@ impl TerminalWidget {
 
     /* Geometry */
 
-    /// The space left of the cells: the padding, and the gutter once the shell has said its marks.
+    /// The space left of the cells: the padding, and room for the lines of the blocks. A pane that has a shell keeps it
+    /// from the start, since the cells would get another size when the first prompt comes.
     fn left_inset(&self) -> f32 {
-        self.padding
-            + if self.source.marks_seen() {
-                GUTTER
-            } else {
-                0.0
-            }
+        let has_lines = self.features.smart_blocks && (self.has_shell() || self.source.marks_seen());
+        self.padding + if has_lines { blocks::GUTTER } else { 0.0 }
     }
 
     fn origin(&self, bounds: Rect) -> Vec2 {
@@ -2393,6 +2384,9 @@ impl TerminalWidget {
                 if reporting_mouse && mode.mouse == MouseMode::Motion && bounds.contains(pos) {
                     self.report(3, cell, mods, true, true);
                 }
+                if self.point_at_blocks(bounds, Some(pos).filter(|pos| bounds.contains(*pos))) {
+                    ctx.redraw();
+                }
                 let hover = if mods.primary() && bounds.contains(pos) {
                     self.link_target_at(cell.0, self.abs_row(cell.1))
                         .map(|(span, _)| span)
@@ -2587,8 +2581,8 @@ impl Widget for TerminalWidget {
         let cell = self.cell_size();
         let width = self.preferred.0 as f32 * cell.x + self.left_inset() + self.padding;
         Vec2::new(
-            // The minimap takes its width from the cells when it is up, the pane asking for it on top of them
-            width + self.minimap_reserve_if_up(),
+            // The minimap takes its width from the cells, so the pane asks for it on top of them
+            width + self.minimap_reserve_if_on(),
             self.preferred.1 as f32 * cell.y + 2.0 * self.padding + self.ended_height(),
         )
     }
@@ -2605,6 +2599,21 @@ impl Widget for TerminalWidget {
     /// Tab is the shell's, for its completion, and Shift+Tab goes to it as the back tab.
     fn wants_tab(&self) -> bool {
         true
+    }
+
+    /// The screen is its value, so that what a program writes can be read out.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let screen = self.emulator().map(|emulator| emulator.terminal().text()).unwrap_or_default();
+        let name = Some(self.title().trim()).filter(|title| !title.is_empty()).unwrap_or("Terminal");
+        let node = AccessNode::new(Role::Terminal, name, bounds).with_value(screen.trim_end());
+        Some(match self.ended_with() {
+            Some(code) => node.describing(format!("ended with {code}")),
+            None => node,
+        })
+    }
+
+    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
+        self.is_on_blocks(bounds, point).then_some(Cursor::Pointer)
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -3244,6 +3253,7 @@ impl TerminalWidget {
         let reverse = modes.reverse_video;
         let cell = self.cell_size();
         canvas.fill_rect(bounds, self.pane_background(palette, reverse));
+        self.paint_lit_block(canvas, theme, bounds);
 
         let origin = self.origin(bounds);
         let offset = self.offset();
@@ -3282,6 +3292,7 @@ impl TerminalWidget {
         }
 
         self.paint_graphics(canvas, bounds, origin, cell, offset, scale, true);
+        self.paint_block_lines(canvas, theme, bounds);
         self.paint_marks(canvas, bounds, palette);
 
         // The cursor, gliding to its cell: a block that blinks when the pane has the focus and an
@@ -3360,8 +3371,8 @@ impl TerminalWidget {
             parts::scroll(canvas, theme, thumb, state);
         }
 
-        self.paint_features(canvas, bounds, palette, reverse, scale);
-        self.paint_popups(canvas, bounds, palette, scale);
+        self.paint_features(canvas, bounds, palette, theme, reverse, scale);
+        self.paint_popups(canvas, bounds, theme, palette, scale);
     }
 }
 
@@ -3640,7 +3651,8 @@ mod tests {
         );
         let dark = TerminalPalette::from_theme(&Theme::dark());
         let light = TerminalPalette::from_theme(&Theme::light());
-        assert_eq!(dark.background, Theme::dark().surface.with_alpha(1.0));
+        // The ground is that of the window, where the text of a file stands too.
+        assert_eq!(dark.background, Theme::dark().window().with_alpha(1.0));
         assert_ne!(dark.ansi[1], light.ansi[1]);
         assert_eq!(dark.ansi[15], Theme::dark().text.with_alpha(1.0));
     }

@@ -43,11 +43,15 @@ fn context(bounds: Rect) -> EventCtx {
     EventCtx::new(bounds, bounds, true, false, false, true, Font::mono())
 }
 
+/// The room left of the text for the lines of the blocks. It was 6 while a block had a thin mark there, and now its line
+/// stands free between the edge and the text.
+const GUTTER: f32 = 22.0;
+
 fn sized_bounds(widget: &TerminalWidget, columns: usize, rows: usize) -> Rect {
     let cell = widget.cell_size();
     let pad = 4.0;
     let gutter = if widget.source().marks_seen() {
-        6.0
+        GUTTER
     } else {
         0.0
     };
@@ -63,7 +67,7 @@ fn cell_center(widget: &TerminalWidget, bounds: Rect, display_row: usize, column
     let cell = widget.cell_size();
     let pad = 4.0;
     let gutter = if widget.source().marks_seen() {
-        6.0
+        GUTTER
     } else {
         0.0
     };

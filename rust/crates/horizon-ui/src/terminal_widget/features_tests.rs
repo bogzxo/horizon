@@ -17,6 +17,13 @@ fn press(at: Vec2) -> Event {
     }
 }
 
+fn moved(at: Vec2) -> Event {
+    Event {
+        event: InputEvent::Pointer(Pointer::mouse(Phase::Move, at, MouseButton::Left)),
+        ..press(at)
+    }
+}
+
 /// A pane with one finished command that failed, then the next prompt and enough later rows for the command to be in
 /// the history, its rows (`first` and `second`) the only ones that belong to it.
 fn pane() -> (TerminalWidget, EventCtx) {
@@ -68,7 +75,7 @@ fn what_runs_or_asks_an_agent_goes_to_the_host_and_is_never_typed() {
 }
 
 #[test]
-fn the_fold_action_folds_and_a_press_on_the_header_runs_its_button() {
+fn the_fold_action_folds_and_the_command_on_top_leads_back_to_its_line() {
     let (mut widget, mut ctx) = pane();
     let block = widget.blocks()[0];
     widget.block_action(&mut ctx, &block, BlockActionKind::ToggleCollapse);
@@ -76,30 +83,108 @@ fn the_fold_action_folds_and_a_press_on_the_header_runs_its_button() {
     widget.block_action(&mut ctx, &block, BlockActionKind::ToggleCollapse);
     assert!(!widget.block_collapsed(&block));
 
-    // Up in the output of the block, its header is on the view and a press on one of its buttons does that button
+    // Up in the output of the block its command is on top of the view, and a press on it goes there.
     widget.scroll_to_bottom();
     let scrollback = widget.source().scrollback_len();
     widget.scroll_by((scrollback - 1) as isize);
     widget.tick(&mut ctx, 0.016);
-    // The header only shows when the prompt row is above the view; with the top at row 1 it is
-    let header = widget.sticky_header().expect("header");
+    let header = widget.sticky_header().expect("a command on top");
     assert_eq!(header.block.prompt_row, block.prompt_row);
-    let layout = widget.sticky_layout(ctx.bounds).expect("laid out");
-    let (rect, action) = layout.buttons.first().expect("a button").clone();
-    widget.event(&mut ctx, &press(rect.min() + rect.size() * 0.5));
+    let area = widget.with_blocks(ctx.bounds, |layout| layout.head.as_ref().map(|head| head.area)).expect("laid out");
+    widget.event(&mut ctx, &press(area.center()));
     assert!(ctx.consumed());
-    match action.kind {
-        BlockActionKind::CopyCommand => {
-            assert_eq!(ctx.take_clipboard().as_deref(), Some("make all"))
+    assert!(widget.sticky_header().is_none());
+    assert_eq!(widget.abs_row(0), block.prompt_row);
+}
+
+/// A pane of 80 columns and 20 rows with these commands: what each wrote and the code it ended with.
+fn pane_with(commands: &[(&str, &str, Option<i32>)]) -> (TerminalWidget, EventCtx) {
+    let mut widget = TerminalWidget::new(80, 20);
+    let clock = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
+    let seconds = clock.clone();
+    widget.set_time(move || seconds.get(), || "10:31".to_owned());
+    let bounds = Rect::new(0.0, 0.0, 900.0, 500.0);
+    let mut ctx = context_of(bounds);
+    widget.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    widget.tick(&mut ctx, 0.016);
+    for (command, wrote, exit) in commands {
+        widget.feed(format!("{command}\r\n\x1b]133;C\x07{wrote}").as_bytes());
+        widget.tick(&mut ctx, 0.016);
+        clock.set(clock.get() + if exit.is_some() { 1.9 } else { 14.5 * 60.0 });
+        if let Some(exit) = exit {
+            widget.feed(format!("\x1b]133;D;{exit}\x07\x1b]133;A\x07$ \x1b]133;B\x07").as_bytes());
         }
-        BlockActionKind::CopyOutput => {
-            assert_eq!(ctx.take_clipboard().as_deref(), Some("first\nsecond"))
-        }
-        BlockActionKind::ToggleCollapse => assert!(widget.block_collapsed(&block)),
-        BlockActionKind::Rerun | BlockActionKind::AskAgentToFix => {
-            assert_eq!(ctx.take_actions().len(), 1)
+        widget.tick(&mut ctx, 0.016);
+    }
+    (widget, ctx)
+}
+
+fn words_at_the_right(widget: &TerminalWidget, bounds: Rect) -> Vec<String> {
+    widget.with_blocks(bounds, |layout| layout.notes.iter().map(|note| note.says.clone()).collect())
+}
+
+/// The names of the buttons on the plate, and the row of the command that it is for.
+fn plate_of(widget: &TerminalWidget, bounds: Rect) -> Option<(usize, Vec<&'static str>)> {
+    widget.with_blocks(bounds, |layout| {
+        let plate = layout.plate.as_ref()?;
+        Some((plate.block.prompt_row, plate.buttons.iter().map(|(_, action)| action.label).collect()))
+    })
+}
+
+#[test]
+fn a_command_says_when_it_began_how_long_it_took_and_how_it_ended() {
+    let (mut widget, ctx) = pane_with(&[("true", "", Some(0)), ("cargo build", "error\r\n", Some(101)), ("sleep 100", "", None)]);
+    let bounds = ctx.bounds;
+    let states: Vec<_> = widget.blocks().iter().map(|block| widget.state_of(block)).collect();
+    assert_eq!(states, [CommandState::Passed, CommandState::Failed(101), CommandState::Runs]);
+    let said = words_at_the_right(&widget, bounds);
+    assert_eq!(said, ["10:31, 1.9 s", "10:31, 1.9 s, ended with 101", "runs 14 min"]);
+    // Less room leaves the time of day out first, then how long it took, and in the end nothing is said over the command.
+    let mut seen = Vec::new();
+    for width in (100..900).rev().step_by(20) {
+        let narrow = Rect::new(0.0, 0.0, width as f32, 500.0);
+        widget.tick(&mut context_of(narrow), 0.016);
+        let said = words_at_the_right(&widget, narrow).into_iter().find(|says| says.contains("ended")).unwrap_or_default();
+        if seen.last() != Some(&said) {
+            seen.push(said);
         }
     }
+    assert_eq!(seen, ["10:31, 1.9 s, ended with 101", "1.9 s, ended with 101", "ended with 101", ""]);
+}
+
+#[test]
+fn the_plate_is_on_what_failed_last_until_somebody_points_at_another_command() {
+    let (mut widget, mut ctx) = pane_with(&[("ls", "one\r\ntwo\r\n", Some(0)), ("make", "error\r\n", Some(2))]);
+    let bounds = ctx.bounds;
+    let blocks = widget.blocks();
+    let failed = ["Ask Agent", "Run Again", "Copy Output"].to_vec();
+    assert_eq!(plate_of(&widget, bounds), Some((blocks[1].prompt_row, failed.clone())));
+
+    let over = |widget: &TerminalWidget, row: usize| cell_point(widget, bounds, row, 1);
+    let at = over(&widget, blocks[0].prompt_row + 1);
+    widget.event(&mut ctx, &moved(at));
+    assert_eq!(plate_of(&widget, bounds), Some((blocks[0].prompt_row, vec!["Run Again", "Copy Output"])));
+
+    // On its way to the plate the pointer may leave the rows of the command, and a press there is the plate's.
+    let copy = widget.with_blocks(bounds, |layout| layout.plate.as_ref().map(|plate| plate.buttons[1].0.center())).expect("a plate");
+    widget.event(&mut ctx, &moved(copy));
+    widget.event(&mut ctx, &press(copy));
+    assert_eq!(ctx.take_clipboard().as_deref(), Some("one\ntwo"));
+    widget.set_offers_agent(false);
+    let at = over(&widget, blocks[1].prompt_row);
+    widget.event(&mut ctx, &moved(at));
+    assert_eq!(plate_of(&widget, bounds), Some((blocks[1].prompt_row, failed[1..].to_vec())));
+}
+
+#[test]
+fn the_plate_covers_no_text_that_nobody_points_at() {
+    let long = "x".repeat(79);
+    let (widget, ctx) = pane_with(&[(&long[..70], &format!("{long}\r\n{long}\r\n"), Some(1))]);
+    assert_eq!(plate_of(&widget, ctx.bounds), None);
+    let (widget, ctx) = pane_with(&[("make", &format!("{long}\r\n{long}\r\n"), Some(1))]);
+    let area = widget.with_blocks(ctx.bounds, |layout| layout.plate.as_ref().map(|plate| plate.area)).expect("beside the command");
+    let row = widget.origin(ctx.bounds).y + widget.cell_size().y * 0.5;
+    assert!((area.center().y - row).abs() < area.height * 0.5, "{area:?} is on the command's row at {row}");
 }
 
 /* Folded blocks against the view: bounds, pointer, copy, eviction, resize, pictures */
@@ -519,15 +604,15 @@ fn folded_badge_uses_cell_columns_for_wide_prompt_and_copy_retains_hidden_rows()
     widget.tick(&mut ctx, 0.016);
 
     // Prompt row is "$ 日本語😀" -> 2 + 8 = 10 cell columns (only 6 chars!).
-    let badges = widget.build_badges(bounds);
-    assert!(!badges.is_empty());
-    assert_eq!(badges[0].block.prompt_row, 0);
+    let folded = widget.with_blocks(bounds, |layout| layout.folded.first().map(|folded| (folded.area, folded.block.prompt_row)));
+    let (area, row) = folded.expect("a folded block");
+    assert_eq!(row, 0);
     let cell = widget.cell_size();
     let min_x = widget.origin(bounds).x + 10.0 * cell.x;
     assert!(
-        badges[0].rect.x >= min_x,
+        area.x >= min_x,
         "badge at {} overlaps wide prompt ending at {}",
-        badges[0].rect.x,
+        area.x,
         min_x
     );
 

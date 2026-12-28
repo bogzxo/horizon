@@ -49,6 +49,8 @@ pub mod menus;
 pub mod motion;
 pub mod palette;
 pub mod panels;
+#[cfg(feature = "tool-controls")]
+pub mod terminal_tabs;
 pub mod terminal_widget;
 pub mod tree_widget;
 

@@ -18,13 +18,14 @@ use horizon_input::{Event, InputEvent, Modifiers, Phase};
 use horizon_terminal::split_tree::{NodeId, SplitDirection, SplitOrientation, SplitTree};
 
 use super::TerminalWidget;
+use crate::accessibility::{AccessNode, Role};
 use crate::widget::Cursor;
 use crate::{Action, EventCtx, Paint, Widget};
 
 /// The least a pane gets across a split, in logical pixels.
 pub const MIN_PANE: f32 = 48.0;
 /// The room between two panes, where the edge is dragged.
-pub const DIVIDER: f32 = 4.0;
+pub const DIVIDER: f32 = 1.0;
 /// How long a pane takes to slide open or shut.
 pub const SLIDE_SECONDS: f32 = 0.15;
 
@@ -36,7 +37,7 @@ pub const ACTION_PANES_CLOSED: &str = "terminal.panes_closed";
 pub const ACTION_PANES_SETTLED: &str = "terminal.panes_settled";
 
 /// How far a pointer may be from a divider and still have it.
-const GRAB: f32 = 2.0;
+const GRAB: f32 = 3.0;
 
 /// A split sliding open or a pane sliding shut.
 struct Slide {
@@ -628,6 +629,16 @@ impl Widget for TerminalSplits {
         true
     }
 
+    /// The panes that can be seen. The one with the keyboard is the chosen one.
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let panes = self.tree.leaves().into_iter().filter(|id| self.visible(*id));
+        let nodes = panes.filter_map(|id| {
+            let node = self.tree.content(id)?.access_node(self.shown_bounds(id, bounds))?;
+            Some(node.selected(self.active == Some(id)))
+        });
+        Some(AccessNode::new(Role::Group, "", bounds).with_children(nodes))
+    }
+
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
         if let Some(split) = self.dragging.or_else(|| self.divider_at(point)) {
             return Some(
@@ -694,6 +705,15 @@ impl Widget for TerminalSplits {
                             let focused = ctx.focused && self.active == Some(id);
                             if self.send(ctx, id, event, focused) {
                                 ctx.consume();
+                            }
+                        }
+                        // The other panes have no pointer any more.
+                        for id in self.tree.leaves() {
+                            if target != Some(id)
+                                && let Some(pane) = self.tree.content_mut(id)
+                                && pane.point_at_blocks(Rect::ZERO, None)
+                            {
+                                ctx.redraw();
                             }
                         }
                     }
@@ -783,14 +803,6 @@ impl Widget for TerminalSplits {
                 enabled: ctx.enabled,
             };
             pane.paint(&mut inner);
-            if shared && active {
-                let ink = if ctx.focused {
-                    ctx.theme.accent
-                } else {
-                    ctx.theme.line()
-                };
-                ctx.canvas.stroke_rect(bounds, 0.0, 1.0, ink);
-            }
         }
         if shared && self.gap > 0.0 {
             let mut stack: Vec<NodeId> = self.tree.root().into_iter().collect();

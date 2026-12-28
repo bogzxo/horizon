@@ -79,6 +79,9 @@ mod selector;
 mod sprites;
 #[path = "gallery2d/surface.rs"]
 mod surface;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/terminals.rs"]
+mod terminals;
 #[path = "gallery2d/town.rs"]
 mod town;
 #[cfg(feature = "tool-controls")]
@@ -505,6 +508,13 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         SceneKind::Touch => Box::new(workbench::Panel::new(false)),
         SceneKind::Skins => Box::new(workbench::Panel::new(true)),
         SceneKind::Shell => Box::new(workbench::Shell::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::Terminals => Box::new(terminals::Terminals::new()),
+        #[cfg(not(feature = "tool-controls"))]
+        SceneKind::Terminals => Box::new(unsupported::UnsupportedScene::new(
+            test.name,
+            "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
+        )),
         SceneKind::CheckSkins => Box::new(check_skins::scene()),
         SceneKind::CheckText => Box::new(check_text::scene()),
         SceneKind::CheckPhysics => Box::new(physics::Physics::new()),
@@ -1367,12 +1377,8 @@ fn print_list(tests: &[TestDef]) {
             .unsupported
             .map(|why| format!(" [not here: {why}]"))
             .unwrap_or_default();
-        println!(
-            "{} ({}, {}{aliases}){unsupported}",
-            test.id,
-            test.level.name(),
-            test.cs_ref
-        );
+        let file = if test.cs_ref.is_empty() { test.source } else { test.cs_ref };
+        println!("{} ({}, {file}{aliases}){unsupported}", test.id, test.level.name());
     }
 }
 
