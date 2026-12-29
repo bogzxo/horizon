@@ -2,9 +2,9 @@
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 
-use super::{CommandPalette, PaletteRow};
+use super::{CommandPalette, PaletteRow, side};
 use crate::lists::LineSign;
-use crate::look::{Icon, Ink, State, control, corner, height, icon, line, parts, space, text};
+use crate::look::{FAINT, Icon, Ink, State, control, corner, height, icon, line, parts, space, text};
 use crate::theme::{Elevation, Tone};
 use crate::{Paint, Theme, Widget};
 
@@ -23,6 +23,8 @@ pub(super) struct Places {
     pub head: Rect,
     pub field: Rect,
     pub list: Rect,
+    /// What stands beside the rows, without a width if there is nothing.
+    pub side: Rect,
     pub foot: Rect,
 }
 
@@ -43,12 +45,15 @@ impl CommandPalette {
         let field = Rect::new(x, head.y, (card.right() - EDGE - said - x).max(0.0), head.height);
         let foot = Rect::new(card.x, card.bottom() - FOOT, card.width, FOOT);
         let top = head.bottom() + space::NEAR;
-        let list = Rect::new(card.x, top, card.width, (foot.y - space::NEAR - top).max(0.0));
+        let wide = if self.side.is_some() { side::WIDE.min(card.width * 0.5) } else { 0.0 };
+        let side = Rect::new(card.right() - wide, head.bottom(), wide, (foot.y - head.bottom()).max(0.0));
+        let list = Rect::new(card.x, top, card.width - wide, (foot.y - space::NEAR - top).max(0.0));
         Places {
             card,
             head,
             field,
             list,
+            side,
             foot,
         }
     }
@@ -79,7 +84,7 @@ impl CommandPalette {
     /// Whether the words of a row don't fit.
     pub(super) fn is_cut(&self, row: &PaletteRow, wide: f32) -> bool {
         let font = Font::ui();
-        let mut needed = font.measure(&row.name, text::NAME).x;
+        let mut needed = font.measure(&row.name, text::NAME).x + behind_name(&font, row);
         if !row.says.is_empty() {
             needed += space::GAP + font.measure(&row.says, text::SIDE).x;
         }
@@ -120,14 +125,23 @@ impl CommandPalette {
             .and_then(|at| self.row_at(list, at));
         canvas.clipped(list, |canvas| {
             let first = self.tops.partition_point(|&top| top <= self.scroll).saturating_sub(1);
-            for (at, row) in self.rows.iter().enumerate().skip(first) {
-                let y = list.y + self.tops[at] - self.scroll;
-                if y >= list.bottom() {
-                    break;
-                }
-                let area = Rect::new(list.x, y, list.width, self.tops[at + 1] - self.tops[at]);
-                self.draw_row(canvas, font, theme, area, row, (self.chosen == Some(at), over == Some(at)));
+            let kept = self.kept_head();
+            if let Some((at, above, _)) = kept {
+                let area = Rect::new(list.x, list.y - above, list.width, self.line.line);
+                self.draw_row(canvas, font, theme, area, &self.rows[at], (false, false));
             }
+            let below = kept.map_or(list.y, |(_, _, seen)| list.y + seen);
+            let under_head = Rect::new(list.x, below, list.width, (list.bottom() - below).max(0.0));
+            canvas.clipped(under_head, |canvas| {
+                for (at, row) in self.rows.iter().enumerate().skip(first) {
+                    let y = list.y + self.tops[at] - self.scroll;
+                    if y >= list.bottom() {
+                        break;
+                    }
+                    let area = Rect::new(list.x, y, list.width, self.tops[at + 1] - self.tops[at]);
+                    self.draw_row(canvas, font, theme, area, row, (self.chosen == Some(at), over == Some(at)));
+                }
+            });
             if self.rows.is_empty() {
                 let area = Rect::new(list.x + EDGE, list.y, (list.width - EDGE * 2.0).max(0.0), self.line.part);
                 parts::word(canvas, font, area, &self.empty, text::NAME, theme.quiet());
@@ -137,6 +151,7 @@ impl CommandPalette {
                 parts::scroll(canvas, theme, thumb, state);
             }
         });
+        self.draw_side(canvas, font, theme, places.side, self.pointer.filter(|_| ctx.hovered));
         self.draw_foot(canvas, font, theme, places.foot);
     }
 
@@ -151,7 +166,9 @@ impl CommandPalette {
     ) {
         if row.is_head {
             let words = Rect::new(area.x + EDGE, area.y, (area.width - EDGE * 2.0).max(0.0), area.height);
-            parts::word(canvas, font, words, &row.name, text::SIDE, theme.quiet());
+            let end = parts::word(canvas, font, words, &row.name, text::SIDE, theme.quiet()) + space::INNER;
+            let behind = Rect::new(end, area.y, (words.right() - end).max(0.0), area.height);
+            parts::word(canvas, font, behind, &row.says, text::SMALL, theme.quiet().with_alpha(FAINT));
             return;
         }
         let is_lit = is_chosen && !self.takes_text;
@@ -163,8 +180,24 @@ impl CommandPalette {
         let place = Rect::new(area.x + x - IN_ROW - icon::USUAL, area.y, icon::USUAL, area.height);
         self.draw_sign(canvas, theme, place, row, is_lit);
         let room = Rect::new(area.x + x, area.y, room, area.height);
-        let end = parts::found(canvas, font, theme, room, &row.name, &row.marks, text::NAME, ink);
-        let behind = end + space::GAP;
+        let name = Rect::new(room.x, room.y, (room.width - behind_name(font, row)).max(0.0), room.height);
+        let mut end = parts::found(canvas, font, theme, name, &row.name, &row.marks, text::NAME, ink);
+        if !row.note.is_empty() {
+            let place = Rect::new(end + space::INNER, area.y, (room.right() - end - space::INNER).max(0.0), area.height);
+            end = parts::word(canvas, font, place, &row.note, text::SIDE, theme.quiet());
+        }
+        if !row.tag.is_empty() {
+            let wide = tag_width(font, &row.tag);
+            let frame = Rect::new(end + space::INNER, area.center().y - height::BADGE * 0.5, wide, height::BADGE);
+            let radius = theme.radius(corner::FIELD);
+            canvas.stroke_rect(frame, radius, line::THIN, theme.chosen_ink().with_alpha(FAINT));
+            parts::word_in_middle(canvas, font, frame, &row.tag, text::SMALL, theme.chosen_ink());
+            end = frame.right();
+        }
+        let mut behind = end + space::GAP;
+        if row.says_at_end {
+            behind = behind.max(room.right() - font.measure(&row.says, text::SIDE).x.ceil());
+        }
         let behind = Rect::new(behind, area.y, (room.right() - behind).max(0.0), area.height);
         parts::found(
             canvas,
@@ -230,6 +263,22 @@ impl CommandPalette {
             x = end + space::EDGE;
         }
     }
+}
+
+fn tag_width(font: &Font, tag: &str) -> f32 {
+    font.measure(tag, text::SMALL).x + space::NEAR * 2.0
+}
+
+/// How much room the note and the tag behind the name of a row take.
+fn behind_name(font: &Font, row: &PaletteRow) -> f32 {
+    let mut wide = 0.0;
+    if !row.note.is_empty() {
+        wide += space::INNER + font.measure(&row.note, text::SIDE).x;
+    }
+    if !row.tag.is_empty() {
+        wide += space::INNER + tag_width(font, &row.tag);
+    }
+    wide
 }
 
 /// Keys that are pressed one after the other have a cap each.

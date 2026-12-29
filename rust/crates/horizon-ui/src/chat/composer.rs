@@ -30,7 +30,16 @@ pub const MOST_NAMES: usize = 8;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChatButton {
     pub name: String,
+    /// Quieter words before and after the name.
+    pub beside: [String; 2],
     pub tip: String,
+}
+
+impl ChatButton {
+    /// How a choice looks, which opens a list.
+    fn face(&self) -> parts::Face<'_> {
+        parts::Face::text(&self.name).with_beside(&self.beside[0], &self.beside[1]).that_opens()
+    }
 }
 
 /// Something whose name can be put into the text.
@@ -291,7 +300,7 @@ impl ChatComposer {
             right -= space::NEAR;
         }
         // The choices share the rest. The longest gives way first.
-        let choice = |choice: &ChatButton| parts::button_width(font, parts::Face::text(&choice.name).that_opens(), parts::Variant::Lit);
+        let choice = |choice: &ChatButton| parts::button_width(font, choice.face(), parts::Variant::Lit);
         let mut widths: Vec<f32> = self.has.choices.iter().map(choice).collect();
         let gaps = space::TIGHT * widths.len().saturating_sub(1) as f32;
         share(&mut widths, right - foot.x - gaps);
@@ -594,7 +603,7 @@ impl ChatComposer {
             Spot::Choice(at) => {
                 let is_open = self.open == Some(at);
                 let variant = if is_open { parts::Variant::Secondary } else { parts::Variant::Lit };
-                (parts::Face::text(&self.has.choices[at].name).that_opens(), variant)
+                (self.has.choices[at].face(), variant)
             }
             Spot::Send(at) => (parts::Face::text(&self.has.sends[at].name), Self::send_variant(at)),
             _ => (parts::Face::icon(Icon::CLOSE), parts::Variant::Ghost),
@@ -618,7 +627,8 @@ impl Widget for ChatComposer {
                 }
                 _ => continue,
             };
-            let node = AccessNode::new(role, &*said.name, place).describing(&*said.tip).disabled(self.is_off(spot));
+            let name = [&*said.beside[0], &*said.name, &*said.beside[1]].into_iter().filter(|said| !said.is_empty()).collect::<Vec<_>>().join(" ");
+            let node = AccessNode::new(role, name, place).describing(&*said.tip).disabled(self.is_off(spot));
             let is_open = matches!(spot, Spot::Choice(at) if self.open == Some(at));
             inside.push(node.expanded((role == Role::ComboBox).then_some(is_open)));
         }

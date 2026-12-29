@@ -433,7 +433,7 @@ impl ChatTranscript {
         let (entry, place) = sight.entry_at(point)?;
         let laid = self.laid.borrow();
         if let Some(Lines::Answer(said)) = laid.as_ref()?.lines(entry) {
-            let code = said.places(place).find(|(_, block, place)| block.is_code() && place.contains(point));
+            let code = said.places(place).find(|(_, block, place)| block.has_source() && place.contains(point));
             if let Some((block, ..)) = code {
                 return Some(ChatPart::Code { entry, block });
             }

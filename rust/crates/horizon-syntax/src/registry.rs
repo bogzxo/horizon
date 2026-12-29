@@ -496,9 +496,11 @@ impl LanguageRegistry {
     #[must_use]
     pub fn textmate_for_scope(&self, scope: &str) -> Option<TextMateHighlighter> {
         self.engine(scope).map(|engine| {
-            TextMateHighlighter::from_engine(engine).with_builtin_hidl(
-                scope == "source.hidl" && !self.custom_grammars.contains_key(scope),
-            )
+            TextMateHighlighter::from_engine(engine)
+                .with_builtin_hidl(
+                    scope == "source.hidl" && !self.custom_grammars.contains_key(scope),
+                )
+                .with_fenced_hidl(scope == "text.html.markdown")
         })
     }
 

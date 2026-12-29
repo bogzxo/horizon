@@ -598,9 +598,20 @@ impl LanguageServer {
             .with(|client, _| client.session_mut().take_said())
     }
 
+    /// Takes the next notification of the server's own that [`ClientOptions::listens_to`] names.
+    pub fn take_told(&self) -> Option<(String, Value)> {
+        self.shared
+            .with(|client, _| client.session_mut().take_told())
+    }
+
     /// What the server is at work on and how far it is.
     pub fn progress(&self) -> Option<Progress> {
         self.shared.client().session().progress().cloned()
+    }
+
+    /// Whether a server that says when it has read the projects, as jdtls does, has said so.
+    pub fn has_loaded(&self) -> bool {
+        self.shared.client().session().has_loaded()
     }
 
     /// Takes the next question the server asked.

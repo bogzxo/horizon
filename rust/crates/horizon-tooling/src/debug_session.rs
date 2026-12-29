@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,13 +39,16 @@ use crate::dap_session::{
     DebugState, ExceptionFilter, FileBreakpointStatus, LaunchOptions, RunInTerminalOutcome,
 };
 use crate::framing::{ContentLengthReader, ContentLengthWriter};
-use crate::joined_sessions::SERVES;
+use crate::joined_sessions::{Beside, SERVES};
 
 /// How many answers wait to be taken. Past it the oldest answer that nobody took is let go.
 pub const MAILBOX_LIMIT: usize = 4096;
 
 /// Stands in an argument of an adapter for the port it is to connect to.
 pub const PORT: &str = "{port}";
+
+/// Stands in the only argument of an adapter that listens already, in front of its port. Nothing is started for it then.
+pub const LISTENS: &str = "{listens}";
 
 /// How long an adapter may take to connect.
 const CONNECTS_WITHIN: Duration = Duration::from_secs(20);
@@ -56,6 +59,115 @@ type Woken = Box<dyn Fn() + Send + Sync>;
 struct Awaited {
     connected: Arc<(Mutex<Option<Result<TcpStream, String>>>, Condvar)>,
     stream: Option<TcpStream>,
+}
+
+/// The port of an adapter that listens already.
+fn listens_on(arguments: &[String]) -> Option<u16> {
+    arguments.first()?.strip_prefix(LISTENS)?.parse().ok()
+}
+
+/// What is written to an adapter that listens. The connection ends with it, since no process does.
+struct Leaves(TcpStream);
+
+impl Write for Leaves {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for Leaves {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+/// The two directions to an adapter that talks over its pipes or a connection, and its process if this program started it.
+pub(crate) struct Streams {
+    pub(crate) input: Box<dyn Read + Send>,
+    pub(crate) output: Box<dyn Write + Send>,
+    pub(crate) child: Option<Child>,
+    /// What the program writes past the adapter, by its category, and what is told when a pipe is closed.
+    pub(crate) pipes: Vec<(&'static str, Box<dyn Read + Send>, Option<Arc<AtomicBool>>)>,
+}
+
+impl Streams {
+    pub(crate) fn start(mut process: Command, arguments: &[String]) -> io::Result<Self> {
+        if let Some(port) = listens_on(arguments) {
+            let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+            stream.set_nodelay(true)?;
+            let input = Box::new(stream.try_clone()?);
+            return Ok(Self { input, output: Box::new(Leaves(stream)), child: None, pipes: Vec::new() });
+        }
+        if arguments.iter().any(|argument| argument.contains(PORT)) {
+            return Self::connecting(process, arguments);
+        }
+        process
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = process.spawn()?;
+        let input = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
+        let output = child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?;
+        // What it says on stderr is nobody's, but it is read so the pipe never fills and stops it
+        if let Some(mut errors) = child.stderr.take() {
+            let _ = thread::Builder::new()
+                .name("debug-adapter-stderr".into())
+                .spawn(move || {
+                    let mut sink = [0u8; 2048];
+                    while matches!(errors.read(&mut sink), Ok(read) if read > 0) {}
+                });
+        }
+        Ok(Self { input: Box::new(input), output: Box::new(output), child: Some(child), pipes: Vec::new() })
+    }
+
+    fn connecting(mut process: Command, arguments: &[String]) -> io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port().to_string();
+        process
+            .args(arguments.iter().map(|argument| argument.replace(PORT, &port)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = process.spawn()?;
+        // An adapter takes about a second until it connects, which the threads of the session wait for.
+        let ended = Arc::new(AtomicBool::new(false));
+        let input = Awaited::on(listener, Arc::clone(&ended))?;
+        let output = input.other();
+        let mut pipes: Vec<(&'static str, Box<dyn Read + Send>, Option<Arc<AtomicBool>>)> = Vec::new();
+        if let Some(pipe) = child.stdout.take() {
+            pipes.push(("stdout", Box::new(pipe), Some(ended)));
+        }
+        if let Some(pipe) = child.stderr.take() {
+            pipes.push(("stderr", Box::new(pipe), None));
+        }
+        Ok(Self { input: Box::new(input), output: Box::new(output), child: Some(child), pipes })
+    }
+}
+
+/// Hands on what a program writes into `pipe`, and says in `ended` when it closed it.
+pub(crate) fn hand_on(
+    category: &'static str,
+    mut pipe: Box<dyn Read + Send>,
+    ended: Option<Arc<AtomicBool>>,
+    mut to: impl FnMut(String) + Send + 'static,
+) {
+    let _ = thread::Builder::new().name(format!("debuggee-{category}")).spawn(move || {
+        let (mut bytes, mut held) = ([0u8; 4096], Vec::new());
+        while let Ok(read) = pipe.read(&mut bytes)
+            && read > 0
+        {
+            held.extend_from_slice(&bytes[..read]);
+            to(whole_letters(&mut held));
+        }
+        if let Some(ended) = ended {
+            ended.store(true, Ordering::SeqCst);
+        }
+    });
 }
 
 impl Awaited {
@@ -264,7 +376,7 @@ impl DebugSession {
     /// `terminate_debuggee_on_stop` is false for an externally started process that is left running
     /// when debugging ends. With [`PORT`] in an argument the adapter connects to that port of this machine and talks
     /// over it. What comes out of its pipes is what the program writes, which has them from the adapter. With [`SERVES`] the
-    /// adapter is a server.
+    /// adapter is a server. With [`LISTENS`] and a port as the only argument it listens there already, and `command` is only its name.
     pub fn start(
         command: &str,
         arguments: &[String],
@@ -276,88 +388,38 @@ impl DebugSession {
             process.current_dir(folder);
         }
         if arguments.iter().any(|argument| argument.contains(SERVES)) {
-            return Self::start_server(process, arguments, terminate_debuggee_on_stop);
+            return Self::start_joined(process, arguments, terminate_debuggee_on_stop, Vec::new());
         }
-        if arguments.iter().any(|argument| argument.contains(PORT)) {
-            return Self::start_connecting(process, arguments, terminate_debuggee_on_stop);
-        }
-        process
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = process.spawn()?;
-        let input = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("no stdout"))?;
-        let output = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("no stdin"))?;
-        // What it says on stderr is nobody's, but it is read so the pipe never fills and stops it
-        if let Some(mut errors) = child.stderr.take() {
-            let _ = thread::Builder::new()
-                .name("debug-adapter-stderr".into())
-                .spawn(move || {
-                    let mut sink = [0u8; 2048];
-                    while matches!(errors.read(&mut sink), Ok(read) if read > 0) {}
-                });
-        }
-        Ok(Self::over(
-            input,
-            output,
-            Some(child),
-            terminate_debuggee_on_stop,
-        ))
-    }
-
-    fn start_connecting(mut process: Command, arguments: &[String], terminate: bool) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let port = listener.local_addr()?.port().to_string();
-        process
-            .args(arguments.iter().map(|argument| argument.replace(PORT, &port)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = process.spawn()?;
-        let pipes = (child.stdout.take(), child.stderr.take());
-        // An adapter takes about a second until it connects, which the threads of the session wait for.
-        let ended = Arc::new(AtomicBool::new(false));
-        let input = Awaited::on(listener, Arc::clone(&ended))?;
-        let output = input.other();
-        let session = Self::over(input, output, Some(child), terminate);
-        if let Some(pipe) = pipes.0 {
-            session.hand_on("stdout", pipe, Some(ended));
-        }
-        if let Some(pipe) = pipes.1 {
-            session.hand_on("stderr", pipe, None);
+        let Streams { input, output, child, pipes } = Streams::start(process, arguments)?;
+        let session = Self::over(input, output, child, terminate_debuggee_on_stop);
+        for (category, pipe, ended) in pipes {
+            let shared = Arc::clone(&session.shared);
+            hand_on(category, pipe, ended, move |text| {
+                shared.with(|client, _| client.program_wrote(category, &text));
+                shared.wake();
+            });
         }
         Ok(session)
     }
 
-    /// Hands on what a program writes into `pipe` as output of the session, and says in `ended` when it closed it.
-    fn hand_on(
-        &self,
-        category: &'static str,
-        mut pipe: impl Read + Send + 'static,
-        ended: Option<Arc<AtomicBool>>,
-    ) {
-        let shared = Arc::clone(&self.shared);
-        let _ = thread::Builder::new().name(format!("debuggee-{category}")).spawn(move || {
-            let (mut bytes, mut held) = ([0u8; 4096], Vec::new());
-            while let Ok(read) = pipe.read(&mut bytes)
-                && read > 0
-            {
-                held.extend_from_slice(&bytes[..read]);
-                let text = whole_letters(&mut held);
-                shared.with(|client, _| client.program_wrote(category, &text));
-                shared.wake();
-            }
-            if let Some(ended) = ended {
-                ended.store(true, Ordering::SeqCst);
-            }
-        });
+    /// Starts an adapter as [`start`](Self::start) does, and with its program those of other adapters in the same session, such
+    /// as the page and the server that it asks. Threads have the name of their program in front, and all of them end with the
+    /// first one.
+    pub fn start_together(
+        command: &str,
+        arguments: &[String],
+        folder: Option<&Path>,
+        terminate_debuggee_on_stop: bool,
+        others: Vec<Beside>,
+    ) -> io::Result<Self> {
+        if others.is_empty() {
+            return Self::start(command, arguments, folder, terminate_debuggee_on_stop);
+        }
+        let mut process = crate::process::hidden(command);
+        if let Some(folder) = folder {
+            process.current_dir(folder);
+        }
+        Self::start_joined(process, arguments, terminate_debuggee_on_stop, others)
     }
 
     /// A session over streams an adapter is on the other end of, or one a test provides.
@@ -636,6 +698,11 @@ impl DebugSession {
         arguments: serde_json::Value,
     ) -> PendingDebugRequest {
         self.ask(|client| client.extension_request(command, arguments))
+    }
+
+    /// Starts another program in the session, see [`DebugClient::launch_beside`].
+    pub fn launch_beside(&self, configuration: serde_json::Value) -> PendingDebugRequest {
+        self.ask(|client| client.launch_beside(configuration))
     }
 
     /// Ends debugging, terminating an owned program or detaching from an external one.
@@ -998,6 +1065,30 @@ mod tests {
         drop(session);
         let _ = std::fs::remove_dir_all(&folder);
         assert!(wrote);
+    }
+
+    #[test]
+    fn an_adapter_that_listens_is_only_connected_to() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let here = [format!("{LISTENS}{}", listener.local_addr().unwrap().port())];
+        let adapter = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = ContentLengthReader::new(stream.try_clone().unwrap());
+            let asked: serde_json::Value = serde_json::from_slice(&reader.read_message(true).unwrap().unwrap()).unwrap();
+            // The connection has to end with the session, as nothing here is killed.
+            let refusal = serde_json::json!({ "seq": 1, "type": "response", "request_seq": asked["seq"], "success": false, "command": "initialize", "message": "no Java" });
+            ContentLengthWriter::new(stream).write_message(&refusal).unwrap();
+            while let Ok(Some(_)) = reader.read_message(true) {}
+            asked["arguments"]["adapterID"].clone()
+        });
+        let session = DebugSession::start("java-debug", &here, None, true).unwrap();
+        let kind = crate::dap_session::JAVA.to_owned();
+        session.launch(LaunchOptions { kind, ..LaunchOptions::new("", ".") }, Vec::new());
+        assert!(!session.wait_started(Duration::from_secs(20)));
+        assert!(session.failed().is_some_and(|why| why.contains("no Java")), "{:?}", session.failed());
+        drop(session);
+        assert_eq!(adapter.join().unwrap(), "java");
+        assert!(DebugSession::start("java-debug", &here, None, true).is_err(), "nobody listens there any more");
     }
 
     #[test]

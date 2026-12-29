@@ -9,7 +9,7 @@
 //! - **Runtime**: [`runtime`] (the tree, focus, capture), [`widget`] (the widget contract), [`navigation`] (keyboard
 //!   and gamepad focus), [`compositor`] (modules and windows over a `Ui`), [`layout_script`] (`.hor` layout files).
 //! - **Controls**: [`controls`], [`choices`] and [`lists`] (lists, tables, tabs, dropdowns), [`chat`], [`menus`], [`dialogs`],
-//!   [`pickers`], [`forms`], [`settings`], [`display`], [`log_view`], [`time_graph`], [`motion`], [`notices`] and [`code_preview`].
+//!   [`pickers`], [`forms`], [`settings`], [`display`], [`formulas`], [`log_view`], [`time_graph`], [`motion`], [`notices`] and [`code_preview`].
 //! - **Containers**: [`panels`] (panels, windows, tab panels, scrolling), [`containers`], [`dock_widget`].
 //! - **Editors**: [`editor`] and its services ([`editor_services`], [`snippets`], [`multibuffer`], [`rich_text`]),
 //!   [`tree`] and [`tree_widget`], [`terminal_widget`], [`file_browser`], [`keyboard`] (the on-screen keyboard).
@@ -72,6 +72,7 @@ pub mod editor_services;
 pub mod file_browser;
 mod empty_state;
 pub mod forms;
+pub mod formulas;
 pub mod fuzzy;
 pub mod image_view;
 pub mod keyboard;
@@ -132,6 +133,8 @@ pub use motion::{
 };
 pub use navigation::{FocusNavigator, NavAction, NavDirection};
 pub use empty_state::EmptyState;
+#[cfg(feature = "formulas")]
+pub use formulas::{Formula, FormulaView};
 pub use steps_card::{Step, StepsCard};
 pub use rich_text::{MarkdownBlock, MarkdownDoc, MarkdownView};
 pub use runtime::{Keys, RESIZE_ENDED, RESIZED, Ui, WidgetId};

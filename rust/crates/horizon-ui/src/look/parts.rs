@@ -398,6 +398,8 @@ pub struct Face<'a> {
     /// A color in the place of an icon.
     pub swatch: Option<Color>,
     pub text: &'a str,
+    /// Quieter words before and after the text, which say more about it.
+    pub beside: [&'a str; 2],
     /// The keys that do the same.
     pub keys: &'a str,
     /// It opens a list.
@@ -425,6 +427,7 @@ impl<'a> Face<'a> {
             icon: None,
             swatch: None,
             text,
+            beside: [""; 2],
             keys: "",
             opens: false,
             joins: Joins::Nothing,
@@ -449,6 +452,12 @@ impl<'a> Face<'a> {
     #[must_use]
     pub const fn with_keys(mut self, keys: &'a str) -> Self {
         self.keys = keys;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_beside(mut self, before: &'a str, after: &'a str) -> Self {
+        self.beside = [before, after];
         self
     }
 
@@ -507,7 +516,9 @@ impl<'a> Face<'a> {
                 0.0
             },
             if self.swatch.is_some() { control::SWATCH } else { 0.0 },
+            font.measure(self.beside[0], self.px).x,
             font.measure(self.text, self.px).x,
+            font.measure(self.beside[1], self.px).x,
             self.keys_width(font),
             if self.opens {
                 self.sized(icon::ARROW)
@@ -584,8 +595,13 @@ impl<'a> Face<'a> {
         let arrow = self.sized(icon::ARROW);
         let behind = self.keys_width(font) + if self.opens { arrow + near } else { 0.0 };
         let words = Rect::new(x, row.y, (room.right() - x - behind).max(0.0), row.height);
-        x = word(canvas, font, words, self.text, self.px, ink)
-            + if self.text.is_empty() { 0.0 } else { near };
+        let quiet = ink.with_alpha(ink.a * FAINT);
+        for (said, ink) in [(self.beside[0], quiet), (self.text, ink), (self.beside[1], quiet)] {
+            if !said.is_empty() {
+                let rest = Rect::new(x, words.y, (words.right() - x).max(0.0), words.height);
+                x = word(canvas, font, rest, said, self.px, ink) + near;
+            }
+        }
         if !self.keys.is_empty() {
             let badge = self.sized(height::BADGE);
             let keys = Rect::new(
