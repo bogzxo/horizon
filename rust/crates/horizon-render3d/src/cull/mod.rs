@@ -68,7 +68,7 @@ pub const PASSES: &[PassDesc] = &[
     },
     PassDesc {
         entry: "cs_cluster_cull",
-        also: &[],
+        also: &["cs_crown_order"],
         kind: PassKind::IndirectCompute,
         max_storage: 8,
         shader: &[COMMON, CAMERA, crate::shaders::GUSTS, DETAIL, CULL],
@@ -244,6 +244,7 @@ pub struct Cull {
     /// In the order of [`PASSES`].
     stages: Vec<Stage>,
     known: Stage,
+    crown_order: Option<Stage>,
     grove_age: Stage,
     exposed: Stage,
     /// `cs_cluster_cull` for the faces of a cube.
@@ -354,6 +355,7 @@ impl Cull {
         let still: Vec<[u32; 4]> = (0..STILL_STEPS).map(|i| [i, 0, 0, 0]).collect();
         Self {
             stages,
+            crown_order: crate::trial::CROWN_ORDER.on().then(|| Stage::of(gpu, &PASSES[CLUSTERS], "cs_crown_order", &cull)),
             known: Stage::of(gpu, &PASSES[WINNERS], "cs_known", &winners),
             exposed: Stage::of(gpu, &PASSES[WINNERS], "cs_exposed", &winners),
             grove_age: Stage::of(gpu, &PASSES[WINNERS], "cs_grove_age", &winners),
@@ -601,6 +603,12 @@ impl Cull {
         compute.set_bind_group(1, &scene.clusters[0], &[]);
         compute.set_bind_group(2, &scene.clusters[1], &[]);
         compute.dispatch_workgroups_indirect(&frame_args, pass as u64 * ARGS_BYTES);
+        if pass == Occlusion::First && both_sides.is_none()
+            && let Some(stage) = &self.crown_order
+        {
+            compute.set_pipeline(&stage.pipeline);
+            compute.dispatch_workgroups_indirect(&frame_args, 0);
+        }
     }
 
     /// The first pass builds it for the second one, and the second one for the next frame.

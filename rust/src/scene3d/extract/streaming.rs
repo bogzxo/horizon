@@ -375,7 +375,26 @@ impl Resident {
         old
     }
 
+    fn fade_cost(&self, fade: &Fade) -> u64 {
+        fade.incoming.iter().filter_map(|(key, generation)| {
+            self.cells.get(key).filter(|cell| cell.generation == *generation).map(|cell| cell.triangles)
+        }).sum()
+    }
+
     fn advance(&mut self, renderer: &mut Extractor3D, deadline: Instant) {
+        let limit = (crate::render3d::trial::FADE_TRIANGLES.get() * 1_000_000.0) as u64;
+        self.advance_with_limit(renderer, deadline, limit);
+    }
+
+    fn advance_with_limit(&mut self, renderer: &mut Extractor3D, deadline: Instant, limit: u64) {
+        // Never pause a transition part way through. Count even the ones
+        // near retirement in case the time budget runs out before their turn.
+        let mut active = if limit == 0 {
+            0
+        } else {
+            self.fading.iter().filter(|fade| fade.age > 0).map(|fade| self.fade_cost(fade)).sum::<u64>()
+        };
+        let mut waiting = false;
         for _ in 0..self.fading.len() {
             if Instant::now() >= deadline {
                 break;
@@ -384,6 +403,17 @@ impl Resident {
                 break;
             };
 
+            if limit != 0 && fade.age == 0 {
+                let cost = self.fade_cost(&fade);
+                // One oversized split can always run by itself. Keep its
+                // place ahead of cheaper arrivals while active fades drain.
+                if waiting || (active != 0 && active + cost > limit) {
+                    waiting = true;
+                    self.fading.push_back(fade);
+                    continue;
+                }
+                active += cost;
+            }
             fade.age += 1;
             if fade.age <= 0 {
                 self.fading.push_back(fade);
@@ -423,7 +453,8 @@ impl Resident {
 
     // Upload only one group at a time. Its predecessor survives until the last group is present.
     fn upload(&mut self, renderer: &mut Extractor3D, deadline: Instant) {
-        self.upload_until(renderer, crate::render3d::trial::CASTER_FADE.on(), || Instant::now() < deadline);
+        let stagger = crate::render3d::trial::CASTER_FADE.on() || crate::render3d::trial::FADE_TRIANGLES.get() > 0.0;
+        self.upload_until(renderer, stagger, || Instant::now() < deadline);
     }
 
     fn upload_until(&mut self, renderer: &mut Extractor3D, stagger: bool, mut within_budget: impl FnMut() -> bool) {
@@ -1029,6 +1060,40 @@ mod tests {
             assert_ne!(renderer.instances[first].flags & INSTANCE_VISIBLE, 0);
         }
         assert_eq!(offsets, [true; 6]);
+    }
+
+    #[test]
+    fn triangle_limit_holds_whole_exchanges_and_allows_one_oversized_cell() {
+        let config = Streaming3D { active: Default::default(), names: vec!["mesh".into()], source: Arc::new(Example) };
+        let mut r = Resident::new(&config);
+        let mut renderer = Extractor3D::default();
+        let template = renderer.another();
+        renderer.instances[template].flags = INSTANCE_VISIBLE;
+        r.templates.push(template);
+        let mut slots = vec![];
+        for x in 0..3 {
+            let key = Node { x, z: 0, level: 0 };
+            r.install(&mut renderer, key, Detail::Groups, Example.load(key, Detail::Groups));
+            let old = r.cells[&key].slot(0);
+            let incoming = prepare(Example.load(key, Detail::Trees), &[(renderer.instances[template], 100)]);
+            r.pending.push_back(Change { remove: vec![key], add: vec![(key, Detail::Trees, incoming)] });
+            r.upload_until(&mut renderer, true, || true);
+            // Force all three starts onto the same frame.
+            r.fading.back_mut().unwrap().age = 0;
+            slots.push((old, r.cells[&key].slot(0)));
+        }
+        let cost = r.fade_cost(&r.fading[0]);
+        assert!(cost > 0);
+        for frame in 1..=12 {
+            let cap = if frame <= 6 { 2 * cost } else { cost - 1 };
+            r.advance_with_limit(&mut renderer, Instant::now() + Duration::from_secs(1), cap);
+            for (i, &(old, new)) in slots.iter().enumerate() {
+                let start = if i == 2 { 7 } else { 1 };
+                assert_eq!(renderer.instances[old].flags & INSTANCE_VISIBLE != 0, frame < start + 5);
+                assert_eq!(renderer.instances[new].flags & INSTANCE_VISIBLE != 0, frame >= start);
+            }
+        }
+        assert!(r.fading.is_empty());
     }
 
     #[test]
