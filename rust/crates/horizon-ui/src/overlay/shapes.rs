@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
 
 use glam::{Affine3A, Vec2, Vec3};
-use horizon_core::Color;
+use horizon_core::{Color, Rect};
 use horizon_graphics::Draw2D;
 
 use super::{NEAR, Sight, away_from_line, is_inside, share_of_line};
@@ -284,6 +284,11 @@ impl Shapes {
         for shape in &self.list {
             shape.paint(canvas, sight, &mut points);
         }
+    }
+
+    /// The same with nothing beyond the edge of `area`, for a view that covers a part of the window.
+    pub fn paint_in<D: Draw2D>(&self, canvas: &mut D, area: Rect, sight: &impl Sight) {
+        canvas.clipped(area, |canvas| self.paint(canvas, sight));
     }
 
     /// Whom the shapes under a point of the window belong to. The one that a click means comes first, then those behind it.
