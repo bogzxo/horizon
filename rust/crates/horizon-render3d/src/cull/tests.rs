@@ -110,6 +110,34 @@ const RESIDENT: [&[u32]; 5] = [&[0], &[0, 1], &[0, 1, 2], &[0, 1, 3], &[0, 1, 2,
 
 #[test]
 #[ignore = "needs a GPU"]
+fn held_film_tick_still_requests_missing_geometry_each_frame() {
+    for device in no_features() {
+        let mut placed = instance(0, Vec3::NEG_Z, Quat::IDENTITY, Vec3::ONE);
+        placed.flags |= INSTANCE_NO_CONE;
+        let mut rig = Rig::new(device, vec![(three_levels(), &|page| page == 0)], vec![placed]);
+        rig.adjust = Some(|uniform| {
+            only_the_cut(uniform);
+            uniform.frame = 1;
+            uniform.lod_scale = 1e6;
+        });
+        rig.frame = 70;
+        for frame in [71, 72] {
+            let uniform = rig.draw(0, view(camera(Vec3::ZERO, 0.0, 0.0)));
+            assert_eq!(uniform.frame, 1);
+            let count = rig.counters()[C_REQUESTS as usize];
+            assert!(count > 0, "no request on renderer frame {frame}");
+            let requests: Vec<[u32; 2]> = rig.gpu.read(&rig.scene.requests, 0, count.into());
+            let start = uniform.page_capacity;
+            let stamps: Vec<u32> = rig.gpu.read(&rig.scene.page_table, start.into(), start.into());
+            for [page, _] in requests {
+                assert_eq!(stamps[(page & !REQUEST_AHEAD) as usize], frame);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn gpu_cut_equals_reference_cut() {
     // The camera jumps, and what it would need if it went on like that isn't asked for.
     crate::trial::set("look_ahead=0").unwrap();

@@ -140,6 +140,7 @@ pub fn frozen_now(frozen: &GpuView, now: &GpuView) -> GpuView {
         wind: now.wind,
         wind_before: now.wind_before,
         glow: now.glow,
+        weather: horizon_nanite::gpu::GpuWeather { page_stamp: now.weather.page_stamp, ..frozen.weather },
         ..*frozen
     }
 }
@@ -242,7 +243,7 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         wind: GpuWind::zeroed(),
         wind_before: GpuWind::zeroed(),
         glow: [1.0, 0.0, 0.0, 0.0],
-        weather: Default::default(),
+        weather: horizon_nanite::gpu::GpuWeather { page_stamp: inputs.frame, ..Default::default() },
         clouds: Default::default(),
     }
 }

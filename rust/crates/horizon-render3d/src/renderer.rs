@@ -557,6 +557,9 @@ impl Render3D {
                 uniform.flags |= VIEW_BRICK_RETRY;
             }
             uniform.weather = weather;
+            // A film tick can repeat while the renderer loads geometry. Shadows and
+            // cameras stamp the same table, even during a held or retried tick.
+            uniform.weather.page_stamp = self.frame;
             // The first row of plants uses the same projection in traversal, page requests, both cuts and fades.
             let focal = uniform.lod_scale * view.settings.threshold_px;
             let responsive = view.settings.vegetation.is_some() && crate::trial::NEAR_PRESSURE.on();

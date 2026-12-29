@@ -6,9 +6,9 @@ struct GpuClouds {                    // 48 bytes, see clouds.wgsl
     gone: vec2<f32>, cover: f32, heavy: f32, gain: f32, thin: f32, height: f32, per_metre: f32,
     from_wind: vec2<f32>, pad: vec2<f32>,
 }
-struct GpuWeather {                   // 64 bytes, all of it 0 without any
+struct GpuWeather {                   // 64 bytes, weather and streaming controls
     rain: f32, snow: f32, wetness: f32, puddles: f32,
-    snow_depth: f32, seconds: f32, leaf_error: f32, pad: f32,
+    snow_depth: f32, seconds: f32, leaf_error: f32, page_stamp: u32,
     cover_at: vec2<f32>, cover_scale: f32, cover_reach: f32,    // see cover.wgsl
     reserved: vec4<f32>,
 }

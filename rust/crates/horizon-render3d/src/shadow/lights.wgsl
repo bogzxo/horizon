@@ -67,6 +67,7 @@ fn look_through(aim: u32, instance: u32) {
     // Cameras put their stamps into the same table. With numbers that lag behind theirs, a page that a camera has asked for
     // before could not be asked for here, and pages that only shadows use would look as if nobody did.
     view.frame = shadows.stamp;
+    view.weather.page_stamp = shadows.stamp;
     view.page_capacity = shadows.page_capacity;
 }
 fn enter(item: GpuWorkItem) -> GpuWorkItem {
