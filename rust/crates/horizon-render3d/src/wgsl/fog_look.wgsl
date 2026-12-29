@@ -1,6 +1,7 @@
 // fog_look.wgsl: how much fog lies in front of a point, and the light it sends. For fog.wgsl, which lays it over the image,
 // and glass.wgsl, where each pane has its own fog in front of it. Goes after common.wgsl, types.wgsl and froxels.wgsl, into
 // shaders that have `view`, `environment`, `froxel`, the sampler `linear` and the volume `fog_map`.
+const FOG_REGIONS = 16u;
 const FOG_JOIN = 240.0;
 const FOG_SPLIT = 0.80;
 const FOG_CURVE = 5.0;                // how much thinner the first slices are than the last
@@ -46,6 +47,7 @@ fn fog_between(a: vec3<f32>, b: vec3<f32>) -> f32 {
 }
 /// The light of the fog in front of a camera-relative point, and the share of light that the fog takes away.
 fn fog_seen(p: vec3<f32>) -> vec4<f32> {
+    if textureDimensions(fog_map).z == 1u { return vec4<f32>(0.0); }
     var place = fog_place(froxel.view, froxel.tan_half, p);
     // A texel of the sum holds what lies in front of the far end of its slice.
     let slice = 1.0 / f32(textureDimensions(fog_map).z);
@@ -54,7 +56,15 @@ fn fog_seen(p: vec3<f32>) -> vec4<f32> {
     let held = textureSampleLevel(fog_map, linear, place, 0.0);
     // In the spatial field each slice already includes local attenuation.
     // Continue only the global height fog past the farthest slice.
-    if deep <= 1.0 { return held * clamp(deep / slice, 0.0, 1.0); }
+    if deep <= 1.0 {
+        if (environment.flags & FOG_REGIONS) == 0u {
+            // Interpolate incident light, then attenuate exactly to this surface.
+            let origin = select(vec3<f32>(0.0), fog_point(vec3<f32>(place.xy, 0.0)), (view.flags & VIEW_ORTHO) != 0u);
+            let lost = fog_between(origin, p);
+            return vec4<f32>(min(held.rgb * (lost / max(held.a, 1.0e-7)), vec3<f32>(FOG_BRIGHTEST)), lost);
+        }
+        return held * clamp(deep / slice, 0.0, 1.0);
+    }
     let stop = fog_point(vec3<f32>(place.xy, 1.0));
     let tail = (1.0 - held.a) * fog_between(stop, p);
     let front = textureSampleLevel(fog_map, linear, place - vec3<f32>(0.0, 0.0, 0.075), 0.0);

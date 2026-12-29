@@ -1173,7 +1173,7 @@ impl Uploads {
         if grew {
             scene.changed();
         }
-        let seen = world.shares.on(&world.environment);
+        let seen = crate::fog::seen_environment(world);
         if scene.environment_now.replace(seen) != Some(seen) {
             gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&seen));
         }
