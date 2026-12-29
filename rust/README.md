@@ -37,6 +37,12 @@ cargo run --release --features nanite --example show3d -- PROJECT OUTPUT_FOLDER
 
 - Default features: `gameplay`, `assets`, `tools`, `audio`, `editor`, `effects`, `gamepad`, `scripting`, and `network`.
 - The 3D renderer (`nanite`) is opt-in and disabled by default.
+- On Windows, a release build needs `dxcompiler.dll` to draw 3D. Set `HORIZON_DXC` to its folder, or copy the file next to the program (`target/release/examples` for an example):
+
+```powershell
+$env:HORIZON_DXC = "crates/horizon-graphics/vendor/dxc/x64"
+```
+
 - Package browser examples to `target/web/` (requires a WebGPU-capable browser) with `web/build.ps1` on Windows or `web/build.sh` on POSIX:
 
 ```sh

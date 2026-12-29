@@ -33,7 +33,7 @@ use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, Pointer, Scroll};
 
 use crate::accessibility::{AccessNode, Role};
-use crate::look::{Ink, State, parts};
+use crate::look::{State, parts};
 use crate::theme::{READABLE_CONTRAST, Theme, ensure_contrast, towards};
 use crate::{Action, Cursor, EventCtx, Paint, Widget};
 

@@ -59,7 +59,7 @@ impl Rest {
 pub fn leave_alone(ui: &mut Ui, viewport: Rect) -> Rest {
     let mut before = Canvas::new();
     let mut now = Canvas::new();
-    let mut a_frame = |ui: &mut Ui, canvas: &mut Canvas| {
+    let a_frame = |ui: &mut Ui, canvas: &mut Canvas| {
         canvas.clear();
         ui.update(&InputState::default(), viewport, FRAME);
         ui.draw(canvas, 1.);
