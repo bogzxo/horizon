@@ -558,7 +558,7 @@ fn sun_on(pixel: vec2<u32>, p: vec3<f32>) -> vec2<f32> {
         sun = vec2<f32>(sun_past_clouds(p, -environment.sun_direction), 1.0);
         if (environment.flags & SUN_SHADOWS) != 0u {
             var visible = 0.0;
-            if TRIAL_WATER_EDGES != 0u && open_water() && has_sun_shadow() && !sun_moves() && sun_down > 0.04 {
+            if TRIAL_WATER_EDGES != 0u && has_sun_shadow() && !sun_moves() && sun_down > 0.04 {
                 visible = water_sun(p, noise_at(pixel));
             } else if open_water() && has_sun_shadow() {
                 // The same two samples cover the body and its sun glint.
@@ -678,7 +678,7 @@ fn shore_light(p: vec3<f32>, way: vec3<f32>, found: Found, reflected: vec4<f32>,
 /// go over to their means over some cuts there, or the steps between the cuts would be seen.
 fn evened(r: Reach, to_eye: vec3<f32>, far: f32) -> Reach {
     var reach = r;
-    if !open_water() || reach.fall != 0.0 || reach.own <= 0.0 { return reach; }
+    if !(open_water() || TRIAL_RIVER_CURRENT != 0u) || reach.fall != 0.0 || reach.own <= 0.0 { return reach; }
     let pixel_m = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
     let footprint = pixel_m / max(abs(to_eye.y), 0.08);
     let amount = select(smoothstep(0.3, 4.0, footprint) * reach.own, smoothstep(0.04, 0.4, footprint), TRIAL_RIVER_CURRENT != 0u) * (1.0 - smoothstep(0.22, FALL.x, abs(reach.slope)));
@@ -756,34 +756,32 @@ fn cs_water_surface(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
     if !RIVERS || cut == NO_CUT {
         slope = slope_at(w, at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far)), wide, lake_ripples(p));
     } else {
-        if open_water() {
-            if TRIAL_RIVER_CURRENT != 0u && reach.fall == 0.0 {
-                let flow = current_at(w, reach, wide);
-                slope = carried_surface(w, reach, p, wide, flow);
-                air = flow.air;
-                // The smallest table is 1.2 m large, and from afar one would see its copies as a hatching.
-                if wide < 0.13 {
-                    let near = 1.0 - smoothstep(0.03, 0.13, wide);
-                    let own = stream_at(w, reach, wide);
-                    let more = near * min(flow.gain, 1.6);
-                    slope.by += (own.by - reach.along * reach.slope) * more;
-                    slope.spread += own.spread * more * more;
-                    slope.bend += own.bend * more;
-                }
-                var rapid = reach;
-                rapid.white = max(rapid.white * smoothstep(0.02, 0.30, flow.breaks), 0.85 * flow.breaks);
-                // Little foam lies in single flecks, which look like confetti on open water. Below that there is none.
-                rapid.white = 0.9 * smoothstep(0.22, 0.62, rapid.white);
-                streaks = white_at(w, rapid, p, wide);
-            } else {
-                slope = stream_at(w, reach, wide);
-                if reach.fall < 1.0 { streaks = white_at(w, reach, p, wide); }
+        if TRIAL_RIVER_CURRENT != 0u && reach.fall == 0.0 {
+            let flow = current_at(w, reach, wide);
+            slope = carried_surface(w, reach, p, wide, flow);
+            air = flow.air;
+            // The smallest table is 1.2 m large, and from afar one would see its copies as a hatching.
+            if wide < 0.13 {
+                let near = 1.0 - smoothstep(0.03, 0.13, wide);
+                let own = stream_at(w, reach, wide);
+                let more = near * min(flow.gain, 1.6);
+                slope.by += (own.by - reach.along * reach.slope) * more;
+                slope.spread += own.spread * more * more;
+                slope.bend += own.bend * more;
             }
-            slope.by += rings_at(w, into_water(w, p - w.place).xz, wide);
+            var rapid = reach;
+            rapid.white = max(rapid.white * smoothstep(0.02, 0.30, flow.breaks), 0.85 * flow.breaks);
+            // Little foam lies in single flecks, which look like confetti on open water. Below that there is none.
+            rapid.white = 0.9 * smoothstep(0.22, 0.62, rapid.white);
+            // What falls and rapids make is white without a band that breaks there. The rivers of a landscape are seen from so far
+            // that the pattern would show its copies.
+            if !open_water() { rapid.white = max(rapid.white, reach.white); }
+            streaks = white_at(w, rapid, p, wide);
         } else {
-            slope = leans_at(w, cut, p, wide);
+            slope = stream_at(w, reach, wide);
+            if reach.fall < 1.0 { streaks = white_at(w, reach, p, wide); }
         }
-        if !open_water() && reach.fall < 1.0 { streaks = white_at(w, reach, p, wide); }
+        slope.by += rings_at(w, into_water(w, p - w.place).xz, wide);
         if reach.fall > 0.0 {
             let sheet = sheet_at(w, reach, wide);
             streaks = mix(streaks, sheet.white, reach.fall);
@@ -839,7 +837,7 @@ fn way_of(n: vec3<f32>, to_eye: vec3<f32>, spread: f32, noise: vec2<f32>, wide: 
     // Keep the long ray close to the mean direction or one random facet
     // can put an isolated sky pixel in the middle of a reflected hill.
     var jitter = off;
-    if TRIAL_WATER_EDGES != 0u && open_water() {
+    if TRIAL_WATER_EDGES != 0u {
         // The lookups of sky and land and the width of the cone take the spread of the slopes, so a ray that jumps about would only add
         // grain where it now meets a tree and now the sky.
         let far_share = smoothstep(0.004, 0.04, wide);

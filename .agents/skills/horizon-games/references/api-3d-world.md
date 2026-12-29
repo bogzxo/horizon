@@ -49,8 +49,8 @@ A lake, pool or pond with waves created by the wind. The entity is at the center
 | `size` | vec3 | `(10, 2, 10)` | Width along x, depth, and length along z, in meters. |
 | `shape` | box, disc | `box` | Shape from above. `disc` fills the rectangle of `size` with an ellipse. |
 | `waves` | float | `1` | Height of the waves. 1 is natural for the wind and the size of the water, 0 is flat. |
-| `visibility` | float | `5` | Visibility in the water in meters. |
-| `color` | color | `(0.19, 0.44, 0.41, 1)` | Color of deep water. |
+| `visibility` | float | `1.25` | Visibility in the water in meters. |
+| `color` | color | `(0.063, 0.103, 0.089, 1)` | Color of deep water. |
 | `foam` | float | `1` | Amount of foam at the shore and around objects, from 0 to 1. |
 
 ## `Path3D`
@@ -79,8 +79,8 @@ A river or stream along the `Path3D` of the same entity, from its first to its l
 | `speed` | float | `1` | Speed at the center in m/s, where it is as wide as the `width` of its `Path3D`. It flows faster where it is narrower. |
 | `turbulence` | float | `1` | Turbulence of the water. 0 is smooth, 1 a normal stream, 3 white water. |
 | `rise` | float | `0` | Rise of the water level after minutes of maximum rain, in meters. |
-| `visibility` | float | `3` | Visibility in the water in meters. |
-| `color` | color | `(0.19, 0.44, 0.41, 1)` | Color of deep water. |
+| `visibility` | float | `1.25` | Visibility in the water in meters. |
+| `color` | color | `(0.063, 0.103, 0.089, 1)` | Color of deep water. |
 | `foam` | float | `1` | Amount of foam in fast water and around objects, from 0 to 1. |
 | `carves_terrain` | bool | `true` | Carves a river bed into every `Terrain3D` it flows through. The sculpted terrain itself isn't changed, so the bed moves with the river and disappears without it. |
 | `bank_width` | float | `2` | Width of the transition from the river bed to the terrain, in meters. |
