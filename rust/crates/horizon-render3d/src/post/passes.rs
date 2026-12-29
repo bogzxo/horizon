@@ -364,7 +364,7 @@ pub(super) struct LensInputs {
 }
 
 // By the shaders.
-const _: () = assert!(size_of::<PostInputs>() == 112 && size_of::<Look>() == 160);
+const _: () = assert!(size_of::<PostInputs>() == 128 && size_of::<Look>() == 160);
 const _: () = assert!(size_of::<Seen>() == 32 && size_of::<LensInputs>() == 48);
 
 /// `Counted` in exposure.wgsl.
