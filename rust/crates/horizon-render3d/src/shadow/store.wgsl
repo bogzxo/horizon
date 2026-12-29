@@ -162,7 +162,9 @@ fn paired_budget() -> bool {
     return TRIAL_SUN_PAIR_BUDGET != 0u && shadows.fixed_budget != 0u &&
         shadows.page_limit != 0u && shadows.work_limit > 524288u;
 }
-fn pair_budget() -> u32 { return max(1u, min(SMALL_PAIRS, sway_capacity()) * 4u / 5u); }
+// New pages inherit their level's mean cost. Leave room for a run
+// of pages crossing a denser stand before their own counts arrive.
+fn pair_budget() -> u32 { return max(1u, min(SMALL_PAIRS, sway_capacity()) * 13u / 20u); }
 fn page_budget() -> u32 { return min(atomicLoad(&state[S_BUDGET]), shadows.page_limit); }
 
 // Instances are looked at in groups of 64. A list in `orders` has the aim, and from bit 0 on the group.
