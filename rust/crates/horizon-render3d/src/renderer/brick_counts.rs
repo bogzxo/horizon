@@ -8,6 +8,7 @@ const MESHES: usize = 257;
 const STRIDE: usize = 8;
 // Two passes, eight slots (the last includes all higher slots), six screen bands.
 const HARDWARE_ROWS: usize = MESHES * 2 * 8 * 6;
+const CLUSTER_WORDS: u64 = 16;
 const SOURCE: &str = r#"
 @group(0) @binding(0) var final_ids: texture_2d<u32>;
 @group(0) @binding(1) var<storage, read_write> wins: array<atomic<u32>>;
@@ -43,10 +44,14 @@ fn hardware(index: u32) {
     let won = atomicLoad(&wins[at]) != 0u;
     var lo = view.viewport.xy;
     var hi = vec2<f32>(0.0);
+    var front = 1.0e30;
+    var back = -1.0e30;
     for (var i = 0u; i < vertex_count(item.cluster); i++) {
         let p = bent(item.cluster, data, i, item.instance, false);
         let clip = view.view_proj * vec4<f32>(to_world(model.world, p) - view.camera_pos, 1.0);
-        if clip.w <= 0.0 { lo = vec2<f32>(0.0); hi = view.viewport.xy; break; }
+        front = min(front, clip.w);
+        back = max(back, clip.w);
+        if clip.w <= 0.0 { lo = vec2<f32>(0.0); hi = view.viewport.xy; continue; }
         let pixel = clamp(0.5 * (clip.xy / clip.w + 1.0) * view.viewport.xy, vec2<f32>(0.0), view.viewport.xy);
         lo = min(lo, pixel);
         hi = max(hi, pixel);
@@ -80,11 +85,37 @@ fn hardware(index: u32) {
     }
     // A mixed cluster counts only once, in its first slot. The per-slot
     // membership above includes the cluster in every material it uses.
-    let row = base + min(7u, triangle(item.cluster, data, 0u).material_slot) * 8u;
+    let slot = min(7u, triangle(item.cluster, data, 0u).material_slot);
+    let row = base + slot * 8u;
     atomicAdd(&totals[row], 1u);
     if won { atomicAdd(&totals[row+1u], 1u); }
     if alpha { atomicAdd(&totals[row+6u], 1u); }
     if masked { atomicAdd(&totals[row+7u], 1u); }
+
+    // Optional raw draw records. Use the hardware list index so two uses of
+    // the same cluster in different trees never overwrite each other.
+    let dst = 257u * 40u + 20u * 8u + 257u * 2u * 6u * 64u + index * 16u;
+    if dst + 16u <= arrayLength(&totals) {
+        let h = headers[item.cluster];
+        let delta = to_world(model.world, h.cull_center) - view.camera_pos;
+        let z = (view.view_proj * vec4<f32>(delta, 1.0)).w;
+        atomicStore(&totals[dst], mesh);
+        atomicStore(&totals[dst+1u], item.instance);
+        atomicStore(&totals[dst+2u], item.cluster);
+        atomicStore(&totals[dst+3u], h.counts);
+        atomicStore(&totals[dst+4u], phase | (u32(won) << 1u) | (u32(alpha) << 2u) | (slot << 3u));
+        atomicStore(&totals[dst+5u], h.layout_bits);
+        atomicStore(&totals[dst+6u], h.page);
+        atomicStore(&totals[dst+7u], slots);
+        atomicStore(&totals[dst+8u], bitcast<u32>(side));
+        atomicStore(&totals[dst+9u], bitcast<u32>(model.max_scale));
+        atomicStore(&totals[dst+10u], bitcast<u32>(length(delta)));
+        atomicStore(&totals[dst+11u], bitcast<u32>(z));
+        atomicStore(&totals[dst+12u], bitcast<u32>(front));
+        atomicStore(&totals[dst+13u], bitcast<u32>(back));
+        atomicStore(&totals[dst+14u], bitcast<u32>(h.self_error));
+        atomicStore(&totals[dst+15u], bitcast<u32>(h.parent_error));
+    }
 }
 
 // Only visible cluster slots exist. Each brick has six primitive ids.
@@ -229,7 +260,9 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     }
     let limit = (MESHES * BINS * STRIDE * size_of::<u32>()) as u64;
     let summary = limit + size_of_val(&probes) as u64;
-    let bytes = summary + ((4 + HARDWARE_ROWS) * STRIDE * size_of::<u32>()) as u64;
+    let histograms = summary + ((4 + HARDWARE_ROWS) * STRIDE * size_of::<u32>()) as u64;
+    let records = std::env::var_os("HORIZON_CLUSTER_FILE");
+    let bytes = histograms + if records.is_some() { u64::from(VISIBLE_CAP) * CLUSTER_WORDS * 4 } else { 0 };
     let dump = std::env::var_os("HORIZON_BRICK_DEPTH_FILE");
     let depth_bytes = if dump.is_some() { u64::from(targets.size[0]) * u64::from(targets.size[1]) * 4 } else { 0 };
     let slots = u64::from(VISIBLE_CAP) * 4;
@@ -296,7 +329,14 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
                 eprintln!("Brick depth {frame} could not be saved, {error}");
             }
         }
-        for (i, row) in bytemuck::cast_slice::<_, u32>(&data[..bytes as usize]).chunks_exact(STRIDE).enumerate() {
+        if let Some(path) = records {
+            use std::io::Write;
+            let rows = &data[histograms as usize..bytes as usize];
+            if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(rows)) {
+                eprintln!("Hardware records {frame} could not be saved, {error}");
+            }
+        }
+        for (i, row) in bytemuck::cast_slice::<_, u32>(&data[..histograms as usize]).chunks_exact(STRIDE).enumerate() {
             if i >= MESHES * BINS + 20 {
                 let j = i - MESHES * BINS - 20;
                 if row[2] > 0 {
