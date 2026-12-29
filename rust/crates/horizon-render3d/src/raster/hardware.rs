@@ -71,13 +71,7 @@ impl Path {
     fn new(gpu: &Gpu, hardware: HardwareRaster) -> Self {
         let source = |passes: &[PassDesc]| passes[0].source();
         match hardware {
-            HardwareRaster::MeshShaders => {
-                let mut shader = source(mesh::PASSES);
-                if gpu.device.limits().max_mesh_output_vertices < 128 {
-                    shader = shader.replace("const TRIAL_LEAF_PAIRS = 1u;", "const TRIAL_LEAF_PAIRS = 0u;");
-                }
-                Self::with(gpu, mesh::PASSES, shader, primitive_state, mesh::pipeline)
-            }
+            HardwareRaster::MeshShaders => Self::with(gpu, mesh::PASSES, source(mesh::PASSES), primitive_state, mesh::pipeline),
             HardwareRaster::VertexPulling => {
                 Self::with(gpu, vertex::PASSES, source(vertex::PASSES), primitive_state, vertex::pipeline)
             }

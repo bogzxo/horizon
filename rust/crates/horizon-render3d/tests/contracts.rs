@@ -200,7 +200,7 @@ fn every_pass_fits_baseline_limits() {
         assert_eq!((most, pass.max_storage), (expected, expected), "{entry}");
     }
     let mesh = passes.iter().find(|p| p.entry == "ts_visibility").unwrap();
-    assert_eq!((mesh.storage_buffers(ShaderStages::TASK), mesh.storage_buffers(ShaderStages::MESH)), (4, 5));
+    assert_eq!((mesh.storage_buffers(ShaderStages::TASK), mesh.storage_buffers(ShaderStages::MESH)), (2, 5));
 }
 
 /// Checks each pass against its shader, as far as it is written: the module validates, and the layouts

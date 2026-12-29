@@ -732,17 +732,15 @@ fn grove_reason(instance: u32, cluster: u32, box: WorldBox, screen: ScreenBox) -
     if dot(closest, closest) <= 6400.0 { return 2u; }
     let key = brick_key(GpuVisibleCluster(instance, cluster), model);
     let age = raster_list[key.x + VISIBLE_CAP * 4u];
-    let extended = TRIAL_GROVE_COMPACT == 8u;
-    let losses = age & select(3u, 15u, extended);
-    let absent = select((age >> 2u) & 3u, (age >> 4u) & 7u, extended);
+    let losses = age & 3u;
+    let absent = (age >> 2u) & 3u;
     var winners = 0u;
     if compact {
         let record = raster_list[key.x];
         if (record & 0xffff0000u) == key.y { winners = record & 0xffffu; }
     }
     if winners == 0u {
-        var period_mask = select(1u, 3u, (view.flags & VIEW_GROVE_FOUR) != 0u);
-        if extended && losses >= 8u { period_mask = 7u; }
+        let period_mask = select(1u, 3u, (view.flags & VIEW_GROVE_FOUR) != 0u);
         if ((view.frame + key.x) & period_mask) == 0u { return 3u; }
         if (age & 0xffff0000u) != key.y || losses < 2u { return 4u; }
     }
@@ -774,8 +772,7 @@ fn grove_reason(instance: u32, cluster: u32, box: WorldBox, screen: ScreenBox) -
         return 7u;
     }
     if winners != 0u {
-        // Keep every winner. Rotate through the other bricks in four
-        // frames even when clusters with eight losses refresh less often.
+        // Keep every winner and rotate through the other bricks in four frames.
         grove_keep = spread_halves(winners | (0x1111u << ((view.frame + key.x) & 3u)));
         return 10u;
     }
