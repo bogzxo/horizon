@@ -1,7 +1,7 @@
 use glam::{Quat, Vec2, Vec3, Vec4};
 
 use super::*;
-use crate::assets2d::{EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
+use crate::assets2d::{DocumentV2, EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
 use crate::components2d::{Hurtbox2D, SpriteRenderer};
 use crate::nature::SurfaceType;
 use crate::physics3d::{Filter, Hit3D};
@@ -466,8 +466,13 @@ fn state(world: &World) -> Vec<(String, String)> {
     out
 }
 
+/// A document can have an area with `scenes/Harbor.scene.hor`, which has nothing in it.
 fn read(document: &str) -> SceneSpec {
-    SceneSpec::parse(document).unwrap()
+    let load = |_: &str, name: &str| match name {
+        "scenes/Harbor.scene.hor" => Ok((name.to_owned(), DocumentV2::parse("scene 3d")?)),
+        _ => Err(format!("no {name}")),
+    };
+    DocumentV2::parse(document).unwrap().scene("", load).unwrap()
 }
 
 fn load(document: &str) -> (World, SpawnReport) {
