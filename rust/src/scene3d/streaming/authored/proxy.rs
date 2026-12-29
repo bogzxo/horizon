@@ -131,6 +131,7 @@ impl Display {
 
 pub fn show_proxies(world: &mut World, proxies: &Proxies, keys: &[Key]) {
     let display = world.resources.get_or_default::<Display>();
+    let revision = display.revision;
     let wanted: HashSet<_> = keys.iter().copied().collect();
     let remove: Vec<_> = display
         .meshes
@@ -143,6 +144,9 @@ pub fn show_proxies(world: &mut World, proxies: &Proxies, keys: &[Key]) {
     }
     for key in wanted {
         display.set(key, proxies.0.get(&key).cloned().flatten());
+    }
+    if display.revision != revision {
+        world.note_given();
     }
 }
 

@@ -342,6 +342,18 @@ pub(crate) fn provide(world: &mut World, library: &crate::scene3d::Meshes3D) {
     }
 }
 
+/// The player can draw a loading screen before the simulation advances.
+/// Wait for a model provider before starting the worker in that interval.
+pub fn preparing(world: &World) -> bool {
+    world.resources.get::<Runtime>().is_some_and(|live| {
+        (live.requests_3d.is_some() || live.loader.is_some()) && live.seen.len() < live.source.entries.len()
+    })
+}
+
+pub(crate) fn remaining(world: &World) -> usize {
+    world.resources.get::<Runtime>().map_or(0, |live| live.source.entries.len().saturating_sub(live.seen.len()))
+}
+
 impl Runtime {
     fn eye(&self, world: &World) -> Vec2 {
         self.cameras
@@ -638,7 +650,11 @@ impl Runtime {
 
 pub fn update(world: &mut World, registry: &Registry, assets: Option<&SceneAssets>) {
     if let Some(mut live) = world.resources.remove::<Runtime>() {
+        let revision = world.resources.get::<Display>().map(|d| d.revision);
         live.tick(world, registry, assets);
+        if revision != world.resources.get::<Display>().map(|d| d.revision) {
+            world.note_given();
+        }
         world.resources.insert(live);
     }
 }

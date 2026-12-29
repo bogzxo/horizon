@@ -3054,8 +3054,20 @@ impl GameEngine {
         let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);
         let meshes = self.resources.get::<crate::scene3d::Meshes3D>();
         let shapes = asked.zip(meshes).map(|(asked, meshes)| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let remaining = {
+                use crate::scene3d::streaming::authored;
+                let remaining = authored::remaining(&layer.world);
+                if remaining > 0 {
+                    meshes.provide_collisions(&mut layer.world);
+                    authored::provide(&mut layer.world, meshes);
+                }
+                remaining
+            };
+            #[cfg(target_arch = "wasm32")]
+            let remaining = 0;
             // What isn't cut by then wouldn't break in the first ticks.
-            meshes.prepare_collisions(&layer.world, asked.is_none()) + meshes.provide_pieces(&mut layer.world)
+            remaining + meshes.prepare_collisions(&layer.world, asked.is_none()) + meshes.provide_pieces(&mut layer.world)
         });
         if let Some(start) = self.resources.get_mut::<crate::scene3d::StartWithRenderer3D>() {
             start.shapes = shapes;

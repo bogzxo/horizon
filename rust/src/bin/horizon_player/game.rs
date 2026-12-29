@@ -585,17 +585,16 @@ impl Scene2DApp for Player {
         false
     }
 
+    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+    fn render_world(&mut self, ctx: &mut Scene2DContext<'_>, _: &mut horizon::Frame) {
+        if horizon::scene3d::streaming::authored::preparing(ctx.world) {
+            self.update_cells(ctx);
+        }
+    }
+
     fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
-        {
-            #[cfg(feature = "scripting")]
-            let host = self.gameplay.as_ref().map(|host| host.borrow());
-            #[cfg(feature = "scripting")]
-            let registry = host.as_ref().map_or(&self.registry, |host| host.registry());
-            #[cfg(not(feature = "scripting"))]
-            let registry = &self.registry;
-            horizon::scene3d::streaming::authored::update(ctx.world, registry, Some(&self.assets));
-        }
+        self.update_cells(ctx);
         #[cfg(feature = "scripting")]
         if self.way.ending.is_some() {
             return self.go_on_ending(ctx);
@@ -839,6 +838,19 @@ impl Next {
             Coming::Reading(thread) => thread.join().unwrap_or_else(|_| Err("read error".into())),
         };
         (self.change, opened)
+    }
+}
+
+#[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+impl Player {
+    fn update_cells(&self, ctx: &mut Scene2DContext<'_>) {
+        #[cfg(feature = "scripting")]
+        let host = self.gameplay.as_ref().map(|host| host.borrow());
+        #[cfg(feature = "scripting")]
+        let registry = host.as_ref().map_or(&self.registry, |host| host.registry());
+        #[cfg(not(feature = "scripting"))]
+        let registry = &self.registry;
+        horizon::scene3d::streaming::authored::update(ctx.world, registry, Some(&self.assets));
     }
 }
 

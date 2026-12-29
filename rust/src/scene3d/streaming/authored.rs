@@ -25,9 +25,9 @@ pub use proxy::{
     show_proxies,
 };
 pub use runtime::{
-    CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, ready, stats, update,
+    CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, preparing, ready, stats, update,
 };
-pub(crate) use runtime::{Folders, Runtime, Sections, provide, section, waiting_for_ground};
+pub(crate) use runtime::{Folders, Runtime, Sections, provide, remaining, section, waiting_for_ground};
 
 #[derive(Clone, Debug)]
 pub enum Why {
