@@ -285,9 +285,16 @@ fn strands_take_the_place_of_the_cards() {
         let light: f32 = strands.iter().map(|pixel| shot.hdr[*pixel].y).sum::<f32>() / strands.len() as f32;
         let dark = strands.iter().filter(|pixel| shot.hdr[**pixel].y <= 0.0).count();
         assert!(light > 100.0 && dark * 10 < strands.len(), "{light}, {dark} dark ones");
-        // Hair at rest stands still.
-        let again = stage.shoot(&rig);
-        assert!(again.color == shot.color && again.depth == shot.depth && again.hdr == shot.hdr);
+        // The pixels that a thin strand leaves out go through eight steps with TAA, so hair at rest is the same again after eight frames.
+        let mut cycle: Vec<_> = (0..8).map(|_| stage.shoot(&rig)).collect();
+        let after = cycle.pop().unwrap();
+        assert!(after.color == shot.color && after.depth == shot.depth, "hair at rest is another one after eight frames");
+        assert!(cycle.iter().all(|other| other.depth != shot.depth), "a step of the eight is there twice");
+        // Nothing takes the mean of the steps without TAA, so there each frame is the same.
+        stage.world.views[0].settings.taa = false;
+        let [first, second] = [(); 2].map(|_| stage.shoot(&rig));
+        assert!(first.color == second.color && first.depth == second.depth && first.hdr == second.hdr, "hair at rest moves without TAA");
+        stage.world.views[0].settings.taa = true;
 
         // Without every fourth strand there are holes, and the calculation sees them.
         let mut thin = ball(6000, 8);
