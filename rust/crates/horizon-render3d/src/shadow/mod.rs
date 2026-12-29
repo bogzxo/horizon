@@ -234,6 +234,9 @@ fn plant_shadow_scale(texel: f64, crowns: u32) -> f32 {
         1.0
     } else if crowns == 1 && texel < 0.5 {
         0.5
+    } else if crowns == 5 && texel <= 0.0625 {
+        // One texel up to metre-wide pages, then two, four and eight.
+        (0.0078125 / texel).min(1.0) as f32
     } else if crowns == 4 && texel < 0.0625 {
         // A page less than eight metres across can put individual gaps
         // on the nearby forest floor. Keep the full cut for those pages.

@@ -19,14 +19,14 @@ fn parent_room(instance: u32, mesh: GpuMesh, index: u32, number: u32, center: ve
     if (mesh.flags & 32768u) != 0u && use_field(instance, mesh.flags) {
         // As in cull/camera.wgsl, the bounds precede the regular nodes.
         let span = bvh_nodes[mesh.bvh_base - 1u - index].children[number];
-        let reach = field_reach(mesh.flags, span.child, u32(span.max_parent_error));
+        let reach = projected_reach(looking_through, instances[instance], field_reach(mesh.flags, span.child, u32(span.max_parent_error)));
         return Room(span.center, span.half_extent + select(0.0, reach, wind_in_page(looking_through)));
     }
     return room_of(instance, center, extent, mesh.flags);
 }
 fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
     if use_field(instance, c.layout_bits) {
-        let reach = field_reach(c.layout_bits, c.group, c.counts >> 24u);
+        let reach = projected_reach(looking_through, instances[instance], field_reach(c.layout_bits, c.group, c.counts >> 24u));
         return Room(c.cull_center, c.half_extent + select(0.0, reach, wind_in_page(looking_through)));
     }
     return room_of(instance, c.cull_center, c.half_extent, c.layout_bits);

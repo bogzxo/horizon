@@ -154,6 +154,15 @@ fn out_of_range(view: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
     return dot(along, center - page_views[view].origin) - dot(abs(along), extent) > page_views[view].range * 1.0001;
 }
 /// Pages this camera may draw in this frame.
+// Charge lists in units of a sway pair. The masked and far lists
+// have a quarter as many places as the sway list.
+const TRIAL_SUN_PAIR_BUDGET = 0u;
+// A separate, explicit work limit retains its original units.
+fn paired_budget() -> bool {
+    return TRIAL_SUN_PAIR_BUDGET != 0u && shadows.fixed_budget != 0u &&
+        shadows.page_limit != 0u && shadows.work_limit > 524288u;
+}
+fn pair_budget() -> u32 { return max(1u, min(SMALL_PAIRS, sway_capacity()) * 4u / 5u); }
 fn page_budget() -> u32 { return min(atomicLoad(&state[S_BUDGET]), shadows.page_limit); }
 
 // Instances are looked at in groups of 64. A list in `orders` has the aim, and from bit 0 on the group.

@@ -13,6 +13,8 @@ fn coarse_sun_casters_keep_the_root_cut_and_near_detail() {
         let root = plant_shadow_scale(texel, 2);
         let near = plant_shadow_scale(texel, 3);
         let floor = plant_shadow_scale(texel, 4);
+        let tapered = plant_shadow_scale(texel, 5);
+        assert_eq!(tapered, match level { 0..=2 => 1.0, 3 => 0.5, 4 => 0.25, 5 => 0.125, _ => root });
         assert_eq!(floor, match level { 0..=4 => 1.0, 5 => 0.125, _ => root });
         assert_eq!(near, if level <= 5 { 0.25 } else { root });
         assert!(ROOT_ERROR * 0.01 * root / 65536.0 > 1.0);
@@ -2225,11 +2227,16 @@ fn caster_bounds_keep_the_depth_of_wind_pages() {
         };
         let (before, full) = draw(0.0);
         let (after, tight) = draw(1.0);
+        let (projected, pairs) = draw(2.0);
         SUN_SWAY_BOUNDS.set(SUN_SWAY_BOUNDS.usual);
         println!("{name}: {} pages with plant depth, {full} pairs to {tight}", after.len());
         assert_eq!(before.len(), after.len());
         assert!(same_but_for_rounding(&after, &before));
         assert!(tight <= full);
+        println!("{name}: {} projected pages with {pairs} pairs", projected.len());
+        assert_eq!(before.len(), projected.len());
+        assert!(same_but_for_rounding(&projected, &before));
+        assert!(pairs <= tight);
     });
 }
 
