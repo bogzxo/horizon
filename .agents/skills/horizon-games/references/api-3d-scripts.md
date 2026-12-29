@@ -17,7 +17,7 @@
 | `position` | vec3 | `(0, 0, 0)` | Position relative to its parent, in meters. Y points up, -Z is forward. |
 | `rotation` | vec3 | `(0, 0, 0)` | Pitch, yaw and roll in degrees, as numbers without a unit. |
 | `scale` | vec3 | `(1, 1, 1)` | Scale of the entity and its children. |
-| `loading` | auto, always, near | `auto` | When it is in memory in a scene larger than 1 km. `auto` loads static objects near the camera, and always keeps whatever moves, runs a script or is named by one. `always` keeps it everywhere. `near` loads it near the camera even if it moves. |
+| `loading` | auto, always, near | `auto` | When it is in memory in a scene larger than 1 km. `auto` loads static objects near the camera, and always keeps objects that move, run a script or are named by one. `always` keeps it everywhere. `near` loads it near the camera even if it moves. |
 | `layer` | layer | `default` | One of the `layers` from `project.hor`. Determines draw order and collisions. |
 | `tags` | tags | `[]` | `tags` from `project.hor`, used by scripts to identify entities. |
 | `enabled` | bool | `true` | Whether the entity and its children are active in the game. |

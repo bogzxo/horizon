@@ -137,7 +137,7 @@ fn read(of: Landscape3D, registry: &Registry, assets: &SceneAssets) -> Result<Pl
     }
     let prefab = assets.prefab_spec(of.biome.as_str()).map_err(|error| format!("Landscape3D: {error}"))?;
     let landscape = Landscape::read(of.biome.as_str(), &prefab, registry)
-        .map_err(|wrong| format!("Landscape3D: the biome `{}` has mistakes\n{}", of.biome.as_str(), wrong.join("\n")))?;
+        .map_err(|wrong| format!("Landscape3D: the biome `{}` has errors\n{}", of.biome.as_str(), wrong.join("\n")))?;
     let edits = (!of.edits.is_empty())
         .then(|| Edits::open(assets.assets().store(), of.edits.as_str()))
         .transpose()
