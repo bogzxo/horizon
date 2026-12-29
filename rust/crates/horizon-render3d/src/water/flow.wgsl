@@ -41,24 +41,28 @@ fn carried_field(r: Reach, lane: f32, phase: f32) -> vec2<f32> {
     let path = r.gone - 25.6 * age * r.speed;
     let seed = floor(phase) % 64.0;
     let origin = vec2<f32>(41.7, 13.1) * seed;
-    let broad = river_field(vec2<f32>(path / 42.0, lane * 4.3) + origin);
-    let fine = river_field(vec2<f32>(path / 19.0, lane * 13.7 + 0.55 * broad) + origin.yx + 0.31);
+    // Each lobe is about ten times longer than it is wide. Nothing
+    // thresholds these samples: they are weights, not foam contours.
+    let broad = river_field(vec2<f32>(path / 98.0, lane * 0.10) + origin);
+    let fine = river_field(vec2<f32>(path / 46.0, lane * 0.22 + 0.28 * broad) + origin.yx + 0.31);
     return vec2<f32>(broad, fine);
 }
 
-// Slopes along and across the bed, the fraction of short waves that
-// remains and a little broken water in the shear between streams.
+// Change the direction and variance of the ripples across a stream.
+// Current by itself never produces white water.
 fn current_at(w: Water, r: Reach, wide: f32) -> vec4<f32> {
     let half_width = max(abs(r.aside) + r.rest, 0.1);
     let side = r.aside / half_width;
-    // Sixteen turns of the short ripples. This clock runs in dry weather too.
     let phase = (w.drifts.y + w.drifts.x) / 16.0;
     let wake = clamp(2.8 * r.wake, -1.0, 1.0);
     let lee = max(0.0, side * wake);
-    let meander = river_field(vec2<f32>(r.gone / 53.0, side * 1.8));
-    let drift = r.gone * 0.31 + 1.8 * meander - phase * 12.566371;
-    let roll = sin(drift + 7.0 * side);
-    let lane = side + (1.0 - r.bank) * (0.15 * meander + 0.46 * lee * roll);
+    let meander = river_field(vec2<f32>(r.gone / 87.0, side * 1.8));
+    let drift = r.gone * 0.11 + meander - phase * 6.283185;
+    let roll = sin(drift + 3.0 * side);
+    // Angle and lateral scale vary smoothly through bends. Keep the
+    // address in metres on open water, compress it through a narrow cut.
+    let span = mix(7.0, 28.0, smoothstep(5.0, 38.0, half_width));
+    let lane = span * (side - 0.22 * wake * side * side) + 1.7 * meander + 1.9 * lee * roll;
     let weight = smoothstep(0.0, 1.0, abs(2.0 * fract(phase) - 1.0));
     let field = mix(carried_field(r, lane, phase), carried_field(r, lane, phase + 0.5), weight);
     let small = field.y * (1.0 - smoothstep(0.025, 0.10, wide / half_width));
@@ -66,10 +70,9 @@ fn current_at(w: Water, r: Reach, wide: f32) -> vec4<f32> {
     let moving = smoothstep(0.0, 0.45, abs(r.fast)) * smoothstep(0.0, 0.38, 1.0 - r.bank);
     let seen = r.own * (1.0 - smoothstep(0.18, FALL.x, abs(r.slope))) * (1.0 - smoothstep(0.08, 0.45, wide / half_width));
     let strength = moving * (0.48 + fast * 0.52);
-    let tilt = vec2<f32>(0.025 * small + 0.04 * lee * cos(drift), 0.092 * field.x + 0.046 * small + 0.06 * lee * roll);
-    let broken = smoothstep(0.50, 0.90, small + 0.28 * field.x) * (0.045 + 0.17 * lee);
-    let ripples = 0.26 + strength * (0.38 + 0.24 * field.x + 0.12 * small);
-    return vec4<f32>(tilt * strength * seen, mix(1.0, ripples, seen), broken * strength * seen);
+    let tilt = vec2<f32>(0.014 * small + 0.009 * field.x, 0.047 * field.x + 0.026 * small + 0.019 * lee * roll);
+    let ripples = 0.28 + strength * (0.31 + 0.23 * field.x + 0.13 * small);
+    return vec4<f32>(tilt * strength * seen, mix(1.0, ripples, seen), seen);
 }
 
 fn table_at(w: Water, place: vec2<f32>, metres: f32, wide: f32) -> vec4<f32> {
@@ -83,8 +86,17 @@ fn torn_by(w: Water) -> f32 { return min(w.turbulence, 1.4); }
 fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     var s: Slope;
     let place = vec2<f32>(r.gone, r.aside);
-    let back_1 = vec2<f32>(TURN_1.x, -TURN_1.y);
-    let back_2 = vec2<f32>(TURN_2.x, -TURN_2.y);
+    // Turn the two ripple layers separately about the channel axis.
+    // Their frequencies are deliberately incommensurate. Give stronger
+    // weight to one or the other in broad moving patches.
+    let gain = select(0.0, r.own * (1.0 - smoothstep(0.18, FALL.x, abs(r.slope))), TRIAL_RIVER_CURRENT != 0u);
+    // Keep each basis fixed along the river. Turning the entire length
+    // coordinate at a confluence would stretch the waves near the shore.
+    let turn_1 = select(TURN_1, normalize(vec2<f32>(0.89, 0.46)), TRIAL_RIVER_CURRENT != 0u);
+    let turn_2 = select(TURN_2, normalize(vec2<f32>(0.36, -0.93)), TRIAL_RIVER_CURRENT != 0u);
+    let back_1 = vec2<f32>(turn_1.x, -turn_1.y);
+    let back_2 = vec2<f32>(turn_2.x, -turn_2.y);
+    let scale = w.lengths.xy * select(vec2<f32>(1.0), vec2<f32>(0.77, 1.34), TRIAL_RIVER_CURRENT != 0u);
     // How steep ripples usually are. Still water has some from the air, and fast water many.
     let fast = abs(r.fast);
     let steep = ((0.025 + 0.05 * min(fast, 2.5)) * w.turbulence + 0.22 * r.white * torn_by(w)) / max(w.slope, 1.0e-4);
@@ -96,12 +108,14 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
         let share = 1.0 - abs(2.0 * at - 1.0);
         let jump = fract(select(w.drifts.z, w.drifts.y, i == 0u) * vec2<f32>(0.618034, 0.381966));
         let with_it = vec2<f32>(place.x - r.speed * (at - 0.5) * PERIOD, place.y);
-        let first = table_at(w, turned(with_it, TURN_1) + jump * w.lengths.x, w.lengths.x, wide);
-        let second = table_at(w, turned(with_it, TURN_2) + jump.yx * w.lengths.y, w.lengths.y, wide);
-        by += (turned(first.xy, back_1) + turned(second.xy, back_2) * 0.7) * share;
+        let first = table_at(w, turned(with_it, turn_1) + jump * scale.x, scale.x, wide);
+        let second = table_at(w, turned(with_it, turn_2) + jump.yx * scale.y, scale.y, wide);
+        var balance = 0.0;
+        if gain > 0.0 { balance = gain * river_field(with_it / vec2<f32>(23.0, 8.0) + jump) * 0.52; }
+        by += (turned(first.xy, back_1) * (1.0 + balance) + turned(second.xy, back_2) * (0.7 - balance)) * share;
         lost += (max(first.z - dot(first.xy, first.xy), 0.0) + max(second.z - dot(second.xy, second.xy), 0.0) * 0.5) * share;
         s.foam += (first.x + second.y) * share;
-        s.bend += (first.w * w.metres / w.lengths.x + 0.7 * second.w * w.metres / w.lengths.y) * share;
+        s.bend += (first.w * w.metres / scale.x + 0.7 * second.w * w.metres / scale.y) * share;
         evens += share * share;
     }
     // Two halves of different ripples are flatter than one of them.
@@ -112,9 +126,11 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     // What the ground does to the surface stands still.
     let stands = table_at(w, standing_place(r.gone, r.aside) * w.metres, w.metres, wide * w.metres / 2.0);
     let stiff = (0.045 * min(fast, 2.5) * w.turbulence + 0.2 * r.white * torn_by(w)) / max(w.slope, 1.0e-4);
-    by += stands.xy * stiff;
+    let resolved = 1.0 - gain * smoothstep(0.012, 0.070, wide);
+    by += stands.xy * (stiff * resolved);
     s.spread = lost * steep * steep + max(stands.z - dot(stands.xy, stands.xy), 0.0) * stiff * stiff;
-    s.bend += stands.w * stiff;
+    s.spread += dot(stands.xy, stands.xy) * stiff * stiff * (1.0 - resolved * resolved);
+    s.bend += stands.w * stiff * resolved;
     s.by = into_world(r, by);
     return s;
 }

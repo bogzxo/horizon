@@ -78,7 +78,14 @@ fn meadow_color(place: vec2<f32>, covers: f32, density: f32) -> vec3<f32> {
     let straw = 0.28 * (0.77 - density) + 0.47 * reach + 0.45 * broad + 0.55 * growth + 0.47 * band;
     let green = mix(vec3<f32>(0.57, 0.57, 0.46), vec3<f32>(0.83, 0.68, 0.52), smoothstep(-0.42, 0.04, straw));
     let stems = mix(green, vec3<f32>(1.17, 0.83, 0.64), smoothstep(0.04, 0.45, straw));
-    return stems * (1.0 + 0.24 * band + 0.13 * growth);
+    if TRIAL_MEADOW_STRAW == 0u {
+        return stems * (1.0 + 0.24 * band + 0.13 * growth);
+    }
+    // The dry grass reaches through the blades and the underlying
+    // field. Draw the same runs of straw on both sides of the handoff.
+    let dry = smoothstep(-0.18, 0.36, broad + 0.68 * reach);
+    let warmer = mix(vec3<f32>(1.27, 0.92, 1.29), vec3<f32>(1.61, 0.85, 1.20), dry);
+    return stems * warmer * (1.0 + 0.24 * band + 0.13 * growth);
 }
 
 // Fraction of the dense stand still resolved into blades. The same

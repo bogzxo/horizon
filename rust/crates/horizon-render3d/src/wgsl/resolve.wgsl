@@ -1,5 +1,7 @@
 // resolve.wgsl: from a pixel of the visibility buffer back to a surface, and the maps of a material (plan
 // sections 6.1 and 6.3). Reads geometry.wgsl and expects a `view: GpuView` in the module it is joined to.
+const TRIAL_MEADOW_STRAW = 0u;
+
 /// A number from 0 to 1 for each corner of a grid.
 fn corner(at: vec2<i32>) -> f32 {
     var h = (u32(at.x) * 0x8da6b343u) ^ (u32(at.y) * 0xd8163841u);
