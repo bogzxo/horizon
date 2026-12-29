@@ -90,21 +90,28 @@ impl Terrain {
                 let (_, gap) = roots.sample(centre);
                 let light = (gap * 0.72 + site.understory * 0.48).clamp(0.0, 1.0);
                 let patch = noise(centre, 17.0, biome.seed ^ 0x5293);
-                let chance = (site.trees * 3.0).min(1.0) * (0.24 + 0.17 * light) * (0.42 + patch);
+                // In deep shade roughly one site in two carries ferns,
+                // about one colony per seven metres in each direction.
+                let shade = (1.5 - 5.0 * light).clamp(0.0, 1.0);
+                let chance = (site.trees * 3.0).min(1.0) * (0.54 + 0.20 * light) * (0.42 + patch);
                 if random(4) >= chance {
                     continue;
                 }
                 let axis = Vec2::from_angle(random(5) * std::f32::consts::TAU);
-                let count = 5 + (random(6) * (3.0 + 3.0 * light)) as u32;
+                let count = 5 + (random(6) * (4.0 + light + shade).min(5.0)) as u32;
+                // A colony shares its species. Local variation lets several
+                // kinds occupy the same slope without ignoring the climate.
+                let moisture = 0.34 * site.wetness + 0.66 * random(7);
                 let shrub = biome.shrubs.iter().min_by(|a, b| {
-                    (a.moisture - site.wetness)
-                        .abs()
-                        .total_cmp(&(b.moisture - site.wetness).abs())
+                    (a.moisture - moisture).abs().total_cmp(&(b.moisture - moisture).abs())
                 });
+                let fern_first = usize::from(cover.fern.or(cover.small_fern).is_some());
+                let woody = biome.bushes != 0 && shrub.is_some() && random(8) < (0.87 - 0.66 * shade);
+                let bushes = if woody { 2 + usize::from(random(9) < light) } else { 0 };
                 let first = out.len();
                 for attempt in 0..count * 3 {
                     let i = out.len() - first;
-                    if i >= count.min(12) as usize {
+                    if i >= count as usize {
                         break;
                     }
                     let r = |salt: u32| random(16 + 8 * attempt + salt);
@@ -131,31 +138,37 @@ impl Terrain {
                     if here.bank < 1.8 || here.trees < 0.07 {
                         continue;
                     }
-                    // Leave a fern in every mixed group. A seedling can live in
-                    // a much smaller opening than an adult shrub.
-                    let leader = i == 1 && distance > 0.75 && r(2) < 0.50 + light + 0.3 * open;
-                    let spacing = if leader { 0.95 } else { 0.27 };
+                    // The first spot carries a fern. Bushes prefer openings
+                    // and have more room than the fronds between them.
+                    let bush = (fern_first..fern_first + bushes).contains(&i);
+                    if bush && (distance < 0.75 || open + here.understory < 0.32 * r(2)) {
+                        continue;
+                    }
+                    let spacing = if bush { 0.86 } else { 0.27 };
                     if out[first..].iter().any(|plant| {
                         let pos = plant.transform.translation;
                         p.distance_squared(Vec2::new(pos.x, pos.z)) < spacing * spacing
                     }) {
                         continue;
                     }
-                    let (model, scale) = if leader && r(7) < 0.70 - 0.55 * light && cover.sapling.is_some() {
+                    let (model, scale) = if bush && let Some(kind) = shrub {
+                        let height = if i == fern_first { 0.96 + 0.54 * r(3) } else { 0.44 + 0.57 * r(3) };
+                        (Some(kind.template), height / kind.height)
+                    } else if i == 1 && r(7) < 0.58 && cover.sapling.is_some() {
                         (cover.sapling, 0.57 + 0.47 * r(3))
-                    } else if leader && let Some(bush) = shrub {
-                        (Some(bush.template), (1.1 + 1.14 * r(3)) / bush.height)
                     } else if i > 1 && distance < 2.25 && r(4) < 0.20 {
-                        (cover.litter.or(cover.gravel), 0.68 + 0.56 * r(3))
+                        let litter = if r(7) < 0.27 { cover.gravel } else { cover.litter };
+                        (litter.or(cover.litter).or(cover.gravel), 0.68 + 0.56 * r(3))
                     } else if i > 1 && light > 0.20 && r(4) < 0.23 && cover.scrub.is_some() {
                         (cover.scrub, 1.12 + 0.94 * r(3))
                     } else if i == 0 || r(5) < 0.55 {
-                        (cover.fern.or(cover.small_fern), 1.48 + 0.96 * r(3))
+                        (cover.fern.or(cover.small_fern), 1.48 - 0.17 * shade + (0.96 - 0.21 * shade) * r(3))
                     } else {
-                        (cover.small_fern.or(cover.fern), 1.18 + 1.12 * r(3))
+                        (cover.small_fern.or(cover.fern), 1.18 + 1.12 * r(3) + 0.85 * shade)
                     };
                     let Some(template) = model else { continue };
-                    let tint = super::super::visibility::undergrowth(u32::MAX, here.trees);
+                    let rgb = if bush { self.forest.shrub(p, here, r(7)) } else { u32::MAX };
+                    let tint = super::super::visibility::undergrowth(rgb, here.trees);
                     out.push(placed(
                         template,
                         Vec3::new(p.x, y - 0.02, p.y),
@@ -165,7 +178,8 @@ impl Terrain {
                         tint,
                     ));
                 }
-                if out.len() - first < 3 {
+                let minimum = if shade > 0.75 && fern_first != 0 { 5 } else { 3 };
+                if out.len() - first < minimum {
                     out.truncate(first);
                 }
             }
