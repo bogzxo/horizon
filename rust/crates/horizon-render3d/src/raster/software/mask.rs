@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) const PASS: PassDesc = PassDesc {
     entry: "cs_brick_mask", also: &[], kind: PassKind::IndirectCompute, max_storage: 8,
-    shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SHAPE, include_str!("mask.wgsl")],
+    shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SHAPE, MASK],
     groups: &[VIEW, &MASK_GEOMETRY, &[storage_mut(0, C)]],
 };
 

@@ -48,6 +48,7 @@ pub const PUDDLES: &str = include_str!("wgsl/puddles.wgsl");
 pub const DRIFT: &str = include_str!("wgsl/drift.wgsl");
 pub const GROUND: &str = include_str!("wgsl/ground.wgsl");
 pub const SOFTWARE: &str = include_str!("wgsl/software.wgsl");
+pub const BRICK_SHAPE: &str = include_str!("wgsl/brick_shape.wgsl");
 pub const BRICK: &str = include_str!("wgsl/brick.wgsl");
 pub const SOFTWARE64: &str = include_str!("wgsl/software64.wgsl");
 pub const SOFTWARE64_TEXTURE: &str = include_str!("wgsl/software64_texture.wgsl");
