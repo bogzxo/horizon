@@ -22,8 +22,10 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{DeviceEvent, DeviceId, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId, WindowLevel},
+    window::{Fullscreen, Window, WindowAttributes, WindowId, WindowLevel},
 };
+#[cfg(not(target_os = "macos"))]
+use winit::window::CursorGrabMode;
 
 #[derive(Debug, Error)]
 pub enum RunError {
@@ -67,6 +69,10 @@ pub use unseen::{Unseen, UnseenFrame, UnseenTimes, UnseenTrial};
 #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
 pub use early::prepare_3d;
 mod gpu_probe;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod pointer_lock;
+#[cfg(any(all(target_os = "macos", feature = "tools"), test))]
+mod stock_messages;
 #[cfg(all(target_os = "macos", feature = "tools"))]
 mod stock_player;
 #[cfg(all(target_os = "macos", feature = "tools"))]
@@ -1782,6 +1788,9 @@ pub(crate) fn apply_window_commands(
         let (at, size) = ime_pixels(position, bounds, scale);
         window.set_ime_cursor_area(at, size);
     }
+    #[cfg(target_os = "macos")]
+    c.settle_pointer(window);
+    #[cfg(not(target_os = "macos"))]
     if let Some(grab) = c.grab.take() {
         #[cfg(target_arch = "wasm32")]
         let grabbed = {
@@ -3862,6 +3871,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         // Raw motion is for a locked cursor, and belongs to the focused window only.
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && self.focused
+            && self.engine.scenes.commands.counts_motion()
         {
             let time = self.event_time();
             self.engine.input.push_at(
@@ -3970,6 +3980,8 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             other => {
                 if let WindowEvent::Focused(value) = other {
                     self.focused = *value;
+                    #[cfg(target_os = "macos")]
+                    self.engine.scenes.commands.settle_pointer(window);
                     if *value {
                         self.sync_refresh();
                     }

@@ -3,7 +3,7 @@
 
 use objc2::{MainThreadMarker, rc::Retained};
 use horizon_input::{PreciseScroll, ScrollPhase};
-use objc2_app_kit::{NSApplication, NSEventType, NSToolbar, NSWindow, NSWindowToolbarStyle};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSToolbar, NSWindow, NSWindowToolbarStyle};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -32,6 +32,19 @@ pub(crate) fn pointer(window: &Window) -> Option<winit::dpi::PhysicalPosition<f6
     let native = native(window)?;
     let at = native.contentView()?.convertPoint_fromView(native.mouseLocationOutsideOfEventStream(), None);
     Some(winit::dpi::LogicalPosition::new(at.x, at.y).to_physical(window.scale_factor()))
+}
+
+/// Whether a button of the mouse is down now.
+pub(crate) fn is_pressed() -> bool {
+    NSEvent::pressedMouseButtons() != 0
+}
+
+/// How far the mouse itself went with the drag that is being handled, in points. The pointer stops at the edge of the
+/// screen and this doesn't. None when the event on its way is another one.
+pub(crate) fn dragged() -> Option<glam::DVec2> {
+    let event = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
+    matches!(event.r#type(), NSEventType::LeftMouseDragged | NSEventType::RightMouseDragged | NSEventType::OtherMouseDragged)
+        .then(|| glam::DVec2::new(event.deltaX(), event.deltaY()))
 }
 
 /// The phase of the scroll that is being handled, as the system says it. `winit` calls the glide after the fingers

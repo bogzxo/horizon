@@ -1658,6 +1658,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } = load(&options).map_err(|error| error.to_string())?;
             engine.resize(extent, scale);
+            horizon::sound::activate_host(&mut engine);
             engine.start(game);
             progress.result.borrow().clone()?;
             Ok(engine)

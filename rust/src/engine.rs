@@ -563,6 +563,8 @@ pub struct SceneCommands {
     pub(crate) rumble: Option<(f32, f32)>,
     /// Whether the window has the mouse locked, as far as the platform said.
     pub(crate) has_pointer: bool,
+    #[cfg(target_os = "macos")]
+    pointer_lock: crate::platform::pointer_lock::PointerLock,
     tick_rate: Option<u32>,
     pub(crate) copy: Option<String>,
     pub(crate) last_copied: Option<String>,
@@ -932,6 +934,25 @@ impl SceneCommands {
     /// always enough. A browser gives it only after a click, and takes it back when Escape is pressed.
     pub fn has_pointer(&self) -> bool {
         self.has_pointer
+    }
+    /// Locks or frees the pointer as the last wish and the focus of the window say.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn settle_pointer(&mut self, window: &winit::window::Window) {
+        if let Some(grab) = self.grab.take() {
+            self.pointer_lock.want(grab);
+        }
+        self.has_pointer = self.pointer_lock.settle(window);
+    }
+    /// Whether a motion of the mouse counts. On a Mac the first one after the lock has the way in it that the pointer was put.
+    pub(crate) const fn counts_motion(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.pointer_lock.counts_motion()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            true
+        }
     }
     pub fn copy_text(&mut self, text: impl Into<String>) {
         let text = text.into();
@@ -1354,6 +1375,7 @@ pub struct GameEngine {
     pub input: InputState,
     haptics: haptics::Gestures,
     control_click: crate::keys::ControlClick,
+    past_edge: crate::keys::PastEdge,
     /// Files are dragged over the window.
     files_held: bool,
     layout: crate::keys::Layout,
@@ -1480,6 +1502,7 @@ impl GameEngine {
             input: InputState::default(),
             haptics: haptics::Gestures::new(),
             control_click: Default::default(),
+            past_edge: Default::default(),
             files_held: false,
             layout: Default::default(),
             resources,
