@@ -180,7 +180,14 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
         // Let the view open gradually into the lit banks of low mist.
         let reach = length(p);
         let shaded = mix(0.10, 0.004 + 0.096 * smoothstep(12.0, 80.0, reach), low_sun);
-        sum *= mix(shaded, 1.0, max(far, lit));
+        // Optical depth across the first 200 m of a height layer. In
+        // thin air keep the clear-sky response. In thicker mist some
+        // skylight scatters back into shade beyond the near field.
+        let optical_depth = 200.0 * environment.fog_density;
+        let haze = smoothstep(0.1, 0.4, optical_depth);
+        let diffuse = smoothstep(0.2, 0.7, optical_depth);
+        let return_light = mix(shaded, 0.235, diffuse * smoothstep(12.0, 30.0, reach) * low_sun);
+        sum *= mix(return_light, 1.0, max(far, lit));
         var direct = 0.0;
         if lit > 0.0 && far < 1.0 { direct = lit * sun_past_clouds(p, up); }
         let forward = smoothstep(0.2, 1.0, toward);
@@ -208,8 +215,9 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
         sunshine = direct;
         let warm = forward * forward * direct;
         let air = mix(vec3<f32>(0.75, 0.87, 1.0), vec3<f32>(1.08, 1.0, 0.93), warm);
-        let beam = mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.79, 0.53), low_sun);
-        let skylight = mix(1.0, smoothstep(9.0, 28.0, reach), low_sun);
+        let sun_color = mix(vec3<f32>(1.0, 0.79, 0.53), vec3<f32>(0.93, 0.81, 0.69), haze);
+        let beam = mix(vec3<f32>(1.0), sun_color, low_sun);
+        let skylight = mix(1.0, smoothstep(mix(9.0, 12.0, haze), 28.0, reach), low_sun);
         sum = sum * air * skylight + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun * beam;
     }
     let words = (froxel.light_count + 31u) / 32u;

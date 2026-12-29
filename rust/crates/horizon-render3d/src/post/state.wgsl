@@ -64,7 +64,7 @@ fn daylight_response(source: vec3<f32>, mode: u32, curve: u32, eye: Adapted) -> 
         // the display curve clips channels separately. Both responses have
         // unit slope at grey. Open skies keep the usual shoulder.
         let shade = 1.0 - smoothstep(4.25, 6.0, eye.mean);
-        let soft = 0.18 + 0.038 * log(1.0 + (level - 0.18) / 0.038);
+        let soft = 0.18 + 0.105 * log(1.0 + (level - 0.18) / 0.105);
         scale = mix(scale, soft / level, shade);
     }
     return light * (toe * scale);
