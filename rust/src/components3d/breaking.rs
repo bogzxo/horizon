@@ -2,6 +2,8 @@
 //! it is whole. Physics says when it breaks and where the pieces go, and each keeps its number from the cooker to the picture.
 
 mod apart;
+#[cfg(not(target_arch = "wasm32"))]
+mod trial;
 
 use std::any::TypeId;
 use std::collections::{BTreeMap, VecDeque};
@@ -11,7 +13,7 @@ use glam::{Affine3A, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::assets3d::{AssetPath, PiecesOf, Whole};
-use crate::blockout3d::pieces::{Cutting, MOST_PIECES, Pattern};
+use crate::blockout3d::pieces::{Cutting, MOST_PIECES, Pattern, Spread};
 use crate::nature::{Breaks, SurfaceType, turns};
 use crate::physics3d::pose::world_pose;
 use crate::physics3d::{Breakable3DSetup, Fragments3D, Physics3D, PiecePlace3D, ShapeData, ShapeKey, SharedData, place};
@@ -19,7 +21,9 @@ use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::scene::{Component, Context, EntityId, SeenChanges, World};
 
 use super::{Mesh3D, block_tree, made_of};
-pub use apart::Look3D;
+pub use apart::{ChunkHit3D, Look3D};
+#[cfg(not(target_arch = "wasm32"))]
+pub use trial::{Cause3D, Trial3D};
 
 /// Lets the model or block beside it break into pieces when something hits it hard enough. What it is made of says how: stone
 /// into lumps, wood into splinters, glass and clay into shards.
@@ -34,6 +38,20 @@ pub struct Breakable3D {
     /// The texture on the fracture surfaces, one repeat to a metre. Without one they look like the thing itself. A Material3D
     /// with the slot `interior` can say more, and goes before it.
     pub interior: AssetPath,
+    /// Where the cuts go. By itself what it is made of says that too.
+    pub pattern: Spread,
+    /// Where the chunks are the smallest, in the space of the model, if the cuts are around a point.
+    pub center: Vec3,
+    /// Whether a model that isn't closed is closed for its pieces. The model itself stays as it is.
+    pub repair: bool,
+    /// Metres that a sheet without an inside gets then.
+    pub thickness: f32,
+    /// Places in the space of the model. The chunks in which they are never come loose.
+    pub anchored: Vec<Vec3>,
+    /// A file with its chunks. Then nothing is cut, and chunks, seed, pattern and repair don't count.
+    pub baked: AssetPath,
+    /// Seconds for which a loose chunk lies there before it goes. With 0 it stays as long as there is room for it.
+    pub lifetime: f32,
     pub(crate) broken: Option<Box<Broken>>,
 }
 
@@ -49,7 +67,20 @@ pub(crate) struct Broken {
 
 impl Default for Breakable3D {
     fn default() -> Self {
-        Self { chunks: 24, strength: 1.0, seed: 0, interior: AssetPath::default(), broken: None }
+        Self {
+            chunks: 24,
+            strength: 1.0,
+            seed: 0,
+            interior: AssetPath::default(),
+            pattern: Spread::Auto,
+            center: Vec3::ZERO,
+            repair: false,
+            thickness: 0.02,
+            anchored: vec![],
+            baked: AssetPath::default(),
+            lifetime: 0.0,
+            broken: None,
+        }
     }
 }
 
@@ -151,10 +182,42 @@ const STRETCHES: f32 = 1.25;
 
 /// What an entity breaks into. `None` for one that doesn't.
 pub(crate) fn pieces_of(world: &World, id: EntityId) -> Option<PiecesOf> {
-    plan_of(world, id).map(|(pieces, ..)| pieces)
+    plan_of(world, id).map(|plan| plan.pieces)
 }
 
-fn plan_of(world: &World, id: EntityId) -> Option<(PiecesOf, SurfaceType, f32)> {
+/// What an entity would break into if nothing were baked, for whoever bakes it. `None` for one that doesn't break.
+pub fn cut_pieces_of(world: &World, id: EntityId) -> Option<PiecesOf> {
+    let breaks = world.get::<Breakable3D>(id)?;
+    let (mut pieces, kind) = (pieces_of(world, id)?, made_of(world, id, None));
+    pieces.cutting = cutting_of(breaks, kind, pieces.cutting.scale);
+    pieces.baked = AssetPath::default();
+    Some(pieces)
+}
+
+fn cutting_of(breaks: &Breakable3D, kind: SurfaceType, scale: Vec3) -> Cutting {
+    let finite = |at: Vec3| if at.is_finite() { at } else { Vec3::ZERO };
+    Cutting {
+        pieces: breaks.chunks.clamp(2, MOST_PIECES as u32),
+        seed: breaks.seed,
+        pattern: pattern(kind),
+        spread: breaks.pattern,
+        // What doesn't count must not have it cut again.
+        center: if breaks.pattern == Spread::Point { finite(breaks.center) } else { Vec3::ZERO },
+        repair: breaks.repair.then(|| if breaks.thickness.is_finite() { breaks.thickness.clamp(0.001, 10.0) } else { 0.02 }),
+        scale,
+    }
+}
+
+/// What an entity breaks into, and what physics has to know besides.
+struct Plan {
+    pieces: PiecesOf,
+    kind: SurfaceType,
+    strength: f32,
+    lifetime: f32,
+    anchored: Vec<Vec3>,
+}
+
+fn plan_of(world: &World, id: EntityId) -> Option<Plan> {
     let entity = world.entity(id)?;
     // The first one counts, also if that is switched off.
     let info = entity.component_infos().find(|info| info.type_id == TypeId::of::<Breakable3D>())?;
@@ -167,10 +230,11 @@ fn plan_of(world: &World, id: EntityId) -> Option<(PiecesOf, SurfaceType, f32)> 
     let kind = made_of(world, id, None);
     // Where it hangs on something that is turned, the last digits of its size are noise.
     let scale = world_pose(world, id)?.scale.abs().map(|along| (along * 1e3).round().max(1.0) / 1e3);
-    let pieces = breaks.chunks.clamp(2, MOST_PIECES as u32);
-    let cutting = Cutting { pieces, seed: breaks.seed, pattern: pattern(kind), scale };
+    let baked = breaks.baked.clone();
+    let cutting = if baked.is_empty() { cutting_of(breaks, kind, scale) } else { Cutting { scale, ..Default::default() } };
     let strength = if breaks.strength.is_finite() { breaks.strength.max(0.0) } else { 1.0 };
-    Some((PiecesOf { of, cutting }, kind, strength))
+    let (lifetime, anchored) = (breaks.lifetime, breaks.anchored.clone());
+    Some(Plan { pieces: PiecesOf { of, cutting, baked }, kind, strength, lifetime, anchored })
 }
 
 /// What can break in a world, and what each thing breaks into. It is worked out from the scene, so no snapshot has it.
@@ -196,6 +260,8 @@ struct Thing {
     pieces: Arc<PiecesOf>,
     kind: SurfaceType,
     strength: f32,
+    lifetime: f32,
+    anchored: Vec<Vec3>,
     /// Physics knows about it.
     told: bool,
 }
@@ -332,19 +398,24 @@ impl Pieces3D {
         if known.is_some() && has && self.shown.binary_search(&id).is_ok() {
             return;
         }
-        let Some((mut pieces, kind, strength)) = plan_of(world, id) else {
+        let Some(Plan { mut pieces, kind, strength, lifetime, anchored }) = plan_of(world, id) else {
             if self.things.remove(&id).is_some() {
                 self.dropped.push(id);
             }
             return;
         };
+        if self.only.is_some()
+            && let Some(cut) = cut_pieces_of(world, id)
+        {
+            pieces = cut;
+        }
         if let Some(known) = known {
             let was = known.pieces.cutting.scale;
             let near = |a: Vec3, b: Vec3| (a / b).max_element() < STRETCHES;
             if near(was, pieces.cutting.scale) && near(pieces.cutting.scale, was) {
                 pieces.cutting.scale = was;
             }
-            if (&*known.pieces, known.kind, known.strength) == (&pieces, kind, strength) {
+            if (&*known.pieces, known.kind, known.strength, known.lifetime, &known.anchored) == (&pieces, kind, strength, lifetime, &anchored) {
                 return;
             }
         }
@@ -354,7 +425,7 @@ impl Pieces3D {
             self.made.push(Made { pieces: pieces.clone(), cooked: None, asked: None });
             pieces
         });
-        self.things.insert(id, Thing { pieces, kind, strength, told: false });
+        self.things.insert(id, Thing { pieces, kind, strength, lifetime, anchored, told: false });
     }
 
     /// Tells physics about everything that is ready, and says of what is new which shapes it will need at which size.
@@ -397,7 +468,8 @@ impl Pieces3D {
                 friction: facts.friction,
                 restitution: 0.05,
                 span: span(thing.kind) * thing.strength,
-                stays: 0.0,
+                stays: thing.lifetime,
+                anchored: thing.anchored.clone(),
             };
             // It does nothing where it is the same.
             physics.set_breakable(*id, &setup);

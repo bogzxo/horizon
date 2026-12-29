@@ -4,6 +4,7 @@ use super::*;
 use crate::assets2d::standard_snapshot_codecs;
 use crate::assets3d::Whole;
 use crate::assets3d::pieces::broken_up;
+use crate::blockout3d::pieces::serial;
 use crate::nature::{Happenings, SurfaceType, Weather, What};
 use crate::physics3d::{Collider3D, ColliderShape3D, Physics3D, RigidBody3D};
 use crate::render3d::nanite::mesh3d::rig::Rig;
@@ -17,7 +18,7 @@ fn provide(world: &mut World) {
     for made in all.wanted(world) {
         if made.cooked.is_none() {
             let Whole::Block(tree) = &made.pieces.of else { continue };
-            let rig = broken_up(&tree.mesh().unwrap(), &made.pieces.cutting).map(|mesh| mesh.rig.unwrap());
+            let rig = broken_up(&tree.mesh().unwrap(), &made.pieces.cutting, &serial).map(|mesh| mesh.rig.unwrap());
             made.answer(rig.as_ref().map(Some).map_err(ToString::to_string));
         }
     }
@@ -63,7 +64,7 @@ fn bones(frame: &WorldFrame3D, id: EntityId) -> Vec<GpuInstance> {
 fn rig_of(stage: &Stage, id: EntityId) -> Arc<Rig> {
     let of = stage.world.resources.get::<Pieces3D>().unwrap().of(id).unwrap().clone();
     let Whole::Block(tree) = &of.of else { panic!() };
-    broken_up(&tree.mesh().unwrap(), &of.cutting).unwrap().rig.unwrap()
+    broken_up(&tree.mesh().unwrap(), &of.cutting, &serial).unwrap().rig.unwrap()
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Walls, crates and pots that are cut into pieces and then hit, dropped, blown up, saved and mended.
 
 use glam::{Quat, Vec3};
-use horizon_blockout3d::pieces::{Cutting, Pattern, cut};
+use horizon_blockout3d::pieces::{Cutting, Pattern, cut, serial};
 use horizon_blockout3d::{BlockShape, BlockSpec};
 use horizon_scene::{EntityId, Spatial, World};
 
@@ -119,7 +119,7 @@ const WIDE: f32 = 200.0;
 /// What a box breaks into.
 pub fn cut_box(size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> ShapeData {
     let mesh = BlockSpec { shape: BlockShape::Box, size }.mesh();
-    let cut = cut(&mesh, &Cutting { pieces, seed: 7, pattern, scale }).expect("a box can be cut");
+    let cut = cut(&mesh, &Cutting { pieces, seed: 7, pattern, scale, ..Default::default() }, &serial).expect("a box can be cut");
     let pieces = cut.pieces.iter().map(|piece| Fragment3D {
         points: piece.hull.points.clone(),
         triangles: piece.hull.triangles.clone(),
@@ -132,7 +132,7 @@ pub fn cut_box(size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> ShapeD
 }
 
 fn stone(pieces: ShapeKey) -> Breakable3DSetup {
-    Breakable3DSetup { pieces, toughness: STONE, density: 2400.0, friction: 0.7, restitution: 0.05, span: 0.0, stays: 0.0 }
+    Breakable3DSetup { pieces, toughness: STONE, density: 2400.0, friction: 0.7, restitution: 0.05, span: 0.0, stays: 0.0, anchored: vec![] }
 }
 
 #[test]
@@ -460,6 +460,48 @@ fn loose_pieces_go_after_their_time_and_get_smaller_first() {
     assert!(between, "they get smaller before they are gone");
     assert_eq!(yard.physics.state().sim.bodies.len(), 0);
     assert!(yard.places(wall).iter().any(|place| place.size == 1.0), "what stands stays");
+}
+
+#[test]
+fn anchored_pieces_stay_whatever_hits_the_thing() {
+    // It hangs in the air, and only its two upper corners hold it.
+    let mut yard = Yard::new();
+    let wall = yard.breakable(Vec3::new(0.0, 4.0, 0.0), Vec3::new(3.0, 2.0, 0.3), Vec3::ONE, 40, Pattern::Lumps);
+    let corners = [Vec3::new(-1.45, 0.95, 0.0), Vec3::new(1.45, 0.95, 0.0)];
+    yard.physics.set_breakable(wall, &Breakable3DSetup { anchored: corners.to_vec(), ..stone(ShapeKey([yard.keys; 32])) });
+    yard.step();
+    yard.physics.shatter(wall, None, None);
+    yard.steps(120);
+    let standing = yard.physics.state().breakables[&wall].standing().to_vec();
+    assert!((1..=2).contains(&standing.len()), "{} pieces stand", standing.len());
+    let share = yard.physics.broken_share(wall);
+    assert!(share > 0.9 && share < 1.0, "{share}");
+    // An explosion right there doesn't take them either.
+    yard.physics.explode(Vec3::new(-1.4, 4.9, 0.4), 3.0, 50_000.0);
+    yard.steps(60);
+    assert_eq!(yard.physics.state().breakables[&wall].standing(), standing);
+}
+
+#[test]
+fn a_heap_comes_to_rest() {
+    let mut yard = Yard::new();
+    let mut walls = vec![];
+    for (number, pattern) in [Pattern::Lumps, Pattern::Splinters, Pattern::Crumbs].into_iter().enumerate() {
+        let at = Vec3::new(0.0, 1.5, number as f32 * 1.2);
+        walls.push(yard.breakable(at, Vec3::new(4.0, 3.0, 0.4), Vec3::ONE, 80, pattern));
+    }
+    yard.step();
+    for wall in &walls {
+        yard.physics.shatter(*wall, None, None);
+    }
+    for seconds in [2, 8, 10] {
+        yard.steps(seconds * 60);
+        let awake: Vec<f32> = walls.iter().flat_map(|wall| yard.awake(*wall)).collect();
+        println!("{} awake after {seconds} s more, the fastest at {:.3} m/s", awake.len(), awake.iter().copied().fold(0.0, f32::max));
+    }
+    // All of it within 20 seconds, and nothing went through the ground for that.
+    assert_eq!(walls.iter().map(|wall| yard.awake(*wall).len()).sum::<usize>(), 0);
+    assert_eq!(yard.sunk(0.05), Vec::<[Vec3; 2]>::new());
 }
 
 /// `cargo test --release -p horizon-physics3d what_breaking_costs -- --ignored --nocapture`

@@ -34,7 +34,7 @@ fn breakable(world: &mut World, at: Vec3, size: Vec3, kind: SurfaceType, toughne
     let physics = world.resources.get_or_default::<Physics3D>();
     physics.shapes_mut().insert(key, cut_box(size, Vec3::ONE, 24, pattern));
     let facts = kind.facts();
-    let setup = Breakable3DSetup { pieces: key, toughness, density: facts.density, friction: facts.friction, restitution: 0.05, span: 0.0, stays: 0.0 };
+    let setup = Breakable3DSetup { pieces: key, toughness, density: facts.density, friction: facts.friction, restitution: 0.05, span: 0.0, stays: 0.0, anchored: vec![] };
     physics.set_breakable(id, &setup);
     id
 }

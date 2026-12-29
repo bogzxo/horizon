@@ -14,19 +14,19 @@ use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
 use crate::blockout3d::csg::{BlockPart, CsgOperation};
-use crate::components3d::{Breakable3D, Collider3D, ColliderShape3D, Mesh3D, RigidBody3D, somebody_for_tests};
+use crate::components3d::{Breakable3D, Cause3D, Collider3D, ColliderShape3D, Mesh3D, RigidBody3D, Trial3D, cut_pieces_of, somebody_for_tests};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
 use crate::render3d::api::{CookedTexture, TextureFormat3D, TexturePart};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
-use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode, ImportedSkin};
+use crate::render3d::nanite::mesh3d::import::{self, ImportedImage, ImportedMesh, ImportedModel, ImportedNode, ImportedSkin};
 use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Joint, Keys, Track};
 use crate::render3d::nanite::mesh3d::{TriMesh, primitives};
 use crate::render3d::nanite::page::root_pages;
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, MeshAsset, NaniteMesh};
-use crate::scene::{Spatial, Transform3D, World};
+use crate::scene::{EntityId, Spatial, Transform3D, World};
 
 /// A project of its own for each test.
 struct Project(PathBuf);
@@ -2282,6 +2282,88 @@ fn speed_of_a_texture() {
 }
 
 /// A model that is closed breaks, and one that isn't says so in words that help.
+const CRATE: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\nf 4 3 2 1\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\n";
+
+/// Has a thing hit or dropped, and waits until it lies still.
+fn tried(service: &mut CookService, world: &World, id: EntityId, cause: Cause3D) -> Result<Trial3D, String> {
+    let started = Instant::now();
+    let mut trial = Trial3D::new(world, id, cause).unwrap();
+    while !trial.provide(service)? {
+        assert!(started.elapsed() < Duration::from_secs(40), "it is never cut");
+        std::thread::yield_now();
+    }
+    trial.run(|| true);
+    Ok(trial)
+}
+
+#[test]
+fn what_is_baked_is_what_was_cut_and_rubble_lies_where_it_fell() {
+    let project = Project::new();
+    project.write("crate.obj", format!("{CRATE}f 4 1 5 8\n"));
+    let mut world = World::new();
+    let id = world.spawn("Crate");
+    let place = Transform3D { position: Vec3::new(3.0, 2.0, 1.0), scale: Vec3::new(1.0, 2.0, 1.0), ..Default::default() };
+    world.set_spatial(id, Spatial::D3(place));
+    world.add(id, Mesh3D { asset: AssetPath::new("crate.obj"), ..Default::default() });
+    world.add(id, Collider3D { shape: ColliderShape3D::Convex, surface: crate::nature::SurfaceType::Wood, ..Default::default() });
+    world.add(id, Breakable3D { chunks: 30, seed: 5, ..Default::default() });
+    let cut = cut_pieces_of(&world, id).unwrap();
+    let baked = bake_chunks(&project.0, &cut).unwrap();
+    assert_eq!(baked, bake_chunks(&project.0, &cut).unwrap(), "the same every time");
+    assert!(baked.chunks > 20 && baked.triangles > 200, "{} chunks, {} triangles", baked.chunks, baked.triangles);
+    let file = AssetPath::new("crate.chunks.glb");
+    assert_eq!(bake_state(&project.0, &cut, &file), BakeState::Missing);
+    project.write(file.as_str(), &baked.bytes);
+    assert_eq!(bake_state(&project.0, &cut, &file), BakeState::UpToDate);
+
+    // The same blow has the same outcome, whether the chunks are cut or read.
+    let blow = Cause3D::Hit { at: Some(Vec3::new(3.5, 4.0, 2.0)), direction: Some(Vec3::NEG_Z), impulse: 4_000.0 };
+    let mut service = project.service();
+    let first = tried(&mut service, &world, id, blow).unwrap();
+    world.get_mut::<Breakable3D>(id).unwrap().baked = file.clone();
+    let second = tried(&mut service, &world, id, blow).unwrap();
+    assert!(first.broken() > 0.3 && first.seconds() < 30.0, "{} broken after {} s", first.broken(), first.seconds());
+    assert_eq!((first.chunks(), second.chunks()), (baked.chunks, baked.chunks));
+    assert!((first.broken() - second.broken()).abs() < 0.2, "{} and {}", first.broken(), second.broken());
+
+    let places = first.rubble();
+    let rubble = bake_rubble(&project.0, &cut, &places).unwrap();
+    assert!(rubble.chunks > 5 && rubble.chunks <= baked.chunks, "{}", rubble.chunks);
+    project.write("crate.rubble.glb", &rubble.bytes);
+    let files = import::FolderFiles::in_project(&project.0, "crate.rubble.glb").unwrap();
+    let model = import::import("crate.rubble.glb", &rubble.bytes, &files).unwrap();
+    let positions = &model.meshes[0].mesh.positions;
+    let low = positions.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let wide = positions.iter().map(|p| p.x.abs().max(p.z.abs())).fold(0.0, f32::max);
+    assert!(low.abs() < 0.1 && wide > 1.05, "it lies on the floor from {low}, {wide} wide");
+
+    // Whoever changes something is told that the file is of before.
+    world.get_mut::<Breakable3D>(id).unwrap().seed = 6;
+    let other = cut_pieces_of(&world, id).unwrap();
+    assert_eq!(bake_state(&project.0, &other, &file), BakeState::Outdated);
+    project.write("crate.obj", format!("{CRATE}f 4 1 5 8\n# changed\n"));
+    assert_eq!(bake_state(&project.0, &cut, &file), BakeState::Outdated);
+}
+
+#[test]
+fn an_open_model_is_repaired_only_on_request() {
+    let project = Project::new();
+    project.write("open.obj", CRATE);
+    let mut world = World::new();
+    let id = world.spawn("Crate");
+    world.set_spatial(id, Spatial::D3(Transform3D::default()));
+    world.add(id, Mesh3D { asset: AssetPath::new("open.obj"), ..Default::default() });
+    world.add(id, Breakable3D::default());
+    let mut service = project.service();
+    let why = tried(&mut service, &world, id, Cause3D::Drop { height: 5.0 }).err().unwrap();
+    assert!(why.contains("4 open edges"), "{why}");
+    assert!(bake_chunks(&project.0, &cut_pieces_of(&world, id).unwrap()).unwrap_err().to_string().contains("4 open edges"));
+    world.get_mut::<Breakable3D>(id).unwrap().repair = true;
+    let trial = tried(&mut service, &world, id, Cause3D::Drop { height: 5.0 }).unwrap();
+    assert!(trial.chunks() > 10 && trial.seconds() < 30.0, "{} chunks, {} s", trial.chunks(), trial.seconds());
+    assert!(world.get::<Breakable3D>(id).is_some_and(|breaks| !breaks.is_broken()), "the scene is as it was");
+}
+
 #[test]
 fn a_closed_model_breaks_and_an_open_one_says_why_not() {
     let project = Project::new();
@@ -2328,7 +2410,7 @@ fn a_closed_model_breaks_and_an_open_one_says_why_not() {
     }
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].entity, things[2]);
-    assert!(problems[0].message.starts_with("'open.obj' can't break: the model has holes"), "{}", problems[0].message);
+    assert!(problems[0].message.starts_with("'open.obj' can't break: the model isn't closed: 4 open edges"), "{}", problems[0].message);
     // Nobody asks for them any more.
     drop(world);
     service.provide_collisions(&mut World::new());
