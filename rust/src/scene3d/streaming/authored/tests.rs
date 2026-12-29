@@ -109,6 +109,8 @@ fn changing_one_gate_replaces_only_its_branch() {
     let new = &world.resources.get::<Display>().unwrap().meshes;
     assert!(Arc::ptr_eq(&old[&other], &new[&other]));
     for key in branch {
+        assert!(new[&key].collision.positions.is_empty());
+        assert!(new[&key].collision.indices.is_empty());
         assert!(!Arc::ptr_eq(&old[&key], &new[&key]));
         assert!(old[&key].page_data != new[&key].page_data);
     }

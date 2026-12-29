@@ -506,7 +506,13 @@ pub(super) fn merge_at(
     };
     crate::assets3d::cell_mesh(
         || mesh_key(&mesh),
-        || nanite::cook(&mesh, &options, &SerialJobs).ok(),
+        || {
+            let mut cooked = nanite::cook(&mesh, &options, &SerialJobs).ok()?;
+            // Only the near entities own collision. A distant surface is
+            // drawn as one mesh and never queried by the physics world.
+            cooked.collision = Default::default();
+            Some(cooked)
+        },
     )
     .map(Arc::new)
 }
@@ -515,7 +521,7 @@ pub(super) fn merge_at(
 // placement or imported model invalidate only the affected cells.
 fn mesh_key(mesh: &TriMesh) -> crate::assets3d::CookId {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"Horizon authored surface 1");
+    hash.update(b"Horizon authored surface 2");
     hash.update(&nanite::BUILDER_VERSION.to_le_bytes());
     for bytes in [
         bytemuck::cast_slice(&mesh.positions),
