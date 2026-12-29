@@ -527,7 +527,7 @@ fn sample(x: i32, z: i32, seed: u32, spacing: f32) -> (Vec2, Vec2) {
 impl PlantKind3D {
     /// The same painted lattice and independent choices of position, size
     /// and angle as a live field, without its physics queries.
-    pub(crate) fn crowns(&self, middle: Vec2, whole: Vec2, twin: u32, mut put: impl FnMut(Vec2, f32, f32)) {
+    pub(crate) fn crowns(&self, middle: Vec2, whole: Vec2, twin: u32, mut put: impl FnMut(Vec2, f32, f32, f32)) {
         let Some(lattice) = Lattice::in_field(self, middle, whole) else { return };
         let seed = seed_of(self.asset.as_str(), twin);
         let groups = Groups::new(self, seed);
@@ -539,9 +539,9 @@ impl PlantKind3D {
                 let much = there.clamp(0.0, 1.0) * self.weight.min(1.0) * groups.at(p);
                 let [chance, turn, ..] = chances(x, z, seed ^ 0x5bd1_e995);
                 if chance >= much || p.abs().cmpgt(whole * 0.5).any() { continue }
-                let size = chances(x, z, seed ^ 0x1b87_3593)[0];
+                let [size, own, ..] = chances(x, z, seed ^ 0x1b87_3593);
                 let scale = self.scale * (1.0 + self.scale_spread.clamp(0.0, 0.95) * (size * 2.0 - 1.0));
-                put(middle + p, scale, turn * std::f32::consts::TAU);
+                put(middle + p, scale, turn * std::f32::consts::TAU, own);
             }
         }
     }

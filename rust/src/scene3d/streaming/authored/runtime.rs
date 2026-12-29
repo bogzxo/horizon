@@ -185,6 +185,7 @@ struct Loaded {
 }
 
 pub(crate) struct Runtime {
+    pub(crate) tree_models: BTreeMap<String, EntityId>,
     source: Arc<Source>,
     loader: Option<Loader<Cell>>,
     requests_3d: Option<models::Requests>,
@@ -303,6 +304,48 @@ pub fn apply(
             )
         })
         .collect();
+    // Own one hidden model per kind as long as distant cells can refer to it.
+    // It uses the usual mesh and material services even when no nearby field
+    // happens to contain the same plant. It never draws at the origin.
+    let mut tree_models = BTreeMap::new();
+    fn templates(e: &EntitySpec, world: &mut World, models: &mut BTreeMap<String, EntityId>) {
+        use crate::components3d::{AssetPath, Mesh3D, WindKind3D};
+        for c in e.components.iter().filter(|c| c.type_name == "PlantKind3D") {
+            let Some(path) = field(c, "asset")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if models.contains_key(path) {
+                continue;
+            }
+            let wind = match field(c, "wind").and_then(Value::as_str) {
+                Some("tree") => WindKind3D::Tree,
+                Some("bush") => WindKind3D::Bush,
+                Some("grass") => continue,
+                _ => WindKind3D::None,
+            };
+            let id = world.spawn("");
+            world.set_spatial(id, crate::scene::Spatial::D3(Transform3D::default()));
+            world.add(
+                id,
+                Mesh3D {
+                    asset: AssetPath::new(path),
+                    wind,
+                    visible: false,
+                    ..Default::default()
+                },
+            );
+            models.insert(path.to_owned(), id);
+        }
+        for child in &e.children {
+            templates(child, world, models);
+        }
+    }
+    for entry in p.entries.values().flatten() {
+        templates(entry.group.entity(scene), world, &mut tree_models);
+    }
     let source = Arc::new(Source {
         branches: branches::Branches::new(&bounds),
         index,
@@ -325,6 +368,7 @@ pub fn apply(
         Some(out)
     });
     let mut live = Runtime {
+        tree_models,
         source,
         cameras,
         areas,
