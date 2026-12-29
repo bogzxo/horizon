@@ -155,7 +155,7 @@ fn vs_hair(@builtin(vertex_index) vertex: u32, @builtin(instance_index) number: 
     let pixel = hair.pixel * deep;
     // Thinner to the tip. The last strands of a selection go out one by one as fewer are drawn.
     let ends = clamp((f32(hair.strands) - f32(number)) / max(f32(hair.strands) - hair.fade_from, 1.0), 0.0, 1.0);
-    let real = hair.width * kept.w * mix(1.0, 0.3, smoothstep(0.55, 1.0, along)) * ends;
+    let real = hair.width * kept.w * mix(1.0, 0.42, smoothstep(0.55, 1.0, along)) * ends;
     let wide = max(real, pixel);
 
     let edge = f32(vertex & 1u) - 0.5;
