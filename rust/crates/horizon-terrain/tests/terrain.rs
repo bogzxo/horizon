@@ -200,11 +200,14 @@ fn rain_under_a_brush_goes_by_time_too_and_stays_under_it() {
     let rained = |frames: usize, seconds: f32| {
         let mut heights = hills();
         let patch = stroke(&mut heights, brush, &vec![Vec2::new(10.0, -20.0); frames], seconds, 3).expect("another land");
-        assert!(Area::around(Vec2::new(20.0, -40.0), 25.0).join(&patch.area()) == Area::around(Vec2::new(20.0, -40.0), 25.0), "{:?}", patch.area());
-        let (mut now, mut old) = (Vec::new(), Vec::new());
-        heights.read(patch.area(), &mut now);
-        hills().read(patch.area(), &mut old);
-        now.iter().zip(&old).map(|(now, old)| (now - old).abs()).sum::<f32>()
+        // The patch has whole blocks, so each corner says for itself whether it is another one.
+        let (area, before) = (patch.area(), hills());
+        let corners = (area.min.y..area.max.y).flat_map(|z| (area.min.x..area.max.x).map(move |x| IVec2::new(x, z)));
+        corners.fold(0.0, |sum, corner| {
+            let by = (heights.at(corner) - before.at(corner)).abs();
+            assert!(by == 0.0 || corner.as_vec2().distance(Vec2::new(20.0, -40.0)) <= 24.0, "{by} m at {corner}");
+            sum + by
+        })
     };
     let (slow, quick) = (rained(20, 0.1), rained(480, 1.0 / 240.0));
     assert!(slow > 1.0 && (slow / quick - 1.0).abs() < 0.35, "{slow} and {quick}");
