@@ -95,7 +95,7 @@ impl ActiveGround {
         let mut found = None;
         for tile in state.near.values() {
             if let Some(faces) = &tile.faces
-                && tile.key.distance(p) <= super::CLIFF_REACH
+                && tile.key.distance(p) <= super::cliffs::CLIFF_REACH
                 && let Some(hit) = faces.above(p, height)
             {
                 height = hit.0;
