@@ -9,14 +9,16 @@ use horizon_render3d::nanite::fixtures;
 use horizon_render3d::{Caps3D, GpuLayer, GpuLayers, InlineJobs, MeshHandle, Render3D, RenderWorld3D, View3D};
 
 /// Core WebGPU limits and no optional feature: the shared buffers, the targets, every layout a baseline
-/// device can make, and a whole frame in two views, with a resize in between.
+/// device can make, and a whole frame in two views, with a resize in between. On DX12 the shaders are compiled with DXC, which comes with
+/// every program for Windows. FXC isn't supported.
 #[test]
 #[ignore = "needs a GPU"]
 fn an_empty_frame_is_valid_on_a_baseline_device() {
     if std::env::var("HORIZON_GPU_TEST").as_deref() != Ok("1") {
         panic!("set HORIZON_GPU_TEST=1");
     }
-    let device = pollster::block_on(GraphicsDevice::headless()).unwrap();
+    let device = pollster::block_on(GraphicsDevice::request(&GraphicsDevice::instance_3d(), None)).unwrap();
+    device.can_draw_3d().unwrap();
     let scope = device.device.push_error_scope(wgpu::ErrorFilter::Validation);
 
     let optional = wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH;
