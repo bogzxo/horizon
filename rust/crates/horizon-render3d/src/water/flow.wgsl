@@ -92,8 +92,12 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     let gain = select(0.0, r.own * (1.0 - smoothstep(0.18, FALL.x, abs(r.slope))), TRIAL_RIVER_CURRENT != 0u);
     // Keep each basis fixed along the river. Turning the entire length
     // coordinate at a confluence would stretch the waves near the shore.
-    let turn_1 = select(TURN_1, normalize(vec2<f32>(0.89, 0.46)), TRIAL_RIVER_CURRENT != 0u);
-    let turn_2 = select(TURN_2, normalize(vec2<f32>(0.36, -0.93)), TRIAL_RIVER_CURRENT != 0u);
+    var turn_1 = TURN_1;
+    var turn_2 = TURN_2;
+    if TRIAL_RIVER_CURRENT != 0u {
+        turn_1 = vec2<f32>(0.888402, 0.459066);
+        turn_2 = vec2<f32>(0.360994, -0.932568);
+    }
     let back_1 = vec2<f32>(turn_1.x, -turn_1.y);
     let back_2 = vec2<f32>(turn_2.x, -turn_2.y);
     let scale = w.lengths.xy * select(vec2<f32>(1.0), vec2<f32>(0.77, 1.34), TRIAL_RIVER_CURRENT != 0u);
