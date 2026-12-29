@@ -27,6 +27,12 @@ fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
     let prim = textureLoad(final_ids, id.xy, 0).xy;
     if prim.x > 0u && prim.x <= VISIBLE_CAP {
         atomicOr(&wins[prim.x - 1u], 1u << (prim.y / 6u));
+        // A hardware primitive may share this numbering. Only slots later
+        // marked by a real brick in measure() are consumed.
+        if arrayLength(&totals) >= 32u * VISIBLE_CAP && prim.y < 96u {
+            let start = arrayLength(&totals) - 32u * VISIBLE_CAP;
+            atomicAdd(&totals[start + (prim.x - 1u) * 32u + 2u * (prim.y / 6u) + 1u], 1u);
+        }
     }
 }
 
@@ -95,7 +101,8 @@ fn hardware(index: u32) {
     // Optional raw draw records. Use the hardware list index so two uses of
     // the same cluster in different trees never overwrite each other.
     let dst = 257u * 40u + 20u * 8u + 257u * 2u * 6u * 64u + index * 16u;
-    if dst + 16u <= arrayLength(&totals) {
+    let end = arrayLength(&totals) - select(0u, 32u * VISIBLE_CAP, arrayLength(&totals) >= 32u * VISIBLE_CAP);
+    if dst + 16u <= end {
         let h = headers[item.cluster];
         let delta = to_world(model.world, h.cull_center) - view.camera_pos;
         let z = (view.view_proj * vec4<f32>(delta, 1.0)).w;
@@ -198,15 +205,16 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicAdd(&totals[summary], 1u);
         atomicAdd(&totals[summary + 1u], u32(early));
         atomicAdd(&totals[summary + 6u], countOneBits(occupied));
+        let census = arrayLength(&totals) >= 32u * VISIBLE_CAP;
         if halves == 0u {
             if (view.flags & (VIEW_BRICK_RETRY | VIEW_BRICK_DEPTH)) == VIEW_BRICK_RETRY {
                 atomicAdd(&totals[summary + 7u], 1u);
             }
             atomicAdd(&totals[summary + 2u], 1u);
             atomicAdd(&totals[summary + 3u], u32((mask & (1u << i)) != 0u));
-            continue;
+            if !census { continue; }
         }
-        atomicAdd(&totals[summary + 4u], u32(halves != occupied));
+        atomicAdd(&totals[summary + 4u], u32(halves != 0u && halves != occupied));
         atomicAdd(&totals[summary + 5u], countOneBits(halves));
         let packed = geometry_heap[words + 2u];
         let place = vec3<f32>(vec3<u32>(packed, packed >> 11u, packed >> 22u) & vec3<u32>(2047u, 2047u, 1023u));
@@ -223,6 +231,16 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         let row = base + 8u * band;
         let won = u32((mask & (1u << i)) != 0u);
         let root = u32(h.parent_error >= 1.0e29);
+        if census {
+            let dst = arrayLength(&totals) - 32u * VISIBLE_CAP + at * 32u + 2u * i;
+            let ring = select((model.user >> 12u) & 3u, 3u, surface);
+            // Distance in metres and cell side in pixels. The second word
+            // preserves the winning pixel count collected before this pass.
+            atomicStore(&totals[dst], pack2x16float(vec2<f32>(length(delta), pixels * 0.25)));
+            let flags = 128u | ring | (root << 2u) | (u32(halves != 0u) << 3u) | (u32(early) << 4u);
+            atomicOr(&totals[dst + 1u], flags << 24u);
+            if halves == 0u { continue; }
+        }
         let cells = countOneBits(geometry_heap[words]) + countOneBits(geometry_heap[words + 1u]);
         atomicAdd(&totals[row], 1u);
         atomicAdd(&totals[row + 1u], won);
@@ -262,7 +280,9 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     let summary = limit + size_of_val(&probes) as u64;
     let histograms = summary + ((4 + HARDWARE_ROWS) * STRIDE * size_of::<u32>()) as u64;
     let records = std::env::var_os("HORIZON_CLUSTER_FILE");
-    let bytes = histograms + if records.is_some() { u64::from(VISIBLE_CAP) * CLUSTER_WORDS * 4 } else { 0 };
+    let census = std::env::var_os("HORIZON_BRICK_CENSUS");
+    let end = histograms + if records.is_some() { u64::from(VISIBLE_CAP) * CLUSTER_WORDS * 4 } else { 0 };
+    let bytes = end + if census.is_some() { u64::from(VISIBLE_CAP) * 32 * 4 } else { 0 };
     let dump = std::env::var_os("HORIZON_BRICK_DEPTH_FILE");
     let depth_bytes = if dump.is_some() { u64::from(targets.size[0]) * u64::from(targets.size[1]) * 4 } else { 0 };
     let slots = u64::from(VISIBLE_CAP) * 4;
@@ -350,9 +370,16 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
                 eprintln!("Grove records {frame} could not be saved, {error}");
             }
         }
+        if let Some(path) = census {
+            use std::io::Write;
+            let rows = &data[end as usize..bytes as usize];
+            if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(rows)) {
+                eprintln!("Brick census {frame} could not be saved, {error}");
+            }
+        }
         if let Some(path) = records {
             use std::io::Write;
-            let rows = &data[histograms as usize..bytes as usize];
+            let rows = &data[histograms as usize..end as usize];
             if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(rows)) {
                 eprintln!("Hardware records {frame} could not be saved, {error}");
             }
