@@ -371,6 +371,8 @@ fn cs_tile_bits(
     }
     workgroupBarrier();
 
+    // sun_tiles=2 can replace the first vote with a longer search in a mixed tile.
+    let first_vote = look.can_be;
     if !sun_alone && look.can_be != 0u {
         let can_be = atomicLoad(&sun_can_be);
         if can_be == (SUN_OPEN | SUN_CLOSED) {
@@ -435,7 +437,7 @@ fn cs_tile_bits(
     if TRIAL_SUN_CENSUS != 0u && froxel.light_count == 0u {
         // The low lamp slots are idle. Keep the vote from before the
         // tile reduction and a marker for a captured sun-only pass.
-        bits.x |= 4u | look.can_be;
+        bits.x |= 4u | first_vote;
     }
     textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
     if COUNTS_READS {
