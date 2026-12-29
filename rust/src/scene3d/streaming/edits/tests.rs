@@ -36,6 +36,13 @@ fn a_drag_round_trips_on_disk_and_in_a_published_game() {
     let worker = e.clone();
     let paths = std::thread::spawn(move || worker.save()).join().unwrap().unwrap();
     assert_eq!(paths.len(), 2);
+    assert_eq!(paths, [dir.join("changes/-1_0.plants"), dir.join("changes/-1_0.paint")]);
+    #[cfg(feature = "scripting")]
+    {
+        use crate::gameplay::{DirFiles, ScriptProject};
+        let project = ScriptProject::scan(&DirFiles(dir.clone()));
+        assert!(project.scripts.is_empty() && project.unreadable.is_empty());
+    }
     assert!(e.unsaved_cells().is_empty());
     let bytes = || paths.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>();
     let original = bytes();
