@@ -501,7 +501,7 @@ mod on_the_gpu {
         let soon = |i: u32| Soon {
             id: u64::from(i) + 1000,
             mesh: MeshHandle(i),
-            middle: eye + glam::Vec3::X * (2.1 + i as f32 * 0.05),
+            middle: eye + glam::Vec3::X * (2.1 + i as f32 * 0.0005),
             radius: 2.0,
             scale: 1.0,
             now: false,

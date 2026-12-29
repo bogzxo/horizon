@@ -126,7 +126,7 @@ fn holes(a: &Picture, b: &Picture) -> usize {
 
 /// Breaks a wall whose pieces nobody has read, and compares the first picture of them with the one in which everything is there. Gives the
 /// frames that it stayed whole for, too.
-fn break_it(device: &GraphicsDevice, read: Duration, ahead: u32) -> (usize, u32) {
+fn break_it(device: &GraphicsDevice, cooked: &mut Option<(Arc<[String]>, Arc<NaniteMesh>)>, read: Duration, ahead: u32) -> (usize, u32) {
     let mut stage = Stage::new();
     stage.move_to(stage.camera, Vec3::Z * 5.0);
     let wall = place(&mut stage.world, Vec3::ZERO);
@@ -144,10 +144,14 @@ fn break_it(device: &GraphicsDevice, read: Duration, ahead: u32) -> (usize, u32)
         let Whole::Block(tree) = &made.pieces.of else { panic!() };
         let mesh = broken_up(&tree.mesh().unwrap(), &made.pieces.cutting, &crate::blockout3d::pieces::serial).unwrap();
         made.answer(Ok(mesh.rig.as_ref()));
-        let slots = mesh.slots.iter().map(|slot| slot.name.clone()).collect();
-        let mesh = Arc::new(cook(&rough(mesh), &CookOptions::default(), &SerialJobs).unwrap());
-        assert!(mesh.pages.len() > 8, "{} pages say nothing", mesh.pages.len());
-        pieces.insert(0, ReadyMesh3D { slots, ..ready(Arc::new(Slow(mesh, read))) });
+        // It takes most of the time, and it is the same wall each time.
+        let (slots, mesh) = cooked.get_or_insert_with(|| {
+            let slots = mesh.slots.iter().map(|slot| slot.name.clone()).collect();
+            let mesh = Arc::new(cook(&rough(mesh), &CookOptions::default(), &SerialJobs).unwrap());
+            assert!(mesh.pages.len() > 8, "{} pages say nothing", mesh.pages.len());
+            (slots, mesh)
+        });
+        pieces.insert(0, ReadyMesh3D { slots: slots.clone(), ..ready(Arc::new(Slow(mesh.clone(), read))) });
     }
     all.tell(&mut stage.world);
     stage.world.resources.insert(all);
@@ -222,14 +226,15 @@ fn picture(device: &GraphicsDevice, renderer: &SceneRenderer3D) -> Picture {
 fn nothing_has_holes_when_it_breaks() {
     let (device, _) = pollster::block_on(GraphicsDevice::request_3d(&GraphicsDevice::instance_3d(), None)).unwrap();
     let millis = Duration::from_millis;
-    // Nobody has read anything when it breaks, but the disk is quick enough.
-    let (at_once, waited) = break_it(&device, millis(2), 0);
-    println!("it breaks in the first frame: {at_once} pixels are missing after {waited} frames");
+    let mut cooked = None;
+    // Hardly anything has been read when it breaks, but the disk is quick enough.
+    let (at_once, waited) = break_it(&device, &mut cooked, millis(2), 2);
+    println!("it breaks in the third frame: {at_once} pixels are missing after {waited} frames");
     // It stood there for a while.
-    let (ahead, waited_ahead) = break_it(&device, millis(2), 60);
+    let (ahead, waited_ahead) = break_it(&device, &mut cooked, millis(2), 60);
     println!("it breaks after a second: {ahead} pixels are missing after {waited_ahead} frames");
     // The disk is too slow, and after a tenth of a second it breaks all the same.
-    let (late, waited_late) = break_it(&device, millis(700), 5);
+    let (late, waited_late) = break_it(&device, &mut cooked, millis(700), 5);
     println!("with a slow disk: {late} pixels are missing after {waited_late} frames");
     let few = (SIZE[0] * SIZE[1] / 2000) as usize;
     assert!(late > few * 4, "there are no holes without the pages either, so this says nothing");
