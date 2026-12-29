@@ -172,6 +172,7 @@ impl Record {
 
 #[derive(Default)]
 pub struct State {
+    pub landscape: Option<(EntityId, std::sync::Arc<dyn crate::LandscapeRay>)>,
     pub sim: Sim,
     pub records: BTreeMap<EntityId, Record>,
     pub owners: BTreeMap<(u32, u32), EntityId>,

@@ -1,3 +1,5 @@
+use super::super::edits::PlantId;
+use super::super::obstacles::{Plant, box_hit};
 use super::super::{CELL, Detail, Node, Streaming3D};
 use super::Tile;
 use crate::scene::{EntityId, World};
@@ -12,6 +14,8 @@ pub struct ActiveGround(Arc<RwLock<Published>>);
 
 #[derive(Default)]
 struct Published {
+    focus: Vec<Node>,
+    focus_version: u64,
     owner: Option<EntityId>,
     version: u64,
     tiles: BTreeMap<Node, Arc<Tile>>,
@@ -19,6 +23,95 @@ struct Published {
 }
 
 impl ActiveGround {
+    pub(crate) fn focus(&self, spots: &[[i32; 2]]) {
+        let mut distances = BTreeMap::new();
+        for &[x, z] in spots {
+            let p = Vec2::new(x as f32, z as f32) * 4.0;
+            let cell = (p / CELL).floor().as_ivec2();
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let n = Node { x: cell.x + dx, z: cell.y + dz, level: 0 };
+                    let distance = n.distance(p);
+                    if distance <= 36.0 {
+                        let nearest = distances.entry(n).or_insert(distance);
+                        *nearest = distance.min(*nearest);
+                    }
+                }
+            }
+        }
+        let mut nodes = distances.into_iter().collect::<Vec<_>>();
+        if nodes.len() > 64 {
+            nodes.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            nodes.truncate(64);
+            nodes.sort_unstable_by_key(|pair| pair.0);
+        }
+        let mut state = self.0.write().unwrap();
+        if !state.focus.iter().copied().eq(nodes.iter().map(|pair| pair.0)) {
+            state.focus = nodes.into_iter().map(|pair| pair.0).collect();
+            state.focus_version += 1;
+        }
+    }
+
+    pub(in crate::scene3d::streaming) fn focus_version(&self) -> u64 {
+        self.0.read().unwrap().focus_version
+    }
+    pub(in crate::scene3d::streaming) fn focus_nodes(&self) -> Vec<Node> {
+        self.0.read().unwrap().focus.clone()
+    }
+
+    pub fn plant(&self, id: PlantId) -> Option<Plant> {
+        let state = self.0.read().unwrap();
+        let tile = state.near.get(&Node { x: id.x, z: id.z, level: 0 })?;
+        tile.plants.items.iter().find(|p| p.id == id).copied()
+    }
+
+    /// Distance in metres to the first selection box. Members of a floor
+    /// colony share one id so a stroke takes the whole colony with it.
+    pub fn pick(&self, from: Vec3, direction: Vec3, limit: f32) -> Option<(PlantId, f32)> {
+        let dir = direction.try_normalize()?;
+        if !from.is_finite() || !(limit >= 0.0) {
+            return None;
+        }
+        let state = self.0.read().unwrap();
+        state
+            .near
+            .values()
+            .flat_map(|tile| &tile.plants.items)
+            .filter_map(|item| Some((item.id, box_hit(item.min, item.max, from, dir, limit)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    pub fn plants_in(&self, center: Vec2, radius: f32) -> Vec<Plant> {
+        let state = self.0.read().unwrap();
+        let mut found = BTreeMap::new();
+        for plant in state.near.values().flat_map(|tile| &tile.plants.items) {
+            let p = plant.transform.translation;
+            if center.distance(Vec2::new(p.x, p.z)) <= radius {
+                found.entry(plant.id).or_insert(*plant);
+            }
+        }
+        found.into_values().collect()
+    }
+
+    pub(crate) fn solids(&self, from: Vec3, dir: Vec3, limit: f32) -> Option<(f32, Vec3)> {
+        let state = self.0.read().unwrap();
+        state
+            .near
+            .values()
+            .filter_map(|tile| {
+                let p = tile.key.min();
+                let lo = Vec3::new(p.x - 24.0, f32::NEG_INFINITY, p.y - 24.0);
+                let hi = Vec3::new(p.x + CELL + 24.0, f32::INFINITY, p.y + CELL + 24.0);
+                box_hit(lo, hi, from, dir, limit)?;
+                tile.plants.ray(from, dir, limit)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    pub(crate) fn detailed(&self, node: Node) -> bool {
+        self.0.read().unwrap().near.contains_key(&node)
+    }
+
     pub(crate) fn replace(&self, removed: &[Node], added: impl Iterator<Item = (EntityId, Arc<Tile>)>) {
         let mut state = self.0.write().unwrap();
         let mut changed = false;

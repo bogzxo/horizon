@@ -12,6 +12,8 @@ use std::sync::Arc;
 /// One immutable height field drives the visual mesh, grass, roots and collision.
 #[derive(Debug)]
 pub struct Tile {
+    pub(crate) population_change: [i64; 2],
+    pub(in crate::scene3d::streaming) plants: super::super::obstacles::Plants,
     pub template: usize,
     pub detail: Detail,
     pub key: Node,
@@ -163,13 +165,17 @@ fn stand_at(habitat: &[Vec2], stride: usize, x: usize, z: usize) -> u32 {
 }
 
 impl Tile {
+    pub(crate) fn batches(&self) -> &[super::super::obstacles::Batch] {
+        &self.plants.batches
+    }
+
     /// Large shore nodes retain extra intervals to resolve the waterline.
     pub fn shore(key: Node, template: usize, world: &World) -> Self {
         Self::new(key, Detail::Canopy, template, world)
     }
 
     pub fn new(key: Node, detail: Detail, template: usize, world: &World) -> Self {
-        Self::with_sites(key, detail, template, world, |_, _| {})
+        Self::with_sites(key, detail, template, world, &Default::default(), |_, _| {})
     }
 
     pub(in crate::scene3d::streaming) fn with_sites(
@@ -177,9 +183,11 @@ impl Tile {
         detail: Detail,
         template: usize,
         world: &World,
+        edits: &super::super::edits::Snapshot,
         mut visit: impl FnMut(Vec2, Site),
     ) -> Self {
-        let (part, sites) = super::mesh::streamed_grid(key, detail, world);
+        let (part, sites) = super::mesh::streamed_grid(key, detail, world, edits);
+        let painted = edits.has_paint();
         let mut hash = blake3::Hasher::new();
         hash.update(b"streamed height field");
         hash.update(&part.cell().to_le_bytes());
@@ -227,9 +235,21 @@ impl Tile {
                 }
                 // Flat shelves of exposed rock remain bare even where
                 // the lip bends the surface normal towards the sky.
-                let slope = world.land.rock_slope(p, site.slope, rock);
+                let mut slope = world.land.rock_slope(p, site.slope, rock);
+                if painted {
+                    slope += edits.slope(p);
+                }
                 normals.push(Vec3::new(-slope.x, 1.0, -slope.y).normalize());
-                let color = material(p, site, world, rock.talus);
+                let mut color = material(p, site, world, rock.talus);
+                if painted {
+                    let change = edits.sample(p);
+                    if let Some(rgb) = change.layers {
+                        color[..3].copy_from_slice(&rgb);
+                    }
+                    if let Some(grass) = change.grass {
+                        color[3] = grass;
+                    }
+                }
                 paint.push(color);
                 if let Some(field) = &grass {
                     let growth = f32::from(color[3]) / 255.0;
@@ -287,7 +307,21 @@ impl Tile {
             field.samples = samples.into();
             field.under = paint.iter().map(dominant).collect();
         }
-        Self { template, detail, key, part, grass, shape, faces: None, paint, habitat, normals, bank_height }
+        Self {
+            population_change: [0; 2],
+            plants: Default::default(),
+            template,
+            detail,
+            key,
+            part,
+            grass,
+            shape,
+            faces: None,
+            paint,
+            habitat,
+            normals,
+            bank_height,
+        }
     }
 
     pub(super) fn near_water(&self) -> bool {

@@ -1,5 +1,10 @@
 //! Procedural cell source. Each prefix is rounded once, so neighbours agree on the population at an edge.
 use super::*;
+use edits::{Edits, Layer, PlantId, Snapshot};
+use obstacles::Plants;
+
+#[path = "changes.rs"]
+mod changes;
 use std::sync::OnceLock;
 
 #[path = "stand.rs"]
@@ -109,6 +114,7 @@ struct Centres {
 }
 
 struct Terrain {
+    edits: Option<Edits>,
     centres: Mutex<Centres>,
     biome: Biome,
     forest: Forest,
@@ -120,6 +126,14 @@ struct Terrain {
 
 impl Biome {
     pub fn streaming(self) -> Result<Streaming3D, &'static str> {
+        self.source(None)
+    }
+
+    pub fn with_edits(self, edits: Edits) -> Result<Streaming3D, &'static str> {
+        self.source(Some(edits))
+    }
+
+    fn source(self, edits: Option<Edits>) -> Result<Streaming3D, &'static str> {
         let n = self.names.len();
         let members = self.groups.first().map_or(0, |g| g.members.len());
         if self.bushes > 0 && self.shrubs.is_empty()
@@ -163,6 +177,7 @@ impl Biome {
             active: Default::default(),
             names: self.names.clone(),
             source: Arc::new(Terrain {
+                edits,
                 forest: Forest::new(&self.groups, self.seed),
                 biome: self,
                 centres: Mutex::default(),
@@ -335,27 +350,22 @@ impl Terrain {
 
     // Crowns and rock faces both need individual roots, including members
     // that extend beyond their home cell. Expand only the stands in reach.
-    fn members(
-        &self,
-        low: Vec2,
-        high: Vec2,
-        take: impl Fn(&Stand) -> bool,
-        mut visit: impl FnMut(Vec2, &Stand, &Member),
-    ) {
+    fn members(&self, low: Vec2, high: Vec2, take: impl Fn(&Stand) -> bool, mut visit: impl FnMut(Vec2, &Stand, &Member, PlantId)) {
         let half = self.biome.side / 2;
         let first = (low / CELL).floor().as_ivec2();
         let last = (high / CELL).floor().as_ivec2();
         for z in first.y.max(-half)..=last.y.min(half - 1) {
             for x in first.x.max(-half)..=last.x.min(half - 1) {
                 let entry = self.stands(Node { x, z, level: 0 });
-                for stand in &entry.get().unwrap().groups {
+                for (number, stand) in entry.get().unwrap().groups.iter().enumerate() {
                     if stand.spot.cmplt(low).any() || stand.spot.cmpgt(high).any() || !take(stand) {
                         continue;
                     }
                     let turn = Mat3::from_rotation_y(stand.yaw) * stand.scale;
-                    for member in &self.biome.groups[stand.group].members {
+                    for (i, member) in self.biome.groups[stand.group].members.iter().enumerate() {
                         let offset = turn * Vec3::from(member.offset);
-                        visit(stand.spot + Vec2::new(offset.x, offset.z), stand, member);
+                        let id = PlantId::generated(Node { x, z, level: 0 }, Layer::Tree, number as u64, i as u32);
+                        visit(stand.spot + Vec2::new(offset.x, offset.z), stand, member, id);
                     }
                 }
             }
@@ -365,28 +375,37 @@ impl Terrain {
     fn cliff_roots(&self, low: Vec2, high: Vec2) -> Vec<Vec2> {
         let mut roots = Vec::new();
         // The forest limits the distance to each member to 14.9 metres.
-        self.members(low - 15.0, high + 15.0, |_| true, |p, _, _| {
-            if p.cmpge(low).all() && p.cmple(high).all() {
-                roots.push(p);
-            }
-        });
+        self.members(
+            low - 15.0,
+            high + 15.0,
+            |_| true,
+            |p, _, _, _| {
+                if p.cmpge(low).all() && p.cmple(high).all() {
+                    roots.push(p);
+                }
+            },
+        );
         roots
     }
 
-    fn crown_field(&self, key: Node, detail: Detail) -> super::canopy::Field {
+    fn crown_field(&self, key: Node, detail: Detail, changes: &changes::Changes) -> super::canopy::Field {
         let mut field = super::canopy::Field::new(key);
         self.members(
             key.min() - 32.0,
             key.min() + CELL + 32.0,
             |stand| stand.in_surface(detail) && key.distance(stand.spot) <= 32.0,
-            |p, stand, member| {
+            |p, stand, member, id| {
+                if changes.removed(id) {
+                    return;
+                }
                 field.cover(p, stand.scale * member.scale, stand.yaw + member.yaw, &member.crown, stand.tint);
             },
         );
+        self.add_crowns(&mut field, detail, changes);
         field
     }
 
-    fn grow(&self, key: Node, detail: Detail, out: &mut Cell) {
+    fn grow(&self, key: Node, detail: Detail, out: &mut Cell, changes: &changes::Changes, records: &mut Plants) {
         let b = &self.biome;
         let base = key.min();
         let world = self.world();
@@ -399,23 +418,37 @@ impl Terrain {
             unit(hash(state))
         };
         let mut roots = Vec::new();
-        for stand in &stands.groups {
+        for (number, stand) in stands.groups.iter().enumerate() {
             let &Stand { spot, group, yaw, scale, tint, density } = stand;
+            let edited = changes.edited_stand(key, number as u64);
             if stand.in_surface(detail) {
+                if edited {
+                    out.surface_trees += b.groups[group]
+                        .members
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !changes.removed(PlantId::generated(key, Layer::Tree, number as u64, *i as u32)))
+                        .count() as u64;
+                    continue;
+                }
                 out.surface_trees += b.groups[group].members.len() as u64;
                 continue;
             }
             let group = &b.groups[group];
-            let (y, grad) = world.surface(spot, detail);
+            let (y, grad) = changes.surface(world, spot, detail);
             let pos = Vec3::new(spot.x, y, spot.y);
             let tint = super::visibility::tint(tint, density);
-            if detail != Detail::Trees {
+            if detail != Detail::Trees && !edited && !changes.paint {
                 out.plants.push(placed(group.template, pos, yaw, scale, grad, tint));
             } else {
                 let rotation = Mat3::from_rotation_y(yaw) * scale;
-                for member in &group.members {
+                for (index, member) in group.members.iter().enumerate() {
+                    let id = PlantId::generated(key, Layer::Tree, number as u64, index as u32);
+                    if changes.removed(id) {
+                        continue;
+                    }
                     let mut p = pos + rotation * Vec3::from(member.offset);
-                    let (ground, slope) = world.surface(Vec2::new(p.x, p.z), detail);
+                    let (ground, slope) = changes.surface(world, Vec2::new(p.x, p.z), detail);
                     p.y += ground - y;
                     let size = scale * member.scale;
                     // An upright trunk needs its downhill edge below the
@@ -428,7 +461,11 @@ impl Terrain {
                     if let Some(root) = b.cover.root(foot, slope, member.crown.radius * size, density, b.seed) {
                         roots.push(root);
                     }
-                    out.plants.push(placed(member.template, p, yaw + member.yaw, size, Vec2::ZERO, tint));
+                    let plant = placed(member.template, p, yaw + member.yaw, size, Vec2::ZERO, tint);
+                    if detail == Detail::Trees {
+                        records.tree(id, &plant, &member.crown);
+                    }
+                    out.plants.push(plant);
                 }
             }
         }
@@ -438,7 +475,8 @@ impl Terrain {
             let mut axis = Vec2::X;
             let mut radial = Vec2::ONE;
             let mut local = 0.0;
-            for _ in 0..out.bushes {
+            let bushes = out.bushes;
+            for number in 0..bushes {
                 if left == 0 {
                     let (p, stand) = site(world, base, &mut rand, |s| s.bushes);
                     centre = p;
@@ -473,14 +511,24 @@ impl Terrain {
                 let template = if detail == Detail::Trees { shrub.template } else { shrub.proxy };
                 let height = 1.0 + 3.0 * (0.42 * sample.understory + 0.58 * rand());
                 let tint = self.forest.shrub(p, sample, rand());
-                out.plants.push(placed(
+                let id = PlantId::generated(key, Layer::Bush, number, 0);
+                let turn = rand() * std::f32::consts::TAU;
+                if changes.removed(id) {
+                    out.bushes -= 1;
+                    continue;
+                }
+                let plant = placed(
                     template,
-                    Vec3::new(p.x, world.surface(p, detail).0, p.y),
-                    rand() * std::f32::consts::TAU,
+                    Vec3::new(p.x, changes.surface(world, p, detail).0, p.y),
+                    turn,
                     height / shrub.height,
                     Vec2::ZERO,
                     super::visibility::undergrowth(tint, sample.trees),
-                ));
+                );
+                if detail == Detail::Trees {
+                    records.other(id, &plant, height);
+                }
+                out.plants.push(plant);
             }
         }
         out.plants.extend(roots);
@@ -488,6 +536,15 @@ impl Terrain {
 }
 
 impl CellSource for Terrain {
+    fn distant_trunk(&self, active: &ground::ActiveGround, from: Vec3, dir: Vec3, limit: f32) -> Option<(f32, Vec3)> {
+        self.trunk_ray(active, from, dir, limit)
+    }
+    fn edits(&self) -> Option<&Edits> {
+        self.edits.as_ref()
+    }
+    fn gone(&self) -> Vec<edits::Gone> {
+        self.gone_plants()
+    }
     fn roots(&self) -> Vec<Node> {
         let half = self.biome.side / 2;
         let level = half.trailing_zeros().min(6) as u8;
@@ -536,7 +593,9 @@ impl CellSource for Terrain {
         // Coarse crowns reuse the same 17 by 17 site samples as the terrain.
         // Keep these summaries only until this node's surface is cooked.
         let mut forest = Vec::new();
-        let mut tile = ground::Tile::with_sites(key, detail, b.terrain, world, |p, site| {
+        let edits = self.edits.as_ref().map(|e| e.snapshot(key)).unwrap_or_default();
+        let changes = self.changes(key, edits);
+        let mut tile = ground::Tile::with_sites(key, detail, b.terrain, world, &changes.snapshot, |p, site| {
             if trees > 0 {
                 // Fine cells need just the 4 by 4 sun samples. Coarse
                 // crowns and water share the full habitat grid.
@@ -547,7 +606,15 @@ impl CellSource for Terrain {
                 }
             }
         });
-        tile.scatter(&b.cover, world, &mut cell.plants);
+        let mut ids = Vec::new();
+        tile.scatter_ids(&b.cover, world, &mut cell.plants, &mut ids);
+        let mut index = 0;
+        cell.plants.retain(|_| {
+            let keep = !changes.removed(ids[index]);
+            index += 1;
+            keep
+        });
+        ids.retain(|id| !changes.removed(*id));
         let cover_count = cell.plants.len();
         if self.isolate.is_some_and(|selected| selected != detail) {
             cell.tile = Some(Arc::new(tile));
@@ -557,16 +624,28 @@ impl CellSource for Terrain {
         // invalidate the working set and hide material differences behind page faults.
         let detail = if key.level == 0 && key.x == 0 && key.z == 0 { self.comparison.unwrap_or(detail) } else { detail };
         if detail != Detail::Canopy {
-            self.grow(key, detail, &mut cell);
+            self.grow(key, detail, &mut cell, &changes, &mut tile.plants);
+            let mut colonies = Vec::new();
             if world.land.forest_floor && detail == Detail::Trees {
-                self.woodland(&tile, fraction, &mut cell.plants);
+                self.woodland(&tile, fraction, &mut cell.plants, &mut colonies);
+                changes.floor(&mut cell.plants, &mut tile.plants, colonies);
             }
             if !b.cover.cliffs.is_empty() {
-                tile.add_cliffs(&b.cover.cliffs, world, cover_count, &mut cell.plants, |lo, hi| self.cliff_roots(lo, hi));
+                tile.add_cliffs_indexed(&b.cover.cliffs, world, cover_count, &mut cell.plants, &mut ids, |lo, hi| {
+                    self.cliff_roots(lo, hi)
+                });
             }
         }
+        if detail == Detail::Trees {
+            for (id, plant) in ids.into_iter().zip(&cell.plants) {
+                tile.plants.cover(id, plant);
+            }
+        }
+        self.apply_plants(key, detail, &changes, &mut cell, &mut tile.plants);
+        tile.population_change = [cell.trees as i64 - trees as i64, cell.bushes as i64 - bushes as i64];
+        tile.plants.finish(key);
         if (detail == Detail::Canopy || cell.surface_trees > 0) && cell.trees > 0 {
-            let field = (key.level == 0).then(|| self.crown_field(key, detail));
+            let field = (key.level == 0).then(|| self.crown_field(key, detail, &changes));
             cell.proxy = super::canopy::build(key, b.canopy, world, &tile, field.as_ref(), &forest);
         }
         cell.tile = Some(Arc::new(tile));

@@ -5,6 +5,10 @@ fn example(trees: u64, side: i32) -> Streaming3D {
 }
 
 fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
+    biome(trees, side, bushes).streaming().unwrap()
+}
+
+fn biome(trees: u64, side: i32, bushes: u64) -> Biome {
     Biome {
         cover: Default::default(),
         names: vec!["terrain".into(), "tree".into(), "stand".into(), "canopy".into()],
@@ -29,9 +33,9 @@ fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
         shrubs: vec![Shrub { template: 3, proxy: 3, height: 2.0, moisture: 0.5 }],
         bushes,
     }
-    .streaming()
-    .unwrap()
 }
+
+mod landscape;
 
 #[test]
 fn water_is_known_before_loading_the_first_cell() {
