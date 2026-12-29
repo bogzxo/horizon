@@ -25,6 +25,8 @@ struct CrownTable {
     cells: array<vec4<u32>, 256>,
 }
 @group(2) @binding(3) var<uniform> crowns: CrownTable;
+const TRIAL_LEAF_TEXEL = 0u;
+const TRIAL_FAR_LEAF = 0u;
 const TRIAL_CROWN_NORMALS = 1.0;
 const TRIAL_CROWN_FILL = 0.0;
 const TRIAL_BRANCH_LIGHT = 0.0;
@@ -235,7 +237,11 @@ struct BrickSample {
     open: f32,
 }
 
-fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant: bool) -> BrickSample {
+fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, texel: vec3<f32>, normal: vec3<f32>, plant: bool) -> BrickSample {
+    // Use the same cell choice as the material and its ORM. It follows
+    // the leaf through gusts. All four samples still contribute to shelter.
+    var one = 0.0;
+    if TRIAL_FAR_LEAF != 0u && plant { one = smoothstep(120.0, 180.0, length(s.position)); }
     let first = h.vertices.x;
     let m = instances[h.instance].world;
     let way = sight(h.world * h.lambda.value);
@@ -253,7 +259,9 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
     var area = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let v = first + i;
-        let n = normal_of(h.cluster, h.data, v);
+        var n: vec3<f32>;
+        if TRIAL_BRICK_SURFACE != 0u { n = h.normals[i]; }
+        else { n = normal_of(h.cluster, h.data, v); }
         let projected = dot(local, n);
         // The projected area still sets the normal. Colour and shelter
         // belong to all four samples, including the ones seen edge on.
@@ -264,12 +272,21 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
         var exposure = s.color.a;
         var color = primary;
         if v != h.look {
-            let slot = slot_in(slots, v, h.material_slot);
-            let mat = materials[material_of(h.instance, slot)];
-            var other = s;
-            other.uv = uv_of(h.cluster, h.data, v);
-            other.material_slot = slot;
-            color = mat.base_color.rgb * dye * sample_surface(COLOR_MAP, mat.base_color_map, mapping_of(mat, other), other, vec4<f32>(1.0)).rgb;
+            if one < 1.0 {
+                let slot = slot_in(slots, v, h.material_slot);
+                let mat = materials[material_of(h.instance, slot)];
+                let uv = uv_of(h.cluster, h.data, v);
+                // The other samples share the primary gradients. Keep
+                // vertex paint separate even when they share a texel.
+                var sample_rgb = texel;
+                if TRIAL_LEAF_TEXEL == 0u || slot != h.material_slot || any(uv != s.uv) {
+                    var other = s;
+                    other.uv = uv;
+                    other.material_slot = slot;
+                    sample_rgb = sample_surface(COLOR_MAP, mat.base_color_map, mapping_of(mat, other), other, vec4<f32>(1.0)).rgb;
+                }
+                color = mat.base_color.rgb * dye * sample_rgb;
+            }
             if painted {
                 let paint = unpack4x8unorm(geometry_heap[attributes_at(h.cluster, h.data) + 2u + v * words]);
                 color *= paint.rgb;
@@ -290,7 +307,7 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
     let world = facing * cofactor;
     let oriented = select(world, -world, dot(world, way) > 0.0);
     let filtered = oriented / max(length(oriented), 1.0e-9);
-    var result = BrickSample(sum / area, normalize(mix(normal, filtered, 0.8)), open / area);
+    var result = BrickSample(mix(sum / area, primary, one), normalize(mix(normal, filtered, 0.8)), open / area);
     if rounded {
         // The lattice never moves with the wind. A brick keeps its tree
         // and its orientation as the wind blows it across the screen.
@@ -343,9 +360,10 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     let material = materials[found.material];
     let leaf = TRIAL_PLANT_TILES != 0u && dispatch == STANDARD && (material.shader_class & 15u) == FOLIAGE;
     let kind = select(dispatch, FOLIAGE, leaf);
-    var s = surface_of(found.hit);
     let brick = has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE);
     let plant = brick && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance);
+    var s = resolve_surface(found.hit, TRIAL_BRICK_SURFACE != 0u && plant);
+    var texel = vec3<f32>(1.0);
 
     var g: GBuffer;
     g.normal = s.normal;
@@ -373,7 +391,8 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         g.emissive = material.emissive;
     } else {
         let m = mapping_of(material, s);
-        g.color = material.base_color.rgb * s.color.rgb * sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
+        texel = sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
+        g.color = material.base_color.rgb * s.color.rgb * texel;
         g.emissive = emitted(material, m, s);
         if kind != UNLIT {
             let orm = sample_surface(DATA_MAP, material.orm_map, m, s, vec4<f32>(1.0));
@@ -419,7 +438,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         && (instances[s.instance].tint >> 24u) < 128u;
     var branch = 0.0;
     if brick {
-        let surface = brick_sample(found.hit, s, g.color, g.normal, plant && !bark);
+        let surface = brick_sample(found.hit, s, g.color, texel, g.normal, plant && !bark);
         g.color = surface.color;
         g.normal = surface.normal;
         s.color.a = surface.open;

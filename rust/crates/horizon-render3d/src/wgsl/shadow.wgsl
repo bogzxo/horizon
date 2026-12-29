@@ -339,7 +339,10 @@ const TRIAL_SWAY_EDGES = 0u;
 /// The depth of the plants over a place. The receiver's page is resident.
 fn sun_plants(map: SunMap, clip: vec3<f32>, home: u32, push: vec4<f32>) -> f32 {
     var place = clip - map.push;
-    var entry = sun_page(map, place);
+    // A filter tap can reach another page or level even if the centre
+    // found no wind field. Its own upright plant depth still applies.
+    var entry = home;
+    if push.w != 0.0 { entry = sun_page(map, place); }
     var sways = 0u;
     if entry != 0u { sways = shadow_table[SHADOW_SWAYS + entry - 1u]; }
     // An adjoining page may be absent or have its plants mixed with
@@ -364,7 +367,9 @@ fn sun_gap_at(map: SunMap, clip: vec3<f32>, entry: u32, push: vec4<f32>) -> f32 
     if COUNTS_READS { shadow_reads += 1u; }
     let raw = textureLoad(shadow_atlas, shadow_texel(entry, vec2<u32>(sun_texel(clip))), 0);
     var depth = select(0.0, raw + bitcast<f32>(shadow_table[SHADOW_DEPTH_SHIFT + entry - 1u]), raw != 0.0);
-    if SHADOW_PLANTS && push.w != 0.0 { depth = max(depth, sun_plants(map, clip, entry, push)); }
+    if SHADOW_PLANTS {
+        depth = max(depth, sun_plants(map, clip, entry, push));
+    }
     return (depth - clip.z) * SUN_DEPTH_RANGE;
 }
 /// The same for a point. Where a level has no page the next coarser one answers, with an offset that fits its texels.

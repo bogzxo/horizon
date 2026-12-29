@@ -234,41 +234,60 @@ impl Hardware {
         };
 
         let first = pass == Occlusion::First;
-        let mut render = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("visibility"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &ctx.targets.visibility.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: if first { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load },
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &ctx.targets.depth.view,
-                depth_ops: Some(wgpu::Operations {
-                    load: if first { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load },
-                    store: wgpu::StoreOp::Store,
+        let draw = |ctx: &mut FrameContext<'_>, half: bool| {
+            let mut render = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("visibility"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &ctx.targets.visibility.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if first { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &ctx.targets.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: if first { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load },
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        render.set_bind_group(1, geometry, &[]);
-        for bin in BINS {
-            render.set_pipeline(&path.pipelines[bin as usize]);
-            if bin == BIN_MASKED {
-                render.set_bind_group(2, materials, &[]);
-                render.set_bind_group(3, maps, &[]);
+                ..Default::default()
+            });
+            if half {
+                let [width, height] = ctx.targets.size.map(|side| (side / 2).max(1) as f32);
+                render.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
             }
-            render.set_bind_group(0, view, &[(pass as u32 * 2 + bin) * self.stride]);
-            let at = draw_offset(pass, bin);
-            match ctx.hardware {
-                HardwareRaster::MeshShaders => render.draw_mesh_tasks_indirect(&ctx.scene.frame_args, at),
-                HardwareRaster::VertexPulling => render.draw_indirect(&ctx.scene.frame_args, at),
+            render.set_bind_group(1, geometry, &[]);
+            for bin in BINS {
+                render.set_pipeline(&path.pipelines[bin as usize]);
+                if bin == BIN_MASKED {
+                    render.set_bind_group(2, materials, &[]);
+                    render.set_bind_group(3, maps, &[]);
+                }
+                render.set_bind_group(0, view, &[(pass as u32 * 2 + bin) * self.stride]);
+                let at = draw_offset(pass, bin);
+                match ctx.hardware {
+                    HardwareRaster::MeshShaders => render.draw_mesh_tasks_indirect(&ctx.scene.frame_args, at),
+                    HardwareRaster::VertexPulling => render.draw_indirect(&ctx.scene.frame_args, at),
+                }
             }
+        };
+        // Replay exactly the same indirect lists, including their order and wind.
+        // Each first pass clears both attachments, so only the real draw reaches
+        // depth reduction. Warm the lists before comparing the two viewports.
+        let replay = first && ctx.targets.parts.is_some() && !ctx.targets.capture
+            && ctx.view.settings.vegetation.is_some() && crate::trial::LEAF_REPLAY.on();
+        if replay {
+            draw(ctx, false);
+            ctx.part("hardware raster 1: warm");
+            draw(ctx, true);
+            ctx.part("hardware raster 1: half");
         }
+        draw(ctx, false);
+        if replay { ctx.part("hardware raster 1: full"); }
     }
 }
 
