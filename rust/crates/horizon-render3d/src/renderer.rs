@@ -2398,6 +2398,10 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn the_shaders_of_the_renderer_are_valid_and_match_their_layouts() {
         use wgpu::naga::{front::wgsl, valid};
+        let counts = hardware_counts::source();
+        let module = wgsl::parse_str(&counts).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&counts)));
+        let checked = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all()).validate(&module);
+        checked.unwrap_or_else(|e| panic!("{}", e.emit_to_string(&counts)));
         for pass in OWN_PASSES {
             let source = pass.source();
             let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));

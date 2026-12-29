@@ -196,6 +196,8 @@ fn entries_below(folder: &std::path::Path, found: &mut BTreeSet<String>) {
             if !file.ends_with("tests") {
                 entries_below(&file, found);
             }
+        } else if file.ends_with("hardware_counts.wgsl") {
+            // Draws a list again to count its pixels when somebody asks for that, with pipelines of its own.
         } else if file.extension().is_some_and(|kind| kind == "wgsl") {
             let text = std::fs::read_to_string(&file).unwrap();
             let mut wanted = false;

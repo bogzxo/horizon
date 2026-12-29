@@ -815,7 +815,7 @@ impl Kitchen {
             return Ok(self.serve_record(record, mesh, mender));
         }
         live.check()?;
-        let read = self.read_model(path, &name, [&list, &rig], options, live, jobs)?;
+        let read = self.read_model(path, &name, [&list, &rig], live, jobs)?;
         let ReadModel { content, files, mesh, mut materials, textures, mut warnings, rig_file, events } = read;
         // The file may be another one by now.
         let record_file = record_file_of(content);
@@ -858,7 +858,6 @@ impl Kitchen {
         path: &AssetPath,
         name: &str,
         [list, rig]: [&Option<String>; 2],
-        options: &CookOptions,
         live: &Arc<Live>,
         jobs: &Lanes,
     ) -> Result<ReadModel, CookFailure> {
@@ -981,7 +980,7 @@ impl Kitchen {
         }
         let mut read = vec![];
         for (model, (name, content)) in models.iter().zip(files.clone()) {
-            let one = self.read_model(model, &name, [&None, &None], options, live, jobs)?;
+            let one = self.read_model(model, &name, [&None, &None], live, jobs)?;
             if Some(one.content) != content {
                 // Somebody writes it right now. The change starts this again.
                 return Err(refuse(format!("`{name}` has changed while it was read")));
@@ -994,7 +993,8 @@ impl Kitchen {
         let of = |wanted: &AssetPath| models.iter().position(|model| *model == wanted).expect("every model is in the list");
         let placed: Vec<_> = parts.iter().map(|(model, place)| (&read[of(model)], *place)).collect();
         let (mut mesh, mut materials, textures) = join(&placed).map_err(refuse)?;
-        drop((placed, read));
+        drop(placed);
+        drop(read);
         for (material, share) in materials.iter_mut().zip(shares(&mesh)) {
             if let Some(material) = material {
                 material.share = share;
