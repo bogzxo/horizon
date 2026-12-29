@@ -399,7 +399,7 @@ pub static SUN_PAIR_BUDGET: Switch = Switch::new(
 pub static DAY_DRAW: Switch = Switch::new(
     "day_draw",
     "Light streamed views without local lights or probe maps in one draw. 1 uses the general shader, 2 specializes for sky and sun.",
-    [0.0, 2.0, 1.0], 0.0, "",
+    [0.0, 2.0, 1.0], 2.0, "",
 );
 pub static SHADE_FLOOR: Switch = Switch::new(
     "shade_floor",
