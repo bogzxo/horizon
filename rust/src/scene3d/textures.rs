@@ -432,6 +432,18 @@ impl TextureTable {
         }
     }
 
+    /// How many textures are still to come, in any size. See [`TextureSet::unsettled`].
+    pub fn unsettled(&self) -> usize {
+        self.loading() + self.set.as_ref().map_or(0, TextureSet::unsettled)
+    }
+
+    /// Nobody looks at any of them.
+    pub fn look_away(&mut self) {
+        if let Some(set) = &mut self.set {
+            set.look_away();
+        }
+    }
+
     /// Whether a texture is on its way, also one that is there already in another size.
     pub fn is_busy(&self) -> bool {
         self.is_loading() || self.set.as_ref().is_some_and(TextureSet::is_busy)

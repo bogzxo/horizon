@@ -505,7 +505,30 @@ impl Extractor3D {
     /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
     /// compared with others waits for this and for [`is_loading`](Self::is_loading).
     pub fn is_sharpening(&self) -> bool {
-        self.textures.is_busy()
+        self.textures.is_busy() || self.textures.unsettled() > 0
+    }
+
+    /// How many textures are still to come in the size they are seen with, also those that nothing is loaded for yet.
+    pub fn left_to_sharpen(&self) -> usize {
+        self.textures.unsettled()
+    }
+
+    /// Whether the next frames show more than this one although nobody does anything: textures get sharper, and cells of a landscape
+    /// come, fade in or are put together. A view that draws only when something changes goes on until this is over.
+    pub fn is_settling(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.cells.as_ref().is_some_and(|cells| cells.is_settling()) || self.proxies.is_changing() {
+            return true;
+        }
+        self.is_loading() || self.is_sharpening()
+    }
+
+    /// Whether nothing of a landscape around the camera is there yet.
+    pub fn awaits_cells(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.cells.as_ref().is_some_and(|cells| cells.awaits_first());
+        #[cfg(target_arch = "wasm32")]
+        false
     }
 
     /// The next frame has nothing to do with the last one: a snapshot was restored, the time jumped, or the
@@ -1129,6 +1152,7 @@ impl Extractor3D {
         if views.is_empty() {
             self.looks = (0, 0);
             self.uses.look_away();
+            self.textures.look_away();
             self.seen_anew.clear();
             return;
         }

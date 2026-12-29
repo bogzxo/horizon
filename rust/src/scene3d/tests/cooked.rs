@@ -222,6 +222,32 @@ fn textures_are_drawn_once_the_renderer_has_them_and_survive_a_lost_device() {
     until("the model's own texture again", || map(&mut stage, &mut renderer) != 0);
 }
 
+/// A view that stands still is drawn only as long as it says that something is to come. By then its textures have all of their detail,
+/// and not only when somebody moves the camera.
+#[test]
+fn a_view_at_rest_goes_on_until_its_textures_are_sharp() {
+    let project = Project::new();
+    let rgba = [200, 10, 10, 255].repeat(2048 * 2048);
+    crate::Capture { width: 2048, height: 2048, rgba }.save_png(project.0.join("paint.png")).unwrap();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let floor = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    stage.move_to(stage.camera, Vec3::Z * 6.0);
+    let mut renderer = FakeRenderer::default();
+    renderer.draw(&stage.frame());
+    let mut frame = stage.frame();
+    until("rest", || {
+        renderer.draw(&frame);
+        frame = stage.frame();
+        !stage.extractor.is_settling()
+    });
+    let at = frame.instance_materials[frame.instances[0].material_base as usize];
+    let map = frame.materials[at as usize].base_color_map as u16;
+    renderer.draw(&frame);
+    assert_eq!(renderer.textures.get(&map).map(|texture| texture.size), Some(2048));
+}
+
 #[test]
 fn a_texture_in_another_size_moves_nothing() {
     let project = Project::new();

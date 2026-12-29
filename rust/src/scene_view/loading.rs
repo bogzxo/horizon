@@ -54,7 +54,7 @@ impl Loading {
             self.ends = None;
         }
         let covered = self.covers();
-        if seen.models == 0 && seen.textures == 0 && seen.drawn {
+        if seen.models == 0 && seen.textures == 0 && !seen.landscape && seen.drawn {
             if let Some(mut going) = self.going.take() {
                 going.progress.next(seen, 0.0);
                 going.progress.ends();

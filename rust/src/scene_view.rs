@@ -216,6 +216,17 @@ pub fn paint_layer(ctx: &mut Paint<'_>, layer: GpuLayer, area: Rect) {
     ctx.canvas.gpu_layer(layer, area);
 }
 
+/// Whether the models of a landscape are still read or its cells planned.
+fn awaits_landscape(world: &World) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::scene3d::streaming::landscape::waits(world);
+    #[cfg(target_arch = "wasm32")]
+    {
+        _ = world;
+        false
+    }
+}
+
 /// Another frame is due in so many seconds, or sooner if somebody else wants one.
 pub fn wake(frame: &mut Frame, after: f32) {
     frame.wake_after = Some(frame.wake_after.map_or(after, |before| before.min(after)));
@@ -363,6 +374,7 @@ impl SceneView {
             models,
             work: if models > 0 { self.extractor.work_to_load() } else { [0.0; 2] },
             textures,
+            landscape: awaits_landscape(world) || self.extractor.awaits_cells(),
             compiled: crate::graphics::pipeline_store::compiled(),
             drawn: self.extractor.was_drawn(),
             // Somebody works in it before the last of these is there.
@@ -381,7 +393,7 @@ impl SceneView {
             return Some(0.0);
         }
         let sways = (self.wind.blows() && self.extractor.sways()).then_some(SWAYING);
-        sways.or((self.loading.is_going() || self.extractor.is_loading()).then_some(LOADING))
+        sways.or((self.loading.is_going() || self.extractor.is_settling()).then_some(LOADING))
     }
 
     /// Whether anything of the scene isn't there yet.

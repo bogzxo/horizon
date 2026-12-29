@@ -37,6 +37,10 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const EARLY: f32 = 1.1;
 /// Changes of size that are on their way at once. The others wait, and those that are needed most go first.
 const CHANGES: usize = 16;
+/// How often another size of a texture is read before it stays as it is, and how long after the first failure it is read again. Each
+/// further wait is twice as long.
+const TRIES: u32 = 4;
+const AGAIN: Duration = Duration::from_millis(250);
 
 /// Bytes from which on an array changes its size alone, see [`MAPS_ALONE`]. Until its content is copied the card holds it twice.
 const HEAVY: u64 = 16 << 20;
@@ -77,6 +81,9 @@ struct Entry {
     /// Where it is going to be.
     coming: Option<Place>,
     failure: Option<CookFailure>,
+    /// How often another size of it couldn't be read, and when it is read again.
+    tries: u32,
+    again: Option<Instant>,
     /// One that is painted has no file, and this is how it looks now.
     painted: Option<Arc<CookedTexture>>,
     /// Texels each way that were asked for since the last [`TextureSet::settle`], and up to that one.
@@ -206,6 +213,10 @@ pub struct TextureSet {
     budget: Option<u64>,
     /// In the last [`settle`](Self::settle) something had to stay smaller than it is seen, because others had the room.
     short: bool,
+    /// How many textures are to get sharper that nothing is loaded for yet, as of the last [`settle`](Self::settle), and whether one
+    /// came since.
+    owed: usize,
+    has_news: bool,
     /// 1, or [`COVERED`].
     haste: usize,
 }
@@ -232,6 +243,8 @@ impl TextureSet {
             bc7: false,
             budget: None,
             short: false,
+            owed: 0,
+            has_news: false,
             haste: 1,
         }
     }
@@ -286,6 +299,8 @@ impl TextureSet {
             place: None,
             coming: Some(place),
             failure: None,
+            tries: 0,
+            again: None,
             painted: None,
             seen: 0.0,
             saw: 0.0,
@@ -346,6 +361,8 @@ impl TextureSet {
             place: Some(place),
             coming: None,
             failure: None,
+            tries: 0,
+            again: None,
             painted: None,
             seen: 0.0,
             saw: 0.0,
@@ -393,6 +410,8 @@ impl TextureSet {
                 place: None,
                 coming: Some(place),
                 failure: None,
+                tries: 0,
+                again: None,
                 painted: None,
                 seen: 0.0,
                 saw: 0.0,
@@ -474,6 +493,18 @@ impl TextureSet {
         !self.waiting.is_empty() || !self.loading.is_empty()
     }
 
+    /// How many textures are or will be loaded in another size, so that whoever looks at them has to go on. It is 0 only after a
+    /// [`settle`](Self::settle) that found nothing left to do. One that lacks room or that can't be read doesn't count.
+    pub fn unsettled(&self) -> usize {
+        let coming = self.entries.values().filter(|entry| entry.place.is_some() && entry.coming.is_some()).count();
+        coming + self.owed.max(usize::from(self.has_news && self.budget.is_some()))
+    }
+
+    /// Nobody looks at any of them.
+    pub fn look_away(&mut self) {
+        (self.owed, self.has_news) = (0, false);
+    }
+
     /// Begins a frame: hands over what was loaded since the last one, for
     /// [`RenderWorld3D::textures`](crate::render3d::api::RenderWorld3D::textures). Returns whether any handle
     /// changed, so that materials have to be written again.
@@ -498,6 +529,7 @@ impl TextureSet {
         let mut copying: Option<usize> = None;
         let mut repainted = [false; TEXTURE_ARRAYS];
         let haste = self.haste as u64;
+        let has_news = &mut self.has_news;
         let (entries, freed, sharper, frame) = (&mut self.entries, &mut self.freed, &mut self.sharper, self.frame);
         self.loading.retain_mut(|Loading { id, size, item, result, texture, to, rows, .. }| {
             let waits = haste == 1 && entries.get(id).is_some_and(|entry| !entry.is_awaited());
@@ -551,12 +583,25 @@ impl TextureSet {
                         sharper.push((place.0, levels as u8));
                     }
                     freed.extend(old.map(|old| (frame, old)));
-                    (entry.failure, changed) = (None, true);
+                    (entry.failure, entry.tries, entry.again, changed) = (None, 0, None, true);
+                    *has_news = true;
                 }
                 Err(failure) => {
                     entry.coming = None;
                     freed.push_back((frame, place));
-                    entry.failure = Some(failure);
+                    *has_news = true;
+                    entry.tries += 1;
+                    match entry.place {
+                        // It is drawn as it is, so nobody would ever hear of a file that was locked for a moment.
+                        Some(_) if entry.tries < TRIES => entry.again = Some(Instant::now() + AGAIN * (1 << (entry.tries - 1))),
+                        there => {
+                            if let Some(there) = there {
+                                let (name, size) = (&entry.file.name, SIZES[there.size()]);
+                                crate::core::log_warning!("{name} stays at {size} pixels after {TRIES} attempts to load another size: {failure}");
+                            }
+                            entry.failure = Some(failure);
+                        }
+                    }
                 }
             }
             false
@@ -616,6 +661,7 @@ impl TextureSet {
         for id in ids {
             let Some(entry) = self.entries.get_mut(&id) else { continue };
             (entry.failure, entry.version) = (None, self.version);
+            (entry.tries, entry.again) = (0, None);
             if entry.painted.is_some() {
                 entry.coming = entry.coming.or(entry.place.take());
                 if !self.repainted.contains(&id) {
@@ -683,7 +729,7 @@ impl TextureSet {
         // What is larger than it has to be keeps its size only as long as nobody else needs the room.
         let full = std::mem::take(&mut self.short) || self.taken() > budget;
         let mut changes = vec![];
-        let mut on_the_way = 0;
+        let (mut on_the_way, mut owed) = (0, 0);
         for (id, entry) in &mut self.entries {
             entry.saw = std::mem::take(&mut entry.seen);
             entry.saw_before = std::mem::take(&mut entry.seen_before);
@@ -694,6 +740,10 @@ impl TextureSet {
                 entry.needed = now;
             }
             if entry.coming.is_some() || entry.failure.is_some() {
+                continue;
+            }
+            if entry.again.is_some_and(|again| now < again) {
+                owed += usize::from(wanted > place.size());
                 continue;
             }
             if wanted > place.size() {
@@ -710,7 +760,10 @@ impl TextureSet {
         changes.sort_unstable_by(|a, b| {
             (b.0, b.1).cmp(&(a.0, a.1)).then(b.2.total_cmp(&a.2)).then(a.3.cmp(&b.3))
         });
-        for (.., id, size) in changes.into_iter().take((CHANGES * self.haste).saturating_sub(on_the_way)) {
+        let room = (CHANGES * self.haste).saturating_sub(on_the_way);
+        owed += changes.iter().skip(room).filter(|(first, ..)| matches!(first, 1 | 2)).count();
+        let (mut refused, mut makes_room) = (0, !self.freed.is_empty());
+        for (.., id, size) in changes.into_iter().take(room) {
             let Some((kind, old)) =
                 self.entries.get(&id).and_then(|entry| Some((entry.file.kind, entry.place?.size())))
             else {
@@ -727,11 +780,16 @@ impl TextureSet {
                 }
                 Some(place)
             });
+            makes_room |= size < old && place.is_some();
+            refused += usize::from(size > old && place.is_none());
             if let (Some(entry), Some(_)) = (self.entries.get_mut(&id), place) {
                 entry.coming = place;
                 self.waiting.push_back(id);
             }
         }
+        // The next call makes others smaller for those that found no room, and some frames later there is some.
+        self.owed = owed + if makes_room || self.short && !full { refused } else { 0 };
+        self.has_news = false;
         // What isn't there at all comes first, of that what is before the camera, and of that what is seen largest.
         let rank = |id: &CookId| {
             let first = |entry: &Entry| ((entry.is_awaited(), entry.saw_before), entry.saw);

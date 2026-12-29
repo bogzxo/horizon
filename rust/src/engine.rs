@@ -2931,6 +2931,7 @@ impl GameEngine {
         let scene = &mut self.scenes.layers[i].scene3d;
         let (work, building) = scene.preparing_models();
         let (drawn, mut left, whole, light) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole(), scene.lit());
+        let landscape = scene.awaits_cells();
         let ((models, textures), compiled) = (left, crate::graphics::pipeline_store::compiled());
         let title = &self.config.window.title;
         let ([pages, missing], works, lights) = (scene.pages(), scene.is_at_work(), scene.waits_for_light());
@@ -2942,7 +2943,7 @@ impl GameEngine {
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
         let (cooks, shapes, pages_of) = (start.cooks(), start.shapes.unwrap_or(0), [pages, missing]);
         let progress = start.progress.get_or_insert_with(|| Box::new(crate::loading::progress::Progress::new(title, compiled)));
-        progress.next(crate::loading::progress::Seen { models, work, cooks, building, shapes, textures, compiled, drawn, pages: pages_of, light }, elapsed);
+        progress.next(crate::loading::progress::Seen { models, work, cooks, building, shapes, textures, landscape, compiled, drawn, pages: pages_of, light }, elapsed);
         if !waits && drawn && whole && start.begun.is_none() && !self.scenes.paused && !self.stands_still {
             start.begins();
             scene.looks_again();
@@ -3151,8 +3152,8 @@ impl GameEngine {
             layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::ZERO);
         }
-        if layer.scene3d.is_loading() {
-            // Nobody else notices when a mesh is ready.
+        if layer.scene3d.is_settling() {
+            // Nobody else notices when a mesh is ready or a texture gets sharper.
             self.scenes.commands.request_redraw_after(Duration::from_millis(50));
         }
     }

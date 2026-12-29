@@ -371,6 +371,9 @@ pub struct SceneRenderer3D {
     dawn: Option<(Stopwatch, Dawn)>,
     /// The last frame of a covered picture, and how long it has waited for geometry in vain.
     patience: Option<(Stopwatch, Patience)>,
+    /// What a view that stands still is drawn for, and since when the last frame is there.
+    outstanding: Outstanding,
+    drawn: Stopwatch,
 }
 
 /// How long a loading screen waits for the light of the probes. First until each has some, as what they would light has only an estimate
@@ -493,6 +496,40 @@ impl Patience {
         let is = changes && stats.error_px > asked * Self::FINE && self.finer < Self::LONGEST_FINER;
         self.finer += if is { elapsed.min(Self::FINER_FRAME) } else { 0.0 };
         is
+    }
+}
+
+/// How long a view that stands still is drawn for geometry that isn't there. A page that couldn't be read is asked for again some
+/// seconds later, and after a shortage of memory the renderer first makes sure that everything fits and then draws finer. Both only
+/// go on with the next frame, so a view that stopped before would stay coarse until somebody moves the camera.
+#[derive(Debug, Default)]
+struct Outstanding {
+    /// The most pages that were there since the scene last changed, and the error of the last frame in pixels.
+    most: u32,
+    error: f32,
+    /// Seconds without more pages or another error, and seconds in all.
+    stuck: f32,
+    all: f32,
+}
+
+impl Outstanding {
+    /// Seconds without anything new after which missing pages can't come, and after which the renderer stays at its level.
+    const PAGES: f32 = 10.0;
+    const LEVEL: f32 = 4.0;
+    /// And in all. In a memory that is too small pages throw each other out for ever.
+    const LONGEST: f32 = 60.0;
+    /// What a frame counts at most, see [`Patience::FRAME`].
+    const FRAME: f32 = 0.1;
+
+    /// Whether more is to come, `elapsed` seconds after the last frame. `asked` is the error of the settings.
+    fn is_coming(&mut self, stats: &Stats3D, asked: f32, elapsed: f32) -> bool {
+        let elapsed = elapsed.min(Self::FRAME);
+        let is_other = (stats.error_px - self.error).abs() > self.error * 0.0005;
+        self.stuck = if is_other || stats.pages_resident > self.most { 0.0 } else { self.stuck + elapsed };
+        (self.most, self.error, self.all) = (self.most.max(stats.pages_resident), stats.error_px, self.all + elapsed);
+        let lacks = stats.pages_missing > 0 && self.stuck < Self::PAGES;
+        let is_coarse = stats.error_px > asked * Patience::FINE && self.stuck < Self::LEVEL;
+        (lacks || is_coarse) && self.all < Self::LONGEST
     }
 }
 
@@ -779,6 +816,8 @@ impl SceneRenderer3D {
             unwritten: None,
             dawn: None,
             patience: None,
+            outstanding: Outstanding::default(),
+            drawn: Stopwatch::start(),
         }
     }
 
@@ -885,8 +924,12 @@ impl SceneRenderer3D {
             self.lines.extend(lines);
         }
         let stats = self.render.stats();
-        // Pages on their way over the network aren't among the reads.
-        let coming = cfg!(target_arch = "wasm32") && stats.pages_missing > 0;
+        if changed || !same {
+            self.outstanding = Outstanding::default();
+        }
+        let asked = frame.views.iter().map(|view| view.settings.threshold_px).fold(0.0, f32::max);
+        // Pages on their way over the network aren't among the reads, and neither are those that will be asked for again.
+        let coming = self.outstanding.is_coming(stats, asked, self.drawn.lap());
         let unfinished = coming || stats.light_probes_left > 0 || self.render.is_making() || self.render.is_easing();
         if changed || !same || unfinished || self.reads.load(Ordering::Acquire) > 0 {
             (self.quiet, self.since) = (0, Stopwatch::start());
@@ -1142,6 +1185,31 @@ mod tests {
         // One frame that takes four seconds doesn't decide.
         let mut busy = Dawn::default();
         assert!(busy.waits(false, true, false, FRAME) && busy.waits(false, true, false, 4.0) && busy.share(0.0) < 1.0);
+    }
+
+    /// Whoever stands still gets all of the geometry too, and then the view rests.
+    #[test]
+    fn a_view_at_rest_goes_on_for_geometry_that_is_missing_but_not_for_ever() {
+        let frame = 0.05;
+        let seconds = |at: &dyn Fn(f32) -> Stats3D| {
+            let mut outstanding = Outstanding::default();
+            let frames = (0..10_000).take_while(|i| outstanding.is_coming(&at(*i as f32 * frame), 1.0, frame));
+            frames.count() as f32 * frame
+        };
+        let stats = |there: u32, missing: u32, error_px: f32| Stats3D { error_px, ..pages([there, missing], false) };
+        assert_eq!(seconds(&|_| stats(100, 0, 1.0)), 0.0, "all of it is there");
+        // A page that could not be read is asked for again after some seconds.
+        let after = seconds(&|at| if at < 7.0 { stats(99, 1, 1.0) } else { stats(100, 0, 1.0) });
+        assert!((6.9..7.2).contains(&after), "{after}");
+        let after = seconds(&|_| stats(99, 1, 1.0));
+        assert!((9.8..10.3).contains(&after), "it never comes: {after}");
+        // The renderer waits two seconds before it draws finer, and then goes there in small steps.
+        let after = seconds(&|at| stats(100, 0, 4.0 - (at - 2.0).clamp(0.0, 3.0)));
+        assert!((4.4..4.7).contains(&after), "{after}");
+        let after = seconds(&|_| stats(100, 0, 4.0));
+        assert!((3.8..4.3).contains(&after), "its budget of triangles keeps it coarse: {after}");
+        let after = seconds(&|at| stats(100, 5, 4.0 + at.sin()));
+        assert!((59.0..61.0).contains(&after), "a memory that is too small: {after}");
     }
 
     #[test]

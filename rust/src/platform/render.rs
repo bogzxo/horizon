@@ -248,7 +248,8 @@ impl Film<'_> {
             let stats = self.engine.resources.get::<crate::render3d::Stats3D>().cloned().unwrap_or_default();
             let scene = self.engine.seen_3d()?;
             let (meshes, textures) = scene.left_to_load();
-            let loading = (meshes + textures) as u32;
+            // Textures that only get sharper count too, or a film would show what loads slowly without its detail.
+            let loading = (meshes + textures.max(scene.left_to_sharpen())) as u32;
             let (pages, share) = (stats.pages_missing, stats.light_probe_share);
             let mut lack = Lack { held: waited, loading, pages, light: 0, share, shadows: false, works: scene.is_at_work() };
             if until == Until::Whole {

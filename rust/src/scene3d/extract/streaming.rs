@@ -291,6 +291,18 @@ impl Resident {
         self.count.iter().sum::<u64>() != self.world || self.bushes.iter().sum::<u64>() != self.world_bushes
     }
 
+    /// Whether cells are still made, taken over or faded.
+    pub fn is_settling(&self) -> bool {
+        let is_at_work = self.loader.as_ref().is_some_and(Loader::is_at_work);
+        is_at_work || !self.pending.is_empty() || self.current.is_some() || !self.fading.is_empty()
+    }
+
+    /// Whether the ground around the camera has never been there. Beyond the edge of the world there is none, and then it is over as
+    /// soon as everything else has come.
+    pub fn awaits_first(&self) -> bool {
+        self.camera.is_none() && self.loading()
+    }
+
     fn new(config: &Streaming3D) -> Self {
         let log = std::env::var_os("HORIZON_STREAM_LOG").and_then(|file| {
             let mut out = BufWriter::new(std::fs::File::create(file).ok()?);
@@ -459,7 +471,7 @@ impl Resident {
                     let Some(loader) = &mut self.loader else {
                         break;
                     };
-                    let Ok(batch) = loader.ready.get_mut().unwrap().try_recv() else {
+                    let Some(batch) = loader.take() else {
                         break;
                     };
                     self.pending = batch.into();
@@ -673,6 +685,12 @@ pub(super) struct Proxies {
     slots: HashMap<(Node, bool), SurfaceSlot>,
     material: Option<RunId>,
     changing: bool,
+}
+
+impl Proxies {
+    pub fn is_changing(&self) -> bool {
+        self.changing
+    }
 }
 
 impl Extractor3D {

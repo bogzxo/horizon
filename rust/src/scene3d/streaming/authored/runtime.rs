@@ -664,15 +664,7 @@ impl Runtime {
         let deadline = if limit { 400 } else { 900 };
         while start.elapsed().as_micros() < deadline {
             if self.pending.is_empty() {
-                let Ok(items) = self
-                    .loader
-                    .as_mut()
-                    .unwrap()
-                    .ready
-                    .get_mut()
-                    .unwrap()
-                    .try_recv()
-                else {
+                let Some(items) = self.loader.as_mut().and_then(Loader::take) else {
                     break;
                 };
                 self.pending = items.into();

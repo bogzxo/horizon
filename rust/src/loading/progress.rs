@@ -18,6 +18,8 @@ enum Step {
     Models,
     Shapes,
     Textures,
+    /// The cells of a landscape around the camera.
+    Landscape,
     Shaders,
     Geometry,
     Lighting,
@@ -25,12 +27,12 @@ enum Step {
     Frame,
 }
 
-const STEPS: [Step; 7] = [Step::Models, Step::Shapes, Step::Textures, Step::Shaders, Step::Geometry, Step::Lighting, Step::Frame];
+const STEPS: [Step; 8] = [Step::Models, Step::Shapes, Step::Textures, Step::Landscape, Step::Shaders, Step::Geometry, Step::Lighting, Step::Frame];
 type Seconds = [f32; STEPS.len()];
 
 /// The seconds of each step at a first start, with nothing compiled or cooked, and at any other one. A small room on an RTX 3060.
-const FIRST: Seconds = [1.5, 0.2, 0.5, 8.0, 0.4, 7.0, 0.2];
-const LATER: Seconds = [0.3, 0.1, 0.2, 1.0, 0.3, 0.5, 0.2];
+const FIRST: Seconds = [1.5, 0.2, 0.5, 2.0, 8.0, 0.4, 7.0, 0.2];
+const LATER: Seconds = [0.3, 0.1, 0.2, 2.0, 1.0, 0.3, 0.5, 0.2];
 /// How many pipelines a first scene needs, before a start has counted them.
 const PIPELINES: u32 = 115;
 /// How many with the viewport of an editor, which has more of its own and those of every kind of scene.
@@ -49,6 +51,8 @@ pub(crate) struct Seen {
     /// Models whose collision shapes are still to come.
     pub shapes: usize,
     pub textures: usize,
+    /// Whether a landscape has nothing around the camera yet.
+    pub landscape: bool,
     /// How many pipelines the program has compiled so far, 0 if nobody knows.
     pub compiled: u32,
     /// Whether the renderer has drawn the scene.
@@ -99,6 +103,7 @@ pub(crate) struct Progress {
     seen: Seen,
     /// The most models, shapes, textures and pages there were to come at once.
     most: [u32; 4],
+    has_landscape: bool,
     /// How many pipelines were compiled before, and how many are expected. `None` once the program has a renderer, which has most of
     /// them then.
     before: u32,
@@ -144,7 +149,7 @@ impl Progress {
 
     fn with(expected: Option<u32>, kept: Option<Kept>, weights: Seconds, before: u32) -> Self {
         let parts = weights.map(|weight| Part { expected: weight, weight, ..Part::default() });
-        Self { parts, share: 0.0, shown: 0.0, seen: Seen::default(), most: [0; 4], before, expected, key: None, kept }
+        Self { parts, share: 0.0, shown: 0.0, seen: Seen::default(), most: [0; 4], has_landscape: false, before, expected, key: None, kept }
     }
 
     fn way(&self, step: Step) -> Way {
@@ -157,6 +162,10 @@ impl Progress {
             Step::Models => Way::At(if seen.work[1] > 0.0 { (1.0 - seen.work[0] / seen.work[1]).min(0.99) } else { 0.0 }),
             Step::Shapes => of(seen.shapes as u32, shapes),
             Step::Textures => of(seen.textures as u32, textures),
+            Step::Landscape if !self.has_landscape => Way::Nothing,
+            // Nothing of it is planned before its models are there.
+            Step::Landscape if seen.landscape && seen.models > 0 => Way::Ahead,
+            Step::Landscape => Way::At(if seen.landscape { 0.0 } else { 1.0 }),
             Step::Shaders if seen.drawn => Way::At(1.0),
             Step::Shaders => Way::At(self.expected.map_or(0.0, |all| (seen.compiled as f32 / all.max(1) as f32).min(0.98))),
             Step::Geometry | Step::Lighting if !seen.drawn => Way::Ahead,
@@ -181,6 +190,7 @@ impl Progress {
         let pages = if seen.drawn { seen.pages[0] + seen.pages[1] } else { 0 };
         let now = [seen.models as u32, seen.shapes as u32, seen.textures as u32, pages];
         self.most = std::array::from_fn(|i| self.most[i].max(now[i]));
+        self.has_landscape |= seen.landscape;
         if seen.building && !self.seen.building {
             crate::core::log_info!("[Startup] Preparing models for first use. The engine caches them for later runs.");
         }
@@ -249,6 +259,7 @@ impl Progress {
             Step::Models => ("Loading models", of(seen.models as u32, models)),
             Step::Shapes => ("Building collision shapes", of(seen.shapes as u32, shapes)),
             Step::Textures => ("Loading textures", of(seen.textures as u32, textures)),
+            Step::Landscape => ("Loading landscape", String::new()),
             Step::Shaders => match self.expected {
                 // Where there are more than ever before nobody knows how many it will be.
                 Some(all) if seen.compiled > all => ("Compiling shaders", seen.compiled.to_string()),
@@ -289,7 +300,7 @@ fn key_of(whose: &str) -> String {
 
 impl Kept {
     /// Goes up when the steps or the file are other ones.
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     fn file(key: &str) -> Option<PathBuf> {
         Some(FOLDER.get()?.join(format!("{key}.txt")))
@@ -426,9 +437,9 @@ mod tests {
 
     #[test]
     fn a_start_knows_how_long_the_last_one_took() {
-        let kept = Kept { starts: 3, pipelines: 112, seconds: [0.5, 0.0, 0.25, 1.5, 0.0, 5.0, 0.13] };
+        let kept = Kept { starts: 3, pipelines: 112, seconds: [0.5, 0.0, 0.25, 0.0, 1.5, 0.0, 5.0, 0.13] };
         assert_eq!(Kept::parse(&kept.text()), Some(kept));
-        for wrong in ["", "1 3 112 0.5 0.0", "2 3 112 0 0 0 0 0 0 0", "1 0 112 0 0 0 0 0 0 0", "1 3 112 0 0 NaN 0 0 0 0", "1 3 112 0 0 -1 0 0 0 0"] {
+        for wrong in ["", "2 3 112 0.5 0.0", "1 3 112 0 0 0 0 0 0 0 0", "2 0 112 0 0 0 0 0 0 0 0", "2 3 112 0 0 NaN 0 0 0 0 0", "2 3 112 0 0 -1 0 0 0 0 0"] {
             assert_eq!(Kept::parse(wrong), None, "{wrong}");
         }
         // Each second counts for the step that was told, so together they are the whole start.

@@ -1475,6 +1475,51 @@ fn a_texture_nobody_needs_as_large_gives_its_room_to_another() {
     assert!(set.taken() <= 50 << 20, "{:?}", set.layers());
 }
 
+/// A file that can't be read for a moment costs a texture nothing of its sharpness, although nobody moves. One that stays away is
+/// given up after some tries.
+#[test]
+fn a_texture_that_could_not_be_read_is_read_again() {
+    let project = Project::new();
+    let mut service = project.service();
+    let source = project.0.join("wall.png");
+    image::RgbaImage::from_pixel(2048, 2048, image::Rgba([7; 4])).save(&source).unwrap();
+    let ticket = service.request_texture(TextureSource::File(AssetPath::new("wall.png")), TextureKind::Data);
+    let wall = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
+    let mut set = TextureSet::new(WorkScheduler::new(2), 256);
+    set.set_budget(Some(1 << 30));
+    let mut sent = vec![];
+    // As a view does that stands still: it goes on for as long as something is to come.
+    let mut look = |set: &mut TextureSet, texels: f32| {
+        wait("rest", || {
+            set.see(wall.id, texels, true);
+            set.settle();
+            set.collect(&mut sent);
+            (!set.is_loading() && set.unsettled() == 0).then_some(())
+        });
+        set.handle(wall.id) & 0x7800
+    };
+    set.acquire(&wall).unwrap();
+    assert_eq!(look(&mut set, 10.0), 0x2000, "512 pixels");
+    let hidden = project.0.join("hidden");
+    // Without what it was made from it can't be made again.
+    std::fs::remove_file(&source).unwrap();
+    std::fs::rename(&wall.file, &hidden).unwrap();
+    let back = std::thread::spawn({
+        let file = wall.file.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(400));
+            std::fs::rename(hidden, file).unwrap();
+        }
+    });
+    assert_eq!(look(&mut set, 900.0), 0x2800, "1024 pixels");
+    back.join().unwrap();
+    assert!(set.failure(wall.id).is_none());
+
+    std::fs::remove_file(&wall.file).unwrap();
+    assert_eq!(look(&mut set, 2000.0), 0x2800, "it stays as it is");
+    assert!(matches!(set.failure(wall.id), Some(CookFailure::File { .. })));
+}
+
 /// With a budget a texture is as large as it is seen.
 #[test]
 fn textures_grow_and_shrink_with_what_is_seen() {

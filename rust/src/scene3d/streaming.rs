@@ -5,6 +5,7 @@ use glam::{Affine3, Mat3, Vec2, Vec3};
 use rayon::prelude::*;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 pub mod authored;
@@ -333,6 +334,14 @@ fn plan_at(source: &dyn CellSource, roots: &[Node], view: View, active: &Cut, co
     plans
 }
 
+/// How much a [`Loader`] still has to do.
+#[derive(Default)]
+struct Work {
+    asked: AtomicU64,
+    answered: AtomicU64,
+    batches: AtomicUsize,
+}
+
 /// The worker sees only the latest request. A bounded result queue caps memory when rendering stalls.
 pub(super) struct Loader<T> {
     active_ground: ground::ActiveGround,
@@ -340,8 +349,10 @@ pub(super) struct Loader<T> {
     edits: Option<edits::Edits>,
     requested: std::sync::atomic::AtomicU64,
     request: Arc<Mutex<Option<View>>>,
+    /// Requests that were made and that are answered, and batches of the answers that nobody has taken yet.
+    work: Arc<Work>,
     wake: mpsc::SyncSender<()>,
-    pub ready: Mutex<mpsc::Receiver<Vec<Change<T>>>>,
+    ready: Mutex<mpsc::Receiver<Vec<Change<T>>>>,
 }
 
 impl<T: Send + 'static> Loader<T> {
@@ -365,6 +376,8 @@ impl<T: Send + 'static> Loader<T> {
         let (wake, requests) = mpsc::sync_channel(1);
         let request = Arc::new(Mutex::new(None));
         let latest = Arc::clone(&request);
+        let work = Arc::<Work>::default();
+        let own = Arc::clone(&work);
         let (send, ready) = mpsc::sync_channel(8);
         std::thread::Builder::new()
             .name("world streaming".into())
@@ -376,7 +389,15 @@ impl<T: Send + 'static> Loader<T> {
                 let mut revision = 0;
                 let mut pending = std::collections::BTreeSet::new();
                 while requests.recv().is_ok() {
-                    let Some(view) = latest.lock().unwrap().take() else { continue };
+                    // Counted under the same lock as in `update`, so that none is taken for answered that is still to come.
+                    let (view, number) = {
+                        let mut latest = latest.lock().unwrap();
+                        (latest.take(), own.asked.load(Ordering::Acquire))
+                    };
+                    let Some(view) = view else {
+                        own.answered.store(number, Ordering::Release);
+                        continue;
+                    };
                     let first = active.is_empty();
                     let mut changes = plan_at(&*source, &roots, view, &active, &ground.focus_nodes());
                     if let Some(edits) = source.edits() {
@@ -416,6 +437,7 @@ impl<T: Send + 'static> Loader<T> {
                                 active.insert(*key, *detail);
                             }
                         }
+                        own.batches.fetch_add(1, Ordering::AcqRel);
                         if send.send(batch).is_err() {
                             return;
                         }
@@ -423,11 +445,13 @@ impl<T: Send + 'static> Loader<T> {
                             break;
                         }
                     }
+                    own.answered.store(number, Ordering::Release);
                 }
             })
             .expect("world streaming thread");
         Self {
             request,
+            work,
             wake,
             ready: Mutex::new(ready),
             edits,
@@ -441,8 +465,25 @@ impl<T: Send + 'static> Loader<T> {
         if let Some(edits) = &self.edits {
             self.requested.store(edits.revision(), std::sync::atomic::Ordering::Relaxed);
         }
-        *self.request.lock().unwrap() = Some(view);
+        {
+            let mut request = self.request.lock().unwrap();
+            self.work.asked.fetch_add(1, Ordering::AcqRel);
+            *request = Some(view);
+        }
         let _ = self.wake.try_send(());
+    }
+
+    /// Whether cells are still made, or are ready and nobody has [taken](Self::take) them.
+    pub fn is_at_work(&self) -> bool {
+        let work = &self.work;
+        work.answered.load(Ordering::Acquire) != work.asked.load(Ordering::Acquire) || work.batches.load(Ordering::Acquire) > 0
+    }
+
+    /// The next batch of cells, if one is ready.
+    pub fn take(&mut self) -> Option<Vec<Change<T>>> {
+        let batch = self.ready.get_mut().unwrap().try_recv().ok()?;
+        self.work.batches.fetch_sub(1, Ordering::AcqRel);
+        Some(batch)
     }
 }
 
