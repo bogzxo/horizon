@@ -182,13 +182,17 @@ pub fn instance(mesh: u32, position: Vec3, rotation: Quat, scale: Vec3) -> GpuIn
 
 impl Rig {
     pub fn new(name: &'static str, gpu: Gpu, meshes: &[NaniteMesh], world: RenderWorld3D) -> Self {
+        Self::with_bounds(name, gpu, meshes, world, false)
+    }
+
+    pub fn with_bounds(name: &'static str, gpu: Gpu, meshes: &[NaniteMesh], world: RenderWorld3D, packed: bool) -> Self {
         let total = |count: fn(&NaniteMesh) -> usize| meshes.iter().map(count).sum::<usize>().max(1) as u32;
         let capacity = Capacity {
             instances: (world.instances.len() as u32).max(1) + 8,
             meshes: meshes.len() as u32,
             headers: total(|m| m.clusters.len()),
             // The last one is for meshes that aren't there.
-            bvh_nodes: total(|m| m.bvh.len()) + 1,
+            bvh_nodes: total(|m| m.bvh.len()) + 1 + if packed { total(|m| m.bvh.len() + 1) } else { 0 },
             heap_pages: total(|m| m.pages.len()),
             virtual_pages: total(|m| m.pages.len()),
             instance_materials: 8,
@@ -200,8 +204,15 @@ impl Rig {
         let (mut clusters, mut nodes, mut records, mut heap, mut page_base) = (vec![], vec![], vec![], vec![], vec![]);
         let mut pages = 0;
         for mesh in meshes {
-            records.push(gpu_mesh(&mesh.header, clusters.len() as u32, nodes.len() as u32));
-            clusters.extend(mesh.clusters.iter().map(|c| GpuClusterHeader {
+            let mut headers = std::borrow::Cow::Borrowed(mesh.clusters.as_slice());
+            let moving = packed && mesh.header.flags & CLUSTER_SWAYS != 0;
+            if moving {
+                crate::stream::plant_bounds(mesh, headers.to_mut(), &mut nodes);
+            }
+            let mut record = gpu_mesh(&mesh.header, clusters.len() as u32, nodes.len() as u32);
+            if moving { record.flags |= 1 << 15; }
+            records.push(record);
+            clusters.extend(headers.iter().map(|c| GpuClusterHeader {
                 page: c.page + pages,
                 child_page: if c.child_page == NONE { NONE } else { c.child_page + pages },
                 ..*c
@@ -556,7 +567,12 @@ impl Rig {
 
     /// What the atlas holds for every page that was wanted in the last frame.
     pub fn pages(&self) -> Vec<Page> {
+        self.depth_pages(false)
+    }
+
+    pub fn depth_pages(&self, plants: bool) -> Vec<Page> {
         let pool = self.pool();
+        let places = if plants { super::plant_places(self) } else { vec![] };
         let slots: Vec<[u32; 4]> = read(&self.gpu, &pool.slots, 0, pool.slot_count().into());
         let table: Vec<u32> = read(&self.gpu, &self.scene.shadow_table, 0, VIRTUAL_PAGES.into());
         let texture = pool.atlas.texture();
@@ -583,7 +599,13 @@ impl Rig {
                 continue;
             }
             assert_eq!(table[page as usize - 1], slot as u32 + 1, "{}: page {} is wanted and hidden", self.name, page - 1);
-            let corner = [slot as u32 % pool.size[0], slot as u32 / pool.size[0]].map(|v| (v * PAGE_TEXELS) as usize);
+            let slot = if plants {
+                let Some(&(_, place)) = places.iter().find(|&&(owner, _)| owner == slot as u32) else { continue };
+                place - 1
+            } else {
+                slot as u32
+            };
+            let corner = [slot % pool.size[0], slot / pool.size[0]].map(|v| (v * PAGE_TEXELS) as usize);
             let rows = (0..PAGE_TEXELS as usize).flat_map(|y| {
                 let at = (corner[1] + y) * texture.width() as usize + corner[0];
                 atlas[at..at + PAGE_TEXELS as usize].iter().copied()

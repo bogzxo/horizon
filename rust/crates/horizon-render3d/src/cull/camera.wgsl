@@ -21,6 +21,10 @@ fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
     return moving_room(instance, c, before, code);
 }
 
+fn instance_room(instance: u32, mesh: GpuMesh, before: bool) -> Room {
+    return parent_room(instance, mesh, 0u, 0u, mesh.bounds_center, mesh.half_extent, before);
+}
+
 // Index zero holds the entire instance. After it come the eight children
 // per node, in the reverse order immediately below the mesh's bvh_base.
 fn parent_room(instance: u32, mesh: GpuMesh, index: u32, number: u32, center: vec3<f32>, extent: vec3<f32>, before: bool) -> Room {

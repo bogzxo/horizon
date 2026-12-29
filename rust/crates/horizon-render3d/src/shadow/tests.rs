@@ -12,6 +12,8 @@ fn coarse_sun_casters_keep_the_root_cut_and_near_detail() {
         assert_eq!(plant_shadow_scale(texel, 0), 1.0);
         let root = plant_shadow_scale(texel, 2);
         let near = plant_shadow_scale(texel, 3);
+        let floor = plant_shadow_scale(texel, 4);
+        assert_eq!(floor, match level { 0..=4 => 1.0, 5 => 0.125, _ => root });
         assert_eq!(near, if level <= 5 { 0.25 } else { root });
         assert!(ROOT_ERROR * 0.01 * root / 65536.0 > 1.0);
         assert!(128.0 * 16.0 * root / (texel as f32 * 0.5) < 1.0);
@@ -2187,6 +2189,47 @@ fn plants_on_show_keep_their_places() {
             println!("{name}: {plants} places, {} of them in use, {} pages without one, {jumps} lost theirs in 96 frames", looks / 96, upright / 96);
             assert!(jumps * 1000 <= looks, "{name}: {jumps} pages of {plants} places lost their plants while they were on show");
         }
+    });
+}
+
+/// The displacement field can lose pages containing nothing but spare
+/// room for the wind. Every texel with plant depth has to survive.
+#[test]
+#[ignore = "needs a GPU"]
+fn caster_bounds_keep_the_depth_of_wind_pages() {
+    use crate::trial::SUN_SWAY_BOUNDS;
+    each("caster_bounds_keep_the_depth_of_wind_pages", |name, gpu| {
+        let mut models = meshes();
+        models.push(plant::tree());
+        let draw = |tight: f32| {
+            SUN_SWAY_BOUNDS.set(tight);
+            let mut world = yard([1280, 720], POOL);
+            world.instances.truncate(1);
+            for i in 0..9 {
+                let position = Vec3::new((i % 3) as f32 * 3.5 - 3.5, 0.0, (i / 3) as f32 * 3.5 - 2.0);
+                let turn = Quat::from_rotation_y(i as f32 * 0.47);
+                let mut tree = instance(models.len() as u32 - 1, position, turn, Vec3::ONE);
+                tree.flags |= crate::wind::tests::swaying(i, 0);
+                world.instances.push(tree);
+            }
+            world.wind = crate::wind::Wind { direction: glam::Vec2::X, strength: 1.0, ..Default::default() };
+            let mut rig = Rig::with_bounds(name, gpu.clone(), &models, world, true);
+            (0..40).for_each(|_| rig.draw());
+            rig.start_again();
+            rig.draw();
+            assert!(rig.drawn() > 0);
+            let mut pages = rig.depth_pages(true);
+            pages.retain(|page| page.texels.iter().any(|&z| z > 0.0));
+            assert!(!pages.is_empty(), "{name}: missing wind depth");
+            (pages, rig.state()[770])
+        };
+        let (before, full) = draw(0.0);
+        let (after, tight) = draw(1.0);
+        SUN_SWAY_BOUNDS.set(SUN_SWAY_BOUNDS.usual);
+        println!("{name}: {} pages with plant depth, {full} pairs to {tight}", after.len());
+        assert_eq!(before.len(), after.len());
+        assert!(same_but_for_rounding(&after, &before));
+        assert!(tight <= full);
     });
 }
 

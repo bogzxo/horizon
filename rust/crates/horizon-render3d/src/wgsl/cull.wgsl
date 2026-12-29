@@ -277,7 +277,7 @@ fn judge_instance(instance: u32) -> u32 {
     // A mesh that isn't registered yet has an empty record, whose nodes would be those of another mesh.
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return DROP; }
     if steps_aside(instance) { return DROP; }
-    let room = parent_room(instance, meshes[mesh], 0u, 0u, meshes[mesh].bounds_center, meshes[mesh].half_extent, false);
+    let room = instance_room(instance, meshes[mesh], false);
     let box = world_box(instances[instance].world, view.camera_pos, room.center, room.extent);
     if LEFT_OUT {
         atomicAdd(&counters[C_WHY_INSTANCES + select(WHY_OUTSIDE, select(WHY_DRAWN, WHY_HIDDEN, is_behind(box)), in_frustum(box))], 1u);
@@ -286,7 +286,7 @@ fn judge_instance(instance: u32) -> u32 {
     if !in_frustum(box) { return DROP; }
     var prior = room;
     if params.pass_index == 0u && (view.flags & VIEW_PARENT_SWAY) != 0u {
-        prior = parent_room(instance, meshes[mesh], 0u, 0u, meshes[mesh].bounds_center, meshes[mesh].half_extent, true);
+        prior = instance_room(instance, meshes[mesh], true);
     }
     if !is_occluded(instance, prior.center, prior.extent, box) { return SEEN; }
     return select(DROP, LATER, params.pass_index == 0u);

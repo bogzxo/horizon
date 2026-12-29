@@ -234,6 +234,13 @@ fn plant_shadow_scale(texel: f64, crowns: u32) -> f32 {
         1.0
     } else if crowns == 1 && texel < 0.5 {
         0.5
+    } else if crowns == 4 && texel < 0.0625 {
+        // A page less than eight metres across can put individual gaps
+        // on the nearby forest floor. Keep the full cut for those pages.
+        1.0
+    } else if crowns == 4 && texel == 0.0625 {
+        // One transition level with half-metre detail before whole crowns.
+        0.125
     } else if crowns == 3 && texel <= 0.0625 {
         // Four texels of error on levels zero to five. At the edge of
         // that range a page spans eight metres and covers most of a tree.

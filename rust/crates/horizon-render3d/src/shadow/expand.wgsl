@@ -137,7 +137,13 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let sways = !moves && pose == 0u && wind_in_page(aim) && (flags & INSTANCE_SWAYS) != 0u && (c.layout_bits & CLUSTER_SWAYS) != 0u;
     if !sways && (shadows.flags & FLAG_LEAVES_HIDDEN) != 0u && is_hidden(aim, to_world(world, center), to_world_extent(world, extent) + more) { return; }
     var wide = foot;
-    if sways { wide = footprint(aim, to_world(world, center), to_world_extent(world, extent + sway_room_of(c.layout_bits)) + more); }
+    if sways {
+        var reach = sway_room_of(c.layout_bits);
+        if TRIAL_SUN_SWAY_BOUNDS != 0u && aim < SUN_VIEWS && (instances[instance].user & 0x7000u) != 0x7000u {
+            reach = field_reach(c.layout_bits, c.group, c.counts >> 24u);
+        }
+        wide = footprint(aim, to_world(world, center), to_world_extent(world, extent + reach) + more);
+    }
     var found = all_of(aim);
     if !wide.beside { found = touched(aim, wide.lo, wide.hi); }
     if !found.any { return; }
