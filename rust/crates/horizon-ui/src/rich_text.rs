@@ -2067,7 +2067,7 @@ fn is_md_rule(trimmed: &str) -> bool {
 
 fn push_highlighted_code_block(code_lines: &[&str], lang: &str, out: &mut Vec<TextRun>) {
     let joined = code_lines.join("\n");
-    let highlighter = Highlighter::for_language_id(lang.trim());
+    let highlighter = horizon_syntax::Language::from_fence_info(lang).map(Highlighter::new);
     if let Some(hl) = highlighter {
         let result = hl.highlight(&joined);
         for (line_idx, line) in code_lines.iter().enumerate() {
@@ -2742,6 +2742,39 @@ fn wrap_code(code: &str, columns: usize) -> Vec<&str> {
     out
 }
 
+/// The colours of each row of a code block, as places in the row and what stands there. The code is read as a whole, so a name has the
+/// colour that the lines above give it, also where a line is broken into `rows`.
+fn row_colors(language: &str, code: &str, rows: &[&str]) -> Vec<Vec<(usize, usize, SyntaxKind)>> {
+    let Some(language) = horizon_syntax::Language::from_fence_info(language) else {
+        return vec![Vec::new(); rows.len()];
+    };
+    let read = Highlighter::new(language).highlight(code);
+    let mut rows = rows.iter();
+    let mut out = Vec::with_capacity(rows.len());
+    for (at, line) in code.lines().enumerate() {
+        let spans = read.line(at).unwrap_or_default();
+        let mut start = 0;
+        while let Some(row) = rows.next() {
+            let end = start + row.len();
+            let mut last = start;
+            let mut colors = Vec::new();
+            for span in spans.iter().filter(|span| span.start < end && span.end() > start) {
+                let (from, to) = (span.start.max(last), span.end().min(end));
+                if from < to {
+                    colors.push((from - start, to - start, span.kind));
+                    last = to;
+                }
+            }
+            out.push(colors);
+            start = end;
+            if start >= line.len() {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// The rows inline code takes. Each but the last ends at a space, or in the middle of a word that alone is wider than
 /// `room`. The first one has only `first` behind the words before it, and is empty when nothing fits there. The last has
 /// room for `behind`, the full stop that would else begin a row of its own.
@@ -3240,47 +3273,23 @@ impl MarkdownDoc {
                         c.fill_rect(Rect::new(well.x + 1.0, well.y + header_h, (well.width - 2.0).max(0.0), 1.0), theme.line());
                     }
                     if let Some(c) = canvas.as_deref_mut() {
-                        let lang = (!language.is_empty())
-                            .then(|| horizon_syntax::Language::from_fence_info(language))
-                            .flatten();
-                        let mut hl = lang.map(Highlighter::new);
-                        let mut hl_state = horizon_syntax::LineState::default();
                         let inner_clip = Rect::new(well.x + 8.0, well.y + header_h + 4.0, (well.width - 16.0).max(0.0), body_h - 8.0);
                         c.clipped(inner_clip, |c| {
                             let mut cy = well.y + header_h + 8.0;
-                            for ln in &code_lines {
-                                let spans = if let Some(h) = hl.as_mut() {
-                                    let res = h.highlight_line(ln, &hl_state);
-                                    hl_state = res.end_state;
-                                    res.spans
-                                } else {
-                                    Vec::new()
+                            for (row, colors) in code_lines.iter().zip(row_colors(language, code, &code_lines)) {
+                                let mut run = |from: usize, to: usize, color| {
+                                    if from < to {
+                                        let x = well.x + 12.0 + mono.offset_of(row, from, code_px);
+                                        c.text(mono, &row[from..to], Vec2::new(x, cy), code_px, color);
+                                    }
                                 };
-                                if spans.is_empty() {
-                                    c.text(mono, ln, Vec2::new(well.x + 12.0, cy), code_px, theme.ink());
-                                } else {
-                                    let mut cursor = 0usize;
-                                    for sp in &spans {
-                                        let s = sp.start.min(ln.len());
-                                        let e = sp.end().min(ln.len());
-                                        if s > cursor {
-                                            let seg = &ln[cursor..s];
-                                            let ox = well.x + 12.0 + mono.offset_of(ln, cursor, code_px);
-                                            c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.ink());
-                                        }
-                                        if e > s {
-                                            let seg = &ln[s..e];
-                                            let ox = well.x + 12.0 + mono.offset_of(ln, s, code_px);
-                                            c.text(mono, seg, Vec2::new(ox, cy), code_px, syntax_color(theme, sp.kind));
-                                        }
-                                        cursor = cursor.max(e);
-                                    }
-                                    if cursor < ln.len() {
-                                        let seg = &ln[cursor..];
-                                        let ox = well.x + 12.0 + mono.offset_of(ln, cursor, code_px);
-                                        c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.ink());
-                                    }
+                                let mut read = 0;
+                                for (from, to, kind) in colors {
+                                    run(read, from, theme.ink());
+                                    run(from, to, syntax_color(theme, kind));
+                                    read = to;
                                 }
+                                run(read, row.len(), theme.ink());
                                 cy += line_h;
                             }
                         });
@@ -3501,6 +3510,15 @@ mod card_tests {
     }
 
     #[test]
+    fn code_is_colored_by_the_language_behind_the_fence() {
+        let colored = |fence: &str| {
+            let text = RichText::from_markdown(&format!("{fence}\nonce {{ this.open(); }}"));
+            text.runs.iter().any(|run| run.syntax.is_some())
+        };
+        assert_eq!(["```hidl", "```hor", "```hidl,ignore", "``` rs", "```", "```unknown"].map(colored), [true, true, true, true, false, false]);
+    }
+
+    #[test]
     fn long_code_wraps_in_a_card() {
         assert_eq!(
             wrap_code("int area(int width, int height);", 16),
@@ -3538,6 +3556,31 @@ mod card_tests {
         let row = line_of(text::NAME);
         let rows = |width: f32| (doc.measure_card(width, &font, &mono, &theme) / row).round();
         assert!(rows(2_000.0) == 1.0 && rows(400.0) > 1.0, "{} {}", rows(2_000.0), rows(400.0));
+    }
+
+    #[test]
+    fn a_card_colors_code_as_the_editor_does_also_in_broken_lines() {
+        let doc = MarkdownDoc::parse("Opens it.\n\n```hor,ignore\nentity Door {\n    on change open { }\n}\nlet door = Door { };\n```");
+        let Some(MarkdownBlock::CodeBlock { language, code }) = doc.blocks.last() else { panic!("{:?}", doc.blocks) };
+        let words = |columns: usize| {
+            let rows = wrap_code(code, columns);
+            let colors = row_colors(language, code, &rows);
+            assert_eq!(rows.len(), colors.len());
+            let words = rows.iter().zip(colors).flat_map(|(row, colors)| {
+                colors.into_iter().map(|(from, to, kind)| (row[from..to].trim().to_owned(), kind)).collect::<Vec<_>>()
+            });
+            words.filter(|(word, _)| !word.is_empty()).collect::<Vec<_>>()
+        };
+        let whole = words(200);
+        let editor = Highlighter::new(horizon_syntax::Language::Hidl).highlight(code);
+        let in_editor = code.lines().enumerate().flat_map(|(at, line)| {
+            editor.line(at).unwrap_or_default().iter().map(|span| (line[span.start..span.end()].trim().to_owned(), span.kind)).collect::<Vec<_>>()
+        });
+        assert_eq!(whole, in_editor.filter(|(word, _)| !word.is_empty()).collect::<Vec<_>>());
+        assert!(whole.iter().any(|(word, _)| word == "entity") && whole.iter().any(|(word, _)| word == "change"), "{whole:?}");
+        assert_eq!(words(14), whole, "a broken line keeps its colours");
+        assert!(row_colors("", "a\n\nb", &["a", "", "b"]).iter().all(Vec::is_empty));
+        assert_eq!(row_colors("hidl", "let a = 1;\n\nlet b = a;", &["let a = 1;", "", "let b = a;"]).len(), 3);
     }
 
     #[test]
