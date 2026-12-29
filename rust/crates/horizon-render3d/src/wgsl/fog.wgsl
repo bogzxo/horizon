@@ -4,12 +4,20 @@
 // cs_fog_light finds the light that the air sends to the camera at as many places as the volume has texels, one new place in each froxel a frame,
 // and mixes it with what the frames before found. cs_fog_sum adds it up away from the camera. fs_fog lays it over the
 // image. How much the fog hides is known exactly along any line, so the volume only says which light it has.
-struct FogView {                      // 112 bytes, uniform
+struct FogRegion {
+    centre: vec3<f32>, density: f32,
+    turns: vec4<f32>,
+    inverse_size: vec3<f32>, sphere: u32,
+    color: vec3<f32>, edge: f32,
+}
+struct FogView {                      // 2736 bytes, uniform
     before: mat4x4<f32>,              // last frame's camera-relative world -> view
     moved: vec3<f32>, fresh: f32,     // metres the camera went since; this frame's share in what is kept
     jitter: vec3<f32>, gi: u32,       // within a froxel, from -0.5 to 0.5; GI_*
     tan_before: vec2<f32>,
-    skips: u32, pad: u32,             // 1 leaves out what lies behind everything that is seen, `fog_behind` in trial.rs
+    skips: u32, shafts: f32,
+    tiles: array<vec4<u32>, 36>,
+    regions: array<FogRegion, 32>,
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
@@ -48,8 +56,62 @@ fn fog_turned(cosine: f32) -> f32 {
     return fog_lobe(cosine, clamp(environment.fog_anisotropy, -0.95, 0.95));
 }
 
+// The distant shadow grid keeps an unswept plane at its finest spacing.
+// Interpolate only populated cells. An absent neighbour must not open a valley.
+fn valley_density(p: vec3<f32>, sun: f32) -> f32 {
+    let base = shadow_views[9].light;
+    if base == 0u || (view.flags & VIEW_STREAMED_AIR) == 0u { return 0.0; }
+    let centre = vec2<f32>(bitcast<f32>(shadow_table[base]), bitcast<f32>(shadow_table[base + 1u]));
+    let world = view.camera_pos + p;
+    let delta = ((view.camera_pos.xz - centre) + p.xz) / 32.0;
+    let edge = max(abs(delta.x), abs(delta.y));
+    if edge >= 94.0 { return 0.0; }
+    let grid = vec2<u32>(delta + 96.0);
+    let at = base + shadow_table[base + 2u] + grid.y * 192u + grid.x;
+    let f = fract(delta);
+    let h = vec4<f32>(bitcast<f32>(shadow_table[at]), bitcast<f32>(shadow_table[at + 1u]),
+        bitcast<f32>(shadow_table[at + 192u]), bitcast<f32>(shadow_table[at + 193u]));
+    let valid = h > vec4<f32>(-500000.0);
+    let w = select(vec4<f32>(0.0), vec4<f32>(1.0 - f.x, f.x, 1.0 - f.x, f.x) *
+        vec4<f32>(1.0 - f.y, 1.0 - f.y, f.y, f.y), valid);
+    let total = dot(w, vec4<f32>(1.0));
+    if total < 0.01 { return 0.0; }
+    let above = world.y - dot(h, w) / total;
+    if above > 100.0 { return 0.0; }
+    let wet = clamp(max(view.weather.wetness, view.weather.rain), 0.0, 1.0);
+    let low = 1.0 - smoothstep(0.13, 0.70, -environment.sun_direction.y);
+    let room = 1.0 - smoothstep(82.0, 94.0, edge);
+    let moving = (world.xz - view.clouds.from_wind * view.wind.about.z * view.weather.seconds * 0.25) / 80.0;
+    let drift = 0.6 + 0.8 * cloud_noise(moving, 3u).x;
+    let layer = exp(-max(above, 0.0) / mix(12.0, 24.0, wet));
+    return total * room * layer * drift * (0.00049 * low + 0.0012 * wet) * (1.0 - 0.45 * sun * (1.0 - low));
+}
+
+// RGB is scattering per metre and alpha extinction per metre. Boxes and
+// ellipsoids share a unit boundary in the rotated local frame.
+fn medium_at(p: vec3<f32>, xy: vec2<f32>, sun: f32) -> vec4<f32> {
+    let above = max(view.camera_pos.y + p.y - environment.fog_height, 0.0);
+    let uniform_density = environment.fog_density * exp(-max(environment.fog_falloff, 0.0) * above);
+    let mist = valley_density(p, sun);
+    var result = vec4<f32>(uniform_density * environment.fog_color + mist * vec3<f32>(0.83, 0.92, 1.0), uniform_density + mist);
+    let tile = min(vec2<u32>(xy * vec2<f32>(16.0, 9.0)), vec2<u32>(15u, 8u));
+    var bits = fog.tiles[tile.y * 4u + (tile.x >> 2u)][tile.x & 3u];
+    while bits != 0u {
+        let v = fog.regions[firstTrailingBit(bits)];
+        bits &= bits - 1u;
+        let d = p - v.centre;
+        let t = 2.0 * cross(v.turns.xyz, d);
+        let q = abs((d + v.turns.w * t + cross(v.turns.xyz, t)) * v.inverse_size);
+        let r = select(max(q.x, max(q.y, q.z)), length(q), v.sphere != 0u);
+        let amount = v.density * smoothstep(0.0, v.edge, 1.0 - r);
+        result += vec4<f32>(v.color, 1.0) * amount;
+    }
+    return result;
+}
+
 /// The light that full fog at a point would send to the camera.
-fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32) -> vec3<f32> {
+fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec4<f32> {
+    var sunshine = 0.0;
     let along = p / max(length(p), 1.0e-4);
     let onward = select(-along, -vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z), (view.flags & VIEW_ORTHO) != 0u);
     // From everywhere: the mean light a surface would get, over pi.
@@ -73,8 +135,9 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32) -> vec3<f32> {
         // place or a coarser one, and the search goes that way until one answers.
         let up = -environment.sun_direction;
         let toward = dot(environment.sun_direction, onward);
-        let terrain = (view.flags & VIEW_STREAMED_AIR) != 0u;
-        let far = select(0.0, smoothstep(65.0, 160.0, length(p)), terrain);
+        let spatial = TRIAL_PLACED_FOG != 0u;
+        let terrain = spatial || (view.flags & VIEW_STREAMED_AIR) != 0u;
+        let far = select(0.0, select(smoothstep(65.0, 160.0, length(p)), smoothstep(205.0, 260.0, length(p)), spatial), terrain);
         var lit = 1.0;
         if (environment.flags & SUN_SHADOWS) != 0u && far < 1.0 {
             var open = select(0.0, 1.0, sun_lit(p, up));
@@ -106,7 +169,25 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32) -> vec3<f32> {
                 let share = damp * smoothstep(0.0, 0.45, environment.fog_anisotropy);
                 phase = mix(phase, fog_lobe(toward, 0.87), share);
             }
-            sum += mix(direct * phase, broad, far) * sky_light.sun * tint;
+            if spatial {
+                var horizon = 1.0;
+                let base = shadow_views[9].light;
+                if far > 0.0 && base != 0u && (view.flags & VIEW_STREAMED_AIR) != 0u {
+                    let centre = vec2<f32>(bitcast<f32>(shadow_table[base]), bitcast<f32>(shadow_table[base + 1u]));
+                    let delta = view.camera_pos.xz - centre + p.xz;
+                    let metres = max(abs(delta.x), abs(delta.y));
+                    let height = view.camera_pos.y + p.y;
+                    horizon = mix(swept_sun(base, delta, height, 0u), swept_sun(base, delta, height, 1u),
+                        smoothstep(2500.0, 2944.0, metres));
+                }
+                if far > 0.0 { direct = mix(direct, horizon * sun_past_clouds(p, up), far); }
+                sunshine = direct;
+                let warm = forward * forward * direct;
+                let air = mix(vec3<f32>(0.75, 0.87, 1.0), vec3<f32>(1.08, 1.0, 0.93), warm);
+                sum = sum * air + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun * tint;
+            } else {
+                sum += mix(direct * phase, broad, far) * sky_light.sun * tint;
+            }
         } else if lit > 0.0 {
             sum += lit * sky_light.sun * fog_turned(toward) * sun_past_clouds(p, up);
         }
@@ -129,7 +210,11 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32) -> vec3<f32> {
             }
         }
     }
-    return sum * environment.fog_color;
+    if TRIAL_PLACED_FOG != 0u {
+        let media = medium_at(p, xy, sunshine);
+        return vec4<f32>(sum * (media.rgb / max(media.a, 1.0e-8)), min(media.a * 1000.0, FOG_BRIGHTEST));
+    }
+    return vec4<f32>(sum * environment.fog_color, 1.0);
 }
 
 /// The last slice of a column that a pixel reads. A pixel mixes the four columns around it, so it goes by the farthest surface up to
@@ -175,12 +260,19 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     let middle = (vec3<f32>(id) + 0.5) / size;
     let old = fog_place(fog.before, fog.tan_before, fog_point(middle) + fog.moved);
     var known = vec3<f32>(0.0);
+    var previous_density = 0.0;
     var fresh = 1.0;
     if fog.fresh < 1.0 && all(old >= vec3<f32>(0.0)) && all(old <= vec3<f32>(1.0)) {
         let held = textureSampleLevel(fog_map, linear, old, 0.0);
         known = held.rgb;
         fresh = fog.fresh;
-        if skips {
+        if TRIAL_PLACED_FOG != 0u {
+            // A turn moves even a stationary eye across a light shaft.
+            let travel = length((middle.xy - old.xy) * size.xy);
+            fresh = max(fresh, 0.3 * smoothstep(0.5, 4.0, travel));
+            previous_density = held.a;
+            if held.a <= 0.0 { fresh = 1.0; }
+        } else if skips {
             known /= max(held.a, 1.0e-4);
             fresh = max(fresh, 1.0 / (held.a * KEPT + 1.0));
         }
@@ -191,13 +283,22 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     var opposite = p;
     if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u { opposite = fog_point(middle - offset); }
     let wide = 0.5 * distance(fog_point(vec3<f32>(middle.xy, f32(id.z) / size.z)), fog_point(vec3<f32>(middle.xy, f32(id.z + 1u) / size.z)));
-    var light = min(fog_light(p, opposite, max(wide, 0.05)), vec3<f32>(FOG_BRIGHTEST));
+    let current = fog_light(p, opposite, max(wide, 0.05), middle.xy + offset.xy);
+    var light = min(current.rgb, vec3<f32>(FOG_BRIGHTEST));
     if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_STREAMED_AIR) != 0u && fresh < 1.0 {
         // Reprojection drags a shaft across a newly occluded branch at
         // speed. Give the current observation more weight as the camera
         // crosses a larger fraction of a slice, retaining the static mean.
         let crossed = length(fog.moved) / max(2.0 * wide, 0.1);
         fresh = max(fresh, 0.35 * smoothstep(0.10, 1.0, crossed));
+    }
+    if TRIAL_PLACED_FOG != 0u {
+        let drift = abs(previous_density - current.a) / max(max(previous_density, current.a), 1.0e-5);
+        fresh = max(fresh, smoothstep(0.25, 0.9, drift));
+        let density = mix(previous_density, current.a, fresh);
+        let weight = fresh * current.a / max(density, 1.0e-8);
+        textureStore(fog_out, id, vec4<f32>(mix(known, light, weight), density));
+        return;
     }
     if fresh < 1.0 { light = mix(known, light, fresh); }
     let share = select(1.0, min(1.0 / (fresh * KEPT), 1.0), skips);
@@ -216,10 +317,16 @@ fn cs_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
     var light = vec3<f32>(0.0);
     for (var slice = 0u; slice < texels.z; slice++) {
         let there = fog_point(vec3<f32>(across, f32(slice + 1u) / size.z));
-        let lost = fog_between(from_here, there);
+        var lost = 0.0;
         // Where nobody looked it stays as in front of there, for a particle that reaches out of a wall.
         let found = textureLoad(fog_map, vec3<u32>(id.xy, slice), 0);
-        if found.a > 0.0 { light = found.rgb / found.a; }
+        if TRIAL_PLACED_FOG != 0u {
+            lost = 1.0 - exp(-found.a * 0.001 * distance(from_here, there));
+            light = found.rgb;
+        } else {
+            lost = fog_between(from_here, there);
+            if found.a > 0.0 { light = found.rgb / found.a; }
+        }
         sum += light * lost * left;
         left *= 1.0 - lost;
         textureStore(fog_out, vec3<u32>(id.xy, slice), vec4<f32>(min(sum, vec3<f32>(FOG_BRIGHTEST)), 1.0 - left));
