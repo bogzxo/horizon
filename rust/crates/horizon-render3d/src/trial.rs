@@ -388,6 +388,21 @@ pub static SUN_PAIR_BUDGET: Switch = Switch::new(
     0.0,
     "TRIAL_SUN_PAIR_BUDGET",
 );
+pub static DAY_DRAW: Switch = Switch::new(
+    "day_draw",
+    "Light streamed views without local lights or probe maps in one draw. 1 uses the general shader, 2 specializes for sky and sun.",
+    [0.0, 2.0, 1.0], 0.0, "",
+);
+pub static FAR_TAPS: Switch = Switch::new(
+    "far_taps",
+    "Alternate two of the four sun filter places beyond 100 metres in temporal landscape views.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_FAR_TAPS",
+);
+pub static COARSE_MAPS: Switch = Switch::new(
+    "coarse_maps",
+    "Reuse a single texel on distant vegetation and resolve only the dominant projections of distant terrain.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_COARSE_MAPS",
+);
 pub static SHADE_FLOOR: Switch = Switch::new(
     "shade_floor",
     "Diagnostic. Decode visibility and write a grey material with geometry normals, skipping surface maps.",
@@ -1485,11 +1500,12 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 219] = [
+pub static ALL: [&Switch; 222] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
+    &DAY_DRAW, &FAR_TAPS, &COARSE_MAPS,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
     &MATTE_LIGHT, &FAR_LAYERS,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_SWAY_BOUNDS, &SUN_PAIR_BUDGET, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
@@ -1874,6 +1890,23 @@ mod tests {
                     values[i] = 0.0;
                 }
                 assert_eq!(values, usual);
+            }
+        }
+    }
+
+    #[test]
+    fn daylight_trials_leave_the_defaults_alone() {
+        for streaming in [false, true] {
+            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            for mode in [1, 2] {
+                let text = format!("day_draw={mode},far_taps=1,coarse_maps=1");
+                let mut changed = with_defaults(&text, false, streaming, streaming).unwrap();
+                for (switch, expected) in [(&DAY_DRAW, mode as f32), (&FAR_TAPS, 1.0), (&COARSE_MAPS, 1.0)] {
+                    let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
+                    assert_eq!(changed[index], expected);
+                    changed[index] = 0.0;
+                }
+                assert_eq!(changed, usual);
             }
         }
     }

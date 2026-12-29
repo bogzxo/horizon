@@ -223,6 +223,37 @@ fn turf_layer(layer: GpuMaterial, s: Surface, at: vec2<f32>, pixel: f32, covers:
     return GroundLayers(g, lost_bumps(kept, layer.normal_scale), soaks(layer, rough), 1.0, 0.0);
 }
 
+fn ground_tint(layer: GpuMaterial, painted: vec3<f32>, change: vec3<f32>, rock: bool, detail: f32, height: f32) -> vec3<f32> {
+    var albedo = layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
+    if rock {
+        // Retain the luminance of weathered rock without staining the grass beside it.
+        let grey = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        albedo = 0.54 * mix(vec3<f32>(grey), albedo, 0.12);
+        albedo *= 1.0 + 0.38 * detail * layer.reserved.x * (height - 0.5);
+    }
+    return albedo;
+}
+
+// Beyond the transition the three projection weights are one-hot. Select
+// coordinates before sampling so lanes on different slopes share one read.
+fn coarse_ground_color(layer: GpuMaterial, s: Surface) -> vec3<f32> {
+    var uv = s.uv;
+    var dx = s.uv_dx;
+    var dy = s.uv_dy;
+    var scale = layer.uv_scale;
+    if (layer.flags & MATERIAL_TRIPLANAR) != 0u {
+        let p = s.position + view.camera_pos;
+        let n = abs(s.normal);
+        let top = n.y >= max(n.x, n.z);
+        let side = n.x >= n.z;
+        uv = select(select(p.xy, p.zy, side), p.xz, top);
+        dx = select(select(s.position_dx.xy, s.position_dx.zy, side), s.position_dx.xz, top);
+        dy = select(select(s.position_dy.xy, s.position_dy.zy, side), s.position_dy.xz, top);
+        if !top { scale.y = -scale.y; }
+    }
+    return sample_map(COLOR_MAP, layer.base_color_map, uv * scale, dx * 2.0 * scale, dy * 2.0 * scale, vec4<f32>(1.0)).rgb;
+}
+
 fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f32>, stand: f32,
                  terrain: bool, pixel: f32, covers: f32, trace: f32, trim: bool) -> GroundLayers {
     let numbers = material.reserved;
@@ -310,13 +341,21 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
             continue;
         }
         let layer = materials[u32(numbers[part_of])];
+        // The roughness carries the variance once the bumps are smaller than a pixel.
+        let repeat = pixel * min(abs(layer.uv_scale.x), abs(layer.uv_scale.y));
+        let detail = select(1.0, 1.0 - smoothstep(0.052, 0.18, repeat), trim);
+        if TRIAL_COARSE_MAPS != 0u && far_mix == 1.0 {
+            let painted = coarse_ground_color(layer, s);
+            // Coarse ORM has unit occlusion and roughness, no metal and no lost bumps.
+            normal += a * s.normal;
+            g.color += a * ground_tint(layer, painted, change, part_of == 3u, detail, orm[part_of].a);
+            g.occlusion += a;
+            g.roughness += a * min(abs(layer.roughness), 1.0);
+            soaked += a * soaks(layer, layer.roughness);
+            continue;
+        }
         let m = mapping_of(layer, s);
         let way = moves[part_of];
-        // A whole repeat of detail across a few pixels is already
-        // represented by the roughness in the ORM mip. Preserve the
-        // world-space normal of the ridge and its broad fractures.
-        let repeat = pixel * min(abs(m.scale.x), abs(m.scale.y));
-        let detail = select(1.0, 1.0 - smoothstep(0.052, 0.18, repeat), trim);
         var painted = vec3<f32>(0.0);
         if far_mix < 1.0 {
             for (var k = 0u; k < 2u; k++) {
@@ -357,16 +396,7 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
             painted = mix(painted, filtered.rgb, far_mix);
             normal += a * far_mix * s.normal;
         }
-        var albedo = layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
-        if terrain && part_of == 3u {
-            // The broken face exposes a grey interior. Keep the luminance
-            // detail of the weathered rock without staining the grass beside it.
-            let grey = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
-            albedo = 0.54 * mix(vec3<f32>(grey), albedo, 0.12);
-            // The layer's height is already in the filtered ORM alpha.
-            albedo *= 1.0 + 0.38 * detail * layer.reserved.x * (orm[part_of].a - 0.5);
-        }
-        g.color += a * albedo;
+        g.color += a * ground_tint(layer, painted, change, terrain && part_of == 3u, detail, orm[part_of].a);
         g.occlusion += a * orm[part_of].r;
         let bumps = layer.reserved.y;
         let rough = layer.roughness * select(orm[part_of].g, 1.0, bumps == 2.0);
