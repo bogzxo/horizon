@@ -22,6 +22,7 @@ pub enum HoleShape3D {
 /// Takes the ground away from every [`Terrain3D`](super::Terrain3D) above and below it, for the eye and for bodies.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerrainHole3D {
+    /// A rectangle, or a disc that is as wide as `size` along both sides.
     pub shape: HoleShape3D,
     /// Metres along x and z of the entity.
     pub size: Vec2,

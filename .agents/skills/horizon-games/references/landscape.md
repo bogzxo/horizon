@@ -64,10 +64,17 @@ entity Brook {
 }
 ```
 
-- **Terrain:** `heights` points to a Hex sculpt/paint folder (flat with collision if empty), supporting up to four `TerrainLayer3D` entries with `paint` set to `base`, `red`, `green`, or `blue` and `slope_min` for steep slopes.
+- **Terrain:** `heights` points to a Hex sculpt/paint folder (flat with collision if empty), supporting up to four `TerrainLayer3D` entries with `paint` set to `base`, `red`, `green`, or `blue`.
 - **Plants:** `PlantField3D` scatters grass and sibling `PlantKind3D` models across static colliders inside its box with no collision (blocking trees need entities with `Mesh3D { wind: tree }` and `Collider3D`).
 - **Water:** `Water3D` centers on the water surface, applies buoyancy automatically, fires `func on_water(touch)` on entry/exit, and exposes `water3d.at(place)` (with `.depth` or `null`) and wave-inclusive `water3d.surface_height(place)`.
 - **Rivers:** `River3D` flows along a sibling `Path3D` whose points are relative to the entity, carves into `Terrain3D` via `carves_terrain`, turns steep drops into waterfalls, and scales agitation via `turbulence` from `0` to `3`.
+
+- **Roads:** `Road3D` levels and paints the terrain below a sibling `Path3D` as wide as its `width`; `terrain_layer` names the `TerrainLayer3D`, `slope_limit` flattens steep stretches, and terrain below water stays unchanged.
+- **Fences and rows:** `Fence3D` repeats `model` along a sibling `Path3D` on the ground, also beside a `Road3D` with `side: left | right | both` and `edge_distance`; `spacing: 0` joins sections, `> 0` places single posts, lamps or trees.
+- **Rules for layers:** `slope_min`, `altitude_min` and `altitude_max` of a `TerrainLayer3D` cover by slope and height without painting (rock on cliffs, snow above 60 m, sand below 1 m).
+- **Openings:** `TerrainHole3D` (`rectangle` or `disc`, `size`) removes terrain rendering and collision for cellars and tunnel entrances.
+- **Many objects:** `Scatter3D` stores the settings of a group placed by Hex; see [dressing.md](dressing.md).
+- Don't sculpt or paint below roads, rivers and lakes by hand: they shape the ground themselves and follow when a point moves.
 
 ## Moving along a path
 

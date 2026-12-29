@@ -73,6 +73,11 @@ impl Stance {
 }
 
 impl Bearing {
+    /// Whether the trunk leans because somebody is about to fall over.
+    pub fn leans(&self) -> bool {
+        self.now.lean != Vec3::ZERO
+    }
+
     pub fn is_moving(&self) -> bool {
         self.now != self.before
     }

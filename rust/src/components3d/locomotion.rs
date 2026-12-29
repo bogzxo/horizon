@@ -409,6 +409,11 @@ impl Known {
     }
 }
 
+/// The clips for standing, walking, running, going up and coming down, by their usual names. Empty for one that isn't there.
+pub(super) fn usual_clips(rig: &Rig) -> [String; 5] {
+    [For::Idle, For::Walk, For::Run, For::Jump, For::Fall].map(|what| what.find(rig, "").to_owned())
+}
+
 /// What is known of the model of an entity. `None` while the model isn't there.
 fn known_of(world: &mut World, model: EntityId, own: &Locomotion3D) -> Option<Arc<Known>> {
     let rigs = world.resources.get::<Rigs3D>()?;

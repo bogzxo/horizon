@@ -21,6 +21,7 @@ Horizon games are folders of HIDL text files. Load the `hidl` skill first for la
 | [cameras-and-cutscenes.md](references/cameras-and-cutscenes.md) | Follow cameras, screen raycasts, lens, cutscenes |
 | [light-and-weather.md](references/light-and-weather.md) | Sun, lamps, probes, environment presets, day/night, weather |
 | [landscape.md](references/landscape.md) | Terrain, grass/plants, lakes, rivers, `Path3D` |
+| [dressing.md](references/dressing.md) | Placing rocks, plants, props and light so that a level looks natural, `scatter` |
 | [effects-and-sound.md](references/effects-and-sound.md) | 3D GPU particles, audio, footsteps, asset paths |
 | [test-and-look.md](references/test-and-look.md) | `@scene` tests, headless `--render` screenshots, debugging |
 | [mistakes.md](references/mistakes.md) | Compile diagnostics and silent runtime traps in games |

@@ -36,7 +36,7 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "api-3d-characters",
         "3D: animation, figures and finding a way",
         &[
-            "Animator3D", "Locomotion3D", "FootPlacement3D", "Ragdoll3D", "BoneAttachment3D", "NavMesh3D", "NavMeshAgent3D",
+            "Animator3D", "SoftMotion3D", "Locomotion3D", "FootPlacement3D", "Ragdoll3D", "BoneAttachment3D", "NavMesh3D", "NavMeshAgent3D",
         ],
     ),
     (

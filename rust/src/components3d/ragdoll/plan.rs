@@ -303,6 +303,13 @@ impl Limb {
 
 /// Whether the name says that a bone only helps others, or carries hair and clothes. Those go with what they hang on.
 pub fn helps(name: &str) -> bool {
+    const ALONE: [&str; 5] = ["ik", "pole", "roll", "target", "ctrl"];
+    const INSIDE: [&str; 9] = ["twist", "hair", "skirt", "cloth", "cape", "ribbon", "weapon", "breast", "ponytail"];
+    words(name).iter().any(|word| ALONE.contains(&word.as_str()) || INSIDE.iter().any(|part| word.contains(part)))
+}
+
+/// The words in the name of a bone, in small letters and without its numbers.
+pub fn words(name: &str) -> Vec<String> {
     let mut words: Vec<String> = vec![];
     let mut before = ' ';
     for c in name.chars() {
@@ -316,9 +323,7 @@ pub fn helps(name: &str) -> bool {
         }
         before = c;
     }
-    const ALONE: [&str; 5] = ["ik", "pole", "roll", "target", "ctrl"];
-    const INSIDE: [&str; 9] = ["twist", "hair", "skirt", "cloth", "cape", "ribbon", "weapon", "breast", "ponytail"];
-    words.iter().any(|word| ALONE.contains(&word.as_str()) || INSIDE.iter().any(|part| word.contains(part)))
+    words
 }
 
 /// A box that begins empty.

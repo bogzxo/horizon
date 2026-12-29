@@ -70,6 +70,15 @@ fn bands_at(r: Reach, path: f32, lane: f32, broad: f32) -> vec2<f32> {
     return vec2<f32>(middle, small);
 }
 
+/// How rough the ripples of a placed river are, from 1 for white water down to `CALM` for one that hardly goes down. Fast water is torn, and
+/// the rest slides along smoothly, so that the sky and the bank lie in it.
+const CALM = 0.30;
+fn roughened(w: Water, r: Reach) -> f32 {
+    if open_water() { return 1.0; }
+    let torn = max(r.white, smoothstep(0.03, 0.14, -r.slope * min(w.turbulence, 2.5)));
+    return mix(CALM, 1.0, clamp(torn, 0.0, 1.0));
+}
+
 /// How fast the lane of a place is, as a share of the speed in the middle.
 fn lane_share(r: Reach) -> f32 { return r.share; }
 
@@ -133,7 +142,9 @@ fn current_at(w: Water, r: Reach, wide: f32) -> Current {
     // What the lanes pull apart is little beside the broad shapes, so these are looked up once for both.
     let path = CARRIED * (r.since - seconds);
     let pulled = CARRIED * SHEARS * (1.0 - lane_share(r));
-    let lane = r.aside + 6.5 * river_ring(vec2<f32>(path * (LANES_AROUND / AROUND), r.aside / 19.0) + 13.19, LANES_AROUND);
+    // The lanes of a brook are as much narrower as it is itself, or a single one would fill it from bank to bank.
+    let finer = select(clamp(8.0 / half_width, 1.0, 3.5), 1.0, open_water());
+    let lane = r.aside * finer + 6.5 * river_ring(vec2<f32>(path * (LANES_AROUND / AROUND), r.aside / 19.0) + 13.19, LANES_AROUND);
     var bands = vec4<f32>(river_ring(vec2<f32>(path * (BROAD_AROUND / AROUND) + lane / 71.0, lane / 12.7) + 41.73, BROAD_AROUND), 0.0, 0.0,
         river_ring(vec2<f32>(path * (BUSY_AROUND / AROUND), r.aside / 27.0) + 61.13, BUSY_AROUND));
     if wide < 4.0 {
@@ -183,10 +194,15 @@ fn table_at(w: Water, place: vec2<f32>, metres: f32, wide: f32) -> vec4<f32> {
 /// White water is torn already, so what makes a river wilder does less there.
 fn torn_by(w: Water) -> f32 { return min(w.turbulence, 1.4); }
 
+/// How much shorter a way along a placed river counts for its ripples than one across it.
+const DRAWN_OUT = 0.4;
+
 /// The river counterpart of `slope_at` in water.wgsl, without rings and rain.
 fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     var s: Slope;
-    let place = vec2<f32>(r.gone, r.aside);
+    // The current draws ripples out along its way, and what is longer leans less there.
+    let drawn = select(DRAWN_OUT, 1.0, open_water());
+    let place = vec2<f32>(r.gone * drawn, r.aside);
     let back_1 = vec2<f32>(TURN_1.x, -TURN_1.y);
     let back_2 = vec2<f32>(TURN_2.x, -TURN_2.y);
     // How steep ripples usually are. Still water has some from the air, and fast water many.
@@ -199,7 +215,7 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
         let at = fract(w.drifts.x + 0.5 * f32(i));
         let share = 1.0 - abs(2.0 * at - 1.0);
         let jump = fract(select(w.drifts.z, w.drifts.y, i == 0u) * vec2<f32>(0.618034, 0.381966));
-        let with_it = vec2<f32>(place.x - r.speed * (at - 0.5) * PERIOD, place.y);
+        let with_it = vec2<f32>(place.x - drawn * r.speed * (at - 0.5) * PERIOD, place.y);
         let first = table_at(w, turned(with_it, TURN_1) + jump * w.lengths.x, w.lengths.x, wide);
         let second = table_at(w, turned(with_it, TURN_2) + jump.yx * w.lengths.y, w.lengths.y, wide);
         by += (turned(first.xy, back_1) + turned(second.xy, back_2) * 0.7) * share;
@@ -210,8 +226,8 @@ fn stream_at(w: Water, r: Reach, wide: f32) -> Slope {
     }
     // Two halves of different ripples are flatter than one of them.
     let even = steep / sqrt(evens);
-    by *= even;
-    s.bend *= even;
+    by *= even * vec2<f32>(drawn, 1.0);
+    s.bend *= even * 0.5 * (1.0 + drawn * drawn);
     s.foam /= max(w.slope, 1.0e-4) * sqrt(evens);
     // What the ground does to the surface stands still.
     let stands = table_at(w, standing_place(r.gone, r.aside) * w.metres, w.metres, wide * w.metres / 2.0);

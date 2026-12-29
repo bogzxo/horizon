@@ -1790,7 +1790,8 @@ fn draw_hint_dots(canvas: &mut Canvas, x: f32, y: f32, width: f32, color: Color)
         px += 4.0;
     }
 }
-fn draw_squiggle(canvas: &mut Canvas, x: f32, y: f32, width: f32, line_height: f32, color: Color) {
+/// The wavy line below what is wrong.
+pub(crate) fn draw_squiggle(canvas: &mut Canvas, x: f32, y: f32, width: f32, line_height: f32, color: Color) {
     let amp = (line_height * 0.08).max(1.5);
     let thickness = (line_height * 0.055).max(1.0);
     let step = (amp * 2.0).max(2.5);

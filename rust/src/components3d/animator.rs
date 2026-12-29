@@ -15,6 +15,7 @@ use super::anatomy::Anatomy;
 use super::limbs::{self, Aim, Limbs, smooth};
 use super::locomotion::Bearing;
 use super::ragdoll::Fall;
+use super::soft_motion::{self, SoftPlan, Softness};
 use super::{Mesh3D, place};
 
 /// More clips than this are never mixed. The oldest go first.
@@ -26,10 +27,16 @@ const CHANGES: f32 = 0.12;
 /// Where in a round somebody begins to walk, so that the left foot goes up first.
 const BEGINS: f64 = 0.75;
 
+struct Model {
+    rig: Arc<Rig>,
+    anatomy: Arc<Anatomy>,
+    soft: Arc<SoftPlan>,
+}
+
 /// The bones and clips of the models that are there, for whatever has to know of them in a tick.
 #[derive(Default)]
 pub struct Rigs3D {
-    models: HashMap<AssetPath, (Arc<Rig>, Arc<Anatomy>)>,
+    models: HashMap<AssetPath, Model>,
     /// What an editor tries on, see [`preview_rig`].
     previews: HashMap<AssetPath, Arc<Anatomy>>,
     events: HashMap<AssetPath, Arc<[ClipEvent3D]>>,
@@ -38,12 +45,17 @@ pub struct Rigs3D {
 impl Rigs3D {
     /// `None` as long as nobody has provided the model, and for one that has no bones.
     pub fn get(&self, asset: &AssetPath) -> Option<&Arc<Rig>> {
-        self.models.get(asset).map(|(rig, _)| rig)
+        self.models.get(asset).map(|model| &model.rig)
     }
 
     /// What its joints are, in the same cases.
     pub fn anatomy(&self, asset: &AssetPath) -> Option<&Arc<Anatomy>> {
-        self.previews.get(asset).or_else(|| self.models.get(asset).map(|(_, anatomy)| anatomy))
+        self.previews.get(asset).or_else(|| self.models.get(asset).map(|model| &model.anatomy))
+    }
+
+    /// What of it doesn't move as stiffly as its clips, in the same cases.
+    pub(super) fn soft(&self, asset: &AssetPath) -> Option<&Arc<SoftPlan>> {
+        self.models.get(asset).map(|model| &model.soft)
     }
 
     /// The moments of its clips that have a name.
@@ -64,11 +76,15 @@ pub fn provide_rig_with(world: &mut World, asset: &AssetPath, rig: Option<&Arc<R
     let rigs = world.resources.get_or_default::<Rigs3D>();
     let anatomy = |rig: &Rig| Arc::new(file.map_or_else(|| Anatomy::of(rig), |file| Anatomy::with(rig, file)));
     // An editor that tries something on counts the joints of the model as it was.
-    if rigs.models.get(asset).is_some_and(|(before, _)| rig.is_none_or(|rig| rig.joints != before.joints)) {
+    if rigs.models.get(asset).is_some_and(|before| rig.is_none_or(|rig| rig.joints != before.rig.joints)) {
         rigs.previews.remove(asset);
     }
     match rig {
-        Some(rig) => drop(rigs.models.insert(asset.clone(), (rig.clone(), anatomy(rig)))),
+        Some(rig) => {
+            let anatomy = anatomy(rig);
+            let soft = Arc::new(SoftPlan::of(rig, &anatomy));
+            drop(rigs.models.insert(asset.clone(), Model { rig: rig.clone(), anatomy, soft }));
+        }
         None => drop(rigs.models.remove(asset)),
     }
 }
@@ -158,6 +174,8 @@ pub struct Animator3D {
     fall: Option<Fall>,
     /// What a [`Locomotion3D`](super::Locomotion3D) does to the pose of the clips.
     bearing: Option<Bearing>,
+    /// What a [`SoftMotion3D`](super::SoftMotion3D) does to all of that. Without one it does the usual.
+    soft: Option<Box<Softness>>,
     /// See [`try_on`](Self::try_on).
     #[serde(skip)]
     tries: Option<Arc<Clip>>,
@@ -279,6 +297,7 @@ impl Default for Animator3D {
             limbs: Limbs::default(),
             fall: None,
             bearing: None,
+            soft: None,
             tries: None,
         }
     }
@@ -367,13 +386,38 @@ impl Animator3D {
         self.top().is_some_and(|layer| layer.end != End::Ahead)
     }
 
-    #[cfg(test)]
     pub(super) fn bearing(&self) -> &Option<Bearing> {
         &self.bearing
     }
 
     pub(super) fn bearing_mut(&mut self) -> &mut Option<Bearing> {
         &mut self.bearing
+    }
+
+    pub(super) fn soft(&self) -> Option<&Softness> {
+        self.soft.as_deref()
+    }
+
+    pub(super) fn soft_mut(&mut self) -> &mut Option<Box<Softness>> {
+        &mut self.soft
+    }
+
+    /// Whether a clip of the model goes on now, and `None` if the pose is held. One at its end lies or sits there, and nobody
+    /// knows whether it still breathes.
+    pub(super) fn goes_on(&self, rig: &Rig) -> Option<bool> {
+        let top = self.top().filter(|_| self.playing)?;
+        let is_there = self.tries.is_some() || !top.steps.is_empty() || rig.clip(&top.clip).is_some();
+        (is_there && (self.speed != 0.0 || !top.steps.is_empty())).then_some(top.end == End::Ahead)
+    }
+
+    /// The joints that a script aims with, and how much. A clip for a part of the model is meant as it is as well.
+    pub(super) fn aims(&self, rig: &Rig, into: &mut Vec<(u32, f32)>) {
+        into.clear();
+        into.extend(self.limbs.aims());
+        for part in &self.parts {
+            let joint = rig.joints.iter().position(|joint| joint.name == part.bone);
+            into.extend(joint.map(|joint| (joint as u32, smooth(part.share[0]))));
+        }
     }
 
     /// Holds the pose it has.
@@ -558,7 +602,7 @@ impl Animator3D {
     }
 
     /// One tick. `length` gives that of a clip, once the model is there.
-    fn go_on(&mut self, seconds: f32, length: impl Fn(&str) -> Option<f32>) {
+    pub(super) fn go_on(&mut self, seconds: f32, length: impl Fn(&str) -> Option<f32>) {
         let looped = self.top().is_some_and(|layer| layer.looping);
         self.follow();
         let (blended, last) = (self.wanted_blend(), self.layers.len() - 1);
@@ -616,11 +660,12 @@ impl Animator3D {
     pub fn is_moving(&self) -> bool {
         // Whatever the clips do under a limp figure, nobody sees it.
         if let Some(fall) = self.fall.as_ref().filter(|fall| fall.share == [1.0; 2]) {
-            return fall.is_moving();
+            return fall.is_moving() || self.soft.as_ref().is_some_and(|soft| soft.is_moving());
         }
         let differs = |two: &[f32; 2]| two[0] != two[1];
         self.layers.iter().any(|l| l.time[0] != l.time[1] || differs(&l.share) || differs(&l.blend_weight) || l.changes())
             || self.bearing.as_ref().is_some_and(Bearing::is_moving)
+            || self.soft.as_ref().is_some_and(|soft| soft.is_moving())
             || self.parts.iter().any(|part| part.time[0] != part.time[1] || differs(&part.share))
             || self.limbs.is_moving()
             || self.fall.as_ref().is_some_and(Fall::is_moving)
@@ -628,8 +673,32 @@ impl Animator3D {
 
     /// The pose, so far from the last tick to the next.
     pub fn pose(&self, rig: &Rig, alpha: f32, made: &mut Poses) {
+        self.sways(rig, alpha, made);
+        self.acts(rig, alpha, made);
+        if self.soft.as_ref().is_some_and(|soft| soft.hang(alpha, &mut made.pose)) {
+            rig.joints_into(&made.pose, &mut made.places);
+        }
+    }
+
+    /// What each bone does to the vertices of the mesh in the pose that is in `made`.
+    pub fn bones(&self, rig: &Rig, alpha: f32, made: &Poses, bones: &mut Vec<Affine3A>) {
+        rig.bones_into(&made.places, bones);
+        if let Some(soft) = &self.soft {
+            soft.give_way(rig, alpha, &made.places, bones);
+        }
+    }
+
+    /// The clips with what a body does by itself, before anybody aims with it.
+    pub(super) fn sways(&self, rig: &Rig, alpha: f32, made: &mut Poses) {
         self.clips(rig, alpha, made);
         rig.joints_into(&made.pose, &mut made.places);
+        if let Some(soft) = &self.soft {
+            soft.bend(rig, alpha, (&mut made.pose, &mut made.places), &mut made.covered);
+        }
+    }
+
+    /// What it aims with, and how it lies or gets up, over the pose that is there.
+    pub(super) fn acts(&self, rig: &Rig, alpha: f32, made: &mut Poses) {
         self.limbs.apply(rig, alpha, (&mut made.pose, &mut made.places), &mut made.covered);
         if let Some(up) = self.fall.as_ref().and_then(|fall| fall.up.as_ref())
             && let Some(clip) = rig.clip(&up.clip)
@@ -676,7 +745,7 @@ impl Animator3D {
     /// The pose of some joints. What they hang on has to be among them, see [`Rig::carriers_of`]. Nobody may ask it for the
     /// others.
     pub(super) fn pose_some(&self, rig: &Rig, alpha: f32, made: &mut Poses, wanted: &[bool]) {
-        if self.limbs.is_empty() && self.fall.is_none() {
+        if self.limbs.is_empty() && self.fall.is_none() && self.soft.is_none() {
             self.clips_some(rig, alpha, made, |joint| wanted.get(joint) == Some(&true));
         } else {
             self.pose(rig, alpha, made);
@@ -943,6 +1012,10 @@ impl Component for Animator3D {
         }
         if !self.limbs.is_empty() {
             limbs::ask(ctx, dt, false);
+        }
+        let soft = ctx.get::<Mesh3D>().and_then(|mesh| ctx.resources.get::<Rigs3D>()?.soft(&mesh.asset));
+        if soft.is_some_and(|soft| !soft.is_empty()) {
+            soft_motion::ask(ctx);
         }
     }
     fn active_changed(&mut self, owner: EntityId, resources: &mut Resources, active: bool) {

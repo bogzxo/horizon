@@ -204,20 +204,23 @@ impl Finder {
 
 impl TextDocument {
     /// The lines to search in, each of them alone or, for a search that goes over their ends, all lines of the text at once.
+    /// Hidden lines are left out.
     fn pieces(&self, finder: &Finder, lines: Range<usize>) -> impl DoubleEndedIterator<Item = Piece<'_>> {
         let end = lines.end.min(self.lines.len());
-        let (whole, single) = if finder.over_lines {
+        let (whole, single) =
+            if finder.over_lines { (self.stretches(), 0..0) } else { (Vec::new(), lines.start.min(end)..end) };
+        let whole = whole.into_iter().map(move |stretch| {
+            let line = stretch.start;
             let mut start = 0;
-            let starts = self.lines.iter().map(|line| {
+            let starts = self.lines[stretch.clone()].iter().map(|line| {
                 let at = start;
                 start += line.len() + 1;
                 at
             });
             let starts = starts.collect();
-            (Some(Piece { text: Cow::Owned(self.lines.join("\n")), line: 0, starts }), 0..0)
-        } else {
-            (None, lines.start.min(end)..end)
-        };
+            Piece { text: Cow::Owned(self.lines[stretch].join("\n")), line, starts }
+        });
+        let single = single.filter(move |line| !self.is_line_hidden(*line));
         let single = single.map(move |line| Piece { text: Cow::Borrowed(self.lines[line].as_str()), line, starts: Vec::new() });
         whole.into_iter().chain(single)
     }

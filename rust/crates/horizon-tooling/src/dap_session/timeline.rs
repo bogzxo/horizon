@@ -421,6 +421,18 @@ impl DebugClient {
         )
     }
 
+    /// Starts another program in the session, such as the browser with the page of the server that is debugged. The adapter has to
+    /// be one that opens a session for each process, as vscode-js-debug does. A configuration whose `request` is `attach` goes to
+    /// one that runs already. What fails is written to the output.
+    pub fn launch_beside(&mut self, configuration: Value) -> DebugRequestId {
+        if self.state == DebugState::Ended {
+            return self.answered_now(DebugAnswer::Failed("The debugger exited.".to_owned()));
+        }
+        let command = "startDebugging";
+        let request = configuration["request"].as_str().unwrap_or("launch").to_owned();
+        self.send(Kind::Custom { command: command.to_owned() }, command, Some(serde_json::json!({ "request": request, "configuration": configuration })))
+    }
+
     // -- the answers ---------------------------------------------------------------------------
 
     pub(super) fn timeline_answered(

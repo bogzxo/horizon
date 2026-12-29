@@ -159,10 +159,11 @@ impl CodeEditor {
                     self.doc.begin_undo_group();
                     self.modal.mode = Insert;
                 }
+                let room = self.doc.stretch_of(to.line);
                 if linewise
-                    && to.line == self.doc.line_count() - 1
+                    && to.line + 1 == room.end
                     && to.column == self.doc.line_at(to.line).len()
-                    && from.line > 0
+                    && from.line > room.start
                     && op == 'd'
                 {
                     from.line -= 1;

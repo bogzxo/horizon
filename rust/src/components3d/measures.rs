@@ -11,6 +11,8 @@ const FOCAL: Unit = Unit::new("mm");
 const DEGREES_A_SECOND: Unit = Unit::new("\u{b0}/s");
 const RADIANS_A_SECOND: Unit = Unit::new("rad/s");
 const A_SECOND: Unit = Unit::new("/s");
+const A_MINUTE: Unit = Unit::new("/min");
+const HERTZ: Unit = Unit::new("Hz");
 const WIND: Unit = Unit::times("m/s", GALE);
 const ACCELERATION: Unit = Unit::new("m/s\u{b2}");
 const NEWTONS: Unit = Unit::new("N");
@@ -37,6 +39,31 @@ const fn share(field: &'static str) -> Measure {
 /// Several numbers, or one that has no end somebody would drag it to.
 const fn only(field: &'static str, unit: Unit) -> Measure {
     (field, None, unit)
+}
+
+/// The parts of a body all have the same fields.
+macro_rules! soft_motion {
+    ($($region:literal),+) => {
+        &[
+            slider("amount", 0.0, 2.0, Unit::PERCENT),
+            slider("follow", 0.0, 2.0, Unit::PERCENT),
+            slider("breathing", 0.0, 2.0, Unit::PERCENT),
+            slider("breaths", 8.0, 40.0, A_MINUTE),
+            slider("weight_shift", 0.0, 2.0, Unit::PERCENT),
+            share("tension"),
+            $(
+                slider(concat!($region, ".amount"), 0.0, 3.0, Unit::PERCENT),
+                slider(concat!($region, ".stiffness"), 1.0, 20.0, HERTZ),
+                slider(concat!($region, ".damping"), 0.05, 1.0, Unit::NONE),
+                slider(concat!($region, ".limit"), 0.001, 0.12, Unit::METRES),
+                slider(concat!($region, ".mass"), 0.05, 5.0, Unit::KILOGRAMS),
+                slider(concat!($region, ".gravity"), 0.0, 2.0, Unit::TIMES),
+                share(concat!($region, ".cover")),
+                slider(concat!($region, ".left"), 0.0, 2.0, Unit::PERCENT),
+                slider(concat!($region, ".right"), 0.0, 2.0, Unit::PERCENT),
+            )+
+        ]
+    };
 }
 
 const MEASURES: &[(&str, &[Measure])] = &[
@@ -416,6 +443,10 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("speed", 1.0, 30.0, Unit::NONE),
             share("slope_weight"),
         ],
+    ),
+    (
+        "SoftMotion3D",
+        soft_motion!("chest", "belly", "buttocks", "thighs", "calves", "arms", "cheeks", "neck"),
     ),
     (
         "Locomotion3D",

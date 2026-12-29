@@ -445,6 +445,16 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             (walks.turn_speed, walks.balance, walks.can_trip, walks.crouching) = (270.0, 0.7, true, true);
             walks
         },
+        {
+            let mut soft = SoftMotion3D::default();
+            (soft.amount, soft.follow, soft.breathing, soft.breaths) = (0.8, 1.2, 0.5, 13.0);
+            (soft.weight_shift, soft.tension, soft.build) = (0.6, 0.3, SoftBuild3D::Older);
+            let region = SoftRegion3D { amount: 1.5, stiffness: Some(4.5), damping: Some(0.6), limit: Some(0.02), mass: Some(0.8), gravity: 0.5, cover: 0.25, left: 0.9, right: 1.1 };
+            for (at, own) in [&mut soft.chest, &mut soft.belly, &mut soft.buttocks, &mut soft.thighs, &mut soft.calves, &mut soft.arms, &mut soft.cheeks, &mut soft.neck].into_iter().enumerate() {
+                *own = SoftRegion3D { amount: 1.5 + at as f32 / 16.0, ..region };
+            }
+            soft
+        },
         NavMesh3D {
             size: Vec3::new(30.0, 8.0, 20.0),
             radius: 0.6,
@@ -514,7 +524,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, Fence3D, Scatter3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, Fence3D, Scatter3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);
     }
     out
 }

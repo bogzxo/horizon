@@ -128,6 +128,9 @@ fn slope_at(w: Water, q: vec2<f32>, wide: f32, ripples: f32) -> Slope {
     return s;
 }
 
+/// How steep the wind usually makes a placed river that flows into no lake.
+const WIND_SLOPE = 0.05;
+
 // Carry the wind field downstream in two phases. Its coordinates are
 // world distances, independent of the segment count and the bank width.
 fn carried_surface(w: Water, r: Reach, p: vec3<f32>, wide: f32, flow: Current) -> Slope {
@@ -139,6 +142,8 @@ fn carried_surface(w: Water, r: Reach, p: vec3<f32>, wide: f32, flow: Current) -
         lake.metres = 16.0;
         lake.lengths = vec2<f32>(3.7, 1.24);
         lake.drifts = vec4<f32>(0.0);
+        // The table is that of the ripples of all rivers, which are as steep as only white water is.
+        if !open_water() { lake.blend = min(WIND_SLOPE / max(w.slope, 1.0e-4), 1.0); }
     }
     let phase = (w.drifts.y + w.drifts.x) * 0.25;
     let travel = 4.0 * PERIOD * r.speed * r.along;
@@ -151,7 +156,7 @@ fn carried_surface(w: Water, r: Reach, p: vec3<f32>, wide: f32, flow: Current) -
     let two = slope_at(lake, start - way * b, wide, 0.74);
     let lean = mix(one.by, two.by, share);
     let world = out_of_water(lake, vec3<f32>(lean.x, 0.0, lean.y)).xz;
-    let gain = flow.gain * inverseSqrt(1.0 - 2.0 * share * (1.0 - share));
+    let gain = flow.gain * roughened(w, r) * inverseSqrt(1.0 - 2.0 * share * (1.0 - share));
     var s: Slope;
     s.by = into_world(r, flow.lean) + world * gain;
     s.spread = mix(one.spread, two.spread, share) * gain * gain + flow.rough;
@@ -163,7 +168,13 @@ fn carried_surface(w: Water, r: Reach, p: vec3<f32>, wide: f32, flow: Current) -
 fn leans_at(w: Water, cut: u32, at: vec3<f32>, wide: f32) -> Slope {
     let q = into_water(w, at - w.place).xz;
     if !RIVERS || cut == NO_CUT { return slope_at(w, q, wide, lake_ripples(at)); }
-    var s = stream_at(w, reach_of(w, cut, at), wide);
+    let reach = reach_of(w, cut, at);
+    var s = stream_at(w, reach, wide);
+    // Ripples that are flatter gather less light on the bed, or it is as speckled under calm water as under a rapid.
+    let rough = roughened(w, reach);
+    s.by = reach.along * reach.slope + (s.by - reach.along * reach.slope) * rough;
+    s.bend *= rough;
+    s.spread *= rough * rough;
     s.by += rings_at(w, q, wide);
     return s;
 }
@@ -222,7 +233,9 @@ const UNSETTLED: f32 = 2.0;
 
 /// What lies left and right of something that stands before the water, as places in the picture, how far a pixel is from the left one to
 /// the right one, and how deep the ground is there in between. Nothing is known where the thing is too wide.
-struct Sides { left: vec2<f32>, right: vec2<f32>, share: f32, down: f32, is_known: bool }
+struct Sides { left: vec2<f32>, right: vec2<f32>, share: f32, down: f32, is_known: bool, wide: f32 }
+/// Metres that something in a placed river is wide at most to be seen past on both sides.
+const POST_WIDE = 1.6;
 
 /// Looks for the ground beside what stands before the water at `asked`, in the same row, up to a fifth of the height of the picture away.
 /// The ground behind a post is most like the one at both sides of it.
@@ -257,6 +270,7 @@ fn sides_of(p: vec3<f32>, asked: vec2<f32>) -> Sides {
     }
     var sides: Sides;
     sides.is_known = any(ways > vec2<f32>(0.0));
+    sides.wide = select(1.0e6, ways.x + ways.y, all(ways > vec2<f32>(0.0)));
     // With one side alone all of it is that side.
     sides.share = select(ways.x / max(ways.x + ways.y, 1.0e-5), select(0.0, 1.0, ways.x == 0.0), any(ways == vec2<f32>(0.0)));
     sides.left = (vec2<f32>(texels[0]) + 0.5) * view.viewport.zw;
@@ -333,6 +347,7 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
     var place = straight;
     let first = p.y - ground.y;
     under.texel = pixel;
+    let is_placed = RIVERS && (w.flags & IS_RIVER) != 0u && !open_water();
     let steep = max(-along.y, 0.25);
     var longest = 0.0;
     var is_known = true;
@@ -359,9 +374,41 @@ fn seen_under(w: Water, pixel: vec2<u32>, p: vec3<f32>, along: vec3<f32>) -> Und
                 let there = vec2<u32>(between * view.viewport.xy);
                 if textureLoad(depth, there, 0) >= textureLoad(water_depth, there, 0) { beyond = between; hidden = true; break; }
             }
+            // The slope of the near bank under water, which the way in the water passes behind.
+            hidden = hidden || is_placed;
         }
         var sides: Sides;
-        if hidden { sides = sides_of(p, beyond); }
+        if hidden {
+            sides = sides_of(p, beyond);
+            // What hides the bed of a placed river is mostly its near bank, which has no other side, and the shallows left and right of it would
+            // lie in the deep water as pale dashes. Only something narrow, such as a stone, is seen past on both sides. At a bank the ground
+            // behind the pixel is taken.
+            if is_placed && !(sides.is_known && sides.wide * width_of(length(p)) < POST_WIDE) {
+                is_known = false;
+                share_of_other = 0.0;
+                place = straight;
+                under.texel = pixel;
+                z = textureLoad(depth, pixel, 0);
+                // The deepest ground in view on the way to there, so that it goes on evenly from where the bank begins to hide it.
+                var deepest = first;
+                for (var k = 1u; k <= 6u; k++) {
+                    let between = mix(straight, asked, f32(k) / 6.0);
+                    let there = vec2<u32>(between * view.viewport.xy);
+                    let seen = textureLoad(depth, there, 0);
+                    if seen >= textureLoad(water_depth, there, 0) { break; }
+                    let bed = place_of(vec2<f32>(there) + 0.5, max(seen, 1.0e-9));
+                    if length(bed) < length(p) { break; }
+                    if p.y - bed.y > deepest {
+                        deepest = p.y - bed.y;
+                        place = between;
+                        under.texel = there;
+                        z = seen;
+                    }
+                }
+                ground = p + along * clamp(deepest, 0.0, w.depth) / steep;
+                break;
+            }
+        }
         if sides.is_known {
             // The second look goes as deep as the ground is at the sides.
             is_known = false;
@@ -764,7 +811,7 @@ fn cs_water_surface(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
             if wide < 0.13 {
                 let near = 1.0 - smoothstep(0.03, 0.13, wide);
                 let own = stream_at(w, reach, wide);
-                let more = near * min(flow.gain, 1.6);
+                let more = near * min(flow.gain, 1.6) * roughened(w, reach);
                 slope.by += (own.by - reach.along * reach.slope) * more;
                 slope.spread += own.spread * more * more;
                 slope.bend += own.bend * more;

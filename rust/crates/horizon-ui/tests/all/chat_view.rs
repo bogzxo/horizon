@@ -26,7 +26,7 @@ struct Shown {
 }
 
 fn button(name: &str) -> ChatButton {
-    ChatButton { name: name.to_owned(), tip: format!("{name} it") }
+    ChatButton { name: name.to_owned(), tip: format!("{name} it"), ..ChatButton::default() }
 }
 
 fn composing(sends: &[&str]) -> ChatComposing {

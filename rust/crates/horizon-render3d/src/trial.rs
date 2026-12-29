@@ -1723,11 +1723,12 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
 
 /// Quality is known after scene loading. The cooker does not need this
 /// shading switch. Keep an explicit value from the trial file across startup.
+/// It may come before [`landscape`], which then takes it in.
 pub fn streamed_canopy(enabled: bool) {
+    STREAMED_CANOPY.store(enabled, Relaxed);
     if !streaming() {
         return;
     }
-    STREAMED_CANOPY.store(enabled, Relaxed);
     let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Ok(values) = wanted(&given, ON_DX12.load(Relaxed)) {
         let index = ALL.iter().position(|s| s.name == CANOPY_LIGHT.name).unwrap();

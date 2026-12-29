@@ -20,6 +20,7 @@ horizon-tween.workspace = true
 horizon-atlas.workspace = true
 horizon-content.workspace = true
 horizon-tooling.workspace = true
+horizon-math = { workspace = true, optional = true }
 glam.workspace = true
 serde_json = "1"
 unicode-segmentation = "1"
@@ -55,12 +56,14 @@ web-sys = { version = "0.3", features = ["Document", "Element", "EventTarget", "
 # Counts what is allocated, for tests/counts.rs.
 allocation-counter = "0.8.1"
 horizon-syntax = { workspace = true, features = ["bundled-grammars"] }
-# The tests need all controls, also those that a finished game doesn't have.
-horizon-ui = { path = ".", features = ["tool-controls"] }
+# The tests need all controls, also those that a finished game doesn't have, and formulas.
+horizon-ui = { path = ".", features = ["formulas", "tool-controls"] }
 
 [features]
 # The terminal's settings, keys and sessions read from and written as HIDL files.
 terminal-hidl = ["horizon-terminal/hidl"]
+# Formulas in LaTeX, in Markdown and by themselves. About 2 MB, most of it the rules of TeX and its fonts.
+formulas = ["dep:horizon-math"]
 # The views of a tool, with heads, fields, buttons and long lists in one widget. A finished game has none of them. The terminals of a
 # tool read their keys as HIDL.
 tool-controls = ["dep:imara-diff", "terminal-hidl"]

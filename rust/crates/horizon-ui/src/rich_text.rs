@@ -3,7 +3,8 @@ use crate::display::{
     paint_icon_glyph, split_icon_name,
 };
 use crate::draw_list::{PaintContext, SharedPaint};
-use crate::look::{State, parts, text};
+use crate::formulas::{self, Formula, Latex, find_outside};
+use crate::look::{State, parts, space, text};
 use crate::theme::Tone;
 use crate::{Action, EventCtx, Paint, Theme, Widget};
 use glam::{Affine2, Vec2};
@@ -146,6 +147,11 @@ pub enum TextTrimming {
 
 mod markdown;
 mod trim;
+
+/// How many bytes of code between backticks `text` begins with.
+pub(crate) fn code_length(text: &str) -> Option<usize> {
+    markdown::code(text).map(|(_, length)| length)
+}
 pub use trim::{UITextTrim, trim_text};
 
 /// Replaces square brackets so markup tags render literally, matching C# `UIRichText.Plain`.
@@ -162,15 +168,15 @@ pub fn rich_literal(text: &str) -> String {
     }
 }
 
-/// Escapes Markdown inline control characters (`\`, `*`, `_`, `` ` ``, `~`) and square-bracket tags.
+/// Escapes Markdown inline control characters (`\`, `*`, `_`, `` ` ``, `~`, `$`) and square-bracket tags.
 pub fn markdown_literal(text: &str) -> String {
     let literal = rich_literal(text);
-    if !literal.contains(['\\', '*', '_', '`', '~']) {
+    if !literal.contains(['\\', '*', '_', '`', '~', '$']) {
         return literal;
     }
     let mut out = String::with_capacity(literal.len() + 8);
     for ch in literal.chars() {
-        if matches!(ch, '\\' | '*' | '_' | '`' | '~') {
+        if matches!(ch, '\\' | '*' | '_' | '`' | '~' | '$') {
             out.push('\\');
         }
         out.push(ch);
@@ -192,6 +198,7 @@ pub fn markdown_plain(text: &str) -> String {
             std::iter::once(&headers).chain(&rows).map(|cells| row(cells)).collect::<Vec<_>>().join("\n")
         }
         MarkdownBlock::CodeBlock { code, .. } => code,
+        MarkdownBlock::Formula(latex) => latex,
         MarkdownBlock::Rule => String::new(),
     };
     MarkdownDoc::parse(text).blocks.into_iter().map(block).collect::<Vec<_>>().join("\n")
@@ -257,6 +264,8 @@ pub struct TextRun {
     pub syntax: Option<SyntaxKind>,
     pub link: Option<String>,
     pub icon: Option<String>,
+    /// A formula in place of the text, which is then what was written, with its dollars.
+    pub formula: Option<Latex>,
     pub quote_depth: u8,
     pub bullet: bool,
     pub is_rule: bool,
@@ -278,6 +287,7 @@ impl Default for TextRun {
             syntax: None,
             link: None,
             icon: None,
+            formula: None,
             quote_depth: 0,
             bullet: false,
             is_rule: false,
@@ -307,6 +317,30 @@ impl TextRun {
         Self {
             icon: Some(name.into()),
             ..Self::default()
+        }
+    }
+
+    /// A formula in LaTeX, without its dollars.
+    pub fn formula(latex: impl Into<String>, is_display: bool) -> Self {
+        let source = latex.into();
+        let mark = if is_display { "$$" } else { "$" };
+        Self {
+            text: format!("{mark}{source}{mark}"),
+            formula: Some(Latex { source, is_display }),
+            ..Self::default()
+        }
+    }
+
+    /// What stands in place of a formula with a mistake: its source, like code and in the color of what is wrong.
+    fn refused(&self) -> Self {
+        Self {
+            formula: None,
+            code: true,
+            bold: false,
+            italic: false,
+            tone: Some(Tone::Danger),
+            color: None,
+            ..self.clone()
         }
     }
 
@@ -388,6 +422,7 @@ struct LaidOutPiece {
     px: f32,
     text: String,
     layout: Option<Arc<TextLayout>>,
+    formula: Option<Arc<Formula>>,
     char_start: usize,
     char_end: usize,
     icon: Option<char>,
@@ -413,6 +448,32 @@ struct LaidOutLine {
     top: f32,
     quote_depth: u8,
     code_block: bool,
+}
+
+/// Puts the pieces of a line with formulas on one baseline, and answers with the height the line needs. `strut` is how far
+/// a line of plain text goes above and below its baseline, `spacing` the share of its height that each text gets.
+fn stand_on_baseline(pieces: &mut [LaidOutPiece], strut: Vec2, spacing: f32) -> f32 {
+    let extent = |piece: &LaidOutPiece| {
+        if let Some(formula) = &piece.formula {
+            Some((Vec2::new(formula.ascent(), formula.descent()), 1.0))
+        } else {
+            let line = piece.layout.as_ref()?.lines.first()?;
+            let around = piece.height * (spacing - 1.0) * 0.5;
+            Some((Vec2::new(line.baseline, piece.height - line.baseline), around))
+        }
+    };
+    let far = pieces
+        .iter()
+        .filter_map(|piece| extent(piece))
+        .fold(strut, |far, (own, around)| far.max(own + Vec2::splat(around)));
+    for piece in pieces {
+        piece.y_offset = match extent(piece) {
+            Some((own, _)) => far.x - own.x,
+            // A bullet or an icon stands beside the middle of the small letters.
+            None => far.x - (strut.x * 0.36 + piece.height * 0.5),
+        };
+    }
+    far.x + far.y
 }
 
 #[derive(Clone, Debug)]
@@ -487,6 +548,8 @@ pub struct RichText {
     paint_cache: SharedPaint,
     icon_elapsed: f64,
     hovered_link: Option<String>,
+    /// What is wrong with the formula under the pointer.
+    hovered_mistake: Option<String>,
     pressed_link: Option<String>,
     focused_link: Option<usize>,
     selection: Option<(usize, usize)>,
@@ -523,6 +586,7 @@ impl RichText {
             paint_cache: SharedPaint::new(),
             icon_elapsed: 0.0,
             hovered_link: None,
+            hovered_mistake: None,
             pressed_link: None,
             focused_link: None,
             selection: None,
@@ -762,12 +826,22 @@ impl RichText {
             if piece.char_start > last_char_end {
                 byte_cursor += piece.char_start - last_char_end;
             }
+            let line = &layout.lines[piece.line];
+            let shift = (layout.size.x - line.width) * align_x;
+            if piece.formula.is_some() {
+                let at = Vec2::new(origin.x + shift + piece.x, origin.y + line.top + piece.y_offset);
+                out.push(GraphemeHit {
+                    char_index: piece.char_start,
+                    byte_index: byte_cursor,
+                    line: piece.line,
+                    rect: Rect::from_min_size(at, Vec2::new(piece.width, piece.height)),
+                });
+                byte_cursor += piece.text.len();
+            }
             let Some(tl) = &piece.layout else {
                 last_char_end = piece.char_end;
                 continue;
             };
-            let line = &layout.lines[piece.line];
-            let shift = (layout.size.x - line.width) * align_x;
             let base_x = origin.x + shift + piece.x + if piece.code { 3.0 } else { 0.0 };
             let base_y = origin.y + line.top + piece.y_offset;
             for c in &tl.clusters {
@@ -788,6 +862,7 @@ impl RichText {
     fn reset_interaction(&mut self) {
         self.scroll_y = 0.0;
         self.hovered_link = None;
+        self.hovered_mistake = None;
         self.pressed_link = None;
         self.focused_link = None;
         self.selection = None;
@@ -806,6 +881,28 @@ impl RichText {
             }
         }
         urls
+    }
+
+    /// What is wrong with the formula at a point, if there is one with a mistake.
+    fn mistake_at(&self, font: &Font, bounds: Rect, point: Vec2) -> Option<String> {
+        if !bounds.contains(point) || self.runs.iter().all(|run| run.formula.is_none()) {
+            return None;
+        }
+        let content = bounds.inset(self.padding);
+        let max_w = if self.wrap { content.width.max(1.0) } else { f32::INFINITY };
+        let layout = self.layout_cached(font, max_w);
+        let scroll = Vec2::new(0.0, self.clamped_scroll(&layout, content));
+        let origin = self.layout_origin(&layout, content) - scroll;
+        let align_x = self.align.factor().x;
+        let piece = layout.pieces.iter().find(|piece| {
+            let line = &layout.lines[piece.line];
+            let shift = (layout.size.x - line.width) * align_x;
+            let at = origin + Vec2::new(shift + piece.x, line.top + piece.y_offset);
+            Rect::from_min_size(at, Vec2::new(piece.width, piece.height)).contains(point)
+        })?;
+        let latex = self.runs.get(piece.run_index)?.formula.as_ref()?;
+        let formula = Formula::new(font, &latex.source, latex.is_display, piece.px);
+        formula.err().map(|mistake| mistake.text)
     }
 
     fn clamped_scroll(&self, layout: &RichLayout, content: Rect) -> f32 {
@@ -864,6 +961,8 @@ impl RichText {
         let mut line_has_content = false;
         let mut char_cursor = 0usize;
         let mut plain_text = String::new();
+        // The line has a formula that wants it for itself.
+        let mut is_taken = false;
 
         let flush_line = |lines: &mut Vec<LaidOutLine>,
                           cur_x: &mut f32,
@@ -901,6 +1000,28 @@ impl RichText {
             let bullet_pad = if run.bullet { 14.0 } else { 0.0 };
             let code_block_pad = if run.code_block { 8.0 } else { 0.0 };
 
+            if std::mem::take(&mut is_taken) && !run.text.starts_with('\n')
+                || line_has_content && run.formula.as_ref().is_some_and(|latex| latex.is_display)
+            {
+                flush_line(
+                    &mut lines,
+                    &mut cur_x,
+                    &mut cur_line,
+                    &mut cur_line_height,
+                    &mut cur_quote_depth,
+                    &mut cur_code_block,
+                    &mut line_has_content,
+                );
+            }
+            let formula = run.formula.as_ref().map(|latex| {
+                let room = if wrap { (max_width - quote_pad - bullet_pad).max(1.0) } else { f32::INFINITY };
+                Formula::within(font, &latex.source, latex.is_display, px, room)
+            });
+            let refused = matches!(formula, Some(Err(_))).then(|| run.refused());
+            let run = refused.as_ref().unwrap_or(run);
+            let run_font = if refused.is_some() { &mono } else { run_font };
+            let lh = if refused.is_some() { mono.line_height(px) * self.line_spacing.max(1.0) } else { lh };
+
             if run.is_rule {
                 if line_has_content {
                     flush_line(
@@ -930,6 +1051,7 @@ impl RichText {
                     px,
                     text: String::new(),
                     layout: None,
+                    formula: None,
                     char_start: char_cursor,
                     char_end: char_cursor,
                     icon: None,
@@ -974,6 +1096,7 @@ impl RichText {
                         px,
                         text: String::new(),
                         layout: None,
+                        formula: None,
                         char_start: char_cursor,
                         char_end: char_cursor,
                         icon: None,
@@ -994,6 +1117,57 @@ impl RichText {
                 }
             } else {
                 cur_code_block |= run.code_block;
+            }
+
+            if let Some(Ok(formula)) = formula {
+                if wrap && line_has_content && cur_x + formula.width() > max_width {
+                    flush_line(
+                        &mut lines,
+                        &mut cur_x,
+                        &mut cur_line,
+                        &mut cur_line_height,
+                        &mut cur_quote_depth,
+                        &mut cur_code_block,
+                        &mut line_has_content,
+                    );
+                    cur_x = quote_pad + bullet_pad;
+                    cur_quote_depth = run.quote_depth;
+                }
+                let chars = run.text.chars().count();
+                plain_text.push_str(&run.text);
+                pieces.push(LaidOutPiece {
+                    run_index: run_idx,
+                    line: cur_line,
+                    x: cur_x,
+                    y_offset: 0.0,
+                    width: formula.width(),
+                    height: formula.ascent() + formula.descent(),
+                    px,
+                    text: run.text.clone(),
+                    layout: None,
+                    char_start: char_cursor,
+                    char_end: char_cursor + chars,
+                    icon: None,
+                    is_rule: false,
+                    bullet: false,
+                    code_block: false,
+                    code: false,
+                    bold: false,
+                    bold_overhang: 0.0,
+                    italic: false,
+                    underline: run.link.is_some(),
+                    strikethrough: run.strikethrough,
+                    syntax: None,
+                    color: run.color,
+                    tone: run.tone,
+                    link: run.link.clone(),
+                    formula: Some(formula),
+                });
+                cur_x += pieces.last().map_or(0.0, |piece| piece.width);
+                char_cursor += chars;
+                line_has_content = true;
+                is_taken = run.formula.as_ref().is_some_and(|latex| latex.is_display);
+                continue;
             }
 
             if let Some(icon_name) = &run.icon {
@@ -1024,6 +1198,7 @@ impl RichText {
                     px,
                     text: String::new(),
                     layout: None,
+                    formula: None,
                     char_start: char_cursor,
                     char_end: char_cursor,
                     icon: Some(glyph),
@@ -1113,6 +1288,7 @@ impl RichText {
                         px,
                         text: effective_seg.to_owned(),
                         layout: Some(tl),
+                        formula: None,
                         char_start: char_cursor,
                         char_end: char_cursor + tok_chars,
                         icon: None,
@@ -1213,6 +1389,7 @@ impl RichText {
                         px,
                         text: tok.to_owned(),
                         layout: Some(tl),
+                        formula: None,
                         char_start: char_cursor,
                         char_end: char_cursor + tok_chars,
                         icon: None,
@@ -1249,14 +1426,43 @@ impl RichText {
             );
         }
 
-        for piece in &mut pieces {
-            let lh = lines[piece.line].height;
-            if !piece.is_rule && !piece.bullet {
-                piece.y_offset = (lh - piece.height) * 0.5;
+        let text_h = font.line_height(base_px);
+        let above = font.layout_shared("x", base_px, &single_opts).lines.first().map_or(text_h, |line| line.baseline);
+        let strut = Vec2::new(above, text_h - above) + Vec2::splat((base_lh - text_h) * 0.5);
+        for on_line in pieces.chunk_by_mut(|a, b| a.line == b.line) {
+            let line = &mut lines[on_line[0].line];
+            if on_line.iter().any(|piece| piece.formula.is_some()) {
+                line.height = stand_on_baseline(on_line, strut, self.line_spacing.max(1.0));
+                continue;
+            }
+            for piece in on_line {
+                if !piece.is_rule && !piece.bullet {
+                    piece.y_offset = (line.height - piece.height) * 0.5;
+                }
             }
         }
 
-        let total_w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
+        let mut total_w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
+        // A formula with a line for itself has some air around it and stands in the middle.
+        let room = if max_width.is_finite() { max_width } else { total_w };
+        for piece in &mut pieces {
+            let is_display = self.runs[piece.run_index].formula.as_ref().is_some_and(|latex| latex.is_display);
+            if piece.formula.is_some() && is_display {
+                let air = (base_lh * 0.4).round();
+                piece.y_offset += air;
+                lines[piece.line].height += air * 2.0;
+                if self.align.factor().x == 0.0 {
+                    piece.x += ((room - piece.x - piece.width) * 0.5).max(0.0);
+                    total_w = total_w.max(piece.x + piece.width);
+                }
+            }
+        }
+        let mut top = 0.0;
+        for line in &mut lines {
+            line.top = top;
+            top += line.height;
+        }
+
         let total_h = lines.last().map_or(base_lh, |l| l.top + l.height);
         RichLayout {
             pieces,
@@ -1311,6 +1517,11 @@ impl RichText {
         {
             had_piece = true;
             last_on_line = piece.char_end;
+            if piece.formula.is_some() && local_x <= piece.x + piece.width {
+                // A formula is one thing, so there is only a place before and one behind it.
+                let is_before = local_x < piece.x + piece.width * 0.5;
+                return if is_before { piece.char_start } else { piece.char_end };
+            }
             if local_x <= piece.x + piece.width
                 && let Some(tl) = &piece.layout
             {
@@ -1338,6 +1549,10 @@ impl RichText {
             f32::INFINITY
         };
         let layout = self.layout_cached(font, max_w);
+        let is_there = |piece: &&LaidOutPiece| (piece.char_start..=piece.char_end).contains(&char_idx);
+        if let Some(piece) = layout.pieces.iter().filter(|piece| piece.formula.is_some()).find(is_there) {
+            return (piece.char_start, piece.char_end);
+        }
         let byte = char_to_byte(&layout.plain_text, char_idx);
         for (start_b, word) in layout.plain_text.split_word_bound_indices() {
             let end_b = start_b + word.len();
@@ -1527,6 +1742,12 @@ impl RichText {
                     continue;
                 }
 
+                if piece.formula.is_some()
+                    && sel.is_some_and(|(from, to)| piece.char_end > from && piece.char_start < to)
+                {
+                    canvas.fill_rect(piece_rect.expand(1.0), ctx.theme.selection);
+                }
+
                 // Grapheme-cluster selection highlight behind text slice.
                 if let Some((slo, shi)) = sel
                     && piece.char_end > slo
@@ -1625,6 +1846,11 @@ impl RichText {
                     continue;
                 }
 
+                if let Some(formula) = &piece.formula {
+                    let at = Vec2::new(px_x, px_y + formula.ascent());
+                    formula.paint(canvas, at, ink, ctx.scale.max(1.0));
+                }
+
                 if let Some(tl) = &piece.layout {
                     let draw_pos = Vec2::new(
                         px_x + if piece.code && !piece.code_block {
@@ -1693,6 +1919,10 @@ impl Widget for RichText {
         self.selectable || self.has_links()
     }
 
+    fn tooltip_at(&self, _bounds: Rect, _point: Vec2) -> Option<String> {
+        self.hovered_mistake.clone()
+    }
+
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
         let max_w = if self.wrap && available.x.is_finite() && available.x > 0.0 {
             (available.x - self.padding.horizontal()).max(1.0)
@@ -1707,6 +1937,9 @@ impl Widget for RichText {
         if !ctx.hovered && self.hovered_link.is_some() {
             self.hovered_link = None;
             ctx.redraw();
+        }
+        if !ctx.hovered {
+            self.hovered_mistake = None;
         }
         if dt > 0.0 && self.has_animated_icons() {
             advance_icon_clock(&mut self.icon_elapsed, dt);
@@ -1799,6 +2032,7 @@ impl Widget for RichText {
                         self.hovered_link = hit;
                         ctx.redraw();
                     }
+                    self.hovered_mistake = self.mistake_at(&ctx.font, ctx.bounds, p.position);
                     if self.selecting {
                         let idx = self.hit_test_char(&ctx.font, ctx.bounds, p.position);
                         if self.click_streak == 2 {
@@ -1987,6 +2221,7 @@ impl TagStyle {
             syntax: None,
             link: self.link.clone(),
             icon: None,
+            formula: None,
             quote_depth: self.quote_depth,
             bullet: self.bullet,
             is_rule: false,
@@ -2067,7 +2302,7 @@ fn is_md_rule(trimmed: &str) -> bool {
 
 fn push_highlighted_code_block(code_lines: &[&str], lang: &str, out: &mut Vec<TextRun>) {
     let joined = code_lines.join("\n");
-    let highlighter = Highlighter::for_language_id(lang.trim());
+    let highlighter = horizon_syntax::Language::from_fence_info(lang).map(Highlighter::new);
     if let Some(hl) = highlighter {
         let result = hl.highlight(&joined);
         for (line_idx, line) in code_lines.iter().enumerate() {
@@ -2156,7 +2391,8 @@ fn parse_rich_source(source: &str, markdown: bool) -> (Vec<TextRun>, markdown::I
         let trimmed = raw_line.trim_start();
 
         if let Some((fence, lang)) = markdown::fence(trimmed) {
-            index.fences += 1;
+            let is_math = lang == "math" && cfg!(feature = "formulas");
+            index.fences += usize::from(!is_math);
             i += 1;
             let mut block_lines = Vec::new();
             while i < raw_lines.len() && !markdown::ends(raw_lines[i].trim_start(), fence) {
@@ -2166,12 +2402,34 @@ fn parse_rich_source(source: &str, markdown: bool) -> (Vec<TextRun>, markdown::I
             if i < raw_lines.len() {
                 i += 1;
             }
-            push_highlighted_code_block(&block_lines, lang, &mut runs);
+            if is_math {
+                runs.push(TextRun::formula(block_lines.join("\n"), true));
+            } else {
+                push_highlighted_code_block(&block_lines, lang, &mut runs);
+            }
             if i < raw_lines.len() {
                 runs.push(TextRun::new("\n"));
             }
             continue;
         }
+
+        // Lines that a formula goes over are one line, whatever else each of them could be.
+        let unquoted: Vec<&str>;
+        let ahead = if trimmed.starts_with('>') && trimmed.contains(['$', '\\']) {
+            unquoted = raw_lines[i..].iter().map_while(|line| line.trim_start().strip_prefix('>')).collect();
+            &unquoted[..]
+        } else {
+            &raw_lines[i..]
+        };
+        let count = formulas::shown_together(ahead).max(1);
+        let joined;
+        let mut content = raw_line;
+        if count > 1 {
+            joined = [raw_line].iter().chain(&ahead[1..count]).copied().collect::<Vec<_>>().join("\n");
+            content = &joined;
+            i += count - 1;
+        }
+        let is_formula = count > 1 || formulas::shown_at(trimmed, None).is_some_and(|found| found.is_display);
 
         if markdown::definition(raw_line).is_some() {
             i += 1;
@@ -2180,6 +2438,7 @@ fn parse_rich_source(source: &str, markdown: bool) -> (Vec<TextRun>, markdown::I
         if let Some(code) = raw_line
             .strip_prefix("    ")
             .or_else(|| raw_line.strip_prefix('\t'))
+            .filter(|_| !is_formula)
         {
             push_highlighted_code_block(&[code], "", &mut runs);
             i += 1;
@@ -2198,7 +2457,6 @@ fn parse_rich_source(source: &str, markdown: bool) -> (Vec<TextRun>, markdown::I
         }
 
         let mut base = TagStyle::default();
-        let mut content = raw_line;
 
         while let Some(rest) = content.trim_start().strip_prefix('>') {
             base.quote_depth = base.quote_depth.saturating_add(1);
@@ -2268,6 +2526,12 @@ fn parse_rich_source(source: &str, markdown: bool) -> (Vec<TextRun>, markdown::I
     (runs, index)
 }
 
+/// The name in a `$(name)` that `text` begins with, if there is such an icon.
+pub(crate) fn icon_at(text: &str) -> Option<&str> {
+    let (name, _) = text.strip_prefix("$(")?.split_once(')')?;
+    (!name.is_empty() && icon_known(name)).then_some(name)
+}
+
 fn parse_inline_tags(
     input: &str,
     base: TagStyle,
@@ -2290,6 +2554,24 @@ fn parse_inline_tags(
     };
 
     while i < bytes.len() {
+        let before = input[..i].chars().next_back();
+        if markdown
+            && let Some(found) = formulas::shown_at(&input[i..], before)
+        {
+            flush(&mut buf, &style, out);
+            let mut length = found.length;
+            if found.is_display {
+                // They would begin the next line.
+                let behind = &input[i + length..];
+                length += behind.len() - behind.trim_start_matches([' ', '\t']).len();
+            }
+            let formula = Latex { source: found.latex.to_owned(), is_display: found.is_display };
+            let written = style.to_run(input[i..i + length].to_owned());
+            out.push(TextRun { formula: Some(formula), code: false, ..written });
+            i += length;
+            continue;
+        }
+
         // Backslash escape for markdown and Horizon inline tokens (\[, \$, \*, etc.)
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
             let next_ch = input[i + 1..].chars().next().unwrap();
@@ -2301,25 +2583,19 @@ fn parse_inline_tags(
         }
 
         // Inline $(icon) looked up on the real Codicon catalog; unknown names stay literal.
-        if bytes[i] == b'$'
-            && input[i..].starts_with("$(")
-            && let Some(rel_end) = input[i + 2..].find(')')
-        {
-            let name = &input[i + 2..i + 2 + rel_end];
-            if !name.is_empty() && icon_known(name) {
-                flush(&mut buf, &style, out);
-                out.push(TextRun {
-                    icon: Some(name.to_owned()),
-                    color: style.color,
-                    tone: style.tone,
-                    scale: style.scale,
-                    link: style.link.clone(),
-                    quote_depth: style.quote_depth,
-                    ..TextRun::default()
-                });
-                i += 3 + rel_end;
-                continue;
-            }
+        if let Some(name) = icon_at(&input[i..]) {
+            flush(&mut buf, &style, out);
+            out.push(TextRun {
+                icon: Some(name.to_owned()),
+                color: style.color,
+                tone: style.tone,
+                scale: style.scale,
+                link: style.link.clone(),
+                quote_depth: style.quote_depth,
+                ..TextRun::default()
+            });
+            i += 3 + name.len();
+            continue;
         }
 
         if markdown {
@@ -2432,7 +2708,7 @@ fn parse_inline_tags(
                 continue;
             }
             if input[i..].starts_with("**")
-                && let Some(end) = input[i + 2..].find("**")
+                && let Some(end) = find_outside(&input[i + 2..], "**")
             {
                 flush(&mut buf, &style, out);
                 let mut inner = style.clone();
@@ -2442,7 +2718,7 @@ fn parse_inline_tags(
                 continue;
             }
             if input[i..].starts_with("~~")
-                && let Some(end) = input[i + 2..].find("~~")
+                && let Some(end) = find_outside(&input[i + 2..], "~~")
             {
                 flush(&mut buf, &style, out);
                 let mut inner = style.clone();
@@ -2451,8 +2727,10 @@ fn parse_inline_tags(
                 i += 4 + end;
                 continue;
             }
+            let is_in_a_word = bytes[i] == b'_' && before.is_some_and(char::is_alphanumeric);
             if (bytes[i] == b'*' || bytes[i] == b'_')
-                && let Some(end) = input[i + 1..].find(bytes[i] as char)
+                && !is_in_a_word
+                && let Some(end) = find_outside(&input[i + 1..], &input[i..=i])
                 && end > 0
                 && !input[i + 1..].starts_with(char::is_whitespace)
                 && !input[i + 1..i + 1 + end].ends_with(char::is_whitespace)
@@ -2622,6 +2900,8 @@ pub enum MarkdownBlock {
         code: String,
     },
     Rule,
+    /// A formula in LaTeX that has its lines for itself, without its dollars.
+    Formula(String),
 }
 
 /// Inline span emitted while rendering a markdown paragraph/heading/list/table cell.
@@ -2632,6 +2912,14 @@ pub(crate) struct MdSpan {
     pub(crate) italic: bool,
     pub(crate) code: bool,
     pub(crate) link: Option<String>,
+    /// A formula in place of the text.
+    pub(crate) formula: Option<Latex>,
+}
+
+impl MdSpan {
+    fn plain(text: String) -> Self {
+        Self { text, bold: false, italic: false, code: false, link: None, formula: None }
+    }
 }
 
 pub(crate) fn parse_md_inline(input: &str) -> Vec<MdSpan> {
@@ -2647,12 +2935,22 @@ pub(crate) fn parse_md_inline(input: &str) -> Vec<MdSpan> {
                 italic,
                 code: false,
                 link: None,
+                formula: None,
             });
         }
     };
     let bytes = input.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        if let Some(found) = formulas::shown_at(&input[i..], input[..i].chars().next_back()) {
+            flush(&mut buf, bold, italic, &mut out);
+            out.push(MdSpan {
+                formula: Some(Latex { source: found.latex.to_owned(), is_display: found.is_display }),
+                ..MdSpan::plain(input[i..i + found.length].to_owned())
+            });
+            i += found.length;
+            continue;
+        }
         if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) {
             buf.push(char::from(bytes[i + 1]));
             i += 2;
@@ -2667,6 +2965,7 @@ pub(crate) fn parse_md_inline(input: &str) -> Vec<MdSpan> {
                     italic: false,
                     code: true,
                     link: None,
+                    formula: None,
                 });
                 i += rel + 2;
                 continue;
@@ -2684,6 +2983,7 @@ pub(crate) fn parse_md_inline(input: &str) -> Vec<MdSpan> {
                             italic,
                             code: false,
                             link: Some(input[after + 1..after + 1 + close_pa].to_owned()),
+                            formula: None,
                         });
                         i = after + 1 + close_pa + 1;
                         continue;
@@ -2707,7 +3007,7 @@ pub(crate) fn parse_md_inline(input: &str) -> Vec<MdSpan> {
                 .chars()
                 .next()
                 .is_some_and(|c| !c.is_whitespace())
-                && input[i + 1..].contains(char::from(bytes[i]));
+                && find_outside(&input[i + 1..], &input[i..=i]).is_some();
             if !(bytes[i] == b'_' && prev_alnum && next_alnum) && (italic || opens) {
                 flush(&mut buf, bold, italic, &mut out);
                 italic = !italic;
@@ -2738,6 +3038,39 @@ fn wrap_code(code: &str, columns: usize) -> Vec<&str> {
             line = &line[cut..];
         }
         out.push(line);
+    }
+    out
+}
+
+/// The colours of each row of a code block, as places in the row and what stands there. The code is read as a whole, so a name has the
+/// colour that the lines above give it, also where a line is broken into `rows`.
+fn row_colors(language: &str, code: &str, rows: &[&str]) -> Vec<Vec<(usize, usize, SyntaxKind)>> {
+    let Some(language) = horizon_syntax::Language::from_fence_info(language) else {
+        return vec![Vec::new(); rows.len()];
+    };
+    let read = Highlighter::new(language).highlight(code);
+    let mut rows = rows.iter();
+    let mut out = Vec::with_capacity(rows.len());
+    for (at, line) in code.lines().enumerate() {
+        let spans = read.line(at).unwrap_or_default();
+        let mut start = 0;
+        while let Some(row) = rows.next() {
+            let end = start + row.len();
+            let mut last = start;
+            let mut colors = Vec::new();
+            for span in spans.iter().filter(|span| span.start < end && span.end() > start) {
+                let (from, to) = (span.start.max(last), span.end().min(end));
+                if from < to {
+                    colors.push((from - start, to - start, span.kind));
+                    last = to;
+                }
+            }
+            out.push(colors);
+            start = end;
+            if start >= line.len() {
+                break;
+            }
+        }
     }
     out
 }
@@ -2834,10 +3167,21 @@ impl MarkdownDoc {
                 if i < lines.len() {
                     i += 1;
                 }
-                blocks.push(MarkdownBlock::CodeBlock {
-                    language,
-                    code: code.join("\n"),
+                blocks.push(if language == "math" && cfg!(feature = "formulas") {
+                    MarkdownBlock::Formula(code.join("\n"))
+                } else {
+                    MarkdownBlock::CodeBlock {
+                        language,
+                        code: code.join("\n"),
+                    }
                 });
+                continue;
+            }
+
+            if let Some((latex, count)) = formulas::shown_block(&lines[i..]) {
+                flush_para(&mut para, &mut blocks);
+                blocks.push(MarkdownBlock::Formula(latex));
+                i += count;
                 continue;
             }
 
@@ -2969,7 +3313,7 @@ impl MarkdownDoc {
             None | Some(MarkdownBlock::Rule) => 0.0,
             Some(MarkdownBlock::ListItem { .. }) => 4.0,
             Some(MarkdownBlock::Heading { .. }) => 6.0,
-            Some(MarkdownBlock::Paragraph(_) | MarkdownBlock::Blockquote(_)) => 8.0,
+            Some(MarkdownBlock::Paragraph(_) | MarkdownBlock::Blockquote(_) | MarkdownBlock::Formula(_)) => 8.0,
             Some(MarkdownBlock::Table { .. } | MarkdownBlock::CodeBlock { .. }) => 10.0,
         };
         height - gap
@@ -2985,6 +3329,9 @@ impl MarkdownDoc {
                 .map(|line| mono.measure(line, text::SIDE).x + 34.0)
                 .fold(0.0, f32::max),
             MarkdownBlock::Paragraph(text) => font.measure(text, text::NAME).x + 8.0,
+            MarkdownBlock::Formula(latex) => {
+                Formula::new(font, latex, true, text::NAME).map_or(most, |formula| formula.width() + 8.0)
+            }
             _ => most,
         };
         self.blocks.iter().map(wide).fold(0.0, f32::max).min(most)
@@ -3138,6 +3485,31 @@ impl MarkdownDoc {
                     }
                     y += h + 8.0;
                 }
+                MarkdownBlock::Formula(latex) => {
+                    y += match Formula::within(font, latex, true, text::NAME, w) {
+                        Ok(formula) => {
+                            let high = formula.ascent() + formula.descent() + space::NEAR * 2.0;
+                            if let Some(c) = canvas.as_deref_mut() {
+                                let left = rect.x + ((w - formula.width()) * 0.5).max(0.0);
+                                let at = Vec2::new(left, y + space::NEAR + formula.ascent());
+                                let density = c.text_density();
+                                formula.paint(c, at, theme.ink(), density);
+                            }
+                            high.ceil()
+                        }
+                        Err(mistake) => {
+                            // The source as code, and below it what is wrong with it.
+                            let source = latex.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let (px, line) = (text::NAME, line_of(text::NAME));
+                            let code = [MdSpan { code: true, ..MdSpan::plain(source) }];
+                            let flow = Flow::new(font, mono, rect.x, w, px, line, theme.ink());
+                            let high = flow.paint(canvas.as_deref_mut(), &code, y, theme);
+                            let said = [MdSpan::plain(mistake.text.clone())];
+                            let flow = Flow::new(font, mono, rect.x, w, px, line, theme.wrong());
+                            high + flow.paint(canvas.as_deref_mut(), &said, y + high, theme)
+                        }
+                    } + 8.0;
+                }
                 MarkdownBlock::Rule => {
                     if let Some(c) = canvas.as_deref_mut() {
                         c.fill_rect(Rect::new(rect.x, y + 6.0, w, 1.0), theme.line());
@@ -3240,47 +3612,23 @@ impl MarkdownDoc {
                         c.fill_rect(Rect::new(well.x + 1.0, well.y + header_h, (well.width - 2.0).max(0.0), 1.0), theme.line());
                     }
                     if let Some(c) = canvas.as_deref_mut() {
-                        let lang = (!language.is_empty())
-                            .then(|| horizon_syntax::Language::from_fence_info(language))
-                            .flatten();
-                        let mut hl = lang.map(Highlighter::new);
-                        let mut hl_state = horizon_syntax::LineState::default();
                         let inner_clip = Rect::new(well.x + 8.0, well.y + header_h + 4.0, (well.width - 16.0).max(0.0), body_h - 8.0);
                         c.clipped(inner_clip, |c| {
                             let mut cy = well.y + header_h + 8.0;
-                            for ln in &code_lines {
-                                let spans = if let Some(h) = hl.as_mut() {
-                                    let res = h.highlight_line(ln, &hl_state);
-                                    hl_state = res.end_state;
-                                    res.spans
-                                } else {
-                                    Vec::new()
+                            for (row, colors) in code_lines.iter().zip(row_colors(language, code, &code_lines)) {
+                                let mut run = |from: usize, to: usize, color| {
+                                    if from < to {
+                                        let x = well.x + 12.0 + mono.offset_of(row, from, code_px);
+                                        c.text(mono, &row[from..to], Vec2::new(x, cy), code_px, color);
+                                    }
                                 };
-                                if spans.is_empty() {
-                                    c.text(mono, ln, Vec2::new(well.x + 12.0, cy), code_px, theme.ink());
-                                } else {
-                                    let mut cursor = 0usize;
-                                    for sp in &spans {
-                                        let s = sp.start.min(ln.len());
-                                        let e = sp.end().min(ln.len());
-                                        if s > cursor {
-                                            let seg = &ln[cursor..s];
-                                            let ox = well.x + 12.0 + mono.offset_of(ln, cursor, code_px);
-                                            c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.ink());
-                                        }
-                                        if e > s {
-                                            let seg = &ln[s..e];
-                                            let ox = well.x + 12.0 + mono.offset_of(ln, s, code_px);
-                                            c.text(mono, seg, Vec2::new(ox, cy), code_px, syntax_color(theme, sp.kind));
-                                        }
-                                        cursor = cursor.max(e);
-                                    }
-                                    if cursor < ln.len() {
-                                        let seg = &ln[cursor..];
-                                        let ox = well.x + 12.0 + mono.offset_of(ln, cursor, code_px);
-                                        c.text(mono, seg, Vec2::new(ox, cy), code_px, theme.ink());
-                                    }
+                                let mut read = 0;
+                                for (from, to, kind) in colors {
+                                    run(read, from, theme.ink());
+                                    run(from, to, syntax_color(theme, kind));
+                                    read = to;
                                 }
+                                run(read, row.len(), theme.ink());
                                 cy += line_h;
                             }
                         });
@@ -3295,7 +3643,7 @@ impl MarkdownDoc {
 
 #[allow(clippy::too_many_arguments)]
 fn paint_md_inline_flow(
-    mut canvas: Option<&mut horizon_graphics::Canvas>,
+    canvas: Option<&mut horizon_graphics::Canvas>,
     font: &Font,
     mono: &Font,
     text: &str,
@@ -3307,70 +3655,163 @@ fn paint_md_inline_flow(
     base_ink: Color,
     theme: &Theme,
 ) -> f32 {
-    let spans = parse_md_inline(text);
-    let mut x = x0;
-    let mut y = y0;
-    let limit = x0 + max_w.max(20.0);
-    let semibold = font.semibold();
-    for (at, sp) in spans.iter().enumerate() {
-        if sp.code {
-            let code_px = (px - 1.0).max(10.0);
-            let wide = |text: &str| mono.measure(text, code_px).x + 10.0;
-            let next = spans.get(at + 1).filter(|next| !next.code).map_or("", |next| next.text.as_str());
-            let mark = &next[..next.find(|c: char| !c.is_ascii_punctuation()).unwrap_or(next.len())];
-            let behind = if mark.is_empty() { 0.0 } else { 2.0 + font.measure(mark, px).x };
-            let rows = wrap_inline_code(&sp.text, wide, limit - x, limit - x0, behind);
-            for (row, text) in rows.into_iter().enumerate() {
-                if row > 0 {
-                    x = x0;
-                    y += line_h;
-                }
-                if text.is_empty() {
-                    continue;
-                }
-                let pill_w = wide(text.trim_end());
-                if let Some(c) = canvas.as_deref_mut() {
-                    let pill = Rect::new(x, y + 1.0, pill_w, (line_h - 2.0).max(14.0));
-                    c.rounded_rect(pill, 4.0, theme.field());
-                    c.stroke_rect(pill, 4.0, 1.0, theme.line());
-                    let ty = pill.y + (pill.height - mono.line_height(code_px)) * 0.5;
-                    c.text(mono, text, Vec2::new(x + 5.0, ty), code_px, theme.ink());
-                }
-                x += pill_w + 2.0;
-            }
-            continue;
-        }
-        let run_font = if sp.bold { &semibold } else { font };
-        let ink = if sp.link.is_some() {
-            theme.chosen_ink()
-        } else {
-            base_ink
-        };
-        for word in sp.text.split_inclusive(char::is_whitespace) {
-            let ww = run_font.measure(word, px).x;
-            let adv = if word.ends_with(' ') {
-                run_font.offset_of(word, word.len(), px)
-            } else {
-                ww
-            };
-            if x > x0 && x + ww > limit {
-                x = x0;
-                y += line_h;
-            }
-            if let Some(c) = canvas.as_deref_mut() {
-                let ty = y + (line_h - run_font.line_height(px)) * 0.5;
-                c.text(run_font, word, Vec2::new(x, ty), px, ink);
-                if sp.link.is_some() {
-                    c.fill_rect(
-                        Rect::new(x, ty + run_font.line_height(px) - 2.0, ww, 1.0),
-                        ink.with_alpha(0.6),
-                    );
-                }
-            }
-            x += adv;
-        }
+    let flow = Flow::new(font, mono, x0, max_w, px, line_h, base_ink);
+    flow.paint(canvas, &parse_md_inline(text), y0, theme)
+}
+
+/// Words, code and formulas in rows.
+struct Flow<'a> {
+    font: &'a Font,
+    mono: &'a Font,
+    x0: f32,
+    max_w: f32,
+    px: f32,
+    line_h: f32,
+    ink: Color,
+    /// How much more room than a line of text each row needs, above and below. Rows without formulas may be left out.
+    rows: Vec<Vec2>,
+}
+
+/// Where the next word goes.
+struct Pen {
+    x: f32,
+    /// The top of the line of text in this row.
+    y: f32,
+    row: usize,
+}
+
+impl<'a> Flow<'a> {
+    fn new(font: &'a Font, mono: &'a Font, x0: f32, max_w: f32, px: f32, line_h: f32, ink: Color) -> Self {
+        Self { font, mono, x0, max_w: max_w.max(20.0), px, line_h, ink, rows: Vec::new() }
     }
-    (y - y0 + line_h).max(line_h)
+
+    /// Draws the spans if there is a canvas, and answers with the height they take.
+    fn paint(
+        mut self,
+        canvas: Option<&mut horizon_graphics::Canvas>,
+        spans: &[MdSpan],
+        y0: f32,
+        theme: &Theme,
+    ) -> f32 {
+        if spans.iter().any(|span| span.formula.is_some()) {
+            // A row with a high formula moves down as a whole, and what is in a row is only known behind it.
+            self.run(spans, None, y0, theme);
+        }
+        self.run(spans, canvas, y0, theme)
+    }
+
+    fn more(&self, row: usize) -> Vec2 {
+        self.rows.get(row).copied().unwrap_or(Vec2::ZERO)
+    }
+
+    fn break_row(&self, pen: &mut Pen) {
+        pen.x = self.x0;
+        pen.y += self.more(pen.row).y + self.line_h + self.more(pen.row + 1).x;
+        pen.row += 1;
+    }
+
+    fn run(
+        &mut self,
+        spans: &[MdSpan],
+        mut canvas: Option<&mut horizon_graphics::Canvas>,
+        y0: f32,
+        theme: &Theme,
+    ) -> f32 {
+        let Self { font, mono, x0, px, line_h, .. } = *self;
+        let limit = x0 + self.max_w;
+        let semibold = font.semibold();
+        let mut pen = Pen { x: x0, y: y0 + self.more(0).x, row: 0 };
+        // The row has a formula that wants it for itself.
+        let mut is_taken = false;
+        for (at, sp) in spans.iter().enumerate() {
+            if std::mem::take(&mut is_taken) && !sp.text.trim().is_empty() {
+                self.break_row(&mut pen);
+            }
+            let formula = sp.formula.as_ref().map(|latex| {
+                (latex.is_display, Formula::within(font, &latex.source, latex.is_display, px, self.max_w))
+            });
+            let is_refused = matches!(formula, Some((_, Err(_))));
+            if let Some((is_display, Ok(formula))) = formula {
+                if pen.x > x0 && (is_display || pen.x + formula.width() > limit) {
+                    self.break_row(&mut pen);
+                }
+                if is_display {
+                    pen.x += ((self.max_w - formula.width()) * 0.5).max(0.0);
+                }
+                let line = font.layout_shared("x", px, &TextOptions::default());
+                let baseline = (line_h - font.line_height(px)) * 0.5 + line.lines.first().map_or(px, |line| line.baseline);
+                let air = if is_display { space::NEAR } else { 1.0 };
+                let more = Vec2::new(formula.ascent() - baseline, formula.descent() - (line_h - baseline)) + Vec2::splat(air);
+                if self.rows.len() <= pen.row {
+                    self.rows.resize(pen.row + 1, Vec2::ZERO);
+                }
+                self.rows[pen.row] = self.rows[pen.row].max(more.ceil());
+                if let Some(c) = canvas.as_deref_mut() {
+                    let density = c.text_density();
+                    formula.paint(c, Vec2::new(pen.x, pen.y + baseline), self.ink, density);
+                }
+                pen.x += formula.width();
+                is_taken = is_display;
+                continue;
+            }
+            if sp.code || is_refused {
+                let code_px = (px - 1.0).max(10.0);
+                let wide = |text: &str| mono.measure(text, code_px).x + 10.0;
+                let next = spans.get(at + 1).filter(|next| !next.code).map_or("", |next| next.text.as_str());
+                let mark = &next[..next.find(|c: char| !c.is_ascii_punctuation()).unwrap_or(next.len())];
+                let behind = if mark.is_empty() { 0.0 } else { 2.0 + font.measure(mark, px).x };
+                let rows = wrap_inline_code(&sp.text, wide, limit - pen.x, limit - x0, behind);
+                for (row, text) in rows.into_iter().enumerate() {
+                    if row > 0 {
+                        self.break_row(&mut pen);
+                    }
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let pill_w = wide(text.trim_end());
+                    if let Some(c) = canvas.as_deref_mut() {
+                        let pill = Rect::new(pen.x, pen.y + 1.0, pill_w, (line_h - 2.0).max(14.0));
+                        c.rounded_rect(pill, 4.0, theme.field());
+                        c.stroke_rect(pill, 4.0, 1.0, theme.line());
+                        let ty = pill.y + (pill.height - mono.line_height(code_px)) * 0.5;
+                        let ink = if is_refused { theme.wrong() } else { theme.ink() };
+                        c.text(mono, text, Vec2::new(pen.x + 5.0, ty), code_px, ink);
+                    }
+                    pen.x += pill_w + 2.0;
+                }
+                continue;
+            }
+            let run_font = if sp.bold { &semibold } else { font };
+            let ink = if sp.link.is_some() {
+                theme.chosen_ink()
+            } else {
+                self.ink
+            };
+            for word in sp.text.split_inclusive(char::is_whitespace) {
+                let ww = run_font.measure(word, px).x;
+                let adv = if word.ends_with(' ') {
+                    run_font.offset_of(word, word.len(), px)
+                } else {
+                    ww
+                };
+                if pen.x > x0 && pen.x + ww > limit {
+                    self.break_row(&mut pen);
+                }
+                if let Some(c) = canvas.as_deref_mut() {
+                    let ty = pen.y + (line_h - run_font.line_height(px)) * 0.5;
+                    c.text(run_font, word, Vec2::new(pen.x, ty), px, ink);
+                    if sp.link.is_some() {
+                        c.fill_rect(
+                            Rect::new(pen.x, ty + run_font.line_height(px) - 2.0, ww, 1.0),
+                            ink.with_alpha(0.6),
+                        );
+                    }
+                }
+                pen.x += adv;
+            }
+        }
+        pen.y + line_h + self.more(pen.row).y - y0
+    }
 }
 
 /// Interactive Markdown widget backed by [`MarkdownDoc`] with clickable `Copy` buttons on code blocks.
@@ -3501,6 +3942,15 @@ mod card_tests {
     }
 
     #[test]
+    fn code_is_colored_by_the_language_behind_the_fence() {
+        let colored = |fence: &str| {
+            let text = RichText::from_markdown(&format!("{fence}\nonce {{ this.open(); }}"));
+            text.runs.iter().any(|run| run.syntax.is_some())
+        };
+        assert_eq!(["```hidl", "```hor", "```hidl,ignore", "``` rs", "```", "```unknown"].map(colored), [true, true, true, true, false, false]);
+    }
+
+    #[test]
     fn long_code_wraps_in_a_card() {
         assert_eq!(
             wrap_code("int area(int width, int height);", 16),
@@ -3538,6 +3988,31 @@ mod card_tests {
         let row = line_of(text::NAME);
         let rows = |width: f32| (doc.measure_card(width, &font, &mono, &theme) / row).round();
         assert!(rows(2_000.0) == 1.0 && rows(400.0) > 1.0, "{} {}", rows(2_000.0), rows(400.0));
+    }
+
+    #[test]
+    fn a_card_colors_code_as_the_editor_does_also_in_broken_lines() {
+        let doc = MarkdownDoc::parse("Opens it.\n\n```hor,ignore\nentity Door {\n    on change open { }\n}\nlet door = Door { };\n```");
+        let Some(MarkdownBlock::CodeBlock { language, code }) = doc.blocks.last() else { panic!("{:?}", doc.blocks) };
+        let words = |columns: usize| {
+            let rows = wrap_code(code, columns);
+            let colors = row_colors(language, code, &rows);
+            assert_eq!(rows.len(), colors.len());
+            let words = rows.iter().zip(colors).flat_map(|(row, colors)| {
+                colors.into_iter().map(|(from, to, kind)| (row[from..to].trim().to_owned(), kind)).collect::<Vec<_>>()
+            });
+            words.filter(|(word, _)| !word.is_empty()).collect::<Vec<_>>()
+        };
+        let whole = words(200);
+        let editor = Highlighter::new(horizon_syntax::Language::Hidl).highlight(code);
+        let in_editor = code.lines().enumerate().flat_map(|(at, line)| {
+            editor.line(at).unwrap_or_default().iter().map(|span| (line[span.start..span.end()].trim().to_owned(), span.kind)).collect::<Vec<_>>()
+        });
+        assert_eq!(whole, in_editor.filter(|(word, _)| !word.is_empty()).collect::<Vec<_>>());
+        assert!(whole.iter().any(|(word, _)| word == "entity") && whole.iter().any(|(word, _)| word == "on change"), "{whole:?}");
+        assert_eq!(words(14), whole, "a broken line keeps its colours");
+        assert!(row_colors("", "a\n\nb", &["a", "", "b"]).iter().all(Vec::is_empty));
+        assert_eq!(row_colors("hidl", "let a = 1;\n\nlet b = a;", &["let a = 1;", "", "let b = a;"]).len(), 3);
     }
 
     #[test]

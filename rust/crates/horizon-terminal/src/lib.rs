@@ -18,6 +18,7 @@ pub mod host;
 pub mod intellisense;
 pub mod line_syntax;
 pub mod minimap;
+pub mod output;
 pub mod output_rules;
 pub mod problems;
 pub mod profiles;
@@ -184,6 +185,101 @@ impl CellStyle {
     #[must_use]
     pub fn has(&self, attr: Attributes) -> bool {
         self.attributes.contains(attr)
+    }
+
+    /// Takes what an SGR sequence says, colors and attributes. Without parameters everything but the link ends.
+    fn set_graphics(&mut self, p: &VtParams) {
+        if p.len() == 0 {
+            *self = Self {
+                link: self.link,
+                ..Self::default()
+            };
+            return;
+        }
+        let mut i = 0usize;
+        while i < p.len() {
+            let code = p.get(i) as i32;
+            match code {
+                0 => {
+                    *self = Self {
+                        link: self.link,
+                        ..Self::default()
+                    };
+                }
+                1 => self.attributes = self.attributes.union(Attributes::BOLD),
+                2 => self.attributes = self.attributes.union(Attributes::DIM),
+                3 => self.attributes = self.attributes.union(Attributes::ITALIC),
+                4 => {
+                    self.attributes = self.attributes.union(Attributes::UNDERLINE);
+                    self.underline = UnderlineStyle::Single;
+                    if p.is_sub(i + 1) {
+                        i += 1;
+                        let kind = p.get(i) as u8;
+                        self.underline = match kind {
+                            0 => UnderlineStyle::None,
+                            1 => UnderlineStyle::Single,
+                            2 => UnderlineStyle::Double,
+                            3 => UnderlineStyle::Curly,
+                            4 => UnderlineStyle::Dotted,
+                            5 => UnderlineStyle::Dashed,
+                            _ => UnderlineStyle::Single,
+                        };
+                        if kind == 0 {
+                            self.attributes = self.attributes.without(Attributes::UNDERLINE);
+                        }
+                    }
+                }
+                5 | 6 => self.attributes = self.attributes.union(Attributes::BLINK),
+                7 => self.attributes = self.attributes.union(Attributes::INVERSE),
+                8 => self.attributes = self.attributes.union(Attributes::INVISIBLE),
+                9 => self.attributes = self.attributes.union(Attributes::STRIKETHROUGH),
+                21 => {
+                    self.attributes = self.attributes.union(Attributes::UNDERLINE);
+                    self.underline = UnderlineStyle::Double;
+                }
+                22 => {
+                    self.attributes = self
+                        .attributes
+                        .without(Attributes::BOLD)
+                        .without(Attributes::DIM)
+                }
+                23 => self.attributes = self.attributes.without(Attributes::ITALIC),
+                24 => {
+                    self.attributes = self.attributes.without(Attributes::UNDERLINE);
+                    self.underline = UnderlineStyle::None;
+                }
+                25 => self.attributes = self.attributes.without(Attributes::BLINK),
+                27 => self.attributes = self.attributes.without(Attributes::INVERSE),
+                28 => self.attributes = self.attributes.without(Attributes::INVISIBLE),
+                29 => self.attributes = self.attributes.without(Attributes::STRIKETHROUGH),
+                30..=37 => self.foreground = TerminalColor::indexed((code - 30) as u8),
+                38 => {
+                    if let Some(c) = parse_extended_color(p, &mut i) {
+                        self.foreground = c;
+                    }
+                }
+                39 => self.foreground = TerminalColor::DEFAULT,
+                40..=47 => self.background = TerminalColor::indexed((code - 40) as u8),
+                48 => {
+                    if let Some(c) = parse_extended_color(p, &mut i) {
+                        self.background = c;
+                    }
+                }
+                49 => self.background = TerminalColor::DEFAULT,
+                53 => self.attributes = self.attributes.union(Attributes::OVERLINE),
+                55 => self.attributes = self.attributes.without(Attributes::OVERLINE),
+                58 => {
+                    if let Some(c) = parse_extended_color(p, &mut i) {
+                        self.underline_color = c;
+                    }
+                }
+                59 => self.underline_color = TerminalColor::DEFAULT,
+                90..=97 => self.foreground = TerminalColor::indexed((code - 90 + 8) as u8),
+                100..=107 => self.background = TerminalColor::indexed((code - 100 + 8) as u8),
+                _ => {}
+            }
+            i += 1;
+        }
     }
 }
 
@@ -1829,7 +1925,7 @@ impl Terminal {
                     }
                 }
             }
-            'm' => self.set_graphics(&params),
+            'm' => self.style.set_graphics(&params),
             'n' => {
                 if params.get(0) == 5 {
                     self.responses.push_str(vt_queries::dsr_status_reply());
@@ -2647,102 +2743,6 @@ impl Terminal {
             }
         }
         self.pending_wrap = false;
-    }
-
-    fn set_graphics(&mut self, p: &VtParams) {
-        if p.len() == 0 {
-            let link = self.style.link;
-            self.style = CellStyle::default();
-            self.style.link = link;
-            return;
-        }
-        let mut i = 0usize;
-        while i < p.len() {
-            let code = p.get(i) as i32;
-            match code {
-                0 => {
-                    let link = self.style.link;
-                    self.style = CellStyle::default();
-                    self.style.link = link;
-                }
-                1 => self.style.attributes = self.style.attributes.union(Attributes::BOLD),
-                2 => self.style.attributes = self.style.attributes.union(Attributes::DIM),
-                3 => self.style.attributes = self.style.attributes.union(Attributes::ITALIC),
-                4 => {
-                    self.style.attributes = self.style.attributes.union(Attributes::UNDERLINE);
-                    self.style.underline = UnderlineStyle::Single;
-                    if p.is_sub(i + 1) {
-                        i += 1;
-                        let kind = p.get(i) as u8;
-                        self.style.underline = match kind {
-                            0 => UnderlineStyle::None,
-                            1 => UnderlineStyle::Single,
-                            2 => UnderlineStyle::Double,
-                            3 => UnderlineStyle::Curly,
-                            4 => UnderlineStyle::Dotted,
-                            5 => UnderlineStyle::Dashed,
-                            _ => UnderlineStyle::Single,
-                        };
-                        if kind == 0 {
-                            self.style.attributes =
-                                self.style.attributes.without(Attributes::UNDERLINE);
-                        }
-                    }
-                }
-                5 | 6 => self.style.attributes = self.style.attributes.union(Attributes::BLINK),
-                7 => self.style.attributes = self.style.attributes.union(Attributes::INVERSE),
-                8 => self.style.attributes = self.style.attributes.union(Attributes::INVISIBLE),
-                9 => self.style.attributes = self.style.attributes.union(Attributes::STRIKETHROUGH),
-                21 => {
-                    self.style.attributes = self.style.attributes.union(Attributes::UNDERLINE);
-                    self.style.underline = UnderlineStyle::Double;
-                }
-                22 => {
-                    self.style.attributes = self
-                        .style
-                        .attributes
-                        .without(Attributes::BOLD)
-                        .without(Attributes::DIM)
-                }
-                23 => self.style.attributes = self.style.attributes.without(Attributes::ITALIC),
-                24 => {
-                    self.style.attributes = self.style.attributes.without(Attributes::UNDERLINE);
-                    self.style.underline = UnderlineStyle::None;
-                }
-                25 => self.style.attributes = self.style.attributes.without(Attributes::BLINK),
-                27 => self.style.attributes = self.style.attributes.without(Attributes::INVERSE),
-                28 => self.style.attributes = self.style.attributes.without(Attributes::INVISIBLE),
-                29 => {
-                    self.style.attributes = self.style.attributes.without(Attributes::STRIKETHROUGH)
-                }
-                30..=37 => self.style.foreground = TerminalColor::indexed((code - 30) as u8),
-                38 => {
-                    if let Some(c) = parse_extended_color(p, &mut i) {
-                        self.style.foreground = c;
-                    }
-                }
-                39 => self.style.foreground = TerminalColor::DEFAULT,
-                40..=47 => self.style.background = TerminalColor::indexed((code - 40) as u8),
-                48 => {
-                    if let Some(c) = parse_extended_color(p, &mut i) {
-                        self.style.background = c;
-                    }
-                }
-                49 => self.style.background = TerminalColor::DEFAULT,
-                53 => self.style.attributes = self.style.attributes.union(Attributes::OVERLINE),
-                55 => self.style.attributes = self.style.attributes.without(Attributes::OVERLINE),
-                58 => {
-                    if let Some(c) = parse_extended_color(p, &mut i) {
-                        self.style.underline_color = c;
-                    }
-                }
-                59 => self.style.underline_color = TerminalColor::DEFAULT,
-                90..=97 => self.style.foreground = TerminalColor::indexed((code - 90 + 8) as u8),
-                100..=107 => self.style.background = TerminalColor::indexed((code - 100 + 8) as u8),
-                _ => {}
-            }
-            i += 1;
-        }
     }
 
     fn end_osc(&mut self) {

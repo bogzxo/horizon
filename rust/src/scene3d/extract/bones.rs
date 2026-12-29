@@ -57,10 +57,15 @@ impl Mover<'_> {
 impl Places {
     fn make(&mut self, mover: Mover<'_>, rig: &Rig, alpha: f32, poses: &mut Poses) {
         match mover {
-            Mover::Animator(animator) => animator.pose(rig, alpha, poses),
-            Mover::Breaks(breaks, matrix) => breaks.joints(rig, &matrix, alpha, &mut poses.places),
+            Mover::Animator(animator) => {
+                animator.pose(rig, alpha, poses);
+                animator.bones(rig, alpha, poses, &mut self.places);
+            }
+            Mover::Breaks(breaks, matrix) => {
+                breaks.joints(rig, &matrix, alpha, &mut poses.places);
+                rig.bones_into(&poses.places, &mut self.places);
+            }
         }
-        rig.bones_into(&poses.places, &mut self.places);
         self.room = room_of(rig, &self.places);
         self.stretch = self.places.iter().map(|place| largest_scale(&Affine3::from(*place))).fold(0.0, f32::max);
     }
