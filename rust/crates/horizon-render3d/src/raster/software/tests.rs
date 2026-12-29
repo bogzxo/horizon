@@ -13,6 +13,21 @@ use crate::{Camera, Caps3D, HardwareRaster, Projection3D, RenderWorld3D, View3D}
 
 mod timing;
 
+#[test]
+fn occupied_brick_lists_are_plain_reads_even_when_packed() {
+    for pass in &PASSES[..4] {
+        let source = pass.source();
+        assert!(source.contains("var<storage, read> raster_list: array<u32>"), "{}", pass.entry);
+        assert!(!source.contains("atomicLoad(&raster_list"), "{}", pass.entry);
+        assert!(!source.contains("atomicAdd(&dispatch"), "{}", pass.entry);
+        assert_eq!(pass.groups[1][5], storage(5, C));
+    }
+    let prep = mask::PASS.source();
+    assert!(prep.contains("atomicAdd(&dispatch"));
+    assert!(!prep.contains("atomicLoad(&raster_list"));
+    assert_eq!(mask::PASS.groups[1][5], storage_mut(5, C));
+}
+
 // Check the bit reductions of hidden_cells against the actual occupied
 // coordinates, including bricks with either half empty and boundary bits.
 #[test]

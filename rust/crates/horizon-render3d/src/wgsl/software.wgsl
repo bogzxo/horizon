@@ -14,10 +14,9 @@ struct SoftwareParams { bin: u32, second_pass: u32, phase: u32, epoch: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> raster: SoftwareParams;
 const TRIAL_BRICK_READS = 1.0;
-@group(1) @binding(5) var<storage, read_write> raster_list: array<atomic<u32>>;
+@group(1) @binding(5) var<storage, read> raster_list: array<u32>;
 fn packed_start() -> u32 { return arrayLength(&raster_list) - VISIBLE_CAP - 4u; }
-fn listed_cluster(index: u32) -> u32 { return atomicLoad(&raster_list[index]); }
-fn save_mask(index: u32, value: u32) { atomicStore(&raster_list[index], value); }
+fn listed_cluster(index: u32) -> u32 { return raster_list[index]; }
 @group(1) @binding(6) var<storage, read> counters: array<u32, 64>;
 
 // One record per slot, as cutout_slot in raster/software.rs. Only plant

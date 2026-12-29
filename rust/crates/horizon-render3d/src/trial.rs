@@ -184,7 +184,7 @@ pub static BRICK_PACK: Switch = Switch::new(
 );
 pub static GROVE_PERIOD: Switch = Switch::new(
     "grove_period", "Frames between tests of distant grove clusters after two losses. Use zero, two or four.",
-    [0.0, 4.0, 2.0], 0.0, "",
+    [0.0, 4.0, 2.0], 4.0, "",
 );
 pub static GROVE_SHELTER: Switch = Switch::new(
     "grove_shelter", "Require recent cover within twenty metres before deferring a distant grove cluster.",
@@ -1780,9 +1780,8 @@ pub(crate) fn text(own: &str) -> Cow<'_, str> {
     // atomic declaration available for an otherwise identical comparison.
     if !BRICK_READS.on() && own.starts_with("// software.wgsl:") {
         let code = text.to_mut();
-        *code = code.replace("raster_list: array<u32>", "raster_list: array<atomic<u32>>")
-            .replace("return raster_list[index];", "return atomicLoad(&raster_list[index]);")
-            .replace("raster_list[index] = value;", "atomicStore(&raster_list[index], value);");
+        *code = code.replace("var<storage, read> raster_list: array<u32>", "var<storage, read_write> raster_list: array<atomic<u32>>")
+            .replace("return raster_list[index];", "return atomicLoad(&raster_list[index]);");
     }
     let ways = [(1.0, "", VIEW_LINES), (2.0, "// shadow_bits.wgsl", LAMP_LINES), (3.0, "// lighting.wgsl", LAMP_LINES)];
     for (least, shader, [stored, uniform]) in ways {

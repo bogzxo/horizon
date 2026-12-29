@@ -143,7 +143,7 @@ fn gpu_constants_match_wgsl() {
 #[test]
 fn cells_of_bricks_are_drawn_as_large_as_the_cook_expects() {
     let growth = format!("const CELL_GROWTH = {};", horizon_render3d::nanite::brick::CELL_GROWTH);
-    assert!(include_str!("../src/wgsl/brick.wgsl").contains(&growth), "brick.wgsl has no `{growth}`");
+    assert!(include_str!("../src/wgsl/brick_shape.wgsl").contains(&growth), "brick_shape.wgsl has no `{growth}`");
 }
 
 const STAGES: [ShaderStages; 5] =

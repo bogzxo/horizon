@@ -20,6 +20,8 @@ use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 pub(crate) mod tests;
 
 mod grove;
+mod mask;
+const SHAPE: &str = include_str!("wgsl/brick_shape.wgsl");
 pub(crate) use grove::checking;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
@@ -30,7 +32,7 @@ const VIEW: &[BindGroupLayoutEntry] = &[
 const MAPS: &[BindGroupLayoutEntry] = &map_bindings(C);
 // The prepass writes one survivor mask per visible slot after the bins.
 // Reuse the same binding to keep all three paths within eight buffers.
-const SOFTWARE_GEOMETRY: [BindGroupLayoutEntry; 7] = {
+const MASK_GEOMETRY: [BindGroupLayoutEntry; 7] = {
     let mut bindings = geometry_bindings(C, C);
     bindings[5] = storage_mut(5, C);
     bindings
@@ -47,30 +49,31 @@ const fn variant(
 /// S64, S64T and S32, in this order.
 pub const PASSES: &[PassDesc] = &[
     variant(
-        &["cs_brick_mask"],
-        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE64],
-        &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C)], MAPS],
+        &[],
+        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, SHAPE, BRICK, SOFTWARE64],
+        &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)], MAPS],
     ),
     variant(
-        &["cs_brick_mask", "cs_forget"],
-        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE64_TEXTURE],
+        &["cs_forget"],
+        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, SHAPE, BRICK, SOFTWARE64_TEXTURE],
         &[
             VIEW,
-            &SOFTWARE_GEOMETRY,
+            &geometry_bindings(C, C),
             &[storage_texture(0, C, StorageTextureAccess::Atomic, TextureFormat::R64Uint)],
             MAPS,
         ],
     ),
     variant(
-        &["cs_brick_mask"],
-        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE32],
-        &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C)], MAPS],
+        &[],
+        &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, SHAPE, BRICK, SOFTWARE32],
+        &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)], MAPS],
     ),
     PassDesc {
         entry: "cs_grove_check", also: &["cs_grove_difference"], kind: PassKind::IndirectCompute, max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, include_str!("software/grove.wgsl")],
-        groups: &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C), texture_uint(1, C)], MAPS],
+        shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, SHAPE, BRICK, include_str!("software/grove.wgsl")],
+        groups: &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C), texture_uint(1, C)], MAPS],
     },
+    mask::PASS,
 ];
 
 /// Bytes a pixel takes, whichever way it is kept.
@@ -229,11 +232,11 @@ impl Cutouts {
 struct Variant {
     layouts: Vec<wgpu::BindGroupLayout>,
     pipeline: wgpu::ComputePipeline,
-    mask: wgpu::ComputePipeline,
-    /// Of `cs_forget`.
-    forget: Option<wgpu::ComputePipeline>,
+    /// cs_forget on S64T, cs_grove_difference on the diagnostic variant.
+    secondary: Option<wgpu::ComputePipeline>,
+    mask: Option<mask::Mask>,
     /// Each with the generation it was made for.
-    geometry: Option<(u64, wgpu::BindGroup)>,
+    geometry: Option<(u64, wgpu::BindGroup, Option<wgpu::BindGroup>)>,
     maps: Option<(u64, wgpu::BindGroup)>,
     views: Vec<Option<(u64, wgpu::BindGroup)>>,
     pixels: Option<(Pixels, wgpu::BindGroup)>,
@@ -245,7 +248,13 @@ impl Variant {
     }
 
     fn with(gpu: &Gpu, desc: &PassDesc, source: String) -> Self {
-        let layouts = desc.bind_group_layouts(&gpu.device);
+        let mut layouts = desc.bind_group_layouts(&gpu.device);
+        // The legacy comparison compiles an atomic load, which requires a UAV.
+        if source.contains("raster_list: array<atomic<u32>>") {
+            layouts[1] = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("atomic raster list comparison"), entries: &MASK_GEOMETRY,
+            });
+        }
         let layout = desc.pipeline_layout(&gpu.device, &layouts);
         let source = wgpu::ShaderSource::Wgsl(source.into());
         let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(desc.entry), source });
@@ -265,14 +274,14 @@ impl Variant {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let (pipeline, (mask, forget)) = join(
+        let (pipeline, (mask, secondary)) = join(
             || pipeline(desc.entry),
-            || (pipeline(desc.also[0]), desc.also.get(1).map(|entry| pipeline(entry))),
+            || ((desc.entry == "cs_software").then(|| mask::Mask::new(gpu)), desc.also.first().map(|entry| pipeline(entry))),
         );
         Self {
             pipeline,
             mask,
-            forget,
+            secondary,
             layouts,
             geometry: None,
             maps: None,
@@ -285,7 +294,7 @@ impl Variant {
     fn update(&mut self, ctx: &FrameContext<'_>, params: &Params, cutouts: &Cutouts) {
         let device = &ctx.gpu.device;
         let scene = &*ctx.scene;
-        if self.geometry.as_ref().is_none_or(|(made_for, _)| *made_for != scene.generation()) {
+        if self.geometry.as_ref().is_none_or(|(made_for, ..)| *made_for != scene.generation()) {
             let buffers = [
                 &scene.instances,
                 &scene.headers,
@@ -300,12 +309,11 @@ impl Variant {
                 binding += 1;
                 wgpu::BindGroupEntry { binding: binding - 1, resource: buffer.as_entire_binding() }
             });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("software raster geometry"),
-                layout: &self.layouts[1],
-                entries: &entries,
+            let bind = |layout| device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("software raster geometry"), layout, entries: &entries,
             });
-            self.geometry = Some((scene.generation(), group));
+            let writable = self.mask.as_ref().map(|mask| bind(&mask.geometry));
+            self.geometry = Some((scene.generation(), bind(&self.layouts[1]), writable));
         }
         let maps = &scene.material_maps;
         if self.maps.as_ref().is_none_or(|(made_for, _)| *made_for != maps.generation()) {
@@ -386,7 +394,7 @@ impl Software {
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         // One that nothing is drawn with now would keep replaced buffers in memory.
         for variant in self.variants.iter_mut().flatten() {
-            variant.geometry.take_if(|(made_for, _)| *made_for != ctx.scene.generation());
+            variant.geometry.take_if(|(made_for, ..)| *made_for != ctx.scene.generation());
         }
         let Some(number) = number(ctx.software) else { return };
         if pass == Occlusion::Second && grove::active(ctx) {
@@ -399,7 +407,7 @@ impl Software {
         }
         variant.update(ctx, &self.params, &self.cutouts);
         variant.make_room(ctx.gpu, number, ctx.targets.size, &mut self.generations);
-        let (Some((_, geometry)), Some((_, view)), Some((pixels, group)), Some((_, maps))) =
+        let (Some((_, geometry, writable)), Some((_, view)), Some((pixels, group)), Some((_, maps))) =
             (&variant.geometry, &variant.views[ctx.view_index], &mut variant.pixels, &variant.maps)
         else {
             return;
@@ -423,23 +431,29 @@ impl Software {
             && ctx.view.settings.occlusion_culling && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on());
         let pack = depth && crate::trial::BRICK_PACK.on() && crate::trial::GROVE_FIRST.on()
             && ctx.world.views.len() == 1 && !ctx.view.freeze_culling && !ctx.targets.capture;
-        let header = ctx.scene.raster_list.size().saturating_sub(u64::from(horizon_nanite::gpu::VISIBLE_CAP) * 4 + 16);
-        if pack { ctx.encoder.clear_buffer(&ctx.scene.raster_list, header, Some(16)); }
-        let compute = ctx.encoder.compute("software raster");
-        compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, 0)]);
-        compute.set_bind_group(1, geometry, &[]);
-        compute.set_bind_group(2, &*group, &[]);
-        compute.set_bind_group(3, maps, &[]);
-        if forget && let Some(pipeline) = &variant.forget {
+        if forget && let Some(pipeline) = &variant.secondary {
+            let compute = ctx.encoder.compute("software forget");
+            compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, 0)]);
+            compute.set_bind_group(1, geometry, &[]);
+            compute.set_bind_group(2, &*group, &[]);
+            compute.set_bind_group(3, maps, &[]);
             compute.set_pipeline(pipeline);
             compute.dispatch_workgroups(pixels.size[0].div_ceil(8), pixels.size[1].div_ceil(8), 1);
         }
         if depth {
-            compute.set_pipeline(&variant.mask);
+            let mask = variant.mask.as_ref().unwrap();
+            if pack { ctx.encoder.clear_buffer(&mask.counters, 0, None); }
+            let compute = ctx.encoder.compute("brick depth");
+            compute.set_pipeline(&mask.pipeline);
+            compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, 0)]);
+            compute.set_bind_group(1, writable.as_ref().unwrap(), &[]);
+            compute.set_bind_group(2, &mask.group, &[]);
             let args = offset_of!(GpuFrameArgs, software) as u64;
             compute.dispatch_workgroups_indirect(&ctx.scene.frame_args, args);
             if pack {
-                ctx.encoder.copy_buffer_to_buffer(&ctx.scene.raster_list, header, &ctx.scene.frame_args, args, 12);
+                let header = ctx.scene.raster_list.size() - u64::from(horizon_nanite::gpu::VISIBLE_CAP) * 4 - 16;
+                ctx.encoder.copy_buffer_to_buffer(&mask.counters, 0, &ctx.scene.frame_args, args, 12);
+                ctx.encoder.copy_buffer_to_buffer(&mask.counters, 12, &ctx.scene.raster_list, header + 12, 4);
             }
             ctx.part("software 2: brick depth");
         }

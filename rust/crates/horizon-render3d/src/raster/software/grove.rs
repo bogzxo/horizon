@@ -59,7 +59,7 @@ impl Check {
         let shader = &self.shader;
         let view = &shader.views[ctx.view_index].as_ref().unwrap().1;
         let pass = ctx.encoder.compute("grove readback");
-        pass.set_pipeline(if compare { &shader.mask } else { &shader.pipeline });
+        pass.set_pipeline(if compare { shader.secondary.as_ref().unwrap() } else { &shader.pipeline });
         pass.set_bind_group(1, &shader.geometry.as_ref().unwrap().1, &[]);
         pass.set_bind_group(2, &self.group, &[]);
         pass.set_bind_group(3, &shader.maps.as_ref().unwrap().1, &[]);
