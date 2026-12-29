@@ -44,6 +44,8 @@ const AGAIN: Duration = Duration::from_millis(250);
 
 /// Bytes from which on an array changes its size alone, see [`MAPS_ALONE`]. Until its content is copied the card holds it twice.
 const HEAVY: u64 = 16 << 20;
+/// After so many calls of [`TextureSet::settle`] without room for a texture nobody waits for it any more, and a warning says so.
+const REFUSALS: u32 = 8;
 /// Frames for which a texture that the scene before left on the card waits for somebody who uses it.
 const LEFT_FOR: u64 = 600;
 /// Frames after which the card has given an array back that was copied.
@@ -162,17 +164,18 @@ impl Layers {
     }
 
     /// How many layers there have to be. An array gets shorter when it is still so with a quarter more in it, because
-    /// each time all of it is copied.
-    fn wanted(&self, size: usize, most: u32) -> u32 {
+    /// each time all of it is copied. While the budget is `tight` it keeps nothing to spare.
+    fn wanted(&self, size: usize, most: u32, tight: bool) -> u32 {
         let end = u32::from(self.end);
-        let less = |used: u32| if used == 0 { 0 } else { grown(size, 0, used + used / 4 + 1, most) };
+        let spare = |used: u32| if tight { 0 } else { used / 4 + 1 };
+        let less = |used: u32| if used == 0 { 0 } else { grown(size, 0, used + spare(used), most) };
         if end > self.room { grown(size, self.room, end, most) } else { self.room.min(less(end)) }
     }
 
     /// Whether the array could be shorter if this layer were one of the free ones further down.
-    fn is_loose(&self, layer: u16, size: usize, most: u32) -> bool {
+    fn is_loose(&self, layer: u16, size: usize, most: u32, tight: bool) -> bool {
         let used = self.end - self.free.len() as u16;
-        layer >= used && Self { room: self.room, end: used, free: BTreeSet::new() }.wanted(size, most) < self.room
+        layer >= used && Self { room: self.room, end: used, free: BTreeSet::new() }.wanted(size, most, tight) < self.room
     }
 }
 
@@ -213,6 +216,10 @@ pub struct TextureSet {
     budget: Option<u64>,
     /// In the last [`settle`](Self::settle) something had to stay smaller than it is seen, because others had the room.
     short: bool,
+    /// The arrays would take more than the budget with the layers that they keep to spare, so they keep none.
+    tight: bool,
+    /// How often in a row [`settle`](Self::settle) found no room for some texture and nothing that could make any.
+    refusals: u32,
     /// How many textures are to get sharper that nothing is loaded for yet, as of the last [`settle`](Self::settle), and whether one
     /// came since.
     owed: usize,
@@ -243,6 +250,8 @@ impl TextureSet {
             bc7: false,
             budget: None,
             short: false,
+            tight: false,
+            refusals: 0,
             owed: 0,
             has_news: false,
             haste: 1,
@@ -622,7 +631,7 @@ impl TextureSet {
         }
         self.load_next();
         for (number, array) in self.arrays.iter_mut().enumerate() {
-            let wanted = array.wanted(number % SIZES.len(), self.most_layers);
+            let wanted = array.wanted(number % SIZES.len(), self.most_layers, self.tight);
             // Nothing is copied into an array that goes. What is painted is on its way already.
             if is_heavy[number] && wanted > 0 && wanted != array.room && !repainted[number] {
                 let may_shrink = || wanted < array.room && rests && copying.is_none();
@@ -726,6 +735,8 @@ impl TextureSet {
             coarser *= std::f32::consts::SQRT_2;
         }
 
+        // Layers to spare must never keep a texture blurry for which there is room.
+        self.tight = self.cost(|array| self.arrays[array].wanted(array % SIZES.len(), self.most_layers, false)) > budget;
         // What is larger than it has to be keeps its size only as long as nobody else needs the room.
         let full = std::mem::take(&mut self.short) || self.taken() > budget;
         let mut changes = vec![];
@@ -752,7 +763,7 @@ impl TextureSet {
             } else if wanted < place.size() && (full || now.duration_since(entry.needed) > PATIENCE) {
                 // Down first, because that makes room.
                 changes.push((3, 0, entry.saw, *id, wanted));
-            } else if self.arrays[place.array()].is_loose(place.layer(), place.size(), self.most_layers) {
+            } else if self.arrays[place.array()].is_loose(place.layer(), place.size(), self.most_layers, self.tight) {
                 changes.push((0, 0, entry.saw, *id, place.size()));
             }
         }
@@ -764,31 +775,40 @@ impl TextureSet {
         owed += changes.iter().skip(room).filter(|(first, ..)| matches!(first, 1 | 2)).count();
         let (mut refused, mut makes_room) = (0, !self.freed.is_empty());
         for (.., id, size) in changes.into_iter().take(room) {
-            let Some((kind, old)) =
-                self.entries.get(&id).and_then(|entry| Some((entry.file.kind, entry.place?.size())))
-            else {
+            let Some((kind, from)) = self.entries.get(&id).and_then(|entry| Some((entry.file.kind, entry.place?))) else {
                 continue;
             };
+            let old = from.size();
             // Where there is no room for the size it needs it gets one in between.
             let sizes = if size > old { old + 1..=size } else { size..=size };
             let place = sizes.rev().find_map(|size| {
                 let place = self.reserve(kind, size)?;
-                if size > old && self.taken() > budget {
+                // It leaves its layer as soon as it is there.
+                if size > old && self.taken_without(from) > budget {
+                    if !std::mem::replace(&mut self.tight, true) && self.taken_without(from) <= budget {
+                        return Some(place);
+                    }
                     self.short = true;
                     self.arrays[place.array()].give_back(place.layer());
                     return None;
                 }
                 Some(place)
             });
-            makes_room |= size < old && place.is_some();
+            makes_room |= size <= old && place.is_some();
             refused += usize::from(size > old && place.is_none());
             if let (Some(entry), Some(_)) = (self.entries.get_mut(&id), place) {
                 entry.coming = place;
                 self.waiting.push_back(id);
             }
         }
-        // The next call makes others smaller for those that found no room, and some frames later there is some.
-        self.owed = owed + if makes_room || self.short && !full { refused } else { 0 };
+        // The next calls make others smaller for those that found no room, and some frames later there is some.
+        let is_stuck = refused > 0 && !makes_room && on_the_way == 0;
+        self.refusals = if is_stuck { self.refusals + 1 } else { 0 };
+        if self.refusals == REFUSALS {
+            let budget = budget >> 20;
+            crate::core::log_warning!("{refused} textures stay less sharp than they are seen: the {budget} MB for textures are used up.");
+        }
+        self.owed = owed + if self.refusals < REFUSALS { refused } else { 0 };
         self.has_news = false;
         // What isn't there at all comes first, of that what is before the camera, and of that what is seen largest.
         let rank = |id: &CookId| {
@@ -804,7 +824,18 @@ impl TextureSet {
 
     /// What the arrays take on the card.
     pub fn taken(&self) -> u64 {
-        self.cost(|array| self.arrays[array].wanted(array % SIZES.len(), self.most_layers))
+        self.cost(|array| self.arrays[array].wanted(array % SIZES.len(), self.most_layers, self.tight))
+    }
+
+    /// The same once the texture at `left` has gone from there.
+    fn taken_without(&self, left: Place) -> u64 {
+        let Layers { room, end, free } = &self.arrays[left.array()];
+        let mut array = Layers { room: *room, end: *end, free: free.clone() };
+        array.give_back(left.layer());
+        self.cost(|number| {
+            let array = if number == left.array() { &array } else { &self.arrays[number] };
+            array.wanted(number % SIZES.len(), self.most_layers, self.tight)
+        })
     }
 
     fn cost(&self, layers: impl Fn(usize) -> u32) -> u64 {

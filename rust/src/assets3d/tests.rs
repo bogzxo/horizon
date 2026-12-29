@@ -1475,6 +1475,42 @@ fn a_texture_nobody_needs_as_large_gives_its_room_to_another() {
     assert!(set.taken() <= 50 << 20, "{:?}", set.layers());
 }
 
+/// An array keeps some layers after textures have left it, so that it isn't copied all the time. When the budget is nearly used up,
+/// they must not keep the texture that comes last at its smallest size, for which there is room without them.
+#[test]
+fn layers_to_spare_keep_no_texture_blurry() {
+    let project = Project::new();
+    let mut service = project.service();
+    let mut cooked = |name: &str, size: u32, value: u8| {
+        image::RgbaImage::from_pixel(size, size, image::Rgba([value; 4])).save(project.0.join(name)).unwrap();
+        let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), TextureKind::Data);
+        wait("the texture", || ended(service.texture_state(ticket))).unwrap()
+    };
+    let street: Vec<_> = (0..17).map(|i| cooked(&format!("street{i}.png"), 512, i)).collect();
+    let jacket = cooked("jacket.png", 1024, 100);
+    let mut set = TextureSet::new(WorkScheduler::new(2), 256);
+    // 16 layers of 512 pixels take 22 MB, as do 4 of 1024. With 17 small ones there are 32 layers, and 13 still keep them all.
+    let budget = 50 << 20;
+    set.set_budget(Some(budget));
+    let mut sent = vec![];
+    street.iter().for_each(|texture| set.acquire(texture).unwrap());
+    wait("the street", || {
+        set.collect(&mut sent);
+        (!set.is_loading()).then_some(())
+    });
+    street[13..].iter().for_each(|texture| set.release(texture.id));
+    set.acquire(&jacket).unwrap();
+    wait("rest", || {
+        street[..13].iter().for_each(|texture| set.see(texture.id, 400.0, true));
+        set.see(jacket.id, 900.0, true);
+        set.settle();
+        set.collect(&mut sent);
+        (!set.is_loading() && set.unsettled() == 0).then_some(())
+    });
+    assert_eq!(set.handle(jacket.id) & 0x7800, 0x2800, "1024 pixels, {:?}", set.layers());
+    assert!(set.taken() <= budget, "{:?}", set.layers());
+}
+
 /// A file that can't be read for a moment costs a texture nothing of its sharpness, although nobody moves. One that stays away is
 /// given up after some tries.
 #[test]

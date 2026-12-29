@@ -307,6 +307,8 @@ pub struct Extractor3D {
     sights: Vec<Option<Sight>>,
     /// Places whose sight is another one in this frame.
     seen_anew: Vec<u32>,
+    /// What the views of the last frame give the textures.
+    texture_budget: Option<u64>,
     /// How many of [`LOOKS`] are done, and up to which place.
     looks: (usize, usize),
     uses: UseTable,
@@ -761,7 +763,8 @@ impl Extractor3D {
             self.meshes.update(self.ring.epoch() + 1, self.covered);
         }
         let slow = SlowRender::scope("3D scene", "take in textures");
-        if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
+        // What the quality of the scene gives them is known once its look is found, further down.
+        if let Some(budget) = self.texture_budget.or_else(|| views.iter().map(|view| view.settings.texture_budget_bytes).max()) {
             self.textures.set_budget(budget);
         }
         self.textures.cover(self.covered);
@@ -1011,6 +1014,7 @@ impl Extractor3D {
             self.windy = out.wind.blows() || clouds.cover > 0.0 || out.bolt.is_some();
         });
         self.views.truncate(world.views.len());
+        self.texture_budget = world.views.iter().map(|view| view.settings.texture_budget_bytes).max();
         self.link.tell_held(|| self.held());
         WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
     }
@@ -2330,6 +2334,23 @@ mod look_tests {
             ..low
         };
         assert_eq!(settings, expected);
+    }
+
+    /// The textures of a scene get what its quality gives them, not what the host would have given.
+    #[test]
+    fn the_quality_of_a_scene_sets_the_budget_of_its_textures() {
+        let mut world = World::new();
+        let entity = world.spawn("look");
+        let look = Environment3D { quality: Quality3D::Cinematic, ..Default::default() };
+        world.add(entity, look);
+        let camera = Camera { position: Vec3::Z, ..Default::default() };
+        let view = ViewRequest3D { camera: Some(camera), ..Default::default() };
+        let mut extractor = Extractor3D::default();
+        let frame = extractor.extract(&world, 1.0, std::slice::from_ref(&view));
+        let budget = frame.views[0].settings.texture_budget_bytes;
+        assert_eq!(Some(budget), Quality3D::Cinematic.settings().map(|own| own.texture_budget_bytes));
+        assert!(budget > view.settings.texture_budget_bytes);
+        assert_eq!(extractor.texture_budget, Some(budget), "the next frame has it");
     }
 
     /// In the street of the Bistro `Performance` drew the rods of an awning through its cloth, and trees without any shade.
