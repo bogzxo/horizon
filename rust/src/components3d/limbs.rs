@@ -189,6 +189,11 @@ impl Limbs {
         self.holds.is_empty() && self.feet.is_none()
     }
 
+    /// The joints that somebody aims with, and how much. A limb that reaches begins at its top.
+    pub fn aims(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
+        self.holds.iter().filter_map(|hold| Some((hold.limb.map_or(hold.joint?, |limb| limb.top), smooth(hold.share[0]))))
+    }
+
     pub fn is_moving(&self) -> bool {
         let differs = |two: &[f32; 2]| two[0] != two[1];
         self.holds.iter().any(|h| differs(&h.share) || h.turn[0] != h.turn[1] || h.place[0] != h.place[1])
@@ -434,9 +439,9 @@ fn settled(world: &World, id: EntityId, wants_feet: bool, dt: f32) -> Option<Lim
         return None;
     }
     let mut limbs = animator.limbs().clone();
-    let mut made = Default::default();
-    animator.clips(rig, 1.0, &mut made);
-    let places = rig.joints_of(&made.pose);
+    let mut made = Poses::default();
+    animator.sways(rig, 1.0, &mut made);
+    let places = made.places;
     let inverse = matrix.inverse();
     limbs.holds.iter_mut().for_each(|hold| hold.go_on((rig, anatomy), &places, &inverse, dt));
     limbs.holds.retain(|hold| hold.goal > 0.0 || hold.share != [0.0; 2]);

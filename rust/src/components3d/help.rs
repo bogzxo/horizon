@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const SOURCES: [&str; 23] = [
+const SOURCES: [&str; 24] = [
     include_str!("../components3d.rs"),
     include_str!("environment.rs"),
     include_str!("breaking.rs"),
@@ -17,6 +17,7 @@ const SOURCES: [&str; 23] = [
     include_str!("locomotion.rs"),
     include_str!("particles.rs"),
     include_str!("ragdoll.rs"),
+    include_str!("soft_motion.rs"),
     include_str!("steps.rs"),
     include_str!("streaming.rs"),
     include_str!("volume.rs"),
@@ -51,6 +52,8 @@ pub fn field_help(component: &str, field: &str) -> Option<&'static str> {
                 _ => None,
             },
             ("Environment3D", "weather") => field_help("Weather", name),
+            // All parts of a body have the same fields.
+            ("SoftMotion3D", _) => field_help("SoftRegion3D", name),
             _ => {
                 let whole = component.strip_suffix("3D")?;
                 let (first, rest) = group.split_at_checked(1)?;

@@ -182,6 +182,51 @@ pub struct Clip {
     pub tracks: Vec<(u32, Track)>,
 }
 
+/// A part of a body that gives way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum SoftPart {
+    Chest,
+    Belly,
+    Buttocks,
+    Thigh,
+    Calf,
+    UpperArm,
+    Cheek,
+    /// The skin below the neck of an animal.
+    Neck,
+}
+
+/// A soft place on a body. The bones that stand for it lie where others of the same joints do, until somebody moves them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoftRegion {
+    pub part: SoftPart,
+    /// `None` for what is in the middle.
+    pub is_left: Option<bool>,
+    /// What it hangs on. Its middle, the way out of the body and the way down at rest are seen from there.
+    pub joint: u32,
+    pub middle: Vec3,
+    /// A joint beside that one which shakes it as well, as a thigh does with a buttock, and the same middle seen from there.
+    pub beside: Option<(u32, Vec3)>,
+    pub out: Vec3,
+    pub down: Vec3,
+    /// How far it goes round its middle, in units of the model.
+    pub reach: f32,
+    /// How large it is, in cubic units of the model.
+    pub volume: f32,
+    /// From 0 for one that is firm and flat to 1 for one that is large.
+    pub full: f32,
+    pub bones: Vec<u8>,
+}
+
+/// What of a body is soft.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoftBody {
+    /// The height of the model, and how far it is round its waist from the middle, both in units of the model.
+    pub tall: f32,
+    pub waist: f32,
+    pub regions: Vec<SoftRegion>,
+}
+
 /// The joints of a model, what its vertices go with, and how it can move.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rig {
@@ -193,6 +238,9 @@ pub struct Rig {
     /// What else belongs to the bones, for whoever has made them. The file of a cooked mesh keeps it as it is.
     #[serde(skip)]
     pub beside: Vec<u8>,
+    /// Empty for a model that isn't a body. The file of a cooked mesh keeps it, too.
+    #[serde(skip)]
+    pub soft: SoftBody,
 }
 
 /// Where every joint is, seen from its parent.
@@ -208,7 +256,22 @@ impl Rig {
             }
             Track::Rotation(keys) => keys.is_whole() && keys.values.iter().all(|value| value.is_finite()),
         };
+        let soft = &self.soft;
+        let is_soft = |region: &SoftRegion| {
+            (region.joint as usize) < joints
+                && region.middle.is_finite()
+                && region.beside.is_none_or(|(joint, middle)| (joint as usize) < joints && middle.is_finite())
+                && region.out.is_finite()
+                && region.down.is_finite()
+                && region.reach.is_finite()
+                && region.volume.is_finite()
+                && region.full.is_finite()
+                && region.bones.iter().all(|bone| usize::from(*bone) < self.bones.len())
+        };
         self.bones.len() <= MAX_BONES
+            && soft.tall.is_finite()
+            && soft.waist.is_finite()
+            && soft.regions.iter().all(is_soft)
             && self.joints.iter().enumerate().all(|(at, j)| j.parent.is_none_or(|parent| (parent as usize) < at))
             && self.bones.iter().all(|bone| (bone.joint as usize) < joints && bone.bind.is_finite())
             && self.clips.iter().all(|clip| {

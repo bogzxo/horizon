@@ -779,7 +779,9 @@ mod tests {
 
     use glam::{Affine3A, DVec3, Quat, Vec2, Vec3};
     use horizon_core::threading::WorkScheduler;
-    use horizon_mesh3d::rig::{Between, Bone, Clip, Influence, Joint, Keys, Placement, Rig, Track};
+    use horizon_mesh3d::rig::{
+        Between, Bone, Clip, Influence, Joint, Keys, Placement, Rig, SoftBody, SoftPart, SoftRegion, Track,
+    };
     use horizon_mesh3d::{RasterClass, TriMesh};
 
     use super::shapes::{Random, Shape, broken, bumps, torus, twelve};
@@ -1614,6 +1616,20 @@ mod tests {
         let keys = Keys { between: Between::Step, times: vec![0.0, 0.5], values: vec![Vec3::ZERO, Vec3::X] };
         rig.clips = vec![Clip { name: "Walk".into(), seconds: 0.5, tracks: vec![(2, Track::Translation(keys))] }];
         rig.beside = vec![7, 0, 9];
+        let region = SoftRegion {
+            part: SoftPart::Belly,
+            is_left: None,
+            joint: 1,
+            middle: Vec3::Y,
+            beside: Some((0, Vec3::X)),
+            out: Vec3::Z,
+            down: Vec3::NEG_Y,
+            reach: 0.1,
+            volume: 0.001,
+            full: 0.5,
+            bones: vec![3],
+        };
+        rig.soft = SoftBody { tall: 1.7, waist: 0.1, regions: vec![region] };
         let mesh = cook(&source, &CookOptions::default(), &SerialJobs).unwrap();
         let mut bytes = vec![];
         mesh.write(&mut bytes).unwrap();

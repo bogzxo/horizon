@@ -14,7 +14,7 @@ use crate::scene::{Component, Context, EntityId, Resources, World};
 use super::limbs::smooth;
 use super::{Animator3D, BoneAttachment3D, Mesh3D, Poses, Rigs3D, attach_to_bone};
 
-mod plan;
+pub(super) mod plan;
 mod rise;
 
 use plan::Plan;

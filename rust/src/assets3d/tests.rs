@@ -1768,7 +1768,8 @@ fn other_cooked_bytes_need_another_builder_version() {
 /// write the new pair here.
 ///
 /// A record names its cooked mesh, and that name has `BUILDER_VERSION` in it. When only that was raised, `RECORD` can stay,
-/// because the names of the records have it too, and nobody finds those from before.
+/// because the names of the records have it too, and nobody finds those from before. The same goes for `SOFTENED`: a record with
+/// another one is read anew by itself, if its model has bones.
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn another_record_of_a_model_needs_another_number() {
@@ -1804,7 +1805,7 @@ fn another_record_of_a_model_needs_another_number() {
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
-    assert_eq!((super::cache::RECORD, &record[..16]), ("record 10", "b8e7c05e664b9d6c"));
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 10", "ea539a0674c28862"));
 }
 
 /// Somebody made of a box for each bone, as a text file of glTF with its numbers beside it.

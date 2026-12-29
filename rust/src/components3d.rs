@@ -50,6 +50,7 @@ mod ragdoll;
 mod registry;
 mod shapes;
 mod snapshot;
+mod soft_motion;
 mod steps;
 mod streaming;
 mod terrain;
@@ -95,6 +96,9 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use soft_motion::{SOFTENED, soften};
+pub use soft_motion::{SoftBuild3D, SoftMotion3D, SoftMotions3D, SoftRegion3D};
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 pub use streaming::{Area3D, Streaming3D};
 pub use terrain::TerrainHeights3D;

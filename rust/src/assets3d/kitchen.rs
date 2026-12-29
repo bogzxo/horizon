@@ -27,7 +27,7 @@ use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, M
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::{Cutting, PiecesError};
 use crate::blockout3d::shape;
-use crate::components3d::{Anatomy, ClipEvent3D, GroundPaint, LookFile, LookKind};
+use crate::components3d::{Anatomy, ClipEvent3D, GroundPaint, LookFile, LookKind, SOFTENED, soften};
 use crate::desktop::PlatformPaths;
 use crate::physics3d::ShapeStore;
 use crate::render3d::LightStore;
@@ -200,6 +200,9 @@ struct Record {
     /// The named moments of its clips. Records from before there were any have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     events: Vec<ClipEvent3D>,
+    /// How the soft parts of a body were found. Records from before there were any have 0.
+    #[serde(default)]
+    softened: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -469,7 +472,7 @@ impl Kitchen {
         live.check()?;
         let (id, mesh) = self.geometry(mesh, "", options, &SeenThrough::default(), live, jobs)?;
         let materials = vec![None; mesh.slots().len()];
-        let record = Record { files: vec![], mesh: id, materials, textures: vec![], warnings: vec![], rig: None, events: vec![] };
+        let record = Record { files: vec![], mesh: id, materials, textures: vec![], warnings: vec![], rig: None, events: vec![], softened: SOFTENED };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
         Ok(self.serve_record(record, mesh, mender))
@@ -779,6 +782,8 @@ impl Kitchen {
         let recorded = recorded.filter(|(record, _)| {
             [&list, &rig].into_iter().flatten().all(|wanted| record.files.iter().any(|(file, _)| file == wanted))
         });
+        // Only what has bones is made anew for soft parts.
+        let recorded = recorded.filter(|(record, mesh)| record.softened == SOFTENED || cutting.is_some() || mesh.rig().is_none());
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh, mender));
@@ -855,7 +860,11 @@ impl Kitchen {
         // The parts are not needed any more, and the cook wants the memory.
         drop(model);
         let mut mesh = match cutting {
-            None => mesh,
+            None => {
+                let mut mesh = mesh;
+                soften(&mut mesh, &rig_file);
+                mesh
+            }
             Some(cutting) => {
                 let pieces = pieces::broken_up(&mesh, cutting)?;
                 live.check()?;
@@ -880,7 +889,7 @@ impl Kitchen {
             warnings.extend(rig_file.check(rig, &Anatomy::with(rig, &rig_file)).into_iter().map(|said| format!("{file}: {said}")));
         }
         let rig = (!rig_file.is_empty()).then(|| rig_file.write().ok()).flatten();
-        let record = Record { files, mesh: id, materials, textures, warnings, rig, events };
+        let record = Record { files, mesh: id, materials, textures, warnings, rig, events, softened: SOFTENED };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
         Ok(self.serve_record(record, cooked, mender))
@@ -1349,7 +1358,8 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, seen_through
         Some(rig) => {
             let influences: Vec<u8> = mesh.influences.iter().flat_map(|i| [i.bones, i.weights].concat()).collect();
             let key = key.part(&influences).part(&serde_json::to_vec(rig.as_ref()).unwrap_or_default());
-            if rig.beside.is_empty() { key } else { key.part(&rig.beside) }
+            let key = if rig.beside.is_empty() { key } else { key.part(&rig.beside) };
+            if rig.soft.regions.is_empty() { key } else { key.part(&serde_json::to_vec(&rig.soft).unwrap_or_default()) }
         }
     };
     let key = if has_bricks(mesh, options, seen_through) {
