@@ -1039,6 +1039,42 @@ mod tests {
     }
 
     #[test]
+    fn a_placed_plant_keeps_its_own_material_when_a_texture_arrives_late() {
+        let config = Streaming3D { active: Default::default(), names: vec!["mesh".into()], source: Arc::new(Example) };
+        let mut r = Resident::new(&config);
+        let mut renderer = Extractor3D::default();
+        let of = |red: f32| std::iter::once(GpuMaterial { base_color: [red, 0.0, 0.0, 1.0], ..Default::default() });
+        let red_at = |renderer: &Extractor3D, at: usize| {
+            let base = renderer.instances[at].material_base as usize;
+            renderer.materials.materials[renderer.materials.instance_materials[base] as usize].base_color[0]
+        };
+        let template = renderer.another();
+        let bare = renderer.materials.acquire(of(0.1));
+        renderer.instances[template].flags = INSTANCE_VISIBLE;
+        renderer.instances[template].material_base = renderer.materials.base(bare);
+        r.templates.push(template);
+        let [here, coming] = [0, 1].map(|x| Node { x, z: 0, level: 0 });
+        r.install(&mut renderer, here, Detail::Trees, Example.load(here, Detail::Trees));
+        let late = prepare(Example.load(coming, Detail::Trees), &[(renderer.instances[template], 100)]);
+
+        // With its texture the fern has another run, and the bark of a trunk gets the place of the first.
+        let dressed = renderer.materials.acquire(of(0.2));
+        renderer.materials.release(bare);
+        let bark = renderer.materials.acquire(of(0.9));
+        assert_eq!(renderer.instances[template].material_base, renderer.materials.base(bark));
+        renderer.instances[template].material_base = renderer.materials.base(dressed);
+        r.pending.push_back(Change { remove: vec![], add: vec![(coming, Detail::Trees, late)] });
+        r.upload_until(&mut renderer, false, || true);
+        let slots: Vec<_> = [here, coming].iter().flat_map(|key| (0..193).map(|i| r.cells[key].slot(i))).collect();
+        assert!(slots.iter().all(|&at| red_at(&renderer, at) == 0.2), "every fern is a fern");
+
+        // While its model is read again there is nothing to follow.
+        renderer.instances[template] = GpuInstance::zeroed();
+        r.upload_until(&mut renderer, false, || true);
+        assert!(slots.iter().all(|&at| red_at(&renderer, at) == 0.2), "it keeps what it had");
+    }
+
+    #[test]
     fn staggered_cells_start_hidden_and_exchange_all_parts_together() {
         let config = Streaming3D { active: Default::default(), names: vec!["mesh".into()], source: Arc::new(Example) };
         let mut r = Resident::new(&config);
