@@ -10,7 +10,6 @@ use crate::scene3d::{MeshState3D, Meshes3D, ReadyMesh3D};
 use glam::Vec3;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
-use std::sync::Arc;
 
 /// Metres. Nobody comes to where the templates are, and no light reaches them.
 const FAR_BELOW: f32 = -65536.0;
@@ -30,7 +29,7 @@ enum Step {
 }
 
 struct Plan {
-    landscape: Arc<Landscape>,
+    landscape: Landscape,
     of: Landscape3D,
     edits: Option<Edits>,
 }
@@ -40,7 +39,8 @@ struct Requests {
     library: Meshes3D,
     waiting: Vec<(usize, CookTicket)>,
     ready: HashMap<usize, ReadyMesh3D>,
-    failed: Vec<String>,
+    /// The template and why.
+    failed: Vec<(usize, String)>,
 }
 
 impl Requests {
@@ -66,7 +66,7 @@ impl Requests {
                 }
                 MeshState3D::Failed(why) => {
                     let Template::Model(mesh) = &landscape.templates[at] else { unreachable!("only models are asked for") };
-                    self.failed.push(format!("`{}`: {why}", mesh.asset.as_str()));
+                    self.failed.push((at, format!("`{}`: {why}", mesh.asset.as_str())));
                 }
             }
             service.release(ticket);
@@ -99,14 +99,14 @@ pub fn start(world: &mut World, registry: &Registry, assets: &SceneAssets) -> Re
         return Err("Landscape3D: `biome` is empty. It names the prefab of the plants and the ground".to_owned());
     }
     let prefab = assets.prefab_spec(of.biome.as_str()).map_err(|error| format!("Landscape3D: {error}"))?;
-    let landscape = Landscape::read(&prefab, registry)
+    let landscape = Landscape::read(of.biome.as_str(), &prefab, registry)
         .map_err(|wrong| format!("Landscape3D: the biome `{}` has mistakes\n{}", of.biome.as_str(), wrong.join("\n")))?;
     let edits = (!of.edits.is_empty())
         .then(|| Edits::open(assets.assets().store(), of.edits.as_str()))
         .transpose()
         .map_err(|error| format!("Landscape3D: `{}` can't be read: {error}", of.edits.as_str()))?;
     let templates = landscape.names().into_iter().zip(&landscape.templates).map(|(name, template)| spawn(world, name, template)).collect();
-    let plan = Box::new(Plan { landscape: Arc::new(landscape), of, edits });
+    let plan = Box::new(Plan { landscape, of, edits });
     world.resources.insert(Live { templates, step: Step::New(plan) });
     Ok(true)
 }
@@ -155,14 +155,15 @@ fn advance(world: &mut World, library: &Meshes3D) {
             let requests = Requests::new(&plan.landscape, library);
             Step::Loading(plan, requests)
         }
-        Step::Loading(plan, mut requests) => {
+        Step::Loading(mut plan, mut requests) => {
             if !requests.poll(&plan.landscape) {
                 Step::Loading(plan, requests)
-            } else if requests.failed.is_empty() {
+            } else if go_on_without(&mut plan.landscape, &mut requests.failed) {
                 Step::Measuring(measure(*plan, std::mem::take(&mut requests.ready)))
             } else {
-                requests.failed.sort();
-                return give_up(world, &format!("these models can't be used\n{}", requests.failed.join("\n")));
+                let mut failed: Vec<_> = requests.failed.drain(..).map(|(_, why)| why).collect();
+                failed.sort();
+                return give_up(world, &format!("these models can't be used\n{}", failed.join("\n")));
             }
         }
         Step::Measuring(result) => match result.try_recv() {
@@ -175,6 +176,21 @@ fn advance(world: &mut World, library: &Meshes3D) {
             Err(TryRecvError::Disconnected) => return give_up(world, "its crowns can't be measured"),
         },
     };
+}
+
+/// A stand whose merged mesh can't be made shows its trees one by one, which only takes longer. Says whether that was all that
+/// failed.
+fn go_on_without(landscape: &mut Landscape, failed: &mut Vec<(usize, String)>) -> bool {
+    failed.retain(|(at, why)| {
+        let mut merged = landscape.stands.iter_mut().filter(|stand| stand.merged == Some(*at)).peekable();
+        if merged.peek().is_none() {
+            return true;
+        }
+        merged.for_each(|stand| stand.merged = None);
+        crate::core::log_warning!("Landscape3D: the trees of a stand are drawn one by one: {why}");
+        false
+    });
+    failed.is_empty()
 }
 
 fn give_up(world: &mut World, why: &str) {

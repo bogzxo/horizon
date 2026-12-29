@@ -72,8 +72,8 @@ pub enum StandHabitat3D {
 }
 
 /// A group of trees that a [`Landscape3D`] repeats, turned and scaled. The trees are the entities with a `Mesh3D` below it.
-/// They stand around its origin as they do in the landscape. A `Mesh3D` beside it is optional and shows all of them in one mesh
-/// from some distance on, which costs less to draw.
+/// They stand around its origin as they do in the landscape. From some distance on all of them are one mesh, which costs less to
+/// draw. The engine makes it, as long as the trees differ in nothing but their model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TreeStand3D {

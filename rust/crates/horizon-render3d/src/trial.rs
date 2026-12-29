@@ -682,13 +682,13 @@ pub static MIXED_BRICKS: Switch = Switch::new(
 );
 pub static BRICK_STEPS: Switch = Switch::new(
     "brick_steps",
-    "From the next cook on. Fill the gaps between brick sizes selected in HORIZON_BRICK_MODELS",
-    [0.0, 1.0, 1.0], 0.0, "",
+    "From the next cook on. 1 adds sizes of bricks between those of a tree. HORIZON_BRICK_MODELS selects others for a model",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_OFFSETS: Switch = Switch::new(
     "brick_offsets",
-    "From the next cook on. Group whole octants into fewer bricks for the meshes in HORIZON_BRICK_MODELS",
-    [0.0, 1.0, 1.0], 0.0, "",
+    "From the next cook on. 1 groups whole octants into fewer bricks for trees and the meshes in HORIZON_BRICK_MODELS",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_FINE: Switch = Switch::new(
     "brick_fine",

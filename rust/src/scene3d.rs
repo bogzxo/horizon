@@ -48,6 +48,8 @@ pub use ahead::wanted_ahead;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use streaming::landscape::parts_of_prefab;
+#[cfg(not(target_arch = "wasm32"))]
 pub use shine::{FinishedLight, LightProgress, finish_light};
 pub use materials::material_of;
 pub use meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};

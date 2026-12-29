@@ -138,7 +138,7 @@ impl AssetPath {
     pub fn split(&self) -> (&str, Option<&str>) {
         // A folder or a file may have a # in its name, so it only counts behind the ending of a model.
         let mut hashes = self.0.match_indices('#').map(|(at, _)| at);
-        match hashes.find(|at| ModelFormat::of(&self.0[..*at]).is_some()) {
+        match hashes.find(|at| ModelFormat::of(&self.0[..*at]).is_some() || self.0[..*at].ends_with(PREFAB)) {
             Some(at) => (&self.0[..at], Some(&self.0[at + 1..])),
             None => (&self.0, None),
         }
@@ -146,6 +146,11 @@ impl AssetPath {
 
     pub fn file(&self) -> &str {
         self.split().0
+    }
+
+    /// Whether it names a prefab, whose meshes are one then, or the entity at a path in it, such as `prefabs/forest.prefab.hor#Oaks`.
+    pub(crate) fn is_in_prefab(&self) -> bool {
+        self.file().ends_with(PREFAB)
     }
 }
 
@@ -171,7 +176,8 @@ impl From<AssetPath> for String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeshSource {
     /// A `.glb`, `.gltf`, `.obj` or an already cooked `.hmesh`. A model becomes one mesh, with its nodes where they
-    /// are. With [a part](AssetPath::with_part) it is that mesh alone, as it is before a node places it.
+    /// are. With [a part](AssetPath::with_part) it is that mesh alone, as it is before a node places it. A prefab, or an entity
+    /// in it, is one mesh of all that are below.
     File(AssetPath),
     /// Cooked in the size that [`BlockSpec::canonical`] gives. The scale it gives belongs to the instance.
     Block(BlockSpec),
@@ -185,6 +191,9 @@ pub enum MeshSource {
     /// [`TERRAIN_SLOT`].
     Terrain(Part),
 }
+
+/// The ending of prefabs.
+const PREFAB: &str = ".prefab.hor";
 
 /// The name of the one slot that a piece of a terrain has.
 pub const TERRAIN_SLOT: &str = "Terrain";

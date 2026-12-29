@@ -116,6 +116,9 @@ mod bytes {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct PackedMesh {
     pub plant: Option<PlantSway>,
+    /// [`CookOptions::plant_sky`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sky: bool,
     pub mesh: CookId,
     pub materials: Vec<Option<ImportedMaterial>>,
     pub textures: Vec<PackedTexture>,
@@ -208,11 +211,12 @@ impl PackedIndex {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
-    pub fn add_mesh(&mut self, source: &MeshSource, plant: Option<PlantSway>, cooked: &CookedMesh) {
+    /// `options` are those of the request.
+    pub fn add_mesh(&mut self, source: &MeshSource, options: &CookOptions, cooked: &CookedMesh) {
         let textures = cooked.textures.iter().map(PackedTexture::from).collect();
         let rig = cooked.rig_file.as_ref().and_then(|file| file.write().ok());
         let events = cooked.events.to_vec();
-        let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures, rig, events };
+        let mesh = PackedMesh { plant: options.plant, sky: options.plant_sky, mesh: cooked.id, materials: cooked.materials.to_vec(), textures, rig, events };
         match source {
             MeshSource::File(path) => self.meshes.entry(path.clone()).or_default().push(mesh),
             MeshSource::Block(spec) => {
@@ -267,7 +271,7 @@ impl PackedIndex {
 
     /// The mesh for this wind. A script may ask for one that no scene had when the game was packed. Then it is the
     /// same model for another wind, which is better than nothing.
-    pub(super) fn mesh(&self, source: &MeshSource, plant: Option<PlantSway>) -> Option<&PackedMesh> {
+    pub(super) fn mesh(&self, source: &MeshSource, options: &CookOptions) -> Option<&PackedMesh> {
         let all = match source {
             MeshSource::File(path) => self.meshes.get(path)?,
             MeshSource::Block(spec) => {
@@ -290,8 +294,10 @@ impl PackedIndex {
             }
         };
         let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);
-        let same_kind = || all.iter().find(|mesh| kind(mesh.plant) == kind(plant));
-        all.iter().find(|mesh| mesh.plant == plant).or_else(same_kind).or(all.first())
+        let CookOptions { plant, plant_sky, .. } = *options;
+        let fits = |mesh: &&PackedMesh| (mesh.plant == plant, kind(mesh.plant) == kind(plant), mesh.sky == plant_sky);
+        // The first of those that fit best.
+        all.iter().rev().max_by_key(fits)
     }
 
     pub(super) fn texture(&self, source: &TextureSource, kind: TextureKind) -> Option<&PackedTexture> {

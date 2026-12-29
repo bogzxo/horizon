@@ -53,11 +53,11 @@ fn a_scene_with_a_landscape_draws_its_cells() {
     let before = stage.world.len();
     stage.shelf.lock().unwrap().slow = true;
     assert_eq!(landscape::start(&mut stage.world, &Registry::standard(), &assets), Ok(true));
-    // Three models, the canopy and the ground.
-    assert_eq!((stage.world.len(), remaining(&stage.world)), (before + 5, 5));
+    // Three models and one stand of two trees, the canopy and the ground.
+    assert_eq!((stage.world.len(), remaining(&stage.world)), (before + 6, 6));
     for _ in 0..3 {
         provide(&mut stage.world, &library);
-        assert!(waiting_for_ground(&stage.world) && remaining(&stage.world) == 4, "it waits for the models");
+        assert!(waiting_for_ground(&stage.world) && remaining(&stage.world) == 5, "it waits for the models");
     }
 
     stage.shelf.lock().unwrap().slow = false;
