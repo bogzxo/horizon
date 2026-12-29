@@ -186,6 +186,8 @@ const MEASURES: &[(&str, &[Measure])] = &[
         &[
             slider("chunks", 2.0, 256.0, Unit::NONE),
             slider("strength", 0.1, 10.0, Unit::TIMES),
+            slider("thickness", 0.002, 0.2, Unit::METRES),
+            slider("lifetime", 0.0, 60.0, Unit::SECONDS),
         ],
     ),
     (
