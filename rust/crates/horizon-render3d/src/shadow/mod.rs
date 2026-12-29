@@ -28,6 +28,8 @@ pub use distant::{SunGround, SPACING as SUN_SPACING};
 mod local;
 mod passes;
 mod still;
+#[cfg(not(target_arch = "wasm32"))]
+mod trace;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 
@@ -520,6 +522,8 @@ struct Kit {
 }
 
 pub struct Shadow {
+    #[cfg(not(target_arch = "wasm32"))]
+    trace: Option<trace::Trace>,
     /// Exercise a frame with no discretionary draws. Zero in a scene means unlimited.
     #[cfg(test)]
     no_spare_draws: bool,
@@ -819,6 +823,8 @@ fn dispatch_rows(invocations: u32) -> [u32; 2] {
 impl Shadow {
     pub fn new(_gpu: &Gpu) -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            trace: trace::Trace::from_env(),
             #[cfg(test)]
             no_spare_draws: false,
             #[cfg(test)]
@@ -948,6 +954,10 @@ impl Shadow {
             }
             let coarser = ctx.scene.coarser_shadows;
             self.finer = is_finer(self.coarsest, coarser);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(trace) = &mut self.trace {
+                self.finer |= trace.begin(ctx);
+            }
             self.resting = self.rests(ctx, everything || arrived || self.finer);
             if !self.resting {
                 self.coarsest = if everything || self.finer { coarser } else { self.coarsest.max(coarser) };
@@ -975,6 +985,10 @@ impl Shadow {
         }
         self.write_camera(ctx, sun, first, everything);
         self.encode(ctx, sun, first);
+        #[cfg(not(target_arch = "wasm32"))]
+        if first && let (Some(trace), Some(kit)) = (&mut self.trace, &self.kit) {
+            trace.record(ctx, &kit.pool, &self.scratch);
+        }
         #[cfg(test)]
         if let Some((set, taken)) = &mut self.times {
             *taken = set.count().min(*taken + MARKS);
