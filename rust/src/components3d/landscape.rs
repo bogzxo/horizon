@@ -76,6 +76,7 @@ pub enum StandHabitat3D {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TreeStand3D {
+    /// Where it grows. A biome needs a mixed one.
     pub habitat: StandHabitat3D,
 }
 
@@ -121,6 +122,7 @@ impl CoverKind3D {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GroundCover3D {
+    /// What it is, which decides where it lies and how dense.
     pub kind: CoverKind3D,
     /// How wet the ground is where a `bush` grows best, from 0 to 1. The other kinds have no use for it.
     pub moisture: f32,

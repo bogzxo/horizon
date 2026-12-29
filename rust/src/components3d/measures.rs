@@ -270,6 +270,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("draw_distance", 10.0, 500.0, Unit::METRES),
         ],
     ),
+    ("Streaming3D", &[slider("distance", 0.0, 2_000.0, Unit::METRES)]),
     (
         "Landscape3D",
         &[
