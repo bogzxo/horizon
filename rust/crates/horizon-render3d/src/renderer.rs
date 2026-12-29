@@ -370,6 +370,11 @@ impl Render3D {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.is_making())
     }
 
+    /// The numbers of those in [`RenderWorld3D::soon`] that have all the geometry they need, as of the last [`prepare`](Self::prepare).
+    pub fn ready(&self) -> &[u64] {
+        self.scene.as_ref().map_or(&[], |(_, passes)| passes.stream.ready())
+    }
+
     /// Whether a texture that came in is still getting sharp, a plant is on its way, or light of the probes still comes in, so that the next
     /// picture is another one.
     pub fn is_easing(&self) -> bool {

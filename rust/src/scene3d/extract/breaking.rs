@@ -2,6 +2,8 @@
 //! from the start, so that its mesh is loaded, and shown from the frame on in which the thing itself no longer is. And the dust
 //! that flies up.
 
+use std::cmp::Ordering;
+
 use glam::Vec2;
 
 use super::*;
@@ -10,6 +12,7 @@ use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{Breakable3D, Pieces3D, Puff};
 use crate::nature::{RisesFrom, WeatherNow, Waters};
 use crate::physics3d::{ALL_LAYERS, Physics3D};
+use crate::render3d::Soon;
 use crate::render3d::particles::{Emitter, Floor, Lands, Look, NO_GROUND, Shape as From};
 
 /// The pieces of something, and what they take from it.
@@ -43,7 +46,19 @@ pub(super) struct Crack {
     dry: f32,
     /// When it was looked at last.
     at: f64,
+    /// The mesh whose pieces are shown.
+    shown: Option<MeshHandle>,
+    /// Since when they wait for their geometry, and for how many frames.
+    waits: Option<(f64, u32)>,
+    /// The ball around all of it, and by how much its mesh is scaled. `None` while nobody may see it.
+    ball: Option<(Vec3, f32, f32)>,
 }
+
+/// Seconds that something which has broken stays whole at most because the geometry of its pieces isn't there. By then holes are better
+/// than something that doesn't break.
+const WAITS: f64 = 0.1;
+/// The same in frames, for an editor in which time stands still.
+const FRAMES: u32 = 30;
 
 impl Crack {
     /// Seconds until a cloudburst has made it as wet as all around it, and until damp air alone has.
@@ -53,6 +68,25 @@ impl Crack {
     /// In steps, so that its material isn't another one in each frame.
     pub fn dry(&self) -> f32 {
         (self.dry * 63.0).ceil() / 63.0
+    }
+
+    /// Whether the pieces are shown now, which stays so. `mesh` is theirs, or `None` if they can't be shown or aren't to be.
+    fn comes(&mut self, mesh: Option<MeshHandle>, is_ready: impl FnOnce(MeshHandle) -> bool, time: f64) -> bool {
+        let Some(mesh) = mesh else {
+            (self.shown, self.waits) = (None, None);
+            return false;
+        };
+        if self.shown != Some(mesh) {
+            let (since, frames) = self.waits.unwrap_or((time, 0));
+            // Time that goes back was undone.
+            let is_over = !(0.0..WAITS).contains(&(time - since)) || frames >= FRAMES;
+            if !is_ready(mesh) && !is_over {
+                self.waits = Some((since, frames + 1));
+                return false;
+            }
+            (self.shown, self.waits) = (Some(mesh), None);
+        }
+        true
     }
 
     /// Goes on to this time. `true` if it looks another way since.
@@ -88,8 +122,28 @@ impl Extractor3D {
             Shape::Pieces(Box::new(InPieces { of: of.clone(), model: model.cloned(), interior: breaks.interior.clone() }))
         });
         let mesh = self.slots[at].as_ref().and_then(|slot| slot.mesh);
-        // Without a mesh the thing stands there whole for a moment longer, which is better than a hole.
-        let there = breaks.is_broken() && mesh.is_some_and(|mesh| self.meshes.get(mesh).1.is_some());
+        // Without a mesh the thing stands there whole for a moment longer, which is better than a hole. So it does without the
+        // geometry, of which only a few pages are always there.
+        let ready = mesh.and_then(|mesh| Some((mesh, self.meshes.get(mesh).1?)));
+        let bounds = ready.map(|(_, ready)| {
+            let (low, high) = (Vec3::from(ready.mesh.header().bounds_min), Vec3::from(ready.mesh.header().bounds_max));
+            ((low + high) * 0.5, (high - low).length() * 0.5)
+        });
+        let can = shown && model.is_none_or(|mesh| mesh.visible);
+        let mesh = ready.map(|(mesh, _)| mesh).filter(|_| breaks.is_broken());
+        let mut there = false;
+        if let Some(slot) = &mut self.slots[at] {
+            there = slot.crack.comes(mesh, |mesh| !can || self.link.are_ready([number(mesh, at)]), self.time);
+            slot.crack.ball = bounds.filter(|_| can).map(|(middle, radius)| {
+                let whole = Affine3 { matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale), ..matrix };
+                let scale = largest_scale(&whole);
+                (whole.transform_point3(middle), radius * scale, scale)
+            });
+            if slot.crack.waits.is_some() {
+                self.visits.next_time(id);
+            }
+        }
+        self.ahead.add(at);
         let rain = self.sky_of_frame(walk.world).map_or(0.0, |now| now.rain);
         if let Some(slot) = &mut self.slots[at] {
             if slot.crack.go_on(there, rain, self.time) {
@@ -100,8 +154,63 @@ impl Extractor3D {
                 self.visits.next_time(id);
             }
         }
-        self.instance(walk, entity, at, matrix, shown && there && model.is_none_or(|mesh| mesh.visible));
+        self.instance(walk, entity, at, matrix, can && there);
         there
+    }
+
+    /// Lists what is whole and may break soon, so that the geometry of its pieces is read before.
+    pub(super) fn look_for_breakables(&mut self, world: &World, views: &[ViewRequest3D], own: Option<Camera>) {
+        let is_chosen = world.resources.get::<Pieces3D>().is_some_and(Pieces3D::is_looked_at);
+        let Ahead { places, soon, near } = &mut self.ahead;
+        places.sort_unstable();
+        places.dedup();
+        near.clear();
+        soon.clear();
+        places.retain(|at| {
+            let slot = self.slots.get(*at as usize).and_then(Option::as_ref).filter(|slot| matches!(slot.shape, Shape::Pieces(_)));
+            let Some(slot) = slot else { return false };
+            let (Some(mesh), Some((middle, radius, scale)), None) = (slot.mesh, slot.crack.ball, slot.crack.shown) else { return true };
+            let eyes = views.iter().filter_map(|view| view.camera.or(own));
+            let gap = eyes.map(|eye| eye.position.distance(middle) - radius).fold(f32::INFINITY, f32::min);
+            let now = slot.crack.waits.is_some();
+            if now || is_chosen || gap < NEAR {
+                near.push((gap, Soon { id: number(mesh, *at as usize), mesh, middle, radius, scale, now }));
+            }
+            true
+        });
+        // What waits goes first, and then what is nearest.
+        let order = |a: &(f32, Soon), b: &(f32, Soon)| b.1.now.cmp(&a.1.now).then(a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
+        near.sort_by(order);
+        soon.extend(near.iter().take(SOON).map(|(_, soon)| *soon));
+    }
+}
+
+/// Metres from the camera within which something may break in the next second or two, also behind it.
+const NEAR: f32 = 40.0;
+/// So many things at most have their geometry read ahead.
+const SOON: usize = 256;
+
+/// A number for the pieces in a place that is another one as soon as they are others.
+fn number(mesh: MeshHandle, at: usize) -> u64 {
+    u64::from(mesh.0) << 32 | at as u64
+}
+
+/// What is whole and may break.
+#[derive(Default)]
+pub(super) struct Ahead {
+    /// The slots of all pieces, some of which may be gone.
+    places: Vec<u32>,
+    /// Those near the camera in this frame.
+    pub soon: Vec<Soon>,
+    near: Vec<(f32, Soon)>,
+}
+
+impl Ahead {
+    fn add(&mut self, at: usize) {
+        // One that moves comes in every frame. Doubles go when the list is looked at.
+        if self.places.last() != Some(&(at as u32)) {
+            self.places.push(at as u32);
+        }
     }
 }
 

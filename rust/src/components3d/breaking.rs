@@ -335,6 +335,11 @@ impl Pieces3D {
         self.things.is_empty()
     }
 
+    /// Whether somebody looks at the pieces of a single thing without a game.
+    pub(crate) fn is_looked_at(&self) -> bool {
+        self.only.is_some()
+    }
+
     /// How many things aren't cut yet, as far as somebody has [looked](Self::wanted). Equal ones count once.
     pub(crate) fn uncut(&self) -> usize {
         self.made.iter().filter(|made| made.cooked.is_none()).count()

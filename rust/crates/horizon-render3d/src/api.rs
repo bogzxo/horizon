@@ -156,6 +156,8 @@ pub struct RenderWorld3D {
     pub wind: Wind,
     /// Rain, snow and what they leave behind. `None` for a world without weather, which then costs nothing.
     pub weather: Option<Weather3D>,
+    /// What may come into view from one frame to the next, those first that matter most.
+    pub soon: Vec<Soon>,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
     /// New or changed since the last epoch, a large one in parts over some of them. The number is the handle of section 6.3, so it names the array and
@@ -197,6 +199,7 @@ impl RenderWorld3D {
         self.ripples.clear();
         self.ground.clear();
         self.seconds = 0.0;
+        self.soon.clear();
         self.meshes.clear();
         self.textures.clear();
         self.sharper.clear();
@@ -208,6 +211,22 @@ impl RenderWorld3D {
         self.wind = Wind::default();
         self.weather = None;
     }
+}
+
+/// Something that isn't in view yet and may be from one frame to the next, all of it and close by, as the pieces of something that breaks.
+/// The pages it needs then are read ahead, and [`Render3D::ready`](crate::Render3D::ready) says when they are there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Soon {
+    /// Chosen by the caller.
+    pub id: u64,
+    pub mesh: MeshHandle,
+    /// The ball around it in the world.
+    pub middle: Vec3,
+    pub radius: f32,
+    /// As in [`GpuInstance::max_scale`](horizon_nanite::gpu::GpuInstance::max_scale).
+    pub scale: f32,
+    /// It waits for its pages, so they come before all others.
+    pub now: bool,
 }
 
 /// A material map ready to upload. `mips` holds every level of one layer, largest first, tightly packed.

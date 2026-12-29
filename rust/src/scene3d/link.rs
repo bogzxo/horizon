@@ -23,7 +23,7 @@ use crate::render3d::water::Water;
 use crate::render3d::wind::Wind;
 use crate::render3d::{
     Caps3D, DebugView, GpuLayers, LightShares, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D,
-    Settings3D, Stats3D, TEXTURE_ARRAYS, View3D, Weather3D,
+    Settings3D, Soon, Stats3D, TEXTURE_ARRAYS, View3D, Weather3D,
 };
 
 use super::held::{Held, Listed};
@@ -61,6 +61,8 @@ pub(super) struct Link {
     /// Whether the renderer wants to log what the extraction holds, and the answer.
     asks_held: AtomicBool,
     held: Mutex<Held>,
+    /// Who of [`RenderWorld3D::soon`] can be drawn without holes. `None` until a renderer has said so.
+    ready: Mutex<Option<Vec<u64>>>,
 }
 
 /// Textures of the scene before that are still on the card.
@@ -80,6 +82,19 @@ impl Link {
 
     pub fn take_heritage(&self) -> Option<Heritage> {
         self.heritage.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// Whether the renderer has the geometry of these. Without a renderer nobody waits for one.
+    pub fn are_ready(&self, ids: impl IntoIterator<Item = u64>) -> bool {
+        let ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        ready.as_ref().is_none_or(|ready| ids.into_iter().all(|id| ready.contains(&id)))
+    }
+
+    pub fn is_ready(&self, ids: &[u64]) {
+        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        let ready = ready.get_or_insert_default();
+        ready.clear();
+        ready.extend_from_slice(ids);
     }
 
     /// Calls `held` only if somebody asked since the last time.
@@ -373,6 +388,8 @@ pub struct SceneRenderer3D {
     patience: Option<(Stopwatch, Patience)>,
     /// What a view that stands still is drawn for, and since when the last frame is there.
     outstanding: Outstanding,
+    /// What the last picture was to have ready.
+    soon: Vec<Soon>,
     drawn: Stopwatch,
 }
 
@@ -817,6 +834,7 @@ impl SceneRenderer3D {
             dawn: None,
             patience: None,
             outstanding: Outstanding::default(),
+            soon: vec![],
             drawn: Stopwatch::start(),
         }
     }
@@ -909,6 +927,8 @@ impl SceneRenderer3D {
             || frame.epoch > frame.link.drawn() + 1
             || !frame.views.iter().all(still)
             || self.shine.changes(frame)
+            // Nothing looks another way, but there is something to read.
+            || self.soon != frame.soon
             // What sways is somewhere else at every moment.
             || self.wind.replace(frame.wind).is_some_and(|before| before != frame.wind && (before.blows() || frame.wind.blows()));
         let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug, [view.freeze_culling, view.count_culling]);
@@ -953,6 +973,8 @@ impl SceneRenderer3D {
         if !rests {
             self.layers.clear();
             self.render.prepare(frame);
+            frame.link.is_ready(self.render.ready());
+            self.soon.clone_from(&frame.soon);
             self.render.keep_light(frame.light.clone());
             self.pass_on_picks(&frame.link);
             self.render.encode(encoder, frame, &mut self.layers);

@@ -32,6 +32,7 @@ use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, storage_buffer};
 use crate::{PageJobs, RenderWorld3D};
 
+mod ahead;
 mod ranges;
 mod motion;
 mod parents;
@@ -117,6 +118,8 @@ struct Mesh {
     /// would else fall back to its coarsest level in the middle of the picture, and so would its shadows.
     whole: Range<u32>,
     since: u32,
+    /// Of [`ahead::errors`], for something that breaks. Empty for all others.
+    errors: Vec<f32>,
 }
 
 impl Mesh {
@@ -217,6 +220,7 @@ pub struct Stream {
     table: Table,
     arrivals: Vec<Arrival>,
     requests: Vec<[u32; 2]>,
+    ahead_of_view: ahead::Ahead,
     /// What [`want`](Self::want) was given since.
     wanted: Vec<[u32; 2]>,
     counters: Vec<[u32; COUNTER_WORDS as usize]>,
@@ -256,6 +260,7 @@ impl Stream {
             table: Table::default(),
             arrivals: vec![],
             requests: vec![],
+            ahead_of_view: ahead::Ahead::default(),
             wanted: vec![],
             counters: vec![],
             stats: StreamStats::default(),
@@ -302,6 +307,7 @@ impl Stream {
             self.let_go(gpu, scene, LEAVING);
         }
         self.receive();
+        self.look_ahead(scene, world);
         self.read_reports(gpu);
         self.make_room(gpu, scene, (!covered).then_some(jobs));
         self.give_room_back(gpu, scene);
@@ -600,7 +606,9 @@ impl Stream {
         let replaces = self.entries.get(&handle).is_some_and(|entry| entry.shown.is_some());
         let whole = if replaces && pages.len() <= WHOLE as usize { pages.clone() } else { 0..0 };
         let since = self.frame;
-        self.meshes[id] = Some(Mesh { handle, asset: asset.clone(), headers, nodes, parents, pages, coarsest, levels, whole, since });
+        let errors = if kept > 0 { ahead::errors(&**asset) } else { vec![] };
+        self.meshes[id] =
+            Some(Mesh { handle, asset: asset.clone(), headers, nodes, parents, pages, coarsest, levels, whole, since, errors });
         // Counts from now on, though the mesh isn't drawn yet: the frame that first draws it is told the
         // number of levels before its pages arrive.
         self.levels = self.levels.max(levels);
