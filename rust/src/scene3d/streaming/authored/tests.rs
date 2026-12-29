@@ -151,3 +151,127 @@ fn editor_replaces_the_entire_visible_set() {
     show_proxies(&mut world, &cooked, &[]);
     assert_eq!(world.resources.get::<Display>().unwrap().bytes, 0);
 }
+
+/// Run the same native registry against an ordinary project. No GPU or
+/// renderer is required. This checks cell ownership and the physics surface.
+/// The player's frame log is the separate timing and memory measurement.
+#[test]
+#[ignore = "requires HORIZON_CELL_SCENE pointing to a large scene document"]
+fn travel_through_an_authored_level() {
+    use crate::physics3d::{Filter, Physics3D};
+    let path = std::env::var_os("HORIZON_CELL_SCENE").unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let file = Arc::new(SceneSpec::parse(&text).unwrap());
+    let mut world = World::new();
+    let registry = Registry::standard();
+    let uses = ScriptUses::default();
+    let cut = plan(&file, &uses);
+    let land = file
+        .entities
+        .iter()
+        .flat_map(|e| &e.components)
+        .find(|c| c.type_name == "Terrain3D")
+        .unwrap();
+    let path = AssetPath::new(field(land, "heights").unwrap().as_str().unwrap());
+    let grid = Heights::new(number(land, "cell", 0.5));
+    let start = Instant::now();
+    let report = apply(&mut world, &file, &registry, None, &uses);
+    assert!(report.is_clean(), "{report:?}");
+    let elapsed = start.elapsed();
+    world
+        .resources
+        .get_or_default::<TerrainHeights3D>()
+        .sculpt(&path, &grid, None);
+    let eye = world
+        .iter()
+        .find_map(|(id, e)| {
+            e.components::<crate::components3d::Camera3D>()
+                .next()
+                .map(|_| id)
+        })
+        .unwrap();
+    eprintln!(
+        "{} entities, {} cells, {} initial roots, {} near cells, apply {elapsed:?}",
+        file.entity_count(),
+        cut.cells.len(),
+        world.roots().len(),
+        stats(&world).loaded
+    );
+    world.fixed_update(1. / 60.);
+    if !cut.streamed {
+        assert_eq!(file.entity_count(), report.spawned);
+        return;
+    }
+    assert!(report.spawned < file.entity_count());
+    let tick = |world: &mut World, x: f32, z: f32| {
+        world.set_world_matrix(eye, Affine3::from_translation(Vec3::new(x, 8., z)));
+        update(world, &registry, None);
+        world.fixed_update(1. / 60.);
+        let physics = world.resources.get::<Physics3D>().unwrap();
+        for step in [Vec2::ZERO, Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
+            let p = Vec2::new(x, z) + step * 63.99;
+            if p.cmpgt(cut.bounds.min).all() && p.cmplt(cut.bounds.max).all() {
+                let hit = physics.raycast(
+                    Vec3::new(p.x, 100., p.y),
+                    Vec3::NEG_Y,
+                    200.,
+                    Filter::default(),
+                );
+                assert!(hit.is_some(), "absent collider at {p}");
+            }
+        }
+        let status = stats(world);
+        assert_eq!(status.failed, 0);
+        status
+    };
+    let settle = |world: &mut World, x: f32| {
+        let start = Instant::now();
+        let ticket = load_around(world, Vec3::new(x, 8., 12.));
+        loop {
+            let status = tick(world, x, 12.);
+            if ready(world, ticket) == Some(true) && status.waiting == 0 {
+                return status;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "waiting at {x} {status:?}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let mut peak = settle(&mut world, 0.).loaded;
+    let limit = (cut.bounds.max.x - 1.).min(2000.);
+    for (mode, distance, speed) in [
+        ("walk", 300_f32, 6_f32),
+        ("drive", 2000., 50.),
+        ("flight", 4000., 250.),
+    ] {
+        let half = (distance / 2.).min(limit);
+        settle(&mut world, -half);
+        let steps = (2. * half / speed * 60.).ceil() as usize;
+        for i in 1..=steps {
+            let x = half * (2. * i as f32 / steps as f32 - 1.);
+            peak = peak.max(tick(&mut world, x, 12.).loaded);
+        }
+        eprintln!("{mode} {} m over {steps} steps, peak {peak}", 2. * half);
+    }
+    let target = Vec3::new(-limit, 5., 12.);
+    let ticket = load_around(&mut world, target);
+    let start = Instant::now();
+    while ready(&world, ticket).is_none() {
+        tick(&mut world, limit, 12.);
+        assert!(start.elapsed() < Duration::from_secs(45));
+    }
+    assert_eq!(ready(&world, ticket), Some(true));
+    tick(&mut world, target.x, target.z);
+    settle(&mut world, 0.);
+    for _ in 0..100 {
+        tick(&mut world, 2., 12.);
+        tick(&mut world, -2., 12.);
+    }
+    eprintln!(
+        "after crossing {:#?}, {} roots",
+        stats(&world),
+        world.roots().len()
+    );
+}

@@ -290,6 +290,17 @@ pub fn apply(
     report
 }
 
+pub(crate) fn waiting_for_ground(world: &World) -> bool {
+    let Some(paths) = world.resources.get::<Folders>() else {
+        return false;
+    };
+    let heights = world.resources.get::<TerrainHeights3D>();
+    paths
+        .0
+        .iter()
+        .any(|path| heights.is_none_or(|files| files.get(path).is_none()))
+}
+
 pub(crate) fn provide(world: &mut World, library: &crate::scene3d::Meshes3D) {
     if let Some(live) = world.resources.get_mut::<Runtime>()
         && live.loader.is_none()

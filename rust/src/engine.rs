@@ -2596,6 +2596,18 @@ impl GameEngine {
                     crate::scene3d::streaming::authored::provide(&mut layer.world, meshes);
                 }
             }
+            // Terrain height files arrive asynchronously. Keep drawing and
+            // pumping the file queue, but never advance a body over a hole.
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            let steps = if steps > 0 && self.resources.get::<crate::scene3d::Meshes3D>().is_some()
+                && self.scenes.layers.iter().any(|layer| layer.below.updates()
+                    && crate::scene3d::streaming::authored::waiting_for_ground(&layer.world))
+            {
+                self.last_steps = 0;
+                0
+            } else {
+                steps
+            };
             'steps: for turn in 0..steps {
                 if let Some(until) = until
                     && turn > 0
