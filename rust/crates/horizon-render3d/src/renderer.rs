@@ -73,6 +73,7 @@ struct ViewState {
     /// Frames since it was made.
     age: u32,
     budget: Budget,
+    turn_at: Option<f64>,
     /// What the last frame was drawn with, for culling to stay with.
     last: Box<GpuView>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -481,7 +482,7 @@ impl Render3D {
                 let first = self.firsts.iter().position(|(number, _)| *number == view_index);
                 let budget = first.map(|at| self.firsts.swap_remove(at).1).unwrap_or_default();
                 let mut made = ViewState {
-                    resources, jitter: Vec2::ZERO, age: 0, budget, last: Box::new(GpuView::zeroed()),
+                    resources, jitter: Vec2::ZERO, age: 0, budget, turn_at: None, last: Box::new(GpuView::zeroed()),
                     #[cfg(not(target_arch = "wasm32"))]
                     surfaces: None,
                 };
@@ -537,6 +538,7 @@ impl Render3D {
             let pixels = view.settings.vegetation.map_or_else(|| crate::trial::CUBE_PX.get(), |tier| tier.brick_px);
             let bounded = view.settings.vegetation.is_some() && crate::trial::FOREST_PRESSURE.on();
             let manual = ForestPressure::manual();
+            let forest_code = self.forest.view_code(manual, view, world.seconds, &mut state.turn_at);
             let near = if !bounded { self.pressure.coarser() } else if manual > 0.0 { 1.0 } else { self.forest.near() };
             let brick_limit = if bounded { pixels * near } else { self.pressure.brick_limit(pixels) };
             uniform.glow[1] = view::cubes_count(view.settings.threshold_px, brick_limit, crate::trial::CUBE_LEAST.get());
@@ -549,7 +551,7 @@ impl Render3D {
             {
                 eprintln!("Brick time {} scene {:.7} wind {:.7} jitter {:?} error {} limit {} pressure {} budget {} forest_cut {}",
                     inputs.frame, world.seconds, world.wind.time, jitter, view.settings.threshold_px,
-                    brick_limit, near, state.budget.coarser, if bounded { self.forest.code(manual) - 1 } else { 0 });
+                    brick_limit, near, state.budget.coarser, if bounded { forest_code - 1 } else { 0 });
             }
             if retry && !crate::trial::GROVE_FIRST.on() && uniform.flags & VIEW_PLANT_HISTORY != 0 && may_retry_bricks(view) {
                 uniform.flags |= VIEW_BRICK_RETRY;
@@ -569,7 +571,7 @@ impl Render3D {
                 uniform.weather.reserved[0] = ratio(crate::trial::TREE_PX.get());
                 uniform.weather.reserved[1] = ratio(crate::trial::GROVE_PX.get());
                 if bounded {
-                    let code = self.forest.code(manual);
+                    let code = forest_code;
                     uniform.flags |= code << VIEW_FOREST_SHIFT;
                     self.stats.forest_cut = code - 1;
                     uniform.weather.reserved[3] = preset_leaf_scale(focal, brick_limit, uniform.glow[1]);

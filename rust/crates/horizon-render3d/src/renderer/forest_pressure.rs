@@ -48,6 +48,23 @@ impl ForestPressure {
         self.step + 1
     }
 
+    // A rapid turn brings the first and second batch together before
+    // readback can react. Reserve a far step for this view only, even
+    // with a pinned base. Never relax a stronger pressure response.
+    pub(super) fn view_code(&self, manual: f32, view: &super::View3D, seconds: f64, turn_at: &mut Option<f64>) -> u32 {
+        let code = self.code(manual);
+        let turn = view.camera.rotation.dot(view.previous.rotation).abs();
+        // A streaming retry draws the same tick with previous == current.
+        // It still needs the first draw's reserve while finer pages arrive.
+        if view.cut || *turn_at != Some(seconds) { *turn_at = None; }
+        if !view.cut && turn < 2.5_f32.to_radians().cos() { *turn_at = Some(seconds); }
+        if code <= Self::MIDDLE && turn_at.is_some() {
+            code + 1
+        } else {
+            code
+        }
+    }
+
     pub(super) fn near(&self) -> f32 {
         match self.step {
             0..=6 => 1.0,
@@ -175,6 +192,30 @@ impl ForestPressure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_turn_reserves_one_far_step_for_just_that_view() {
+        let mut view = super::super::View3D { cut: false, ..Default::default() };
+        view.previous = view.camera;
+        let forest = ForestPressure::preset(4);
+        let mut turn_at = None;
+        view.camera.rotation *= glam::Quat::from_rotation_y(4_f32.to_radians());
+        assert_eq!(forest.view_code(0.0, &view, 1.0, &mut turn_at), 5);
+        view.camera.rotation *= glam::Quat::from_rotation_y(3.5_f32.to_radians());
+        assert_eq!(forest.view_code(0.0, &view, 1.0, &mut turn_at), 6);
+        assert_eq!(forest.view_code(2.0, &view, 1.0, &mut turn_at), 6);
+        assert_eq!(forest.view_code(2.5, &view, 1.0, &mut turn_at), 7);
+        assert_eq!(ForestPressure::preset(8).view_code(0.0, &view, 1.0, &mut turn_at), 9);
+        view.previous = view.camera;
+        assert_eq!(forest.view_code(0.0, &view, 1.0, &mut turn_at), 6);
+        assert_eq!(forest.view_code(0.0, &view, 1.01, &mut turn_at), 5);
+        turn_at = Some(1.0);
+        view.cut = true;
+        assert_eq!(forest.view_code(0.0, &view, 1.0, &mut turn_at), 5);
+        view.cut = false;
+        view.previous = view.camera;
+        assert_eq!(forest.view_code(0.0, &view, 1.0, &mut turn_at), 5);
+    }
 
     #[test]
     fn forest_pressure_reserves_space_before_a_moving_list_overflows() {

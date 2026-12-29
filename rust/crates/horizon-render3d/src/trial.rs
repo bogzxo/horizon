@@ -174,6 +174,10 @@ pub static LEAF_BOUNDS: Switch = Switch::new(
     "leaf_bounds", "Use the projected bound for this gust to route small masked trees to the software alpha test, in pixels.",
     [0.0, 48.0, 1.0], 0.0, "TRIAL_LEAF_BOUNDS",
 );
+pub static LEAF_REST: Switch = Switch::new(
+    "leaf_rest", "Skip alternate draws of small distant masked leaves after two losses. Requires grove history.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_LEAF_REST",
+);
 pub static LEAF_REPLAY: Switch = Switch::new(
     "leaf_replay", "With pass timing enabled, replay the first hardware lists at half and full viewport size.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -1498,10 +1502,10 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 222] = [
+pub static ALL: [&Switch; 223] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REST, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
@@ -1580,6 +1584,9 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     let day = crate::Settings3D::STREAMED_DAY;
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
+        "day_draw" => 2.0,
+        "grove_compact" => 4.0,
+        "grove_half" => 1.0,
         "aerosol" => day.aerosol,
         "cloud_edge" => day.cloud_edge,
         "plant_sky" => day.plant_sky,
@@ -1899,10 +1906,26 @@ mod tests {
     }
 
     #[test]
+    fn streamed_groves_use_compact_lists_and_allow_full_shelter() {
+        for dx12 in [false, true] {
+            let index = |s: &Switch| ALL.iter().position(|other| other.name == s.name).unwrap();
+            let pair = |trial, stream| {
+                let v = with_defaults(trial, dx12, stream, stream).unwrap();
+                (v[index(&GROVE_COMPACT)], v[index(&GROVE_HALF)])
+            };
+            assert_eq!(pair("", false), (0.0, 0.0));
+            assert_eq!(pair("", true), (4.0, 1.0));
+            assert_eq!(pair("grove_half=0", true), (4.0, 0.0));
+            assert_eq!(pair("grove_half=0,grove_compact=0", true), (0.0, 0.0));
+        }
+    }
+
+    #[test]
     fn daylight_draw_changes_only_its_own_switch() {
         for streaming in [false, true] {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
             let index = ALL.iter().position(|s| s.name == DAY_DRAW.name).unwrap();
+            assert_eq!(usual[index], if streaming { 2.0 } else { 0.0 });
             for mode in [0, 1, 2] {
                 let mut changed = with_defaults(&format!("day_draw={mode}"), false, streaming, streaming).unwrap();
                 assert_eq!(changed[index], mode as f32);

@@ -106,6 +106,7 @@ const VIEW_SUN_STRIPS = VIEW_GROVE_CHECK;
 const TRIAL_GROVE_SHELTER = 1u;
 const TRIAL_GROVE_HALF = 0u;
 const TRIAL_LEAF_BOUNDS = 0.0;
+const TRIAL_LEAF_REST = 0u;
 const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
     if (view.flags & (VIEW_ORTHO | VIEW_SUN_STRIPS)) == (VIEW_ORTHO | VIEW_SUN_STRIPS) {
@@ -610,6 +611,25 @@ fn deferred_halves(instance: u32, cluster: u32, skipped: u32) {
     }
 }
 
+// Only small hardware cutouts, never bricks. A skipped cluster must draw
+// next frame even if a retry, a cut or a collision changed its phase.
+fn rest_leaf(instance: u32, cluster: u32, box: WorldBox, screen: ScreenBox) -> bool {
+    let model = instances[instance];
+    let key = brick_key(GpuVisibleCluster(instance, cluster), model);
+    if ((view.frame + key.x) & 1u) == 0u { return false; }
+    if raster_list[key.x] != key.y || raster_list[key.x + VISIBLE_CAP * 4u] != (key.y | 2u) { return false; }
+    if screen.crosses_near || any(screen.lo < vec2<f32>(2.0)) || any(screen.hi > view.viewport.xy - 2.0)
+        || any(screen.hi - screen.lo > vec2<f32>(64.0)) || any(model.world[0] != model.prev_world[0])
+        || any(model.world[1] != model.prev_world[1]) || any(model.world[2] != model.prev_world[2]) { return false; }
+    let closest = max(abs(box.center) - box.extent, vec3<f32>(0.0));
+    if dot(closest, closest) < 225.0 { return false; }
+    let old = cluster_room(instance, headers[cluster], true);
+    let prior = steady(project_box(world_box(model.prev_world, view.prev_camera_pos, old.center, old.extent),
+        view.prev_view_proj), view.jitter.zw);
+    let now = steady(screen, view.jitter.xy);
+    return !prior.crosses_near && all(max(abs(now.lo - prior.lo), abs(now.hi - prior.hi)) <= vec2<f32>(0.5));
+}
+
 fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) -> u32 {
     if BOTH_SIDES && instances[instance].pose != 0u { return DROP; }
     let world = instances[instance].world;
@@ -631,11 +651,18 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         shares = !refine(sphere, sphere, vec2<f32>(error), world, scale, error_scale(instance), falloff(instance)).y;
     }
     var is_tower = false;
+    var grove_parent = false;
     if c.child_page != NONE && refined.y && !shares {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
         // One of its kind asks for the page, and that may be one far away. So each decides for itself whether it is seen until then.
         let urgent = urgency(c, errors_of(c).y, c.lod_sphere, instance);
-        is_tower = (c.layout_bits & CLUSTER_BRICKS) != 0u && view.detail.y != 0.0 && bitcast<f32>(urgent) > TOWERS;
+        // A grouped stand already occupies this part of the scene. Keep
+        // its resident parent at full coverage until the child arrives,
+        // regardless of urgency or whether the parent lost last frame.
+        let model = instances[instance];
+        grove_parent = (model.user & 0xf800u) == 0x2000u && (view.flags & VIEW_ORTHO) == 0u
+            && (model.flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u;
+        is_tower = !grove_parent && (c.layout_bits & CLUSTER_BRICKS) != 0u && view.detail.y != 0.0 && bitcast<f32>(urgent) > TOWERS;
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
             if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgent); }
@@ -689,7 +716,12 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     if (c.layout_bits & CLUSTER_BRICKS) != 0u && view.sw_max_px > 0.0 { bin = BIN_SOFTWARE; }
     let later = params.pass_index == 1u;
     if later && occluded(steady(screen, view.jitter.xy)) { return DROP; }
-    let history = (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
+    if TRIAL_LEAF_REST != 0u && bin == BIN_MASKED && (view.flags & VIEW_ORTHO) == 0u
+        && (view.flags & (VIEW_GROVE_TWO | VIEW_GROVE_FOUR)) != 0u
+        && remembers_leaves(c.layout_bits, instances[instance]) && rest_leaf(instance, cluster, box, screen) {
+        return DROP;
+    }
+    let history = !grove_parent && (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
         && (instances[instance].user & 8192u) != 0u
         && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
         && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u;

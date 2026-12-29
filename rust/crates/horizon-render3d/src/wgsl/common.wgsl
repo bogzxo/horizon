@@ -106,6 +106,15 @@ fn winner_bit(instance: u32, cluster: u32) -> u32 {
 // per brick and a tag for the cluster that used this slot last frame.
 const BRICK_MASKS = VISIBLE_CAP * 3u + VISIBLE_CAP / 8u;
 const BRICK_RECORDS = BRICK_MASKS + VISIBLE_CAP;
+// A masked triangle cluster needs only one winner bit. Keep all of its
+// winners, even when another cluster shares the hash slot. A tag mismatch
+// in culling always forces a draw.
+fn remembers_leaves(bits: u32, model: GpuInstance) -> bool {
+    return (bits & (CLUSTER_MASKED | CLUSTER_BRICKS)) == CLUSTER_MASKED
+        && (model.flags & (INSTANCE_LEAVES | INSTANCE_NO_HOLES | INSTANCE_PART | INSTANCE_WHOLE)) == INSTANCE_LEAVES
+        && (model.user & 0xfffff800u) == 0x1000u && model.pose == 0u;
+}
+
 fn brick_key(item: GpuVisibleCluster, model: GpuInstance) -> vec2<u32> {
     let h = winner_bit(item.instance, item.cluster);
     var tag = (item.instance * 0xc2b2ae35u) + (item.cluster * 0x27d4eb2fu) + model.entity;
