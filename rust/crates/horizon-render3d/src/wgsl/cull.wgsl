@@ -104,7 +104,7 @@ struct ScreenBox { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, crosses_near: boo
 // An orthographic sun and a perspective grove check share one bit.
 const VIEW_SUN_STRIPS = VIEW_GROVE_CHECK;
 const TRIAL_GROVE_SHELTER = 1u;
-const TRIAL_LEAF_FIRST = 0u;
+const TRIAL_LEAF_BOUNDS = 0.0;
 const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
     if (view.flags & (VIEW_ORTHO | VIEW_SUN_STRIPS)) == (VIEW_ORTHO | VIEW_SUN_STRIPS) {
@@ -577,9 +577,17 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);
     if meets_no_pixel(screen) { return DROP; }
-    // Keep the raster path unchanged when testing tighter depth bounds.
+    // Near cutouts normally use a whole season's wind room. For small leaves
+    // allow the projected box for this gust. It encloses every displacement
+    // including the independent branch phases and the lattice rounding.
+    // Keep the full box for the other bins and for unweighted clusters.
+    let tight_leaf = TRIAL_LEAF_BOUNDS > 0.0 && masked &&
+        (flags & (INSTANCE_LEAVES | INSTANCE_NO_HOLES | INSTANCE_PART | INSTANCE_WHOLE)) == INSTANCE_LEAVES &&
+        (instances[instance].user & 0x3000u) == 0x1000u &&
+        (view.flags & VIEW_ORTHO) == 0u && !screen.crosses_near &&
+        all(screen.hi - screen.lo <= vec2<f32>(TRIAL_LEAF_BOUNDS)) && (c.counts >> 24u) != 0u;
     var raster = screen;
-    if (view.flags & VIEW_TIGHT_SWAY) != 0u && (c.layout_bits & (CLUSTER_SWAYS | CLUSTER_BRICKS)) == CLUSTER_SWAYS {
+    if !tight_leaf && (view.flags & VIEW_TIGHT_SWAY) != 0u && (c.layout_bits & (CLUSTER_SWAYS | CLUSTER_BRICKS)) == CLUSTER_SWAYS {
         let full = room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
         raster = project_box(world_box(world, view.camera_pos, full.center, full.extent), view.view_proj);
     }
@@ -601,15 +609,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     // Nothing else can draw the cells of a brick.
     if (c.layout_bits & CLUSTER_BRICKS) != 0u && view.sw_max_px > 0.0 { bin = BIN_SOFTWARE; }
     if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
-    // Only predict the order of near hardware leaves. The second pass
-    // always retests a loser against the current depth pyramid.
-    if TRIAL_LEAF_FIRST != 0u && bin == BIN_MASKED && (view.flags & VIEW_PLANT_HISTORY) != 0u
-        && (flags & (INSTANCE_LEAVES | INSTANCE_PART | INSTANCE_WHOLE)) == INSTANCE_LEAVES
-        && (instances[instance].user & 0x3000u) == 0x1000u {
-        let bit = winner_bit(instance, cluster);
-        let word = raster_list[3u * VISIBLE_CAP + (bit >> 5u)];
-        if (word & (1u << (bit & 31u))) == 0u { return CLUSTER_LATER; }
-    }
+
     if (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
         && (instances[instance].user & 8192u) != 0u
         && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
