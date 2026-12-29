@@ -1017,7 +1017,7 @@ impl Kitchen {
         }
         let source = path.as_str().rsplit('/').next().unwrap_or_default();
         let (id, cooked) = self.geometry(mesh, source, options, &seen_through, live, jobs)?;
-        let record = Record { files, mesh: id, materials, textures, warnings, rig: None, events: vec![] };
+        let record = Record { files, mesh: id, materials, textures, warnings, rig: None, events: vec![], softened: SOFTENED };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
         Ok(self.serve_record(record, cooked, mender))

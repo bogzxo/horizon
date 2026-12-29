@@ -32,7 +32,7 @@ const HARDEST: f32 = 9.0;
 const LEANING: Spring = Spring::new(1.8, 0.5);
 /// How fast the hips go down for each metre a second of the fall, how far at most in lengths of a leg, and how far the trunk bends to
 /// the front for that, in radians a metre.
-const GIVES_WAY: f32 = 0.33;
+const GIVES_WAY: f32 = 0.38;
 const DEEPEST: f32 = 0.2;
 const BOWS: f32 = 1.6;
 const LANDING: Spring = Spring::new(1.5, 0.8);

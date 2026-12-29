@@ -19,7 +19,7 @@ const STILL: [f32; 2] = [1.0e-4, 1.0e-3];
 const INWARD: f32 = 0.5;
 /// How much longer it gets along its way for each reach that it goes, and at most. It gets thinner for that.
 const STRETCHES: [f32; 2] = [0.35, 0.12];
-/// The left one and the right one don't swing alike.
+/// The left one and the right one don't swing alike: by how much of itself one is faster than the other.
 const APART: f32 = 0.07;
 /// How much of what shakes a buttock comes from the thigh below it. So each of them feels its own foot come down.
 const BESIDE: f32 = 0.3;
@@ -53,7 +53,8 @@ struct Usual {
 /// The chest is measured. Running at 10 km/h it goes 78 mm up and down without support, 51 mm in an everyday bra and 40 mm in a sports
 /// bra (Scurr et al. 2011). It swings five times a second with 0.317 kg and a damping of 0.2 (Zhou et al. 2014), three times as fast
 /// below its place as above it (Cai et al. 2018, 73.5 and 658 N/m), and to the sides nearly as far as up and down (Milligan and Scurr
-/// 2015), for which it has to be softer there. Between the two springs that were measured, 3.6 and 5 Hz, is the one here. To the front
+/// 2015), for which it has to be softer there. The one here has the 3.5 Hz of the softer spring,
+/// with which somebody of the usual size goes as far as those who ran. To the front
 /// it goes 0.7 times as far as up. The trunk moves too little that way for it, and braking with each foot adds a millimetre, so nearly
 /// all of it is the arc.
 ///
@@ -62,9 +63,9 @@ struct Usual {
 fn usual(part: SoftPart) -> Usual {
     let of = |hertz, damping, limit, tenses| Usual { hertz, damping, limit, uneven: 1.0, aside: 1.0, arc: 0.0, tenses };
     match part {
-        SoftPart::Chest => Usual { uneven: 3.0, aside: 0.7, arc: 0.6, ..of([9.0, 4.3], 0.22, [0.015, 0.11], false) },
+        SoftPart::Chest => Usual { uneven: 3.0, aside: 0.7, arc: 0.6, ..of([9.0, 3.5], 0.22, [0.015, 0.11], false) },
         SoftPart::Belly => of([8.0, 4.5], 0.25, [0.02, 0.09], false),
-        SoftPart::Buttocks => of([6.5; 2], 0.22, [0.075; 2], true),
+        SoftPart::Buttocks => of([5.5; 2], 0.22, [0.075; 2], true),
         SoftPart::Thigh => of([12.0; 2], 0.25, [0.05; 2], true),
         SoftPart::Calf => of([15.0; 2], 0.3, [0.03; 2], true),
         SoftPart::UpperArm => of([6.5; 2], 0.25, [0.04; 2], true),
@@ -166,7 +167,11 @@ pub(super) fn swing(body: &SoftBody, region: &SoftRegion, own: &SoftMotion3D, as
     // The same spring with something else on it.
     let hertz = of.mass.map_or(hertz, |own| hertz * (mass * tall.powi(3) / sound(own, 0.01, 50.0)).sqrt());
     let turns = Spring::new(hertz, 1.0).turns();
-    let hertz = hertz * (1.0 + FIRMER[0] * tense) * if region.is_left == Some(true) { 1.0 + APART } else { 1.0 };
+    let hertz = hertz * (1.0 + FIRMER[0] * tense) * match region.is_left {
+            Some(true) => 1.0 + APART * 0.5,
+            Some(false) => 1.0 - APART * 0.5,
+            None => 1.0,
+        };
     let damping = of.damping.map_or(usual.damping, |damping| sound(damping, 0.05, 1.0)) * (1.0 + FIRMER[1] * tense);
     Some(Swing {
         spring: Spring::new(hertz, damping + (1.0 - damping).max(0.0) * cover.powi(4)),

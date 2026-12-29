@@ -22,18 +22,22 @@ mod chains;
 mod regions;
 mod spring;
 mod tissue;
+mod trial;
 #[cfg(test)]
 mod mannequin;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tissue_tests;
+#[cfg(test)]
+mod trial_tests;
 
 use body::{Body, Sways};
 use chains::{Chains, Swings};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use regions::{SOFTENED, soften};
 use tissue::Shakes;
+pub use trial::{MotionTrial3D, TrialPart3D};
 
 /// Metres in a tick, and radians, from which on it was put somewhere else.
 const JUMPED: [f32; 2] = [1.5, 1.5];
@@ -172,7 +176,9 @@ pub(super) fn ask(ctx: &mut Context<'_>) {
         all.asked.sort_unstable();
         all.asked.dedup();
         for at in 0..all.asked.len() {
-            settle(world, all.asked[at], dt, (&mut all.made, &mut all.aims));
+            let id = all.asked[at];
+            let (asked, state) = (Asked::of(world, id), character_of(world, id));
+            settle(world, id, asked, state, dt, (&mut all.made, &mut all.aims));
         }
         all.asked.clear();
         *world.resources.get_or_default::<SoftMotions3D>() = all;
@@ -359,10 +365,17 @@ impl Track {
     }
 }
 
-/// One tick of a model, after physics.
-fn settle(world: &mut World, id: EntityId, dt: f32, (made, aims): (&mut Poses, &mut Vec<(u32, f32)>)) {
+/// One tick of a model, after physics. `asked` is what [`Asked::of`] says, and `state` is that of the character it belongs to.
+fn settle(
+    world: &mut World,
+    id: EntityId,
+    asked: Option<(Asked, SoftMotion3D)>,
+    state: Option<CharacterState3D>,
+    dt: f32,
+    (made, aims): (&mut Poses, &mut Vec<(u32, f32)>),
+) {
     let Some(animator) = world.get::<Animator3D>(id) else { return };
-    let Some((asked, own)) = Asked::of(world, id) else {
+    let Some((asked, own)) = asked else {
         // Asking for the animator to change it counts as a change.
         if animator.soft().is_some()
             && let Some(animator) = world.get_mut::<Animator3D>(id)
@@ -382,7 +395,6 @@ fn settle(world: &mut World, id: EntityId, dt: f32, (made, aims): (&mut Poses, &
     if !(matrix.is_finite() && size > 1.0e-4) {
         return;
     }
-    let state = character_of(world, id);
     let Some(animator) = world.get_mut::<Animator3D>(id) else { return };
     let seed = id.index() as u32;
     let mut soft = animator.soft_mut().take().filter(|soft| soft.is_of(&plan, &rig)).unwrap_or_else(|| Box::new(Softness::new(&plan, &rig, seed)));

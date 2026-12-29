@@ -162,6 +162,13 @@ pub(crate) fn soften(mesh: &mut TriMesh, file: &RigFile) {
     if regions.is_empty() {
         return;
     }
+    // Both sides weigh the same, or an open jacket would make one of them swing slower.
+    let volume = |of: &SoftRegion| {
+        let same = || regions.iter().filter(|region| region.part == of.part).map(|region| region.volume);
+        same().sum::<f32>() / same().count() as f32
+    };
+    let volumes: Vec<f32> = regions.iter().map(volume).collect();
+    regions.iter_mut().zip(volumes).for_each(|(region, volume)| region.volume = volume);
     let mut soft = (*rig).clone();
     (soft.bones, soft.soft) = (bones, SoftBody { tall, waist, regions });
     if soft.is_sound() {

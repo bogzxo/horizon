@@ -247,7 +247,7 @@ fn a_run_shakes_a_full_chest_by_centimetres_and_a_walk_by_less() {
     own.soft.waist = 0.0;
     let tall = own.soft.tall;
     for region in own.soft.regions.iter_mut().filter(|region| region.part == SoftPart::Chest) {
-        (region.full, region.volume) = (1.0, 0.367 / 980.0 * (tall / 1.7).powi(3));
+        (region.full, region.volume) = (1.0, 0.248 / 980.0 * (tall / 1.7).powi(3));
     }
     mesh.rig = Some(own.into());
     let goes = |soft: SoftMotion3D, [long, often]: [f32; 2]| {
@@ -282,12 +282,12 @@ fn a_run_shakes_a_full_chest_by_centimetres_and_a_walk_by_less() {
 
 #[test]
 fn a_body_stays_under_its_clothes() {
-    for (amount, most) in [(1.0, 0.006), (2.0, 0.010)] {
-        clothes_come_nearer_by(amount, most);
-    }
+    // They are 12 mm away. Nearer than that and skin comes through.
+    let near = [1.0, 2.0].map(clothes_come_nearer_by);
+    assert!(near[0] < 0.009 && near[1] < 0.0115, "{near:?}");
 }
 
-fn clothes_come_nearer_by(amount: f32, most: f32) {
+fn clothes_come_nearer_by(amount: f32) -> f32 {
     let away = 0.012;
     let mesh = somebody(true, Build::Heavy, Wears::Clothes(away));
     let mut stage = stage(&mesh, "Swing", SoftMotion3D { amount, ..still() });
@@ -331,7 +331,7 @@ fn clothes_come_nearer_by(amount: f32, most: f32) {
         });
     }
     println!("amount {amount}: cloth comes {:.2} mm nearer to the skin at most, of {} mm", -closest * 1e3, away * 1e3);
-    assert!(-closest < most, "{closest}");
+    -closest
 }
 
 #[test]

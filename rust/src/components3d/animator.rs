@@ -602,7 +602,7 @@ impl Animator3D {
     }
 
     /// One tick. `length` gives that of a clip, once the model is there.
-    fn go_on(&mut self, seconds: f32, length: impl Fn(&str) -> Option<f32>) {
+    pub(super) fn go_on(&mut self, seconds: f32, length: impl Fn(&str) -> Option<f32>) {
         let looped = self.top().is_some_and(|layer| layer.looping);
         self.follow();
         let (blended, last) = (self.wanted_blend(), self.layers.len() - 1);
