@@ -106,7 +106,7 @@ pub struct Render3D {
     generations: u64,
     frame: u32,
     pressure: Pressure,
-    forest: forest_pressure::ForestPressure,
+    forest: Box<ForestPressure>,
     forecast: Forecast,
     picks: Picks,
     closing: Closing,
@@ -288,7 +288,7 @@ impl Render3D {
         self.pressure.update(pressure.fold(0.0, f32::max), anticipate);
         let base = world.views.iter().filter_map(|v| v.settings.vegetation.map(|tier| tier.forest_level)).min().unwrap_or(0);
         if !bounded || ForestPressure::manual() > 0.0 || world.views.iter().any(|v| v.cut) || self.forest.base() != base {
-            self.forest = ForestPressure::preset(base);
+            *self.forest = ForestPressure::preset(base);
         } else if let Some((_, count, target)) = forest {
             let moving = world.views.iter().any(|v| v.camera.position.distance_squared(v.previous.position) > 0.04
                 || v.camera.rotation.dot(v.previous.rotation).abs() <= 0.99999);
