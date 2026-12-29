@@ -96,6 +96,37 @@ fn slope_at(w: Water, q: vec2<f32>, wide: f32, ripples: f32) -> Slope {
     return s;
 }
 
+// Carry the wind field downstream in two phases. Its coordinates are
+// world distances, independent of the segment count and the bank width.
+fn carried_surface(w: Water, r: Reach, p: vec3<f32>, wide: f32, flow: vec4<f32>) -> Slope {
+    var lake = w;
+    if w.outlet < waters.count && waters.all[w.outlet].table != NO_WAVES {
+        lake = waters.all[w.outlet];
+    } else {
+        // An isolated stream still has the shared wind spectrum.
+        lake.metres = 16.0;
+        lake.lengths = vec2<f32>(3.7, 1.24);
+        lake.drifts = vec4<f32>(0.0);
+    }
+    let phase = (w.drifts.y + w.drifts.x) * 0.25;
+    let travel = 4.0 * PERIOD * r.speed * r.along;
+    let a = fract(phase) - 0.5;
+    let b = fract(phase + 0.5) - 0.5;
+    let share = smoothstep(0.0, 0.5, abs(a));
+    let start = into_water(lake, p - lake.place).xz;
+    let way = into_water(lake, vec3<f32>(travel.x, 0.0, travel.y)).xz;
+    let one = slope_at(lake, start - way * a, wide, 0.74);
+    let two = slope_at(lake, start - way * b, wide, 0.74);
+    let lean = mix(one.by, two.by, share);
+    let world = out_of_water(lake, vec3<f32>(lean.x, 0.0, lean.y)).xz;
+    let gain = flow.z * inverseSqrt(1.0 - 2.0 * share * (1.0 - share));
+    var s: Slope;
+    s.by = into_world(r, flow.xy) + world * gain;
+    s.spread = mix(one.spread, two.spread, share) * gain * gain + 0.0025 * flow.w;
+    s.bend = mix(one.bend, two.bend, share) * gain;
+    return s;
+}
+
 /// How the surface leans at a place, of a river if `cut` is one of its pieces.
 fn leans_at(w: Water, cut: u32, at: vec3<f32>, wide: f32) -> Slope {
     let q = into_water(w, at - w.place).xz;
@@ -646,7 +677,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             let last = river_cuts[w.first + cut + 1u].gone;
             let t = clamp((reach.gone - first) / max(last - first, 0.001), 0.0, 1.0);
             let mean = mix(wide_section(w, cut), wide_section(w, cut + 1u), t);
-            let amount = smoothstep(0.3, 4.0, footprint) * reach.own * (1.0 - smoothstep(0.22, FALL.x, abs(reach.slope)));
+            let amount = select(smoothstep(0.3, 4.0, footprint) * reach.own, smoothstep(0.04, 0.4, footprint), TRIAL_RIVER_CURRENT != 0u) * (1.0 - smoothstep(0.22, FALL.x, abs(reach.slope)));
             reach.slope = mix(reach.slope, mean.x, amount);
             reach.fast = mix(reach.fast, mean.y, amount);
             reach.speed = reach.fast * (1.0 - reach.bank * reach.bank);
@@ -667,20 +698,19 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         slope = slope_at(w, at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far)), wide, lake_ripples(p));
     } else {
         if open_water() {
-            // Vary the ripple and whitecap coordinates over a few metres
-            // along the channel. Otherwise the same wave tile is visible
-            // many times across a single broad, smooth reach.
-            var detail = reach;
-            if TRIAL_RIVER_CURRENT != 0u {
-                let coord = vec2<f32>(reach.gone * 0.21, reach.aside * 0.34);
-                let across = river_field(coord);
-                let down = river_field(coord.yx * 1.38 + 0.7);
-                let part = reach.own * (1.0 - smoothstep(0.18, FALL.x, abs(reach.slope)));
-                detail.gone += part * down * 0.92;
-                detail.aside += part * across * 0.73;
+            if TRIAL_RIVER_CURRENT != 0u && reach.fall == 0.0 {
+                let flow = current_at(w, reach, wide);
+                slope = carried_surface(w, reach, p, wide, flow);
+                var rapid = reach;
+                let outside = max(0.0, -sign(reach.aside) * reach.bend * reach.bank);
+                let narrow = 1.0 - smoothstep(18.0, 32.0, abs(reach.aside) + reach.rest);
+                let press = max(narrow, smoothstep(0.04, 0.34, outside));
+                rapid.white *= press * (0.14 + 0.86 * flow.w);
+                streaks = white_at(w, rapid, p, wide);
+            } else {
+                slope = stream_at(w, reach, wide);
+                if reach.fall < 1.0 { streaks = white_at(w, reach, p, wide); }
             }
-            slope = stream_at(w, detail, wide);
-            if reach.fall < 1.0 { streaks = white_at(w, detail, p, wide); }
             slope.by += rings_at(w, into_water(w, p - w.place).xz, wide);
         } else {
             slope = leans_at(w, cut, p, wide);
@@ -718,23 +748,11 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     if open_water() {
         // Roll the last resolved ripples into the slope variance. Keep
         // the tilt of a river and the energy of its unresolved waves.
-        let base = reach.along * reach.slope;
+        let base = reach.along * reach.slope * select(1.0, reach.own, TRIAL_RIVER_CURRENT != 0u);
         let wave = slope.by - base;
         let resolved = 1.0 - 0.72 * smoothstep(0.20, 1.5, wide);
         slope.by = base + wave * resolved;
         slope.spread += dot(wave, wave) * (1.0 - resolved * resolved);
-        if RIVERS && cut != NO_CUT && TRIAL_RIVER_CURRENT != 0u && reach.fall == 0.0 {
-            let flow = current_at(w, reach, wide);
-            // Move short waves into their mean square slope before a
-            // cycle spans fewer than three pixels. The instantaneous
-            // square still carries the wave tile into the reflected sky.
-            let smallest = 0.27 * min(w.lengths.x, w.lengths.y);
-            let distant = smoothstep(0.65, 1.55, wide * 3.0 / max(0.015, smallest)) * flow.w;
-            let ripple_slope = (slope.by - base) * flow.z;
-            slope.by = into_world(reach, flow.xy) + ripple_slope * (1.0 - 0.98 * distant);
-            let mean = (0.025 + 0.05 * min(abs(reach.fast), 2.5)) * w.turbulence;
-            slope.spread = mix(slope.spread, mean * mean, distant) * flow.z * flow.z;
-        }
     }
     let is_below = dot(to_eye, faces) < 0.0;
     var n = normalize(out_of_water(w, vec3<f32>(-slope.by.x, 1.0, -slope.by.y)));
