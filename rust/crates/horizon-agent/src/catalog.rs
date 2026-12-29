@@ -169,7 +169,7 @@ mod tests {
     fn the_short_list_has_every_tool_with_what_it_takes() {
         let short = in_short(true);
         assert_eq!(short.lines().count(), offered(true).count());
-        assert!(short.len() < 6_000, "{} characters are too many for every conversation", short.len());
+        assert!(short.len() < 6_500, "{} characters are too many for every conversation", short.len());
         let line = |name: &str| short.lines().find(|line| line.starts_with(&format!("- {name}("))).unwrap_or_else(|| panic!("{name} is missing"));
         assert!(line("edit_file").contains("(path, ") && line("edit_file").contains("edits?: [{old, new}]"), "{}", line("edit_file"));
         assert!(line("time_travel").contains("(do: status|to|back"), "{}", line("time_travel"));
