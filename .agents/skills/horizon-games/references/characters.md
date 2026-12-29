@@ -242,4 +242,4 @@ let clips = {
 - Sync sounds or projectile releases to clips via `await me.animator.animation_event("arm_up")` or `func on_animation_event(name)` instead of hard-coded timers.
 - Layer partial-body animations with `me.animator.play_layer("LeftArm", "Wave", 200ms)`.
 - Aim bones with `look_at("Head", place, 1)` and `ik_to("RightHand", place, weight)` (call again when `place` moves, animate custom gestures by tweening `weight` in `on tick`, and clear with `release_bone("Head")`).
-- All fields: [api-3d-characters.md](api-3d-characters.md).
+- All fields: [api-3d-characters.md](api-3d-characters.md), and [api-3d-hair.md](api-3d-hair.md) for `Hair3D` and `SoftMotion3D`.
