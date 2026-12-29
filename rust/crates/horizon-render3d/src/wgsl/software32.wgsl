@@ -6,6 +6,7 @@
 // epoch of its own. Within one, a triangle left from pass 1 would beat a nearer one with a smaller number.
 @group(2) @binding(0) var<storage, read_write> sw_pixels: array<atomic<u32>>;   // a pixel's depth, then its triangle
 
+const COUNT_BRICK_TESTS = false;
 fn plot(pixel: vec2<u32>, depth: u32, payload: u32) {
     let at = (pixel.y * u32(view.viewport.x) + pixel.x) * 2u;
     let word = (raster.epoch << 30u) | depth;

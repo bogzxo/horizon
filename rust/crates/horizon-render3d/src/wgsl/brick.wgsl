@@ -43,6 +43,7 @@ fn crown_offset(place: u32, cell: u32) -> vec3<f32> {
 // Only the diagnostic plot reads this value. An entry owns up to
 // sixteen bricks, each with 64 positions.
 var<private> cell_id: u32;
+var<private> tested_pixels: u32;
 
 /// 8 invocations a brick, each with 8 of its cells.
 fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
@@ -151,6 +152,7 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         // Far off the screen the numbers would not fit an i32. Asked this way round, what is no number stays out too.
         if !(all(at >= vec2<f32>(-MOST_CELL_PX)) && all(at <= view.viewport.xy + MOST_CELL_PX)) { continue; }
         if partial && reach.x < 0.5 {
+            if COUNT_BRICK_TESTS { tested_pixels++; }
             if leaf_sample(packed, layer * 8u + bit, seed) < 4.0 * reach.x * reach.y
                 && all(at >= vec2<f32>(0.0)) && all(at < view.viewport.xy) {
                 let pixel = vec2<u32>(at);
@@ -163,6 +165,7 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let depth = bitcast<u32>(clip.z / clip.w);
         for (var y = lo.y; y <= hi.y; y++) {
             for (var x = lo.x; x <= hi.x; x++) {
+                if COUNT_BRICK_TESTS { tested_pixels++; }
                 if timber && reach.x > 1.0 {
                     let d = (vec2<f32>(vec2<i32>(x, y)) + 0.5 - at) / reach;
                     if dot(d, d) > 1.24 { continue; }

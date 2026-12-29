@@ -5,7 +5,7 @@ use crate::renderer::Late;
 use crate::resources::storage_buffer;
 use std::sync::atomic::Ordering;
 
-const BYTES: u64 = (4 + 2 * 32768) * 4;
+const BYTES: u64 = (4 + 2 * 32768 + 6) * 4;
 
 pub(crate) fn checking(world: &crate::RenderWorld3D) -> bool {
     let start = crate::trial::GROVE_CHECK.get();
@@ -63,8 +63,14 @@ impl Check {
         pass.set_bind_group(1, &shader.geometry.as_ref().unwrap().1, &[]);
         pass.set_bind_group(2, &self.group, &[]);
         pass.set_bind_group(3, &shader.maps.as_ref().unwrap().1, &[]);
+        let audit = crate::trial::GROVE_AUDIT.on();
+        if !compare && audit {
+            pass.set_bind_group(0, view, &[params.offset(0, Occlusion::First, 0)]);
+            pass.dispatch_workgroups(128, horizon_nanite::gpu::VISIBLE_CAP.div_ceil(128), 1);
+        }
+        let stage = if compare && audit { Occlusion::First } else { Occlusion::Second };
         for phase in 0..if compare { 1 } else { 2 } {
-            pass.set_bind_group(0, view, &[params.offset(0, Occlusion::Second, phase)]);
+            pass.set_bind_group(0, view, &[params.offset(0, stage, phase)]);
             if compare {
                 pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
             } else {
@@ -90,6 +96,15 @@ impl Software {
             if gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_err() { return; }
             let _ = check.read.take(|data| {
                 let words: &[u32] = bytemuck::cast_slice(data);
+                if crate::trial::GROVE_AUDIT.on() {
+                    let samples = &words[words.len() - 6..];
+                    let visible = (samples[2] + samples[5]).max(1) as f64;
+                    for (index, counts) in samples.chunks_exact(3).enumerate() {
+                        eprintln!("Brick pixels {} {:.6} pass {} tested {} plots {} visible {} tests/visible {:.3} plots/visible {:.3}",
+                            check.frame, check.seconds, index + 1, counts[0], counts[1], counts[2],
+                            f64::from(counts[0]) / visible, f64::from(counts[1]) / visible);
+                    }
+                }
                 let hits = words[2] as usize;
                 let points = &words[4..4 + hits.min(32768) * 2];
                 let (classes, exposed) = split(points);

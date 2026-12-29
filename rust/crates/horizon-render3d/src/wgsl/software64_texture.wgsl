@@ -2,6 +2,7 @@
 // atomics on images and not on buffers (plan section 5.5).
 @group(2) @binding(0) var sw_image: texture_storage_2d<r64uint, atomic>;
 
+const COUNT_BRICK_TESTS = false;
 fn plot(pixel: vec2<u32>, depth: u32, payload: u32) {
     let word = (u64((raster.epoch << 25u) | (depth >> 5u)) << 32u) | u64((depth << 27u) | payload);
     textureAtomicMax(sw_image, pixel, word);

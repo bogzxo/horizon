@@ -550,12 +550,30 @@ fn urgency(c: GpuClusterHeader, error: f32, sphere: vec4<f32>, instance: u32) ->
 /// cubes stand in for what is missing, so a plant that is already there doesn't go when the camera comes a little closer.
 const TOWERS = 16.0;
 
+const TRIAL_LEAF_ERROR = 1.0;
+
+// Apply one factor to both sides of a masked triangle cut. Never move
+// the handoff to the finest bricks, whose error also governs the wood.
+fn tree_errors(c: GpuClusterHeader, instance: u32) -> vec2<f32> {
+    let errors = errors_of(c);
+    if TRIAL_LEAF_ERROR == 1.0 || (view.flags & VIEW_ORTHO) != 0u || view.detail.y == 0.0
+        || (c.layout_bits & (CLUSTER_MASKED | CLUSTER_BRICKS)) != CLUSTER_MASKED { return errors; }
+    let model = instances[instance];
+    let ring = (model.user >> 12u) & 3u;
+    if (ring != 1u && ring != 2u) || (model.flags & (INSTANCE_PART | INSTANCE_WHOLE)) != 0u
+        || (model.user & 0xc800u) != 0u { return errors; }
+    let dist = length(translation(model.world) - view.camera_pos);
+    let factor = mix(1.0, TRIAL_LEAF_ERROR, smoothstep(15.0, 30.0, dist));
+    let parent = select(factor, 1.0, (c.layout_bits & CLUSTER_NEAR_FADES) != 0u);
+    return errors / vec2<f32>(parent, factor);
+}
+
 /// Asks for the finer clusters that this one will be too coarse for once the camera has come closer. They are drawn later, so
 /// what is missing now goes first, and half of the list is kept for it.
 fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32) {
     var sphere = sphere_of(instance, c.lod_sphere);
     sphere.w += travel() / max(scale, 1e-6);
-    let error = vec2<f32>(errors_of(c).y * stretch_of(instance));
+    let error = vec2<f32>(tree_errors(c, instance).y * stretch_of(instance));
     if !refine(sphere, sphere, error, world, scale, error_scale(instance), falloff(instance)).y { return; }
     if is_resident(c.child_page) { use_page(c.child_page); return; }
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.child_page) { return; }
@@ -582,7 +600,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
 
     // The cut: my parent group is refined, and the group I came from is not.
     let refined = refine(sphere_of(instance, c.parent_sphere), sphere_of(instance, c.lod_sphere),
-                         errors_of(c) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance));
+                         tree_errors(c, instance) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance));
     if !refined.x { return DROP; }
     if !is_resident(c.page) {
         if !refined.y || c.child_page == NONE { ask_for_itself(c, instance); }

@@ -6,6 +6,7 @@ use horizon_core::log_warning;
 
 pub(super) struct ForestPressure {
     step: u32,
+    base: u32,
     wait: u32,
     trial: Option<(u32, u32, f32)>,
     floor: Option<(u32, f32)>,
@@ -19,7 +20,7 @@ pub(super) struct ForestPressure {
 impl Default for ForestPressure {
     fn default() -> Self {
         // Start cuts and initial loading with room for incoming meshes.
-        Self { step: 10, wait: Pressure::LATE, trial: None, floor: None, plateau: None, prior: 0.0, reserve: 0, moved: true, cautious: false }
+        Self { step: 10, base: 0, wait: Pressure::LATE, trial: None, floor: None, plateau: None, prior: 0.0, reserve: 0, moved: true, cautious: false }
     }
 }
 
@@ -28,6 +29,12 @@ impl ForestPressure {
     // steps increase near error only under actual list pressure.
     const LAST: u32 = 14;
     const MIDDLE: u32 = 6;
+
+    pub(super) fn base(&self) -> u32 { self.base }
+
+    pub(super) fn preset(base: u32) -> Self {
+        Self { step: base, base, ..Self::default() }
+    }
 
     pub(super) fn manual() -> f32 {
         let level = crate::trial::FOREST_CUT.get();
@@ -142,7 +149,7 @@ impl ForestPressure {
             self.plateau = None;
             self.trial = Some((self.step, visible, used));
             self.change(self.step + 1, visible, used);
-        } else if self.reserve == 0 && self.step != 0 && (self.step > Self::MIDDLE || visible < target.saturating_mul(9) / 10) {
+        } else if self.reserve == 0 && self.step > self.base && (self.step > Self::MIDDLE || visible < target.saturating_mul(9) / 10) {
             if let Some((n, share)) = self.floor {
                 if visible as f32 >= n as f32 * 0.85 && used >= share * 0.85 { return; }
             }
@@ -157,7 +164,7 @@ impl ForestPressure {
             } else if spare {
                 self.step.saturating_sub(2)
             } else { self.step - 1 };
-            self.change(next, visible, used);
+            self.change(next.max(self.base), visible, used);
             // Once stationary, the first sample from the new cut is enough
             // to continue. A failed probe still observes the longer delay.
             if !self.moved && !self.cautious { self.wait = Pressure::LATE; }
@@ -210,6 +217,23 @@ mod tests {
         assert_eq!(p.step, 1);
         for _ in 0..100 { p.update(80_000, 348_000, 0.25); }
         assert_eq!(p.step, 0);
+    }
+
+    #[test]
+    fn forest_pressure_returns_to_the_preset_when_stationary() {
+        for base in [2, 4, 5, 6] {
+            let mut p = ForestPressure::preset(base);
+            assert_eq!(p.step, base);
+            p.moving(0.95, 0.9, true);
+            assert_eq!(p.step, 6);
+            for frame in 0..80 {
+                let visible = if p.step > base { 190_000 } else { 290_000 };
+                p.moving(0.56, 0.3, false);
+                p.update(visible, 348_000, 0.56);
+                assert!(p.step >= base);
+                if frame >= 30 { assert_eq!(p.step, base); }
+            }
+        }
     }
 
     #[test]

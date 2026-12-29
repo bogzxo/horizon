@@ -4,9 +4,18 @@
 @group(2) @binding(0) var<storage, read_write> check: array<atomic<u32>>;
 @group(2) @binding(1) var grove_ids: texture_2d<u32>;
 const CHECK_PIXELS = 32768u;
-const CHECK_START = 4u + 2u * CHECK_PIXELS;
+const AUDIT_BASE = 4u + 2u * CHECK_PIXELS;
+const CHECK_START = AUDIT_BASE + 6u;
+const COUNT_BRICK_TESTS = true;
+var<private> written_pixels: u32;
+
+fn pass_counts(slot: u32) -> u32 {
+    let first = counters[C_RASTER_P1] + counters[C_RASTER_P1 + 1u] + counters[C_RASTER_P1 + 2u];
+    return AUDIT_BASE + 3u * u32(slot >= first);
+}
 
 fn plot(pixel: vec2<u32>, depth: u32, payload: u32) {
+    if raster.second_pass == 0u { written_pixels++; return; }
     let at = CHECK_START + 2u * (pixel.y * u32(view.viewport.x) + pixel.x);
     if raster.phase == 0u {
         atomicMax(&check[at], depth);
@@ -18,6 +27,21 @@ fn plot(pixel: vec2<u32>, depth: u32, payload: u32) {
 @compute @workgroup_size(128)
 fn cs_grove_check(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let slot = group.y * 128u + group.x;
+    // Replay only the submitted brick slots with their original masks.
+    // Count the calls to atomicMax, including those that lost depth.
+    if raster.second_pass == 0u {
+        if slot >= min(counters[C_VISIBLE], VISIBLE_CAP) { return; }
+        let draw = visible_clusters[slot];
+        if !has_bricks(draw.cluster) { return; }
+        let base = pass_counts(slot);
+        if (view.flags & VIEW_BRICK_RETRY) != 0u || (base != AUDIT_BASE && (view.flags & VIEW_BRICK_DEPTH) != 0u) {
+            if (listed_cluster(BRICK_MASKS + slot) & (1u << (local >> 2u))) == 0u { return; }
+        }
+        draw_bricks(slot, draw, local);
+        if tested_pixels > 0u { atomicAdd(&check[base], tested_pixels); }
+        if written_pixels > 0u { atomicAdd(&check[base + 1u], written_pixels); }
+        return;
+    }
     if slot >= min(counters[C_GROVE_SKIPPED], CLUSTER_CAP) { return; }
     let at = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * slot;
     let item = GpuVisibleCluster(listed_cluster(at), listed_cluster(at + 1u));
@@ -41,6 +65,13 @@ fn cs_grove_difference(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.y * u32(view.viewport.x) + id.x;
     let at = CHECK_START + 2u * index;
     let drawn = textureLoad(plant_depth, id.xy, 0);
+    if raster.second_pass == 0u {
+        let id_word = textureLoad(grove_ids, id.xy, 0).x;
+        if id_word > 0u && id_word <= min(counters[C_VISIBLE], VISIBLE_CAP)
+            && has_bricks(visible_clusters[id_word - 1u].cluster) {
+            atomicAdd(&check[pass_counts(id_word - 1u) + 2u], 1u);
+        }
+    }
     let lost = bitcast<f32>(atomicLoad(&check[at]));
     if lost > drawn {
         let n = atomicAdd(&check[2], 1u);
