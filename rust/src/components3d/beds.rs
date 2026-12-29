@@ -361,7 +361,7 @@ mod tests {
         world.set_spatial(cellar, at(-10.0));
         world.fixed_update(1.0 / 60.0);
         assert!(is_open(&world, 0.3, -10.2) && !is_open(&world, 0.3, 10.2), "it went along");
-        world.despawn(cellar);
+        world.destroy(cellar);
         world.fixed_update(1.0 / 60.0);
         assert!(!is_open(&world, 0.3, -10.2));
     }
@@ -503,7 +503,8 @@ mod tests {
     fn only_the_blocks_along_a_river_are_touched() {
         let line = Arc::new(Line::of(&Path3D { points: vec![Vec3::ZERO, Vec3::new(900.0, 0.0, 900.0)], ..Default::default() }, Affine3::IDENTITY).unwrap());
         let look = TerrainLook { path: folder(), cell: 0.5, area: Area::new(IVec2::ZERO, IVec2::splat(2048)) };
-        let beds = Beds::of(&[(look, Affine3::IDENTITY)], &[Digger { line, depth: 1.0, rise: 0.0, banks: 2.0 }], &[], &Heights::new(0.5));
-        assert!((58..64 * 3).contains(&beds.blocks.len()), "{} of {} blocks", beds.blocks.len(), 64 * 64);
+        let beds = Beds::of(&[(look, Affine3::IDENTITY)], (&[Digger { line, depth: 1.0, rise: 0.0, banks: 2.0 }], &[], &[]), &Heights::new(0.5));
+        let blocks = beds.layers[1].len();
+        assert!((58..64 * 3).contains(&blocks), "{blocks} of {} blocks", 64 * 64);
     }
 }
