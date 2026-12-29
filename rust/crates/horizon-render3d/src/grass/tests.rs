@@ -1114,6 +1114,34 @@ fn a_blade_shares_its_corners() {
     }
 }
 
+/// At the end of meadow_bend every extra pair of corners has landed
+/// on a retained pair. Check the actual indexed strips, including
+/// the last triangle that holds a stalk's tip.
+#[test]
+fn folded_shoots_leave_the_next_strip_without_overlap() {
+    let mut corners = vec![];
+    let parts = blade_strips(&mut corners, MEADOW_BENDS, SHOOTS);
+    for tier in 0..2 {
+        let (bends, next) = (MEADOW_BENDS[tier], MEADOW_BENDS[tier + 1]);
+        let collapse = |vertex: u16| {
+            let level = u32::from(vertex) / 2;
+            if level == bends + 1 {
+                return 2 * (next + 1);
+            }
+            let knee = next != 0 && 4 * level > bends + 1;
+            2 * u32::from(knee) + u32::from(vertex % 2)
+        };
+        let strip = |i: usize| {
+            corners[parts[i].clone()].chunks_exact(3).take((2 * MEADOW_BENDS[i] + 1) as usize)
+        };
+        let folded = strip(tier).filter_map(|tri| {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(collapse);
+            (a != b && b != c && c != a).then_some([a, b, c])
+        });
+        assert!(folded.eq(strip(tier + 1).map(|tri| [tri[0], tri[1], tri[2]].map(u32::from))));
+    }
+}
+
 /// A quality with fewer blades can have more of them near by. Further away nothing is different, and nowhere is there a step.
 #[test]
 fn more_blades_near_by_are_none_further_away() {

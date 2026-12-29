@@ -381,10 +381,12 @@ fn leaf_curve(leaf: Leaf, t: f32) -> vec2<f32> {
 /// How wide a leaf is along its way. That of clover has a lobe on each side and one ahead.
 fn leaf_width(kind: u32, t: f32) -> f32 {
     if kind == CLOVER {
+        if field.patches.w > 0.0 { return 0.55 + 0.45 * sin(3.1415927 * t); }
         if DETAIL == 0u { return select(select(select(select(0.18, 1.0, t > 0.1), 0.5, t > 0.3), 0.66, t > 0.5), 0.5, t > 0.7); }
         return select(0.6, 0.95, t > 0.1 && t < 0.5);
     }
     if kind == PLANTAIN {
+        if field.patches.w > 0.0 { return 0.62 + 0.38 * sin(3.1415927 * t); }
         if DETAIL == 2u { return 0.9; }
         return 0.12 + 0.88 * sin(3.1415927 * pow(t, 0.8));
     }
@@ -439,10 +441,10 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     let root = length(max(abs(below + field.eye.xyz) - vec3<f32>(0.5, 0.5 * (high - low), 0.5), vec3<f32>(0.0)));
     let count = (blades_of(kept(root)) + BUNDLE - 1u) / BUNDLE;
     if count == 0u { return; }
-    // The two low shoots only occur in the closest draw. The CPU
-    // reserves a full four metres for this strip in either case.
-    let full = select(BENDS.x, 2.6, field.patches.w > 0.0);
-    let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < full);
+    // In a meadow every shoot has finished folding at its root's
+    // distance. The lower bound lets a square change strips only then.
+    let range = select(nearest, root, field.patches.w > 0.0);
+    let detail = select(select(2u, 1u, range < BENDS.y), 0u, range < BENDS.x);
     let place = atomicAdd(&draws[detail * 5u + 1u], count);
     if place + count > field.rooms[detail + 1u] - field.rooms[detail] {
         atomicSub(&draws[detail * 5u + 1u], count);
@@ -852,6 +854,21 @@ fn vs_grass_kept(@builtin(vertex_index) vertex: u32, @builtin(instance_index) in
     return shoot_corner(unpacked(kept_blades[found.x + number]), blade % shoots, vertex % corners);
 }
 
+// Collapse pairs of corners onto the *same* root and knee as the next
+// strip. That leaves zero-area triangles between the surviving ones.
+// Position, width, normal, wind and shade all use the resulting parameter.
+// The two short shoots have already gone by the time the square changes.
+fn meadow_bend(it: Grown, t: f32, distance: f32) -> f32 {
+    let phase = fract(it.turn * 13.7);
+    // A stalk keeps a knot on the spindle even with only one bend.
+    let knee = select(0.5, 0.74, it.kind == SEED_HEAD);
+    if DETAIL == 0u {
+        let fold = smoothstep(2.15 + 0.65 * phase, BENDS.x - 0.55 * (1.0 - phase), distance);
+        return mix(t, select(0.0, knee, t > 0.25), fold);
+    }
+    return knee * (1.0 - smoothstep(12.0 + 3.0 * phase, BENDS.y - 2.0 * (1.0 - phase), distance));
+}
+
 fn corner_of(it: Grown, step: u32) -> Blade {
     // Two corners a bend, and one at the tip. `corners` of mod.rs makes triangles of them.
     let bends = bends_of();
@@ -867,6 +884,10 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     let eye = normalize(it.foot);
     let far = settles_on_ground(distance, abs(dot(eye, it.normal)));
     let soft = max(softened(distance), far);
+    let meadow = field.patches.w > 0.0;
+    if meadow && level > 0u && step < last {
+        t = meadow_bend(it, t, distance);
+    }
     if it.kind < BLADE { return corner_of_leaf(it, t, edge, facing, side, distance, eye, far, soft); }
 
     // A quadratic curve from the root over a knee to the tip.
@@ -876,7 +897,6 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     let along = normalize(knee * 2.0 * (1.0 - 2.0 * t) + tip * 2.0 * t);
     // At arm's length each part of a fan resolves into a narrow leaf.
     // Keep its full projected area once the four shoots blend together.
-    let meadow = field.patches.w > 0.0;
     let near = select(0.0, 1.0 - smoothstep(0.36, 1.76, distance), meadow);
     var wide = it.wide * (1.0 - 0.6 * t * t);
     if it.kind == SEED_HEAD {
@@ -888,7 +908,7 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     let thin = abs(dot(normalize(cross(side, vec3<f32>(0.0, 1.0, 0.0))), eye));
     let across = normalize(side + normalize(cross(vec3<f32>(0.0, 1.0, 0.0), eye) + 1.0e-5) * sign(dot(side, cross(vec3<f32>(0.0, 1.0, 0.0), eye)) + 1.0e-5) * 0.7 * (1.0 - thin));
     // A little of it is in the ground, or the end of one that leans would be seen.
-    let sunk = vec3<f32>(0.0, select(0.0, 0.06 * it.high, level == 0u), 0.0);
+    let sunk = vec3<f32>(0.0, 0.06 * it.high * max(0.0, 1.0 - 6.0 * t), 0.0);
     let twist = near * t * (1.7 * fract(it.turn * 9.13) - 0.85);
     let ribbon = normalize(across + facing * twist);
     let position = it.foot + curve - sunk + ribbon * (edge * wide);
