@@ -46,6 +46,11 @@ use crate::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
 
+/// The largest error of a plant close to the camera, in pixels, while no list is nearly full.
+pub(crate) fn near_limit(overlap: f32) -> f32 {
+    2.0 / (horizon_nanite::gpu::CELL_GROWTH * overlap)
+}
+
 // The first cube level uses max(cubes, 1) on both sides of the cut.
 fn preset_leaf_scale(focal: f32, pixels: f32, cubes: f32) -> f32 {
     focal / (pixels.max(0.5) * cubes.max(1.0))
@@ -989,7 +994,7 @@ impl Pressure {
     /// fill the lists at every error. Cancel the brick multiplier from `errors_of` at the triangle
     /// transition so a larger view error never tightens this cut.
     fn near_scale(&self, focal: f32, overlap: f32, cubes: f32, responsive: bool) -> f32 {
-        let limit = 2.0 / (horizon_nanite::gpu::CELL_GROWTH * overlap);
+        let limit = near_limit(overlap);
         let pixels = if responsive { self.brick_limit(limit) * cubes.max(1.0) } else { limit };
         focal / pixels
     }

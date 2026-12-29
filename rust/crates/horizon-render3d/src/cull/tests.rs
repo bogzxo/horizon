@@ -1263,6 +1263,8 @@ fn overflow_is_reported_and_bounded() {
         // 8 levels of 2 to grow the nodes, and leaves of 31 so that groups straddle the end of the queue.
         let meshes = vec![(shards(256, 1, 2), EVERYTHING), (shards(248, 31, 8), EVERYTHING), (cube(), EVERYTHING)];
         let mut rig = Rig::new(device, meshes, vec![instance(2, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE); 12_000]);
+        // The second mesh has 248 clusters, and so many of it are more than the cluster queue holds.
+        const MANY: u32 = CLUSTER_CAP / 248 + 500;
         // Buffers with room behind their end, and rubbish in everything a frame doesn't clear itself.
         let queue = rig.gpu.queue.clone();
         let rubbish = |buffer: &wgpu::Buffer| queue.write_buffer(buffer, 0, &CANARY.to_le_bytes().repeat(buffer.size() as usize / 4));
@@ -1275,7 +1277,7 @@ fn overflow_is_reported_and_bounded() {
         rig.scene.changed();
         let camera = camera(Vec3::new(0.0, 0.0, 3.0), 0.0, 0.0);
 
-        for (mesh, count, bits, occlusion) in [(0, 6000, 1, false), (1, 5000, 2 | 4, false), (1, 5000, 2 | 4, true)] {
+        for (mesh, count, bits, occlusion) in [(0, 6000, 1, false), (1, MANY, 2 | 4, false), (1, MANY, 2 | 4, true)] {
             for buffer in [&rig.scene.work_queue, &rig.scene.cluster_queue, &rig.scene.visible_clusters, &rig.scene.raster_list] {
                 rubbish(buffer);
             }

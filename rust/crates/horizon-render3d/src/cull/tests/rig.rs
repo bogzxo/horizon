@@ -516,6 +516,8 @@ impl Rig {
             sw_max_px: self.software,
         };
         let mut uniform = view::gpu_view(&view, &inputs);
+        // The renderer adds this one, and plants close by are drawn finer for it.
+        uniform.weather.reserved[2] = uniform.lod_scale * view.settings.threshold_px / crate::renderer::near_limit(uniform.detail[1]);
         if let Some(adjust) = self.adjust {
             adjust(&mut uniform);
         }

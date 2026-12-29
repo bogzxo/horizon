@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh, primitives};
 use horizon_nanite::payload::{PayloadTriangle, PayloadVertex, vertex_layout, write_cluster};
@@ -26,7 +26,22 @@ pub fn reference_cut(
 pub fn detail_of(uniform: &GpuView, instance: &GpuInstance) -> [f32; 2] {
     let leaves = instance.flags & INSTANCE_LEAVES != 0 && uniform.flags & VIEW_COARSER_LEAVES == 0;
     let falloff = if leaves { 0.0 } else { uniform.detail[0] };
-    [uniform.lod_scale / instance_coarser(instance.flags), falloff * instance.max_scale]
+    [scale_of(uniform, instance), falloff * instance.max_scale]
+}
+
+/// `error_scale` of detail.wgsl for a view with no preset of its own for plants, without the scale of the instance.
+fn scale_of(uniform: &GpuView, instance: &GpuInstance) -> f32 {
+    let scale = uniform.lod_scale / instance_coarser(instance.flags);
+    let is_plant = matches!(instance.user >> 12 & 3, 1 | 2) && instance.flags & (INSTANCE_WHOLE | INSTANCE_PART) == 0;
+    if !is_plant || uniform.flags & VIEW_ORTHO != 0 {
+        return scale;
+    }
+    let away = Vec3::from(instance.world.map(|row| row[3])) - Vec3::from(uniform.camera_pos);
+    let depth = Vec4::from(uniform.view_proj.map(|column| column[3])).dot(away.extend(1.0));
+    let distance = away.length();
+    let step = ((distance - 24.0) / 24.0).clamp(0.0, 1.0);
+    let near = if uniform.detail[1] > 0.0 { uniform.weather.reserved[2] * (1.0 - step * step * (3.0 - 2.0 * step)) } else { 0.0 };
+    scale.max(near) * (distance / depth.max(uniform.near)).clamp(1.0, 1.6)
 }
 
 /// Repeatable numbers.
