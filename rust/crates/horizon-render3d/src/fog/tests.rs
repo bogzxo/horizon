@@ -43,6 +43,57 @@ fn places(stage: &Stage, shot: &Shot) -> Vec<Option<Vec3>> {
     shot.depth.iter().enumerate().map(place).collect()
 }
 
+/// Turn from dark foliage toward a sun gap without cutting the temporal history.
+/// A small tinted smoke pocket lies in the same field. When the fog of the
+/// whole scene goes to zero the pocket must still be visible on its own.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
+    Rig::each(module_path!(), "turn_under_a_crown_keeps_the_sun_gap_in_place", |rig| {
+        use crate::trial::PLACED_FOG;
+        let before = PLACED_FOG.get();
+        PLACED_FOG.set(1.0);
+        let mut stage = shaft(&rig);
+        let to = stage.world.views[0].camera;
+        let from = looking(to.position, Vec3::new(4.0, 1.5, 2.0));
+        stage.world.views[0].camera = from;
+        stage.world.views[0].previous = from;
+        stage.world.fog_volumes.push(crate::FogVolume3D {
+            shape: crate::FogShape3D::Sphere,
+            position: Vec3::new(0.0, 1.5, 0.0),
+            color: Vec3::new(0.3, 0.6, 1.0),
+            size: Vec3::splat(2.0),
+            density: 0.09,
+            ..Default::default()
+        });
+        run(&rig, &mut stage, 48);
+        for step in 1..=6 {
+            let view = &mut stage.world.views[0];
+            view.previous = view.camera;
+            view.camera = Camera { rotation: from.rotation.slerp(to.rotation, step as f32 / 6.0), ..to };
+            stage.shoot(&rig);
+        }
+        stage.world.views[0].previous = to;
+        let turned = stage.shoot(&rig);
+        run(&rig, &mut stage, 80);
+        let settled = stage.shoot(&rig);
+        let band = |shot: &Shot, x: usize| {
+            (80..100).flat_map(|y| (x - 4..x + 4).map(move |u| shot.hdr[y * 320 + u])).sum::<Vec3>() / 160.0
+        };
+        let peak = band(&settled, 160).z;
+        let now = band(&turned, 160).z;
+        let shade = band(&turned, 110).z.max(band(&turned, 210).z);
+        stage.world.environment.fog_density = 0.0;
+        run(&rig, &mut stage, 48);
+        let pocket = band(&stage.shoot(&rig), 160);
+        PLACED_FOG.set(before);
+        println!("{} gap {now}, settled {peak}, shade {shade}, local only {pocket:?}", rig.name);
+        assert!(peak > 0.1 && (now - peak).abs() < peak * 0.2);
+        assert!(shade < peak * 0.04);
+        assert!(pocket.z > 0.1 && pocket.z > 2.0 * pocket.x);
+    });
+}
+
 /// Every pixel against the sum over 300 steps along the line of sight, with the camera above the thick fog and inside of it.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

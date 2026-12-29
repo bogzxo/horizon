@@ -100,6 +100,8 @@ impl Ring {
             world.light_ids.clear();
             world.probes.clear();
             world.light_probes.clear();
+            world.fog_volumes.clear();
+            world.fog_shafts = None;
             world.grass.clear();
             world.emitters.clear();
             world.waters.clear();

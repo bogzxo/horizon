@@ -5,6 +5,8 @@
 //!
 //! Without fog in the world nothing is made and nothing runs.
 
+mod places;
+
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuView};
@@ -125,7 +127,8 @@ struct GpuFogView {
     gi: u32,
     tan_before: [f32; 2],
     skips: u32,
-    pad: u32,
+    shafts: f32,
+    places: places::Places,
 }
 
 /// Pipelines, and what stands in for probes where there are none. Made when the first fog is seen.
@@ -195,6 +198,7 @@ struct ViewState {
     length: u32,
     /// Whether it was made with [`FOG_BEHIND`], which keeps it in another way.
     skips: bool,
+    placed: bool,
     /// The light of the surroundings in the last frame.
     factors: Factors,
 }
@@ -227,6 +231,7 @@ impl ViewState {
             last: None,
             length: 0,
             skips: false,
+            placed: false,
             factors: Factors::ONE,
         }
     }
@@ -308,7 +313,7 @@ impl Fog {
 
     /// The pipelines, ahead of the first frame, if it has fog or `always`.
     pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, always: bool) {
-        self.tools.prepare(always || world.environment.fog_density > 0.0, || Tools::new(gpu, sampler));
+        self.tools.prepare(always || places::needed(world), || Tools::new(gpu, sampler));
     }
 
     #[cfg(test)]
@@ -327,7 +332,7 @@ impl Fog {
         let settings = &ctx.view.settings;
         let compare = settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
             && !crate::trial::VALLEY_HAZE.on();
-        if ctx.targets.capture || ctx.environment().fog_density <= 0.0 || compare {
+        if ctx.targets.capture || !places::needed(ctx.world) && ctx.environment().fog_density <= 0.0 || compare {
             if slot.take().is_some() {
                 ctx.targets.no_fog(ctx.gpu);
             }
@@ -361,7 +366,9 @@ impl Fog {
         let last = state.last.filter(|(frame, ..)| !ctx.view.cut && ctx.frame.wrapping_sub(*frame) == 1);
         state.length = if last.is_some() { (state.length + 1).min(1000) } else { 0 };
         let skips = FOG_BEHIND.on();
-        if std::mem::replace(&mut state.skips, skips) != skips {
+        let placed = crate::trial::PLACED_FOG.on();
+        let changed = std::mem::replace(&mut state.placed, placed) != placed;
+        if std::mem::replace(&mut state.skips, skips) != skips || changed {
             state.length = 0;
         }
         let factors = Factors::of(ctx.environment(), ctx.shares());
@@ -382,7 +389,8 @@ impl Fog {
             gi: ctx.environment().gi_mode.min(ctx.view.settings.gi as u32),
             tan_before: before.tan_half,
             skips: skips.into(),
-            pad: 0,
+            shafts: ctx.world.fog_shafts.filter(|x| x.is_finite()).unwrap_or(1.0).clamp(0.0, 2.0),
+            places: places::collect(ctx.world, camera, &now),
         };
         state.inputs.write(0, bytemuck::bytes_of(&inputs));
 

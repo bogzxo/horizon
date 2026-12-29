@@ -62,6 +62,44 @@ impl LightShares {
     }
 }
 
+/// Shape inscribed in the full local dimensions of a fog volume.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FogShape3D {
+    #[default]
+    Box,
+    Sphere,
+}
+
+/// A local contribution to the common extinction and in-scattering field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogVolume3D {
+    pub shape: FogShape3D,
+    pub position: Vec3,
+    pub rotation: Quat,
+    /// Full dimensions in metres. Non-uniform sphere sizes make ellipsoids.
+    pub size: Vec3,
+    /// Extinction per metre.
+    pub density: f32,
+    /// Single-scattering albedo, linear RGB.
+    pub color: Vec3,
+    /// Fraction of the radius over which extinction falls to zero.
+    pub edge_fade: f32,
+}
+
+impl Default for FogVolume3D {
+    fn default() -> Self {
+        Self {
+            shape: FogShape3D::Box,
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            size: Vec3::ONE,
+            density: 0.0,
+            color: Vec3::ONE,
+            edge_fade: 0.25,
+        }
+    }
+}
+
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
 #[derive(Default)]
 pub struct RenderWorld3D {
@@ -88,6 +126,9 @@ pub struct RenderWorld3D {
     pub light_ids: Vec<u64>,
     pub probes: Vec<ReflectionProbe>,
     pub light_probes: Vec<LightProbeVolume>,
+    pub fog_volumes: Vec<FogVolume3D>,
+    /// Directional in-scattering. None uses the physical strength of one.
+    pub fog_shafts: Option<f32>,
     pub grass: Vec<GrassField>,
     /// Height samples from the same published cells as the meshes.
     pub sun_ground: Option<Arc<crate::shadow::SunGround>>,
@@ -144,6 +185,8 @@ impl RenderWorld3D {
         self.light_ids.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.fog_volumes.clear();
+        self.fog_shafts = None;
         self.grass.clear();
         self.sun_ground = None;
         self.crowns = None;
