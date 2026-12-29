@@ -4009,7 +4009,7 @@ mod card_tests {
             editor.line(at).unwrap_or_default().iter().map(|span| (line[span.start..span.end()].trim().to_owned(), span.kind)).collect::<Vec<_>>()
         });
         assert_eq!(whole, in_editor.filter(|(word, _)| !word.is_empty()).collect::<Vec<_>>());
-        assert!(whole.iter().any(|(word, _)| word == "entity") && whole.iter().any(|(word, _)| word == "change"), "{whole:?}");
+        assert!(whole.iter().any(|(word, _)| word == "entity") && whole.iter().any(|(word, _)| word == "on change"), "{whole:?}");
         assert_eq!(words(14), whole, "a broken line keeps its colours");
         assert!(row_colors("", "a\n\nb", &["a", "", "b"]).iter().all(Vec::is_empty));
         assert_eq!(row_colors("hidl", "let a = 1;\n\nlet b = a;", &["let a = 1;", "", "let b = a;"]).len(), 3);

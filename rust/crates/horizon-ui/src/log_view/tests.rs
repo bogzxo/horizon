@@ -1,4 +1,4 @@
-use horizon_input::{InputEvent, InputState, Key, MouseButton};
+use horizon_input::{InputEvent, InputState, Key, MouseButton, Phase};
 use horizon_layout::{Fill, Style};
 
 use super::*;
@@ -251,10 +251,13 @@ impl InPage {
         let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::ui());
         self.view.tick(&mut ctx, 0.02);
         self.time += 1.0;
-        let mouse = match &event {
-            InputEvent::MouseMotion(at) => *at,
-            InputEvent::Pointer(pointer) => pointer.position,
-            _ => Vec2::ZERO,
+        // As the runtime hands it on: where the pointer goes comes to a control as a motion.
+        let (event, mouse) = match event {
+            InputEvent::Pointer(pointer) if pointer.phase == Phase::Move => {
+                (InputEvent::MouseMotion(pointer.position), pointer.position)
+            }
+            InputEvent::Pointer(pointer) => (event, pointer.position),
+            _ => (event, Vec2::ZERO),
         };
         let event = Event { time: self.time, event, modifiers: horizon_input::Modifiers::default(), mouse };
         self.view.event(&mut ctx, &event);
