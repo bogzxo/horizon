@@ -348,15 +348,15 @@ pub static SUN_STRIPS: Switch = Switch::new(
 );
 pub static SUN_SWAY_BOUNDS: Switch = Switch::new(
     "sun_sway_bounds",
-    "Bound sun casters by the stem and branch weights of each subtree across all gusts.",
-    [0.0, 1.0, 1.0],
+    "Bound sun casters by the stem and branch weights of each subtree. 2 projects the reach onto the sun axes.",
+    [0.0, 2.0, 1.0],
     0.0,
     "TRIAL_SUN_SWAY_BOUNDS",
 );
 pub static SUN_CROWNS: Switch = Switch::new(
     "sun_crowns",
-    "Streamed sun casters. 0 follows texel size, 1 keeps fine detail near, 2 uses whole crowns, 3 allows four texels near, 4 keeps fine detail below eight metre pages and coarsens beyond",
-    [0.0, 4.0, 1.0],
+    "Streamed sun casters. 0 follows texel size, 1 keeps fine detail near, 2 uses whole crowns, 3 allows four texels near, 4 keeps fine detail below eight metre pages, 5 doubles the error at each step from two to eight metres.",
+    [0.0, 5.0, 1.0],
     2.0,
     "",
 );

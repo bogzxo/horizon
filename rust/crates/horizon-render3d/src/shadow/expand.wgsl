@@ -140,7 +140,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     if sways {
         var reach = sway_room_of(c.layout_bits);
         if TRIAL_SUN_SWAY_BOUNDS != 0u && aim < SUN_VIEWS && (instances[instance].user & 0x7000u) != 0x7000u {
-            reach = field_reach(c.layout_bits, c.group, c.counts >> 24u);
+            reach = projected_reach(aim, instances[instance], field_reach(c.layout_bits, c.group, c.counts >> 24u));
         }
         wide = footprint(aim, to_world(world, center), to_world_extent(world, extent + reach) + more);
     }
