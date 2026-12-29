@@ -27,12 +27,16 @@ fn ball(strands: u32, points: u32) -> Groom {
     };
     for strand in 0..strands {
         let way = (random.rotation() * Vec3::Y).normalize();
+        // The normal is that of the head, as `fold` in hair.wgsl puts it into two numbers.
+        let flat = way / way.abs().element_sum();
+        let folded = if flat.z >= 0.0 { [flat.x, flat.y] } else { [(1.0 - flat.y.abs()).copysign(flat.x), (1.0 - flat.x.abs()).copysign(flat.y)] };
+        let normal = folded.map(|value| ((value * 0.5 + 0.5) * 255.0).round() as u8);
         for point in 0..points {
             let along = point as f32 / (points - 1) as f32;
             let place = way * (0.1 + 0.08 * along) + Vec3::Y * -0.03 * along * along;
             groom.places.push(((place + half) / (half * 2.0) * 65535.0).round().to_array().map(|value| value as u16));
             groom.weights.push(u16::from(strand % 5 == 0) | ((along * 4095.0) as u16) << 4);
-            groom.normals.push([128 + (strand % 100) as u8, (point * 7) as u8]);
+            groom.normals.push(normal);
             groom.openness.push((along * 255.0) as u8);
             groom.widths.push(255);
         }
@@ -335,6 +339,8 @@ fn strands_take_the_place_of_the_cards() {
 fn hair_stays_whole_at_both_ends_of_every_value() {
     Rig::each(module_path!(), "hair_stays_whole_at_both_ends_of_every_value", |rig| {
         let mut stage = figure(&rig, 0.8);
+        // Without TAA each frame leaves out the same pixels of a thin strand.
+        stage.world.views[0].settings.taa = false;
         let plain = stage.world.hair[0].clone();
         // How many pixels have hair, how far the furthest is from the middle, and the holes in the middle of the ball.
         let mut look = |hair: Hair| {
@@ -458,7 +464,8 @@ fn hair_comes_out_in_the_color_that_was_picked() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn hair_keeps_its_color_where_cards_take_over() {
     Rig::each(module_path!(), "hair_keeps_its_color_where_cards_take_over", |rig| {
-        let last = reach(&looking(Vec3::Z, Vec3::ZERO), SIZE[1]) * 0.95;
+        // The last place that has only strands. From `BOTH` on the cards are drawn too.
+        let last = reach(&looking(Vec3::Z, Vec3::ZERO), SIZE[1]) * BOTH * 0.98;
         for (name, color) in COLORS {
             let [strands, cards, field] = seen(&rig, color, last);
             println!("{}: {name} {field:.0} at {last:.1} m, strands {strands:.0} and cards {cards:.0}", rig.name);
@@ -499,6 +506,7 @@ fn hair_under_a_roof_is_in_shadow() {
 fn hair_goes_with_the_wind() {
     Rig::each(module_path!(), "hair_goes_with_the_wind", |rig| {
         let mut stage = figure(&rig, 0.8);
+        stage.world.views[0].settings.taa = false;
         // The middle of all pixels with hair, and how many there are.
         let mut look = |strength: f32, time: f64| {
             stage.world.wind = Wind { direction: glam::Vec2::X, strength, time, ..Wind::default() };
@@ -545,10 +553,17 @@ fn hair_that_goes_by_leaves_nothing_on_the_sky() {
             let encoder = rig.device.encoder("read back");
             let depth = rig.read(encoder, &[(&stage.targets.depth.texture, wgpu::TextureAspect::DepthOnly, 1)]).remove(0);
             let is_drawn: Vec<_> = depth.iter().map(|depth| f32::from_bits(*depth) > 0.0).collect();
-            // Strands thinner than a pixel are in some of the frames only, so the pixels around the hair are left out.
+            // Tips thinner than a pixel are in some of the frames only, so the ball itself says where hair can be now, and three pixels
+            // around it are left out.
+            let scale = 1.0 / pixel_size(&camera, height as u32);
+            let (away, middle) = (camera.position.length(), stage.world.instances[2].world[0][3]);
+            let far = 0.18 / (away * away - 0.18 * 0.18).sqrt() * scale + 3.0;
             let is_clear = |pixel: usize| {
-                let (x, y) = (pixel % width, pixel / width);
-                (y.saturating_sub(4)..(y + 5).min(height)).all(|y| (x.saturating_sub(4)..(x + 5).min(width)).all(|x| !is_drawn[y * width + x]))
+                let from = glam::Vec2::new((pixel % width) as f32, (pixel / width) as f32) - glam::Vec2::new(width as f32, height as f32) / 2.0;
+                // The tips hang 3 cm lower than the middle.
+                let below = from.y - from.y.clamp(0.0, 0.03 / away * scale);
+                let beside = from.x - middle / away * scale;
+                beside.hypot(below) > far && beside < 0.0
             };
             // The corner has never had anything else than sky.
             let sky = image[0];
@@ -572,7 +587,7 @@ fn two_figures_wear_the_same_groom_in_their_own_way() {
         let mut stage = figure(&rig, 1.2);
         // The bones are where the first figure stands, so the second one is its neighbor by its own place.
         let mut second = stage.world.instances[0];
-        for (world, x) in [(&mut second.world, 0.3), (&mut second.prev_world, 0.3)] {
+        for (world, x) in [(&mut second.world, 0.4), (&mut second.prev_world, 0.4)] {
             world[0][3] = x;
         }
         stage.world.instances.push(second);
@@ -584,7 +599,7 @@ fn two_figures_wear_the_same_groom_in_their_own_way() {
         stage.settle(&rig);
         let shot = stage.shoot(&rig);
         let side = |right: bool| {
-            let there = (0..shot.depth.len()).filter(|pixel| class(&shot, *pixel) == 7 && shot.depth[*pixel] > 0.0 && (pixel % 320 > 200) == right);
+            let there = (0..shot.depth.len()).filter(|pixel| class(&shot, *pixel) == 7 && shot.depth[*pixel] > 0.0 && (pixel % 320 > 192) == right);
             let pixels: Vec<_> = there.map(|pixel| shot.color[pixel].to_le_bytes()).collect();
             let red = pixels.iter().filter(|[r, _, b, _]| r > b).count();
             (pixels.len(), red)
