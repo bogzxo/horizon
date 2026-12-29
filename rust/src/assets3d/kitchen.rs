@@ -829,7 +829,7 @@ impl Kitchen {
             [&list, &rig].into_iter().flatten().all(|wanted| record.files.iter().any(|(file, _)| file == wanted))
         });
         // Only what has bones is made anew for soft parts.
-        let recorded = recorded.filter(|(record, mesh)| record.softened == SOFTENED || cutting.is_some() || mesh.rig().is_none());
+        let recorded = recorded.filter(|(record, mesh)| record.softened == SOFTENED || cut.is_some() || mesh.rig().is_none());
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh, mender));
