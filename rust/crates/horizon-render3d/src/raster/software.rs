@@ -69,7 +69,7 @@ pub const PASSES: &[PassDesc] = &[
     PassDesc {
         entry: "cs_grove_check", also: &["cs_grove_difference"], kind: PassKind::IndirectCompute, max_storage: 8,
         shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, include_str!("software/grove.wgsl")],
-        groups: &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C)], MAPS],
+        groups: &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C), texture_uint(1, C)], MAPS],
     },
 ];
 

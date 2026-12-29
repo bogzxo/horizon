@@ -10,12 +10,14 @@ pub(super) struct ForestPressure {
     trial: Option<(u32, u32, f32)>,
     floor: Option<(u32, f32)>,
     plateau: Option<u32>,
+    prior: f32,
+    reserve: u32,
 }
 
 impl Default for ForestPressure {
     fn default() -> Self {
         // Start cuts and initial loading with room for incoming meshes.
-        Self { step: 10, wait: Pressure::LATE, trial: None, floor: None, plateau: None }
+        Self { step: 10, wait: Pressure::LATE, trial: None, floor: None, plateau: None, prior: 0.0, reserve: 0 }
     }
 }
 
@@ -54,6 +56,36 @@ impl ForestPressure {
         }
     }
 
+    // Counts arrive several frames late. Moving past a nearby occluder
+    // can put the first and second batches in the same list before the
+    // next observation. Leave room for them while the camera travels.
+    pub(super) fn moving(&mut self, used: f32, candidates: f32, travel: bool) {
+        let growth = if self.prior > 0.0 { (used / self.prior).clamp(1.0, 1.35) } else { 1.0 };
+        self.prior = used;
+        self.reserve = self.reserve.saturating_sub(1);
+        if !travel || (self.step > Self::MIDDLE && self.wait > 0) { return; }
+        let predicted = used * growth.powi(Pressure::LATE as i32);
+        let bound = if used >= 1.0 {
+            (self.step + 1).max(Self::MIDDLE + 1).min(Self::LAST)
+        } else if candidates >= 0.82 || (used > 0.55 && predicted > 0.9) {
+            Self::MIDDLE
+        } else if candidates >= 0.55 || (used > 0.36 && predicted > 0.8) {
+            Self::MIDDLE - 2
+        } else {
+            return;
+        };
+        if self.step <= bound {
+            self.reserve = 3 * Pressure::LATE;
+            if self.step < bound {
+                self.step = bound;
+                self.wait = Pressure::LATE + 2;
+                self.trial = None;
+                self.plateau = None;
+                self.floor = None;
+            }
+        }
+    }
+
     pub(super) fn update(&mut self, visible: u32, target: u32, used: f32) {
         if self.wait > 0 {
             self.wait -= 1;
@@ -88,7 +120,7 @@ impl ForestPressure {
             self.plateau = None;
             self.trial = Some((self.step, visible, used));
             self.change(self.step + 1, visible, used);
-        } else if self.step != 0 && (self.step > Self::MIDDLE || visible < target.saturating_mul(9) / 10) {
+        } else if self.reserve == 0 && self.step != 0 && (self.step > Self::MIDDLE || visible < target.saturating_mul(9) / 10) {
             if let Some((n, share)) = self.floor {
                 if visible as f32 >= n as f32 * 0.85 && used >= share * 0.85 { return; }
             }
@@ -103,6 +135,24 @@ impl ForestPressure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forest_pressure_reserves_space_before_a_moving_list_overflows() {
+        let mut p = ForestPressure { step: 0, ..Default::default() };
+        for used in [0.31, 0.41, 0.59] { p.moving(used, 0.5, true); }
+        assert_eq!(p.step, ForestPressure::MIDDLE);
+        assert_eq!(p.near(), 1.0);
+        for _ in 0..10 {
+            p.moving(0.2, 0.3, false);
+            p.update(80_000, 348_000, 0.2);
+            assert_eq!(p.step, ForestPressure::MIDDLE);
+        }
+        for _ in 0..100 {
+            p.moving(0.2, 0.3, false);
+            p.update(80_000, 348_000, 0.2);
+        }
+        assert_eq!(p.step, 0);
+    }
 
     #[test]
     fn forest_pressure_keeps_the_near_cut_through_two_and_a_half() {

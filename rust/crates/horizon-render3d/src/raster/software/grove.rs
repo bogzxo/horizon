@@ -26,6 +26,7 @@ pub(super) struct Check {
     size: [u32; 2],
     frame: u32,
     seconds: f64,
+    generation: u64,
 }
 
 impl Check {
@@ -37,13 +38,16 @@ impl Check {
         let scratch = storage_buffer(gpu, "skipped grove depth", bytes);
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("grove check"), layout: &shader.layouts[2],
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: scratch.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: scratch.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ctx.targets.visibility.view) },
+            ],
         });
-        Self { shader, scratch, group, read: Late::new(gpu, "grove holes", BYTES), size, frame: 0, seconds: 0.0 }
+        Self { shader, scratch, group, read: Late::new(gpu, "grove holes", BYTES), size, frame: 0, seconds: 0.0, generation: ctx.targets.generation() }
     }
 
     pub(super) fn test(&mut self, ctx: &mut FrameContext<'_>, params: &Params, cutouts: &Cutouts) {
-        if self.size != ctx.targets.size { *self = Self::new(ctx); }
+        if self.size != ctx.targets.size || self.generation != ctx.targets.generation() { *self = Self::new(ctx); }
         self.shader.update(ctx, params, cutouts);
         self.frame = ctx.frame;
         self.seconds = ctx.world.seconds;
@@ -88,13 +92,32 @@ impl Software {
                 let words: &[u32] = bytemuck::cast_slice(data);
                 let hits = words[2] as usize;
                 let points = &words[4..4 + hits.min(32768) * 2];
-                let (largest, cells) = holes(points, check.size[0]);
-                eprintln!("Grove check {} {:.6} skipped {} passed {} pixels {} largest {} cells {} overflow {} truncated {}",
-                    check.frame, check.seconds, words[0], words[1], hits, largest, cells, words[3], hits > 32768);
+                let (classes, exposed) = split(points);
+                let (largest, cells) = holes(&exposed, check.size[0]);
+                eprintln!("Grove check {} {:.6} skipped {} passed {} pixels {} largest {} cells {} overflow {} truncated {} open {} far {} near {}",
+                    check.frame, check.seconds, words[0], words[1], hits, largest, cells, words[3], hits > 32768, classes[0], classes[1], classes[2]);
             });
         }
         if !crate::trial::GROVE_CHECK.on() { self.check = None; }
     }
+}
+
+fn split(points: &[u32]) -> ([u32; 3], Vec<u32>) {
+    let mut classes = [0; 3];
+    let mut exposed = Vec::new();
+    for pair in points.chunks_exact(2) {
+        let class = (pair[0] >> 30) as usize;
+        classes[class] += 1;
+        if class != 2 { exposed.extend([pair[0] & 0x3fff_ffff, pair[1]]); }
+    }
+    (classes, exposed)
+}
+
+#[test]
+fn grove_check_excludes_near_foliage_before_joining_patches() {
+    let (classes, exposed) = split(&[1, 10, (2 << 30) | 2, 11, (1 << 30) | 3, 12]);
+    assert_eq!(classes, [1, 1, 1]);
+    assert_eq!(holes(&exposed, 5), (1, 1));
 }
 
 // Components include diagonal neighbours. Count distinct winning cells

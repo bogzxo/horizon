@@ -47,13 +47,12 @@ fn preset_leaf_scale(focal: f32, pixels: f32, cubes: f32) -> f32 {
     focal / (pixels.max(0.5) * cubes.max(1.0))
 }
 
-// Allow the one metre steps of a 30 m/s drive at 30 Hz. The projected
-// edge guard in culling also protects objects entering the screen.
+// Translation is checked in pixels per cluster. Fast turns and lens
+// changes invalidate the previous depth field for the entire view.
 fn may_rest_groves(view: &View3D) -> bool {
     let a = &view.camera;
     let b = &view.previous;
     !view.cut && !view.freeze_culling && a.projection == b.projection && a.near == b.near
-        && a.position.distance_squared(b.position) <= 1.05 * 1.05
         && a.rotation.dot(b.rotation).abs() > 0.99999
 }
 
@@ -263,11 +262,14 @@ impl Render3D {
         let bounded = crate::trial::FOREST_PRESSURE.on() && world.views.iter().any(|v| v.settings.vegetation.is_some());
         let mut forest = None;
         let mut capacity = 0.0_f32;
+        let mut candidates = 0.0_f32;
         let pressure = world.views.iter().enumerate().filter_map(|(i, view)| {
             let counts = passes.stream.counters(i)?;
             let used = fullest(counts);
             if let Some(tier) = view.settings.vegetation.filter(|_| bounded) {
                 capacity = capacity.max(used);
+                let both = counts[C_CLUSTERS as usize].saturating_add(counts[C_CLUSTERS as usize + 1]);
+                candidates = candidates.max(both as f32 / CLUSTER_CAP as f32);
                 let count = counts[C_VISIBLE as usize];
                 let target = tier.clusters.max(1);
                 let share = count as f32 / target as f32;
@@ -285,6 +287,8 @@ impl Render3D {
         if !bounded || crate::trial::FOREST_FAR.get() > 0.0 || world.views.iter().any(|v| v.cut) {
             self.forest = Default::default();
         } else if let Some((_, count, target)) = forest {
+            let moving = world.views.iter().any(|v| v.camera.position.distance_squared(v.previous.position) > 0.04);
+            self.forest.moving(capacity, candidates, moving);
             self.forest.update(count, target, capacity);
         }
         let is_sudden = world.views.iter().any(Forecast::is_sudden);
@@ -1841,13 +1845,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plant_history_limits_rests_to_a_slow_camera() {
+    fn plant_history_leaves_translation_to_screen_motion() {
         let mut v = View3D { cut: false, ..Default::default() };
         v.previous = v.camera;
         v.camera.position.x += 1.0;
         assert!(may_rest_groves(&v));
-        v.camera.position.x += 0.1;
-        assert!(!may_rest_groves(&v));
+        v.camera.position.x += 2.0;
+        assert!(may_rest_groves(&v));
         v.camera = v.previous;
         v.camera.rotation *= glam::Quat::from_rotation_y(0.13);
         assert!(!may_rest_groves(&v));

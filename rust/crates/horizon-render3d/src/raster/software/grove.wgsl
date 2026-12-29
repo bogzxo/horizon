@@ -2,6 +2,7 @@
 // history and all three raster bins stay untouched. A second identical
 // dispatch identifies the winning lattice cell, including ties.
 @group(2) @binding(0) var<storage, read_write> check: array<atomic<u32>>;
+@group(2) @binding(1) var grove_ids: texture_2d<u32>;
 const CHECK_PIXELS = 32768u;
 const CHECK_START = 4u + 2u * CHECK_PIXELS;
 
@@ -39,10 +40,25 @@ fn cs_grove_difference(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let index = id.y * u32(view.viewport.x) + id.x;
     let at = CHECK_START + 2u * index;
-    if atomicLoad(&check[at]) > bitcast<u32>(textureLoad(plant_depth, id.xy, 0)) {
+    let drawn = textureLoad(plant_depth, id.xy, 0);
+    let lost = bitcast<f32>(atomicLoad(&check[at]));
+    if lost > drawn {
         let n = atomicAdd(&check[2], 1u);
         if n < CHECK_PIXELS {
-            atomicStore(&check[4u + 2u * n], index);
+            // The visibility buffer is before water and sky. Anything
+            // other than a plant is conservatively an exposed gap.
+            let winner = textureLoad(grove_ids, id.xy, 0).x;
+            var kind = 0u;
+            if winner > 0u && winner <= VISIBLE_CAP && drawn > 0.0 {
+                let model = instances[visible_clusters[winner - 1u].instance];
+                if (model.user & 0x3000u) != 0u && (model.user & 0x8800u) == 0u {
+                    let ndc = (vec2<f32>(id.xy) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+                    let ray = view.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+                    let gap = length(ray.xyz / ray.w) * (1.0 / drawn - 1.0 / lost);
+                    kind = select(2u, 1u, gap > 20.0);
+                }
+            }
+            atomicStore(&check[4u + 2u * n], index | (kind << 30u));
             atomicStore(&check[5u + 2u * n], atomicLoad(&check[at + 1u]));
         }
     }

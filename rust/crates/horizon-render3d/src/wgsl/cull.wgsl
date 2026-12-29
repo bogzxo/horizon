@@ -103,6 +103,8 @@ struct ScreenBox { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, crosses_near: boo
 
 // An orthographic sun and a perspective grove check share one bit.
 const VIEW_SUN_STRIPS = VIEW_GROVE_CHECK;
+const TRIAL_GROVE_SHELTER = 1u;
+const TRIAL_LEAF_FIRST = 0u;
 const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
     if (view.flags & (VIEW_ORTHO | VIEW_SUN_STRIPS)) == (VIEW_ORTHO | VIEW_SUN_STRIPS) {
@@ -599,8 +601,15 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     // Nothing else can draw the cells of a brick.
     if (c.layout_bits & CLUSTER_BRICKS) != 0u && view.sw_max_px > 0.0 { bin = BIN_SOFTWARE; }
     if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
-    // Keep the previous HZB path for triangles. Deferring all masked
-    // leaves would move the near occluders out of the first pass.
+    // Only predict the order of near hardware leaves. The second pass
+    // always retests a loser against the current depth pyramid.
+    if TRIAL_LEAF_FIRST != 0u && bin == BIN_MASKED && (view.flags & VIEW_PLANT_HISTORY) != 0u
+        && (flags & (INSTANCE_LEAVES | INSTANCE_PART | INSTANCE_WHOLE)) == INSTANCE_LEAVES
+        && (instances[instance].user & 0x3000u) == 0x1000u {
+        let bit = winner_bit(instance, cluster);
+        let word = raster_list[3u * VISIBLE_CAP + (bit >> 5u)];
+        if (word & (1u << (bit & 31u))) == 0u { return CLUSTER_LATER; }
+    }
     if (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
         && (instances[instance].user & 8192u) != 0u
         && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
@@ -639,7 +648,26 @@ fn rest_grove(instance: u32, cluster: u32, box: WorldBox, screen: ScreenBox) -> 
     let period_mask = select(1u, 3u, (view.flags & VIEW_GROVE_FOUR) != 0u);
     if ((view.frame + key.x) & period_mask) == 0u { return false; }
     let age = raster_list[key.x + VISIBLE_CAP * 4u];
-    return (age & 0xffff0000u) == key.y && (age & 3u) >= 2u;
+    if (age & 0xffff0000u) != key.y || (age & 3u) < 2u { return false; }
+
+    // Test translation at this cluster's depth, removing subpixel jitter.
+    // Charge one step for every frame since the last actual test.
+    let was = WorldBox(box.center + (view.camera_pos - view.prev_camera_pos), box.extent);
+    let prior = steady(project_box(was, view.prev_view_proj), view.jitter.zw);
+    if prior.crosses_near { return false; }
+    let now = steady(screen, view.jitter.xy);
+    let shift = max(abs(now.lo - prior.lo), abs(now.hi - prior.hi));
+    let travel_px = shift * f32(1u + ((age >> 2u) & 3u));
+    if max(travel_px.x, travel_px.y) > 2.0 { return false; }
+
+    if TRIAL_GROVE_SHELTER == 0u { return true; }
+    // Two losses alone are weak evidence through moving leaves. Require
+    // the full prior pyramid to cover the swept rectangle, including an
+    // extra pixel around the silhouette for the next jitter sample.
+    let nearest = max(prior.nearest, now.nearest);
+    let ray = length(was.center) * nearest / view.near;
+    let limit = nearest / (1.0 + 20.0 * nearest / (view.near * max(ray, 1.0)));
+    return occluded(ScreenBox(min(prior.lo, now.lo) - 1.0, max(prior.hi, now.hi) + 1.0, limit, false));
 }
 
 // A camera cut or new placement invalidates the old brick mask. Only
