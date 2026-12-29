@@ -213,6 +213,68 @@ fn it_stands_whole_until_its_pieces_can_be_drawn() {
     assert_ne!(shown(&frame, wall_of_late)[0].mesh, whole, "these are its pieces");
 }
 
+/// The renderer reads the geometry of the pieces before anything breaks, and says when it is there.
+#[test]
+fn it_stands_whole_until_the_geometry_of_its_pieces_is_there() {
+    let shatter = |stage: &mut Stage, wall: EntityId| {
+        stage.world.resources.get_mut::<Physics3D>().unwrap().shatter(wall, None, None);
+        tick(&mut stage.world);
+        assert!(is_broken(stage, wall));
+    };
+    let far = Vec3::new(0.0, 1.0, 200.0);
+    for (is_near, comes_after) in [(true, Some(0)), (true, Some(3)), (false, Some(2)), (true, None)] {
+        let (mut stage, wall, _) = yard(SurfaceType::Stone);
+        if !is_near {
+            stage.move_to(stage.camera, far);
+        }
+        tick(&mut stage.world);
+        stage.frame();
+        let frame = stage.frame();
+        let whole = shown(&frame, wall)[0].mesh;
+        assert_eq!(frame.soon.len(), usize::from(is_near), "it is read ahead if it is near");
+        frame.link.is_ready(&[]);
+        assert_eq!(stage.extractor.has_pieces_ready(), !is_near);
+        if comes_after == Some(0) {
+            frame.link.is_ready(&[frame.soon[0].id]);
+            assert!(stage.extractor.has_pieces_ready());
+        }
+        shatter(&mut stage, wall);
+        let mut waited = 0;
+        loop {
+            stage.extractor.set_time(5.0 + f64::from(waited) / 60.0);
+            let frame = stage.frame();
+            let now = shown(&frame, wall);
+            assert_eq!(now.len(), 1, "it is there once, as a whole or in pieces");
+            if now[0].mesh != whole {
+                assert!(frame.soon.is_empty(), "what is in view asks for itself");
+                break;
+            }
+            let [soon] = frame.soon[..] else { panic!("it waits for something that nobody reads") };
+            assert!(soon.now && soon.mesh.0 != whole && soon.middle.distance(Vec3::Y) < 0.1 && soon.radius > 1.5, "{soon:?}");
+            waited += 1;
+            if Some(waited) == comes_after {
+                frame.link.is_ready(&[soon.id]);
+            }
+        }
+        // Six frames are a tenth of a second.
+        let expected = comes_after.map_or(6..=7, |frames| frames..=frames);
+        assert!(expected.contains(&waited), "near: {is_near}, there after {comes_after:?} frames: it waited for {waited}");
+        // It doesn't become whole again because the renderer no longer speaks of it.
+        stage.frame().link.is_ready(&[]);
+        assert_ne!(shown(&stage.frame(), wall)[0].mesh, whole);
+    }
+
+    // Time stands still in an editor, and nobody can read it.
+    let (mut stage, wall, _) = yard(SurfaceType::Stone);
+    tick(&mut stage.world);
+    stage.frame();
+    let whole = shown(&stage.frame(), wall)[0].mesh;
+    stage.frame().link.is_ready(&[]);
+    shatter(&mut stage, wall);
+    let waited = (0..100).take_while(|_| shown(&stage.frame(), wall)[0].mesh == whole).count();
+    assert!((20..40).contains(&waited), "{waited} frames");
+}
+
 /// An editor shows the pieces of what is chosen, without a tick and without telling physics.
 #[test]
 fn somebody_can_look_at_the_pieces_without_a_game() {

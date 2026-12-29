@@ -396,6 +396,8 @@ pub struct Extractor3D {
     terrains: terrains::Terrains,
     /// Of what has broken.
     dust: breaking::Dust,
+    /// Of what may break soon.
+    ahead: breaking::Ahead,
 }
 
 impl Extractor3D {
@@ -524,7 +526,13 @@ impl Extractor3D {
         if self.cells.as_ref().is_some_and(|cells| cells.is_settling()) || self.proxies.is_changing() {
             return true;
         }
-        self.is_loading() || self.is_sharpening()
+        self.is_loading() || self.is_sharpening() || self.ahead.soon.iter().any(|soon| soon.now)
+    }
+
+    /// Whether everything near the camera that may break can come apart without holes: the geometry of its pieces is there, as of the last
+    /// frames. An editor waits for that before it lays them apart, but not for ever, as the memory for geometry may be full.
+    pub fn has_pieces_ready(&self) -> bool {
+        self.link.are_ready(self.ahead.soon.iter().map(|soon| soon.id))
     }
 
     /// Whether nothing of a landscape around the camera is there yet.
@@ -873,6 +881,7 @@ impl Extractor3D {
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
         self.falls.look(self.waters.falls(), camera, self.time, cut, &mut self.flows.out);
         self.dust.fly(world, self.time, &mut self.flows.out);
+        self.look_for_breakables(world, views, own.map(|(_, camera)| camera));
         let sky = self.sky_of_frame(world);
         let clouds = self.clouds_of_frame(world, interpolation);
         let weather_now = world.resources.get::<WeatherNow>();
@@ -914,6 +923,7 @@ impl Extractor3D {
             out.ground.presses.extend_from_slice(&self.tracks.out.presses);
             (out.ground.remembers, out.ground.fills) = (self.tracks.out.remembers, self.tracks.out.fills);
             out.seconds = self.time;
+            out.soon.extend_from_slice(&self.ahead.soon);
             out.bursts = world.resources.get::<Pieces3D>().is_some_and(|all| !all.is_empty());
             if let Some(grown) = world.resources.get::<Plants3D>() {
                 let fields = self.grass.iter().zip(&self.earths);

@@ -23,6 +23,8 @@ use crate::render3d::{Camera, MeshHandle, Pick3D, Settings3D};
 use crate::scene::{EntityId, World};
 use crate::{EngineConfig, Frame, GameEngine, Scene, SceneContext};
 
+#[cfg(windows)]
+mod ahead;
 #[cfg(not(target_arch = "wasm32"))]
 mod cooked;
 #[cfg(windows)]

@@ -166,6 +166,42 @@ fn a_disk_that_comes_back_brings_the_detail_back() {
     assert_eq!(stream(&asset, &mut residency, 1_000..3_000), [0, 1, 2, 3]);
 }
 
+/// Pieces of something that breaks, as far as the streamer can tell: a sheet with waves on it of 80,000 triangles.
+fn pieces() -> NaniteMesh {
+    use horizon_nanite::mesh3d::rig::Rig;
+    use horizon_nanite::mesh3d::{MaterialSlot, TriMesh};
+    const SIDE: u32 = 200;
+    let mut mesh = TriMesh { slots: vec![MaterialSlot::opaque("stone")], ..Default::default() };
+    for at in 0..(SIDE + 1) * (SIDE + 1) {
+        let [x, z] = [at % (SIDE + 1), at / (SIDE + 1)].map(|v| v as f32 / SIDE as f32 * 2.0 - 1.0);
+        let wave = |v: f32| (v * 37.0).sin() * 0.03 + (v * 91.0).cos() * 0.01;
+        mesh.positions.push(glam::Vec3::new(x, wave(x) + wave(z + 0.3), z));
+        mesh.normals.push(glam::Vec3::Y);
+        mesh.uvs.push(glam::Vec2::new(x, z));
+    }
+    for at in 0..SIDE * SIDE {
+        let a = at / SIDE * (SIDE + 1) + at % SIDE;
+        mesh.indices.extend([[a, a + SIDE + 1, a + 1], [a + 1, a + SIDE + 1, a + SIDE + 2]]);
+    }
+    mesh.triangle_slots = vec![0; mesh.indices.len()];
+    let mut mesh = horizon_nanite::cook(&mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
+    mesh.rig = Some(Arc::new(Rig { beside: vec![1], ..Default::default() }));
+    mesh
+}
+
+#[test]
+fn what_a_page_needs_has_errors_at_least_as_large() {
+    let mesh = pieces();
+    let errors = ahead::errors(&mesh);
+    assert!(errors.len() > 2 * AT_HAND as usize, "{} pages", errors.len());
+    assert_eq!(errors[0], f32::INFINITY);
+    for (page, record) in mesh.pages.iter().enumerate() {
+        let parents = &mesh.page_parents[record.first_parent as usize..][..record.parent_count as usize];
+        assert!(parents.iter().all(|parent| errors[*parent as usize] >= errors[page]), "page {page}");
+        assert!(errors[page] > 0.0);
+    }
+}
+
 /// Run with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d -- --ignored`.
 #[cfg(not(target_arch = "wasm32"))]
 mod on_the_gpu {
@@ -450,6 +486,64 @@ mod on_the_gpu {
             bench.coarsest(5 + mesh * 5, &small);
         }
         assert_eq!(bench.pages(), [3, 2]);
+    }
+
+    /// Two hundred things that may break stand near the camera, and there is room for the finest pages of a few.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn what_may_break_has_its_pages_ahead_within_a_limit() {
+        use crate::{MeshHandle, Soon};
+        const THINGS: u32 = 200;
+        let mesh = Arc::new(pieces());
+        let of_each = mesh.pages.len() as u32;
+        let mut bench = Bench::new(|c| (c.heap_pages, c.virtual_pages) = (THINGS * AT_HAND + 400, THINGS * of_each + 100));
+        let eye = bench.world.views[0].camera.position;
+        let soon = |i: u32| Soon {
+            id: u64::from(i) + 1000,
+            mesh: MeshHandle(i),
+            middle: eye + glam::Vec3::X * (2.1 + i as f32 * 0.05),
+            radius: 2.0,
+            scale: 1.0,
+            now: false,
+        };
+        bench.world.meshes.extend((0..THINGS).map(|i| (MeshHandle(i), mesh.clone() as Arc<dyn MeshAsset>)));
+        // Something that is in view all the time, and comes first.
+        let seen = Arc::new(three_levels());
+        bench.world.meshes.push((MeshHandle(THINGS), seen.clone()));
+        let first_seen = THINGS * of_each;
+        bench.world.soon = (0..THINGS).map(soon).collect();
+        let limit = bench.scene.most_heap_pages / ahead::SHARE;
+        assert!(limit > of_each && limit < THINGS * (of_each - AT_HAND) / 4, "{limit} pages, {of_each} for each");
+        let mut all = 0;
+        for frame in 0..80 {
+            bench.frame(&[first_seen + 2, first_seen + 3]);
+            all = bench.stream.ahead_of_view.pages;
+            assert!(all <= limit, "{all} pages of {limit} in frame {frame}");
+            assert!(bench.pages()[0] <= THINGS * AT_HAND + limit + 5, "{:?} in frame {frame}", bench.pages());
+        }
+        let ready = bench.stream.ready().to_vec();
+        println!("{} things of {THINGS} are ready, with {all} pages of {limit}, {of_each} for each", ready.len());
+        assert_eq!(all, limit);
+        assert!(!ready.is_empty() && ready.len() < THINGS as usize);
+        assert_eq!(ready, (1000..1000 + ready.len() as u64).collect::<Vec<_>>(), "the nearest ones");
+        assert_eq!(bench.present(first_seen, &seen), [true; 4]);
+        assert_eq!(bench.pages()[1], 0, "nobody sees that anything is missing");
+
+        // One far back in the list breaks, and has its pages a few frames later.
+        let last = Soon { now: true, ..soon(THINGS - 1) };
+        bench.world.soon.pop();
+        bench.world.soon.insert(0, last);
+        let waited = (1..60).find(|_| {
+            bench.frame(&[first_seen + 2, first_seen + 3]);
+            bench.stream.ready().contains(&last.id)
+        });
+        println!("the last one waits for {waited:?} frames");
+        assert!(waited.is_some_and(|frames| frames <= 6), "{waited:?}");
+
+        // Who has gone away keeps nothing.
+        bench.world.soon.clear();
+        bench.frame(&[]);
+        assert_eq!((bench.stream.ahead_of_view.pages, bench.stream.ready().len()), (0, 0));
     }
 
     /// The preset allows a single page, which would leave one of the two out.
