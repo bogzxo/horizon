@@ -190,6 +190,22 @@ pub struct Metrics {
     pub triangles: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_passes: Option<Value>,
+    /// Only while a scene is loaded in cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<CellMetrics>,
+}
+
+/// How much of a large scene is loaded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CellMetrics {
+    pub loaded: usize,
+    pub waiting: usize,
+    pub failed: usize,
+    pub main_bytes: u64,
+    pub gpu_bytes: u64,
+    /// The time that the main thread spent on them in the last frame, in microseconds.
+    pub main_us: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -801,6 +817,7 @@ impl BridgeMessage {
                         .map(|v| v as u32),
                     triangles: obj.get("triangles").and_then(Value::as_u64),
                     gpu_passes: obj.get("gpuPasses").cloned(),
+                    cells: obj.get("cells").and_then(|cells| CellMetrics::deserialize(cells).ok()),
                 },
             },
             "reload_asset" => Self::ReloadAsset {
@@ -1031,6 +1048,9 @@ impl BridgeMessage {
                 }
                 if let Some(v) = metrics.triangles {
                     obj.insert("triangles".into(), v.into());
+                }
+                if let Some(v) = metrics.cells {
+                    obj.insert("cells".into(), serde_json::json!(v));
                 }
                 if let Some(v) = &metrics.gpu_passes {
                     obj.insert("gpuPasses".into(), v.clone());

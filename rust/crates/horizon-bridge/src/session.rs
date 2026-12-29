@@ -851,6 +851,7 @@ impl Bridge2DSession {
                             draw_calls: snap.draw_calls,
                             triangles: snap.triangles,
                             gpu_passes: snap.gpu_passes,
+                            cells: None,
                         },
                     });
                 }
@@ -1171,6 +1172,7 @@ impl Bridge2DSession {
                 draw_calls: snapshot.draw_calls,
                 triangles: snapshot.triangles,
                 gpu_passes: snapshot.gpu_passes,
+                cells: None,
             },
         })
     }
