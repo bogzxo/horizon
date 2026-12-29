@@ -663,7 +663,7 @@ struct SurfaceSlot {
 #[derive(Default)]
 pub(super) struct Proxies {
     revision: u64,
-    slots: HashMap<Node, SurfaceSlot>,
+    slots: HashMap<(Node, bool), SurfaceSlot>,
     material: Option<RunId>,
     changing: bool,
 }
@@ -682,11 +682,11 @@ impl Extractor3D {
         let mut changing = false;
         proxies.slots.retain(|key, slot| {
             let at = slot.instance;
-            let wanted = display.and_then(|d| d.meshes.get(key));
+            let wanted = display.and_then(|d| d.meshes.get(&key.0)).and_then(|pair| pair.get(key.1));
             if wanted.is_some_and(|mesh| Arc::ptr_eq(mesh, &slot.mesh)) {
                 if slot.age > 0 {
                     let mut instance = self.instances[at];
-                    instance.user = 0;
+                    instance.user &= KEEP_ON_FADE;
                     instance.flags &= !INSTANCE_FORCE_MASKED;
                     self.write(at, instance);
                     slot.age = 0;
@@ -701,7 +701,7 @@ impl Extractor3D {
                 if !loading || slot.age > 0 {
                     let mut instance = self.instances[at];
                     instance.flags |= INSTANCE_FORCE_MASKED;
-                    instance.user = 0x53540000 | (slot.age << 1);
+                    instance.user = 0x53540000 | (slot.age << 1) | (instance.user & KEEP_ON_FADE);
                     self.write(at, instance);
                     slot.age += 1;
                 }
@@ -714,7 +714,9 @@ impl Extractor3D {
         });
         proxies.revision = revision;
         if let Some(display) = display {
-            for (&key, mesh) in &display.meshes {
+            for (key, mesh) in display.meshes.iter().flat_map(|(&node, pair)| {
+                [false, true].into_iter().filter_map(move |canopy| pair.get(canopy).map(|mesh| ((node, canopy), mesh)))
+            }) {
                 if proxies.slots.contains_key(&key) {
                     continue;
                 }
@@ -726,12 +728,14 @@ impl Extractor3D {
                 let template = GpuInstance {
                     mesh: handle.0,
                     material_base: self.materials.base(run),
+                    user: if key.1 { CANOPY_SURFACE } else { 0 },
                     flags: INSTANCE_VISIBLE,
                     max_scale: 1.,
                     ..GpuInstance::zeroed()
                 };
                 let at = self.vacant();
-                self.write(at, instance(template, Placement { template: 0, transform: Affine3::IDENTITY, tint: u32::MAX }));
+                let tint = if key.1 { crate::scene3d::streaming::visibility::tint(u32::MAX, 0.) } else { u32::MAX };
+                self.write(at, instance(template, Placement { template: 0, transform: Affine3::IDENTITY, tint }));
                 proxies.slots.insert(key, SurfaceSlot { mesh: mesh.clone(), handle, instance: at, age: 0 });
             }
         }
