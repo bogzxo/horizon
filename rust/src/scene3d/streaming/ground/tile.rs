@@ -1,5 +1,5 @@
 use super::super::{Detail, Node, Site, World, plants::noise};
-use super::{shelves::Shelves, smooth};
+use super::smooth;
 use crate::physics3d::ShapeKey;
 use crate::render3d::{
     grass::GrassField,
@@ -18,7 +18,6 @@ pub struct Tile {
     pub part: Part,
     pub grass: Option<GrassField>,
     pub shape: ShapeKey,
-    pub(super) shelves: Option<Box<Shelves>>,
     paint: Vec<[u8; 4]>,
     habitat: Vec<Vec2>,
     normals: Vec<Vec3>,
@@ -31,7 +30,6 @@ impl PartialEq for Tile {
             && self.template == other.template
             && self.detail == other.detail
             && self.part == other.part
-            && self.shelves == other.shelves
             && self.paint == other.paint
             && self.habitat == other.habitat
             && self.normals == other.normals
@@ -48,13 +46,7 @@ fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
     // exposures interrupt the transition without changing the height grid.
     let weathered = 0.19 * (stone - 0.5) + 0.16 * (fracture - 0.5) + 0.08 * (exposure - 0.5);
     let face = smooth(0.84, 1.21, grade + weathered);
-    let loose = if world.land.faces {
-        let debris = smooth(0.12, 0.69, fracture + 0.4 * (stone - 0.5));
-        let chute = site.runoff * smooth(0.24, 0.63, grade) * smooth(230.0, 390.0, site.height);
-        site.scree.max(0.78 * chute) * (0.25 + 0.72 * debris)
-    } else {
-        site.scree * (0.38 + 0.49 * stone)
-    };
+    let loose = site.scree * (0.38 + 0.49 * stone);
     let face = face + (1.0 - face) * loose;
     // Loose stone accumulates below a ledge. Look uphill in world metres,
     // including across tile boundaries, irrespective of the current grid.
@@ -65,7 +57,7 @@ fn rock_share(p: Vec2, site: Site, stone: f32, world: &World) -> f32 {
     let rise = world.bed_height(p + site.slope * (run / grade)) - site.height;
     let ledge = smooth(0.09, 0.43, rise / run - grade);
     let apron = smooth(0.17, 0.43, grade) * (1.0 - smooth(0.59, 0.77, grade));
-    let depth = if world.land.faces { 0.21 + 0.56 * exposure } else { 0.21 + 0.16 * exposure };
+    let depth = 0.21 + 0.16 * exposure;
     let scree = apron * ledge * smooth(0.18, 0.68, stone) * depth;
     face + (1.0 - face) * scree
 }
@@ -175,6 +167,7 @@ impl Tile {
         hash.update(b"streamed height field");
         hash.update(&part.cell().to_le_bytes());
         hash.update(bytemuck::cast_slice(part.numbers()));
+        let shape = ShapeKey(hash.finalize().into());
         let n = part.area().size().x as usize;
         let mut paint = Vec::with_capacity(n * n);
         let mut habitat = Vec::with_capacity(17 * 17);
@@ -269,13 +262,7 @@ impl Tile {
             field.samples = samples.into();
             field.under = paint.iter().map(dominant).collect();
         }
-        let shelves = if world.land.faces && detail.undergrowth() {
-            Shelves::form(&part, &paint, &bank_height, world.seed, detail, &mut hash)
-        } else {
-            None
-        };
-        let shape = ShapeKey(hash.finalize().into());
-        Self { template, detail, key, part, grass, shape, shelves, paint, habitat, normals, bank_height }
+        Self { template, detail, key, part, grass, shape, paint, habitat, normals, bank_height }
     }
 
     pub(super) fn near_water(&self) -> bool {
@@ -297,10 +284,6 @@ impl Tile {
             let (x, z) = (at.x as usize, at.y as usize);
             *normal = self.normals[z * n + x];
             colors.push(self.paint[z * n + x]);
-        }
-        if let Some(shelves) = &self.shelves {
-            shelves.append(&mut mesh);
-            colors.resize(mesh.positions.len(), [0, 0, 255, 0]);
         }
         mesh.colors = Some(colors);
         mesh

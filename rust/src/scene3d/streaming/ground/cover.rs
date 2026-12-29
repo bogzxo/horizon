@@ -356,8 +356,7 @@ mod tests {
 
     #[test]
     fn only_embedded_blocks_remain_on_steep_walls() {
-        let mut world = World::new(12, 4831);
-        world.land.faces = false;
+        let world = World::new(12, 4831);
         let cover = Cover { rocks: vec![1, 2], ..Default::default() };
         let mut embedded = 0;
         let mut loose = 0;
