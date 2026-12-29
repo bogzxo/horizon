@@ -82,13 +82,25 @@ const TRIAL_TAA_CHANNELS = 0u;
 var<workgroup> channels: array<vec3<f32>, 100>;
 var<workgroup> velocity: array<vec2<f32>, 100>;
 
-/// 1 between strands of hair, and 0 where none is beside the pixel.
+/// How far the history of hair at rest may be from the pixels around, on the curve of the image from 0 to 1. The end of a lock has
+/// strands in a few of its pixels only, and in many frames none of them is near. The history is right then, and the frame isn't.
+const HAIR_KNOWN = 0.4;
+
+/// 1 between strands of hair, and 0 where none is within two pixels.
 fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> f32 {
-    let from_left = pixel + 1 - vec2<i32>(inputs.hair.xy);
-    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 1) { return 0.0; }
+    let from_left = pixel + 2 - vec2<i32>(inputs.hair.xy);
+    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 3) { return 0.0; }
     var strands = 0.0;
     for (var i = 0; i < 9; i++) {
         let at = clamp(pixel + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), size - 1);
+        strands += select(0.0, 1.0, (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
+    }
+    if strands >= 1.5 { return 1.0; }
+    for (var i = 0; i < 16; i++) {
+        // The sixteen pixels around those nine.
+        let along = i % 4 - 2;
+        let way = array(vec2<i32>(along, -2), vec2<i32>(2, along), vec2<i32>(-along, 2), vec2<i32>(-2, -along))[i / 4];
+        let at = clamp(pixel + way, vec2<i32>(0), size - 1);
         strands += select(0.0, 1.0, (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
     }
     return min(strands / 1.5, 1.0);
@@ -402,7 +414,7 @@ fn cs_taa(
     // and the history swung with it.
     let known = KNOWN * state.jump * state.jump * calm;
     let hair = hair_around(pixel, size);
-    let half = mix(SPREAD, HAIR_SPREAD, hair) * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + 1.0e-5;
+    let half = mix(SPREAD, HAIR_SPREAD, hair) * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + HAIR_KNOWN * hair * calm + 1.0e-5;
     let off = old - mean;
     let over = abs(off) / half;
     let farthest = max(max(over.x, over.y), max(over.z, 1.0));

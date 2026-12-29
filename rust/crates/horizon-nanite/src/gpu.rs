@@ -400,6 +400,8 @@ pub const CLASS_GLASS: u32 = 4;
 pub const CLASS_FOLIAGE: u32 = 5;
 /// Several other materials with a mask, see `ground.wgsl` in horizon-render3d.
 pub const CLASS_GROUND: u32 = 6;
+/// Strands of hair. Only the pass that draws them writes it, no material has it.
+pub const CLASS_HAIR: u32 = 7;
 pub const CLASSES: u32 = 16;
 
 /// `GpuMaterial::flags`.
@@ -412,12 +414,24 @@ pub const MATERIAL_VERTEX_MASK: u32 = 8;
 pub const MATERIAL_OWN_GRID: u32 = 16;
 /// With [`CLASS_UNLIT`]: its colour is what the screen shows, at any exposure. Without it the colour is light in cd/m².
 pub const MATERIAL_SHOWN: u32 = 32;
+/// A material of a figure whose hair has a color of its own, see [`GpuMaterial::dyed`].
+pub const MATERIAL_DYED: u32 = 64;
 /// From this bit on, in 6 bits, how dry a fresh crack still is, see [`GpuMaterial::keeping_dry`].
 pub const MATERIAL_DRY_SHIFT: u32 = 18;
 /// From this bit on, how much water a material soaks up, see [`GpuMaterial::soaking`].
 pub const MATERIAL_SOAKS_SHIFT: u32 = 24;
 
 impl GpuMaterial {
+    /// Gives the hair in the texture of this material another color, as it is in even light. With `is_painted` the hair is painted on
+    /// skin, and what isn't hair keeps its color. The model has its own color from the texture of its hair cards.
+    pub fn dyed(mut self, color: [f32; 3], is_painted: bool) -> Self {
+        self.flags |= MATERIAL_DYED;
+        // Nothing but prototypes has a grid.
+        let root = color.map(|part| (part.clamp(0.0, 1.0).sqrt() * 255.0 + 0.5) as u32);
+        self.grid_major = root[0] | root[1] << 8 | root[2] << 16 | u32::from(is_painted) << 24;
+        self
+    }
+
     /// Says how much water it soaks up, from 0 for metal and glass to 1 for sand. The more, the darker it gets when it is wet. One
     /// that doesn't say it is taken by its roughness.
     pub fn soaking(mut self, share: f32) -> Self {

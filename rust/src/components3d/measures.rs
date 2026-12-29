@@ -71,6 +71,8 @@ macro_rules! soft_motion {
 macro_rules! hair {
     ($($region:literal),+) => {
         &[
+            share("root_darkness"),
+            share("variation"),
             share("gloss"),
             slider("density", 0.0, 2.0, Unit::PERCENT),
             slider("length", 0.1, 1.5, Unit::PERCENT),

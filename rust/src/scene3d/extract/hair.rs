@@ -59,6 +59,28 @@ impl Fit {
     }
 }
 
+/// The colors that the hair of a figure has on its cards and where it is painted on the scalp, if it has [`Hair3D`].
+pub(super) fn dye_of(entity: &Entity) -> Option<[[f32; 3]; 2]> {
+    let hair = entity.enabled_components::<Hair3D>().next()?;
+    let (root, tip) = (rgb(hair.color, 1.0), rgb(hair.tip_color, 1.0));
+    let dark = if hair.root_darkness.is_nan() { 0.0 } else { hair.root_darkness.clamp(0.0, 1.0) };
+    // The roots are a small part of all that is seen of the hair.
+    let cards = std::array::from_fn(|part| (root[part] + tip[part]) * 0.5 * (1.0 - 0.15 * dark));
+    Some([cards, root.map(|part| part * (1.0 - dark))])
+}
+
+/// Which of these colors a material gets, and whether the hair is painted on it. The hair cards have a cutout, and "hair" in their name.
+/// Hair is painted on what is called skin, head, face or scalp.
+pub(super) fn dye_for(name: &str, own: Option<&ImportedMaterial>, [cards, scalp]: [[f32; 3]; 2]) -> Option<([f32; 3], bool)> {
+    let name = name.to_lowercase();
+    let has = |all: &[&str]| name.split(|letter: char| !letter.is_alphabetic()).any(|word| all.contains(&word));
+    match own {
+        Some(own) if own.alpha_cutout > 0.0 => has(&["hair"]).then_some((cards, false)),
+        Some(_) => has(&["skin", "head", "face", "scalp"]).then_some((scalp, true)),
+        None => None,
+    }
+}
+
 impl Extractor3D {
     /// What is wrong with the strands of hair in `world`, one sentence for each file that can't be read and each model that it doesn't
     /// fit. The figures keep their hair cards.
@@ -115,6 +137,8 @@ impl Extractor3D {
                 bones: bones.clone(),
                 root: rgb(hair.color, 1.0),
                 tip: rgb(hair.tip_color, 1.0),
+                root_darkness: hair.root_darkness,
+                variation: hair.variation,
                 thickness: hair.thickness * 0.001,
                 tip_thickness: hair.tip_thickness * 0.001,
                 density: hair.density,

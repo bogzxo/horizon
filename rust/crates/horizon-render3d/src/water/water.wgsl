@@ -1167,7 +1167,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     lit.reflected = vec3<f32>(mirrors);
     lit.boost = vec3<f32>(mirrors / (F0 * table.x + table.y));
     lit.diffuse = vec3<f32>(white * (1.0 - mirrors));
-    let point = Point(lit_at, to_eye, lit, roughness, 0.0, 1.0, false, 1.0, vec3<f32>(0.0));
+    let point = Point(lit_at, to_eye, lit, roughness, 0.0, 1.0, false, 1.0, vec3<f32>(0.0), vec3<f32>(0.0));
 
     let through = (1.0 - mirrors) * (1.0 - foam);
     // The picture behind has all the fog as far as the ground. The part of it in front of the water loses no colour.

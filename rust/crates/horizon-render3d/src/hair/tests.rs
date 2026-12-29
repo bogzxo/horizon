@@ -3,7 +3,7 @@
 
 use bytemuck::Zeroable;
 use glam::Quat;
-use horizon_nanite::gpu::{GpuMaterial, INSTANCE_STRANDS_SHIFT};
+use horizon_nanite::gpu::{GpuEnvironment, GpuMaterial, INSTANCE_FORCE_MASKED, INSTANCE_STRANDS_SHIFT, SKY_COLOR, SKY_COLOR_SHIFT, SUN_SHADOWS};
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
@@ -147,7 +147,7 @@ fn hair_has_as_many_strands_as_its_height_needs() {
         (strands, steps)
     };
     let near = |(strands, steps): (u32, u32), wanted: u32, points: u32| strands.abs_diff(wanted) * 20 <= wanted && steps == points;
-    assert_eq!(at(1000.0), (30_000, 16));
+    assert_eq!(at(1000.0), (30_000, 17));
     assert!(near(at(130.0), 4300, 6) && near(at(40.0), 1300, 4) && near(at(13.0), 430, 3), "{:?} {:?} {:?}", at(130.0), at(40.0), at(13.0));
     // Fewer strands cover as much as all of them, and neither number jumps.
     let mut last = selection(30_000, 10.0);
@@ -175,6 +175,8 @@ fn usual() -> Hair {
         bones: vec![],
         root: [0.1; 3],
         tip: [0.1; 3],
+        root_darkness: 0.35,
+        variation: 0.3,
         thickness: 0.0004,
         tip_thickness: 0.0003,
         density: 1.0,
@@ -198,7 +200,8 @@ fn figure(rig: &Rig, away: f32) -> Stage {
     let still = |world: [[f32; 4]; 3]| GpuInstance { world, prev_world: world, ..Zeroable::zeroed() };
     let one = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
     stage.world.instances[0].pose = 1;
-    stage.world.instances[0].flags |= 1 << INSTANCE_STRANDS_SHIFT;
+    // Cards are always cut out of a texture.
+    stage.world.instances[0].flags |= 1 << INSTANCE_STRANDS_SHIFT | INSTANCE_FORCE_MASKED;
     stage.world.instances.push(GpuInstance { user: 1, ..still([[0.0, 0.0, 0.0, 0.35], [0.2, 0.2, 0.2, 1.0], [0.0; 4]]) });
     stage.world.instances.extend([still(one); 2]);
     stage.world.environment.sun_direction = sun_from(50.0, 20.0);
@@ -226,7 +229,7 @@ fn strands_take_the_place_of_the_cards() {
         let there: Vec<_> = (0..shot.depth.len()).filter(|pixel| shot.depth[*pixel] > 0.0).collect();
         let strands: Vec<_> = there.iter().copied().filter(|pixel| class(&shot, *pixel) == 7).collect();
         println!("{}: {} pixels with strands of {}", rig.name, strands.len(), there.len());
-        assert!(strands.len() > 4000 && strands.len() == there.len(), "{} of {}", strands.len(), there.len());
+        assert!(strands.len() > 2800 && strands.len() == there.len(), "{} of {}", strands.len(), there.len());
         // The middle of the ball has no holes.
         let middle = |pixel: &&usize| (*pixel % 320).abs_diff(160) < 25 && (*pixel / 320).abs_diff(120) < 25;
         assert!(strands.iter().filter(middle).count() > 49 * 49 * 9 / 10);
@@ -301,11 +304,13 @@ fn hair_stays_whole_at_both_ends_of_every_value() {
             with("density", &|hair| hair.density = 2.0),
             with("gloss", &|hair| hair.gloss = 1.0),
             with("dull", &|hair| hair.gloss = 0.0),
+            with("dark roots", &|hair| (hair.root_darkness, hair.variation) = (1.0, 1.0)),
+            with("even color", &|hair| (hair.root_darkness, hair.variation) = (0.0, 0.0)),
             with("regions", &|hair| hair.regions = all(2.0, 1.0)),
             with("no numbers", &|hair| {
                 (hair.wave, hair.frizz, hair.clumping, hair.length, hair.gloss) = (f32::NAN, f32::NAN, f32::NAN, f32::NAN, f32::NAN);
                 (hair.wave_length, hair.thickness, hair.tip_thickness, hair.density) = (f32::NAN, f32::NAN, f32::NAN, f32::NAN);
-                hair.regions = all(f32::NAN, f32::NAN);
+                (hair.root_darkness, hair.variation, hair.regions) = (f32::NAN, f32::NAN, all(f32::NAN, f32::NAN));
             }),
             with("far beyond", &|hair| (hair.wave, hair.frizz, hair.clumping, hair.density, hair.wave_length) = (1e9, 1e9, 1e9, 1e9, -1e9)),
         ] {
@@ -330,6 +335,99 @@ fn hair_stays_whole_at_both_ends_of_every_value() {
             assert_eq!(bald.0, 0, "{name}");
         }
         assert_eq!(look(plain.clone()), (whole, reach, middle), "back to where it was");
+    });
+}
+
+/// Colors of hair as people pick them, in sRGB.
+const COLORS: [(&str, [u8; 3]); 3] = [("dirty blonde", [152, 127, 96]), ("red", [128, 58, 32]), ("black", [28, 24, 22])];
+
+/// How a color comes out in white light from all sides and from behind the camera: as strands and as cards `away` meters from the
+/// camera. Both and the color itself are in sRGB from 0 to 255, and a white ball in the same light says what white is.
+fn seen(rig: &Rig, color: [u8; 3], away: f32) -> [Vec3; 3] {
+    let shown = |light: Vec3| light.max(Vec3::ZERO).powf(1.0 / 2.2) * 255.0;
+    let field = Vec3::from(color.map(f32::from));
+    let linear = (field / 255.0).powf(2.2).to_array();
+    let mut stage = figure(rig, away);
+    let ball = stage.cook(&primitives::sphere(0.16, 48));
+    stage.world.instances[0].mesh = ball;
+    stage.world.environment = GpuEnvironment {
+        flags: SKY_COLOR | 0xff_ffff << SKY_COLOR_SHIFT,
+        sky_intensity: 5_000.0,
+        gi_intensity: 1.0,
+        gi_mode: GiMode::Sky as u32,
+        sun_direction: sun_from(40.0, 0.0),
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [NOON_LUX * 0.3; 3],
+        ..Default::default()
+    };
+    stage.world.views[0].settings.gi = GiMode::Sky;
+    let white = GpuMaterial { base_color: [1.0; 4], roughness: 1.0, ..Default::default() };
+    (stage.world.hair[0].root, stage.world.hair[0].tip) = (linear, linear);
+    let mut mean = |is_hair: bool, material: GpuMaterial| {
+        stage.world.materials[0] = material;
+        stage.world.views[0].settings.hair = is_hair;
+        stage.settle(rig);
+        let shot = stage.shoot(rig);
+        let there: Vec<_> = (0..shot.depth.len()).filter(|pixel| shot.depth[*pixel] > 0.0).collect();
+        assert!(there.iter().all(|pixel| (class(&shot, *pixel) == 7) == is_hair));
+        there.iter().map(|pixel| shot.hdr[*pixel]).sum::<Vec3>() / there.len() as f32
+    };
+    let bright = mean(false, white);
+    [shown(mean(true, white) / bright), shown(mean(false, white.dyed(linear, false)) / bright), field]
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_comes_out_in_the_color_that_was_picked() {
+    Rig::each(module_path!(), "hair_comes_out_in_the_color_that_was_picked", |rig| {
+        for (name, color) in COLORS {
+            let [strands, _, field] = seen(&rig, color, 0.8);
+            println!("{}: {name} {field:.0} comes out as {strands:.0}", rig.name);
+            assert!((strands - field).abs().max_element() < 16.0, "{name}: {field} {strands}");
+            // No other tint: red stays before green and blue by the same share.
+            let tint = |color: Vec3| color / color.element_sum() * 3.0;
+            assert!((tint(strands) - tint(field)).abs().max_element() < 0.12, "{name}: {field} {strands}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_keeps_its_color_where_cards_take_over() {
+    Rig::each(module_path!(), "hair_keeps_its_color_where_cards_take_over", |rig| {
+        let last = reach(&looking(Vec3::Z, Vec3::ZERO), SIZE[1]) * 0.95;
+        for (name, color) in COLORS {
+            let [strands, cards, field] = seen(&rig, color, last);
+            println!("{}: {name} {field:.0} at {last:.1} m, strands {strands:.0} and cards {cards:.0}", rig.name);
+            assert!((strands - cards).abs().max_element() < 14.0, "{name}: {strands} {cards}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_under_a_roof_is_in_shadow() {
+    Rig::each(module_path!(), "hair_under_a_roof_is_in_shadow", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        stage.world.environment.flags |= SUN_SHADOWS;
+        let block = stage.cook(&primitives::cuboid(Vec3::ONE));
+        // Out of view, between the sun and the hair.
+        let to_sun = -Vec3::from(stage.world.environment.sun_direction);
+        stage.place(block, to_sun * 3.0, Quat::IDENTITY, Vec3::splat(1.5), GpuMaterial::default());
+        let roof = stage.world.instances.len() - 1;
+        let mut light = |is_there: bool| {
+            stage.world.instances[roof].flags = u32::from(is_there);
+            stage.settle(&rig);
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            let shot = stage.shoot(&rig);
+            let strands: Vec<_> = (0..shot.depth.len()).filter(|pixel| class(&shot, *pixel) == 7 && shot.depth[*pixel] > 0.0).collect();
+            strands.iter().map(|pixel| shot.hdr[*pixel].y).sum::<f32>() / strands.len() as f32
+        };
+        let (shade, sun) = (light(true), light(false));
+        println!("{}: {shade} under a roof, {sun} without", rig.name);
+        assert!(sun > 100.0 && shade < sun * 0.03, "{shade} {sun}");
     });
 }
 

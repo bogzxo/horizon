@@ -368,6 +368,27 @@ fn material_count(pixel: vec2<u32>, kind: u32, record: vec4<u32>) {
 
 // Keep the normal and material class so a plain material still takes
 // the usual visibility, shadow and G-buffer paths in the timing run.
+const LIGHTNESS = vec3<f32>(0.2126, 0.7152, 0.0722);
+/// The mean color of a map, which its last mip is.
+fn mean_of(handle: u32) -> vec3<f32> {
+    return sample_map(COLOR_MAP, handle, vec2<f32>(0.5), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec4<f32>(1.0)).rgb;
+}
+/// A figure with another color of hair than its model has. `color` is that of a hair card, or of skin with painted hair on the scalp.
+/// There the mean of the cards says what hair looks like, and the mean of the skin what doesn't.
+fn dyed(material: GpuMaterial, instance: u32, color: vec3<f32>) -> vec3<f32> {
+    let wanted = unpack4x8unorm(material.grid_major).rgb;
+    let cards = ((instances[instance].flags >> INSTANCE_STRANDS_SHIFT) & 63u);
+    if cards == 0u { return color; }
+    let own = max(mean_of(materials[material_of(instance, cards - 1u)].base_color_map), vec3<f32>(1.0e-3));
+    if (material.grid_major >> 24u) == 0u { return color * (wanted * wanted / own); }
+    let light = dot(color, LIGHTNESS);
+    let hair = dot(own, LIGHTNESS);
+    // Skin in shadow, brows, nostrils and lips are dark too, but redder than the scalp. The brows keep their color.
+    let redder = color.r * own.g / max(color.g * own.r, 1.0e-5);
+    let share = (1.0 - smoothstep(1.2 * hair, dot(mean_of(material.base_color_map), LIGHTNESS), light)) * (1.0 - smoothstep(1.2, 1.5, redder));
+    return max(color + share * (wanted * wanted * clamp(light / hair, 0.5, 1.5) - color), vec3<f32>(0.0));
+}
+
 fn grey_surface(pixel: vec2<u32>, kind: u32, s: Surface) {
     var g: GBuffer;
     g.color = vec3<f32>(0.18);
@@ -434,6 +455,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         let m = mapping_of(material, s);
         let albedo = sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
         g.color = material.base_color.rgb * s.color.rgb * albedo;
+        if (material.flags & MATERIAL_DYED) != 0u { g.color = dyed(material, s.instance, g.color); }
         if TRIAL_FAR_CROWN != 0u { filtered_leaf = vec4<f32>(material.base_color.rgb * albedo, filtered_leaf.w); }
         g.emissive = emitted(material, m, s);
         if kind != UNLIT {

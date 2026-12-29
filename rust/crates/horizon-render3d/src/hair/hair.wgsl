@@ -21,7 +21,8 @@ struct GpuHair {                      // 256 bytes
     wave_length: f32,                 // meters
     strand_words: u32,                // where in `groom` the words of the strands begin, and those of the guides
     guide_words: u32,
-    regions: array<vec4<f32>, 5>,     // density, length of loose hair, length of hair that is tied back
+    regions: array<vec4<f32>, 5>,     // density, length of loose hair, length of hair that is tied back. The last number of the first two is
+                                      // how much darker the roots are, and how much one strand differs from the next, both from 0 to 1
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> hair: GpuHair;
@@ -239,12 +240,23 @@ struct Ribbon {
     /// From the root to the tip, the share of its pixels that the strand covers, and how much light comes to it.
     @location(4) along: vec3<f32>,
     @location(5) @interpolate(flat, first) chance: f32,
+    /// How light the strand is and how much it mirrors, from 0 to 1. It is much the same for all strands of a lock.
+    @location(6) @interpolate(flat, first) tone: f32,
 }
 
 fn chance_of(strand: u32) -> f32 {
     var h = strand * 0x9e3779b9u;
     h = (h ^ (h >> 16u)) * 0x85ebca6bu;
     return f32((h ^ (h >> 13u)) & 0xffffu) / 65536.0;
+}
+
+/// Strands whose roots are within a few millimeters of each other make up a lock. Without locks all strands differ by themselves, and
+/// the mean of the many in a pixel looks like a single smooth sheet.
+fn tone_of(strand: u32) -> f32 {
+    let at = strand * hair.points * 3u;
+    let root = vec3<f32>(f32(groom[at] & 0xffffu), f32(groom[at] >> 16u), f32(groom[at + 1u] & 0xffffu)) / 65535.0 * hair.size;
+    let cell = vec3<u32>(root / 0.0035);
+    return mix(hashed(cell.x * 73u + cell.y * 5779u + cell.z * 91813u), hashed(strand + 40503u), 0.35);
 }
 
 @vertex
@@ -284,6 +296,7 @@ fn vs_hair(@builtin(vertex_index) vertex: u32, @builtin(instance_index) number: 
     out.came = vec3<f32>(unpack2x16float(posed_hair[at + 4u]), unpack2x16float(last).x);
     out.along = vec3<f32>(along, real / wide, kept.z);
     out.chance = chance_of(number);
+    out.tone = tone_of(number);
     return out;
 }
 
@@ -308,13 +321,14 @@ fn left_out(pixel: vec2<f32>, chance: f32) -> f32 {
 @fragment
 fn fs_hair(in: Ribbon) -> HairPixel {
     if in.along.y < 1.0 && left_out(floor(in.clip.xy), in.chance) >= in.along.y { discard; }
-    // Darker at the root, and no strand is quite like the next one.
-    let base = mix(hair.root, hair.tip, smoothstep(0.1, 1.0, in.along.x)) * mix(0.65, 1.0, smoothstep(0.0, 0.18, in.along.x)) * (0.8 + 0.4 * in.chance);
+    let base = mix(hair.root, hair.tip, smoothstep(0.1, 1.0, in.along.x)) * mix(1.0 - hair.regions[0].w, 1.0, smoothstep(0.0, 0.18, in.along.x));
+    // A strand has more or less of the pigment that all of them have, so lighter ones are also less saturated.
+    let own = pow(max(base, vec3<f32>(1.0e-4)), vec3<f32>(1.0 + hair.regions[1].w * (0.5 - in.tone) * 1.3));
     let tangent = fold(normalize(in.tangent)) * 0.5 + 0.5;
     var out: HairPixel;
-    out.color = vec4<f32>(sqrt(clamp(base, vec3<f32>(0.0), vec3<f32>(1.0))), tangent.x);
+    out.color = vec4<f32>(sqrt(clamp(own, vec3<f32>(0.0), vec3<f32>(1.0))), tangent.x);
     out.normal = pack2x16snorm(fold(normalize(in.normal)));
-    out.params = vec4<f32>(hair.roughness, in.along.z, tangent.y, f32(CLASS_HAIR | (u32(in.chance * 15.99) << 4u)) / 255.0);
+    out.params = vec4<f32>(hair.roughness, in.along.z, tangent.y, f32(CLASS_HAIR | (u32(in.tone * 15.99) << 4u)) / 255.0);
     out.emissive = vec4<f32>(0.0);
     let before = in.position + in.came + view.camera_pos - view.prev_camera_pos;
     out.motion = pack2x16float(motion_from(vec4<f32>(before, 1.0), vec4<f32>(in.position, 1.0)));

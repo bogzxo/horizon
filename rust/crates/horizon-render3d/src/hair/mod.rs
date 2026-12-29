@@ -179,11 +179,13 @@ fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 
     let head = world.instances.get((figure.pose + 1 + bone(groom.pairs.first()?[0])) as usize)?;
     let middle = moved_by(figure, moved_by(head, (groom.low + groom.high) * 0.5)) - camera.position;
     let length = within(hair.length, 0.1, 1.5, 1.0);
-    let regions = hair.regions.map(|part| {
+    let mut regions = hair.regions.map(|part| {
         let own = within(part.length, 0.1, 1.5, 1.0);
         // Hair that is tied back can end before the knot, and not after it.
         [within(part.density, 0.0, 2.0, 1.0), (length * own).clamp(0.1, 1.5), own.min(1.0), 0.0]
     });
+    regions[0][3] = within(hair.root_darkness, 0.0, 1.0, 0.35);
+    regions[1][3] = within(hair.variation, 0.0, 1.0, 0.3);
     let longest = regions.iter().fold(1.0, |longest: f32, [_, loose, ..]| longest.max(*loose));
     let radius = (groom.high - groom.low).length() * 0.65 * longest * figure.max_scale;
     if crate::view::planes(camera, size).iter().any(|[x, y, z, w]| Vec3::new(*x, *y, *z).dot(middle) + w < -radius) {

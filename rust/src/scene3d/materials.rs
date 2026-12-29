@@ -439,6 +439,12 @@ pub(super) fn made(mut from: Dressed, of: Option<SurfaceType>) -> Dressed {
     from
 }
 
+/// A material of a figure whose hair has this linear color, see [`GpuMaterial::dyed`].
+pub(super) fn dyed(mut from: Dressed, color: [f32; 3], is_painted: bool) -> Dressed {
+    from.material = from.material.dyed(color, is_painted);
+    from
+}
+
 /// A surface that so much of no rain has reached yet, as it was inside something a moment ago.
 pub(super) fn dry_until(mut from: Dressed, dry: f32) -> Dressed {
     if dry > 0.0 {

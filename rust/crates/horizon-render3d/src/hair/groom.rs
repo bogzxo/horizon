@@ -344,9 +344,13 @@ pub struct Hair {
     pub instance: u32,
     /// For each bone of the groom its number in the figure. One that the figure lacks is its first bone.
     pub bones: Vec<u32>,
-    /// Linear colors.
+    /// Linear colors that the hair has as a whole in even light, at the roots and at the tips.
     pub root: [f32; 3],
     pub tip: [f32; 3],
+    /// How much darker the hair is where it grows out of the head, from 0 to 1.
+    pub root_darkness: f32,
+    /// How much the strands differ in how much pigment they have, from 0 to 1.
+    pub variation: f32,
     /// Meters across a strand near its root.
     pub thickness: f32,
     /// Meters across a strand at its tip.

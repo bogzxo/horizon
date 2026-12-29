@@ -813,10 +813,14 @@ impl Default for HairRegion3D {
 pub struct Hair3D {
     /// A `.groom` file, which was made for the model. It names the bones that the strands follow and the material of the cards.
     pub groom: AssetPath,
-    /// Color at the roots.
+    /// The color that the hair has as a whole in even light, near the roots.
     pub color: Color,
-    /// Color at the tips.
+    /// The same toward the tips.
     pub tip_color: Color,
+    /// How much darker the hair is where it grows out of the head, from 0 to 1. The scalp takes this color too.
+    pub root_darkness: f32,
+    /// How much strands differ from one another in their color, from 0 to 1.
+    pub variation: f32,
     /// From 0 for dull hair to 1 for hair with narrow, bright highlights.
     pub gloss: f32,
     /// From 0 to 2. Up to 1 it is the share of the strands in the file, above that they are wider.
@@ -851,6 +855,8 @@ impl Default for Hair3D {
             groom: AssetPath::default(),
             color: Color::rgb8(60, 46, 37),
             tip_color: Color::rgb8(84, 64, 50),
+            root_darkness: 0.35,
+            variation: 0.3,
             gloss: 0.5,
             density: 1.0,
             length: 1.0,
