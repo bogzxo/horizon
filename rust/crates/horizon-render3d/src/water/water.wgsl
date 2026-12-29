@@ -423,7 +423,43 @@ fn mirrored_by(n_v: f32, index: f32) -> f32 {
 /// `open` is what comes from the sun where nothing stands in its way.
 struct OnWater { from_sun: vec3<f32>, from_above: vec3<f32>, open: vec3<f32> }
 
-/// The light on the water at `p`: the sun with one read of its shadow, and what comes from above.
+const TRIAL_WATER_EDGES = 0u;
+
+// A neighbour of the receiver in the resident shadow level. Keep the
+// sample on the water plane, including where it crosses a page edge.
+fn water_sun_tap(map: SunMap, push: vec4<f32>, level: u32, at: vec3<f32>, offset: vec2<f32>) -> f32 {
+    let m = shadow_views[level].view_proj;
+    let shift = offset * vec2<f32>(2.0, -2.0) / f32(SUN_PAGES * SHADOW_PAGE);
+    let det = m[0].x * m[2].y - m[2].x * m[0].y;
+    let xz = vec2<f32>(m[2].y * shift.x - m[2].x * shift.y, m[0].x * shift.y - m[0].y * shift.x) / det;
+    let clip = map.clip + vec3<f32>(shift, m[0].z * xz.x + m[2].z * xz.y);
+    let entry = sun_page(map, clip);
+    if entry != 0u { return select(0.0, 1.0, sun_gap_at(map, clip, entry, push) <= 0.0); }
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    return select(0.0, 1.0, sun_gap(level + 1u, at + vec3<f32>(xz.x, 0.0, xz.y), up, push) <= 0.0);
+}
+
+// A page down the chain can have texels several metres wide. Filtering
+// around the requested level left the sharp edge of each of those texels
+// in the sun glint. Interpolate visibility at the four resident centres.
+fn water_sun(p: vec3<f32>) -> f32 {
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let first = sun_level(p);
+    let push = sun_push(first, p, 0.0);
+    for (var level = first; level < SUN_LEVELS; level++) {
+        let map = sun_map(level, p, up, push);
+        if sun_page(map, map.clip) == 0u { continue; }
+        let part = fract(sun_texel(map.clip) - 0.5);
+        let a = water_sun_tap(map, push, level, p, -part);
+        let b = water_sun_tap(map, push, level, p, vec2<f32>(1.0, 0.0) - part);
+        let c = water_sun_tap(map, push, level, p, vec2<f32>(0.0, 1.0) - part);
+        let d = water_sun_tap(map, push, level, p, vec2<f32>(1.0) - part);
+        return mix(mix(a, b, part.x), mix(c, d, part.x), part.y);
+    }
+    return 1.0;
+}
+
+/// Sun reaching the water at p and diffuse light from above.
 fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
     let up = vec3<f32>(0.0, 1.0, 0.0);
     var light = OnWater(vec3<f32>(0.0), environment.ambient * PI, vec3<f32>(0.0));
@@ -433,7 +469,9 @@ fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
         light.from_sun = light.open;
         if (environment.flags & SUN_SHADOWS) != 0u {
             var visible = 0.0;
-            if open_water() && has_sun_shadow() {
+            if TRIAL_WATER_EDGES != 0u && open_water() && has_sun_shadow() && !sun_moves() && sun_down > 0.04 {
+                visible = water_sun(p);
+            } else if open_water() && has_sun_shadow() {
                 // The same two samples cover the body and its sun glint.
                 // Integrate over the footprint on the water plane, which
                 // stretches towards the eye at grazing angles.
@@ -590,6 +628,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             reach.slope = mix(reach.slope, mean.x, amount);
             reach.fast = mix(reach.fast, mean.y, amount);
             reach.speed = reach.fast * (1.0 - reach.bank * reach.bank);
+            if TRIAL_RIVER_CURRENT != 0u { reach.speed = mix(lane_speed(reach), reach.speed, smoothstep(0.18, FALL.x, abs(reach.slope))); }
         }
     }
     // Where it goes down steeply its front is seen from below as well.
@@ -649,6 +688,12 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         let resolved = 1.0 - 0.72 * smoothstep(0.20, 1.5, wide);
         slope.by = base + wave * resolved;
         slope.spread += dot(wave, wave) * (1.0 - resolved * resolved);
+        if RIVERS && cut != NO_CUT && TRIAL_RIVER_CURRENT != 0u && reach.fall == 0.0 {
+            let flow = current_at(w, reach, wide);
+            slope.by = into_world(reach, flow.xy) + (slope.by - base) * flow.z;
+            slope.spread *= flow.z * flow.z;
+            streaks = max(streaks, flow.w);
+        }
     }
     let is_below = dot(to_eye, faces) < 0.0;
     var n = normalize(out_of_water(w, vec3<f32>(-slope.by.x, 1.0, -slope.by.y)));
@@ -736,7 +781,15 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
 
     // What it mirrors. Each frame takes another one of the slopes that lie within the pixel, and the antialiasing their mean.
     let off = sqrt(-log(max(1.0 - noise.x * 0.98, 1.0e-3)) * slope.spread) * vec2<f32>(cos(6.2831853 * noise.y), sin(6.2831853 * noise.y));
-    var facet = normalize(n + vec3<f32>(off.x, 0.0, off.y));
+    // The land lookup already integrates over the unresolved slopes.
+    // Keep the long ray close to the mean direction or one random facet
+    // can put an isolated sky pixel in the middle of a reflected hill.
+    var jitter = off;
+    if TRIAL_WATER_EDGES != 0u && open_water() && !is_below {
+        let far_share = smoothstep(0.025, 0.28, wide);
+        jitter *= mix(1.0, min(1.0, 0.003 / max(length(off), 0.0001)), far_share);
+    }
+    var facet = normalize(n + vec3<f32>(jitter.x, 0.0, jitter.y));
     facet = normalize(facet + to_eye * max(0.02 - dot(facet, to_eye), 0.0));
     var way = reflect(-to_eye, facet);
     var mirrored = own;
@@ -770,6 +823,13 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             } else {
                 let above = place_of(vec2<f32>(hit) + 0.5, z).y - p.y;
                 found.share *= smoothstep(0.0, max(0.10, pixel_side), above);
+                if TRIAL_WATER_EDGES != 0u && open_water() {
+                    // When the unresolved cone spans several pixels,
+                    // hand the distant part to the filtered terrain.
+                    let distance_m = length(place_of(vec2<f32>(hit) + 0.5, z) - p);
+                    let cone = distance_m * sqrt(slope.spread);
+                    found.share *= 1.0 - 0.86 * smoothstep(0.5, 4.0, cone) * smoothstep(12.0, 90.0, distance_m);
+                }
             }
         }
         if landscape && found.share < 0.999 {

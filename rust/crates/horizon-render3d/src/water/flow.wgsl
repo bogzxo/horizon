@@ -8,6 +8,69 @@
 const NO_CUT = 0xffffffffu;
 /// `PERIOD` in river.rs.
 const PERIOD = 1.6;
+const TRIAL_RIVER_CURRENT = 0u;
+
+// A continuous field without a tile boundary. Adjacent sections share
+// both the bed distance and the signed fraction of the channel width.
+fn river_field(at: vec2<f32>) -> f32 {
+    let cell = bitcast<vec2<u32>>(vec2<i32>(floor(at)));
+    let pair = cell * vec2<u32>(0x9e3779b1u, 0x85ebca77u);
+    var h = vec4<u32>(pair.x + pair.y) + vec4<u32>(0u, 0x9e3779b1u, 0x85ebca77u, 0x24234428u);
+    h = (h ^ (h >> vec4<u32>(16u))) * 0x7feb352du;
+    h = (h ^ (h >> vec4<u32>(15u))) * 0x846ca68bu;
+    let corners = vec4<f32>(h >> vec4<u32>(8u)) * (2.0 / 16777216.0) - 1.0;
+    let f = fract(at);
+    let t = f * f * (3.0 - 2.0 * f);
+    let rows = mix(corners.xz, corners.yw, t.x);
+    return mix(rows.x, rows.y, t.y);
+}
+
+// Velocity peaks towards the outer bank and approaches zero at both
+// edges. Only the upstream turn feeds the returning water on the inside.
+fn lane_speed(r: Reach) -> f32 {
+    let side = sign(r.aside) * r.bank;
+    let turn = clamp(1.6 * r.bend + 0.6 * r.wake, -1.0, 1.0);
+    return r.speed * (1.0 + 0.26 * abs(turn) - side * turn);
+}
+
+// Advect for 25.6 seconds at a time so the velocity gradient can stretch
+// the streaks without winding them up forever. Give each new field a
+// different origin. Both layers are continuous across the river clock.
+fn carried_field(r: Reach, lane: f32, phase: f32) -> vec2<f32> {
+    let age = fract(phase) - 0.5;
+    let path = r.gone - 25.6 * age * r.speed;
+    let seed = floor(phase) % 64.0;
+    let origin = vec2<f32>(41.7, 13.1) * seed;
+    let broad = river_field(vec2<f32>(path / 42.0, lane * 4.3) + origin);
+    let fine = river_field(vec2<f32>(path / 19.0, lane * 13.7 + 0.55 * broad) + origin.yx + 0.31);
+    return vec2<f32>(broad, fine);
+}
+
+// Slopes along and across the bed, the fraction of short waves that
+// remains and a little broken water in the shear between streams.
+fn current_at(w: Water, r: Reach, wide: f32) -> vec4<f32> {
+    let half_width = max(abs(r.aside) + r.rest, 0.1);
+    let side = r.aside / half_width;
+    // Sixteen turns of the short ripples. This clock runs in dry weather too.
+    let phase = (w.drifts.y + w.drifts.x) / 16.0;
+    let wake = clamp(2.8 * r.wake, -1.0, 1.0);
+    let lee = max(0.0, side * wake);
+    let meander = river_field(vec2<f32>(r.gone / 53.0, side * 1.8));
+    let drift = r.gone * 0.31 + 1.8 * meander - phase * 12.566371;
+    let roll = sin(drift + 7.0 * side);
+    let lane = side + (1.0 - r.bank) * (0.15 * meander + 0.46 * lee * roll);
+    let weight = smoothstep(0.0, 1.0, abs(2.0 * fract(phase) - 1.0));
+    let field = mix(carried_field(r, lane, phase), carried_field(r, lane, phase + 0.5), weight);
+    let small = field.y * (1.0 - smoothstep(0.025, 0.10, wide / half_width));
+    let fast = smoothstep(0.0, 1.5, abs(r.speed));
+    let moving = smoothstep(0.0, 0.45, abs(r.fast)) * smoothstep(0.0, 0.38, 1.0 - r.bank);
+    let seen = r.own * (1.0 - smoothstep(0.18, FALL.x, abs(r.slope))) * (1.0 - smoothstep(0.08, 0.45, wide / half_width));
+    let strength = moving * (0.48 + fast * 0.52);
+    let tilt = vec2<f32>(0.025 * small + 0.04 * lee * cos(drift), 0.092 * field.x + 0.046 * small + 0.06 * lee * roll);
+    let broken = smoothstep(0.50, 0.90, small + 0.28 * field.x) * (0.045 + 0.17 * lee);
+    let ripples = 0.26 + strength * (0.38 + 0.24 * field.x + 0.12 * small);
+    return vec4<f32>(tilt * strength * seen, mix(1.0, ripples, seen), broken * strength * seen);
+}
 
 fn table_at(w: Water, place: vec2<f32>, metres: f32, wide: f32) -> vec4<f32> {
     return textureSampleLevel(wave_tables, around_and_around, place / metres, w.table + 1u, log2(max(wide * POINTS / metres, 1.0)));

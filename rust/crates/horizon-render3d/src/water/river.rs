@@ -39,7 +39,9 @@ pub struct GpuCut {
     white: f32,
     shown: f32,
     since: f32,
-    pad: [f32; 3],
+    bend: f32,
+    wake: f32,
+    pad: f32,
 }
 
 /// How much of the water is white where it goes down so steeply, or so fast by itself. A meadow has brooks that go down 2 cm on a
@@ -54,6 +56,28 @@ fn breaks(cut: &Stretch) -> f32 {
     let steep = between(-cut.slope * cut.turbulence, 0.07, 0.4);
     let fast = between(cut.runs().abs() * cut.turbulence.sqrt(), 1.6, 4.5);
     (steep * has_air).max(0.8 * fast * has_air.max(1.0 - steep))
+}
+
+/// Turn over one channel width, sampled in metres so adding more sections
+/// doesn't change the strength of the bend. The wake follows the same
+/// turn one width downstream, including for a river with reversed flow.
+fn turns_at(river: &[Stretch], cut: &Stretch) -> (f32, f32) {
+    if river.len() < 2 {
+        return (0.0, 0.0);
+    }
+    let heading = |at: f32| {
+        let next = river.partition_point(|c| c.gone < at).clamp(1, river.len() - 1);
+        let (a, b) = (&river[next - 1], &river[next]);
+        let t = ((at - a.gone) / (b.gone - a.gone).max(0.001)).clamp(0.0, 1.0);
+        a.along.lerp(b.along, t).normalize_or_zero()
+    };
+    let half = cut.half;
+    let ahead = half.copysign(cut.speed);
+    let before = heading(cut.gone - ahead);
+    let after = heading(cut.gone + ahead);
+    let upstream = heading(cut.gone - 3.0 * ahead);
+    let sign = 1.0_f32.copysign(cut.speed);
+    (sign * before.perp_dot(after), sign * upstream.perp_dot(before))
 }
 
 /// What the shaders know of each cut. Foam goes with the water, so there is some behind each steep piece.
@@ -73,6 +97,7 @@ pub fn cuts_of(river: &[Stretch], position: Vec3) -> impl Iterator<Item = GpuCut
         let mean = (runs + before.replace(runs).unwrap_or(runs)) * 0.5;
         since += (cut.gone - gone) / mean.abs().max(SLOWEST) * if mean < 0.0 { -1.0 } else { 1.0 };
         (white, gone) = (breaks(cut).max(carried), cut.gone);
+        let (bend, wake) = turns_at(river, cut);
         GpuCut {
             middle: (cut.middle - position).into(),
             half: cut.half.max(1.0e-3),
@@ -84,7 +109,9 @@ pub fn cuts_of(river: &[Stretch], position: Vec3) -> impl Iterator<Item = GpuCut
             white,
             shown: end(first, cut.gone).min(end(last, length - cut.gone)),
             since,
-            pad: [0.0; 3],
+            bend,
+            wake,
+            pad: 0.0,
         }
     })
 }
@@ -186,6 +213,24 @@ mod tests {
             Stretch { middle, half: 2.0, along: Vec2::X, speed: 1.0, slope: slope(number), gone: number as f32, own, fallen: 0.0, turbulence: 1.0 }
         };
         (0..cuts).map(cut).collect()
+    }
+
+    #[test]
+    fn current_follows_bends_in_metres_and_leaves_a_wake_downstream() {
+        let mut bed = river(21, [1.0; 2], |_| 0.0);
+        for c in &mut bed {
+            c.along = Vec2::from_angle((c.gone - 10.0).clamp(-2.0, 2.0) * 0.2);
+        }
+        let cuts: Vec<_> = cuts_of(&bed, Vec3::ZERO).collect();
+        assert!(cuts[10].bend > 0.7 && cuts[10].wake.abs() < 0.001);
+        assert!((cuts[14].wake - cuts[10].bend).abs() < 0.001 && cuts[14].bend.abs() < 0.001);
+        let mut sparse: Vec<_> = bed.into_iter().step_by(2).collect();
+        for c in &mut sparse {
+            c.speed = -1.0;
+        }
+        let reverse: Vec<_> = cuts_of(&sparse, Vec3::ZERO).collect();
+        assert!((reverse[5].bend - cuts[10].bend).abs() < 0.001);
+        assert!((reverse[3].wake - cuts[10].bend).abs() < 0.001 && reverse[7].wake.abs() < 0.001);
     }
 
     #[test]
