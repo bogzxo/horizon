@@ -411,3 +411,126 @@ fn a_row_that_is_cut_says_its_whole_words() {
         Some(format!("{long}\nsrc"))
     );
 }
+
+fn side(step: usize) -> PaletteSide {
+    let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+    PaletteSide {
+        title: "Run".to_owned(),
+        says: "Builds the program and starts it.".to_owned(),
+        steps_title: "Speed".to_owned(),
+        steps: vec![pair("Slow", ""), pair("Usual", "Auto"), pair("Fast", "")],
+        step,
+        buttons_title: "Use as Default".to_owned(),
+        buttons: vec![pair("all", "Everywhere"), pair("here", "Here")],
+        ..PaletteSide::default()
+    }
+}
+
+fn stepped() -> Action {
+    Action::Custom(CommandPalette::STEPPED.to_owned())
+}
+
+fn beside() -> Shown {
+    let mut shown = hosted();
+    shown.change(|palette| palette.set_side(Some(side(1))));
+    shown
+}
+
+#[test]
+fn left_and_right_go_through_the_steps_beside_the_rows() {
+    let mut shown = beside();
+    let step = |shown: &Shown| shown.palette().side().expect("a side").step;
+    shown.types("r");
+    let _ = shown.actions();
+    shown.key(Key::Right);
+    shown.key(Key::Right);
+    assert_eq!((step(&shown), shown.actions()), (2, vec![stepped()]), "it stops at the last one");
+    shown.key(Key::Left);
+    assert_eq!(step(&shown), 1);
+    shown.key(Key::Enter);
+    assert_eq!(shown.actions(), [stepped(), submitted("run")], "the row is taken with its step");
+    shown.change(|palette| palette.set_side(None));
+    shown.key(Key::Left);
+    shown.types("b");
+    assert_eq!(shown.palette().query(), "br", "without steps the keys belong to the line");
+}
+
+#[test]
+fn tab_goes_to_the_buttons_beside_the_rows_and_back_to_the_line() {
+    let mut shown = beside();
+    shown.key(Key::Tab);
+    shown.key(Key::Tab);
+    shown.key(Key::Enter);
+    assert_eq!(shown.actions(), [Action::Custom("here".to_owned())]);
+    shown.key(Key::Tab);
+    shown.key(Key::Enter);
+    assert_eq!(shown.actions(), [submitted("run")]);
+    shown.key(Key::Tab);
+    shown.key(Key::Down);
+    shown.key(Key::Enter);
+    assert_eq!(shown.actions(), [Action::Selected(3), submitted("tests")], "another row has the keyboard again");
+}
+
+#[test]
+fn what_stands_beside_the_rows_is_pressed_there_and_has_names() {
+    let mut palette = CommandPalette::of_a_host("").that_keeps_its_height();
+    palette.set_rows(rows());
+    palette.set_side(Some(side(1)));
+    let mut shown = Shown::new(palette);
+    let area = shown.places().side;
+    let places = side(1).places(area, shown.palette().line.part);
+    assert!(shown.places().list.right() <= area.x);
+    shown.click(places.steps[0].center());
+    assert_eq!(shown.actions(), [stepped()]);
+    shown.click(places.buttons[0].center());
+    assert_eq!(shown.actions(), [Action::Custom("all".to_owned())]);
+    shown.click(Vec2::new(area.center().x, places.buttons[0].y - 40.0));
+    assert_eq!((shown.actions(), shown.palette().is_open()), (vec![], true), "nothing is there");
+
+    let node = shown.palette().side_node(area).expect("a node");
+    let named: Vec<_> = node.children.iter().map(|child| (child.role, &*child.name)).collect();
+    assert_eq!(named, [(Role::ListBox, "Speed"), (Role::Button, "Everywhere"), (Role::Button, "Here")]);
+    let steps: Vec<_> = node.children[0].children.iter().map(|step| (&*step.name, step.is_selected)).collect();
+    assert_eq!(steps, [("Slow", true), ("Usual", false), ("Fast", false)]);
+}
+
+#[test]
+fn the_head_of_a_group_stays_until_the_next_one_comes() {
+    let mut palette = CommandPalette::of_a_host("").with_most_rows(5).that_keeps_heads();
+    let group = |name: &str| [vec![PaletteRow::head(name)], many(20)].concat();
+    palette.set_rows([group("One"), group("Two")].concat());
+    let mut shown = Shown::new(palette);
+    assert_eq!(shown.palette().kept_head(), None, "it stands in its own place");
+    let (line, part) = (shown.palette().line.line, shown.palette().line.part);
+    shown.change(|palette| palette.scroll = part * 3.0);
+    assert_eq!(shown.palette().kept_head(), Some((0, 0.0, line)));
+    let list = shown.places().list;
+    shown.click(Vec2::new(list.center().x, list.y + line * 0.5));
+    assert_eq!(shown.actions(), [], "the row below it isn't in sight there");
+    let next = shown.palette().tops[21];
+    shown.change(|palette| palette.scroll = next - line * 0.25);
+    let (at, above, seen) = shown.palette().kept_head().expect("a head");
+    assert_eq!(at, 0);
+    assert!((above - line * 0.75).abs() < 0.01 && (seen - line * 0.25).abs() < 0.01, "{above} {seen}");
+    // A row that is gone to stands below the head, not behind it.
+    shown.change(|palette| palette.choose(30));
+    shown.change(|palette| palette.choose(24));
+    let (_, _, seen) = shown.palette().kept_head().expect("a head");
+    let top = shown.palette().tops[24] - shown.palette().scroll;
+    assert!(top >= seen - 0.01, "{top} {seen}");
+}
+
+#[test]
+fn a_note_and_a_tag_take_room_from_the_name() {
+    let name = "a name that is nearly as long as the row is wide, and that a word behind it cuts short";
+    let mut palette = CommandPalette::of_a_host("");
+    palette.set_rows(vec![
+        PaletteRow::new("plain", name),
+        PaletteRow::new("more", name).with_note("Extra High").with_tag("Recommended"),
+    ]);
+    let shown = Shown::new(palette);
+    let wide = Font::ui().measure(name, text::NAME).x + 120.0;
+    let palette = shown.palette();
+    assert!(!palette.is_cut(&palette.rows()[0], wide));
+    assert!(palette.is_cut(&palette.rows()[1], wide));
+}

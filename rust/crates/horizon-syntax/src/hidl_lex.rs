@@ -1422,6 +1422,30 @@ pub(crate) fn overlay<S: AsRef<str>>(
     }
 }
 
+/// The same for HIDL inside of another text, such as the code blocks of Markdown, over the blocks that have a line in `from..to`.
+/// `code` gives the state before a line that is one of HIDL. What stands in one block says nothing about the names in another.
+pub(crate) fn overlay_blocks<'a, S: AsRef<str>>(
+    lines: &[S],
+    code: impl Fn(usize) -> Option<&'a LineState>,
+    from: usize,
+    to: usize,
+    rows: &mut impl SpanRows,
+) {
+    let count = lines.len().min(rows.rows());
+    let mut line = from;
+    while line < to.min(count) {
+        if code(line).is_none() {
+            line += 1;
+            continue;
+        }
+        let start = (0..line).rev().take_while(|&above| code(above).is_some()).last().unwrap_or(line);
+        let end = (line..count).find(|&below| code(below).is_none()).unwrap_or(count);
+        let (first, last) = window(&lines[start..end], |at| code(start + at), line - start, to.min(end) - start);
+        overlay(&lines[..end], start + first, start + last, rows);
+        line = end + 1;
+    }
+}
+
 fn ends_statement(line: &str) -> bool {
     let trimmed = line.trim();
     match (trimmed.chars().next(), trimmed.chars().next_back()) {

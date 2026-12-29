@@ -269,3 +269,15 @@ mod tests {
         assert_eq!(Origin::Center.point(a), a.center());
     }
 }
+
+/// One step along an outline. An outline begins with a move, and each further move begins another contour of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum OutlineStep {
+    Move(Vec2),
+    Line(Vec2),
+    Quad { control: Vec2, to: Vec2 },
+    Cubic { from_control: Vec2, to_control: Vec2, to: Vec2 },
+    /// Back to where the contour began.
+    Close,
+}

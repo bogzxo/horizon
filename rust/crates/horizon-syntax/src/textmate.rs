@@ -14,7 +14,7 @@ use crate::tm_engine::{
     Engine, Frame, GrammarSource, SingleSource, describe_frames, frames_equal, frames_same,
 };
 use crate::{
-    LineState, SemanticIndex, SemanticOverlay, SyntaxKind, SyntaxSpan, TextEdit, hidl_lex,
+    Language, LineState, SemanticIndex, SemanticOverlay, SyntaxKind, SyntaxSpan, TextEdit, hidl_lex,
 };
 
 /// Maximum single line length tokenized in one pass before chunking (`TextMateHighlighter.LONG_LINE`).
@@ -298,6 +298,8 @@ pub struct TextMateHighlighter {
     /// Where lines still have the colours of before an edit, see [`Self::read_behind`].
     behind: Behind,
     builtin_hidl: bool,
+    /// The code blocks of HIDL in a Markdown text are read by the lexer of HIDL, which the grammar of Markdown doesn't know.
+    fenced_hidl: bool,
 }
 
 /// Lines of a text on their way to another thread, see [`TextMateHighlighter::next_part`].
@@ -354,11 +356,17 @@ impl TextMateHighlighter {
             last_lexed_lines: 0,
             behind: Behind::default(),
             builtin_hidl: false,
+            fenced_hidl: false,
         }
     }
 
     pub(crate) fn with_builtin_hidl(mut self, enabled: bool) -> Self {
         self.builtin_hidl = enabled;
+        self
+    }
+
+    pub(crate) fn with_fenced_hidl(mut self, enabled: bool) -> Self {
+        self.fenced_hidl = enabled;
         self
     }
 
@@ -467,6 +475,8 @@ impl TextMateHighlighter {
         }
         if self.builtin_hidl && limit > 0 {
             hidl_lex::overlay(lines, 0, limit, &mut spans);
+        } else if self.fenced_hidl {
+            name_fenced(lines, &states, 0..limit, &mut spans);
         }
         self.behind.clear();
         self.cached_lines = Vec::new();
@@ -487,7 +497,9 @@ impl TextMateHighlighter {
     #[must_use]
     pub fn from_line(&self, line: usize) -> Self {
         let mut part =
-            Self::from_engine(Arc::clone(&self.engine)).with_builtin_hidl(self.builtin_hidl);
+            Self::from_engine(Arc::clone(&self.engine))
+                .with_builtin_hidl(self.builtin_hidl)
+                .with_fenced_hidl(self.fenced_hidl);
         let open = (line <= self.lexed_through).then(|| self.cached_states.get(line).cloned());
         part.cached_states.push(open.flatten().unwrap_or_default());
         part.cached_version = self.cached_version;
@@ -504,6 +516,8 @@ impl TextMateHighlighter {
             || !self.cached_lines.is_empty()
             || self.cached_spans.len() != start
             || self.cached_states.len() != start + 1
+            // The names in a block of HIDL are read with the lines above them.
+            || self.cached_states[start].hidl.is_some()
         {
             return None;
         }
@@ -571,7 +585,7 @@ impl TextMateHighlighter {
             self.cached_states.push(state.clone());
             lexed += 1;
         }
-        if self.builtin_hidl && lexed > 0 {
+        if lexed > 0 {
             self.name_hidl(lines, start..target, target);
         }
         self.lexed_through = target;
@@ -727,15 +741,19 @@ impl TextMateHighlighter {
             i += 1;
         }
         self.behind.was_read(start..i, !settled && i < self.lexed_through);
-        if self.builtin_hidl {
-            self.name_hidl(lines, start..i, self.lexed_through.min(lines.len().max(1)));
-        }
+        self.name_hidl(lines, start..i, self.lexed_through.min(lines.len().max(1)));
         i - start
     }
 
     /// Says what the names in these lines of HIDL are, of the first `upto` lines that have colours.
     fn name_hidl<S: AsRef<str>>(&mut self, lines: &[S], read: std::ops::Range<usize>, upto: usize) {
         let lines = &lines[..upto.min(lines.len())];
+        if self.fenced_hidl {
+            name_fenced(lines, &self.cached_states, read.clone(), &mut self.cached_spans);
+        }
+        if !self.builtin_hidl {
+            return;
+        }
         let plain = LineState::default();
         let states = &self.cached_states;
         let state = |line: usize| states.get(line).map(|open| open.hidl.as_deref().unwrap_or(&plain));
@@ -828,6 +846,8 @@ impl TextMateHighlighter {
             }
             if self.builtin_hidl {
                 hidl_lex::overlay(lines, 0, count, &mut spans);
+            } else if self.fenced_hidl {
+                name_fenced(lines, &states, 0..count, &mut spans);
             }
             self.behind.clear();
             self.cached_lines = stored_lines;
@@ -928,6 +948,8 @@ impl TextMateHighlighter {
             let state = |line: usize| new_states.get(line).map(|open| open.hidl.as_deref().unwrap_or(&plain));
             let (from, to) = hidl_lex::window(lines, state, keep_prefix, keep_prefix + lexed);
             hidl_lex::overlay(lines, from, to, &mut new_spans);
+        } else if self.fenced_hidl {
+            name_fenced(lines, &new_states, keep_prefix..keep_prefix + lexed, &mut new_spans);
         }
         self.cached_lines = (0..count)
             .map(|idx| lines.get(idx).copied().unwrap_or("").to_owned())
@@ -1094,6 +1116,34 @@ impl TextMateHighlighter {
                 truncated: false,
             };
         }
+        let read = self.read_with_grammar(line, start);
+        if self.fenced_hidl { self.read_fenced(line, start, read) } else { read }
+    }
+
+    /// Goes on with a line of Markdown that the grammar has read: in a block of HIDL its lexer says what the line is. Where such a
+    /// block begins and ends says the grammar.
+    fn read_fenced(&self, line: &str, start: &OpenRules, mut read: LineRead) -> LineRead {
+        let is_open = |open: &OpenRules| {
+            let (scopes, ..) = describe_frames(open.frames(), self.engine.root_scope());
+            scopes.iter().any(|scope| scope.starts_with("markup.fenced_code"))
+        };
+        if let Some(hidl) = &start.hidl {
+            if is_open(&read.open) {
+                let mut hidl = hidl.clone();
+                read.spans = hidl_lex::scan_line(line, &mut hidl);
+                read.open.hidl = Some(hidl);
+            }
+        } else if let Some((_, info)) = line.split_once("```").or_else(|| line.split_once("~~~"))
+            && Language::from_fence_info(info.trim_start_matches(['`', '~'])) == Some(Language::Hidl)
+            && !is_open(start)
+            && is_open(&read.open)
+        {
+            read.open.hidl = Some(Box::default());
+        }
+        read
+    }
+
+    fn read_with_grammar(&self, line: &str, start: &OpenRules) -> LineRead {
         let mut spans = Vec::new();
         if line.len() <= LONG_LINE_BYTES {
             let (open, truncated) = self.engine.tokenize_piece(line, start, 0, &mut spans);
@@ -1121,6 +1171,21 @@ impl TextMateHighlighter {
             truncated,
         }
     }
+}
+
+/// Says what the names in the HIDL blocks of a Markdown text are, for those with a line in `read`.
+fn name_fenced<S: AsRef<str>>(
+    lines: &[S],
+    states: &[OpenRules],
+    read: std::ops::Range<usize>,
+    spans: &mut Vec<Arc<[SyntaxSpan]>>,
+) {
+    // The line that ends a block begins inside of it, and is none of its own.
+    let code = |line: usize| {
+        let after = states.get(line + 1)?;
+        states.get(line)?.hidl.as_deref().filter(|_| after.hidl.is_some())
+    };
+    hidl_lex::overlay_blocks(lines, code, read.start, read.end, spans);
 }
 
 /// The built-in HIDL lexer's state at the start of each line.
