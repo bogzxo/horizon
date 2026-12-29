@@ -26,7 +26,7 @@ const TRIAL_SHORE_MIX = 1u;
 const TRIAL_MEADOW_COVER = 1u;
 const TRIAL_TURF_LAYER = 1u;
 const TRIAL_LAYER_BOUNDS = 1u;
-const TRIAL_FAR_LAYERS = 0u;
+const TRIAL_FAR_LAYERS = 1u;
 const TRIAL_TUFT_WINDOWS = 1u;
 /// A layer without an ORM map: no occlusion, nothing but its own roughness, no metal, and as high as the middle.
 const PLAIN = vec4<f32>(1.0, 1.0, 0.0, 0.5);
@@ -388,6 +388,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     if !found.there { return; }
     let material = materials[found.material];
     let s = surface_of(found.hit);
+    if TRIAL_SHADE_FLOOR != 0u { grey_surface(found.pixel, GROUND, s); return; }
     let word = instances[s.instance].tint;
     let tint = select(unpack4x8unorm(word).rgb, vec3<f32>(1.0), word == 0u);
     var share = mask_at(material, s, tint);

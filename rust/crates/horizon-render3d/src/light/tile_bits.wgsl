@@ -27,6 +27,8 @@ override EACH_ASKS: bool = false;
 override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs. With 2 they do so after two reads.
 const TRIAL_SUN_TILES = 0u;
+const TRIAL_LIGHT_FLOOR = 0u;
+const TRIAL_SUN_CENSUS = 0u;
 const TRIAL_FOREST_TILES = 2u;
 const TRIAL_CLOUD_TILES = 0u;
 // One receiver per 2 by 2 square. The second word is free in a view without lamps.
@@ -230,6 +232,20 @@ fn cs_tile_bits(
     @builtin(local_invocation_index) index: u32,
 ) {
     let pixel = id.xy;
+    if TRIAL_LIGHT_FLOOR != 0u {
+        // Measure the same mask write with one shadow lookup per surface.
+        if any(pixel >= textureDimensions(depth)) { return; }
+        let z = textureLoad(depth, pixel, 0);
+        var lit = 0u;
+        if z != 0.0 {
+            let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+            let at = view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
+            let normal = shadow_facing(sunny_side(pixel, normal_at(pixel)), environment.sun_direction);
+            lit = select(0u, ALL_SUN, sun_lit(at.xyz / at.w, normal));
+        }
+        textureStore(bits_out, pixel, vec4<u32>(lit << LAMP_SUN, 0u, 0u, 0u));
+        return;
+    }
     let words = select((froxel.light_count + 31u) / 32u, 0u, is_left_out(LEFT_LAMPS));
     atomicStore(&froxel_lamps[index & 31u], 0u);
     atomicStore(&near_lamps[index & 31u], 0u);
@@ -416,6 +432,11 @@ fn cs_tile_bits(
         }
     }
     bits.y |= atomicLoad(&about_tile);
+    if TRIAL_SUN_CENSUS != 0u && froxel.light_count == 0u {
+        // The low lamp slots are idle. Keep the vote from before the
+        // tile reduction and a marker for a captured sun-only pass.
+        bits.x |= 4u | look.can_be;
+    }
     textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
     if COUNTS_READS {
         tile_listed = 0u;
