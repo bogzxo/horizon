@@ -4,7 +4,8 @@ use crate::lent::Lent;
 use crate::look::{Look, Wish};
 use crate::saves::Done;
 use crate::tree::{self, Call};
-use hidl_runtime::TaskId;
+use hidl_runtime::vm::Status;
+use hidl_runtime::{Closure, Root, TaskId};
 use hidl_std::ui;
 use horizon::core::{Insets, Origin};
 use horizon::layout::Style;
@@ -18,6 +19,7 @@ use horizon::ui::theme::Tone;
 use horizon::ui::{Action, Button, Ui, WidgetId};
 use horizon::{Frame, Scene, SceneContext, WakeHandle};
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -37,6 +39,14 @@ pub struct Shared {
     pub wake: Arc<OnceLock<WakeHandle>>,
 }
 
+/// A call that begins as soon as the one before it goes on, which stands still in the debugger.
+struct Held {
+    name: String,
+    function: Root<Closure>,
+    args: Vec<hidl_runtime::Value>,
+    button: Option<WidgetId>,
+}
+
 pub struct App {
     window: Rc<ui::Window>,
     lent: Lent,
@@ -48,6 +58,7 @@ pub struct App {
     /// The calls of the script that aren't through yet, or haven't been asked what became of them, and the button of each that
     /// was pressed for it.
     begun: Vec<(TaskId, Option<WidgetId>)>,
+    held: VecDeque<Held>,
     frames: u32,
     look: Look,
     asks: Asks,
@@ -70,6 +81,7 @@ impl App {
             view: None,
             calls: vec![],
             begun: vec![],
+            held: VecDeque::new(),
             frames: 0,
             look: Look::default(),
             asks: Asks::default(),
@@ -85,17 +97,20 @@ impl App {
         let layout = self.window.layout.handle();
         let shared = self.shared.clone();
         let drawn = self.lent.with(|vm| {
-            if shared.drawn.get() == Some(vm.runs()) {
+            if shared.drawn.get() == Some(vm.runs()) || vm.status() == Status::Paused {
                 return None;
             }
-            let drawn = ui::draw(vm, layout, &[]);
-            let drawn = drawn.map_err(|trap| {
-                let why = hidl_cli::fault_text(vm).unwrap_or_else(|| match trap {
-                    hidl_runtime::Trap::Suspended(_) => "Layouts can't wait. Call an `async func` from an event".into(),
-                    trap => trap.to_string(),
-                });
-                vm.forget_fault();
-                why
+            // Nothing in a layout can wait, not even for somebody who debugs it.
+            let drawn = vm.debug_unseen(|vm| {
+                let drawn = ui::draw(vm, layout, &[]);
+                drawn.map_err(|trap| {
+                    let why = hidl_cli::fault_text(vm).unwrap_or_else(|| match trap {
+                        hidl_runtime::Trap::Suspended(_) => "Layouts can't wait. Call an `async func` from an event".into(),
+                        trap => trap.to_string(),
+                    });
+                    vm.forget_fault();
+                    why
+                })
             });
             // Drawing is a call as well.
             shared.drawn.set(Some(vm.runs()));
@@ -217,6 +232,10 @@ impl App {
                 }
                 let args = call.args(&said);
                 let (name, function) = (name(&said, call), call.function.handle());
+                if !self.held.is_empty() || self.lent.with(|vm| vm.status() == Status::Paused) {
+                    self.held.push_back(Held { name: name.to_owned(), function: call.function.clone(), args, button });
+                    continue;
+                }
                 match self.lent.with(|vm| hidl_cli::begin(vm, name, function, &args)) {
                     Ok(task) => self.begun.push((task, button)),
                     Err(why) => wrong.push(why),
@@ -225,6 +244,17 @@ impl App {
         }
         wrong.iter().for_each(|why| self.tell(why));
         is_meant
+    }
+
+    /// Calls what had to wait for a call that stood still in the debugger.
+    fn go_on(&mut self) {
+        while !self.held.is_empty() && self.lent.with(|vm| vm.status() == Status::Ready) {
+            let Some(Held { name, function, args, button }) = self.held.pop_front() else { return };
+            match self.lent.with(|vm| hidl_cli::begin(vm, &name, function.handle(), &args)) {
+                Ok(task) => self.begun.push((task, button)),
+                Err(why) => self.tell(&why),
+            }
+        }
     }
 
     /// Says what went wrong in the calls that are through.
@@ -310,6 +340,7 @@ impl Scene for App {
         self.frames = self.frames.wrapping_add(1);
         PlatformAppearance::poll();
         self.look.dress(&mut self.ui);
+        self.go_on();
         self.follow();
         c.update_ui_made_for(&mut self.ui, self.view.as_ref().and_then(|view| view.tree().design), dt);
         self.asks.note_focus(&self.ui);
