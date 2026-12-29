@@ -57,6 +57,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "step-sound-3d": FootstepSound3D,
         "nav-mesh-3d": NavMesh3D,
         "nav-mesh-agent-3d": NavMeshAgent3D,
+        "streaming-3d": Streaming3D,
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
@@ -101,6 +102,9 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Plants3D>();
+    // The world on disk that a host streams from. The host put it there and it doesn't change.
+    #[cfg(not(target_arch = "wasm32"))]
+    codecs.host_resource::<crate::scene3d::streaming::Streaming3D>();
     // The engine carries them out with the next frame.
     codecs.host_resource::<crate::sound3d::SoundRequests3D>();
     // An animator that rests isn't asked in a tick, so nothing would take back an end that was undone.

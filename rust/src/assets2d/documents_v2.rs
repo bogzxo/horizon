@@ -522,6 +522,7 @@ impl Resolved {
         for (key, value) in self.fields {
             match key.as_str() {
                 "tags" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
+                "loading" if in_3d => entity.push((key, value)),
                 // Only the view of an editor asks for it.
                 "locked" => {}
                 "position" | "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent" => {
@@ -760,7 +761,7 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
                     fields.iter().for_each(|(key, value)| write_field(out, &inner, key, value));
                 }
                 ("enabled", Value::Bool(true)) | ("name" | "components" | "children", _) => {}
-                ("tags" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
+                ("tags" | "layer" | "spatial" | "loading", value) => write_name(out, &inner, &key, &value),
                 (_, value) => write_field(out, &inner, &key, &value),
             }
         }
