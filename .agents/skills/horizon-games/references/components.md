@@ -1,85 +1,85 @@
 # Components
 
-Built-in engine components grouped by `api-*.md` reference page. Define custom data with `component` and logic with `behaviour`.
+What an entity can have, with the page of its fields. A component of your own is a `component` or a `behaviour`.
 
-## [2D: sprites, bodies, camera and tilemaps](api-2d-components.md)
+## [2D: images, bodies, camera and maps](api-2d-components.md)
 
-| Component | Purpose |
+| Component | |
 | --- | --- |
-| `Sprite2D` | Draws an image scaled to the entity's `size` |
-| `Animator2D` | Plays sprite-sheet or Aseprite animations for the sibling `Sprite2D` |
-| `Text2D` | Draws world-space 2D text |
-| `CharacterBody2D` | Script-driven 2D body colliding with walls and floors |
-| `RigidBody2D` | Physics-driven 2D body |
-| `Collider2D` | Collision shape or trigger sensor |
-| `Hitbox2D` | Damage volume (blade, fist, spikes) |
-| `Hurtbox2D` | Vulnerable volume damaged by `Hitbox2D` |
-| `Camera2D` | 2D viewport camera |
-| `Tilemap2D` | Renders and collides a Tiled `.tmx` map |
-| `SpawnPoint2D` | Named 2D spawn marker |
+| `Sprite2D` | An image. Its size is the `size` of the entity. |
+| `Animator2D` | Plays animations of the sprite sheet or Aseprite file of the `Sprite2D` on the same entity. |
+| `Text2D` | Text in the world. |
+| `CharacterBody2D` | A body moved by a script. It collides with walls and floors. |
+| `RigidBody2D` | A body moved by physics. |
+| `Collider2D` | A shape for collisions, or a sensor that detects contacts. |
+| `Hitbox2D` | Damages what it touches, for example a blade, a fist or spikes. |
+| `Hurtbox2D` | An area that can be damaged by a `Hitbox2D`. |
+| `Camera2D` | The camera of the player. |
+| `Tilemap2D` | A map created in Tiled. |
+| `SpawnPoint2D` | A start position. |
 
 ## [2D: light, particles and sound](api-2d-effects.md)
 
-| Component | Purpose |
+| Component | |
 | --- | --- |
-| `RenderPipeline2D` | 2D lighting and rendering settings (first enabled instance applies) |
-| `Light2D` | 2D point or directional light |
-| `ParticleEmitter2D` | 2D particle emitter (sparks, smoke, rain) |
-| `AudioSource2D` | Positional 2D sound emitter |
-| `AudioListener2D` | 2D audio listener position |
+| `RenderPipeline2D` | Lighting and rendering settings of the scene. The first enabled one is used. |
+| `Light2D` | A light. |
+| `ParticleEmitter2D` | Emits particles, for example sparks, smoke or rain. |
+| `AudioSource2D` | A sound with a position. |
+| `AudioListener2D` | The position from which sounds are heard. |
 
 ## [3D: models, bodies and sound](api-3d-physics.md)
 
-| Component | Purpose |
+| Component | |
 | --- | --- |
-| `Mesh3D` | Loads a `.glb`, `.gltf`, or `.obj` mesh |
-| `PrototypeBlock3D` | Primitive shape for prototyping (unused fields ignored) |
-| `Material3D` | Overrides a material on the sibling `Mesh3D` |
-| `Collider3D` | Static collider unless paired with `RigidBody3D` or `CharacterBody3D` |
-| `RigidBody3D` | Dynamic or kinematic 3D physics body |
-| `CharacterBody3D` | Character controller handling slopes, steps, platforms, and walls |
-| `Joint3D` | Connects a body to another body or the world at its current pose |
-| `Breakable3D` | Fractures sibling mesh/block on strong impact (lumps for stone/brick, splinters for wood, shards for glass/clay/ice) |
-| `AudioSource3D` | Positional 3D sound emitter |
-| `Footsteps3D` | Triggers step sounds from sibling/child `Animator3D` feet or distance moved, paired with `FootstepSound3D` |
-| `FootstepSound3D` | Surface-specific step audio for `Footsteps3D` (multiple entries per surface alternate) |
-| `AudioListener3D` | 3D audio listener position |
+| `Mesh3D` | A mesh from a `.glb`, `.gltf` or `.obj` file. |
+| `PrototypeBlock3D` | A simple shape for prototypes. Fields that a shape doesn't use are ignored. |
+| `Material3D` | Replaces a material of the mesh on the same entity. |
+| `Collider3D` | Static, unless the same entity has a `RigidBody3D` or `CharacterBody3D`. |
+| `RigidBody3D` | A body moved by physics. |
+| `CharacterBody3D` | A character that handles slopes, steps, platforms and walls. |
+| `Joint3D` | Connects the body to another one or to the world, in their current position. |
+| `Breakable3D` | Breaks the model or block of the same entity into chunks on a strong impact. The shape of the chunks depends on the surface type: lumps for stone and brick, splinters for wood, shards for glass, clay and ice. |
+| `AudioSource3D` | A sound with a position. |
+| `Footsteps3D` | Footstep sounds for a `CharacterBody3D` or anything else that moves on the ground. With an `Animator3D` below it, steps follow the feet of the model, otherwise the distance moved. Add a `FootstepSound3D` for each surface type. |
+| `FootstepSound3D` | The sound of `Footsteps3D` for a surface type. Several for the same type alternate. |
+| `AudioListener3D` | The position from which sounds are heard. |
 
-## [3D: animation, characters and navigation](api-3d-characters.md)
+## [3D: animation, figures and finding a way](api-3d-characters.md)
 
-| Component | Purpose |
+| Component | |
 | --- | --- |
-| `Animator3D` | Plays skeletal animations on the sibling `Mesh3D` |
-| `Locomotion3D` | Drives character clips, turning, balance, and orders (`walk_to`) from sibling `CharacterBody3D` velocity |
-| `FootPlacement3D` | Ground-aligns animated feet on stairs/slopes and smooths parent `CharacterBody3D` steps |
-| `Ragdoll3D` | Switches sibling `Animator3D` into physics ragdoll using current pose/velocity while parent `CharacterBody3D` follows |
-| `BoneAttachment3D` | Attaches its entity to a named bone of a parent model |
-| `NavMesh3D` | Axis-aligned walkable box around the entity (static colliders = ground, resting bodies = obstacles; updates dynamically; larger agents need their own) |
-| `NavMeshAgent3D` | Navigates a `NavMesh3D`, setting sibling `CharacterBody3D` velocity (or moving directly without collisions if no body) |
+| `Animator3D` | Plays animations of the model in the mesh of the same entity. |
+| `Locomotion3D` | Controls a walking figure: selects clips for the actual movement of its `CharacterBody3D`, rotates the model, keeps balance when pushed and runs orders, for example `walk_to`. Belongs on the entity of the `CharacterBody3D`, with the model on the same entity or below it. A script only has to set the `velocity` of the body. |
+| `FootPlacement3D` | Places the feet of the animated model on the ground, for example on stairs and slopes. Also smooths the steps of the `CharacterBody3D` above it. |
+| `Ragdoll3D` | Turns the model into a ragdoll that falls, starting with the pose and speed of the `Animator3D`. A `CharacterBody3D` on the entity or above it follows on the ground. |
+| `BoneAttachment3D` | Attaches its entity to a bone of the model on a parent entity, for example a hat to the head. |
+| `NavMesh3D` | The walkable area for every `NavMeshAgent3D` in this box. The entity is the center of the box, which doesn't rotate with it. Static colliders are ground, and bodies at rest are obstacles. Paths update when walls break, doors open or water rises. Agents larger than `radius` and `height` require their own `NavMesh3D`. |
+| `NavMeshAgent3D` | Moves a figure to a target along a path of its `NavMesh3D`. Belongs on the entity of the `CharacterBody3D`, whose `velocity` it sets while moving. Without a body, it is moved over the ground directly, which is faster but has no collisions or falling. |
 
 ## [3D: camera, light and environment](api-3d-light.md)
 
-| Component | Purpose |
+| Component | |
 | --- | --- |
-| `Camera3D` | 3D camera looking along entity `-Z` |
-| `SpringArm3D` | Holds a child camera behind a pivot and pulls it inward on occlusion |
-| `DirectionalLight3D` | Sun-style directional light along entity `-Z` |
-| `OmniLight3D` | Omnidirectional point light |
-| `SpotLight3D` | Cone spotlight along entity `-Z` |
-| `Environment3D` | Scene sky, GI, fog, wind, weather, exposure, bloom, and grading in grouped blocks (first enabled instance applies) |
-| `EnvironmentVolume3D` | Local fog, exposure, bloom, and grading volume shaped by sibling `Collider3D` (box, sphere, capsule, cylinder) |
-| `LightProbeVolume3D` | Bounced GI light for everything inside its box and boundary walls |
-| `ReflectionProbe3D` | Local reflections inside its box |
+| `Camera3D` | Looks along the entity's -Z. |
+| `SpringArm3D` | Keeps a camera at a distance behind its pivot and moves it closer if something is in between. |
+| `DirectionalLight3D` | Directional light along the entity's -Z, like the sun. |
+| `OmniLight3D` | Light in all directions. |
+| `SpotLight3D` | Light in a cone along the entity's -Z. |
+| `Environment3D` | Sky, ambient light, fog, wind, weather and camera settings of the scene. Related values are grouped, for example `fog: { density: 0.02 }`. If several are enabled, the first is used. |
+| `EnvironmentVolume3D` | An area with its own fog, exposure, bloom and color grading. Uses the shape of the `Collider3D` on the same entity: box, sphere, capsule or cylinder. |
+| `LightProbeVolume3D` | Bounced light for everything inside its box, including walls at its edge. |
+| `ReflectionProbe3D` | Reflections for everything inside its box. |
 
 ## [3D: terrain, water, plants and particles](api-3d-world.md)
 
-| Component | Purpose |
+| Component | |
 | --- | --- |
-| `Terrain3D` | Height-blended terrain with up to 4 sibling `TerrainLayer3D` materials over a mesh or sculpted `heights` |
-| `TerrainLayer3D` | One material layer on the sibling `Terrain3D` |
-| `Water3D` | Wind-animated lake or pond centered on the entity surface |
-| `Path3D` | Scene curve for rivers, patrols, or moving platforms (max one per entity) |
-| `River3D` | Flowing water carrying floating bodies along sibling `Path3D` |
-| `PlantField3D` | Grows grass and sibling `PlantKind3D` meshes on static colliders within its box |
-| `PlantKind3D` | Model-based scatter species (ferns, flowers, bushes) inside sibling `PlantField3D`, with no collisions |
-| `ParticleEmitter3D` | GPU 3D particle emitter (smoke, sparks, dust, rain) |
+| `Terrain3D` | Terrain with up to four materials, each a `TerrainLayer3D` on the same entity. Layers blend by height, so sand and grass fill the joints between stones first. Covers the mesh of the entity, or is a sculpted terrain of its own, see `heights`. |
+| `TerrainLayer3D` | A layer of the `Terrain3D` on the same entity. An entity can have several. |
+| `Water3D` | A lake, pool or pond with waves created by the wind. The entity is at the center of its surface. |
+| `Path3D` | A curve through the scene, for example for a river, a patrol or a moving platform. Only one per entity. |
+| `River3D` | A river or stream along the `Path3D` of the same entity, from its first to its last point. Carries floating objects. |
+| `PlantField3D` | Grass inside its box, plus the plants of every `PlantKind3D` on the same entity. Grows on static colliders. |
+| `PlantKind3D` | Plants or stones that grow in the `PlantField3D` of the same entity, for example ferns, flowers or bushes. An entity can have several, each with its own model. They have no collisions. |
+| `ParticleEmitter3D` | Emits particles, for example smoke, sparks, dust or rain. |
