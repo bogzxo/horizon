@@ -274,6 +274,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "raster/hardware.rs",
         "raster/merge.rs",
         "raster/software.rs",
+        "raster/software/mask.rs",
         "shadow/passes.rs",
         "tracks/mod.rs",
         "trial.rs",
