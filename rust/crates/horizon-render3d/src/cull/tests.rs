@@ -25,14 +25,6 @@ use crate::{Camera, MeshHandle, Projection3D, RenderWorld3D, Settings3D, Softwar
 
 const EVERYTHING: &dyn Fn(u32) -> bool = &|_| true;
 
-#[test]
-fn exposure_bytes_pad_each_tile_row() {
-    assert_eq!(super::exposure_bytes([1, 1]), 4);
-    assert_eq!(super::exposure_bytes([256, 8]), 4);
-    assert_eq!(super::exposure_bytes([257, 9]), 16);
-    assert_eq!(super::exposure_bytes([1920, 1080]), 8 * 135 * 4);
-}
-
 fn no_features() -> Vec<Device> {
     devices(wgpu::Features::empty())
 }
@@ -925,46 +917,6 @@ fn several_views_and_projections_are_complete() {
             rig.end_frame();
         }
     }
-}
-
-/// The first masked pass scatters ranks into a contiguous near-to-far list.
-#[test]
-#[ignore = "needs a GPU"]
-fn masked_order_keeps_each_cluster_once_in_its_distance_band() {
-    let previous = crate::trial::CROWN_ORDER.get();
-    for device in no_features() {
-        crate::trial::CROWN_ORDER.set(1.0);
-        let mut rig = room_rig(device, 500);
-        for instance in &mut rig.world.instances {
-            instance.flags |= INSTANCE_FORCE_MASKED;
-        }
-        rig.software = 0.0;
-        let shot = view(facing(Vec3::new(-5.5, 1.6, -5.5), Vec3::new(0.0, 1.0, -1.0)));
-        let uniform = rig.draw(0, shot);
-        let counters = rig.counters();
-        let visible = rig.visible();
-        let count = counters[(C_RASTER_P1 + BIN_MASKED) as usize];
-        assert!(count > 100);
-        assert_eq!(count, counters[48..56].iter().sum::<u32>());
-        assert!(counters[48..56].iter().filter(|&&n| n > 0).count() > 1);
-        let mut list: Vec<u32> = rig.gpu.read(&rig.scene.raster_list, u64::from(BIN_MASKED * VISIBLE_CAP), count.into());
-        let mut last = 0;
-        for &index in &list {
-            let item = visible[index as usize];
-            let instance = &rig.world.instances[item.instance as usize];
-            let mesh = &rig.meshes[instance.mesh as usize];
-            let header = &mesh.mesh.clusters[(item.cluster - mesh.gpu.cluster_base) as usize];
-            let local = Vec3::from(header.cull_center).extend(1.0);
-            let center = Vec3::from(instance.world.map(|row| glam::Vec4::from(row).dot(local)));
-            let d = center.distance(uniform.camera_pos.into());
-            let band = [4., 8., 12., 16., 24., 32., 48.].partition_point(|&edge| d > edge);
-            assert!(band >= last);
-            last = band;
-        }
-        list.sort_unstable();
-        assert_eq!(list, (0..count).collect::<Vec<_>>());
-    }
-    crate::trial::CROWN_ORDER.set(previous);
 }
 
 /// Small clusters go to the software list, and no cluster is in two lists or in none.

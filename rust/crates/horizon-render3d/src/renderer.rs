@@ -453,9 +453,6 @@ impl Render3D {
                     // Sixteen brick IDs per visible cluster. The optional replay
                     // also needs the skipped halves of partially drawn clusters.
                     bytes += u64::from(VISIBLE_CAP) * 16 * 4;
-                    if period >= 2 && crate::trial::BRICK_GUARD.on() {
-                        bytes += crate::cull::exposure_bytes(view::render_size(&world.views[0]));
-                    }
                     if period >= 2 && crate::trial::GROVE_CHECK.on() { bytes += u64::from(CLUSTER_CAP) * 4; }
                 }
             }

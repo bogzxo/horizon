@@ -182,14 +182,6 @@ pub static LEAF_BOUNDS: Switch = Switch::new(
     "leaf_bounds", "Use the projected bound for this gust to route small masked trees to the software alpha test, in pixels.",
     [0.0, 48.0, 1.0], 0.0, "TRIAL_LEAF_BOUNDS",
 );
-pub static CROWN_ORDER: Switch = Switch::new(
-    "crown_order", "Draw masked clusters in eight camera distance bands, nearest first, in the first hardware pass.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_CROWN_ORDER",
-);
-pub static FADE_TRIANGLES: Switch = Switch::new(
-    "fade_triangles", "Limit overlapping cell exchanges by incoming source triangles in millions. Zero disables the limit.",
-    [0.0, 256.0, 0.25], 0.0, "",
-);
 pub static LEAF_REPLAY: Switch = Switch::new(
     "leaf_replay", "With pass timing enabled, replay the first hardware lists at half and full viewport size.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -217,10 +209,6 @@ pub static GROVE_PERIOD: Switch = Switch::new(
 pub static GROVE_COMPACT: Switch = Switch::new(
     "grove_compact", "Dispatch only surviving bricks. Refresh siblings in four frames.",
     [0.0, 4.0, 4.0], 0.0, "TRIAL_GROVE_COMPACT",
-);
-pub static BRICK_GUARD: Switch = Switch::new(
-    "brick_guard", "Replay distant tree winners, repair exposed tiles and refresh one brick in sixteen.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_GUARD",
 );
 pub static FAR_CROWN: Switch = Switch::new(
     "far_crown", "Use a single filtered leaf material on distant crowns, retaining normals and shelter.",
@@ -1607,11 +1595,11 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 241] = [
+pub static ALL: [&Switch; 238] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &CROWN_ORDER, &FADE_TRIANGLES, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
-    &BRICK_GUARD, &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
+    &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
@@ -1690,7 +1678,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     let day = crate::Settings3D::STREAMED_DAY;
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
-        "day_clouds" | "open_water" => 1.0,
+        "day_clouds" | "open_water" | "forest_floor" | "litter_light" => 1.0,
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
@@ -2056,7 +2044,7 @@ mod tests {
         for dx12 in [false, true] {
             for stream in [false, true] {
                 let mut expected = with_defaults("", dx12, stream, stream).unwrap();
-                for limit in [&BRICK_GUARD, &FAR_CROWN, &SUN_FLAT] {
+                for limit in [&FAR_CROWN, &SUN_FLAT] {
                     let i = ALL.iter().position(|s| s.name == limit.name).unwrap();
                     assert_eq!(expected[i], 0.0);
                     expected[i] = 1.0;
