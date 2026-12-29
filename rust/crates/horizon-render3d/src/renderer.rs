@@ -375,6 +375,11 @@ impl Render3D {
         self.scene.as_ref().map_or(&[], |(_, passes)| passes.stream.ready())
     }
 
+    /// Those of which nothing at all can be drawn yet.
+    pub fn absent(&self) -> &[u64] {
+        self.scene.as_ref().map_or(&[], |(_, passes)| passes.stream.absent())
+    }
+
     /// Whether a texture that came in is still getting sharp, a plant is on its way, or light of the probes still comes in, so that the next
     /// picture is another one.
     pub fn is_easing(&self) -> bool {

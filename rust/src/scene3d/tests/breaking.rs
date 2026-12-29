@@ -264,6 +264,22 @@ fn it_stands_whole_until_the_geometry_of_its_pieces_is_there() {
         assert_ne!(shown(&stage.frame(), wall)[0].mesh, whole);
     }
 
+    // Nothing at all can be drawn of its pieces for a while, so without the wall there would be a gap.
+    let (mut stage, wall, _) = yard(SurfaceType::Stone);
+    tick(&mut stage.world);
+    stage.frame();
+    let frame = stage.frame();
+    let whole = shown(&frame, wall)[0].mesh;
+    frame.link.is_ready(&[]);
+    frame.link.is_absent(&[frame.soon[0].id]);
+    shatter(&mut stage, wall);
+    for at in 0..60 {
+        stage.extractor.set_time(5.0 + f64::from(at) / 60.0);
+        assert_eq!(shown(&stage.frame(), wall)[0].mesh, whole, "frame {at}");
+    }
+    frame.link.is_absent(&[]);
+    assert_ne!(shown(&stage.frame(), wall)[0].mesh, whole, "it has waited long enough for the rest");
+
     // Time stands still in an editor, and nobody can read it.
     let (mut stage, wall, _) = yard(SurfaceType::Stone);
     tick(&mut stage.world);

@@ -68,7 +68,7 @@ fn ball_at_rest(mesh: &dyn MeshAsset) -> (Vec3, f32) {
 }
 
 /// Seconds that something which has broken stays whole at most because the geometry of its pieces isn't there. By then holes are better
-/// than something that doesn't break.
+/// than something that doesn't break. As long as nothing at all can be drawn of them it stays whole, or it would be gone.
 const WAITS: f64 = 0.1;
 /// The same in frames, for an editor in which time stands still.
 const FRAMES: u32 = 30;
@@ -84,7 +84,7 @@ impl Crack {
     }
 
     /// Whether the pieces are shown now, which stays so. `mesh` is theirs, or `None` if they can't be shown or aren't to be.
-    fn comes(&mut self, mesh: Option<MeshHandle>, is_ready: impl FnOnce(MeshHandle) -> bool, time: f64) -> bool {
+    fn comes(&mut self, mesh: Option<MeshHandle>, is_ready: impl FnOnce(MeshHandle) -> bool, is_absent: impl FnOnce(MeshHandle) -> bool, time: f64) -> bool {
         let Some(mesh) = mesh else {
             (self.shown, self.waits) = (None, None);
             return false;
@@ -93,8 +93,8 @@ impl Crack {
             let (since, frames) = self.waits.unwrap_or((time, 0));
             // Time that goes back was undone.
             let is_over = !(0.0..WAITS).contains(&(time - since)) || frames >= FRAMES;
-            if !is_ready(mesh) && !is_over {
-                self.waits = Some((since, frames + 1));
+            if !is_ready(mesh) && (!is_over || is_absent(mesh)) {
+                self.waits = Some((since, frames.saturating_add(1)));
                 return false;
             }
             (self.shown, self.waits) = (Some(mesh), None);
@@ -148,7 +148,7 @@ impl Extractor3D {
         let mesh = ready.map(|((mesh, _), _)| mesh).filter(|_| breaks.is_broken());
         let mut there = false;
         if let Some(slot) = &mut self.slots[at] {
-            there = slot.crack.comes(mesh, |mesh| !can || self.link.are_ready([number(mesh, at)]), self.time);
+            there = slot.crack.comes(mesh, |mesh| !can || self.link.are_ready([number(mesh, at)]), |mesh| self.link.lacks(number(mesh, at)), self.time);
             slot.crack.rest = rest;
             slot.crack.ball = rest.filter(|_| can).map(|(_, (middle, radius))| {
                 let whole = Affine3 { matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale), ..matrix };
