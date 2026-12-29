@@ -508,6 +508,13 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+    impl Pack {
+        pub(crate) fn test_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+            packed(files)
+        }
+    }
+
     fn packed(files: &[(&str, &[u8])]) -> Vec<u8> {
         let index: usize = files.iter().map(|(name, _)| ENTRY_FIELDS + name.len()).sum();
         let mut offset = (12 + index) as u64;
