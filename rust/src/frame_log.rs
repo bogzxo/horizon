@@ -20,6 +20,7 @@ pub(crate) struct Happened {
     pub(crate) later: f64,
     /// Steps of the physics.
     pub(crate) ticks: usize,
+    pub(crate) update_us: [u32; 8],
     pub(crate) made: Made,
     /// Compiled since the frame before, on any thread. One that the frame waits for can take seconds.
     pub(crate) pipelines: u32,
@@ -209,6 +210,7 @@ fn table(rows: &[(FrameReport, Happened)]) -> String {
     for stage in FrameStage::ALL {
         let _ = write!(text, ",{}_ms", stage.name());
     }
+    text.push_str(",services_us,scene_us,world_us,collisions_us,provide_cells_us,scene_fixed_us,world_fixed_us,capture_transforms_us");
     text.push_str(",step_ms,later_ms,ticks,buffers,buffer_kib,textures,heaps,making_ms,pipelines");
     text.push_str(",pages_resident,pages_missing,shadows_waiting,triangles,probe_faces,card_ms,overflow,shadow_overflow,clusters,brick_triangles,water_surfaces,water_omitted,wave_tables,water_still,water_grid_limit,near_clusters,group_clusters,canopy_clusters,shadow_pages_drawn,shadow_geometry_missing,forest_cut\n");
     for (report, happened) in rows {
@@ -217,7 +219,8 @@ fn table(rows: &[(FrameReport, Happened)]) -> String {
         for stage in FrameStage::ALL {
             let _ = write!(text, ",{:.3}", report.stage(stage));
         }
-        let Happened { step, later, ticks, made, pipelines, pages_resident, pages_missing, shadows_waiting, triangles, probe_faces, card_ms, overflow, shadow_overflow, clusters, brick_triangles, vegetation, water, shadow_pages_drawn, shadow_geometry_missing, forest_cut } = happened;
+        for micros in happened.update_us { let _ = write!(text, ",{micros}"); }
+        let Happened { step, later, ticks, update_us: _, made, pipelines, pages_resident, pages_missing, shadows_waiting, triangles, probe_faces, card_ms, overflow, shadow_overflow, clusters, brick_triangles, vegetation, water, shadow_pages_drawn, shadow_geometry_missing, forest_cut } = happened;
         let [near, groups, canopy] = vegetation;
         let [surfaces, omitted, waves, still, grid_limit] = water;
         let shadows_waiting = u8::from(*shadows_waiting);

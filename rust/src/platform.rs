@@ -3567,6 +3567,7 @@ impl<S: Scene> Host<S> {
             step: elapsed.into(),
             later: self.engine.last_later,
             ticks: self.engine.last_steps,
+            update_us: self.engine.update_us,
             ..Default::default()
         };
         // From the renderer itself, because a game has a `Stats3D` among its resources only if it wants to show one. In a frame

@@ -1400,6 +1400,7 @@ pub struct GameEngine {
     /// Seconds that the last picture shows the world later than the game is, and the steps of the physics before it.
     pub(crate) last_later: f64,
     pub(crate) last_steps: usize,
+    pub(crate) update_us: [u32; 8],
     pub(crate) capture: Schedule,
     #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     film_sound: Option<crate::film_sound::FilmSound>,
@@ -1505,6 +1506,7 @@ impl GameEngine {
             under_water: Default::default(),
             last_later: 0.,
             last_steps: 0,
+            update_us: [0; 8],
             capture: Schedule::new(CaptureOptions::default()),
             #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
             film_sound: None,
@@ -2546,6 +2548,17 @@ impl GameEngine {
         self.last_later = self.even.next(elapsed as f64, refresh) * self.time_scale.max(0.) as f64;
         self.last_steps = 0;
         let updating = stages.stage(FrameStage::Update);
+        // Keep the frame's work together, including all catch-up ticks. The
+        // next report's since_last_ms describes the interval starting here.
+        let mut parts = [0u32; 8];
+        let mut stamp = stages.is_enabled().then(web_time::Instant::now);
+        let mut mark = |index: usize| {
+            if let Some(last) = &mut stamp {
+                let now = web_time::Instant::now();
+                parts[index] = parts[index].saturating_add(now.duration_since(*last).as_micros() as u32);
+                *last = now;
+            }
+        };
         let pressed = begins.then(|| {
             let nothing = without_presses(&self.input);
             std::mem::replace(&mut self.input, nothing)
@@ -2553,6 +2566,7 @@ impl GameEngine {
         if !paused || single {
             #[cfg(feature = "effects")]
             self.tick_services(scaled);
+            mark(0);
             let lap = Lap::start(&self.loops);
             for i in 0..self.scenes.layers.len() {
                 if !self.scenes.layers[i].below.updates() {
@@ -2561,7 +2575,9 @@ impl GameEngine {
                 self.scenes.layers[i].time += scaled as f64;
                 let (scene, mut ctx) = self.context_at(i, i < self.scenes.depth());
                 scene.update(&mut ctx, scaled);
+                mark(1);
                 ctx.world.update(scaled);
+                mark(2);
             }
             lap.record(&mut self.loops, Loop::Update);
             let lap = Lap::start(&self.loops);
@@ -2586,14 +2602,17 @@ impl GameEngine {
                 state.end_frame();
                 state
             });
+            mark(0);
             #[cfg(feature = "nanite")]
             if steps > 0
                 && let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
             {
                 for layer in self.scenes.layers.iter_mut().filter(|layer| layer.below.updates()) {
                     meshes.provide_collisions(&mut layer.world);
+                    mark(3);
                     #[cfg(not(target_arch = "wasm32"))]
                     crate::scene3d::streaming::authored::provide(&mut layer.world, meshes);
+                    mark(4);
                 }
             }
             // Terrain height files arrive asynchronously. Keep drawing and
@@ -2608,6 +2627,7 @@ impl GameEngine {
             } else {
                 steps
             };
+            mark(0);
             'steps: for turn in 0..steps {
                 if let Some(until) = until
                     && turn > 0
@@ -2632,13 +2652,16 @@ impl GameEngine {
                         ctx.input = held;
                     }
                     scene.fixed_update(&mut ctx, step);
+                    mark(5);
                     if ctx.commands.hold {
                         break 'steps;
                     }
                     ctx.world.fixed_update(step);
+                    mark(6);
                     if scene.interpolates() {
                         ctx.world.capture_transforms();
                         scene.fixed_step_captured(&mut ctx);
+                        mark(7);
                         if ctx.commands.hold {
                             break 'steps;
                         }
@@ -2671,6 +2694,8 @@ impl GameEngine {
         if let Some(pressed) = pressed {
             self.input = pressed;
         }
+        mark(0);
+        self.update_us = parts;
         drop(updating);
         if std::mem::take(&mut self.only_looks) {
             self.scenes.commands.forget_ended_drag(&self.input);
