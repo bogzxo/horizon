@@ -44,6 +44,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "plant-kind-3d": PlantKind3D,
         "scatter-3d": Scatter3D,
         "road-3d": Road3D,
+        "terrain-hole-3d": TerrainHole3D,
         "fence-3d": Fence3D,
         "fence-part-3d": FencePart3D,
         "particle-emitter-3d": ParticleEmitter3D,

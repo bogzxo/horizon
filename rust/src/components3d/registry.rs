@@ -178,6 +178,7 @@ pub fn register(registry: &mut Registry) {
         .register(path())
         .register(river())
         .register(road())
+        .register(hole())
         .register(fence())
         .register(scatter())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
@@ -249,6 +250,12 @@ fn road() -> ComponentType<Road3D> {
     let road = component::<Road3D>("World", "Road3D", "World");
     let road = fields!(road; float: shoulder; bool: shapes_terrain, follows_terrain; angle: slope_limit;);
     texts!(road; Text: terrain_layer = str::to_owned)
+}
+
+fn hole() -> ComponentType<TerrainHole3D> {
+    let hole = component::<TerrainHole3D>("World", "TerrainHole3D", "World");
+    let hole = choice!(hole, shape: HoleShape3D { "rectangle" = Rectangle, "disc" = Disc });
+    fields!(hole; vec2: size;)
 }
 
 fn fence() -> ComponentType<Fence3D> {

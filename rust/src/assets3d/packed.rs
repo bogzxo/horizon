@@ -59,6 +59,9 @@ struct GroundLike {
     cell: f32,
     /// The mean of all heights, and three more in which each counts by how far it lies along x, along z, and along both.
     means: [f32; 4],
+    /// Another number for other cells without ground, 0 for none.
+    #[serde(default)]
+    holes: u32,
 }
 
 impl GroundLike {
@@ -66,7 +69,7 @@ impl GroundLike {
     const APART: f32 = 1.0e-4;
 
     fn of(part: &Part) -> Self {
-        let (Area { min, max }, heights) = (part.area(), part.numbers());
+        let (Area { min, max }, heights) = (part.area(), part.heights());
         // They have one corner more on each side.
         let wide = (part.area().size().x + 2) as usize;
         let far = |at: usize, all: usize| at as f64 / all.saturating_sub(1).max(1) as f64;
@@ -78,11 +81,14 @@ impl GroundLike {
                 means.iter_mut().zip(shares).for_each(|(mean, share)| *mean += f64::from(*height) * share / heights.len() as f64);
             }
         }
-        Self { min: min.to_array(), max: max.to_array(), cell: part.cell(), means: means.map(|mean| mean as f32) }
+        // FNV-1a.
+        let mix = |sum: u32, number: usize| (sum ^ number as u32).wrapping_mul(0x0100_0193);
+        let holes = part.holes().fold(None, |sum, (row, column)| Some(mix(mix(sum.unwrap_or(0x811c_9dc5), row), column))).unwrap_or(0);
+        Self { holes, min: min.to_array(), max: max.to_array(), cell: part.cell(), means: means.map(|mean| mean as f32) }
     }
 
     fn is_like(&self, other: &Self) -> bool {
-        (self.min, self.max, self.cell) == (other.min, other.max, other.cell)
+        (self.min, self.max, self.cell, self.holes) == (other.min, other.max, other.cell, other.holes)
             && self.means.iter().zip(other.means).all(|(mean, other)| (mean - other).abs() < Self::APART)
     }
 }

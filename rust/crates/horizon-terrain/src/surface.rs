@@ -1,5 +1,6 @@
 //! A part of the terrain by itself, for whoever draws it or lets things fall on it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::{IVec2, Vec2, Vec3};
@@ -12,7 +13,7 @@ use crate::{Area, Heights, diagonal};
 pub struct Part {
     cell: f32,
     area: Area,
-    /// Row after row, with the corners beyond the area.
+    /// Row after row, with the corners beyond the area. After them the numbers of the cells without ground, in order.
     heights: Arc<[f32]>,
 }
 
@@ -31,6 +32,9 @@ impl Heights {
     pub fn part(&self, area: Area) -> Part {
         let mut heights = Vec::new();
         self.read(area.grown(1), &mut heights);
+        // The cells of the area, which has one corner more than cells along each side.
+        let cells = (area.min.y..area.max.y - 1).flat_map(|z| (area.min.x..area.max.x - 1).map(move |x| IVec2::new(x, z)));
+        heights.extend(cells.enumerate().filter(|(_, cell)| self.is_hole(*cell)).map(|(number, _)| number as f32));
         Part { cell: self.cell(), area, heights: heights.into() }
     }
 }
@@ -80,7 +84,18 @@ impl Part {
         self.area
     }
 
-    /// The numbers behind it, for a hash.
+    /// Only the heights of [`numbers`](Self::numbers).
+    pub fn heights(&self) -> &[f32] {
+        &self.heights[..self.area.grown(1).count()]
+    }
+
+    /// The cells without ground, by row and column from the first corner of the area on.
+    pub fn holes(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let wide = (self.area.size().x as usize).saturating_sub(1).max(1);
+        self.heights[self.area.grown(1).count()..].iter().map(move |number| (*number as usize / wide, *number as usize % wide))
+    }
+
+    /// The numbers behind it, for a hash. The heights come first and then what says where there is no ground.
     pub fn numbers(&self) -> &[f32] {
         &self.heights
     }
@@ -103,6 +118,7 @@ impl Part {
     pub fn surface(&self) -> Surface {
         let (size, wide, cell) = (self.area.size().as_uvec2(), self.wide(), self.cell);
         let corners = self.area.count();
+        let holes: BTreeSet<(usize, usize)> = self.holes().collect();
         let mut surface = Surface {
             positions: Vec::with_capacity(corners),
             normals: Vec::with_capacity(corners),
@@ -115,7 +131,7 @@ impl Part {
             let rise = Vec2::new(around(1, 1), around(wide, wide));
             surface.positions.push(Vec3::new(place.x, self.heights[here], place.y));
             surface.normals.push(Vec3::new(-rise.x, 2.0 * cell, -rise.y).normalize());
-            if row + 1 < size.y && column + 1 < size.x {
+            if row + 1 < size.y && column + 1 < size.x && !holes.contains(&(row as usize, column as usize)) {
                 let first = row * size.x + column;
                 let [a, b, c, d] = [first, first + 1, first + size.x, first + size.x + 1];
                 let rising = self.is_rising(row as usize, column as usize);

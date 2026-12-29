@@ -502,6 +502,9 @@ fn heights(part: &Part, scale: Vec3) -> Option<SharedShape> {
             field.set_cell_status(row, column, HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
         }
     }
+    for (row, column) in part.holes() {
+        field.set_cell_status(row, column, HeightFieldCellStatus::CELL_REMOVED);
+    }
     Some(SharedShape::new(field))
 }
 

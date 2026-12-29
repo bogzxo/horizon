@@ -286,6 +286,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
         "Road3D",
         &[slider("shoulder", 0.0, 10.0, Unit::METRES), slider("slope_limit", 1.0, 45.0, Unit::DEGREES)],
     ),
+    ("TerrainHole3D", &[only("size", Unit::METRES)]),
     (
         "Fence3D",
         &[

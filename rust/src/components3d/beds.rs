@@ -2,12 +2,13 @@
 //! somebody has sculpted stays as it is, and what one sees and stands on has the beds in it. So a river that moves takes its bed
 //! along, and none stays behind when it goes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::{Affine3, IVec2, Vec2, Vec3};
 
 use super::TerrainLook;
+use super::holes::Opening;
 use super::roads::Grader;
 use crate::nature::{Cut, Line, depths};
 use crate::terrain::{Area, BLOCK, Heights};
@@ -78,12 +79,14 @@ type Blocks = BTreeMap<(i32, i32), Vec<(u16, Corner)>>;
 pub(crate) struct Beds {
     /// The roads come first, so that a river goes through a road and not the other way round.
     layers: [Blocks; 2],
+    /// The cells without any ground.
+    holes: BTreeSet<(i32, i32)>,
     area: Area,
 }
 
 impl Default for Beds {
     fn default() -> Self {
-        Self { layers: Default::default(), area: Area::EMPTY }
+        Self { layers: Default::default(), holes: BTreeSet::new(), area: Area::EMPTY }
     }
 }
 
@@ -103,9 +106,9 @@ impl Beds {
         self.area
     }
 
-    /// Of `rivers` and `roads` in the terrains with these heights, each with the place where it stands. As the heights are the same,
+    /// Of rivers, roads and openings in the terrains with these heights, each with the place where it stands. As the heights are the same,
     /// each of them shows the beds of all. `base` are the heights as somebody has sculpted them.
-    pub(super) fn of(terrains: &[(TerrainLook, Affine3)], rivers: &[Digger], roads: &[Grader], base: &Heights) -> Self {
+    pub(super) fn of(terrains: &[(TerrainLook, Affine3)], (rivers, roads, openings): (&[Digger], &[Grader], &[Opening]), base: &Heights) -> Self {
         let mut levelled: BTreeMap<(i32, i32), Vec<Corner>> = BTreeMap::new();
         let shapes = |road: &&Grader| road.road.shapes_terrain;
         for (look, place) in terrains.iter().filter(|_| roads.iter().any(|road| road.road.shapes_terrain)) {
@@ -150,6 +153,13 @@ impl Beds {
             }
         }
         let mut beds = Self::default();
+        for (look, place) in terrains {
+            openings.iter().for_each(|opening| opening.cells((look, place), &mut beds.holes));
+        }
+        for (x, z) in &beds.holes {
+            let first = IVec2::new(*x, *z);
+            beds.area = beds.area.join(&Area::new(first, first + 2));
+        }
         for (layer, all) in beds.layers.iter_mut().zip([levelled, all]) {
             for (block, corners) in all {
                 let there = corners.into_iter().enumerate().filter(|(_, corner)| corner.share > 0.0);
@@ -175,6 +185,7 @@ impl Beds {
             }
             heights.write(area, &there);
         }
+        heights.set_holes(self.holes.clone());
     }
 }
 
@@ -278,7 +289,7 @@ impl Digger {
 mod tests {
     use super::*;
     use crate::assets2d::ComponentNames;
-    use crate::components3d::{AssetPath, GroundMasks3D, GroundPaint, GroundPart3D, Road3D, Terrain3D, TerrainHeights3D, TerrainLayer3D};
+    use crate::components3d::{AssetPath, GroundMasks3D, GroundPaint, GroundPart3D, HoleShape3D, Road3D, Terrain3D, TerrainHeights3D, TerrainHole3D, TerrainLayer3D};
     use crate::nature::{Path3D, River3D};
     use crate::physics3d::{Filter, Physics3D};
     use crate::scene::{EntityId, Spatial, Transform3D, World};
@@ -320,6 +331,39 @@ mod tests {
         let stands = physics.raycast(Vec3::new(x, 50.0, z), Vec3::NEG_Y, 100.0, Filter::default()).unwrap().point.y;
         assert!((seen - stands).abs() < 2.0e-3, "one sees {seen} and stands on {stands} at {x}, {z}");
         seen
+    }
+
+    #[test]
+    fn a_hole_has_no_ground_and_leaves_none_behind() {
+        let mut world = World::new();
+        let ground = world.spawn("Vale");
+        world.add(ground, Terrain3D { heights: folder(), size: Vec2::splat(128.0), ..Terrain3D::default() });
+        let cellar = world.spawn("Cellar");
+        world.set_spatial(cellar, at(10.0));
+        world.add(cellar, TerrainHole3D { size: Vec2::new(4.0, 6.0), ..Default::default() });
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &level(2.0), None);
+        world.fixed_update(1.0 / 60.0);
+        let is_open = |world: &World, x: f32, z: f32| {
+            let from = Vec3::new(x, 50.0, z);
+            let stands = world.resources.get::<Physics3D>().unwrap().raycast(from, Vec3::NEG_Y, 100.0, Filter::default()).is_none();
+            let heights = world.resources.get::<TerrainHeights3D>().unwrap().get(&folder()).unwrap();
+            let area = level(0.0).corner(Vec2::splat(64.0));
+            let seen = heights.ray(from, Vec3::NEG_Y, 100.0, Area::new(-area, area + 1)).is_none();
+            assert_eq!(stands, seen, "at {x}, {z}");
+            seen
+        };
+        for (x, z, open) in [(0.3, 10.2, true), (1.8, 12.8, true), (2.3, 10.2, false), (0.3, 13.3, false), (0.3, -10.2, false)] {
+            assert_eq!(is_open(&world, x, z), open, "at {x}, {z}");
+        }
+        world.get_mut::<TerrainHole3D>(cellar).unwrap().shape = HoleShape3D::Disc;
+        world.fixed_update(1.0 / 60.0);
+        assert!(is_open(&world, 0.3, 10.2) && !is_open(&world, 1.8, 12.8), "a disc has no corners");
+        world.set_spatial(cellar, at(-10.0));
+        world.fixed_update(1.0 / 60.0);
+        assert!(is_open(&world, 0.3, -10.2) && !is_open(&world, 0.3, 10.2), "it went along");
+        world.despawn(cellar);
+        world.fixed_update(1.0 / 60.0);
+        assert!(!is_open(&world, 0.3, -10.2));
     }
 
     #[test]

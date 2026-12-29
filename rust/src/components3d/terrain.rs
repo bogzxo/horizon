@@ -9,6 +9,7 @@ use blake3::Hasher;
 use glam::{Affine3, IVec2, Vec2, Vec3};
 
 use super::beds::{Beds, Digger, ground};
+use super::holes::{Opening, TerrainHole3D};
 use super::roads::{Grader, Road3D, Strip};
 use super::{AssetPath, GroundMasks3D, Terrain3D};
 use crate::nature::{Path3D, River3D, Water3D, Waters};
@@ -48,6 +49,7 @@ struct Rivers {
     seen: SeenChanges,
     rivers: Vec<EntityId>,
     roads: Vec<EntityId>,
+    holes: Vec<EntityId>,
     /// Where there are roads, which end at a lake.
     lakes: Vec<EntityId>,
     terrains: Vec<EntityId>,
@@ -64,12 +66,13 @@ pub(crate) struct Site {
     terrains: Vec<(TerrainLook, Affine3)>,
     rivers: Vec<Digger>,
     roads: Vec<Grader>,
+    holes: Vec<Opening>,
 }
 
 impl Site {
     /// What they do to the heights that somebody has sculpted.
     pub fn beds(&self, base: &Heights) -> Beds {
-        Beds::of(&self.terrains, &self.rivers, &self.roads, base)
+        Beds::of(&self.terrains, (&self.rivers, &self.roads, &self.holes), base)
     }
 }
 
@@ -303,9 +306,12 @@ impl Grounds {
         Self(all)
     }
 
-    /// The height of the ground at a place of the world. `None` beside all terrains.
+    /// The height of the ground at a place of the world. `None` beside all terrains and over a hole.
     pub fn height_at(&self, at: Vec3) -> Option<f32> {
-        self.0.iter().filter_map(|(heights, look, place, back)| ground(heights, look, (place, back), at)).reduce(f32::max)
+        self.0.iter().filter_map(|(heights, look, place, back)| {
+            let own = back.transform_point3(at);
+            ground(heights, look, (place, back), at).filter(|_| !heights.is_hole_at(Vec2::new(own.x, own.z)))
+        }).reduce(f32::max)
     }
 }
 
@@ -323,11 +329,13 @@ impl Rivers {
     fn look(&mut self, world: &World) -> bool {
         let is_river = |entity: &Entity| entity.components::<River3D>().next().is_some();
         let is_road = |entity: &Entity| entity.components::<Road3D>().next().is_some();
+        let is_hole = |entity: &Entity| entity.components::<TerrainHole3D>().next().is_some();
         let is_lake = |entity: &Entity| entity.components::<Water3D>().next().is_some();
         let is_terrain = |entity: &Entity| entity.components::<Terrain3D>().next().is_some();
         let Some(changes) = world.changes_since(&mut self.seen) else {
             let all = |is_one: &dyn Fn(&Entity) -> bool| world.iter().filter(|(_, entity)| is_one(entity)).map(|(id, _)| id).collect();
             (self.rivers, self.roads, self.lakes, self.terrains) = (all(&is_river), all(&is_road), all(&is_lake), all(&is_terrain));
+            self.holes = all(&is_hole);
             return self.digs();
         };
         let mut is_new = false;
@@ -337,6 +345,7 @@ impl Rivers {
             let kinds = [
                 (is_river(entity), &mut self.rivers),
                 (is_road(entity), &mut self.roads),
+                (is_hole(entity), &mut self.holes),
                 (is_lake(entity), &mut self.lakes),
                 (is_terrain(entity), &mut self.terrains),
             ];
@@ -351,13 +360,13 @@ impl Rivers {
     }
 
     fn digs(&self) -> bool {
-        !self.rivers.is_empty() || !self.roads.is_empty() || !self.sites.is_empty()
+        !self.rivers.is_empty() || !self.roads.is_empty() || !self.holes.is_empty() || !self.sites.is_empty()
     }
 
     /// Every folder with heights that a river digs into.
     fn sites(&mut self, world: &World) -> BTreeMap<AssetPath, Site> {
         self.slots.clear();
-        for all in [&mut self.rivers, &mut self.roads, &mut self.lakes, &mut self.terrains] {
+        for all in [&mut self.rivers, &mut self.roads, &mut self.holes, &mut self.lakes, &mut self.terrains] {
             all.retain(|id| world.contains(*id));
             all.sort_unstable();
             for id in all.iter() {
@@ -376,7 +385,12 @@ impl Rivers {
         let rivers: Vec<Digger> = self.rivers.iter().filter_map(digs).collect();
         let roads = self.graders(world);
         let mut sites: BTreeMap<AssetPath, Site> = BTreeMap::new();
-        if rivers.is_empty() && roads.is_empty() {
+        let opening = |id: &EntityId| {
+            let hole = world.entity(*id)?.enabled_components::<TerrainHole3D>().next()?.clone();
+            Some(Opening { hole, place: world.world_matrix(*id).filter(|_| world.hierarchy_enabled(*id))? })
+        };
+        let holes: Vec<Opening> = self.holes.iter().filter_map(opening).collect();
+        if rivers.is_empty() && roads.is_empty() && holes.is_empty() {
             return sites;
         }
         for id in &self.terrains {
@@ -394,6 +408,7 @@ impl Rivers {
         for site in sites.values_mut() {
             site.rivers.clone_from(&rivers);
             site.roads.clone_from(&roads);
+            site.holes.clone_from(&holes);
         }
         sites
     }

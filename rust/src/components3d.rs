@@ -49,6 +49,7 @@ mod plant_kind;
 mod ragdoll;
 mod registry;
 mod fences;
+mod holes;
 mod roads;
 mod shores;
 mod scatter;
@@ -96,6 +97,7 @@ pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Rag
 pub(crate) use registry::register;
 pub use fences::{Fence3D, FenceSide3D};
 pub(crate) use fences::{FencePart3D, Fences, update as lay_fences};
+pub use holes::{HoleShape3D, TerrainHole3D};
 pub use roads::Road3D;
 pub use shores::{Depth3D, Near3D, Shore3D, Shores3D};
 pub use scatter::{KNEE, Scatter3D, ScatterCollision3D, ScatterShape3D, ScatterSide3D};
