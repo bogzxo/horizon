@@ -198,7 +198,7 @@ struct ViewState {
     length: u32,
     /// Whether it was made with [`FOG_BEHIND`], which keeps it in another way.
     skips: bool,
-    placed: bool,
+    automatic_mist: bool,
     /// The light of the surroundings in the last frame.
     factors: Factors,
 }
@@ -231,7 +231,7 @@ impl ViewState {
             last: None,
             length: 0,
             skips: false,
-            placed: false,
+            automatic_mist: false,
             factors: Factors::ONE,
         }
     }
@@ -331,10 +331,19 @@ impl Fog {
         let slot = &mut self.views[ctx.view_index];
         let settings = &ctx.view.settings;
         let compare = settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
-            && !crate::trial::VALLEY_HAZE.on();
+            && !crate::trial::VALLEY_HAZE.on() && ctx.world.fog_volumes.is_empty();
         if ctx.targets.capture || !crate::trial::AIR_PASS.on() || compare
             || (!places::needed(ctx.world) && ctx.environment().fog_density <= 0.0)
         {
+            if slot.take().is_some() {
+                ctx.targets.no_fog(ctx.gpu);
+            }
+            return;
+        }
+        let now = froxel_view(ctx.view, ctx.targets.size, ctx.scene.lamps.now(ctx.world).len() as u32);
+        let camera = ctx.view.camera.position;
+        let places = places::collect(ctx.world, camera, &now);
+        if ctx.environment().fog_density <= 0.0 && places.empty(ctx.world) {
             if slot.take().is_some() {
                 ctx.targets.no_fog(ctx.gpu);
             }
@@ -344,7 +353,7 @@ impl Fog {
         let Some(tools) = self.tools.get(ctx.gpu, move |gpu| Tools::new(gpu, &sampler)) else { return };
         let mut size = settings.fog_size.map(|side| side.clamp(SIZES[0], SIZES[1]));
         if settings.vegetation.is_some() && settings.landscape_light == crate::LandscapeLight::Quality {
-            // The same 200 m of air as cinematic, at fewer samples.
+            // The same depth range as cinematic, at fewer samples.
             size = [size[0].min(96), size[1].min(54), size[2].min(40)];
         }
         if slot.as_ref().is_some_and(|state| state.size != size) {
@@ -363,13 +372,11 @@ impl Fog {
         }
         let Some(groups) = &state.groups else { return };
 
-        let now = froxel_view(ctx.view, ctx.targets.size, ctx.scene.lamps.now(ctx.world).len() as u32);
-        let camera = ctx.view.camera.position;
         let last = state.last.filter(|(frame, ..)| !ctx.view.cut && ctx.frame.wrapping_sub(*frame) == 1);
         state.length = if last.is_some() { (state.length + 1).min(1000) } else { 0 };
         let skips = FOG_BEHIND.on();
-        let placed = crate::trial::PLACED_FOG.on();
-        let changed = std::mem::replace(&mut state.placed, placed) != placed;
+        let mist = crate::trial::AUTO_MIST.on();
+        let changed = std::mem::replace(&mut state.automatic_mist, mist) != mist;
         if std::mem::replace(&mut state.skips, skips) != skips || changed {
             state.length = 0;
         }
@@ -392,7 +399,7 @@ impl Fog {
             tan_before: before.tan_half,
             skips: skips.into(),
             shafts: ctx.world.fog_shafts.filter(|x| x.is_finite()).unwrap_or(1.0).clamp(0.0, 2.0),
-            places: places::collect(ctx.world, camera, &now),
+            places,
         };
         state.inputs.write(0, bytemuck::bytes_of(&inputs));
 

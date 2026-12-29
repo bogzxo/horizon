@@ -40,11 +40,23 @@ fn moisture(world: &RenderWorld3D) -> f32 {
 }
 
 pub(super) fn needed(world: &RenderWorld3D) -> bool {
-    world.environment.fog_density > 0.0 || (crate::trial::PLACED_FOG.on() &&
-        (world.fog_volumes.iter().any(|v| v.density > 0.0)
-            || world.emitters.iter().any(|e| e.look == Look::Smoke && e.born > 0.0)
-            || ((!world.waters.is_empty() || world.sun_ground.is_some()) && moisture(world) > 0.0)
-            || world.waters.iter().any(|w| w.river.is_some())))
+    world.environment.fog_density > 0.0
+        || world.fog_volumes.iter().any(|v| v.density > 0.0)
+        || world.emitters.iter().any(|e| e.look == Look::Smoke && !e.follows && e.born > 0.0)
+        || world.waters.iter().any(|w| w.river.is_some())
+        || (crate::trial::AUTO_MIST.on() && ((!world.waters.is_empty() && moisture(world) > 0.0) || hollows(world)))
+}
+
+fn hollows(world: &RenderWorld3D) -> bool {
+    let sun = -world.environment.sun_direction[1];
+    world.sun_ground.is_some() && (world.weather.as_ref().is_some_and(|w| w.wetness.max(w.rain) > 0.0)
+        || (sun > -0.10 && sun < 0.70 && world.environment.sun_color.iter().any(|&c| c > 0.0)))
+}
+
+impl Places {
+    pub(super) fn empty(&self, world: &RenderWorld3D) -> bool {
+        !(crate::trial::AUTO_MIST.on() && hollows(world)) && self.tiles.iter().flatten().all(|&bits| bits == 0)
+    }
 }
 
 fn bounds(view: &GpuFroxelView, centre: Vec3, radius: f32) -> Option<[usize; 4]> {
@@ -69,11 +81,6 @@ fn bounds(view: &GpuFroxelView, centre: Vec3, radius: f32) -> Option<[usize; 4]>
 }
 
 pub(super) fn collect(world: &RenderWorld3D, camera: Vec3, view: &GpuFroxelView) -> Places {
-    if !crate::trial::PLACED_FOG.on() { return Places::zeroed(); }
-    active(world, camera, view)
-}
-
-fn active(world: &RenderWorld3D, camera: Vec3, view: &GpuFroxelView) -> Places {
     let mut out = Places::zeroed();
     let mut count = 0;
     let mut costs = [f32::INFINITY; LIMIT];
@@ -123,7 +130,7 @@ fn active(world: &RenderWorld3D, camera: Vec3, view: &GpuFroxelView) -> Places {
             size: travel.abs() + Vec3::splat(radius * 2.0), density, color, edge_fade: 1.0, ..Default::default()
         }, 8192.0, false);
     }
-    let moisture = moisture(world);
+    let moisture = if crate::trial::AUTO_MIST.on() { moisture(world) } else { 0.0 };
     for water in &world.waters {
         // Spray and river mist are near-field detail. Beyond the transition
         // the valley grid already supplies the broad layer above the water.
@@ -190,19 +197,32 @@ mod tests {
         };
         let b = Stretch { middle: Vec3::new(0.0, -2.0, -11.0), ..a };
         world.waters.push(Water { position: a.middle, ..Default::default() });
-        assert_eq!(active(&world, Vec3::ZERO, &view()).tiles, [[0; 4]; 36]);
+        assert_eq!(collect(&world, Vec3::ZERO, &view()).tiles, [[0; 4]; 36]);
         world.waters.push(Water { position: a.middle, river: Some(vec![a, b].into()), ..Default::default() });
         world.emitters.push(Emitter {
             look: Look::Smoke, born: 8.0, since: 0.5, speed: 2.0, rate: 16.0, ..Default::default()
         });
-        let v = active(&world, Vec3::ZERO, &view());
+        let v = collect(&world, Vec3::ZERO, &view());
         assert_eq!(v.regions[0].centre, [0.0, 0.5, 0.0]);
         assert_eq!(v.regions[1].centre, [0.0, 0.0, -9.5]);
         assert_eq!(v.regions[0].flags, 1);
         assert_eq!(v.regions[1].flags, 3);
         assert!((v.regions[1].density - 0.01).abs() < 1.0e-5);
         assert_eq!(v.tiles[4 * 4 + 2][0], 3);
-        assert_eq!(active(&world, Vec3::Z * 500.0, &view()).regions[1].density, 0.0);
+        assert_eq!(collect(&world, Vec3::Z * 500.0, &view()).regions[1].density, 0.0);
+    }
+
+    #[test]
+    fn local_fog_needs_no_weather_and_skips_views_outside_its_bounds() {
+        let mut world = RenderWorld3D::default();
+        world.environment.fog_density = 0.0;
+        assert!(!needed(&world));
+        world.fog_volumes.push(FogVolume3D {
+            position: Vec3::new(0.0, 0.0, -10.0), density: 0.1, ..Default::default()
+        });
+        assert!(needed(&world));
+        assert!(!collect(&world, Vec3::ZERO, &view()).empty(&world));
+        assert!(collect(&world, -Vec3::Z * 100.0, &view()).empty(&world));
     }
 
     #[test]
@@ -212,7 +232,7 @@ mod tests {
         let distant = FogVolume3D { position: eye + Vec3::new(50.0, 0.0, -100.0), density: 0.01, ..Default::default() };
         world.fog_volumes.resize(LIMIT, distant);
         world.fog_volumes.push(FogVolume3D { position: eye + Vec3::new(-5.0, 0.0, -10.0), ..distant });
-        let v = active(&world, eye, &view());
+        let v = collect(&world, eye, &view());
         assert_eq!(v.regions[0].centre, [-5.0, 0.0, -10.0]);
         assert_eq!(v.tiles[4 * 4 + 1][0], 1);
         assert_eq!(v.tiles[4 * 4 + 3][0], !1u32);

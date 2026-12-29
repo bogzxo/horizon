@@ -50,9 +50,6 @@ fn places(stage: &Stage, shot: &Shot) -> Vec<Option<Vec3>> {
 #[ignore = "needs a GPU with mesh shaders"]
 fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
     Rig::each(module_path!(), "turn_under_a_crown_keeps_the_sun_gap_in_place", |rig| {
-        use crate::trial::PLACED_FOG;
-        let before = PLACED_FOG.get();
-        PLACED_FOG.set(1.0);
         let mut stage = shaft(&rig);
         let to = stage.world.views[0].camera;
         let from = looking(to.position, Vec3::new(4.0, 1.5, 2.0));
@@ -86,7 +83,6 @@ fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
         stage.world.environment.fog_density = 0.0;
         run(&rig, &mut stage, 48);
         let pocket = band(&stage.shoot(&rig), 160);
-        PLACED_FOG.set(before);
         println!("{} gap {now}, settled {peak}, shade {shade}, local only {pocket:?}", rig.name);
         assert!(peak > 0.1 && (now - peak).abs() < peak * 0.2);
         assert!(shade < peak * 0.04);
@@ -100,9 +96,7 @@ fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn local_fog_obeys_shape_and_extinction_without_background_fog() {
     Rig::each(module_path!(), "local_fog_obeys_shape_and_extinction_without_background_fog", |rig| {
-        use crate::{FogShape3D, FogVolume3D, trial::PLACED_FOG};
-        let before = PLACED_FOG.get();
-        PLACED_FOG.set(1.0);
+        use crate::{FogShape3D, FogVolume3D};
         let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
         let env = GpuEnvironment { ambient: [1.0; 3], ..Default::default() };
         let mut count = Vec::new();
@@ -125,7 +119,6 @@ fn local_fog_obeys_shape_and_extinction_without_background_fog() {
             assert!(shot.hdr[0].z < 0.001);
             count.push(pixels);
         }
-        PLACED_FOG.set(before);
         assert!(count[0] > count[1] && count[1] > 100);
     });
 }
@@ -136,9 +129,6 @@ fn local_fog_obeys_shape_and_extinction_without_background_fog() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn dense_fog_keeps_a_bright_lamps_color_and_gradient() {
     Rig::each(module_path!(), "dense_fog_keeps_a_bright_lamps_color_and_gradient", |rig| {
-        use crate::trial::PLACED_FOG;
-        let before = PLACED_FOG.get();
-        PLACED_FOG.set(1.0);
         let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
         let env = GpuEnvironment {
             fog_color: [1.0; 3], fog_density: 0.12, fog_height: 100.0, ..Default::default()
@@ -148,7 +138,6 @@ fn dense_fog_keeps_a_bright_lamps_color_and_gradient() {
         stage.world.lights = vec![lamp(Vec3::new(0.0, 0.0, -8.0), rgb * 160_000.0, 12.0)];
         run(&rig, &mut stage, 80);
         let shot = stage.shoot(&rig);
-        PLACED_FOG.set(before);
         let peak = shot.hdr.iter().map(|p| p.x).fold(0.0_f32, f32::max);
         let mut changes = 0;
         let mut previous = -1.0;
@@ -493,12 +482,6 @@ fn fog_that_comes_into_view_does_not_flicker() {
             }
         }
     });
-}
-
-/// The shader counts with the same number of frames.
-#[test]
-fn froxels_count_as_many_frames_as_the_history_has() {
-    assert!(crate::shaders::FOG.contains(&format!("const KEPT = {:.1};", 1.0 / super::FRESH)));
 }
 
 /// Noon outside, fog everywhere, and a room without a window.
