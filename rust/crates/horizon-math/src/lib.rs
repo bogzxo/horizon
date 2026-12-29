@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::thread;
 
 use horizon_core::{Color, Rect};
 use ratex_font::FontId;
@@ -36,6 +37,9 @@ pub use mistake::Mistake;
 
 /// Longer sources aren't read. A page of formulas has a few thousand letters.
 const LONGEST_SOURCE: usize = 64 * 1024;
+/// The stack for a formula with parts within parts. The library goes 32 levels deep, and without optimization that takes
+/// more than the one megabyte that the main thread of a program on Windows has. Only what is used of it takes memory.
+const STACK: usize = 32 * 1024 * 1024;
 /// How wide the stroke of an outline without a filling is, in em.
 const STROKE: f32 = 0.04;
 /// A dashed line of more dashes is drawn in one piece.
@@ -123,27 +127,6 @@ pub fn layout(
             "This formula is too long to be laid out.",
         ));
     }
-    // A page shouldn't go down with a formula, whatever a fault in the library does with it.
-    catch_unwind(AssertUnwindSafe(|| laid_out(source, style, letters))).unwrap_or_else(|_| {
-        Err(Mistake::of_all(
-            source,
-            "This formula couldn't be laid out because of a fault in the program.",
-        ))
-    })
-}
-
-fn laid_out(
-    source: &str,
-    style: Style,
-    letters: &dyn Fn(char) -> Option<LetterSize>,
-) -> Result<Formula, Mistake> {
-    let nodes = ratex_parser::parse(&without_labels(source)).map_err(|error| {
-        mistake::explain(
-            source,
-            &error.message,
-            error.loc.map(|loc| loc.start..loc.end),
-        )
-    })?;
     let unusual: BTreeSet<char> = source.chars().filter(|letter| !letter.is_ascii()).collect();
     let sizes: HashMap<char, FallbackGlyphMetrics> = unusual
         .into_iter()
@@ -157,6 +140,51 @@ fn laid_out(
             Some((letter, metrics))
         })
         .collect();
+    let sizes = Arc::new(sizes);
+    // A page shouldn't go down with a formula, whatever a fault in the library does with it.
+    let laid_out = || catch_unwind(AssertUnwindSafe(|| laid_out(source, style, sizes.clone())));
+    // Without a brace or a command nothing is nested, and most formulas in a text are a single letter.
+    let list = if source.contains(['{', '\\']) {
+        thread::scope(|scope| {
+            let thread = thread::Builder::new()
+                .name("formula".to_owned())
+                .stack_size(STACK)
+                .spawn_scoped(scope, laid_out);
+            match thread {
+                Ok(thread) => thread.join().and_then(|list| list),
+                Err(_) => Ok(Err(Mistake::of_all(
+                    source,
+                    "There isn't enough memory to lay out this formula.",
+                ))),
+            }
+        })
+    } else {
+        laid_out()
+    };
+    let list = list.unwrap_or_else(|_| {
+        Err(Mistake::of_all(
+            source,
+            "This formula couldn't be laid out because of a fault in the program.",
+        ))
+    })?;
+    Ok(in_parts(&list, source, letters))
+}
+
+fn laid_out(
+    source: &str,
+    style: Style,
+    sizes: Arc<HashMap<char, FallbackGlyphMetrics>>,
+) -> Result<DisplayList, Mistake> {
+    if let Some(mistake) = mistake::without_bracket(source) {
+        return Err(mistake);
+    }
+    let nodes = ratex_parser::parse(&without_labels(source)).map_err(|error| {
+        mistake::explain(
+            source,
+            &error.message,
+            error.loc.map(|loc| loc.start..loc.end),
+        )
+    })?;
     let options = LayoutOptions {
         style: match style {
             Style::Inline => MathStyle::Text,
@@ -165,7 +193,7 @@ fn laid_out(
         color: INK,
         ..LayoutOptions::default()
     };
-    let tree = layout_with_fallback_metrics(&nodes, &options, Arc::new(sizes));
+    let tree = layout_with_fallback_metrics(&nodes, &options, sizes);
     let too_large = || Mistake::of_all(source, "This formula is too large to be laid out.");
     validate_layout(&tree).map_err(|_| too_large())?;
     let list = to_display_list(&tree);
@@ -175,7 +203,7 @@ fn laid_out(
     {
         return Err(too_large());
     }
-    Ok(in_parts(&list, source, letters))
+    Ok(list)
 }
 
 /// The source with spaces in place of every `\label{…}`. Notebooks have them for references, which nothing here
