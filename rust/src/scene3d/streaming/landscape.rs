@@ -132,9 +132,25 @@ impl Landscape {
         })
     }
 
-    /// The name of the entity that holds a template. No document can have an entity of this name.
-    pub fn name(template: usize) -> String {
-        format!("landscape:{template}")
+    /// The names of the entities that hold the templates. No document can have an entity of such a name.
+    ///
+    /// A plant that somebody added is saved with the name of its model. So the name comes from the asset, and stays when the
+    /// biome gets other entities or has them in another order.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::with_capacity(self.templates.len());
+        for template in &self.templates {
+            let name = match template {
+                Template::Model(mesh) => format!("landscape:{}", mesh.asset.as_str()),
+                Template::Stand(at) => format!("landscape:#stand {at}"),
+                Template::Canopy => "landscape:#canopy".to_owned(),
+                Template::Ground(..) => "landscape:#ground".to_owned(),
+            };
+            // One model can be there with other fields as well.
+            let another = (2..).map(|number| format!("{name} {number}"));
+            let free = std::iter::once(name.clone()).chain(another).find(|name| !names.contains(name));
+            names.extend(free);
+        }
+        names
     }
 
     /// What the cells are made of. `crown` measures the model of a template, once for each that needs it.
@@ -183,7 +199,7 @@ impl Landscape {
                 sedge: one(CoverKind3D::Sedge),
                 ..Default::default()
             },
-            names: (0..self.templates.len()).map(Self::name).collect(),
+            names: self.names(),
             seed: of.seed,
             side: of.cells(),
             trees: of.stands(trees as f64 / self.stands.len() as f64) * self.stands[0].trees.len() as u64,
@@ -280,6 +296,23 @@ entity Biome {
         let trees = biome.trees;
         let streaming = biome.streaming().unwrap();
         assert_eq!(streaming.source.count(), trees);
+    }
+
+    #[test]
+    fn a_model_keeps_its_name_when_the_biome_changes() {
+        let before = read(BIOME).unwrap().names();
+        assert_eq!(before[..2], ["landscape:models/beech.glb", "landscape:models/oak.glb"]);
+        assert_eq!(before[6..], ["landscape:#stand 0", "landscape:#stand 1", "landscape:#canopy", "landscape:#ground"]);
+
+        let first = "    entity Moss { GroundCover3D cover { kind: rock }, Mesh3D mesh { asset: \"models/moss.glb\" }, }\n    entity Ground {";
+        let after = read(&BIOME.replace("    entity Ground {", first)).unwrap().names();
+        assert_eq!(after[0], "landscape:models/moss.glb");
+        assert_eq!(after[1..], before);
+
+        // The same model with another field is a template of its own.
+        let two = BIOME.replacen("models/daisy.glb\"", "models/daisy.glb\", cast_shadows: off", 1);
+        let two = read(&two).unwrap().names();
+        assert_eq!(two[3..5], ["landscape:models/daisy.glb", "landscape:models/daisy.glb 2"]);
     }
 
     #[test]
