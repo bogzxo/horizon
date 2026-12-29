@@ -319,7 +319,8 @@ fn sequence_length(text: &str) -> Option<usize> {
         b']' | b'P' | b'X' | b'^' | b'_' => {
             let end = bytes[2..]
                 .iter()
-                .position(|byte| matches!(byte, 0x07 | 0x1b))?
+                // What says a title or an address is in one line, so a program that never ends it loses that line only.
+                .position(|byte| matches!(byte, 0x07 | 0x1b) || bytes[1] == b']' && matches!(byte, b'\n' | b'\r'))?
                 + 2;
             match bytes[end] {
                 0x07 => Some(end + 1),
@@ -447,6 +448,7 @@ mod tests {
             "\x1b[999999999999A",
             "\x1b[1\x1b[2",
             "\x1b]8",
+            "\x1b]0;a title",
             "\x1b[é",
             "\x1bé",
             "\x1b é",

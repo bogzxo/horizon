@@ -455,7 +455,10 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             let mut soft = SoftMotion3D::default();
             (soft.amount, soft.follow, soft.breathing, soft.breaths) = (0.8, 1.2, 0.5, 13.0);
             (soft.weight_shift, soft.tension, soft.build) = (0.6, 0.3, SoftBuild3D::Older);
-            soft.belly = SoftRegion3D { amount: 1.5, stiffness: Some(4.5), damping: Some(0.6), limit: Some(0.02), mass: Some(0.8), gravity: 0.5, cover: 0.25, left: 0.9, right: 1.1 };
+            let region = SoftRegion3D { amount: 1.5, stiffness: Some(4.5), damping: Some(0.6), limit: Some(0.02), mass: Some(0.8), gravity: 0.5, cover: 0.25, left: 0.9, right: 1.1 };
+            for (at, own) in [&mut soft.chest, &mut soft.belly, &mut soft.buttocks, &mut soft.thighs, &mut soft.calves, &mut soft.arms, &mut soft.cheeks, &mut soft.neck].into_iter().enumerate() {
+                *own = SoftRegion3D { amount: 1.5 + at as f32 / 16.0, ..region };
+            }
             soft
         },
         NavMesh3D {

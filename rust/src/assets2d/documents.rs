@@ -273,6 +273,10 @@ impl EntitySpec {
     pub(super) fn has_3d(&self) -> bool {
         self.transform3d.is_some() || self.children.iter().any(EntitySpec::has_3d)
     }
+
+    fn uses(&self, component: &str) -> bool {
+        self.components.iter().any(|one| one.type_name == component) || self.children.iter().any(|child| child.uses(component))
+    }
 }
 
 /// A parsed `.scene.hor`.
@@ -492,6 +496,11 @@ impl SceneSpec {
     /// Whether the scene is a `scene 3d`.
     pub fn is_3d(&self) -> bool {
         self.scene_type == SCENE_3D || self.entities.iter().any(EntitySpec::has_3d)
+    }
+
+    /// Whether an entity of this document has the component. Those of prefabs aren't looked at.
+    pub fn uses(&self, component: &str) -> bool {
+        self.entities.iter().any(|entity| entity.uses(component))
     }
 
     pub fn entity_count(&self) -> usize {

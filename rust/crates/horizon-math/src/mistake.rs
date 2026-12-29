@@ -59,6 +59,7 @@ fn in_words(message: &str) -> (String, Option<&str>) {
     if let Some(name) = message.strip_prefix("Undefined control sequence: ") {
         let text = match name {
             r"\ce" | r"\pu" => format!("Chemistry with {name} can't be shown yet."),
+            r"\includegraphics" => format!("A formula can't show an image, so {name} doesn't work here."),
             _ => format!("The command {name} isn't known."),
         };
         return (text, Some(name));
@@ -226,6 +227,38 @@ fn without_partner(source: &str) -> Option<Mistake> {
     open.last().map(never_closed)
 }
 
+/// The letter or digit after a `\left`, `\right` or `\middle` that needs a bracket there. The library would stretch it like
+/// one. Only looks at what is written in the source, so a command that stands for a letter isn't found.
+pub(crate) fn without_bracket(source: &str) -> Option<Mistake> {
+    let mut at = 0;
+    while let Some(found) = source[at..].find(['\\', '%']) {
+        let start = at + found;
+        let rest = &source[start + 1..];
+        if source[start..].starts_with('%') {
+            at = rest.find('\n').map_or(source.len(), |end| start + 1 + end);
+            continue;
+        }
+        let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if letters == 0 {
+            // The sign belongs to the backslash, as in `\\left` after the end of a row.
+            at = start + 1 + rest.chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        at = start + 1 + letters;
+        let command = &source[start..at];
+        if !matches!(command, r"\left" | r"\right" | r"\middle") {
+            continue;
+        }
+        let behind = source[at..].trim_start();
+        if let Some(sign) = behind.chars().next().filter(|sign| sign.is_alphanumeric()) {
+            let from = source.len() - behind.len();
+            let (text, _) = in_words(&format!("Invalid delimiter '{sign}' after '{command}'"));
+            return Some(Mistake { text, range: from..from + sign.len_utf8() });
+        }
+    }
+    None
+}
+
 /// The name after `\begin` or `\end`, and where its brace closes.
 fn name_in_braces(source: &str, at: usize) -> Option<(&str, usize)> {
     let inside = source[at..].trim_start().strip_prefix('{')?;
@@ -299,6 +332,7 @@ mod tests {
     fn a_command_that_is_not_known_is_named() {
         assert_eq!(said(r"a + \foo{x}"), (r"The command \foo isn't known.".to_owned(), r"\foo"));
         assert_eq!(said(r"\ce{H2O}"), (r"Chemistry with \ce can't be shown yet.".to_owned(), r"\ce"));
+        assert_eq!(said(r"\includegraphics{a.png}").1, r"\includegraphics");
         assert_eq!(said(r"\begin{foo} a \end{foo}"), ("The environment foo isn't known.".to_owned(), "foo"));
     }
 
@@ -310,7 +344,14 @@ mod tests {
         assert_eq!(said("a & b").1, "&");
         assert_eq!(said("x^"), ("Nothing stands after ^.".to_owned(), "^"));
         assert_eq!(said(r"\textcolor{#12}{x}").1, "#12");
-        assert_eq!(said(r"\left x y \right)").1, "x");
+        assert_eq!(
+            said(r"\left x y \right)"),
+            (r"x isn't a bracket, so it can't stand after \left.".to_owned(), "x")
+        );
+        assert_eq!(said(r"\left( y \right 2").1, "2");
+        for source in ["\\left( % \\left x\n y \\right.", r"\left\{ a \middle| b \right]", r"\begin{matrix} a \\left \end{matrix}"] {
+            assert_eq!(without_bracket(source), None, "{source}");
+        }
         for source in [r"\frac", r"\frac{a}", r"\def\a{\a}\a", r"\sqrt[3", r"\newcommand{\alpha}{b}", r"\text{\alpha}"] {
             let text = said(source).0;
             assert!(!text.contains("The reason given"), "{source} is explained with {text}");

@@ -69,6 +69,9 @@ const TRIAL_PARTICLE_PAST = 0.25;
 const HAIR_FRAMES = 14.0;
 const HAIR_SPREAD = 2.2;
 const HAIR_AROUND = 0.65;
+/// The share of the history that hair keeps in front of something that moves another way. Between its strands both are seen, so there
+/// is no edge that the history could be on the wrong side of.
+const HAIR_LOOSE = 0.85;
 
 const ROW = 10u;
 /// Luma and two chromas, and the depth. Half floats would take everything far brighter than white for the brightest.
@@ -88,7 +91,7 @@ fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> f32 {
         let at = clamp(pixel + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), size - 1);
         strands += select(0.0, 1.0, (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
     }
-    return min(strands / 3.0, 1.0);
+    return min(strands / 1.5, 1.0);
 }
 
 fn movement(i: u32) -> vec2<f32> {
@@ -410,7 +413,7 @@ fn cs_taa(
     let moving = 1.0 + TRIAL_WALK_FRAMES / max(speed, 1.0);
     let creeping = max(CREEPING, 1.0 + TRIAL_WALK_FRAMES);
     var most = mix(mix(mix(STILL, creeping, clamp(speed * 8.0, 0.0, 1.0)), moving, clamp(speed, 0.0, 1.0)), 1.0, clamp(apart, 0.0, 1.0));
-    most = mix(most, max(most, HAIR_FRAMES), hair * (1.0 - clamp(apart, 0.0, 1.0)));
+    most = mix(most, max(most, HAIR_FRAMES), hair * (1.0 - (1.0 - HAIR_LOOSE) * clamp(apart, 0.0, 1.0)));
     let covered = textureLoad(fresh, min(vec2<u32>(pixel), textureDimensions(fresh) - 1u), 0).r;
     let count = min(state.frames / farthest, most - 1.0) * mix(1.0, TRIAL_PARTICLE_PAST, covered);
 

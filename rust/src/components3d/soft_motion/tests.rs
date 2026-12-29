@@ -12,7 +12,7 @@ use crate::scene::{Spatial, Transform3D};
 
 pub(super) const TICK: f32 = 1.0 / 60.0;
 
-fn joint(rig: &Rig, name: &str) -> usize {
+pub(super) fn joint(rig: &Rig, name: &str) -> usize {
     rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap()
 }
 
