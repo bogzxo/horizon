@@ -83,7 +83,8 @@ fn cs_grove_difference(@builtin(global_invocation_id) id: vec3<u32>) {
             // The visibility buffer is before water and sky. Anything
             // other than a plant is conservatively an exposed gap.
             let winner = textureLoad(grove_ids, id.xy, 0).x;
-            var kind = 0u;
+            // 0 is genuinely open, 3 is a solid receiver (for example rock).
+            var kind = select(0u, 3u, drawn > 0.0);
             if winner > 0u && winner <= VISIBLE_CAP && drawn > 0.0 {
                 let model = instances[visible_clusters[winner - 1u].instance];
                 if (model.user & 0x3000u) != 0u && (model.user & 0x8800u) == 0u {

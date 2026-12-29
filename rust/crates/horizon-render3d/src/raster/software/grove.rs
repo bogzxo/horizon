@@ -107,6 +107,13 @@ impl Software {
                 }
                 let hits = words[2] as usize;
                 let points = &words[4..4 + hits.min(32768) * 2];
+                if let Some(folder) = std::env::var_os("HORIZON_GROVE_HITS") {
+                    // The stamp identifies the submission, including retries of the same film frame.
+                    let path = std::path::Path::new(&folder).join(format!("hits_{}.bin", check.frame));
+                    if let Err(e) = std::fs::write(&path, bytemuck::cast_slice(points)) {
+                        eprintln!("Could not save grove hits at {}: {e}", path.display());
+                    }
+                }
                 let (classes, exposed) = split(points);
                 let (largest, cells) = holes(&exposed, check.size[0]);
                 eprintln!("Grove check {} {:.6} skipped {} passed {} pixels {} largest {} cells {} overflow {} truncated {} open {} far {} near {}",
@@ -122,10 +129,18 @@ fn split(points: &[u32]) -> ([u32; 3], Vec<u32>) {
     let mut exposed = Vec::new();
     for pair in points.chunks_exact(2) {
         let class = (pair[0] >> 30) as usize;
-        classes[class] += 1;
+        // Keep the existing gate: every non-plant winner counts as exposed.
+        classes[if class == 3 { 0 } else { class }] += 1;
         if class != 2 { exposed.extend([pair[0] & 0x3fff_ffff, pair[1]]); }
     }
     (classes, exposed)
+}
+
+#[test]
+fn grove_check_counts_solid_receivers_as_exposed() {
+    let (counts, exposed) = split(&[7, 1, 3 << 30 | 10, 2]);
+    assert_eq!(counts, [2, 0, 0]);
+    assert_eq!(exposed, [7, 1, 10, 2]);
 }
 
 #[test]
