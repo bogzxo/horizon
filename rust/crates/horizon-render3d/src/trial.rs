@@ -1421,9 +1421,9 @@ pub static CASTER_FADE: Switch = Switch::new(
 );
 pub static RIVER_CURRENT: Switch = Switch::new(
     "river_current",
-    "Carry broad surface currents and wakes along the bed of streamed rivers",
+    "Carry broad surface currents and wakes along the bed of rivers",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_RIVER_CURRENT",
 );
 pub static MEADOW_STRAW: Switch = Switch::new(
@@ -1435,9 +1435,9 @@ pub static MEADOW_STRAW: Switch = Switch::new(
 );
 pub static WATER_EDGES: Switch = Switch::new(
     "water_edges",
-    "Filter sun and reflection edges over the visible footprint of streamed water",
+    "Filter sun and reflection edges over the visible footprint of water",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_WATER_EDGES",
 );
 pub static WOOD_LIGHT: Switch = Switch::new(

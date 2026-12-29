@@ -8,7 +8,7 @@
 const NO_CUT = 0xffffffffu;
 /// `PERIOD` in river.rs.
 const PERIOD = 1.6;
-const TRIAL_RIVER_CURRENT = 0u;
+const TRIAL_RIVER_CURRENT = 1u;
 
 // A continuous field without a tile boundary. Adjacent sections share
 // both the bed distance and the signed fraction of the channel width.
