@@ -359,6 +359,7 @@ const MOST_WORK = 524288u;
 /// How much of `cost_of` fits into a frame.
 fn recovering() -> bool { return atomicLoad(&state[S_BUDGET]) < shadows.slots; }
 fn frame_costs() -> u32 {
+    if paired_budget() { return pair_budget(); }
     if recovering() { return max(1u, page_budget()); }
     return select(shadows.work_limit, page_budget(), shadows.work_limit > MOST_WORK);
 }
@@ -366,6 +367,14 @@ fn frame_costs() -> u32 {
 /// pages as well. With a sum for each limit, which atomics hand out in orders of their own, a page has to be early in both.
 /// Of a thousand that wait hardly any is.
 fn cost_of(slot: Slot, at: u32) -> u32 {
+    if paired_budget() {
+        let limit = pair_budget();
+        let pages_left = clamp(page_budget(), 1u, MOST_SLOTS);
+        // Round down so exactly pages_left inexpensive pages can fit.
+        // When this slot is new, work_of uses its level's mean.
+        let share = max(1u, limit / pages_left);
+        return clamp(work_of(slot, at), share, limit);
+    }
     if recovering() || shadows.work_limit > MOST_WORK { return 1u; }
     let budget = clamp(page_budget(), 1u, MOST_SLOTS);
     return clamp(work_of(slot, at), (shadows.work_limit + budget - 1u) / budget, MOST_WORK);
@@ -434,7 +443,9 @@ fn cs_rank(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= shadows.slots { return; }
     let slot = slots[id.x];
     if !waits(slot) || comes_later(slot.page - 1u) { return; }
-    if shadows.fixed_budget != 0u && needs_sun_page(slot.page - 1u) {
+    // A pair budget includes the coarse pages too. The parent ranks
+    // precede their children so that a costly refresh can wait.
+    if shadows.fixed_budget != 0u && !paired_budget() && needs_sun_page(slot.page - 1u) {
         slots[id.x].state = slot.state | MUST_DRAW;
     }
     let rank = rank_of(slot, id.x);
@@ -491,7 +502,11 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     // A figure with its old shadow on itself flickers, which is far worse to see than an edge that gets sharp a little later. So
     // what moves may take half as much again.
     let most = budget + select(0u, budget / 2u, !recovering() && shadows.fixed_budget != 1u && pages[page] != 0u && only_movers(slot));
-    var late = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost_of(slot, id.x)) >= most;
+    // Counting the end of the prefix keeps the last expensive page
+    // for the next frame. The first always fits, even on a retry.
+    let cost = cost_of(slot, id.x);
+    let start = sooner[rank] + atomicAdd(&state[S_RANK_WORK_NEXT + rank], cost);
+    var late = select(start >= most, start + cost > budget, paired_budget());
     // The spare table is filled evenly, whatever else there is to do.
     if rank == SPARE_RANK && !recovering() {
         let excess = atomicAdd(&state[S_RANK_NEXT + rank], 1u) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u;
@@ -505,7 +520,7 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     }
     // Only an isolated failure can change caster detail. Successful pages
     // stay cached at the chosen detail until their usual invalidation.
-    if view < SUN_VIEWS && budget == 1u {
+    if view < SUN_VIEWS && (budget == 1u || (paired_budget() && page_budget() == 1u)) {
         atomicStore(&masks[M_RETRY + view], atomicLoad(&state[S_RETRY + id.x]) & ~LOST_PAIR);
     }
     // Never mix a new mover with static geometry drawn in an older range.

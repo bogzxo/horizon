@@ -167,7 +167,13 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
                     if round == 1u { put_sway(next_sway, at, page); }
                     next_sway++;
                     // Only the wind brings it into this page.
-                    if !own.any || column < own.lo.x || column > own.hi.x || row < own.lo.y || row > own.hi.y { continue; }
+                    if !own.any || column < own.lo.x || column > own.hi.x || row < own.lo.y || row > own.hi.y {
+                        if round == 1u && paired_budget() {
+                            let slot = pages[page] - 1u;
+                            atomicAdd(&state[S_WORK + slot * 2u], 1u);
+                        }
+                        continue;
+                    }
                 }
                 let bin = bin_of(foot, vec2<u32>(column, row), masked);
                 let under = !moves && !sways && is_drawn(DRAWN_UNDER, page);
@@ -206,7 +212,8 @@ fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool, under: bool
     if at < cap {
         pairs[pairs_from(bin) + select(at, cap - 1u - at, under)] = visible | (slot << PAIR_SLOT) | select(0u, PAIR_UNDER, under);
     } else { lost_pair(slot); }
-    count_pair(slot, select(1u, WORK_FAR, bin >= 2u), rough, moves);
+    let cost = select(select(1u, WORK_FAR, bin >= 2u), SMALL_PAIRS / pairs_cap(bin), paired_budget());
+    count_pair(slot, cost, rough, moves);
 }
 fn put_alone(alone: u32, at: u32, visible: u32, page: u32, rough: bool, moves: bool) {
     let slot = pages[page] - 1u;
