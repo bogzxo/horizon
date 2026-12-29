@@ -256,8 +256,6 @@ impl Environment3D {
         // A scene can load before the first mesh request or renderer. Cloud
         // cover is copied into Weather once, so read its switch here.
         crate::render3d::trial::begin();
-        let is_fine = matches!(look.quality, Quality3D::Quality | Quality3D::Cinematic);
-        crate::render3d::trial::streamed_canopy(is_fine);
 
         let day = crate::render3d::Settings3D::STREAMED_DAY;
         let [r, g, b] = day.sun;
@@ -276,7 +274,7 @@ impl Environment3D {
         }
         // A fog is one thing. The strength of the shafts alone says nothing about how thick the air is.
         let has_own_fog = ["density", "height", "falloff", "anisotropy", "color"].iter().any(|field| written.has(&format!("fog.{field}")));
-        if is_fine && !has_own_fog {
+        if !has_own_fog {
             // The planet atmosphere covers long paths. A shallow layer of
             // damp air in the valleys also sees shadows from trees and clouds.
             look.fog = EnvironmentFog3D {
@@ -368,17 +366,15 @@ mod daylight_tests {
     }
 
     #[test]
-    fn a_scene_that_says_nothing_has_a_fair_day_in_each_of_the_finer_qualities() {
+    fn a_scene_that_says_nothing_has_the_same_fair_day_in_every_quality() {
         let day = Settings3D::STREAMED_DAY;
-        for quality in ["quality", "cinematic"] {
+        for quality in ["auto", "performance", "balanced", "quality", "cinematic"] {
             let (look, light, weather) = outside(&format!("quality: {quality},"), "");
             assert_eq!((look.gi.mode, look.gi.intensity, look.sky.intensity), (Gi3D::Sky, 0.8, 0.74));
             assert_eq!((look.fog.density, look.fog.falloff, look.fog.shafts), (0.000005, 1.0 / 175.0, 1.0));
             assert_eq!(light.illuminance, 80_000.0);
             assert_eq!((weather.clouds, weather.wind), (day.clouds, day.wind));
         }
-        let (look, ..) = outside("quality: balanced,", "");
-        assert_eq!(look.fog, EnvironmentFog3D::default());
     }
 
     #[test]

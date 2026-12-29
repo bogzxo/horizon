@@ -1675,7 +1675,6 @@ static SHADERS: AtomicU32 = AtomicU32::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// See [`begins_on`].
 static ON_DX12: AtomicBool = AtomicBool::new(false);
-static STREAMED_CANOPY: AtomicBool = AtomicBool::new(false);
 /// Whether the scene has a landscape in cells.
 static LANDSCAPE: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
@@ -1730,7 +1729,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
         "day_clouds" | "open_water" | "forest_floor" | "litter_light" => 1.0,
-        "caster_fade" | "wood_light" | "meadow_straw" => 1.0,
+        "caster_fade" | "wood_light" | "meadow_straw" | "canopy_light" => 1.0,
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
@@ -1740,21 +1739,6 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
         "sway_edges" => 1.0,
         "distant_sun" => day.distant_sun,
         _ => usual,
-    }
-}
-
-/// Quality is known after scene loading. The cooker does not need this
-/// shading switch. Keep an explicit value from the trial file across startup.
-/// It may come before [`landscape`], which then takes it in.
-pub fn streamed_canopy(enabled: bool) {
-    STREAMED_CANOPY.store(enabled, Relaxed);
-    if !streaming() {
-        return;
-    }
-    let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Ok(values) = wanted(&given, ON_DX12.load(Relaxed)) {
-        let index = ALL.iter().position(|s| s.name == CANOPY_LIGHT.name).unwrap();
-        CANOPY_LIGHT.set(values[index]);
     }
 }
 
@@ -1783,13 +1767,12 @@ fn streaming() -> bool {
 
 /// The number of each switch with `text`, which counts more than what is usual.
 fn wanted(text: &str, dx12: bool) -> Result<Vec<f32>, String> {
-    with_defaults(text, dx12, streaming(), STREAMED_CANOPY.load(Relaxed))
+    with_defaults(text, dx12, streaming())
 }
 
-fn with_defaults(text: &str, dx12: bool, streaming: bool, canopy: bool) -> Result<Vec<f32>, String> {
+fn with_defaults(text: &str, dx12: bool, streaming: bool) -> Result<Vec<f32>, String> {
     let mut wanted: Vec<f32> = ALL.iter().map(|switch| {
         let usual = switch.usual_on(dx12);
-        if streaming && canopy && switch.name == CANOPY_LIGHT.name { return 1.0; }
         if streaming { streamed_default(switch, usual) } else { usual }
     }).collect();
     let place = |name: &str| ALL.iter().position(|switch| switch.name == name);
@@ -2018,28 +2001,27 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_light_setting_wins_over_the_streaming_preset() {
+    fn a_landscape_has_the_light_under_trees_unless_a_trial_says_otherwise() {
         // The scene can change this while a renderer makes its pipelines.
         assert!(CANOPY_LIGHT.constant.is_empty());
         let index = ALL.iter().position(|s| s.name == CANOPY_LIGHT.name).unwrap();
         for dx12 in [false, true] {
-            let value = |s, streaming, enabled| with_defaults(s, dx12, streaming, enabled).unwrap()[index];
-            assert_eq!(value("", false, true), 0.0);
-            assert_eq!(value("", true, true), 1.0);
-            assert_eq!(value("", true, false), 0.0);
-            assert_eq!(value("canopy_light=0", true, true), 0.0);
-            assert_eq!(value("canopy_light=1", true, false), 1.0);
+            let value = |s, streaming| with_defaults(s, dx12, streaming).unwrap()[index];
+            assert_eq!(value("", false), 0.0);
+            assert_eq!(value("", true), 1.0);
+            assert_eq!(value("canopy_light=0", true), 0.0);
+            assert_eq!(value("canopy_light=1", false), 1.0);
         }
     }
 
     #[test]
     fn streamed_filter_controls_change_only_their_own_pass() {
-        let usual = with_defaults("", false, true, true).unwrap();
-        let ordinary = with_defaults("", false, false, false).unwrap();
+        let usual = with_defaults("", false, true).unwrap();
+        let ordinary = with_defaults("", false, false).unwrap();
         for switch in [&CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS, &FOG_BEHIND, &SWAY_EDGES, &CROWN_FILL, &CROWN_RELIEF, &BRANCH_LIGHT, &CLOUD_TILES] {
             let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
             assert_eq!((ordinary[index], usual[index]), (0.0, 1.0));
-            let mut off = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();
+            let mut off = with_defaults(&format!("{}=0", switch.name), false, true).unwrap();
             assert_eq!(off[index], 0.0);
             off[index] = 1.0;
             assert_eq!(off, usual);
@@ -2049,16 +2031,16 @@ mod tests {
     #[test]
     fn cutouts_can_return_to_hardware_without_changing_the_other_bins() {
         let index = ALL.iter().position(|s| s.name == CUTOUT_PX.name).unwrap();
-        let mut off = with_defaults("cutout_px=0", false, true, true).unwrap();
+        let mut off = with_defaults("cutout_px=0", false, true).unwrap();
         assert_eq!(off[index], 0.0);
         off[index] = 48.0;
-        assert_eq!(off, with_defaults("", false, true, true).unwrap());
+        assert_eq!(off, with_defaults("", false, true).unwrap());
     }
 
     #[test]
     fn shading_diagnostics_are_opt_in_and_can_be_combined() {
         for streaming in [false, true] {
-            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            let usual = with_defaults("", false, streaming).unwrap();
             for (text, expected) in [
                 ("shade_floor=1", [1.0, 0.0, 0.0]),
                 ("shade_floor=2", [2.0, 0.0, 0.0]),
@@ -2071,7 +2053,7 @@ mod tests {
                 ("shade_floor=1,light_floor=1", [1.0, 1.0, 0.0]),
                 ("sun_census=1", [0.0, 0.0, 1.0]),
             ] {
-                let mut values = with_defaults(text, false, streaming, streaming).unwrap();
+                let mut values = with_defaults(text, false, streaming).unwrap();
                 for (switch, wanted) in [&SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS].into_iter().zip(expected) {
                     let i = ALL.iter().position(|s| s.name == switch.name).unwrap();
                     assert_eq!(values[i], wanted);
@@ -2085,10 +2067,10 @@ mod tests {
     #[test]
     fn compact_draw_and_depth_trials_are_independent() {
         for streaming in [false, true] {
-            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            let usual = with_defaults("", false, streaming).unwrap();
             for (trial, draw, mip) in [("splat_draw=1", 1.0, 0.0), ("brick_mip=1", 0.0, 1.0),
                                         ("splat_draw=1,brick_mip=1", 1.0, 1.0)] {
-                let mut actual = with_defaults(trial, false, streaming, streaming).unwrap();
+                let mut actual = with_defaults(trial, false, streaming).unwrap();
                 for (switch, expected) in [(&SPLAT_DRAW, draw), (&BRICK_MIP, mip)] {
                     let i = ALL.iter().position(|s| s.name == switch.name).unwrap();
                     assert_eq!(actual[i], expected);
@@ -2101,7 +2083,7 @@ mod tests {
 
     #[test]
     fn a_landscape_has_its_own_defaults_until_the_next_scene() {
-        let of = |streaming| with_defaults("river_current=0", false, streaming, streaming).unwrap();
+        let of = |streaming| with_defaults("river_current=0", false, streaming).unwrap();
         let (scene, landscape) = (of(false), of(true));
         let at = |switch: &Switch| ALL.iter().position(|other| other.name == switch.name).unwrap();
         for switch in [&CASTER_FADE, &WOOD_LIGHT, &MEADOW_STRAW] {
@@ -2123,7 +2105,7 @@ mod tests {
         for dx12 in [false, true] {
             let index = |s: &Switch| ALL.iter().position(|other| other.name == s.name).unwrap();
             let pair = |trial, stream| {
-                let v = with_defaults(trial, dx12, stream, stream).unwrap();
+                let v = with_defaults(trial, dx12, stream).unwrap();
                 (v[index(&GROVE_COMPACT)], v[index(&GROVE_HALF)])
             };
             assert_eq!(pair("", false), (0.0, 0.0));
@@ -2137,12 +2119,12 @@ mod tests {
     fn brick_and_light_trials_require_an_explicit_opt_in() {
         for dx12 in [false, true] {
             for stream in [false, true] {
-                let mut expected = with_defaults("", dx12, stream, stream).unwrap();
+                let mut expected = with_defaults("", dx12, stream).unwrap();
                 for limit in [&FAR_CROWN, &SUN_FLAT] {
                     let i = ALL.iter().position(|s| s.name == limit.name).unwrap();
                     assert_eq!(expected[i], 0.0);
                     expected[i] = 1.0;
-                    assert_eq!(with_defaults(&format!("{}=1", limit.name), dx12, stream, stream).unwrap(), expected);
+                    assert_eq!(with_defaults(&format!("{}=1", limit.name), dx12, stream).unwrap(), expected);
                     expected[i] = 0.0;
                 }
             }
@@ -2152,11 +2134,11 @@ mod tests {
     #[test]
     fn daylight_draw_changes_only_its_own_switch() {
         for streaming in [false, true] {
-            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            let usual = with_defaults("", false, streaming).unwrap();
             let index = ALL.iter().position(|s| s.name == DAY_DRAW.name).unwrap();
             assert_eq!(usual[index], if streaming { 2.0 } else { 0.0 });
             for mode in [0, 1, 2] {
-                let mut changed = with_defaults(&format!("day_draw={mode}"), false, streaming, streaming).unwrap();
+                let mut changed = with_defaults(&format!("day_draw={mode}"), false, streaming).unwrap();
                 assert_eq!(changed[index], mode as f32);
                 changed[index] = usual[index];
                 assert_eq!(changed, usual);
@@ -2169,8 +2151,8 @@ mod tests {
         for switch in [&SCENE_CLOCK, &BRICK_STEPS, &BRICK_OFFSETS] {
             let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
             for streaming in [false, true] {
-                assert_eq!(with_defaults("", false, streaming, false).unwrap()[index], 1.0);
-                assert_eq!(with_defaults(&format!("{}=0", switch.name), false, streaming, false).unwrap()[index], 0.0);
+                assert_eq!(with_defaults("", false, streaming).unwrap()[index], 1.0);
+                assert_eq!(with_defaults(&format!("{}=0", switch.name), false, streaming).unwrap()[index], 0.0);
             }
         }
     }
@@ -2178,7 +2160,7 @@ mod tests {
     #[test]
     fn outdoor_changes_can_be_compared_separately() {
         for streaming in [false, true] {
-            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            let usual = with_defaults("", false, streaming).unwrap();
             for switch in [
                 &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &CASTER_FADE, &MEADOW_STRAW,
             ] {
@@ -2186,7 +2168,7 @@ mod tests {
                 let expected = if streaming { 1.0 } else { 0.0 };
                 assert_eq!(usual[index], expected);
                 let other = 1.0 - expected;
-                let mut changed = with_defaults(&format!("{}={other}", switch.name), false, streaming, streaming).unwrap();
+                let mut changed = with_defaults(&format!("{}={other}", switch.name), false, streaming).unwrap();
                 assert_eq!(changed[index], other);
                 changed[index] = expected;
                 assert_eq!(changed, usual);
@@ -2197,11 +2179,11 @@ mod tests {
     #[test]
     fn distant_shading_trials_are_independent() {
         for streaming in [false, true] {
-            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            let usual = with_defaults("", false, streaming).unwrap();
             for switch in [&MATTE_LIGHT, &FAR_LAYERS] {
                 let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
                 assert_eq!(usual[index], 1.0);
-                let mut changed = with_defaults(&format!("{}=0", switch.name), false, streaming, streaming).unwrap();
+                let mut changed = with_defaults(&format!("{}=0", switch.name), false, streaming).unwrap();
                 assert_eq!(changed[index], 0.0);
                 changed[index] = 1.0;
                 assert_eq!(changed, usual);
@@ -2211,10 +2193,10 @@ mod tests {
 
     #[test]
     fn material_controls_can_be_measured_independently() {
-        let usual = with_defaults("", false, true, true).unwrap();
+        let usual = with_defaults("", false, true).unwrap();
         for switch in [&PLANT_TILES, &WIND_MOTION, &LAYER_READS, &MEADOW_COVER, &GRASS_PIXELS, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS] {
             let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
-            let mut control = with_defaults(&format!("{}=0", switch.name), false, true, true).unwrap();
+            let mut control = with_defaults(&format!("{}=0", switch.name), false, true).unwrap();
             assert_eq!(control[index], 0.0);
             control[index] = 1.0;
             assert_eq!(control, usual);
@@ -2224,20 +2206,20 @@ mod tests {
     #[test]
     fn distant_grass_keeps_the_same_blades_and_lighting() {
         let index = ALL.iter().position(|s| s.name == DISTANT_GRASS.name).unwrap();
-        let mut after = with_defaults("distant_grass=0", false, true, true).unwrap();
+        let mut after = with_defaults("distant_grass=0", false, true).unwrap();
         assert_eq!(after[index], 0.0);
         after[index] = 1.0;
-        assert_eq!(after, with_defaults("", false, true, true).unwrap());
+        assert_eq!(after, with_defaults("", false, true).unwrap());
     }
 
     #[test]
     fn valley_haze_can_be_compared_without_changing_the_canopy_or_sky() {
         assert!(VALLEY_HAZE.constant.is_empty());
         let index = ALL.iter().position(|s| s.name == VALLEY_HAZE.name).unwrap();
-        let mut after = with_defaults("valley_haze=0", false, true, true).unwrap();
+        let mut after = with_defaults("valley_haze=0", false, true).unwrap();
         assert_eq!(after[index], 0.0);
         after[index] = 1.0;
-        assert_eq!(after, with_defaults("", false, true, true).unwrap());
+        assert_eq!(after, with_defaults("", false, true).unwrap());
     }
 
     /// A switch that is left out of the list can't be set by anybody, and the compiler says nothing about it. That happens easily when

@@ -546,8 +546,6 @@ fn a_landscape_that_starts_while_the_renderer_begins_has_its_own_shaders() {
         let mut render = Render3D::new(&rig.device, rig.gpu.caps, Arc::new(InlineJobs));
         render.begin();
         assert!(render.is_current());
-        // The daylight of a scene may be there before anybody says that it has a landscape.
-        crate::trial::streamed_canopy(true);
         assert!(!crate::trial::CANOPY_LIGHT.on());
         crate::trial::landscape(true);
         assert!(crate::trial::CANOPY_LIGHT.on());
