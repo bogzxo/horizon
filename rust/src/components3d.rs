@@ -57,6 +57,7 @@ mod survey;
 mod scatter;
 mod shapes;
 mod snapshot;
+mod soft_motion;
 mod steps;
 mod streaming;
 mod terrain;
@@ -97,7 +98,7 @@ pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
 pub(crate) use ragdoll::tests::rig as somebody_for_tests;
 pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Ragdolls3D, ragdoll_shapes};
 pub(crate) use registry::register;
-pub use fences::{Fence3D, FenceSide3D};
+pub use fences::{Fence3D, FenceSide3D, show_fences};
 pub(crate) use fences::{FencePart3D, Fences, update as lay_fences};
 pub use holes::{HoleShape3D, TerrainHole3D};
 pub use roads::Road3D;
@@ -108,6 +109,9 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use soft_motion::{SOFTENED, soften};
+pub use soft_motion::{MotionTrial3D, SoftBuild3D, SoftMotion3D, SoftMotions3D, SoftRegion3D, TrialPart3D};
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 pub use streaming::{Area3D, Streaming3D};
 pub use landscape::{CoverKind3D, GroundCover3D, Landscape3D, StandHabitat3D, TreeStand3D};

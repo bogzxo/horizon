@@ -148,6 +148,7 @@ pub fn register(registry: &mut Registry) {
         .register(animator())
         .register(attachment())
         .register(feet())
+        .register(soft_motion())
         .register(ragdoll())
         .register(locomotion())
         .register(breakable())
@@ -331,6 +332,32 @@ fn feet() -> ComponentType<FootPlacement3D> {
     let feet = component::<FootPlacement3D>("Rendering", "FootPlacement3D", "Rendering");
     let feet = texts!(feet; Text: left = str::to_owned, right = str::to_owned);
     layers(fields!(feet; float: max_offset, speed, slope_weight;), "layer", |c| c.layer, |c, v| c.layer = v)
+}
+
+fn soft_motion() -> ComponentType<SoftMotion3D> {
+    /// The fields that every part of a body has.
+    macro_rules! regions {
+        ($type:expr; $($region:ident),+) => {
+            $type $(
+                .float(concat!(stringify!($region), ".amount"), |c| c.$region.amount, |c, v| c.$region.amount = v)
+                .maybe_float(concat!(stringify!($region), ".stiffness"), 0.0, |c| c.$region.stiffness, |c, v| c.$region.stiffness = v)
+                .maybe_float(concat!(stringify!($region), ".damping"), 0.0, |c| c.$region.damping, |c, v| c.$region.damping = v)
+                .maybe_float(concat!(stringify!($region), ".limit"), 0.0, |c| c.$region.limit, |c, v| c.$region.limit = v)
+                .maybe_float(concat!(stringify!($region), ".mass"), 0.0, |c| c.$region.mass, |c, v| c.$region.mass = v)
+                .float(concat!(stringify!($region), ".gravity"), |c| c.$region.gravity, |c, v| c.$region.gravity = v)
+                .float(concat!(stringify!($region), ".cover"), |c| c.$region.cover, |c, v| c.$region.cover = v)
+                .float(concat!(stringify!($region), ".left"), |c| c.$region.left, |c, v| c.$region.left = v)
+                .float(concat!(stringify!($region), ".right"), |c| c.$region.right, |c, v| c.$region.right = v)
+            )+
+        };
+    }
+    let soft = fields!(component::<SoftMotion3D>("Rendering", "SoftMotion3D", "Rendering");
+        float: amount, follow, breathing, breaths, weight_shift, tension;
+    );
+    let soft = choice!(soft, build: SoftBuild3D {
+        "auto" = Auto, "slim" = Slim, "muscular" = Muscular, "heavy" = Heavy, "older" = Older,
+    });
+    regions!(soft; chest, belly, buttocks, thighs, calves, arms, cheeks, neck)
 }
 
 fn block() -> ComponentType<PrototypeBlock3D> {

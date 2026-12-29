@@ -185,7 +185,7 @@ impl Link {
             5 => "graphics pipelines",
             6 => "probe lighting",
             7 => "collision or plant preparation",
-            _ => "the first complete picture",
+            _ => "the first complete frame",
         };
         let frames = self.whole.load(Ordering::Acquire);
         format!("{frames} of {} consecutive complete frames after {why}", Self::WHOLE)

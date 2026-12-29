@@ -81,7 +81,7 @@ pub fn read(bytes: &[u8]) -> Result<Motion, String> {
     let clip = frames(&mut words, &joints, &moved)?;
     let sized = moved.iter().any(|moved| moved.channels.contains(&Channel::Size));
     let warnings = if sized { vec!["Joint scaling isn't supported and was skipped.".into()] } else { vec![] };
-    Ok(Motion { rig: Rig { joints, bones: vec![], clips: vec![clip], beside: Default::default() }, stance, has_mesh: false, warnings })
+    Ok(Motion { rig: Rig { joints, bones: vec![], clips: vec![clip], ..Default::default() }, stance, has_mesh: false, warnings })
 }
 
 /// The joints up to the word MOTION, which is read as well.

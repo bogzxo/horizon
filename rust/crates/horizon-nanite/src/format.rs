@@ -122,6 +122,11 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
     }
     if let Some(rig) = &mesh.rig {
         let mut bytes = bincode::serialize(rig.as_ref()).map_err(io::Error::other)?;
+        // A mesh without any has the same file as before there were some.
+        if !rig.soft.regions.is_empty() {
+            bytes.extend(SOFT);
+            bytes.extend(bincode::serialize(&rig.soft).map_err(io::Error::other)?);
+        }
         bytes.extend(&rig.beside);
         push(&mut file, &[bytes.len() as u32]);
         file.extend(&bytes);
@@ -299,6 +304,9 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
     Ok(Tables { header, clusters, bvh, pages, page_parents, collision, sdf, slots, source, rig })
 }
 
+/// Stands in front of the soft parts of a body, behind its bones.
+const SOFT: &[u8] = b"soft body 1\0";
+
 fn read_rig(from: &mut Sections, bones: u32) -> Result<Arc<Rig>, HMeshError> {
     const SECTION: &str = "bones";
     let length = from.word(SECTION)? as usize;
@@ -306,6 +314,10 @@ fn read_rig(from: &mut Sections, bones: u32) -> Result<Arc<Rig>, HMeshError> {
     // Without a limit a damaged length inside would ask for more memory than there is.
     let options = bincode::DefaultOptions::new().with_fixint_encoding().with_limit(length as u64);
     let mut rig: Rig = options.deserialize_from(&mut bytes).map_err(|e| damaged(SECTION, e.to_string()))?;
+    if let Some(mut soft) = bytes.strip_prefix(SOFT) {
+        rig.soft = options.deserialize_from(&mut soft).map_err(|e| damaged(SECTION, e.to_string()))?;
+        bytes = soft;
+    }
     // Whatever comes after the rig is not for this crate to judge.
     rig.beside = bytes.to_vec();
     from.take(length.next_multiple_of(4) - length, SECTION)?;

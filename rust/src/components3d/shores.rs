@@ -310,7 +310,13 @@ mod tests {
         let shores = Shores3D::of(&world);
         let banks = shores.waters().iter().find(|shore| shore.is_river).unwrap();
         assert!(banks.entity == brook && banks.lines.len() == 2, "{} lines", banks.lines.len());
-        assert!(banks.lines.iter().flatten().all(|at| at.x > 18.0 && (at.z.abs() - 2.0).abs() < 0.05));
+        // The bed brings its banks along, so they go on into the lake for as long as they are higher than its surface.
+        let ground = Grounds::of(&world);
+        let is_bank = |at: &&Vec3| (at.z.abs() - 2.0).abs() < 0.05 && ground.height_at(**at).is_some_and(|ground| ground > -2.01);
+        let odd: Vec<_> = banks.lines.iter().flatten().filter(|at| !is_bank(at)).map(|at| (*at, ground.height_at(*at))).collect();
+        assert!(odd.is_empty(), "{odd:?}");
+        let ends: Vec<f32> = banks.lines.iter().map(|line| line.iter().map(|at| at.x).fold(f32::INFINITY, f32::min)).collect();
+        assert!(ends.iter().all(|end| (10.0..21.0).contains(end)), "{ends:?}");
         assert!(shores.at(Vec3::X * 40.0).is_some_and(|water| water.entity == brook && water.surface > water.bed));
     }
 

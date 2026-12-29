@@ -50,6 +50,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | Component | |
 | --- | --- |
 | `Animator3D` | Plays animations of the model in the mesh of the same entity. |
+| `SoftMotion3D` | Adjusts the secondary motion of a character: follow-through of trunk, head and arms, landing, breathing, soft tissue, hair and skirts. Every `Mesh3D` with an `Animator3D` and a known skeleton has it by default, so add this only to change it. Feet and aim stay exact. |
 | `Locomotion3D` | Controls a walking figure: selects clips for the actual movement of its `CharacterBody3D`, rotates the model, keeps balance when pushed and runs orders, for example `walk_to`. Belongs on the entity of the `CharacterBody3D`, with the model on the same entity or below it. A script only has to set the `velocity` of the body. |
 | `FootPlacement3D` | Places the feet of the animated model on the ground, for example on stairs and slopes. Also smooths the steps of the `CharacterBody3D` above it. |
 | `Ragdoll3D` | Turns the model into a ragdoll that falls, starting with the pose and speed of the `Animator3D`. A `CharacterBody3D` on the entity or above it follows on the ground. |

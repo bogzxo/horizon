@@ -28,6 +28,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "foot-placement-3d": FootPlacement3D,
         "ragdoll-3d": Ragdoll3D,
         "locomotion-3d": Locomotion3D,
+        "soft-motion-3d": SoftMotion3D,
         "breakable-3d": Breakable3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
@@ -100,6 +101,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // Empty between two ticks.
     codecs.host_resource::<NavMeshAgents3D>();
     codecs.host_resource::<Limbs3D>();
+    codecs.host_resource::<SoftMotions3D>();
     codecs.host_resource::<Ragdolls3D>();
     // Nothing but sounds depends on it.
     codecs.host_resource::<super::Steps3D>();

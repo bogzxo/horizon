@@ -772,7 +772,7 @@ fn the_table_and_the_registry_have_the_same_components() {
                 ("float?", PropertyKind::MaybeFloat) | ("int?", PropertyKind::MaybeInt) => true,
                 ("text", PropertyKind::Text) | ("asset", PropertyKind::Asset) | ("color", PropertyKind::Color) => true,
                 ("vec2", PropertyKind::Vec2) | ("vec3", PropertyKind::Vec3) | ("vec4", PropertyKind::Vec4) => true,
-                ("layers" | "list<vec3>" | "list<float>", PropertyKind::Array) => true,
+                ("layers" | "list<vec3>" | "list<float>" | "list<text>", PropertyKind::Array) => true,
                 _ => false,
             };
             assert!(fits, "{name}.{whole} is {} here and {kind:?} there", field.ty);
@@ -1892,7 +1892,7 @@ const ACTOR: &str = "entity Probe {
 /// The clips of a model, a second each.
 fn clips() -> Rig {
     let clip = |name: &str| Clip { name: name.into(), seconds: 1.0, tracks: vec![] };
-    Rig { joints: vec![], bones: vec![], clips: ["Attack", "Idle"].map(clip).into(), beside: vec![] }
+    Rig { clips: ["Attack", "Idle"].map(clip).into(), ..Default::default() }
 }
 
 fn animator(game: &Game) -> Animator3D {
