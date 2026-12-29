@@ -13,9 +13,8 @@ pub(super) type HeightsByPath = HashMap<String, crate::terrain::Heights>;
 pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> HeightsByPath {
     let mut result = HashMap::new();
     let Some(files) = files else { return result };
-    for c in scene
-        .entities
-        .iter()
+    for c in groups(scene)
+        .map(|group| group.entity(scene))
         .flat_map(|e| &e.components)
         .filter(|c| c.type_name == "Terrain3D")
     {
@@ -390,21 +389,21 @@ pub(super) fn merge(
         colors: Vec::new(),
     };
     let ground = entries.iter().find_map(|entry| {
-        let owner = &scene.entities[entry.root];
+        let owner = entry.group.entity(scene);
         let c = owner
             .components
             .iter()
             .find(|c| c.type_name == "Terrain3D")?;
         let grid = heights.get(field(c, "heights")?.as_str()?)?;
         Some((
-            matrix(owner),
+            entry.group.parent(scene) * matrix(owner),
             grid.clone().with_cell(number(c, "cell", 0.5)),
         ))
     });
     for entry in entries {
         surface.add(
-            &scene.entities[entry.root],
-            Affine3::IDENTITY,
+            entry.group.entity(scene),
+            entry.group.parent(scene),
             entry.section,
             heights,
             models,

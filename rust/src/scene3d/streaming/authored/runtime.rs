@@ -120,7 +120,7 @@ fn batch(scene: &SceneSpec, entries: &[Entry]) -> SceneSpec {
         properties: vec![],
         entities: entries
             .iter()
-            .map(|entry| scene.entities[entry.root].clone())
+            .map(|entry| entry.group.entity(scene).clone())
             .collect(),
     }
 }
@@ -146,6 +146,7 @@ pub(crate) struct Runtime {
     requests_3d: Option<models::Requests>,
     pending: VecDeque<super::super::Change<Cell>>,
     loaded: HashMap<Key, Loaded>,
+    areas: HashMap<usize, EntityId>,
     cameras: Vec<EntityId>,
     players: Vec<EntityId>,
     seen: HashSet<Key>,
@@ -184,10 +185,37 @@ pub fn apply(
             .iter()
             .enumerate()
             .filter(|(i, _)| p.decision(&[*i]).unwrap().loading == Loading::Always)
-            .map(|(_, e)| e.clone())
+            .map(|(i, e)| {
+                let mut root = e.clone();
+                if is_area(e) {
+                    let mut child = 0;
+                    root.children.retain(|_| {
+                        let keep = p.decision(&[i, child]).unwrap().loading == Loading::Always;
+                        child += 1;
+                        keep
+                    });
+                }
+                root
+            })
             .collect(),
     };
     let mut report = always.apply_with(world, registry, assets);
+    // apply_with matches siblings of the same name in file order.
+    let mut by_name = HashMap::<&str, Vec<EntityId>>::new();
+    for &id in world.roots().iter().rev() {
+        if let Some(e) = world.entity(id) {
+            by_name.entry(&e.name).or_default().push(id);
+        }
+    }
+    let mut areas = HashMap::new();
+    for (i, e) in scene.entities.iter().enumerate() {
+        if p.decision(&[i]).unwrap().loading == Loading::Always
+            && let Some(id) = by_name.get_mut(e.name.as_str()).and_then(Vec::pop)
+            && is_area(e)
+        {
+            areas.insert(i, id);
+        }
+    }
     let cameras = world
         .iter()
         .filter(|(_, e)| e.components::<Camera3D>().next().is_some())
@@ -198,9 +226,8 @@ pub fn apply(
         .filter(|(_, e)| e.components::<CharacterBody3D>().next().is_some())
         .map(|(id, _)| id)
         .collect();
-    let paths = scene
-        .entities
-        .iter()
+    let paths = groups(scene)
+        .map(|group| group.entity(scene))
         .flat_map(|e| &e.components)
         .filter(|c| c.type_name == "Terrain3D")
         .filter_map(|c| field(c, "heights").and_then(Value::as_str))
@@ -254,6 +281,7 @@ pub fn apply(
     let mut live = Runtime {
         source,
         cameras,
+        areas,
         players,
         bounds: p.bounds,
         loader: None,
@@ -343,6 +371,13 @@ impl Runtime {
                 return SpawnReport::default();
             }
             let (roots, report) = scene.add_under(world, None, registry, assets);
+            for (entry, &id) in self.source.entries[&key].iter().zip(&roots) {
+                if entry.group.child.is_some()
+                    && let Some(&owner) = self.areas.get(&entry.group.root)
+                {
+                    let _ = world.set_parent(id, Some(owner));
+                }
+            }
             let sections = world.resources.get_or_default::<Sections>();
             for (entry, &id) in self.source.entries[&key].iter().zip(&roots) {
                 if let Some(area) = entry.section {

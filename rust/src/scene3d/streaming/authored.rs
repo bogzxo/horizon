@@ -65,7 +65,7 @@ pub struct Plan {
     pub streamed: bool,
     pub distance: f32,
     pub cells: Vec<CellInfo>,
-    keys: Vec<Vec<Key>>,
+    keys: HashMap<Vec<usize>, Vec<Key>>,
     decisions: HashMap<Vec<usize>, Decision>,
     entries: BTreeMap<Key, Vec<Entry>>,
     bounds: Bounds,
@@ -76,7 +76,10 @@ impl Plan {
         if !self.decisions.contains_key(path) {
             return &[];
         }
-        &self.keys[path[0]]
+        self.keys
+            .get(path.get(..2).unwrap_or(path))
+            .or_else(|| self.keys.get(&path[..1]))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn decision(&self, path: &[usize]) -> Option<&Decision> {
@@ -85,8 +88,44 @@ impl Plan {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Entry {
+struct Group {
     root: usize,
+    child: Option<usize>,
+}
+
+impl Group {
+    fn entity(self, scene: &SceneSpec) -> &EntitySpec {
+        let root = &scene.entities[self.root];
+        self.child.map_or(root, |i| &root.children[i])
+    }
+
+    fn parent(self, scene: &SceneSpec) -> Affine3 {
+        self.child
+            .map_or(Affine3::IDENTITY, |_| matrix(&scene.entities[self.root]))
+    }
+
+    fn path(self) -> Vec<usize> {
+        std::iter::once(self.root).chain(self.child).collect()
+    }
+}
+
+fn is_area(e: &EntitySpec) -> bool {
+    e.components.iter().any(|c| c.type_name == "Area3D")
+}
+
+fn groups(scene: &SceneSpec) -> impl Iterator<Item = Group> + '_ {
+    scene.entities.iter().enumerate().flat_map(|(root, e)| {
+        let children = if is_area(e) { e.children.len() } else { 0 };
+        std::iter::once(Group { root, child: None }).chain((0..children).map(move |i| Group {
+            root,
+            child: Some(i),
+        }))
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    group: Group,
     section: Option<Area>,
 }
 
@@ -336,7 +375,7 @@ fn sections(e: &EntitySpec) -> Option<(Area, f32)> {
 
 pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
     let mut out = Plan {
-        keys: vec![vec![]; scene.entities.len()],
+        keys: HashMap::new(),
         streamed: false,
         distance: 512.0,
         cells: vec![],
@@ -369,7 +408,32 @@ pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
     }
     out.streamed = scene.is_3d() && (out.bounds.max - out.bounds.min).max_element() > 1024.0;
     let mut covered = BTreeMap::new();
-    for (root, (e, b)) in scene.entities.iter().zip(bounds).enumerate() {
+    for group in groups(scene) {
+        let e = group.entity(scene);
+        let mut path = group.path();
+        let parent = group.parent(scene);
+        if group.child.is_none() && is_area(e) {
+            out.decisions.insert(
+                path,
+                Decision {
+                    loading: Loading::Always,
+                    why: if out.streamed {
+                        Why::Component {
+                            component: "Area3D".into(),
+                        }
+                    } else {
+                        Why::SmallScene
+                    },
+                    cell: None,
+                },
+            );
+            continue;
+        }
+        let b = if group.child.is_none() {
+            bounds[group.root]
+        } else {
+            extent(e, parent)
+        };
         let why = if out.streamed {
             keep(e, uses, &names)
         } else {
@@ -385,6 +449,7 @@ pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
             if e.loading == Loading::Near {
                 decision.why = Why::Set;
             }
+            let keys = out.keys.entry(path.clone()).or_default();
             let mut insert = |key: Key, bounds: Bounds, section| {
                 covered
                     .entry(key)
@@ -396,14 +461,14 @@ pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
                 out.entries
                     .entry(key)
                     .or_default()
-                    .push(Entry { root, section });
-                if out.keys[root].last() != Some(&key) {
-                    out.keys[root].push(key);
+                    .push(Entry { group, section });
+                if keys.last() != Some(&key) {
+                    keys.push(key);
                 }
                 decision.cell.get_or_insert(key);
             };
             if let Some((area, cell)) = sections(e) {
-                let m = matrix(e);
+                let m = parent * matrix(e);
                 // Group in local space first so a rotated patch cannot own the
                 // same triangle as another patch with an overlapping world AABB.
                 let width = Bounds::transformed(m, Vec3::new(1., 0., 1.));
@@ -428,7 +493,7 @@ pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
                 insert(b.key(), b, None);
             }
         }
-        record(&mut out, &mut vec![root], e, decision);
+        record(&mut out, &mut path, e, decision);
     }
     out.cells = covered
         .into_iter()
@@ -439,7 +504,7 @@ pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
             grid: key.size() as u32,
             count: out.entries[&key]
                 .iter()
-                .map(|item| scene.entities[item.root].count())
+                .map(|item| item.group.entity(scene).count())
                 .sum(),
         })
         .collect();

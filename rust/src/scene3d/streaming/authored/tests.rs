@@ -275,3 +275,40 @@ fn travel_through_an_authored_level() {
         world.roots().len()
     );
 }
+
+#[test]
+fn expanded_area_keeps_parent_but_streams_children_with_world_bounds() {
+    let mut file = scene(4096);
+    let doc = Arc::make_mut(&mut file);
+    let land = doc.entities.remove(1);
+    let gate = doc.entities.remove(1);
+    let mut group = gate.clone();
+    group.name = "Harbor".to_owned();
+    group.components[0].type_name = "Area3D".to_owned();
+    group.components[0].properties.clear();
+    group.transform3d.as_mut().unwrap().position = Some(Vec3::new(-896., 0., 0.));
+    let mut distant = gate.clone();
+    distant.name = "Far".to_owned();
+    distant.transform3d.as_mut().unwrap().position = Some(Vec3::ZERO);
+    group.children = vec![land, gate, distant];
+    doc.entities.push(group);
+    let cut = plan(&file, &ScriptUses::default());
+    assert_eq!(cut.decision(&[2]).unwrap().loading, Loading::Always);
+    assert_eq!(cut.keys(&[2, 0]).len(), 1024);
+    assert!(cut.keys(&[2]).is_empty());
+    assert_eq!(cut.keys(&[2, 1])[0].x, 0);
+    assert_eq!(cut.keys(&[2, 2])[0].x, -7);
+    let mut world = World::new();
+    apply(
+        &mut world,
+        &file,
+        &Registry::standard(),
+        None,
+        &ScriptUses::default(),
+    );
+    let owner = world.find("Harbor").unwrap();
+    let gate = world.find("Gate").unwrap();
+    assert_eq!(world.entity(gate).unwrap().parent(), Some(owner));
+    assert_eq!(world.world_matrix(gate).unwrap().translation.x, 4.);
+    assert!(world.find("Far").is_none());
+}

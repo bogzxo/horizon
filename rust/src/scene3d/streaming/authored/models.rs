@@ -32,7 +32,7 @@ impl Requests {
         }
         let mut files = HashSet::new();
         for entry in entries.values().flatten() {
-            paths(&scene.entities[entry.root], &mut files);
+            paths(entry.group.entity(scene), &mut files);
         }
         let mut service = library.lock();
         let waiting = files
