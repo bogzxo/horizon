@@ -48,6 +48,9 @@ override RIVERS: bool = true;
 const RIVER_STEPS = 24u;
 /// Light patterns get lost further down.
 const PATTERN_DEPTH = 5.0;
+/// The most light that the ground under water sends back as a share of what falls on it, and the most that can be gloss for each lux.
+const MATT = 0.3;
+const GLOSS = 4.0;
 /// The share of light from below under which nobody sees where exactly the bed bends.
 const BED_SEEN = 0.03;
 /// The share of the light from the ground that must get to the eye for a pattern to begin to show, and to show all of it.
@@ -588,6 +591,17 @@ fn lit_by(pixel: vec2<u32>, sun: vec2<f32>) -> OnWater {
     return light;
 }
 
+/// The ground without the sun and the sky that mirror in it. It was drawn as if it lay dry, and a low sun in wet sand is brighter than any
+/// matt ground, while under water next to nothing of that gloss is left. The sun is the measure of how much goes, so that the light of
+/// lamps in a pool stays at night.
+fn without_gloss(ground: vec3<f32>, fog: vec3<f32>, light: OnWater) -> vec3<f32> {
+    let own = max(ground - fog, vec3<f32>(0.0));
+    let bright = dot(own, LUMA);
+    let most = dot(light.open + light.from_above, LUMA) * MATT / PI;
+    let gone = clamp(bright - most, 0.0, GLOSS * dot(light.open, LUMA));
+    return ground - own * (gone / max(bright, 1.0e-6));
+}
+
 /// How much brighter or darker the light of the sun is on what lies below the surface, as a factor for all its light.
 fn sun_below(w: Water, cut: u32, under: Under, wide: f32, light: OnWater) -> f32 {
     if !under.is_ground || under.down <= 0.0 || under.down >= PATTERN_DEPTH || all(light.from_sun <= vec3<f32>(0.0)) { return 1.0; }
@@ -1011,6 +1025,13 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let from_above = on_water.from_above * (0.5 + 0.5 * faces.y) + from_below * (0.5 - 0.5 * faces.y);
     let on_it = from_sun + from_above;
 
+    var fog = vec4<f32>(0.0);
+    if textureDimensions(fog_map).x > 1u { fog = fog_seen(p); }
+    if water_in_air() && !is_below {
+        let air = air_before(water_air, smooth_sampler, (vec2<f32>(pixel) + 0.5) * view.viewport.zw, far);
+        fog += air * (1.0 - fog.a);
+    }
+
     var seen = vec3<f32>(0.0);
     var sent = vec3<f32>(0.0);
     var share_behind = vec3<f32>(0.0);
@@ -1028,6 +1049,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         share_behind = vec3<f32>(1.0);
     } else {
         var under = seen_under(w, pixel, p, bent);
+        under.light = without_gloss(under.light, fog.rgb, on_water);
         // Light loses its colour on the way down to the ground and on the way back.
         var path = under.way + under.down;
         var scatter = 2.0 * under.way;
@@ -1103,12 +1125,6 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let point = Point(lit_at, to_eye, lit, roughness, 0.0, 1.0, false, 1.0, vec3<f32>(0.0));
 
     let through = (1.0 - mirrors) * (1.0 - foam);
-    var fog = vec4<f32>(0.0);
-    if textureDimensions(fog_map).x > 1u { fog = fog_seen(p); }
-    if water_in_air() && !is_below {
-        let air = air_before(water_air, smooth_sampler, (vec2<f32>(pixel) + 0.5) * view.viewport.zw, far);
-        fog += air * (1.0 - fog.a);
-    }
     // The picture behind has all the fog as far as the ground. The part of it in front of the water loses no colour.
     let passes = through * share_behind;
     var light = seen * through + (1.0 - passes) * fog.rgb + (sent * through + mirrored * mirrors * (1.0 - foam * 0.5) + lit.diffuse / PI * from_above) * (1.0 - fog.a);
