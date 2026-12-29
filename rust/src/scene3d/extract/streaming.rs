@@ -12,10 +12,14 @@ use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
+mod outcrops;
+use outcrops::{Outcrop, RangeView};
+
 struct Prepared {
     heights: Vec<(f32, u32)>,
     tile: Option<Arc<Tile>>,
     ground: Vec<(usize, usize)>,
+    outcrops: Vec<Outcrop>,
     meshes: Vec<Arc<NaniteMesh>>,
     waters: Vec<Arc<Water>>,
     trees: u64,
@@ -28,6 +32,7 @@ struct Prepared {
 fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
     let heights = crate::scene3d::streaming::visibility::heights(&cell);
     let mut triangles = 0;
+    let mut outcrops = Vec::new();
     let mut ground: Vec<_> = cell.terrain.iter().enumerate().map(|(i, p)| (i, p.template)).collect();
     let mut instances: Vec<_> = cell
         .terrain
@@ -40,6 +45,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
             // and roughness. Rebind it when its material run moves.
             if template.user & (OUTCROP | VEGETATION_RING) == OUTCROP {
                 ground.push((i, p.template));
+                outcrops.push(Outcrop::new(i, p.transform));
             }
             triangles += n;
             instance(template, p)
@@ -69,6 +75,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         heights,
         tile: cell.tile,
         ground,
+        outcrops,
         meshes,
         waters: cell.waters,
         trees: cell.trees,
@@ -89,6 +96,7 @@ struct Loaded {
     heights: Vec<(f32, u32)>,
     tile: Option<Arc<Tile>>,
     ground: Vec<(usize, usize)>,
+    outcrops: Vec<Outcrop>,
     meshes: Vec<MeshHandle>,
     waters: Vec<Arc<Water>>,
     mesh_bytes: usize,
@@ -220,6 +228,7 @@ pub(super) struct Resident {
     world: u64,
     templates: Vec<usize>,
     ground_runs: Vec<(usize, u32)>,
+    has_outcrops: bool,
     cells: HashMap<Node, Loaded>,
     count: [u64; 3],
     bushes: [u64; 3],
@@ -232,6 +241,7 @@ pub(super) struct Resident {
     last: Option<Vec2>,
     request: Option<View>,
     camera: Option<Camera>,
+    rock_view: Option<RangeView>,
     log: Option<BufWriter<std::fs::File>>,
 }
 
@@ -277,6 +287,7 @@ impl Resident {
             world: config.source.count(),
             templates: vec![],
             ground_runs: vec![],
+            has_outcrops: false,
             cells: HashMap::new(),
             count: [0; 3],
             bushes: [0; 3],
@@ -289,6 +300,7 @@ impl Resident {
             last: None,
             request: None,
             camera: None,
+            rock_view: None,
             log,
         }
     }
@@ -438,6 +450,7 @@ impl Resident {
                             heights: std::mem::take(&mut cell.heights),
                             tile: cell.tile.take(),
                             ground: std::mem::take(&mut cell.ground),
+                            outcrops: std::mem::take(&mut cell.outcrops),
                             meshes,
                             waters: std::mem::take(&mut cell.waters),
                             mesh_bytes: cell.meshes.iter().map(|m| m.page_data.len() * 4).sum(),
@@ -640,6 +653,7 @@ impl Extractor3D {
                     }
                 }
                 let cliffs = config.source.cliff_templates();
+                r.has_outcrops = !cliffs.is_empty();
                 for &index in &cliffs {
                     if let Some((template, _)) = models.get_mut(index) {
                         template.user |= OUTCROP;
@@ -674,8 +688,14 @@ impl Extractor3D {
                 vegetation = vegetation.projected(view.extent[1], fov);
             }
             r.request(eye, vegetation);
+            let changing = !r.fading.is_empty();
+            let before = r.integrated;
             r.advance(self, start + Duration::from_micros(370));
             r.upload(self, start + Duration::from_micros(760));
+            if r.has_outcrops {
+                let active_eye = if r.missing(eye) == 0 { p } else { r.camera.map_or(p, |old| old.position) };
+                r.expose(self, active_eye, amount, changing || before != r.integrated);
+            }
             for (&template, earths) in &mut r.earths {
                 let Some(slot) = &self.slots[r.templates[template]] else { continue };
                 let layers = [0, 1, 2, 3].map(|part| self.earth(world, slot.component.owner, part));
