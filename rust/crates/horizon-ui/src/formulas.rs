@@ -52,6 +52,11 @@ pub(crate) fn shown_block(lines: &[&str]) -> Option<(String, usize)> {
     }
 }
 
+/// Whether a formula could go on in lines that aren't there yet, if formulas are shown at all.
+pub(crate) fn may_go_on(lines: &[&str]) -> bool {
+    cfg!(feature = "formulas") && dollars::may_go_on(lines)
+}
+
 /// How many lines are one because of a formula, if formulas are shown at all.
 pub(crate) fn shown_together(lines: &[&str]) -> usize {
     if cfg!(feature = "formulas") {

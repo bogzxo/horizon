@@ -1807,6 +1807,12 @@ impl Canvas {
             && (m.y_axis.y - 1.0).abs() <= 1.0e-4
     }
 
+    /// The pixels of the display to one here, one at least. [`Self::text`] draws at it, and it is what
+    /// [`Self::draw_text`] takes.
+    pub fn density(&self) -> f32 {
+        (self.pixel_scale() * self.scale_hint()).max(1.0)
+    }
+
     /// How many output pixels one unit of the current coordinate system spans at most, which
     /// shapes use to tessellate a curve finely enough where it is drawn large.
     pub(crate) fn scale_hint(&self) -> f32 {

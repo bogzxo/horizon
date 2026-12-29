@@ -112,6 +112,18 @@ pub fn lines_together(lines: &[&str]) -> usize {
     count
 }
 
+/// Whether a formula begins in the first of `lines`, or in one that belongs to it, and could still end in a line that comes after
+/// all of them. For a text that is shown while it is written.
+#[must_use]
+pub fn may_go_on(lines: &[&str]) -> bool {
+    let (first, rest) = lines.split_at(lines_together(lines));
+    match left_open(&first.join("\n")) {
+        Some((_, true)) => rest.len() < MOST_LINES_DISPLAY,
+        Some((_, false)) => rest.len() < MOST_LINES_INLINE && rest.iter().all(|line| !line.trim().is_empty()),
+        None => false,
+    }
+}
+
 /// The LaTeX of a formula that has the first of `lines` for itself, or several from it on, and how many it has. A comma or a
 /// full stop behind it is left out.
 #[must_use]

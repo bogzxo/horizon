@@ -9,6 +9,7 @@ use horizon_syntax::{Highlighter, SharedHighlightResult, TextEdit};
 
 use super::super::{LINE, behind};
 use crate::Theme;
+use crate::formulas::{self, Formula, Latex};
 use crate::look::{Icon, State, corner, height, line, parts, space, text};
 use crate::rich_text::{MarkdownBlock, MarkdownDoc, MdSpan, parse_md_inline};
 use crate::theme::Elevation;
@@ -37,10 +38,14 @@ enum Look {
     Code,
     /// With where it leads to.
     Link(String),
+    Formula(Latex),
 }
 
 impl Look {
     fn of(span: &MdSpan) -> Self {
+        if let Some(latex) = &span.formula {
+            return Self::Formula(latex.clone());
+        }
         match (&span.link, span.code, span.bold, span.italic) {
             (Some(address), ..) => Self::Link(address.clone()),
             (None, true, ..) => Self::Code,
@@ -52,7 +57,7 @@ impl Look {
 
     fn font<'a>(&self, fonts: &'a Fonts, px: f32) -> (&'a Font, f32) {
         match self {
-            Self::Usual | Self::Italic | Self::Link(_) => (&fonts.ui, px),
+            Self::Usual | Self::Italic | Self::Link(_) | Self::Formula(_) => (&fonts.ui, px),
             Self::Bold => (&fonts.bold, px),
             // Letters of one width look larger than others of the same size.
             Self::Code => (&fonts.mono, px - 1.0),
@@ -68,7 +73,44 @@ pub(super) struct Piece {
     look: Look,
 }
 
-pub(super) type Rows = Vec<Vec<Piece>>;
+/// A line of words. A formula in it can need more room than words do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Row {
+    pieces: Vec<Piece>,
+    /// How much room it has above and below a usual line.
+    above: f32,
+    below: f32,
+    /// How wide a formula in it can be before it is made smaller.
+    room: f32,
+}
+
+impl Row {
+    fn of(piece: Piece) -> Self {
+        Self { pieces: vec![piece], ..Self::default() }
+    }
+
+    fn high(&self) -> f32 {
+        LINE + self.above + self.below
+    }
+
+    /// Makes room for a formula on the line of the words.
+    fn fit(&mut self, formula: &Formula, fonts: &Fonts, px: f32, room: f32) {
+        let foot = foot_of(fonts, px);
+        self.above = self.above.max((formula.ascent() + room - foot).ceil());
+        self.below = self.below.max((formula.descent() + room - (LINE - foot)).ceil());
+    }
+}
+
+/// How far below the top of a usual line its words stand.
+fn foot_of(fonts: &Fonts, px: f32) -> f32 {
+    (LINE - fonts.ui.line_height(px)) * 0.5 + fonts.ui.ascent(px)
+}
+
+pub(super) type Rows = Vec<Row>;
+
+fn high_of(rows: &Rows) -> f32 {
+    rows.iter().map(Row::high).sum()
+}
 
 /// Words that may be a title, an entry of a list or a quote.
 #[derive(Debug, Default, PartialEq)]
@@ -79,6 +121,16 @@ struct Words {
     /// What stands before an entry of a list.
     mark: String,
     is_quote: bool,
+    /// It is one formula in a place of its own.
+    is_formula: bool,
+}
+
+/// A cell of a table.
+#[derive(Debug, PartialEq)]
+struct Cell {
+    says: String,
+    /// The same in pieces, if there is a formula in it.
+    row: Option<Row>,
 }
 
 /// Code with its colors.
@@ -93,7 +145,8 @@ struct Code {
 enum Kind {
     Words(Words),
     Code(Code),
-    Table { head: Vec<String>, rows: Vec<Vec<String>> },
+    /// The rows with how high each of them is, the first of which is the head.
+    Table(Vec<(Vec<Cell>, f32)>),
     Rule,
 }
 
@@ -107,9 +160,29 @@ pub(super) struct Block {
 
 /// Breaks spans into lines. A piece of code stays in one, if it fits there at all.
 fn rows_of(fonts: &Fonts, spans: &[(Look, &str)], px: f32, wide: f32) -> Rows {
-    let mut rows: Rows = vec![Vec::new()];
+    let mut rows: Rows = vec![Row::default()];
     let mut x = 0.0;
     for (look, said) in spans {
+        let mut look = look;
+        if let Look::Formula(latex) = look {
+            if let Ok(formula) = Formula::within(&fonts.ui, &latex.source, latex.is_display, px, wide) {
+                if x > 0.0 && (latex.is_display || x + formula.width() > wide) {
+                    rows.push(Row::default());
+                    x = 0.0;
+                }
+                let at = if latex.is_display { ((wide - formula.width()) * 0.5).max(0.0) } else { x };
+                if let Some(row) = rows.last_mut() {
+                    row.pieces.push(Piece { text: (*said).to_owned(), x: at, look: look.clone() });
+                    row.room = wide;
+                    row.fit(&formula, fonts, px, if latex.is_display { space::NEAR } else { line::MARK });
+                }
+                // Nothing stands beside one that has a place of its own.
+                x = if latex.is_display { f32::INFINITY } else { x + formula.width() };
+                continue;
+            }
+            // One with an error shows its source.
+            look = &Look::Code;
+        }
         let (font, px) = look.font(fonts, px);
         let is_whole = *look == Look::Code && font.measure(said, px).x <= wide;
         let words: Vec<&str> = if is_whole { vec![said] } else { said.split_inclusive(' ').collect() };
@@ -120,7 +193,7 @@ fn rows_of(fonts: &Fonts, spans: &[(Look, &str)], px: f32, wide: f32) -> Rows {
         };
         for word in words.into_iter().flat_map(cut) {
             if x > 0.0 && x + font.measure(word.trim_end(), px).x > wide {
-                rows.push(Vec::new());
+                rows.push(Row::default());
                 x = 0.0;
             }
             let word = if x == 0.0 { word.trim_start().to_owned() } else { word };
@@ -129,9 +202,9 @@ fn rows_of(fonts: &Fonts, spans: &[(Look, &str)], px: f32, wide: f32) -> Rows {
             }
             let end = x + font.measure(&word, px).x + behind(font, &word, px);
             if let Some(row) = rows.last_mut() {
-                match row.last_mut() {
+                match row.pieces.last_mut() {
                     Some(last) if last.look == *look => last.text.push_str(&word),
-                    _ => row.push(Piece { text: word, x, look: look.clone() }),
+                    _ => row.pieces.push(Piece { text: word, x, look: look.clone() }),
                 }
             }
             x = end;
@@ -151,7 +224,7 @@ pub(super) fn typed_rows(fonts: &Fonts, said: &str, wide: f32) -> Rows {
             let spans: Vec<_> = spans.filter(|(_, part)| !part.is_empty()).collect();
             return rows_of(fonts, &spans, text::NAME, wide);
         }
-        let plain = |text: String| vec![Piece { text, x: 0.0, look: Look::Usual }];
+        let plain = |text: String| Row::of(Piece { text, x: 0.0, look: Look::Usual });
         parts::wrap(&fonts.ui, line, text::NAME, wide).into_iter().map(plain).collect()
     };
     said.split('\n').flat_map(row).collect()
@@ -163,11 +236,28 @@ pub(super) fn width(fonts: &Fonts, rows: &Rows) -> f32 {
         let (font, px) = piece.look.font(fonts, text::NAME);
         piece.x + font.measure(&piece.text, px).x
     };
-    rows.iter().filter_map(|row| row.last()).map(end).fold(0.0, f32::max)
+    rows.iter().filter_map(|row| row.pieces.last()).map(end).fold(0.0, f32::max)
 }
 
-fn plain(cell: &str) -> String {
-    parse_md_inline(cell).into_iter().map(|span| span.text).collect()
+fn cell_of(fonts: &Fonts, cell: &str) -> Cell {
+    let spans = parse_md_inline(cell);
+    let row = spans.iter().any(|span| span.formula.is_some()).then(|| {
+        let mut spans: Vec<_> = spans.iter().map(|span| (Look::of(span), span.text.as_str())).collect();
+        for (look, _) in &mut spans {
+            if let Look::Formula(latex) = look {
+                latex.is_display = false;
+            }
+        }
+        rows_of(fonts, &spans, text::SIDE, f32::INFINITY).swap_remove(0)
+    });
+    Cell { says: spans.into_iter().map(|span| span.text).collect(), row }
+}
+
+fn table_row(fonts: &Fonts, cells: &[String]) -> (Vec<Cell>, f32) {
+    let cells: Vec<Cell> = cells.iter().map(|cell| cell_of(fonts, cell)).collect();
+    let high = cells.iter().filter_map(|cell| cell.row.as_ref()).map(|row| row.high() + space::NEAR);
+    let high = high.fold(height::BUTTON, f32::max);
+    (cells, high)
 }
 
 impl Code {
@@ -196,7 +286,7 @@ impl Code {
 }
 
 /// How much of a text is finished: whatever comes behind it, that part is broken into the same blocks. It ends with an empty line, an
-/// entry of a list, or where a piece of code begins or ends.
+/// entry of a list, or where a piece of code begins or ends. What may still be the beginning of a formula isn't finished.
 fn finished(said: &str) -> usize {
     let is_entry = |line: &str| {
         let digits = line.bytes().take_while(u8::is_ascii_digit).count();
@@ -205,9 +295,26 @@ fn finished(said: &str) -> usize {
         (is_numbered || ["- ", "* ", "+ "].iter().any(|mark| line.starts_with(mark))) && !line.contains('|')
     };
     let (mut end, mut at, mut in_code) = (0, 0, false);
-    for line in said.split_inclusive('\n').take_while(|line| line.ends_with('\n')) {
+    let lines: Vec<&str> = said.split_inclusive('\n').take_while(|line| line.ends_with('\n')).collect();
+    // A formula goes over so many lines from here on.
+    let mut in_formula = 0;
+    for (number, line) in lines.iter().enumerate() {
         let from = at;
         at += line.len();
+        if in_formula > 0 {
+            in_formula -= 1;
+            continue;
+        }
+        if !in_code && line.contains(['$', '\\']) {
+            let lines = &lines[number..];
+            if formulas::may_go_on(lines) {
+                break;
+            }
+            in_formula = formulas::shown_together(lines) - 1;
+            if in_formula > 0 {
+                continue;
+            }
+        }
         let line = line.trim();
         let is_fence = line.starts_with("```");
         if is_fence && in_code || !in_code && (line.is_empty() || is_entry(line)) {
@@ -314,19 +421,23 @@ fn kind_of(fonts: &Fonts, block: MarkdownBlock, wide: f32, before: Option<Code>)
             Kind::Words(Words { is_quote: true, ..words(&text, false, text::NAME, space::EDGE) })
         }
         MarkdownBlock::CodeBlock { language, code } => Kind::Code(Code::new(language, &code, before)),
-        MarkdownBlock::Formula(latex) => Kind::Code(Code::new("latex".to_owned(), &latex, before)),
-        MarkdownBlock::Table { headers, rows } => Kind::Table {
-            head: headers.iter().map(|cell| plain(cell)).collect(),
-            rows: rows.iter().map(|row| row.iter().map(|cell| plain(cell)).collect()).collect(),
-        },
+        MarkdownBlock::Table { headers, rows } => {
+            Kind::Table(std::iter::once(&headers).chain(&rows).map(|row| table_row(fonts, row)).collect())
+        }
         MarkdownBlock::Rule => Kind::Rule,
+        MarkdownBlock::Formula(source) => {
+            let said = source.clone();
+            let spans = [(Look::Formula(Latex { source, is_display: true }), said.as_str())];
+            Kind::Words(Words { rows: rows_of(fonts, &spans, text::NAME, wide), px: text::NAME, is_formula: true, ..Words::default() })
+        }
     }
 }
 
-/// The code in a block of a text, as it is written there.
+/// The code in a block of a text, or the LaTeX of a formula, as it is written there.
 pub(super) fn code(said: &str, block: usize) -> Option<String> {
     match MarkdownDoc::parse(said).blocks.into_iter().nth(block)? {
-        MarkdownBlock::CodeBlock { code, .. } | MarkdownBlock::Formula(code) => Some(code),
+        MarkdownBlock::CodeBlock { code, .. } => Some(code),
+        MarkdownBlock::Formula(latex) => Some(latex),
         _ => None,
     }
 }
@@ -336,15 +447,20 @@ impl Block {
         matches!(self.kind, Kind::Code(_))
     }
 
+    /// Whether [`code`] has something for it.
+    pub(super) const fn has_source(&self) -> bool {
+        self.is_code() || matches!(&self.kind, Kind::Words(words) if words.is_formula)
+    }
+
     const fn is_entry(&self) -> bool {
         matches!(&self.kind, Kind::Words(words) if !words.mark.is_empty())
     }
 
     fn high(&self) -> f32 {
         match &self.kind {
-            Kind::Words(words) => words.rows.len() as f32 * LINE,
+            Kind::Words(words) => high_of(&words.rows),
             Kind::Code(Code { lines, .. }) => height::BUTTON + lines.len() as f32 * CODE_LINE + space::INNER,
-            Kind::Table { rows, .. } => (rows.len() + 1) as f32 * height::BUTTON,
+            Kind::Table(rows) => rows.iter().map(|(_, high)| high).sum(),
             Kind::Rule => space::EDGE,
         }
     }
@@ -361,13 +477,18 @@ impl Block {
     /// The links in it with where each of their rows is. One that is broken into two rows is there twice.
     pub(super) fn links(&self, fonts: &Fonts, area: Rect) -> Vec<(Rect, &str)> {
         let Kind::Words(words) = &self.kind else { return Vec::new() };
-        let rows = words.rows.iter().enumerate();
-        let pieces = rows.flat_map(|(row, pieces)| pieces.iter().map(move |piece| (row, piece)));
-        let link = |(row, piece): (usize, &'_ Piece)| match &piece.look {
+        let mut y = area.y;
+        let rows = words.rows.iter().map(|row| {
+            let top = y + row.above;
+            y += row.high();
+            (top, row)
+        });
+        let pieces = rows.flat_map(|(top, row)| row.pieces.iter().map(move |piece| (top, piece)));
+        let link = |(top, piece): (f32, &'_ Piece)| match &piece.look {
             Look::Link(_) => {
                 let (font, px) = piece.look.font(fonts, words.px);
                 let wide = font.measure(&piece.text, px).x;
-                Some(Rect::new(area.x + words.indent + piece.x, area.y + row as f32 * LINE, wide, LINE))
+                Some(Rect::new(area.x + words.indent + piece.x, top, wide, LINE))
             }
             _ => None,
         };
@@ -381,7 +502,7 @@ impl Block {
             Kind::Words(words) => words.rows.as_slice(),
             _ => &[],
         };
-        rows.iter().flatten().filter_map(|piece| match &piece.look {
+        rows.iter().flat_map(|row| &row.pieces).filter_map(|piece| match &piece.look {
             Look::Link(address) => Some(address.as_str()),
             _ => None,
         })
@@ -413,17 +534,23 @@ impl Block {
                     parts::code(c, &fonts.mono, t, row, &lines[at], colors.line(at).unwrap_or_default(), text::SIDE);
                 }
             }
-            Kind::Table { head, rows } => {
-                let columns = head.len().max(1);
+            Kind::Table(rows) => {
+                let columns = rows.first().map_or(1, |(head, _)| head.len().max(1));
                 let wide = area.width / columns as f32;
-                let all = std::iter::once((head, &fonts.bold)).chain(rows.iter().map(|row| (row, &fonts.ui)));
-                for (at, (cells, font)) in all.enumerate() {
-                    let y = area.y + at as f32 * height::BUTTON;
-                    for (column, said) in cells.iter().take(columns).enumerate() {
-                        let cell = Rect::new(area.x + column as f32 * wide, y, wide - space::GAP, height::BUTTON);
-                        parts::word(c, font, cell, said, text::SIDE, t.ink());
+                let mut y = area.y;
+                for (at, (cells, high)) in rows.iter().enumerate() {
+                    let font = if at == 0 { &fonts.bold } else { &fonts.ui };
+                    for (column, cell) in cells.iter().take(columns).enumerate() {
+                        let place = Rect::new(area.x + column as f32 * wide, y, wide - space::GAP, *high);
+                        if let Some(row) = &cell.row {
+                            let top = y + (high - row.high()) * 0.5;
+                            c.clipped(place, |c| paint_row(c, fonts, t, row, Vec2::new(place.x, top), text::SIDE, t.ink()));
+                        } else {
+                            parts::word(c, font, place, &cell.says, text::SIDE, t.ink());
+                        }
                     }
-                    parts::rule(c, t, area.x, y + height::BUTTON - line::THIN, area.width);
+                    y += high;
+                    parts::rule(c, t, area.x, y - line::THIN, area.width);
                 }
             }
             Kind::Rule => parts::rule(c, t, area.x, area.y + space::EDGE * 0.5, area.width),
@@ -440,24 +567,43 @@ pub(super) fn in_sight(y: f32, high: f32, many: usize, seen: Rect) -> Range<usiz
 
 /// Paints as much of some rows as is in sight, with where they begin.
 pub(super) fn paint_rows(c: &mut Canvas, fonts: &Fonts, t: &Theme, rows: &Rows, (at, seen): (Vec2, Rect), px: f32, ink: Color) {
-    let range = in_sight(at.y, LINE, rows.len(), seen);
-    for (number, row) in range.clone().zip(&rows[range]) {
-        // All of them stand on the line of the usual letters.
-        let top = at.y + number as f32 * LINE;
-        let foot = top + (LINE - fonts.ui.line_height(px)) * 0.5 + fonts.ui.ascent(px);
-        for piece in row {
-            let (font, px) = piece.look.font(fonts, px);
-            let ink = match piece.look {
-                Look::Code | Look::Link(_) => t.info(),
-                Look::Italic => t.quiet(),
-                Look::Usual | Look::Bold => ink,
-            };
-            let place = Vec2::new((at.x + piece.x).round(), (foot - font.ascent(px)).round());
-            c.text(font, &piece.text, place, px, ink);
-            if matches!(piece.look, Look::Link(_)) {
-                let wide = font.measure(&piece.text, px).x;
-                c.fill_rect(Rect::new(place.x, (foot + line::MARK).round(), wide, line::THIN), ink);
+    let mut top = at.y;
+    for row in rows {
+        if top >= seen.bottom() {
+            break;
+        }
+        let end = top + row.high();
+        if end > seen.y {
+            paint_row(c, fonts, t, row, Vec2::new(at.x, top), px, ink);
+        }
+        top = end;
+    }
+}
+
+fn paint_row(c: &mut Canvas, fonts: &Fonts, t: &Theme, row: &Row, at: Vec2, px: f32, ink: Color) {
+    // All of them stand on the line of the usual letters.
+    let foot = at.y + row.above + foot_of(fonts, px);
+    for piece in &row.pieces {
+        if let Look::Formula(latex) = &piece.look {
+            // It had this size when the line was broken. One that was made smaller for its line is as wide as its room.
+            let shown = Formula::within(&fonts.ui, &latex.source, latex.is_display, px, row.room);
+            if let Ok(formula) = shown {
+                let density = c.density();
+                formula.paint(c, Vec2::new((at.x + piece.x).round(), foot.round()), ink, density);
             }
+            continue;
+        }
+        let (font, px) = piece.look.font(fonts, px);
+        let ink = match piece.look {
+            Look::Code | Look::Link(_) => t.info(),
+            Look::Italic => t.quiet(),
+            Look::Usual | Look::Bold | Look::Formula(_) => ink,
+        };
+        let place = Vec2::new((at.x + piece.x).round(), (foot - font.ascent(px)).round());
+        c.text(font, &piece.text, place, px, ink);
+        if matches!(piece.look, Look::Link(_)) {
+            let wide = font.measure(&piece.text, px).x;
+            c.fill_rect(Rect::new(place.x, (foot + line::MARK).round(), wide, line::THIN), ink);
         }
     }
 }
@@ -471,7 +617,7 @@ mod tests {
     }
 
     fn said(rows: &Rows) -> Vec<String> {
-        let row = |row: &Vec<Piece>| row.iter().map(|piece| piece.text.as_str()).collect::<String>();
+        let row = |row: &Row| row.pieces.iter().map(|piece| piece.text.as_str()).collect::<String>();
         rows.iter().map(|pieces| row(pieces).trim_end().to_owned()).collect()
     }
 
@@ -479,7 +625,7 @@ mod tests {
     fn what_was_typed_is_shown_as_it_is_and_code_as_code() {
         let looks = |typed: &str| -> Vec<(String, bool)> {
             let rows = typed_rows(&fonts(), typed, 2000.0);
-            rows.into_iter().flatten().map(|piece| (piece.text, piece.look == Look::Code)).collect()
+            rows.into_iter().flat_map(|row| row.pieces).map(|piece| (piece.text, piece.look == Look::Code)).collect()
         };
         let expected = [("Rename ", false), ("a", true), (" to ", false), ("b", true), (".", false)];
         assert_eq!(looks("Rename `a` to `b`."), expected.map(|(said, is_code)| (said.to_owned(), is_code)));
@@ -498,10 +644,10 @@ mod tests {
         let wide = before.max(fonts.mono.measure("this.sprint_speed now", text::NAME).x) + 8.0;
         let rows = rows_of(&fonts, &spans, text::NAME, wide);
         assert_eq!(said(&rows), ["The speed comes from", "this.sprint_speed now", "and wins."]);
-        assert!(rows[1][0].look == Look::Code && rows.iter().all(|row| row[0].x == 0.0));
+        assert!(rows[1].pieces[0].look == Look::Code && rows.iter().all(|row| row.pieces[0].x == 0.0));
         // The space between two that look different is as wide as any other.
         let rows = rows_of(&fonts, &spans, text::NAME, 2000.0);
-        assert!(rows.len() == 1 && rows[0][1].x > before + 2.0 && rows[0][2].text == " and wins.");
+        assert!(rows.len() == 1 && rows[0].pieces[1].x > before + 2.0 && rows[0].pieces[2].text == " and wins.");
         // An address without a space is cut and nothing of it is lost.
         let long = "https://example.org/a/very/long/address/that/has/no/space/in/it";
         let rows = rows_of(&fonts, &[(Look::Usual, long)], text::NAME, 120.0);
@@ -556,7 +702,7 @@ mod tests {
 
     /// Everything that a block can be, with what turns one into another while it is written.
     const ALL: &str = "The gate **opens** now.\nIt was\nshut.\n\n# What I did\n- one | two\n- three\n1. four\n2. five\nand on\n> a quote\n> goes on\n\n\
-        a | b\n---|---\n1 | 2\n3 | 4\nThen:\n```hidl\nscript Gate {\n\t// a note\n\n    let text a = \"``\";\n}\n```\nAnd\n```rs\n/* open\nlet a = 1;\n*/ fn b() {}\n```\n***\nDone.";
+        a | b\n---|---\n1 | 2\n3 | 4\nThen:\n```hidl\nscript Gate {\n\t// a note\n\n    let text a = \"``\";\n}\n```\nAnd\n```rs\n/* open\nlet a = 1;\n*/ fn b() {}\n```\n***\nA $\\frac{a}{b}$ and\n$$\nx = 1\n\n- y\n$$\nIt costs $5.\n\n- $a +\nb$ it is\n\nc | d\n---|---\n$z^2$ | 4\n\nDone.";
 
     #[test]
     fn an_answer_that_grows_is_the_same_as_one_that_came_at_once() {
@@ -573,13 +719,37 @@ mod tests {
     }
 
     #[test]
+    fn a_formula_stands_on_the_line_and_takes_the_room_it_needs() {
+        let fonts = fonts();
+        let said = Said::new(&fonts, r"With $x$ it is $\dfrac{a}{b}$ now, for $5 each.", 600.0);
+        let [Block { kind: Kind::Words(words), .. }] = said.blocks() else { panic!("one paragraph") };
+        let looks: Vec<_> = words.rows[0].pieces.iter().map(|piece| (piece.text.as_str(), matches!(piece.look, Look::Formula(_)))).collect();
+        assert_eq!(looks, [("With ", false), ("$x$", true), (" it is ", false), (r"$\dfrac{a}{b}$", true), (" now, for $5 each.", false)]);
+        assert!(words.rows.len() == 1 && said.high() > LINE + 4.0, "{}", said.high());
+        assert_eq!(Said::new(&fonts, "With $x$ in it.", 600.0).high(), LINE, "a letter needs no more room than words");
+
+        // One in a place of its own is in the middle, and its LaTeX can be copied.
+        let text = "Then\n\n$$\\sum_{i=1}^n i$$";
+        let said = Said::new(&fonts, text, 600.0);
+        let Kind::Words(words) = &said.blocks()[1].kind else { panic!("a formula") };
+        assert!(words.rows[0].pieces[0].x > 200.0 && said.blocks()[1].has_source() && !said.blocks()[1].is_code());
+        assert_eq!(code(text, 1).as_deref(), Some("\\sum_{i=1}^n i"));
+
+        // One with an error shows its source.
+        let said = Said::new(&fonts, r"See $\frac{a$ here.", 600.0);
+        let Kind::Words(words) = &said.blocks()[0].kind else { panic!("words") };
+        let shown = words.rows[0].pieces.iter().find(|piece| piece.look == Look::Code).expect("the source");
+        assert!(shown.text.contains(r"\frac{a"), "{}", shown.text);
+    }
+
+    #[test]
     fn only_the_end_of_an_answer_is_read_again() {
         let long = "A sentence.\n\n".repeat(200) + "- an entry\n- another\n\nLook:\n```rs\nlet a = 1;\n";
         let said = Said::new(&fonts(), &long, 600.0);
         assert!(long[said.read..].starts_with("```rs"), "{}", &long[said.read..]);
         assert_eq!(said.done, said.blocks.len() - 1);
         // What could still become something else is not finished.
-        for (text, rest) in [("one\ntwo", "one\ntwo"), ("- a | b\n", "- a | b\n"), ("> a\n", "> a\n"), ("- a", "- a"), ("a\n\nb", "b"), ("```\na\n```\n", "")] {
+        for (text, rest) in [("one\ntwo", "one\ntwo"), ("- a | b\n", "- a | b\n"), ("> a\n", "> a\n"), ("- a", "- a"), ("a\n\nb", "b"), ("```\na\n```\n", ""), ("$$\na\n\n", "$$\na\n\n"), ("$$\na\n\n$$\n\nb", "b"), ("- $a\n", "- $a\n"), ("- $5\n\nb", "b")] {
             assert_eq!(&text[finished(text)..], rest);
         }
     }
