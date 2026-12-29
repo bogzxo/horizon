@@ -62,6 +62,27 @@ fn a_reloaded_cell_has_the_same_plants_and_ground() {
 }
 
 #[test]
+fn stand_counts_leave_the_bush_sequence_unchanged() {
+    let sparse = population(5_000, 8, 4_000);
+    let dense = population(100_000, 8, 4_000);
+    let mut counted = 0;
+    let mut changed = false;
+    for x in -2..=2 {
+        let key = Node { x, z: 0, level: 0 };
+        let bushes = |world: &Streaming3D| {
+            let cell = world.source.load(key, Detail::Trees);
+            (cell.trees, cell.plants.into_iter().filter(|p| p.template == 3).collect::<Vec<_>>())
+        };
+        let (a, before) = bushes(&sparse);
+        let (b, after) = bushes(&dense);
+        changed |= a != b;
+        counted += before.len();
+        assert_eq!(before, after);
+    }
+    assert!(changed && counted > 0);
+}
+
+#[test]
 fn bushes_keep_their_size_and_location_when_a_cell_switches_to_proxies() {
     let config = population(5_000, 8, 4_000);
     let mut counted = 0;
