@@ -177,6 +177,47 @@ pub struct SharedData {
     worked_out: Arc<WorkedOut>,
 }
 
+/// Keeps what takes long to work out from triangles for the next start. The names stand for the triangles and for what was made
+/// of them, so what is there under a name never changes. Whoever keeps it finds out by themselves whether it was damaged.
+pub trait ShapeStore: Send + Sync {
+    fn has(&self, name: &str) -> bool;
+    fn read(&self, name: &str) -> Option<Vec<u8>>;
+    /// Nobody is told if it can't, since it is only worked out again then.
+    fn write(&self, name: &str, bytes: Vec<u8>);
+}
+
+/// What the bytes of a [`ShapeStore`] are made by. Another release of the physics engine may lay out its shapes in another way
+/// or calculate them differently, and doesn't read those of this one.
+const MADE_BY: &str = "rapier3d =0.36.1, 1";
+
+/// Where the shapes of some triangles are kept.
+#[derive(Clone)]
+struct Kept {
+    key: ShapeKey,
+    store: Arc<dyn ShapeStore>,
+}
+
+impl Kept {
+    /// Every corner lies at its own place in a mesh of another scale, so that is a part of the name.
+    fn name(&self, scale: Vec3, hull: bool) -> String {
+        let key: String = self.key.0.iter().map(|byte| format!("{byte:02x}")).collect();
+        let [x, y, z] = scale.to_array().map(f32::to_bits);
+        format!("{MADE_BY} {key} {x:08x} {y:08x} {z:08x} {}", if hull { "hull" } else { "mesh" })
+    }
+
+    /// Reads a shape, or makes it and keeps it if `writes` says so. Nothing is kept of triangles that make no shape.
+    fn get<T: serde::Serialize + serde::de::DeserializeOwned>(&self, name: &str, writes: bool, make: impl FnOnce() -> Option<T>) -> Option<T> {
+        if let Some(there) = self.store.read(name).and_then(|bytes| bincode::deserialize(&bytes).ok()) {
+            return Some(there);
+        }
+        let made = make()?;
+        if writes && let Ok(bytes) = bincode::serialize(&made) {
+            self.store.write(name, bytes);
+        }
+        Some(made)
+    }
+}
+
 /// What was worked out from the triangles of a shape at their own size. Things that stand around are of all sizes, and
 /// working it out for each took seconds in a level with a few hundred boulders, and 60 MB for each size of a large cliff. Worlds that
 /// share a shape share this too.
@@ -188,6 +229,7 @@ struct WorkedOut {
     ahead: Mutex<Vec<(Vec3, bool, Option<SharedShape>)>>,
     /// The pieces of something that breaks, by scale, the last ones at the end.
     pieces: Mutex<Vec<(Vec3, Arc<[Option<SharedShape>]>)>>,
+    kept: Option<Kept>,
 }
 
 /// Things that break are of few sizes at a time.
@@ -205,6 +247,27 @@ impl SharedData {
         Self { data: data.into(), worked_out: Arc::default() }
     }
 
+    /// The same for triangles whose shapes `store` keeps. `key` has to be the hash of the triangles.
+    pub fn kept(key: ShapeKey, data: impl Into<Arc<ShapeData>>, store: Arc<dyn ShapeStore>) -> Self {
+        let worked_out = WorkedOut { kept: Some(Kept { key, store }), ..Default::default() };
+        Self { data: data.into(), worked_out: Arc::new(worked_out) }
+    }
+
+    /// Lets the store have the triangles, or with `true` the hull, at each of these scales, and keeps none of them in memory.
+    /// For what nobody needs yet. Without a store it does nothing.
+    pub fn keep(&self, wanted: &[(Vec3, bool)]) {
+        let Some(kept) = &self.worked_out.kept else { return };
+        for (scale, hull) in wanted {
+            // The same as in `triangles`.
+            let evenly = scale.x > 0.0 && *scale == Vec3::splat(scale.x);
+            let of = if *hull || evenly { Vec3::ONE } else { *scale };
+            if !kept.store.has(&kept.name(of, *hull)) {
+                let worked_out = Arc::new(WorkedOut { kept: Some(kept.clone()), ..Default::default() });
+                _ = Self { data: self.data.clone(), worked_out }.triangles(of, *hull, true);
+            }
+        }
+    }
+
     /// Works out the triangles, or with `true` the hull, at each of these scales. The first world that asks for one of them
     /// has it at once.
     pub fn work_out(&self, wanted: &[(Vec3, bool)]) {
@@ -216,7 +279,7 @@ impl SharedData {
             if self.ahead().iter().any(|(of, is_hull, _)| of == scale && is_hull == hull) {
                 continue;
             }
-            let shape = self.triangles(*scale, *hull);
+            let shape = self.triangles(*scale, *hull, true);
             self.ahead().push((*scale, *hull, shape));
         }
     }
@@ -255,15 +318,30 @@ impl SharedData {
         Some(ahead.swap_remove(at).2)
     }
 
+    /// From the store if there is one that has it. `writes` lets it keep what is new, which takes time.
+    fn from_store<T: serde::Serialize + serde::de::DeserializeOwned>(
+        &self,
+        scale: Vec3,
+        hull: bool,
+        writes: bool,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        match &self.worked_out.kept {
+            Some(kept) => kept.get(&kept.name(scale, hull), writes, make),
+            None => make(),
+        }
+    }
+
     /// The triangles or their hull at a scale. `None` without a volume and triangles, and for a shape of another kind.
-    fn triangles(&self, scale: Vec3, hull: bool) -> Option<SharedShape> {
+    fn triangles(&self, scale: Vec3, hull: bool, writes: bool) -> Option<SharedShape> {
         let ShapeData::Mesh { positions, indices } = &*self.data else { return None };
         let points = |scale| positions.iter().map(|p| vector(Vec3::from_array(*p) * scale)).collect::<Vec<_>>();
         // `scaled` of a mesh and of a hull turns their normals the wrong way when the sides grow by different amounts.
         let evenly = scale.x > 0.0 && scale == Vec3::splat(scale.x);
         if hull {
             let whole = self.worked_out.hull.get_or_init(|| {
-                if positions.len() < 4 { None } else { ConvexPolyhedron::from_convex_hull(&points(Vec3::ONE)) }
+                let make = || ConvexPolyhedron::from_convex_hull(&points(Vec3::ONE));
+                if positions.len() < 4 { None } else { self.from_store(Vec3::ONE, true, writes, make) }
             });
             let whole = whole.as_ref()?;
             if evenly {
@@ -279,7 +357,8 @@ impl SharedData {
             false => indices.to_vec(),
         };
         // Without the fix a body that slides over a flat floor trips on the edges inside it.
-        let mesh = |scale| TriMesh::with_flags(points(scale), around(scale), TriMeshFlags::FIX_INTERNAL_EDGES).ok();
+        let make = |scale| TriMesh::with_flags(points(scale), around(scale), TriMeshFlags::FIX_INTERNAL_EDGES).ok();
+        let mesh = |scale| self.from_store(scale, false, writes, || make(scale));
         if !evenly {
             return mesh(scale).map(SharedShape::new);
         }
@@ -377,7 +456,7 @@ impl Built {
         let shape = registry.shapes.get(&self.key)?;
         match (&*shape.data, self.hull) {
             (ShapeData::Mesh { .. }, hull) => {
-                let built = shape.take_ahead(self.scale, hull).unwrap_or_else(|| shape.triangles(self.scale, hull))?;
+                let built = shape.take_ahead(self.scale, hull).unwrap_or_else(|| shape.triangles(self.scale, hull, false))?;
                 match built.as_shape::<Scaled>() {
                     Some(shared) if self.of_body => Some(SharedShape::new(shared.alone())),
                     _ => Some(built),
@@ -500,6 +579,58 @@ mod tests {
                 assert_eq!(shape.ahead().len(), left);
             }
         }
+    }
+
+    /// Keeps shapes in memory, and counts how often somebody wrote one.
+    #[derive(Default)]
+    struct Memory(Mutex<BTreeMap<String, Vec<u8>>>, AtomicU64);
+
+    impl ShapeStore for Memory {
+        fn has(&self, name: &str) -> bool {
+            self.0.lock().unwrap().contains_key(name)
+        }
+        fn read(&self, name: &str) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().get(name).cloned()
+        }
+        fn write(&self, name: &str, bytes: Vec<u8>) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.lock().unwrap().insert(name.into(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_kept_shape_is_the_one_that_was_worked_out() {
+        let ball = horizon_mesh3d::primitives::sphere(1.0, 24);
+        let data: Arc<ShapeData> = Arc::new(ShapeData::Mesh {
+            positions: ball.positions.iter().map(|p| p.to_array()).collect(),
+            indices: ball.indices.into(),
+        });
+        let (key, store) = (ShapeKey([3; 32]), Arc::new(Memory::default()));
+        let uneven = Vec3::new(1.0, 2.0, 1.0);
+        let wanted = [(Vec3::splat(2.0), true), (Vec3::ONE, false), (Vec3::splat(3.0), false), (uneven, false)];
+        let first = SharedData::kept(key, data.clone(), store.clone());
+        first.keep(&wanted);
+        assert_eq!(store.1.load(Ordering::Relaxed), 3, "all even scales share one mesh");
+        assert!(first.worked_out.mesh.get().is_none() && first.ahead().is_empty(), "nothing stays in memory");
+        first.keep(&wanted);
+        let next = SharedData::kept(key, data.clone(), store.clone());
+        next.work_out(&wanted);
+        assert_eq!(store.1.load(Ordering::Relaxed), 3, "the next start writes nothing");
+        let plain = SharedData::new(data.clone());
+        let bytes = |shape: &SharedData, scale, hull| bincode::serialize(&shape.triangles(scale, hull, false).unwrap().as_trimesh().cloned()).unwrap();
+        assert!(bytes(&next, uneven, false) == bytes(&plain, uneven, false) && bytes(&next, Vec3::ONE, false) == bytes(&plain, Vec3::ONE, false));
+        // Bytes that are no shape are made again.
+        store.0.lock().unwrap().values_mut().for_each(|bytes| bytes.truncate(9));
+        assert!(SharedData::kept(key, data, store).triangles(Vec3::ONE, false, false).is_some());
+    }
+
+    /// The bytes that are kept belong to one release of the physics engine.
+    #[test]
+    fn kept_shapes_name_the_release_that_made_them() {
+        let workspace = include_str!("../../../Cargo.toml");
+        let line = workspace.lines().find(|line| line.starts_with("rapier3d = ")).unwrap();
+        let release = line.split('"').nth(1).unwrap();
+        assert!(MADE_BY.starts_with(&format!("rapier3d {release},")), "MADE_BY has to name {release}");
     }
 
     /// Things of many sizes share what is worked out at one size, and it is the shape that each would get by itself.

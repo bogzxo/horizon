@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use glam::IVec2;
+use glam::{IVec2, Vec3};
 
 use crate::assets3d::{
     AssetPath, CookId, CookService, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf, TextureFile, TextureKind,
@@ -11,7 +11,9 @@ use crate::assets3d::{
 };
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::{BlockKey, BlockSpec};
+use crate::components3d::Mesh3D;
 use crate::core::threading::WorkScheduler;
+use crate::physics3d::pose::world_pose;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ModelOutline};
 use crate::render3d::nanite::{CookOptions, MeshAsset, PlantSway};
 use crate::render3d::{LightStore, MeshHandle};
@@ -82,6 +84,8 @@ pub trait MeshLibrary3D: Send {
     }
     /// Whether everybody waits for it now, so that it may take all threads of the machine. Told in every frame.
     fn hurry(&self, _on: bool) {}
+    /// Lets the models that wait be made in the order of their distance, see [`CookService::nearest_first`].
+    fn nearest_first(&self, _distance: &dyn Fn(&AssetPath) -> Option<f32>) {}
     /// Whether a worker is busy with a mesh or texture right now.
     fn is_at_work(&self) -> bool {
         false
@@ -168,6 +172,10 @@ impl MeshLibrary3D for CookService {
         CookService::hurry(self, on);
     }
 
+    fn nearest_first(&self, distance: &dyn Fn(&AssetPath) -> Option<f32>) {
+        CookService::nearest_first(self, distance);
+    }
+
     fn is_at_work(&self) -> bool {
         CookService::is_at_work(self)
     }
@@ -236,6 +244,23 @@ impl Meshes3D {
     /// See [`MeshLibrary3D::provide_pieces`].
     pub fn provide_pieces(&self, world: &mut World) -> usize {
         self.lock().provide_pieces(world)
+    }
+    /// Lets the models that `world` waits for be cooked in the order of their distance from `eye`. Looks at every entity, so a few
+    /// times a second is enough, and only while something is being cooked.
+    pub fn nearest_first(&self, world: &World, eye: Vec3) {
+        let mut nearest = HashMap::<AssetPath, f32>::new();
+        for (id, entity) in world.iter() {
+            let mut meshes = entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()).peekable();
+            if meshes.peek().is_none() {
+                continue;
+            }
+            let Some(place) = world_pose(world, id) else { continue };
+            let distance = place.position.distance(eye);
+            for mesh in meshes {
+                nearest.entry(mesh.asset.clone()).and_modify(|known| *known = known.min(distance)).or_insert(distance);
+            }
+        }
+        self.lock().nearest_first(&|path| nearest.get(path).copied());
     }
     /// See [`MeshLibrary3D::changed`].
     pub fn changed(&self, file: &AssetPath) {
@@ -394,7 +419,7 @@ impl MeshTable {
     }
 
     /// The mesh of a block and the scale that gives it its size. `None` for a block nobody can build.
-    pub fn block(&mut self, spec: &BlockSpec) -> Option<(MeshHandle, glam::Vec3)> {
+    pub fn block(&mut self, spec: &BlockSpec) -> Option<(MeshHandle, Vec3)> {
         let (key, scale) = spec.canonical();
         if key == BlockKey::default() {
             return None;

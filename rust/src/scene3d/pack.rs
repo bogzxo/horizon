@@ -45,10 +45,10 @@ pub struct CookedGame {
 
 /// What the scenes and prefabs of a project ask for.
 #[derive(Default)]
-struct Wanted {
-    models: BTreeSet<(AssetPath, Option<PlantSway>)>,
-    blocks: Vec<MeshSource>,
-    textures: Vec<(TextureSource, TextureKind)>,
+pub(super) struct Wanted {
+    pub(super) models: BTreeSet<(AssetPath, Option<PlantSway>)>,
+    pub(super) blocks: Vec<MeshSource>,
+    pub(super) textures: Vec<(TextureSource, TextureKind)>,
     /// Masks of ground, which the game also reads as they are, to know what somebody stands on.
     masks: BTreeSet<AssetPath>,
     /// Ground that somebody has sculpted.
@@ -75,7 +75,7 @@ impl Wanted {
         }
     }
 
-    fn read(&mut self, world: &World) {
+    pub(super) fn read(&mut self, world: &World) {
         beds_in(world).into_iter().for_each(|(path, beds)| self.beds.entry(path).or_default().push(beds));
         for (id, entity) in world.iter() {
             for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
