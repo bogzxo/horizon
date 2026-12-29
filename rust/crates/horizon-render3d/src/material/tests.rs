@@ -731,7 +731,9 @@ fn tiles_are_listed_once_for_each_of_their_classes() {
                     let (px, py) = (x * 8 + i % 8, y * 8 + i / 8);
                     if px < extent[0] && py < extent[1] && image.ids[image.at(px, py)][0] != 0 {
                         let item = scene.visible[image.ids[image.at(px, py)][0] as usize - 1];
-                        classes |= 1 << (item.instance % 16);
+                        // Leaves are drawn in the pass of what has no class of its own, so their tiles are listed there.
+                        let class = item.instance % 16;
+                        classes |= 1 << if class == CLASS_FOLIAGE { 0 } else { class };
                     }
                 }
                 (0..16).filter(|c| classes >> c & 1 == 1).for_each(|c| expected[c].push(x | y << 16));

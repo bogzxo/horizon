@@ -161,6 +161,8 @@ impl Stage {
         uniform.clouds = crate::clouds::table(&world.clouds);
         self.wind_before = world.wind;
         uniform.weather = crate::weather::table(gpu, &mut self.scene, world);
+        // Without it every request for finer geometry is an old one, and all meshes stay as coarse as they begin.
+        uniform.weather.page_stamp = inputs.frame;
         write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
 
         let mut encoder = rig.device.encoder("lighting test");
