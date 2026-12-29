@@ -76,6 +76,17 @@ fn a_scene_with_a_landscape_draws_its_cells() {
     let count = |stage: &mut Stage| stage.frame().instances.iter().filter(|instance| instance.flags & INSTANCE_VISIBLE != 0).count();
     assert!(count(&mut stage) > 20, "{}", count(&mut stage));
 
+    // Asked again it stays, and another seed makes another one.
+    let templates = |stage: &Stage| stage.world.iter().map(|(id, _)| id).filter(|id| landscape::is_template(&stage.world, *id)).collect::<Vec<_>>();
+    let first = templates(&stage);
+    assert_eq!(first.len(), 6);
+    assert_eq!(landscape::start(&mut stage.world, &Registry::standard(), &assets), Ok(true));
+    assert_eq!(templates(&stage), first);
+    let valley = stage.world.iter().find(|(_, entity)| entity.name == "Valley").unwrap().0;
+    stage.world.get_mut::<Landscape3D>(valley).unwrap().seed += 1;
+    assert_eq!(landscape::start(&mut stage.world, &Registry::standard(), &assets), Ok(true));
+    assert!(landscape::waits(&stage.world) && templates(&stage).iter().all(|id| !first.contains(id)));
+
     landscape::stop(&mut stage.world);
     assert_eq!(stage.world.len(), before);
     assert!(!stage.world.resources.contains::<Streaming3D>());

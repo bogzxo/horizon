@@ -16,6 +16,9 @@ const FAR_BELOW: f32 = -65536.0;
 
 /// The landscape of a world, from [`start`] on.
 pub(crate) struct Live {
+    /// What it was started with.
+    of: Landscape3D,
+    landscape: Landscape,
     templates: Vec<EntityId>,
     step: Step,
 }
@@ -85,16 +88,45 @@ impl Drop for Requests {
     }
 }
 
-/// Starts the first enabled [`Landscape3D`] of a world, in place of one that was started before. Call it once the scene is there.
+/// The [`Landscape3D`] that [`start`] would show, which is the first enabled one.
+pub fn wanted(world: &World) -> Option<&Landscape3D> {
+    world.iter().find_map(|(id, entity)| {
+        let of = entity.enabled_components::<Landscape3D>().next()?;
+        world.hierarchy_enabled(id).then_some(of)
+    })
+}
+
+/// Whether [`start`] put this entity into the world. It is far below the ground and nobody should see it.
+pub fn is_template(world: &World, id: EntityId) -> bool {
+    world.resources.get::<Live>().is_some_and(|live| live.templates.contains(&id))
+}
+
+/// Starts the landscape that is [`wanted`], in place of one that was started before. Call it once the scene is there, and again
+/// when the component or its biome may be another one. If both are as they were, the landscape stays.
+///
 /// The result says whether there is one, which `render3d::trial::landscape` has to hear before the next frame. With an error the
 /// world goes on without it.
 pub fn start(world: &mut World, registry: &Registry, assets: &SceneAssets) -> Result<bool, String> {
+    let Some(of) = wanted(world).cloned() else {
+        stop(world);
+        return Ok(false);
+    };
+    let read = read(of, registry, assets).inspect_err(|_| stop(world))?;
+    let is_there = |live: &Live| {
+        live.of == read.of && live.landscape == read.landscape && live.templates.iter().all(|id| world.entity(*id).is_some())
+    };
+    if world.resources.get::<Live>().is_some_and(is_there) {
+        return Ok(true);
+    }
     stop(world);
-    let of = world.iter().find_map(|(id, entity)| {
-        let of = entity.enabled_components::<Landscape3D>().next()?;
-        world.hierarchy_enabled(id).then(|| of.clone())
-    });
-    let Some(of) = of else { return Ok(false) };
+    let names = read.landscape.names();
+    let templates = names.into_iter().zip(&read.landscape.templates).map(|(name, template)| spawn(world, name, template)).collect();
+    let (of, landscape) = (read.of.clone(), read.landscape.clone());
+    world.resources.insert(Live { of, landscape, templates, step: Step::New(Box::new(read)) });
+    Ok(true)
+}
+
+fn read(of: Landscape3D, registry: &Registry, assets: &SceneAssets) -> Result<Plan, String> {
     if of.biome.is_empty() {
         return Err("Landscape3D: `biome` is empty. It names the prefab of the plants and the ground".to_owned());
     }
@@ -105,10 +137,7 @@ pub fn start(world: &mut World, registry: &Registry, assets: &SceneAssets) -> Re
         .then(|| Edits::open(assets.assets().store(), of.edits.as_str()))
         .transpose()
         .map_err(|error| format!("Landscape3D: `{}` can't be read: {error}", of.edits.as_str()))?;
-    let templates = landscape.names().into_iter().zip(&landscape.templates).map(|(name, template)| spawn(world, name, template)).collect();
-    let plan = Box::new(Plan { landscape, of, edits });
-    world.resources.insert(Live { templates, step: Step::New(plan) });
-    Ok(true)
+    Ok(Plan { landscape, of, edits })
 }
 
 /// Takes the landscape out of the world, with all that [`start`] put there.
@@ -221,15 +250,15 @@ fn measure(plan: Plan, models: HashMap<usize, ReadyMesh3D>) -> Receiver<Result<S
     result
 }
 
-/// Called in every frame and before every tick.
-pub(crate) fn provide(world: &mut World, library: &Meshes3D) {
+/// Goes on with what [`start`] began. Call it in every frame and before every tick. An engine does so for its scenes.
+pub fn provide(world: &mut World, library: &Meshes3D) {
     if waits(world) {
         advance(world, library);
     }
 }
 
 /// Whether the landscape isn't there yet, so that a body would fall through it.
-pub(crate) fn waits(world: &World) -> bool {
+pub fn waits(world: &World) -> bool {
     world.resources.get::<Live>().is_some_and(|live| !matches!(live.step, Step::Done))
 }
 

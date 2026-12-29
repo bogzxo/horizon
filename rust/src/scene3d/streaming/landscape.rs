@@ -11,8 +11,8 @@ use std::path::Path;
 use crate::scene3d::pack::each_document;
 
 mod runtime;
-pub use runtime::{start, stop};
-pub(crate) use runtime::{Live, provide, remaining, waits};
+pub use runtime::{is_template, provide, start, stop, waits, wanted};
+pub(crate) use runtime::{Live, remaining};
 
 /// What a [`Biome`] draws copies of.
 #[derive(Clone, Debug, PartialEq)]
