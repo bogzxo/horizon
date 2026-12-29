@@ -333,6 +333,29 @@ impl Terrain {
         Stands { groups, state }
     }
 
+    // Check the actual roots, including members that extend beyond a stand's
+    // home cell. Keep this independent of the current crown representation.
+    fn cliff_roots(&self, key: Node) -> Vec<Vec2> {
+        let half = self.biome.side / 2;
+        let mut roots = Vec::new();
+        for z in (key.z - 1).max(-half)..=(key.z + 1).min(half - 1) {
+            for x in (key.x - 1).max(-half)..=(key.x + 1).min(half - 1) {
+                let entry = self.stands(Node { x, z, level: 0 });
+                for stand in &entry.get().unwrap().groups {
+                    let turn = Mat3::from_rotation_y(stand.yaw) * stand.scale;
+                    for member in &self.biome.groups[stand.group].members {
+                        let offset = turn * Vec3::from(member.offset);
+                        let p = stand.spot + Vec2::new(offset.x, offset.z);
+                        if key.distance(p) <= 2.0 * ground::CLIFF_REACH {
+                            roots.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        roots
+    }
+
     fn crown_field(&self, key: Node, detail: Detail) -> super::canopy::Field {
         let mut field = super::canopy::Field::new(key);
         let half = self.biome.side / 2;
@@ -492,7 +515,7 @@ impl CellSource for Terrain {
         // Coarse crowns reuse the same 17 by 17 site samples as the terrain.
         // Keep these summaries only until this node's surface is cooked.
         let mut forest = Vec::new();
-        let tile = ground::Tile::with_sites(key, detail, b.terrain, world, |p, site| {
+        let mut tile = ground::Tile::with_sites(key, detail, b.terrain, world, |p, site| {
             if trees > 0 {
                 // Fine cells need just the 4 by 4 sun samples. Coarse
                 // crowns and water share the full habitat grid.
@@ -504,8 +527,9 @@ impl CellSource for Terrain {
             }
         });
         tile.scatter(&b.cover, world, &mut cell.plants);
-        cell.tile = Some(Arc::new(tile));
+        let cover_count = cell.plants.len();
         if self.isolate.is_some_and(|selected| selected != detail) {
+            cell.tile = Some(Arc::new(tile));
             return cell;
         }
         // Only switch the centre patch. Forcing individual trees on a whole view would
@@ -513,14 +537,15 @@ impl CellSource for Terrain {
         let detail = if key.level == 0 && key.x == 0 && key.z == 0 { self.comparison.unwrap_or(detail) } else { detail };
         if detail != Detail::Canopy {
             self.grow(key, detail, &mut cell);
+            if !b.cover.cliffs.is_empty() {
+                tile.add_cliffs(&b.cover.cliffs, world, cover_count, &mut cell.plants, || self.cliff_roots(key));
+            }
         }
-        if (detail == Detail::Canopy || cell.surface_trees > 0)
-            && cell.trees > 0
-            && let Some(tile) = &cell.tile
-        {
+        if (detail == Detail::Canopy || cell.surface_trees > 0) && cell.trees > 0 {
             let field = (key.level == 0).then(|| self.crown_field(key, detail));
-            cell.proxy = super::canopy::build(key, b.canopy, world, tile, field.as_ref(), &forest);
+            cell.proxy = super::canopy::build(key, b.canopy, world, &tile, field.as_ref(), &forest);
         }
+        cell.tile = Some(Arc::new(tile));
         cell.sun_columns = forest.into_iter().map(|top| top.color.extend(top.height)).collect();
         cell
     }

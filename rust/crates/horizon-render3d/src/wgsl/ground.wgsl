@@ -21,6 +21,7 @@ const TRACE = 0.004;
 const TRIAL_DISTANT_GRASS = 1u;
 const TRIAL_LAYER_READS = 1u;
 const TRIAL_ROCK_LEDGES = 0u;
+const TRIAL_ROCK_DETAIL = 0u;
 const TRIAL_SHORE_MIX = 1u;
 const TRIAL_MEADOW_COVER = 1u;
 const TRIAL_TURF_LAYER = 1u;
@@ -84,7 +85,7 @@ fn steep_ground(painted: vec4<f32>, numbers: vec4<f32>, up: f32) -> vec4<f32> {
 }
 
 /// Where the pictures of a layer are read: moved by `first`, and by `second` as much as `much` says. In metres.
-struct Moves { first: vec3<f32>, second: vec3<f32>, much: f32 }
+struct Moves { first: vec3<f32>, second: vec3<f32>, much: f32, odd: bool }
 
 fn move_of(number: f32, metres: f32) -> vec3<f32> {
     let i = i32(number);
@@ -93,20 +94,43 @@ fn move_of(number: f32, metres: f32) -> vec3<f32> {
 
 /// Patches about as large as a repeat, each with its own move. `much` is 0 where only one of them can be seen.
 fn moves_of(layer: GpuMaterial, at: vec2<f32>) -> Moves {
-    if layer.reserved.w == 0.0 { return Moves(vec3<f32>(0.0), vec3<f32>(0.0), 0.0); }
+    if layer.reserved.w == 0.0 { return Moves(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, false); }
     let metres = 1.0 / layer.uv_scale.x;
     let level = hills(aslant(at) * layer.uv_scale.x * 0.3) * 7.0;
     let number = floor(level);
     let much = level - number;
-    if much <= 0.15 { return Moves(move_of(number, metres), vec3<f32>(0.0), 0.0); }
-    if much >= 0.85 { return Moves(move_of(number + 1.0, metres), vec3<f32>(0.0), 0.0); }
-    return Moves(move_of(number, metres), move_of(number + 1.0, metres), much);
+    let odd = (u32(number) & 1u) == 1u;
+    if much <= 0.15 { return Moves(move_of(number, metres), vec3<f32>(0.0), 0.0, odd); }
+    if much >= 0.85 { return Moves(move_of(number + 1.0, metres), vec3<f32>(0.0), 0.0, !odd); }
+    return Moves(move_of(number, metres), move_of(number + 1.0, metres), much, odd);
 }
 
 fn moved(s: Surface, by: vec3<f32>) -> Surface {
     var other = s;
     other.position += by;
     return other;
+}
+
+// A 120 degree turn around (1,1,1) permutes the three projections.
+// Keep the same number of texture reads. The turn follows the patch
+// through both sides of a height blend and stays fixed in world space.
+fn turn_rock(s: Surface) -> Surface {
+    var other = s;
+    other.position = (s.position + view.camera_pos).yzx * 0.57 - view.camera_pos;
+    other.position_dx = s.position_dx.yzx * 0.57;
+    other.position_dy = s.position_dy.yzx * 0.57;
+    other.normal = s.normal.yzx;
+    return other;
+}
+
+fn rock_orm(layer: GpuMaterial, m: Mapping, s: Surface, plain: vec4<f32>, turn: bool) -> vec4<f32> {
+    var at = s;
+    var mapping = m;
+    if turn {
+        at = turn_rock(s);
+        mapping.weights = m.weights.yzx;
+    }
+    return sample_surface(DATA_MAP, layer.orm_map, mapping, at, plain);
 }
 
 // A short ripple across each tuft, turning with its leading shoot.
@@ -230,13 +254,14 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
         // Until its map has arrived nothing is lost of its bumps.
         let plain = vec4<f32>(PLAIN.rgb, select(PLAIN.a, 1.0, layer.reserved.y == 1.0));
         var way = moves_of(layer, at);
-        var found_orm = sample_surface(DATA_MAP, layer.orm_map, m, moved(s, way.first), plain);
+        let rotate = TRIAL_ROCK_DETAIL != 0u && terrain && i == 3u && m.triplanar;
+        var found_orm = rock_orm(layer, m, moved(s, way.first), plain, rotate && way.odd);
         if TRIAL_LAYER_BOUNDS != 0u && terrain && below_patch(way.much, layer.reserved.x, found_orm.a) {
             way.much = 0.0;
         }
         if way.much > 0.0 {
             // Between two patches the higher one wins, as between two layers.
-            let other = sample_surface(DATA_MAP, layer.orm_map, m, moved(s, way.second), plain);
+            let other = rock_orm(layer, m, moved(s, way.second), plain, rotate && !way.odd);
             let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - found_orm.a);
             way.much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
             found_orm = mix(found_orm, other, way.much);
@@ -290,12 +315,18 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
         for (var k = 0u; k < 2u; k++) {
             let of_it = select(1.0 - way.much, way.much, k == 1u);
             if of_it <= 0.01 { continue; }
-            let there = moved(s, select(way.first, way.second, k == 1u));
-            painted += of_it * sample_surface(COLOR_MAP, layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
+            var there = moved(s, select(way.first, way.second, k == 1u));
+            var mapping = m;
+            let turn = TRIAL_ROCK_DETAIL != 0u && terrain && part_of == 3u && m.triplanar && way.odd != (k == 1u);
+            if turn {
+                there = turn_rock(there);
+                mapping.weights = m.weights.yzx;
+            }
+            painted += of_it * sample_surface(COLOR_MAP, layer.base_color_map, mapping, there, vec4<f32>(1.0)).rgb;
             var facing = s.normal;
             if detail > 0.0 {
-                let mapped = mapped_normal(layer, m, there);
-                facing = mix(s.normal, mapped, detail);
+                let mapped = mapped_normal(layer, mapping, there);
+                facing = mix(s.normal, select(mapped, mapped.zxy, turn), detail);
             }
             normal += a * of_it * facing;
         }

@@ -49,7 +49,7 @@ fn high_peaks_keep_the_carved_height_and_the_shared_edge() {
             assert_eq!(site.height, world.height(p));
             assert_eq!(site.height, world.bed_height(p));
             assert!(site.slope.is_finite());
-            wet += usize::from(old.water.is_some());
+            wet += usize::from(site.water.is_some());
             if site.height > 350.0 && site.slope.length() > 1.1 && site.bank > 97.0 {
                 assert_eq!(site.height, world.land.height(p));
                 assert_eq!(site.slope, world.land.slope(p));
@@ -208,6 +208,62 @@ fn collision_and_ground_queries_follow_the_published_cell() {
     scene.fixed_update(1.0 / 60.0);
     assert!(active.surface(p).is_none());
     assert_eq!(scene.entity(owner).unwrap().components::<TerrainCollider3D>().count(), 0);
+}
+
+#[test]
+fn rock_scan_has_one_transform_for_drawing_roots_queries_and_collision() {
+    use super::super::Placement;
+    let cover: Cover = serde_json::from_str(r#"{"cliffs":[{
+        "template":1,"positions":[[-0.44,-0.35,0.08],[0.44,-0.35,0.08],[0.0,0.42,0.08]],"indices":[[0,1,2]]
+    }]}"#).unwrap();
+    assert!(cover.valid(2));
+    assert!(!cover.valid(1));
+    let invalid: Cover = serde_json::from_str(r#"{"cliffs":[{
+        "template":1,"positions":[[0.0,0.0,0.0]],"indices":[[0,1,2]]
+    }]}"#).unwrap();
+    assert!(!invalid.valid(2));
+    let world = World::new(12, 4831);
+    let key = Node { x: -40, z: 2, level: 0 };
+    let mut tile = Tile::new(key, Detail::Trees, 0, &world);
+    let original = tile.shape;
+    let mut plants = Vec::new();
+    tile.add_cliffs(&cover.cliffs, &world, 0, &mut plants, Vec::new);
+    assert_ne!(tile.shape, original);
+    let top = plants.iter().find_map(|face| {
+        let point = face.transform.transform_point3(Vec3::new(0.0, 0.0, 0.08));
+        let base = tile.part.surface_at(point.xz())?.0;
+        let (y, _) = tile.faces.as_ref()?.above(point.xz(), base)?;
+        (point.y > base + 0.1 && (point.y - y).abs() < 0.002).then_some(point)
+    }).expect("an exposed triangle");
+    let mut replay = Tile::new(key, Detail::Trees, 0, &world);
+    let mut cover_and_scans = vec![Placement { template: 2, transform: glam::Affine3::from_translation(top), tint: u32::MAX }];
+    replay.add_cliffs(&cover.cliffs, &world, 1, &mut cover_and_scans, Vec::new);
+    assert_eq!(plants, cover_and_scans);
+    assert_eq!(replay.shape, tile.shape);
+    let mut occupied = Tile::new(key, Detail::Trees, 0, &world);
+    let mut excluded = Vec::new();
+    occupied.add_cliffs(&cover.cliffs, &world, 0, &mut excluded, || {
+        plants.iter().map(|place| place.transform.translation.xz()).collect()
+    });
+    assert!(excluded.is_empty());
+    assert_eq!(occupied.shape, original);
+
+    let mut scene = crate::scene::World::new();
+    let owner = scene.spawn("Ground");
+    scene.add(owner, Terrain3D { vertex_colors: true, ..Default::default() });
+    scene.add(owner, TerrainLayer3D::default());
+    let active = ActiveGround::default();
+    scene.resources.insert(Streaming3D { active: active.clone(), names: vec![], source: Arc::new(Empty) });
+    scene.fixed_update(1.0 / 60.0);
+    active.replace(&[], std::iter::once((owner, Arc::new(tile))));
+    scene.fixed_update(1.0 / 60.0);
+    let (y, _) = active.surface(top.xz()).unwrap();
+    assert!((y - top.y).abs() < 0.002);
+    assert_eq!(active.shares(top), Some([0.0, 0.0, 0.0, 1.0]));
+    let physics = scene.resources.get::<Physics3D>().unwrap();
+    let hit = physics.raycast(top + Vec3::Y * 8.0, Vec3::NEG_Y, 16.0, Filter::default()).unwrap();
+    assert_eq!(hit.entity, owner);
+    assert!((hit.point.y - y).abs() < 0.003);
 }
 
 #[test]

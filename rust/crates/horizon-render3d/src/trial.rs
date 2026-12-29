@@ -1304,6 +1304,10 @@ pub static ROCK_LEDGES: Switch = Switch::new(
     0.0,
     "TRIAL_ROCK_LEDGES",
 );
+pub static ROCK_DETAIL: Switch = Switch::new(
+    "rock_detail", "Turn alternate patches of the steep rock scan and increase their scale",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_ROCK_DETAIL",
+);
 pub static TURF_LAYER: Switch = Switch::new(
     "turf_layer", "Read a single projected grass layer directly where no other layer enters the blend",
     [0.0, 1.0, 1.0], 1.0, "TRIAL_TURF_LAYER",
@@ -1432,7 +1436,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 208] = [
+pub static ALL: [&Switch; 209] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_FIRST, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_SHELTER, &GROVE_CHECK, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
@@ -1445,7 +1449,7 @@ pub static ALL: [&Switch; 208] = [
     &PLANT_TILES,
     &WIND_MOTION,
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
-    &ROCK_LEDGES, &SHORE_MIX,
+    &ROCK_LEDGES, &ROCK_DETAIL, &SHORE_MIX,
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,

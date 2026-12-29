@@ -88,12 +88,35 @@ impl ActiveGround {
         if edge.all() { find(glam::IVec2::new(west, north)) } else { None }
     }
 
+    // The top of a face can overhang a neighbouring cell. Test only the
+    // bounds of the few meshes that physics currently has in the world.
+    fn rock(&self, p: Vec2, mut height: f32) -> Option<(f32, Vec2)> {
+        let state = self.0.read().unwrap();
+        let mut found = None;
+        for tile in state.near.values() {
+            if let Some(faces) = &tile.faces
+                && tile.key.distance(p) <= super::CLIFF_REACH
+                && let Some(hit) = faces.above(p, height)
+            {
+                height = hit.0;
+                found = Some(hit);
+            }
+        }
+        found
+    }
+
     pub fn surface(&self, p: Vec2) -> Option<(f32, Vec2)> {
-        self.tile(p)?.part.surface_at(p)
+        let ground = self.tile(p)?.part.surface_at(p)?;
+        Some(self.rock(p, ground.0).unwrap_or(ground))
     }
 
     pub(crate) fn shares(&self, place: Vec3) -> Option<[f32; 4]> {
         let p = Vec2::new(place.x, place.z);
-        self.tile(p)?.shares(p)
+        let tile = self.tile(p)?;
+        let (y, _) = tile.part.surface_at(p)?;
+        if place.y > y + 0.001 && self.rock(p, y).is_some() {
+            return Some([0.0, 0.0, 0.0, 1.0]);
+        }
+        tile.shares(p)
     }
 }
