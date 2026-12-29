@@ -352,6 +352,19 @@ fn bed_color(p: vec3<f32>, up: f32, pixel: f32) -> vec3<f32> {
     return mix(tint, vec3<f32>(0.48, 0.61, 0.24), moss) * (1.0 + 0.52 * wash + 0.46 * region + 0.32 * bed);
 }
 
+const TRIAL_SHADE_FLOOR = 0u;
+
+// Keep the normal and material class so a plain material still takes
+// the usual visibility, shadow and G-buffer paths in the timing run.
+fn grey_surface(pixel: vec2<u32>, kind: u32, s: Surface) {
+    var g: GBuffer;
+    g.color = vec3<f32>(0.18);
+    g.roughness = 1.0;
+    g.normal = s.normal;
+    g.occlusion = 1.0;
+    fill(pixel, kind, g, s.to_eye);
+}
+
 fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     let found = find(group, local, dispatch);
     if !found.there { return; }
@@ -359,6 +372,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     let leaf = TRIAL_PLANT_TILES != 0u && dispatch == STANDARD && (material.shader_class & 15u) == FOLIAGE;
     let kind = select(dispatch, FOLIAGE, leaf);
     var s = surface_of(found.hit);
+    if TRIAL_SHADE_FLOOR != 0u { grey_surface(found.pixel, kind, s); return; }
     let brick = has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE);
     let plant = brick && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance);
 

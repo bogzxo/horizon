@@ -388,26 +388,34 @@ pub static SUN_PAIR_BUDGET: Switch = Switch::new(
     0.0,
     "TRIAL_SUN_PAIR_BUDGET",
 );
+pub static SHADE_FLOOR: Switch = Switch::new(
+    "shade_floor",
+    "Diagnostic. Decode visibility and write a grey material with geometry normals, skipping surface maps.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_SHADE_FLOOR",
+);
+pub static LIGHT_FLOOR: Switch = Switch::new(
+    "light_floor",
+    "Diagnostic. Keep only direct diffuse sunlight and one centre shadow sample.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_LIGHT_FLOOR",
+);
+pub static SUN_CENSUS: Switch = Switch::new(
+    "sun_census",
+    "Diagnostic. Include per-pixel sun search votes in a surface snapshot without local lights.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_SUN_CENSUS",
+);
 pub static MATTE_LIGHT: Switch = Switch::new(
     "matte_light",
     "Skip the reflection and gloss calculations on surfaces with no specular response.",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_MATTE_LIGHT",
 );
 pub static FAR_LAYERS: Switch = Switch::new(
     "far_layers",
     "Blend two coarse colour samples on distant streamed ground.",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_FAR_LAYERS",
-);
-pub static SMALL_SUN: Switch = Switch::new(
-    "small_sun",
-    "Filter one sun tap per distant pixel for a penumbra narrower than a texel.",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_SMALL_SUN",
 );
 pub static SUN_CROWNS: Switch = Switch::new(
     "sun_crowns",
@@ -1477,12 +1485,13 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 217] = [
+pub static ALL: [&Switch; 219] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
-    &MATTE_LIGHT, &FAR_LAYERS, &SMALL_SUN,
+    &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
+    &MATTE_LIGHT, &FAR_LAYERS,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_SWAY_BOUNDS, &SUN_PAIR_BUDGET, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
@@ -1849,16 +1858,37 @@ mod tests {
     }
 
     #[test]
-    fn distant_shading_trials_are_independent_and_off_by_default() {
+    fn shading_diagnostics_are_opt_in_and_can_be_combined() {
         for streaming in [false, true] {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
-            for switch in [&MATTE_LIGHT, &FAR_LAYERS, &SMALL_SUN] {
+            for (text, expected) in [
+                ("shade_floor=1", [1.0, 0.0, 0.0]),
+                ("light_floor=1", [0.0, 1.0, 0.0]),
+                ("shade_floor=1,light_floor=1", [1.0, 1.0, 0.0]),
+                ("sun_census=1", [0.0, 0.0, 1.0]),
+            ] {
+                let mut values = with_defaults(text, false, streaming, streaming).unwrap();
+                for (switch, wanted) in [&SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS].into_iter().zip(expected) {
+                    let i = ALL.iter().position(|s| s.name == switch.name).unwrap();
+                    assert_eq!(values[i], wanted);
+                    values[i] = 0.0;
+                }
+                assert_eq!(values, usual);
+            }
+        }
+    }
+
+    #[test]
+    fn distant_shading_trials_are_independent() {
+        for streaming in [false, true] {
+            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            for switch in [&MATTE_LIGHT, &FAR_LAYERS] {
                 let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
-                assert_eq!(usual[index], 0.0);
-                let mut on = with_defaults(&format!("{}=1", switch.name), false, streaming, streaming).unwrap();
-                assert_eq!(on[index], 1.0);
-                on[index] = 0.0;
-                assert_eq!(on, usual);
+                assert_eq!(usual[index], 1.0);
+                let mut changed = with_defaults(&format!("{}=0", switch.name), false, streaming, streaming).unwrap();
+                assert_eq!(changed[index], 0.0);
+                changed[index] = 1.0;
+                assert_eq!(changed, usual);
             }
         }
     }

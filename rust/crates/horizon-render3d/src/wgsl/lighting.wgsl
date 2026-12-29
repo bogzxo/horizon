@@ -41,6 +41,7 @@ const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 const TRIAL_LEAF_BITS = 0u;
 const TRIAL_SHARED_SUN = 0u;
 const TRIAL_FOREST_BITS = 1u;
+const TRIAL_LIGHT_FLOOR = 0u;
 const TRIAL_FOREST_SUN = 1u;
 fn forest_sun() -> bool {
     return TRIAL_FOREST_SUN != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY;
@@ -71,6 +72,13 @@ struct Point { position: vec3<f32>, to_eye: vec3<f32>, lit: Lit, roughness: f32,
     through: vec3<f32>,               // the part of the light on the other side of a leaf that comes out on this one
 }
 
+fn lighting_normal(pixel: vec2<u32>) -> vec3<f32> {
+    let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
+    var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
+    n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
+    return normalize(n);
+}
+
 fn point_at(pixel: vec2<u32>) -> Point {
     var p: Point;
     let params = textureLoad(gb_params, pixel, 0);
@@ -82,10 +90,7 @@ fn point_at(pixel: vec2<u32>) -> Point {
     // Row 2 of an orthographic projection falls along the line of sight.
     let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
     p.to_eye = normalize(select(-p.position, along, (view.flags & VIEW_ORTHO) != 0u));
-    let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
-    var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
-    n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
-    n = normalize(n);
+    let n = lighting_normal(pixel);
     // The gloss that a light probe happens to see is not there for the points around it.
     p.roughness = select(params.x, 1.0, !PLAIN && inputs.capture != 0u);
     p.coat_roughness = f32(packed >> 4u) / 15.0;
@@ -341,7 +346,7 @@ fn answer_now(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
     if TRIAL_QUICK_LAMPS != 0u { return quick_answer(s, l, spread); }
     return answer(s, l, spread);
 }
-const TRIAL_MATTE_LIGHT = 0u;
+const TRIAL_MATTE_LIGHT = 1u;
 /// The same, or without what a surface mirrors if that is left out.
 fn answer_to(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
     if is_left_out(LEFT_GLOSS) || (TRIAL_MATTE_LIGHT != 0u && s.coat == 0.0 && all(s.boost == vec3<f32>(0.0))) {
@@ -637,6 +642,16 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
     if TRIAL_DISCARD_OTHERS != 0u && inputs.split != 0u && is_plain(pixel) != PLAIN { discard; }
     if is_left_out(LEFT_ALL) || (inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    if TRIAL_LIGHT_FLOOR != 0u {
+        // Read the same three attachments without the BRDF, probes,
+        // sky or neighbourhood filtering. The mask holds a single tap.
+        let kind = u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u;
+        if kind == CLASS_UNLIT { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+        let cosine = max(0.0, dot(lighting_normal(pixel), -environment.sun_direction));
+        let open = f32((textureLoad(shadow_bits, pixel, 0).x >> LAMP_SUN) & 1u);
+        let root = textureLoad(gb_color, pixel, 0).rgb;
+        return vec4<f32>(root * root * sky_light.sun * (cosine * open / PI), 1.0);
+    }
     if TRIAL_LIGHT_TURNS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_IS_OLD) != 0u {
         let came = at.xy - unpack2x16float(textureLoad(motion, pixel, 0).x) * view.viewport.xy;
         // What glows by itself is in there too.

@@ -206,11 +206,10 @@ fn lamp_ratio(maps: LampMaps, start: vec3<f32>, normal: vec3<f32>, finest: f32, 
     return 0.0;
 }
 
-const TRIAL_SMALL_SUN = 0u;
 /// What a pixel knows about the sun before it asks for its edge: the level it reads, how wide the edge is, and which answers it still
 /// can get. `is_dark` when the sun's centre doesn't reach the pixel itself, `is_turned` when its surface seems to face away from
 /// the sun and `normal` is another than its own. `reach` is only for a sun that moves.
-struct SunLook { single: bool, normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32, is_dark: bool, is_turned: bool, reach: SunReach }
+struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32, is_dark: bool, is_turned: bool, reach: SunReach }
 const SUN_OPEN = 1u; const SUN_CLOSED = 2u;
 
 /// Looks for what throws the shadow of the sun on a point, at its middle and at `SUN_BITS` places. They look together and all take
@@ -224,7 +223,7 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
 fn sun_search(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32,
               places: array<vec2<f32>, 4>, count: u32, start: u32) -> SunLook {
     let normal = shadow_facing(shading, direction);
-    if !has_sun_shadow() { return SunLook(false, normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false, false, SunReach(0.0, 0.0)); }
+    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false, false, SunReach(0.0, 0.0)); }
     var taps = places;
     let level = sun_level(position);
     let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
@@ -255,16 +254,11 @@ fn sun_search(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos
         }
     }
     let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
-    let penumbra = slope * gaps / max(f32(found), 1.0) / axis;
-    let radius = clamp(penumbra, sharp, search);
+    let radius = clamp(slope * gaps / max(f32(found), 1.0) / axis, sharp, search);
     // In a wide shadow small holes give a little light that only the reads of the edge find, so nobody takes it for dark.
     let dark = found == count + 1u && radius <= 2.0 * sharp;
     let can_be = select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u);
-    // Test before the minimum filter width. The spatial filter still
-    // combines neighbouring pixels with different points on the disk.
-    let single = TRIAL_SMALL_SUN != 0u && dot(position, position) > 150.0 * 150.0 &&
-        penumbra < shadow_views[level].texel_m;
-    return SunLook(single, normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05, reach);
+    return SunLook(normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05, reach);
 }
 
 /// Which answers a pixel can get after two reads, at its middle and at one place of the search. The 64 pixels of a tile look at all 64
@@ -353,10 +347,6 @@ fn on_screen(clip: vec4<f32>) -> vec2<f32> {
 fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: array<vec2<f32>, 4>) -> u32 {
     if !has_sun_shadow() { return ALL_SUN; }
     var taps = places;
-    if look.single {
-        let which = ((pixel.x >> 2u) & 1u) | (((pixel.y >> 2u) & 1u) << 1u);
-        taps[0] = taps[which];
-    }
     let edge_level = sun_filter_level(look.level, look.radius);
     var lit = 0u;
     // Two loops, as in `sun_look`.
@@ -366,13 +356,11 @@ fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: ve
         for (var i = 0u; i < SUN_BITS; i++) {
             let gap = sun_gap_now(around, taps[i], look.reach, slack, position, look.normal, look.push, direction);
             if sun_reaches(pixel, position, look, direction, taps[i], gap) { lit |= 1u << i; }
-            if look.single { return lit * ALL_SUN; }
         }
     } else {
         for (var i = 0u; i < SUN_BITS; i++) {
             let gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
             if sun_reaches(pixel, position, look, direction, taps[i], gap) { lit |= 1u << i; }
-            if look.single { return lit * ALL_SUN; }
         }
     }
     return lit;
