@@ -202,6 +202,12 @@ impl Tile {
         if faces.is_empty() {
             return;
         }
+        // Leave the cores exposed. Smaller fragments overlap the shoulders
+        // and feet or stand alone where a whole slab cannot fit.
+        let walls: Vec<_> = faces.iter().filter(|f| f.axes.x_axis.length() > BROKEN.longest).map(|f| f.foot).collect();
+        faces.retain(|face| {
+            face.axes.x_axis.length() > BROKEN.longest || !walls.iter().any(|wall| wall.inside(face.foot.p))
+        });
         // Preserve exact populations and locations, even when a mixed
         // crown is represented by a single group or by the canopy.
         let mut low = Vec2::splat(f32::INFINITY);
@@ -216,12 +222,6 @@ impl Tile {
         if faces.is_empty() {
             return;
         }
-        // Leave the cores exposed. Smaller fragments overlap the shoulders
-        // and feet or stand alone where a whole slab cannot fit.
-        let walls: Vec<_> = faces.iter().filter(|f| f.axes.x_axis.length() > BROKEN.longest).map(|f| f.foot).collect();
-        faces.retain(|face| {
-            face.axes.x_axis.length() > BROKEN.longest || !walls.iter().any(|wall| wall.inside(face.foot.p))
-        });
         let mut i = 0;
         plants.retain(|item| {
             i += 1;
