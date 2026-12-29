@@ -110,9 +110,9 @@ pub use lsp_sync::{DocumentSync, LineSplice, file_uri, path_from_uri};
 #[cfg(not(target_arch = "wasm32"))]
 pub use dap::DapConnection;
 #[cfg(not(target_arch = "wasm32"))]
-pub use debug_session::{DebugSession, PORT as ADAPTER_PORT, PendingDebugRequest};
+pub use debug_session::{DebugSession, LISTENS as ADAPTER_LISTENS, PORT as ADAPTER_PORT, PendingDebugRequest};
 #[cfg(not(target_arch = "wasm32"))]
-pub use joined_sessions::SERVES as ADAPTER_SERVES;
+pub use joined_sessions::{Beside as BesideProgram, SERVES as ADAPTER_SERVES};
 #[cfg(not(target_arch = "wasm32"))]
 pub use jsonrpc::JsonRpcConnection;
 #[cfg(not(target_arch = "wasm32"))]
