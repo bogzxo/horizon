@@ -118,6 +118,10 @@ pub trait CellSource: Send + Sync {
         Vec::new()
     }
     fn load(&self, key: Node, detail: Detail) -> Cell;
+    /// The seed and tree population stay fixed across all foliage settings.
+    fn load_with_understory(&self, key: Node, detail: Detail, _fraction: f32) -> Cell {
+        self.load(key, detail)
+    }
     fn population(&self, key: Node) -> (u64, u64) {
         let cell = self.load(key, Detail::Canopy);
         (cell.trees, cell.bushes)
@@ -287,7 +291,7 @@ impl<T: Send + 'static> Loader<T> {
                     for group in changes.chunks(workers * 2) {
                         let make = |change: &Plan| Change {
                             remove: change.remove.clone(),
-                            add: change.add.iter().map(|&(key, detail)| (key, detail, prepare(source.load(key, detail)))).collect(),
+                            add: change.add.iter().map(|&(key, detail)| (key, detail, prepare(source.load_with_understory(key, detail, view.vegetation.understory)))).collect(),
                         };
                         let batch: Vec<_> = match &pool {
                             Some(pool) => pool.install(|| group.par_iter().map(make).collect()),

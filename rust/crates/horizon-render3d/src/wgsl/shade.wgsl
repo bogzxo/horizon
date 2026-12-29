@@ -235,7 +235,8 @@ struct BrickSample {
     open: f32,
 }
 
-fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant: bool) -> BrickSample {
+const TRIAL_FAR_CROWN = 0u;
+fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant: bool, filtered_leaf: vec4<f32>) -> BrickSample {
     let first = h.vertices.x;
     let m = instances[h.instance].world;
     let way = sight(h.world * h.lambda.value);
@@ -264,12 +265,16 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
         var exposure = s.color.a;
         var color = primary;
         if v != h.look {
-            let slot = slot_in(slots, v, h.material_slot);
-            let mat = materials[material_of(h.instance, slot)];
-            var other = s;
-            other.uv = uv_of(h.cluster, h.data, v);
-            other.material_slot = slot;
-            color = mat.base_color.rgb * dye * sample_surface(COLOR_MAP, mat.base_color_map, mapping_of(mat, other), other, vec4<f32>(1.0)).rgb;
+            if TRIAL_FAR_CROWN != 0u && filtered_leaf.w > 0.0 {
+                color = filtered_leaf.rgb * dye;
+            } else {
+                let slot = slot_in(slots, v, h.material_slot);
+                let mat = materials[material_of(h.instance, slot)];
+                var other = s;
+                other.uv = uv_of(h.cluster, h.data, v);
+                other.material_slot = slot;
+                color = mat.base_color.rgb * dye * sample_surface(COLOR_MAP, mat.base_color_map, mapping_of(mat, other), other, vec4<f32>(1.0)).rgb;
+            }
             if painted {
                 let paint = unpack4x8unorm(geometry_heap[attributes_at(h.cluster, h.data) + 2u + v * words]);
                 color *= paint.rgb;
@@ -353,31 +358,6 @@ fn bed_color(p: vec3<f32>, up: f32, pixel: f32) -> vec3<f32> {
 }
 
 const TRIAL_SHADE_FLOOR = 0u;
-const TRIAL_SAMPLE_LIMIT = 0u;
-
-// All invocations participate, even where this class has no surface.
-// A quad stays full rate at sky, material boundaries and sharp folds.
-struct Receiver {
-    normal: vec3<f32>,
-    range: f32,
-    material: u32,
-}
-var<workgroup> receivers: array<Receiver, 64>;
-
-fn same_surface(a: Receiver, b: Receiver) -> bool {
-    return a.material == b.material && dot(a.normal, b.normal) >= 0.95 &&
-        abs(a.range - b.range) <= 0.005 * a.range;
-}
-
-fn sample_follower(local: vec2<u32>, found: Found, s: Surface) -> bool {
-    let lane = local.y * 8u + local.x;
-    let first = lane & ~9u;
-    receivers[lane] = Receiver(s.normal, length(s.position), select(0u, found.material + 1u, found.there));
-    workgroupBarrier();
-    let a = receivers[first];
-    return lane != first && a.material != 0u && same_surface(a, receivers[first + 1u]) &&
-        same_surface(a, receivers[first + 8u]) && same_surface(a, receivers[first + 9u]);
-}
 
 // The surface snapshot reads these bytes before water. Grass can
 // replace a terrain pixel, so require the marker in both attachments.
@@ -399,34 +379,32 @@ fn grey_surface(pixel: vec2<u32>, kind: u32, s: Surface) {
 
 fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     let found = find(group, local, dispatch);
-    var s: Surface;
-    if found.there { s = surface_of(found.hit); }
-    var follower = false;
-    if TRIAL_SAMPLE_LIMIT != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY {
-        follower = sample_follower(local, found, s);
-    }
     if !found.there { return; }
     let material = materials[found.material];
     let leaf = TRIAL_PLANT_TILES != 0u && dispatch == STANDARD && (material.shader_class & 15u) == FOLIAGE;
     let kind = select(dispatch, FOLIAGE, leaf);
-    if follower {
-        // Omit material reads and keep this pixel's own geometry normal.
-        // Roughness and occlusion bytes identify omitted samples to the
-        // shadow filter and in the opaque surface snapshot.
-        var grey: GBuffer;
-        grey.color = vec3<f32>(0.18);
-        grey.roughness = 173.0 / 255.0;
-        grey.occlusion = 91.0 / 255.0;
-        grey.normal = s.normal;
-        fill(found.pixel, kind, grey, s.to_eye);
-        return;
-    }
+    var s = surface_of(found.hit);
     let brick = has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE);
     if TRIAL_SHADE_FLOOR == 1u || (TRIAL_SHADE_FLOOR == 3u && brick) || (TRIAL_SHADE_FLOOR == 4u && !brick) {
         grey_surface(found.pixel, kind, s);
         return;
     }
     let plant = brick && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance);
+    // A two-by-two footprint in the filtered leaf maps replaces four
+    // reads only if all four have the same material. The vertex colours,
+    // shelter, normal distribution and crown relief remain independent.
+    var filtered_leaf = vec4<f32>(0.0);
+    if TRIAL_FAR_CROWN != 0u && plant && kind == FOLIAGE && dot(s.position, s.position) > 2500.0 &&
+        (view.flags & VIEW_LANDSCAPE_SKY) != 0u && (instances[s.instance].user & 0x3000u) != 0u {
+        let h = found.hit;
+        let slots = brick_look(h.cluster, h.data, h.vertices.x) >> 16u;
+        if h.material_slot >= 16u || slots == h.material_slot * 0x1111u {
+            let footprint = 1.0 + smoothstep(50.0, 100.0, length(s.position));
+            s.uv_dx *= footprint;
+            s.uv_dy *= footprint;
+            filtered_leaf.w = 1.0;
+        }
+    }
 
     var g: GBuffer;
     g.normal = s.normal;
@@ -454,7 +432,9 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         g.emissive = material.emissive;
     } else {
         let m = mapping_of(material, s);
-        g.color = material.base_color.rgb * s.color.rgb * sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
+        let albedo = sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
+        g.color = material.base_color.rgb * s.color.rgb * albedo;
+        if TRIAL_FAR_CROWN != 0u { filtered_leaf = vec4<f32>(material.base_color.rgb * albedo, filtered_leaf.w); }
         g.emissive = emitted(material, m, s);
         if kind != UNLIT {
             let orm = sample_surface(DATA_MAP, material.orm_map, m, s, vec4<f32>(1.0));
@@ -500,7 +480,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         && (instances[s.instance].tint >> 24u) < 128u;
     var branch = 0.0;
     if brick {
-        let surface = brick_sample(found.hit, s, g.color, g.normal, plant && !bark);
+        let surface = brick_sample(found.hit, s, g.color, g.normal, plant && !bark, filtered_leaf);
         g.color = surface.color;
         g.normal = surface.normal;
         s.color.a = surface.open;

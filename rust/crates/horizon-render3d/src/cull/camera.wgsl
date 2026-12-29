@@ -4,6 +4,7 @@
 
 /// There is one view, so work items name it nowhere.
 fn enter(item: GpuWorkItem) -> GpuWorkItem { return item; }
+const CAMERA_QUEUE = true;
 fn lost_aim() -> u32 { return 0u; }
 fn wants_instance(flags: u32) -> bool { return (flags & INSTANCE_VISIBLE) != 0u; }
 fn cut_origin() -> vec3<f32> { return view.camera_pos; }

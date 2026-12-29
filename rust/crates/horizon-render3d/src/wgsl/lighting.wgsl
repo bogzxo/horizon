@@ -35,6 +35,7 @@ const TRIAL_LEAF_LIGHT = 1.0;
 const TRIAL_SKY_FILL = 1.0;
 const TRIAL_SHELTERED_SKY = 1.0;
 const TRIAL_WOOD_LIGHT = 0u;
+const TRIAL_LITTER_LIGHT = 0u;
 const TRIAL_CROWN_NORMALS = 1.0;
 const TRIAL_BRANCH_LIGHT = 0.0;
 const SUN_SHADOWS = 4u;
@@ -82,7 +83,7 @@ fn lighting_normal(pixel: vec2<u32>) -> vec3<f32> {
     return normalize(n);
 }
 
-fn point_at(pixel: vec2<u32>) -> Point {
+fn point_at(pixel: vec2<u32>, grass: ptr<function, f32>) -> Point {
     var p: Point;
     let params = textureLoad(gb_params, pixel, 0);
     let packed = u32(params.a * 255.0 + 0.5);
@@ -133,7 +134,17 @@ fn point_at(pixel: vec2<u32>) -> Point {
         // orientations do not share a bright highlight from the sky.
         let gaps = 1.0 - color.a;
         let open = gaps * mix(gaps, 1.0, n_v);
-        let mirror = open + (1.0 - open) * (0.016 + 0.13 * n_v);
+        var mirror = open + (1.0 - open) * (0.016 + 0.13 * n_v);
+        if (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
+            // Gaps between thinning blades show the projected mass of the
+            // same blades, including their sky visibility and forward scatter.
+            let metres = length(p.position);
+            (*grass) = (0.74 * color.a * color.a) * smoothstep(10.0, 34.0, metres) * (1.0 - smoothstep(104.0, 208.0, metres));
+            mirror = mix(mirror, 0.4, (*grass));
+            let sky = exp(-CLOSED_LAYERS * (1.0 - LEAF_TRANSMISSION) * p.coat_roughness);
+            let layer = mix(sky, sqrt(sky), 0.44 * p.coat_roughness);
+            p.occlusion = mix(p.occlusion, layer, (*grass));
+        }
         p.lit.reflected *= mirror;
         p.lit.boost *= mirror;
     }
@@ -573,6 +584,13 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
         let bounce = select(0.44, 0.36, stand > 0.0);
         let bounced = select(0.28, bounce, in_wood) * (sqrt(p.occlusion) - p.occlusion);
         diffuse_open += bounced * shelter;
+        if TRIAL_LITTER_LIGHT != 0u && stand > 0.0 {
+            // Direct sun already has its own visibility. At the root of a
+            // trunk the blocked side also loses most of the sky return.
+            let foot = smoothstep(0.16, 0.72, stand) * (1.0 - smoothstep(32.0, 50.0, length(p.position)));
+            let side = 1.0 - min(1.0, closed.a);
+            diffuse_open *= mix(1.0, side * side, foot);
+        }
     }
     let open = p.occlusion * (1.0 - closed.a);
     var arriving = environment.ambient * PI;
@@ -596,7 +614,17 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
             arriving = sky_irradiance(sky_light, bent);
             if (view.flags & VIEW_CANOPY_LIGHT) != 0u && inputs.capture == 0u {
                 if stand > 0.0 {
-                    arriving = through_crown(arriving, 1.0 - exp(-CLOSED_LAYERS * LEAF_TRANSMISSION * stand));
+                    let crossed = 1.0 - exp(-CLOSED_LAYERS * LEAF_TRANSMISSION * stand);
+                    let lit = through_crown(arriving, crossed);
+                    if TRIAL_LITTER_LIGHT != 0u {
+                        // Part of the green return comes from sun-facing
+                        // leaves. Project that part along the incoming beam
+                        // instead of treating every fold as horizontal.
+                        let sun = -environment.sun_direction;
+                        let side = dot(bent, sun) - sun.y;
+                        let correction = 0.55 * crossed * 0.74 * side;
+                        arriving = max(vec3<f32>(0.0), lit + sky_light.sun * vec3<f32>(1.05, 1.15, 0.59) * correction);
+                    } else { arriving = lit; }
                 } else if p.crown < 1.0 && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
                     let near = 1.0 - smoothstep(32.0, 64.0, length(p.position));
                     if near > 0.0 { arriving = mix(arriving, under_crown(p, place, arriving), near); }
@@ -682,7 +710,8 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         // What glows by itself is in there too.
         return vec4<f32>(textureLoad(lit_before, vec2<u32>(came), 0).rgb, 0.0);
     }
-    let p = point_at(pixel);
+    var grass = 0.0;
+    let p = point_at(pixel, &grass);
     var kept = 1.0;
     if !DAY_VIEW && !PLAIN && inputs.capture == 2u && is_shade_of_lamp(p.position) { kept = 0.0; }
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
@@ -731,7 +760,7 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let crown = kind == 0u && (packed & 128u) != 0u;
     let wood = TRIAL_WOOD_LIGHT != 0u;
     if (wood || TRIAL_BRANCH_LIGHT != 0.0) && (view.flags & VIEW_LANDSCAPE_SKY) != 0u &&
-        (crown || kind == CLASS_FOLIAGE) && inputs.capture == 0u {
+        (crown || kind == CLASS_FOLIAGE || grass > 0.0) && inputs.capture == 0u {
         let sun = -environment.sun_direction;
         // Fade into the forward lobe only as the view turns toward the
         // sun. A side-lit view keeps its ordinary diffuse response.
@@ -756,6 +785,7 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             let reach = select(distance_weight, 0.35 + 0.65 * distance_weight, crown);
             share = max(old_share, forward * daylight * reach * shell);
         }
+        if grass > 0.0 { share *= grass; }
         if share > 0.0 {
             // The diffuse field supplies the scattered part even beside a
             // shadow. Only the unblocked solar beam can light a bright rim.

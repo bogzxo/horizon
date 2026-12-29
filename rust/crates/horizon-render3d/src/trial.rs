@@ -130,6 +130,10 @@ pub static CROWN_GAPS: Switch = Switch::new(
     "crown_gaps", "Keep separate tree crowns in the distant surface when loading a world.",
     [0.0, 1.0, 1.0], 1.0, "",
 );
+pub static FOREST_FLOOR: Switch = Switch::new(
+    "forest_floor", "Grow clumps of understory in gaps between seeded crowns and shade grass under trees.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_FOREST_FLOOR",
+);
 pub static CANOPY_LEAF: Switch = Switch::new(
     "canopy_leaf", "Average the exposed leaves of streamed canopy patches when loading a world.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -178,6 +182,14 @@ pub static LEAF_BOUNDS: Switch = Switch::new(
     "leaf_bounds", "Use the projected bound for this gust to route small masked trees to the software alpha test, in pixels.",
     [0.0, 48.0, 1.0], 0.0, "TRIAL_LEAF_BOUNDS",
 );
+pub static CROWN_ORDER: Switch = Switch::new(
+    "crown_order", "Draw masked clusters in eight camera distance bands, nearest first, in the first hardware pass.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_CROWN_ORDER",
+);
+pub static FADE_TRIANGLES: Switch = Switch::new(
+    "fade_triangles", "Limit overlapping cell exchanges by incoming source triangles in millions. Zero disables the limit.",
+    [0.0, 256.0, 0.25], 0.0, "",
+);
 pub static LEAF_REPLAY: Switch = Switch::new(
     "leaf_replay", "With pass timing enabled, replay the first hardware lists at half and full viewport size.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -206,18 +218,17 @@ pub static GROVE_COMPACT: Switch = Switch::new(
     "grove_compact", "Dispatch only surviving bricks. Refresh siblings in four frames.",
     [0.0, 4.0, 4.0], 0.0, "TRIAL_GROVE_COMPACT",
 );
-// Timing bounds only. They deliberately skip work without repairing the image.
-pub static BRICK_LIMIT: Switch = Switch::new(
-    "brick_limit", "After 480 draws, submit only winning tree bricks beyond 50 m on compact lists.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_LIMIT",
+pub static BRICK_GUARD: Switch = Switch::new(
+    "brick_guard", "Replay distant tree winners, repair exposed tiles and refresh one brick in sixteen.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_GUARD",
 );
-pub static LEAF_LIMIT: Switch = Switch::new(
-    "leaf_limit", "After 480 draws, submit only masked tree clusters that won a pixel last frame.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_LEAF_LIMIT",
+pub static FAR_CROWN: Switch = Switch::new(
+    "far_crown", "Use a single filtered leaf material on distant crowns, retaining normals and shelter.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_FAR_CROWN",
 );
-pub static SAMPLE_LIMIT: Switch = Switch::new(
-    "sample_limit", "Measure a single material and shadow sample set per coherent quad. Other pixels show grey.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_SAMPLE_LIMIT",
+pub static SUN_FLAT: Switch = Switch::new(
+    "sun_flat", "Reuse a sun depth within a uniform shadow filter footprint.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_SUN_FLAT",
 );
 pub static GROVE_HALF: Switch = Switch::new(
     "grove_half", "In compact mode test unsheltered distant losses every other frame. Winners keep the full guard.",
@@ -1307,6 +1318,30 @@ pub static CANOPY_LIGHT: Switch = Switch::new(
     "",
 );
 
+pub static AIR_PASS: Switch = Switch::new(
+    "air_pass",
+    "Draw the common fog volume. 0 measures the same scene and weather with the volume bypassed",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
+
+pub static PLACED_FOG: Switch = Switch::new(
+    "placed_fog",
+    "Sum local extinction and illumination in the shared near and distant air volume",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_PLACED_FOG",
+);
+
+pub static LITTER_LIGHT: Switch = Switch::new(
+    "litter_light",
+    "Relief, light from canopy openings and ambient contact on wooded terrain",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_LITTER_LIGHT",
+);
+
 pub static VALLEY_HAZE: Switch = Switch::new(
     "valley_haze",
     "Streamed daylight. 0 compares the old planetary air without the valley fog, 1 follows the terrain",
@@ -1572,11 +1607,11 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 235] = [
-    &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &CANOPY_LEAF,
+pub static ALL: [&Switch; 241] = [
+    &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
-    &BRICK_LIMIT, &LEAF_LIMIT, &SAMPLE_LIMIT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &CROWN_ORDER, &FADE_TRIANGLES, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
+    &BRICK_GUARD, &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
@@ -1595,7 +1630,7 @@ pub static ALL: [&Switch; 235] = [
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
+    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &AIR_PASS, &PLACED_FOG, &LITTER_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -1913,6 +1948,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hardware_census_pipeline_is_valid() {
+        let mut source = crate::raster::vertex::PASSES[0].source();
+        source.push_str(include_str!("renderer/hardware_counts.wgsl"));
+        check(&source).unwrap();
+    }
+
+    #[test]
     fn an_explicit_light_setting_wins_over_the_streaming_preset() {
         // The scene can change this while a renderer makes its pipelines.
         assert!(CANOPY_LIGHT.constant.is_empty());
@@ -2010,11 +2052,11 @@ mod tests {
     }
 
     #[test]
-    fn timing_bounds_require_an_explicit_opt_in() {
+    fn brick_and_light_trials_require_an_explicit_opt_in() {
         for dx12 in [false, true] {
             for stream in [false, true] {
                 let mut expected = with_defaults("", dx12, stream, stream).unwrap();
-                for limit in [&BRICK_LIMIT, &LEAF_LIMIT, &SAMPLE_LIMIT] {
+                for limit in [&BRICK_GUARD, &FAR_CROWN, &SUN_FLAT] {
                     let i = ALL.iter().position(|s| s.name == limit.name).unwrap();
                     assert_eq!(expected[i], 0.0);
                     expected[i] = 1.0;

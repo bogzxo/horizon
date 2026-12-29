@@ -43,6 +43,129 @@ fn places(stage: &Stage, shot: &Shot) -> Vec<Option<Vec3>> {
     shot.depth.iter().enumerate().map(place).collect()
 }
 
+/// Turn from dark foliage toward a sun gap without cutting the temporal history.
+/// A small tinted smoke pocket lies in the same field. When the fog of the
+/// whole scene goes to zero the pocket must still be visible on its own.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
+    Rig::each(module_path!(), "turn_under_a_crown_keeps_the_sun_gap_in_place", |rig| {
+        use crate::trial::PLACED_FOG;
+        let before = PLACED_FOG.get();
+        PLACED_FOG.set(1.0);
+        let mut stage = shaft(&rig);
+        let to = stage.world.views[0].camera;
+        let from = looking(to.position, Vec3::new(4.0, 1.5, 2.0));
+        stage.world.views[0].camera = from;
+        stage.world.views[0].previous = from;
+        stage.world.fog_volumes.push(crate::FogVolume3D {
+            shape: crate::FogShape3D::Sphere,
+            position: Vec3::new(0.0, 1.5, 0.0),
+            color: Vec3::new(0.3, 0.6, 1.0),
+            size: Vec3::splat(2.0),
+            density: 0.09,
+            ..Default::default()
+        });
+        run(&rig, &mut stage, 48);
+        for step in 1..=6 {
+            let view = &mut stage.world.views[0];
+            view.previous = view.camera;
+            view.camera = Camera { rotation: from.rotation.slerp(to.rotation, step as f32 / 6.0), ..to };
+            stage.shoot(&rig);
+        }
+        stage.world.views[0].previous = to;
+        let turned = stage.shoot(&rig);
+        run(&rig, &mut stage, 80);
+        let settled = stage.shoot(&rig);
+        let band = |shot: &Shot, x: usize| {
+            (80..100).flat_map(|y| (x - 4..x + 4).map(move |u| shot.hdr[y * 320 + u])).sum::<Vec3>() / 160.0
+        };
+        let peak = band(&settled, 160).z;
+        let now = band(&turned, 160).z;
+        let shade = band(&turned, 110).z.max(band(&turned, 210).z);
+        stage.world.environment.fog_density = 0.0;
+        run(&rig, &mut stage, 48);
+        let pocket = band(&stage.shoot(&rig), 160);
+        PLACED_FOG.set(before);
+        println!("{} gap {now}, settled {peak}, shade {shade}, local only {pocket:?}", rig.name);
+        assert!(peak > 0.1 && (now - peak).abs() < peak * 0.2);
+        assert!(shade < peak * 0.04);
+        assert!(pocket.z > 0.1 && pocket.z > 2.0 * pocket.x);
+    });
+}
+
+/// Crossing a sphere through its centre gives the same optical depth as
+/// crossing a box of the same width. The unlit corners tell the shapes apart.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn local_fog_obeys_shape_and_extinction_without_background_fog() {
+    Rig::each(module_path!(), "local_fog_obeys_shape_and_extinction_without_background_fog", |rig| {
+        use crate::{FogShape3D, FogVolume3D, trial::PLACED_FOG};
+        let before = PLACED_FOG.get();
+        PLACED_FOG.set(1.0);
+        let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
+        let env = GpuEnvironment { ambient: [1.0; 3], ..Default::default() };
+        let mut count = Vec::new();
+        for shape in [FogShape3D::Box, FogShape3D::Sphere] {
+            let mut stage = black(&rig, looking(Vec3::ZERO, Vec3::NEG_Z), &[wall], env);
+            stage.world.fog_volumes.push(FogVolume3D {
+                shape, position: Vec3::new(0.0, 0.0, -9.0), size: Vec3::splat(4.0),
+                density: 0.18, edge_fade: 0.25, color: Vec3::new(0.25, 0.5, 1.0),
+                ..Default::default()
+            });
+            run(&rig, &mut stage, 80);
+            let shot = stage.shoot(&rig);
+            let centre = shot.hdr[90 * 320 + 160];
+            let pixels = shot.hdr.iter().filter(|p| p.z > 0.05).count();
+            println!("{} {shape:?} centre {centre:?} pixels {pixels}", rig.name);
+            // The mean weight within each soft edge is half.
+            let expected = 1.0 - (-0.18_f32 * 3.5).exp();
+            assert!((centre.z - expected).abs() < 0.07);
+            assert!((centre.x * 4.0 - centre.z).abs() < 0.01 && (centre.y * 2.0 - centre.z).abs() < 0.01);
+            assert!(shot.hdr[0].z < 0.001);
+            count.push(pixels);
+        }
+        PLACED_FOG.set(before);
+        assert!(count[0] > count[1] && count[1] > 100);
+    });
+}
+
+/// A dense, neutral medium in front of a bright amber lamp. Test the HDR
+/// response before display mapping so its shoulder cannot hide a clipped red channel.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn dense_fog_keeps_a_bright_lamps_color_and_gradient() {
+    Rig::each(module_path!(), "dense_fog_keeps_a_bright_lamps_color_and_gradient", |rig| {
+        use crate::trial::PLACED_FOG;
+        let before = PLACED_FOG.get();
+        PLACED_FOG.set(1.0);
+        let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
+        let env = GpuEnvironment {
+            fog_color: [1.0; 3], fog_density: 0.12, fog_height: 100.0, ..Default::default()
+        };
+        let mut stage = black(&rig, looking(Vec3::ZERO, Vec3::NEG_Z), &[wall], env);
+        let rgb = Vec3::new(1.0, 0.5, 0.25);
+        stage.world.lights = vec![lamp(Vec3::new(0.0, 0.0, -8.0), rgb * 160_000.0, 12.0)];
+        run(&rig, &mut stage, 80);
+        let shot = stage.shoot(&rig);
+        PLACED_FOG.set(before);
+        let peak = shot.hdr.iter().map(|p| p.x).fold(0.0_f32, f32::max);
+        let mut changes = 0;
+        let mut previous = -1.0;
+        for x in 160..260 {
+            let value = shot.hdr[90 * 320 + x];
+            assert!(value.is_finite() && value.min_element() >= 0.0);
+            if value.x > 0.1 {
+                assert!((value / value.x - rgb).abs().max_element() < 0.012);
+            }
+            if value.x != previous { changes += 1; }
+            previous = value.x;
+        }
+        println!("{} lamp peak {peak}, {changes} distinct steps in 100 pixels", rig.name);
+        assert!(peak > 100.0 && peak < 60_000.0 && changes > 90);
+    });
+}
+
 /// Every pixel against the sum over 300 steps along the line of sight, with the camera above the thick fog and inside of it.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

@@ -10,6 +10,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod brick_counts;
 #[cfg(not(target_arch = "wasm32"))]
+mod hardware_counts;
+#[cfg(not(target_arch = "wasm32"))]
 mod surfaces;
 mod forest_pressure;
 use forest_pressure::ForestPressure;
@@ -423,7 +425,11 @@ impl Render3D {
             let period = crate::trial::BRICK_COUNTS.get() as u32;
             let sample = state.last.frame;
             if period > 0 && state.age > 0 && sample > 0 && sample % period == 0 {
-                brick_counts::report(&self.gpu, scene, &state.resources, sample);
+                if std::env::var("HORIZON_HARDWARE_COUNTS").as_deref() == Ok("1") {
+                    hardware_counts::report(&self.gpu, scene, &state.resources, sample);
+                } else {
+                    brick_counts::report(&self.gpu, scene, &state.resources, sample);
+                }
             }
         }
         // Allocate the retry table only for its trial. A cut starts with
@@ -447,6 +453,9 @@ impl Render3D {
                     // Sixteen brick IDs per visible cluster. The optional replay
                     // also needs the skipped halves of partially drawn clusters.
                     bytes += u64::from(VISIBLE_CAP) * 16 * 4;
+                    if period >= 2 && crate::trial::BRICK_GUARD.on() {
+                        bytes += crate::cull::exposure_bytes(view::render_size(&world.views[0]));
+                    }
                     if period >= 2 && crate::trial::GROVE_CHECK.on() { bytes += u64::from(CLUSTER_CAP) * 4; }
                 }
             }

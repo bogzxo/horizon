@@ -68,7 +68,7 @@ fn is_hidden(aim: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
             let words = hides_at(slot - 1u);
             if pages[words] != page + 1u { return false; }
             let cell = (y % HIDE_CELLS) * HIDE_CELLS + x % HIDE_CELLS;
-            if bitcast<f32>(pages[words + 1u + cell]) <= nearest { return false; }
+            if bitcast<f32>(pages[words + 1u + cell] & 0x7fffffffu) <= nearest { return false; }
         }
     }
     return true;

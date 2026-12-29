@@ -107,6 +107,13 @@ fn winner_bit(instance: u32, cluster: u32) -> u32 {
 // per brick and a tag for the cluster that used this slot last frame.
 const BRICK_MASKS = VISIBLE_CAP * 3u + VISIBLE_CAP / 8u;
 const BRICK_RECORDS = BRICK_MASKS + VISIBLE_CAP;
+// Packed bits immediately before the compact dispatch and its optional
+// audit masks. A row holds 32 tiles (256 pixels) per word.
+fn exposure_row(words: u32, size: vec2<u32>, flags: u32, y: u32) -> u32 {
+    let end = words - 17u * VISIBLE_CAP - 4u - select(0u, CLUSTER_CAP, (flags & VIEW_GROVE_CHECK) != 0u);
+    return end - ((size.y + 7u) / 8u - y) * ((size.x + 255u) / 256u);
+}
+
 fn brick_key(item: GpuVisibleCluster, model: GpuInstance) -> vec2<u32> {
     let h = winner_bit(item.instance, item.cluster);
     var tag = (item.instance * 0xc2b2ae35u) + (item.cluster * 0x27d4eb2fu) + model.entity;
