@@ -43,7 +43,9 @@ pub struct GpuWeather {
     /// From 0 to 1: how hard it rains and snows, how wet what lies under the open sky is, and how full puddles are.
     pub rain: f32, pub snow: f32, pub wetness: f32, pub puddles: f32,
     /// Metres of snow, and seconds since the start.
-    pub snow_depth: f32, pub seconds: f32, pub pad: [f32; 2],
+    pub snow_depth: f32, pub seconds: f32,
+    /// Masked leaf error multiplier for the camera, zero outside streamed views.
+    pub leaf_error: f32, pub pad: f32,
     /// The middle of the map of what covers the ground along x and z, cells of its finer level in a metre, and the metres up to
     /// which that one is used, 0 without a map. See `cover.wgsl` of `horizon-render3d`.
     pub cover_at: [f32; 2], pub cover_scale: f32, pub cover_reach: f32,

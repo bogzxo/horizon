@@ -64,7 +64,7 @@ fn gpu_layouts_match_wgsl() {
     same_layout!(m, GpuClouds { gone, cover, heavy, gain, thin, height, per_metre, from_wind, pad });
     same_layout!(m, GpuWind { about, phases, gusts });
     same_layout!(m, GpuWeather {
-        rain, snow, wetness, puddles, snow_depth, seconds, pad, cover_at, cover_scale, cover_reach, reserved,
+        rain, snow, wetness, puddles, snow_depth, seconds, leaf_error, pad, cover_at, cover_scale, cover_reach, reserved,
     });
     same_layout!(m, GpuInstance {
         world, prev_world, mesh, material_base, flags, entity, max_scale, pose, tint, user,

@@ -550,20 +550,18 @@ fn urgency(c: GpuClusterHeader, error: f32, sphere: vec4<f32>, instance: u32) ->
 /// cubes stand in for what is missing, so a plant that is already there doesn't go when the camera comes a little closer.
 const TOWERS = 16.0;
 
-const TRIAL_LEAF_ERROR = 1.0;
-
 // Apply one factor to both sides of a masked triangle cut. Never move
 // the handoff to the finest bricks, whose error also governs the wood.
 fn tree_errors(c: GpuClusterHeader, instance: u32) -> vec2<f32> {
     let errors = errors_of(c);
-    if TRIAL_LEAF_ERROR == 1.0 || (view.flags & VIEW_ORTHO) != 0u || view.detail.y == 0.0
+    if view.weather.leaf_error <= 1.0 || (view.flags & VIEW_ORTHO) != 0u || view.detail.y == 0.0
         || (c.layout_bits & (CLUSTER_MASKED | CLUSTER_BRICKS)) != CLUSTER_MASKED { return errors; }
     let model = instances[instance];
     let ring = (model.user >> 12u) & 3u;
     if (ring != 1u && ring != 2u) || (model.flags & (INSTANCE_PART | INSTANCE_WHOLE)) != 0u
         || (model.user & 0xc800u) != 0u { return errors; }
     let dist = length(translation(model.world) - view.camera_pos);
-    let factor = mix(1.0, TRIAL_LEAF_ERROR, smoothstep(15.0, 30.0, dist));
+    let factor = mix(1.0, view.weather.leaf_error, smoothstep(15.0, 30.0, dist));
     let parent = select(factor, 1.0, (c.layout_bits & CLUSTER_NEAR_FADES) != 0u);
     return errors / vec2<f32>(parent, factor);
 }

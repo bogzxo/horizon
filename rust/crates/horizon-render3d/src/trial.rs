@@ -167,8 +167,8 @@ pub static TIGHT_SWAY: Switch = Switch::new(
     [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static LEAF_ERROR: Switch = Switch::new(
-    "leaf_error", "Maximum error multiplier for masked tree triangles, fading in between 15 and 30 metres.",
-    [1.0, 3.0, 0.5], 1.0, "TRIAL_LEAF_ERROR",
+    "leaf_error", "Override the preset masked leaf error beyond 15–30 metres. Zero uses the foliage preset.",
+    [0.0, 3.0, 0.5], 0.0, "",
 );
 pub static LEAF_BOUNDS: Switch = Switch::new(
     "leaf_bounds", "Use the projected bound for this gust to route small masked trees to the software alpha test, in pixels.",

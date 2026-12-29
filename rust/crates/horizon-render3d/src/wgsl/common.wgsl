@@ -8,7 +8,7 @@ struct GpuClouds {                    // 48 bytes, see clouds.wgsl
 }
 struct GpuWeather {                   // 64 bytes, all of it 0 without any
     rain: f32, snow: f32, wetness: f32, puddles: f32,
-    snow_depth: f32, seconds: f32, pad: vec2<f32>,
+    snow_depth: f32, seconds: f32, leaf_error: f32, pad: f32,
     cover_at: vec2<f32>, cover_scale: f32, cover_reach: f32,    // see cover.wgsl
     reserved: vec4<f32>,
 }

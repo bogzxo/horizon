@@ -551,6 +551,9 @@ impl Render3D {
             let responsive = view.settings.vegetation.is_some() && crate::trial::NEAR_PRESSURE.on();
             uniform.weather.reserved[2] = self.pressure.near_scale(focal, uniform.detail[1], uniform.glow[1], responsive);
             if let Some(tier) = view.settings.vegetation {
+                // Camera only. The independent sun cut must not change with leaf error.
+                let leaves = crate::trial::LEAF_ERROR.get();
+                uniform.weather.leaf_error = if leaves >= 1.0 { leaves } else { tier.leaf_error };
                 // Relative to the preset so that the list pressure response
                 // still works. Zero leaves the regular cut alone.
                 let ratio = |pixels: f32| if pixels > 0.0 { tier.brick_px / pixels.max(0.5) } else { 1.0 };

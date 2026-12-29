@@ -12,6 +12,7 @@ pub struct Vegetation {
     /// Target for the visible list. Its physical capacity stays the same for all views.
     pub clusters: u32,
     pub(crate) forest_level: u32,
+    pub(crate) leaf_error: f32,
     error: f32,
     triangles: u32,
     falloff: f32,
@@ -20,8 +21,8 @@ pub struct Vegetation {
 impl Vegetation {
     pub fn for_foliage(amount: f32) -> Self {
         // Match the four foliage presets, before the scene multiplies the amount.
-        let (individual, groups, canopy, brick_px, clusters, forest_level, error, triangles, falloff) = if amount > 1.5 {
-            (256., 2048., 3072., 1.5, 400_000, 2, 0.6, 13_000_000, 0.)
+        let (individual, groups, canopy, brick_px, clusters, forest_level, leaf_error, error, triangles, falloff) = if amount > 1.5 {
+            (256., 2048., 3072., 1.5, 400_000, 2, 1., 0.6, 13_000_000, 0.)
         } else if amount >= 0.8 {
             // Spend the same list on finer leaves close up. Beyond this distance
             // the sampled canopy is cheaper than retaining every grove. Growing
@@ -29,11 +30,11 @@ impl Vegetation {
             // The old 190k soft limit engaged the emergency LOD path while
             // the visible list was less than a third full. That path also
             // relaxes the brick limit, even with all pages resident.
-            (80., 768., 2304., 1.35, 348_000, 4, 1.1, 4_500_000, 0.)
+            (80., 768., 2304., 1.35, 348_000, 4, 2., 1.1, 4_500_000, 0.)
         } else if amount >= 0.5 {
-            (80., 704., 1792., 2.75, 136_000, 5, 1.25, 3_000_000, 560.)
+            (80., 704., 1792., 2.75, 136_000, 5, 2., 1.25, 3_000_000, 560.)
         } else {
-            (80., 640., 1280., 3., 96_000, 6, 1., 2_000_000, 420.)
+            (80., 640., 1280., 3., 96_000, 6, 3., 1., 2_000_000, 420.)
         };
         let crowns = if amount > 1.5 {
             2240.0
@@ -42,7 +43,7 @@ impl Vegetation {
         } else {
             groups
         };
-        Self { individual, groups, crowns, canopy, brick_px, clusters, forest_level, error, triangles, falloff }
+        Self { individual, groups, crowns, canopy, brick_px, clusters, forest_level, leaf_error, error, triangles, falloff }
     }
 
     /// Match the projected size of a 2 m crown sample at the handover.
@@ -95,12 +96,13 @@ mod tests {
     #[test]
     fn vegetation_presets_keep_the_same_levels_and_leave_room_for_motion() {
         let mut last = 0;
-        for (amount, level) in [(0.35, 6), (0.6, 5), (1.0, 4), (2.5, 2)] {
+        for (amount, level, leaves) in [(0.35, 6, 3.), (0.6, 5, 2.), (1.0, 4, 2.), (2.5, 2, 1.)] {
             let mut settings = Settings3D::default();
             let tier = Vegetation::for_foliage(amount);
             tier.apply(&mut settings);
             assert!(tier.individual > 64.0 && tier.individual < tier.groups && tier.groups <= tier.crowns && tier.crowns < tier.canopy);
             assert_eq!(tier.forest_level, level);
+            assert_eq!(tier.leaf_error, leaves);
             assert!(tier.clusters > last && tier.clusters < horizon_nanite::gpu::VISIBLE_CAP);
             assert!(settings.threshold_px <= tier.brick_px && settings.triangle_budget > 0);
             assert_eq!(settings.vegetation, Some(tier));
