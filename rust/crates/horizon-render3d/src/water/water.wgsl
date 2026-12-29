@@ -434,21 +434,43 @@ fn water_sun_tap(map: SunMap, push: vec4<f32>, level: u32, at: vec3<f32>, offset
     let xz = vec2<f32>(m[2].y * shift.x - m[2].x * shift.y, m[0].x * shift.y - m[0].y * shift.x) / det;
     let clip = map.clip + vec3<f32>(shift, m[0].z * xz.x + m[2].z * xz.y);
     let entry = sun_page(map, clip);
-    if entry != 0u { return select(0.0, 1.0, sun_gap_at(map, clip, entry, push) <= 0.0); }
-    let up = vec3<f32>(0.0, 1.0, 0.0);
-    return select(0.0, 1.0, sun_gap(level + 1u, at + vec3<f32>(xz.x, 0.0, xz.y), up, push) <= 0.0);
+    var gap: f32;
+    if entry != 0u {
+        gap = sun_gap_at(map, clip, entry, push);
+    } else {
+        let up = vec3<f32>(0.0, 1.0, 0.0);
+        gap = sun_gap(level + 1u, at + vec3<f32>(xz.x, 0.0, xz.y), up, push);
+    }
+    // At the waterline a caster and receiver can meet within the
+    // uncertainty of the light's mesh. Fade that contact over its extent.
+    let extent = max(shadow_views[level].texel_m, shadow_level_of_detail(at));
+    return 1.0 - smoothstep(0.0, max(0.01, extent * 2.0), gap);
 }
 
 // A page down the chain can have texels several metres wide. Filtering
 // around the requested level left the sharp edge of each of those texels
 // in the sun glint. Interpolate visibility at the four resident centres.
-fn water_sun(p: vec3<f32>) -> f32 {
+fn water_sun(p: vec3<f32>, jitter: vec2<f32>) -> f32 {
     let up = vec3<f32>(0.0, 1.0, 0.0);
     let first = sun_level(p);
     let push = sun_push(first, p, 0.0);
     for (var level = first; level < SUN_LEVELS; level++) {
         let map = sun_map(level, p, up, push);
         if sun_page(map, map.clip) == 0u { continue; }
+        // On a distant reflective surface a rough lobe spreads the
+        // glint over several texels. Rotate two opposing pairs across
+        // its footprint, still using four depth reads. Keep contact
+        // shadows sharp for a viewer standing at the water's edge.
+        let size = sun_pixel(p);
+        if size > 0.06 {
+            let radius = min(5.0, (size - 0.06) * 14.0) / shadow_views[level].texel_m;
+            let angle = jitter.x * 1.57079633;
+            let axis = vec2<f32>(cos(angle), sin(angle)) * radius;
+            let u = axis * sqrt(jitter.y);
+            let v = vec2<f32>(-axis.y, axis.x) * sqrt(1.0 - jitter.y);
+            return 0.25 * (water_sun_tap(map, push, level, p, u) + water_sun_tap(map, push, level, p, -u)
+                         + water_sun_tap(map, push, level, p, v) + water_sun_tap(map, push, level, p, -v));
+        }
         let part = fract(sun_texel(map.clip) - 0.5);
         let a = water_sun_tap(map, push, level, p, -part);
         let b = water_sun_tap(map, push, level, p, vec2<f32>(1.0, 0.0) - part);
@@ -470,7 +492,7 @@ fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
         if (environment.flags & SUN_SHADOWS) != 0u {
             var visible = 0.0;
             if TRIAL_WATER_EDGES != 0u && open_water() && has_sun_shadow() && !sun_moves() && sun_down > 0.04 {
-                visible = water_sun(p);
+                visible = water_sun(p, noise_at(pixel));
             } else if open_water() && has_sun_shadow() {
                 // The same two samples cover the body and its sun glint.
                 // Integrate over the footprint on the water plane, which
@@ -645,12 +667,25 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         slope = slope_at(w, at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far)), wide, lake_ripples(p));
     } else {
         if open_water() {
-            slope = stream_at(w, reach, wide);
+            // Vary the ripple and whitecap coordinates over a few metres
+            // along the channel. Otherwise the same wave tile is visible
+            // many times across a single broad, smooth reach.
+            var detail = reach;
+            if TRIAL_RIVER_CURRENT != 0u {
+                let coord = vec2<f32>(reach.gone * 0.21, reach.aside * 0.34);
+                let across = river_field(coord);
+                let down = river_field(coord.yx * 1.38 + 0.7);
+                let part = reach.own * (1.0 - smoothstep(0.18, FALL.x, abs(reach.slope)));
+                detail.gone += part * down * 0.92;
+                detail.aside += part * across * 0.73;
+            }
+            slope = stream_at(w, detail, wide);
+            if reach.fall < 1.0 { streaks = white_at(w, detail, p, wide); }
             slope.by += rings_at(w, into_water(w, p - w.place).xz, wide);
         } else {
             slope = leans_at(w, cut, p, wide);
         }
-        if reach.fall < 1.0 { streaks = white_at(w, reach, p, wide); }
+        if !open_water() && reach.fall < 1.0 { streaks = white_at(w, reach, p, wide); }
         if reach.fall > 0.0 {
             let sheet = sheet_at(w, reach, wide);
             streaks = mix(streaks, sheet.white, reach.fall);
@@ -690,9 +725,15 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         slope.spread += dot(wave, wave) * (1.0 - resolved * resolved);
         if RIVERS && cut != NO_CUT && TRIAL_RIVER_CURRENT != 0u && reach.fall == 0.0 {
             let flow = current_at(w, reach, wide);
-            slope.by = into_world(reach, flow.xy) + (slope.by - base) * flow.z;
-            slope.spread *= flow.z * flow.z;
-            streaks = max(streaks, flow.w);
+            // Move short waves into their mean square slope before a
+            // cycle spans fewer than three pixels. The instantaneous
+            // square still carries the wave tile into the reflected sky.
+            let smallest = 0.27 * min(w.lengths.x, w.lengths.y);
+            let distant = smoothstep(0.65, 1.55, wide * 3.0 / max(0.015, smallest)) * flow.w;
+            let ripple_slope = (slope.by - base) * flow.z;
+            slope.by = into_world(reach, flow.xy) + ripple_slope * (1.0 - 0.98 * distant);
+            let mean = (0.025 + 0.05 * min(abs(reach.fast), 2.5)) * w.turbulence;
+            slope.spread = mix(slope.spread, mean * mean, distant) * flow.z * flow.z;
         }
     }
     let is_below = dot(to_eye, faces) < 0.0;

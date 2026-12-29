@@ -570,6 +570,15 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         if alpha >= 128u {
             // Even the tips of a shrub lie below the neighbouring trees.
             transmitted = min(sky, stand_sky(density));
+            if TRIAL_MEADOW_STRAW != 0u {
+                // Light green ground cover in the open turns to straw.
+                // Keep the energy of the original leaf and leave trees alone.
+                let leaf_y = dot(g.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+                let green = smoothstep(0.01, 0.09, g.color.g - max(g.color.r, g.color.b));
+                let warm = mix(g.color, vec3<f32>(leaf_y * 1.17, leaf_y * 0.98, leaf_y * 0.70),
+                               green * (0.52 - 0.29 * density));
+                g.color = warm;
+            }
         } else if sky < 1.0 {
             // A trunk has its own crown even on the edge of a stand.
             transmitted = max(pow(sky, 1.0 - LEAF_TRANSMISSION), stand_sky(mix(0.55, 1.0, density)));
