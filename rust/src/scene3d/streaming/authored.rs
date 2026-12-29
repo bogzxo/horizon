@@ -26,8 +26,10 @@ pub use proxy::{
     cook_with_heights, cook_with_models, height_grids, show_proxies,
 };
 pub use runtime::{
-    CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, preparing, ready, stats, update,
+    CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, preparing, ready, show_sections,
+    stats, update,
 };
+pub(crate) use runtime::visible_sections;
 pub(crate) use runtime::{Folders, Runtime, Sections, provide, remaining, section, waiting_for_ground};
 
 #[derive(Clone, Debug)]
@@ -85,6 +87,20 @@ impl Plan {
 
     pub fn decision(&self, path: &[usize]) -> Option<&Decision> {
         self.decisions.get(path)
+    }
+
+    /// Terrain patches owned by a leaf, in the height grid of the named entity.
+    pub fn sections(&self, path: &[usize], key: Key) -> impl Iterator<Item = Area> + '_ {
+        let root = path.first().copied();
+        let child = path.get(1).copied();
+        let valid = path.len() <= 2;
+        self.entries.get(&key).into_iter().flatten().filter_map(move |entry| {
+            if valid && Some(entry.group.root) == root && entry.group.child == child {
+                entry.section
+            } else {
+                None
+            }
+        })
     }
 }
 

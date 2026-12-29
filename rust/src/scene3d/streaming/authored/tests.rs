@@ -371,6 +371,9 @@ fn expanded_area_keeps_parent_but_streams_children_with_world_bounds() {
     let cut = plan(&file, &ScriptUses::default());
     assert_eq!(cut.decision(&[2]).unwrap().loading, Loading::Always);
     assert_eq!(cut.keys(&[2, 0]).len(), 1024);
+    let key = cut.keys(&[2, 0])[0];
+    assert_eq!(cut.sections(&[2, 0], key).count(), 1);
+    assert!(cut.sections(&[2], key).next().is_none());
     assert!(cut.keys(&[2]).is_empty());
     assert_eq!(cut.keys(&[2, 1])[0].x, 0);
     assert_eq!(cut.keys(&[2, 2])[0].x, -7);

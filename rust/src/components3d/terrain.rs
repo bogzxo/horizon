@@ -162,7 +162,7 @@ impl TerrainHeights3D {
     }
 
     /// Another number whenever a terrain has changed.
-    pub(crate) fn version(&self) -> u64 {
+    pub fn version(&self) -> u64 {
         self.version
     }
 

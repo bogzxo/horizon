@@ -154,6 +154,27 @@ pub(crate) fn section(world: &World, owner: EntityId) -> Option<Area> {
     world.resources.get::<Sections>()?.0.get(&owner).copied()
 }
 
+#[derive(Default)]
+struct VisibleSections(HashMap<EntityId, Vec<Area>>);
+
+/// Limit the pieces drawn for one editable terrain without splitting its
+/// heights or collision data. An empty selection hides it. None restores it.
+pub fn show_sections(world: &mut World, owner: EntityId, sections: Option<Vec<Area>>) {
+    if visible_sections(world, owner) == sections.as_deref() {
+        return;
+    }
+    // A changed owner is revisited even if the heights stayed the same.
+    if world.entity_mut(owner).is_some() && let Some(areas) = sections {
+        world.resources.get_or_default::<VisibleSections>().0.insert(owner, areas);
+    } else if let Some(current) = world.resources.get_mut::<VisibleSections>() {
+        current.0.remove(&owner);
+    }
+}
+
+pub(crate) fn visible_sections(world: &World, owner: EntityId) -> Option<&[Area]> {
+    world.resources.get::<VisibleSections>()?.0.get(&owner).map(Vec::as_slice)
+}
+
 struct Loaded {
     roots: Vec<EntityId>,
     failed: bool,
