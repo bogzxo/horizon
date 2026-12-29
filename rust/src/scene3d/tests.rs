@@ -512,6 +512,11 @@ fn previous_transform_is_last_rendered() {
     assert!(stage.frame().views[0].settings.light_probe_faces >= faces * 4 && faces > 0);
     stage.extractor.cover(false);
     assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces);
+    // Nor for one that is drawn until nothing is missing in it.
+    stage.extractor.light_with(faces * 8);
+    assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces * 8);
+    stage.extractor.light_with(0);
+    assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces);
 }
 
 #[test]

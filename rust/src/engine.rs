@@ -1376,6 +1376,12 @@ pub struct GameEngine {
     physics: FixedStepAccumulator,
     /// The next frame shows the same moment once more, see [`tick_still`](Self::tick_still).
     stands_still: bool,
+    /// Faces of light probes that such a frame may draw, where that is more than usual.
+    #[cfg(feature = "nanite")]
+    pub(crate) still_faces: u32,
+    /// A file was changed since the last [`takes_new_files`](Self::takes_new_files).
+    #[cfg(feature = "nanite")]
+    has_new_files: bool,
     /// The next frame ends a sleep of an application at the time it asked for, and all of that time has passed for it.
     pub(crate) slept_until_asked: bool,
     /// The next tick ends where drawing would begin, see [`look`](Self::look).
@@ -1490,6 +1496,10 @@ impl GameEngine {
             inactive,
             physics,
             stands_still: false,
+            #[cfg(feature = "nanite")]
+            still_faces: 0,
+            #[cfg(feature = "nanite")]
+            has_new_files: false,
             #[cfg(feature = "nanite")]
             loading_ends: None,
             slept_until_asked: false,
@@ -2430,6 +2440,21 @@ impl GameEngine {
         Some(&self.scenes.layers[layer].scene3d)
     }
 
+    /// Puts the files that were changed while the game stands still into its scenes. A world gets them ahead of a tick otherwise, and
+    /// shows what was there before until then. Whether some are still being read.
+    #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+    pub(crate) fn takes_new_files(&mut self) -> bool {
+        if !self.has_new_files {
+            return false;
+        }
+        let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() else { return false };
+        self.has_new_files = meshes.is_renewing();
+        for layer in &mut self.scenes.layers {
+            meshes.provide_collisions(&mut layer.world);
+        }
+        self.has_new_files
+    }
+
     /// Lets the 3D scene that comes next in a frame be drawn until it is whole, if the renderer hasn't shown it yet. `false` for one
     /// that it knows, or for a game without any.
     #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
@@ -2910,8 +2935,8 @@ impl GameEngine {
                 if is_whole {
                     progress.ends();
                 }
-                // Each frame of a film counts, also the first ones.
-                let is_seen = was_up && self.scenes.fade.is_none() && self.capture.options().frame_time.is_none();
+                // Each frame of a film counts, also the first ones. And where no time goes by the screen would never be gone.
+                let is_seen = was_up && !self.stands_still && self.scenes.fade.is_none() && self.capture.options().frame_time.is_none();
                 self.loading_ends = is_seen.then_some((progress, Self::LOADING_ENDS));
             }
             self.scenes.starts_with_3d = true;
@@ -3000,6 +3025,7 @@ impl GameEngine {
             layer.scene3d.wait_for_renderer(true);
         }
         layer.scene3d.cover(starts);
+        layer.scene3d.light_with(self.still_faces);
         #[cfg(feature = "scripting")]
         let (quality, debug, soft_flashes) = {
             let asked = layer.world.resources.get::<crate::gameplay::Pipeline3D>().copied().unwrap_or_default();
@@ -3121,6 +3147,7 @@ impl GameEngine {
             let file = crate::assets3d::AssetPath::new(path);
             if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
                 meshes.changed(&file);
+                self.has_new_files = true;
             }
             #[cfg(feature = "audio")]
             for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {

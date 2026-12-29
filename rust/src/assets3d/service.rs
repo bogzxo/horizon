@@ -575,6 +575,11 @@ impl CookService {
         self.ahead.waiting.extend(again);
     }
 
+    /// Whether a file that was changed is still being read or cooked anew. What came from it before stands in for it meanwhile.
+    pub fn is_renewing(&self) -> bool {
+        self.meshes.is_renewing() || self.textures.is_renewing() || self.masks.is_renewing() || self.heights.is_renewing() || self.looks.is_renewing()
+    }
+
     /// Reads the masks of the ground in `world`, so that [`Terrain3D::under`](crate::components3d::Terrain3D::under) knows
     /// them, also after a file has changed.
     fn provide_masks(&mut self, world: &mut World) {
@@ -1152,6 +1157,11 @@ impl<T: Clone + Send + 'static> Desk<T> {
         if !self.tickets.values().any(|holder| holder.key == key) {
             self.entries.remove(key);
         }
+    }
+
+    fn is_renewing(&self) -> bool {
+        let is_new = |job: &Job<T>| matches!(job.state(), CookState::Waiting | CookState::Cooking { .. });
+        self.entries.values().any(|entry| entry.kept.is_some() && entry.left.is_none() && !entry.job.is_cancelled() && is_new(&entry.job))
     }
 
     fn changed(&mut self, path: &AssetPath, queue: &Arc<Queue>) {

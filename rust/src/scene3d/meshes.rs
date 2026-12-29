@@ -107,6 +107,10 @@ pub trait MeshLibrary3D: Send {
     }
     /// A file of the project was written, came or went, so what is made of it is made again.
     fn changed(&mut self, _file: &AssetPath) {}
+    /// Whether one that was changed is still being read, while what came from it before stands in for it.
+    fn is_renewing(&self) -> bool {
+        false
+    }
     /// Gives the colliders of a world the shapes of the meshes they stand beside. Called before every tick.
     fn provide_collisions(&mut self, _world: &mut World) {}
     /// Lets workers make what [`provide_collisions`](Self::provide_collisions) will need for a world, and says how many
@@ -200,6 +204,10 @@ impl MeshLibrary3D for CookService {
         CookService::changed(self, file);
     }
 
+    fn is_renewing(&self) -> bool {
+        CookService::is_renewing(self)
+    }
+
     fn provide_collisions(&mut self, world: &mut World) {
         CookService::provide_collisions(self, world);
     }
@@ -265,6 +273,9 @@ impl Meshes3D {
     /// See [`MeshLibrary3D::changed`].
     pub fn changed(&self, file: &AssetPath) {
         self.lock().changed(file);
+    }
+    pub(crate) fn is_renewing(&self) -> bool {
+        self.lock().is_renewing()
     }
     pub(super) fn light(&self) -> Option<Arc<dyn LightStore>> {
         self.lock().light()

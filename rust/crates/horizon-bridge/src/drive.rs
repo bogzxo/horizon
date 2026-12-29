@@ -105,6 +105,9 @@ pub struct Film {
     /// One of the debug views of the renderer, such as `normals`.
     #[serde(default)]
     pub view: Option<String>,
+    /// A frame doesn't wait for the bounced light. The answer says in `missing` how much of it is there.
+    #[serde(default)]
+    pub quick: bool,
 }
 
 /// From where a frame is drawn. What isn't given is as the camera of the game has it.
@@ -117,6 +120,8 @@ pub struct Look {
     pub at: Option<[f32; 3]>,
     /// Degrees from the lower to the upper edge.
     pub fov: Option<f32>,
+    /// In 3D the metres from the lower to the upper edge, for a frame without perspective, such as a map from above.
+    pub height: Option<f32>,
     /// In 2D, how much larger everything is.
     pub zoom: Option<f32>,
     /// An entity that has a camera, or one that is to fill the frame.
