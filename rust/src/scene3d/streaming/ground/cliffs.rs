@@ -21,7 +21,7 @@ struct Band {
     longest: f32,
 }
 
-const WALL: Band = Band { seed: 0x8271, spacing: 17.0, shortest: 20.0, longest: CLIFF_REACH };
+const WALL: Band = Band { seed: 0x8271, spacing: 17.0, shortest: 28.0, longest: CLIFF_REACH };
 const APRON: Band = Band { seed: 0xc510, spacing: 22.0, shortest: 4.0, longest: 12.0 };
 
 /// Simplified collision triangles in the template's frame. The longer
@@ -123,6 +123,16 @@ fn beds(p: Vec2, seed: u32, count: usize) -> [usize; 2] {
     [first, second]
 }
 
+// The sampling grid is horizontal. On a two-to-one grade its rows are
+// nearly forty metres apart along the face. Stagger the adjoining slabs
+// uphill and downhill to divide that span into three overlapping courses.
+fn shoulder(basis: Mat3, width: f32, sign: f32, along: f32, across: f32) -> Vec2 {
+    let step = WALL.spacing / basis.z_axis.y;
+    let rise = (step * (0.27 + 0.13 * across)).min(width * 0.46);
+    let run = width * (0.29 + 0.16 * along);
+    (basis.x_axis * run + basis.y_axis * rise).xz() * sign
+}
+
 fn apron(p: Vec2, site: Site, world: &World) -> bool {
     let grade = site.slope.length();
     if !(0.25..0.70).contains(&grade) || site.bank < 9.0 || site.trees > 0.18 {
@@ -153,14 +163,16 @@ impl Tile {
         let toe = scans[0].talus;
         // A group can start outside the cell. Include the offset of either
         // shoulder, the projected footprint and a grass sample's border.
-        let reach = 1.6 * band.longest + 8.0;
+        let reach = 1.65 * band.longest + 8.0;
         let start = ((lo - reach) / band.spacing).floor().as_ivec2();
         let end = ((lo + CELL + reach) / band.spacing).ceil().as_ivec2();
         for z in start.y..end.y {
             for x in start.x..end.x {
                 let q = Vec2::new(x as f32, z as f32) * band.spacing;
                 let rand = |salt: u32| noise(q, band.spacing, world.seed ^ (band.seed + salt));
-                let anchor = q + Vec2::new(rand(0), rand(1)) * band.spacing;
+                let jitter = Vec2::new(rand(0), rand(1));
+                let offset = if toe { jitter } else { jitter * 0.58 + Vec2::splat(0.21) };
+                let anchor = q + offset * band.spacing;
                 if self.key.distance(anchor) > reach {
                     continue;
                 }
@@ -169,24 +181,28 @@ impl Tile {
                 if !suitable {
                     continue;
                 }
-                let [main, other] = beds(anchor, world.seed, scans.len());
+                let [mut main, mut other] = beds(anchor, world.seed, scans.len());
+                // A narrow shelf can break the edge of a broad bed, but
+                // repeating it as the main face leaves bare strips between rows.
+                if !toe && scans[main].extent.y < 0.32 && scans[other].extent.y > scans[main].extent.y {
+                    std::mem::swap(&mut main, &mut other);
+                }
                 let basis = frame(site.slope);
                 let width = if toe {
                     band.shortest + (band.longest - band.shortest) * rand(3)
                 } else {
                     // A broad central face with two overlapping flanks.
                     // Thin chips would read as loose stones at a distance.
-                    band.longest * (0.75 + 0.25 * rand(3))
+                    band.longest * (0.84 + 0.16 * rand(3))
                 };
                 let shoulders = if toe { 0u32 } else { 2 };
                 for j in 0..=shoulders {
                     let pick = |i: u32| rand(10 + j * 6 + i);
-                    let scale = if j == 0 { width } else { band.shortest + (width - band.shortest) * pick(0) };
+                    let scale = if j == 0 { width } else { band.shortest + (band.longest - band.shortest) * pick(0) };
                     let p = if j == 0 {
                         anchor
                     } else {
-                        let along = (0.38 + 0.11 * pick(1)) * if j == 1 { -1.0 } else { 1.0 };
-                        anchor + (basis.x_axis * along + basis.y_axis * (0.14 * pick(2) - 0.07)).xz() * width
+                        anchor + shoulder(basis, width, if j == 1 { -1.0 } else { 1.0 }, pick(1), pick(2))
                     };
                     if self.key.distance(p) > scale + 8.0 {
                         continue;
@@ -395,6 +411,20 @@ impl Faces {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn courses_span_the_grade_and_stay_within_the_neighbour_search() {
+        for slope in [Vec2::new(0.0, 2.0), Vec2::new(-1.8, 1.3), Vec2::new(6.0, -3.0)] {
+            let basis = frame(slope);
+            for sign in [-1.0, 1.0] {
+                let d = shoulder(basis, 40.0, sign, 1.0, 1.0);
+                let v = Vec3::new(d.x, d.dot(slope), d.y) * sign;
+                assert!(v.dot(basis.y_axis) > 14.0);
+                assert!(v.dot(basis.x_axis) > 17.0);
+                assert!(v.length() < 0.65 * 40.0);
+            }
+        }
+    }
 
     #[test]
     fn wall_courses_share_a_pair_across_a_cell_border() {
