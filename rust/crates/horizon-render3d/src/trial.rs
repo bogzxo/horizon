@@ -1613,6 +1613,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     let day = crate::Settings3D::STREAMED_DAY;
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
+        "day_clouds" | "open_water" => 1.0,
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
@@ -1987,10 +1988,12 @@ mod tests {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
             for switch in [&WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER] {
                 let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
-                assert_eq!(usual[index], 0.0);
-                let mut changed = with_defaults(&format!("{}=1", switch.name), false, streaming, streaming).unwrap();
-                assert_eq!(changed[index], 1.0);
-                changed[index] = 0.0;
+                let expected = if streaming && switch.name != WOOD_LIGHT.name { 1.0 } else { 0.0 };
+                assert_eq!(usual[index], expected);
+                let other = 1.0 - expected;
+                let mut changed = with_defaults(&format!("{}={other}", switch.name), false, streaming, streaming).unwrap();
+                assert_eq!(changed[index], other);
+                changed[index] = expected;
                 assert_eq!(changed, usual);
             }
         }
