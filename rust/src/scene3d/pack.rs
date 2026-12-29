@@ -10,6 +10,7 @@ use std::time::Duration;
 use super::cuts::{Role, role};
 use super::extract::{Extractor3D, component};
 use super::shine::FinishedLight;
+use super::streaming::landscape::{is_biome, merged_stands};
 use crate::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
 use crate::assets3d::light::LightCache;
 use crate::assets3d::packed::{PACKED_INDEX, PackedIndex, PackedLight};
@@ -18,7 +19,7 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Beds, Breakable3D, EnvironmentPreset3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, TerrainLook, beds_in, block_tree, look_files,
+    Breakable3D, EnvironmentPreset3D, Fence3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
@@ -46,15 +47,16 @@ pub struct CookedGame {
 /// What the scenes and prefabs of a project ask for.
 #[derive(Default)]
 pub(super) struct Wanted {
-    pub(super) models: BTreeSet<(AssetPath, Option<PlantSway>)>,
+    /// With the wind, and whether it is for a landscape, whose plants know [how much of the sky they see](CookOptions::plant_sky).
+    pub(super) models: BTreeSet<(AssetPath, Option<PlantSway>, bool)>,
     pub(super) blocks: Vec<MeshSource>,
     pub(super) textures: Vec<(TextureSource, TextureKind)>,
     /// Masks of ground, which the game also reads as they are, to know what somebody stands on.
     masks: BTreeSet<AssetPath>,
     /// Ground that somebody has sculpted.
     terrains: Vec<TerrainLook>,
-    /// The beds that the rivers of each scene dig into it, by its folder.
-    beds: BTreeMap<AssetPath, Vec<Beds>>,
+    /// The rivers and roads of each scene that dig into it, by its folder.
+    sites: BTreeMap<AssetPath, Vec<Site>>,
     /// Tables of colours and masks for the lens.
     looks: BTreeSet<(LookKind, AssetPath)>,
     /// What the light of the scenes' light probes is kept under.
@@ -75,14 +77,22 @@ impl Wanted {
         }
     }
 
-    pub(super) fn read(&mut self, world: &World) {
-        beds_in(world).into_iter().for_each(|(path, beds)| self.beds.entry(path).or_default().push(beds));
+    /// `path` is that of the document.
+    pub(super) fn read(&mut self, path: &str, world: &World) {
+        let sky = is_prefab(path) && is_biome(world);
+        if sky {
+            self.models.extend(merged_stands(path, world).into_iter().map(|mesh| (mesh.asset.clone(), mesh.plant(), sky)));
+        }
+        sites_in(world).into_iter().for_each(|(path, site)| self.sites.entry(path).or_default().push(site));
         for (id, entity) in world.iter() {
             for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
-                self.models.insert((mesh.asset.clone(), mesh.plant()));
+                self.models.insert((mesh.asset.clone(), mesh.plant(), sky));
+            }
+            for fence in entity.components::<Fence3D>().filter(|fence| !fence.model.is_empty()) {
+                self.models.insert((fence.model.clone(), None, false));
             }
             for kind in entity.components::<PlantKind3D>().filter(|kind| !kind.asset.is_empty()) {
-                self.models.insert((kind.asset.clone(), kind.mesh().plant()));
+                self.models.insert((kind.asset.clone(), kind.mesh().plant(), sky));
             }
             if let Some((component, block)) = component::<PrototypeBlock3D>(world, entity) {
                 let source = match role(world, entity, component, block) {
@@ -118,11 +128,12 @@ impl Wanted {
                 self.terrains.extend(ground.look().filter(|look| !self.terrains.contains(look)));
             }
             for layer in entity.components::<TerrainLayer3D>() {
-                self.want(&layer.base_color_map, TextureKind::Color);
-                self.want(&layer.normal_map, TextureKind::Normal);
-                if let Some(source) = layer.surface_map() {
-                    self.want_source(source, TextureKind::Data);
-                }
+                let maps = [
+                    (layer.map(&layer.base_color_map), TextureKind::Color),
+                    (layer.map(&layer.normal_map), TextureKind::Normal),
+                    (layer.surface_map(), TextureKind::Data),
+                ];
+                maps.into_iter().filter_map(|(source, kind)| Some((source?, kind))).for_each(|(source, kind)| self.want_source(source, kind));
             }
         }
     }
@@ -208,13 +219,15 @@ pub fn cook_game(
             Err(why) => game.problems.push(format!("{}: {why}", path.as_str())),
         }
     }
-    let ground = pack_terrains(&root, wanted.terrains, &wanted.beds, &mut game, &mut index);
-    let models = wanted.models.into_iter().map(|(path, plant)| (MeshSource::File(path), plant));
-    let meshes: Vec<(MeshSource, Option<PlantSway>, CookTicket)> = models
-        .chain(wanted.blocks.into_iter().chain(ground).map(|block| (block, None)))
-        .map(|(source, plant)| {
-            let ticket = service.request(source.clone(), CookOptions { plant, ..CookOptions::default() });
-            (source, plant, ticket)
+    let ground = pack_terrains(&root, wanted.terrains, &wanted.sites, &mut game, &mut index);
+    let models = wanted.models.into_iter().map(|(path, plant, plant_sky)| {
+        (MeshSource::File(path), CookOptions { plant, plant_sky, ..CookOptions::default() })
+    });
+    let meshes: Vec<(MeshSource, CookOptions, CookTicket)> = models
+        .chain(wanted.blocks.into_iter().chain(ground).map(|block| (block, CookOptions::default())))
+        .map(|(source, options)| {
+            let ticket = service.request(source.clone(), options.clone());
+            (source, options, ticket)
         })
         .collect();
     let named: Vec<_> = wanted
@@ -228,7 +241,7 @@ pub fn cook_game(
     // The pictures get their last form at the end, which counts as one more for each step here.
     let all = meshes.len() + named.len();
     let mut done = 0;
-    for (source, plant, ticket) in meshes {
+    for (source, options, ticket) in meshes {
         let mut ticket = ticket;
         let mut answer = wait(|| service.state(ticket), &mut || progress(done, all))?;
         if let Ok(cooked) = &answer
@@ -236,7 +249,7 @@ pub fn cook_game(
         {
             // It is cooked again by now, or can't be. The new one may be in another cache.
             service.release(ticket);
-            ticket = service.request(source.clone(), CookOptions { plant, ..CookOptions::default() });
+            ticket = service.request(source.clone(), options.clone());
             answer = wait(|| service.state(ticket), &mut || progress(done, all))?;
         }
         match answer {
@@ -244,14 +257,17 @@ pub fn cook_game(
                 let name = cooked.file.file_name().unwrap_or_default().to_string_lossy();
                 game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), cooked.file.clone());
                 cooked.textures.iter().for_each(&mut keep);
-                index.add_mesh(&source, plant, &cooked);
+                index.add_mesh(&source, &options, &cooked);
                 if let MeshSource::File(path) = &source {
                     if path.split().1.is_none()
                         && let Ok(outline) = service.outline(path)
                     {
                         index.add_outline(path, &outline);
                     }
-                    game.replaced.insert(path.file().to_owned());
+                    // The game still reads a prefab.
+                    if !path.is_in_prefab() {
+                        game.replaced.insert(path.file().to_owned());
+                    }
                 }
             }
             Err(why) => game.problems.push(why),
@@ -300,11 +316,11 @@ pub fn cook_game(
 }
 
 /// Takes along the heights of terrains, and gives all their pieces to be cooked: as they were sculpted, which is what a script sees
-/// that takes a river away, and with the beds of the rivers of each scene. A browser asks for them by their heights and can't cook any.
+/// that takes a river away, and with the rivers and roads of each scene. A browser asks for them by their heights and can't cook any.
 fn pack_terrains(
     root: &Path,
     terrains: Vec<TerrainLook>,
-    beds: &BTreeMap<AssetPath, Vec<Beds>>,
+    sites: &BTreeMap<AssetPath, Vec<Site>>,
     game: &mut CookedGame,
     index: &mut PackedIndex,
 ) -> Vec<MeshSource> {
@@ -329,7 +345,8 @@ fn pack_terrains(
         tiles.sort_unstable_by_key(|tile| tile.to_array());
         index.add_terrain(&look.path, tiles);
         pieces.extend(look.pieces().map(|piece| MeshSource::Terrain(heights.part(Area::of_piece(piece)))));
-        for beds in beds.get(&look.path).into_iter().flatten() {
+        for site in sites.get(&look.path).into_iter().flatten() {
+            let beds = site.beds(&heights);
             let mut dug = heights.clone();
             beds.dig(&mut dug);
             for piece in look.changed(Some(beds.area())) {
@@ -430,7 +447,7 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
     }
     each_document(root, documents, |path, world| match world {
         Ok(world) => {
-            wanted.read(&world);
+            wanted.read(path, &world);
             if !is_prefab(path) {
                 wanted.light.extend(light_names(&Extractor3D::default().extract(&world, 1.0, &[]), &light));
             }

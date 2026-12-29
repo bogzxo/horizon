@@ -476,6 +476,7 @@ impl Render3D {
         let stats = &mut self.stats;
         stats.forest_cut = 0;
         [stats.light_probes, stats.light_probes_left, stats.light_probe_faces, stats.light_probe_steps] = passes.gi.counts();
+        self.stats.light_probe_share = passes.gi.progress();
         self.stats.light_probes_left += passes.probe.left();
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());
@@ -978,7 +979,7 @@ impl Pressure {
     /// fill the lists at every error. Cancel the brick multiplier from `errors_of` at the triangle
     /// transition so a larger view error never tightens this cut.
     fn near_scale(&self, focal: f32, overlap: f32, cubes: f32, responsive: bool) -> f32 {
-        let limit = 2.0 / (horizon_nanite::brick::CELL_GROWTH * overlap);
+        let limit = 2.0 / (horizon_nanite::gpu::CELL_GROWTH * overlap);
         let pixels = if responsive { self.brick_limit(limit) * cubes.max(1.0) } else { limit };
         focal / pixels
     }
@@ -1170,7 +1171,7 @@ impl Uploads {
         if grew {
             scene.changed();
         }
-        let seen = world.shares.on(&world.environment);
+        let seen = crate::fog::seen_environment(world);
         if scene.environment_now.replace(seen) != Some(seen) {
             gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&seen));
         }
@@ -2398,6 +2399,10 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn the_shaders_of_the_renderer_are_valid_and_match_their_layouts() {
         use wgpu::naga::{front::wgsl, valid};
+        let counts = hardware_counts::source();
+        let module = wgsl::parse_str(&counts).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&counts)));
+        let checked = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all()).validate(&module);
+        checked.unwrap_or_else(|e| panic!("{}", e.emit_to_string(&counts)));
         for pass in OWN_PASSES {
             let source = pass.source();
             let module = wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));

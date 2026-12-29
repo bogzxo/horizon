@@ -246,12 +246,25 @@ impl Tile {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::scene3d::streaming) fn add_cliffs(
         &mut self,
         scans: &[Cliff],
         world: &World,
         cover: usize,
         plants: &mut Vec<Placement>,
+        trunks: impl FnOnce(Vec2, Vec2) -> Vec<Vec2>,
+    ) {
+        self.add_cliffs_indexed(scans, world, cover, plants, &mut Vec::new(), trunks);
+    }
+
+    pub(in crate::scene3d::streaming) fn add_cliffs_indexed(
+        &mut self,
+        scans: &[Cliff],
+        world: &World,
+        cover: usize,
+        plants: &mut Vec<Placement>,
+        ids: &mut Vec<super::super::edits::PlantId>,
         trunks: impl FnOnce(Vec2, Vec2) -> Vec<Vec2>,
     ) {
         if scans.is_empty() {
@@ -288,6 +301,12 @@ impl Tile {
             return;
         }
         let mut i = 0;
+        ids.retain(|_| {
+            let p = plants[i].transform.translation.xz();
+            i += 1;
+            !faces.iter().any(|f| f.foot.covers(p, 0.35))
+        });
+        i = 0;
         plants.retain(|item| {
             i += 1;
             i > cover || !faces.iter().any(|f| f.foot.covers(item.transform.translation.xz(), 0.35))

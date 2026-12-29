@@ -185,7 +185,7 @@ impl Kitchen {
             MeshSource::Pieces(pieces) => pieces.title(),
             MeshSource::Terrain(_) => "terrain section".into(),
         };
-        let Some(packed) = self.packed.mesh(source, options.plant).cloned() else {
+        let Some(packed) = self.packed.mesh(source, options).cloned() else {
             return Box::pin(async { Err(CookFailure::NotPacked { what }) });
         };
         tell_of_wind(source, &packed, options.plant);

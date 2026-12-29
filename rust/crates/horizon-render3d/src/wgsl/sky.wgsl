@@ -149,7 +149,10 @@ fn cloud_light(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>, seen:
         let detail = smoothstep(0.0, 0.12, direction.y) * smoothstep(0.0, 0.20, to_sun.y) * fair;
         let middle = cloud_edge(cover) + 0.5 * CLOUD_SOFT;
         let exposed = smoothstep(-0.055, 0.085, field - towards_sun);
-        let half_width = select(0.26, 0.26 - 0.14 * exposed, TRIAL_DAY_CLOUDS != 0u) * TRIAL_CLOUD_EDGE * CLOUD_SOFT;
+        // A sun-facing rim has extra radiance. Give its opacity 0.10
+        // field units to change at full exposure instead of sharpening
+        // both edges at once. Retain the narrower edge on shaded sides.
+        let half_width = select(0.26, mix(0.26, 0.3125, exposed), TRIAL_DAY_CLOUDS != 0u) * TRIAL_CLOUD_EDGE * CLOUD_SOFT;
         opacity = mix(opacity, smoothstep(middle - half_width, middle + half_width, field), detail);
 
         // At an exposed edge the density falls off towards the sun.

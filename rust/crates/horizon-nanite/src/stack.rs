@@ -198,15 +198,22 @@ mod tests {
     /// The crate denies it, and here is all that allows it.
     #[test]
     fn nothing_else_in_the_crate_is_unsafe() {
-        let mut allowed = vec![];
-        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
-            let file = file.unwrap().path();
-            let text = std::fs::read_to_string(&file).unwrap();
-            if text.lines().any(|line| line.trim_start().starts_with("#") && line.contains("allow(unsafe_code)")) {
-                allowed.push(file.file_name().unwrap().to_owned());
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut allowed, mut folders) = (vec![], vec![source.clone()]);
+        while let Some(folder) = folders.pop() {
+            for file in std::fs::read_dir(folder).unwrap() {
+                let file = file.unwrap().path();
+                if file.is_dir() {
+                    folders.push(file);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file).unwrap();
+                if text.lines().any(|line| line.trim_start().starts_with("#") && line.contains("allow(unsafe_code)")) {
+                    allowed.push(file.strip_prefix(&source).unwrap().to_owned());
+                }
             }
         }
-        assert_eq!(allowed, ["stack.rs"]);
+        assert_eq!(allowed, [std::path::Path::new("stack.rs")]);
     }
 
     #[test]

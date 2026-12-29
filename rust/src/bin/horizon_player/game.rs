@@ -480,7 +480,7 @@ impl Scene2DApp for Player {
         #[cfg(not(all(feature = "nanite", not(target_arch = "wasm32"))))]
         let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
-        if ctx.world.resources.contains::<horizon::scene3d::streaming::Streaming3D>() {
+        if self.scene.is_3d() && self.starts_landscape(ctx.world, registry) {
             horizon::components3d::Environment3D::streamed_scene_daylight(ctx.world, &self.scene);
         }
         #[cfg(feature = "gameplay")]
@@ -843,6 +843,20 @@ impl Next {
 
 #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
 impl Player {
+    /// Whether the world is a landscape in cells, whose daylight has defaults of its own.
+    fn starts_landscape(&self, world: &mut horizon::scene::World, registry: &Registry) -> bool {
+        use horizon::scene3d::streaming::{Streaming3D, landscape};
+        if world.resources.contains::<Streaming3D>() {
+            return true;
+        }
+        let starts = landscape::start(world, registry, &self.assets).unwrap_or_else(|error| {
+            complain(&error);
+            false
+        });
+        horizon::render3d::trial::landscape(starts);
+        starts
+    }
+
     fn update_cells(&self, ctx: &mut Scene2DContext<'_>) {
         #[cfg(feature = "scripting")]
         let host = self.gameplay.as_ref().map(|host| host.borrow());

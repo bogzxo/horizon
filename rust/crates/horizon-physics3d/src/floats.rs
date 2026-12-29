@@ -28,6 +28,8 @@ const RINGS: f32 = 0.125;
 const LEAST: f32 = 0.5;
 /// The shortest wave goes 20 times into the length after which waves repeat. Half of one is no longer nearly flat.
 const PIECES: f64 = 40.0;
+/// The same for the waves that bodies make on calm water, two of whose cells a piece is wide.
+const MADE_WAVES: f32 = 20.0;
 
 /// One collider of a body, for the water.
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +89,8 @@ struct Found {
 
 impl Sea<'_> {
     fn highest(&self, basin: &Basin) -> f32 {
-        self.waters.and_then(|waters| waters.table(basin)).map_or(0.0, |table| table.highest)
+        let Some(waters) = self.waters else { return 0.0 };
+        waters.table(basin).map_or(0.0, |table| table.highest) + waters.ripples().most_felt(basin.entity)
     }
 
     /// Whether the surface goes on by itself, so that nothing in it comes to rest for good.
@@ -110,7 +113,10 @@ impl Sea<'_> {
         let (number, basin) = self.around(at, (middle.y + low.y) as f32)?;
         let waters = self.waters?;
         let (level, flow) = waters.stream(basin, at);
-        let Some(table) = waters.table(basin) else {
+        // A thing lies on the mean of what is below it, and what it makes itself goes up beside it as much as down below it.
+        let table = waters.table(basin).map(|table| table.metres);
+        let piece = table.or_else(|| (waters.ripples().most_felt(basin.entity) > 0.0 && basin.river.is_none()).then_some(MADE_WAVES));
+        let Some(metres) = piece else {
             // A river falls so little along a thing that it is flat there. Its water takes the thing down with it.
             let mut surface = Surface::flat(f64::from(level) - middle.y);
             surface.flow = flow.as_dvec3();
@@ -120,7 +126,7 @@ impl Sea<'_> {
             let place = DVec3::new(middle.x + place.x, middle.y, middle.z + place.y).as_vec3();
             f64::from(waters.height(basin, place)) - middle.y
         };
-        let piece = f64::from(table.metres) / PIECES;
+        let piece = f64::from(metres) / PIECES;
         let mut surface = Surface::waves(DVec2::new(low.x, low.z), DVec2::new(high.x, high.z), piece, height);
         surface.flow = flow.as_dvec3();
         Some((number, surface))

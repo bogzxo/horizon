@@ -65,6 +65,11 @@ pub type Kinds3D = fn(&World, EntityId, Option<Vec3>) -> horizon_nature::Surface
 /// Layers are bits, as in 2D. Names belong to the project and are resolved when a document is read.
 pub const ALL_LAYERS: u32 = u32::MAX;
 
+/// Static surface queries beyond the small set of shapes kept for contacts.
+pub trait LandscapeRay: Send + Sync {
+    fn cast(&self, from: Vec3, unit: Vec3, limit: f32) -> Option<(f32, Vec3)>;
+}
+
 /// What a query may hit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Filter {
@@ -208,6 +213,19 @@ impl Physics3D {
         let state = self.state.as_mut().expect(AWAY);
         state.sync(world, &self.shapes, self.kinds);
         state.settle();
+    }
+
+    pub fn landscape(&mut self, source: Option<(EntityId, std::sync::Arc<dyn LandscapeRay>)>) {
+        self.state_mut().landscape = source;
+    }
+
+    /// Sleepers need no new contacts until they wake or their pose changes.
+    pub fn awake(&self, id: EntityId, position: Vec3) -> bool {
+        let state = self.state();
+        state
+            .records
+            .get(&id)
+            .is_none_or(|r| r.place.position != position || r.body.is_none_or(|h| !state.sim.bodies[h].is_sleeping()))
     }
 
     /// Kinematic platforms, then bodies, then characters, then spring arms.

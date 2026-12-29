@@ -43,6 +43,9 @@ pub enum TextureSource {
     /// `normal` is the normal map of the same material. From afar its bumps are smaller than a pixel, and what they did to the
     /// light has to come from the roughness. [`Lost`] says where that is kept. An empty path stands for none.
     Heights { orm: AssetPath, height: AssetPath, normal: AssetPath },
+    /// One of the others whose pictures hold 2 x 2 images each. It is cooked as they are, and a picture that can't be cut
+    /// in the middle is refused.
+    Variants(Box<TextureSource>),
 }
 
 /// Where a cooked picture keeps how far the normals of a texel point apart. It is one less the root of what their mean lacks
@@ -58,9 +61,17 @@ pub(crate) enum Lost {
 }
 
 impl TextureSource {
+    /// The source itself, whether its pictures hold several images or not.
+    pub(super) fn whole(&self) -> &Self {
+        match self {
+            Self::Variants(source) => source.whole(),
+            _ => self,
+        }
+    }
+
     /// `None` without a normal map.
     pub(crate) fn lost(&self) -> Option<Lost> {
-        let Self::Heights { orm, height, normal } = self else { return None };
+        let Self::Heights { orm, height, normal } = self.whole() else { return None };
         match (normal.is_empty(), height.is_empty(), orm.is_empty()) {
             (true, ..) => None,
             (false, true, _) => Some(Lost::Alpha),
@@ -87,6 +98,7 @@ impl TextureSource {
             Self::File(path) => vec![path],
             Self::Orm { occlusion, roughness, metallic } => vec![occlusion, roughness, metallic],
             Self::Heights { orm, height, normal } => vec![orm, height, normal],
+            Self::Variants(source) => source.files(),
         }
     }
 
@@ -102,6 +114,7 @@ impl TextureSource {
                 let what = if height.is_empty() { "surface" } else { "with heights" };
                 format!("{} ({what})", named.map_or("white", AssetPath::as_str))
             }
+            Self::Variants(source) => source.title(),
         }
     }
 }

@@ -32,7 +32,8 @@ pub struct Weather {
     pub clouds: f32,
     /// Degrees Celsius. Warm air dries faster, and snow melts above 0.
     pub temperature: f32,
-    /// Mist over the land, from 0 for none to 1, where nothing is seen beyond 40 metres. It comes on top of the fog of the scene.
+    /// Mist over the land, from 0 for none to 1, where nothing is seen beyond 40 metres. It comes on top of the haze of the scene,
+    /// `fog.density`, and scripts can change it.
     pub fog: f32,
     /// How much lightning comes by itself, from 0 for none to 1, where it strikes about every 5 seconds somewhere around the camera.
     /// A script can call one down.

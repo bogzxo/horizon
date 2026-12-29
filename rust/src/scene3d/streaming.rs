@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex, mpsc};
 pub mod authored;
 mod canopy;
 mod drainage;
+pub mod edits;
 pub mod ground;
+pub mod landscape;
+pub mod obstacles;
 mod plants;
 pub(crate) mod visibility;
 mod water;
@@ -19,6 +22,22 @@ pub use world::{Site, World};
 #[cfg(test)]
 mod tests;
 pub use plants::{Biome, CrownProfile, Habitat, Member, PlantGroup, Shrub};
+
+/// Lets what the cells of a world need come in from `meshes`. Called in every frame and before every tick.
+pub(crate) fn provide(world: &mut crate::scene::World, meshes: &crate::scene3d::Meshes3D) {
+    authored::provide(world, meshes);
+    landscape::provide(world, meshes);
+}
+
+/// How much is still to come before a game can start.
+pub(crate) fn remaining(world: &crate::scene::World) -> usize {
+    authored::remaining(world) + landscape::remaining(world)
+}
+
+/// Whether bodies have to wait, as the ground isn't there yet.
+pub(crate) fn waiting_for_ground(world: &crate::scene::World) -> bool {
+    authored::waiting_for_ground(world) || landscape::waits(world)
+}
 
 pub(super) const CELL: f32 = 128.0;
 const _: () = assert!(CELL == crate::render3d::water::RIVER_CELL);
@@ -88,6 +107,16 @@ pub struct Cell {
 }
 
 pub trait CellSource: Send + Sync {
+    fn distant_trunk(&self, _active: &ground::ActiveGround, _from: Vec3, _dir: Vec3, _limit: f32) -> Option<(f32, Vec3)> {
+        None
+    }
+    fn edits(&self) -> Option<&edits::Edits> {
+        None
+    }
+    /// Editor inspection. Evaluates only cells that have plant changes.
+    fn gone(&self) -> Vec<edits::Gone> {
+        Vec::new()
+    }
     fn roots(&self) -> Vec<Node>;
     /// Authored objects already have a fixed owner on the quadtree. Their
     /// bounds, including parts beyond the owner, decide when to expand.
@@ -144,8 +173,18 @@ impl Node {
     fn size(self) -> f32 {
         CELL * (1 << self.level) as f32
     }
-    pub(super) fn distance(self, eye: Vec2) -> f32 {
+    pub(crate) fn distance(self, eye: Vec2) -> f32 {
         eye.distance(eye.clamp(self.min(), self.min() + Vec2::splat(self.size())))
+    }
+}
+
+impl crate::physics3d::LandscapeRay for Streaming3D {
+    fn cast(&self, from: Vec3, dir: Vec3, limit: f32) -> Option<(f32, Vec3)> {
+        if !from.is_finite() || !dir.is_finite() || limit.is_nan() || limit < 0.0 {
+            return None;
+        }
+        let near = self.active.solids(from, dir, limit);
+        self.source.distant_trunk(&self.active, from, dir, near.map_or(limit, |h| h.0)).or(near)
     }
 }
 
@@ -244,10 +283,38 @@ fn select_source(source: &dyn CellSource, root: Node, view: View, active: &Cut, 
     }
 }
 
+#[cfg(test)]
 fn plan(source: &dyn CellSource, roots: &[Node], view: View, active: &Cut) -> Vec<Plan> {
+    plan_at(source, roots, view, active, &[])
+}
+
+fn plan_at(source: &dyn CellSource, roots: &[Node], view: View, active: &Cut, contacts: &[Node]) -> Vec<Plan> {
     let mut next = Cut::new();
     for &root in roots {
         select_source(source, root, view, active, &mut next);
+    }
+    // Only the finest canopy knows individual stands. Descend just the
+    // paths to edited stands and the neighbours sharing their crowns.
+    if let Some(edits) = source.edits() {
+        for [x, z] in edits.crowns() {
+            for level in (1..=6).rev() {
+                let node = covering(x, z, level);
+                if next.remove(&node).is_some() {
+                    next.extend(node.children().map(|n| (n, Detail::Canopy)));
+                }
+            }
+        }
+    }
+    for &node in contacts {
+        for level in (1..=6).rev() {
+            let parent = covering(node.x, node.z, level);
+            if next.remove(&parent).is_some() {
+                next.extend(parent.children().map(|n| (n, Detail::Canopy)));
+            }
+        }
+        if let Some(detail) = next.get_mut(&node) {
+            *detail = Detail::Trees;
+        }
     }
     let mut plans = vec![];
     if active.is_empty() {
@@ -268,13 +335,33 @@ fn plan(source: &dyn CellSource, roots: &[Node], view: View, active: &Cut) -> Ve
 
 /// The worker sees only the latest request. A bounded result queue caps memory when rendering stalls.
 pub(super) struct Loader<T> {
+    active_ground: ground::ActiveGround,
+    requested_focus: std::sync::atomic::AtomicU64,
+    edits: Option<edits::Edits>,
+    requested: std::sync::atomic::AtomicU64,
     request: Arc<Mutex<Option<View>>>,
     wake: mpsc::SyncSender<()>,
     pub ready: Mutex<mpsc::Receiver<Vec<Change<T>>>>,
 }
 
 impl<T: Send + 'static> Loader<T> {
+    pub fn edited(&self) -> bool {
+        self.active_ground.focus_version() != self.requested_focus.load(std::sync::atomic::Ordering::Relaxed)
+            || self
+                .edits
+                .as_ref()
+                .is_some_and(|edits| edits.revision() != self.requested.load(std::sync::atomic::Ordering::Relaxed))
+    }
     pub fn start(source: Arc<dyn CellSource>, prepare: impl Fn(Cell) -> T + Send + Sync + 'static) -> Self {
+        Self::for_ground(source, Default::default(), prepare)
+    }
+    pub fn for_ground(
+        source: Arc<dyn CellSource>,
+        active_ground: ground::ActiveGround,
+        prepare: impl Fn(Cell) -> T + Send + Sync + 'static,
+    ) -> Self {
+        let ground = active_ground.clone();
+        let edits = source.edits().cloned();
         let (wake, requests) = mpsc::sync_channel(1);
         let request = Arc::new(Mutex::new(None));
         let latest = Arc::clone(&request);
@@ -286,10 +373,29 @@ impl<T: Send + 'static> Loader<T> {
                 let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).thread_name(|i| format!("world cell {i}")).build().ok();
                 let roots = source.roots();
                 let mut active = Cut::new();
+                let mut revision = 0;
+                let mut pending = std::collections::BTreeSet::new();
                 while requests.recv().is_ok() {
                     let Some(view) = latest.lock().unwrap().take() else { continue };
                     let first = active.is_empty();
-                    let changes = plan(&*source, &roots, view, &active);
+                    let mut changes = plan_at(&*source, &roots, view, &active, &ground.focus_nodes());
+                    if let Some(edits) = source.edits() {
+                        let (current, touched) = edits.changed_since(revision);
+                        revision = current;
+                        for [x, z] in touched {
+                            if let Some(node) = (0..=6).map(|level| covering(x, z, level)).find(|k| active.contains_key(k)) {
+                                pending.insert(node);
+                            }
+                        }
+                        let mut refresh = pending.clone();
+                        for node in changes.iter().flat_map(|p| &p.remove) {
+                            refresh.remove(node);
+                        }
+                        changes.splice(
+                            ..0,
+                            refresh.into_iter().map(|node| Plan { remove: vec![node], add: vec![(node, active[&node])] }),
+                        );
+                    }
                     // Indexed parallel collection preserves request order. No locks or channel sends
                     // occur inside worker jobs, even while a new camera request is pending.
                     for group in changes.chunks(workers * 2) {
@@ -304,6 +410,7 @@ impl<T: Send + 'static> Loader<T> {
                         for change in &batch {
                             for key in &change.remove {
                                 active.remove(key);
+                                pending.remove(key);
                             }
                             for (key, detail, _) in &change.add {
                                 active.insert(*key, *detail);
@@ -319,10 +426,27 @@ impl<T: Send + 'static> Loader<T> {
                 }
             })
             .expect("world streaming thread");
-        Self { request, wake, ready: Mutex::new(ready) }
+        Self {
+            request,
+            wake,
+            ready: Mutex::new(ready),
+            edits,
+            requested: Default::default(),
+            active_ground,
+            requested_focus: Default::default(),
+        }
     }
     pub fn update(&self, view: View) {
+        self.requested_focus.store(self.active_ground.focus_version(), std::sync::atomic::Ordering::Relaxed);
+        if let Some(edits) = &self.edits {
+            self.requested.store(edits.revision(), std::sync::atomic::Ordering::Relaxed);
+        }
         *self.request.lock().unwrap() = Some(view);
         let _ = self.wake.try_send(());
     }
+}
+
+fn covering(x: i32, z: i32, level: u8) -> Node {
+    let span = 1 << level;
+    Node { x: x.div_euclid(span) * span, z: z.div_euclid(span) * span, level }
 }

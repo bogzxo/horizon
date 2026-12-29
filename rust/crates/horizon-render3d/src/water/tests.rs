@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use glam::Mat4;
+use glam::IVec2;
 use horizon_nanite::mesh3d::primitives;
+use horizon_nature::{Hollow, RippleTile, Ripples};
 
 use super::*;
 use crate::cover::Cover;
@@ -330,7 +332,7 @@ fn an_eye_in_the_water_sees_through_it() {
     });
 }
 
-/// A ring goes out from where something falls in, at about the speed of real ones, stays within the pool, and is gone later.
+/// A ring that the tick has made is seen where it is, goes out at about the speed of real ones, and is gone later.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_ring_runs_over_a_pool_and_goes_out() {
@@ -353,10 +355,15 @@ fn a_ring_runs_over_a_pool_and_goes_out() {
             .filter(|(_, depth)| **depth > 0.0)
             .map(|(pixel, depth)| (pixel, place(&stage, pixel, *depth)))
             .collect();
-        let mut go_on = |seconds: f64, splashes: Vec<Splash>| {
+        let (mut ripples, id) = (Ripples::default(), horizon_scene::World::new().spawn("Pool"));
+        let deep = |_, place: Vec2| (place.abs().cmple(Vec2::new(4.0, 3.0)).all()).then_some(2.0);
+        let mut go_on = |seconds: f64, hollows: Vec<Hollow>| {
+            ripples.go_on(seconds, deep);
+            hollows.iter().for_each(|hollow| ripples.press(id, hollow, deep));
             stage.world.epoch += 1;
             stage.world.seconds = seconds;
-            stage.world.splashes = splashes;
+            let patch = |tile: &RippleTile| Patch { at: IVec2::new(tile.key.x, tile.key.z), heights: tile.off_rest().collect() };
+            stage.world.ripples = ripples.tiles().iter().map(patch).collect();
             let shot = stage.shoot(&rig);
             // The furthest that anything differs, and the most by which it does.
             water.iter().fold((0.0f32, 0.0f32), |(far, most), (pixel, p)| {
@@ -365,7 +372,7 @@ fn a_ring_runs_over_a_pool_and_goes_out() {
             })
         };
         assert!(go_on(1.0, vec![]).1 < 0.005, "{}: it moves by itself", rig.name);
-        go_on(1.02, vec![Splash { place: Vec3::ZERO, size: 0.4, depth: 0.15 }]);
+        go_on(1.02, vec![Hollow { place: Vec2::ZERO, size: 0.4, depth: 0.15 }]);
         let mut reach = vec![];
         for frame in 1..=60 {
             let (far, most) = go_on(1.02 + f64::from(frame) / 60.0, vec![]);
@@ -374,17 +381,17 @@ fn a_ring_runs_over_a_pool_and_goes_out() {
                 reach.push(far);
             }
         }
-        // What falls in presses the surface down as far as three times its size. From there a ring goes on by 1.4 m in a second, and a
-        // cell of 0.125 m or two may lean beside it.
-        let end = |seconds: f32| 3.0 * 0.4 + 1.4 * seconds + 2.0 * 0.125;
+        // What falls in presses the surface down as far as three times its size. From there a ring goes on by 1.7 m in a second, and a
+        // cell of 0.25 m or two may lean beside it. After that it meets the walls.
+        let end = |seconds: f32| 3.0 * 0.4 + 1.72 * seconds + 2.0 * 0.25;
         assert!(reach[0] > 0.2 && reach.windows(2).all(|two| two[1] > two[0]), "{}: {reach:?}", rig.name);
         assert!((1..).zip(&reach).all(|(quarter, far)| *far < end(quarter as f32 * 0.25)), "{}: {reach:?} is too far", rig.name);
         let fast = (reach[3] - reach[0]) / 0.75;
-        assert!((1.1..1.5).contains(&fast), "{}: {fast} m a second", rig.name);
-        for frame in 61..=600 {
+        assert!((1.2..1.9).contains(&fast), "{}: {fast} m a second", rig.name);
+        for frame in 61..=1800 {
             go_on(1.02 + f64::from(frame) / 60.0, vec![]);
         }
-        assert!(go_on(12.0, vec![]).1 < 0.005, "{}: it never ends", rig.name);
+        assert!(go_on(32.0, vec![]).1 < 0.005, "{}: it never ends", rig.name);
     });
 }
 
@@ -769,9 +776,12 @@ fn stream(from: f32, cuts: usize, speed: f32, slope: impl Fn(f32) -> f32) -> Wat
             own: 1.0,
             fallen,
             turbulence: 1.0,
+            wet: 1.0,
+            ..Default::default()
         }
     };
-    let river: Vec<Stretch> = (0..cuts).map(cut).collect();
+    let mut river: Vec<Stretch> = (0..cuts).map(cut).collect();
+    horizon_nature::share_out(&mut river);
     let lowest = river[cuts - 1].middle.y;
     let size = Vec3::new(cuts as f32 - 1.0, 1.0 - lowest, 4.0);
     Water { position: Vec3::new(from + size.x * 0.5, 0.0, 0.0), size, river: Some(river.into()), ..Default::default() }
@@ -838,6 +848,46 @@ fn a_river_flows_and_is_white_where_it_is_steep() {
         assert!(moved > 500, "{}: it stands still", rig.name);
         assert!(steep > 1.5 * calm, "{}: no foam where it goes down", rig.name);
     });
+}
+
+/// The ripples count to 1024 and begin anew, after 27 minutes. The bands of the current went on from another place then.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_river_does_not_jump_when_its_clock_begins_anew() {
+    Rig::each(module_path!(), "a_river_does_not_jump_when_its_clock_begins_anew", |rig| {
+        for high in [11.0, 25.0, 60.0] {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, high, 0.5 * high), Vec3::ZERO), 0.1, 3.0);
+            let mut water = stream(-60.0, 120, 2.0, |_| -0.01);
+            water.river = water.river.map(|river| river.iter().map(|cut| Stretch { half: 20.0, ..*cut }).collect());
+            water.size.z = 40.0;
+            stage.world.waters.push(water);
+            stage.settle(&rig);
+            let mut at = |seconds: f64| {
+                stage.world.seconds = seconds;
+                stage.frame = 63;
+                stage.shoot(&rig).hdr
+            };
+            let mut step = |seconds: f64| {
+                let [before, after] = [at(seconds - 0.01), at(seconds + 0.01)];
+                before.iter().zip(&after).map(|(a, b)| (*a - *b).abs().max_element()).sum::<f32>() / before.len() as f32
+            };
+            // Just before and after, nearly the same ripples go on by themselves.
+            let [before, anew, after] = [1638.3, 1638.4, 1638.5].map(&mut step);
+            let usual = before.max(after);
+            println!("{}: from {high} m steps of {before:.5}, {anew:.5} and {after:.5} around the new beginning", rig.name);
+            assert!(usual > 0.0, "{}: it stands still", rig.name);
+            assert!(anew < 1.5 * usual, "{}: the river jumps, {anew} and not {usual}", rig.name);
+        }
+    });
+}
+
+/// The two sizes of streaks on lakes go round on rings of cells, which are as long in the shader as here.
+#[test]
+fn streaks_on_lakes_go_round_in_whole_cells() {
+    let shader = include_str!("land.wgsl");
+    let [one, two] = super::STREAKS_LONG;
+    assert!(shader.contains(&format!("const STREAKS_LONG = vec2<f32>({one:.1}, {two:.1});")));
+    assert!(shader.contains(&format!("const STREAKS_AROUND = {:.1};", super::STREAKS_AROUND)));
 }
 
 /// The wilder a river is the more of it is white. The sum of the usual one is printed, so that shaders in `HORIZON_TRIAL_SHADERS` can be

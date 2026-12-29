@@ -1,6 +1,6 @@
 //! Heights in metres on a grid, kept in tiles that are shared until one of them changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use glam::{IVec2, Vec2, Vec3};
@@ -117,6 +117,8 @@ pub struct Hit {
 pub struct Heights {
     cell: f32,
     tiles: BTreeMap<(i32, i32), Arc<Tile>>,
+    /// The cells without any ground, by their first corners. No file has them.
+    holes: Arc<BTreeSet<(i32, i32)>>,
 }
 
 /// The heights of a tile, row after row.
@@ -165,7 +167,7 @@ impl PartialEq for Heights {
                 None => is_flat(tile),
             })
         };
-        self.cell == other.cell && same(self, other) && same(other, self)
+        self.cell == other.cell && self.holes == other.holes && same(self, other) && same(other, self)
     }
 }
 
@@ -186,11 +188,27 @@ pub fn diagonal(low: f32, high: f32, along_x: f32, along_z: f32) -> bool {
 impl Heights {
     /// Flat ground with cells of so many metres.
     pub fn new(cell: f32) -> Self {
-        Self { cell: if cell.is_finite() { cell.max(0.01) } else { 0.5 }, tiles: BTreeMap::new() }
+        Self { cell: if cell.is_finite() { cell.max(0.01) } else { 0.5 }, tiles: BTreeMap::new(), holes: Arc::default() }
     }
 
     pub fn cell(&self) -> f32 {
         self.cell
+    }
+
+    /// Takes the ground away from these cells, each given by its corner with the least x and z, and gives it back to all others. It still
+    /// has heights there, but no ray meets it and no [`Part`](crate::Part) has it.
+    pub fn set_holes(&mut self, cells: BTreeSet<(i32, i32)>) {
+        self.holes = Arc::new(cells);
+    }
+
+    /// Whether a cell has no ground.
+    pub fn is_hole(&self, cell: IVec2) -> bool {
+        self.holes.contains(&(cell.x, cell.y))
+    }
+
+    /// The same for a place in metres.
+    pub fn is_hole_at(&self, place: Vec2) -> bool {
+        !self.holes.is_empty() && self.is_hole((place / self.cell).floor().as_ivec2())
     }
 
     /// The corner that is nearest to a place in metres.
@@ -359,7 +377,9 @@ impl Heights {
             let own = Area::new(tile * TILE, (tile + 1) * TILE).overlap(&cells);
             let (bottom, top) = self.range(Area { max: own.max + 1, ..own });
             let (enter, leave) = ray.between(bottom, top, (at, next))?;
-            ray.walk(1, own, (enter, leave), |cell, at, next| self.ray_in_cell(&ray, cell, at, next))
+            ray.walk(1, own, (enter, leave), |cell, at, next| {
+                if self.is_hole(cell) { None } else { self.ray_in_cell(&ray, cell, at, next) }
+            })
         })
         .filter(|hit| hit.distance <= most)
     }

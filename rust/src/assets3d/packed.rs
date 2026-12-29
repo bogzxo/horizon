@@ -59,6 +59,9 @@ struct GroundLike {
     cell: f32,
     /// The mean of all heights, and three more in which each counts by how far it lies along x, along z, and along both.
     means: [f32; 4],
+    /// Another number for other cells without ground, 0 for none.
+    #[serde(default)]
+    holes: u32,
 }
 
 impl GroundLike {
@@ -66,7 +69,7 @@ impl GroundLike {
     const APART: f32 = 1.0e-4;
 
     fn of(part: &Part) -> Self {
-        let (Area { min, max }, heights) = (part.area(), part.numbers());
+        let (Area { min, max }, heights) = (part.area(), part.heights());
         // They have one corner more on each side.
         let wide = (part.area().size().x + 2) as usize;
         let far = |at: usize, all: usize| at as f64 / all.saturating_sub(1).max(1) as f64;
@@ -78,11 +81,14 @@ impl GroundLike {
                 means.iter_mut().zip(shares).for_each(|(mean, share)| *mean += f64::from(*height) * share / heights.len() as f64);
             }
         }
-        Self { min: min.to_array(), max: max.to_array(), cell: part.cell(), means: means.map(|mean| mean as f32) }
+        // FNV-1a.
+        let mix = |sum: u32, number: usize| (sum ^ number as u32).wrapping_mul(0x0100_0193);
+        let holes = part.holes().fold(None, |sum, (row, column)| Some(mix(mix(sum.unwrap_or(0x811c_9dc5), row), column))).unwrap_or(0);
+        Self { holes, min: min.to_array(), max: max.to_array(), cell: part.cell(), means: means.map(|mean| mean as f32) }
     }
 
     fn is_like(&self, other: &Self) -> bool {
-        (self.min, self.max, self.cell) == (other.min, other.max, other.cell)
+        (self.min, self.max, self.cell, self.holes) == (other.min, other.max, other.cell, other.holes)
             && self.means.iter().zip(other.means).all(|(mean, other)| (mean - other).abs() < Self::APART)
     }
 }
@@ -116,6 +122,9 @@ mod bytes {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct PackedMesh {
     pub plant: Option<PlantSway>,
+    /// [`CookOptions::plant_sky`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sky: bool,
     pub mesh: CookId,
     pub materials: Vec<Option<ImportedMaterial>>,
     pub textures: Vec<PackedTexture>,
@@ -170,6 +179,8 @@ fn texture_key(source: &TextureSource, kind: TextureKind) -> String {
         TextureSource::Heights { orm, height, normal } => {
             format!("{kind:?} {}|{} on {}", orm.as_str(), height.as_str(), normal.as_str())
         }
+        // The files are the same, whatever they hold.
+        TextureSource::Variants(source) => texture_key(source, kind),
     }
 }
 
@@ -208,11 +219,12 @@ impl PackedIndex {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
-    pub fn add_mesh(&mut self, source: &MeshSource, plant: Option<PlantSway>, cooked: &CookedMesh) {
+    /// `options` are those of the request.
+    pub fn add_mesh(&mut self, source: &MeshSource, options: &CookOptions, cooked: &CookedMesh) {
         let textures = cooked.textures.iter().map(PackedTexture::from).collect();
         let rig = cooked.rig_file.as_ref().and_then(|file| file.write().ok());
         let events = cooked.events.to_vec();
-        let mesh = PackedMesh { plant, mesh: cooked.id, materials: cooked.materials.to_vec(), textures, rig, events };
+        let mesh = PackedMesh { plant: options.plant, sky: options.plant_sky, mesh: cooked.id, materials: cooked.materials.to_vec(), textures, rig, events };
         match source {
             MeshSource::File(path) => self.meshes.entry(path.clone()).or_default().push(mesh),
             MeshSource::Block(spec) => {
@@ -267,7 +279,7 @@ impl PackedIndex {
 
     /// The mesh for this wind. A script may ask for one that no scene had when the game was packed. Then it is the
     /// same model for another wind, which is better than nothing.
-    pub(super) fn mesh(&self, source: &MeshSource, plant: Option<PlantSway>) -> Option<&PackedMesh> {
+    pub(super) fn mesh(&self, source: &MeshSource, options: &CookOptions) -> Option<&PackedMesh> {
         let all = match source {
             MeshSource::File(path) => self.meshes.get(path)?,
             MeshSource::Block(spec) => {
@@ -290,8 +302,10 @@ impl PackedIndex {
             }
         };
         let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);
-        let same_kind = || all.iter().find(|mesh| kind(mesh.plant) == kind(plant));
-        all.iter().find(|mesh| mesh.plant == plant).or_else(same_kind).or(all.first())
+        let CookOptions { plant, plant_sky, .. } = *options;
+        let fits = |mesh: &&PackedMesh| (mesh.plant == plant, kind(mesh.plant) == kind(plant), mesh.sky == plant_sky);
+        // The first of those that fit best.
+        all.iter().rev().max_by_key(fits)
     }
 
     pub(super) fn texture(&self, source: &TextureSource, kind: TextureKind) -> Option<&PackedTexture> {

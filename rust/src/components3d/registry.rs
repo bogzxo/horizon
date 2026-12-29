@@ -178,6 +178,10 @@ pub fn register(registry: &mut Registry) {
         .register(water())
         .register(path())
         .register(river())
+        .register(road())
+        .register(hole())
+        .register(fence())
+        .register(scatter())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -211,8 +215,12 @@ pub fn register(registry: &mut Registry) {
             |c, v| c.layer = v,
         ))
         .register(audio_source())
+        .register(fog_volume())
         .register(fields!(component::<Streaming3D>("Rendering", "Streaming3D", "Rendering"); float: distance;))
         .register(texts!(component::<Area3D>("Rendering", "Area3D", "Rendering"); Asset: scene = AssetPath::new))
+        .register(landscape())
+        .register(tree_stand())
+        .register(ground_cover())
         .register(fields!(component::<AudioListener3D>("Audio", "AudioListener3D", "Audio"); bool: active;))
         .register(footsteps())
         .register(step_sound());
@@ -221,8 +229,9 @@ pub fn register(registry: &mut Registry) {
 fn nanite_mesh() -> ComponentType<Mesh3D> {
     let mesh = component::<Mesh3D>("Rendering", "Mesh3D", "Rendering");
     let mesh = texts!(mesh; Asset: asset = AssetPath::new);
+    let mesh = choice!(mesh, cast_shadows: CastShadows3D { "on" = On, "off" = Off, "only" = Only });
     let mesh = choice!(mesh, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
-    fields!(mesh; bool: cast_shadows, visible; float: lod_bias, sway; color: tint;)
+    fields!(mesh; bool: visible; float: lod_bias, sway; color: tint;)
 }
 
 fn water() -> ComponentType<Water3D> {
@@ -241,6 +250,45 @@ fn path() -> ComponentType<Path3D> {
 fn river() -> ComponentType<River3D> {
     let river = component::<River3D>("World", "River3D", "World");
     fields!(river; float: depth, speed, turbulence, rise, visibility, foam, bank_width; color: color; bool: carves_terrain;)
+}
+
+fn road() -> ComponentType<Road3D> {
+    let road = component::<Road3D>("World", "Road3D", "World");
+    let road = fields!(road; float: shoulder; bool: shapes_terrain, follows_terrain; angle: slope_limit;);
+    texts!(road; Text: terrain_layer = str::to_owned)
+}
+
+fn hole() -> ComponentType<TerrainHole3D> {
+    let hole = component::<TerrainHole3D>("World", "TerrainHole3D", "World");
+    let hole = choice!(hole, shape: HoleShape3D { "rectangle" = Rectangle, "disc" = Disc });
+    fields!(hole; vec2: size;)
+}
+
+fn fence() -> ComponentType<Fence3D> {
+    let fence = component::<Fence3D>("World", "Fence3D", "World");
+    let fence = choice!(fence, side: FenceSide3D { "center" = Center, "left" = Left, "right" = Right, "both" = Both });
+    let fence = fields!(fence; float: edge_distance, spacing, ground_offset; bool: follow_slope, collision;);
+    texts!(fence; Asset: model = AssetPath::new)
+}
+
+fn scatter() -> ComponentType<Scatter3D> {
+    let text = |text: &String| Value::String(text.clone());
+    let read = |value: &Value| read_text(value).map(str::to_owned);
+    let scatter = component::<Scatter3D>("World", "Scatter3D", "World");
+    let scatter = list(scatter, "models", |c| &mut c.models, |c| &c.models, text, read);
+    let scatter = list(scatter, "weights", |c| &mut c.weights, |c| &c.weights, |weight| number_value(*weight), read_float);
+    let scatter = list(scatter, "area", |c| &mut c.area, |c| &c.area, |disc| vec3_value(*disc), read_vec3);
+    let scatter = list(scatter, "avoid", |c| &mut c.avoid, |c| &c.avoid, text, read);
+    let scatter = choice!(scatter, shape: ScatterShape3D { "area" = Area, "along" = Along, "around" = Around });
+    let scatter = choice!(scatter, side: ScatterSide3D { "both" = Both, "left" = Left, "right" = Right });
+    let scatter = choice!(scatter, collision: ScatterCollision3D { "auto" = Auto, "none" = None, "all" = All });
+    let scatter = fields!(scatter;
+        bool: from_edge;
+        float: min_distance, max_distance, spacing, clumping, scale, scale_spread, follow_slope, ground_offset, max_water_depth;
+        angle: random_rotation, random_tilt, slope_limit;
+    );
+    let scatter = scatter.uint("count", |c| c.count, |c, v| c.count = v).uint("seed", |c| c.seed, |c, v| c.seed = v);
+    texts!(scatter; Text: target = str::to_owned, placed = str::to_owned)
 }
 
 /// A list of values that are read and written one by one.
@@ -360,7 +408,20 @@ fn ground_layer() -> ComponentType<TerrainLayer3D> {
     });
     let layer =
         layer.color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
-    let layer = fields!(layer; float: roughness, normal_strength, tile_size, height, variation; angle: slope_min; bool: scatter;);
+    let layer = fields!(layer; float: roughness, normal_strength, tile_size, height, variation, altitude_min, altitude_max; angle: slope_min; bool: scatter;);
+    let layer = layer.property(
+        "variants",
+        PropertyKind::Int,
+        |c| Value::Number(f64::from(c.variants)),
+        |c, v| matches!(v, Value::Number(n) if *n == f64::from(c.variants)),
+        |c, v| match v {
+            Value::Number(n) if *n == 1.0 || *n == 4.0 => {
+                c.variants = *n as u32;
+                Ok(())
+            }
+            _ => Err("must be 1 or 4".into()),
+        },
+    );
     let layer = made_of(layer, |c| c.surface, |c, v| c.surface = v);
     texts!(layer; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
@@ -380,6 +441,26 @@ fn plant_field() -> ComponentType<PlantField3D> {
         "any" = Any, "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
     });
     texts!(field; Text: painted = str::to_owned)
+}
+
+fn landscape() -> ComponentType<Landscape3D> {
+    let landscape = texts!(component::<Landscape3D>("Rendering", "Landscape3D", "Rendering"); Asset: biome = AssetPath::new, edits = AssetPath::new);
+    fields!(landscape; uint: seed; float: size, tree_density, bush_density;)
+}
+
+fn tree_stand() -> ComponentType<TreeStand3D> {
+    choice!(component::<TreeStand3D>("Rendering", "TreeStand3D", "Rendering"), habitat: StandHabitat3D {
+        "mixed" = Mixed, "bank" = Bank, "edge" = Edge, "snag" = Snag,
+    })
+}
+
+fn ground_cover() -> ComponentType<GroundCover3D> {
+    let cover = choice!(component::<GroundCover3D>("Rendering", "GroundCover3D", "Rendering"), kind: CoverKind3D {
+        "grass" = Grass, "flower" = Flower, "fern" = Fern, "small_fern" = SmallFern, "scrub" = Scrub, "bush" = Bush,
+        "sapling" = Sapling, "roots" = Roots, "debris" = Debris, "branch" = Branch, "deadwood" = Deadwood, "rock" = Rock,
+        "gravel" = Gravel, "reed" = Reed, "cattail" = Cattail, "sedge" = Sedge,
+    });
+    fields!(cover; float: moisture;)
 }
 
 fn plant_kind() -> ComponentType<PlantKind3D> {
@@ -436,7 +517,7 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
     let world = group!(world, sky; color: color; float: intensity; color: sun_color; float: sun_intensity;);
     let world = choice!(world, gi.mode: Gi3D { "auto" = Auto, "off" = Off, "sky" = Sky, "probes" = Probes });
     let world = group!(world, gi; float: intensity; color: ambient_color; float: ambient_intensity;);
-    let world = group!(world, fog; float: density, height, falloff, anisotropy; color: color;);
+    let world = group!(world, fog; float: density, height, falloff, anisotropy, shafts; color: color;);
     let world = choice!(world, exposure.mode: Exposure3D { "auto" = Auto, "manual" = Manual });
     let world = group!(world, exposure; float: ev100, bias, speed_up, speed_down, histogram_clip;);
     let world = group!(world, bloom; float: intensity, threshold;);
@@ -475,8 +556,8 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
         .maybe_float("lod_distance", 0.0, |c| c.lod_distance, |c, v| c.lod_distance = v)
 }
 
-/// The groups `wind` and `weather` of an [`Environment3D`]. Its `fog` is that of the scene, so the mist of the weather, which
-/// scripts can have come and go, has no field in a document.
+/// The groups `wind` and `weather` of an [`Environment3D`]. `weather.fog` is the mist that comes and goes with the weather, on top of
+/// the haze of `fog.density`.
 fn weather() -> ComponentType<Weather> {
     ComponentType::new("Horizon.World.Weather", Weather::default)
         .float("wind.strength", |c| c.wind, |c, v| c.wind = v)
@@ -485,6 +566,7 @@ fn weather() -> ComponentType<Weather> {
         .float("weather.clouds", |c| c.clouds, |c, v| c.clouds = v)
         .float("weather.rain", |c| c.rain, |c, v| c.rain = v)
         .float("weather.snow", |c| c.snow, |c, v| c.snow = v)
+        .float("weather.fog", |c| c.fog, |c, v| c.fog = v)
         .float("weather.thunder", |c| c.thunder, |c, v| c.thunder = v)
         .float("weather.temperature", |c| c.temperature, |c, v| c.temperature = v)
         .float("weather.dry_time", |c| c.dry_time, |c, v| c.dry_time = v)
@@ -495,6 +577,12 @@ fn probe() -> ComponentType<ReflectionProbe3D> {
     let probe = component::<ReflectionProbe3D>("Rendering", "ReflectionProbe3D", "Lighting");
     let probe = choice!(probe, refresh: ProbeRefresh3D { "once" = Once, "always" = Always });
     fields!(probe; vec3: size; float: blend; int: priority;)
+}
+
+fn fog_volume() -> ComponentType<FogVolume3D> {
+    let fog = component::<FogVolume3D>("Rendering", "FogVolume3D", "Rendering");
+    let fog = choice!(fog, shape: FogShape3D { "box" = Box, "sphere" = Sphere });
+    fields!(fog; vec3: size; float: density, edge_fade; color: color;)
 }
 
 fn camera() -> ComponentType<Camera3D> {

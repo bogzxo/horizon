@@ -59,6 +59,7 @@ fn weather_field<'a>(change: &'a mut Change, name: &str) -> Option<&'a mut Optio
         "weather.snow" => &mut change.snow,
         "weather.clouds" => &mut change.clouds,
         "weather.temperature" => &mut change.temperature,
+        "weather.fog" => &mut change.fog,
         "weather.thunder" => &mut change.thunder,
         _ => return None,
     })

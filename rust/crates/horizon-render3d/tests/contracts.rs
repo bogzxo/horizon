@@ -131,7 +131,7 @@ fn gpu_constants_match_wgsl() {
     let rust = constants![
         NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, VIEW_OF_PROBE, VIEW_CANOPY_LIGHT, VIEW_STREAMED_AIR, VIEW_FINE_AIR, VIEW_LANDSCAPE_SKY, VIEW_PLANT_HISTORY, VIEW_BRICK_DEPTH, VIEW_BRICK_RETRY, VIEW_FOREST_SHIFT, VIEW_TIGHT_SWAY, VIEW_PARENT_SWAY, VIEW_GROVE_FIRST, VIEW_BRICK_EARLY, VIEW_BRICK_PACK, VIEW_GROVE_TWO, VIEW_GROVE_FOUR, VIEW_GROVE_CHECK, VIEW_TRAVEL_SHIFT,
         INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
-        INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_SLOW, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, CLUSTER_BONES, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
+        INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_SHADOW_ONLY, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_SLOW, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, CLUSTER_BONES, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
         INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, CLUSTER_FADES, CLUSTER_NEAR_FADES, CLUSTER_ONE_SLOT, PLACE_SHIFT, MESH_COMING_SHIFT, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, BRICK_MASKS, BRICK_RECORDS, REQUEST_CAP, REQUEST_AHEAD,
         C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, C_CLUSTERS, C_VISIBLE, C_RASTER, C_RASTER_P1, C_OVERFLOW,
         C_REQUESTS, C_TRIANGLES, C_CUBES, C_GROVE_SKIPPED, C_GROVE_PRIOR, C_CAMERA_REQUESTS, C_VEGETATION, BIN_OPAQUE, BIN_MASKED, BIN_SOFTWARE,
@@ -142,7 +142,7 @@ fn gpu_constants_match_wgsl() {
 /// The cook leaves as many cells empty as makes up for the size the shader draws the full ones in.
 #[test]
 fn cells_of_bricks_are_drawn_as_large_as_the_cook_expects() {
-    let growth = format!("const CELL_GROWTH = {};", horizon_render3d::nanite::brick::CELL_GROWTH);
+    let growth = format!("const CELL_GROWTH = {};", horizon_render3d::nanite::gpu::CELL_GROWTH);
     assert!(include_str!("../src/wgsl/brick_shape.wgsl").contains(&growth), "brick_shape.wgsl has no `{growth}`");
 }
 
@@ -280,7 +280,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 145] = [
+    const LOOPS: [&str; 144] = [
         // At most sixteen BVH levels and one entry per physical shadow slot.
         "for (var level = 0u; level < 16u; level++) {",
         "for (var i = 0u; i < batch; i++) {",
@@ -293,7 +293,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 5u; i++) {",
         "for (var i = 0u; i < 8u; i++) {",
         "for (var i = 1u; i < 8u; i++) {",
-        "for (var i = 1u; i < 16u; i++) {",
+        "for (var i = 1u; i < 10u; i++) {",
         "for (var side = 0u; side < 2u; side++) {",
         "for (var i = 0u; i < 12u; i++) {",
         "for (var kind = 0u; kind < 4u; kind++) {",
@@ -392,7 +392,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The loop cuts the count to the length of the array itself.
         "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",
-        "for (var i = 0u; i < min(waters.count, MOST_WATERS); i++) {",
         "for (var i = 0u; i < min(now.count, 32u); i++) {",
         "for (; count < min(textureNumLayers(glass_depth), 4u); count++) {",
         "for (var i = 0u; i < min(probe_volumes.jumps, 8u); i++) {",

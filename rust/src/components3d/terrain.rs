@@ -6,11 +6,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 
 use blake3::Hasher;
-use glam::{Affine3, IVec2, Vec3};
+use glam::{Affine3, IVec2, Vec2, Vec3};
 
-use super::beds::{Beds, Digger};
-use super::{AssetPath, Terrain3D};
-use crate::nature::{Path3D, River3D};
+use super::beds::{Beds, Digger, ground};
+use super::holes::{Opening, TerrainHole3D};
+use super::roads::{Grader, Road3D, Strip};
+use super::{AssetPath, GroundMasks3D, Terrain3D};
+use crate::nature::{Path3D, River3D, Water3D, Waters};
 use crate::physics3d::{Physics3D, ShapeData, ShapeKey, TerrainCollider3D};
 use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
 use crate::terrain::{Area, Heights, PIECE};
@@ -39,30 +41,51 @@ pub struct TerrainHeights3D {
     rivers: Rivers,
     #[cfg(not(target_arch = "wasm32"))]
     streamed: Option<StreamedBody>,
+    #[cfg(not(target_arch = "wasm32"))]
+    characters: crate::scene::Holders<crate::physics3d::CharacterBody3D>,
+    #[cfg(not(target_arch = "wasm32"))]
+    moving: crate::scene::Holders<crate::physics3d::RigidBody3D>,
 }
 
-/// The rivers of a world, and where they dig.
+/// The rivers and roads of a world, and where they dig.
 #[derive(Default)]
 struct Rivers {
     seen: SeenChanges,
     rivers: Vec<EntityId>,
+    roads: Vec<EntityId>,
+    holes: Vec<EntityId>,
+    /// Where there are roads, which end at a lake.
+    lakes: Vec<EntityId>,
     terrains: Vec<EntityId>,
     /// The slots of all of them and of what they hang on, whose changes may move a bed.
     slots: Vec<usize>,
     sites: BTreeMap<AssetPath, Site>,
+    /// What the roads paint, by the mask of the terrain, if it may be something else than before.
+    strips: Option<BTreeMap<AssetPath, Vec<Strip>>>,
 }
 
 /// The terrains with the heights of one folder, each with its place, and what digs in them.
 #[derive(Clone, Default, PartialEq)]
-struct Site {
+pub(crate) struct Site {
     terrains: Vec<(TerrainLook, Affine3)>,
     rivers: Vec<Digger>,
+    roads: Vec<Grader>,
+    holes: Vec<Opening>,
+}
+
+impl Site {
+    /// What they do to the heights that somebody has sculpted.
+    pub fn beds(&self, base: &Heights) -> Beds {
+        Beds::of(&self.terrains, (&self.rivers, &self.roads, &self.holes), base)
+    }
 }
 
 #[derive(Default)]
 struct Known {
     /// As the files or an editor have them.
     base: Heights,
+    /// Goes up whenever `base` is another, and the one that the beds are made for.
+    stamps: [u64; 2],
     beds: Beds,
     /// The same with the beds of the rivers in them. This is what everybody sees and stands on.
     heights: Heights,
@@ -106,6 +129,7 @@ impl Known {
     /// Takes heights from the files or an editor. `changed` are the corners where they are others than those before.
     fn take(&mut self, version: u64, base: &Heights, changed: Option<Area>) {
         self.base = base.clone();
+        self.stamps[0] += 1;
         self.lay();
         self.is_there = true;
         self.note(version, changed);
@@ -222,18 +246,25 @@ impl TerrainHeights3D {
     /// has. Returns whether any heights are new.
     pub(crate) fn dig(&mut self, world: &World) -> bool {
         let digging = &mut self.rivers;
-        if !digging.look(world) {
+        // A road is as high as the ground, so it changes with that.
+        let is_stale = |path: &AssetPath, site: &Site| !site.roads.is_empty() && self.all.get(path).is_some_and(|known| known.stamps[0] != known.stamps[1]);
+        let stale: Vec<AssetPath> = digging.sites.iter().filter(|(path, site)| is_stale(path, site)).map(|(path, _)| path.clone()).collect();
+        let sites = if digging.look(world) {
+            digging.sites(world)
+        } else if stale.is_empty() {
             return false;
-        }
-        let sites = digging.sites(world);
+        } else {
+            digging.sites.clone()
+        };
         let mut is_new = false;
         for path in digging.sites.keys().chain(sites.keys()).collect::<BTreeSet<_>>() {
             let (old, new) = (digging.sites.get(path), sites.get(path));
-            if old == new {
+            if old == new && !stale.contains(path) {
                 continue;
             }
             let known = self.all.entry(path.clone()).or_default();
-            let beds = new.map_or_else(Beds::default, |site| Beds::of(&site.terrains, &site.rivers));
+            let beds = new.map_or_else(Beds::default, |site| site.beds(&known.base));
+            known.stamps[1] = known.stamps[0];
             let changed = known.beds.area().join(&beds.area());
             known.beds = beds;
             if known.is_there && !changed.is_empty() {
@@ -243,48 +274,103 @@ impl TerrainHeights3D {
                 is_new = true;
             }
         }
+        digging.strips = Some(digging.paint(world, &sites, &self.all));
         digging.sites = sites;
         is_new
     }
 }
 
-/// The beds that the rivers of a scene dig when it runs, by the folder of the terrain they lie in, for who cooks its ground ahead.
-pub(crate) fn beds_in(world: &World) -> BTreeMap<AssetPath, Beds> {
+impl TerrainHeights3D {
+    /// Lets the roads that [`dig`](Self::dig) has laid paint the masks of the terrains.
+    pub(crate) fn paint_roads(&mut self, world: &mut World) {
+        let Some(strips) = self.rivers.strips.take() else { return };
+        let is_needed = !strips.is_empty() || world.resources.contains::<GroundMasks3D>();
+        if is_needed && world.resources.get_or_default::<GroundMasks3D>().lay_roads(strips) {
+            world.note_given();
+        }
+    }
+}
+
+/// The terrains of a world as everybody sees them, to ask for the height of the ground.
+pub(super) struct Grounds(Vec<(Heights, TerrainLook, Affine3, Affine3)>);
+
+impl Grounds {
+    pub fn of(world: &World) -> Self {
+        let Some(heights) = world.resources.get::<TerrainHeights3D>() else { return Self(vec![]) };
+        let mut all: Vec<(Heights, TerrainLook, Affine3, Affine3)> = vec![];
+        for (id, _) in world.query::<Terrain3D>().filter(|(id, _)| world.hierarchy_enabled(*id)) {
+            let Some((look, place)) = whole_terrain(world, id).zip(world.world_matrix(id)) else { continue };
+            let back = place.inverse();
+            // The parts of a terrain that is loaded in pieces have the same heights.
+            let is_known = all.iter().any(|(_, known, at, _)| *known == look && *at == place);
+            if let Some(there) = heights.get(&look.path).filter(|_| back.is_finite() && !is_known) {
+                all.push((there.clone().with_cell(look.cell), look, place, back));
+            }
+        }
+        Self(all)
+    }
+
+    /// The height of the ground at a place of the world. `None` beside all terrains and over a hole.
+    pub fn height_at(&self, at: Vec3) -> Option<f32> {
+        self.0.iter().filter_map(|(heights, look, place, back)| {
+            let own = back.transform_point3(at);
+            ground(heights, look, (place, back), at).filter(|_| !heights.is_hole_at(Vec2::new(own.x, own.z)))
+        }).reduce(f32::max)
+    }
+}
+
+/// The rivers and roads of a scene that dig when it runs, by the folder of the terrain they lie in, for who cooks its ground ahead.
+pub(crate) fn sites_in(world: &World) -> BTreeMap<AssetPath, Site> {
     let mut rivers = Rivers::default();
     if !rivers.look(world) {
         return BTreeMap::new();
     }
-    rivers.sites(world).into_iter().map(|(path, site)| (path, Beds::of(&site.terrains, &site.rivers))).collect()
+    rivers.sites(world)
 }
 
 impl Rivers {
     /// Whether a bed may lie somewhere else than before.
     fn look(&mut self, world: &World) -> bool {
         let is_river = |entity: &Entity| entity.components::<River3D>().next().is_some();
+        let is_road = |entity: &Entity| entity.components::<Road3D>().next().is_some();
+        let is_hole = |entity: &Entity| entity.components::<TerrainHole3D>().next().is_some();
+        let is_lake = |entity: &Entity| entity.components::<Water3D>().next().is_some();
         let is_terrain = |entity: &Entity| entity.components::<Terrain3D>().next().is_some();
         let Some(changes) = world.changes_since(&mut self.seen) else {
             let all = |is_one: &dyn Fn(&Entity) -> bool| world.iter().filter(|(_, entity)| is_one(entity)).map(|(id, _)| id).collect();
-            (self.rivers, self.terrains) = (all(&is_river), all(&is_terrain));
-            return !self.rivers.is_empty() || !self.sites.is_empty();
+            (self.rivers, self.roads, self.lakes, self.terrains) = (all(&is_river), all(&is_road), all(&is_lake), all(&is_terrain));
+            self.holes = all(&is_hole);
+            return self.digs();
         };
         let mut is_new = false;
         for slot in changes {
             is_new |= self.slots.contains(&slot);
             let Some((id, entity)) = world.entity_in(slot) else { continue };
-            for (is_one, all) in [(is_river(entity), &mut self.rivers), (is_terrain(entity), &mut self.terrains)] {
+            let kinds = [
+                (is_river(entity), &mut self.rivers),
+                (is_road(entity), &mut self.roads),
+                (is_hole(entity), &mut self.holes),
+                (is_lake(entity), &mut self.lakes),
+                (is_terrain(entity), &mut self.terrains),
+            ];
+            for (is_one, all) in kinds {
                 if is_one && !all.contains(&id) {
                     all.push(id);
                     is_new = true;
                 }
             }
         }
-        is_new && (!self.rivers.is_empty() || !self.sites.is_empty())
+        is_new && self.digs()
+    }
+
+    fn digs(&self) -> bool {
+        !self.rivers.is_empty() || !self.roads.is_empty() || !self.holes.is_empty() || !self.sites.is_empty()
     }
 
     /// Every folder with heights that a river digs into.
     fn sites(&mut self, world: &World) -> BTreeMap<AssetPath, Site> {
         self.slots.clear();
-        for all in [&mut self.rivers, &mut self.terrains] {
+        for all in [&mut self.rivers, &mut self.roads, &mut self.holes, &mut self.lakes, &mut self.terrains] {
             all.retain(|id| world.contains(*id));
             all.sort_unstable();
             for id in all.iter() {
@@ -301,8 +387,14 @@ impl Rivers {
             Some(Digger { line, depth: metres[0], rise: metres[1], banks: metres[2] })
         };
         let rivers: Vec<Digger> = self.rivers.iter().filter_map(digs).collect();
+        let roads = self.graders(world);
         let mut sites: BTreeMap<AssetPath, Site> = BTreeMap::new();
-        if rivers.is_empty() {
+        let opening = |id: &EntityId| {
+            let hole = world.entity(*id)?.enabled_components::<TerrainHole3D>().next()?.clone();
+            Some(Opening { hole, place: world.world_matrix(*id).filter(|_| world.hierarchy_enabled(*id))? })
+        };
+        let holes: Vec<Opening> = self.holes.iter().filter_map(opening).collect();
+        if rivers.is_empty() && roads.is_empty() && holes.is_empty() {
             return sites;
         }
         for id in &self.terrains {
@@ -317,8 +409,50 @@ impl Rivers {
                 }
             }
         }
-        sites.values_mut().for_each(|site| site.rivers.clone_from(&rivers));
+        for site in sites.values_mut() {
+            site.rivers.clone_from(&rivers);
+            site.roads.clone_from(&roads);
+            site.holes.clone_from(&holes);
+        }
         sites
+    }
+
+    /// The roads over the mask of each terrain that they are painted on.
+    fn paint(&self, world: &World, sites: &BTreeMap<AssetPath, Site>, heights: &BTreeMap<AssetPath, Known>) -> BTreeMap<AssetPath, Vec<Strip>> {
+        let mut all: BTreeMap<AssetPath, Vec<Strip>> = BTreeMap::new();
+        for id in &self.terrains {
+            let Some(terrain) = world.entity(*id).and_then(|entity| entity.enabled_components::<Terrain3D>().next()) else { continue };
+            let Some((look, place)) = whole_terrain(world, *id).zip(world.world_matrix(*id)) else { continue };
+            let Some(site) = sites.get(&look.path).filter(|_| !terrain.mask.is_empty() && !terrain.vertex_colors) else { continue };
+            let base = heights.get(&look.path).map(|known| known.base.clone().with_cell(look.cell)).unwrap_or_default();
+            let (frame, size, back) = (terrain.frame(&place), terrain.size.abs().max(Vec2::splat(1e-3)), place.inverse());
+            for road in site.roads.iter().filter(|road| !road.road.terrain_layer.is_empty()) {
+                let Some(layer) = Terrain3D::part_named(world, *id, &road.road.terrain_layer) else { continue };
+                let strip = Strip::new(road, layer, frame, size, |at| ground(&base, &look, (&place, &back), at));
+                let strips = all.entry(terrain.mask.clone()).or_default();
+                // The parts of a terrain that is loaded in pieces share one mask.
+                if !strips.contains(&strip) {
+                    strips.push(strip);
+                }
+            }
+        }
+        all
+    }
+
+    fn graders(&self, world: &World) -> Vec<Grader> {
+        if self.roads.is_empty() {
+            return vec![];
+        }
+        let mut waters = Waters::default();
+        let wet: Vec<EntityId> = self.lakes.iter().chain(&self.rivers).copied().filter(|id| world.hierarchy_enabled(*id)).collect();
+        waters.settle(world, &wet, None);
+        let grader = |id: &EntityId| {
+            let road = world.entity(*id)?.enabled_components::<Road3D>().next()?.clone();
+            let line = Path3D::line(world, *id).filter(|_| world.hierarchy_enabled(*id))?;
+            let waters = line.cuts().iter().map(|cut| waters.surface(cut.at)).collect();
+            Some(Grader { line, road, waters })
+        };
+        self.roads.iter().filter_map(grader).collect()
     }
 }
 
@@ -403,6 +537,7 @@ pub(super) fn update(world: &mut World) {
     #[cfg(not(target_arch = "wasm32"))]
     all.update_streamed(world);
     all.dig(world);
+    all.paint_roads(world);
     let ids = all.to_look_at(world);
     for id in ids {
         all.follow(world, id);
@@ -510,6 +645,7 @@ impl TerrainHeights3D {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct StreamedBody {
+    spots: Vec<[i32; 2]>,
     owner: EntityId,
     version: u64,
     keys: BTreeMap<(i32, i32), ShapeKey>,
@@ -523,23 +659,95 @@ impl TerrainHeights3D {
         let Some(stream) = world.resources.get::<crate::scene3d::streaming::Streaming3D>() else {
             if let Some(old) = self.streamed.take() {
                 set(world, old.owner, &BTreeMap::new(), 1.0);
+                if let Some(physics) = world.resources.get_mut::<Physics3D>() {
+                    physics.landscape(None);
+                }
                 self.left.extend(old.keys.into_values());
             }
             return;
         };
         let Some(physics) = world.resources.get::<Physics3D>() else { return };
-        let seen = self.streamed.as_ref().filter(|_| self.done.1 == physics.shapes().losses()).map(|old| (old.owner, old.version));
+        let mut spots = Vec::new();
+        let mut add = |id, body| {
+            if !world.hierarchy_enabled(id) {
+                return;
+            }
+            let Some(matrix) = world.world_matrix(id) else { return };
+            let p = matrix.translation;
+            if !p.is_finite() || (body && !physics.awake(id, p)) {
+                return;
+            }
+            spots.push([(p.x / 4.0).round() as i32, (p.z / 4.0).round() as i32]);
+        };
+        for (id, e) in self.characters.find(world) {
+            if e.enabled_components::<crate::physics3d::CharacterBody3D>().next().is_some() {
+                add(id, false);
+            }
+        }
+        for (id, e) in self.moving.find(world) {
+            if e.enabled_components::<crate::physics3d::RigidBody3D>().next().is_some() {
+                add(id, true);
+            }
+        }
+        spots.sort_unstable();
+        spots.dedup();
+        let same = self.streamed.as_ref().is_some_and(|old| old.spots == spots);
+        if !same {
+            stream.active.focus(&spots);
+        }
+        let seen =
+            self.streamed.as_ref().filter(|_| same && self.done.1 == physics.shapes().losses()).map(|old| (old.owner, old.version));
         let Some((owner, version, tiles)) = stream.active.collision(seen) else { return };
         let Some(matrix) = world.world_matrix(owner) else { return };
         if matrix.matrix3 != glam::Mat3::IDENTITY { return; }
         let mut keys = BTreeMap::new();
         let cell = tiles.first().map_or(1.0, |tile| tile.part.cell());
+        let ray = crate::scene3d::streaming::Streaming3D {
+            active: stream.active.clone(),
+            names: Vec::new(),
+            source: stream.source.clone(),
+        };
         let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
-        for tile in tiles {
+        physics.landscape(Some((owner, Arc::new(ray))));
+        let mut near = Vec::new();
+        for tile in &tiles {
+            for &[x, z] in &spots {
+                let p = glam::Vec2::new(x as f32, z as f32) * 4.0;
+                if tile.key.distance(p) > 36.0 {
+                    continue;
+                }
+                for group in tile.batches() {
+                    let d = p.distance_squared(glam::Vec2::new(group.center.x, group.center.z));
+                    if d <= 20.0 * 20.0 {
+                        near.push((d, group));
+                    }
+                }
+            }
             if physics.shapes().get(tile.shape).is_none() {
                 physics.shapes_mut().insert(tile.shape, tile.collider());
             }
             keys.insert((tile.key.x, tile.key.z), tile.shape);
+        }
+        // Positions of batches are independent of the height grid. Give them
+        // a disjoint range of piece numbers and keep the closest groups first.
+        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.key.cmp(&b.1.key)));
+        let mut offsets = BTreeMap::new();
+        let mut count = 0;
+        for (_, group) in near {
+            if offsets.contains_key(&group.key) {
+                continue;
+            }
+            if count + group.count > 512 {
+                break;
+            }
+            count += group.count;
+            if physics.shapes().get(group.key).is_none() {
+                physics.shapes_mut().insert_shared(group.key, group.shape.clone());
+            }
+            offsets.insert(group.key, group.center);
+        }
+        for (i, &key) in offsets.keys().enumerate() {
+            keys.insert((i32::MAX, i as i32), key);
         }
         if let Some(old) = self.streamed.take() {
             if old.owner != owner { set(world, old.owner, &BTreeMap::new(), 1.0); }
@@ -547,17 +755,24 @@ impl TerrainHeights3D {
                 if keys.get(&position) != Some(&key) { self.left.push_back(key); }
             }
         }
-        set_at(world, owner, &keys, cell, -matrix.translation);
-        self.streamed = Some(StreamedBody { owner, version, keys });
+        set_at(world, owner, &keys, cell, -matrix.translation, &offsets);
+        self.streamed = Some(StreamedBody { owner, version, keys, spots });
     }
 }
 
 /// Makes the colliders of an entity these ones.
 fn set(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>, cell: f32) {
-    set_at(world, id, keys, cell, Vec3::ZERO);
+    set_at(world, id, keys, cell, Vec3::ZERO, &BTreeMap::new());
 }
 
-fn set_at(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>, cell: f32, origin: Vec3) {
+fn set_at(
+    world: &mut World,
+    id: EntityId,
+    keys: &BTreeMap<(i32, i32), ShapeKey>,
+    cell: f32,
+    origin: Vec3,
+    offsets: &BTreeMap<ShapeKey, Vec3>,
+) {
     let Some(entity) = world.entity(id) else { return };
     let kind = TypeId::of::<TerrainCollider3D>();
     let mut there: BTreeMap<(i32, i32), (ComponentId, TerrainCollider3D)> = BTreeMap::new();
@@ -569,8 +784,11 @@ fn set_at(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>
         }
     }
     let collider = |(x, z): (i32, i32), geometry| {
-        let middle = (IVec2::new(x, z) * PIECE).as_vec2() + PIECE as f32 * 0.5;
-        TerrainCollider3D { geometry, offset: origin + Vec3::new(middle.x, 0.0, middle.y) * cell, piece: IVec2::new(x, z), layer: 1 }
+        let center = offsets.get(&geometry).copied().unwrap_or_else(|| {
+            let middle = (IVec2::new(x, z) * PIECE).as_vec2() + PIECE as f32 * 0.5;
+            Vec3::new(middle.x, 0.0, middle.y) * cell
+        });
+        TerrainCollider3D { geometry, offset: origin + center, piece: IVec2::new(x, z), layer: 1 }
     };
     for (piece, key) in keys {
         let new = collider(*piece, *key);

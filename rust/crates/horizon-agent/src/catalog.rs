@@ -169,7 +169,7 @@ mod tests {
     fn the_short_list_has_every_tool_with_what_it_takes() {
         let short = in_short(true);
         assert_eq!(short.lines().count(), offered(true).count());
-        assert!(short.len() < 6_000, "{} characters are too many for every conversation", short.len());
+        assert!(short.len() < 6_500, "{} characters are too many for every conversation", short.len());
         let line = |name: &str| short.lines().find(|line| line.starts_with(&format!("- {name}("))).unwrap_or_else(|| panic!("{name} is missing"));
         assert!(line("edit_file").contains("(path, ") && line("edit_file").contains("edits?: [{old, new}]"), "{}", line("edit_file"));
         assert!(line("time_travel").contains("(do: status|to|back"), "{}", line("time_travel"));
@@ -181,7 +181,7 @@ mod tests {
     fn the_file_is_whole_and_each_input_is_an_object() {
         assert!(!instructions().is_empty());
         let names: Vec<_> = offered(true).map(|tool| tool.name.as_str()).collect();
-        assert_eq!((names.len(), offered(false).count()), (30, 16));
+        assert_eq!((names.len(), offered(false).count()), (31, 16));
         for tool in offered(true) {
             assert_eq!(names.iter().filter(|name| **name == tool.name).count(), 1, "{}", tool.name);
             assert_eq!(tool.input.get("type").and_then(Value::as_str), Some("object"), "{}", tool.name);

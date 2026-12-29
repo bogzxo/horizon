@@ -5,12 +5,13 @@
 //! one layer. A picture says where they lie, see [`Terrain3D::mask`]. [`GroundPaint`] is that picture while an editor
 //! paints it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use glam::{Affine3, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
+use super::roads::{Covered, Strip};
 use super::{AssetPath, MeshShapes3D, Mesh3D};
 use crate::assets2d::ComponentNames;
 use crate::assets3d::TextureSource;
@@ -76,6 +77,8 @@ pub enum GroundPart3D {
     Blue,
 }
 
+const PARTS: [GroundPart3D; 4] = [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
+
 /// One layer of the `Terrain3D` beside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerrainLayer3D {
@@ -101,10 +104,22 @@ pub struct TerrainLayer3D {
     /// Whether the pictures are moved about in patches, so that nobody sees them repeat. Not for what lies in rows, such as
     /// cobbles or planks.
     pub scatter: bool,
+    /// 4 if each map holds 2 x 2 images of the same kind of ground, which come one after the other in patches of a few metres. The one
+    /// on the top left lies on about half of the ground. Each has a border of 1/64 of its width that repeats its other side. They are
+    /// laid on from above, so this is nothing for a steep rock. 1 for maps with one image.
+    #[serde(default = "one_variant")]
+    pub variants: u32,
     /// It also lies on ground of the base that is steeper than this, in degrees, without anybody painting it there. 0 for only
     /// where it is painted.
     #[serde(default)]
     pub slope_min: f32,
+    /// It also lies on ground of the base between these two heights of the world, in metres, as snow does on mountains and sand at the
+    /// sea. With `slope_min` only where it is that steep as well. 0 for both for every height, and an `altitude_max` below
+    /// `altitude_min` for no upper end.
+    #[serde(default)]
+    pub altitude_min: f32,
+    #[serde(default)]
+    pub altitude_max: f32,
     /// Picture with the colour of the surface.
     pub base_color_map: AssetPath,
     /// Picture with the bumps of the surface.
@@ -113,6 +128,10 @@ pub struct TerrainLayer3D {
     pub orm_map: AssetPath,
     /// Grey picture of how high each spot is, white for the highest. Without one the layer is flat.
     pub height_map: AssetPath,
+}
+
+fn one_variant() -> u32 {
+    1
 }
 
 impl Default for TerrainLayer3D {
@@ -127,7 +146,10 @@ impl Default for TerrainLayer3D {
             height: 1.0,
             variation: 1.0,
             scatter: true,
+            variants: 1,
             slope_min: 0.0,
+            altitude_min: 0.0,
+            altitude_max: 0.0,
             base_color_map: AssetPath::default(),
             normal_map: AssetPath::default(),
             orm_map: AssetPath::default(),
@@ -146,26 +168,98 @@ impl TerrainLayer3D {
         [-SLOPE_EDGE, SLOPE_EDGE].map(|more| (self.slope_min + more).clamp(0.0, 89.0).to_radians().cos())
     }
 
+    /// The heights of the world where this layer begins by itself, where it lies whole, where it begins to end and where it is over.
+    /// `None` if it asks for no height.
+    fn altitudes(&self) -> Option<[f32; 4]> {
+        let (low, high) = (self.altitude_min, self.altitude_max);
+        if self.paint == GroundPart3D::Base || !(low.is_finite() && high.is_finite()) || (low == 0.0 && high == 0.0) {
+            return None;
+        }
+        let high = if high > low { high } else { low + NO_END };
+        let edge = ((high - low) * 0.25).min(ALTITUDE_EDGE);
+        Some([low - edge, low + edge, high - edge, high + edge])
+    }
+
+    pub(crate) fn rule(&self) -> GroundRule {
+        GroundRule { steep: self.steep(), altitudes: self.altitudes() }
+    }
+
+    /// The same as [`altitudes`](Self::altitudes) for the renderer: the middle of both edges and how wide they are to each side, which
+    /// is 0 if it asks for no height.
+    pub(crate) fn altitude_numbers(&self) -> [f32; 3] {
+        self.altitudes().map_or([0.0; 3], |[begins, whole, ends, over]| [(begins + whole) * 0.5, (ends + over) * 0.5, (whole - begins) * 0.5])
+    }
+
     /// The ORM map with the heights and what the bumps do from afar, as the renderer wants it. Without both it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
-        TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map)
+        TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map).map(|source| self.with_variants(source))
+    }
+
+    /// One of its other maps, as the renderer wants it. `None` for an empty path.
+    pub(crate) fn map(&self, path: &AssetPath) -> Option<TextureSource> {
+        (!path.is_empty()).then(|| self.with_variants(TextureSource::File(path.clone())))
+    }
+
+    pub(crate) fn has_variants(&self) -> bool {
+        self.variants == 4
+    }
+
+    fn with_variants(&self, source: TextureSource) -> TextureSource {
+        if self.has_variants() { TextureSource::Variants(Box::new(source)) } else { source }
     }
 }
 
 /// Degrees to both sides of `slope_min` in which a layer comes in, so grass runs out in tufts over the rock.
 const SLOPE_EDGE: f32 = 5.0;
 
-/// What of the base goes to the layers that lie on steep ground by themselves. `steep_ground` in ground.wgsl does the same.
-fn on_slope(mut shares: [f32; 4], steep: &[[f32; 2]; 4], up: Option<f32>) -> [f32; 4] {
-    let Some(up) = up else { return shares };
-    for at in 1..4 {
-        let [from, whole] = steep[at];
-        if from > 0.0 {
-            let part = ((from - up) / (from - whole).max(1e-4)).clamp(0.0, 1.0);
-            let taken = shares[0] * part * part * (3.0 - 2.0 * part);
-            shares[0] -= taken;
-            shares[at] += taken;
+/// Metres to both sides of a height in which a layer comes in.
+const ALTITUDE_EDGE: f32 = 2.0;
+/// Metres above `altitude_min` that no ground reaches.
+const NO_END: f32 = 1.0e5;
+
+/// Where a layer lies without anybody painting it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct GroundRule {
+    /// See [`TerrainLayer3D::steep`].
+    steep: [f32; 2],
+    altitudes: Option<[f32; 4]>,
+}
+
+fn smooth(part: f32) -> f32 {
+    let part = part.clamp(0.0, 1.0);
+    part * part * (3.0 - 2.0 * part)
+}
+
+impl GroundRule {
+    fn asks_for_slope(&self) -> bool {
+        self.steep[0] > 0.0
+    }
+
+    /// How much of the base it takes at a height of the world, where the normal points up so much. A slope that nobody knows is none.
+    fn takes(&self, height: f32, up: Option<f32>) -> f32 {
+        let [from, whole] = self.steep;
+        let slope = match up {
+            _ if !self.asks_for_slope() => 1.0,
+            Some(up) => smooth((from - up) / (from - whole).max(1e-4)),
+            None => 0.0,
+        };
+        match self.altitudes {
+            Some([begins, whole, ends, over]) => {
+                let width = (whole - begins).max(1e-3);
+                slope * smooth((height - begins) / width) * smooth((over - height) / (over - ends).max(1e-3))
+            }
+            None if self.asks_for_slope() => slope,
+            None => 0.0,
         }
+    }
+}
+
+/// What of the base goes to the layers that lie somewhere by themselves. `ruled_ground` in ground.wgsl does the same.
+fn by_rules(mut shares: [f32; 4], rules: &[GroundRule; 4], height: f32, up: Option<f32>) -> [f32; 4] {
+    for at in 1..4 {
+        let taken = shares[0] * rules[at].takes(height, up);
+        shares[0] -= taken;
+        shares[at] += taken;
     }
     shares
 }
@@ -212,7 +306,7 @@ pub(crate) struct GroundStamp {
     frame: GroundFrame,
     size: Vec2,
     there: [bool; 4],
-    steep: [[f32; 2]; 4],
+    rules: [GroundRule; 4],
     version: MaskVersion,
 }
 
@@ -248,7 +342,7 @@ pub(crate) struct GroundReader<'w> {
 pub(crate) struct GroundAsked {
     lies: Lies,
     there: [bool; 4],
-    steep: [[f32; 2]; 4],
+    rules: [GroundRule; 4],
     /// The names that the layers have in their document, empty where a layer has none or isn't there.
     names: [String; 4],
     /// What the layers say they are made of.
@@ -346,16 +440,16 @@ impl GroundAsked {
 
     /// Whether some layer lies on steep ground by itself, so that the answer depends on how steep it is.
     pub fn asks_for_slope(&self) -> bool {
-        self.steep.iter().any(|steep| steep[0] > 0.0)
+        self.rules.iter().any(GroundRule::asks_for_slope)
     }
 
     fn most(&self, masks: &GroundMasks3D, place: Vec3, up: Option<f32>) -> Option<(usize, f32)> {
         let shares = match &self.lies {
             #[cfg(not(target_arch = "wasm32"))]
-            Lies::Streamed(active) => on_slope(only_there(active.shares(place)?, &self.there), &self.steep, up),
+            Lies::Streamed(active) => by_rules(only_there(active.shares(place)?, &self.there), &self.rules, place.y, up),
             Lies::Mask(mask, stamp) => GroundReader { mask: masks.get(mask), stamp: stamp.clone() }.shares(place, up)?,
             Lies::Vertices(mesh, into) => {
-                on_slope(only_there(shares_of_vertices(mesh, into.transform_point3(place))?, &self.there), &self.steep, up)
+                by_rules(only_there(shares_of_vertices(mesh, into.transform_point3(place))?, &self.there), &self.rules, place.y, up)
             }
         };
         let there = (0..4).filter(|&at| at == 0 || self.there[at]);
@@ -367,7 +461,7 @@ impl GroundAsked {
 impl GroundReader<'_> {
     /// See [`Terrain3D::shares`]. `up` is the height of the ground's normal there. Without it only what is painted counts.
     pub fn shares(&self, place: Vec3, up: Option<f32>) -> Option<[f32; 4]> {
-        let GroundStamp { frame, size, there, steep, version } = &self.stamp;
+        let GroundStamp { frame, size, there, rules, version } = &self.stamp;
         let shares = match (self.mask, version) {
             (_, MaskVersion::BaseOnly) => [1.0, 0.0, 0.0, 0.0],
             (mask, _) => {
@@ -375,7 +469,7 @@ impl GroundReader<'_> {
                 mask.at(frame.place(place) / *size * mask.metres())
             }
         };
-        Some(on_slope(only_there(shares, there), steep, up))
+        Some(by_rules(only_there(shares, there), rules, place.y, up))
     }
 }
 
@@ -403,8 +497,6 @@ impl Terrain3D {
     pub fn under(world: &World, entity: EntityId, place: Vec3) -> Option<GroundUnder> {
         let shares = Self::shares(world, entity, place)?;
         let layers = Self::layer_ids(world, entity)?;
-        const PARTS: [GroundPart3D; 4] =
-            [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
         let there = (0..4).filter(|at| *at == 0 || layers[*at].is_some());
         let most = there.max_by(|a, b| shares[*a].total_cmp(&shares[*b]))?;
         Some(GroundUnder { part: PARTS[most], layer: layers[most], weight: shares[most] })
@@ -415,24 +507,25 @@ impl Terrain3D {
     /// as for [`under`](Self::under).
     pub fn shares(world: &World, entity: EntityId, place: Vec3) -> Option<[f32; 4]> {
         let layers = Self::layer_ids(world, entity)?;
-        let steep = Self::steep(world, &layers);
-        let asks = steep.iter().any(|steep| steep[0] > 0.0);
+        let rules = Self::rules(world, &layers);
+        let asks = rules.iter().any(GroundRule::asks_for_slope);
         let up = world.resources.get::<Physics3D>().filter(|_| asks).and_then(|physics| up_at(physics, entity, place));
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(active) = crate::scene3d::streaming::ground::ActiveGround::of(world, entity) {
-            return Some(on_slope(only_there(active.shares(place)?, &layers.map(|layer| layer.is_some())), &steep, up));
+            return Some(by_rules(only_there(active.shares(place)?, &layers.map(|layer| layer.is_some())), &rules, place.y, up));
         }
         if let Some(reader) = Self::reader(world, entity) {
             return reader.shares(place, up);
         }
         let (mesh, into) = Self::vertices(world, entity)?;
         let there = layers.map(|layer| layer.is_some());
-        Some(on_slope(only_there(shares_of_vertices(&mesh, into.transform_point3(place))?, &there), &steep, up))
+        Some(by_rules(only_there(shares_of_vertices(&mesh, into.transform_point3(place))?, &there), &rules, place.y, up))
     }
 
-    /// See [`TerrainLayer3D::steep`], of base, red, green and blue.
-    fn steep(world: &World, layers: &[Option<ComponentId>; 4]) -> [[f32; 2]; 4] {
-        layers.map(|layer| layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or([0.0; 2], TerrainLayer3D::steep))
+    /// Where base, red, green and blue lie by themselves.
+    fn rules(world: &World, layers: &[Option<ComponentId>; 4]) -> [GroundRule; 4] {
+        let of = |layer| world.component::<TerrainLayer3D>(layer);
+        layers.map(|layer| layer.and_then(of).map_or_else(GroundRule::default, TerrainLayer3D::rule))
     }
 
     /// The same for many places of one ground. `None` without a ground, or if only its vertices know.
@@ -453,7 +546,7 @@ impl Terrain3D {
             frame: ground.frame(&world.world_matrix(entity)?),
             size: ground.size.abs().max(Vec2::splat(1e-3)),
             there: layers.map(|layer| layer.is_some()),
-            steep: Self::steep(world, &layers),
+            rules: Self::rules(world, &layers),
             version,
         };
         Some(GroundReader { mask, stamp })
@@ -506,6 +599,15 @@ impl Terrain3D {
         #[cfg(target_arch = "wasm32")]
         let lies = authored()?;
         let layers = Self::layer_ids(world, entity)?;
+        let names = Self::layer_names(world, entity, &layers)?;
+        let made_of = layers.map(|layer| {
+            layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or(SurfaceType::Auto, |layer| layer.surface)
+        });
+        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), rules: Self::rules(world, &layers), names, made_of })
+    }
+
+    /// The names that the layers have in their document, empty where a layer has none or isn't there.
+    fn layer_names(world: &World, entity: EntityId, layers: &[Option<ComponentId>; 4]) -> Option<[String; 4]> {
         // The names stand in the order of the components.
         let named = world.get::<ComponentNames>(entity);
         let is_layer = |ty: &str| ty.rsplit('.').next() == Some("TerrainLayer3D");
@@ -520,10 +622,15 @@ impl Terrain3D {
                 names[at].clone_from(name);
             }
         }
-        let made_of = layers.map(|layer| {
-            layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or(SurfaceType::Auto, |layer| layer.surface)
-        });
-        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), steep: Self::steep(world, &layers), names, made_of })
+        Some(names)
+    }
+
+    /// Where the layer with this name lies. `None` if there is no such layer.
+    pub(super) fn part_named(world: &World, entity: EntityId, name: &str) -> Option<GroundPart3D> {
+        let layers = Self::layer_ids(world, entity)?;
+        let names = Self::layer_names(world, entity, &layers)?;
+        let at = (0..4).find(|at| layers[*at].is_some() && names[*at] == name)?;
+        Some(PARTS[at])
     }
 
     /// The components of [`layers`](Self::layers).
@@ -681,6 +788,19 @@ impl GroundPaint {
         Some(all.unwrap_or(PixelRect { x0: 0, y0: 0, x1: 0, y1: 0 }))
     }
 
+    /// Paints what lies under a road, as far as it is in `rect`.
+    fn cover(&mut self, all: &[Covered], rect: PixelRect) {
+        let wide = self.size[0];
+        // They are in the order of the pixels, so the rows outside cost nothing.
+        let from = all.partition_point(|one| one.pixel < rect.y0 * wide);
+        for one in all[from..].iter().take_while(|one| one.pixel < rect.y1 * wide) {
+            if (rect.x0..rect.x1).contains(&(one.pixel % wide)) {
+                let pixel = &mut self.pixels[one.pixel as usize];
+                *pixel = painted(*pixel, one.layer, 1.0, one.share);
+            }
+        }
+    }
+
     fn inside(&self, rect: PixelRect) -> PixelRect {
         let (x1, y1) = (rect.x1.min(self.size[0]), rect.y1.min(self.size[1]));
         PixelRect { x0: rect.x0.min(x1), y0: rect.y0.min(y1), x1, y1 }
@@ -736,6 +856,32 @@ pub struct GroundMasks3D {
     looked: SeenChanges,
     /// Goes up with every stroke in any of them.
     version: u64,
+    /// The masks that roads are painted over. What somebody has painted by hand stays as it is below them.
+    roads: BTreeMap<AssetPath, Below>,
+}
+
+/// A mask with roads over it, as it is without them.
+#[derive(Default)]
+struct Below {
+    strips: Vec<Strip>,
+    /// What an editor paints. Without it the mask is that of the file.
+    hand: Option<GroundPaint>,
+    /// The file that is shown with the roads now, or was when the editor let go of its own.
+    file: Option<Arc<GroundPaint>>,
+    /// What the roads cover of a mask with so many pixels.
+    covered: ([u32; 2], Vec<Covered>),
+}
+
+impl Below {
+    /// The pixels that they cover, as a rectangle.
+    fn reach(&self) -> Option<PixelRect> {
+        let wide = self.covered.0[0].max(1);
+        let each = self.covered.1.iter().map(|one| {
+            let (x, y) = (one.pixel % wide, one.pixel / wide);
+            PixelRect { x0: x, y0: y, x1: x + 1, y1: y + 1 }
+        });
+        each.reduce(PixelRect::union)
+    }
 }
 
 struct Painted {
@@ -754,17 +900,41 @@ impl GroundMasks3D {
     /// Shows this mask in place of the file at `path`, which needn't be there yet. `changed` is what is different since
     /// the last call for this path, and with `None` it is all of it.
     pub fn paint(&mut self, path: &AssetPath, paint: &GroundPaint, changed: Option<PixelRect>) {
+        if let Some(below) = self.roads.get_mut(path) {
+            match below.hand.as_mut().filter(|hand| hand.size == paint.size).zip(changed) {
+                Some((hand, changed)) => {
+                    let changed = paint.inside(changed);
+                    hand.metres = paint.metres;
+                    hand.put(changed, &paint.copy(changed));
+                }
+                None => below.hand = Some(paint.clone()),
+            }
+        }
+        self.show(path, paint, changed);
+    }
+
+    /// Shows a mask with the roads over it.
+    fn show(&mut self, path: &AssetPath, paint: &GroundPaint, changed: Option<PixelRect>) {
         self.version += 1;
+        let covered = self.roads.get_mut(path).map_or(&[][..], |below| {
+            if below.covered.0 != paint.size {
+                below.covered = (paint.size, Strip::cover(&below.strips, paint.size));
+            }
+            &below.covered.1[..]
+        });
         let known = self.masks.get_mut(path).filter(|mask| mask.paint.size == paint.size);
         let Some((mask, changed)) = known.zip(changed) else {
             let changes = VecDeque::new();
-            let new = Painted { paint: paint.clone(), version: self.version, complete: self.version, changes };
+            let mut paint = paint.clone();
+            paint.cover(covered, PixelRect { x0: 0, y0: 0, x1: paint.size[0], y1: paint.size[1] });
+            let new = Painted { paint, version: self.version, complete: self.version, changes };
             self.masks.insert(path.clone(), new);
             return;
         };
         let changed = paint.inside(changed);
         mask.paint.metres = paint.metres;
         mask.paint.put(changed, &paint.copy(changed));
+        mask.paint.cover(covered, changed);
         mask.version = self.version;
         if mask.changes.len() == CHANGES
             && let Some((version, _)) = mask.changes.pop_front()
@@ -776,17 +946,88 @@ impl GroundMasks3D {
 
     /// Goes back to the file, once it is ready. Call it after the file is written, and until then the painted one stays.
     pub fn let_go(&mut self, path: &AssetPath) {
-        self.masks.remove(path);
+        let Some(below) = self.roads.get_mut(path) else {
+            self.masks.remove(path);
+            return;
+        };
+        if below.hand.take().is_some() {
+            below.file = self.files.get(path).cloned().flatten();
+        }
     }
 
-    /// The mask of a path that is painted now.
+    /// The mask of a path that is painted now, as somebody has painted it, without the roads.
     pub fn painted(&self, path: &AssetPath) -> Option<&GroundPaint> {
-        self.masks.get(path).map(|mask| &mask.paint)
+        match self.roads.get(path) {
+            Some(below) => below.hand.as_ref(),
+            None => self.masks.get(path).map(|mask| &mask.paint),
+        }
     }
 
-    /// The mask of a path, painted or from its file. `None` until it is read.
+    /// The mask of a path as everybody sees it, painted or from its file and with the roads. `None` until it is read.
     pub fn get(&self, path: &AssetPath) -> Option<&GroundPaint> {
-        self.painted(path).or_else(|| self.files.get(path)?.as_deref())
+        self.masks.get(path).map(|mask| &mask.paint).or_else(|| self.files.get(path)?.as_deref())
+    }
+
+    /// Paints these roads over the masks of their paths, and takes back all others. Returns whether anything is new.
+    pub(super) fn lay_roads(&mut self, mut roads: BTreeMap<AssetPath, Vec<Strip>>) -> bool {
+        let paths: Vec<AssetPath> = self.roads.keys().chain(roads.keys()).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        let mut is_new = false;
+        for path in paths {
+            let strips = roads.remove(&path).unwrap_or_default();
+            let known = self.roads.get(&path);
+            if known.is_some_and(|below| below.strips == strips) {
+                continue;
+            }
+            is_new = true;
+            let mut below = self.roads.remove(&path).unwrap_or_else(|| Below {
+                hand: self.masks.get(&path).map(|mask| mask.paint.clone()),
+                ..Below::default()
+            });
+            let before = below.reach();
+            if below.hand.is_none() && !Self::same(&below.file, &self.files.get(&path).cloned().flatten()) {
+                below.file = self.files.get(&path).cloned().flatten();
+            }
+            below.strips = strips;
+            let size = below.hand.as_ref().or(below.file.as_deref()).map_or([0; 2], |paint| paint.size);
+            below.covered = (size, Strip::cover(&below.strips, size));
+            let changed = before.into_iter().chain(below.reach()).reduce(PixelRect::union);
+            let paint = below.hand.clone().map(Arc::new).or_else(|| below.file.clone());
+            if below.strips.is_empty() {
+                if below.hand.is_none() {
+                    self.masks.remove(&path);
+                    continue;
+                }
+            } else {
+                self.roads.insert(path.clone(), below);
+            }
+            if let Some(paint) = paint {
+                let is_shown = self.masks.contains_key(&path);
+                self.show(&path, &paint, changed.filter(|_| is_shown));
+            }
+        }
+        is_new
+    }
+
+    fn same(a: &Option<Arc<GroundPaint>>, b: &Option<Arc<GroundPaint>>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+
+    /// Lays the roads over files that were read since the last call.
+    pub(crate) fn follow_files(&mut self) {
+        let news: Vec<(AssetPath, Arc<GroundPaint>)> = self.roads.iter().filter(|(_, below)| below.hand.is_none()).filter_map(|(path, below)| {
+            let file = self.files.get(path)?.as_ref()?;
+            let is_known = below.file.as_ref().is_some_and(|known| Arc::ptr_eq(known, file));
+            (!is_known).then(|| (path.clone(), file.clone()))
+        }).collect();
+        for (path, file) in news {
+            if let Some(below) = self.roads.get_mut(&path) {
+                below.file = Some(file.clone());
+            }
+            self.show(&path, &file, None);
+        }
     }
 
     fn version_of(&self, path: &AssetPath) -> MaskVersion {
@@ -1061,11 +1302,31 @@ mod tests {
             assert!((shares[2] - rock).abs() < 0.01 && (shares.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{degrees}: {shares:?}");
         }
         assert_eq!(Terrain3D::under(&world, hills[3].1, Vec3::new(90.0, 0.5 / 45f32.to_radians().cos(), 0.0)).unwrap().part, GroundPart3D::Green);
-        let steep = TerrainLayer3D { paint: GroundPart3D::Green, slope_min: 35.0, ..Default::default() }.steep();
-        let all = |shares, up| on_slope(shares, &[[0.0; 2], [0.0; 2], steep, [0.0; 2]], up);
+        let green = TerrainLayer3D { paint: GroundPart3D::Green, slope_min: 35.0, ..Default::default() }.rule();
+        let all = |shares, up| by_rules(shares, &[GroundRule::default(), GroundRule::default(), green, GroundRule::default()], 0.0, up);
         assert_eq!(all([0.0, 1.0, 0.0, 0.0], Some(0.5)), [0.0, 1.0, 0.0, 0.0], "a path goes over the rock");
         assert_eq!(all([1.0, 0.0, 0.0, 0.0], None), [1.0, 0.0, 0.0, 0.0], "nobody knows how steep it is");
         assert_eq!(TerrainLayer3D { slope_min: 35.0, ..Default::default() }.steep(), [0.0; 2], "the base lies everywhere anyway");
+    }
+
+    #[test]
+    fn a_layer_lies_between_two_heights() {
+        let layer = |altitude_min, altitude_max, slope_min| TerrainLayer3D { paint: GroundPart3D::Red, altitude_min, altitude_max, slope_min, ..Default::default() };
+        let red = |layer: TerrainLayer3D, height, up| {
+            let mut rules = [GroundRule::default(); 4];
+            rules[1] = layer.rule();
+            by_rules([1.0, 0.0, 0.0, 0.0], &rules, height, up)[1]
+        };
+        for (height, much) in [(70.0, 0.0), (80.0, 0.5), (90.0, 1.0), (9_000.0, 1.0)] {
+            assert_eq!(red(layer(80.0, 0.0, 0.0), height, None), much, "snow at {height} m");
+        }
+        for (height, much) in [(-5.0, 0.0), (-1.0, 0.5), (0.5, 1.0), (2.0, 0.5), (3.0, 0.0)] {
+            assert_eq!(red(layer(-1.0, 2.0, 0.0), height, Some(1.0)), much, "sand at {height} m");
+        }
+        assert_eq!(red(layer(0.0, 0.0, 0.0), 0.0, Some(1.0)), 0.0, "only where it is painted");
+        let steep = layer(80.0, 0.0, 40.0);
+        assert_eq!([(90.0, 0.3), (90.0, 1.0), (10.0, 0.3)].map(|(height, up)| red(steep.clone(), height, Some(up))), [1.0, 0.0, 0.0], "both have to be so");
+        assert_eq!(red(steep, 90.0, None), 0.0);
     }
 
     #[test]

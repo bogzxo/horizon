@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use glam::Vec2;
+use glam::{Affine3, Vec2};
 use serde::{Deserialize, Serialize};
 
 use super::cache::{self, Digests, PICTURE, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
 use super::clips;
-use super::flatten::flatten;
+use super::flatten::{MOST_TRIANGLES, flatten};
 use super::ground;
 use super::key::{BC5, BC7, Key, opened, shipped_look, shipped_mask, shipped_tile};
 use super::light::LightCache;
@@ -38,11 +38,14 @@ use crate::render3d::nanite::mesh3d::import::{
 };
 use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
 use crate::rig3d::{self, RigFile};
-use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
+use crate::render3d::nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
 use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
 use crate::render3d::nanite::page::StreamedMesh;
 use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
 use crate::terrain::{Heights, read_tile, tile_of_name};
+
+/// Goes up when the same parts of a prefab give another mesh than before.
+const JOINED_VERSION: u32 = 1;
 
 /// Shares of the progress. Clusters take by far the longest.
 const IMPORTED: f32 = 0.05;
@@ -183,6 +186,18 @@ struct CookedMaterial {
     packed: PackedMaterial,
     textures: Vec<RecordedTexture>,
     files: Files,
+}
+
+/// What was read of a model, with a material for each slot of its mesh. The maps of the materials are places in `textures`.
+struct ReadModel {
+    content: CookId,
+    files: Files,
+    mesh: TriMesh,
+    materials: Vec<Option<ImportedMaterial>>,
+    textures: Vec<RecordedTexture>,
+    warnings: Vec<String>,
+    rig_file: RigFile,
+    events: Vec<ClipEvent3D>,
 }
 
 /// What a model gave the last time, so that a model that didn't change is not read again.
@@ -428,6 +443,7 @@ impl Kitchen {
                 self.block(mesh, options, keep, live, jobs, &mender)
             }
             MeshSource::File(path) if is_cooked(path.file()) => self.cooked_file(path, live),
+            MeshSource::File(path) if path.is_in_prefab() => self.joined(path, options, live, jobs, &mender),
             MeshSource::File(path) => {
                 let cooked = self.model(path, None, options, live, jobs, &mender)?;
                 // A model that lacks a clip or a picture looks whole at first, so the log says what is missing.
@@ -497,7 +513,7 @@ impl Kitchen {
 
     /// A mesh the game has brought.
     fn packed_mesh(self: &Arc<Self>, source: &MeshSource, options: &CookOptions) -> Option<CookedMesh> {
-        let packed = self.packed.mesh(source, options.plant)?.clone();
+        let packed = self.packed.mesh(source, options)?.clone();
         tell_of_wind(source, &packed, options.plant);
         let file = self.mesh_file(packed.mesh);
         let open = |file: PathBuf| Some((open_mesh(&file).ok()?, file));
@@ -533,6 +549,11 @@ impl Kitchen {
     pub fn effort(&self, path: &AssetPath) -> f32 {
         /// Bytes that are as much work as a block.
         const ONE: f32 = 100_000.0;
+        /// The file doesn't tell how large its models are.
+        const PREFAB: f32 = 300.0;
+        if path.is_in_prefab() {
+            return PREFAB;
+        }
         let size = |file: &Path| std::fs::metadata(file).map_or(0, |file| file.len());
         let file = self.root.join(path.file());
         // The geometry of a `.gltf` lies beside it.
@@ -633,9 +654,15 @@ impl Kitchen {
         let read = |path: &AssetPath| -> Result<ImportedImage, CookFailure> {
             let (_, name, bytes) = self.main_file(path, live)?;
             contents.borrow_mut().insert(path.clone(), digest(&bytes));
-            spent::on(Work::Sources, || import::read_image(&name, &bytes)).map_err(import_failure)
+            let image = spent::on(Work::Sources, || import::read_image(&name, &bytes)).map_err(import_failure)?;
+            let (width, height) = (image.width, image.height);
+            if matches!(source, TextureSource::Variants(_)) && (width % 2 != 0 || height % 2 != 0) {
+                let message = format!("{width} x {height} pixels can't be divided into 2 x 2 variants. Use an even width and height, or `variants: 1`");
+                return Err(import_failure(ImportError::Damaged { name, message }));
+            }
+            Ok(image)
         };
-        let image = match source {
+        let image = match source.whole() {
             TextureSource::File(path) => read(path)?,
             TextureSource::Orm { occlusion, roughness, metallic } => {
                 let maps = [occlusion, roughness, metallic];
@@ -653,8 +680,9 @@ impl Kitchen {
                 let of = |path: &AssetPath| (!path.is_empty()).then(|| read(path)).transpose();
                 texture::with_heights(source.title(), of(orm)?, of(height)?)?
             }
+            TextureSource::Variants(_) => unreachable!("`whole` takes it off"),
         };
-        let normals = match source {
+        let normals = match source.whole() {
             TextureSource::Heights { normal, .. } if !normal.is_empty() => Some(read(normal)?),
             _ => None,
         };
@@ -682,12 +710,15 @@ impl Kitchen {
 
     /// Where the record of a picture is, by what its files hold.
     fn picture_record(&self, source: &TextureSource, kind: TextureKind, contents: &[Option<CookId>]) -> PathBuf {
-        let what = match source {
+        let what = match source.whole() {
             TextureSource::File(_) => 0,
             TextureSource::Orm { .. } => 1,
             TextureSource::Heights { .. } => 2,
+            TextureSource::Variants(_) => unreachable!("`whole` takes it off"),
         };
         let key = Key::new(PICTURE).number(what).number(kind as u32);
+        // One that was cooked whole says nothing about whether it can be cut.
+        let key = if matches!(source, TextureSource::Variants(_)) { key.part(b"2 x 2") } else { key };
         let key = if kind == TextureKind::Holes { key.part(texture::COVERAGE) } else { key };
         let key = source.files().into_iter().zip(contents).fold(key, |key, (path, content)| {
             key.part(path.as_str().as_bytes()).part(content.as_ref().map_or(&[], |content| &content.0[..]))
@@ -767,7 +798,7 @@ impl Kitchen {
         let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
         // What somebody changed about its rig.
         let rig = part.is_none().then(|| rig3d::file_of(&name)).filter(|file| reader.content(file).is_some());
-        let plant_sky = crate::render3d::trial::PLANT_SKY.on();
+        let plant_sky = options.plant_sky;
         let record_file_of = |content: CookId| {
             let key = Key::new(RECORD).cooker(options).number(brick_version(options)).part(name.as_bytes()).part(&content.0);
             let key = if plant_sky { key.part(b"plant sky 1") } else { key };
@@ -789,76 +820,10 @@ impl Kitchen {
             return Ok(self.serve_record(record, mesh, mender));
         }
         live.check()?;
-        let refuse = |message| import_failure(ImportError::Damaged { name: name.clone(), message });
-        let (record_file, files, mut model, mesh, slots, textures);
-        let mut rig_file = RigFile::default();
-        let mut events = vec![];
-        if let Some(part) = part {
-            let (opened, cooked) = self.open_part(&file, &name, part, live, jobs)?;
-            count(&self.counts.imported);
-            record_file = record_file_of(opened.content);
-            let packed: Vec<_> = cooked.iter().map(|(number, material)| (*number, &material.packed)).collect();
-            model = spent::on(Work::Sources, || opened.model.part(part, &packed)).map_err(import_failure)?;
-            live.check()?;
-            (mesh, slots) = flatten(&model).map_err(refuse)?;
-            let mut all: Vec<RecordedTexture> = vec![];
-            for (number, material) in cooked.iter().filter(|(number, _)| slots.contains(&Some(*number))) {
-                for map in maps(&mut model.materials[*number]).into_iter().filter_map(|(map, _)| map.as_mut()) {
-                    let texture = &material.textures[*map];
-                    *map = all.iter().position(|known| known.id == texture.id).unwrap_or_else(|| {
-                        all.push(texture.clone());
-                        all.len() - 1
-                    });
-                }
-            }
-            textures = all;
-            let mut read = opened.files.clone();
-            for file in cooked.iter().flat_map(|(_, material)| &material.files) {
-                if !read.contains(file) {
-                    read.push(file.clone());
-                }
-            }
-            files = read;
-        } else {
-            let (reader, _, bytes) = self.main_file(&file, live)?;
-            // The file may be another one by now.
-            record_file = record_file_of(digest(&bytes));
-            count(&self.counts.imported);
-            model = spent::on(Work::Sources, || import::import(&name, &bytes, &reader)).map_err(import_failure)?;
-            drop(bytes);
-            if let Some(file) = &rig {
-                match rig3d::read_beside(file, &reader) {
-                    Ok(read) => rig_file = read,
-                    Err(message) => model.warnings.push(format!("{file}: {message}. Using automatic settings for the model.")),
-                }
-            }
-            let hung = horizon_motion::hang_together(&mut model, &rig_file.bones);
-            model.warnings.extend(hung);
-            model.warnings.extend(horizon_motion::known_by_place(&model, &rig_file.bones));
-            if let Some(list) = &list {
-                events = clips::add_clips(&mut model, &rig_file, list, &reader);
-            }
-            live.check()?;
-            live.report(IMPORTED);
-            (mesh, slots) = flatten(&model).map_err(refuse)?;
-            let used = model.materials.iter_mut().enumerate().filter(|(number, _)| slots.contains(&Some(*number)));
-            let used = used.map(|(_, material)| material).collect();
-            textures = self.material_textures(used, std::mem::take(&mut model.images), live, jobs)?;
-            files = reader.read.take();
-        }
-        let mut materials: Vec<_> =
-            slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
-        for (material, share) in materials.iter_mut().zip(shares(&mesh)) {
-            if let Some(material) = material {
-                material.share = share;
-            }
-        }
-        let mut warnings = std::mem::take(&mut model.warnings);
-        if mesh.rig.is_none() && !model.clips.is_empty() {
-            warnings.push(format!("The model requires more than {MAX_BONES} bones. It isn't animated."));
-        }
-        // The parts are not needed any more, and the cook wants the memory.
-        drop(model);
+        let read = self.read_model(path, &name, [&list, &rig], live, jobs)?;
+        let ReadModel { content, files, mesh, mut materials, textures, mut warnings, rig_file, events } = read;
+        // The file may be another one by now.
+        let record_file = record_file_of(content);
         let mut mesh = match cutting {
             None => {
                 let mut mesh = mesh;
@@ -890,6 +855,169 @@ impl Kitchen {
         }
         let rig = (!rig_file.is_empty()).then(|| rig_file.write().ok()).flatten();
         let record = Record { files, mesh: id, materials, textures, warnings, rig, events, softened: SOFTENED };
+        let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
+        self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
+        Ok(self.serve_record(record, cooked, mender))
+    }
+
+    /// A model as it is before it is cooked. `name` is its clean path, and `beside` are the list of its clips and the file with its
+    /// rig, if they are there.
+    fn read_model(
+        self: &Arc<Self>,
+        path: &AssetPath,
+        name: &str,
+        [list, rig]: [&Option<String>; 2],
+        live: &Arc<Live>,
+        jobs: &Lanes,
+    ) -> Result<ReadModel, CookFailure> {
+        let (file, part) = path.split();
+        let file = AssetPath::new(file);
+        let refuse = |message| import_failure(ImportError::Damaged { name: name.into(), message });
+        let (content, files, mut model, mesh, slots, textures);
+        let mut rig_file = RigFile::default();
+        let mut events = vec![];
+        if let Some(part) = part {
+            let (opened, cooked) = self.open_part(&file, name, part, live, jobs)?;
+            count(&self.counts.imported);
+            content = opened.content;
+            let packed: Vec<_> = cooked.iter().map(|(number, material)| (*number, &material.packed)).collect();
+            model = spent::on(Work::Sources, || opened.model.part(part, &packed)).map_err(import_failure)?;
+            live.check()?;
+            (mesh, slots) = flatten(&model).map_err(refuse)?;
+            let mut all: Vec<RecordedTexture> = vec![];
+            for (number, material) in cooked.iter().filter(|(number, _)| slots.contains(&Some(*number))) {
+                for map in maps(&mut model.materials[*number]).into_iter().filter_map(|(map, _)| map.as_mut()) {
+                    let texture = &material.textures[*map];
+                    *map = all.iter().position(|known| known.id == texture.id).unwrap_or_else(|| {
+                        all.push(texture.clone());
+                        all.len() - 1
+                    });
+                }
+            }
+            textures = all;
+            let mut read = opened.files.clone();
+            for file in cooked.iter().flat_map(|(_, material)| &material.files) {
+                if !read.contains(file) {
+                    read.push(file.clone());
+                }
+            }
+            files = read;
+        } else {
+            let (reader, _, bytes) = self.main_file(&file, live)?;
+            content = digest(&bytes);
+            count(&self.counts.imported);
+            model = spent::on(Work::Sources, || import::import(name, &bytes, &reader)).map_err(import_failure)?;
+            drop(bytes);
+            if let Some(file) = rig {
+                match rig3d::read_beside(file, &reader) {
+                    Ok(read) => rig_file = read,
+                    Err(message) => model.warnings.push(format!("{file}: {message}. Using automatic settings for the model.")),
+                }
+            }
+            let hung = horizon_motion::hang_together(&mut model, &rig_file.bones);
+            model.warnings.extend(hung);
+            model.warnings.extend(horizon_motion::known_by_place(&model, &rig_file.bones));
+            if let Some(list) = list {
+                events = clips::add_clips(&mut model, &rig_file, list, &reader);
+            }
+            live.check()?;
+            live.report(IMPORTED);
+            (mesh, slots) = flatten(&model).map_err(refuse)?;
+            let used = model.materials.iter_mut().enumerate().filter(|(number, _)| slots.contains(&Some(*number)));
+            let used = used.map(|(_, material)| material).collect();
+            textures = self.material_textures(used, std::mem::take(&mut model.images), live, jobs)?;
+            files = reader.read.take();
+        }
+        let mut materials: Vec<_> =
+            slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
+        for (material, share) in materials.iter_mut().zip(shares(&mesh)) {
+            if let Some(material) = material {
+                material.share = share;
+            }
+        }
+        let mut warnings = std::mem::take(&mut model.warnings);
+        if mesh.rig.is_none() && !model.clips.is_empty() {
+            warnings.push(format!("The model requires more than {MAX_BONES} bones. It isn't animated."));
+        }
+        // The parts are not needed any more, and the cook wants the memory.
+        drop(model);
+        Ok(ReadModel { content, files, mesh, materials, textures, warnings, rig_file, events })
+    }
+
+    /// The meshes below an entity of a prefab as one, or of all of the prefab without a part. For what stands together and is seen from
+    /// far away, such as a group of trees.
+    fn joined(
+        self: &Arc<Self>,
+        path: &AssetPath,
+        options: &CookOptions,
+        live: &Arc<Live>,
+        jobs: &Lanes,
+        mender: &Mender,
+    ) -> Result<CookedMesh, CookFailure> {
+        let refuse = |message| import_failure(ImportError::Damaged { name: path.as_str().into(), message });
+        let (file, part) = path.split();
+        live.uses(file);
+        let parts = crate::scene3d::parts_of_prefab(&self.root, file, part).map_err(refuse)?;
+        let mut models: Vec<&AssetPath> = vec![];
+        for (model, _) in &parts {
+            if is_cooked(model.file()) {
+                return Err(refuse(format!("`{}` is cooked already and can't be merged", model.as_str())));
+            }
+            if !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        // Where each part stands and what its file holds now. The files a model names are in the record.
+        let mut key = Key::new(RECORD).cooker(options).number(brick_version(options)).part(b"joined").number(JOINED_VERSION);
+        for (model, place) in &parts {
+            key = key.part(model.as_str().as_bytes()).part(bytemuck::cast_slice(&place.to_cols_array()));
+        }
+        let mut files: Files = vec![];
+        for model in &models {
+            let reader = self.reader(&AssetPath::new(model.file()), live)?;
+            let name = reader.folder_path(model.file().rsplit('/').next().unwrap_or_default());
+            let content = reader.content(&name);
+            key = content.iter().fold(key, |key, content| key.part(&content.0));
+            files.push((name, content));
+        }
+        let plant_sky = options.plant_sky;
+        let key = if plant_sky { key.part(b"plant sky 1") } else { key };
+        let record_file = self.cache_file(&format!("{}.json", key.finish()));
+        if let Some((record, mesh)) = self.recorded(&record_file, &self.reader(&AssetPath::new(file), live)?) {
+            count(&self.counts.hits);
+            return Ok(self.serve_record(record, mesh, mender));
+        }
+        let mut read = vec![];
+        for (model, (name, content)) in models.iter().zip(files.clone()) {
+            let one = self.read_model(model, &name, [&None, &None], live, jobs)?;
+            if Some(one.content) != content {
+                // Somebody writes it right now. The change starts this again.
+                return Err(refuse(format!("`{name}` has changed while it was read")));
+            }
+            files.extend(one.files.iter().filter(|(file, _)| !files.iter().any(|(known, _)| known == file)).cloned().collect::<Vec<_>>());
+            read.push(one);
+        }
+        let mut warnings: Vec<String> = vec![];
+        read.iter_mut().for_each(|one| warnings.append(&mut one.warnings));
+        let of = |wanted: &AssetPath| models.iter().position(|model| *model == wanted).expect("every model is in the list");
+        let placed: Vec<_> = parts.iter().map(|(model, place)| (&read[of(model)], *place)).collect();
+        let (mut mesh, mut materials, textures) = join(&placed).map_err(refuse)?;
+        drop(placed);
+        drop(read);
+        for (material, share) in materials.iter_mut().zip(shares(&mesh)) {
+            if let Some(material) = material {
+                material.share = share;
+            }
+        }
+        live.check()?;
+        live.report(TEXTURES);
+        let seen_through = SeenThrough::of(&materials, &textures);
+        if plant_sky && has_bricks(&mesh, options, &seen_through) {
+            crate::scene3d::streaming::visibility::bake(&mut mesh);
+        }
+        let source = path.as_str().rsplit('/').next().unwrap_or_default();
+        let (id, cooked) = self.geometry(mesh, source, options, &seen_through, live, jobs)?;
+        let record = Record { files, mesh: id, materials, textures, warnings, rig: None, events: vec![] };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
         Ok(self.serve_record(record, cooked, mender))
@@ -1248,6 +1376,75 @@ impl Reader<'_> {
             folder => format!("{folder}/{name}"),
         }
     }
+}
+
+/// Puts models into one mesh, each as often and where `parts` says. Equal materials share a slot. Bones stay behind, so everything
+/// is in its rest pose.
+#[expect(clippy::type_complexity, reason = "the three go into one record")]
+fn join(parts: &[(&ReadModel, Affine3)]) -> Result<(TriMesh, Vec<Option<ImportedMaterial>>, Vec<RecordedTexture>), String> {
+    let total = |count: fn(&TriMesh) -> usize| parts.iter().map(|(model, _)| count(&model.mesh)).sum::<usize>();
+    let (vertices, triangles) = (total(|mesh| mesh.positions.len()), total(|mesh| mesh.indices.len()));
+    if triangles.max(vertices / 3) > MOST_TRIANGLES {
+        return Err(format!("the meshes have {triangles} triangles in total. The maximum is {MOST_TRIANGLES}"));
+    }
+    let colored = parts.iter().any(|(model, _)| model.mesh.colors.is_some());
+    let mut all = TriMesh {
+        positions: Vec::with_capacity(vertices),
+        normals: Vec::with_capacity(vertices),
+        uvs: Vec::with_capacity(vertices),
+        colors: colored.then(|| Vec::with_capacity(vertices)),
+        indices: Vec::with_capacity(triangles),
+        triangle_slots: Vec::with_capacity(triangles),
+        ..TriMesh::default()
+    };
+    let (mut materials, mut textures): (Vec<Option<ImportedMaterial>>, Vec<RecordedTexture>) = (vec![], vec![]);
+    for (model, place) in parts {
+        let mesh = &model.mesh;
+        let turn = place.matrix3.inverse().transpose();
+        if !place.is_finite() || !turn.is_finite() {
+            return Err("a mesh has no size or no finite position".into());
+        }
+        let mut slots = vec![];
+        for (at, slot) in mesh.slots.iter().enumerate() {
+            let mut material = model.materials.get(at).cloned().flatten();
+            if let Some(material) = &mut material {
+                // Its share of the model says nothing about that of the whole.
+                material.share = 0.0;
+                for map in maps(material).into_iter().filter_map(|(map, _)| map.as_mut()) {
+                    let texture = &model.textures[*map];
+                    *map = textures.iter().position(|known| known.id == texture.id && known.kind == texture.kind).unwrap_or_else(|| {
+                        textures.push(texture.clone());
+                        textures.len() - 1
+                    });
+                }
+            }
+            let same = |(known, other): (&MaterialSlot, &Option<ImportedMaterial>)| known == slot && *other == material;
+            let place = all.slots.iter().zip(&materials).position(same).unwrap_or_else(|| {
+                all.slots.push(slot.clone());
+                materials.push(material);
+                all.slots.len() - 1
+            });
+            slots.push(u8::try_from(place).map_err(|_| "the meshes have more than 256 materials".to_owned())?);
+        }
+        let first = all.positions.len() as u32;
+        all.positions.extend(mesh.positions.iter().map(|at| place.transform_point3(*at)));
+        all.normals.extend(mesh.normals.iter().map(|normal| (turn * *normal).normalize_or_zero()));
+        all.uvs.extend(&mesh.uvs);
+        if let Some(colors) = &mut all.colors {
+            match &mesh.colors {
+                Some(own) => colors.extend(own),
+                None => colors.resize(all.positions.len(), [255; 4]),
+            }
+        }
+        // A mirrored one would show its back.
+        let mirrored = place.matrix3.determinant() < 0.0;
+        all.indices.extend(mesh.indices.iter().map(|&[a, b, c]| {
+            let [b, c] = if mirrored { [c, b] } else { [b, c] };
+            [a + first, b + first, c + first]
+        }));
+        all.triangle_slots.extend(mesh.triangle_slots.iter().map(|slot| slots[usize::from(*slot)]));
+    }
+    Ok((all, materials, textures))
 }
 
 /// Which part of the surface of a mesh each of its slots has. The triangles say little, as a trunk can have many and its crown a few

@@ -74,6 +74,7 @@ pub use horizon_physics3d as physics3d;
 #[cfg(feature = "nanite")]
 pub use horizon_render3d as render3d;
 pub use horizon_scene as scene;
+pub use horizon_scatter as scatter;
 #[cfg(feature = "editor")]
 pub use horizon_syntax as syntax;
 #[cfg(feature = "editor")]
@@ -86,6 +87,8 @@ pub use horizon_tooling as tooling;
 #[cfg(feature = "effects")]
 pub use horizon_tween as tween;
 pub use horizon_ui as ui;
+#[cfg(feature = "nanite")]
+pub use horizon_walk as walk;
 
 #[cfg(feature = "assets")]
 pub mod assets2d;

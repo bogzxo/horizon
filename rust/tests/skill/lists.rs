@@ -44,15 +44,21 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "3D: camera, light and environment",
         &[
             "Camera3D", "SpringArm3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D", "Environment3D", "EnvironmentVolume3D",
-            "LightProbeVolume3D", "ReflectionProbe3D",
+            "FogVolume3D", "LightProbeVolume3D", "ReflectionProbe3D",
         ],
     ),
     (
         "api-3d-world",
-        "3D: terrain, water, plants and particles",
+        "3D: terrain, water, roads and large scenes",
         &[
-            "Terrain3D", "TerrainLayer3D", "Water3D", "Path3D", "River3D", "PlantField3D", "PlantKind3D", "ParticleEmitter3D", "Streaming3D",
-            "Area3D",
+            "Terrain3D", "TerrainLayer3D", "TerrainHole3D", "Water3D", "Path3D", "River3D", "Road3D", "Fence3D", "Streaming3D", "Area3D",
+        ],
+    ),
+    (
+        "api-3d-plants",
+        "3D: plants, scattered models, landscapes and particles",
+        &[
+            "PlantField3D", "PlantKind3D", "Scatter3D", "Landscape3D", "TreeStand3D", "GroundCover3D", "ParticleEmitter3D",
         ],
     ),
     (

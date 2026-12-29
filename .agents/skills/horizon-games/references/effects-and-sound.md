@@ -98,4 +98,4 @@ public:
 - `bus` is `music`, `effects`, or `interface`—scripts cannot set bus volume directly, so store user volume in settings and pass it via `volume`.
 - Attach `Footsteps3D` plus one or more `FootstepSound3D { surface: gravel, audio: … }` beside `CharacterBody3D` to trigger surface-matched steps.
 - Write full literal asset paths so `hidl check` verifies them and publishing bundles them (for dynamically constructed paths, list files under `keep` in `project.hor` to avoid `W005`).
-- References: [api-3d-light.md](api-3d-light.md) for particles and [api-3d-physics.md](api-3d-physics.md) for audio.
+- References: [api-3d-plants.md](api-3d-plants.md) for particles and [api-3d-physics.md](api-3d-physics.md) for audio.

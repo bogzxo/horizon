@@ -93,7 +93,7 @@ Sky, ambient light, fog, wind, weather and camera settings of the scene. Related
 | `gi` | [a group](#environment3dgi) | | Global illumination: bounced and ambient light. |
 | `fog` | [a group](#environment3dfog) | | Volumetric fog in the whole scene. |
 | `wind` | [a group](#environment3dwind) | | Wind for plants, smoke, light bodies, water and rain. |
-| `weather` | [a group](#environment3dweather) | | Clouds, rain, snow and thunder. Makes surfaces wet and adds drops to the camera. |
+| `weather` | [a group](#environment3dweather) | | Clouds, rain, snow, mist and thunder. Makes surfaces wet and adds drops to the camera. |
 | `exposure` | [a group](#environment3dexposure) | | Exposure of the camera. |
 | `bloom` | [a group](#environment3dbloom) | | Glow around bright areas. |
 | `grading` | [a group](#environment3dgrading) | | Color grading of the final image. |
@@ -138,11 +138,12 @@ Volumetric fog in the whole scene.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
-| `density` | float | `0` | Density of the fog. 0 is off, 0.02 is light haze, 0.2 hides everything beyond 20 meters. |
+| `density` | float | `0` | Density of the constant haze of the scene. 0 is off, 0.02 is light haze, 0.2 hides everything beyond 20 meters. `weather.fog` adds the mist of the weather. |
 | `height` | float | `0` | Height up to which the fog has its full `density`. |
 | `falloff` | float | `0.1` | Falloff of the fog above `height`. |
 | `anisotropy` | float | `0.3` | Scattering direction of light in fog, from -1 (back to the light) to 1 (forward). |
 | `color` | color | `0xffffff` | Color of the fog. |
+| `shafts` | float | `1` | Strength of light shafts, from 0 (none) to 2. 1 is physically correct for the density of the air. |
 
 ### `Environment3D.wind`
 
@@ -156,13 +157,14 @@ Wind for plants, smoke, light bodies, water and rain.
 
 ### `Environment3D.weather`
 
-Clouds, rain, snow and thunder. Makes surfaces wet and adds drops to the camera.
+Clouds, rain, snow, mist and thunder. Makes surfaces wet and adds drops to the camera.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
 | `clouds` | float | `0` | Cloud cover, from 0 to 1. Clouds darken the scene and slow down drying. Rain doesn't add clouds automatically. |
 | `rain` | float | `0` | Rain, from 0 (none) to 1 (cloudburst). Makes surfaces under the open sky wet. |
 | `snow` | float | `0` | Snowfall, from 0 to 1. |
+| `fog` | float | `0` | Mist that the weather adds to the haze of `fog.density`, from 0 (none) to 1 (nothing visible beyond 40 meters). Scripts can change it. |
 | `thunder` | float | `0` | Frequency of automatic lightning, from 0 (none) to 1 (about every 5 seconds around the camera). |
 | `temperature` | float | `15` | Temperature in °C. Warm air dries surfaces faster, and snow melts above 0. |
 | `dry_time` | float | `180` | Time in seconds until soaked ground is dry, at 20 °C in the sun without wind. |
@@ -219,6 +221,19 @@ An area with its own fog, exposure, bloom and color grading. Uses the shape of t
 | `blend` | float | `2` | Fade distance outside the shape in meters. |
 | `priority` | int | `0` | Higher priorities override lower ones. Areas with the same priority are blended where they overlap. |
 | `intensity` | float | `1` | Weight of the preset, from 0 to 1. |
+
+## `FogVolume3D`
+
+Fog in one place, for example mist over a pond or dust in a beam of light. Adds to the `fog` of the `Environment3D` and is lit by the sun and all lights.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `shape` | box, sphere | `box` | Outline of the fog. `sphere` fills `size`, so three different sizes give an ellipsoid. |
+| `size` | vec3 | `(10, 4, 10)` | Size around the entity in meters. Rotates and scales with the entity. |
+| `density` | float | `0.1` | Density, as for `fog.density` of the `Environment3D`. 0 is off. |
+| `color` | color | `0xffffff` | Color of the fog. |
+| `edge_fade` | float | `0.25` | Part of the volume over which the fog thins out toward the edge, from 0 (hard edge) to 1 (from the center on). |
 
 ## `LightProbeVolume3D`
 

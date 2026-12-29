@@ -414,6 +414,8 @@ impl SceneView {
     /// The box round everything in the world.
     pub fn bounds_of_all(&self, world: &World) -> Option<(Vec3, Vec3)> {
         let roots = world.iter().filter(|(_, entity)| entity.parent().is_none());
+        #[cfg(not(target_arch = "wasm32"))]
+        let roots = roots.filter(|(id, _)| !crate::scene3d::streaming::landscape::is_template(world, *id));
         join(roots.filter_map(|(id, _)| self.bounds(world, id)))
     }
 

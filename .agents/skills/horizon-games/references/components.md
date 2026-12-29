@@ -68,6 +68,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | `SpotLight3D` | Light in a cone along the entity's -Z. |
 | `Environment3D` | Sky, ambient light, fog, wind, weather and camera settings of the scene. Related values are grouped, for example `fog: { density: 0.02 }`. If several are enabled, the first is used. |
 | `EnvironmentVolume3D` | An area with its own fog, exposure, bloom and color grading. Uses the shape of the `Collider3D` on the same entity: box, sphere, capsule or cylinder. |
+| `FogVolume3D` | Fog in one place, for example mist over a pond or dust in a beam of light. Adds to the `fog` of the `Environment3D` and is lit by the sun and all lights. |
 | `LightProbeVolume3D` | Bounced light for everything inside its box, including walls at its edge. |
 | `ReflectionProbe3D` | Reflections for everything inside its box. |
 
@@ -85,3 +86,6 @@ What an entity can have, with the page of its fields. A component of your own is
 | `ParticleEmitter3D` | Emits particles, for example smoke, sparks, dust or rain. |
 | `Streaming3D` | How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough. |
 | `Area3D` | A part of the scene in its own scene file, which can also be opened alone. The entities of the file are children of this entity. Only an entity at the root of the scene can have an area. |
+| `Landscape3D` | A generated landscape around the origin with hills, rivers, forest and meadows, loaded in cells around the camera. Its plants and ground come from a `biome` prefab. One per scene. |
+| `TreeStand3D` | A group of trees in the biome of a `Landscape3D`, repeated all over the landscape. Every entity below it with a `Mesh3D` is a tree. |
+| `GroundCover3D` | A plant or stone on the ground of a `Landscape3D`, with the model of the `Mesh3D` on the same entity. Belongs in the biome. |

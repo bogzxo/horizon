@@ -10,7 +10,7 @@ use crate::render3d::nanite::mesh3d::import::{ImportedMesh, ImportedModel, Impor
 use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, MAX_BONES, Placement, Rig};
 
 /// A few nodes can repeat a mesh often enough to fill the memory. 50 million triangles take about 6 GB to cook.
-const MOST_TRIANGLES: usize = 50_000_000;
+pub(super) const MOST_TRIANGLES: usize = 50_000_000;
 
 /// The bones of a model, collected node by node.
 struct Bones<'a> {

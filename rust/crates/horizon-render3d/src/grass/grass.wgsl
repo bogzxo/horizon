@@ -123,8 +123,17 @@ fn ground(place: vec2<f32>) -> Ground {
         s.x = base + dot(rise, offset);
         // Sparse sites lose roots before they lose the height of the stand.
         var cut_weight = 0.15;
-        if TRIAL_FOREST_FLOOR != 0u { cut_weight += 0.78 * smoothstep(0.12, 0.67, s.w); }
+        if TRIAL_FOREST_FLOOR != 0u {
+            let canopy = smoothstep(0.10, 0.65, s.w);
+            let grass_edge = smoothstep(0.03, 0.48, s.y);
+            s.y = mix(s.y, min(1.0, s.y * 1.68 + 0.10 * smoothstep(0.0, 0.06, s.y)), canopy);
+            s.z *= mix(0.38, 1.0, grass_edge);
+            cut_weight += 0.69 * canopy;
+        }
         s.z = 1.0 - cut_weight * (1.0 - s.z);
+        if TRIAL_FOREST_FLOOR != 0u {
+            s.z *= mix(0.35, 1.0, smoothstep(0.02, 0.38, s.y));
+        }
         slope = rise / field.spacing;
     }
     var inner = 1.0;
@@ -525,10 +534,21 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let alive = clamp((share - turn_of) / (0.15 * share + 1.0e-6), 0.0, 1.0);
     if alive <= 0.0 || a.z >= ground_here.density || ground_here.tall < 0.02 { return gone(); }
 
+    // Let patches a few hand spans across share a gap between roots.
+    // Per-root jitter breaks up the margin without moving it with the eye.
+    let woodland = streamed && TRIAL_FOREST_FLOOR != 0u && ground_here.stand > 0.12;
+    var shade = 0.0;
+    if woodland {
+        shade = smoothstep(0.12, 0.52, ground_here.stand);
+        let colony = noise(root * 1.65, 721u);
+        let edge = smoothstep(0.02, 0.33, colony + 0.24 * (b.y - 0.5) - 0.15 * shade);
+        if a.z > ground_here.density * (0.35 + 0.65 * edge) { return gone(); }
+    }
     var it = gone();
     it.foot = foot;
     it.normal = ground_here.normal;
     it.tall = field.blade_height * ground_here.tall;
+    if woodland { it.tall *= 0.64 + 0.68 * smoothstep(0.08, 0.73, noise(root * 1.65, 721u)); }
     it.cover = cover(ground_here, distance);
     let steep = abs(dot(normalize(foot), ground_here.normal));
     let far = settles_on_ground(distance, steep);
@@ -541,7 +561,8 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         colors.bare = wood_blade(colors.bare, ground_here.stand);
     }
     it.shade = shade_in(it.cover, steep, max(softened(distance), far), blade_sky(ground_here.stand));
-    if is_leaf {
+    // Woodland already has broad leaves in the understory meshes.
+    if is_leaf && !woodland {
         let leaf = leaf_of(root, a, b, it.tall);
         it.kind = leaf.kind;
         it.long = leaf.long * alive;
@@ -574,7 +595,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         it.high = it.tall * alive * (0.86 + 0.20 * b.x + 0.17 * clump.x);
         if is_short { it.high *= select(0.81, 0.44 + 0.33 * b.z, TRIAL_FOREST_FLOOR != 0u); }
     }
-    if streamed && !is_short && b.z > 0.978 - 0.062 * clump.y && ground_here.tall > 0.48 {
+    if streamed && !is_short && b.z > 1.0 - 0.30 * (0.022 + 0.062 * clump.y) && ground_here.tall > 0.48 {
         it.kind = SEED_HEAD;
         it.high *= 1.28 + 0.47 * clump.z;
     }
@@ -612,6 +633,14 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         let tips = select(vec3<f32>(0.81, 0.87, 0.87), vec3<f32>(0.54, 0.78, 0.63), is_short);
         it.low *= mix(vec3<f32>(0.68, 0.76, 0.71), vec3<f32>(1.0), far);
         it.light *= mix(tips, vec3<f32>(1.0), far);
+    }
+    if woodland {
+        let near = shade * (1.0 - far);
+        let warmth = 0.68 * clump.x + 0.32 * b.x;
+        let tip = mix(vec3<f32>(1.12, 1.27, 0.78), vec3<f32>(1.78, 1.58, 0.65), warmth);
+        it.low *= mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.69, 0.43), near);
+        it.light *= mix(vec3<f32>(1.0), tip, near);
+        it.wide *= 1.0 - 0.27 * near;
     }
     if it.kind == SEED_HEAD {
         it.light = mix(vec3<f32>(0.36, 0.242, 0.071) * look, it.light, max(far, smoothstep(6.0, 28.0, distance)));
@@ -720,7 +749,7 @@ fn shoot_of(root: Grown, blade: u32) -> Grown {
     it.high *= size;
     it.long *= 0.89 + 0.51 * (1.0 - h);
     it.wide *= 0.88 + 0.21 * h;
-    it.light *= 0.86 + 0.28 * h;
+    it.light *= vec3<f32>(0.77 + 0.47 * h, 0.86 + 0.28 * h, 1.08 - 0.25 * h);
     it.blown *= size;
     it.blown_before *= size;
     return it;
@@ -749,7 +778,7 @@ fn shoot_corner(root: Grown, blade: u32, step: u32) -> Blade {
     it.long = it.high * (0.32 + 0.63 * seed.x);
     it.wide = (0.004 + 0.004 * seed.z) * growth;
     it.light = mix(root.low, root.light, 0.58);
-    if seed.x < 0.28 {
+    if TRIAL_FOREST_FLOOR == 0u && seed.x < 0.28 {
         it.kind = LYING;
         it.long = (0.09 + 0.14 * seed.z) * growth;
         it.high = (0.009 + 0.018 * seed.y) * growth;
@@ -903,7 +932,7 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     var wide = it.wide * (1.0 - 0.6 * t * t);
     if it.kind == SEED_HEAD {
         // A thin stalk with a spindle of pale seeds at its last bend.
-        wide = it.wide * mix(0.32, 1.28, smoothstep(0.58, 0.8, t));
+        wide = it.wide * mix(0.16, 0.64, smoothstep(0.58, 0.8, t));
     }
     wide *= 1.0 - near * (0.56 + 0.15 * t);
     // Seen from the edge a blade turns its face a little, so that it never becomes a line.
@@ -1055,6 +1084,9 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     let meadow = field.eye.w;
     let keeps = mix(1.0 - follows(earth), 1.0, meadow) * step(1.001, field.made.z);
     let ends = smoothstep(mix(1.0, max(0.7 * field.made.z, 1.0), meadow), max(field.made.z, 1.001), far);
+    if TRIAL_FOREST_FLOOR != 0u && field.patches.w > 0.0 {
+        there_is *= smoothstep(0.22, 0.68, here.density) * (1.0 - 0.87 * smoothstep(0.09, 0.54, here.stand));
+    }
     there_is *= mix(1.0, keeps * (1.0 - ends), smoothstep(0.8, 1.0, far));
     if PART == 1u {
         if there_is <= 0.5 { discard; }

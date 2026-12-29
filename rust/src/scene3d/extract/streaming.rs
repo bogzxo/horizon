@@ -104,6 +104,8 @@ struct Loaded {
     mesh_bytes: usize,
     groups: Vec<u32>,
     slots: Vec<u32>,
+    /// Indices whose templates have `INSTANCE_NO_SHADOW`, cleared while hidden during upload.
+    no_shadow: Vec<usize>,
     kind: Detail,
     trees: u64,
     surface_trees: u64,
@@ -168,6 +170,9 @@ impl Loaded {
             let mut instance = renderer.instances[at];
             if incoming {
                 instance.flags |= INSTANCE_VISIBLE;
+                if !self.no_shadow.is_empty() && self.no_shadow.binary_search(&i).is_ok() {
+                    instance.flags |= INSTANCE_NO_SHADOW;
+                }
                 let cliff = instance.user & (OUTCROP | VEGETATION_RING) == OUTCROP;
                 if instance.user & STREAMED_TERRAIN == 0 && !cliff {
                     let ring = if self.surface_trees > 0 && i + 1 == self.count && self.meshes.len() > 1 { 2 } else { self.kind.ring() };
@@ -224,7 +229,7 @@ fn crown_table(config: &Streaming3D, models: &[(GpuInstance, u64)]) -> Option<Ar
                 ..tree
             });
         }
-        if let Some((model, _)) = models.get(group.template) {
+        if let Some((model, _)) = group.template.and_then(|merged| models.get(merged)) {
             profiles.insert(model.mesh, trees);
         }
     }
@@ -328,7 +333,11 @@ impl Resident {
         let delta = eye - self.last.replace(eye).unwrap_or(eye);
         let lead = if delta.length() < 64.0 { (delta * 24.0).clamp_length_max(128.0) } else { Vec2::ZERO };
         let view = View { eye, ahead: eye + lead, vegetation };
-        if self.request.is_none_or(|v| v.vegetation != vegetation || v.eye.distance(eye) >= 12.0 || v.ahead.distance(view.ahead) >= 48.0) {
+        if self.loader.as_ref().is_some_and(Loader::edited)
+            || self
+                .request
+                .is_none_or(|v| v.vegetation != vegetation || v.eye.distance(eye) >= 12.0 || v.ahead.distance(view.ahead) >= 48.0)
+        {
             let Some(loader) = &self.loader else { return };
             loader.update(view);
             self.request = Some(view);
@@ -366,6 +375,10 @@ impl Resident {
 
     fn remove(&mut self, key: Node) -> Loaded {
         let old = self.cells.remove(&key).expect("a node is retired once");
+        if let Some(tile) = &old.tile {
+            self.world = self.world.saturating_add_signed(-tile.population_change[0]);
+            self.world_bushes = self.world_bushes.saturating_add_signed(-tile.population_change[1]);
+        }
         self.count[old.kind.ring()] -= old.trees - old.surface_trees;
         self.count[2] -= old.surface_trees;
         let shrub_ring = if old.kind.undergrowth() { old.kind.ring() } else { 2 };
@@ -480,6 +493,7 @@ impl Resident {
                             mesh_bytes: cell.meshes.iter().map(|m| m.page_data.len() * 4).sum(),
                             groups: vec![],
                             slots: vec![],
+                            no_shadow: vec![],
                             kind: *kind,
                             trees: cell.trees,
                             surface_trees: cell.surface_trees,
@@ -507,8 +521,14 @@ impl Resident {
                     } else {
                         first + offset
                     };
-                    // A partial upload must never expose a trunk before its ground.
-                    renderer.write(slot, GpuInstance { flags: gpu.flags & !INSTANCE_VISIBLE, ..gpu });
+                    // A partial upload must never expose a trunk before its ground, and hidden must stay (0, 0).
+                    if gpu.flags & INSTANCE_NO_SHADOW != 0 {
+                        entry.no_shadow.push(upload.done + offset);
+                    }
+                    renderer.write(
+                        slot,
+                        GpuInstance { flags: gpu.flags & !(INSTANCE_VISIBLE | INSTANCE_NO_SHADOW), ..gpu },
+                    );
                 }
                 upload.done = stop;
                 if stop == count {
@@ -590,6 +610,10 @@ impl Resident {
                     }
                 }
                 self.mesh_bytes += entry.mesh_bytes;
+                if let Some(tile) = &entry.tile {
+                    self.world = self.world.saturating_add_signed(tile.population_change[0]);
+                    self.world_bushes = self.world_bushes.saturating_add_signed(tile.population_change[1]);
+                }
                 self.count[entry.kind.ring()] += entry.trees - entry.surface_trees;
                 self.count[2] += entry.surface_trees;
                 let shrub_ring = if entry.kind.undergrowth() { entry.kind.ring() } else { 2 };
@@ -804,7 +828,8 @@ impl Extractor3D {
                     }
                 }
                 r.crowns = crown_table(config, &models);
-                r.loader = Some(Loader::start(config.source.clone(), move |cell| prepare(cell, &models)));
+                r.loader =
+                    Some(Loader::for_ground(config.source.clone(), config.active.clone(), move |cell| prepare(cell, &models)));
                 r.ground_runs = templates
                     .iter()
                     .copied()
@@ -1084,6 +1109,43 @@ mod tests {
                 let usage = (renderer.instances.len(), renderer.instances.capacity(), renderer.free.len(), renderer.free_groups.len());
                 assert_eq!(usage, *baseline.get_or_insert(usage));
             }
+        }
+    }
+
+    #[test]
+    fn hidden_staged_no_shadow_instances_stay_zero_until_revealed() {
+        let config = Streaming3D { active: Default::default(), names: vec!["mesh".into()], source: Arc::new(Example) };
+        let mut r = Resident::new(&config);
+        let mut renderer = Extractor3D::default();
+        let template = renderer.another();
+        renderer.instances[template].flags = INSTANCE_VISIBLE | INSTANCE_NO_SHADOW;
+        r.templates.push(template);
+
+        let key = Node { x: 0, z: 0, level: 0 };
+        let data = prepare(Example.load(key, Detail::Trees), &[(renderer.instances[template], 100)]);
+        assert!(data.instances.len() > 64, "need more than one upload chunk");
+        r.pending.push_back(Change { remove: vec![], add: vec![(key, Detail::Trees, data)] });
+        // One pass takes one group of instances.
+        let mut first = true;
+        r.upload_until(&mut renderer, false, || std::mem::take(&mut first));
+        assert!(r.current.is_some(), "expected partial upload");
+        for (i, instance) in renderer.instances.iter().enumerate() {
+            if i == template {
+                continue;
+            }
+            assert_eq!(
+                instance.flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW),
+                0,
+                "staged hidden instance {i} must not cast a shadow"
+            );
+            assert!(!instance_casts_shadow(instance.flags));
+        }
+        r.upload(&mut renderer, Instant::now() + Duration::from_secs(1));
+        let entry = &r.cells[&key];
+        for i in 0..entry.count {
+            let flags = renderer.instances[entry.slot(i)].flags;
+            assert_eq!(flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW), INSTANCE_VISIBLE | INSTANCE_NO_SHADOW);
+            assert!(!instance_casts_shadow(flags));
         }
     }
 }

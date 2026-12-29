@@ -63,6 +63,24 @@ impl State {
 
     pub fn raycast(&self, from: Vec3, direction: Vec3, distance: f32, filter: Filter) -> Option<Hit3D> {
         let direction = direction.try_normalize()?;
+        let physical = self.physical_ray(from, direction, distance, filter);
+        if filter.mask & 1 == 0 {
+            return physical;
+        }
+        let Some((owner, landscape)) = &self.landscape else { return physical };
+        if filter.exclude.is_some_and(|top| top == *owner || self.records.get(owner).is_some_and(|r| r.ancestors.contains(&top))) {
+            return physical;
+        }
+        let limit = physical.as_ref().map_or(distance, |hit| hit.distance);
+        if let Some((distance, normal)) = landscape.cast(from, direction, limit)
+            && (physical.is_none() || distance < limit)
+        {
+            return Some(Hit3D { point: from + direction * distance, normal, distance, entity: *owner });
+        }
+        physical
+    }
+
+    fn physical_ray(&self, from: Vec3, direction: Vec3, distance: f32, filter: Filter) -> Option<Hit3D> {
         let test = |handle: ColliderHandle, collider: &Collider| self.allows(filter, handle, collider);
         let queries = self.sim.queries(QueryFilter::default().predicate(&test));
         let ray = Ray::new(vector(from), vector(direction));

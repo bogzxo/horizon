@@ -46,6 +46,7 @@ horizon-tooling = { path = "crates/horizon-tooling" }
 horizon-agent = { path = "crates/horizon-agent" }
 horizon-scene = { path = "crates/horizon-scene" }
 horizon-nature = { path = "crates/horizon-nature" }
+horizon-scatter = { path = "crates/horizon-scatter" }
 horizon-bridge = { path = "crates/horizon-bridge" }
 horizon-mesh3d = { path = "crates/horizon-mesh3d" }
 horizon-motion = { path = "crates/horizon-motion" }
@@ -100,6 +101,10 @@ opt-level = 2
 
 # What stands between them and the world. Four of its tests go through minutes of a game and took 21 to 38 s each. Its checks stay on.
 [profile.dev.package.horizon-physics3d]
+opt-level = 2
+
+# Waves that bodies make go on by up to 64 tiles of 1024 cells in every tick.
+[profile.dev.package.horizon-nature]
 opt-level = 2
 
 # Three tests that cut blocks out of each other and into pieces ran for more than a minute on a busy PC. Their checks stay on.
@@ -206,6 +211,7 @@ horizon-content = { workspace = true, optional = true }
 horizon-tween = { workspace = true, optional = true }
 horizon-camera.workspace = true
 horizon-nature.workspace = true
+horizon-scatter.workspace = true
 horizon-tilemap = { workspace = true, optional = true }
 horizon-particles = { workspace = true, optional = true }
 horizon-text.workspace = true

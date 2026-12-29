@@ -34,6 +34,7 @@ A layer of the `Terrain3D` on the same entity. An entity can have several.
 | `variation` | float | `1` | Large-scale variation of brightness and hue that hides texture repeats. 0 is off. |
 | `slope_min` | angle | `0deg` | Also uses the layer on base ground steeper than this angle, for example `35deg` for rock. `0deg` only uses it where it is painted. |
 | `scatter` | bool | `true` | Offsets the texture in patches to hide repeats. Turn it off for regular patterns, for example cobbles or planks. |
+| `variants` | int | `1` | Number of images in each texture, 1 or 4. With 4, each texture holds 2 x 2 variants of the ground, which are mixed in patches. The top left one covers about half of the ground. Each variant needs a border of 1/64 of its width that continues its opposite edge. Projected from above, so not suitable for steep rock. |
 | `base_color_map` | asset | `""` | Color texture. |
 | `normal_map` | asset | `""` | Normal map. |
 | `orm_map` | asset | `""` | Occlusion in red, roughness in green and metallic in blue. |
@@ -49,8 +50,8 @@ A lake, pool or pond with waves created by the wind. The entity is at the center
 | `size` | vec3 | `(10, 2, 10)` | Width along x, depth, and length along z, in meters. |
 | `shape` | box, disc | `box` | Shape from above. `disc` fills the rectangle of `size` with an ellipse. |
 | `waves` | float | `1` | Height of the waves. 1 is natural for the wind and the size of the water, 0 is flat. |
-| `visibility` | float | `5` | Visibility in the water in meters. |
-| `color` | color | `(0.19, 0.44, 0.41, 1)` | Color of deep water. |
+| `visibility` | float | `1.25` | Visibility in the water in meters. |
+| `color` | color | `(0.063, 0.103, 0.089, 1)` | Color of deep water. |
 | `foam` | float | `1` | Amount of foam at the shore and around objects, from 0 to 1. |
 
 ## `Path3D`
@@ -79,8 +80,8 @@ A river or stream along the `Path3D` of the same entity, from its first to its l
 | `speed` | float | `1` | Speed at the center in m/s, where it is as wide as the `width` of its `Path3D`. It flows faster where it is narrower. |
 | `turbulence` | float | `1` | Turbulence of the water. 0 is smooth, 1 a normal stream, 3 white water. |
 | `rise` | float | `0` | Rise of the water level after minutes of maximum rain, in meters. |
-| `visibility` | float | `3` | Visibility in the water in meters. |
-| `color` | color | `(0.19, 0.44, 0.41, 1)` | Color of deep water. |
+| `visibility` | float | `1.25` | Visibility in the water in meters. |
+| `color` | color | `(0.063, 0.103, 0.089, 1)` | Color of deep water. |
 | `foam` | float | `1` | Amount of foam in fast water and around objects, from 0 to 1. |
 | `carves_terrain` | bool | `true` | Carves a river bed into every `Terrain3D` it flows through. The sculpted terrain itself isn't changed, so the bed moves with the river and disappears without it. |
 | `bank_width` | float | `2` | Width of the transition from the river bed to the terrain, in meters. |
@@ -204,3 +205,36 @@ A part of the scene in its own scene file, which can also be opened alone. The e
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
 | `scene` | asset | `""` | The 3D scene file. Its `Camera3D`, `DirectionalLight3D`, `Environment3D` and `Streaming3D` at the root are used only when it is opened alone. |
+
+## `Landscape3D`
+
+A generated landscape around the origin with hills, rivers, forest and meadows, loaded in cells around the camera. Its plants and ground come from a `biome` prefab. One per scene.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `biome` | asset | `""` | The prefab with the plants and the ground: an entity with a `TreeStand3D` for each group of trees, one with a `GroundCover3D` for each plant on the ground, and one with a `Terrain3D` and its layers. |
+| `seed` | int | `1` | Random seed. The same number creates the same landscape. |
+| `size` | float | `4096` | Length of a side in meters. Rounded to a multiple of 256. |
+| `tree_density` | float | `480` | Trees per hectare, averaged over the landscape including water and meadows. |
+| `bush_density` | float | `48` | Bushes per hectare, averaged over the landscape including water and meadows. |
+| `edits` | asset | `""` | Folder with the changes made by hand in Hex: painted ground, and removed or added plants. |
+
+## `TreeStand3D`
+
+A group of trees in the biome of a `Landscape3D`, repeated all over the landscape. Every entity below it with a `Mesh3D` is a tree.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `habitat` | mixed, bank, edge, snag | `mixed` | Where it grows: in the forest, on banks, at the edge of meadows, or rarely in the forest for a stand with dead trees. A biome needs a `mixed` one. |
+
+## `GroundCover3D`
+
+A plant or stone on the ground of a `Landscape3D`, with the model of the `Mesh3D` on the same entity. Belongs in the biome.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `kind` | grass, flower, fern, small_fern, scrub, bush, sapling, roots, debris, branch, deadwood, rock, gravel, reed, cattail, sedge | `grass` | What it is, which decides where and how densely it is placed. A biome can have several of `flower`, `bush`, `debris` and `rock`, and one of each other kind. |
+| `moisture` | float | `0.5` | Preferred moisture of the ground for a `bush`, from 0 to 1. The other kinds ignore it. |

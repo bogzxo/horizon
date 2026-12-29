@@ -1,7 +1,7 @@
 use glam::{Quat, Vec2, Vec3, Vec4};
 
 use super::*;
-use crate::assets2d::{EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
+use crate::assets2d::{DocumentV2, EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
 use crate::components2d::{Hurtbox2D, SpriteRenderer};
 use crate::nature::SurfaceType;
 use crate::physics3d::{Filter, Hit3D};
@@ -27,7 +27,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
     each!(
         Mesh3D {
             asset: AssetPath::new("assets/models/arch.glb"),
-            cast_shadows: false,
+            cast_shadows: CastShadows3D::Only,
             visible: false,
             lod_bias: -1.5,
             tint: color(0.1),
@@ -100,7 +100,10 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             height: 0.5,
             variation: 0.6,
             scatter: false,
+            variants: 4,
             slope_min: 30.0,
+            altitude_min: 80.0,
+            altitude_max: 120.0,
             base_color_map: AssetPath::new("a.png"),
             normal_map: AssetPath::new("b.png"),
             orm_map: AssetPath::new("c.png"),
@@ -129,7 +132,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
                 sun_intensity: 80_000.0,
             },
             gi: EnvironmentGi3D { mode: Gi3D::Sky, intensity: 0.9, ambient_color: color(0.6), ambient_intensity: 2_500.0 },
-            fog: EnvironmentFog3D { density: 0.02, height: 2.0, falloff: 0.25, anisotropy: -0.4, color: color(0.7) },
+            fog: EnvironmentFog3D { density: 0.02, height: 2.0, falloff: 0.25, anisotropy: -0.4, color: color(0.7), shafts: 1.4 },
             exposure: EnvironmentExposure3D {
                 mode: Exposure3D::Manual,
                 ev100: 7.5,
@@ -173,6 +176,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         },
         LightProbeVolume3D { size: Vec3::new(24.0, 4.0, 16.0), spacing: 0.5, blend: 0.75, priority: 2 },
         EnvironmentVolume3D { preset: AssetPath::new("environments/cave.environment.hor"), blend: 3.5, priority: -2, intensity: 0.75 },
+        FogVolume3D { shape: FogShape3D::Sphere, size: Vec3::new(12.0, 3.0, 8.0), density: 0.2, color: color(0.9), edge_fade: 0.6 },
         FootPlacement3D {
             left: "ankle_l".into(),
             right: "ankle_r".into(),
@@ -180,6 +184,32 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             speed: 10.0,
             slope_weight: 0.5,
             layer: 5,
+        },
+        Scatter3D {
+            models: vec!["assets/models/rock.glb".into(), "prefabs/Log.prefab.hor".into()],
+            weights: vec![0.75, 0.25],
+            shape: ScatterShape3D::Along,
+            target: "Valley/Brook".into(),
+            area: vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, -0.5)],
+            side: ScatterSide3D::Left,
+            from_edge: false,
+            min_distance: -0.5,
+            max_distance: 7.0,
+            count: 33,
+            spacing: 0.5,
+            clumping: 0.25,
+            scale: 1.5,
+            scale_spread: 0.5,
+            random_rotation: 90.0,
+            random_tilt: 12.0,
+            follow_slope: 0.5,
+            slope_limit: 25.0,
+            ground_offset: -0.25,
+            max_water_depth: 0.75,
+            avoid: vec!["Road".into()],
+            collision: ScatterCollision3D::All,
+            seed: 99,
+            placed: "0123abcd".into(),
         },
         PlantKind3D {
             asset: AssetPath::new("assets/plants/fern.glb"),
@@ -359,6 +389,17 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         },
         AudioListener3D { active: false },
         Streaming3D { distance: 640.0 },
+        Landscape3D {
+            biome: AssetPath::new("prefabs/forest.prefab.hor"),
+            seed: 4831,
+            size: 8192.0,
+            tree_density: 300.0,
+            bush_density: 20.0,
+            edits: AssetPath::new("landscape/Valley"),
+        },
+        TreeStand3D { habitat: StandHabitat3D::Bank },
+        GroundCover3D { kind: CoverKind3D::SmallFern, moisture: 0.8 },
+        Area3D { scene: AssetPath::new("scenes/Harbor.scene.hor") },
         Footsteps3D {
             audio: AssetPath::new("assets/audio/step.wav"),
             volume: 0.5,
@@ -438,6 +479,17 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             carves_terrain: false,
             bank_width: 3.5,
         },
+        Road3D { shoulder: 2.5, terrain_layer: "gravel".into(), shapes_terrain: false, follows_terrain: false, slope_limit: 12.0 },
+        TerrainHole3D { shape: HoleShape3D::Disc, size: Vec2::new(3.0, 5.0) },
+        Fence3D {
+            model: AssetPath::new("models/fence.glb"),
+            side: FenceSide3D::Both,
+            edge_distance: 0.8,
+            spacing: 4.0,
+            ground_offset: -0.1,
+            follow_slope: false,
+            collision: false,
+        },
     );
 }
 
@@ -454,15 +506,20 @@ fn state(world: &World) -> Vec<(String, String)> {
     for (_id, entity) in world.iter() {
         add!(_id, entity; Mesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Terrain3D,
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
+            Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D, Streaming3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, Fence3D, Scatter3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);
     }
     out
 }
 
+/// A document can have an area with `scenes/Harbor.scene.hor`, which has nothing in it.
 fn read(document: &str) -> SceneSpec {
-    SceneSpec::parse(document).unwrap()
+    let load = |_: &str, name: &str| match name {
+        "scenes/Harbor.scene.hor" => Ok((name.to_owned(), DocumentV2::parse("scene 3d")?)),
+        _ => Err(format!("no {name}")),
+    };
+    DocumentV2::parse(document).unwrap().scene("", load).unwrap()
 }
 
 fn load(document: &str) -> (World, SpawnReport) {

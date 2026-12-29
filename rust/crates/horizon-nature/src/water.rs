@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::river::River;
 use crate::waves::{Shape, Swell, WaveTable};
 use crate::path::Lines;
-use crate::{Happenings, Path3D, River3D, WeatherNow, turns};
+use crate::{Happenings, Hollow, Path3D, Ripples, River3D, WeatherNow, What, turns};
 
 /// Still water with waves of the wind. The entity stands in the middle of the surface, which is level however it leans.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,8 +44,9 @@ impl Default for Water3D {
             size: Vec3::new(10.0, 2.0, 10.0),
             shape: WaterShape3D::Box,
             waves: 1.0,
-            visibility: 5.0,
-            color: Color::rgba(0.19, 0.44, 0.41, 1.0),
+            // The water of the valleys, which is dark by itself and gets its color from the sky and the ground.
+            visibility: 1.25,
+            color: Color::rgba(0.063, 0.103, 0.089, 1.0),
             foam: 1.0,
         }
     }
@@ -79,6 +80,7 @@ pub(crate) fn place(ctx: &mut Context<'_>) {
 pub(crate) fn ask(ctx: &mut Context<'_>) {
     ctx.resources.get_or_default::<Asked>().0.push(ctx.entity);
     ctx.commands.every_fixed::<Waters>(turns::WATERS, Waters::tick);
+    ctx.commands.every_fixed::<Ripples>(turns::RIPPLES, |world, _| Waters::stir(world));
     // Rings and spray are made of what the others tell.
     Happenings::listen(ctx);
 }
@@ -139,6 +141,14 @@ impl Basin {
     /// How far it is turned around the vertical, in radians.
     pub fn turn(&self) -> f32 {
         libm::atan2f(-self.along.y, self.along.x)
+    }
+
+    /// Metres from its surface at rest down to its ground at a place. `None` beside it.
+    fn deep(&self, place: Vec2) -> Option<f32> {
+        let place = Vec3::new(place.x, self.middle.y, place.y);
+        let Some(river) = &self.river else { return self.holds(place).then_some(self.size.y) };
+        // Its bed goes up to its banks.
+        river.course.at(place).map(|spot| (river.depth * (1.0 - spot.across * spot.across)).max(0.02))
     }
 
     /// A place of the world from the middle of the water in its own axes, along x and z.
@@ -229,6 +239,7 @@ pub struct Waters {
     seas: [Sea; 2],
     basins: Vec<Basin>,
     moving: Vec<Moving>,
+    ripples: Ripples,
 }
 
 impl Waters {
@@ -257,6 +268,8 @@ impl Waters {
                     waters.seas[1] = waters.seas[0].after(wind, dt);
                 }
                 waters.set(basins);
+                let Self { basins, ripples, seas, .. } = waters;
+                ripples.go_on(seas[1].seconds, |water, place| deep(basins, water, place));
             }
             // A scene that begins in the wind begins with its waves.
             None => {
@@ -266,6 +279,28 @@ impl Waters {
                 world.resources.insert(waters);
             }
         }
+    }
+
+    /// What has come into the water in this tick pushes it aside, once physics has said so.
+    fn stir(world: &mut World) {
+        let hollows: Vec<_> = world.resources.get::<Happenings>().map_or_else(Vec::new, |all| {
+            let splashes = all.iter().filter(|one| one.what == What::Splash);
+            splashes.map(|one| (one.on, one.place, Hollow::of(one))).collect()
+        });
+        if hollows.is_empty() {
+            return;
+        }
+        let Some(waters) = world.resources.get_mut::<Self>() else { return };
+        for (on, place, hollow) in hollows {
+            let Some(water) = on.or_else(|| waters.over(place).map(|basin| basin.entity)) else { continue };
+            let Self { basins, ripples, .. } = waters;
+            ripples.press(water, &hollow, |water, place| deep(basins, water, place));
+        }
+    }
+
+    /// The waves that something has made on them.
+    pub fn ripples(&self) -> &Ripples {
+        &self.ripples
     }
 
     /// As the waters `of` these entities are after this weather has been there for long. An editor shows them, where the world has
@@ -297,7 +332,7 @@ impl Waters {
     pub fn move_on(&self) -> bool {
         let flows = |basin: &Basin| basin.river.as_ref().is_some_and(River::moves);
         let blows = self.seas.iter().any(|sea| sea.wind != Vec2::ZERO);
-        self.basins.iter().any(|basin| flows(basin) || blows && basin.river.is_none())
+        !self.ripples.is_calm() || self.basins.iter().any(|basin| flows(basin) || blows && basin.river.is_none())
     }
 
     pub fn basins(&self) -> &[Basin] {
@@ -371,12 +406,14 @@ impl Waters {
     /// The height in the world of the surface of this water over or under a place, and the metres a second in which the water
     /// moves there. Above the surface it is what moves right below. Beside a river nothing moves.
     pub fn stream(&self, basin: &Basin, place: Vec3) -> (f32, Vec3) {
+        let made = self.ripples.felt(basin.entity, Vec2::new(place.x, place.z));
         if let Some(river) = &basin.river {
-            return river.course.at(place).map_or((basin.middle.y, Vec3::ZERO), |spot| river.flows(&spot));
+            let there = river.course.at(place).map(|spot| river.flows(&spot));
+            return there.map_or((basin.middle.y, Vec3::ZERO), |(level, flow)| (level + made, flow));
         }
-        let Some(table) = self.table(basin) else { return (basin.middle.y, Vec3::ZERO) };
+        let Some(table) = self.table(basin) else { return (basin.middle.y + made, Vec3::ZERO) };
         let (height, moved) = table.in_tick(basin.own(place));
-        let height = basin.middle.y + height;
+        let height = basin.middle.y + height + made;
         let passed = (self.seas[1].seconds - self.seas[0].seconds) as f32;
         // Waves reach about half their length down.
         let least = libm::expf((place.y - height).min(0.0) * std::f32::consts::TAU * 8.0 / table.metres);
@@ -386,7 +423,6 @@ impl Waters {
     }
 }
 
-/// The steady part of the wind, along x and z.
 /// A shared spectrum for lakes in a streamed watershed, independent of which
 /// cells are resident. Sample the same spectrum as authored water at fixed
 /// intervals and interpolate displacement in the renderer.
@@ -427,6 +463,12 @@ impl LakeWaves {
     }
 }
 
+/// See [`Basin::deep`], for the water of an entity.
+fn deep(basins: &[Basin], water: EntityId, place: Vec2) -> Option<f32> {
+    basins.iter().find(|basin| basin.entity == water)?.deep(place)
+}
+
+/// The steady part of the wind, along x and z.
 fn air(weather: Option<&WeatherNow>) -> Vec2 {
     let speed = weather.map(|now| now.blowing().speed()).unwrap_or_default();
     Vec2::new(speed.x, speed.z)

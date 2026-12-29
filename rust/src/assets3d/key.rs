@@ -57,8 +57,8 @@ impl Key {
 
     /// The cooked file cannot tell with which options it was made, so its name has to.
     pub fn cooker(self, options: &CookOptions) -> Self {
-        // Nothing is made with `sdf_resolution` yet, and until then it must not cook a mesh twice.
-        let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only } = options;
+        // Nothing is made with `sdf_resolution` yet, and until then it must not cook a mesh twice. `plant_sky` is in the mesh itself.
+        let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only, plant_sky: _ } = options;
         let key = self.number(BUILDER_VERSION)
             .number(HMESH_VERSION)
             .number(collision_error.to_bits())

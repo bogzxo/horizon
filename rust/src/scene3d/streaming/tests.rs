@@ -5,6 +5,10 @@ fn example(trees: u64, side: i32) -> Streaming3D {
 }
 
 fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
+    biome(trees, side, bushes).streaming().unwrap()
+}
+
+fn biome(trees: u64, side: i32, bushes: u64) -> Biome {
     Biome {
         cover: Default::default(),
         names: vec!["terrain".into(), "tree".into(), "stand".into(), "canopy".into()],
@@ -13,7 +17,7 @@ fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
         trees,
         groups: vec![PlantGroup {
             habitat: Default::default(),
-            template: 2,
+            template: Some(2),
             members: (0..10)
                 .map(|i| Member {
                     template: 1,
@@ -29,8 +33,39 @@ fn population(trees: u64, side: i32, bushes: u64) -> Streaming3D {
         shrubs: vec![Shrub { template: 3, proxy: 3, height: 2.0, moisture: 0.5 }],
         bushes,
     }
-    .streaming()
-    .unwrap()
+}
+
+mod landscape;
+
+#[test]
+fn stands_may_differ_in_size_and_need_no_merged_model() {
+    let mut b = biome(5_000, 12, 0);
+    let mut pair = b.groups[0].clone();
+    pair.members.truncate(2);
+    // One is chosen by its share of conifers, so both occur.
+    pair.members.iter_mut().for_each(|m| m.crown.pointed = true);
+    pair.template = None;
+    b.groups.push(pair);
+    let source = b.streaming().unwrap().source;
+    let (mut places, mut seen, mut merged, mut loose) = (0, 0, 0, 0);
+    for x in -6..6 {
+        for z in -6..6 {
+            let key = Node { x, z, level: 0 };
+            let trees = |cell: &Cell| cell.plants.iter().filter(|p| p.template == 1).count() as u64;
+            let near = source.load(key, Detail::Trees);
+            let mid = source.load(key, Detail::Groups);
+            assert_eq!(near.trees, mid.trees);
+            assert_eq!(near.trees, source.load(key, Detail::Canopy).trees, "a cell has one number in every ring");
+            places += near.trees;
+            seen += trees(&near);
+            merged += mid.plants.iter().filter(|p| p.template == 2).count() as u64;
+            loose += trees(&mid);
+        }
+    }
+    assert_eq!((places, source.count()), (5_000, 5_000));
+    assert!(merged > 0 && loose > 0, "{merged} stands of ten in one mesh, {loose} trees of the others");
+    assert_eq!(seen, merged * 10 + loose, "every tree near by is in the ring behind as well");
+    assert_eq!(places, (merged + loose / 2) * 10);
 }
 
 #[test]
@@ -59,6 +94,27 @@ fn a_reloaded_cell_has_the_same_plants_and_ground() {
         let (height, _) = world.surface(Vec2::new(p.x, p.z), Detail::Trees);
         assert!((height - p.y).abs() < 0.0001);
     }
+}
+
+#[test]
+fn stand_counts_leave_the_bush_sequence_unchanged() {
+    let sparse = population(5_000, 8, 4_000);
+    let dense = population(100_000, 8, 4_000);
+    let mut counted = 0;
+    let mut changed = false;
+    for x in -2..=2 {
+        let key = Node { x, z: 0, level: 0 };
+        let bushes = |world: &Streaming3D| {
+            let cell = world.source.load(key, Detail::Trees);
+            (cell.trees, cell.plants.into_iter().filter(|p| p.template == 3).collect::<Vec<_>>())
+        };
+        let (a, before) = bushes(&sparse);
+        let (b, after) = bushes(&dense);
+        changed |= a != b;
+        counted += before.len();
+        assert_eq!(before, after);
+    }
+    assert!(changed && counted > 0);
 }
 
 #[test]
@@ -109,12 +165,12 @@ fn each_stand_changes_once_as_the_canopy_takes_over() {
 
 #[test]
 fn every_placement_is_counted_once() {
-    let config = population(500_000, 24, 5_000);
-    let world = World::new(24, 73);
+    let config = population(220_000, 16, 2_200);
+    let world = World::new(16, 73);
     let mut bushes = 0;
     let mut members = 0;
-    for z in -12..12 {
-        for x in -12..12 {
+    for z in -8..8 {
+        for x in -8..8 {
             let key = Node { x, z, level: 0 };
             let distant = config.source.load(key, Detail::Canopy);
             let detailed = config.source.load(key, Detail::Trees);

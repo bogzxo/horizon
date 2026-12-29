@@ -21,6 +21,7 @@ const CANDELA: Unit = Unit::new("cd");
 const EV: Unit = Unit::new("EV");
 const KELVIN: Unit = Unit::new("K");
 const CELSIUS: Unit = Unit::new("\u{b0}C");
+const A_HECTARE: Unit = Unit::new("/ha");
 const A_SQUARE_METRE: Unit = Unit::new("/m\u{b2}");
 
 /// A field with its unit, and how far its slider goes. Whoever types can go further.
@@ -195,6 +196,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
             share("weather.clouds"),
             share("weather.rain"),
             share("weather.snow"),
+            share("weather.fog"),
             share("weather.thunder"),
             slider("weather.temperature", -20.0, 40.0, CELSIUS),
             slider("weather.dry_time", 10.0, 600.0, Unit::SECONDS),
@@ -206,6 +208,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("fog.height", -5.0, 40.0, Unit::METRES),
             slider("fog.falloff", 0.0, 1.0, Unit::NONE),
             slider("fog.anisotropy", -1.0, 1.0, Unit::NONE),
+            slider("fog.shafts", 0.0, 2.0, Unit::TIMES),
             slider("sky.intensity", 0.0, 3.0, Unit::TIMES),
             slider("sky.sun_intensity", 0.0, 130_000.0, LUX),
             slider("gi.intensity", 0.0, 3.0, Unit::TIMES),
@@ -232,6 +235,14 @@ const MEASURES: &[(&str, &[Measure])] = &[
         &[slider("blend", 0.0, 50.0, Unit::METRES), share("intensity")],
     ),
     (
+        "FogVolume3D",
+        &[
+            only("size", Unit::METRES),
+            slider("density", 0.0, 0.5, Unit::NONE),
+            share("edge_fade"),
+        ],
+    ),
+    (
         "Terrain3D",
         &[
             only("size", Unit::METRES),
@@ -249,6 +260,8 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("height", 0.0, 2.0, Unit::NONE),
             share("variation"),
             slider("slope_min", 0.0, 90.0, Unit::DEGREES),
+            only("altitude_min", Unit::METRES),
+            only("altitude_max", Unit::METRES),
         ],
     ),
     (
@@ -287,7 +300,48 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("draw_distance", 10.0, 500.0, Unit::METRES),
         ],
     ),
+    ("Streaming3D", &[slider("distance", 0.0, 2_000.0, Unit::METRES)]),
+    (
+        "Landscape3D",
+        &[
+            slider("size", 256.0, 16_384.0, Unit::METRES),
+            slider("tree_density", 0.0, 1_000.0, A_HECTARE),
+            slider("bush_density", 0.0, 500.0, A_HECTARE),
+        ],
+    ),
+    ("GroundCover3D", &[share("moisture")]),
     ("Path3D", &[slider("width", 0.2, 30.0, Unit::METRES)]),
+    (
+        "Scatter3D",
+        &[
+            slider("count", 0.0, 500.0, Unit::NONE),
+            slider("min_distance", -5.0, 30.0, Unit::METRES),
+            slider("max_distance", 0.0, 50.0, Unit::METRES),
+            slider("spacing", 0.0, 10.0, Unit::METRES),
+            share("clumping"),
+            slider("scale", 0.1, 4.0, Unit::TIMES),
+            share("scale_spread"),
+            slider("random_rotation", 0.0, 360.0, Unit::DEGREES),
+            slider("random_tilt", 0.0, 45.0, Unit::DEGREES),
+            share("follow_slope"),
+            slider("slope_limit", 0.0, 90.0, Unit::DEGREES),
+            slider("ground_offset", -1.0, 1.0, Unit::CENTIMETRES),
+            slider("max_water_depth", 0.0, 3.0, Unit::METRES),
+        ],
+    ),
+    (
+        "Road3D",
+        &[slider("shoulder", 0.0, 10.0, Unit::METRES), slider("slope_limit", 1.0, 45.0, Unit::DEGREES)],
+    ),
+    ("TerrainHole3D", &[only("size", Unit::METRES)]),
+    (
+        "Fence3D",
+        &[
+            slider("edge_distance", 0.0, 5.0, Unit::METRES),
+            slider("spacing", 0.0, 30.0, Unit::METRES),
+            slider("ground_offset", -1.0, 1.0, Unit::CENTIMETRES),
+        ],
+    ),
     (
         "River3D",
         &[

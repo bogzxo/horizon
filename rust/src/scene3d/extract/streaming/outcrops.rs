@@ -1,6 +1,6 @@
 //! Sink only the rendered face. Collision and height queries always see
 //! the original seated mesh, including across an active cell boundary.
-use super::{Affine3, Extractor3D, GpuInstance, INSTANCE_VISIBLE, Loaded, Resident, Vec3};
+use super::{Affine3, Extractor3D, GpuInstance, INSTANCE_NO_SHADOW, INSTANCE_VISIBLE, Loaded, Resident, Vec3};
 
 pub(super) struct Outcrop {
     index: usize,
@@ -18,7 +18,7 @@ impl Outcrop {
     fn draw(&self, mut instance: GpuInstance, view: &RangeView) -> GpuInstance {
         let d2 = view.eye.distance_squared(self.seat);
         if d2 >= view.limit * view.limit {
-            instance.flags &= !INSTANCE_VISIBLE;
+            instance.flags &= !(INSTANCE_VISIBLE | INSTANCE_NO_SHADOW);
             return instance;
         }
         // Keep the face moving very slowly as it leaves its seat. The last

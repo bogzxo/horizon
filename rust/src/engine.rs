@@ -1376,6 +1376,14 @@ pub struct GameEngine {
     physics: FixedStepAccumulator,
     /// The next frame shows the same moment once more, see [`tick_still`](Self::tick_still).
     stands_still: bool,
+    /// Seconds of all frames but those that waited for shaders and meshes.
+    loaded_time: f64,
+    /// Faces of light probes that such a frame draws. With [`Just`](crate::scene3d::Faces::Just) a scene that begins has no cover either.
+    #[cfg(feature = "nanite")]
+    pub(crate) still_faces: crate::scene3d::Faces,
+    /// A file was changed since the last [`takes_new_files`](Self::takes_new_files).
+    #[cfg(feature = "nanite")]
+    has_new_files: bool,
     /// The next frame ends a sleep of an application at the time it asked for, and all of that time has passed for it.
     pub(crate) slept_until_asked: bool,
     /// The next tick ends where drawing would begin, see [`look`](Self::look).
@@ -1400,6 +1408,7 @@ pub struct GameEngine {
     /// Seconds that the last picture shows the world later than the game is, and the steps of the physics before it.
     pub(crate) last_later: f64,
     pub(crate) last_steps: usize,
+    pub(crate) update_us: [u32; 9],
     pub(crate) capture: Schedule,
     #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     film_sound: Option<crate::film_sound::FilmSound>,
@@ -1490,6 +1499,11 @@ impl GameEngine {
             inactive,
             physics,
             stands_still: false,
+            loaded_time: 0.0,
+            #[cfg(feature = "nanite")]
+            still_faces: Default::default(),
+            #[cfg(feature = "nanite")]
+            has_new_files: false,
             #[cfg(feature = "nanite")]
             loading_ends: None,
             slept_until_asked: false,
@@ -1505,6 +1519,7 @@ impl GameEngine {
             under_water: Default::default(),
             last_later: 0.,
             last_steps: 0,
+            update_us: [0; 9],
             capture: Schedule::new(CaptureOptions::default()),
             #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
             film_sound: None,
@@ -1662,7 +1677,7 @@ impl GameEngine {
 
     fn capture_time(&self, use_scene: bool) -> f64 {
         if use_scene && self.capture.options().frame_time.is_some() {
-            self.scenes.time()
+            self.loaded_time
         } else {
             self.runtime
         }
@@ -2430,6 +2445,21 @@ impl GameEngine {
         Some(&self.scenes.layers[layer].scene3d)
     }
 
+    /// Puts the files that were changed while the game stands still into its scenes. A world gets them ahead of a tick otherwise, and
+    /// shows what was there before until then. Whether some are still being read.
+    #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+    pub(crate) fn takes_new_files(&mut self) -> bool {
+        if !self.has_new_files {
+            return false;
+        }
+        let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() else { return false };
+        self.has_new_files = meshes.is_renewing();
+        for layer in &mut self.scenes.layers {
+            meshes.provide_collisions(&mut layer.world);
+        }
+        self.has_new_files
+    }
+
     /// Lets the 3D scene that comes next in a frame be drawn until it is whole, if the renderer hasn't shown it yet. `false` for one
     /// that it knows, or for a game without any.
     #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
@@ -2513,6 +2543,9 @@ impl GameEngine {
         #[cfg(not(feature = "nanite"))]
         let [waits, begins] = [false; 2];
         self.waited = waits;
+        if !waits {
+            self.loaded_time += elapsed as f64;
+        }
         // The first step of a game that starts is made behind its cover. What begins in it is heard and seen once that is gone.
         let single = single || begins;
         #[cfg(feature = "nanite")]
@@ -2546,6 +2579,17 @@ impl GameEngine {
         self.last_later = self.even.next(elapsed as f64, refresh) * self.time_scale.max(0.) as f64;
         self.last_steps = 0;
         let updating = stages.stage(FrameStage::Update);
+        // Keep the frame's work together, including all catch-up ticks. The
+        // next report's since_last_ms describes the interval starting here.
+        let mut parts = [0u32; 9];
+        let mut stamp = stages.is_enabled().then(web_time::Instant::now);
+        let mut mark = |index: usize| {
+            if let Some(last) = &mut stamp {
+                let now = web_time::Instant::now();
+                parts[index] = parts[index].saturating_add(now.duration_since(*last).as_micros() as u32);
+                *last = now;
+            }
+        };
         let pressed = begins.then(|| {
             let nothing = without_presses(&self.input);
             std::mem::replace(&mut self.input, nothing)
@@ -2553,6 +2597,7 @@ impl GameEngine {
         if !paused || single {
             #[cfg(feature = "effects")]
             self.tick_services(scaled);
+            mark(0);
             let lap = Lap::start(&self.loops);
             for i in 0..self.scenes.layers.len() {
                 if !self.scenes.layers[i].below.updates() {
@@ -2561,7 +2606,9 @@ impl GameEngine {
                 self.scenes.layers[i].time += scaled as f64;
                 let (scene, mut ctx) = self.context_at(i, i < self.scenes.depth());
                 scene.update(&mut ctx, scaled);
+                mark(1);
                 ctx.world.update(scaled);
+                mark(2);
             }
             lap.record(&mut self.loops, Loop::Update);
             let lap = Lap::start(&self.loops);
@@ -2586,14 +2633,17 @@ impl GameEngine {
                 state.end_frame();
                 state
             });
+            mark(0);
             #[cfg(feature = "nanite")]
             if steps > 0
                 && let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
             {
                 for layer in self.scenes.layers.iter_mut().filter(|layer| layer.below.updates()) {
                     meshes.provide_collisions(&mut layer.world);
+                    mark(3);
                     #[cfg(not(target_arch = "wasm32"))]
-                    crate::scene3d::streaming::authored::provide(&mut layer.world, meshes);
+                    crate::scene3d::streaming::provide(&mut layer.world, meshes);
+                    mark(4);
                 }
             }
             // Terrain height files arrive asynchronously. Keep drawing and
@@ -2601,13 +2651,14 @@ impl GameEngine {
             #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
             let steps = if steps > 0 && self.resources.get::<crate::scene3d::Meshes3D>().is_some()
                 && self.scenes.layers.iter().any(|layer| layer.below.updates()
-                    && crate::scene3d::streaming::authored::waiting_for_ground(&layer.world))
+                    && crate::scene3d::streaming::waiting_for_ground(&layer.world))
             {
                 self.last_steps = 0;
                 0
             } else {
                 steps
             };
+            mark(0);
             'steps: for turn in 0..steps {
                 if let Some(until) = until
                     && turn > 0
@@ -2632,13 +2683,19 @@ impl GameEngine {
                         ctx.input = held;
                     }
                     scene.fixed_update(&mut ctx, step);
+                    mark(5);
                     if ctx.commands.hold {
                         break 'steps;
                     }
                     ctx.world.fixed_update(step);
+                    mark(6);
                     if scene.interpolates() {
                         ctx.world.capture_transforms();
+                        mark(7);
+                        // The player runs scripts' on tick handlers here. They
+                        // may request a teleport before any new cells arrive.
                         scene.fixed_step_captured(&mut ctx);
+                        mark(8);
                         if ctx.commands.hold {
                             break 'steps;
                         }
@@ -2656,6 +2713,7 @@ impl GameEngine {
                 // Nobody saw where anything was before it, so nothing comes from there.
                 for layer in self.scenes.layers.iter_mut().filter(|layer| layer.below.updates() && layer.scene.interpolates()) {
                     layer.world.capture_transforms();
+                    mark(7);
                 }
             }
             if std::mem::take(&mut self.scenes.commands.hold) {
@@ -2671,6 +2729,8 @@ impl GameEngine {
         if let Some(pressed) = pressed {
             self.input = pressed;
         }
+        mark(0);
+        self.update_us = parts;
         drop(updating);
         if std::mem::take(&mut self.only_looks) {
             self.scenes.commands.forget_ended_drag(&self.input);
@@ -2910,8 +2970,8 @@ impl GameEngine {
                 if is_whole {
                     progress.ends();
                 }
-                // Each frame of a film counts, also the first ones.
-                let is_seen = was_up && self.scenes.fade.is_none() && self.capture.options().frame_time.is_none();
+                // Each frame of a film counts, also the first ones. And where no time goes by the screen would never be gone.
+                let is_seen = was_up && !self.stands_still && self.scenes.fade.is_none() && self.capture.options().frame_time.is_none();
                 self.loading_ends = is_seen.then_some((progress, Self::LOADING_ENDS));
             }
             self.scenes.starts_with_3d = true;
@@ -2999,7 +3059,9 @@ impl GameEngine {
         if starts {
             layer.scene3d.wait_for_renderer(true);
         }
-        layer.scene3d.cover(starts);
+        // Behind a cover a scene first gets a good part of its light, for which nobody waits in a single frame.
+        layer.scene3d.cover(starts && !matches!(self.still_faces, crate::scene3d::Faces::Just(_)));
+        layer.scene3d.light_with(self.still_faces);
         #[cfg(feature = "scripting")]
         let (quality, debug, soft_flashes) = {
             let asked = layer.world.resources.get::<crate::gameplay::Pipeline3D>().copied().unwrap_or_default();
@@ -3056,11 +3118,11 @@ impl GameEngine {
         let shapes = asked.zip(meshes).map(|(asked, meshes)| {
             #[cfg(not(target_arch = "wasm32"))]
             let remaining = {
-                use crate::scene3d::streaming::authored;
-                let remaining = authored::remaining(&layer.world);
+                use crate::scene3d::streaming;
+                let remaining = streaming::remaining(&layer.world);
                 if remaining > 0 {
                     meshes.provide_collisions(&mut layer.world);
-                    authored::provide(&mut layer.world, meshes);
+                    streaming::provide(&mut layer.world, meshes);
                 }
                 remaining
             };
@@ -3121,6 +3183,7 @@ impl GameEngine {
             let file = crate::assets3d::AssetPath::new(path);
             if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
                 meshes.changed(&file);
+                self.has_new_files = true;
             }
             #[cfg(feature = "audio")]
             for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
@@ -3551,6 +3614,11 @@ mod transition_tests {
         assert_eq!(engine.capture_time(true), engine.scenes.time());
         assert!((engine.capture_time(true) - 1. / 30.).abs() < 1e-6);
         assert!(engine.capture_time(false) > 17.);
+        // A film of a game that is paused has to end too.
+        engine.scenes.paused = true;
+        engine.tick(0.01);
+        assert!((engine.capture_time(true) - 2. / 30.).abs() < 1e-6);
+        assert!((engine.scenes.time() - 1. / 30.).abs() < 1e-6);
     }
 
     #[test]

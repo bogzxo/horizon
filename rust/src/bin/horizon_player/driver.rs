@@ -48,7 +48,6 @@ pub struct Driver {
     pushed: Rc<RefCell<Pushed>>,
     waiting: VecDeque<(i64, Drive)>,
     now: Option<Now>,
-    /// Frames that aren't there yet, and what went wrong with one.
     drawing: Drawing,
     /// The size of the last frame that was drawn, for places that are given in its pixels.
     drawn: Option<[u32; 2]>,
@@ -62,8 +61,19 @@ pub struct Driver {
     is_ready: bool,
 }
 
-type Drawing = Arc<Mutex<(u32, Option<String>)>>;
+type Drawing = Arc<Mutex<Frames>>;
 type Times = Rc<RefCell<Option<Result<Value, String>>>>;
+
+/// Frames that were asked for.
+#[derive(Default)]
+struct Frames {
+    /// How many aren't there yet.
+    left: u32,
+    /// What went wrong with one.
+    refused: Option<String>,
+    /// What is missing in one, by its number.
+    missing: Vec<(u32, String)>,
+}
 
 enum Now {
     Run(Box<Running>),
@@ -133,7 +143,7 @@ impl Driver {
             }
         }
         loop {
-            if self.drawing().0 > 0 {
+            if self.drawing().left > 0 {
                 break;
             }
             match self.now.take() {
@@ -172,7 +182,7 @@ impl Driver {
             }
             break;
         }
-        if self.now.is_some() || self.drawing().0 > 0 {
+        if self.now.is_some() || self.drawing().left > 0 {
             engine.scenes.commands.request_frame();
         }
         let hurries = self.now.is_some();
@@ -182,7 +192,7 @@ impl Driver {
         answers
     }
 
-    fn drawing(&self) -> std::sync::MutexGuard<'_, (u32, Option<String>)> {
+    fn drawing(&self) -> std::sync::MutexGuard<'_, Frames> {
         self.drawing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -283,7 +293,7 @@ impl Driver {
         if run.ticks > 0 {
             engine.scenes.paused = true;
         }
-        *self.drawing() = (0, None);
+        *self.drawing() = Frames::default();
         let seen = self.pushed.borrow().ticks;
         Ok(Running {
             id,
@@ -307,10 +317,16 @@ impl Driver {
     /// What is to be done after the last tick and before the next one. An error is the answer, as nothing is left to do.
     fn go_on(&mut self, engine: &mut GameEngine, mut running: Box<Running>) -> Result<Box<Running>, Driven> {
         let answer = |result| Driven { request_id: running.id, result };
-        let refused = self.drawing().1.take();
+        let refused = self.drawing().refused.take();
         if let Some(why) = refused {
             self.let_go(engine, &mut running.held);
             return Err(answer(Err(why)));
+        }
+        let missing = std::mem::take(&mut self.drawing().missing);
+        for (number, missing) in missing {
+            if let Some(frame) = running.frames.get_mut(number as usize) {
+                frame["missing"] = missing.into();
+            }
         }
         let ticks = self.pushed.borrow().ticks;
         let went = ticks.saturating_sub(running.seen) as u32;
@@ -656,6 +672,9 @@ impl Driver {
             if let Some(fov) = look.fov {
                 camera.projection = Projection3D::Perspective { fov: fov.clamp(1.0, 170.0) };
             }
+            if let Some(height) = look.height {
+                camera.projection = Projection3D::Orthographic { height: height.max(0.01) };
+            }
             let subject = entity.and_then(|id| world.world_matrix(id)).map(|matrix| matrix.to_scale_rotation_translation());
             if let Some((size, _, place)) = subject {
                 let far = size.abs().max_element().clamp(0.5, 200.0) * 3.0;
@@ -690,12 +709,14 @@ impl Driver {
         let outside = self.camera(engine, film.look.as_ref())?;
         let file = PathBuf::from(&film.folder).join(format!("frame_{number:05}.png"));
         let drawing = self.drawing.clone();
-        self.drawing().0 += 1;
-        let is_done = move |result: Result<(), String>| {
+        self.drawing().left += 1;
+        let is_done = move |result: Result<Option<String>, String>| {
             let mut drawing = drawing.lock().unwrap_or_else(PoisonError::into_inner);
-            drawing.0 -= 1;
-            if let Err(why) = result {
-                drawing.1.get_or_insert(why);
+            drawing.left -= 1;
+            match result {
+                Ok(None) => {}
+                Ok(Some(missing)) => drawing.missing.push((number, missing)),
+                Err(why) => _ = drawing.refused.get_or_insert(why),
             }
         };
         let tick = self.host.as_ref().map_or_else(|| self.pushed.borrow().ticks, |host| host.borrow().tick());
@@ -712,6 +733,7 @@ impl Driver {
                 look: outside.camera,
                 #[cfg(feature = "nanite")]
                 view,
+                quick: film.quick,
                 follows: number > 0 && film.every == Some(1),
             };
             self.drawn = Some(film.size);
@@ -722,7 +744,7 @@ impl Driver {
             let view = engine.viewport().size() * engine.scale_factor();
             self.drawn = Some([view.x as u32, view.y as u32]);
             engine.scenes.commands.capture_pixels(move |frame| {
-                is_done(frame.and_then(|frame| frame.save_png(&file)).map_err(|why| why.to_string()));
+                is_done(frame.and_then(|frame| frame.save_png(&file)).map(|()| None).map_err(|why| why.to_string()));
             });
         }
         Ok(told)

@@ -41,7 +41,7 @@ pub struct EnvironmentGi3D {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentFog3D {
-    /// How thick the fog is. 0 for none.
+    /// How thick the constant haze of the scene is. 0 for none. `weather.fog` adds the mist of the weather to it.
     pub density: f32,
     /// Metres. Up to this height the fog has its full density.
     pub height: f32,
@@ -51,6 +51,8 @@ pub struct EnvironmentFog3D {
     pub anisotropy: f32,
     /// Color of the fog itself. Lights shine in it with their own.
     pub color: Color,
+    /// Strength of the light shafts of the sun, from 0 for none to 2. 1 is what the density of the air gives in nature.
+    pub shafts: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,7 +170,7 @@ impl Default for EnvironmentGi3D {
 
 impl Default for EnvironmentFog3D {
     fn default() -> Self {
-        Self { density: 0.0, height: 0.0, falloff: 0.1, anisotropy: 0.3, color: Color::WHITE }
+        Self { density: 0.0, height: 0.0, falloff: 0.1, anisotropy: 0.3, color: Color::WHITE, shafts: 1.0 }
     }
 }
 
@@ -230,67 +232,51 @@ impl Default for Environment3D {
 }
 
 impl Environment3D {
-    /// Daylight for a streamed world. Give an unconfigured sun, atmosphere
-    /// and wind their outdoor defaults once, before the first simulation tick.
-    /// Authored lighting, weather and time-of-day cycles remain in charge.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn streamed_daylight(world: &mut crate::scene::World) {
-        Self::streamed_defaults(world, false);
-    }
-
-    /// Wind and weather share a component. Only the document can distinguish
-    /// a wind alone from an explicit request for zero cloud cover.
+    /// The daylight of a scene with a landscape. Each value that the scene writes stays as it is, also if it is the usual one, and
+    /// the others become those of a fair day outside. Called once, before the first step of the game.
+    ///
+    /// The document has to say what is written. A component alone can't tell a value that was left out from one that was
+    /// written down and happens to be the usual one.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn streamed_scene_daylight(world: &mut crate::scene::World, scene: &crate::assets2d::SceneSpec) {
-        fn groups(entities: &[crate::assets2d::EntitySpec], wind: &mut bool, weather: &mut bool) {
-            for entity in entities {
-                for component in &entity.components {
-                    if component.type_name.rsplit('.').next() != Some("Environment3D") {
-                        continue;
-                    }
-                    for (name, _) in &component.properties {
-                        *wind |= name == "wind" || name.starts_with("wind.");
-                        *weather |= name == "weather" || name.starts_with("weather.");
-                    }
-                }
-                groups(&entity.children, wind, weather);
-            }
-        }
-        let (mut wind, mut weather) = (false, false);
-        groups(&scene.entities, &mut wind, &mut weather);
-        Self::streamed_defaults(world, wind && !weather);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn streamed_defaults(world: &mut crate::scene::World, wind_only: bool) {
         use super::DirectionalLight3D;
         use crate::nature::Weather;
         let mut sky = None;
         let mut sun = None;
-        let mut weather = false;
-        for (id, entity) in world.iter() {
+        for (id, entity) in world.iter().filter(|(id, _)| world.hierarchy_enabled(*id)) {
             if sky.is_none() && entity.get::<Self>().is_some() {
                 sky = Some(id);
             }
             if sun.is_none() && entity.get::<DirectionalLight3D>().is_some() {
                 sun = Some(id);
             }
-            weather |= entity.get::<Weather>().is_some();
         }
         let Some(id) = sky else { return };
         let Some(look) = world.get_mut::<Self>(id) else { return };
         // A scene can load before the first mesh request or renderer. Cloud
         // cover is copied into Weather once, so read its switch here.
         crate::render3d::trial::begin();
-        crate::render3d::trial::streamed_canopy(matches!(look.quality, Quality3D::Quality | Quality3D::Cinematic));
-        if look.time_of_day.is_some() || look.sky != EnvironmentSky3D::default() || look.gi != EnvironmentGi3D::default() {
-            return;
-        }
+        let is_fine = matches!(look.quality, Quality3D::Quality | Quality3D::Cinematic);
+        crate::render3d::trial::streamed_canopy(is_fine);
+
         let day = crate::render3d::Settings3D::STREAMED_DAY;
-        look.sky.intensity = day.sky;
-        look.gi.mode = Gi3D::Sky;
-        look.gi.intensity = day.indirect;
-        if matches!(look.quality, Quality3D::Quality | Quality3D::Cinematic) && look.fog == EnvironmentFog3D::default() {
+        let [r, g, b] = day.sun;
+        let sunlight = Color { r, g, b, a: 1.0 };
+        let written = Written::first(&scene.entities, "Environment3D");
+        // The balance between the sun and the sky is that of the atmosphere.
+        if look.sky.mode == Sky3D::Atmosphere {
+            written.or("sky.intensity", &mut look.sky.intensity, day.sky);
+        }
+        // The sun of a `time_of_day`.
+        written.or("sky.sun_intensity", &mut look.sky.sun_intensity, day.lux);
+        written.or("sky.sun_color", &mut look.sky.sun_color, sunlight);
+        written.or("gi.mode", &mut look.gi.mode, Gi3D::Sky);
+        if look.gi.mode == Gi3D::Sky {
+            written.or("gi.intensity", &mut look.gi.intensity, day.indirect);
+        }
+        // A fog is one thing. The strength of the shafts alone says nothing about how thick the air is.
+        let has_own_fog = ["density", "height", "falloff", "anisotropy", "color"].iter().any(|field| written.has(&format!("fog.{field}")));
+        if is_fine && !has_own_fog {
             // The planet atmosphere covers long paths. A shallow layer of
             // damp air in the valleys also sees shadows from trees and clouds.
             look.fog = EnvironmentFog3D {
@@ -299,81 +285,168 @@ impl Environment3D {
                 falloff: 1.0 / 175.0,
                 anisotropy: 0.58,
                 color: Color { r: 0.87, g: 0.93, b: 1.0, a: 1.0 },
+                shafts: look.fog.shafts,
             };
         }
-        if let Some(light) = sun.and_then(|sun| world.get_mut::<DirectionalLight3D>(sun))
-            && *light == DirectionalLight3D::default()
-        {
-            let [r, g, b] = day.sun;
-            light.illuminance = day.lux;
-            light.color = Color { r, g, b, a: 1.0 };
-        }
+
         let clouds = if crate::render3d::trial::FAIR_CLOUDS.on() { day.clouds } else { 0.0 };
-        if !weather {
-            world.add(id, Weather { clouds, wind: day.wind, ..Default::default() });
-        } else if wind_only && let Some(sky) = world.get_mut::<Weather>(id) {
-            sky.clouds = clouds;
+        if world.get::<Weather>(id).is_none() {
+            world.add(id, Weather::default());
+        }
+        if let Some(weather) = world.get_mut::<Weather>(id) {
+            written.or("weather.clouds", &mut weather.clouds, clouds);
+            written.or("wind.strength", &mut weather.wind, day.wind);
+        }
+
+        if let Some(light) = sun.and_then(|sun| world.get_mut::<DirectionalLight3D>(sun)) {
+            let written = Written::first(&scene.entities, "DirectionalLight3D");
+            written.or("illuminance", &mut light.illuminance, day.lux);
+            written.or("color", &mut light.color, sunlight);
+        }
+    }
+}
+
+/// What a scene writes in a component, for values that depend on whether somebody has chosen them.
+#[cfg(not(target_arch = "wasm32"))]
+struct Written<'a>(&'a [(String, horizon_hidl::Value)]);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> Written<'a> {
+    /// That of the first component of this type that is switched on, in the order of the document. Nothing if there is none.
+    fn first(entities: &'a [crate::assets2d::EntitySpec], type_name: &str) -> Self {
+        fn find<'a>(entities: &'a [crate::assets2d::EntitySpec], wanted: &str) -> Option<&'a crate::assets2d::ComponentSpec> {
+            entities.iter().filter(|entity| entity.enabled).find_map(|entity| {
+                let own = entity.components.iter().find(|component| component.type_name.rsplit('.').next() == Some(wanted));
+                own.or_else(|| find(&entity.children, wanted))
+            })
+        }
+        Self(find(entities, type_name).map_or(&[], |component| &component.properties))
+    }
+
+    /// Whether `field` is there, as `fog.density: 1` or as `fog: { density: 1 }`.
+    fn has(&self, field: &str) -> bool {
+        self.0.iter().any(|(name, value)| {
+            let Some(rest) = field.strip_prefix(name.as_str()) else { return false };
+            match (rest.strip_prefix('.'), value) {
+                (None, _) => rest.is_empty(),
+                (Some(rest), horizon_hidl::Value::Object(fields)) => Written(fields).has(rest),
+                _ => false,
+            }
+        })
+    }
+
+    /// Sets a value that isn't written.
+    fn or<T>(&self, field: &str, value: &mut T, usual: T) {
+        if !self.has(field) {
+            *value = usual;
         }
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn streamed_daylight_is_shared_by_the_presets_and_preserves_authored_weather() {
-    use super::DirectionalLight3D;
-    use crate::nature::Weather;
-    for quality in [Quality3D::Quality, Quality3D::Cinematic] {
-        let mut world = crate::scene::World::new();
-        let id = world.spawn("Sky");
-        world.add(id, Environment3D { quality, ..Default::default() });
-        world.add(id, DirectionalLight3D::default());
-        if quality == Quality3D::Cinematic {
-            world.add(id, Weather { clouds: 0.7, ..Default::default() });
-        }
-        Environment3D::streamed_daylight(&mut world);
-        let look = world.get::<Environment3D>(id).unwrap();
-        assert_eq!((look.quality, look.gi.mode, look.sky.intensity), (quality, Gi3D::Sky, 0.74));
-        assert_eq!(look.fog.density, 0.000005);
-        assert_eq!(look.fog.falloff, 1.0 / 175.0);
-        assert_eq!(world.get::<DirectionalLight3D>(id).unwrap().illuminance, 80_000.0);
-        let expected = if quality == Quality3D::Cinematic { 0.7 } else { crate::render3d::Settings3D::STREAMED_DAY.clouds };
-        assert_eq!(world.get::<Weather>(id).unwrap().clouds, expected);
-    }
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn streamed_clouds_follow_the_authored_wind_and_respect_an_explicit_clear_sky() {
+mod daylight_tests {
+    use super::super::DirectionalLight3D;
+    use super::*;
     use crate::assets2d::{Registry, SceneSpec};
     use crate::nature::{Weather, WeatherNow};
-    let day = crate::render3d::Settings3D::STREAMED_DAY;
-    for (fields, cover) in [("", day.clouds), ("weather: { clouds: 0 },", 0.0), ("weather: { clouds: 0.7 },", 0.7)] {
+    use crate::render3d::Settings3D;
+    use crate::scene::World;
+
+    /// A scene with a sun and a sky that write these fields, as a landscape has it.
+    fn outside(sky: &str, sun: &str) -> (Environment3D, DirectionalLight3D, Weather) {
         let text = format!(
-            "scene 3d entity Sky {{ Environment3D sky {{ wind: {{ strength: 0.6, direction: 75deg, gusts: 1 }}, {fields} }} }}"
+            "scene 3d entity Sun {{ DirectionalLight3D light {{ {sun} }} }} entity Sky {{ Environment3D sky {{ {sky} }} }}"
         );
         let scene = SceneSpec::parse(&text).unwrap();
-        let mut world = crate::scene::World::new();
+        let mut world = World::new();
         let report = scene.apply(&mut world, &Registry::standard());
         assert!(report.is_clean(), "{report:?}");
         Environment3D::streamed_scene_daylight(&mut world, &scene);
-        let sky = world.get::<Weather>(world.find("Sky").unwrap()).unwrap();
-        assert_eq!((sky.clouds, sky.wind, sky.wind_direction, sky.gusts), (cover, 0.6, 75.0, 1.0));
-        let clouds = WeatherNow::settled(sky, 10.0).clouds(1.0);
-        assert_eq!(clouds.cover, cover);
-        assert!(clouds.gone[1] > clouds.gone[0] && clouds.gone[0] > 0.0);
+        let (sun, sky) = (world.find("Sun").unwrap(), world.find("Sky").unwrap());
+        let look = world.get::<Environment3D>(sky).unwrap().clone();
+        (look, world.get::<DirectionalLight3D>(sun).unwrap().clone(), world.get::<Weather>(sky).unwrap().clone())
     }
-}
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn streamed_daylight_keeps_custom_fog_and_the_lower_presets() {
-    let fog = EnvironmentFog3D { density: 0.02, height: 75.0, ..Default::default() };
-    for (quality, fog) in [(Quality3D::Quality, fog), (Quality3D::Balanced, EnvironmentFog3D::default())] {
-        let mut world = crate::scene::World::new();
-        let id = world.spawn("Sky");
-        world.add(id, Environment3D { quality, fog, ..Default::default() });
-        Environment3D::streamed_daylight(&mut world);
-        assert_eq!(world.get::<Environment3D>(id).unwrap().fog, fog);
+    #[test]
+    fn a_scene_that_says_nothing_has_a_fair_day_in_each_of_the_finer_qualities() {
+        let day = Settings3D::STREAMED_DAY;
+        for quality in ["quality", "cinematic"] {
+            let (look, light, weather) = outside(&format!("quality: {quality},"), "");
+            assert_eq!((look.gi.mode, look.gi.intensity, look.sky.intensity), (Gi3D::Sky, 0.8, 0.74));
+            assert_eq!((look.fog.density, look.fog.falloff, look.fog.shafts), (0.000005, 1.0 / 175.0, 1.0));
+            assert_eq!(light.illuminance, 80_000.0);
+            assert_eq!((weather.clouds, weather.wind), (day.clouds, day.wind));
+        }
+        let (look, ..) = outside("quality: balanced,", "");
+        assert_eq!(look.fog, EnvironmentFog3D::default());
+    }
+
+    #[test]
+    fn what_a_scene_writes_stays_and_the_rest_is_that_of_the_day() {
+        let day = Settings3D::STREAMED_DAY;
+        // The usual value of a field counts as much as any other once it is written.
+        let (look, light, weather) = outside("sky: { intensity: 1 }, gi: { intensity: 1 }, quality: quality,", "illuminance: 90000,");
+        assert_eq!((look.sky.intensity, look.gi.mode, look.gi.intensity), (1.0, Gi3D::Sky, 1.0));
+        assert_eq!(look.fog.density, 0.000005);
+        assert_eq!((light.illuminance, light.color.g), (90_000.0, day.sun[1]));
+        assert_eq!(weather.clouds, day.clouds);
+
+        // A field of the sun that has nothing to do with its light.
+        let (_, light, _) = outside("", "cast_shadows: false,");
+        assert_eq!((light.illuminance, light.cast_shadows), (80_000.0, false));
+
+        let (look, ..) = outside("fog: { density: 0.02, height: 75 }, quality: quality,", "");
+        assert_eq!(look.fog, EnvironmentFog3D { density: 0.02, height: 75.0, ..Default::default() });
+        assert_eq!(look.sky.intensity, 0.74);
+        // Shafts alone leave the density to the landscape.
+        let (look, ..) = outside("fog: { shafts: 1.6 }, quality: quality,", "");
+        assert_eq!((look.fog.density, look.fog.shafts), (0.000005, 1.6));
+
+        // The balance of the day is one between the sky and the light from it.
+        let (look, ..) = outside("sky: { mode: color }, gi: { mode: probes },", "");
+        assert_eq!((look.sky.intensity, look.gi.mode, look.gi.intensity), (1.0, Gi3D::Probes, 1.0));
+    }
+
+    #[test]
+    fn a_time_of_day_has_the_same_balance_at_every_hour() {
+        for hours in [5.0, 6.0, 9.5, 12.0] {
+            let (look, _, weather) = outside(&format!("time_of_day: {hours}, quality: quality,"), "");
+            assert_eq!(look.time_of_day, Some(hours));
+            assert_eq!((look.sky.intensity, look.gi.intensity, look.sky.sun_intensity), (0.74, 0.8, 80_000.0));
+            assert_eq!(look.fog.density, 0.000005);
+            assert_eq!(weather.clouds, Settings3D::STREAMED_DAY.clouds);
+        }
+        let (look, ..) = outside("time_of_day: 9, sky: { sun_intensity: 60000 },", "");
+        assert_eq!((look.sky.sun_intensity, look.sky.intensity), (60_000.0, 0.74));
+    }
+
+    #[test]
+    fn clouds_and_wind_are_written_each_on_its_own() {
+        let day = Settings3D::STREAMED_DAY;
+        let blowing = "wind: { strength: 0.6, direction: 75deg, gusts: 1 },";
+        for (fields, cover) in [("", day.clouds), ("weather: { rain: 0.2 },", day.clouds), ("weather: { clouds: 0 },", 0.0), ("weather: { clouds: 0.7 },", 0.7)] {
+            let (.., weather) = outside(&format!("{blowing} {fields}"), "");
+            assert_eq!((weather.clouds, weather.wind, weather.wind_direction, weather.gusts), (cover, 0.6, 75.0, 1.0));
+            let clouds = WeatherNow::settled(&weather, 10.0).clouds(1.0);
+            assert_eq!(clouds.cover, cover);
+            assert!(clouds.gone[1] > clouds.gone[0] && clouds.gone[0] > 0.0);
+        }
+        let (.., weather) = outside("weather: { rain: 0.5, fog: 0.3 },", "");
+        assert_eq!(weather.fog, 0.3);
+        assert_eq!((weather.rain, weather.clouds, weather.wind), (0.5, day.clouds, day.wind));
+        let (.., weather) = outside("wind: { strength: 0 },", "");
+        assert_eq!(weather.wind, 0.0);
+    }
+
+    #[test]
+    fn a_sky_that_is_switched_off_says_nothing() {
+        let text = "scene 3d entity Off { enabled: false, Environment3D sky { sky: { intensity: 3 } } } entity Sky { Environment3D sky { } }";
+        let scene = SceneSpec::parse(text).unwrap();
+        let mut world = World::new();
+        assert!(scene.apply(&mut world, &Registry::standard()).is_clean());
+        Environment3D::streamed_scene_daylight(&mut world, &scene);
+        let of = |name: &str| world.get::<Environment3D>(world.find(name).unwrap()).unwrap().sky.intensity;
+        assert_eq!((of("Off"), of("Sky")), (3.0, 0.74));
     }
 }
 

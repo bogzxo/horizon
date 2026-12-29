@@ -86,7 +86,14 @@ behaviour Hero(
 ```
 
 - Keep only one `Camera3D` with `active: true` in the scene (remove `View` when using the player's camera).
-- For first-person view set `length: 0` on `SpringArm3D` and omit `Look`.
+- For a first-person player, set `length: 0` on `SpringArm3D` (or place `Camera3D` at eye height) and set `cast_shadows: only` on the body `Mesh3D` so the camera never sees its own body while its shadow still falls on the ground:
+
+```hor fragment
+entity Body {
+    Mesh3D mesh { asset: "assets/models/hero.glb", cast_shadows: only },
+    Animator3D animator {},
+}
+```
 - `look_x` and `look_y` report per-tick mouse delta directly, so do not multiply by `dt`.
 - `CharacterBody3D` climbs steps up to `step_height`, slopes up to `slope_limit`, and rides kinematic bodies.
 - When mouse capture is active, `Escape` releases the cursor first, and menus must call `input.capture_mouse(false)`.

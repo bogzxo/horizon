@@ -21,7 +21,7 @@ pub fn height_grids(
 pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> HeightsByPath {
     let mut result = HashMap::new();
     let Some(files) = files else { return result };
-    for c in groups(scene)
+    for c in groups(scene, |root| is_area(&scene.entities[root]))
         .map(|group| group.entity(scene))
         .flat_map(|e| &e.components)
         .filter(|c| c.type_name == "Terrain3D")
@@ -497,7 +497,10 @@ impl Surface {
                     let grass = [46, 68, 23, 255];
                     self.ground(m, area, &h, material.map_or(grass, |c| color(c, grass)));
                 }
-                "Mesh3D" if !matches!(field(c, "visible"), Some(Value::Bool(false))) => {
+                "Mesh3D"
+                    if !matches!(field(c, "visible"), Some(Value::Bool(false)))
+                        && field(c, "cast_shadows").and_then(Value::as_str) != Some("only") =>
+                {
                     if let Some(outline) = models.get(c) {
                         let base = self.mesh.positions.len() as u32;
                         for &(p, n, rgb) in &outline.vertices {

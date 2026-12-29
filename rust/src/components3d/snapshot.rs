@@ -41,8 +41,14 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "reflection-probe-3d": ReflectionProbe3D,
         "light-probe-volume-3d": LightProbeVolume3D,
         "environment-volume-3d": EnvironmentVolume3D,
+        "fog-volume-3d": FogVolume3D,
         "plant-field-3d": PlantField3D,
         "plant-kind-3d": PlantKind3D,
+        "scatter-3d": Scatter3D,
+        "road-3d": Road3D,
+        "terrain-hole-3d": TerrainHole3D,
+        "fence-3d": Fence3D,
+        "fence-part-3d": FencePart3D,
         "particle-emitter-3d": ParticleEmitter3D,
         "camera-3d": Camera3D,
         "spring-arm-3d": SpringArm3D,
@@ -60,6 +66,9 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "nav-mesh-agent-3d": NavMeshAgent3D,
         "streaming-3d": Streaming3D,
         "area-3d": Area3D,
+        "landscape-3d": Landscape3D,
+        "tree-stand-3d": TreeStand3D,
+        "ground-cover-3d": GroundCover3D,
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
@@ -98,6 +107,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // Empty between two ticks, but for what a picture still wants to show.
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
+    codecs.host_resource::<super::Fences>();
     codecs.host_resource::<super::TerrainHeights3D>();
     codecs.host_resource::<super::LookFiles3D>();
     codecs.host_resource::<super::EnvironmentPresets3D>();
@@ -108,10 +118,12 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // The world on disk that a host streams from. The host put it there and it doesn't change.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use crate::scene3d::streaming::{Streaming3D, authored};
+        use crate::scene3d::streaming::{Streaming3D, authored, landscape};
         codecs.host_resource::<Streaming3D>();
+        codecs.host_resource::<landscape::Live>();
         codecs.host_resource::<authored::Runtime>();
         codecs.host_resource::<authored::Sections>();
+        codecs.host_resource::<authored::VisibleSections>();
         codecs.host_resource::<authored::Folders>();
         codecs.host_resource::<authored::Display>();
     }

@@ -59,6 +59,10 @@ impl DiskSource {
 }
 
 impl ContentSource for DiskSource {
+    fn disk_path(&self, path: &str) -> Option<PathBuf> {
+        Some(self.resolve(path))
+    }
+
     fn open_read(&self, path: &str) -> io::Result<Box<dyn Read + Send>> {
         Ok(Box::new(fs::File::open(self.resolve(path))?))
     }

@@ -18,13 +18,17 @@ fn read<const N: usize>(gpu: &Gpu, source: &wgpu::Buffer, offset: u64) -> Option
     copy.take(|data| std::array::from_fn(|i| bytemuck::pod_read_unaligned(&data[4*i..4*i+4])))?
 }
 
+/// The shader of the draw under test with what counts its pixels.
+pub(super) fn source() -> String {
+    crate::raster::vertex::PASSES[0].source() + include_str!("hardware_counts.wgsl")
+}
+
 pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources, frame: u32) {
     use wgpu::{BindingResource, BindGroupEntry, TextureFormat};
     let Some(lengths) = read::<2>(gpu, &scene.counters, u64::from(C_RASTER_P1) * 4) else { return };
     let capacity = lengths[0].max(lengths[1]).clamp(1, WINDOW);
     let tally = storage_buffer(gpu, "triangle samples", START + u64::from(capacity) * 124 * 16);
-    let mut source = crate::raster::vertex::PASSES[0].source();
-    source.push_str(include_str!("hardware_counts.wgsl"));
+    let source = source();
     let device = &gpu.device;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("triangle samples"), source: wgpu::ShaderSource::Wgsl(source.into()),

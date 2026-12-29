@@ -20,14 +20,14 @@ use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
     GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
 };
-use crate::components3d::{ClipEvent3D, provide_events, shape_of_mesh, wanted_of_meshes};
+use crate::components3d::{ClipEvent3D, lay_fences, provide_events, shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{ShapeKey, ShapeStore, SharedData};
 use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::rig3d::RigFile;
-use crate::render3d::nanite::{BrickOptions, CollisionMesh, CookOptions, Jobs, PlantSway};
+use crate::render3d::nanite::{BrickOptions, CollisionMesh, CookOptions, Jobs, PlantKind, PlantSway};
 use crate::render3d::trial::KEEP_SCENE;
 use crate::scene::World;
 use crate::terrain::Heights;
@@ -91,6 +91,8 @@ pub enum CookAhead {
     Mesh {
         source: MeshSource,
         plant: Option<PlantSway>,
+        /// [`CookOptions::plant_sky`].
+        plant_sky: bool,
         /// The scales at which something collides with it, `true` for its hull.
         colliders: Vec<(Vec3, bool)>,
     },
@@ -100,7 +102,7 @@ pub enum CookAhead {
 impl CookAhead {
     fn key(&self) -> String {
         match self {
-            Self::Mesh { source, plant, colliders } => format!("{source:?} {plant:?} {colliders:?}"),
+            Self::Mesh { source, plant, plant_sky, colliders } => format!("{source:?} {plant:?} {plant_sky} {colliders:?}"),
             Self::Texture(source, kind) => format!("{source:?} {kind:?}"),
         }
     }
@@ -371,7 +373,8 @@ impl CookService {
             kitchen.mesh(&source, &options, keep, live, &Lanes::new(queue.clone(), live.clone()))
         };
         let shelf = match &source_file {
-            Some(file) if file.split().1.is_some() => Some(self.kitchen.shelf(file.file())),
+            // A model is opened once for all of its parts. A prefab opens many.
+            Some(file) if file.split().1.is_some() && !file.is_in_prefab() => Some(self.kitchen.shelf(file.file())),
             _ => None,
         };
         let whole = source_file.is_some() && shelf.is_none();
@@ -451,9 +454,9 @@ impl CookService {
             && let Some(one) = self.ahead.waiting.pop()
         {
             let ticket = match &one {
-                CookAhead::Mesh { source, plant, .. } => {
+                CookAhead::Mesh { source, plant, plant_sky, .. } => {
                     self.tickets += 1;
-                    let options = as_tried(source, CookOptions { plant: *plant, ..CookOptions::default() });
+                    let options = as_tried(source, CookOptions { plant: *plant, plant_sky: *plant_sky, ..CookOptions::default() });
                     self.start(self.tickets, source.clone(), options, Keep::Final, AHEAD);
                     CookTicket(self.tickets)
                 }
@@ -575,6 +578,11 @@ impl CookService {
         self.ahead.waiting.extend(again);
     }
 
+    /// Whether a file that was changed is still being read or cooked anew. What came from it before stands in for it meanwhile.
+    pub fn is_renewing(&self) -> bool {
+        self.meshes.is_renewing() || self.textures.is_renewing() || self.masks.is_renewing() || self.heights.is_renewing() || self.looks.is_renewing()
+    }
+
     /// Reads the masks of the ground in `world`, so that [`Terrain3D::under`](crate::components3d::Terrain3D::under) knows
     /// them, also after a file has changed.
     fn provide_masks(&mut self, world: &mut World) {
@@ -600,6 +608,9 @@ impl CookService {
                 *file = Some(paint);
                 is_new = true;
             }
+        }
+        if is_new {
+            masks.follow_files();
         }
         world.resources.insert(masks);
         if is_new {
@@ -630,6 +641,7 @@ impl CookService {
             }
         }
         is_new |= heights.dig(world);
+        heights.paint_roads(world);
         *world.resources.get_or_default() = heights;
         if is_new {
             world.note_given();
@@ -740,6 +752,9 @@ impl CookService {
                 provide_events(world, asset, &collision.events);
             }
         }
+        if lay_fences(world) {
+            world.note_given();
+        }
     }
 
     /// Lets workers make the shapes of large models at the sizes that colliders in `world` have, and says how many models
@@ -816,8 +831,10 @@ fn brick_choices(list: &str, file: &str) -> Option<(u8, u16)> {
     })
 }
 
-/// Freeze the choices on the request so the cache and the worker use the same ones.
-fn tried_bricks(source: &MeshSource, mut bricks: BrickOptions) -> BrickOptions {
+/// The bricks of a tree have one more size between the two finest, where its crown would change visibly at once. Several trees in
+/// one mesh are only seen from where the coarser ones are in use. Grouping the octants takes a moment and saves bricks at the same
+/// look. HORIZON_BRICK_MODELS has the last word on a model.
+fn bricks_of(source: &MeshSource, plant: Option<PlantSway>, mut bricks: BrickOptions) -> BrickOptions {
     use crate::render3d::trial::{BRICK_FINE, BRICK_OFFSETS, BRICK_STEPS};
     static MODELS: OnceLock<String> = OnceLock::new();
     let MeshSource::File(path) = source else { return bricks };
@@ -825,7 +842,9 @@ fn tried_bricks(source: &MeshSource, mut bricks: BrickOptions) -> BrickOptions {
         return bricks;
     }
     let list = MODELS.get_or_init(|| std::env::var("HORIZON_BRICK_MODELS").unwrap_or_default());
-    if let Some((gaps, mm)) = brick_choices(list, path.split().0) {
+    let is_tree = plant.is_some_and(|plant| plant.kind == PlantKind::Tree);
+    let usual = is_tree.then_some((u8::from(!path.is_in_prefab()), 0));
+    if let Some((gaps, mm)) = brick_choices(list, path.split().0).or(usual) {
         if BRICK_STEPS.on() {
             bricks.gaps |= gaps;
         }
@@ -839,7 +858,7 @@ fn tried_bricks(source: &MeshSource, mut bricks: BrickOptions) -> BrickOptions {
 
 /// The options with what a trial changes in them.
 fn as_tried(source: &MeshSource, options: CookOptions) -> CookOptions {
-    use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, LAST_TRIANGLES, MIXED_BRICKS, PACKED_MESHES};
+    use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, LAST_TRIANGLES, MIXED_BRICKS, PACKED_MESHES, PLANT_SKY};
     crate::render3d::trial::begin();
     let mixed_bricks = options.mixed_bricks || MIXED_BRICKS.on();
     let cut_leaves = options.cut_leaves || CUT_LEAVES.on();
@@ -847,7 +866,8 @@ fn as_tried(source: &MeshSource, options: CookOptions) -> CookOptions {
     let last_triangles = options.last_triangles || LAST_TRIANGLES.on();
     CookOptions {
         packed: options.packed || PACKED_MESHES.on(),
-        bricks: tried_bricks(source, options.bricks),
+        bricks: bricks_of(source, options.plant, options.bricks),
+        plant_sky: options.plant_sky || (matches!(source, MeshSource::File(_)) && PLANT_SKY.on()),
         mixed_bricks,
         cut_leaves,
         last_bricks,
@@ -858,8 +878,8 @@ fn as_tried(source: &MeshSource, options: CookOptions) -> CookOptions {
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only } = options;
-    let tried = (packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only, plant_sky } = options;
+    let tried = (packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only, plant_sky);
     let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, tried);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
@@ -1145,6 +1165,11 @@ impl<T: Clone + Send + 'static> Desk<T> {
         if !self.tickets.values().any(|holder| holder.key == key) {
             self.entries.remove(key);
         }
+    }
+
+    fn is_renewing(&self) -> bool {
+        let is_new = |job: &Job<T>| matches!(job.state(), CookState::Waiting | CookState::Cooking { .. });
+        self.entries.values().any(|entry| entry.kept.is_some() && entry.left.is_none() && !entry.job.is_cancelled() && is_new(&entry.job))
     }
 
     fn changed(&mut self, path: &AssetPath, queue: &Arc<Queue>) {
@@ -1554,6 +1579,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tree_has_one_more_size_of_bricks_and_a_stand_of_trees_has_not() {
+        let tree = Some(PlantKind::Tree.into());
+        let of = |path: &str, plant| bricks_of(&MeshSource::File(AssetPath::new(path)), plant, BrickOptions::default());
+        let usual = |gaps| BrickOptions { gaps, offsets: true, ..Default::default() };
+        assert_eq!(of("models/oak.glb", tree), usual(1));
+        assert_eq!(of("prefabs/forest.prefab.hor#Oaks", tree), usual(0));
+        assert_eq!(of("models/rock.glb", None), Default::default());
+        assert_eq!(of("models/fern.glb", Some(PlantKind::Grass.into())), Default::default());
+    }
+
+    #[test]
     fn brick_sizes_belong_to_the_requested_file_and_cache_entry() {
         let list = "other/tree.gltf=6/0;models/tree.gltf=1/36";
         let file = AssetPath::new("models/tree.gltf#Oak");
@@ -1734,7 +1770,7 @@ mod tests {
         let (root, service) = project("colliders", 40);
         let hill = MeshSource::File(AssetPath::new("models/hill.obj"));
         let colliders = vec![(Vec3::ONE, false), (Vec3::splat(2.0), false), (Vec3::ONE, true)];
-        let list = [CookAhead::Mesh { source: hill.clone(), plant: None, colliders }];
+        let list = [CookAhead::Mesh { source: hill.clone(), plant: None, plant_sky: false, colliders }];
         let mut first = service();
         first.cook_ahead(list.clone());
         assert_eq!(first.tend_ahead(), AheadLeft { left: 1, all: 1 });

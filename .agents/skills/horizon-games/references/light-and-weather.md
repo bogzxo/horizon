@@ -112,6 +112,7 @@ behaviour Weather(calm: duration = 60s, lasts: duration = 40s) {
 - Setting `time_of_day` on `Environment3D` creates its own sun, moon, and stars (omit `DirectionalLight3D`, which does not shine beside it).
 - `day_length: 1200` runs a full day in 20 minutes and fires `on_day_phase(phase)` with `night`, `dawn`, `day`, or `dusk`.
 - **Photosensitivity warning:** whenever lightning is used, expose `pipeline3d.soft_flashes = true` in game settings because rapid flashes can harm players with epilepsy.
+- Place `FogVolume3D mist { shape: sphere, size: (14, 2, 10), density: 0.15 }` for mist in one place, and set `fog.shafts` (0 to 2) for the strength of light shafts.
 - Pair `EnvironmentVolume3D` with a sensor `Collider3D` for localized fog, exposure, bloom, and grading presets.
 
 Declare `lamp` in `project.hor` `tags` before querying it:

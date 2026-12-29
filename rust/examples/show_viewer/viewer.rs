@@ -370,7 +370,14 @@ impl Viewer {
                     let id = place(world, piece.asset.as_str(), Transform3D { position, rotation, scale });
                     let asset = piece.asset.clone();
                     self.models.push((id, model.light.clone(), asset.clone()));
-                    world.add(id, Mesh3D { asset, cast_shadows: !model.backdrop, ..Default::default() });
+                    world.add(
+                        id,
+                        Mesh3D {
+                            asset,
+                            cast_shadows: if model.backdrop { CastShadows3D::Off } else { CastShadows3D::On },
+                            ..Default::default()
+                        },
+                    );
                 }
             }
         }

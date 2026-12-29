@@ -107,6 +107,10 @@ pub trait MeshLibrary3D: Send {
     }
     /// A file of the project was written, came or went, so what is made of it is made again.
     fn changed(&mut self, _file: &AssetPath) {}
+    /// Whether one that was changed is still being read, while what came from it before stands in for it.
+    fn is_renewing(&self) -> bool {
+        false
+    }
     /// Gives the colliders of a world the shapes of the meshes they stand beside. Called before every tick.
     fn provide_collisions(&mut self, _world: &mut World) {}
     /// Lets workers make what [`provide_collisions`](Self::provide_collisions) will need for a world, and says how many
@@ -200,6 +204,10 @@ impl MeshLibrary3D for CookService {
         CookService::changed(self, file);
     }
 
+    fn is_renewing(&self) -> bool {
+        CookService::is_renewing(self)
+    }
+
     fn provide_collisions(&mut self, world: &mut World) {
         CookService::provide_collisions(self, world);
     }
@@ -266,6 +274,9 @@ impl Meshes3D {
     pub fn changed(&self, file: &AssetPath) {
         self.lock().changed(file);
     }
+    pub(crate) fn is_renewing(&self) -> bool {
+        self.lock().is_renewing()
+    }
     pub(super) fn light(&self) -> Option<Arc<dyn LightStore>> {
         self.lock().light()
     }
@@ -282,6 +293,54 @@ const MOST: usize = 16_384;
 const MOST_NEW: usize = 512;
 /// The same while something covers the picture.
 const MOST_NEW_COVERED: usize = 8 * MOST_NEW;
+
+/// Reserve space before announcing a mesh. Never separate the renderer's
+/// handle from its data, even when a cached model is ready on first use.
+#[derive(Default)]
+struct Arrivals {
+    limited: bool,
+    writes: usize,
+    bytes: usize,
+}
+
+impl Arrivals {
+    fn admit(&mut self, writes: usize, bytes: usize) -> bool {
+        if self.limited {
+            // One indivisible large mesh must still make progress.
+            if self.writes > 0 && (self.writes + writes > 64 || self.bytes + bytes > 4 * 1024 * 1024) {
+                return false;
+            }
+            self.writes += writes;
+            self.bytes += bytes;
+        }
+        true
+    }
+
+    fn mesh(&mut self, mesh: &dyn MeshAsset) -> bool {
+        if !self.limited {
+            return true;
+        }
+        // Tables, initial page and handle. Finer pages have their own queue.
+        use std::mem::size_of_val;
+        let tables = size_of_val(mesh.clusters()) + size_of_val(mesh.bvh()) + size_of_val(mesh.pages());
+        let first = mesh.coarsest().map_or(128 * 1024, |page| size_of_val(page.words));
+        self.admit(5, tables + first)
+    }
+}
+
+#[test]
+fn arriving_meshes_share_one_frame_allowance_and_large_ones_make_progress() {
+    let mut work = Arrivals { limited: true, ..Default::default() };
+    assert!(work.admit(64, 1));
+    assert!(!work.admit(1, 1));
+    let mut work = Arrivals { limited: true, ..Default::default() };
+    assert!(work.admit(1, 4 * 1024 * 1024));
+    assert!(!work.admit(1, 1));
+    let mut work = Arrivals { limited: true, ..Default::default() };
+    assert!(work.admit(1, 8 * 1024 * 1024));
+    assert!(!work.admit(1, 0));
+    assert!(Arrivals::default().admit(900, 100 * 1024 * 1024));
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
@@ -342,12 +401,15 @@ impl Entry {
     }
 
     /// Asks for the mesh and takes it in if it is there. Returns whether `ready` is another one.
-    fn poll(&mut self, library: &mut (dyn MeshLibrary3D + 'static), epoch: u64) -> bool {
+    fn poll(&mut self, library: &mut (dyn MeshLibrary3D + 'static), epoch: u64, arrivals: &mut Arrivals) -> bool {
         let ticket = *self.ticket.get_or_insert_with(|| library.request(self.source.clone(), self.key.plant()));
         match library.state(ticket) {
             MeshState3D::Ready(ready) => {
-                (self.failed, self.outdated) = (false, false);
                 let same_mesh = self.ready.as_ref().is_some_and(|old| Arc::ptr_eq(&old.mesh, &ready.mesh));
+                if !same_mesh && self.waits() && !arrivals.mesh(&*ready.mesh) {
+                    return false;
+                }
+                (self.failed, self.outdated) = (false, false);
                 let same = self.ready.as_ref().is_some_and(|old| {
                     same_mesh && Arc::ptr_eq(&old.slots, &ready.slots)
                         && old.materials == ready.materials
@@ -384,6 +446,7 @@ impl Entry {
 /// The meshes of one scene. An entry's place is its [`MeshHandle`].
 #[derive(Default)]
 pub(super) struct MeshTable {
+    arrivals: Arrivals,
     library: Option<Meshes3D>,
     entries: Vec<Entry>,
     // Worker meshes use handles from the top down. Retire only after the last fade.
@@ -507,7 +570,7 @@ impl MeshTable {
     fn poll_first(&mut self, at: usize) {
         let entry = &mut self.entries[at];
         if let (1, None, Some(library)) = (entry.users, entry.ticket, &self.library) {
-            let changed = entry.poll(&mut *library.lock(), self.epoch);
+            let changed = entry.poll(&mut *library.lock(), self.epoch, &mut self.arrivals);
             self.version = self.version.wrapping_add(u32::from(changed));
         }
     }
@@ -559,6 +622,17 @@ impl MeshTable {
     /// Takes in what has become ready since the last frame, or at least a part of it. `epoch` is that of the frame being
     /// made, and `covered` whether something covers its picture.
     pub fn update(&mut self, epoch: u64, covered: bool) {
+        self.arrivals = Arrivals::default();
+        self.take_ready(epoch, covered);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn update_cells(&mut self, epoch: u64) {
+        self.arrivals = Arrivals { limited: true, ..Default::default() };
+        self.take_ready(epoch, false);
+    }
+
+    fn take_ready(&mut self, epoch: u64, covered: bool) {
         self.epoch = epoch;
         let Some(library) = &self.library else { return };
         let mut library = library.lock();
@@ -576,7 +650,7 @@ impl MeshTable {
             }
             if changed || replaced || waits {
                 let is_new = entry.ready.is_none() || entry.outdated;
-                let changed = entry.poll(&mut *library, epoch);
+                let changed = entry.poll(&mut *library, epoch, &mut self.arrivals);
                 self.version = self.version.wrapping_add(u32::from(changed));
                 if changed && is_new {
                     left = left.saturating_sub(entry.work());

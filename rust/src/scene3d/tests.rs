@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec3};
 
-use super::extract::{Extractor3D, ViewRequest3D};
+use super::extract::{Extractor3D, Faces, ViewRequest3D};
 use super::link::{FakeRenderer, WorldFrame3D};
 use super::materials::block_material;
 use super::meshes::{Meshes3D, ReadyMesh3D};
@@ -30,6 +30,8 @@ mod gpu;
 mod bones;
 mod breaking;
 mod land;
+#[cfg(not(target_arch = "wasm32"))]
+mod landscape;
 mod one_world;
 mod quiet;
 mod shelf;
@@ -512,6 +514,16 @@ fn previous_transform_is_last_rendered() {
     assert!(stage.frame().views[0].settings.light_probe_faces >= faces * 4 && faces > 0);
     stage.extractor.cover(false);
     assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces);
+    // Nor for one that is drawn until nothing is missing in it.
+    stage.extractor.light_with(Faces::AtLeast(faces * 8));
+    assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces * 8);
+    // One that is in a hurry leaves the light as it is, also behind a cover.
+    stage.extractor.cover(true);
+    stage.extractor.light_with(Faces::Just(0));
+    assert_eq!(stage.frame().views[0].settings.light_probe_faces, 0);
+    stage.extractor.cover(false);
+    stage.extractor.light_with(Faces::Usual);
+    assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces);
 }
 
 #[test]
@@ -584,6 +596,34 @@ fn what_is_hidden_or_off_is_not_drawn() {
 }
 
 #[test]
+fn shadow_only_and_hidden_flags_stay_consistent() {
+    let mut stage = Stage::new();
+    let id = stage.mesh(Vec3::new(0.0, 1.0, 0.0));
+    // Its place among the instances stays, also when no camera sees it.
+    let (at, _) = instance(&stage.frame(), id);
+    let flags = |stage: &mut Stage| stage.frame().instances[at].flags;
+
+    // Shadow-only casts shadows without being drawn in cameras, reflections, or probes.
+    {
+        let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
+        (mesh.visible, mesh.cast_shadows) = (true, CastShadows3D::Only);
+    }
+    let f = flags(&mut stage);
+    assert_eq!(f & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW), INSTANCE_SHADOW_ONLY);
+    assert!(instance_casts_shadow(f));
+    assert_eq!(f & INSTANCE_VISIBLE, 0);
+
+    // Hidden meshes always clear both bits, whatever `cast_shadows` is set to.
+    for cast_shadows in [CastShadows3D::Off, CastShadows3D::On, CastShadows3D::Only] {
+        let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
+        (mesh.visible, mesh.cast_shadows) = (false, cast_shadows);
+        let f = flags(&mut stage);
+        assert_eq!(f & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW), 0, "hidden ({cast_shadows:?})");
+        assert!(!instance_casts_shadow(f), "hidden ({cast_shadows:?})");
+    }
+}
+
+#[test]
 fn an_instance_carries_what_its_component_says() {
     let mut stage = Stage::new();
     let id = stage.mesh(Vec3::new(1.0, 2.0, 3.0));
@@ -591,7 +631,7 @@ fn an_instance_carries_what_its_component_says() {
         let pose = stage.world.entity_mut(id).unwrap().transform3d_mut().unwrap();
         (pose.scale, pose.rotation) = (Vec3::new(-2.0, 1.0, 3.0), Quat::from_rotation_y(0.5));
         let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
-        (mesh.cast_shadows, mesh.lod_bias, mesh.tint) = (false, -1.0, Color::rgb8(255, 0, 0));
+        (mesh.cast_shadows, mesh.lod_bias, mesh.tint) = (CastShadows3D::Off, -1.0, Color::rgb8(255, 0, 0));
     }
     let (_, now) = instance(&stage.frame(), id);
     assert_eq!(now.flags, INSTANCE_VISIBLE | INSTANCE_MIRRORED | INSTANCE_NO_SHADOW);
@@ -952,6 +992,31 @@ fn a_view_in_a_volume_has_its_fog_and_its_colors() {
     let camera = stage.camera;
     stage.move_to(camera, Vec3::X * 100.0);
     assert_eq!(seen(&mut stage), (0.3, 1.5, 0.9, 0.2, 0.5));
+}
+
+#[test]
+fn fog_of_a_place_and_its_shafts_come_along() {
+    let mut stage = Stage::new();
+    let sky = place(&mut stage.world, Vec3::ZERO);
+    let mut scene = Environment3D::default();
+    scene.fog.shafts = 0.4;
+    stage.world.add(sky, scene);
+    assert_eq!(stage.frame().fog_shafts, Some(0.4));
+    let pond = place(&mut stage.world, Vec3::new(3.0, 1.0, -2.0));
+    stage.world.entity_mut(pond).unwrap().transform3d_mut().unwrap().scale = Vec3::new(2.0, 1.0, 0.5);
+    let mist = FogVolume3D { shape: FogShape3D::Sphere, size: Vec3::new(4.0, 2.0, 6.0), density: 0.3, edge_fade: 0.5, ..Default::default() };
+    stage.world.add(pond, mist);
+    let seen = stage.frame().fog_volumes.clone();
+    let [fog] = &seen[..] else { panic!("{seen:?}") };
+    assert_eq!((fog.shape, fog.position), (crate::render3d::FogShape3D::Sphere, Vec3::new(3.0, 1.0, -2.0)));
+    assert!((fog.size - Vec3::new(8.0, 2.0, 3.0)).length() < 1e-5, "{fog:?}");
+    assert_eq!((fog.density, fog.edge_fade, fog.color), (0.3, 0.5, Vec3::ONE));
+    // It goes on being there while nothing changes, and follows what a script writes.
+    assert_eq!(stage.frame().fog_volumes, seen);
+    stage.world.get_mut::<FogVolume3D>(pond).unwrap().density = 0.1;
+    assert_eq!(stage.frame().fog_volumes[0].density, 0.1);
+    stage.world.destroy(pond);
+    assert_eq!(stage.frame().fog_volumes, []);
 }
 
 #[test]

@@ -42,13 +42,14 @@ fn over_threshold(light: vec3<f32>, threshold: f32) -> vec3<f32> {
 // yellow as the channels roll over separately. Shape both ends in scene
 // light with a single scale for RGB. Keep zero black and allow the sun
 // and reflections much brighter than the metered sky to reach white.
-fn daylight_response(source: vec3<f32>, mode: u32, curve: u32, gain: f32) -> vec3<f32> {
+const TRIAL_SHADE_ROLL = 1.0;
+fn daylight_response(source: vec3<f32>, mode: u32, curve: u32, eye: Adapted) -> vec3<f32> {
     if mode != 2u || curve != 2u { return source; }
     // Preserve the original sky exposure and chromaticity. This shoulder
     // rises monotonically even at the full extra stop in the shadows.
     let grey = mix(luminance(source), max(source.r, max(source.g, source.b)), 0.4);
     let fraction = saturate((grey - 0.045) / (0.30 - 0.045));
-    let extra = max(gain, 1.0) - 1.0;
+    let extra = max(eye.ground_gain, 1.0) - 1.0;
     let light = source * ((1.0 + extra) / (1.0 + extra * fraction));
     let peak = max(light.r, max(light.g, light.b));
     let level = mix(dot(light, vec3<f32>(0.2126, 0.7152, 0.0722)), peak, 0.4);
@@ -56,7 +57,17 @@ fn daylight_response(source: vec3<f32>, mode: u32, curve: u32, gain: f32) -> vec
     let toe = 1.0 + 0.85 / (1.0 + low * low);
     let excess = max(level - 0.22, 0.0);
     let shoulder = excess / (1.0 + 1.2 * excess) + 0.06 * excess * excess / (8.0 + excess);
-    return light * (toe * (1.0 - (excess - shoulder) / max(level, 0.22)));
+    var scale = 1.0 - (excess - shoulder) / max(level, 0.22);
+    if TRIAL_SHADE_ROLL != 0.0 && eye.mean < 6.0 && level > 0.18 {
+        // The daylight meter can open enough for a small sunlit patch to
+        // lose all chroma. Roll off from diffuse grey in scene light before
+        // the display curve clips channels separately. Both responses have
+        // unit slope at grey. Open skies keep the usual shoulder.
+        let shade = 1.0 - smoothstep(4.25, 6.0, eye.mean);
+        let soft = 0.18 + 0.105 * log(1.0 + (level - 0.18) / 0.105);
+        scale = mix(scale, soft / level, shade);
+    }
+    return light * (toe * scale);
 }
 
 /// pcg3d (Jarzynski and Olano 2020).

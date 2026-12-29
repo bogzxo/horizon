@@ -2260,6 +2260,7 @@ dependencies = [
  "horizon-physics2d",
  "horizon-physics3d",
  "horizon-render3d",
+ "horizon-scatter",
  "horizon-scene",
  "horizon-syntax",
  "horizon-terminal",
@@ -2637,6 +2638,7 @@ dependencies = [
  "horizon-graphics",
  "horizon-nanite",
  "horizon-nature",
+ "horizon-scene",
  "pollster 1.0.3",
  "rustfft",
  "serde_json",
@@ -2645,6 +2647,13 @@ dependencies = [
  "wasm-bindgen",
  "wgpu",
  "wgsl-parse",
+]
+
+[[package]]
+name = "horizon-scatter"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
 ]
 
 [[package]]
@@ -2685,6 +2694,7 @@ dependencies = [
  "exr",
  "fastnoise-lite",
  "glam 0.34.3",
+ "image",
 ]
 
 [[package]]

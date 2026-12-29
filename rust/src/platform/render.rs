@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use super::{GameEngine, Presenter, RunError, early, event_clock};
 use crate::Scene;
 use crate::capture::{Capture, CaptureError, Sink};
-use crate::core::{log_info, log_warning};
+use crate::core::{log_debug, log_info, log_warning};
 
 /// What [`GameEngine::render`] makes.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +51,24 @@ const PATIENCE_AT_WORK: Duration = Duration::from_secs(900);
 /// The same for the light of the probes, and for the geometry of a frame in the middle of a film.
 const PATIENCE_FOR_LIGHT: Duration = Duration::from_secs(20);
 const PATIENCE_BETWEEN: Duration = Duration::from_secs(5);
+/// How long a single frame waits for something that doesn't come. Somebody waits for it, and hears what is missing.
+const PATIENCE_FOR_ONE: Duration = Duration::from_secs(10);
+/// The same before the renderer has drawn anything of its scene. When a program runs for the first time its shaders are compiled then, and
+/// without them there is nothing to show. It counts from the last one that was done.
+#[cfg(feature = "nanite")]
+const PATIENCE_FOR_SHADERS: Duration = Duration::from_secs(120);
+/// How long it waits altogether for models that are being cooked: in a hurry, and otherwise.
+#[cfg(feature = "nanite")]
+const MODELS_FOR_ONE: [Duration; 2] = [Duration::from_secs(20), Duration::from_secs(480)];
+/// How long it draws the light of the probes once everything else is there: in a hurry, and otherwise.
+#[cfg(feature = "nanite")]
+const LIGHT_FOR_ONE: [Duration; 2] = [Duration::from_millis(400), Duration::from_secs(30)];
+#[cfg(feature = "nanite")]
+const SHADOWS_FOR_ONE: Duration = Duration::from_secs(3);
+/// Faces of light probes in a frame that nobody sees. There are more from frame to frame as long as one takes less than the first of
+/// these times, and fewer when it takes longer than the second, so that other programs get their turn on the graphics card.
+const FACES: std::ops::RangeInclusive<u32> = 24..=384;
+const FACES_IN: [Duration; 2] = [Duration::from_millis(16), Duration::from_millis(33)];
 /// Threads that write frames. A PNG of 4K takes one of them half a second.
 const WRITERS: usize = 4;
 
@@ -106,7 +124,7 @@ impl GameEngine {
         self.start(scene);
 
         let writers = Writers::new(&job.folder);
-        let result = Film { engine: &mut self, presenter: &mut presenter, step: step as f32, hurries: false }.take(job, &writers);
+        let result = Film { engine: &mut self, presenter: &mut presenter, step: step as f32, hurries: false, is_alone: false, is_quick: false, missing: None }.take(job, &writers);
         // Also what a film that broke off has so far.
         presenter.finish_captures();
         presenter.write_light();
@@ -130,6 +148,12 @@ pub(super) struct Film<'a> {
     pub step: f32,
     /// Something never came, so nobody waits long for it a second time.
     pub hurries: bool,
+    /// Somebody waits for this one frame. It has a limit then for what comes last, and says what it goes without.
+    pub is_alone: bool,
+    /// It waits only shortly for the light of the probes.
+    pub is_quick: bool,
+    /// What the frame lacks that was waited for last.
+    pub missing: Option<Lack>,
 }
 
 /// What a scene is waited for.
@@ -221,26 +245,120 @@ impl Film<'_> {
         #[cfg(feature = "nanite")]
         {
             let waited = self.engine.waited;
-            let stats = self.engine.resources.get::<crate::render3d::Stats3D>();
-            let (pages, light, shadows) = stats.map_or((0, 0, false), |stats| (stats.pages_missing, stats.light_probes_left, stats.shadows_waiting));
+            let stats = self.engine.resources.get::<crate::render3d::Stats3D>().cloned().unwrap_or_default();
             let scene = self.engine.seen_3d()?;
             let (meshes, textures) = scene.left_to_load();
-            let mut lack = Lack { held: waited, loading: (meshes + textures) as u32, pages, light: 0, works: scene.is_at_work() };
+            let loading = (meshes + textures) as u32;
+            let (pages, share) = (stats.pages_missing, stats.light_probe_share);
+            let mut lack = Lack { held: waited, loading, pages, light: 0, share, shadows: false, works: scene.is_at_work() };
             if until == Until::Whole {
-                lack.light = light;
-                lack.held |= !scene.is_whole() || shadows || scene.is_sharpening();
+                (lack.light, lack.shadows) = (stats.light_probes_left, stats.shadows_waiting);
+                lack.held |= !scene.is_whole() || scene.is_sharpening();
             }
-            (lack.held || lack.loading > 0 || lack.pages > 0 || lack.light > 0).then_some(lack)
+            (lack.held || lack.loading > 0 || lack.pages > 0 || lack.light > 0 || lack.shadows).then_some(lack)
         }
     }
 
     /// Draws the same moment again until it lacks nothing.
     pub fn settle(&mut self, until: Until) -> Result<(), RunError> {
+        #[cfg(feature = "nanite")]
+        if self.is_alone && until == Until::Whole {
+            return self.settle_one();
+        }
         self.settle_with(until, Vec::new)
+    }
+
+    /// The same for a single frame that somebody waits for. First comes everything but the light of the probes, whose faces have shadows
+    /// drawn as well, so that those of the frame never seem to be done beside them. Then that light has its time, as much as there is.
+    #[cfg(feature = "nanite")]
+    fn settle_one(&mut self) -> Result<(), RunError> {
+        use crate::graphics::pipeline_store::compiled;
+        use crate::scene3d::Faces;
+        self.missing = None;
+        let hurry = usize::from(!self.is_quick);
+        self.engine.still_faces = Faces::Just(0);
+        // What it lacks is only known once it was drawn.
+        self.present(&mut vec![])?;
+        let (began, mut shaders, mut draws) = (Instant::now(), compiled(), 1);
+        let (mut least, mut only_shadows): (Option<(Lack, Instant)>, Option<Instant>) = (None, None);
+        while let Some(lack) = self.lacks(Until::Whole) {
+            let (best, since) = least.get_or_insert((lack, Instant::now()));
+            if lack.order() < best.order() || compiled() != shaders {
+                (*best, *since, shaders) = (lack, Instant::now(), compiled());
+            }
+            let is_drawn = self.engine.seen_3d().is_some_and(|scene| scene.was_drawn());
+            let is_only_shadows = !lack.held && lack.loading == 0 && lack.pages == 0;
+            only_shadows = only_shadows.or(Some(Instant::now())).filter(|_| is_only_shadows);
+            let patience = match lack {
+                _ if !is_drawn => PATIENCE_FOR_SHADERS,
+                Lack { works: true, loading: 1.., .. } => MODELS_FOR_ONE[hurry],
+                _ => PATIENCE_FOR_ONE,
+            };
+            let is_late = is_drawn && lack.loading > 0 && began.elapsed() > MODELS_FOR_ONE[hurry];
+            if since.elapsed() > patience || is_late || only_shadows.is_some_and(|since| since.elapsed() > SHADOWS_FOR_ONE) {
+                if !is_drawn {
+                    self.engine.still_faces = Faces::Usual;
+                    let (waited, shaders) = (began.elapsed().as_secs(), compiled());
+                    return Err(RunError::Render(format!("the renderer hasn't drawn the scene after {waited} s, {shaders} shader pipelines are compiled")));
+                }
+                self.missing = Some(lack);
+                break;
+            }
+            if !is_drawn || lack.loading > 0 {
+                // Whoever loads or compiles needs the processor more than a frame that nobody sees.
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.engine.tick_still();
+            self.present(&mut vec![])?;
+            draws += 1;
+        }
+        if self.engine.waited {
+            self.engine.show_as_it_is();
+        }
+        let whole = began.elapsed();
+        let mut faces = *FACES.start();
+        while self.light().is_some_and(|share| share < 1.0) && began.elapsed() - whole < LIGHT_FOR_ONE[hurry] {
+            let drawn = Instant::now();
+            self.engine.still_faces = Faces::Just(faces);
+            self.engine.tick_still();
+            self.present(&mut vec![])?;
+            faces = Self::next_faces(faces, drawn.elapsed());
+            draws += 1;
+        }
+        self.engine.still_faces = Faces::Just(0);
+        if let Some(share) = self.light().filter(|share| *share < 1.0) {
+            let lack = self.missing.get_or_insert(Lack { held: false, loading: 0, pages: 0, light: 0, share, shadows: false, works: false });
+            (lack.light, lack.share) = (1, share);
+        }
+        log_debug!(
+            "[Render] A frame is there after {:.2} s and {draws} draws, {:.2} s of them for the light of the probes. Missing: {:?}",
+            began.elapsed().as_secs_f32(),
+            (began.elapsed() - whole).as_secs_f32(),
+            self.missing
+        );
+        Ok(())
+    }
+
+    /// How far the light of the probes is, from 0 to 1, in a scene that has some.
+    #[cfg(feature = "nanite")]
+    fn light(&self) -> Option<f32> {
+        let stats = self.engine.resources.get::<crate::render3d::Stats3D>()?;
+        (stats.light_probes > 0).then_some(stats.light_probe_share)
+    }
+
+    /// How many faces the next frame draws after one that took so long.
+    fn next_faces(faces: u32, took: Duration) -> u32 {
+        let next = match took {
+            took if took < FACES_IN[0] => faces * 2,
+            took if took > FACES_IN[1] => faces / 2,
+            _ => faces,
+        };
+        next.clamp(*FACES.start(), *FACES.end())
     }
 
     fn settle_with(&mut self, until: Until, mut capture: impl FnMut() -> Vec<Sink>) -> Result<(), RunError> {
         let mut least: Option<(Lack, Instant)> = None;
+        let (began, mut draws, mut faces) = (Instant::now(), 0, *FACES.start());
         if until == Until::Whole {
             // What it lacks is only known once it was drawn.
             self.present(&mut vec![])?;
@@ -250,11 +368,12 @@ impl Film<'_> {
             if lack.order() < best.order() {
                 (*best, *since) = (lack, Instant::now());
             }
+            let is_only_light = !lack.held && lack.loading == 0 && lack.pages == 0;
             let patience = match (until, lack) {
                 _ if self.hurries => PATIENCE_BETWEEN / 20,
                 (_, Lack { works: true, loading: 1.., .. }) => PATIENCE_AT_WORK,
                 (Until::Sharp, _) => PATIENCE_BETWEEN,
-                (_, Lack { held: false, loading: 0, pages: 0, .. }) => PATIENCE_FOR_LIGHT,
+                _ if is_only_light && !lack.shadows => PATIENCE_FOR_LIGHT,
                 _ => PATIENCE,
             };
             if since.elapsed() > patience {
@@ -268,6 +387,7 @@ impl Film<'_> {
                     );
                 }
                 self.hurries = true;
+                self.light_with(0);
                 if self.engine.waited {
                     self.engine.show_as_it_is();
                 }
@@ -277,11 +397,29 @@ impl Film<'_> {
                 // Whoever loads needs the processor more than a frame that nobody sees.
                 std::thread::sleep(Duration::from_millis(5));
             }
+            let drawn = Instant::now();
             self.engine.tick_still();
             self.present(&mut capture())?;
+            draws += 1;
+            if until == Until::Whole {
+                faces = Self::next_faces(faces, drawn.elapsed());
+                self.light_with(faces);
+            }
         }
+        self.light_with(0);
         self.hurries = false;
+        log_debug!("[Render] Nothing is missing after {:.2} s and {draws} draws.", began.elapsed().as_secs_f32());
         Ok(())
+    }
+
+    /// How many faces of light probes the next frames draw at least, 0 for as many as usual.
+    fn light_with(&mut self, faces: u32) {
+        #[cfg(feature = "nanite")]
+        {
+            self.engine.still_faces = if faces > 0 { crate::scene3d::Faces::AtLeast(faces) } else { crate::scene3d::Faces::Usual };
+        }
+        #[cfg(not(feature = "nanite"))]
+        let _ = faces;
     }
 
     /// Begins anew with a scene that is whole now: the exposure goes by its final light, and antialiasing gets some frames of the
@@ -309,16 +447,36 @@ pub(super) struct Lack {
     loading: u32,
     /// Pages of geometry.
     pages: u32,
-    /// Light probes.
+    /// Light probes without their final light, and how far all of it is, from 0 to 1.
     light: u32,
+    share: f32,
+    /// Shadows are still being drawn.
+    shadows: bool,
     /// A worker is busy with a model.
     works: bool,
 }
 
 impl Lack {
     /// Pages come and go while the probes are drawn, so they count only when nothing else gets any further.
-    fn order(&self) -> (u32, u32, u32, bool) {
-        (self.loading, self.light, self.pages, self.held)
+    fn order(&self) -> (u32, u32, u32, bool, bool) {
+        (self.loading, self.light, self.pages, self.held, self.shadows)
+    }
+
+    /// What is missing, for whoever looks at the frame.
+    pub fn says(&self) -> String {
+        let count = |count: u32, one: &str, many: &str| match count {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            _ => Some(format!("{count} {many}")),
+        };
+        let parts = [
+            count(self.loading, "model or texture", "models or textures"),
+            count(self.pages, "page of geometry", "pages of geometry"),
+            (self.light > 0).then(|| format!("a part of the bounced light, which is at {:.0} %", (self.share * 100.0).min(99.0))),
+            self.shadows.then(|| "a part of the shadows".to_owned()),
+        ];
+        let parts: Vec<_> = parts.into_iter().flatten().collect();
+        if parts.is_empty() { "the finest detail of models or textures".to_owned() } else { parts.join(", ") }
     }
 }
 

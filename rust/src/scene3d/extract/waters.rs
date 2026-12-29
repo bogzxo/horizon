@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::nature::{Basin, Fall, River, River3D, Stretch, Water3D, WaterShape3D, Waters, Weather, WeatherNow, falls};
-use crate::render3d::water::Water;
+use crate::render3d::water::{Patch, Water};
 use crate::scene::{EntityId, World};
 
 use super::rgb;
@@ -90,6 +90,12 @@ impl Seen {
             self.move_on |= water.river.is_some() || water.waves.is_some();
             self.out.push(water);
         }
+    }
+
+    /// The waves that something has made in this tick and before.
+    pub fn ripples(&self, world: &World) -> impl Iterator<Item = Patch> {
+        let tiles = world.resources.get::<Waters>().map_or(&[][..], |waters| waters.ripples().tiles());
+        tiles.iter().map(|tile| Patch { at: glam::IVec2::new(tile.key.x, tile.key.z), heights: tile.off_rest().collect() })
     }
 
     /// The falls of all rivers: the river, the number there, how much foam that river has, and the fall.

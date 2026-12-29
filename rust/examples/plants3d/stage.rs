@@ -195,7 +195,15 @@ impl Stage {
             let asset = scene.sources[item.source].file.clone();
             let id = spawn(&mut entities, "item", transform(item.place));
             let wind = if options.sways { bends(asset.as_str()) } else { WindKind3D::None };
-            entities.add(id, Mesh3D { asset, wind, cast_shadows: item.casts_shadow, ..Default::default() });
+            entities.add(
+                id,
+                Mesh3D {
+                    asset,
+                    wind,
+                    cast_shadows: if item.casts_shadow { CastShadows3D::On } else { CastShadows3D::Off },
+                    ..Default::default()
+                },
+            );
             items.push(id);
         }
         if let Some(growth) = &scene.growth {

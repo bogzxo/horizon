@@ -1,14 +1,16 @@
-//! The beds that rivers dig into terrains. The files of a terrain know nothing of them: what somebody has sculpted stays as it
-//! is, and what one sees and stands on has the beds in it. So a river that moves takes its bed along, and none stays behind
-//! when it goes.
+//! The beds that rivers dig into terrains, and the roads that level them. The files of a terrain know nothing of them: what
+//! somebody has sculpted stays as it is, and what one sees and stands on has the beds in it. So a river that moves takes its bed
+//! along, and none stays behind when it goes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::{Affine3, IVec2, Vec2, Vec3};
 
 use super::TerrainLook;
-use crate::nature::{Line, depths};
+use super::holes::Opening;
+use super::roads::Grader;
+use crate::nature::{Cut, Line, depths};
 use crate::terrain::{Area, BLOCK, Heights};
 
 /// Metres by which a bank is higher than the water it holds.
@@ -70,15 +72,21 @@ struct Near {
     within: f32,
 }
 
+/// What changes in each block, corner by corner.
+type Blocks = BTreeMap<(i32, i32), Vec<(u16, Corner)>>;
+
 /// All beds in the heights of one folder.
 pub(crate) struct Beds {
-    blocks: BTreeMap<(i32, i32), Vec<(u16, Corner)>>,
+    /// The roads come first, so that a river goes through a road and not the other way round.
+    layers: [Blocks; 2],
+    /// The cells without any ground.
+    holes: BTreeSet<(i32, i32)>,
     area: Area,
 }
 
 impl Default for Beds {
     fn default() -> Self {
-        Self { blocks: BTreeMap::new(), area: Area::EMPTY }
+        Self { layers: Default::default(), holes: BTreeSet::new(), area: Area::EMPTY }
     }
 }
 
@@ -98,9 +106,31 @@ impl Beds {
         self.area
     }
 
-    /// Of `rivers` in the terrains with these heights, each with the place where it stands. As the heights are the same, each
-    /// of them shows the beds of all.
-    pub(super) fn of(terrains: &[(TerrainLook, Affine3)], rivers: &[Digger]) -> Self {
+    /// Of rivers, roads and openings in the terrains with these heights, each with the place where it stands. As the heights are the same,
+    /// each of them shows the beds of all. `base` are the heights as somebody has sculpted them.
+    pub(super) fn of(terrains: &[(TerrainLook, Affine3)], (rivers, roads, openings): (&[Digger], &[Grader], &[Opening]), base: &Heights) -> Self {
+        let mut levelled: BTreeMap<(i32, i32), Vec<Corner>> = BTreeMap::new();
+        let shapes = |road: &&Grader| road.road.shapes_terrain;
+        for (look, place) in terrains.iter().filter(|_| roads.iter().any(|road| road.road.shapes_terrain)) {
+            let back = place.inverse();
+            if !back.is_finite() {
+                continue;
+            }
+            let flat = back.matrix3.x_axis.length();
+            let base = &base.clone().with_cell(look.cell);
+            for road in roads.iter().filter(shapes) {
+                let (cuts, shares) = road.laid(|at| ground(base, look, (place, &back), at));
+                for (block, there) in near(look, back, flat, &Course { cuts: &cuts, deep: &shares, length: road.line.length(), banks: road.road.shoulder }) {
+                    let corners = levelled.entry(block).or_insert_with(|| vec![Corner::LEFT_ALONE; CORNERS]);
+                    for (corner, near) in corners.iter_mut().zip(there).filter(|(_, near)| near.squared.is_finite()) {
+                        let under = level(road, &near, flat);
+                        if under.goes_before(corner) {
+                            *corner = under;
+                        }
+                    }
+                }
+            }
+        }
         let mut all: BTreeMap<(i32, i32), Vec<Corner>> = BTreeMap::new();
         for (look, place) in terrains {
             let back = place.inverse();
@@ -109,7 +139,9 @@ impl Beds {
             }
             let (flat, up) = (back.matrix3.x_axis.length(), back.matrix3.y_axis.length());
             for river in rivers {
-                for (block, there) in near(look, back, flat, river) {
+                let deep = depths(river.line.cuts());
+                let course = Course { cuts: river.line.cuts(), deep: &deep, length: river.line.length(), banks: river.banks };
+                for (block, there) in near(look, back, flat, &course) {
                     let corners = all.entry(block).or_insert_with(|| vec![Corner::LEFT_ALONE; CORNERS]);
                     for (corner, near) in corners.iter_mut().zip(there).filter(|(_, near)| near.squared.is_finite()) {
                         let bed = river.under(&near, flat, up);
@@ -121,12 +153,21 @@ impl Beds {
             }
         }
         let mut beds = Self::default();
-        for (block, corners) in all {
-            let there = corners.into_iter().enumerate().filter(|(_, corner)| corner.share > 0.0);
-            let there: Vec<_> = there.map(|(number, corner)| (number as u16, corner)).collect();
-            if !there.is_empty() {
-                beds.area = beds.area.join(&of_block(IVec2::new(block.0, block.1)));
-                beds.blocks.insert(block, there);
+        for (look, place) in terrains {
+            openings.iter().for_each(|opening| opening.cells((look, place), &mut beds.holes));
+        }
+        for (x, z) in &beds.holes {
+            let first = IVec2::new(*x, *z);
+            beds.area = beds.area.join(&Area::new(first, first + 2));
+        }
+        for (layer, all) in beds.layers.iter_mut().zip([levelled, all]) {
+            for (block, corners) in all {
+                let there = corners.into_iter().enumerate().filter(|(_, corner)| corner.share > 0.0);
+                let there: Vec<_> = there.map(|(number, corner)| (number as u16, corner)).collect();
+                if !there.is_empty() {
+                    beds.area = beds.area.join(&of_block(IVec2::new(block.0, block.1)));
+                    layer.insert(block, there);
+                }
             }
         }
         beds
@@ -135,7 +176,7 @@ impl Beds {
     /// Lays them into the heights that somebody has sculpted.
     pub fn dig(&self, heights: &mut Heights) {
         let mut there = Vec::new();
-        for (&(x, z), corners) in &self.blocks {
+        for (&(x, z), corners) in self.layers.iter().flatten() {
             let area = of_block(IVec2::new(x, z));
             heights.read(area, &mut there);
             for (number, corner) in corners {
@@ -144,22 +185,48 @@ impl Beds {
             }
             heights.write(area, &there);
         }
+        heights.set_holes(self.holes.clone());
     }
 }
 
-/// For each corner that a river reaches, banks included, what is nearest to it of the middle.
-fn near(look: &TerrainLook, back: Affine3, flat: f32, river: &Digger) -> BTreeMap<(i32, i32), Vec<Near>> {
+/// The height of the sculpted ground at a place of the world, in the world. `None` beside the terrain.
+pub(super) fn ground(base: &Heights, look: &TerrainLook, (place, back): (&Affine3, &Affine3), at: Vec3) -> Option<f32> {
+    let own = back.transform_point3(at);
+    let corner = (Vec2::new(own.x, own.z) / look.cell).floor().as_ivec2();
+    look.area.contains(corner).then(|| place.transform_point3(Vec3::new(own.x, base.height_at(Vec2::new(own.x, own.z)), own.z)).y)
+}
+
+/// What a road does to a corner.
+fn level(road: &Grader, near: &Near, flat: f32) -> Corner {
+    let away = near.squared.sqrt();
+    let share = road.share(away / flat, near.half / flat) * near.deep;
+    let shoulder = (away - near.half) / (road.road.shoulder * flat).max(1.0e-6);
+    let part = if away < near.half { away / near.half } else { 1.0 + shoulder };
+    Corner { away: part, to: near.level, share, lift: f32::INFINITY }
+}
+
+/// What digs along a line.
+struct Course<'a> {
+    cuts: &'a [Cut],
+    /// How deep it is at each of the cuts, as a share.
+    deep: &'a [f32],
+    length: f32,
+    /// Metres beside it that go along.
+    banks: f32,
+}
+
+/// For each corner that something along a line reaches, banks included, what is nearest to it of the middle.
+fn near(look: &TerrainLook, back: Affine3, flat: f32, course: &Course) -> BTreeMap<(i32, i32), Vec<Near>> {
     const FAR: Near = Near { squared: f32::INFINITY, level: 0.0, half: 0.0, deep: 0.0, within: 0.0 };
-    let (cuts, length, cell) = (river.line.cuts(), river.line.length(), look.cell);
-    let deep = depths(cuts);
+    let (cuts, length, cell) = (course.cuts, course.length, look.cell);
     let widest = cuts.iter().map(|cut| cut.half).fold(0.0, f32::max);
     let over = |at: Vec3| Vec2::new(at.x, at.z);
     let mut all: BTreeMap<(i32, i32), Vec<Near>> = BTreeMap::new();
-    for (pair, deep) in cuts.windows(2).zip(deep.windows(2)) {
+    for (pair, deep) in cuts.windows(2).zip(course.deep.windows(2)) {
         let [from, to] = [0, 1].map(|end| back.transform_point3(pair[end].at));
         // A brook between two rows of corners would leave no bed at all.
         let halves = [0, 1].map(|end| (pair[end].half * flat).max(cell * 0.75));
-        let reach = halves[0].max(halves[1]) + river.banks * flat;
+        let reach = halves[0].max(halves[1]) + course.banks * flat;
         let (start, way) = (over(from), over(to) - over(from));
         let low = ((start.min(over(to)) - reach) / cell).floor().as_ivec2();
         let high = ((start.max(over(to)) + reach) / cell).ceil().as_ivec2() + 1;
@@ -221,7 +288,8 @@ impl Digger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components3d::{AssetPath, Terrain3D, TerrainHeights3D};
+    use crate::assets2d::ComponentNames;
+    use crate::components3d::{AssetPath, GroundMasks3D, GroundPaint, GroundPart3D, HoleShape3D, Road3D, Terrain3D, TerrainHeights3D, TerrainHole3D, TerrainLayer3D};
     use crate::nature::{Path3D, River3D};
     use crate::physics3d::{Filter, Physics3D};
     use crate::scene::{EntityId, Spatial, Transform3D, World};
@@ -266,6 +334,39 @@ mod tests {
     }
 
     #[test]
+    fn a_hole_has_no_ground_and_leaves_none_behind() {
+        let mut world = World::new();
+        let ground = world.spawn("Vale");
+        world.add(ground, Terrain3D { heights: folder(), size: Vec2::splat(128.0), ..Terrain3D::default() });
+        let cellar = world.spawn("Cellar");
+        world.set_spatial(cellar, at(10.0));
+        world.add(cellar, TerrainHole3D { size: Vec2::new(4.0, 6.0), ..Default::default() });
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &level(2.0), None);
+        world.fixed_update(1.0 / 60.0);
+        let is_open = |world: &World, x: f32, z: f32| {
+            let from = Vec3::new(x, 50.0, z);
+            let stands = world.resources.get::<Physics3D>().unwrap().raycast(from, Vec3::NEG_Y, 100.0, Filter::default()).is_none();
+            let heights = world.resources.get::<TerrainHeights3D>().unwrap().get(&folder()).unwrap();
+            let area = level(0.0).corner(Vec2::splat(64.0));
+            let seen = heights.ray(from, Vec3::NEG_Y, 100.0, Area::new(-area, area + 1)).is_none();
+            assert_eq!(stands, seen, "at {x}, {z}");
+            seen
+        };
+        for (x, z, open) in [(0.3, 10.2, true), (1.8, 12.8, true), (2.3, 10.2, false), (0.3, 13.3, false), (0.3, -10.2, false)] {
+            assert_eq!(is_open(&world, x, z), open, "at {x}, {z}");
+        }
+        world.get_mut::<TerrainHole3D>(cellar).unwrap().shape = HoleShape3D::Disc;
+        world.fixed_update(1.0 / 60.0);
+        assert!(is_open(&world, 0.3, 10.2) && !is_open(&world, 1.8, 12.8), "a disc has no corners");
+        world.set_spatial(cellar, at(-10.0));
+        world.fixed_update(1.0 / 60.0);
+        assert!(is_open(&world, 0.3, -10.2) && !is_open(&world, 0.3, 10.2), "it went along");
+        world.destroy(cellar);
+        world.fixed_update(1.0 / 60.0);
+        assert!(!is_open(&world, 0.3, -10.2));
+    }
+
+    #[test]
     fn a_river_has_a_bed_that_goes_along_with_it() {
         let (mut world, brook) = vale(River3D { depth: 0.8, ..Default::default() });
         assert!((ground(&world, 0.0, 0.0) - 1.1).abs() < 0.01, "{} in the middle", ground(&world, 0.0, 0.0));
@@ -290,6 +391,69 @@ mod tests {
         world.destroy(brook);
         world.fixed_update(1.0 / 60.0);
         assert_eq!(ground(&world, 0.0, 20.0), 2.0);
+    }
+
+    /// A valley with a step of 2 m in it, a mask, and a road from left to right over it.
+    fn with_a_road(road: Road3D) -> (World, EntityId, AssetPath) {
+        let mut world = World::new();
+        let mask = AssetPath::new("terrain/Vale.png");
+        let ground = world.spawn("Vale");
+        world.add(ground, Terrain3D { heights: folder(), mask: mask.clone(), size: Vec2::splat(128.0), ..Terrain3D::default() });
+        world.add(ground, TerrainLayer3D::default());
+        world.add(ground, TerrainLayer3D { paint: GroundPart3D::Green, ..TerrainLayer3D::default() });
+        let entries = ["grass", "earth"].map(|name| (name.to_owned(), "TerrainLayer3D".to_owned())).into();
+        world.add(ground, ComponentNames { entries });
+        let way = world.spawn("Road");
+        world.set_spatial(way, at(0.0));
+        world.add(way, Path3D { points: vec![Vec3::new(-50.0, 9.0, 0.0), Vec3::new(50.0, 9.0, 0.0)], width: 4.0, ..Default::default() });
+        world.add(way, road);
+        let mut heights = level(2.0);
+        let area = Terrain3D { heights: folder(), size: Vec2::splat(128.0), ..Terrain3D::default() }.area().unwrap();
+        let steps: Vec<f32> = (area.min.y..area.max.y).flat_map(|_| (area.min.x..area.max.x).map(|x| if x < 0 { 2.0 } else { 4.0 })).collect();
+        heights.write(area, &steps);
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &heights, None);
+        world.resources.get_or_default::<GroundMasks3D>().paint(&mask, &GroundPaint::new([256, 256], Vec2::splat(128.0)), None);
+        world.fixed_update(1.0 / 60.0);
+        (world, way, mask)
+    }
+
+    fn earth(world: &World, mask: &AssetPath, x: f32, z: f32) -> f32 {
+        world.resources.get::<GroundMasks3D>().unwrap().get(mask).unwrap().at(Vec2::new(x, z))[GroundPart3D::Green as usize]
+    }
+
+    #[test]
+    fn a_road_levels_and_paints_the_ground_and_leaves_nothing_behind() {
+        let (mut world, way, mask) = with_a_road(Road3D { terrain_layer: "earth".into(), ..Road3D::default() });
+        let along: Vec<f32> = (-40..=40).map(|x| ground(&world, x as f32, 0.0)).collect();
+        assert!(along.windows(2).all(|pair| (pair[1] - pair[0]).abs() < 0.2), "it goes up the step slowly: {along:?}");
+        assert!((along[0] - 2.0).abs() < 0.05 && (along[80] - 4.0).abs() < 0.05);
+        assert!((ground(&world, 2.0, 1.5) - ground(&world, 2.0, -1.5)).abs() < 0.02, "it is level from side to side");
+        assert_eq!((ground(&world, -3.0, 6.0), ground(&world, 3.0, 6.0)), (2.0, 4.0), "beside it nothing changes");
+        assert!(earth(&world, &mask, 10.0, 0.0) > 0.98 && earth(&world, &mask, 10.0, 6.0) == 0.0);
+        let hand = world.resources.get::<GroundMasks3D>().unwrap().painted(&mask).unwrap().at(Vec2::new(10.0, 0.0));
+        assert_eq!(hand[GroundPart3D::Green as usize], 0.0, "what is saved doesn't have the road");
+
+        world.set_spatial(way, at(20.0));
+        world.fixed_update(1.0 / 60.0);
+        assert_eq!((ground(&world, -1.0, 0.0), ground(&world, 1.0, 0.0)), (2.0, 4.0));
+        assert!(earth(&world, &mask, 10.0, 20.0) > 0.98 && earth(&world, &mask, 10.0, 0.0) == 0.0, "the paint goes along");
+        world.destroy(way);
+        world.fixed_update(1.0 / 60.0);
+        assert_eq!((ground(&world, -1.0, 20.0), earth(&world, &mask, 10.0, 20.0)), (2.0, 0.0));
+    }
+
+    /// The river has the last word where a road goes through it.
+    #[test]
+    fn a_road_ends_at_the_water() {
+        let (mut world, _) = vale(River3D { depth: 0.8, ..Default::default() });
+        let before = ground(&world, 0.0, 0.0);
+        let way = world.spawn("Road");
+        world.set_spatial(way, at(0.0));
+        world.add(way, Path3D { points: vec![Vec3::new(0.0, 2.0, -40.0), Vec3::new(0.0, 2.0, 40.0)], width: 4.0, ..Default::default() });
+        world.add(way, Road3D::default());
+        world.fixed_update(1.0 / 60.0);
+        assert!((ground(&world, 0.0, 0.0) - before).abs() < 0.01, "{} in the river", ground(&world, 0.0, 0.0));
+        assert!((ground(&world, 0.0, 20.0) - 2.0).abs() < 0.01);
     }
 
     /// Whoever sculpts changes the land and not the bed in it.
@@ -339,7 +503,8 @@ mod tests {
     fn only_the_blocks_along_a_river_are_touched() {
         let line = Arc::new(Line::of(&Path3D { points: vec![Vec3::ZERO, Vec3::new(900.0, 0.0, 900.0)], ..Default::default() }, Affine3::IDENTITY).unwrap());
         let look = TerrainLook { path: folder(), cell: 0.5, area: Area::new(IVec2::ZERO, IVec2::splat(2048)) };
-        let beds = Beds::of(&[(look, Affine3::IDENTITY)], &[Digger { line, depth: 1.0, rise: 0.0, banks: 2.0 }]);
-        assert!((58..64 * 3).contains(&beds.blocks.len()), "{} of {} blocks", beds.blocks.len(), 64 * 64);
+        let beds = Beds::of(&[(look, Affine3::IDENTITY)], (&[Digger { line, depth: 1.0, rise: 0.0, banks: 2.0 }], &[], &[]), &Heights::new(0.5));
+        let blocks = beds.layers[1].len();
+        assert!((58..64 * 3).contains(&blocks), "{blocks} of {} blocks", 64 * 64);
     }
 }

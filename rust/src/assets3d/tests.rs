@@ -310,7 +310,7 @@ fn a_game_brings_its_damaged_files_again() {
     let blocks = texture.load_bc7().unwrap().mips;
     let picture = texture.finished_blocks().unwrap_or_else(|| texture.file.clone());
     let mut index = packed::PackedIndex::new();
-    index.add_mesh(&MeshSource::File(path.clone()), None, &cooked_here);
+    index.add_mesh(&MeshSource::File(path.clone()), &CookOptions::default(), &cooked_here);
     game.write(&format!("{CACHE_DIRECTORY}/{PACKED_INDEX}"), index.to_json());
     let files = [cooked_here.file.clone(), picture];
     let of_game = |file: &Path| game.0.join(CACHE_DIRECTORY).join(file.file_name().unwrap());
@@ -911,6 +911,26 @@ fn a_model_cannot_leave_its_project() {
     }
     let secret = service.request_texture(TextureSource::File(AssetPath::new("../secret.png")), TextureKind::Color);
     assert!(wait("the texture", || ended(service.texture_state(secret))).is_err());
+}
+
+/// A map with 2 x 2 images of a ground is the same texture as without them, and one that can't be cut in the middle is an error.
+#[test]
+fn a_map_with_variants_has_to_be_divisible() {
+    let project = Project::new();
+    project.write("even.png", png(8, [40, 0, 0, 255]));
+    project.write("odd.png", png(5, [40, 0, 0, 255]));
+    let mut service = project.service();
+    let mut cooked = |name: &str, has_variants: bool| {
+        let source = TextureSource::File(AssetPath::new(name));
+        let source = if has_variants { TextureSource::Variants(Box::new(source)) } else { source };
+        let ticket = service.request_texture(source, TextureKind::Color);
+        wait("the texture", || ended(service.texture_state(ticket))).map(|file| file.id).map_err(|why| why.to_string())
+    };
+    assert_eq!(cooked("even.png", true).unwrap(), cooked("even.png", false).unwrap());
+    // Also when it is in the cache as a whole already.
+    assert!(cooked("odd.png", false).is_ok());
+    let why = cooked("odd.png", true).unwrap_err();
+    assert!(why.contains("odd.png") && why.contains("5 x 5 pixels can't be divided into 2 x 2 variants"), "{why}");
 }
 
 #[test]
@@ -2087,6 +2107,9 @@ fn a_part_of_a_model_has_a_path_of_its_own() {
     assert_eq!(part.split(), ("art/C#/room.GLTF", Some("Chair #2/left")));
     assert_eq!(part.with_part("Table"), model.with_part("Table"));
     assert_eq!(AssetPath::new("a#b.hmesh").split(), ("a#b.hmesh", None));
+    let stand = AssetPath::new("prefabs/forest.prefab.hor").with_part("Woods/Oaks");
+    assert_eq!(stand.split(), ("prefabs/forest.prefab.hor", Some("Woods/Oaks")));
+    assert!(stand.is_in_prefab() && !part.is_in_prefab());
 }
 
 #[test]
@@ -2130,6 +2153,60 @@ fn the_parts_of_a_model_are_cooked_once_each() {
 
     let failure = cook(&mut service, MeshSource::File(model.with_part("Lamp"))).err().unwrap();
     assert!(failure.to_string().contains("Lamp"), "{failure}");
+}
+
+#[test]
+fn the_meshes_below_an_entity_of_a_prefab_are_cooked_as_one() {
+    let project = Project::new();
+    let write_room = |chair: f32| {
+        let (json, bytes) = room(chair);
+        project.write("art/room.gltf", &json);
+        project.write("art/room.bin", bytes);
+    };
+    write_room(1.0);
+    project.write("art/chair.png", png(4, [90, 60, 30, 255]));
+    project.write("art/table.png", png(4, [200, 200, 200, 255]));
+    let mesh = |part: &str| format!("Mesh3D mesh {{ asset: \"art/room.gltf#{part}\" }}");
+    let (chair, table) = (mesh("Chair"), mesh("Table"));
+    let prefab = format!(
+        "prefab 3d\nentity Hall {{\n    entity Seats {{ position: (50, 0, 0),\n        entity A {{ position: (0, 3, 0), scale: (2, 2, 2), {chair} }},\n        \
+         entity Mirror {{ position: (-4, 0, 0), scale: (-1, 1, 1), {chair} }},\n        entity B {{ position: (5, 0, 0), {table} }},\n        \
+         entity Off {{ enabled: false, position: (90, 0, 0), {table} }},\n    }},\n    entity Empty {{}},\n}}\n"
+    );
+    project.write("prefabs/hall.prefab.hor", &prefab);
+    let hall = AssetPath::new("prefabs/hall.prefab.hor");
+    let seats = MeshSource::File(hall.with_part("Seats"));
+    let mut service = project.service();
+    let ticket = service.request(seats.clone(), CookOptions::default());
+    let one = cooked(&service, ticket).unwrap();
+    assert_eq!(service.stats().meshes_cooked, 1);
+    assert_eq!((&*one.slots, one.textures.len()), (&["Wood".to_owned(), "Cloth".to_owned()][..], 2));
+    let maps: Vec<_> = one.materials.iter().map(|material| material.as_ref().unwrap().base_color_map).collect();
+    assert_eq!(maps, [Some(0), Some(1)]);
+    // From the entity, not from the prefab, and without what is off.
+    let points: Vec<Vec3> = one.collision.positions.iter().map(|at| Vec3::from(*at)).collect();
+    let ends = points.iter().fold([Vec3::MAX, Vec3::MIN], |[least, most], at| [least.min(*at), most.max(*at)]);
+    assert!((ends[0] - Vec3::new(-5.0, 0.0, 0.0)).length() < 1e-3 && (ends[1] - Vec3::new(7.0, 5.0, 2.0)).length() < 1e-3, "{ends:?}");
+    // A mirrored one shows its front as well: all three count with the same sign.
+    let volume: f32 = one.collision.indices.iter().map(|face| {
+        let [a, b, c] = face.map(|corner| points[corner as usize]);
+        a.dot(b.cross(c)) / 6.0
+    }).sum();
+    assert!((volume.abs() - (8.0 + 1.0 + 8.0) / 6.0).abs() < 1e-2, "{volume}");
+
+    // It is found again, and made again once a model of it is another one.
+    let mut next = project.service();
+    assert_eq!(cook(&mut next, seats).unwrap().id, one.id);
+    assert_eq!((next.stats().meshes_cooked, next.stats().hits), (0, 1));
+    write_room(1.5);
+    service.changed(&AssetPath::new("art/room.gltf"));
+    service.changed(&AssetPath::new("art/room.bin"));
+    assert_ne!(cooked(&service, ticket).unwrap().id, one.id);
+
+    for (part, says) in [("Lamp", "no entity `Lamp`"), ("Empty", "no Mesh3D")] {
+        let why = cook(&mut service, MeshSource::File(hall.with_part(part))).err().unwrap().to_string();
+        assert!(why.contains(says), "{why}");
+    }
 }
 
 #[test]

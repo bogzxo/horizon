@@ -933,7 +933,24 @@ pub fn tick(canvas: &mut Canvas, t: &Theme, area: Rect, is_round: bool, is_on: b
 pub fn slider(canvas: &mut Canvas, t: &Theme, area: Rect, share: Option<f32>, state: State) {
     let at = share.map(|share| Vec2::new(slider_x(area, share), area.center().y));
     slider_track(canvas, t, area, at.map(|at| at.x), state);
-    let Some(at) = at else { return };
+    if let Some(at) = at {
+        knob(canvas, t, at, state);
+    }
+}
+
+/// A slider with two knobs, for a value that lies between two others. `shares` is where they are, the lower one first.
+pub fn range(canvas: &mut Canvas, t: &Theme, area: Rect, shares: [f32; 2], state: State) {
+    slider_track(canvas, t, area, None, state);
+    let [low, high] = shares.map(|share| slider_x(area, share));
+    let run = Rect::new(low, area.center().y - control::TRACK * 0.5, (high - low).max(0.0), control::TRACK);
+    let strength = if state == State::Off { OFF } else { 1.0 };
+    canvas.rounded_rect(run, control::TRACK * 0.5, t.accent.with_alpha(t.accent.a * strength));
+    for x in [low, high] {
+        knob(canvas, t, Vec2::new(x, area.center().y), state);
+    }
+}
+
+fn knob(canvas: &mut Canvas, t: &Theme, at: Vec2, state: State) {
     let grown = if matches!(state, State::Over | State::Pressed) {
         line::THIN
     } else {

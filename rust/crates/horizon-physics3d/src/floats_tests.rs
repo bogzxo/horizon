@@ -188,8 +188,8 @@ fn everything_comes_to_rest_without_trembling() {
             ids.push((density, at, id));
         }
     }
-    // They fall two metres onto a corner, and rock for longer than what is laid down.
-    go_on(&mut world, 20.0);
+    // They fall two metres onto a corner, and rock for longer than what is laid down. The waves of all of them meet for a while.
+    go_on(&mut world, 30.0);
     let before: Vec<_> = ids.iter().map(|(.., id)| pose(&world, *id)).collect();
     let mut fastest = vec![0.0f32; ids.len()];
     for _ in 0..1200 {
@@ -428,7 +428,8 @@ fn what_goes_through_the_water_makes_rings() {
     assert!(count(&mut world, 0.0).is_empty());
     let rings = count(&mut world, 2.0);
     assert!((6..=9).contains(&rings.len()), "{}", rings.len());
-    assert!(rings.iter().all(|ring| ring.place.y.abs() < 1.0e-3 && ring.strength < 200.0), "{:?}", rings[0]);
+    // They lie on the surface, which goes up and down by the waves that the ones before them made.
+    assert!(rings.iter().all(|ring| ring.place.y.abs() < 0.1 && ring.strength < 200.0), "{rings:?}");
 }
 
 #[test]

@@ -4,12 +4,26 @@ What a game or a program has to change when it takes a new version of the engine
 
 ## Next release
 
+### What a game or a program has to change
+
+- **New lakes and rivers look like the water of the generated landscape.** Without values of their own `Water3D` and `River3D` have `visibility: 1.25` and `color: (0.063, 0.103, 0.089, 1)`, where they had 5 and 3 meters and a light turquoise. A scene that wants the clear turquoise water back writes `color: (0.19, 0.44, 0.41, 1)` and its `visibility`.
+
 ### New
 
+- **Rivers in every scene show their current.** Bands of ripples travel down a `River3D` as fast as its water, slower at the banks and around bends, where only rivers of the generated landscape had them. The edges of sunlight and of reflections on water are smoother in every scene as well.
 - **Large 3D scenes are loaded in cells.** A scene wider than 1,024 m loads the cells of 128 m around the camera, and each cell further away is one merged mesh. Whatever moves, runs a script or is named by one stays loaded. `loading: always` and `loading: near` on an entity decide it by hand, and a `Streaming3D` sets the distance. `await world.load_around(place)` loads a place before something goes there.
 - **A scene can contain other scenes.** `Area3D area { scene: "scenes/Harbor.scene.hor" }` on an entity at the root of a scene puts the entities of that file below it. The file still opens and plays alone.
 - **Models can be cooked before a scene shows them.** `CookService::cook_ahead` takes a list, such as the one of `scene3d::wanted_ahead`, and works on it with at most half of the cores. A scene that needs a model goes first. The colliders of models with more than 2,048 triangles are kept beside the cooked model, so they are computed once.
+- **Roads and fences follow a path.** `Road3D` levels and paints every `Terrain3D` below the `Path3D` of its entity, and `Fence3D` repeats a model along one. The sculpted terrain itself stays as it is, so the ground is as before without them.
+- **Terrains have openings.** `TerrainHole3D` takes the ground and its collisions away in a rectangle or a disc. `Heights::set_holes` does the same for whoever makes a terrain by hand, and `Heights::is_hole` asks for one.
+- **A layer of a terrain lies between two heights** with `altitude_min` and `altitude_max`, as it does from a slope on with `slope_min`.
+- **`terrain` has landforms, steps, rain and height maps.** `Heights::stamp` adds a mountain, ridge, plateau, crater or dunes, `Shape::Terrace` and `Shape::Erode` make steps and valleys, and `HeightMap` reads and writes PNG and raw files with 16 bits.
+- **`scatter` finds places for many things at once,** in an area, along a line, around a point or on a shore, and says why it left some out. `Scatter3D` keeps the recipe in a scene.
+- **`Shores3D` has the waters of a world as numbers:** the edge of each lake and river, the height of the surface and the ground below it.
 - **`Metrics::cells` says how much of a large scene is loaded,** with the memory and the time it takes.
+- **A mesh can cast a shadow without being drawn.** `Mesh3D::cast_shadows` is a `CastShadows3D` in place of a `bool`: `On`, `Off` or `Only`. With `Only`, cameras, reflections and light probes leave it out, as the body of a first-person player needs it. An instance of the renderer that is hidden has to clear `INSTANCE_NO_SHADOW` along with `INSTANCE_VISIBLE`.
+- **Fog in one place.** `FogVolume3D` is a box or a sphere of fog that the sun, lamps and shadows light like the fog of the scene. `fog.shafts` of the `Environment3D` sets the strength of light shafts, from 0 to 2.
+- **A landscape from a seed.** `Landscape3D` generates hills, rivers, forest and meadows and loads them in cells around the camera. Its biome is a prefab with a `TreeStand3D` for each group of trees, a `GroundCover3D` for each plant or stone, and one `Terrain3D` with its layers.
 - **`horizon_ui::region_map::RegionMap`** shows land in regions from above, such as the cells of a scene, and says which region was pressed and which rectangle was drawn. It is behind the feature `tool-controls`.
 
 ## Release 18

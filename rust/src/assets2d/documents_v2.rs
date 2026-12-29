@@ -376,7 +376,7 @@ impl DocumentV2 {
         self.roots.iter().map(entity).collect()
     }
 
-    pub(super) fn scene<F>(&self, path: &str, load: F) -> Result<SceneSpec, String>
+    pub(crate) fn scene<F>(&self, path: &str, load: F) -> Result<SceneSpec, String>
     where
         F: FnMut(&str, &str) -> Result<(String, DocumentV2), String>,
     {
@@ -1157,7 +1157,7 @@ entity Statue {
   scale: (1.2, 1.2, 1.2),
   Mesh3D mesh {
     asset: "assets/models/guardian.glb",
-    cast_shadows: true,
+    cast_shadows: on,
     lod_bias: 0,
   },
   Material3D bronze {

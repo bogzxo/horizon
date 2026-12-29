@@ -131,8 +131,8 @@ pub static CROWN_GAPS: Switch = Switch::new(
     [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static FOREST_FLOOR: Switch = Switch::new(
-    "forest_floor", "Grow clumps of understory in gaps between seeded crowns and shade grass under trees.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_FOREST_FLOOR",
+    "forest_floor", "Grow understory and shade grass under trees. Level 2 adds low bushes to woody clumps.",
+    [0.0, 2.0, 1.0], 0.0, "TRIAL_FOREST_FLOOR",
 );
 pub static CANOPY_LEAF: Switch = Switch::new(
     "canopy_leaf", "Average the exposed leaves of streamed canopy patches when loading a world.",
@@ -155,8 +155,8 @@ pub static BRICK_RETRY: Switch = Switch::new(
     [0.0, 1.0, 1.0], 0.0, "",
 );
 pub static SCENE_CLOCK: Switch = Switch::new(
-    "scene_clock", "For fixed-step comparisons, schedule pictures, jitter and noise by scene time after loading.",
-    [0.0, 1.0, 1.0], 0.0, "",
+    "scene_clock", "Schedule fixed-step captures, jitter and noise by scene time after loading.",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_COUNTS: Switch = Switch::new(
     "brick_counts", "Report brick size and visible fraction every N frames. Waits for the GPU. Zero disables readback.",
@@ -674,13 +674,13 @@ pub static MIXED_BRICKS: Switch = Switch::new(
 );
 pub static BRICK_STEPS: Switch = Switch::new(
     "brick_steps",
-    "From the next cook on. Fill the gaps between brick sizes selected in HORIZON_BRICK_MODELS",
-    [0.0, 1.0, 1.0], 0.0, "",
+    "From the next cook on. 1 adds sizes of bricks between those of a tree. HORIZON_BRICK_MODELS selects others for a model",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_OFFSETS: Switch = Switch::new(
     "brick_offsets",
-    "From the next cook on. Group whole octants into fewer bricks for the meshes in HORIZON_BRICK_MODELS",
-    [0.0, 1.0, 1.0], 0.0, "",
+    "From the next cook on. 1 groups whole octants into fewer bricks for trees and the meshes in HORIZON_BRICK_MODELS",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_FINE: Switch = Switch::new(
     "brick_fine",
@@ -1023,6 +1023,20 @@ pub static KEEP_UPLOADS: Switch = Switch::new(
     0.0,
     "",
 );
+pub static CELL_PARTS: Switch = Switch::new(
+    "cell_parts",
+    "Prepare large groups of static meshes over several frames before replacing their distant surface",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static CELL_BUDGET: Switch = Switch::new(
+    "cell_budget",
+    "Limit the time and upload work of arriving cells in each frame. Ground under a player still comes first",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static DRAW_FIRST: Switch = Switch::new(
     "draw_first",
     "On Windows, 1 lets the thread that draws come a little before other ordinary threads, 2 a little more. Sound stays before it",
@@ -1314,6 +1328,14 @@ pub static AIR_PASS: Switch = Switch::new(
     "",
 );
 
+pub static SHADE_ROLL: Switch = Switch::new(
+    "shade_roll",
+    "Compress sunlit highlights together when the daylight meter opens in deep shade",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_SHADE_ROLL",
+);
+
 pub static AUTO_MIST: Switch = Switch::new(
     "auto_mist",
     "Form mist over water and in hollows according to the sun and weather",
@@ -1383,9 +1405,9 @@ pub static CASTER_FADE: Switch = Switch::new(
 );
 pub static RIVER_CURRENT: Switch = Switch::new(
     "river_current",
-    "Carry broad surface currents and wakes along the bed of streamed rivers",
+    "Carry broad surface currents and wakes along the bed of rivers",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_RIVER_CURRENT",
 );
 pub static MEADOW_STRAW: Switch = Switch::new(
@@ -1397,9 +1419,9 @@ pub static MEADOW_STRAW: Switch = Switch::new(
 );
 pub static WATER_EDGES: Switch = Switch::new(
     "water_edges",
-    "Filter sun and reflection edges over the visible footprint of streamed water",
+    "Filter sun and reflection edges over the visible footprint of water",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_WATER_EDGES",
 );
 pub static WOOD_LIGHT: Switch = Switch::new(
@@ -1464,8 +1486,8 @@ pub static ROCK_LEDGES: Switch = Switch::new(
     "TRIAL_ROCK_LEDGES",
 );
 pub static LITTER_MAPS: Switch = Switch::new(
-    "litter_maps", "Read four height-blended forest floor scans from the red terrain layer",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_LITTER_MAPS",
+    "litter_maps", "Mix the 2 x 2 variants in the maps of a terrain layer that has `variants: 4`",
+    [0.0, 1.0, 1.0], 1.0, "TRIAL_LITTER_MAPS",
 );
 pub static ROCK_DETAIL: Switch = Switch::new(
     "rock_detail", "Turn alternate patches of the steep rock scan and increase their scale",
@@ -1599,7 +1621,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 239] = [
+pub static ALL: [&Switch; 242] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
@@ -1620,9 +1642,10 @@ pub static ALL: [&Switch; 239] = [
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
-    &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
+    &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &CELL_PARTS, &CELL_BUDGET,
+    &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &AIR_PASS, &AUTO_MIST, &LITTER_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
+    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &AIR_PASS, &SHADE_ROLL, &AUTO_MIST, &LITTER_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -1631,6 +1654,8 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// See [`begins_on`].
 static ON_DX12: AtomicBool = AtomicBool::new(false);
 static STREAMED_CANOPY: AtomicBool = AtomicBool::new(false);
+/// Whether the scene has a landscape in cells.
+static LANDSCAPE: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Shaders from the disk, by the first line of the one in the program.
 static TEXTS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
@@ -1683,6 +1708,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
         "day_clouds" | "open_water" | "forest_floor" | "litter_light" => 1.0,
+        "caster_fade" | "wood_light" | "meadow_straw" => 1.0,
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
@@ -1698,7 +1724,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
 /// Quality is known after scene loading. The cooker does not need this
 /// shading switch. Keep an explicit value from the trial file across startup.
 pub fn streamed_canopy(enabled: bool) {
-    if std::env::var_os("HORIZON_STREAMING").is_none() {
+    if !streaming() {
         return;
     }
     STREAMED_CANOPY.store(enabled, Relaxed);
@@ -1709,10 +1735,32 @@ pub fn streamed_canopy(enabled: bool) {
     }
 }
 
+/// Tells whether the scene that starts now has a landscape in cells. One that comes later has its own answer, so the switches
+/// go back to what is usual without one. Those that were set to something else in between stay.
+pub fn landscape(on: bool) {
+    if LANDSCAPE.load(Relaxed) == on {
+        return;
+    }
+    let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let usual = || wanted(&given, ON_DX12.load(Relaxed)).unwrap_or_else(|_| ALL.map(Switch::get).to_vec());
+    let before = usual();
+    LANDSCAPE.store(on, Relaxed);
+    let now = ALL.map(Switch::get);
+    ALL.iter().zip(followed(&now, &before, &usual())).for_each(|(switch, value)| switch.set(value));
+}
+
+/// The numbers in `now`, with those of `after` where nobody has changed what was in `before`.
+fn followed(now: &[f32], before: &[f32], after: &[f32]) -> Vec<f32> {
+    now.iter().zip(before).zip(after).map(|((now, before), after)| if now == before { *after } else { *now }).collect()
+}
+
+fn streaming() -> bool {
+    LANDSCAPE.load(Relaxed) || std::env::var_os("HORIZON_STREAMING").is_some()
+}
+
 /// The number of each switch with `text`, which counts more than what is usual.
 fn wanted(text: &str, dx12: bool) -> Result<Vec<f32>, String> {
-    let streaming = std::env::var_os("HORIZON_STREAMING").is_some();
-    with_defaults(text, dx12, streaming, STREAMED_CANOPY.load(Relaxed))
+    with_defaults(text, dx12, streaming(), STREAMED_CANOPY.load(Relaxed))
 }
 
 fn with_defaults(text: &str, dx12: bool, streaming: bool, canopy: bool) -> Result<Vec<f32>, String> {
@@ -1783,7 +1831,7 @@ pub(crate) fn look() {
     }
     let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
     if first {
-        if std::env::var_os("HORIZON_STREAMING").is_some() {
+        if streaming() {
             let _ = set("");
         }
         files.shaders = std::env::var_os("HORIZON_TRIAL_SHADERS").map(PathBuf::from);
@@ -2029,6 +2077,25 @@ mod tests {
     }
 
     #[test]
+    fn a_landscape_has_its_own_defaults_until_the_next_scene() {
+        let of = |streaming| with_defaults("river_current=0", false, streaming, streaming).unwrap();
+        let (scene, landscape) = (of(false), of(true));
+        let at = |switch: &Switch| ALL.iter().position(|other| other.name == switch.name).unwrap();
+        for switch in [&CASTER_FADE, &WOOD_LIGHT, &MEADOW_STRAW] {
+            assert_eq!((scene[at(switch)], landscape[at(switch)]), (0.0, 1.0), "{}", switch.name);
+        }
+        assert_eq!(landscape[at(&RIVER_CURRENT)], 0.0, "what somebody gave counts more");
+        assert_eq!(landscape[at(&AUTO_MIST)], 0.0);
+
+        let mut now = followed(&scene, &scene, &landscape);
+        assert_eq!(now, landscape);
+        now[at(&AUTO_MIST)] = 1.0;
+        let back = followed(&now, &landscape, &scene);
+        assert_eq!(back[at(&AUTO_MIST)], 1.0, "a change from the panel stays");
+        assert_eq!(followed(&landscape, &landscape, &scene), scene);
+    }
+
+    #[test]
     fn streamed_groves_use_compact_lists_and_allow_full_shelter() {
         for dx12 in [false, true] {
             let index = |s: &Switch| ALL.iter().position(|other| other.name == s.name).unwrap();
@@ -2075,12 +2142,25 @@ mod tests {
     }
 
     #[test]
+    fn fixed_step_time_and_listed_model_choices_apply_before_the_first_view() {
+        for switch in [&SCENE_CLOCK, &BRICK_STEPS, &BRICK_OFFSETS] {
+            let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
+            for streaming in [false, true] {
+                assert_eq!(with_defaults("", false, streaming, false).unwrap()[index], 1.0);
+                assert_eq!(with_defaults(&format!("{}=0", switch.name), false, streaming, false).unwrap()[index], 0.0);
+            }
+        }
+    }
+
+    #[test]
     fn outdoor_changes_can_be_compared_separately() {
         for streaming in [false, true] {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
-            for switch in [&WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER] {
+            for switch in [
+                &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &CASTER_FADE, &MEADOW_STRAW,
+            ] {
                 let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
-                let expected = if streaming && switch.name != WOOD_LIGHT.name { 1.0 } else { 0.0 };
+                let expected = if streaming { 1.0 } else { 0.0 };
                 assert_eq!(usual[index], expected);
                 let other = 1.0 - expected;
                 let mut changed = with_defaults(&format!("{}={other}", switch.name), false, streaming, streaming).unwrap();

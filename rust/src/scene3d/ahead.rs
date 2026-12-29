@@ -20,25 +20,25 @@ pub fn wanted_ahead(root: &Path, documents: &[String], models: &[String], go_on:
         if !go_on() {
             return None;
         }
-        each_document(root, std::slice::from_ref(document), |_, world| {
+        each_document(root, std::slice::from_ref(document), |path, world| {
             // One that can't be read is told to whoever opens it.
             let Ok(world) = world else { return };
             let mut wanted = Wanted::default();
-            wanted.read(&world);
+            wanted.read(path, &world);
             let mut colliders = wanted_of_meshes(&world);
-            for (path, plant) in wanted.models {
+            for (path, plant, plant_sky) in wanted.models {
                 shown.insert(path.file().to_owned());
                 let colliders = colliders.remove(&path).unwrap_or_default();
-                list.push(CookAhead::Mesh { source: MeshSource::File(path), plant, colliders });
+                list.push(CookAhead::Mesh { source: MeshSource::File(path), plant, plant_sky, colliders });
             }
-            list.extend(wanted.blocks.into_iter().map(|source| CookAhead::Mesh { source, plant: None, colliders: vec![] }));
+            list.extend(wanted.blocks.into_iter().map(|source| CookAhead::Mesh { source, plant: None, plant_sky: false, colliders: vec![] }));
             list.extend(wanted.textures.into_iter().map(|(source, kind)| CookAhead::Texture(source, kind)));
         });
     }
     let others = models.iter().filter(|model| !shown.contains(model.as_str()));
     list.extend(others.map(|model| {
         let source = MeshSource::File(AssetPath::new(model));
-        CookAhead::Mesh { source, plant: None, colliders: vec![] }
+        CookAhead::Mesh { source, plant: None, plant_sky: false, colliders: vec![] }
     }));
     list.retain(|one| known.insert(format!("{one:?}")));
     Some(list)
