@@ -152,7 +152,7 @@ impl LeftOut {
             stage.bind(gpu, group, &entries)
         };
         let of_instances = [
-            bind(&self.instances, 1, &[(0, &scene.instances), (1, &scene.meshes)]),
+            bind(&self.instances, 1, &[(0, &scene.instances), (1, &scene.meshes), (2, &scene.bvh_nodes)]),
             bind(&self.instances, 2, &[(0, &scene.work_queue), (2, &self.counters), (3, &self.node_args[0])]),
         ];
         let of_nodes = bind(&self.nodes, 1, &[(0, &scene.instances), (1, &scene.meshes), (2, &scene.bvh_nodes)]);
