@@ -1256,7 +1256,7 @@ fn shares(mesh: &TriMesh) -> Vec<f32> {
 /// The cache that all projects of the user share, so that a copy of a project, another program or a test finds what
 /// was cooked already. The names of the files say what they were made from and how, so they can't be mixed up.
 /// [`SHARED_CACHE`] gives another folder, or none if it is empty. The unit tests count what is cooked and have none.
-fn shared_cache() -> Option<(PathBuf, &'static str)> {
+pub(super) fn shared_cache() -> Option<(PathBuf, &'static str)> {
     if cfg!(test) {
         return None;
     }

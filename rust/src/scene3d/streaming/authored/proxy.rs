@@ -452,9 +452,26 @@ pub(super) fn merge(
         sdf_resolution: 0,
         ..Default::default()
     };
-    nanite::cook(&mesh, &options, &SerialJobs)
-        .ok()
-        .map(Arc::new)
+    crate::assets3d::cell_mesh(|| mesh_key(&mesh), || nanite::cook(&mesh, &options, &SerialJobs).ok()).map(Arc::new)
+}
+
+// Key the actual worker input. Edits to a terrain border, material,
+// placement or imported model invalidate only the affected cells.
+fn mesh_key(mesh: &TriMesh) -> crate::assets3d::CookId {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"Horizon authored surface 1");
+    hash.update(&nanite::BUILDER_VERSION.to_le_bytes());
+    for bytes in [
+        bytemuck::cast_slice(&mesh.positions),
+        bytemuck::cast_slice(&mesh.normals),
+        bytemuck::cast_slice(&mesh.uvs),
+        bytemuck::cast_slice(&mesh.indices),
+        bytemuck::cast_slice(mesh.colors.as_deref().unwrap_or_default()),
+    ] {
+        hash.update(&(bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+    crate::assets3d::CookId(hash.finalize().into())
 }
 
 #[cfg(test)]
@@ -492,4 +509,22 @@ fn proxy_edges_match_full_resolution_even_on_a_partial_piece() {
         area += twice / 2.;
     }
     assert_eq!(area, ((hi.x - lo.x) * (hi.y - lo.y)) as f32 * 4.);
+}
+
+#[cfg(test)]
+#[test]
+fn proxy_cache_key_tracks_visible_changes() {
+    let mut mesh = TriMesh {
+        positions: vec![Vec3::ZERO, Vec3::Z, Vec3::X],
+        colors: Some(vec![[128, 130, 140, 255]; 3]),
+        indices: vec![[0, 1, 2]],
+        ..Default::default()
+    };
+    let first = mesh_key(&mesh);
+    assert_eq!(first, mesh_key(&mesh));
+    mesh.colors.as_mut().unwrap()[0][2] += 1;
+    let painted = mesh_key(&mesh);
+    assert_ne!(first, painted);
+    mesh.positions[0].y += 0.25;
+    assert_ne!(painted, mesh_key(&mesh));
 }
