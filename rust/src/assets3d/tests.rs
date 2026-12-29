@@ -1448,14 +1448,15 @@ fn a_texture_nobody_needs_as_large_gives_its_room_to_another() {
         let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), TextureKind::Data);
         wait("the texture", || ended(service.texture_state(ticket))).unwrap()
     };
-    let (old, new) = (cooked("old.png", 1), cooked("new.png", 2));
+    let (old, new, small) = (cooked("old.png", 1), cooked("new.png", 2), cooked("small.png", 3));
     let mut set = TextureSet::new(WorkScheduler::new(2), 256);
-    // Room for the array of the small ones and for one of the largest.
+    // Room for the array of the small ones, which one always needs, and for one of the largest.
     set.set_budget(Some(50 << 20));
     let mut sent = vec![];
     let mut look = |set: &mut TextureSet, texels: [f32; 2]| {
         set.see(old.id, texels[0], true);
         set.see(new.id, texels[1], true);
+        set.see(small.id, 10.0, true);
         set.settle();
         wait("loading", || {
             set.collect(&mut sent);
@@ -1466,6 +1467,7 @@ fn a_texture_nobody_needs_as_large_gives_its_room_to_another() {
     };
     set.acquire(&old).unwrap();
     set.acquire(&new).unwrap();
+    set.acquire(&small).unwrap();
     look(&mut set, [10.0, 10.0]);
     look(&mut set, [1500.0, 10.0]);
     assert_eq!(set.handle(old.id) & 0x7800, 0x3000, "2048 pixels");
@@ -1508,6 +1510,8 @@ fn layers_to_spare_keep_no_texture_blurry() {
         (!set.is_loading() && set.unsettled() == 0).then_some(())
     });
     assert_eq!(set.handle(jacket.id) & 0x7800, 0x2800, "1024 pixels, {:?}", set.layers());
+    // The layers that were left are free some frames later.
+    (0..4).for_each(|_| _ = set.collect(&mut sent));
     assert!(set.taken() <= budget, "{:?}", set.layers());
 }
 
