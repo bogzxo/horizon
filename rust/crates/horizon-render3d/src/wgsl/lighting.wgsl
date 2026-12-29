@@ -341,9 +341,12 @@ fn answer_now(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
     if TRIAL_QUICK_LAMPS != 0u { return quick_answer(s, l, spread); }
     return answer(s, l, spread);
 }
+const TRIAL_MATTE_LIGHT = 0u;
 /// The same, or without what a surface mirrors if that is left out.
 fn answer_to(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
-    if is_left_out(LEFT_GLOSS) { return s.diffuse / PI * clamp(dot(s.normal, l), 0.0, 1.0); }
+    if is_left_out(LEFT_GLOSS) || (TRIAL_MATTE_LIGHT != 0u && s.coat == 0.0 && all(s.boost == vec3<f32>(0.0))) {
+        return s.diffuse / PI * clamp(dot(s.normal, l), 0.0, 1.0);
+    }
     return answer_now(s, l, spread);
 }
 /// Both parts of a lamp's way in the way that is switched on.
@@ -525,6 +528,7 @@ fn under_crown(p: Point, place: vec2<f32>, sky: vec3<f32>) -> vec3<f32> {
 
 /// The light from everywhere else. A map with one texel is one that nobody has filled, and then the sky stands in.
 fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32> {
+    let matte = TRIAL_MATTE_LIGHT != 0u && p.lit.coat == 0.0 && all(p.lit.reflected == vec3<f32>(0.0));
     let n = p.lit.normal;
     // GTAO gives how much is closed, and the way that is most open.
     var closed = vec4<f32>(0.0);
@@ -570,29 +574,32 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
             }
             if any(p.through > vec3<f32>(0.0)) { behind = sky_irradiance(sky_light, -bent); }
         }
-        let way = reflect(-p.to_eye, n);
-        // A rough lobe leans towards the normal.
-        let leaning = normalize(mix(way, n, p.roughness * p.roughness * 0.5));
-        mirrored = textureSampleLevel(sky_map, linear, sky_map_place(leaning), sky_map_level(sky_map, p.roughness)).rgb;
-        if p.lit.coat > 0.0 {
-            coat_mirrored = textureSampleLevel(sky_map, linear, sky_map_place(way), sky_map_level(sky_map, p.coat_roughness)).rgb;
+        if !matte {
+            let way = reflect(-p.to_eye, n);
+            // A rough lobe leans towards the normal.
+            let leaning = normalize(mix(way, n, p.roughness * p.roughness * 0.5));
+            mirrored = textureSampleLevel(sky_map, linear, sky_map_place(leaning), sky_map_level(sky_map, p.roughness)).rgb;
+            if p.lit.coat > 0.0 {
+                coat_mirrored = textureSampleLevel(sky_map, linear, sky_map_place(way), sky_map_level(sky_map, p.coat_roughness)).rgb;
+            }
+            // Where there is no sky a smooth surface mirrors the light of its surroundings, as far as the probes know it.
+            let around = arriving / PI * (1.0 - sky_share);
+            mirrored = mirrored * sky_share + around + unknown;
+            coat_mirrored = coat_mirrored * sky_share + around + unknown;
         }
-        // Where there is no sky a smooth surface mirrors the light of its surroundings, as far as the probes know it.
-        let around = arriving / PI * (1.0 - sky_share);
-        mirrored = mirrored * sky_share + around + unknown;
-        coat_mirrored = coat_mirrored * sky_share + around + unknown;
         // The probe gain controls the returned light. An unobstructed
         // sky already carries incident irradiance in lux.
         let gain = environment.gi_intensity * select(1.0, 1.25, outdoors && inputs.gi < GI_PROBES);
         arriving = arriving * gain + unknown * PI;
         behind = behind * gain + unknown * PI;
     }
+    let diffuse = (p.lit.diffuse * arriving + p.through * behind) / PI;
+    if matte { return diffuse * (diffuse_open * (1.0 - closed.a)); }
     // Reflections are dimmed where the surface sees little of what is around it (Lagarde and de Rousiers 2014).
     let clear = clamp(pow(p.lit.n_v + open, exp2(-16.0 * p.roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
     let known = reflected_at(place, p.roughness, whole);
     mirrored = mirrored * clear * (1.0 - known.a) + known.rgb;
     coat_mirrored = coat_mirrored * clear * (1.0 - known.a) + known.rgb;
-    let diffuse = (p.lit.diffuse * arriving + p.through * behind) / PI;
     let base = diffuse * (diffuse_open * (1.0 - closed.a)) + p.lit.reflected * mirrored;
     return base * (1.0 - p.lit.coat_reflected) + p.lit.coat_reflected * coat_mirrored;
 }
