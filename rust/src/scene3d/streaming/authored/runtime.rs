@@ -45,7 +45,13 @@ pub struct Stats {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LoadId(u64);
 
+use rstar::{
+    RTree,
+    primitives::{GeomWithData, Rectangle},
+};
+
 struct Source {
+    index: RTree<GeomWithData<Rectangle<[f32; 2]>, Key>>,
     scene: Arc<SceneSpec>,
     entries: BTreeMap<Key, Vec<Entry>>,
     bounds: BTreeMap<Key, Bounds>,
@@ -200,7 +206,19 @@ pub fn apply(
         .map(crate::assets3d::AssetPath::new)
         .collect::<HashSet<_>>();
     world.resources.insert(Folders(paths));
+    let index = RTree::bulk_load(
+        p.cells
+            .iter()
+            .map(|c| {
+                GeomWithData::new(
+                    Rectangle::from_corners(c.min.to_array(), c.max.to_array()),
+                    c.key,
+                )
+            })
+            .collect(),
+    );
     let source = Arc::new(Source {
+        index,
         scene: scene.clone(),
         entries: p.entries,
         pinned: RwLock::default(),
@@ -340,9 +358,10 @@ impl Runtime {
     }
 
     fn around(&self, p: Vec2, radius: f32) -> impl Iterator<Item = Key> + '_ {
-        self.source.bounds.iter().filter_map(move |(&key, b)| {
-            (p.distance_squared(p.clamp(b.min, b.max)) <= radius * radius).then_some(key)
-        })
+        self.source
+            .index
+            .locate_within_distance(p.to_array(), radius * radius)
+            .map(|entry| entry.data)
     }
 
     fn protect(&self, world: &World, eye: Vec2) -> HashSet<Key> {

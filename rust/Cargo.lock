@@ -2263,6 +2263,7 @@ dependencies = [
  "png",
  "pollster 1.0.3",
  "rayon",
+ "rstar",
  "scoped-tls",
  "serde",
  "serde_json",
