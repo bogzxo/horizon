@@ -1378,6 +1378,7 @@ fn rock_comes_out_where_the_ground_is_steep() {
         give(&mut rig, vec![(mask, painted(512, |_, _, _| [255, 0, 0, 255]))]);
         let steep = [30.0f32, 40.0].map(|degrees| degrees.to_radians().cos());
         let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let band = std::cell::Cell::new([0.0f32; 3]);
         let mut green = |degrees: f32, path: bool, steep: [f32; 2]| {
             let mut shape = upright_square();
             shape.normals = vec![Vec3::Z; 4];
@@ -1393,7 +1394,7 @@ fn rock_comes_out_where_the_ground_is_steep() {
                 },
                 layer([0.0, 0.0, 1.0, 1.0]),
                 layer([1.0, 0.0, 0.0, 1.0]),
-                GpuMaterial { clearcoat: steep[0], clearcoat_roughness: steep[1], ..layer([0.0, 1.0, 0.0, 1.0]) },
+                GpuMaterial { clearcoat: steep[0], clearcoat_roughness: steep[1], emissive: band.get(), ..layer([0.0, 1.0, 0.0, 1.0]) },
             ];
             scene.instance_materials = vec![0];
             scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 2.0, Quat::from_rotation_z(degrees.to_radians()) * down, Vec3::new(20.0, 20.0, 1.0));
@@ -1413,6 +1414,12 @@ fn rock_comes_out_where_the_ground_is_steep() {
         }
         assert!(green(60.0, true, steep).x > 0.99, "a path goes over the rock");
         assert!(green(60.0, false, [0.0; 2]).z > 0.99, "a layer without a rule only lies where it is painted");
+        // The ground lies 2 m below the camera, which is at the middle of the world.
+        band.set([-3.0, 5.0, 0.5]);
+        assert!(green(0.0, false, [0.0; 2]).y > 0.99 && green(60.0, false, steep).y > 0.99, "it lies between the heights");
+        assert!(green(0.0, false, steep).z > 0.99, "it is high enough and not steep enough");
+        band.set([1.0, 5.0, 0.5]);
+        assert!(green(0.0, false, [0.0; 2]).z > 0.99, "the ground is too low");
     });
 }
 

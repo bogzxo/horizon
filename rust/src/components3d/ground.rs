@@ -108,6 +108,13 @@ pub struct TerrainLayer3D {
     /// where it is painted.
     #[serde(default)]
     pub slope_min: f32,
+    /// It also lies on ground of the base between these two heights of the world, in metres, as snow does on mountains and sand at the
+    /// sea. With `slope_min` only where it is that steep as well. 0 for both for every height, and an `altitude_max` below
+    /// `altitude_min` for no upper end.
+    #[serde(default)]
+    pub altitude_min: f32,
+    #[serde(default)]
+    pub altitude_max: f32,
     /// Picture with the colour of the surface.
     pub base_color_map: AssetPath,
     /// Picture with the bumps of the surface.
@@ -131,6 +138,8 @@ impl Default for TerrainLayer3D {
             variation: 1.0,
             scatter: true,
             slope_min: 0.0,
+            altitude_min: 0.0,
+            altitude_max: 0.0,
             base_color_map: AssetPath::default(),
             normal_map: AssetPath::default(),
             orm_map: AssetPath::default(),
@@ -149,6 +158,28 @@ impl TerrainLayer3D {
         [-SLOPE_EDGE, SLOPE_EDGE].map(|more| (self.slope_min + more).clamp(0.0, 89.0).to_radians().cos())
     }
 
+    /// The heights of the world where this layer begins by itself, where it lies whole, where it begins to end and where it is over.
+    /// `None` if it asks for no height.
+    fn altitudes(&self) -> Option<[f32; 4]> {
+        let (low, high) = (self.altitude_min, self.altitude_max);
+        if self.paint == GroundPart3D::Base || !(low.is_finite() && high.is_finite()) || (low == 0.0 && high == 0.0) {
+            return None;
+        }
+        let high = if high > low { high } else { low + NO_END };
+        let edge = ((high - low) * 0.25).min(ALTITUDE_EDGE);
+        Some([low - edge, low + edge, high - edge, high + edge])
+    }
+
+    pub(crate) fn rule(&self) -> GroundRule {
+        GroundRule { steep: self.steep(), altitudes: self.altitudes() }
+    }
+
+    /// The same as [`altitudes`](Self::altitudes) for the renderer: the middle of both edges and how wide they are to each side, which
+    /// is 0 if it asks for no height.
+    pub(crate) fn altitude_numbers(&self) -> [f32; 3] {
+        self.altitudes().map_or([0.0; 3], |[begins, whole, ends, over]| [(begins + whole) * 0.5, (ends + over) * 0.5, (whole - begins) * 0.5])
+    }
+
     /// The ORM map with the heights and what the bumps do from afar, as the renderer wants it. Without both it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
         TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map)
@@ -158,17 +189,54 @@ impl TerrainLayer3D {
 /// Degrees to both sides of `slope_min` in which a layer comes in, so grass runs out in tufts over the rock.
 const SLOPE_EDGE: f32 = 5.0;
 
-/// What of the base goes to the layers that lie on steep ground by themselves. `steep_ground` in ground.wgsl does the same.
-fn on_slope(mut shares: [f32; 4], steep: &[[f32; 2]; 4], up: Option<f32>) -> [f32; 4] {
-    let Some(up) = up else { return shares };
-    for at in 1..4 {
-        let [from, whole] = steep[at];
-        if from > 0.0 {
-            let part = ((from - up) / (from - whole).max(1e-4)).clamp(0.0, 1.0);
-            let taken = shares[0] * part * part * (3.0 - 2.0 * part);
-            shares[0] -= taken;
-            shares[at] += taken;
+/// Metres to both sides of a height in which a layer comes in.
+const ALTITUDE_EDGE: f32 = 2.0;
+/// Metres above `altitude_min` that no ground reaches.
+const NO_END: f32 = 1.0e5;
+
+/// Where a layer lies without anybody painting it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct GroundRule {
+    /// See [`TerrainLayer3D::steep`].
+    steep: [f32; 2],
+    altitudes: Option<[f32; 4]>,
+}
+
+fn smooth(part: f32) -> f32 {
+    let part = part.clamp(0.0, 1.0);
+    part * part * (3.0 - 2.0 * part)
+}
+
+impl GroundRule {
+    fn asks_for_slope(&self) -> bool {
+        self.steep[0] > 0.0
+    }
+
+    /// How much of the base it takes at a height of the world, where the normal points up so much. A slope that nobody knows is none.
+    fn takes(&self, height: f32, up: Option<f32>) -> f32 {
+        let [from, whole] = self.steep;
+        let slope = match up {
+            _ if !self.asks_for_slope() => 1.0,
+            Some(up) => smooth((from - up) / (from - whole).max(1e-4)),
+            None => 0.0,
+        };
+        match self.altitudes {
+            Some([begins, whole, ends, over]) => {
+                let width = (whole - begins).max(1e-3);
+                slope * smooth((height - begins) / width) * smooth((over - height) / (over - ends).max(1e-3))
+            }
+            None if self.asks_for_slope() => slope,
+            None => 0.0,
         }
+    }
+}
+
+/// What of the base goes to the layers that lie somewhere by themselves. `ruled_ground` in ground.wgsl does the same.
+fn by_rules(mut shares: [f32; 4], rules: &[GroundRule; 4], height: f32, up: Option<f32>) -> [f32; 4] {
+    for at in 1..4 {
+        let taken = shares[0] * rules[at].takes(height, up);
+        shares[0] -= taken;
+        shares[at] += taken;
     }
     shares
 }
@@ -215,7 +283,7 @@ pub(crate) struct GroundStamp {
     frame: GroundFrame,
     size: Vec2,
     there: [bool; 4],
-    steep: [[f32; 2]; 4],
+    rules: [GroundRule; 4],
     version: MaskVersion,
 }
 
@@ -251,7 +319,7 @@ pub(crate) struct GroundReader<'w> {
 pub(crate) struct GroundAsked {
     lies: Lies,
     there: [bool; 4],
-    steep: [[f32; 2]; 4],
+    rules: [GroundRule; 4],
     /// The names that the layers have in their document, empty where a layer has none or isn't there.
     names: [String; 4],
     /// What the layers say they are made of.
@@ -349,16 +417,16 @@ impl GroundAsked {
 
     /// Whether some layer lies on steep ground by itself, so that the answer depends on how steep it is.
     pub fn asks_for_slope(&self) -> bool {
-        self.steep.iter().any(|steep| steep[0] > 0.0)
+        self.rules.iter().any(GroundRule::asks_for_slope)
     }
 
     fn most(&self, masks: &GroundMasks3D, place: Vec3, up: Option<f32>) -> Option<(usize, f32)> {
         let shares = match &self.lies {
             #[cfg(not(target_arch = "wasm32"))]
-            Lies::Streamed(active) => on_slope(only_there(active.shares(place)?, &self.there), &self.steep, up),
+            Lies::Streamed(active) => by_rules(only_there(active.shares(place)?, &self.there), &self.rules, place.y, up),
             Lies::Mask(mask, stamp) => GroundReader { mask: masks.get(mask), stamp: stamp.clone() }.shares(place, up)?,
             Lies::Vertices(mesh, into) => {
-                on_slope(only_there(shares_of_vertices(mesh, into.transform_point3(place))?, &self.there), &self.steep, up)
+                by_rules(only_there(shares_of_vertices(mesh, into.transform_point3(place))?, &self.there), &self.rules, place.y, up)
             }
         };
         let there = (0..4).filter(|&at| at == 0 || self.there[at]);
@@ -370,7 +438,7 @@ impl GroundAsked {
 impl GroundReader<'_> {
     /// See [`Terrain3D::shares`]. `up` is the height of the ground's normal there. Without it only what is painted counts.
     pub fn shares(&self, place: Vec3, up: Option<f32>) -> Option<[f32; 4]> {
-        let GroundStamp { frame, size, there, steep, version } = &self.stamp;
+        let GroundStamp { frame, size, there, rules, version } = &self.stamp;
         let shares = match (self.mask, version) {
             (_, MaskVersion::BaseOnly) => [1.0, 0.0, 0.0, 0.0],
             (mask, _) => {
@@ -378,7 +446,7 @@ impl GroundReader<'_> {
                 mask.at(frame.place(place) / *size * mask.metres())
             }
         };
-        Some(on_slope(only_there(shares, there), steep, up))
+        Some(by_rules(only_there(shares, there), rules, place.y, up))
     }
 }
 
@@ -416,24 +484,25 @@ impl Terrain3D {
     /// as for [`under`](Self::under).
     pub fn shares(world: &World, entity: EntityId, place: Vec3) -> Option<[f32; 4]> {
         let layers = Self::layer_ids(world, entity)?;
-        let steep = Self::steep(world, &layers);
-        let asks = steep.iter().any(|steep| steep[0] > 0.0);
+        let rules = Self::rules(world, &layers);
+        let asks = rules.iter().any(GroundRule::asks_for_slope);
         let up = world.resources.get::<Physics3D>().filter(|_| asks).and_then(|physics| up_at(physics, entity, place));
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(active) = crate::scene3d::streaming::ground::ActiveGround::of(world, entity) {
-            return Some(on_slope(only_there(active.shares(place)?, &layers.map(|layer| layer.is_some())), &steep, up));
+            return Some(by_rules(only_there(active.shares(place)?, &layers.map(|layer| layer.is_some())), &rules, place.y, up));
         }
         if let Some(reader) = Self::reader(world, entity) {
             return reader.shares(place, up);
         }
         let (mesh, into) = Self::vertices(world, entity)?;
         let there = layers.map(|layer| layer.is_some());
-        Some(on_slope(only_there(shares_of_vertices(&mesh, into.transform_point3(place))?, &there), &steep, up))
+        Some(by_rules(only_there(shares_of_vertices(&mesh, into.transform_point3(place))?, &there), &rules, place.y, up))
     }
 
-    /// See [`TerrainLayer3D::steep`], of base, red, green and blue.
-    fn steep(world: &World, layers: &[Option<ComponentId>; 4]) -> [[f32; 2]; 4] {
-        layers.map(|layer| layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or([0.0; 2], TerrainLayer3D::steep))
+    /// Where base, red, green and blue lie by themselves.
+    fn rules(world: &World, layers: &[Option<ComponentId>; 4]) -> [GroundRule; 4] {
+        let of = |layer| world.component::<TerrainLayer3D>(layer);
+        layers.map(|layer| layer.and_then(of).map_or_else(GroundRule::default, TerrainLayer3D::rule))
     }
 
     /// The same for many places of one ground. `None` without a ground, or if only its vertices know.
@@ -454,7 +523,7 @@ impl Terrain3D {
             frame: ground.frame(&world.world_matrix(entity)?),
             size: ground.size.abs().max(Vec2::splat(1e-3)),
             there: layers.map(|layer| layer.is_some()),
-            steep: Self::steep(world, &layers),
+            rules: Self::rules(world, &layers),
             version,
         };
         Some(GroundReader { mask, stamp })
@@ -511,7 +580,7 @@ impl Terrain3D {
         let made_of = layers.map(|layer| {
             layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or(SurfaceType::Auto, |layer| layer.surface)
         });
-        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), steep: Self::steep(world, &layers), names, made_of })
+        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), rules: Self::rules(world, &layers), names, made_of })
     }
 
     /// The names that the layers have in their document, empty where a layer has none or isn't there.
@@ -1210,11 +1279,31 @@ mod tests {
             assert!((shares[2] - rock).abs() < 0.01 && (shares.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{degrees}: {shares:?}");
         }
         assert_eq!(Terrain3D::under(&world, hills[3].1, Vec3::new(90.0, 0.5 / 45f32.to_radians().cos(), 0.0)).unwrap().part, GroundPart3D::Green);
-        let steep = TerrainLayer3D { paint: GroundPart3D::Green, slope_min: 35.0, ..Default::default() }.steep();
-        let all = |shares, up| on_slope(shares, &[[0.0; 2], [0.0; 2], steep, [0.0; 2]], up);
+        let green = TerrainLayer3D { paint: GroundPart3D::Green, slope_min: 35.0, ..Default::default() }.rule();
+        let all = |shares, up| by_rules(shares, &[GroundRule::default(), GroundRule::default(), green, GroundRule::default()], 0.0, up);
         assert_eq!(all([0.0, 1.0, 0.0, 0.0], Some(0.5)), [0.0, 1.0, 0.0, 0.0], "a path goes over the rock");
         assert_eq!(all([1.0, 0.0, 0.0, 0.0], None), [1.0, 0.0, 0.0, 0.0], "nobody knows how steep it is");
         assert_eq!(TerrainLayer3D { slope_min: 35.0, ..Default::default() }.steep(), [0.0; 2], "the base lies everywhere anyway");
+    }
+
+    #[test]
+    fn a_layer_lies_between_two_heights() {
+        let layer = |altitude_min, altitude_max, slope_min| TerrainLayer3D { paint: GroundPart3D::Red, altitude_min, altitude_max, slope_min, ..Default::default() };
+        let red = |layer: TerrainLayer3D, height, up| {
+            let mut rules = [GroundRule::default(); 4];
+            rules[1] = layer.rule();
+            by_rules([1.0, 0.0, 0.0, 0.0], &rules, height, up)[1]
+        };
+        for (height, much) in [(70.0, 0.0), (80.0, 0.5), (90.0, 1.0), (9_000.0, 1.0)] {
+            assert_eq!(red(layer(80.0, 0.0, 0.0), height, None), much, "snow at {height} m");
+        }
+        for (height, much) in [(-5.0, 0.0), (-1.0, 0.5), (0.5, 1.0), (2.0, 0.5), (3.0, 0.0)] {
+            assert_eq!(red(layer(-1.0, 2.0, 0.0), height, Some(1.0)), much, "sand at {height} m");
+        }
+        assert_eq!(red(layer(0.0, 0.0, 0.0), 0.0, Some(1.0)), 0.0, "only where it is painted");
+        let steep = layer(80.0, 0.0, 40.0);
+        assert_eq!([(90.0, 0.3), (90.0, 1.0), (10.0, 0.3)].map(|(height, up)| red(steep.clone(), height, Some(up))), [1.0, 0.0, 0.0], "both have to be so");
+        assert_eq!(red(steep, 90.0, None), 0.0);
     }
 
     #[test]

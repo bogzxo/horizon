@@ -222,6 +222,8 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("height", 0.0, 2.0, Unit::NONE),
             share("variation"),
             slider("slope_min", 0.0, 90.0, Unit::DEGREES),
+            only("altitude_min", Unit::METRES),
+            only("altitude_max", Unit::METRES),
         ],
     ),
     (

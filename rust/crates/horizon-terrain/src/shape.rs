@@ -4,6 +4,7 @@
 use glam::{Vec2, Vec3};
 
 use crate::brush::round;
+use crate::erode::erode;
 use crate::{Area, BLOCK, Brush, Falloff, Heights, Patch, Stroke, Tool};
 
 /// What happens to the land along a line.
@@ -15,6 +16,19 @@ pub enum Shape {
     Reach,
     /// It loses what stands out from the ground around it, a little at 0 and almost everything at 1.
     Smooth(f32),
+    /// It becomes steps of so many metres, level on top and steep between them.
+    Terrace(f32),
+    /// Rain washes it out, a little at 0 and as after a long time at 1. The same number is the same rain.
+    Erode(f32, u64),
+}
+
+/// The part of a step that is level.
+const LEVEL: f32 = 0.7;
+
+fn terrace(height: f32, step: f32) -> f32 {
+    let steps = height / step;
+    let up = ((steps - steps.floor() - LEVEL) / (1.0 - LEVEL)).clamp(0.0, 1.0);
+    (steps.floor() + up * up * (3.0 - 2.0 * up)) * step
 }
 
 /// How far from the line it goes, in metres.
@@ -49,6 +63,12 @@ impl Heights {
         if let Shape::Smooth(amount) = shape {
             return self.smooth(line, far, amount.clamp(0.0, 1.0), within);
         }
+        if let Shape::Erode(amount, seed) = shape {
+            return self.wash_out(line, reach, (amount, seed), within);
+        }
+        if matches!(shape, Shape::Terrace(step) if !(step >= 0.01)) {
+            return None;
+        }
         let before = self.clone();
         let cell = self.cell();
         let around = |at: &Vec3| Area::around(Vec2::new(at.x, at.z) / cell, far / cell);
@@ -70,6 +90,7 @@ impl Heights {
                 let weight = reach.weight(away);
                 let new = match shape {
                     Shape::Raise(by) => *height + by * weight,
+                    Shape::Terrace(step) => *height + (terrace(*height, step) - *height) * weight,
                     _ => *height + (level - *height) * weight,
                 };
                 if weight > 0.0 && new != *height {
@@ -78,6 +99,31 @@ impl Heights {
             }
             self.write(area, &heights);
         }
+        self.tidy(touched);
+        self.patch(&before, touched)
+    }
+
+    fn wash_out(&mut self, line: &[Vec3], reach: Reach, (amount, seed): (f32, u64), within: Area) -> Option<Patch> {
+        let cell = self.cell();
+        let far = (reach.full + reach.fade).max(1.5 * cell);
+        let around = |at: &Vec3| Area::around(Vec2::new(at.x, at.z) / cell, far / cell);
+        let touched = line.iter().map(around).fold(Area::EMPTY, |all, one| all.join(&one)).overlap(&within);
+        if touched.is_empty() || !amount.is_finite() {
+            return None;
+        }
+        let (before, size) = (self.clone(), touched.size());
+        let mut heights = Vec::new();
+        self.read(touched, &mut heights);
+        let mut washed = heights.clone();
+        erode(&mut washed, size, cell, amount, seed);
+        for (number, (height, new)) in heights.iter_mut().zip(washed).enumerate() {
+            let corner = touched.min + glam::IVec2::new(number as i32 % size.x, number as i32 / size.x);
+            let weight = reach.weight(nearest(line, corner.as_vec2() * cell).0);
+            if weight > 0.0 && new.is_finite() && new != *height {
+                *height = round(*height + (new - *height) * weight);
+            }
+        }
+        self.write(touched, &heights);
         self.tidy(touched);
         self.patch(&before, touched)
     }
@@ -159,6 +205,45 @@ mod tests {
         heights.shape(Shape::Smooth(1.0), &[Vec3::ZERO], whole, ALL).expect("something smoother");
         assert!(at(&heights, 0.0, 0.0) < 1.5, "{}", at(&heights, 0.0, 0.0));
         assert_eq!(at(&heights, 60.0, 0.0), 5.0);
+    }
+
+    #[test]
+    fn a_hill_becomes_steps() {
+        let mut heights = Heights::new(0.5);
+        let whole = Reach { full: 40.0, fade: 0.0 };
+        heights.shape(Shape::Raise(12.0), &[Vec3::ZERO], Reach { full: 0.0, fade: 30.0 }, ALL);
+        heights.shape(Shape::Terrace(3.0), &[Vec3::ZERO], whole, ALL).expect("steps");
+        let mut all = Vec::new();
+        heights.read(Area::new(glam::IVec2::splat(-50), glam::IVec2::splat(51)), &mut all);
+        let level = all.iter().filter(|height| (**height / 3.0 - (**height / 3.0).round()).abs() < 0.01).count();
+        assert!(level * 2 > all.len(), "{level} of {} are level", all.len());
+        assert!(heights.shape(Shape::Terrace(0.0), &[Vec3::ZERO], whole, ALL).is_none());
+    }
+
+    #[test]
+    fn rain_cuts_valleys_and_keeps_the_ground_that_there_is() {
+        let hill = || {
+            let mut heights = Heights::new(1.0);
+            heights.shape(Shape::Raise(30.0), &[Vec3::ZERO], Reach { full: 0.0, fade: 60.0 }, ALL);
+            heights
+        };
+        let rain = |heights: &mut Heights, seed| heights.shape(Shape::Erode(1.0, seed), &[Vec3::ZERO], Reach { full: 90.0, fade: 10.0 }, ALL);
+        let (mut heights, mut again) = (hill(), hill());
+        let mut patch = rain(&mut heights, 1).expect("another land");
+        rain(&mut again, 1);
+        assert_eq!(heights, again, "the same rain");
+        let sum = |heights: &Heights| {
+            let mut all = Vec::new();
+            heights.read(ALL, &mut all);
+            all.iter().map(|height| f64::from(*height)).sum::<f64>()
+        };
+        let (was, is) = (sum(&hill()), sum(&heights));
+        assert!((is / was - 1.0).abs() < 0.02, "{was} and {is}");
+        let round: Vec<f32> = (0..72).map(|number| Vec2::from_angle(number as f32 * 5.0_f32.to_radians()) * 30.0).map(|place| heights.height_at(place)).collect();
+        let (low, high) = round.iter().fold((f32::MAX, f32::MIN), |(low, high), height| (low.min(*height), high.max(*height)));
+        assert!(high - low > 0.5, "it is still as round as before, {low} to {high}");
+        heights.swap(&mut patch);
+        assert_eq!(heights, hill());
     }
 
     #[test]

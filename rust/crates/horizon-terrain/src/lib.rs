@@ -2,13 +2,18 @@
 //! the files that it is kept in. It knows nothing of a scene, of physics or of a renderer.
 
 mod brush;
+mod erode;
 mod files;
 mod heights;
+mod maps;
 mod shape;
+mod stamp;
 mod surface;
 
 pub use brush::{Brush, Falloff, Stroke, Tool};
 pub use files::{FileError, read_tile, tile_name, tile_of_name, write_tile};
 pub use heights::{Area, BLOCK, Heights, Hit, PIECE, Patch, TILE, Tile, diagonal, on_cell};
+pub use maps::{HeightMap, MapError};
 pub use shape::{Reach, Shape};
+pub use stamp::{Blend, Form, Stamp};
 pub use surface::{Part, Surface};

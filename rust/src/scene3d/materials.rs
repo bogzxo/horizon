@@ -381,6 +381,7 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             flags: MATERIAL_TRIPLANAR,
             clearcoat: from.steep()[0],
             clearcoat_roughness: from.steep()[1],
+            emissive: from.altitude_numbers(),
             reserved: [
                 if from.height_map.is_empty() { 0.0 } else { from.height },
                 lost,
