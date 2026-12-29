@@ -13,6 +13,7 @@ use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
 mod outcrops;
+mod stands;
 use outcrops::{Outcrop, RangeView};
 
 struct Prepared {
@@ -172,23 +173,27 @@ impl Loaded {
                     instance.user = (instance.user & !VEGETATION_RING) | ((1 + ring as u32) << VEGETATION_SHIFT);
                 }
             }
-            let masked = if instance.user & 0xffff0000 == 0x53540000 {
-                instance.user & 512 != 0
-            } else {
-                instance.flags & INSTANCE_FORCE_MASKED != 0
-            };
-            if age >= 6 {
-                instance.user &= KEEP_ON_FADE;
-                if !masked {
-                    instance.flags &= !INSTANCE_FORCE_MASKED;
-                }
-            } else {
-                instance.flags |= INSTANCE_FORCE_MASKED;
-                instance.user =
-                    0x53540000 | (age << 1) | (u32::from(incoming) << 8) | (u32::from(masked) << 9) | (instance.user & KEEP_ON_FADE);
-            }
+            fade_instance(&mut instance, age, incoming);
             renderer.write(at, instance);
         }
+    }
+}
+
+fn fade_instance(instance: &mut GpuInstance, age: u32, incoming: bool) {
+    let masked = if instance.user & 0xffff0000 == 0x53540000 {
+        instance.user & 512 != 0
+    } else {
+        instance.flags & INSTANCE_FORCE_MASKED != 0
+    };
+    if age >= 6 {
+        instance.user &= KEEP_ON_FADE;
+        if !masked {
+            instance.flags &= !INSTANCE_FORCE_MASKED;
+        }
+    } else {
+        instance.flags |= INSTANCE_FORCE_MASKED;
+        instance.user =
+            0x53540000 | (age << 1) | (u32::from(incoming) << 8) | (u32::from(masked) << 9) | (instance.user & KEEP_ON_FADE);
     }
 }
 
@@ -662,6 +667,7 @@ struct SurfaceSlot {
 
 #[derive(Default)]
 pub(super) struct Proxies {
+    forest: stands::Forest,
     revision: u64,
     slots: HashMap<(Node, bool), SurfaceSlot>,
     material: Option<RunId>,
@@ -669,27 +675,29 @@ pub(super) struct Proxies {
 }
 
 impl Extractor3D {
-    fn sync_proxies(&mut self, world: &World) {
+    fn sync_proxies(&mut self, world: &World, camera: Option<Camera>) {
         use crate::scene3d::streaming::authored::{Display, Runtime};
         let display = world.resources.get::<Display>();
         let revision = display.map_or(0, |d| d.revision);
-        if revision == self.proxies.revision && !self.proxies.changing {
-            return;
-        }
         let mut proxies = std::mem::take(&mut self.proxies);
         let live = world.resources.contains::<Runtime>();
         let loading = live && self.is_loading_models();
+        let moved = proxies.forest.sync(self, world, camera, loading);
+        if revision == proxies.revision && !proxies.changing && !moved {
+            self.proxies = proxies;
+            return;
+        }
         let mut changing = false;
         proxies.slots.retain(|key, slot| {
             let at = slot.instance;
             let wanted = display.and_then(|d| d.meshes.get(&key.0)).and_then(|pair| pair.get(key.1));
-            if wanted.is_some_and(|mesh| Arc::ptr_eq(mesh, &slot.mesh)) {
-                if slot.age > 0 {
+            let coverage = if key.1 { proxies.forest.coverage(key.0) } else { 0 };
+            if coverage < 6 && wanted.is_some_and(|mesh| Arc::ptr_eq(mesh, &slot.mesh)) {
+                if slot.age > 0 || coverage > 0 {
                     let mut instance = self.instances[at];
-                    instance.user &= KEEP_ON_FADE;
-                    instance.flags &= !INSTANCE_FORCE_MASKED;
+                    fade_instance(&mut instance, if coverage == 0 { 6 } else { coverage }, false);
                     self.write(at, instance);
-                    slot.age = 0;
+                    slot.age = coverage;
                 }
                 return true;
             }
@@ -700,8 +708,7 @@ impl Extractor3D {
                 changing = true;
                 if !loading || slot.age > 0 {
                     let mut instance = self.instances[at];
-                    instance.flags |= INSTANCE_FORCE_MASKED;
-                    instance.user = 0x53540000 | (slot.age << 1) | (instance.user & KEEP_ON_FADE);
+                    fade_instance(&mut instance, slot.age, false);
                     self.write(at, instance);
                     slot.age += 1;
                 }
@@ -717,7 +724,8 @@ impl Extractor3D {
             for (key, mesh) in display.meshes.iter().flat_map(|(&node, pair)| {
                 [false, true].into_iter().filter_map(move |canopy| pair.get(canopy).map(|mesh| ((node, canopy), mesh)))
             }) {
-                if proxies.slots.contains_key(&key) {
+                let coverage = if key.1 { proxies.forest.coverage(key.0) } else { 0 };
+                if coverage >= 6 || proxies.slots.contains_key(&key) {
                     continue;
                 }
                 let Some(handle) = self.meshes.streamed(mesh.clone()) else {
@@ -735,8 +743,12 @@ impl Extractor3D {
                 };
                 let at = self.vacant();
                 let tint = if key.1 { crate::scene3d::streaming::visibility::tint(u32::MAX, 0.) } else { u32::MAX };
-                self.write(at, instance(template, Placement { template: 0, transform: Affine3::IDENTITY, tint }));
-                proxies.slots.insert(key, SurfaceSlot { mesh: mesh.clone(), handle, instance: at, age: 0 });
+                let mut placed = instance(template, Placement { template: 0, transform: Affine3::IDENTITY, tint });
+                if coverage > 0 {
+                    fade_instance(&mut placed, coverage, false);
+                }
+                self.write(at, placed);
+                proxies.slots.insert(key, SurfaceSlot { mesh: mesh.clone(), handle, instance: at, age: coverage });
             }
         }
         if proxies.slots.is_empty() && let Some(run) = proxies.material.take() {
@@ -753,7 +765,7 @@ impl Extractor3D {
         views: &[ViewRequest3D],
         look: Option<&Environment3D>,
     ) -> Option<(EntityId, Camera)> {
-        self.sync_proxies(world);
+        self.sync_proxies(world, views.first().and_then(|v| v.camera).or(own.map(|(_, camera)| camera)));
         let Some(config) = world.resources.get::<Streaming3D>() else {
             if let Some(mut resident) = self.cells.take() {
                 let keys: Vec<_> = resident.cells.keys().copied().collect();

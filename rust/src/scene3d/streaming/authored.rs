@@ -21,6 +21,7 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 pub(crate) use proxy::Display;
+pub(crate) use proxy::Stand;
 pub use proxy::Surfaces;
 mod profile;
 pub use proxy::{
