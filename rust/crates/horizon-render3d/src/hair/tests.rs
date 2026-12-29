@@ -148,6 +148,56 @@ fn class(shot: &Shot, pixel: usize) -> u32 {
     shot.params[pixel] >> 24 & 15
 }
 
+/// How likely each pixel of `figure` has hair, calculated from the strands that are drawn of a groom at the origin and the area of each.
+fn coverage(groom: &Groom, eye: Vec3) -> Vec<f32> {
+    let camera = looking(eye, Vec3::ZERO);
+    let pixel = pixel_size(&camera, SIZE[1]);
+    let picked = selection(groom.strands(), (groom.high.y - groom.low.y) / (eye.length() * pixel));
+    let on_screen = |place: Vec3| {
+        let seen = camera.rotation.inverse() * (place - eye);
+        let at = glam::Vec2::new(seen.x, -seen.y) / (-seen.z * pixel) + glam::Vec2::new(SIZE[0] as f32, SIZE[1] as f32) / 2.0;
+        (at, -seen.z * pixel)
+    };
+    const STEPS: usize = 32;
+    let points = groom.points as usize;
+    let mut empty = vec![1.0; (SIZE[0] * SIZE[1]) as usize];
+    for strand in 0..picked.strands as usize {
+        let ends = ((picked.strands as usize - strand) as f32 / (picked.strands as f32 * FADES)).min(1.0);
+        // A strand has several steps in a pixel, but they don't lie over each other.
+        let mut areas = std::collections::BTreeMap::<usize, f32>::new();
+        for step in 0..(points - 1) * STEPS {
+            let place = |step: usize| {
+                let (point, part) = (strand * points + step / STEPS, (step % STEPS) as f32 / STEPS as f32);
+                on_screen(if part > 0.0 { groom.place(point).lerp(groom.place(point + 1), part) } else { groom.place(point) })
+            };
+            let ((a, size), (b, _)) = (place(step), place(step + 1));
+            let late = (((step as f32 + 0.5) / ((points - 1) * STEPS) as f32 - 0.55) / 0.45).clamp(0.0, 1.0);
+            let kept = f32::from(groom.widths[strand * points + step / STEPS]) / 255.0;
+            let width = 0.0004 * picked.thicker * ends * kept * (1.0 - 0.58 * late * late * (3.0 - 2.0 * late));
+            let at = (a + b) / 2.0;
+            *areas.entry(at.y as usize * SIZE[0] as usize + at.x as usize).or_default() += a.distance(b) * width / size;
+        }
+        for (pixel, area) in areas {
+            empty[pixel] *= 1.0 - area.min(1.0);
+        }
+    }
+    empty.into_iter().map(|empty: f32| 1.0 - empty).collect()
+}
+
+/// Whether as many pixels have hair as `coverage` expects, in the middle of the ball and in all of it. Each pixel has hair or has none,
+/// so the number varies by chance, with the standard deviation of so many throws. Four of them are allowed.
+fn is_covered(name: &str, shot: &Shot, covered: &[f32]) -> bool {
+    let middle = |pixel: usize| (pixel % 320).abs_diff(160) < 15 && (pixel / 320).abs_diff(120) < 15;
+    [("in the middle", true), ("in all", false)].into_iter().fold(true, |fits, (place, only_middle)| {
+        let pixels = || (0..covered.len()).filter(|pixel| !only_middle || middle(*pixel));
+        let found = pixels().filter(|pixel| shot.depth[*pixel] > 0.0 && class(shot, *pixel) == 7).count() as f32;
+        let expected: f32 = pixels().map(|pixel| covered[pixel]).sum();
+        let deviation = pixels().map(|pixel| covered[pixel] * (1.0 - covered[pixel])).sum::<f32>().sqrt();
+        println!("{name}: {found} pixels with hair {place}, {expected} expected, standard deviation {deviation}");
+        fits & ((found - expected).abs() < 4.0 * deviation)
+    })
+}
+
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn strands_take_the_place_of_the_cards() {
@@ -158,16 +208,21 @@ fn strands_take_the_place_of_the_cards() {
         let strands: Vec<_> = there.iter().copied().filter(|pixel| class(&shot, *pixel) == 7).collect();
         println!("{}: {} pixels with strands of {}", rig.name, strands.len(), there.len());
         assert!(strands.len() > 2800 && strands.len() == there.len(), "{} of {}", strands.len(), there.len());
-        // The middle of the ball has no holes.
-        let middle = |pixel: &&usize| (*pixel % 320).abs_diff(160) < 15 && (*pixel / 320).abs_diff(120) < 15;
-        let filled = strands.iter().filter(middle).count();
-        assert!(filled == 29 * 29, "{filled} of {}", 29 * 29);
+        let covered = coverage(&ball(6000, 8), Vec3::new(0.0, 0.1, 0.8));
+        assert!(is_covered(rig.name, &shot, &covered), "the hair covers less or more than its strands");
         let light: f32 = strands.iter().map(|pixel| shot.hdr[*pixel].y).sum::<f32>() / strands.len() as f32;
         let dark = strands.iter().filter(|pixel| shot.hdr[**pixel].y <= 0.0).count();
         assert!(light > 100.0 && dark * 10 < strands.len(), "{light}, {dark} dark ones");
         // Hair at rest stands still.
         let again = stage.shoot(&rig);
         assert!(again.color == shot.color && again.depth == shot.depth && again.hdr == shot.hdr);
+
+        // Without every fourth strand there are holes, and the calculation sees them.
+        let mut thin = ball(6000, 8);
+        thin.widths.chunks_mut(8).step_by(4).for_each(|strand| strand.fill(0));
+        let whole = std::mem::replace(&mut stage.world.hair[0].groom, Arc::new(thin));
+        assert!(!is_covered(rig.name, &stage.shoot(&rig), &covered), "a quarter of the strands is missing, and nothing says so");
+        stage.world.hair[0].groom = whole;
 
         // It goes with its bones: a quarter of a meter to the right.
         for bone in 2..4 {
