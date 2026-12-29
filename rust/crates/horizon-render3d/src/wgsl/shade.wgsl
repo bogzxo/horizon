@@ -354,6 +354,13 @@ fn bed_color(p: vec3<f32>, up: f32, pixel: f32) -> vec3<f32> {
 
 const TRIAL_SHADE_FLOOR = 0u;
 
+// The surface snapshot reads these bytes before water. Grass can
+// replace a terrain pixel, so require the marker in both attachments.
+fn material_count(pixel: vec2<u32>, kind: u32, record: vec4<u32>) {
+    textureStore(gb_color, pixel, vec4<f32>(record) / 255.0);
+    textureStore(gb_params, pixel, vec4<f32>(173.0, 91.0, 0.0, f32(kind)) / 255.0);
+}
+
 // Keep the normal and material class so a plain material still takes
 // the usual visibility, shadow and G-buffer paths in the timing run.
 fn grey_surface(pixel: vec2<u32>, kind: u32, s: Surface) {
@@ -372,8 +379,11 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     let leaf = TRIAL_PLANT_TILES != 0u && dispatch == STANDARD && (material.shader_class & 15u) == FOLIAGE;
     let kind = select(dispatch, FOLIAGE, leaf);
     var s = surface_of(found.hit);
-    if TRIAL_SHADE_FLOOR != 0u { grey_surface(found.pixel, kind, s); return; }
     let brick = has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE);
+    if TRIAL_SHADE_FLOOR == 1u || (TRIAL_SHADE_FLOOR == 3u && brick) || (TRIAL_SHADE_FLOOR == 4u && !brick) {
+        grey_surface(found.pixel, kind, s);
+        return;
+    }
     let plant = brick && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance);
 
     var g: GBuffer;
@@ -479,8 +489,9 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         }
     }
     let user = instances[s.instance].user;
-    if kind == STANDARD && ((user & 0xffff8000u) == 0x8000u || (user & 0xffff8000u) == 0x53548000u)
-        && (instances[s.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
+    let outcrop = kind == STANDARD && ((user & 0xffff8000u) == 0x8000u || (user & 0xffff8000u) == 0x53548000u)
+        && (instances[s.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
+    if outcrop {
         // A mossy stone scaled to a cliff block exposes bare mineral on
         // its sides. Preserve the texture's relief, but limit the moss to
         // sheltered upward faces instead of scaling the patch with the mesh.
@@ -585,6 +596,9 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         }
     }
     fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness), bumps, dry_inside(material)), s.to_eye);
+    if TRIAL_SHADE_FLOOR == 2u {
+        material_count(found.pixel, kind, vec4<u32>(u32(brick), u32(plant), u32(outcrop), 221u));
+    }
 }
 
 @compute @workgroup_size(8, 8)

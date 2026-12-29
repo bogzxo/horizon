@@ -15,6 +15,9 @@
 // `clearcoat` and `clearcoat_roughness` are how much the normal of the ground points up where the layer begins to lie on steep
 // ground of the base by itself, and where it lies whole. Both are 0 if it only lies where it is painted.
 const GROUND = 6u;
+// A shade invocation resolves one pixel. Count candidate and winning
+// layers, then their axes and colour projections including patch blends.
+var<private> layer_counts: vec4<u32>;
 const MATERIAL_VERTEX_MASK = 8u;
 /// A layer with less of the mask than this isn't there.
 const TRACE = 0.004;
@@ -183,6 +186,7 @@ struct GroundLayers { g: GBuffer, lost: f32, soaked: f32, meadow: f32, stone: f3
 // A meadow with only the upward projection needs no layer ranking or
 // indexed arrays. Keep the same shifts, derivatives and height blend.
 fn turf_layer(layer: GpuMaterial, s: Surface, at: vec2<f32>, pixel: f32, covers: f32, trim: bool) -> GroundLayers {
+    if TRIAL_SHADE_FLOOR == 2u { layer_counts.x = 9u; layer_counts.y = 1u; }
     let scale = layer.uv_scale;
     let dx = s.position_dx.xz * scale;
     let dy = s.position_dy.xz * scale;
@@ -204,6 +208,7 @@ fn turf_layer(layer: GpuMaterial, s: Surface, at: vec2<f32>, pixel: f32, covers:
     for (var k = 0u; k < 2u; k++) {
         let weight = select(1.0 - much, much, k == 1u);
         if weight <= 0.01 { continue; }
+        if TRIAL_SHADE_FLOOR == 2u { layer_counts.y += 16u; }
         let uv = select(first, second, k == 1u);
         g.color += weight * sample_map(COLOR_MAP, layer.base_color_map, uv, dx, dy, vec4<f32>(1.0)).rgb;
         var facing = s.normal;
@@ -254,6 +259,7 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
             if highest + 0.00001 < score.x + raised - band { continue; }
         }
         let m = mapping_of(layer, s);
+        if TRIAL_SHADE_FLOOR == 2u { layer_counts.x += 1u; }
         // Until its map has arrived nothing is lost of its bumps.
         let plain = vec4<f32>(PLAIN.rgb, select(PLAIN.a, 1.0, layer.reserved.y == 1.0));
         orm[i] = plain;
@@ -312,6 +318,15 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
         let layer = materials[u32(numbers[part_of])];
         let m = mapping_of(layer, s);
         let way = moves[part_of];
+        var axes = 1u;
+        if TRIAL_SHADE_FLOOR == 2u {
+            if m.triplanar && far_mix < 1.0 {
+                let used = select(vec3<u32>(0u), vec3<u32>(1u), m.weights > vec3<f32>(0.01));
+                axes = used.x + used.y + used.z;
+            }
+            layer_counts.x += 8u;
+            layer_counts.y += axes;
+        }
         // A whole repeat of detail across a few pixels is already
         // represented by the roughness in the ORM mip. Preserve the
         // world-space normal of the ridge and its broad fractures.
@@ -322,6 +337,7 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
             for (var k = 0u; k < 2u; k++) {
                 let of_it = select(1.0 - way.much, way.much, k == 1u);
                 if of_it <= 0.01 { continue; }
+                if TRIAL_SHADE_FLOOR == 2u { layer_counts.y += 16u * axes; }
                 var there = moved(s, select(way.first, way.second, k == 1u));
                 var mapping = m;
                 let turn = TRIAL_ROCK_DETAIL != 0u && terrain && part_of == 3u && m.triplanar && way.odd != (k == 1u);
@@ -341,6 +357,7 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
         if far_mix > 0.0 {
             // One world-anchored projection per winning layer. Fade the
             // filtered colours, not the coordinates of unrelated patches.
+            if TRIAL_SHADE_FLOOR == 2u { layer_counts.y += 16u; }
             var coarse = m;
             if m.triplanar {
                 let axis = select(select(2u, 0u, m.weights.x >= m.weights.z), 1u,
@@ -388,7 +405,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     if !found.there { return; }
     let material = materials[found.material];
     let s = surface_of(found.hit);
-    if TRIAL_SHADE_FLOOR != 0u { grey_surface(found.pixel, GROUND, s); return; }
+    if TRIAL_SHADE_FLOOR == 1u || TRIAL_SHADE_FLOOR == 7u { grey_surface(found.pixel, GROUND, s); return; }
     let word = instances[s.instance].tint;
     let tint = select(unpack4x8unorm(word).rgb, vec3<f32>(1.0), word == 0u);
     var share = mask_at(material, s, tint);
@@ -480,14 +497,14 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     // Scanned relief is resolved up close. Keep the minerals as distant
     // folds take over the normals, occlusion and runoff of the wall.
     let folds = smoothstep(40.0, 80.0, length(s.position));
-    if terrain && stone > 0.01 {
+    if terrain && stone > 0.01 && TRIAL_SHADE_FLOOR != 5u {
         let silt = share.z * smoothstep(1.1, 4.0, s.bank_height) * smoothstep(0.32, 0.78, share.w);
         let wet = (1.0 - folds) * (1.0 - smoothstep(0.61, 0.86, s.normal.y)) * smoothstep(0.026, 0.14, silt);
         let rock = bed_color(s.position + view.camera_pos, s.normal.y, pixel);
         g.color *= mix(vec3<f32>(1.0), rock * (1.0 - 0.37 * wet), stone);
         g.roughness = mix(g.roughness, min(g.roughness, 0.41), stone * wet);
     }
-    if terrain && stone > 0.01 && folds > 0.0 {
+    if terrain && stone > 0.01 && folds > 0.0 && TRIAL_SHADE_FLOOR != 5u {
         // Two oblique fracture planes meet in broken facets. Project both
         // through the hill so that even a vertical wall has detail. Keep
         // their spacing in metres as the height grid changes resolution.
@@ -573,7 +590,8 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     }
     // Signed metres above the water follow the same triangles as the bed.
     // The shelf of an inside bend therefore exposes more gravel than a cut bank.
-    if terrain && s.bank_height < 1.1 && TRIAL_SHORE_MIX != 0u {
+    let bank_pixel = terrain && s.bank_height < 1.1 && TRIAL_SHADE_FLOOR != 6u;
+    if bank_pixel && TRIAL_SHORE_MIX != 0u {
         // The waterline stays at zero. Widen only the exposed mud on a
         // shallow point bar, with pebbles collected in small pockets.
         let bars = hills(aslant(place) * 0.089);
@@ -608,7 +626,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.44, 0.45, 0.42), wet);
         g.color *= mix(vec3<f32>(1.0), vec3<f32>(0.31, 0.39, 0.45), bed);
         g.roughness = mix(g.roughness, min(0.32, g.roughness), wet);
-    } else if terrain && s.bank_height < 1.1 {
+    } else if bank_pixel {
         let height = s.bank_height;
         let spread = min(0.36, 0.26 * covers);
         let bars = hills(aslant(place) * 0.105);
@@ -658,4 +676,10 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         kind = GROUND | 8u;
     }
     fill(found.pixel, kind, surface, s.to_eye);
+    if TRIAL_SHADE_FLOOR == 2u {
+        layer_counts.z = u32(bank_pixel) | (u32(stone > 0.01) << 1u) | (u32(meadow > 0.01) << 2u)
+            | (u32(s.normal.y > 0.94) << 3u) | (u32(length(s.position) >= 210.0) << 4u);
+        layer_counts.w = 222u;
+        material_count(found.pixel, kind, layer_counts);
+    }
 }
