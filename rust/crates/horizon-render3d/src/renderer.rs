@@ -174,11 +174,21 @@ impl Render3D {
         crate::trial::look();
         horizon_graphics::made::keep_uploads(crate::trial::KEEP_UPLOADS.get() as u32);
         let now = crate::trial::shaders();
-        if std::mem::replace(&mut self.trial, now) != now
-            && let Some(passes) = self.scene.as_mut().map(|(_, passes)| passes).or(self.begun.as_mut())
-        {
+        if std::mem::replace(&mut self.trial, now) == now {
+            return;
+        }
+        // Nothing is drawn with these yet, so all of them can be made again.
+        if self.begun.as_ref().is_some_and(|passes| passes.is_outdated()) {
+            self.begun = None;
+        }
+        if let Some(passes) = self.scene.as_mut().map(|(_, passes)| passes).or(self.begun.as_mut()) {
             passes.renew(&self.gpu);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_current(&self) -> bool {
+        self.scene.as_ref().map(|(_, passes)| passes).or(self.begun.as_ref()).is_some_and(|passes| passes.is_current())
     }
 
     /// Makes the pipelines that every world needs, for a program that knows there will be one and doesn't have it yet.

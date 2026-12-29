@@ -274,6 +274,8 @@ pub struct Passes {
     pub debug: debug::Debug,
     /// Of the shaders of [`RENEWED`], for `renew`.
     prints: [u64; RENEWED.len()],
+    /// The same of all other passes, see [`is_outdated`](Passes::is_outdated).
+    fixed: u64,
 }
 /// The passes that take new shaders while the program runs, in the order in which [`Passes::renew`] knows them.
 const RENEWED: [&[crate::pass::PassDesc]; 8] =
@@ -289,6 +291,9 @@ impl Passes {
     }
 
     pub fn new(gpu: &Gpu) -> Self {
+        // Read before anything compiles. The scene that loads meanwhile may set a switch, and then a part of the passes has the
+        // shaders from before.
+        let (prints, fixed) = (RENEWED.map(crate::trial::print), Self::fixed());
         // Those that compile much.
         let ((cull, light), (material, post)) = join(
             || join(|| cull::Cull::new(gpu), || light::Light::new(gpu)),
@@ -312,8 +317,20 @@ impl Passes {
             tracks: Default::default(),
             particles: particles::Particles::new(gpu),
             debug: debug::Debug::new(gpu),
-            prints: RENEWED.map(crate::trial::print),
+            prints,
+            fixed,
         }
+    }
+
+    /// Whether a pass that [`renew`](Self::renew) doesn't know has other shaders by now.
+    pub fn is_outdated(&self) -> bool {
+        self.fixed != Self::fixed()
+    }
+
+    /// Whether every pass has the shaders that the switches ask for now.
+    #[cfg(test)]
+    pub fn is_current(&self) -> bool {
+        self.prints == RENEWED.map(crate::trial::print) && !self.is_outdated()
     }
 
     /// Makes what nearly every world draws with on this card, before there is one. The settings of a world can still ask for
@@ -385,7 +402,6 @@ impl Passes {
     }
 
     /// Changes with the shaders of the passes that [`renew`](Self::renew) doesn't know.
-    #[cfg(test)]
     pub fn fixed() -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let known = |pass: &crate::pass::PassDesc| RENEWED.iter().copied().flatten().any(|other| (other.entry, other.shader) == (pass.entry, pass.shader));

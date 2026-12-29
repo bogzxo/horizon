@@ -137,6 +137,11 @@ impl Game {
         let store = Assets2D::new(Arc::new(ContentStore::new(files.source)));
         let Opened { title, config, assets, scene } =
             Opened::read(&store, &files.scene, files.name.as_deref(), EngineConfig::default())?;
+        // The renderer compiles its shaders while the scene loads, and those of a landscape are others.
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        if scene.uses("Landscape3D") {
+            horizon::render3d::trial::landscape(true);
+        }
         #[cfg(feature = "scripting")]
         let is_3d = files.scripts.is_3d;
         #[cfg(feature = "scripting")]

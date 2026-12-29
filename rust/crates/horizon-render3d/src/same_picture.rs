@@ -539,3 +539,20 @@ fn what_comes_later_is_drawn_like_what_was_there() {
         assert!(wrong.is_empty(), "{wrong:?}");
     });
 }
+
+/// A player begins its renderer before it has read the scene. If that is a landscape, its shaders are others, and passes that
+/// were made before must not stay.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_landscape_that_starts_while_the_renderer_begins_has_its_own_shaders() {
+    Rig::each(module_path!(), "a_landscape_that_starts_while_the_renderer_begins_has_its_own_shaders", |rig| {
+        let mut render = Render3D::new(&rig.device, rig.gpu.caps, Arc::new(InlineJobs));
+        render.begin();
+        assert!(render.is_current());
+        crate::trial::landscape(true);
+        assert!(!render.is_current());
+        render.make(&room(&rig, true, true), true);
+        assert!(render.is_current());
+        crate::trial::landscape(false);
+    });
+}
