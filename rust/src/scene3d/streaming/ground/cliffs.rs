@@ -9,18 +9,27 @@ use serde::Deserialize;
 use std::ops::Range;
 use std::sync::Arc;
 
-const SIZE: f32 = 25.0;
-const STEP: f32 = 22.0;
-// The collision vertices fit inside the unit sphere. Include the turn of
-// the beds and the border of a grass sample when gathering neighbours.
-pub(in crate::scene3d::streaming) const CLIFF_REACH: f32 = SIZE + 2.0;
+// Long faces are present in the near and distant cells alike. A tier
+// changes the threshold for small fragments, never the size of a scan.
+pub(super) const CLIFF_REACH: f32 = 80.0;
+
+#[derive(Clone, Copy)]
+struct Band {
+    seed: u32,
+    spacing: f32,
+    shortest: f32,
+    longest: f32,
+}
+
+const WALL: Band = Band { seed: 0x8271, spacing: 32.0, shortest: 40.0, longest: CLIFF_REACH };
+const BROKEN: Band = Band { seed: 0xc510, spacing: 22.0, shortest: 13.0, longest: 25.0 };
 
 /// Simplified collision triangles in the template's frame. The longer
 /// side of the face spans one unit. Its embedding plane lies at z = 0.
 #[derive(Clone, Deserialize)]
 #[serde(from = "Mesh")]
 pub struct Cliff {
-    template: usize,
+    pub(super) template: usize,
     positions: Arc<[Vec3]>,
     indices: Arc<[[u32; 3]]>,
     extent: Vec3,
@@ -62,12 +71,18 @@ impl Foot {
         let d = p - self.p;
         d.dot(self.along).abs() < self.half.x + margin && d.perp_dot(self.along).abs() < self.half.y + margin
     }
+
+    fn inside(&self, p: Vec2) -> bool {
+        let d = p - self.p;
+        d.dot(self.along).abs() < 0.55 * self.half.x && d.perp_dot(self.along).abs() < 0.55 * self.half.y
+    }
 }
 
 struct Face<'a> {
     scan: &'a Cliff,
     foot: Foot,
     axes: Mat3,
+    down: f32,
 }
 
 fn frame(slope: Vec2) -> Mat3 {
@@ -82,17 +97,19 @@ fn exposed(site: Site) -> bool {
 }
 
 impl Tile {
-    fn faces<'a>(&self, scans: &'a [Cliff], world: &World) -> Vec<Face<'a>> {
+    fn gather<'a>(&self, scans: &'a [Cliff], world: &World, band: Band, faces: &mut Vec<Face<'a>>) {
         let lo = self.key.min();
-        let reach = CLIFF_REACH + 0.6 * SIZE;
-        let start = ((lo - reach) / STEP).floor().as_ivec2();
-        let end = ((lo + CELL + reach) / STEP).ceil().as_ivec2();
-        let mut faces = Vec::new();
+        let large = band.shortest > BROKEN.longest;
+        // A group can start outside the cell. Include the offset of either
+        // shoulder, the projected footprint and a grass sample's border.
+        let reach = 1.6 * band.longest + 8.0;
+        let start = ((lo - reach) / band.spacing).floor().as_ivec2();
+        let end = ((lo + CELL + reach) / band.spacing).ceil().as_ivec2();
         for z in start.y..end.y {
             for x in start.x..end.x {
-                let q = Vec2::new(x as f32, z as f32) * STEP;
-                let rand = |salt: u32| noise(q, STEP, world.seed ^ (0xc510 + salt));
-                let anchor = q + Vec2::new(rand(0), rand(1)) * STEP;
+                let q = Vec2::new(x as f32, z as f32) * band.spacing;
+                let rand = |salt: u32| noise(q, band.spacing, world.seed ^ (band.seed + salt));
+                let anchor = q + Vec2::new(rand(0), rand(1)) * band.spacing;
                 if self.key.distance(anchor) > reach {
                     continue;
                 }
@@ -106,12 +123,24 @@ impl Tile {
                     continue;
                 }
                 let basis = frame(site.slope);
-                let width = 13.0 + 12.0 * rand(3);
+                let width = band.shortest + (band.longest - band.shortest) * rand(3);
+                // The steepest faces expose the core alone. On less abrupt
+                // walls more of the neighbouring beds survives erosion.
+                let sheer = smooth(1.72, 2.25, site.slope.length());
                 // Adjacent shoulders share the same bed. Keep the central
                 // member as the smaller fragments disappear in the distance.
                 for j in 0..=2u32 {
                     let pick = |i: u32| rand(10 + j * 6 + i);
-                    let scale = if j == 0 { width } else { 4.0 + (width * 0.81 - 4.0) * pick(0) };
+                    let scale = if j == 0 {
+                        width
+                    } else if large {
+                        if pick(4) < sheer {
+                            continue;
+                        }
+                        band.shortest + (width - band.shortest) * pick(0)
+                    } else {
+                        4.0 + (width * 0.81 - 4.0) * pick(0)
+                    };
                     if !self.detail.undergrowth() && scale < 13.0 {
                         continue;
                     }
@@ -121,7 +150,7 @@ impl Tile {
                         let along = (0.37 + 0.16 * pick(1)) * if j == 1 { -1.0 } else { 1.0 };
                         anchor + (basis.x_axis * along + basis.y_axis * (0.44 * pick(2) - 0.22)).xz() * width
                     };
-                    if self.key.distance(p) > CLIFF_REACH {
+                    if self.key.distance(p) > scale + 8.0 {
                         continue;
                     }
                     let here = if j == 0 { site } else { world.sample(p) };
@@ -136,29 +165,63 @@ impl Tile {
                         (axes.transpose() * axis).abs().dot(scan.extent)
                     };
                     let half = Vec2::new(projection(along), projection(along.perp()));
-                    if here.bank > half.length() + 1.0 {
-                        faces.push(Face { scan, foot: Foot { p, along, half }, axes });
+                    // At the bank, clearance is across the bed. The length
+                    // of a slab running along the water need not fit inland.
+                    let clearance = if large { half.y + 3.0 } else { half.length() + 1.0 };
+                    if here.bank <= clearance || self.key.distance(p) > half.length() + 8.0 {
+                        continue;
                     }
+                    // Set a sheer face a little deeper along the normal.
+                    // Drop it vertically so its centre stays in its own cell.
+                    let down = if large {
+                        let normal = axes.z_axis.y / scale;
+                        0.0075 * scale * smooth(1.72, 2.25, here.slope.length()) / normal
+                    } else {
+                        0.0
+                    };
+                    faces.push(Face { scan, foot: Foot { p, along, half }, axes, down });
                 }
             }
         }
-        faces
     }
 
     pub(in crate::scene3d::streaming) fn add_cliffs(
-        &mut self, scans: &[Cliff], world: &World, cover: usize, plants: &mut Vec<Placement>, trunks: impl FnOnce() -> Vec<Vec2>,
+        &mut self,
+        scans: &[Cliff],
+        world: &World,
+        cover: usize,
+        plants: &mut Vec<Placement>,
+        trunks: impl FnOnce(Vec2, Vec2) -> Vec<Vec2>,
     ) {
-        let mut faces = self.faces(scans, world);
+        if scans.is_empty() {
+            return;
+        }
+        let mut faces = Vec::new();
+        self.gather(scans, world, WALL, &mut faces);
+        self.gather(scans, world, BROKEN, &mut faces);
         if faces.is_empty() {
             return;
         }
         // Preserve exact populations and locations, even when a mixed
         // crown is represented by a single group or by the canopy.
-        let roots = trunks();
+        let mut low = Vec2::splat(f32::INFINITY);
+        let mut high = Vec2::splat(f32::NEG_INFINITY);
+        for face in &faces {
+            let r = face.foot.half.length() + 1.0;
+            low = low.min(face.foot.p - r);
+            high = high.max(face.foot.p + r);
+        }
+        let roots = trunks(low, high);
         faces.retain(|face| !roots.iter().any(|&p| face.foot.covers(p, 0.55)));
         if faces.is_empty() {
             return;
         }
+        // Leave the cores exposed. Smaller fragments overlap the shoulders
+        // and feet or stand alone where a whole slab cannot fit.
+        let walls: Vec<_> = faces.iter().filter(|f| f.axes.x_axis.length() > BROKEN.longest).map(|f| f.foot).collect();
+        faces.retain(|face| {
+            face.axes.x_axis.length() > BROKEN.longest || !walls.iter().any(|wall| wall.inside(face.foot.p))
+        });
         let mut i = 0;
         plants.retain(|item| {
             i += 1;
@@ -192,7 +255,7 @@ impl Tile {
                 continue;
             }
             let Some((height, _)) = self.part.surface_at(p) else { continue };
-            let transform = Affine3 { matrix3: face.axes, translation: Vec3::new(p.x, height, p.y) };
+            let transform = Affine3 { matrix3: face.axes, translation: Vec3::new(p.x, height - face.down, p.y) };
             plants.push(Placement { template: face.scan.template, transform, tint: u32::MAX });
             if self.detail == Detail::Trees {
                 hits.push((transform, face.scan));
@@ -276,5 +339,4 @@ impl Faces {
         }
         found
     }
-}
 }

@@ -7,7 +7,6 @@ mod mesh;
 mod tests;
 mod tile;
 pub use active::ActiveGround;
-pub(super) use cliffs::CLIFF_REACH;
 pub use cliffs::Cliff;
 pub use cover::Cover;
 pub use tile::Tile;

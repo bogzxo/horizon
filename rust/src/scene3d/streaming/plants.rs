@@ -333,52 +333,56 @@ impl Terrain {
         Stands { groups, state }
     }
 
-    // Check the actual roots, including members that extend beyond a stand's
-    // home cell. Keep this independent of the current crown representation.
-    fn cliff_roots(&self, key: Node) -> Vec<Vec2> {
+    // Crowns and rock faces both need individual roots, including members
+    // that extend beyond their home cell. Expand only the stands in reach.
+    fn members(
+        &self,
+        low: Vec2,
+        high: Vec2,
+        take: impl Fn(&Stand) -> bool,
+        mut visit: impl FnMut(Vec2, &Stand, &Member),
+    ) {
         let half = self.biome.side / 2;
-        let mut roots = Vec::new();
-        for z in (key.z - 1).max(-half)..=(key.z + 1).min(half - 1) {
-            for x in (key.x - 1).max(-half)..=(key.x + 1).min(half - 1) {
+        let first = (low / CELL).floor().as_ivec2();
+        let last = (high / CELL).floor().as_ivec2();
+        for z in first.y.max(-half)..=last.y.min(half - 1) {
+            for x in first.x.max(-half)..=last.x.min(half - 1) {
                 let entry = self.stands(Node { x, z, level: 0 });
                 for stand in &entry.get().unwrap().groups {
+                    if stand.spot.cmplt(low).any() || stand.spot.cmpgt(high).any() || !take(stand) {
+                        continue;
+                    }
                     let turn = Mat3::from_rotation_y(stand.yaw) * stand.scale;
                     for member in &self.biome.groups[stand.group].members {
                         let offset = turn * Vec3::from(member.offset);
-                        let p = stand.spot + Vec2::new(offset.x, offset.z);
-                        if key.distance(p) <= 2.0 * ground::CLIFF_REACH {
-                            roots.push(p);
-                        }
+                        visit(stand.spot + Vec2::new(offset.x, offset.z), stand, member);
                     }
                 }
             }
         }
+    }
+
+    fn cliff_roots(&self, low: Vec2, high: Vec2) -> Vec<Vec2> {
+        let mut roots = Vec::new();
+        // The forest limits the distance to each member to 14.9 metres.
+        self.members(low - 15.0, high + 15.0, |_| true, |p, _, _| {
+            if p.cmpge(low).all() && p.cmple(high).all() {
+                roots.push(p);
+            }
+        });
         roots
     }
 
     fn crown_field(&self, key: Node, detail: Detail) -> super::canopy::Field {
         let mut field = super::canopy::Field::new(key);
-        let half = self.biome.side / 2;
-        for z in (key.z - 1).max(-half)..=(key.z + 1).min(half - 1) {
-            for x in (key.x - 1).max(-half)..=(key.x + 1).min(half - 1) {
-                let entry = self.stands(Node { x, z, level: 0 });
-                for stand in &entry.get().unwrap().groups {
-                    if !stand.in_surface(detail) {
-                        continue;
-                    }
-                    if (stand.spot - key.min()).clamp(Vec2::ZERO, Vec2::splat(CELL)).distance_squared(stand.spot - key.min()) > 32.0 * 32.0
-                    {
-                        continue;
-                    }
-                    let turn = Mat3::from_rotation_y(stand.yaw) * stand.scale;
-                    for member in &self.biome.groups[stand.group].members {
-                        let offset = turn * Vec3::from(member.offset);
-                        let p = stand.spot + Vec2::new(offset.x, offset.z);
-                        field.cover(p, stand.scale * member.scale, stand.yaw + member.yaw, &member.crown, stand.tint);
-                    }
-                }
-            }
-        }
+        self.members(
+            key.min() - 32.0,
+            key.min() + CELL + 32.0,
+            |stand| stand.in_surface(detail) && key.distance(stand.spot) <= 32.0,
+            |p, stand, member| {
+                field.cover(p, stand.scale * member.scale, stand.yaw + member.yaw, &member.crown, stand.tint);
+            },
+        );
         field
     }
 
@@ -538,7 +542,7 @@ impl CellSource for Terrain {
         if detail != Detail::Canopy {
             self.grow(key, detail, &mut cell);
             if !b.cover.cliffs.is_empty() {
-                tile.add_cliffs(&b.cover.cliffs, world, cover_count, &mut cell.plants, || self.cliff_roots(key));
+                tile.add_cliffs(&b.cover.cliffs, world, cover_count, &mut cell.plants, |lo, hi| self.cliff_roots(lo, hi));
             }
         }
         if (detail == Detail::Canopy || cell.surface_trees > 0) && cell.trees > 0 {

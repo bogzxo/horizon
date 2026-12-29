@@ -211,6 +211,39 @@ fn collision_and_ground_queries_follow_the_published_cell() {
 }
 
 #[test]
+#[ignore = "report rock placements from a local streaming project"]
+fn survey_cliff_scans() {
+    use super::super::Biome;
+    use std::{env, fs};
+    let cells = fs::read(env::var_os("HORIZON_STREAMING").unwrap()).unwrap();
+    let windows = fs::read_to_string(env::var_os("CLIFF_WINDOWS").unwrap()).unwrap();
+    let biome: Biome = serde_json::from_slice(&cells).unwrap();
+    assert!(!biome.cover.cliffs.is_empty());
+    let scans = biome.cover.cliffs.clone();
+    let config = biome.streaming().unwrap();
+    for line in windows.lines() {
+        let mut values = line.split(',');
+        let x = values.next().unwrap().parse().unwrap();
+        let z = values.next().unwrap().parse().unwrap();
+        let detail = match values.next().unwrap() {
+            "near" => Detail::Trees,
+            "group" => Detail::Groups,
+            "crown" => Detail::Crowns(0),
+            _ => panic!("expected near, group or crown"),
+        };
+        let cell = config.source.load(Node { x, z, level: 0 }, detail);
+        for plant in cell.plants {
+            if let Some(scan) = scans.iter().position(|scan| scan.template == plant.template) {
+                let at = plant.transform.translation;
+                let basis = plant.transform.matrix3.to_cols_array();
+                let columns = basis.map(|v| v.to_string()).join(",");
+                println!("rock,{x},{z},{scan},{},{},{},{columns}", at.x, at.y, at.z);
+            }
+        }
+    }
+}
+
+#[test]
 fn rock_scan_has_one_transform_for_drawing_roots_queries_and_collision() {
     use super::super::Placement;
     let cover: Cover = serde_json::from_str(r#"{"cliffs":[{
@@ -227,8 +260,25 @@ fn rock_scan_has_one_transform_for_drawing_roots_queries_and_collision() {
     let mut tile = Tile::new(key, Detail::Trees, 0, &world);
     let original = tile.shape;
     let mut plants = Vec::new();
-    tile.add_cliffs(&cover.cliffs, &world, 0, &mut plants, Vec::new);
+    tile.add_cliffs(&cover.cliffs, &world, 0, &mut plants, |_, _| Vec::new());
     assert_ne!(tile.shape, original);
+    // The centre stays on the active triangle at each level. The same
+    // slabs remain in place while the tree detail changes around them.
+    let slabs = |items: &[Placement]| {
+        items.iter()
+            .filter(|item| item.transform.matrix3.x_axis.length() > 39.9)
+            .map(|item| (item.transform.translation.xz(), item.transform.matrix3))
+            .collect::<Vec<_>>()
+    };
+    let walls = slabs(&plants);
+    assert!(!walls.is_empty());
+    for detail in [Detail::Groups, Detail::Crowns(0)] {
+        let mut next = Tile::new(key, detail, 0, &world);
+        let mut items = Vec::new();
+        next.add_cliffs(&cover.cliffs, &world, 0, &mut items, |_, _| Vec::new());
+        assert_eq!(slabs(&items), walls);
+        assert!(next.faces.is_none());
+    }
     let top = plants.iter().find_map(|face| {
         let point = face.transform.transform_point3(Vec3::new(0.0, 0.0, 0.08));
         let base = tile.part.surface_at(point.xz())?.0;
@@ -237,12 +287,12 @@ fn rock_scan_has_one_transform_for_drawing_roots_queries_and_collision() {
     }).expect("an exposed triangle");
     let mut replay = Tile::new(key, Detail::Trees, 0, &world);
     let mut cover_and_scans = vec![Placement { template: 2, transform: glam::Affine3::from_translation(top), tint: u32::MAX }];
-    replay.add_cliffs(&cover.cliffs, &world, 1, &mut cover_and_scans, Vec::new);
+    replay.add_cliffs(&cover.cliffs, &world, 1, &mut cover_and_scans, |_, _| Vec::new());
     assert_eq!(plants, cover_and_scans);
     assert_eq!(replay.shape, tile.shape);
     let mut occupied = Tile::new(key, Detail::Trees, 0, &world);
     let mut excluded = Vec::new();
-    occupied.add_cliffs(&cover.cliffs, &world, 0, &mut excluded, || {
+    occupied.add_cliffs(&cover.cliffs, &world, 0, &mut excluded, |_, _| {
         plants.iter().map(|place| place.transform.translation.xz()).collect()
     });
     assert!(excluded.is_empty());
