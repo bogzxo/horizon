@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use super::tests::{Stage, TICK, rig};
+use super::tests::{Stage, TICK, joint, rig};
 use super::trial::{MotionTrial3D, TrialPart3D};
 use super::*;
 use crate::scene::{Spatial, Transform3D};
@@ -41,7 +41,8 @@ fn a_trial_goes_through_every_part_where_the_figure_stands() {
     let (own, animator) = (place(&stage), stage.world.get::<Animator3D>(stage.figure).unwrap().clone());
     let mut trial = MotionTrial3D::default();
     let (mut parts, mut highest, mut lowest) = (vec![], 0.0f32, f32::MAX);
-    let hips = |stage: &Stage| pose(stage)[0].translation.y;
+    // The first joint is the one above the hips, which nothing moves.
+    let hips = |stage: &Stage| pose(stage)[joint(&stage.rig, "Hips")].translation.y;
     let stands = hips(&stage);
     for _ in 0..(20.0 / TICK) as usize {
         assert!(trial.go_on(&mut stage.world, stage.figure, TICK, true));
