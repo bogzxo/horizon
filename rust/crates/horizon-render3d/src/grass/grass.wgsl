@@ -525,6 +525,15 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let alive = clamp((share - turn_of) / (0.15 * share + 1.0e-6), 0.0, 1.0);
     if alive <= 0.0 || a.z >= ground_here.density || ground_here.tall < 0.02 { return gone(); }
 
+    // Let patches a few hand spans across share a gap between roots.
+    // Per-root jitter breaks up the margin without moving it with the eye.
+    let woodland = streamed && TRIAL_FOREST_FLOOR != 0u && ground_here.stand > 0.12;
+    var shade = 0.0;
+    if woodland {
+        shade = smoothstep(0.12, 0.52, ground_here.stand);
+        let patch = noise(root * 1.65, 721u);
+        if patch + 0.18 * (b.y - 0.5) < 0.46 * shade { return gone(); }
+    }
     var it = gone();
     it.foot = foot;
     it.normal = ground_here.normal;
@@ -541,7 +550,8 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         colors.bare = wood_blade(colors.bare, ground_here.stand);
     }
     it.shade = shade_in(it.cover, steep, max(softened(distance), far), blade_sky(ground_here.stand));
-    if is_leaf {
+    // Woodland already has broad leaves in the understory meshes.
+    if is_leaf && !woodland {
         let leaf = leaf_of(root, a, b, it.tall);
         it.kind = leaf.kind;
         it.long = leaf.long * alive;
@@ -574,7 +584,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         it.high = it.tall * alive * (0.86 + 0.20 * b.x + 0.17 * clump.x);
         if is_short { it.high *= select(0.81, 0.44 + 0.33 * b.z, TRIAL_FOREST_FLOOR != 0u); }
     }
-    if streamed && !is_short && b.z > 0.978 - 0.062 * clump.y && ground_here.tall > 0.48 {
+    if streamed && !is_short && b.z > 1.0 - 0.30 * (0.022 + 0.062 * clump.y) && ground_here.tall > 0.48 {
         it.kind = SEED_HEAD;
         it.high *= 1.28 + 0.47 * clump.z;
     }
@@ -612,6 +622,14 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         let tips = select(vec3<f32>(0.81, 0.87, 0.87), vec3<f32>(0.54, 0.78, 0.63), is_short);
         it.low *= mix(vec3<f32>(0.68, 0.76, 0.71), vec3<f32>(1.0), far);
         it.light *= mix(tips, vec3<f32>(1.0), far);
+    }
+    if woodland {
+        let near = shade * (1.0 - far);
+        let warmth = 0.68 * clump.x + 0.32 * b.x;
+        let tip = mix(vec3<f32>(1.12, 1.27, 0.78), vec3<f32>(1.78, 1.58, 0.65), warmth);
+        it.low *= mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.69, 0.43), near);
+        it.light *= mix(vec3<f32>(1.0), tip, near);
+        it.wide *= 1.0 - 0.27 * near;
     }
     if it.kind == SEED_HEAD {
         it.light = mix(vec3<f32>(0.36, 0.242, 0.071) * look, it.light, max(far, smoothstep(6.0, 28.0, distance)));
@@ -720,7 +738,7 @@ fn shoot_of(root: Grown, blade: u32) -> Grown {
     it.high *= size;
     it.long *= 0.89 + 0.51 * (1.0 - h);
     it.wide *= 0.88 + 0.21 * h;
-    it.light *= 0.86 + 0.28 * h;
+    it.light *= vec3<f32>(0.77 + 0.47 * h, 0.86 + 0.28 * h, 1.08 - 0.25 * h);
     it.blown *= size;
     it.blown_before *= size;
     return it;
@@ -903,7 +921,7 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     var wide = it.wide * (1.0 - 0.6 * t * t);
     if it.kind == SEED_HEAD {
         // A thin stalk with a spindle of pale seeds at its last bend.
-        wide = it.wide * mix(0.32, 1.28, smoothstep(0.58, 0.8, t));
+        wide = it.wide * mix(0.16, 0.64, smoothstep(0.58, 0.8, t));
     }
     wide *= 1.0 - near * (0.56 + 0.15 * t);
     // Seen from the edge a blade turns its face a little, so that it never becomes a line.

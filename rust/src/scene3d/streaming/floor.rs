@@ -167,7 +167,14 @@ impl Terrain {
                         (cover.small_fern.or(cover.fern), 1.18 + 1.12 * r(3) + 0.85 * shade)
                     };
                     let Some(template) = model else { continue };
-                    let rgb = if bush { self.forest.shrub(p, here, r(7)) } else { u32::MAX };
+                    let rgb = if bush {
+                        self.forest.shrub(p, here, r(7))
+                    } else if Some(template) == cover.scrub {
+                        // Keep the pale, open scrub close to the surrounding leaf colour.
+                        u32::from_le_bytes([95, 154, 119, 255])
+                    } else {
+                        u32::MAX
+                    };
                     let tint = super::super::visibility::undergrowth(rgb, here.trees);
                     out.push(placed(
                         template,
