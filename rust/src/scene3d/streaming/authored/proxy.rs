@@ -10,6 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) type HeightsByPath = HashMap<String, crate::terrain::Heights>;
 
+/// Snapshot only grids used by the scene before sending a cook to a worker.
+pub fn height_grids(
+    scene: &SceneSpec,
+    files: &TerrainHeights3D,
+) -> HashMap<String, crate::terrain::Heights> {
+    heights(scene, Some(files))
+}
+
 pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> HeightsByPath {
     let mut result = HashMap::new();
     let Some(files) = files else { return result };
@@ -84,11 +92,22 @@ pub fn cook_cells_with_models(
     go_on: &dyn Fn() -> bool,
     assets: &HashMap<String, crate::scene3d::ReadyMesh3D>,
 ) -> Proxies {
+    cook_cells_with_grids(scene, plan, keys, &heights(scene, files), go_on, assets)
+}
+
+/// Cook a chosen set of branches without borrowing the editor world.
+pub fn cook_cells_with_grids(
+    scene: &SceneSpec,
+    plan: &Plan,
+    keys: &[Key],
+    heights: &HashMap<String, crate::terrain::Heights>,
+    go_on: &dyn Fn() -> bool,
+    assets: &HashMap<String, crate::scene3d::ReadyMesh3D>,
+) -> Proxies {
     let mut models = models::Models::default();
     for (path, asset) in assets {
         models.add(path.clone(), asset.clone());
     }
-    let heights = heights(scene, files);
     Proxies(
         keys.iter()
             .take_while(|_| go_on())
@@ -96,14 +115,14 @@ pub fn cook_cells_with_models(
                 let mesh = if key.level == 0 {
                     plan.entries
                         .get(&key)
-                        .and_then(|entries| merge_at(scene, entries, &heights, &models, 0))
+                        .and_then(|entries| merge_at(scene, entries, heights, &models, 0))
                 } else if key.level <= 3
                     && branches::leaves(key).all(|k| plan.entries.contains_key(&k))
                 {
                     merge_at(
                         scene,
                         &branches::joined(&plan.entries, key),
-                        &heights,
+                        heights,
                         &models,
                         key.level,
                     )

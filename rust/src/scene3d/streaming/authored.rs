@@ -22,8 +22,8 @@ mod runtime;
 mod tests;
 pub(crate) use proxy::Display;
 pub use proxy::{
-    Proxies, cook_cells, cook_cells_with_models, cook_proxies, cook_with_heights, cook_with_models,
-    show_proxies,
+    Proxies, cook_cells, cook_cells_with_grids, cook_cells_with_models, cook_proxies,
+    cook_with_heights, cook_with_models, height_grids, show_proxies,
 };
 pub use runtime::{
     CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, preparing, ready, stats, update,
