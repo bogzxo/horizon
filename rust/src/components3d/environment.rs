@@ -431,7 +431,8 @@ mod daylight_tests {
             assert_eq!(clouds.cover, cover);
             assert!(clouds.gone[1] > clouds.gone[0] && clouds.gone[0] > 0.0);
         }
-        let (.., weather) = outside("weather: { rain: 0.5 },", "");
+        let (.., weather) = outside("weather: { rain: 0.5, fog: 0.3 },", "");
+        assert_eq!(weather.fog, 0.3);
         assert_eq!((weather.rain, weather.clouds, weather.wind), (0.5, day.clouds, day.wind));
         let (.., weather) = outside("wind: { strength: 0 },", "");
         assert_eq!(weather.wind, 0.0);
