@@ -160,20 +160,14 @@ impl Bounds {
     }
 
     fn key(&self) -> Key {
-        let level = if (self.max - self.min).max_element() > CELL {
-            2
-        } else {
-            0
-        };
-        let scale = 1 << level;
-        let p = ((self.min + self.max) / (2.0 * CELL * scale as f32))
-            .floor()
-            .as_ivec2()
-            * scale;
+        // A large object has a single leaf owner too. Its full bounds
+        // participate in distance and collision queries. Higher levels
+        // identify only groups of complete siblings.
+        let p = ((self.min + self.max) / (2.0 * CELL)).floor().as_ivec2();
         Key {
             x: p.x,
             z: p.y,
-            level,
+            level: 0,
         }
     }
 }
