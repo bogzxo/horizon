@@ -115,6 +115,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         codecs.host_resource::<landscape::Live>();
         codecs.host_resource::<authored::Runtime>();
         codecs.host_resource::<authored::Sections>();
+        codecs.host_resource::<authored::VisibleSections>();
         codecs.host_resource::<authored::Folders>();
         codecs.host_resource::<authored::Display>();
     }

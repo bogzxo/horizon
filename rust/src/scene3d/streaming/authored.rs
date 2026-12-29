@@ -34,7 +34,7 @@ pub use runtime::{
     stats, update,
 };
 pub(crate) use runtime::visible_sections;
-pub(crate) use runtime::{Folders, Runtime, Sections, provide, remaining, section, waiting_for_ground};
+pub(crate) use runtime::{Folders, Runtime, Sections, VisibleSections, provide, remaining, section, waiting_for_ground};
 
 #[derive(Clone, Debug)]
 pub enum Why {

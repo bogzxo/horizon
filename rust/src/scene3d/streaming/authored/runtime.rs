@@ -149,7 +149,7 @@ pub(crate) fn section(world: &World, owner: EntityId) -> Option<Area> {
 }
 
 #[derive(Default)]
-struct VisibleSections(HashMap<EntityId, Vec<Area>>);
+pub(crate) struct VisibleSections(HashMap<EntityId, Vec<Area>>);
 
 /// Limit the pieces drawn for one editable terrain without splitting its
 /// heights or collision data. An empty selection hides it. None restores it.
