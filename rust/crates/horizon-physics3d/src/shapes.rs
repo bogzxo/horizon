@@ -625,6 +625,32 @@ mod tests {
     }
 
     /// The bytes that are kept belong to one release of the physics engine.
+    /// What a kept shape saves, by the number of triangles. Reading the file from a disk comes on top.
+    #[test]
+    #[ignore = "measures"]
+    fn times_of_kept_shapes() {
+        for rings in [24, 48, 96, 200, 400] {
+            let ball = horizon_mesh3d::primitives::sphere(1.0, rings);
+            let triangles = ball.indices.len();
+            let data: Arc<ShapeData> =
+                Arc::new(ShapeData::Mesh { positions: ball.positions.iter().map(|p| p.to_array()).collect(), indices: ball.indices.into() });
+            for hull in [false, true] {
+                let (key, store) = (ShapeKey([3; 32]), Arc::new(Memory::default()));
+                let took = |work: &dyn Fn()| {
+                    let began = std::time::Instant::now();
+                    work();
+                    began.elapsed().as_secs_f64() * 1000.0
+                };
+                let wanted = [(Vec3::ONE, hull)];
+                let made = took(&|| SharedData::new(data.clone()).work_out(&wanted));
+                SharedData::kept(key, data.clone(), store.clone()).keep(&wanted);
+                let read = took(&|| SharedData::kept(key, data.clone(), store.clone()).work_out(&wanted));
+                let bytes: usize = store.0.lock().unwrap().values().map(Vec::len).sum();
+                println!("{triangles} triangles, hull {hull}: made in {made:.2} ms, read in {read:.2} ms, {bytes} bytes");
+            }
+        }
+    }
+
     #[test]
     fn kept_shapes_name_the_release_that_made_them() {
         let workspace = include_str!("../../../Cargo.toml");
