@@ -280,7 +280,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 145] = [
+    const LOOPS: [&str; 144] = [
         // At most sixteen BVH levels and one entry per physical shadow slot.
         "for (var level = 0u; level < 16u; level++) {",
         "for (var i = 0u; i < batch; i++) {",
@@ -293,7 +293,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 5u; i++) {",
         "for (var i = 0u; i < 8u; i++) {",
         "for (var i = 1u; i < 8u; i++) {",
-        "for (var i = 1u; i < 16u; i++) {",
+        "for (var i = 1u; i < 10u; i++) {",
         "for (var side = 0u; side < 2u; side++) {",
         "for (var i = 0u; i < 12u; i++) {",
         "for (var kind = 0u; kind < 4u; kind++) {",
@@ -392,7 +392,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The loop cuts the count to the length of the array itself.
         "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",
-        "for (var i = 0u; i < min(waters.count, MOST_WATERS); i++) {",
         "for (var i = 0u; i < min(now.count, 32u); i++) {",
         "for (; count < min(textureNumLayers(glass_depth), 4u); count++) {",
         "for (var i = 0u; i < min(probe_volumes.jumps, 8u); i++) {",

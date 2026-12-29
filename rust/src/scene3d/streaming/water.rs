@@ -3,7 +3,7 @@ use super::{CELL, Node, drainage, ground::Land, plants::noise};
 #[cfg(test)]
 #[path = "water_tests.rs"]
 mod tests;
-use crate::{nature::Stretch, render3d::water::{RIVER_ACROSS, SHORE_SIDE, Water}};
+use crate::{nature::{Stretch, share_out}, render3d::water::{RIVER_ACROSS, SHORE_SIDE, Water}};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::{collections::HashMap, sync::Arc};
 
@@ -177,10 +177,13 @@ fn river(land: &Land, basin: &drainage::Basin, path: &[Vec2], seed: u32) -> Wate
             own,
             fallen: own * rapid * 0.35,
             turbulence: 0.78,
+            wet: width / (width + MARGIN),
+            ..Default::default()
         });
         min = min.min(p - Vec2::splat(width + MARGIN));
         max = max.max(p + Vec2::splat(width + MARGIN));
     }
+    share_out(&mut cuts);
     let c = (min + max) * 0.5;
     Water {
         position: Vec3::new(c.x, levels[0], c.y),
@@ -326,8 +329,7 @@ impl Network {
         for &(id, i) in entries {
             let water = &self.water[id];
             let here = if let Some(cuts) = &water.river {
-                let a = cuts[i];
-                let b = cuts[i + 1];
+                let (a, b) = (&cuts[i], &cuts[i + 1]);
                 let delta = b.middle.xz() - a.middle.xz();
                 let t = ((p - a.middle.xz()).dot(delta) / delta.length_squared().max(0.0001)).clamp(0.0, 1.0);
                 let middle = a.middle.lerp(b.middle, t);
@@ -340,8 +342,8 @@ impl Network {
                     surface = surface.max(y);
                 }
                 let curvature = |j: usize| {
-                    let prev = cuts[j.saturating_sub(1)];
-                    let next = cuts[(j + 1).min(cuts.len() - 1)];
+                    let prev = &cuts[j.saturating_sub(1)];
+                    let next = &cuts[(j + 1).min(cuts.len() - 1)];
                     prev.along.perp_dot(next.along) / (next.gone - prev.gone).max(4.0)
                 };
                 let turn = curvature(i) * (1.0 - t) + curvature(i + 1) * t;
@@ -387,9 +389,9 @@ impl Network {
 
 // Match the two triangles of each square in vs_river. Projecting onto
 // the centre line instead can put the surface a metre above a dry bend.
-fn strip_height(a: Stretch, b: Stretch, p: Vec2) -> Option<f32> {
+fn strip_height(a: &Stretch, b: &Stretch, p: Vec2) -> Option<f32> {
     let across = RIVER_ACROSS as f32;
-    let edge = |cut: Stretch| {
+    let edge = |cut: &Stretch| {
         let side = cut.along.perp() * cut.half;
         (cut.middle.xz() - side, side * (2.0 / across))
     };

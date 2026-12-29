@@ -102,6 +102,10 @@ opt-level = 2
 [profile.dev.package.horizon-physics3d]
 opt-level = 2
 
+# Waves that bodies make go on by up to 64 tiles of 1024 cells in every tick.
+[profile.dev.package.horizon-nature]
+opt-level = 2
+
 # Three tests that cut blocks out of each other and into pieces ran for more than a minute on a busy PC. Their checks stay on.
 [profile.dev.package.horizon-blockout3d]
 opt-level = 2

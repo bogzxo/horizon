@@ -49,7 +49,9 @@ fn bank_color(bank: Bank) -> vec4<f32> {
 
 // Use the screen trace for detail. Where it runs out, keep the skyline in
 // world space. A wide ray grazes a crest before it loses the land entirely.
-fn reflected_land(p: vec3<f32>, way: vec3<f32>, sky: vec3<f32>, spread: f32) -> vec3<f32> {
+/// The light of the land, and in `a` the share of the sky that is left beside it.
+fn reflected_land(p: vec3<f32>, way: vec3<f32>, spread: f32) -> vec4<f32> {
+    let sky = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     let base = lake_grid();
     if base == 0u { return sky; }
     let origin = lake_offset(base, p);
@@ -94,7 +96,7 @@ fn reflected_land(p: vec3<f32>, way: vec3<f32>, sky: vec3<f32>, spread: f32) -> 
     let path = select(length(p) + far, far, water_in_air());
     let through = exp(-loss * 0.001 * path) * (1.0 - fog_between(p, hit));
     let sky_share = select(0.0, 0.35 * smoothstep(48.0, 320.0, far) * smoothstep(0.0, 0.08, spread), open_water());
-    return mix(sky, land, best * through * (1.0 - sky_share));
+    return mix(sky, vec4<f32>(land, 0.0), best * through * (1.0 - sky_share));
 }
 
 // The short waves travel with the wind above the lake. A bank or trees
@@ -111,6 +113,12 @@ fn lake_ripples(p: vec3<f32>) -> f32 {
     let angle = max((near_top - y) / 32.0, (far_top - y) / 96.0);
     let edge = max(abs(delta.x), abs(delta.y));
     let lee = smoothstep(0.025, 0.22, angle) * (1.0 - smoothstep(2656.0, 2912.0, edge));
-    let strength = clamp(f32(gust.x) * view.wind.about.y, 0.0, 1.6);
-    return mix(0.35, 0.42 + 0.60 * strength, smoothstep(0.0, 3.0, view.wind.about.z)) * (1.0 - 0.76 * lee);
+    let strength = clamp(f32(gust.x) * view.wind.about.y, 0.0, 1.9);
+    // A gust darkens the water in streaks that lie along it and run before it, with calm water left between them.
+    let place = view.camera_pos.xz + p.xz;
+    let steady = vec2<f32>(way_at(0u, 0, false)) / 1023.0;
+    let ahead = dot(place, steady) - 0.8 * view.wind.about.z * waters.clock;
+    let aside = dot(place, vec2<f32>(-steady.y, steady.x));
+    let streak = river_field(vec2<f32>(ahead / 61.0, aside / 17.0)) + 0.55 * river_field(vec2<f32>(ahead / 23.0, aside / 6.3) + 5.1);
+    return mix(0.35, 0.16 + 0.78 * strength * exp(0.8 * streak), smoothstep(0.0, 3.0, view.wind.about.z)) * (1.0 - 0.76 * lee);
 }
