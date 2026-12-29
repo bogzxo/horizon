@@ -474,6 +474,21 @@ impl EntitySpec {
 }
 
 impl SceneSpec {
+    /// The layouts that its entities show, by the paths that stand in it.
+    pub fn layouts(&self) -> Vec<String> {
+        fn of(entity: &EntitySpec, shown: &mut Vec<String>) {
+            let fields = entity.components.iter().flat_map(|component| &component.properties);
+            shown.extend(fields.filter_map(|(_, value)| match value {
+                Value::String(text) if text.ends_with(".layout.hor") => Some(text.to_string()),
+                _ => None,
+            }));
+            entity.children.iter().for_each(|child| of(child, shown));
+        }
+        let mut shown = Vec::new();
+        self.entities.iter().for_each(|entity| of(entity, &mut shown));
+        shown
+    }
+
     /// Whether the scene is a `scene 3d`.
     pub fn is_3d(&self) -> bool {
         self.scene_type == SCENE_3D || self.entities.iter().any(EntitySpec::has_3d)

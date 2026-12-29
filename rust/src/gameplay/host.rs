@@ -122,6 +122,8 @@ mod weather;
 pub(super) use weather::has_weather;
 #[cfg(feature = "nanite")]
 mod navigation;
+#[cfg(feature = "nanite")]
+mod cells;
 use crate::components2d::Hit2DEvent as Hit;
 use crate::layouts::SceneLayouts;
 
@@ -627,6 +629,8 @@ pub(crate) struct State {
     awaited: Vec<animation_events::Awaited>,
     #[cfg(feature = "nanite")]
     navigation: navigation::Navigation,
+    #[cfg(feature = "nanite")]
+    loading: cells::Loading,
     order: Vec<EntityId>,
     /// Those of `order` that have a body for scripts to steer.
     #[cfg(feature = "gameplay")]
@@ -1965,6 +1969,7 @@ impl GameplayHost {
             self.run_orders(world);
             self.run_animation_events(world);
             self.run_navigation(world);
+            self.run_cells(world);
         }
         self.run_cameras(world, dt);
         self.run_cutscene(world, dt);
@@ -2037,6 +2042,8 @@ impl GameplayHost {
             self.trap(done, "locomotion", None)?;
             let done = self.carry_out_navigation(world);
             self.trap(done, "navigation", None)?;
+            let done = self.hold_cells();
+            self.trap(done, "loading", None)?;
             let done = self.carry_out_explosions(world);
             self.trap(done, "explosions", None)?;
         }
@@ -2048,7 +2055,7 @@ impl GameplayHost {
     fn hold_requests(&mut self) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
-            let held = self.hold_weather().and_then(|()| self.hold_blends()).and_then(|()| self.hold_navigation()).and_then(|()| self.hold_orders());
+            let held = self.hold_weather().and_then(|()| self.hold_blends()).and_then(|()| self.hold_navigation()).and_then(|()| self.hold_cells()).and_then(|()| self.hold_orders());
             let held = held.and_then(|()| self.hold_animation_events());
             self.trap(held, "requests", None)?;
         }
@@ -4941,6 +4948,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.space.cut = true;
+            self.state.loading.ask_again();
         }
         self.other_entities = true;
         self.show_layouts(world);

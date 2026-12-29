@@ -186,3 +186,12 @@ Emits particles, for example smoke, sparks, dust or rain.
 | `max_particles` | int | `1024` | Maximum number of particles. |
 | `seed` | int | `1` | Random seed. The same number creates the same particles. |
 | `burst(count: int)` |  | | Emits a number of particles at once, independent of `rate` and `emitting`. |
+
+## `Streaming3D`
+
+How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `distance` | float | `0` | Distance from the camera within which cells are loaded, in meters. Simplified meshes are displayed behind it. `0` uses the distance of the quality preset. |
