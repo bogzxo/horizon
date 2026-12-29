@@ -48,6 +48,19 @@ impl ForestPressure {
         self.step + 1
     }
 
+    // A rapid turn brings the first and second batch together before
+    // readback can react. Reserve a far step for this view only, even
+    // with a pinned base. Never relax a stronger pressure response.
+    pub(super) fn view_code(&self, manual: f32, view: &super::View3D) -> u32 {
+        let code = self.code(manual);
+        let turn = view.camera.rotation.dot(view.previous.rotation).abs();
+        if !view.cut && code <= Self::MIDDLE && turn < (2.5_f32.to_radians()).cos() {
+            code + 1
+        } else {
+            code
+        }
+    }
+
     pub(super) fn near(&self) -> f32 {
         match self.step {
             0..=6 => 1.0,
@@ -175,6 +188,25 @@ impl ForestPressure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_turn_reserves_one_far_step_for_just_that_view() {
+        let mut view = super::super::View3D { cut: false, ..Default::default() };
+        view.previous = view.camera;
+        let forest = ForestPressure::preset(4);
+        view.camera.rotation *= glam::Quat::from_rotation_y(4_f32.to_radians());
+        assert_eq!(forest.view_code(0.0, &view), 5);
+        view.camera.rotation *= glam::Quat::from_rotation_y(3.5_f32.to_radians());
+        assert_eq!(forest.view_code(0.0, &view), 6);
+        assert_eq!(forest.view_code(2.0, &view), 6);
+        assert_eq!(forest.view_code(2.5, &view), 7);
+        assert_eq!(ForestPressure::preset(8).view_code(0.0, &view), 9);
+        view.cut = true;
+        assert_eq!(forest.view_code(0.0, &view), 5);
+        view.cut = false;
+        view.previous = view.camera;
+        assert_eq!(forest.view_code(0.0, &view), 5);
+    }
 
     #[test]
     fn forest_pressure_reserves_space_before_a_moving_list_overflows() {
