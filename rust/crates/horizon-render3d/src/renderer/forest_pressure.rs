@@ -158,6 +158,9 @@ impl ForestPressure {
                 self.step.saturating_sub(2)
             } else { self.step - 1 };
             self.change(next, visible, used);
+            // Once stationary, the first sample from the new cut is enough
+            // to continue. A failed probe still observes the longer delay.
+            if !self.moved && !self.cautious { self.wait = Pressure::LATE; }
         }
     }
 }
