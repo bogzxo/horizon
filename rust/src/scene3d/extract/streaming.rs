@@ -587,7 +587,47 @@ fn instance(template: GpuInstance, place: Placement) -> GpuInstance {
     GpuInstance { world, prev_world: world, max_scale: largest_scale(&m) * template.max_scale, tint: place.tint, user, flags, ..template }
 }
 
+#[derive(Default)]
+pub(super) struct Proxies {
+    revision:u64,
+    slots:HashMap<Node,(Arc<NaniteMesh>,MeshHandle,usize)>,
+    material:Option<RunId>,
+}
+
 impl Extractor3D {
+    fn sync_proxies(&mut self,world:&World) {
+        let display=world.resources.get::<crate::scene3d::streaming::authored::Display>();
+        let revision=display.map_or(0,|d|d.revision);
+        if revision==self.proxies.revision {return}
+        let mut proxies=std::mem::take(&mut self.proxies);
+        proxies.slots.retain(|key,(mesh,handle,at)| {
+            if display.and_then(|d|d.meshes.get(key)).is_some_and(|new|Arc::ptr_eq(new,mesh)) {
+                return true
+            }
+            self.meshes.release_streamed(*handle);
+            self.write(*at,GpuInstance::zeroed());
+            self.free.push(*at as u32);
+            false
+        });
+        proxies.revision=revision;
+        if let Some(display)=display {
+            for (&key,mesh) in &display.meshes {
+                if proxies.slots.contains_key(&key) {continue}
+                let Some(handle)=self.meshes.streamed(mesh.clone()) else {
+                    proxies.revision=0;
+                    break
+                };
+                let run=*proxies.material.get_or_insert_with(||self.materials.acquire(std::iter::once(GpuMaterial::default())));
+                let template=GpuInstance{mesh:handle.0,material_base:self.materials.base(run),flags:INSTANCE_VISIBLE,max_scale:1.,..GpuInstance::zeroed()};
+                let at=self.vacant();
+                self.write(at,instance(template,Placement{template:0,transform:Affine3::IDENTITY,tint:u32::MAX}));
+                proxies.slots.insert(key,(mesh.clone(),handle,at));
+            }
+        }
+        if proxies.slots.is_empty() && let Some(run)=proxies.material.take() {self.materials.release(run);}
+        self.proxies=proxies;
+    }
+
     pub(super) fn stream_cells(
         &mut self,
         world: &World,
@@ -595,6 +635,7 @@ impl Extractor3D {
         views: &[ViewRequest3D],
         look: Option<&Environment3D>,
     ) -> Option<(EntityId, Camera)> {
+        self.sync_proxies(world);
         let Some(config) = world.resources.get::<Streaming3D>() else {
             if let Some(mut resident) = self.cells.take() {
                 let keys: Vec<_> = resident.cells.keys().copied().collect();

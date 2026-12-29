@@ -464,6 +464,20 @@ impl Scene2DApp for Player {
         let registry = host.as_ref().map_or(&self.registry, |host| host.registry());
         #[cfg(not(feature = "scripting"))]
         let registry = &self.registry;
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        let report = {
+            use horizon::scene3d::streaming::authored;
+            #[cfg(feature = "scripting")]
+            let uses = if self.scene.is_3d() && !ctx.world.resources.contains::<horizon::scene3d::streaming::Streaming3D>() {
+                horizon::gameplay::script_uses(host.as_ref().map_or(&[], |h| h.sources()), &self.scene, Some(&self.assets))
+            } else {
+                authored::ScriptUses::default()
+            };
+            #[cfg(not(feature = "scripting"))]
+            let uses = authored::ScriptUses::default();
+            authored::apply(ctx.world, &self.scene, registry, Some(&self.assets), &uses)
+        };
+        #[cfg(not(all(feature = "nanite", not(target_arch = "wasm32"))))]
         let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
         if ctx.world.resources.contains::<horizon::scene3d::streaming::Streaming3D>() {
@@ -572,6 +586,16 @@ impl Scene2DApp for Player {
     }
 
     fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        {
+            #[cfg(feature = "scripting")]
+            let host = self.gameplay.as_ref().map(|host| host.borrow());
+            #[cfg(feature = "scripting")]
+            let registry = host.as_ref().map_or(&self.registry, |host| host.registry());
+            #[cfg(not(feature = "scripting"))]
+            let registry = &self.registry;
+            horizon::scene3d::streaming::authored::update(ctx.world, registry, Some(&self.assets));
+        }
         #[cfg(feature = "scripting")]
         if self.way.ending.is_some() {
             return self.go_on_ending(ctx);

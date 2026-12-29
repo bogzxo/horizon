@@ -173,6 +173,12 @@ impl TerrainHeights3D {
 
     /// Looks through what has changed in the world for terrains that are new, and gives the folders of all.
     pub(crate) fn wanted(&mut self, world: &World) -> Vec<AssetPath> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(paths) = world.resources.get::<crate::scene3d::streaming::authored::Folders>() {
+            for path in &paths.0 {
+                self.all.entry(path.clone()).or_default();
+            }
+        }
         let mut look = |entity: &crate::scene::Entity| {
             for terrain in entity.components::<Terrain3D>().filter(|terrain| !terrain.heights.is_empty()) {
                 if !self.all.contains_key(&terrain.heights) {
@@ -367,7 +373,12 @@ struct Body {
 fn terrain_of(world: &World, id: EntityId) -> Option<TerrainLook> {
     let kind = TypeId::of::<Terrain3D>();
     let info = world.entity(id)?.component_infos().find(|info| info.enabled && info.type_id == kind)?;
-    world.component::<Terrain3D>(info.id)?.look()
+    let look = world.component::<Terrain3D>(info.id)?.look()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(area) = crate::scene3d::streaming::authored::section(world, id) {
+        return Some(TerrainLook { area, ..look });
+    }
+    Some(look)
 }
 
 /// Gives every terrain with heights a collider for each of its pieces, and changes those whose heights have. It costs what has

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 
+pub mod authored;
 mod canopy;
 mod drainage;
 pub mod ground;
@@ -70,6 +71,7 @@ pub struct Placement {
 
 #[derive(Debug, Default)]
 pub struct Cell {
+    pub authored: Option<crate::assets2d::SceneSpec>,
     pub proxy: Option<(Placement, Arc<crate::render3d::nanite::NaniteMesh>)>,
     pub tile: Option<Arc<ground::Tile>>,
     /// Canopy reflectance and height on the habitat grid, only until preparation.
@@ -85,6 +87,11 @@ pub struct Cell {
 
 pub trait CellSource: Send + Sync {
     fn roots(&self) -> Vec<Node>;
+    /// Authored objects already have a fixed owner on the quadtree. Their
+    /// bounds, including parts beyond the owner, decide when to expand.
+    fn fixed_detail(&self, _key: Node, _eye: Vec2, _ahead: Vec2, _active: Option<Detail>) -> Option<Detail> {
+        None
+    }
     fn count(&self) -> u64;
     /// Whether to prepare water pipelines before the first cells arrive. This must not load a cell.
     fn has_water(&self) -> bool {
@@ -213,10 +220,14 @@ fn changes(node: Node, active: &Cut, next: &Cut, plans: &mut Vec<Plan>) {
     }
 }
 
-fn plan(roots: &[Node], view: View, active: &Cut) -> Vec<Plan> {
+fn plan(source: &dyn CellSource, roots: &[Node], view: View, active: &Cut) -> Vec<Plan> {
     let mut next = Cut::new();
     for &root in roots {
-        select(root, view, active, &mut next);
+        if let Some(detail) = source.fixed_detail(root, view.eye, view.ahead, active.get(&root).copied()) {
+            next.insert(root, detail);
+        } else {
+            select(root, view, active, &mut next);
+        }
     }
     let mut plans = vec![];
     if active.is_empty() {
@@ -258,7 +269,7 @@ impl<T: Send + 'static> Loader<T> {
                 while requests.recv().is_ok() {
                     let Some(view) = latest.lock().unwrap().take() else { continue };
                     let first = active.is_empty();
-                    let changes = plan(&roots, view, &active);
+                    let changes = plan(&*source, &roots, view, &active);
                     // Indexed parallel collection preserves request order. No locks or channel sends
                     // occur inside worker jobs, even while a new camera request is pending.
                     for group in changes.chunks(workers * 2) {
