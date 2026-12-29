@@ -19,14 +19,15 @@ use crate::shaders::{COMMON, SHADOW, TYPES};
 use crate::view::{self, ViewInputs, instance_rows};
 use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 
-pub const BACKENDS: &[&str] = if cfg!(target_os = "macos") { &["Metal"] } else { &["Vulkan", "DX12 with FXC", "DX12 with DXC"] };
+pub const BACKENDS: &[&str] = if cfg!(target_os = "macos") { &["Metal"] } else { &["Vulkan", "DX12 with DXC"] };
 const ONLY: &str = "HORIZON_GPU_TEST_ONLY";
 
-/// Runs a test on every backend, each in a process of its own. `HORIZON_GPU_TEST_ONLY` picks one by its name, and
-/// `HORIZON_RASTER_TEST_BACKEND`, which other tests know too, those of `Vulkan`, `DX12` or `Metal`.
+/// Runs a test on every backend, each in a process of its own. DX12 takes the compiler that comes with every program for Windows, which
+/// `HORIZON_DXC` names. FXC isn't supported, and in one of these tests it needs more than six minutes and 10 GB of memory.
+/// `HORIZON_GPU_TEST_ONLY` picks a backend by its name, and `HORIZON_RASTER_TEST_BACKEND`, which other tests know too, those of `Vulkan`,
+/// `DX12` or `Metal`.
 pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
     assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
-    let has_dxc = std::env::var_os("HORIZON_DXC").is_some();
     if std::env::var(ONLY).is_ok_and(|only| only.starts_with("DX12")) {
         crate::trial::begins_on(wgpu::Backend::Dx12);
     }
@@ -37,7 +38,7 @@ pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
     }
     let family = std::env::var("HORIZON_RASTER_TEST_BACKEND").unwrap_or_default();
     let mut backends: Vec<_> = BACKENDS.iter().filter(|b| cfg!(windows) || !b.starts_with("DX12")).collect();
-    backends.retain(|b| (has_dxc || !b.ends_with("DXC")) && b.starts_with(&family));
+    backends.retain(|b| b.starts_with(&family));
     assert!(!backends.is_empty(), "there is no {family:?}");
     let mut failed = vec![];
     for backend in backends {
