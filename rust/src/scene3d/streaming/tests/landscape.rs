@@ -174,4 +174,62 @@ fn a_trunk_is_queryable_before_contacts_and_while_the_character_moves_away() {
     world.fixed_update(1.0 / 60.0);
     assert_eq!(count(&world), 1);
     assert_eq!(hit(&world).entity, owner);
+    let falling = world.spawn("Crate");
+    world.add(falling, crate::physics3d::RigidBody3D::default());
+    world.set_spatial(falling, crate::scene::Spatial::D3(crate::scene::Transform3D { position: from, ..Default::default() }));
+    world.fixed_update(1.0 / 60.0);
+    assert!(count(&world) > 1, "an awake body needs the same nearby trunks as a character");
+}
+
+/// Include publication of the worker's result, contact selection and a full
+/// physics step. Leave generation, camera placement and sampling outside.
+#[test]
+#[ignore = "measure on an idle machine with the fast profile"]
+fn time_trunk_contacts_across_eight_cells() {
+    use crate::scene::{Spatial, Transform3D};
+    use std::time::Instant;
+
+    let (_, _, stream) = scene();
+    let active = stream.active.clone();
+    let tiles = (-4..4)
+        .map(|x| stream.source.load(Node { x, ..KEY }, Detail::Trees).tile.unwrap())
+        .collect::<Vec<_>>();
+    let mut world = crate::scene::World::new();
+    let owner = world.spawn("Ground");
+    world.add(owner, Terrain3D { vertex_colors: true, ..Default::default() });
+    let walker = world.spawn("Walker");
+    world.add(walker, CharacterBody3D::default());
+    world.resources.insert(stream);
+    world.fixed_update(1.0 / 60.0);
+
+    let mut total = 0.0;
+    let mut peak = 0.0f64;
+    let mut arrivals = Vec::new();
+    let mut contacts = 0;
+    let mut next = 0;
+    for step in 0..2048 {
+        let p = Vec2::new(-512.0 + step as f32 * 0.5, 64.0);
+        let ground = tiles[step / 256].part.surface_at(p).unwrap().0;
+        let position = Vec3::new(p.x, ground + 1.5, p.y);
+        world.set_spatial(walker, Spatial::D3(Transform3D { position, ..Default::default() }));
+        let arrival = tiles.get(next).filter(|t| t.key.distance(p) <= 32.0);
+        let start = Instant::now();
+        if let Some(tile) = arrival {
+            active.replace(&[], std::iter::once((owner, tile.clone())));
+            next += 1;
+        }
+        world.fixed_update(1.0 / 60.0);
+        let micros = start.elapsed().as_secs_f64() * 1e6;
+        if arrival.is_some() {
+            arrivals.push(micros);
+        }
+        total += micros;
+        peak = peak.max(micros);
+        let count = world.entity(owner).unwrap().components::<TerrainCollider3D>().count();
+        contacts = contacts.max(count - next);
+        assert!(active.surface(p).is_some());
+    }
+    assert_eq!(arrivals.len(), 8);
+    assert!(contacts > 0 && contacts <= 512);
+    println!("2048 steps, mean {:.2} us, peak {peak:.2} us, up to {contacts} batches, arrivals us {arrivals:.2?}", total / 2048.);
 }
