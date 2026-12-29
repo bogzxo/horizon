@@ -235,8 +235,51 @@ struct BrickSample {
     open: f32,
 }
 
+// When the whole brick uses one ordinary leaf map, its four UVs have
+// exactly the same footprint. Resolve the array, residency and mip fade
+// once. Keep all four samples, even if the leaf faces away from the eye.
+const TRIAL_LEAF_ATLAS = 0u;
+struct LeafAtlas {
+    ready: bool,
+    samples: mat4x3<f32>,
+}
+fn leaf_texels(atlas: texture_2d_array<f32>, layer: u32, uv: mat4x2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> mat4x3<f32> {
+    return mat4x3<f32>(
+        textureSampleGrad(atlas, map_sampler, uv[0], layer, dx, dy).rgb,
+        textureSampleGrad(atlas, map_sampler, uv[1], layer, dx, dy).rgb,
+        textureSampleGrad(atlas, map_sampler, uv[2], layer, dx, dy).rgb,
+        textureSampleGrad(atlas, map_sampler, uv[3], layer, dx, dy).rgb);
+}
+fn leaf_atlas(h: Hit, s: Surface, material: GpuMaterial) -> LeafAtlas {
+    var result: LeafAtlas;
+    let first = h.vertices.x;
+    let slots = brick_look(h.cluster, h.data, first) >> 16u;
+    if h.material_slot < 16u && slots != h.material_slot * 0x1111u { return result; }
+    let handle = material.base_color_map;
+    if ((handle >> 13u) & 3u) != COLOR_MAP || !has_map(handle) { return result; }
+    let scale = material.uv_scale;
+    let step_x = s.uv_dx * scale;
+    let step_y = s.uv_dy * scale;
+    let wider = eased(handle, step_x, step_y);
+    let dx = step_x * wider;
+    let dy = step_y * wider;
+    let uv = mat4x2<f32>(uv_of(h.cluster, h.data, first) * scale, uv_of(h.cluster, h.data, first + 1u) * scale,
+        uv_of(h.cluster, h.data, first + 2u) * scale, uv_of(h.cluster, h.data, first + 3u) * scale);
+    let layer = handle & 2047u;
+    result.ready = true;
+    let size = (handle >> 11u) & 3u;
+    switch size {
+        case 0u: { result.samples = leaf_texels(color_maps_512, layer, uv, dx, dy); }
+        case 1u: { result.samples = leaf_texels(color_maps_1024, layer, uv, dx, dy); }
+        case 2u: { result.samples = leaf_texels(color_maps_2048, layer, uv, dx, dy); }
+        default: { result.samples = leaf_texels(color_maps_4096, layer, uv, dx, dy); }
+    }
+    return result;
+}
+
 const TRIAL_FAR_CROWN = 0u;
-fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant: bool, filtered_leaf: vec4<f32>) -> BrickSample {
+fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant: bool, filtered_leaf: vec4<f32>,
+                atlas: LeafAtlas, base: vec3<f32>) -> BrickSample {
     let first = h.vertices.x;
     let m = instances[h.instance].world;
     let way = sight(h.world * h.lambda.value);
@@ -265,7 +308,9 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant
         var exposure = s.color.a;
         var color = primary;
         if v != h.look {
-            if TRIAL_FAR_CROWN != 0u && filtered_leaf.w > 0.0 {
+            if TRIAL_LEAF_ATLAS != 0u && atlas.ready {
+                color = base * dye * atlas.samples[i];
+            } else if TRIAL_FAR_CROWN != 0u && filtered_leaf.w > 0.0 {
                 color = filtered_leaf.rgb * dye;
             } else {
                 let slot = slot_in(slots, v, h.material_slot);
@@ -407,6 +452,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     }
 
     var g: GBuffer;
+    var atlas: LeafAtlas;
     g.normal = s.normal;
     g.occlusion = 1.0;
     var bumps = 0.0;
@@ -432,7 +478,15 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         g.emissive = material.emissive;
     } else {
         let m = mapping_of(material, s);
-        let albedo = sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
+        if TRIAL_LEAF_ATLAS != 0u && brick && kind == FOLIAGE && !m.triplanar && filtered_leaf.w == 0.0 {
+            atlas = leaf_atlas(found.hit, s, material);
+        }
+        var albedo: vec3<f32>;
+        if TRIAL_LEAF_ATLAS != 0u && atlas.ready {
+            albedo = atlas.samples[found.hit.look - found.hit.vertices.x];
+        } else {
+            albedo = sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
+        }
         g.color = material.base_color.rgb * s.color.rgb * albedo;
         if TRIAL_FAR_CROWN != 0u { filtered_leaf = vec4<f32>(material.base_color.rgb * albedo, filtered_leaf.w); }
         g.emissive = emitted(material, m, s);
@@ -480,7 +534,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         && (instances[s.instance].tint >> 24u) < 128u;
     var branch = 0.0;
     if brick {
-        let surface = brick_sample(found.hit, s, g.color, g.normal, plant && !bark, filtered_leaf);
+        let surface = brick_sample(found.hit, s, g.color, g.normal, plant && !bark, filtered_leaf, atlas, material.base_color.rgb);
         g.color = surface.color;
         g.normal = surface.normal;
         s.color.a = surface.open;
