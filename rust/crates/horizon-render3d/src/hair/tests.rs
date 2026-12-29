@@ -245,7 +245,7 @@ fn coverage(groom: &Groom, eye: Vec3) -> Vec<f32> {
             let ((a, size), (b, _)) = (place(step), place(step + 1));
             let late = (((step as f32 + 0.5) / ((points - 1) * STEPS) as f32 - 0.55) / 0.45).clamp(0.0, 1.0);
             let kept = f32::from(groom.widths[strand * points + step / STEPS]) / 255.0;
-            let width = 0.0004 * picked.thicker * ends * kept * (1.0 - 0.58 * late * late * (3.0 - 2.0 * late));
+            let width = 0.0004 * picked.thicker * ends * kept * (1.0 - 0.25 * late * late * (3.0 - 2.0 * late));
             let at = (a + b) / 2.0;
             *areas.entry(at.y as usize * SIZE[0] as usize + at.x as usize).or_default() += a.distance(b) * width / size;
         }
