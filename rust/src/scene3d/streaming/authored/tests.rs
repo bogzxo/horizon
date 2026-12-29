@@ -412,7 +412,7 @@ fn expanded_area_keeps_parent_but_streams_children_with_world_bounds() {
 
 /// Stones over 3 km, all of them below one group, which has the recipe that they were placed by.
 fn scattered(own: &str) -> Arc<SceneSpec> {
-    let stones: String = [-1400, -300, 300, 1400].map(|x| format!("entity stone{x} {{ position: ({x}, 0, 0), Mesh3D mesh {{ asset: \"stone.glb\" }} }}\n").replace("stone-", "stone_")).concat();
+    let stones: String = [-1400, -300, 300, 1400].map(|x| format!("entity stone{x} {{ position: ({x}, 0, 0), Mesh3D mesh {{ asset: \"stone.glb\" }} }},\n").replace("stone-", "stone_")).concat();
     let text = format!("scene 3d\nentity Eye {{ Camera3D view {{}} }}\nentity Stones {{\nposition: (0, 0, 40),\n{own}Scatter3D scatter {{ models: [\"stone.glb\"] }},\n{stones}}}\n");
     Arc::new(SceneSpec::parse(&text).unwrap())
 }
