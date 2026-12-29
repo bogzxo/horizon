@@ -60,6 +60,61 @@ fn four_kilometres_use_one_owner_per_piece() {
 }
 
 #[test]
+fn a_wide_object_survives_a_complete_parent_over_the_same_ground() {
+    let mut file = scene(4096);
+    let gate = &mut Arc::make_mut(&mut file).entities[2];
+    let Value::Vector(size) = &mut gate.components[0].properties[0].1 else {
+        panic!("expected a block size");
+    };
+    size[0] = 2400.;
+    let cut = plan(&file, &ScriptUses::default());
+    let key = cut.keys(&[2])[0];
+    assert_eq!(key, Key { x: 7, z: 0, level: 0 });
+    let leaf = cut.cells.iter().find(|c| c.key == key).unwrap();
+    assert!(leaf.max.x - leaf.min.x >= 2400.);
+    let parents = cut.proxy_branch(key);
+    assert_eq!(parents.len(), 4);
+    for parent in parents {
+        let group = branches::joined(&cut.entries, parent);
+        assert_eq!(group.iter().filter(|e| e.group.root == 2).count(), 1);
+    }
+}
+
+#[test]
+fn changing_one_gate_replaces_only_its_branch() {
+    let mut file = scene(4096);
+    let cut = plan(&file, &ScriptUses::default());
+    let branch = cut.proxy_branch(cut.keys(&[2])[0]);
+    assert_eq!(branch.len(), 4);
+    let other = Key { x: -8, z: 0, level: 3 };
+    let mut keys = branch.clone();
+    keys.push(other);
+    let mut grids = TerrainHeights3D::default();
+    grids.sculpt(&AssetPath::new("terrain/Island"), &Heights::new(2.), None);
+    let snapshot = height_grids(&file, &grids);
+    let cook = |scene: &SceneSpec, keys: &[Key]| {
+        cook_cells_with_grids(scene, &cut, keys, &snapshot, &|| true, &HashMap::new())
+    };
+    let mut preview = cook(file.as_ref(), &keys);
+    let mut world = World::new();
+    show_proxies(&mut world, &preview, &keys);
+    let old = world.resources.get::<Display>().unwrap().meshes.clone();
+    Arc::make_mut(&mut file).entities[2]
+        .transform3d
+        .as_mut()
+        .unwrap()
+        .position = Some(Vec3::new(900., 8., 0.));
+    preview.take(cook(file.as_ref(), &branch));
+    show_proxies(&mut world, &preview, &keys);
+    let new = &world.resources.get::<Display>().unwrap().meshes;
+    assert!(Arc::ptr_eq(&old[&other], &new[&other]));
+    for key in branch {
+        assert!(!Arc::ptr_eq(&old[&key], &new[&key]));
+        assert!(old[&key].page_data != new[&key].page_data);
+    }
+}
+
+#[test]
 fn a_rotated_field_never_duplicates_a_triangle() {
     let mut file = scene(4096);
     let t = Arc::make_mut(&mut file).entities[1]
@@ -264,11 +319,32 @@ fn travel_through_an_authored_level() {
     }
     assert_eq!(ready(&world, ticket), Some(true));
     tick(&mut world, target.x, target.z);
-    settle(&mut world, 0.);
+    settle(&mut world, -2.);
+    // End the teleport before measuring repeated crossings. The benchmark
+    // drives the simulation much faster than the background worker.
+    let footprint = |world: &World| {
+        let s = stats(world);
+        (s.loaded, s.main_bytes, s.gpu_bytes, world.roots().len())
+    };
+    let mut before = footprint(&world);
+    let mut stable = Instant::now();
+    let start = Instant::now();
+    while stable.elapsed() < Duration::from_millis(500) {
+        tick(&mut world, -2., 12.);
+        let now = footprint(&world);
+        if before != now {
+            stable = Instant::now();
+            before = now;
+        }
+        assert!(start.elapsed() < Duration::from_secs(45));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    eprintln!("before crossing {before:?}");
     for _ in 0..100 {
         tick(&mut world, 2., 12.);
         tick(&mut world, -2., 12.);
     }
+    assert_eq!(footprint(&world), before);
     eprintln!(
         "after crossing {:#?}, {} roots",
         stats(&world),
@@ -295,6 +371,9 @@ fn expanded_area_keeps_parent_but_streams_children_with_world_bounds() {
     let cut = plan(&file, &ScriptUses::default());
     assert_eq!(cut.decision(&[2]).unwrap().loading, Loading::Always);
     assert_eq!(cut.keys(&[2, 0]).len(), 1024);
+    let key = cut.keys(&[2, 0])[0];
+    assert_eq!(cut.sections(&[2, 0], key).count(), 1);
+    assert!(cut.sections(&[2], key).next().is_none());
     assert!(cut.keys(&[2]).is_empty());
     assert_eq!(cut.keys(&[2, 1])[0].x, 0);
     assert_eq!(cut.keys(&[2, 2])[0].x, -7);

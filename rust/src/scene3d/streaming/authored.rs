@@ -14,6 +14,7 @@ pub use super::Node as Key;
 pub use crate::assets2d::Loading;
 pub use crate::hidl::uses::{ScriptUses, Spot};
 
+mod branches;
 mod models;
 mod proxy;
 mod runtime;
@@ -21,12 +22,14 @@ mod runtime;
 mod tests;
 pub(crate) use proxy::Display;
 pub use proxy::{
-    Proxies, cook_cells, cook_cells_with_models, cook_proxies, cook_with_heights, cook_with_models,
-    show_proxies,
+    Proxies, cook_cells, cook_cells_with_grids, cook_cells_with_models, cook_proxies,
+    cook_with_heights, cook_with_models, height_grids, show_proxies,
 };
 pub use runtime::{
-    CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, preparing, ready, stats, update,
+    CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, preparing, ready, show_sections,
+    stats, update,
 };
+pub(crate) use runtime::visible_sections;
 pub(crate) use runtime::{Folders, Runtime, Sections, provide, remaining, section, waiting_for_ground};
 
 #[derive(Clone, Debug)]
@@ -84,6 +87,20 @@ impl Plan {
 
     pub fn decision(&self, path: &[usize]) -> Option<&Decision> {
         self.decisions.get(path)
+    }
+
+    /// Terrain patches owned by a leaf, in the height grid of the named entity.
+    pub fn sections(&self, path: &[usize], key: Key) -> impl Iterator<Item = Area> + '_ {
+        let root = path.first().copied();
+        let child = path.get(1).copied();
+        let valid = path.len() <= 2;
+        self.entries.get(&key).into_iter().flatten().filter_map(move |entry| {
+            if valid && Some(entry.group.root) == root && entry.group.child == child {
+                entry.section
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -159,20 +176,14 @@ impl Bounds {
     }
 
     fn key(&self) -> Key {
-        let level = if (self.max - self.min).max_element() > CELL {
-            2
-        } else {
-            0
-        };
-        let scale = 1 << level;
-        let p = ((self.min + self.max) / (2.0 * CELL * scale as f32))
-            .floor()
-            .as_ivec2()
-            * scale;
+        // A large object has a single leaf owner too. Its full bounds
+        // participate in distance and collision queries. Higher levels
+        // identify only groups of complete siblings.
+        let p = ((self.min + self.max) / (2.0 * CELL)).floor().as_ivec2();
         Key {
             x: p.x,
             z: p.y,
-            level,
+            level: 0,
         }
     }
 }
