@@ -37,6 +37,18 @@ fn streamed_sun_samples_cover_the_disk_and_preserve_the_lit_fraction() {
     }
     assert!(occupied.into_iter().all(|used| used));
 
+    // At every pixel the two far filters cover complementary pairs. Their
+    // four-bit masks retain the same average visibility for a static edge.
+    for mask in 0u32..16 {
+        for parity in 0u32..2 {
+            let taps = |frame: u32| {
+                let pair = (mask >> (2 * ((frame ^ parity) & 1))) & 3;
+                (pair | pair << 2).count_ones()
+            };
+            assert_eq!(taps(0) + taps(1), 2 * mask.count_ones());
+        }
+    }
+
     // The four bits for the sun can be summed by pixel or by bit plane, including the carry at 16.
     for count in 1..=16 {
         for seed in 0..=255u32 {
@@ -1127,6 +1139,38 @@ fn a_shader_for_the_sun_or_for_lamps_alone_draws_the_same() {
             println!("{}: {name}: {off:?} other pixels of {}", rig.name, together[at].len());
             assert_eq!(off, [0; 2], "{name}");
         }
+    });
+}
+
+/// The leaf, lacquer and metal share a draw in the streamed daylight path.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn streamed_daylight_draw_preserves_leaf_transmission_and_coat() {
+    Rig::each(module_path!(), "streamed_daylight_draw_preserves_leaf_transmission_and_coat", |rig| {
+        crate::trial::set("").unwrap();
+        let mut stage = leaf_and_lamps(&rig, vec![]);
+        let settings = &mut stage.world.views[0].settings;
+        settings.vegetation = Some(crate::vegetation::Vegetation::for_foliage(1.0));
+        settings.landscape_light = crate::LandscapeLight::Quality;
+        settings.gi = GiMode::Sky;
+        stage.world.environment.gi_mode = GiMode::Sky as u32;
+        stage.settle(&rig);
+        let reference = stage.shoot(&rig).hdr;
+        assert!(!stage.passes.light.daylight.is_made());
+        for mode in [1.0, 2.0] {
+            crate::trial::DAY_DRAW.set(mode);
+            let actual = stage.shoot(&rig).hdr;
+            assert_eq!(stage.passes.light.daylight.is_made(), mode == 2.0);
+            assert!(same_but_for_one(&reference, &actual), "daylight mode {mode}");
+        }
+        // The presence of a lamp must return even an already specialised view to regular lighting.
+        stage.world.lights = three_lights(400.0);
+        stage.settle(&rig);
+        let lamps = stage.shoot(&rig).hdr;
+        crate::trial::set("").unwrap();
+        let usual = stage.shoot(&rig).hdr;
+        assert!(usual.iter().zip(&reference).any(|(a, b)| (*a - *b).length() > 0.1));
+        assert!(same_but_for_one(&usual, &lamps));
     });
 }
 

@@ -5,6 +5,8 @@
 /// With `split` a shader with `PLAIN` lights all pixels that have no other layer and no lamp without a slot, and one without it the rest.
 struct LightingInputs { gi: u32, capture: u32, split: u32, pad: u32 }
 override PLAIN: bool = false;
+// Outdoor main view with no local lights or active probe map.
+override DAY_VIEW: bool = false;
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -44,7 +46,7 @@ const TRIAL_FOREST_BITS = 1u;
 const TRIAL_LIGHT_FLOOR = 0u;
 const TRIAL_FOREST_SUN = 1u;
 fn forest_sun() -> bool {
-    return TRIAL_FOREST_SUN != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY;
+    return DAY_VIEW || (TRIAL_FOREST_SUN != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY);
 }
 const TRIAL_CLOUD_TILES = 0u;
 
@@ -111,8 +113,11 @@ fn point_at(pixel: vec2<u32>) -> Point {
     let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
     var coat_table = vec2<f32>(1.0, 0.0);
     let layers = !PLAIN && !is_left_out(LEFT_LAYERS);
-    if layers { coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy; }
     let leaf = layers && (packed & 15u) == CLASS_FOLIAGE;
+    // Leaf transmission also uses params.z. It never creates a clear coat.
+    if layers && (!DAY_VIEW || (!leaf && params.z > 0.0)) {
+        coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy;
+    }
     // Ground | 8 carries unresolved grass cover instead of metallic.
     let field = (packed & 15u) == 14u;
     let metal = select(color.a, 0.0, field);
@@ -212,8 +217,8 @@ fn seen_around(pixel: vec2<u32>, middle: f32, ground: f32) -> Seen {
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
     // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
     // the edges of shadows would swing wherever no TAA takes the mean.
-    let sun_only = TRIAL_FOREST_BITS != 0u && froxel.light_count == 0u &&
-        (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY;
+    let sun_only = DAY_VIEW || (TRIAL_FOREST_BITS != 0u && froxel.light_count == 0u &&
+        (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY);
     let more = !sun_only && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
     let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off, more);
     let b = four_at(at, vec2<i32>(1, -1), middle, slope, off, more);
@@ -425,7 +430,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
         sum *= mix(0.43, 1.0, p.crown);
     }
     let words = (froxel.light_count + 31u) / 32u;
-    if words == 0u || is_left_out(LEFT_LAMPS) { return sum; }
+    if DAY_VIEW || words == 0u || is_left_out(LEFT_LAMPS) { return sum; }
     let first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
     for (var word = 0u; word < words; word++) {
         var bits = tile_lamps[first + word];
@@ -640,8 +645,8 @@ fn is_plain(pixel: vec2<u32>) -> bool {
 @fragment
 fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
-    if TRIAL_DISCARD_OTHERS != 0u && inputs.split != 0u && is_plain(pixel) != PLAIN { discard; }
-    if is_left_out(LEFT_ALL) || (inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    if !DAY_VIEW && TRIAL_DISCARD_OTHERS != 0u && inputs.split != 0u && is_plain(pixel) != PLAIN { discard; }
+    if is_left_out(LEFT_ALL) || (!DAY_VIEW && inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if TRIAL_LIGHT_FLOOR != 0u {
         // Read the same three attachments without the BRDF, probes,
         // sky or neighbourhood filtering. The mask holds a single tap.
@@ -659,7 +664,7 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let p = point_at(pixel);
     var kept = 1.0;
-    if !PLAIN && inputs.capture == 2u && is_shade_of_lamp(p.position) { kept = 0.0; }
+    if !DAY_VIEW && !PLAIN && inputs.capture == 2u && is_shade_of_lamp(p.position) { kept = 0.0; }
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
     // Only generated ground stores stand density in place of clearcoat roughness.
     let packed = u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5);

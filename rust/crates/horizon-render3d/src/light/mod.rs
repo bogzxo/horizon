@@ -440,6 +440,9 @@ fn lit(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f6
 /// lamps without a slot need is a lot of code. It made every other pixel slower too, by 1.4 to 2 ms on the RTX 3060 in the
 /// evening, although it does nothing for them.
 const PLAIN: &[(&str, f64)] = &[("PLAIN", 1.0)];
+// A streamed outdoor view without local lights or an indirect map never
+// asks the expensive lamp or probe paths. It still uses both sides of leaves.
+const DAY: &[(&str, f64)] = &[("DAY_VIEW", 1.0), ("LEAVE_OUT", 12.0)];
 
 /// What reads shadows.
 struct Shadowed {
@@ -518,6 +521,7 @@ pub struct Light {
     masks: wgpu::ComputePipeline,
     /// See [`PLAIN`].
     plain: wgpu::RenderPipeline,
+    daylight: Late<wgpu::RenderPipeline>,
     still: Shadowed,
     /// The same with the shadows of plants that sway.
     swaying: Late<Shadowed>,
@@ -573,6 +577,7 @@ impl Light {
             masks,
             plain,
             still,
+            daylight: Late::default(),
             swaying: Late::default(),
             tried: None,
             apart: Apart::default(),
@@ -597,13 +602,14 @@ impl Light {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
         (self.apart.window, self.apart.any) = (true, always);
-        let Self { atmosphere, swaying, layouts, .. } = self;
+        let Self { atmosphere, swaying, daylight, layouts, .. } = self;
+        daylight.prepare(crate::trial::DAY_DRAW.get() == 2.0, || lit(gpu, layouts, DAY));
         let plants = || swaying.prepare(always || sways, || Shadowed::new(gpu, layouts, WITH_PLANTS));
         join(plants, || atmosphere.make(gpu));
     }
 
     pub fn is_making(&self) -> bool {
-        self.swaying.is_making()
+        self.swaying.is_making() || self.daylight.is_making()
     }
 
     fn view_group(&self, ctx: &FrameContext<'_>) -> ViewGroup {
@@ -757,7 +763,22 @@ impl Light {
             ctx.give(&view.froxel, bytemuck::bytes_of(&froxel_view(ctx.view, ctx.targets.size, lamps)));
             view.froxel.copy_to(&mut ctx.encoder, &ctx.scene.froxel_view);
         }
-        let split = capture == 0 && !WHOLE.load(Relaxed);
+        // Keep the ordinary path for lamps, probe maps, captures and diagnostic
+        // passes. The texture check mirrors the shader's one-texel sky fallback.
+        let mode = crate::trial::DAY_DRAW.get() as u32;
+        let single = mode != 0 && !list && capture == 0
+            && ctx.view.settings.vegetation.is_some()
+            && ctx.view.settings.landscape_light == crate::LandscapeLight::Quality
+            && (gi < crate::GiMode::Probes as u32 || ctx.targets.indirect[ctx.targets.indirect_now].texture().width() == 1)
+            && crate::trial::FOREST_SUN.on() && crate::trial::FOREST_BITS.on()
+            && !crate::trial::LIGHT_COUNTS.on() && !crate::trial::LEAVE_OUT.on();
+        let daylight = if single && mode == 2 {
+            let layouts = self.layouts.clone();
+            self.daylight.get(ctx.gpu, move |gpu| lit(gpu, &layouts, DAY)).map(|pipeline| &*pipeline)
+        } else {
+            None
+        };
+        let split = capture == 0 && !single && !WHOLE.load(Relaxed);
         let inputs = LightingInputs { gi, capture, split: split.into(), pad: 0 };
         ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
         let (mut shadowed, mut plain) = (&self.still, &self.plain);
@@ -835,7 +856,7 @@ impl Light {
         pass.set_bind_group(2, sky, &[]);
         pass.set_bind_group(3, &scene.shadows, &[]);
         // Each pixel is lit by one of them and left as it is by the other.
-        for pipeline in split.then_some(plain).into_iter().chain([&shadowed.lit]) {
+        for pipeline in split.then_some(plain).into_iter().chain([daylight.unwrap_or(&shadowed.lit)]) {
             pass.set_pipeline(pipeline);
             pass.draw(0..3, 0..1);
         }
