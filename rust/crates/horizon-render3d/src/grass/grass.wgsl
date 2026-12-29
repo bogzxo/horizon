@@ -531,8 +531,8 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     var shade = 0.0;
     if woodland {
         shade = smoothstep(0.12, 0.52, ground_here.stand);
-        let patch = noise(root * 1.65, 721u);
-        if patch + 0.18 * (b.y - 0.5) < 0.46 * shade { return gone(); }
+        let colony = noise(root * 1.65, 721u);
+        if colony + 0.18 * (b.y - 0.5) < 0.46 * shade { return gone(); }
     }
     var it = gone();
     it.foot = foot;
@@ -767,7 +767,7 @@ fn shoot_corner(root: Grown, blade: u32, step: u32) -> Blade {
     it.long = it.high * (0.32 + 0.63 * seed.x);
     it.wide = (0.004 + 0.004 * seed.z) * growth;
     it.light = mix(root.low, root.light, 0.58);
-    if seed.x < 0.28 {
+    if TRIAL_FOREST_FLOOR == 0u && seed.x < 0.28 {
         it.kind = LYING;
         it.long = (0.09 + 0.14 * seed.z) * growth;
         it.high = (0.009 + 0.018 * seed.y) * growth;
