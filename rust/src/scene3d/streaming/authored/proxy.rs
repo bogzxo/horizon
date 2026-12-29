@@ -94,6 +94,11 @@ impl Surfaces {
 }
 
 impl Proxies {
+    /// Release cooked branches outside the editor's current view.
+    pub fn keep(&mut self, is_wanted: impl Fn(Key) -> bool) {
+        self.0.retain(|key, _| is_wanted(*key));
+    }
+
     /// Entries with no geometry are tombstones for older versions of that cell.
     pub fn take(&mut self, newer: Self) {
         self.0.extend(newer.0);
