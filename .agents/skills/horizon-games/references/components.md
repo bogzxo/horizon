@@ -86,6 +86,6 @@ What an entity can have, with the page of its fields. A component of your own is
 | `ParticleEmitter3D` | Emits particles, for example smoke, sparks, dust or rain. |
 | `Streaming3D` | How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough. |
 | `Area3D` | A part of the scene in its own scene file, which can also be opened alone. The entities of the file are children of this entity. Only an entity at the root of the scene can have an area. |
-| `Landscape3D` | A generated landscape with hills, rivers, forest and meadows, loaded in cells around the camera. `biome` is a prefab with its plants and ground. One per scene. |
-| `TreeStand3D` | A group of trees in the biome of a `Landscape3D`. Every entity below it with a `Mesh3D` is a tree. |
-| `GroundCover3D` | A plant or stone on the ground of a `Landscape3D`, with a `Mesh3D` on the same entity. Belongs in the biome. |
+| `Landscape3D` | A generated landscape around the origin with hills, rivers, forest and meadows, loaded in cells around the camera. Its plants and ground come from a `biome` prefab. One per scene. |
+| `TreeStand3D` | A group of trees in the biome of a `Landscape3D`, repeated all over the landscape. Every entity below it with a `Mesh3D` is a tree. |
+| `GroundCover3D` | A plant or stone on the ground of a `Landscape3D`, with the model of the `Mesh3D` on the same entity. Belongs in the biome. |

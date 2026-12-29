@@ -245,22 +245,22 @@ entity Biome {
         Terrain3D ground { sharpness: 0.6 },
         TerrainLayer3D grass { tile_size: 2.5 },
         TerrainLayer3D rock { paint: blue },
-    }
+    },
     entity Beeches {
         position: (100, 0, 0),
         TreeStand3D stand {},
-        entity A { position: (2, 0, 1), rotation: (0, 90deg, 0), scale: (1.5, 1.5, 1.5), Mesh3D mesh { asset: "models/beech.glb", wind: tree }, }
-        entity B { position: (-3, 0, 0), Mesh3D mesh { asset: "models/oak.glb", wind: tree }, }
-    }
+        entity A { position: (2, 0, 1), rotation: (0, 90, 0), scale: (1.5, 1.5, 1.5), Mesh3D mesh { asset: "models/beech.glb", wind: tree } },
+        entity B { position: (-3, 0, 0), Mesh3D mesh { asset: "models/oak.glb", wind: tree } },
+    },
     entity Willows {
         TreeStand3D stand { habitat: bank },
-        entity A { Mesh3D mesh { asset: "models/beech.glb", wind: tree }, }
-        entity B { position: (4, 0, 0), Mesh3D mesh { asset: "models/willow.glb", wind: tree }, }
-    }
-    entity Daisy { GroundCover3D cover { kind: flower }, Mesh3D mesh { asset: "models/daisy.glb" }, }
-    entity More { GroundCover3D cover { kind: flower }, Mesh3D mesh { asset: "models/daisy.glb" }, }
-    entity Hazel { GroundCover3D cover { kind: bush, moisture: 0.8 }, Mesh3D mesh { asset: "models/hazel.glb" }, }
-    entity Fern { GroundCover3D cover { kind: fern }, Mesh3D mesh { asset: "models/fern.glb" }, }
+        entity A { Mesh3D mesh { asset: "models/beech.glb", wind: tree } },
+        entity B { position: (4, 0, 0), Mesh3D mesh { asset: "models/willow.glb", wind: tree } },
+    },
+    entity Daisy { GroundCover3D cover { kind: flower }, Mesh3D mesh { asset: "models/daisy.glb" } },
+    entity More { GroundCover3D cover { kind: flower }, Mesh3D mesh { asset: "models/daisy.glb" } },
+    entity Hazel { GroundCover3D cover { kind: bush, moisture: 0.8 }, Mesh3D mesh { asset: "models/hazel.glb" } },
+    entity Fern { GroundCover3D cover { kind: fern }, Mesh3D mesh { asset: "models/fern.glb" } },
 }
 "#;
 
@@ -304,7 +304,7 @@ entity Biome {
         assert_eq!(before[..2], ["landscape:models/beech.glb", "landscape:models/oak.glb"]);
         assert_eq!(before[6..], ["landscape:#stand 0", "landscape:#stand 1", "landscape:#canopy", "landscape:#ground"]);
 
-        let first = "    entity Moss { GroundCover3D cover { kind: rock }, Mesh3D mesh { asset: \"models/moss.glb\" }, }\n    entity Ground {";
+        let first = "    entity Moss { GroundCover3D cover { kind: rock }, Mesh3D mesh { asset: \"models/moss.glb\" } },\n    entity Ground {";
         let after = read(&BIOME.replace("    entity Ground {", first)).unwrap().names();
         assert_eq!(after[0], "landscape:models/moss.glb");
         assert_eq!(after[1..], before);
@@ -350,7 +350,7 @@ entity Biome {
         assert_eq!(wrong(&two_ferns).lines().count(), 2, "{}", wrong(&two_ferns));
         assert!(wrong(&two_ferns).contains("`Daisy` and `More`"), "{}", wrong(&two_ferns));
 
-        let bare = BIOME.replace("entity B { position: (4, 0, 0), Mesh3D", "entity C {} entity B { position: (4, 0, 0), scale: (0, 0, 0), Mesh3D");
+        let bare = BIOME.replace("entity B { position: (4, 0, 0), Mesh3D", "entity C {}, entity B { position: (4, 0, 0), scale: (0, 0, 0), Mesh3D");
         assert!(wrong(&bare).contains("scale above 0"), "{}", wrong(&bare));
     }
 }

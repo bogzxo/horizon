@@ -204,3 +204,36 @@ A part of the scene in its own scene file, which can also be opened alone. The e
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
 | `scene` | asset | `""` | The 3D scene file. Its `Camera3D`, `DirectionalLight3D`, `Environment3D` and `Streaming3D` at the root are used only when it is opened alone. |
+
+## `Landscape3D`
+
+A generated landscape around the origin with hills, rivers, forest and meadows, loaded in cells around the camera. Its plants and ground come from a `biome` prefab. One per scene.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `biome` | asset | `""` | The prefab with the plants and the ground: an entity with a `TreeStand3D` for each group of trees, one with a `GroundCover3D` for each plant on the ground, and one with a `Terrain3D` and its layers. |
+| `seed` | int | `1` | Random seed. The same number creates the same landscape. |
+| `size` | float | `4096` | Length of a side in meters. Rounded to a multiple of 256. |
+| `tree_density` | float | `480` | Trees per hectare, averaged over the landscape including water and meadows. |
+| `bush_density` | float | `48` | Bushes per hectare, averaged over the landscape including water and meadows. |
+| `edits` | asset | `""` | Folder with the changes made by hand in Hex: painted ground, and removed or added plants. |
+
+## `TreeStand3D`
+
+A group of trees in the biome of a `Landscape3D`, repeated all over the landscape. Every entity below it with a `Mesh3D` is a tree.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `habitat` | mixed, bank, edge, snag | `mixed` | Where it grows: in the forest, on banks, at the edge of meadows, or rarely in the forest for a stand with dead trees. A biome needs a `mixed` one. |
+
+## `GroundCover3D`
+
+A plant or stone on the ground of a `Landscape3D`, with the model of the `Mesh3D` on the same entity. Belongs in the biome.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `kind` | grass, flower, fern, small_fern, scrub, bush, sapling, roots, debris, branch, deadwood, rock, gravel, reed, cattail, sedge | `grass` | What it is, which decides where and how densely it is placed. A biome can have several of `flower`, `bush`, `debris` and `rock`, and one of each other kind. |
+| `moisture` | float | `0.5` | Preferred moisture of the ground for a `bush`, from 0 to 1. The other kinds ignore it. |
