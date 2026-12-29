@@ -52,6 +52,7 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "3D: terrain, water, plants and particles",
         &[
             "Terrain3D", "TerrainLayer3D", "Water3D", "Path3D", "River3D", "PlantField3D", "PlantKind3D", "ParticleEmitter3D", "Streaming3D",
+            "Area3D",
         ],
     ),
     (

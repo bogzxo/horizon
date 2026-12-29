@@ -56,7 +56,7 @@ behaviour Tower(door: text = "gate") for scenes.Tower {
 
 ## Large 3D scenes
 
-A 3D scene larger than 1 km on an axis is loaded in cells of 128 m around the camera, and simplified meshes are displayed behind them. Build it as one scene; there is nothing to split. `loading` on an entity overrides the automatic choice for it and its children:
+A 3D scene larger than 1 km on an axis is loaded in cells of 128 m around the camera, and simplified meshes are displayed behind them. It needs no splitting. `loading` on an entity overrides the automatic choice for it and its children:
 
 | `loading` | |
 | --- | --- |
@@ -66,6 +66,7 @@ A 3D scene larger than 1 km on an axis is loaded in cells of 128 m around the ca
 
 - Load the destination before moving something far away, `if await world.load_around(place) { me.position = place; }`. It returns `false` if the place couldn't be loaded.
 - A `Streaming3D { distance: 384 }` in the scene sets the distance within which cells are loaded.
+- To let two people work on two parts, put a part in a scene file of its own and add it with `Area3D area { scene: "scenes/Harbor.scene.hor" }` on an entity at the root of the scene. Its entities become children of that entity. An area can't contain another one.
 - `world.query(tags.lamp)` keeps every lamp in the scene loaded. Query a tag that only the needed entities have.
 
 ## Saving
