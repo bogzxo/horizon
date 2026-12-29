@@ -12,6 +12,8 @@ mod brick_counts;
 #[cfg(not(target_arch = "wasm32"))]
 mod surfaces;
 mod forest_pressure;
+use forest_pressure::ForestPressure;
+use crate::raster::software::audit;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -284,10 +286,11 @@ impl Render3D {
         });
         let anticipate = crate::trial::NEAR_PRESSURE.on() && world.views.iter().any(|v| v.settings.vegetation.is_some());
         self.pressure.update(pressure.fold(0.0, f32::max), anticipate);
-        if !bounded || crate::trial::FOREST_FAR.get() > 0.0 || world.views.iter().any(|v| v.cut) {
+        if !bounded || ForestPressure::manual() > 0.0 || world.views.iter().any(|v| v.cut) {
             self.forest = Default::default();
         } else if let Some((_, count, target)) = forest {
-            let moving = world.views.iter().any(|v| v.camera.position.distance_squared(v.previous.position) > 0.04);
+            let moving = world.views.iter().any(|v| v.camera.position.distance_squared(v.previous.position) > 0.04
+                || v.camera.rotation.dot(v.previous.rotation).abs() <= 0.99999);
             self.forest.moving(capacity, candidates, moving);
             self.forest.update(count, target, capacity);
         }
@@ -423,7 +426,10 @@ impl Render3D {
         if retry {
             let start = u64::from(horizon_nanite::gpu::BRICK_RECORDS) * 4;
             let mut bytes = start + u64::from(VISIBLE_CAP) * if period >= 2 { 32 } else { 16 };
-            if period >= 2 && crate::trial::GROVE_CHECK.on() { bytes += u64::from(CLUSTER_CAP) * 8; }
+            if period >= 2 && crate::trial::GROVE_CHECK.on() {
+                bytes += u64::from(CLUSTER_CAP) * 8;
+                if crate::trial::GROVE_AUDIT.on() { bytes += audit::EXTRA; }
+            }
             if pack { bytes += 16 + u64::from(VISIBLE_CAP) * 4; }
             if scene.raster_list.size() < bytes {
                 scene.raster_list = storage_buffer(&self.gpu, "raster list with brick history", bytes);
@@ -443,6 +449,7 @@ impl Render3D {
         crate::probe::draw_boxes(passes, &self.gpu, scene, world, self.frame);
         passes.gi.pace.frame_begins(encoder);
         let stats = &mut self.stats;
+        stats.forest_cut = 0;
         [stats.light_probes, stats.light_probes_left, stats.light_probe_faces, stats.light_probe_steps] = passes.gi.counts();
         self.stats.light_probes_left += passes.probe.left();
         if let Some(timing) = &mut self.timing {
@@ -519,7 +526,7 @@ impl Render3D {
             uniform.clouds = clouds;
             let pixels = view.settings.vegetation.map_or_else(|| crate::trial::CUBE_PX.get(), |tier| tier.brick_px);
             let bounded = view.settings.vegetation.is_some() && crate::trial::FOREST_PRESSURE.on();
-            let manual = crate::trial::FOREST_FAR.get();
+            let manual = ForestPressure::manual();
             let near = if !bounded { self.pressure.coarser() } else if manual > 0.0 { 1.0 } else { self.forest.near() };
             let brick_limit = if bounded { pixels * near } else { self.pressure.brick_limit(pixels) };
             uniform.glow[1] = view::cubes_count(view.settings.threshold_px, brick_limit, crate::trial::CUBE_LEAST.get());
@@ -532,7 +539,7 @@ impl Render3D {
             {
                 eprintln!("Brick time {} scene {:.7} wind {:.7} jitter {:?} error {} limit {} pressure {} budget {} forest_cut {}",
                     inputs.frame, world.seconds, world.wind.time, jitter, view.settings.threshold_px,
-                    brick_limit, near, state.budget.coarser, if bounded { self.forest.code(manual) } else { 0 });
+                    brick_limit, near, state.budget.coarser, if bounded { self.forest.code(manual) - 1 } else { 0 });
             }
             if retry && !crate::trial::GROVE_FIRST.on() && uniform.flags & VIEW_PLANT_HISTORY != 0 && may_retry_bricks(view) {
                 uniform.flags |= VIEW_BRICK_RETRY;
@@ -549,7 +556,9 @@ impl Render3D {
                 uniform.weather.reserved[0] = ratio(crate::trial::TREE_PX.get());
                 uniform.weather.reserved[1] = ratio(crate::trial::GROVE_PX.get());
                 if bounded {
-                    uniform.flags |= self.forest.code(manual) << VIEW_FOREST_SHIFT;
+                    let code = self.forest.code(manual);
+                    uniform.flags |= code << VIEW_FOREST_SHIFT;
+                    self.stats.forest_cut = code - 1;
                     uniform.weather.reserved[3] = preset_leaf_scale(focal, brick_limit, uniform.glow[1]);
                     uniform.weather.reserved[2] = Pressure::default().near_scale(focal, uniform.detail[1], uniform.glow[1], true) / near;
                 } else if crate::trial::NEAR_DETAIL.on() {
@@ -558,7 +567,12 @@ impl Render3D {
             }
             if retry && pack { uniform.flags |= VIEW_BRICK_PACK; }
             if retry && uniform.flags & VIEW_GROVE_FIRST != 0 {
-                if period >= 2 && crate::raster::software::checking(world) { uniform.flags |= VIEW_GROVE_CHECK; }
+                if period >= 2 && crate::raster::software::checking(world) {
+                    uniform.flags |= VIEW_GROVE_CHECK;
+                    if crate::trial::GROVE_AUDIT.on() {
+                        encoder.clear_buffer(&scene.raster_list, audit::QUEUE, Some(audit::ITEMS - audit::QUEUE + audit::ITEM_BYTES));
+                    }
+                }
                 let last = &state.last;
                 let stable = (last.flags ^ uniform.flags) & (15 << VIEW_FOREST_SHIFT) == 0
                     && last.glow[1] == uniform.glow[1] && last.lod_scale == uniform.lod_scale

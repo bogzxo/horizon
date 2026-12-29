@@ -271,7 +271,14 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     let depths = materials + scene.materials.size();
     let wins = storage_buffer(gpu, "brick masks", depths + depth_bytes);
     let totals = storage_buffer(gpu, "brick counts", bytes);
-    let copy = Late::new(gpu, "brick readback", bytes + depth_bytes);
+    let audit_path = std::env::var_os("HORIZON_GROVE_FILE").filter(|_| {
+        crate::trial::GROVE_AUDIT.on() && scene.raster_list.size() >= audit::QUEUE + audit::EXTRA
+            && audit::size(&targets.hzb.texture).1 <= 16 << 20
+    });
+    let audit_bytes = if audit_path.is_some() {
+        256 + audit::ITEM_BYTES + 2 * slots + audit::size(&targets.hzb.texture).1
+    } else { 0 };
+    let copy = Late::new(gpu, "brick readback", bytes + depth_bytes + audit_bytes);
     let group = |p: &wgpu::ComputePipeline, i, entries: &[wgpu::BindGroupEntry<'_>]| {
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("brick counts"), layout: &p.get_bind_group_layout(i), entries,
@@ -318,6 +325,13 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     if depth_bytes != 0 {
         encoder.copy_buffer_to_buffer(&wins, depths, &copy.buffer, bytes, depth_bytes);
     }
+    if audit_bytes > 0 {
+        let dst = bytes + depth_bytes;
+        let size = audit::ITEM_BYTES + audit::size(&targets.hzb.texture).1;
+        encoder.copy_buffer_to_buffer(&scene.counters, 0, &copy.buffer, dst, 256);
+        encoder.copy_buffer_to_buffer(&scene.raster_list, audit::ITEMS, &copy.buffer, dst + 256, size);
+        encoder.copy_buffer_to_buffer(&wins, 0, &copy.buffer, dst + 256 + size, 2 * slots);
+    }
     gpu.queue.submit([encoder.finish()]);
     copy.state.store(Late::RECORDED, Ordering::Release);
     copy.map();
@@ -325,8 +339,15 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     let _ = copy.take(|data| {
         if let Some(path) = dump {
             use std::io::Write;
-            if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(&data[bytes as usize..])) {
+            if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(&data[bytes as usize..(bytes + depth_bytes) as usize])) {
                 eprintln!("Brick depth {frame} could not be saved, {error}");
+            }
+        }
+        if let Some(path) = audit_path {
+            use std::io::Write;
+            let rows = &data[(bytes + depth_bytes) as usize..];
+            if let Err(error) = std::fs::File::create_new(path).and_then(|mut f| f.write_all(rows)) {
+                eprintln!("Grove records {frame} could not be saved, {error}");
             }
         }
         if let Some(path) = records {

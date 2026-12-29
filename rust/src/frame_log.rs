@@ -29,6 +29,7 @@ pub(crate) struct Happened {
     pub(crate) shadows_waiting: bool,
     pub(crate) shadow_pages_drawn: u32,
     pub(crate) shadow_geometry_missing: u32,
+    pub(crate) forest_cut: u32,
     pub(crate) triangles: u32,
     pub(crate) overflow: u32,
     pub(crate) shadow_overflow: u32,
@@ -209,20 +210,20 @@ fn table(rows: &[(FrameReport, Happened)]) -> String {
         let _ = write!(text, ",{}_ms", stage.name());
     }
     text.push_str(",step_ms,later_ms,ticks,buffers,buffer_kib,textures,heaps,making_ms,pipelines");
-    text.push_str(",pages_resident,pages_missing,shadows_waiting,triangles,probe_faces,card_ms,overflow,shadow_overflow,clusters,brick_triangles,water_surfaces,water_omitted,wave_tables,water_still,water_grid_limit,near_clusters,group_clusters,canopy_clusters,shadow_pages_drawn,shadow_geometry_missing\n");
+    text.push_str(",pages_resident,pages_missing,shadows_waiting,triangles,probe_faces,card_ms,overflow,shadow_overflow,clusters,brick_triangles,water_surfaces,water_omitted,wave_tables,water_still,water_grid_limit,near_clusters,group_clusters,canopy_clusters,shadow_pages_drawn,shadow_geometry_missing,forest_cut\n");
     for (report, happened) in rows {
         let FrameReport { frame, since_last_ms, interval_ms, total_ms, cpu_ms, wait_ms, .. } = report;
         let _ = write!(text, "{frame},{since_last_ms:.3},{interval_ms:.3},{total_ms:.3},{cpu_ms:.3},{wait_ms:.3}");
         for stage in FrameStage::ALL {
             let _ = write!(text, ",{:.3}", report.stage(stage));
         }
-        let Happened { step, later, ticks, made, pipelines, pages_resident, pages_missing, shadows_waiting, triangles, probe_faces, card_ms, overflow, shadow_overflow, clusters, brick_triangles, vegetation, water, shadow_pages_drawn, shadow_geometry_missing } = happened;
+        let Happened { step, later, ticks, made, pipelines, pages_resident, pages_missing, shadows_waiting, triangles, probe_faces, card_ms, overflow, shadow_overflow, clusters, brick_triangles, vegetation, water, shadow_pages_drawn, shadow_geometry_missing, forest_cut } = happened;
         let [near, groups, canopy] = vegetation;
         let [surfaces, omitted, waves, still, grid_limit] = water;
         let shadows_waiting = u8::from(*shadows_waiting);
         let _ = write!(text, ",{:.3},{:.3},{ticks},{},{}", step * 1e3, later * 1e3, made.buffers, made.buffer_bytes >> 10);
         let _ = write!(text, ",{},{},{:.3},{pipelines}", made.textures, made.heaps, made.nanos as f64 / 1e6);
-        let _ = writeln!(text, ",{pages_resident},{pages_missing},{shadows_waiting},{triangles},{probe_faces},{card_ms:.3},{overflow},{shadow_overflow},{clusters},{brick_triangles},{surfaces},{omitted},{waves},{still},{grid_limit},{near},{groups},{canopy},{shadow_pages_drawn},{shadow_geometry_missing}");
+        let _ = writeln!(text, ",{pages_resident},{pages_missing},{shadows_waiting},{triangles},{probe_faces},{card_ms:.3},{overflow},{shadow_overflow},{clusters},{brick_triangles},{surfaces},{omitted},{waves},{still},{grid_limit},{near},{groups},{canopy},{shadow_pages_drawn},{shadow_geometry_missing},{forest_cut}");
     }
     text
 }
@@ -308,9 +309,9 @@ mod tests {
 
     #[test]
     fn each_line_has_as_many_numbers_as_the_first_has_names() {
-        let text = table(&[(FrameReport::default(), Happened { later: -0.001, overflow: 2, shadow_overflow: 8, shadow_pages_drawn: 17, shadow_geometry_missing: 4, ..Default::default() })]);
-        assert!(text.lines().next().unwrap().ends_with(",shadow_pages_drawn,shadow_geometry_missing"));
-        assert!(text.lines().nth(1).unwrap().ends_with(",17,4"));
+        let text = table(&[(FrameReport::default(), Happened { later: -0.001, overflow: 2, shadow_overflow: 8, shadow_pages_drawn: 17, shadow_geometry_missing: 4, forest_cut: 3, ..Default::default() })]);
+        assert!(text.lines().next().unwrap().ends_with(",shadow_pages_drawn,shadow_geometry_missing,forest_cut"));
+        assert!(text.lines().nth(1).unwrap().ends_with(",17,4,3"));
         let header = text.lines().next().unwrap();
         let values = text.lines().nth(1).unwrap();
         let i = header.split(',').position(|name| name == "overflow").unwrap();

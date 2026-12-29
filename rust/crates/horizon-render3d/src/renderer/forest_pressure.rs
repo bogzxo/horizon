@@ -12,12 +12,14 @@ pub(super) struct ForestPressure {
     plateau: Option<u32>,
     prior: f32,
     reserve: u32,
+    moved: bool,
+    cautious: bool,
 }
 
 impl Default for ForestPressure {
     fn default() -> Self {
         // Start cuts and initial loading with room for incoming meshes.
-        Self { step: 10, wait: Pressure::LATE, trial: None, floor: None, plateau: None, prior: 0.0, reserve: 0 }
+        Self { step: 10, wait: Pressure::LATE, trial: None, floor: None, plateau: None, prior: 0.0, reserve: 0, moved: true, cautious: false }
     }
 }
 
@@ -26,6 +28,11 @@ impl ForestPressure {
     // steps increase near error only under actual list pressure.
     const LAST: u32 = 14;
     const MIDDLE: u32 = 6;
+
+    pub(super) fn manual() -> f32 {
+        let level = crate::trial::FOREST_CUT.get();
+        if level < 0.0 { crate::trial::FOREST_FAR.get() } else { 1.0 + 0.25 * level }
+    }
 
     pub(super) fn code(&self, manual: f32) -> u32 {
         if manual > 0.0 {
@@ -63,6 +70,17 @@ impl ForestPressure {
         let growth = if self.prior > 0.0 { (used / self.prior).clamp(1.0, 1.35) } else { 1.0 };
         self.prior = used;
         self.reserve = self.reserve.saturating_sub(1);
+        // A failed refinement belongs to the old pose. Flush its pending
+        // samples once when translation or rotation ends. Keep any reserve
+        // until the last high-pressure sample has left the readback queue.
+        if !travel && self.moved {
+            self.cautious = false;
+            self.floor = None;
+            self.plateau = None;
+            self.trial = None;
+            self.wait = Pressure::LATE;
+        }
+        self.moved = travel;
         if !travel || (self.step > Self::MIDDLE && self.wait > 0) { return; }
         let predicted = used * growth.powi(Pressure::LATE as i32);
         let bound = if used >= 1.0 {
@@ -98,6 +116,9 @@ impl ForestPressure {
                 // when the coarser cut did not reduce the count.
                 if hard || (visible > target && previous <= Self::MIDDLE && visible > count + count / 200) {
                     self.floor = Some((count, share));
+                    // A multi-step probe can straddle a viable middle cut.
+                    // Retry one step at a time when it did.
+                    if previous > self.step + 1 { self.floor = None; self.cautious = true; }
                     self.change(previous, visible, used);
                     return;
                 }
@@ -111,7 +132,8 @@ impl ForestPressure {
                 }
                 self.floor = Some((visible, used));
             } else {
-                self.floor = Some((visible, used));
+                // Coarsening during loading is not a failed refinement.
+                self.floor = None;
             }
         }
         if hard || (visible > target && self.step < Self::MIDDLE) {
@@ -127,7 +149,15 @@ impl ForestPressure {
             self.floor = None;
             self.plateau = None;
             self.trial = Some((self.step, visible, used));
-            self.change(self.step - 1, visible, used);
+            // Small settled views can release more than one emergency
+            // step. Keep ordinary refinements adjacent near either limit.
+            let spare = !self.moved && !self.cautious && used < 0.40 && visible < target / 2;
+            let next = if spare && self.step > Self::MIDDLE {
+                Self::MIDDLE.max(self.step.saturating_sub(3))
+            } else if spare {
+                self.step.saturating_sub(2)
+            } else { self.step - 1 };
+            self.change(next, visible, used);
         }
     }
 }
@@ -177,6 +207,26 @@ mod tests {
         assert_eq!(p.step, 1);
         for _ in 0..100 { p.update(80_000, 348_000, 0.25); }
         assert_eq!(p.step, 0);
+    }
+
+    #[test]
+    fn forest_pressure_releases_old_pose_history_after_a_drive_turn_or_cut() {
+        for start in [0, 1, 2, 3, 6, 10] {
+            let mut p = ForestPressure { step: start, floor: Some((200_000, 0.4)), ..Default::default() };
+            let mut pending = std::collections::VecDeque::new();
+            for frame in 0..80 {
+                pending.push_back(match p.step {
+                    0 => 333_000, 1 => 266_000, 2 => 207_000, _ => 110_000,
+                });
+                if pending.len() > Pressure::LATE as usize {
+                    let count = pending.pop_front().unwrap();
+                    let share = count as f32 / 524_288.0;
+                    p.moving(share, 0.3, false);
+                    p.update(count, 348_000, share);
+                }
+                if frame >= 40 { assert_eq!(p.step, 0, "from {start} at {frame}"); }
+            }
+        }
     }
 
     #[test]

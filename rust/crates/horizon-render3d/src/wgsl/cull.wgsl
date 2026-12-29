@@ -331,6 +331,50 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local
 // Lists of cs_node_cull. Clusters have one list a pass.
 const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 
+// The diagnostic is compiled out of ordinary views. At the end of the
+// skip list, reserve one reason per queued cluster and eight words per
+// submitted cluster. Zero in the queue means the parent was deferred.
+const TRIAL_GROVE_AUDIT = 0u;
+const TRIAL_GROVE_LATE = 0u;
+const AUDIT_QUEUE = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * CLUSTER_CAP;
+const AUDIT_ITEMS = AUDIT_QUEUE + CLUSTER_CAP;
+var<private> audit_reason: u32 = 9u;
+fn auditing() -> bool {
+    return TRIAL_GROVE_AUDIT != 0u && (view.flags & (VIEW_GROVE_CHECK | VIEW_ORTHO)) == VIEW_GROVE_CHECK
+        && arrayLength(&raster_list) >= AUDIT_ITEMS + 8u * VISIBLE_CAP;
+}
+
+fn audit_corner(pixel: vec2<f32>) -> u32 {
+    let p = vec2<u32>(clamp(pixel * 8.0, vec2<f32>(0.0), vec2<f32>(65535.0)));
+    return p.x | (p.y << 16u);
+}
+
+fn audit_item(item: GpuWorkItem, slot: u32, queue_index: u32) {
+    let c = headers[item.index];
+    let model = instances[item.instance];
+    let room = cluster_room(item.instance, c, false);
+    let box = world_box(model.world, view.camera_pos, room.center, room.extent);
+    let screen = steady(project_box(box, view.view_proj), view.jitter.xy);
+    let key = brick_key(GpuVisibleCluster(item.instance, item.index), model);
+    let record = raster_list[key.x];
+    let age = raster_list[key.x + 4u * VISIBLE_CAP];
+    let lost = select(0u, age & 15u, (age & 0xffff0000u) == key.y);
+    let hit = select(0u, 1u, (record & 0xffff0000u) == key.y);
+    var queued = 0u;
+    if params.pass_index == 1u { queued = raster_list[AUDIT_QUEUE + queue_index]; }
+    let at = AUDIT_ITEMS + 8u * slot;
+    raster_list[at] = item.instance;
+    raster_list[at + 1u] = c.group;
+    raster_list[at + 2u] = item.index;
+    raster_list[at + 3u] = bitcast<u32>(length(box.center));
+    raster_list[at + 4u] = audit_corner(screen.lo);
+    raster_list[at + 5u] = audit_corner(screen.hi);
+    raster_list[at + 6u] = bitcast<u32>(screen.nearest);
+    raster_list[at + 7u] = audit_reason | (queued << 4u) | (lost << 8u) | (hit << 12u)
+        | (params.pass_index << 13u) | ((model.user & 0x3000u) << 2u) | ((((c.counts >> 8u) & 255u) / 6u) << 16u)
+        | (min(countOneBits(record & 65535u), 16u) << 21u);
+}
+
 /// Which list a child of a node goes to.
 fn judge_child(node: GpuBvhChild, instance: u32, index: u32, number: u32) -> u32 {
     if node.child == NONE { return DROP; }
@@ -608,66 +652,76 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     }
     // Nothing else can draw the cells of a brick.
     if (c.layout_bits & CLUSTER_BRICKS) != 0u && view.sw_max_px > 0.0 { bin = BIN_SOFTWARE; }
-    if params.pass_index == 1u { return select(bin, DROP, occluded(steady(screen, view.jitter.xy))); }
-
-    if (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
+    let later = params.pass_index == 1u;
+    if later && occluded(steady(screen, view.jitter.xy)) { return DROP; }
+    let history = (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
         && (instances[instance].user & 8192u) != 0u
         && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
-        && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
-        // A new instance or LOD may have no history at all. It must
-        // still go through the second pass, never directly to DROP.
-        if (view.flags & (VIEW_GROVE_TWO | VIEW_GROVE_FOUR)) != 0u && rest_grove(instance, cluster, box, screen) {
-            // Never admit the sample to the real lists, even in the diagnostic.
+        && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u;
+    if history && (!later || TRIAL_GROVE_LATE != 0u || auditing()) {
+        // A parent deferred as a unit never visited this test in pass one.
+        // The second pass has current depth but no right to defer again.
+        var why = 8u;
+        if (view.flags & (VIEW_GROVE_TWO | VIEW_GROVE_FOUR)) != 0u {
+            why = grove_reason(instance, cluster, box, screen);
+        }
+        if auditing() { audit_reason = why; }
+        if why == 0u && (!later || TRIAL_GROVE_LATE != 0u) {
             if (view.flags & (VIEW_GROVE_CHECK | VIEW_ORTHO)) == VIEW_GROVE_CHECK {
                 let slot = atomicAdd(&counters[C_GROVE_SKIPPED], 1u);
-                let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * slot;
-                raster_list[offset] = instance;
-                raster_list[offset + 1u] = cluster;
+                if slot < CLUSTER_CAP {
+                    let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * slot;
+                    raster_list[offset] = instance;
+                    raster_list[offset + 1u] = cluster;
+                }
             }
             return DROP;
         }
-        let bit = winner_bit(instance, cluster);
-        let word = raster_list[3u * VISIBLE_CAP + (bit >> 5u)];
-        return select(CLUSTER_LATER, bin, (word & (1u << (bit & 31u))) != 0u);
+        if !later {
+            let bit = winner_bit(instance, cluster);
+            let word = raster_list[3u * VISIBLE_CAP + (bit >> 5u)];
+            return select(CLUSTER_LATER, bin, (word & (1u << (bit & 31u))) != 0u);
+        }
     }
+    if later { return bin; }
     let prior = cluster_room(instance, c, true);
     return select(bin, CLUSTER_LATER, was_occluded(instance, prior.center, prior.extent));
 }
 
 // Cold records outlive a skipped draw for at most three frames. A
 // different cluster, cut, placement, or moving/fading instance must draw.
-fn rest_grove(instance: u32, cluster: u32, box: WorldBox, screen: ScreenBox) -> bool {
+fn grove_reason(instance: u32, cluster: u32, box: WorldBox, screen: ScreenBox) -> u32 {
     let model = instances[instance];
     if (model.user & 0x3000u) != 0x2000u || (model.user >> 16u) != 0u || model.pose != 0u
         || any(model.world[0] != model.prev_world[0]) || any(model.world[1] != model.prev_world[1])
         || any(model.world[2] != model.prev_world[2]) || screen.crosses_near
-        || any(screen.lo < vec2<f32>(32.0)) || any(screen.hi > view.viewport.xy - 32.0) { return false; }
+        || any(screen.lo < vec2<f32>(32.0)) || any(screen.hi > view.viewport.xy - 32.0) { return 1u; }
     let closest = max(abs(box.center) - box.extent, vec3<f32>(0.0));
-    if dot(closest, closest) <= 6400.0 { return false; }
+    if dot(closest, closest) <= 6400.0 { return 2u; }
     let key = brick_key(GpuVisibleCluster(instance, cluster), model);
     let period_mask = select(1u, 3u, (view.flags & VIEW_GROVE_FOUR) != 0u);
-    if ((view.frame + key.x) & period_mask) == 0u { return false; }
+    if ((view.frame + key.x) & period_mask) == 0u { return 3u; }
     let age = raster_list[key.x + VISIBLE_CAP * 4u];
-    if (age & 0xffff0000u) != key.y || (age & 3u) < 2u { return false; }
+    if (age & 0xffff0000u) != key.y || (age & 3u) < 2u { return 4u; }
 
     // Test translation at this cluster's depth, removing subpixel jitter.
     // Charge one step for every frame since the last actual test.
     let was = WorldBox(box.center + (view.camera_pos - view.prev_camera_pos), box.extent);
     let prior = steady(project_box(was, view.prev_view_proj), view.jitter.zw);
-    if prior.crosses_near { return false; }
+    if prior.crosses_near { return 5u; }
     let now = steady(screen, view.jitter.xy);
     let shift = max(abs(now.lo - prior.lo), abs(now.hi - prior.hi));
     let travel_px = shift * f32(1u + ((age >> 2u) & 3u));
-    if max(travel_px.x, travel_px.y) > 2.0 { return false; }
+    if max(travel_px.x, travel_px.y) > 2.0 { return 6u; }
 
-    if TRIAL_GROVE_SHELTER == 0u { return true; }
+    if TRIAL_GROVE_SHELTER == 0u { return 0u; }
     // Two losses alone are weak evidence through moving leaves. Require
     // the full prior pyramid to cover the swept rectangle, including an
     // extra pixel around the silhouette for the next jitter sample.
     let nearest = max(prior.nearest, now.nearest);
     let ray = length(was.center) * nearest / view.near;
     let limit = nearest / (1.0 + 20.0 * nearest / (view.near * max(ray, 1.0)));
-    return occluded(ScreenBox(min(prior.lo, now.lo) - 1.0, max(prior.hi, now.hi) + 1.0, limit, false));
+    return select(7u, 0u, occluded(ScreenBox(min(prior.lo, now.lo) - 1.0, max(prior.hi, now.hi) + 1.0, limit, false)));
 }
 
 // A camera cut or new placement invalidates the old brick mask. Only
@@ -708,7 +762,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     known = workgroupUniformLoad(&asked);
     // Use the same HZB and projection as a delayed cluster. In particular,
     // don't use the final pyramid here, which includes the other retries.
-    if params.pass_index == 1u && (view.flags & (VIEW_GROVE_CHECK | VIEW_ORTHO)) == VIEW_GROVE_CHECK && id.x < atomicLoad(&counters[C_GROVE_SKIPPED]) {
+    if params.pass_index == 1u && (view.flags & (VIEW_GROVE_CHECK | VIEW_ORTHO)) == VIEW_GROVE_CHECK && id.x < atomicLoad(&counters[C_GROVE_PRIOR]) {
         let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * id.x;
         let instance = raster_list[offset];
         let cluster = raster_list[offset + 1u];
@@ -755,7 +809,12 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     }
     workgroupBarrier();
     if kind == DROP { return; }
-    if kind == CLUSTER_LATER { put_cluster(1u, places[kind] + place, item); return; }
+    if kind == CLUSTER_LATER {
+        let index = places[kind] + place;
+        if auditing() && index < CLUSTER_CAP { raster_list[AUDIT_QUEUE + index] = audit_reason; }
+        put_cluster(1u, index, item);
+        return;
+    }
     let visible = places[VISIBLE] + shown;
     if visible >= VISIBLE_CAP { atomicOr(&counters[C_OVERFLOW], OVERFLOW_VISIBLE | lost_aim()); return; }
     var at = places[kind] + place;
@@ -772,6 +831,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     }
     visible_clusters[visible] = GpuVisibleCluster(leave(item).instance, item.index);
     raster_list[kind * VISIBLE_CAP + at] = visible;
+    if auditing() && of_cubes { audit_item(item, visible, id.x); }
     if of_cubes && (view.flags & (VIEW_BRICK_RETRY | VIEW_ORTHO)) == VIEW_BRICK_RETRY {
         raster_list[BRICK_MASKS + visible] = retry_mask(GpuVisibleCluster(item.instance, item.index));
     }

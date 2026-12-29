@@ -339,6 +339,8 @@ pub const C_TRIANGLES: u32 = 44;
 /// Those of them that stand for cubes.
 pub const C_CUBES: u32 = 45;
 pub const C_GROVE_SKIPPED: u32 = 46;
+/// Skips latched before the second cluster pass appends its own.
+pub const C_GROVE_PRIOR: u32 = 63;
 /// The length of the camera's request list before shadows append to it.
 pub const C_CAMERA_REQUESTS: u32 = 47;
 /// Visible vegetation clusters by streaming level. Words 48 through 58 belong to culling diagnostics.

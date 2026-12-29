@@ -190,6 +190,14 @@ pub static GROVE_SHELTER: Switch = Switch::new(
     "grove_shelter", "Require recent cover within twenty metres before deferring a distant grove cluster.",
     [0.0, 1.0, 1.0], 1.0, "TRIAL_GROVE_SHELTER",
 );
+pub static GROVE_LATE: Switch = Switch::new(
+    "grove_late", "Apply grove history to descendants of deferred parents against current depth.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_GROVE_LATE",
+);
+pub static GROVE_AUDIT: Switch = Switch::new(
+    "grove_audit", "Record submitted brick boxes and deferral causes during a grove check for HORIZON_GROVE_FILE.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_GROVE_AUDIT",
+);
 pub static GROVE_CHECK: Switch = Switch::new(
     "grove_check", "Check skipped grove clusters against the same frame from this scene second. Zero disables GPU readback.",
     [0.0, 3600.0, 0.1], 0.0, "",
@@ -201,6 +209,10 @@ pub static BRICK_EARLY: Switch = Switch::new(
 pub static PARENT_SWAY: Switch = Switch::new(
     "parent_sway", "Use the current gust to bound moving plants and their branches.",
     [0.0, 1.0, 1.0], 1.0, "",
+);
+pub static FOREST_CUT: Switch = Switch::new(
+    "forest_cut", "Hold the outer forest at a quarter step from 0 through 6. -1 restores forest_far or automatic control.",
+    [-1.0, 6.0, 1.0], -1.0, "",
 );
 pub static FOREST_FAR: Switch = Switch::new(
     "forest_far", "Fixed plant error factor beyond 80 m for measurements. 0 adapts to list pressure.",
@@ -1482,10 +1494,10 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 216] = [
+pub static ALL: [&Switch; 219] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_SHELTER, &GROVE_CHECK, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &BRICK_SURFACE, &LEAF_TEXEL, &MATTE_LIGHT, &FAR_LEAF, &FAR_LAYERS, &SMALL_SUN,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_SWAY_BOUNDS, &SUN_PAIR_BUDGET, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,

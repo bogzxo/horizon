@@ -126,6 +126,7 @@ const C_VISIBLE = 35u; const C_RASTER = 36u;                   // + bin (opaque,
 const C_RASTER_P1 = 39u;                                       // + bin, latched after pass 1
 const C_OVERFLOW = 42u; const C_REQUESTS = 43u; const C_TRIANGLES = 44u; const C_CUBES = 45u;
 const C_GROVE_SKIPPED = 46u;
+const C_GROVE_PRIOR = 63u;
 const C_CAMERA_REQUESTS = 47u;
 const C_VEGETATION = 60u;                                    // + streamed vegetation level
 const BIN_OPAQUE = 0u; const BIN_MASKED = 1u; const BIN_SOFTWARE = 2u;

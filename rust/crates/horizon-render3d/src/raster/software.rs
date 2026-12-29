@@ -20,6 +20,7 @@ use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 pub(crate) mod tests;
 
 mod grove;
+pub(crate) mod audit;
 mod mask;
 use crate::shaders::BRICK_SHAPE as SHAPE;
 const MASK: &str = include_str!("software/mask.wgsl");
@@ -399,6 +400,7 @@ impl Software {
         }
         let Some(number) = number(ctx.software) else { return };
         if pass == Occlusion::Second && grove::active(ctx) {
+            if crate::trial::GROVE_AUDIT.on() { audit::keep_depth(ctx); }
             self.check.get_or_insert_with(|| grove::Check::new(ctx))
                 .test(ctx, &self.params, &self.cutouts);
         }

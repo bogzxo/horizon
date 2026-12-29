@@ -18,7 +18,7 @@ fn plot(pixel: vec2<u32>, depth: u32, payload: u32) {
 @compute @workgroup_size(128)
 fn cs_grove_check(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let slot = group.y * 128u + group.x;
-    if slot >= counters[C_GROVE_SKIPPED] { return; }
+    if slot >= min(counters[C_GROVE_SKIPPED], CLUSTER_CAP) { return; }
     let at = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * slot;
     let item = GpuVisibleCluster(listed_cluster(at), listed_cluster(at + 1u));
     if item.cluster == NONE { return; }
