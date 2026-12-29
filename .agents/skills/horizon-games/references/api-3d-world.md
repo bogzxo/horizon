@@ -34,6 +34,7 @@ A layer of the `Terrain3D` on the same entity. An entity can have several.
 | `variation` | float | `1` | Large-scale variation of brightness and hue that hides texture repeats. 0 is off. |
 | `slope_min` | angle | `0deg` | Also uses the layer on base ground steeper than this angle, for example `35deg` for rock. `0deg` only uses it where it is painted. |
 | `scatter` | bool | `true` | Offsets the texture in patches to hide repeats. Turn it off for regular patterns, for example cobbles or planks. |
+| `variants` | int | `1` | Number of images in each texture, 1 or 4. With 4, each texture holds 2 x 2 variants of the ground, which are mixed in patches. The top left one covers about half of the ground. Each variant needs a border of 1/64 of its width that continues its opposite edge. Projected from above, so not suitable for steep rock. |
 | `base_color_map` | asset | `""` | Color texture. |
 | `normal_map` | asset | `""` | Normal map. |
 | `orm_map` | asset | `""` | Occlusion in red, roughness in green and metallic in blue. |

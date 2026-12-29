@@ -101,6 +101,11 @@ pub struct TerrainLayer3D {
     /// Whether the pictures are moved about in patches, so that nobody sees them repeat. Not for what lies in rows, such as
     /// cobbles or planks.
     pub scatter: bool,
+    /// 4 if each map holds 2 x 2 images of the same kind of ground, which come one after the other in patches of a few metres. The one
+    /// on the top left lies on about half of the ground. Each has a border of 1/64 of its width that repeats its other side. They are
+    /// laid on from above, so this is nothing for a steep rock. 1 for maps with one image.
+    #[serde(default = "one_variant")]
+    pub variants: u32,
     /// It also lies on ground of the base that is steeper than this, in degrees, without anybody painting it there. 0 for only
     /// where it is painted.
     #[serde(default)]
@@ -115,6 +120,10 @@ pub struct TerrainLayer3D {
     pub height_map: AssetPath,
 }
 
+fn one_variant() -> u32 {
+    1
+}
+
 impl Default for TerrainLayer3D {
     fn default() -> Self {
         Self {
@@ -127,6 +136,7 @@ impl Default for TerrainLayer3D {
             height: 1.0,
             variation: 1.0,
             scatter: true,
+            variants: 1,
             slope_min: 0.0,
             base_color_map: AssetPath::default(),
             normal_map: AssetPath::default(),
@@ -148,7 +158,20 @@ impl TerrainLayer3D {
 
     /// The ORM map with the heights and what the bumps do from afar, as the renderer wants it. Without both it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
-        TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map)
+        TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map).map(|source| self.with_variants(source))
+    }
+
+    /// One of its other maps, as the renderer wants it. `None` for an empty path.
+    pub(crate) fn map(&self, path: &AssetPath) -> Option<TextureSource> {
+        (!path.is_empty()).then(|| self.with_variants(TextureSource::File(path.clone())))
+    }
+
+    pub(crate) fn has_variants(&self) -> bool {
+        self.variants == 4
+    }
+
+    fn with_variants(&self, source: TextureSource) -> TextureSource {
+        if self.has_variants() { TextureSource::Variants(Box::new(source)) } else { source }
     }
 }
 

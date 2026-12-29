@@ -651,9 +651,15 @@ impl Kitchen {
         let read = |path: &AssetPath| -> Result<ImportedImage, CookFailure> {
             let (_, name, bytes) = self.main_file(path, live)?;
             contents.borrow_mut().insert(path.clone(), digest(&bytes));
-            spent::on(Work::Sources, || import::read_image(&name, &bytes)).map_err(import_failure)
+            let image = spent::on(Work::Sources, || import::read_image(&name, &bytes)).map_err(import_failure)?;
+            let (width, height) = (image.width, image.height);
+            if matches!(source, TextureSource::Variants(_)) && (width % 2 != 0 || height % 2 != 0) {
+                let message = format!("{width} x {height} pixels can't be divided into 2 x 2 variants. Use an even width and height, or `variants: 1`");
+                return Err(import_failure(ImportError::Damaged { name, message }));
+            }
+            Ok(image)
         };
-        let image = match source {
+        let image = match source.whole() {
             TextureSource::File(path) => read(path)?,
             TextureSource::Orm { occlusion, roughness, metallic } => {
                 let maps = [occlusion, roughness, metallic];
@@ -671,8 +677,9 @@ impl Kitchen {
                 let of = |path: &AssetPath| (!path.is_empty()).then(|| read(path)).transpose();
                 texture::with_heights(source.title(), of(orm)?, of(height)?)?
             }
+            TextureSource::Variants(_) => unreachable!("`whole` takes it off"),
         };
-        let normals = match source {
+        let normals = match source.whole() {
             TextureSource::Heights { normal, .. } if !normal.is_empty() => Some(read(normal)?),
             _ => None,
         };
@@ -700,12 +707,15 @@ impl Kitchen {
 
     /// Where the record of a picture is, by what its files hold.
     fn picture_record(&self, source: &TextureSource, kind: TextureKind, contents: &[Option<CookId>]) -> PathBuf {
-        let what = match source {
+        let what = match source.whole() {
             TextureSource::File(_) => 0,
             TextureSource::Orm { .. } => 1,
             TextureSource::Heights { .. } => 2,
+            TextureSource::Variants(_) => unreachable!("`whole` takes it off"),
         };
         let key = Key::new(PICTURE).number(what).number(kind as u32);
+        // One that was cooked whole says nothing about whether it can be cut.
+        let key = if matches!(source, TextureSource::Variants(_)) { key.part(b"2 x 2") } else { key };
         let key = if kind == TextureKind::Holes { key.part(texture::COVERAGE) } else { key };
         let key = source.files().into_iter().zip(contents).fold(key, |key, (path, content)| {
             key.part(path.as_str().as_bytes()).part(content.as_ref().map_or(&[], |content| &content.0[..]))

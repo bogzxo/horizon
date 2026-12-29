@@ -1157,6 +1157,64 @@ fn triplanar_maps_lie_in_metres() {
     });
 }
 
+/// A layer whose map holds 2 x 2 images shows each of them somewhere, whichever layer it is.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_layer_of_ground_mixes_its_four_variants() {
+    Rig::each(module_path!(), "a_layer_of_ground_mixes_its_four_variants", |mut rig| {
+        const COLORS: [[u8; 4]; 4] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]];
+        let color = map_handle(512, MapKind::Color, 0);
+        let masks = [0, 1, 2].map(|number| map_handle(512, MapKind::Data, number));
+        let half = |level: u32| (256 >> level).max(1);
+        let images = |level: u32, x: u32, y: u32| COLORS[(x / half(level)).min(1) as usize + 2 * (y / half(level)).min(1) as usize];
+        let plain = |color: [u8; 4]| painted(512, move |_: u32, _: u32, _: u32| color);
+        let [nothing, red, blue] = [[0, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255]].map(plain);
+        give(&mut rig, vec![(color, painted(512, images)), (masks[0], nothing), (masks[1], red), (masks[2], blue)]);
+        for (at, mask) in [0, 1, 3].into_iter().zip(masks) {
+            let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            let mut shape = upright_square();
+            shape.normals = vec![Vec3::Z; 4];
+            let mut scene = Scene::new(&[shape]);
+            let mut layers = [-1.0; 4];
+            layers[at] = 1.0;
+            scene.materials = vec![
+                GpuMaterial { base_color_map: mask.into(), uv_scale: [1.0 / 64.0; 2], metallic: 1.0, shader_class: CLASS_GROUND, reserved: layers, ..Default::default() },
+                GpuMaterial {
+                    base_color: [1.0; 4],
+                    base_color_map: color.into(),
+                    roughness: 1.0,
+                    uv_scale: [0.5; 2],
+                    flags: MATERIAL_TRIPLANAR,
+                    reserved: [0.0, 0.0, 0.0, 2.0],
+                    ..Default::default()
+                },
+            ];
+            scene.instance_materials = vec![0];
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 2.0, down, Vec3::new(30.0, 30.0, 1.0));
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let mut view = flat_view(40.0, [600, 600]);
+            view.camera.rotation = down;
+            let image = shade(&mut rig, &mut loaded, &view);
+            let mut seen = [0; 4];
+            for y in (3..600).step_by(5) {
+                for x in (3..600).step_by(5) {
+                    let pixel = image.at(x, y);
+                    assert_eq!(image.class[pixel], CLASS_GROUND, "{}", rig.name);
+                    let found = image.color[pixel].truncate();
+                    let is = |of: &[u8; 4]| (found - Vec3::new(f32::from(of[0]), f32::from(of[1]), f32::from(of[2])) / 255.0).abs().max_element() < 0.02;
+                    if let Some(one) = COLORS.iter().position(is) {
+                        seen[one] += 1;
+                    }
+                }
+            }
+            println!("{}: layer {at} shows {seen:?}", rig.name);
+            assert!(seen.iter().all(|count| *count > 100) && seen.iter().sum::<u32>() > 7_000, "{} layer {at}: {seen:?}", rig.name);
+            assert!(seen[0] > seen[1] && seen[0] > seen[2] && seen[0] > seen[3], "the first lies on most of it: {seen:?}");
+        }
+    });
+}
+
 /// A floor whose mask goes from the base to red along x. The base has high and low stripes, and red is as high as
 /// their middle, so it fills the low ones first.
 #[test]

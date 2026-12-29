@@ -385,13 +385,13 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
                 if from.height_map.is_empty() { 0.0 } else { from.height },
                 lost,
                 from.variation,
-                f32::from(from.scatter),
+                if from.has_variants() { 2.0 } else { f32::from(from.scatter) },
             ],
             ..Default::default()
         };
         let maps = [
-            textures.named(&from.base_color_map, Colors),
-            textures.named(&from.normal_map, Normal),
+            from.map(&from.base_color_map).and_then(|source| textures.source(source, Colors)),
+            from.map(&from.normal_map).and_then(|source| textures.source(source, Normal)),
             from.surface_map().and_then(|source| textures.source(source, Data)),
             None,
         ];

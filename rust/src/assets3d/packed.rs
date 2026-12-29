@@ -173,6 +173,8 @@ fn texture_key(source: &TextureSource, kind: TextureKind) -> String {
         TextureSource::Heights { orm, height, normal } => {
             format!("{kind:?} {}|{} on {}", orm.as_str(), height.as_str(), normal.as_str())
         }
+        // The files are the same, whatever they hold.
+        TextureSource::Variants(source) => texture_key(source, kind),
     }
 }
 

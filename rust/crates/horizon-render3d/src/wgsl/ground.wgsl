@@ -11,7 +11,8 @@
 // A layer is a material as others are, with 1 / metres of a repeat in `uv_scale`, its height in the alpha of the
 // ORM map, and in `reserved.x` how much that counts. `reserved.y` says where the map keeps what `widened` takes for its
 // bumps: 1 for alpha, if the layer has no heights, 2 for green, which then has no roughness, and 0 if there is nothing to add.
-// `reserved.z` is how much its colour changes over many metres, and `reserved.w` is 1 if its pictures are moved about.
+// `reserved.z` is how much its colour changes over many metres, and `reserved.w` is 1 if its pictures are moved about
+// and 2 if each of them holds 2 x 2 images.
 // `clearcoat` and `clearcoat_roughness` are how much the normal of the ground points up where the layer begins to lie on steep
 // ground of the base by itself, and where it lies whole. Both are 0 if it only lies where it is painted.
 const GROUND = 6u;
@@ -24,7 +25,7 @@ const TRACE = 0.004;
 const TRIAL_DISTANT_GRASS = 1u;
 const TRIAL_LAYER_READS = 1u;
 const TRIAL_ROCK_LEDGES = 0u;
-const TRIAL_LITTER_MAPS = 0u;
+const TRIAL_LITTER_MAPS = 1u;
 const TRIAL_ROCK_DETAIL = 0u;
 const TRIAL_SHORE_MIX = 1u;
 const TRIAL_MEADOW_COVER = 1u;
@@ -230,7 +231,13 @@ fn turf_layer(layer: GpuMaterial, s: Surface, at: vec2<f32>, pixel: f32, covers:
     return GroundLayers(g, lost_bumps(kept, layer.normal_scale), soaks(layer, rough), 1.0, 0.0);
 }
 
+/// Whether the maps of a layer hold 2 x 2 images, which `bed_patch` lays out.
+fn has_variants(layer: GpuMaterial) -> bool {
+    return TRIAL_LITTER_MAPS != 0u && layer.reserved.w == 2.0;
+}
+
 // Each scan has a 32 texel wrapped border in its 2048 texel quadrant.
+// It is a share of the picture, so smaller ones have a smaller border.
 // Rotate the sampling basis and take the inverse rotation for its slopes.
 fn bed_direction(n: f32) -> vec2<f32> {
     let x = n * 0.754877666;
@@ -296,13 +303,12 @@ fn bed_height(layer: GpuMaterial, m: Mapping, s: Surface, plain: vec4<f32>, way:
 fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f32>, stand: f32,
                  terrain: bool, pixel: f32, covers: f32, trace: f32, trim: bool) -> GroundLayers {
     let numbers = material.reserved;
-    let litter = terrain && TRIAL_LITTER_MAPS != 0u;
     var far_mix = 0.0;
     if TRIAL_FAR_LAYERS != 0u && terrain { far_mix = smoothstep(150.0, 210.0, length(s.position)); }
     if far_mix == 0.0 && TRIAL_TURF_LAYER != 0u && terrain && numbers.x >= 0.0 && share.x > trace && all(share.yzw <= vec3<f32>(trace)) {
         let layer = materials[u32(numbers.x)];
         let m = mapping_of(layer, s);
-        if m.triplanar && m.weights.y == 1.0 { return turf_layer(layer, s, at, pixel, covers, trim); }
+        if m.triplanar && m.weights.y == 1.0 && !has_variants(layer) { return turf_layer(layer, s, at, pixel, covers, trim); }
     }
     var orm: array<vec4<f32>, 4>;
     var moves: array<Moves, 4>;
@@ -332,7 +338,7 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
         if far_mix < 1.0 {
             var way: Moves;
             var found_orm: vec4<f32>;
-            if litter && i == 1u {
+            if has_variants(layer) {
                 way = bed_moves(s.position.xz + view.camera_pos.xz, m.scale, s.color.a, pixel);
                 found_orm = bed_height(layer, m, s, plain, &way, pixel);
             } else {
@@ -389,6 +395,9 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
             continue;
         }
         let layer = materials[u32(numbers[part_of])];
+        let varied = has_variants(layer);
+        // The red layer of a landscape is the floor of its forest.
+        let litter = varied && terrain && part_of == 1u;
         let m = mapping_of(layer, s);
         let way = moves[part_of];
         var axes = 1u;
@@ -411,12 +420,12 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
                 let of_it = select(1.0 - way.much, way.much, k == 1u);
                 if of_it <= 0.01 { continue; }
                 if TRIAL_SHADE_FLOOR == 2u { layer_counts.y += 16u * axes; }
-                if litter && part_of == 1u {
+                if varied {
                     let spot = select(way.first, way.second, k == 1u);
                     let base = bed_sample(COLOR_MAP, layer.base_color_map, spot, m, s, vec4<f32>(1.0));
                     let needles = spot.x > 0.5 && spot.y < 0.5;
                     let value = dot(base.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-                    painted += of_it * mix(base.rgb, vec3<f32>(value), select(0.0, 0.15, needles));
+                    painted += of_it * mix(base.rgb, vec3<f32>(value), select(0.0, 0.15, needles && litter));
                     var facing = s.normal;
                     if detail > 0.0 && has_map(layer.normal_map) {
                         let texel = bed_sample(NORMAL_MAP, layer.normal_map, spot, m, s, FLAT);
@@ -466,7 +475,7 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
             normal += a * far_mix * s.normal;
         }
         var albedo = layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
-        if litter && part_of == 1u {
+        if litter {
             // Retain the veins of sunlit leaves. Compress bright scan
             // outliers in reflectance, before lighting and weather.
             let y = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -705,7 +714,10 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let moss = smoothstep(0.07, 0.44, s.color.a + 0.41 * spores.x + 0.34 * share.x);
         let carpet = mix(vec3<f32>(0.126, 0.084, 0.042), vec3<f32>(0.056, 0.109, 0.023), moss);
         let raised = 1.0 + 0.54 * spores.x;
-        g.color = mix(g.color, carpet * raised, floor_light * select(0.19 + 0.39 * moss, 0.04, TRIAL_LITTER_MAPS != 0u));
+        // Scans bring their own moss.
+        let red = material.reserved.y;
+        let scanned = red >= 0.0 && has_variants(materials[u32(max(red, 0.0))]);
+        g.color = mix(g.color, carpet * raised, floor_light * select(0.19 + 0.39 * moss, 0.04, scanned));
         let slope = vec2<f32>(0.8 * spores.y - 0.6 * spores.z, 0.6 * spores.y + 0.8 * spores.z);
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (0.18 * floor_light * moss);
         if TRIAL_LITTER_LIGHT != 0u {

@@ -1486,8 +1486,8 @@ pub static ROCK_LEDGES: Switch = Switch::new(
     "TRIAL_ROCK_LEDGES",
 );
 pub static LITTER_MAPS: Switch = Switch::new(
-    "litter_maps", "Read four height-blended forest floor scans from the red terrain layer",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_LITTER_MAPS",
+    "litter_maps", "Mix the 2 x 2 variants in the maps of a terrain layer that has `variants: 4`",
+    [0.0, 1.0, 1.0], 1.0, "TRIAL_LITTER_MAPS",
 );
 pub static ROCK_DETAIL: Switch = Switch::new(
     "rock_detail", "Turn alternate patches of the steep rock scan and increase their scale",
@@ -1708,7 +1708,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
         "day_clouds" | "open_water" | "forest_floor" | "litter_light" => 1.0,
-        "caster_fade" | "wood_light" | "meadow_straw" | "litter_maps" => 1.0,
+        "caster_fade" | "wood_light" | "meadow_straw" => 1.0,
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
@@ -2081,7 +2081,7 @@ mod tests {
         let of = |streaming| with_defaults("river_current=0", false, streaming, streaming).unwrap();
         let (scene, landscape) = (of(false), of(true));
         let at = |switch: &Switch| ALL.iter().position(|other| other.name == switch.name).unwrap();
-        for switch in [&CASTER_FADE, &WOOD_LIGHT, &MEADOW_STRAW, &LITTER_MAPS] {
+        for switch in [&CASTER_FADE, &WOOD_LIGHT, &MEADOW_STRAW] {
             assert_eq!((scene[at(switch)], landscape[at(switch)]), (0.0, 1.0), "{}", switch.name);
         }
         assert_eq!(landscape[at(&RIVER_CURRENT)], 0.0, "what somebody gave counts more");
@@ -2157,7 +2157,7 @@ mod tests {
         for streaming in [false, true] {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
             for switch in [
-                &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &CASTER_FADE, &MEADOW_STRAW, &LITTER_MAPS,
+                &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &CASTER_FADE, &MEADOW_STRAW,
             ] {
                 let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
                 let expected = if streaming { 1.0 } else { 0.0 };

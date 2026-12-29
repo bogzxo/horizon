@@ -125,11 +125,12 @@ impl Wanted {
                 self.terrains.extend(ground.look().filter(|look| !self.terrains.contains(look)));
             }
             for layer in entity.components::<TerrainLayer3D>() {
-                self.want(&layer.base_color_map, TextureKind::Color);
-                self.want(&layer.normal_map, TextureKind::Normal);
-                if let Some(source) = layer.surface_map() {
-                    self.want_source(source, TextureKind::Data);
-                }
+                let maps = [
+                    (layer.map(&layer.base_color_map), TextureKind::Color),
+                    (layer.map(&layer.normal_map), TextureKind::Normal),
+                    (layer.surface_map(), TextureKind::Data),
+                ];
+                maps.into_iter().filter_map(|(source, kind)| Some((source?, kind))).for_each(|(source, kind)| self.want_source(source, kind));
             }
         }
     }

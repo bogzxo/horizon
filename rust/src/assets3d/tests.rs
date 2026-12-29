@@ -913,6 +913,26 @@ fn a_model_cannot_leave_its_project() {
     assert!(wait("the texture", || ended(service.texture_state(secret))).is_err());
 }
 
+/// A map with 2 x 2 images of a ground is the same texture as without them, and one that can't be cut in the middle is an error.
+#[test]
+fn a_map_with_variants_has_to_be_divisible() {
+    let project = Project::new();
+    project.write("even.png", png(8, [40, 0, 0, 255]));
+    project.write("odd.png", png(5, [40, 0, 0, 255]));
+    let mut service = project.service();
+    let mut cooked = |name: &str, has_variants: bool| {
+        let source = TextureSource::File(AssetPath::new(name));
+        let source = if has_variants { TextureSource::Variants(Box::new(source)) } else { source };
+        let ticket = service.request_texture(source, TextureKind::Color);
+        wait("the texture", || ended(service.texture_state(ticket))).map(|file| file.id).map_err(|why| why.to_string())
+    };
+    assert_eq!(cooked("even.png", true).unwrap(), cooked("even.png", false).unwrap());
+    // Also when it is in the cache as a whole already.
+    assert!(cooked("odd.png", false).is_ok());
+    let why = cooked("odd.png", true).unwrap_err();
+    assert!(why.contains("odd.png") && why.contains("5 x 5 pixels can't be divided into 2 x 2 variants"), "{why}");
+}
+
 #[test]
 fn textures_are_cooked_on_their_own_too() {
     let project = Project::new();

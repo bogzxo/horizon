@@ -339,6 +339,19 @@ fn ground_layer() -> ComponentType<TerrainLayer3D> {
     let layer =
         layer.color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
     let layer = fields!(layer; float: roughness, normal_strength, tile_size, height, variation; angle: slope_min; bool: scatter;);
+    let layer = layer.property(
+        "variants",
+        PropertyKind::Int,
+        |c| Value::Number(f64::from(c.variants)),
+        |c, v| matches!(v, Value::Number(n) if *n == f64::from(c.variants)),
+        |c, v| match v {
+            Value::Number(n) if *n == 1.0 || *n == 4.0 => {
+                c.variants = *n as u32;
+                Ok(())
+            }
+            _ => Err("must be 1 or 4".into()),
+        },
+    );
     let layer = made_of(layer, |c| c.surface, |c, v| c.surface = v);
     texts!(layer; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
