@@ -306,8 +306,15 @@ impl Rivers {
             return sites;
         }
         for id in &self.terrains {
-            if let Some((look, place)) = terrain_of(world, *id).zip(world.world_matrix(*id)) {
-                sites.entry(look.path.clone()).or_default().terrains.push((look, place));
+            if let Some((look, place)) = whole_terrain(world, *id).zip(world.world_matrix(*id)) {
+                // The bed belongs to the height file. Streaming another piece
+                // of the same terrain must not dig the river again or move its
+                // banks underneath a distant proxy.
+                let terrains = &mut sites.entry(look.path.clone()).or_default().terrains;
+                let terrain = (look, place);
+                if !terrains.contains(&terrain) {
+                    terrains.push(terrain);
+                }
             }
         }
         sites.values_mut().for_each(|site| site.rivers.clone_from(&rivers));
@@ -370,10 +377,14 @@ struct Body {
 }
 
 /// The first terrain of an entity that is switched on, if it has heights.
-fn terrain_of(world: &World, id: EntityId) -> Option<TerrainLook> {
+fn whole_terrain(world: &World, id: EntityId) -> Option<TerrainLook> {
     let kind = TypeId::of::<Terrain3D>();
     let info = world.entity(id)?.component_infos().find(|info| info.enabled && info.type_id == kind)?;
-    let look = world.component::<Terrain3D>(info.id)?.look()?;
+    world.component::<Terrain3D>(info.id)?.look()
+}
+
+fn terrain_of(world: &World, id: EntityId) -> Option<TerrainLook> {
+    let look = whole_terrain(world, id)?;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(area) = crate::scene3d::streaming::authored::section(world, id) {
         return Some(TerrainLook { area, ..look });

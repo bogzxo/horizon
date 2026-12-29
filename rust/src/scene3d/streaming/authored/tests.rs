@@ -312,3 +312,30 @@ fn expanded_area_keeps_parent_but_streams_children_with_world_bounds() {
     assert_eq!(world.world_matrix(gate).unwrap().translation.x, 4.);
     assert!(world.find("Far").is_none());
 }
+
+#[test]
+fn river_bed_is_shared_with_distant_pieces_and_survives_a_move() {
+    let mut file = scene(2048);
+    let brook = SceneSpec::parse(r#"scene 3d
+entity Brook {
+    Path3D path { points: [(-960, 0, 0), (960, 0, 0)], width: 16 },
+    River3D river { depth: 2 },
+}
+"#).unwrap();
+    Arc::make_mut(&mut file).entities.extend(brook.entities);
+    let registry = Registry::standard();
+    let mut world = World::new();
+    let report = apply(&mut world, &file, &registry, None, &ScriptUses::default());
+    assert!(report.is_clean(), "{report:?}");
+    let path = AssetPath::new("terrain/Island");
+    world.resources.get_or_default::<TerrainHeights3D>().sculpt(&path, &Heights::new(2.), None);
+    world.fixed_update(1./60.);
+    let grids = world.resources.get::<TerrainHeights3D>().unwrap();
+    let version = grids.version();
+    assert!(grids.get(&path).unwrap().height_at(Vec2::new(900.,0.)) < -1.);
+    let eye = world.find("Eye").unwrap();
+    world.set_world_matrix(eye, Affine3::from_translation(Vec3::new(900.,4.,0.)));
+    update(&mut world, &registry, None);
+    world.fixed_update(1./60.);
+    assert_eq!(world.resources.get::<TerrainHeights3D>().unwrap().version(),version);
+}
