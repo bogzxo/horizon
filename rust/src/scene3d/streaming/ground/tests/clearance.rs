@@ -4,6 +4,70 @@ use crate::scene3d::streaming::Biome;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{env, fs};
 
+/// Count generated tree origins inside the camera frustum. Trees behind
+/// other trees or ridges still count. This is independent of rasterization.
+#[test]
+#[ignore = "survey the final x,y,z,pitch,yaw row of a player camera track"]
+fn survey_final_tree_frustum() {
+    let cells = fs::read(env::var_os("HORIZON_STREAMING").unwrap()).unwrap();
+    let biome: Biome = serde_json::from_slice(&cells).unwrap();
+    let csv = fs::read_to_string(env::var_os("GROUND_TRACK").unwrap()).unwrap();
+    let mut fields = csv.lines().last().unwrap().split(',');
+    let mut value = || fields.next().unwrap().parse::<f32>().unwrap();
+    let eye = Vec3::new(value(), value(), value());
+    let (pitch, yaw) = (value().to_radians(), value().to_radians());
+    let rotation = glam::Quat::from_rotation_y(yaw) * glam::Quat::from_rotation_x(pitch);
+    let (forward, right, up) = (rotation * -Vec3::Z, rotation * Vec3::X, rotation * Vec3::Y);
+    let vertical = (env::var("GROUND_FOV").unwrap().parse::<f32>().unwrap().to_radians() * 0.5).tan();
+    let horizontal = vertical * env::var("GROUND_ASPECT").unwrap().parse::<f32>().unwrap();
+    let near = env::var("GROUND_NEAR").unwrap().parse::<f32>().unwrap();
+    let planes = [
+        (forward, near),
+        (forward * horizontal + right, 0.0),
+        (forward * horizontal - right, 0.0),
+        (forward * vertical + up, 0.0),
+        (forward * vertical - up, 0.0),
+    ];
+    let half = biome.side / 2;
+    let templates: BTreeSet<_> = biome.groups.iter().flat_map(|g| g.members.iter().map(|m| m.template)).collect();
+    let source = biome.streaming().unwrap().source;
+    let (mut total, mut inside, mut tested) = (0, 0, 0);
+    // The current relief, river beds and model offsets fit within ±4096 m.
+    // Forest caps each stand member's horizontal offset at 14.9 m.
+    let radius = Vec3::new(CELL * 0.5 + 15.0, 4096.0, CELL * 0.5 + 15.0);
+    for z in -half..half {
+        for x in -half..half {
+            let key = Node { x, z, level: 0 };
+            let count = source.population(key).0;
+            total += count;
+            if count == 0 {
+                continue;
+            }
+            let center = Vec3::new((x as f32 + 0.5) * CELL, 0., (z as f32 + 0.5) * CELL);
+            let distances = planes.map(|(n, d)| (n.dot(center - eye) - d, n.abs().dot(radius)));
+            if distances.iter().any(|&(d, r)| d < -r) {
+                continue;
+            }
+            if distances.iter().all(|&(d, r)| d >= r) {
+                inside += count;
+                continue;
+            }
+            let cell = source.load(key, Detail::Trees);
+            let mut seen = 0;
+            for plant in cell.plants.iter().filter(|p| templates.contains(&p.template)) {
+                let p = plant.transform.translation;
+                assert!((p - center).abs().cmple(radius).all());
+                seen += 1;
+                inside += u64::from(planes.iter().all(|&(n, d)| n.dot(p - eye) >= d));
+            }
+            assert_eq!(seen, count);
+            tested += seen;
+        }
+    }
+    assert_eq!(total, source.count());
+    println!("frustum,generated={total},inside={inside},boundary_roots={tested}");
+}
+
 #[test]
 #[ignore = "survey a local streaming project and a route,frame,x,y,z CSV"]
 fn survey_track_clearance() {
