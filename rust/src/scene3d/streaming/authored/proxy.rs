@@ -217,6 +217,107 @@ impl Surface {
         }
     }
 
+    fn stand(
+        &mut self,
+        e: &EntitySpec,
+        m: Affine3,
+        field_spec: &ComponentSpec,
+        models: &models::Models,
+        ground: Option<&(Affine3, crate::terrain::Heights)>,
+    ) {
+        use super::super::{CrownProfile, canopy::Field};
+        use crate::components3d::PlantKind3D;
+        let middle = m.translation.xz();
+        let whole = size(field_spec).xz().abs();
+        let mut patches = BTreeMap::new();
+        for (i, c) in e
+            .components
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.type_name == "PlantKind3D")
+        {
+            let Some(model) = models.get(c) else { continue };
+            let Some(asset) = field(c, "asset").and_then(Value::as_str) else {
+                continue;
+            };
+            let look = PlantKind3D {
+                asset: AssetPath::new(asset),
+                density: number(c, "density", 1.),
+                spacing: number(c, "spacing", 0.6),
+                scale: number(c, "scale", 1.),
+                scale_spread: number(c, "scale_spread", 0.25),
+                weight: number(c, "weight", 0.5),
+                patch_size: number(c, "patch_size", 0.),
+                patch_cover: number(c, "patch_cover", 0.4),
+                painted: field(c, "painted")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                ..Default::default()
+            };
+            let dimensions = model.high - model.low;
+            if dimensions.y * look.scale < 1. {
+                continue;
+            }
+            let twin = e.components[..i]
+                .iter()
+                .filter(|prev| {
+                    prev.type_name == "PlantKind3D" && field(prev, "asset") == field(c, "asset")
+                })
+                .count();
+            let crown = CrownProfile {
+                height: model.high.y,
+                radius: dimensions.x.max(dimensions.z) * 0.5,
+                pointed: dimensions.y > 2.5 * dimensions.x.max(dimensions.z),
+                color: [0.059, 0.131, 0.039],
+                heights: vec![],
+            };
+            look.crowns(middle, whole, twin as u32, |p, scale, yaw| {
+                let q = (p / CELL).floor().as_ivec2();
+                let key = Key {
+                    x: q.x,
+                    z: q.y,
+                    level: 0,
+                };
+                patches.entry(key).or_insert_with(|| Field::new(key)).cover(
+                    p,
+                    scale,
+                    yaw,
+                    &crown,
+                    u32::MAX,
+                );
+            });
+        }
+        let mut indices = vec![];
+        for patch in patches.values() {
+            patch.surface(
+                |p, h, tint| {
+                    let y = ground.map_or(m.translation.y, |(transform, grid)| {
+                        let local = transform
+                            .inverse()
+                            .transform_point3(Vec3::new(p.x, 0., p.y));
+                        transform
+                            .transform_point3(Vec3::new(
+                                local.x,
+                                grid.height_at(local.xz()),
+                                local.z,
+                            ))
+                            .y
+                    });
+                    let linear = tint * 255.;
+                    self.vertex(
+                        Affine3::IDENTITY,
+                        Vec3::new(p.x, y + h, p.y),
+                        Vec3::Y,
+                        [linear.x as u8, linear.y as u8, linear.z as u8, 255],
+                    )
+                },
+                &mut indices,
+            );
+        }
+        self.mesh.indices.extend(indices);
+    }
+
     fn add(
         &mut self,
         e: &EntitySpec,
@@ -224,6 +325,7 @@ impl Surface {
         section: Option<Area>,
         files: &HeightsByPath,
         models: &models::Models,
+        ground: Option<&(Affine3, crate::terrain::Heights)>,
     ) {
         if !e.enabled || e.nowhere {
             return;
@@ -235,6 +337,7 @@ impl Surface {
             .find(|c| matches!(c.type_name.as_str(), "TerrainLayer3D" | "Material3D"));
         for c in &e.components {
             match c.type_name.as_str() {
+                "PlantField3D" => self.stand(e, m, c, models, ground),
                 "Terrain3D" => {
                     let cell = number(c, "cell", 0.5);
                     let h = field(c, "heights")
@@ -268,7 +371,7 @@ impl Surface {
             }
         }
         for child in &e.children {
-            self.add(child, m, None, files, models);
+            self.add(child, m, None, files, models, ground);
         }
     }
 }
@@ -286,6 +389,18 @@ pub(super) fn merge(
         },
         colors: Vec::new(),
     };
+    let ground = entries.iter().find_map(|entry| {
+        let owner = &scene.entities[entry.root];
+        let c = owner
+            .components
+            .iter()
+            .find(|c| c.type_name == "Terrain3D")?;
+        let grid = heights.get(field(c, "heights")?.as_str()?)?;
+        Some((
+            matrix(owner),
+            grid.clone().with_cell(number(c, "cell", 0.5)),
+        ))
+    });
     for entry in entries {
         surface.add(
             &scene.entities[entry.root],
@@ -293,6 +408,7 @@ pub(super) fn merge(
             entry.section,
             heights,
             models,
+            ground.as_ref(),
         );
     }
     let mut mesh = surface.mesh;

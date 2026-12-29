@@ -31,6 +31,23 @@ impl Field {
         Self { origin: key.min(), columns: vec![Column::default(); (STEPS + 1).pow(2)] }
     }
 
+    /// An authored field can lie over a height file, a model or both.
+    /// Its caller supplies the ground below each occupied column.
+    pub fn surface(&self, mut vertex: impl FnMut(Vec2, f32, Vec3) -> u32, indices: &mut Vec<[u32; 3]>) {
+        let mut corners = vec![u32::MAX; self.columns.len()];
+        let stride = STEPS + 1;
+        for (i, column) in self.columns.iter().enumerate() {
+            if column.top > 0.0 {
+                let place = self.origin + Vec2::new((i % stride) as f32, (i / stride) as f32) * STEP;
+                corners[i] = vertex(place, column.top, column.color);
+            }
+            if i > stride && i % stride != 0 {
+                let [a, b, c, d] = [i - stride - 1, i - stride, i - 1, i].map(|j| corners[j]);
+                indices.extend([[a, c, b], [b, c, d]].into_iter().filter(|face| !face.contains(&u32::MAX)));
+            }
+        }
+    }
+
     pub fn cover(&mut self, p: Vec2, scale: f32, yaw: f32, crown: &super::CrownProfile, tint: u32) {
         // A triangle needs three occupied corners. Sample the rim as well as
         // the centre, so a small crown keeps its outline at grazing angles.
