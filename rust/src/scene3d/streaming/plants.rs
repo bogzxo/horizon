@@ -98,8 +98,6 @@ impl Stand {
 
 struct Stands {
     groups: Vec<Stand>,
-    // Resume the same random sequence when placing the bushes underneath.
-    state: u32,
 }
 
 // Cache nearby centres only. A neighbour can contribute to a crown along any
@@ -319,7 +317,7 @@ impl Terrain {
         for _ in 0..count {
             let (spot, sample) = site(world, base, &mut rand, |s| s.trees);
             // Keep the same number and order of draws as the placement
-            // sequence so a palette change never relocates a tree or shrub.
+            // sequence so a palette change never relocates another tree.
             let choice = rand();
             let yaw = rand() * std::f32::consts::TAU;
             let stand = self.forest.select(spot, sample, [choice, rand(), rand(), rand()]);
@@ -332,7 +330,7 @@ impl Terrain {
                 density: sample.trees,
             });
         }
-        Stands { groups, state }
+        Stands { groups }
     }
 
     // Crowns and rock faces both need individual roots, including members
@@ -394,7 +392,8 @@ impl Terrain {
         let world = self.world();
         let entry = self.stands(key);
         let stands = entry.get().unwrap();
-        let mut state = stands.state;
+        // Stand counts can change without changing the identity of any bush.
+        let mut state = seed(key.x, key.z, b.seed ^ u32::from_le_bytes(*b"bush"));
         let mut rand = || {
             state = state.wrapping_add(0x9e3779b9);
             unit(hash(state))
@@ -506,6 +505,9 @@ impl CellSource for Terrain {
     }
     fn rock_templates(&self) -> &[usize] {
         &self.biome.cover.rocks
+    }
+    fn floor_pieces(&self) -> (u32, &[usize]) {
+        (self.biome.seed, &self.biome.cover.debris)
     }
     fn cliff_templates(&self) -> Vec<usize> {
         self.biome.cover.cliffs.iter().map(|face| face.template).collect()

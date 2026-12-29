@@ -182,14 +182,6 @@ pub static LEAF_BOUNDS: Switch = Switch::new(
     "leaf_bounds", "Use the projected bound for this gust to route small masked trees to the software alpha test, in pixels.",
     [0.0, 48.0, 1.0], 0.0, "TRIAL_LEAF_BOUNDS",
 );
-pub static CROWN_ORDER: Switch = Switch::new(
-    "crown_order", "Draw masked clusters in eight camera distance bands, nearest first, in the first hardware pass.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_CROWN_ORDER",
-);
-pub static FADE_TRIANGLES: Switch = Switch::new(
-    "fade_triangles", "Limit overlapping cell exchanges by incoming source triangles in millions. Zero disables the limit.",
-    [0.0, 256.0, 0.25], 0.0, "",
-);
 pub static LEAF_REPLAY: Switch = Switch::new(
     "leaf_replay", "With pass timing enabled, replay the first hardware lists at half and full viewport size.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -217,10 +209,6 @@ pub static GROVE_PERIOD: Switch = Switch::new(
 pub static GROVE_COMPACT: Switch = Switch::new(
     "grove_compact", "Dispatch only surviving bricks. Refresh siblings in four frames.",
     [0.0, 4.0, 4.0], 0.0, "TRIAL_GROVE_COMPACT",
-);
-pub static BRICK_GUARD: Switch = Switch::new(
-    "brick_guard", "Replay distant tree winners, repair exposed tiles and refresh one brick in sixteen.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_GUARD",
 );
 pub static FAR_CROWN: Switch = Switch::new(
     "far_crown", "Use a single filtered leaf material on distant crowns, retaining normals and shelter.",
@@ -1326,6 +1314,14 @@ pub static AIR_PASS: Switch = Switch::new(
     "",
 );
 
+pub static SHADE_ROLL: Switch = Switch::new(
+    "shade_roll",
+    "Compress sunlit highlights together when the daylight meter opens in deep shade",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_SHADE_ROLL",
+);
+
 pub static AUTO_MIST: Switch = Switch::new(
     "auto_mist",
     "Form mist over water and in hollows according to the sun and weather",
@@ -1475,6 +1471,10 @@ pub static ROCK_LEDGES: Switch = Switch::new(
     0.0,
     "TRIAL_ROCK_LEDGES",
 );
+pub static LITTER_MAPS: Switch = Switch::new(
+    "litter_maps", "Read four height-blended forest floor scans from the red terrain layer",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_LITTER_MAPS",
+);
 pub static ROCK_DETAIL: Switch = Switch::new(
     "rock_detail", "Turn alternate patches of the steep rock scan and increase their scale",
     [0.0, 1.0, 1.0], 0.0, "TRIAL_ROCK_DETAIL",
@@ -1607,11 +1607,11 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 241] = [
+pub static ALL: [&Switch; 240] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &CROWN_ORDER, &FADE_TRIANGLES, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
-    &BRICK_GUARD, &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
+    &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
@@ -1624,13 +1624,13 @@ pub static ALL: [&Switch; 241] = [
     &PLANT_TILES,
     &WIND_MOTION,
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
-    &ROCK_LEDGES, &ROCK_DETAIL, &SHORE_MIX,
+    &ROCK_LEDGES, &ROCK_DETAIL, &LITTER_MAPS, &SHORE_MIX,
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &AIR_PASS, &AUTO_MIST, &LITTER_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
+    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &AIR_PASS, &SHADE_ROLL, &AUTO_MIST, &LITTER_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -1690,7 +1690,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     let day = crate::Settings3D::STREAMED_DAY;
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
-        "day_clouds" | "open_water" => 1.0,
+        "day_clouds" | "open_water" | "forest_floor" | "litter_light" => 1.0,
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
@@ -2056,7 +2056,7 @@ mod tests {
         for dx12 in [false, true] {
             for stream in [false, true] {
                 let mut expected = with_defaults("", dx12, stream, stream).unwrap();
-                for limit in [&BRICK_GUARD, &FAR_CROWN, &SUN_FLAT] {
+                for limit in [&FAR_CROWN, &SUN_FLAT] {
                     let i = ALL.iter().position(|s| s.name == limit.name).unwrap();
                     assert_eq!(expected[i], 0.0);
                     expected[i] = 1.0;

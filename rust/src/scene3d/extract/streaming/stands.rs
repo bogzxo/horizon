@@ -34,9 +34,7 @@ fn template(renderer: &mut Extractor3D, owner: EntityId, camera: Camera) -> Opti
     }
     let mesh = slot.mesh?;
     let run = slot.materials?;
-    let mut flags = INSTANCE_VISIBLE
-        | drawn_as(slot.raster, slot.glass, &Affine3::IDENTITY)
-        | coarser_flags(480.);
+    let mut flags = INSTANCE_VISIBLE | drawn_as(slot.raster, slot.glass, &Affine3::IDENTITY);
     if slot.sways {
         flags |= INSTANCE_SWAYS;
         if matches!(&slot.shape, Shape::Mesh(m) if m.wind == WindKind3D::Tree) {
@@ -55,6 +53,9 @@ fn template(renderer: &mut Extractor3D, owner: EntityId, camera: Camera) -> Opti
     Some(GpuInstance {
         mesh: mesh.0,
         material_base: renderer.materials.base(run),
+        // Ring three without CANOPY_SURFACE uses normal projected error
+        // but yields page bandwidth to loaded plant fields.
+        user: 3 << VEGETATION_SHIFT,
         flags,
         max_scale: 1.,
         ..GpuInstance::zeroed()

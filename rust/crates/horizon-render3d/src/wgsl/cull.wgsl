@@ -106,7 +106,6 @@ const VIEW_SUN_STRIPS = VIEW_GROVE_CHECK;
 const TRIAL_GROVE_SHELTER = 1u;
 const TRIAL_GROVE_HALF = 0u;
 const TRIAL_LEAF_BOUNDS = 0.0;
-const TRIAL_CROWN_ORDER = 0u;
 const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
     if (view.flags & (VIEW_ORTHO | VIEW_SUN_STRIPS)) == (VIEW_ORTHO | VIEW_SUN_STRIPS) {
@@ -337,7 +336,6 @@ const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 // skip list, reserve one reason per queued cluster and eight words per
 // submitted cluster. Zero in the queue means the parent was deferred.
 const TRIAL_GROVE_COMPACT = 0u;
-const TRIAL_BRICK_GUARD = 0u;
 const TRIAL_GROVE_AUDIT = 0u;
 const TRIAL_GROVE_LATE = 0u;
 const AUDIT_QUEUE = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * CLUSTER_CAP;
@@ -550,6 +548,17 @@ fn urgency(c: GpuClusterHeader, error: f32, sphere: vec4<f32>, instance: u32) ->
     let looks = select(0.25, 1.0, view.detail.y != 0.0);
     return bitcast<u32>(error * too_much(sphere, instance) * loose * looks);
 }
+
+// Ring three without a canopy mesh is an authored stand outside the live
+// cells. Its requests follow the positive errors of resident fields.
+fn distant_plant(instance: u32) -> bool {
+    return (instances[instance].user & 0xf800u) == 0x3000u &&
+        (instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u;
+}
+
+fn page_rank(instance: u32, urgent: u32) -> u32 {
+    return select(urgent, 0u, distant_plant(instance));
+}
 /// The urgency from which on a camera sees nothing in place of cubes that are this much too large. A plant that somebody paints near by
 /// after others of its kind far away would be a tower of them until its pages are there. Between this and `GOOD_ENOUGH` in stream/mod.rs
 /// cubes stand in for what is missing, so a plant that is already there doesn't go when the camera comes a little closer.
@@ -591,7 +600,7 @@ fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32
 fn ask_for_itself(c: GpuClusterHeader, instance: u32) {
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.page) { return; }
     let at = atomicAdd(&counters[C_REQUESTS], 1u);
-    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.page, urgency(c, errors_of(c).x, c.parent_sphere, instance)); }
+    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.page, page_rank(instance, urgency(c, errors_of(c).x, c.parent_sphere, instance))); }
 }
 
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`. One that only `comes` asks for
@@ -613,75 +622,7 @@ fn deferred_halves(instance: u32, cluster: u32, skipped: u32) {
     }
 }
 
-// Test an 8x8 tile rectangle. One pixel extra covers a displaced
-// subpixel splat. A large or clipped cluster always takes the full path.
-fn exposed_tiles(screen: ScreenBox) -> bool {
-    let size = vec2<u32>(view.viewport.xy);
-    let limit = size - 1u;
-    let lo = min(vec2<u32>(max(screen.lo - 1.0, vec2<f32>(0.0))), limit) / 8u;
-    let hi = min(vec2<u32>(max(screen.hi + 1.0, vec2<f32>(0.0))), limit) / 8u;
-    if any(hi - lo >= vec2<u32>(16u)) { return true; }
-    let start = lo.x / 32u;
-    let end = hi.x / 32u;
-    let left = 0xffffffffu << (lo.x & 31u);
-    let right = 0xffffffffu >> (31u - (hi.x & 31u));
-    for (var y = lo.y; y <= hi.y; y++) {
-        let row = exposure_row(arrayLength(&raster_list), size, view.flags, y);
-        let bits = raster_list[row + start] & left;
-        if start == end {
-            if (bits & right) != 0u { return true; }
-        } else if (bits | (raster_list[row + end] & right)) != 0u { return true; }
-    }
-    return false;
-}
-
-// A previous winner is drawn in pass one. A partial winner also enqueues
-// a tagged visit for its remaining bricks. Untagged pass-two work came
-// from a deferred node or instance and has not drawn ANY bricks yet.
-const REVISIT = 0x40000000u;
-var<private> siblings: bool;
-var<private> guard_visit: bool;
-
-fn guarded_tree(c: GpuClusterHeader, instance: u32, cluster: u32, screen: ScreenBox,
-                later: bool, revisiting: bool) -> u32 {
-    guard_visit = true;
-    let key = brick_key(GpuVisibleCluster(instance, cluster), instances[instance]);
-    let record = raster_list[key.x];
-    let matching = (record & 0xffff0000u) == key.y;
-    if !matching {
-        let age = raster_list[key.x + VISIBLE_CAP * 4u];
-        if record != 0u || (age & 0xffff0000u) != key.y { return BIN_SOFTWARE; }
-    }
-    let count = min(16u, ((c.counts >> 8u) & 255u) / 6u);
-    let valid = (1u << count) - 1u;
-    let won = select(0u, record & valid, matching);
-    if !later {
-        if won == 0u { return CLUSTER_LATER; }
-        siblings = won != valid;
-        grove_keep = spread_halves(won);
-        return BIN_SOFTWARE;
-    }
-    let prior = select(0u, won, revisiting);
-    let unseen = valid & ~prior;
-    let refresh = 1u << ((key.x + view.frame) & 15u);
-    var draw = (won | refresh) & unseen;
-    if draw != unseen && exposed_tiles(screen) { draw = unseen; }
-    if draw != unseen { deferred_halves(instance, cluster, spread_halves(unseen & ~draw)); }
-    if draw == 0u { return DROP; }
-    grove_keep = spread_halves(draw);
-    return BIN_SOFTWARE;
-}
-
-// The ordinary camera has eight spare counters here. The separate
-// left-out diagnostic uses the same offsets in its own counter buffer.
-const C_CROWN = 48u;
-var<private> crown_band: u32;
-
-fn ordering() -> bool {
-    return CAMERA_QUEUE && !LEFT_OUT && !BOTH_SIDES && TRIAL_CROWN_ORDER != 0u && params.pass_index == 0u;
-}
-
-fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool, revisiting: bool) -> u32 {
+fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) -> u32 {
     if BOTH_SIDES && instances[instance].pose != 0u { return DROP; }
     let world = instances[instance].world;
     let scale = instances[instance].max_scale;
@@ -716,10 +657,10 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool, 
         is_tower = !grove_parent && (c.layout_bits & CLUSTER_BRICKS) != 0u && view.detail.y != 0.0 && bitcast<f32>(urgent) > TOWERS;
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
-            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgent); }
+            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, page_rank(instance, urgent)); }
         }
     }
-    if !refined.y && c.child_page != NONE && travel() > 0.0 { look_ahead(c, instance, world, scale); }
+    if !refined.y && c.child_page != NONE && travel() > 0.0 && !distant_plant(instance) { look_ahead(c, instance, world, scale); }
     use_page(c.page);
     if shares { use_page(c.child_page); }
     if comes || is_tower { return DROP; }
@@ -733,12 +674,6 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool, 
     let masked = is_masked(c, instance);
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);
-    if masked && ordering() {
-        let d = dot(box.center, box.center);
-        // Boundaries in metres: 4, 8, 12, 16, 24, 32, 48.
-        crown_band = u32(d > 16.0) + u32(d > 64.0) + u32(d > 144.0) + u32(d > 256.0)
-                   + u32(d > 576.0) + u32(d > 1024.0) + u32(d > 2304.0);
-    }
     if meets_no_pixel(screen) { return DROP; }
     // Near cutouts normally use a whole season's wind room. For small leaves
     // allow the projected box for this gust. It encloses every displacement
@@ -778,25 +713,6 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool, 
         && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
         && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u;
     let compact = TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u;
-    if TRIAL_BRICK_GUARD != 0u && compact && (c.layout_bits & CLUSTER_BRICKS) != 0u &&
-        (view.flags & (VIEW_PLANT_HISTORY | VIEW_ORTHO | VIEW_OF_PROBE)) == VIEW_PLANT_HISTORY {
-        let model = instances[instance];
-        let ring = (model.user >> 12u) & 3u;
-        let closest = max(abs(box.center) - box.extent, vec3<f32>(0.0));
-        if (view.flags & (VIEW_GROVE_TWO | VIEW_GROVE_FOUR)) != 0u &&
-            (view.flags & VIEW_HZB_VALID) != 0u && !grove_parent && !shares && !screen.crosses_near &&
-            all(screen.lo >= vec2<f32>(1.0)) && all(screen.hi <= view.viewport.xy - 1.0) &&
-            (ring == 1u || ring == 2u) && (model.user >> 16u) == 0u && model.pose == 0u &&
-            (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u && dot(closest, closest) > 2500.0 &&
-            all(model.world[0] == model.prev_world[0]) && all(model.world[1] == model.prev_world[1]) &&
-            all(model.world[2] == model.prev_world[2]) {
-            return guarded_tree(c, instance, cluster, screen, later, revisiting);
-        }
-        // Cuts, new geometry and moving or fading instances reuse no masks.
-        if later { return bin; }
-        let old = cluster_room(instance, c, true);
-        return select(bin, CLUSTER_LATER, was_occluded(instance, old.center, old.extent));
-    }
     let may_skip = !later || TRIAL_GROVE_LATE != 0u || compact;
     if history && (may_skip || auditing()) {
         // A parent deferred as a unit never visited this test in pass one.
@@ -913,7 +829,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         let count = min(atomicLoad(&counters[C_CLUSTERS + params.pass_index]), CLUSTER_CAP);
         var first = Asked(count, NONE, NONE, false, false);
         if id.x < count {
-            let cluster = cluster_queue[params.pass_index * CLUSTER_CAP + id.x].index & ~(COMES | REVISIT);
+            let cluster = cluster_queue[params.pass_index * CLUSTER_CAP + id.x].index & ~COMES;
             first.page = headers[cluster].page;
             first.child_page = headers[cluster].child_page;
             first.page_resident = resident(first.page);
@@ -938,22 +854,15 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     var of_cubes = false;
     if id.x < known.count {
         item = enter(cluster_queue[params.pass_index * CLUSTER_CAP + id.x]);
-        // Only this lane reads this slot. Retries go to the other half.
-        if ordering() { cluster_queue[id.x] = GpuWorkItem(NONE, 0u); }
         let comes = (item.index & COMES) != 0u;
-        let revisiting = (item.index & REVISIT) != 0u;
-        item.index &= ~(COMES | REVISIT);
+        item.index &= ~COMES;
         let c = headers[item.index];
         triangles = (c.counts >> 8u) & 255u;
         of_cubes = (c.layout_bits & CLUSTER_BRICKS) != 0u;
-        kind = judge_cluster(c, item.instance, item.index, comes, revisiting);
-        // Count a split cluster's triangles only on its first submission.
-        if revisiting { triangles = 0u; }
+        kind = judge_cluster(c, item.instance, item.index, comes);
     }
     var place = 0u;
     var shown = 0u;
-    var again = 0u;
-    if siblings { again = atomicAdd(&wanted[CLUSTER_LATER], 1u); }
     if kind != DROP {
         place = atomicAdd(&wanted[kind], 1u);
         if kind != CLUSTER_LATER {
@@ -978,9 +887,6 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     }
     workgroupBarrier();
     if kind == DROP { return; }
-    if siblings {
-        put_cluster(1u, places[CLUSTER_LATER] + again, GpuWorkItem(item.instance, item.index | REVISIT));
-    }
     if kind == CLUSTER_LATER {
         let index = places[kind] + place;
         if auditing() && index < CLUSTER_CAP { raster_list[AUDIT_QUEUE + index] = audit_reason; }
@@ -1002,39 +908,14 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         }
     }
     visible_clusters[visible] = GpuVisibleCluster(leave(item).instance, item.index);
-    if kind == BIN_MASKED && ordering() {
-        let rank = atomicAdd(&counters[C_CROWN + crown_band], 1u);
-        cluster_queue[id.x] = GpuWorkItem(visible, (crown_band << 24u) | rank);
-    } else {
-        raster_list[kind * VISIBLE_CAP + at] = visible;
-    }
+    raster_list[kind * VISIBLE_CAP + at] = visible;
     if auditing() && of_cubes { audit_item(item, visible, id.x); }
     if of_cubes && (view.flags & (VIEW_BRICK_RETRY | VIEW_ORTHO)) == VIEW_BRICK_RETRY {
         if TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u {
             raster_list[BRICK_MASKS + visible] = grove_keep;
-            if !guard_visit && grove_keep != 0xffffffffu { deferred_halves(item.instance, item.index, ~grove_keep); }
+            if grove_keep != 0xffffffffu { deferred_halves(item.instance, item.index, ~grove_keep); }
         } else {
             raster_list[BRICK_MASKS + visible] = retry_mask(GpuVisibleCluster(item.instance, item.index));
         }
     }
-}
-
-// Reuse the first dispatch dimensions. Rank assignment happened only
-// after the visible cap, so these contiguous bands fill exactly the same
-// masked range as unsorted culling even on a crowded frame.
-@compute @workgroup_size(64)
-fn cs_crown_order(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= min(atomicLoad(&counters[C_CLUSTERS]), CLUSTER_CAP) { return; }
-    let item = cluster_queue[id.x];
-    if item.instance == NONE { return; }
-    let band = item.index >> 24u;
-    var offset = item.index & 0xffffffu;
-    if band > 0u { offset += atomicLoad(&counters[C_CROWN + 0u]); }
-    if band > 1u { offset += atomicLoad(&counters[C_CROWN + 1u]); }
-    if band > 2u { offset += atomicLoad(&counters[C_CROWN + 2u]); }
-    if band > 3u { offset += atomicLoad(&counters[C_CROWN + 3u]); }
-    if band > 4u { offset += atomicLoad(&counters[C_CROWN + 4u]); }
-    if band > 5u { offset += atomicLoad(&counters[C_CROWN + 5u]); }
-    if band > 6u { offset += atomicLoad(&counters[C_CROWN + 6u]); }
-    raster_list[BIN_MASKED * VISIBLE_CAP + offset] = item.instance;
 }

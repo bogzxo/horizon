@@ -959,9 +959,7 @@ fn choose_looks<'a>(looks: &mut [Look], pieces: impl Iterator<Item = &'a Piece> 
     density / area
 }
 
-/// How much larger than its cell the shader draws a full one, see `brick.wgsl`.
-/// Squares on a lattice that is turned leave gaps, and this much larger they leave few.
-pub const CELL_GROWTH: f32 = 1.15;
+pub use crate::gpu::CELL_GROWTH;
 /// The least part of a cell that its square covers. Of what covers less only some of the cells are full. For wood it is less,
 /// since a line with gaps is seen before a needle that is missing, and there are far more needles.
 const LEAST_WOOD: f32 = 0.1;

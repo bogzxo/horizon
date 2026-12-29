@@ -161,7 +161,7 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
             var open = select(0.0, 1.0, sun_lit(p, up));
             if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u && toward > 0.6 {
                 // Sample opposite halves of a froxel under a backlit
-                // crown. The same jitter crosses a gap from either side.
+                // crown so that a thin opening can contribute within a frame.
                 let paired = select(0.0, 1.0, sun_lit(opposite, up));
                 open = mix(open, paired, 0.5 * smoothstep(0.6, 0.85, toward));
             }
@@ -171,7 +171,16 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
         // The last slices stand for the kilometres beyond the volume.
         // There use the weather's mean sunlight, otherwise a nearby
         // tree could cast a shaft all the way to the horizon.
-        sum *= mix(0.10, 1.0, max(far, lit));
+        // Low sun passes through more air before reaching a clearing.
+        // Skylight still reaches shaded mist through the open horizon.
+        let low_sun = select(0.0, smoothstep(0.04, 0.25, up.y) * (1.0 - smoothstep(0.44, 0.65, up.y)),
+            (view.flags & VIEW_STREAMED_AIR) != 0u);
+        // The sky irradiance is measured in the open. Beneath a canopy
+        // it overstates the light in the shaded air closest to the eye.
+        // Let the view open gradually into the lit banks of low mist.
+        let reach = length(p);
+        let shaded = mix(0.10, 0.004 + 0.096 * smoothstep(12.0, 80.0, reach), low_sun);
+        sum *= mix(shaded, 1.0, max(far, lit));
         var direct = 0.0;
         if lit > 0.0 && far < 1.0 { direct = lit * sun_past_clouds(p, up); }
         let forward = smoothstep(0.2, 1.0, toward);
@@ -199,7 +208,9 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
         sunshine = direct;
         let warm = forward * forward * direct;
         let air = mix(vec3<f32>(0.75, 0.87, 1.0), vec3<f32>(1.08, 1.0, 0.93), warm);
-        sum = sum * air + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun;
+        let beam = mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.79, 0.53), low_sun);
+        let skylight = mix(1.0, smoothstep(9.0, 28.0, reach), low_sun);
+        sum = sum * air * skylight + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun * beam;
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words != 0u {
@@ -282,7 +293,12 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     let offset = select(fog.jitter, vec3<f32>(0.0), skips && fresh >= 1.0) / size;
     let p = fog_point(middle + offset);
     var opposite = p;
-    if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u { opposite = fog_point(middle - offset); }
+    if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u {
+        // The longest axis of a near froxel runs along the ray. Keep
+        // one stratified sample in each half even as jitter crosses zero.
+        let other = vec3<f32>(-offset.xy, offset.z - select(-0.5, 0.5, offset.z >= 0.0) / size.z);
+        opposite = fog_point(middle + other);
+    }
     let wide = 0.5 * distance(fog_point(vec3<f32>(middle.xy, f32(id.z) / size.z)), fog_point(vec3<f32>(middle.xy, f32(id.z + 1u) / size.z)));
     var current: vec4<f32>;
     if fresh > 0.45 && dot(p, p) < 1600.0 {

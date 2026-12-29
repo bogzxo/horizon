@@ -122,7 +122,9 @@ fn ground(place: vec2<f32>) -> Ground {
         }
         s.x = base + dot(rise, offset);
         // Sparse sites lose roots before they lose the height of the stand.
-        s.z = 0.85 + 0.15 * s.z;
+        var cut_weight = 0.15;
+        if TRIAL_FOREST_FLOOR != 0u { cut_weight += 0.78 * smoothstep(0.12, 0.67, s.w); }
+        s.z = 1.0 - cut_weight * (1.0 - s.z);
         slope = rise / field.spacing;
     }
     var inner = 1.0;
@@ -260,7 +262,7 @@ fn wood_blade(color: vec3<f32>, stand: f32) -> vec3<f32> {
     if TRIAL_FOREST_FLOOR == 0u || field.patches.w <= 0.0 { return color; }
     let shade = smoothstep(0.12, 0.52, stand);
     let value = dot(color, vec3<f32>(0.21, 0.72, 0.07));
-    return mix(color, value * vec3<f32>(0.67, 0.75, 0.17), shade);
+    return mix(color, value * vec3<f32>(0.49, 0.69, 0.23), shade);
 }
 
 fn colors_on(earth: Earth, even: vec3<f32>) -> Colors {
@@ -381,10 +383,12 @@ fn leaf_curve(leaf: Leaf, t: f32) -> vec2<f32> {
 /// How wide a leaf is along its way. That of clover has a lobe on each side and one ahead.
 fn leaf_width(kind: u32, t: f32) -> f32 {
     if kind == CLOVER {
+        if field.patches.w > 0.0 { return 0.55 + 0.45 * sin(3.1415927 * t); }
         if DETAIL == 0u { return select(select(select(select(0.18, 1.0, t > 0.1), 0.5, t > 0.3), 0.66, t > 0.5), 0.5, t > 0.7); }
         return select(0.6, 0.95, t > 0.1 && t < 0.5);
     }
     if kind == PLANTAIN {
+        if field.patches.w > 0.0 { return 0.62 + 0.38 * sin(3.1415927 * t); }
         if DETAIL == 2u { return 0.9; }
         return 0.12 + 0.88 * sin(3.1415927 * pow(t, 0.8));
     }
@@ -439,10 +443,10 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     let root = length(max(abs(below + field.eye.xyz) - vec3<f32>(0.5, 0.5 * (high - low), 0.5), vec3<f32>(0.0)));
     let count = (blades_of(kept(root)) + BUNDLE - 1u) / BUNDLE;
     if count == 0u { return; }
-    // The two low shoots only occur in the closest draw. The CPU
-    // reserves a full four metres for this strip in either case.
-    let full = select(BENDS.x, 2.6, field.patches.w > 0.0);
-    let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < full);
+    // In a meadow every shoot has finished folding at its root's
+    // distance. The lower bound lets a square change strips only then.
+    let range = select(nearest, root, field.patches.w > 0.0);
+    let detail = select(select(2u, 1u, range < BENDS.y), 0u, range < BENDS.x);
     let place = atomicAdd(&draws[detail * 5u + 1u], count);
     if place + count > field.rooms[detail + 1u] - field.rooms[detail] {
         atomicSub(&draws[detail * 5u + 1u], count);
@@ -521,6 +525,15 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let alive = clamp((share - turn_of) / (0.15 * share + 1.0e-6), 0.0, 1.0);
     if alive <= 0.0 || a.z >= ground_here.density || ground_here.tall < 0.02 { return gone(); }
 
+    // Let patches a few hand spans across share a gap between roots.
+    // Per-root jitter breaks up the margin without moving it with the eye.
+    let woodland = streamed && TRIAL_FOREST_FLOOR != 0u && ground_here.stand > 0.12;
+    var shade = 0.0;
+    if woodland {
+        shade = smoothstep(0.12, 0.52, ground_here.stand);
+        let colony = noise(root * 1.65, 721u);
+        if colony + 0.18 * (b.y - 0.5) < 0.46 * shade { return gone(); }
+    }
     var it = gone();
     it.foot = foot;
     it.normal = ground_here.normal;
@@ -537,7 +550,8 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         colors.bare = wood_blade(colors.bare, ground_here.stand);
     }
     it.shade = shade_in(it.cover, steep, max(softened(distance), far), blade_sky(ground_here.stand));
-    if is_leaf {
+    // Woodland already has broad leaves in the understory meshes.
+    if is_leaf && !woodland {
         let leaf = leaf_of(root, a, b, it.tall);
         it.kind = leaf.kind;
         it.long = leaf.long * alive;
@@ -568,9 +582,9 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let is_short = streamed && fract(17.0 * b.y + 3.0 * b.x) < 0.12 + 0.11 * clump.y;
     if streamed {
         it.high = it.tall * alive * (0.86 + 0.20 * b.x + 0.17 * clump.x);
-        if is_short { it.high *= 0.81; }
+        if is_short { it.high *= select(0.81, 0.44 + 0.33 * b.z, TRIAL_FOREST_FLOOR != 0u); }
     }
-    if streamed && !is_short && b.z > 0.978 - 0.062 * clump.y && ground_here.tall > 0.48 {
+    if streamed && !is_short && b.z > 1.0 - 0.30 * (0.022 + 0.062 * clump.y) && ground_here.tall > 0.48 {
         it.kind = SEED_HEAD;
         it.high *= 1.28 + 0.47 * clump.z;
     }
@@ -608,6 +622,14 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         let tips = select(vec3<f32>(0.81, 0.87, 0.87), vec3<f32>(0.54, 0.78, 0.63), is_short);
         it.low *= mix(vec3<f32>(0.68, 0.76, 0.71), vec3<f32>(1.0), far);
         it.light *= mix(tips, vec3<f32>(1.0), far);
+    }
+    if woodland {
+        let near = shade * (1.0 - far);
+        let warmth = 0.68 * clump.x + 0.32 * b.x;
+        let tip = mix(vec3<f32>(1.12, 1.27, 0.78), vec3<f32>(1.78, 1.58, 0.65), warmth);
+        it.low *= mix(vec3<f32>(1.0), vec3<f32>(0.66, 0.69, 0.43), near);
+        it.light *= mix(vec3<f32>(1.0), tip, near);
+        it.wide *= 1.0 - 0.27 * near;
     }
     if it.kind == SEED_HEAD {
         it.light = mix(vec3<f32>(0.36, 0.242, 0.071) * look, it.light, max(far, smoothstep(6.0, 28.0, distance)));
@@ -716,7 +738,7 @@ fn shoot_of(root: Grown, blade: u32) -> Grown {
     it.high *= size;
     it.long *= 0.89 + 0.51 * (1.0 - h);
     it.wide *= 0.88 + 0.21 * h;
-    it.light *= 0.86 + 0.28 * h;
+    it.light *= vec3<f32>(0.77 + 0.47 * h, 0.86 + 0.28 * h, 1.08 - 0.25 * h);
     it.blown *= size;
     it.blown_before *= size;
     return it;
@@ -745,7 +767,7 @@ fn shoot_corner(root: Grown, blade: u32, step: u32) -> Blade {
     it.long = it.high * (0.32 + 0.63 * seed.x);
     it.wide = (0.004 + 0.004 * seed.z) * growth;
     it.light = mix(root.low, root.light, 0.58);
-    if seed.x < 0.28 {
+    if TRIAL_FOREST_FLOOR == 0u && seed.x < 0.28 {
         it.kind = LYING;
         it.long = (0.09 + 0.14 * seed.z) * growth;
         it.high = (0.009 + 0.018 * seed.y) * growth;
@@ -852,6 +874,21 @@ fn vs_grass_kept(@builtin(vertex_index) vertex: u32, @builtin(instance_index) in
     return shoot_corner(unpacked(kept_blades[found.x + number]), blade % shoots, vertex % corners);
 }
 
+// Collapse pairs of corners onto the *same* root and knee as the next
+// strip. That leaves zero-area triangles between the surviving ones.
+// Position, width, normal, wind and shade all use the resulting parameter.
+// The two short shoots have already gone by the time the square changes.
+fn meadow_bend(it: Grown, t: f32, distance: f32) -> f32 {
+    let phase = fract(it.turn * 13.7);
+    // A stalk keeps a knot on the spindle even with only one bend.
+    let knee = select(0.5, 0.74, it.kind == SEED_HEAD);
+    if DETAIL == 0u {
+        let fold = smoothstep(2.15 + 0.65 * phase, BENDS.x - 0.55 * (1.0 - phase), distance);
+        return mix(t, select(0.0, knee, t > 0.25), fold);
+    }
+    return knee * (1.0 - smoothstep(12.0 + 3.0 * phase, BENDS.y - 2.0 * (1.0 - phase), distance));
+}
+
 fn corner_of(it: Grown, step: u32) -> Blade {
     // Two corners a bend, and one at the tip. `corners` of mod.rs makes triangles of them.
     let bends = bends_of();
@@ -867,6 +904,10 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     let eye = normalize(it.foot);
     let far = settles_on_ground(distance, abs(dot(eye, it.normal)));
     let soft = max(softened(distance), far);
+    let meadow = field.patches.w > 0.0;
+    if meadow && level > 0u && step < last {
+        t = meadow_bend(it, t, distance);
+    }
     if it.kind < BLADE { return corner_of_leaf(it, t, edge, facing, side, distance, eye, far, soft); }
 
     // A quadratic curve from the root over a knee to the tip.
@@ -876,19 +917,18 @@ fn corner_of(it: Grown, step: u32) -> Blade {
     let along = normalize(knee * 2.0 * (1.0 - 2.0 * t) + tip * 2.0 * t);
     // At arm's length each part of a fan resolves into a narrow leaf.
     // Keep its full projected area once the four shoots blend together.
-    let meadow = field.patches.w > 0.0;
     let near = select(0.0, 1.0 - smoothstep(0.36, 1.76, distance), meadow);
     var wide = it.wide * (1.0 - 0.6 * t * t);
     if it.kind == SEED_HEAD {
         // A thin stalk with a spindle of pale seeds at its last bend.
-        wide = it.wide * mix(0.32, 1.28, smoothstep(0.58, 0.8, t));
+        wide = it.wide * mix(0.16, 0.64, smoothstep(0.58, 0.8, t));
     }
     wide *= 1.0 - near * (0.56 + 0.15 * t);
     // Seen from the edge a blade turns its face a little, so that it never becomes a line.
     let thin = abs(dot(normalize(cross(side, vec3<f32>(0.0, 1.0, 0.0))), eye));
     let across = normalize(side + normalize(cross(vec3<f32>(0.0, 1.0, 0.0), eye) + 1.0e-5) * sign(dot(side, cross(vec3<f32>(0.0, 1.0, 0.0), eye)) + 1.0e-5) * 0.7 * (1.0 - thin));
     // A little of it is in the ground, or the end of one that leans would be seen.
-    let sunk = vec3<f32>(0.0, select(0.0, 0.06 * it.high, level == 0u), 0.0);
+    let sunk = vec3<f32>(0.0, 0.06 * it.high * max(0.0, 1.0 - 6.0 * t), 0.0);
     let twist = near * t * (1.7 * fract(it.turn * 9.13) - 0.85);
     let ribbon = normalize(across + facing * twist);
     let position = it.foot + curve - sunk + ribbon * (edge * wide);

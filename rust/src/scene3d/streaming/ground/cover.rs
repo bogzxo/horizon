@@ -16,6 +16,9 @@ pub struct Cover {
     pub roots: Option<usize>,
     /// Fallen branches and other woody litter on the forest floor.
     pub litter: Option<usize>,
+    /// Small groups of leaves, twigs, pebbles and exposed roots, in metres.
+    /// Repeat a template to increase its share of the forest floor.
+    pub debris: Vec<usize>,
     pub deadwood: Option<usize>,
     pub rocks: Vec<usize>,
     /// Optional rock faces, with collision triangles in the same frame as the template.
@@ -47,6 +50,7 @@ impl Cover {
         self.flowers
             .iter()
             .chain(&self.rocks)
+            .chain(&self.debris)
             .copied()
             .chain([self.grass, self.fern, self.small_fern, self.scrub, self.sapling, self.roots].into_iter().flatten())
             .chain([self.deadwood, self.litter, self.gravel, self.reeds, self.sedge, self.cattail].into_iter().flatten())

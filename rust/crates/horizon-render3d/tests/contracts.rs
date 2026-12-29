@@ -142,7 +142,7 @@ fn gpu_constants_match_wgsl() {
 /// The cook leaves as many cells empty as makes up for the size the shader draws the full ones in.
 #[test]
 fn cells_of_bricks_are_drawn_as_large_as_the_cook_expects() {
-    let growth = format!("const CELL_GROWTH = {};", horizon_render3d::nanite::brick::CELL_GROWTH);
+    let growth = format!("const CELL_GROWTH = {};", horizon_render3d::nanite::gpu::CELL_GROWTH);
     assert!(include_str!("../src/wgsl/brick_shape.wgsl").contains(&growth), "brick_shape.wgsl has no `{growth}`");
 }
 

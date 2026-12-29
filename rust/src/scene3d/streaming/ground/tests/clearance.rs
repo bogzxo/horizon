@@ -1,5 +1,5 @@
 //! Read a local camera track without opening a window or advancing a scene.
-use super::{ActiveGround, CELL, Detail, Node, Vec2, Vec3, Vec3Swizzles, World};
+use super::{ActiveGround, CELL, Detail, Node, Vec3, Vec3Swizzles, World};
 use crate::scene3d::streaming::Biome;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{env, fs};
@@ -73,6 +73,12 @@ fn survey_final_tree_frustum() {
 fn survey_track_clearance() {
     let cells = fs::read(env::var_os("HORIZON_STREAMING").unwrap()).unwrap();
     let biome: Biome = serde_json::from_slice(&cells).unwrap();
+    let shrubs: BTreeSet<_> = biome.shrubs.iter().map(|s| s.template)
+        .chain(biome.cover.scrub).chain(biome.cover.sapling).collect();
+    let survey = env::var_os("GROUND_SHRUBS").is_some();
+    if survey {
+        crate::render3d::trial::begin();
+    }
     let world = World::new(biome.side, biome.seed);
     let half = biome.side / 2;
     let crowns: BTreeMap<_, _> = biome.groups.iter().flat_map(|g| &g.members)
@@ -104,6 +110,18 @@ fn survey_track_clearance() {
     for key in keys {
         let cell = source.load(key, Detail::Trees);
         terrain.replace(&[], std::iter::once((owner, cell.tile.unwrap())));
+        // A track may pass under a bush or between two of its branches.
+        // Supply nearby transforms to compare against the original mesh.
+        if survey {
+            for plant in &cell.plants {
+                let t = plant.transform;
+                if shrubs.contains(&plant.template) && points.iter().any(|(_, _, p)| p.xz().distance(t.translation.xz()) < 10.0) {
+                    let p = t.translation;
+                    let columns = t.matrix3.to_cols_array().map(|v| v.to_string()).join(",");
+                    println!("shrub,{},{},{},{},{columns}", plant.template, p.x, p.y, p.z);
+                }
+            }
+        }
         let roots = cell.plants.iter().filter_map(|plant| {
             let &(height, radius) = crowns.get(&plant.template)?;
             let scale = plant.transform.matrix3.y_axis.length();

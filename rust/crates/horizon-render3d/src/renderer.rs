@@ -453,9 +453,6 @@ impl Render3D {
                     // Sixteen brick IDs per visible cluster. The optional replay
                     // also needs the skipped halves of partially drawn clusters.
                     bytes += u64::from(VISIBLE_CAP) * 16 * 4;
-                    if period >= 2 && crate::trial::BRICK_GUARD.on() {
-                        bytes += crate::cull::exposure_bytes(view::render_size(&world.views[0]));
-                    }
                     if period >= 2 && crate::trial::GROVE_CHECK.on() { bytes += u64::from(CLUSTER_CAP) * 4; }
                 }
             }
@@ -981,7 +978,7 @@ impl Pressure {
     /// fill the lists at every error. Cancel the brick multiplier from `errors_of` at the triangle
     /// transition so a larger view error never tightens this cut.
     fn near_scale(&self, focal: f32, overlap: f32, cubes: f32, responsive: bool) -> f32 {
-        let limit = 2.0 / (horizon_nanite::brick::CELL_GROWTH * overlap);
+        let limit = 2.0 / (horizon_nanite::gpu::CELL_GROWTH * overlap);
         let pixels = if responsive { self.brick_limit(limit) * cubes.max(1.0) } else { limit };
         focal / pixels
     }
@@ -1173,7 +1170,7 @@ impl Uploads {
         if grew {
             scene.changed();
         }
-        let seen = world.shares.on(&world.environment);
+        let seen = crate::fog::seen_environment(world);
         if scene.environment_now.replace(seen) != Some(seen) {
             gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&seen));
         }
