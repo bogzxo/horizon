@@ -571,8 +571,15 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let stain = seam * smoothstep(0.12, 0.4, weather.x);
         let mineral = vec3<f32>(1.0) + stain * vec3<f32>(0.14, 0.03, -0.05);
         let dark = max(0.21, 1.0 + relief) * (1.0 - 0.42 * runoff);
-        g.color *= mix(vec3<f32>(1.0), mineral * dark, folds * stone);
+        // Looking along a steep face, ledges hide the bright tops of
+        // shelves. Approximate that masking where only the folds remain.
+        let steep = 1.0 - smoothstep(0.50, 0.73, s.normal.y);
+        let grazing = 1.0 - smoothstep(0.06, 0.51, abs(dot(s.normal, s.to_eye)));
+        let masking = steep * grazing;
+        let cavity = mix(vec3<f32>(1.0), vec3<f32>(0.32, 0.35, 0.39), masking);
+        g.color *= mix(vec3<f32>(1.0), mineral * dark * cavity, folds * stone);
         g.roughness = mix(g.roughness, min(g.roughness, 0.43), folds * stone * runoff);
+        g.roughness = max(g.roughness, 0.81 * masking * folds * stone);
         g.occlusion *= 1.0 + folds * stone * clamp(relief, -0.67, 0.0);
     }
     // Break up the litter between the trunks. The red channel is leaf

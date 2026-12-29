@@ -23,7 +23,7 @@ impl Outcrop {
         }
         // Keep the face moving very slowly as it leaves its seat. The last
         // stretch, once it is below the surface, can be much faster.
-        let t = ((d2.sqrt() / view.limit - 0.6) * 2.5).clamp(0.0, 1.0);
+        let t = (3.0 * d2.sqrt() / view.limit - 2.0).clamp(0.0, 1.0);
         let center = self.seat + self.inward * (t * t * (0.35 + 0.65 * t));
         let previous = instance.world;
         for i in 0..3 {
@@ -42,7 +42,7 @@ pub(super) struct RangeView {
 }
 
 fn reach(foliage: f32) -> f32 {
-    if foliage > 1.5 { 270.0 } else if foliage >= 0.8 { 250.0 } else if foliage >= 0.5 { 220.0 } else { 190.0 }
+    if foliage > 1.5 { 648.0 } else if foliage >= 0.8 { 600.0 } else if foliage >= 0.5 { 528.0 } else { 456.0 }
 }
 
 impl Loaded {
@@ -92,18 +92,18 @@ mod tests {
         let mut last = 9.0;
         let normal = placement.matrix3.z_axis.normalize();
         for step in 0..=300 {
-            let d = 300.0 - 220.0 * step as f32 / 300.0;
+            let d = 700.0 - 620.0 * step as f32 / 300.0;
             let view = RangeView { eye: rock.seat + d * Vec3::Y, limit: reach(1.0), moved: true };
             let next = rock.draw(instance, &view);
-            assert_eq!(next.flags & INSTANCE_VISIBLE != 0, d < 250.0);
+            assert_eq!(next.flags & INSTANCE_VISIBLE != 0, d < 600.0);
             assert_eq!((next.user, next.material_base), (instance.user, instance.material_base));
-            if d < 250.0 {
+            if d < 600.0 {
                 let position = Vec3::from_array(next.world.map(|row| row[3]));
                 let shift = rock.seat - position;
                 let depth = normal.dot(shift);
                 assert!(shift.cross(normal).length() < 0.0001);
-                assert!(depth <= last + 0.0001 && last - depth < 0.18);
-                if d < 150.0 {
+                assert!(depth <= last + 0.0001 && last - depth < 0.26);
+                if d < 400.0 {
                     assert_eq!(position, rock.seat);
                 }
                 if instance.flags & INSTANCE_VISIBLE != 0 {
@@ -114,7 +114,7 @@ mod tests {
             instance = next;
         }
         for preset in [0.2, 0.5, 1.0, 2.0] {
-            let view = RangeView { eye: rock.seat + Vec3::X * 300., limit: reach(preset), moved: false };
+            let view = RangeView { eye: rock.seat + Vec3::X * 700., limit: reach(preset), moved: false };
             assert_eq!(rock.draw(instance, &view).flags & INSTANCE_VISIBLE, 0);
         }
     }
