@@ -2,12 +2,18 @@
 //!
 //! A [`LogView`] stays at its end while lines come in, breaks long ones, and its text is marked and copied like any other. With a
 //! prompt it is a console, for a debugger as well as for a game.
+//!
+//! With [`LogView::in_a_page`] it is a part of a page: as high as its rows, folded in the middle when it is long, and scrolled by
+//! the page. [`LogView::show_output`] shows what a program printed, with its colors.
 
 mod events;
 mod feed;
+mod folds;
+mod printed;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -16,15 +22,21 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::Event;
 use horizon_syntax::{Highlighter, Language, SyntaxSpan};
+pub use horizon_terminal::output::{OutputText, Span as StyledSpan};
 use horizon_terminal::problems::links;
 pub use horizon_terminal::problems::links::TerminalLink;
 
 pub use feed::{LogFeed, Told};
+pub use folds::{FOLDS_ABOVE, LEFT_AROUND, WHILE_RUNNING};
+use folds::{Folding, Shown};
+use printed::{Finder, bytes_of};
 
+use crate::accessibility::{AccessNode, Role};
 use crate::controls::TextBox;
 use crate::look::{Icon, Ink, State, icon, line, parts, space, text};
 use crate::motion::ScrollEase;
 use crate::rich_text::syntax_color;
+use crate::terminal_widget::TerminalPalette;
 use crate::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
 
 /// The longest text that can be typed at the prompt.
@@ -33,6 +45,8 @@ const LONGEST: usize = 16 * 1024;
 const LED: f32 = 14.0;
 /// The strip at the right where the scroll bar is taken.
 const BAR: f32 = 12.0;
+/// So many bytes of the end of the text are its value for a screen reader.
+const LONGEST_VALUE: usize = 2 * 1024;
 
 /// One line of a [`LogView`].
 #[derive(Clone, Debug, Default)]
@@ -46,6 +60,10 @@ pub struct LogLine {
     pub is_asked: bool,
     /// What stands before it in a log that has [`LogView::with_signs`].
     pub sign: Option<Icon>,
+    /// The colors a program printed, from left to right. What is in none of them has the usual ink.
+    pub styles: Vec<StyledSpan>,
+    /// The parts of it that lead to an address, in bytes.
+    pub leads: Vec<(Range<usize>, String)>,
 }
 
 impl LogLine {
@@ -119,6 +137,8 @@ enum Held {
     Bar(f32),
     /// Is in the field at the prompt.
     Prompt,
+    /// Is on the line that says how many rows are folded away.
+    Fold,
 }
 
 /// The part of a line under the pointer that leads somewhere.
@@ -167,6 +187,18 @@ pub struct LogView {
     over_link: Option<Lead>,
     can_clear: bool,
     has_signs: bool,
+    /// It is as high as its rows, and the page it is on scrolls.
+    is_in_page: bool,
+    folding: Folding,
+    over_fold: bool,
+    /// Finds links that are neither a file nor an address, see [`Self::with_links`].
+    finder: Option<Finder>,
+    /// What a screen reader calls it.
+    name: String,
+    /// Counts what makes it higher or lower.
+    changes: u64,
+    /// How many rows it had for another width, with that width and the changes until then.
+    measured: Cell<Option<(f32, u64, usize)>>,
     last_press: (f64, u32),
     /// What it has of the feed that it shows.
     fed: feed::Fed,
@@ -198,6 +230,13 @@ impl LogView {
             over_link: None,
             can_clear: false,
             has_signs: false,
+            is_in_page: false,
+            folding: Folding::default(),
+            over_fold: false,
+            finder: None,
+            name: "Log".to_owned(),
+            changes: 0,
+            measured: Cell::new(None),
             last_press: (f64::NEG_INFINITY, 0),
             fed: feed::Fed::default(),
         };
@@ -240,6 +279,52 @@ impl LogView {
     pub const fn with_signs(mut self) -> Self {
         self.has_signs = true;
         self
+    }
+
+    /// Makes it a part of a page. It is as high as its rows and leaves the wheel to the page. More than [`FOLDS_ABOVE`] rows are folded
+    /// in the middle, and while the program runs only the last [`WHILE_RUNNING`] show, see [`Self::set_running`]. The line that says
+    /// how many are folded away opens them, which is an [`Action::Changed`](crate::Action::Changed).
+    #[must_use]
+    pub const fn in_a_page(mut self) -> Self {
+        self.is_in_page = true;
+        self.folding.folds = true;
+        self
+    }
+
+    /// Shows all rows of a log that is [in a page](Self::in_a_page).
+    #[must_use]
+    pub const fn without_folds(mut self) -> Self {
+        self.folding.folds = false;
+        self
+    }
+
+    /// What a screen reader calls it.
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Says where links are in a line that lead to something other than a file or an address, such as a cell of a notebook.
+    /// [`Self::link`] has the one that was pressed, with what `find` gave as its target.
+    #[must_use]
+    pub fn with_links(mut self, find: impl Fn(&str) -> Vec<TerminalLink> + 'static) -> Self {
+        self.finder = Some(Box::new(find));
+        self
+    }
+
+    /// While the program runs, a log in a page shows only its last rows.
+    pub const fn set_running(&mut self, is_running: bool) {
+        self.folding.is_running = is_running;
+    }
+
+    /// Whether the rows that fold are shown.
+    pub const fn is_open(&self) -> bool {
+        self.folding.is_open
+    }
+
+    pub const fn set_open(&mut self, is_open: bool) {
+        self.folding.is_open = is_open;
     }
 
     /// Makes links of the addresses in the text and of the files that are there, looked for in `folders`. The ways that
@@ -288,6 +373,7 @@ impl LogView {
 
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.changes += 1;
         self.scroll_y = 0.0;
         self.follows = true;
         self.unmark();
@@ -303,6 +389,7 @@ impl LogView {
     }
 
     pub fn push(&mut self, line: LogLine) {
+        self.changes += 1;
         let spans = line.language.map_or_else(Vec::new, |language| {
             let found = Highlighter::new(language).highlight(&line.says);
             found.line(0).map_or_else(Vec::new, <[SyntaxSpan]>::to_vec)
@@ -333,6 +420,7 @@ impl LogView {
     pub fn forget(&mut self, many: usize) {
         let (before, many) = (self.rows(), many.min(self.lines.len()));
         self.lines.drain(..many);
+        self.changes += 1;
         self.first += many as u64;
         let gone = before - self.rows();
         self.scroll_y = (self.scroll_y - gone as f32 * self.high).max(0.0);
@@ -438,18 +526,23 @@ impl LogView {
 
     /// Where a line is broken, nothing if all of it fits.
     fn broken(&self, says: &str) -> Vec<Range<usize>> {
+        self.broken_at(says, self.width)
+    }
+
+    fn broken_at(&self, says: &str, width: f32) -> Vec<Range<usize>> {
         // A character of ASCII is as wide as any other of them.
         let is_short = says.is_ascii()
-            && says.len() as f32 * self.font.measure("0", text::SIDE).x <= self.width
+            && says.len() as f32 * self.font.measure("0", text::SIDE).x <= width
             && !says.contains('\t');
-        if is_short || self.width <= 0.0 {
+        if is_short || width <= 0.0 {
             return Vec::new();
         }
-        let rows = self.font.wrap(says, text::SIDE, self.width);
+        let rows = self.font.wrap(says, text::SIDE, width);
         if rows.len() > 1 { rows } else { Vec::new() }
     }
 
     fn break_all(&mut self) {
+        self.changes += 1;
         let mut top = 0;
         for at in 0..self.lines.len() {
             let rows = self.broken(&self.lines[at].line.says);
@@ -467,14 +560,32 @@ impl LogView {
         }
     }
 
+    /// Which rows show.
+    fn shown(&self) -> Shown {
+        self.folding.of(self.rows() as usize)
+    }
+
+    /// How many rows there would be if the text were so wide.
+    fn rows_at(&self, width: f32) -> usize {
+        if width == self.width {
+            return self.rows() as usize;
+        }
+        if let Some((_, _, rows)) = self.measured.get().filter(|known| (known.0, known.1) == (width, self.changes)) {
+            return rows;
+        }
+        let rows = self.lines.iter().map(|kept| self.broken_at(&kept.line.says, width).len().max(1)).sum();
+        self.measured.set(Some((width, self.changes, rows)));
+        rows
+    }
+
     /// How high everything is with the prompt.
     fn whole(&self) -> f32 {
         let prompt = u64::from(self.prompt.is_some());
-        (self.rows() + prompt) as f32 * self.high + space::NEAR * 2.0
+        (self.shown().len() as u64 + prompt) as f32 * self.high + space::NEAR * 2.0
     }
 
     fn max_scroll(&self, view: f32) -> f32 {
-        (self.whole() - view).max(0.0)
+        if self.is_in_page { 0.0 } else { (self.whole() - view).max(0.0) }
     }
 
     /// Where the text is.
@@ -484,12 +595,13 @@ impl LogView {
             (false, true) => LED,
             (false, false) => 0.0,
         };
-        let x = bounds.x + space::EDGE + led;
+        let [side, above, bar] = if self.is_in_page { [0.0; 3] } else { [space::EDGE, space::NEAR, BAR] };
+        let x = bounds.x + side + led;
         Rect::new(
             x,
-            bounds.y + space::NEAR - self.scroll_y,
-            (bounds.right() - BAR - x).max(0.0),
-            self.rows() as f32 * self.high,
+            bounds.y + above - self.scroll_y,
+            (bounds.right() - bar - x).max(0.0),
+            self.shown().len() as f32 * self.high,
         )
     }
 
@@ -502,13 +614,26 @@ impl LogView {
         Some(Rect::new(x, inside.bottom(), inside.right() - x, self.high))
     }
 
-    /// The line and which of its rows is at a height, the first or the last one beyond them.
+    /// The line and which of its rows is at a height, the first or the last one beyond them. At the line that says how many are folded
+    /// away it is the first of those.
     fn row_at(&self, inside: Rect, y: f32) -> Option<(u64, usize)> {
-        let first = self.lines.front()?.top;
-        let row = ((y - inside.y) / self.high).floor().max(0.0) as u64;
-        let row = row.min(self.rows() - 1) + first;
-        let at = self.lines.partition_point(|kept| kept.top <= row) - 1;
+        let shown = self.shown();
+        let at = ((y - inside.y) / self.high).floor().max(0.0) as usize;
+        let at = at.min(shown.len().checked_sub(1)?);
+        self.line_of(shown.row(at).unwrap_or(shown.folded.start))
+    }
+
+    /// The line that a row belongs to, and which of its rows that is.
+    fn line_of(&self, row: usize) -> Option<(u64, usize)> {
+        let row = self.lines.front()?.top + row as u64;
+        let at = self.lines.partition_point(|kept| kept.top <= row).checked_sub(1)?;
         Some((self.first + at as u64, (row - self.lines[at].top) as usize))
+    }
+
+    /// Whether the line that says how many rows are folded away is at a point.
+    fn is_fold_at(&self, bounds: Rect, point: Vec2) -> bool {
+        let down = (point.y - self.inside(bounds).y) / self.high;
+        self.folding.folds && bounds.contains(point) && down >= 0.0 && self.shown().is_fold(down as usize)
     }
 
     /// The place in the text that is nearest to a point.
@@ -524,9 +649,11 @@ impl LogView {
 
     /// The link at a point.
     fn link_at(&self, bounds: Rect, point: Vec2) -> Option<Lead> {
-        let folders = self.folders.as_ref()?;
+        if self.folders.is_none() && self.finder.is_none() && self.lines.iter().all(|kept| kept.line.leads.is_empty()) {
+            return None;
+        }
         let inside = self.inside(bounds);
-        if !bounds.contains(point) || point.y >= inside.bottom() || point.y < inside.y {
+        if self.is_fold_at(bounds, point) || !bounds.contains(point) || point.y >= inside.bottom() || point.y < inside.y {
             return None;
         }
         let place = self.place_at(bounds, point)?;
@@ -541,6 +668,10 @@ impl LogView {
         if let Some(lead) = self.over_link.as_ref().filter(is_same) {
             return Some(lead.clone());
         }
+        if let Some(lead) = self.leads_in(place.line).into_iter().find(|lead| lead.bytes.contains(&place.byte)) {
+            return Some(lead);
+        }
+        let folders = self.folders.as_ref()?;
         let column = says.get(..place.byte)?.chars().count();
         let link = if folders.is_empty() {
             links::at(says, column, None, Some(&|_| false))
@@ -548,13 +679,9 @@ impl LogView {
             let mut folders = folders.iter();
             folders.find_map(|folder| links::at(says, column, Some(folder), None))
         }?;
-        let byte = |column| {
-            let mut letters = says.char_indices();
-            letters.nth(column).map_or(says.len(), |(byte, _)| byte)
-        };
         Some(Lead {
             line: place.line,
-            bytes: byte(link.from)..byte(link.to),
+            bytes: bytes_of(says, &link),
             link,
         })
     }
@@ -589,6 +716,11 @@ impl LogView {
         let x_of = |byte: usize| {
             place.x + font.offset_of(says, byte.clamp(row.start, row.end) - row.start, px)
         };
+        let has_leads = !line.leads.is_empty() || self.finder.is_some();
+        let palette = (!line.styles.is_empty() || has_leads).then(|| TerminalPalette::from_theme(t));
+        if let Some(palette) = &palette {
+            self.paint_grounds(canvas, palette, kept, &row, place, &x_of);
+        }
         let marked = self.marked_in(number, row.clone());
         let [from, to] = self.range();
         // The end of a line is marked with it, so that an empty one is seen as well.
@@ -601,6 +733,10 @@ impl LogView {
             let more = if goes_on { space::TIGHT } else { 0.0 };
             let area = Rect::new(left, place.y, right - left + more, place.height);
             canvas.fill_rect(area, t.selection.with_alpha(t.selection.a * 0.75));
+        }
+        if let Some(palette) = palette {
+            self.paint_printed(canvas, t, &palette, number, &row, y, &x_of);
+            return;
         }
         let usual = line.ink.map_or_else(|| t.ink(), |ink| t.ink_by(ink));
         let mut at = row.start;
@@ -638,8 +774,38 @@ impl Widget for LogView {
         }
     }
 
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let mut value = self.text();
+        if value.len() > LONGEST_VALUE {
+            let from = (value.len() - LONGEST_VALUE..).find(|at| value.is_char_boundary(*at));
+            value.drain(..from.unwrap_or(0));
+        }
+        let mut node = AccessNode::new(Role::Log, self.name.as_str(), bounds).with_value(value);
+        let shown = self.shown();
+        if !shown.folded.is_empty() {
+            let inside = self.inside(bounds);
+            let y = inside.y + shown.folded.start as f32 * self.high;
+            let place = Rect::new(inside.x, y, inside.width, self.high);
+            let label = self.folding.label(shown.folded.len());
+            node = node.with_children([AccessNode::new(Role::Button, label, place).expanded(Some(shown.is_open))]);
+        }
+        Some(node)
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
+        if !self.is_in_page {
+            return available;
+        }
+        let wide = if available.x.is_finite() && available.x > 0.0 {
+            available.x
+        } else {
+            let widest = self.lines().map(|line| self.font.measure(&line.says, text::SIDE).x);
+            widest.fold(0.0, f32::max).ceil()
+        };
+        let place = Rect::new(0.0, 0.0, wide, 0.0);
+        let rows = self.folding.of(self.rows_at(self.inside(place).width)).len();
+        let prompt = usize::from(self.prompt.is_some());
+        Vec2::new(wide, (rows + prompt) as f32 * self.high)
     }
 
     fn focusable(&self) -> bool {
@@ -647,7 +813,7 @@ impl Widget for LogView {
     }
 
     fn accepts_scroll(&self) -> bool {
-        true
+        !self.is_in_page
     }
 
     fn accepts_text(&self) -> bool {
@@ -655,9 +821,10 @@ impl Widget for LogView {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        let is_text = point.x < bounds.right() - BAR;
+        let is_text = self.is_in_page || point.x < bounds.right() - BAR;
         match self.over_link {
             Some(_) => Some(Cursor::Pointer),
+            None if self.over_fold => Some(Cursor::Pointer),
             None => is_text.then_some(Cursor::Text),
         }
     }
@@ -704,22 +871,31 @@ impl Widget for LogView {
         let bounds = ctx.bounds;
         let inside = self.inside(bounds);
         let (t, canvas) = (ctx.theme, &mut *ctx.canvas);
+        // In a page most of a long one is out of sight.
+        let sight = canvas.clip().unwrap_or(ctx.viewport).intersection(ctx.viewport);
+        let Some(sight) = sight.and_then(|sight| sight.intersection(bounds)) else {
+            return;
+        };
         canvas.clipped(bounds, |canvas| {
             if self.is_empty() && self.prompt.is_none() {
                 let place = Rect::new(inside.x, inside.y, inside.width, self.high);
                 parts::word(canvas, ctx.font, place, &self.empty, text::SIDE, t.quiet());
                 return;
             }
-            let Some((mut number, mut at)) = self.row_at(inside, bounds.y) else {
-                return;
-            };
-            let first = self.lines.front().map_or(0, |first| first.top);
-            while let Some(kept) = self.kept(number) {
-                let row = kept.top - first + at as u64;
+            let shown = self.shown();
+            let first = ((sight.y - inside.y) / self.high).floor().max(0.0) as usize;
+            for row in first..shown.len() {
                 let y = inside.y + row as f32 * self.high;
-                if y >= bounds.bottom() {
+                if y >= sight.bottom() {
                     break;
                 }
+                let Some(row) = shown.row(row) else {
+                    let place = Rect::new(inside.x, y, inside.width, self.high);
+                    self.paint_fold(canvas, ctx.font, t, place, shown.folded.len());
+                    continue;
+                };
+                let Some((number, at)) = self.line_of(row) else { break };
+                let Some(kept) = self.kept(number) else { break };
                 if at == 0 && kept.line.is_asked {
                     self.paint_sign(canvas, t, inside.x, y);
                 }
@@ -733,10 +909,6 @@ impl Widget for LogView {
                 }
                 let place = Rect::new(inside.x, y, inside.width, self.high);
                 self.paint_row(canvas, t, number, at, place);
-                at += 1;
-                if at >= kept.many() {
-                    (number, at) = (number + 1, 0);
-                }
             }
         });
         if let (Some(place), Some(prompt)) = (self.prompt_place(bounds), &self.prompt)
@@ -779,6 +951,16 @@ impl Widget for LogView {
 }
 
 impl LogView {
+    /// The line that says how many rows are folded away.
+    fn paint_fold(&self, canvas: &mut Canvas, font: &Font, t: &Theme, place: Rect, folded: usize) {
+        let arrow = Rect::new(place.x, place.y, icon::ARROW, place.height);
+        parts::fold(canvas, t, arrow, self.folding.is_open);
+        let from = arrow.right() + space::TIGHT;
+        let words = Rect::new(from, place.y, (place.right() - from).max(0.0), place.height);
+        let ink = if self.over_fold { t.ink() } else { t.quiet() };
+        parts::word(canvas, font, words, &self.folding.label(folded), text::SIDE, ink);
+    }
+
     /// The sign of the prompt, and of what was typed there.
     fn paint_sign(&self, canvas: &mut Canvas, t: &Theme, x: f32, y: f32) {
         let place = Rect::new(x - LED - line::MARK, y, icon::ARROW, self.high);

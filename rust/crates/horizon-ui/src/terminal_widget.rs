@@ -39,6 +39,7 @@ use crate::{Action, Cursor, EventCtx, Paint, Widget};
 
 mod blocks;
 mod boxes;
+mod cells;
 mod completer;
 mod emulator;
 mod features;
@@ -55,9 +56,11 @@ mod results;
 mod splits;
 mod transport;
 
+pub(crate) use cells::{CellMetrics, Face, colors as style_colors};
 pub use blocks::{CommandState, duration_in_words, running_in_words};
 pub use completer::ShellCompleter;
 pub use emulator::EmulatorSource;
+pub(crate) use emulator::convert_style;
 pub use features::{ACTION_BLOCK_PREFIX, FeatureSettings};
 pub use ligatures::{LigatureRun, TerminalLigatures};
 pub use line::{LineKind, ShellHelp, ShellLineColourer, TerminalLineColourer};
@@ -1481,7 +1484,7 @@ pub struct TerminalWidget {
     line_spacing: f32,
     palette: Option<TerminalPalette>,
     preferred: (usize, usize),
-    metrics: StdCell<Option<Vec2>>,
+    metrics: StdCell<Option<CellMetrics>>,
     scrolled: usize,
     wheel_rows: f32,
     wheel_turns: f32,
@@ -1830,60 +1833,31 @@ impl TerminalWidget {
     /// The size of a cell in logical pixels.
     #[must_use]
     pub fn cell_size(&self) -> Vec2 {
-        if let Some(size) = self.metrics.get() {
-            return size;
+        self.cell_metrics().size
+    }
+
+    fn cell_metrics(&self) -> CellMetrics {
+        if let Some(metrics) = self.metrics.get() {
+            return metrics;
         }
-        // The advance of a long run of M so that rounding in the layout doesn't skew a single one
-        const PROBE: usize = 16;
-        let width = self.font.measure(&"M".repeat(PROBE), self.font_size).x / PROBE as f32;
-        let height = (self.font.line_height(self.font_size) * self.line_spacing).round();
-        let size = Vec2::new(
-            if width.is_finite() && width > 0.0 {
-                width
-            } else {
-                self.font_size * 0.6
-            },
-            if height.is_finite() && height > 0.0 {
-                height
-            } else {
-                self.font_size * 1.2 * self.line_spacing
-            },
-        );
-        self.metrics.set(Some(size));
-        size
+        let metrics = CellMetrics::of(&self.font, self.font_size, self.line_spacing);
+        self.metrics.set(Some(metrics));
+        metrics
     }
 
     /// How far below the top of its row a line of text begins, so that it is in the middle of it.
     fn text_top(&self) -> f32 {
-        let line = self.font.line_height(self.font_size).round();
-        if self.line_spacing > 1.0 && line.is_finite() { ((self.cell_size().y - line) * 0.5).floor().max(0.0) } else { 0.0 }
+        self.cell_metrics().text_top
     }
 
-    /// Distance from the top of a cell to the baseline of the text in it, from the font.
+    #[cfg(test)]
     fn baseline(&self) -> f32 {
-        let ascent = self.font.ascent(self.font_size);
-        if ascent.is_finite() && ascent > 0.0 {
-            (self.text_top() + ascent).min(self.cell_size().y)
-        } else {
-            self.cell_size().y * 0.8
-        }
+        self.cell_metrics().baseline
     }
 
-    /// How far the font's glyphs reach below the baseline, always positive.
-    fn descent(&self) -> f32 {
-        let descent = self.font.descent(self.font_size).abs();
-        if descent.is_finite() && descent > 0.0 {
-            descent
-        } else {
-            self.cell_size().y * 0.2
-        }
-    }
-
-    /// The top of the underline of a cell whose top is `top`: just under the baseline, a
-    /// little way into the descent, and never out of the cell.
+    /// The top of the underline of a cell whose top is `top`.
     fn underline_at(&self, top: f32, thickness: f32) -> f32 {
-        let cell = self.cell_size().y;
-        (top + self.baseline() + self.descent() * 0.4).min(top + cell - thickness * 2.0)
+        self.cell_metrics().underline_at(top, thickness)
     }
 
     /// How many columns and rows fit a pane of these bounds.
@@ -2826,19 +2800,6 @@ impl Widget for TerminalWidget {
     }
 }
 
-/// What decides how a run of cells is drawn.
-#[derive(Clone, Copy, PartialEq)]
-struct Face {
-    ink: Color,
-    bold: bool,
-    italic: bool,
-    underline: UnderlineKind,
-    underline_color: Color,
-    strike: bool,
-    overline: bool,
-    hidden: bool,
-}
-
 impl TerminalWidget {
     fn pane_background(&self, palette: &TerminalPalette, reverse: bool) -> Color {
         if reverse {
@@ -2874,15 +2835,7 @@ impl TerminalWidget {
         palette: &TerminalPalette,
         reverse: bool,
     ) -> (Color, Color) {
-        let mut ink = palette.resolve(style.fg, true);
-        let mut ground = palette.resolve(style.bg, false);
-        if style.has(TermAttrs::INVERSE) != reverse {
-            std::mem::swap(&mut ink, &mut ground);
-        }
-        if style.has(TermAttrs::DIM) {
-            ink = towards(ink, ground, 0.5);
-        }
-        (ink, ground)
+        cells::colors(style, palette, reverse)
     }
 
     fn face(
@@ -2892,26 +2845,16 @@ impl TerminalWidget {
         reverse: bool,
         blink_lit: bool,
     ) -> Face {
-        let (mut ink, ground) = self.colors(&cell.style, palette, reverse);
+        let mut face = Face::of(&cell.style, palette, reverse, blink_lit);
         if !boxes::is_drawn(cell.ch) {
+            let (_, ground) = self.colors(&cell.style, palette, reverse);
             let is_dim = cell.style.has(TermAttrs::DIM);
-            ink = self.readable(ink, ground, if is_dim { DIM_CONTRAST } else { READABLE_CONTRAST });
+            face.ink = self.readable(face.ink, ground, if is_dim { DIM_CONTRAST } else { READABLE_CONTRAST });
         }
-        let underline_color = match cell.style.underline_color {
-            TermColor::Default => ink,
-            other => palette.resolve(other, true),
-        };
-        Face {
-            ink,
-            bold: cell.style.has(TermAttrs::BOLD),
-            italic: cell.style.has(TermAttrs::ITALIC),
-            underline: cell.style.underline_kind(),
-            underline_color,
-            strike: cell.style.has(TermAttrs::STRIKETHROUGH),
-            overline: cell.style.has(TermAttrs::OVERLINE),
-            hidden: cell.style.has(TermAttrs::INVISIBLE)
-                || (cell.style.has(TermAttrs::BLINK) && !blink_lit),
+        if cell.style.underline_color == TermColor::Default {
+            face.underline_color = face.ink;
         }
+        face
     }
 
     /// [`face`](Self::face) with what the colour of the typed line makes of the cell at `column` of the row `abs`.
@@ -3096,47 +3039,6 @@ impl TerminalWidget {
         }
     }
 
-    fn decorations(&self, canvas: &mut Canvas, face: &Face, x0: f32, x1: f32, top: f32) {
-        let cell = self.cell_size();
-        let t = (cell.y * 0.06).max(1.0);
-        let under = self.underline_at(top, t);
-        let line = |canvas: &mut Canvas, y: f32, color: Color| {
-            canvas.fill_rect(Rect::new(x0, y, x1 - x0, t), color);
-        };
-        match face.underline {
-            UnderlineKind::None => {}
-            UnderlineKind::Single => line(canvas, under, face.underline_color),
-            UnderlineKind::Double => {
-                line(canvas, under - t, face.underline_color);
-                line(canvas, under + t, face.underline_color);
-            }
-            UnderlineKind::Curly | UnderlineKind::Dotted | UnderlineKind::Dashed => {
-                let (on, off) = match face.underline {
-                    UnderlineKind::Dotted => (t, t),
-                    UnderlineKind::Dashed => (cell.x * 0.5, cell.x * 0.25),
-                    _ => (cell.x * 0.25, 0.0),
-                };
-                let mut x = x0;
-                let mut up = false;
-                while x < x1 {
-                    let w = on.min(x1 - x);
-                    let y = under - if up { t } else { 0.0 };
-                    canvas.fill_rect(Rect::new(x, y, w, t), face.underline_color);
-                    x += on + off;
-                    up = !up;
-                }
-            }
-        }
-        if face.strike {
-            // Through the middle of the lower-case letters, a third of the ascent over the baseline
-            let above = self.text_top();
-            line(canvas, top + above + (self.baseline() - above) * 0.68 - t * 0.5, face.ink);
-        }
-        if face.overline {
-            line(canvas, top, face.ink);
-        }
-    }
-
     fn paint_row(
         &self,
         canvas: &mut Canvas,
@@ -3265,9 +3167,9 @@ impl TerminalWidget {
                 }
                 self.flush_run(canvas, &mut buffer, start, abs, top, origin_x, &face, scale);
             }
-            self.decorations(
+            face.lines(
                 canvas,
-                &face,
+                &self.cell_metrics(),
                 origin_x + x as f32 * cell.x,
                 origin_x + end as f32 * cell.x,
                 top,

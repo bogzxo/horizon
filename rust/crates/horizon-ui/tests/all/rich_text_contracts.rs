@@ -207,3 +207,78 @@ fn synthetic_bold_paint_advances_later_glyphs_and_replacing_markup_restores_plai
     text.set_markup("MMMMMMMMMMM");
     assert_eq!(paint(&text), plain);
 }
+
+mod formulas {
+    use glam::Vec2;
+    use horizon_ui::formulas::Latex;
+    use horizon_ui::rich_text::{MarkdownBlock, MarkdownDoc, RichText, markdown_literal};
+    use horizon_ui::{Theme, Widget as _};
+
+    use super::font;
+
+    /// The formulas of a text, one with a line of its own with a star.
+    fn shown(markdown: &str) -> Vec<String> {
+        let rich = RichText::from_markdown(markdown);
+        let formulas = rich.runs().iter().filter_map(|run| run.formula.as_ref());
+        formulas
+            .map(|Latex { source, is_display }| format!("{}{}", if *is_display { "*" } else { "" }, source.trim()))
+            .collect()
+    }
+
+    #[test]
+    fn dollars_make_formulas_and_money_stays_money() {
+        assert_eq!(shown("With $a^2 + b^2$ and $`c`$, **not $5 or $6**."), ["a^2 + b^2", "c"]);
+        assert_eq!(shown("So $$x$$ and\n\n$$\n\\frac{a}{b}\n$$\n\n```math\ny\n```\n"), ["*x", "*\\frac{a}{b}", "*y"]);
+        assert_eq!(shown("It costs $5, `$x$` is code and \\$y\\$ is not one either."), [""; 0]);
+        assert_eq!(shown("- one $a$\n- two\n  $$\n  b\n  $$\n\n> $c$"), ["a", "*b", "c"]);
+        let written = "from $a$ to $b$, _so_";
+        assert_eq!(RichText::from_markdown(&markdown_literal(written)).plain_text(), written);
+    }
+
+    #[test]
+    fn a_text_with_formulas_is_copied_as_it_was_written() {
+        let plain = RichText::from_markdown("The root $\\sqrt{x_1}$ of *it* and snake_case_words $x_1$.").plain_text();
+        assert_eq!(plain, "The root $\\sqrt{x_1}$ of it and snake_case_words $x_1$.");
+    }
+
+    #[test]
+    fn emphasis_ends_outside_of_formulas() {
+        let rich = RichText::from_markdown("*so $a * b$ is* slanted");
+        assert!(rich.runs()[0].italic, "{:?}", rich.runs());
+        assert_eq!(shown("*so $a * b$ is* slanted"), ["a * b"]);
+        assert_eq!(rich.plain_text(), "so $a * b$ is slanted");
+    }
+
+    #[test]
+    fn a_line_grows_with_its_formula_and_no_further() {
+        let font = font();
+        let high = |markdown: &str| RichText::from_markdown(markdown).measure(&font, Vec2::new(600.0, 0.0)).y;
+        let line = high("So x is it");
+        assert!((high("So $x$ is it") - line).abs() <= 1.0, "{} beside {line}", high("So $x$ is it"));
+        assert!(high("So $\\dfrac{a}{b}$ is it") > line * 1.4);
+        assert!(high("So $$x$$ is it") > line * 2.5, "a formula with a line of its own");
+    }
+
+    #[test]
+    fn a_card_shows_formulas_and_what_is_wrong_with_one() {
+        let doc = MarkdownDoc::parse("Text\n\n$$\n\\frac{a}{b}\n$$\nmore\n\n```math\nc\n```");
+        let of = |latex: &str| MarkdownBlock::Formula(latex.to_owned());
+        assert_eq!(doc.blocks[1], of("\n\\frac{a}{b}\n"));
+        assert_eq!(doc.blocks[3], of("c"));
+
+        let (font, theme) = (font(), Theme::dark());
+        let high = |markdown: &str| {
+            let doc = MarkdownDoc::parse(markdown);
+            let place = horizon_core::Rect::new(0.0, 0.0, 300.0, 400.0);
+            let mut canvas = horizon_graphics::Canvas::new();
+            doc.paint_card(&mut canvas, place, &font, &font, &theme);
+            assert!(!canvas.is_empty(), "nothing is drawn for {markdown}");
+            doc.measure_card(300.0, &font, &font, &theme)
+        };
+        let line = high("So x is it");
+        assert!(high("So $\\dfrac{a}{b}$ is it") > line * 1.3);
+        assert!(high("$$\\foo$$") > line * 1.8, "the source and what is wrong");
+        // The second row begins below the fraction in the first.
+        assert!(high("So $\\dfrac{a}{b}$ is it\n\nand on") > high("So x is it\n\nand on") + 5.0);
+    }
+}

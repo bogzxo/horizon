@@ -41,8 +41,10 @@ impl BlockSpace {
         if self.rows > 0 { self.rows } else { Self::rows_for(self.height, line_height) }
     }
 
-    fn attaches(&self, line: usize, last: usize) -> bool {
-        self.line == line || (!self.above && self.line > line && self.line <= last)
+    /// Whether the space is among the rows of `line`, which stands for all lines up to `last`. All of those are out of
+    /// view when they are `hidden`, so there is no above or below.
+    fn attaches(&self, line: usize, last: usize, hidden: bool) -> bool {
+        self.line == line || ((hidden || !self.above) && self.line > line && self.line <= last)
     }
 }
 
@@ -219,6 +221,7 @@ impl CodeEditor {
         let mut lines: Vec<usize> = self.folded.iter().map(|fold| fold.0).chain(previewed).collect();
         lines.extend(self.block_spaces().iter().map(|space| space.line));
         lines.extend_from_slice(&self.lines_under_lenses);
+        lines.extend(self.doc.hidden_lines().iter().map(|run| run.start));
         if lines.is_empty() {
             return Vec::new();
         }
@@ -238,6 +241,23 @@ impl CodeEditor {
             row += rows;
         }
         uneven
+    }
+
+    /// Leaves lines out of what is shown, such as the marks between the cells of a notebook, and shows all others. They stay
+    /// in the text, and the caret, the search and every edit go around them, see
+    /// [`TextDocument::set_hidden_lines`](horizon_text::TextDocument::set_hidden_lines). A block space at one of them is
+    /// between the shown lines around it. What is in view stays where it is.
+    pub fn set_hidden_lines(&mut self, runs: &[Range<usize>]) {
+        let before = self.doc.hidden_lines().to_vec();
+        self.sync_blocks();
+        let anchor = self.block_anchor();
+        self.doc.set_hidden_lines(runs.iter().cloned());
+        if self.doc.hidden_lines() == before {
+            return;
+        }
+        self.blocks.get_mut().changed = true;
+        self.hold_anchor(anchor);
+        self.annotations.request_redraw();
     }
 
     pub fn clear_block_space(&mut self, owner: &str) {
@@ -282,12 +302,13 @@ impl CodeEditor {
             return (0, 0);
         }
         let last = self.next_visible_line_after(line) - 1;
+        let hidden = self.doc.is_line_hidden(line);
         let mut counts = (0, 0);
         let first = spaces.spaces.partition_point(|space| space.line < line);
         for s in spaces.spaces[first..].iter().take_while(|space| space.line <= last) {
-            if s.attaches(line, last) {
+            if s.attaches(line, last, hidden) {
                 let n = s.rows_at(h);
-                if s.above {
+                if s.above && !hidden {
                     counts.0 += n;
                 } else {
                     counts.1 += n;
@@ -302,7 +323,8 @@ impl CodeEditor {
         self.block_spaces()
             .iter()
             .filter(|s| {
-                s.line < self.doc.line_count() && (!s.above || !self.is_line_folded_hidden(s.line))
+                s.line < self.doc.line_count()
+                    && (!s.above || self.doc.is_line_hidden(s.line) || !self.is_line_folded_hidden(s.line))
             })
             .map(|s| s.rows_at(h))
             .sum()
@@ -330,20 +352,23 @@ impl CodeEditor {
                 break;
             }
         }
+        let hidden = self.doc.hidden_run(line);
+        line = hidden.as_ref().map_or(line, |run| run.start);
+        let (hidden, above) = (hidden.is_some(), space.above && hidden.is_none());
         let h = self.effective_line_height(font);
         let last = self.next_visible_line_after(line) - 1;
         let body = self.first_row_of_line(bounds, font, line);
         let (before, after) = self.block_counts(line, h);
         let first =
             body - before - self.predicted_above(line) - usize::from(self.has_above_lens(line));
-        let group = if space.above {
+        let group = if above {
             first + self.predicted_above(line)
         } else {
             first + self.rows_for_visible_line(line, &self.cache.borrow().wrap_counts, h) - after
         };
         let offset: usize = spaces[..i]
             .iter()
-            .filter(|s| s.above == space.above && s.attaches(line, last))
+            .filter(|s| (hidden || s.above == space.above) && s.attaches(line, last, hidden))
             .map(|s| s.rows_at(h))
             .sum();
         let left = self.text_origin_x(bounds, font);

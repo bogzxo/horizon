@@ -98,16 +98,17 @@ fn blank_width(blanks: &str, tab: usize) -> usize {
 }
 
 impl TextDocument {
-    /// The runs of lines that are selected, or all of the text while nothing reaches over a line's end.
+    /// The runs of lines that are selected, or all shown lines around the caret while nothing reaches over a line's end.
     fn chosen_lines(&self) -> Vec<(usize, usize)> {
         let over = self.selections().iter().any(|at| at.start().line != at.end().line);
         if over {
             return self.caret_lines();
         }
         // The empty line after the last line break isn't one of the lines.
-        let last = self.lines.len() - 1;
-        let end = if last > 0 && self.lines[last].is_empty() { last - 1 } else { last };
-        vec![(0, end)]
+        let lines = self.stretch_of(self.caret.line);
+        let last = lines.end.saturating_sub(1).max(lines.start);
+        let end = if last > lines.start && self.lines[last].is_empty() { last - 1 } else { last };
+        vec![(lines.start, end)]
     }
 
     /// Writes other lines over the chosen ones, one step to take back. Whether anything came out different.
@@ -195,6 +196,7 @@ impl TextDocument {
             .lines
             .iter()
             .enumerate()
+            .filter(|(line, _)| !self.is_line_hidden(*line))
             .filter_map(|(line, text)| {
                 let blanks = &text[..text.len() - text.trim_start_matches([' ', '\t']).len()];
                 let width = blank_width(blanks, size);

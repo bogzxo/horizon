@@ -10,6 +10,7 @@
 //! provided 'as-is', without any express or implied warranty. In no event will the authors be held liable for
 //! any damages arising from the use of this software.
 use super::{HashMap, Mutex, locked};
+use horizon_core::OutlineStep;
 use rustybuzz::ttf_parser::{
     self as ttf, GlyphId, OutlineBuilder, Tag,
     gsub::{SingleSubstitution, SubstitutionSubtable},
@@ -20,6 +21,8 @@ use rustybuzz::ttf_parser::{
 const FLATTEN_PX: f32 = 40.;
 /// How far a flattened curve may be from the exact one, in pixels at [`FLATTEN_PX`].
 const FLATTEN_ERROR: f32 = 3.;
+/// Units per em of a font that the program made of outlines.
+const DRAWN_UNITS: f32 = 1000.;
 
 #[derive(Copy, Clone, PartialEq, Debug, Default)]
 pub(super) struct OutlineBounds {
@@ -63,9 +66,32 @@ pub(super) struct FontRaster {
     reachable: Box<[u64]>,
     glyph_count: u16,
     boxes: Mutex<HashMap<u16, GlyphBox>>,
+    /// The glyphs of a font that the program made of outlines, in em with y down. Empty for a font file.
+    drawn: Box<[Box<[OutlineStep]>]>,
 }
 
 impl FontRaster {
+    /// A font without a file and without characters, whose glyphs are `outlines`.
+    pub fn of_outlines(outlines: Box<[Box<[OutlineStep]>]>) -> Self {
+        let (ascent, descent) = (DRAWN_UNITS * 0.8, DRAWN_UNITS * -0.2);
+        Self {
+            units_per_em: DRAWN_UNITS,
+            line: LineMetrics {
+                ascent,
+                descent,
+                line_gap: 0.,
+                new_line_size: ascent - descent,
+            },
+            chars: Box::default(),
+            reachable: Box::default(),
+            glyph_count: 0,
+            boxes: Mutex::new(HashMap::new()),
+            drawn: outlines,
+        }
+    }
+    pub fn drawn(&self) -> &[Box<[OutlineStep]>] {
+        &self.drawn
+    }
     pub fn new(face: &ttf::Face) -> Result<Self, &'static str> {
         let glyph_count = face.number_of_glyphs();
         let mut reachable = Reachable {
@@ -115,6 +141,7 @@ impl FontRaster {
             reachable: reachable.bits.into_boxed_slice(),
             glyph_count,
             boxes: Mutex::new(HashMap::new()),
+            drawn: Box::default(),
         })
     }
     /// The glyph of a character, 0 when the font has none.
@@ -160,6 +187,9 @@ impl FontRaster {
     fn outline(&self, file: File, index: u16, slant: f32) -> (GlyphBox, Outline) {
         let mut outline = Outline::new(self.units_per_em);
         let mut glyph = GlyphBox::default();
+        if let Some(steps) = self.drawn.get(usize::from(index)) {
+            walk(steps, &mut Slanted { outline: &mut outline, slant });
+        }
         let reachable = index < self.glyph_count
             && self.reachable[usize::from(index) / 64] >> (index % 64) & 1 != 0;
         if reachable && let Ok(face) = ttf::Face::parse(file.bytes, file.index) {
@@ -178,6 +208,34 @@ impl FontRaster {
         }
         (glyph, outline)
     }
+}
+
+/// Hands an outline in em with y down on in font units with y up. A contour that isn't closed is closed.
+fn walk(steps: &[OutlineStep], outline: &mut Slanted) {
+    let units = |p: glam::Vec2| (p.x * DRAWN_UNITS, -p.y * DRAWN_UNITS);
+    for step in steps {
+        match *step {
+            OutlineStep::Move(to) => {
+                outline.close();
+                let (x, y) = units(to);
+                outline.move_to(x, y);
+            }
+            OutlineStep::Line(to) => {
+                let (x, y) = units(to);
+                outline.line_to(x, y);
+            }
+            OutlineStep::Quad { control, to } => {
+                let ((x1, y1), (x, y)) = (units(control), units(to));
+                outline.quad_to(x1, y1, x, y);
+            }
+            OutlineStep::Cubic { from_control, to_control, to } => {
+                let ((x1, y1), (x2, y2), (x, y)) = (units(from_control), units(to_control), units(to));
+                outline.curve_to(x1, y1, x2, y2, x, y);
+            }
+            OutlineStep::Close => outline.close(),
+        }
+    }
+    outline.close();
 }
 
 /// The font file a [`FontRaster`] was made from.
