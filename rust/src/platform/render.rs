@@ -145,22 +145,37 @@ impl Film<'_> {
     fn take(&mut self, job: &RenderJob, writers: &Writers) -> Result<Rendered, RunError> {
         let before = (job.after * job.fps).round() as u32;
         let (mut done, mut said) = (Rendered::default(), Instant::now());
+        let mut retried = 0;
         for number in 0..before + job.frames {
             self.engine.capture.is_before = number < before;
             self.engine.tick(self.step);
-            let mut file = (number >= before).then(|| writers.frame(number - before)).into_iter().collect::<Vec<_>>();
+            let mut output = (number >= before).then(PendingFrame::default);
+            let mut capture = || output.as_mut().map_or_else(Vec::new, PendingFrame::draw);
+            let mut timed_out = false;
             if self.is_new() {
                 self.settle(Until::Whole)?;
-                self.smooth(&mut file)?;
+                timed_out = self.hurries;
+                self.smooth(&mut capture())?;
             } else {
-                self.present(&mut file)?;
+                self.present(&mut capture())?;
             }
-            if number >= before {
+            // Redraw the same simulation tick until the geometry is ready.
+            // Only the last readback may reach the PNG writers.
+            self.settle_with(Until::Sharp, capture)?;
+            if let Some(output) = output {
+                self.presenter.finish_captures();
+                let frame = number - before;
+                if output.draws > 1 {
+                    retried += 1;
+                    log_info!("[Render] Frame {frame} required {} draws.", output.draws);
+                }
+                if timed_out || self.hurries {
+                    log_warning!("[Render] Frame {frame} incomplete after timeout.");
+                    done.unfinished += 1;
+                }
+                output.write(writers, frame)?;
                 done.frames += 1;
-                done.unfinished += u32::from(self.lacks(Until::Sharp).is_some());
             }
-            // The camera wants nearly the same in the next frame, so what this one lacked is there by then.
-            self.settle(Until::Sharp)?;
             self.engine.process_close_request();
             if self.engine.exiting() {
                 break;
@@ -170,6 +185,7 @@ impl Film<'_> {
                 log_info!("[Render] {} of {} frames", done.frames, job.frames);
             }
         }
+        log_info!("[Render] Retried {retried} of {} frames.", done.frames);
         if done.unfinished > 0 {
             log_warning!("Content was missing or not at full detail in {} of {} frames.", done.unfinished, done.frames);
         }
@@ -220,6 +236,10 @@ impl Film<'_> {
 
     /// Draws the same moment again until it lacks nothing.
     pub fn settle(&mut self, until: Until) -> Result<(), RunError> {
+        self.settle_with(until, Vec::new)
+    }
+
+    fn settle_with(&mut self, until: Until, mut capture: impl FnMut() -> Vec<Sink>) -> Result<(), RunError> {
         let mut least: Option<(Lack, Instant)> = None;
         if until == Until::Whole {
             // What it lacks is only known once it was drawn.
@@ -258,7 +278,7 @@ impl Film<'_> {
                 std::thread::sleep(Duration::from_millis(5));
             }
             self.engine.tick_still();
-            self.present(&mut vec![])?;
+            self.present(&mut capture())?;
         }
         self.hurries = false;
         Ok(())
@@ -302,6 +322,29 @@ impl Lack {
     }
 }
 
+/// Each draw replaces the previous receiver. A late callback for a discarded
+/// draw cannot overwrite the final image, even if it completes out of order.
+#[derive(Default)]
+struct PendingFrame {
+    draws: u32,
+    latest: Option<Receiver<Result<Capture, CaptureError>>>,
+}
+
+impl PendingFrame {
+    fn draw(&mut self) -> Vec<Sink> {
+        let (send, receive) = sync_channel(1);
+        self.latest = Some(receive);
+        self.draws += 1;
+        vec![Sink::Pixels(Box::new(move |pixels| _ = send.send(pixels)))]
+    }
+
+    fn write(self, writers: &Writers, number: u32) -> Result<(), RunError> {
+        let pixels = self.latest.and_then(|rx| rx.try_recv().ok())
+            .ok_or_else(|| RunError::Render(format!("missing readback for frame {number}")))?;
+        writers.frames.send((number, pixels)).map_err(|_| RunError::Render(format!("failed to queue frame {number}")))
+    }
+}
+
 /// Threads that write the frames, so that the next one is drawn meanwhile. If they fall behind, the film waits for them, or its frames
 /// would fill the memory.
 struct Writers {
@@ -332,12 +375,6 @@ impl Writers {
         Self { folder: folder.to_owned(), frames, threads: threads.collect() }
     }
 
-    /// Takes the pixels of this frame.
-    fn frame(&self, number: u32) -> Sink {
-        let frames = self.frames.clone();
-        Sink::Pixels(Box::new(move |frame| _ = frames.send((number, frame))))
-    }
-
     /// Waits for the last one, and says how many there are.
     fn finish(self) -> Result<u32, RunError> {
         drop(self.frames);
@@ -355,20 +392,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn film_writes_only_the_last_draw_of_a_retried_tick() {
+        let (frames, saved) = sync_channel(1);
+        let writers = Writers { folder: PathBuf::new(), frames, threads: vec![] };
+        let mut frame = PendingFrame::default();
+        let Some(Sink::Pixels(late)) = frame.draw().pop() else { panic!() };
+        let Some(Sink::Pixels(retry)) = frame.draw().pop() else { panic!() };
+        retry(Ok(Capture { width: 1, height: 1, rgba: vec![42; 4] }));
+        late(Err(CaptureError::Readback("discarded draw".into())));
+        assert_eq!(frame.draws, 2);
+        assert!(saved.try_recv().is_err());
+        frame.write(&writers, 17).unwrap();
+        let (number, image) = saved.try_recv().unwrap();
+        assert_eq!(number, 17);
+        assert_eq!(image.unwrap().rgba, [42; 4]);
+        assert!(saved.try_recv().is_err());
+    }
+
+    #[test]
     fn frames_are_written_in_any_order_and_the_first_fault_is_told() {
         let folder = std::env::temp_dir().join(format!("horizon-render-{}", std::process::id()));
         let writers = Writers::new(&folder);
         for number in 0..9 {
-            let Sink::Pixels(done) = writers.frame(number) else { panic!("it takes pixels") };
-            done(Ok(Capture { width: 2, height: 1, rgba: vec![number as u8; 8] }));
+            writers.frames.send((number, Ok(Capture { width: 2, height: 1, rgba: vec![number as u8; 8] }))).unwrap();
         }
         assert_eq!(writers.finish().unwrap(), 9);
         let names: std::collections::BTreeSet<_> = std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name()).collect();
         assert_eq!(names, (0..9).map(|number| file_name(number).into()).collect());
 
         let writers = Writers::new(&folder);
-        let Sink::Pixels(done) = writers.frame(3) else { panic!("it takes pixels") };
-        done(Err(CaptureError::Readback("the device is gone".into())));
+        writers.frames.send((3, Err(CaptureError::Readback("the device is gone".into())))).unwrap();
         assert!(writers.finish().unwrap_err().to_string().contains("the device is gone"));
         std::fs::remove_dir_all(&folder).unwrap();
     }
