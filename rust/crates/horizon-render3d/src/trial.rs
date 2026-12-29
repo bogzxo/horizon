@@ -1475,6 +1475,10 @@ pub static ROCK_LEDGES: Switch = Switch::new(
     0.0,
     "TRIAL_ROCK_LEDGES",
 );
+pub static LITTER_MAPS: Switch = Switch::new(
+    "litter_maps", "Read four height-blended forest floor scans from the red terrain layer",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_LITTER_MAPS",
+);
 pub static ROCK_DETAIL: Switch = Switch::new(
     "rock_detail", "Turn alternate patches of the steep rock scan and increase their scale",
     [0.0, 1.0, 1.0], 0.0, "TRIAL_ROCK_DETAIL",
@@ -1607,7 +1611,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 241] = [
+pub static ALL: [&Switch; 242] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &CROWN_ORDER, &FADE_TRIANGLES, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
@@ -1624,7 +1628,7 @@ pub static ALL: [&Switch; 241] = [
     &PLANT_TILES,
     &WIND_MOTION,
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
-    &ROCK_LEDGES, &ROCK_DETAIL, &SHORE_MIX,
+    &ROCK_LEDGES, &ROCK_DETAIL, &LITTER_MAPS, &SHORE_MIX,
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,

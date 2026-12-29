@@ -13,6 +13,7 @@ use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
 mod outcrops;
+mod litter;
 mod stands;
 use outcrops::{Outcrop, RangeView};
 
@@ -245,6 +246,7 @@ pub(super) struct Resident {
     templates: Vec<usize>,
     ground_runs: Vec<(usize, u32)>,
     has_outcrops: bool,
+    litter: litter::Patch,
     cells: HashMap<Node, Loaded>,
     count: [u64; 3],
     bushes: [u64; 3],
@@ -304,6 +306,7 @@ impl Resident {
             templates: vec![],
             ground_runs: vec![],
             has_outcrops: false,
+            litter: litter::Patch::default(),
             cells: HashMap::new(),
             count: [0; 3],
             bushes: [0; 3],
@@ -768,6 +771,7 @@ impl Extractor3D {
         self.sync_proxies(world, views.first().and_then(|v| v.camera).or(own.map(|(_, camera)| camera)));
         let Some(config) = world.resources.get::<Streaming3D>() else {
             if let Some(mut resident) = self.cells.take() {
+                self.give_back(std::mem::take(&mut resident.litter.groups));
                 let keys: Vec<_> = resident.cells.keys().copied().collect();
                 for key in keys {
                     Resident::release(self, resident.remove(key));
@@ -866,6 +870,11 @@ impl Extractor3D {
             if r.has_outcrops {
                 let active_eye = if r.missing(eye) == 0 { p } else { r.camera.map_or(p, |old| old.position) };
                 r.expose(self, active_eye, amount, changing || before != r.integrated);
+            }
+            let (seed, pieces) = config.source.floor_pieces();
+            if !pieces.is_empty() {
+                let active_eye = if r.missing(eye) == 0 { p } else { r.camera.map_or(p, |old| old.position) };
+                r.scatter_litter(self, active_eye, seed, pieces);
             }
             for (&template, earths) in &mut r.earths {
                 let Some(slot) = &self.slots[r.templates[template]] else { continue };

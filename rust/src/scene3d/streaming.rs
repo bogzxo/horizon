@@ -117,6 +117,10 @@ pub trait CellSource: Send + Sync {
     fn cliff_templates(&self) -> Vec<usize> {
         Vec::new()
     }
+    /// Seed and indices for loose material resting on nearby terrain.
+    fn floor_pieces(&self) -> (u32, &[usize]) {
+        (0, &[])
+    }
     fn load(&self, key: Node, detail: Detail) -> Cell;
     /// The seed and tree population stay fixed across all foliage settings.
     fn load_with_understory(&self, key: Node, detail: Detail, _fraction: f32) -> Cell {

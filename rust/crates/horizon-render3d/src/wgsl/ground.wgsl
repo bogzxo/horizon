@@ -24,6 +24,7 @@ const TRACE = 0.004;
 const TRIAL_DISTANT_GRASS = 1u;
 const TRIAL_LAYER_READS = 1u;
 const TRIAL_ROCK_LEDGES = 0u;
+const TRIAL_LITTER_MAPS = 0u;
 const TRIAL_ROCK_DETAIL = 0u;
 const TRIAL_SHORE_MIX = 1u;
 const TRIAL_MEADOW_COVER = 1u;
@@ -229,9 +230,66 @@ fn turf_layer(layer: GpuMaterial, s: Surface, at: vec2<f32>, pixel: f32, covers:
     return GroundLayers(g, lost_bumps(kept, layer.normal_scale), soaks(layer, rough), 1.0, 0.0);
 }
 
+// Each scan has a 32 texel wrapped border in its 2048 texel quadrant.
+// Rotate the sampling basis and take the inverse rotation for its slopes.
+fn bed_direction(n: f32) -> vec2<f32> {
+    let x = n * 0.754877666;
+    let a = 2.0 * abs(fract(vec2<f32>(x, x + 0.25)) - 0.5) - 0.5;
+    return normalize(a);
+}
+
+fn bed_patch(p: vec2<f32>, n: f32) -> vec3<f32> {
+    let dir = bed_direction(n);
+    let across = vec2<f32>(-dir.y, dir.x);
+    let shift = move_of(n, 1.0).xz;
+    let uv = fract(vec2<f32>(dot(p, dir), dot(p, across)) + shift);
+    // Leaves, needles, roots and moss. Leaves occur between the other
+    // materials so that roots emerge from pockets of litter.
+    let k = i32(n);
+    let slot = select(0, 1 + ((k >> 1) % 3), (k & 1) != 0);
+    let origin = 0.5 * vec2<f32>(f32(slot & 1), f32(slot >> 1));
+    return vec3<f32>(origin + (32.0 + 1984.0 * uv) / 4096.0, n);
+}
+
+fn bed_moves(p: vec2<f32>, scale: vec2<f32>, cover: f32, pixel: f32) -> Moves {
+    let q = aslant(p);
+    let broad = hills(q * 0.069);
+    let clump = hills(p * 0.56 + vec2<f32>(8.2, 3.7));
+    let seam = (hills(q * 2.37) - 0.5) * (1.0 - smoothstep(0.05, 0.19, pixel));
+    let level = 1.15 + 5.2 * broad + 2.34 * clump + 0.57 * seam + 0.47 * cover;
+    let n = floor(level);
+    let a = bed_patch(p * scale, n);
+    let b = bed_patch(p * scale, n + 1.0);
+    return Moves(a, b, fract(level), false);
+}
+
+fn bed_sample(kind: u32, handle: u32, spot: vec3<f32>, m: Mapping, s: Surface, fallback: vec4<f32>) -> vec4<f32> {
+    let d = bed_direction(spot.z);
+    let basis = mat2x2<f32>(d, vec2<f32>(-d.y, d.x));
+    let scale = m.scale * (1984.0 / 4096.0);
+    let dx = (s.position_dx.xz * scale) * basis;
+    let dy = (s.position_dy.xz * scale) * basis;
+    return sample_map(kind, handle, spot.xy, dx, dy, fallback);
+}
+
+fn bed_height(layer: GpuMaterial, m: Mapping, s: Surface, plain: vec4<f32>, way: ptr<function, Moves>, pixel: f32) -> vec4<f32> {
+    let first = bed_sample(DATA_MAP, layer.orm_map, (*way).first, m, s, plain);
+    let d = (*way).much - 0.5;
+    let band = 0.055 + 0.19 * smoothstep(0.008, 0.086, pixel);
+    let relief = 0.42 * clamp(layer.reserved.x, 0.0, 1.0);
+    if d + relief * (1.0 - first.a) <= -band {
+        (*way).much = 0.0;
+        return first;
+    }
+    let second = bed_sample(DATA_MAP, layer.orm_map, (*way).second, m, s, plain);
+    (*way).much = smoothstep(-band, band, d + relief * (second.a - first.a));
+    return mix(first, second, (*way).much);
+}
+
 fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f32>, stand: f32,
                  terrain: bool, pixel: f32, covers: f32, trace: f32, trim: bool) -> GroundLayers {
     let numbers = material.reserved;
+    let litter = terrain && TRIAL_LITTER_MAPS != 0u;
     var far_mix = 0.0;
     if TRIAL_FAR_LAYERS != 0u && terrain { far_mix = smoothstep(150.0, 210.0, length(s.position)); }
     if far_mix == 0.0 && TRIAL_TURF_LAYER != 0u && terrain && numbers.x >= 0.0 && share.x > trace && all(share.yzw <= vec3<f32>(trace)) {
@@ -265,18 +323,25 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
         let plain = vec4<f32>(PLAIN.rgb, select(PLAIN.a, 1.0, layer.reserved.y == 1.0));
         orm[i] = plain;
         if far_mix < 1.0 {
-            var way = moves_of(layer, at);
-            let rotate = TRIAL_ROCK_DETAIL != 0u && terrain && i == 3u && m.triplanar;
-            var found_orm = rock_orm(layer, m, moved(s, way.first), plain, rotate && way.odd);
-            if TRIAL_LAYER_BOUNDS != 0u && terrain && below_patch(way.much, layer.reserved.x, found_orm.a) {
-                way.much = 0.0;
-            }
-            if way.much > 0.0 {
-                // Between two patches the higher one wins, as between two layers.
-                let other = rock_orm(layer, m, moved(s, way.second), plain, rotate && !way.odd);
-                let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - found_orm.a);
-                way.much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
-                found_orm = mix(found_orm, other, way.much);
+            var way: Moves;
+            var found_orm: vec4<f32>;
+            if litter && i == 1u {
+                way = bed_moves(s.position.xz + view.camera_pos.xz, m.scale, s.color.a, pixel);
+                found_orm = bed_height(layer, m, s, plain, &way, pixel);
+            } else {
+                way = moves_of(layer, at);
+                let rotate = TRIAL_ROCK_DETAIL != 0u && terrain && i == 3u && m.triplanar;
+                found_orm = rock_orm(layer, m, moved(s, way.first), plain, rotate && way.odd);
+                if TRIAL_LAYER_BOUNDS != 0u && terrain && below_patch(way.much, layer.reserved.x, found_orm.a) {
+                    way.much = 0.0;
+                }
+                if way.much > 0.0 {
+                    // Between two patches the higher one wins, as between two layers.
+                    let other = rock_orm(layer, m, moved(s, way.second), plain, rotate && !way.odd);
+                    let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - found_orm.a);
+                    way.much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
+                    found_orm = mix(found_orm, other, way.much);
+                }
             }
             orm[i] = mix(found_orm, plain, far_mix);
             moves[i] = way;
@@ -339,6 +404,22 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
                 let of_it = select(1.0 - way.much, way.much, k == 1u);
                 if of_it <= 0.01 { continue; }
                 if TRIAL_SHADE_FLOOR == 2u { layer_counts.y += 16u * axes; }
+                if litter && part_of == 1u {
+                    let spot = select(way.first, way.second, k == 1u);
+                    let base = bed_sample(COLOR_MAP, layer.base_color_map, spot, m, s, vec4<f32>(1.0));
+                    painted += of_it * base.rgb;
+                    var facing = s.normal;
+                    if detail > 0.0 && has_map(layer.normal_map) {
+                        let texel = bed_sample(NORMAL_MAP, layer.normal_map, spot, m, s, FLAT);
+                        let slope = tilt(texel, layer.normal_scale).xy;
+                        let d = bed_direction(spot.z);
+                        let world = d * slope.x - vec2<f32>(-d.y, d.x) * slope.y;
+                        let bump = vec3<f32>(world.x, 0.0, world.y);
+                        facing = normalize(s.normal + detail * (bump - s.normal * dot(bump, s.normal)));
+                    }
+                    normal += a * of_it * (1.0 - far_mix) * facing;
+                    continue;
+                }
                 var there = moved(s, select(way.first, way.second, k == 1u));
                 var mapping = m;
                 let turn = TRIAL_ROCK_DETAIL != 0u && terrain && part_of == 3u && m.triplanar && way.odd != (k == 1u);
@@ -376,6 +457,13 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
             normal += a * far_mix * s.normal;
         }
         var albedo = layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
+        if litter && part_of == 1u {
+            // Retain the veins of sunlit leaves. Compress bright scan
+            // outliers in reflectance, before lighting and weather.
+            let y = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+            albedo *= 1.24 / (1.0 + 3.8 * y);
+            albedo *= 1.0 + 0.32 * detail * (orm[part_of].a - 0.5);
+        }
         if terrain && part_of == 3u {
             // The broken face exposes a grey interior. Keep the luminance
             // detail of the weathered rock without staining the grass beside it.
@@ -608,7 +696,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let moss = smoothstep(0.07, 0.44, s.color.a + 0.41 * spores.x + 0.34 * share.x);
         let carpet = mix(vec3<f32>(0.126, 0.084, 0.042), vec3<f32>(0.056, 0.109, 0.023), moss);
         let raised = 1.0 + 0.54 * spores.x;
-        g.color = mix(g.color, carpet * raised, floor_light * (0.19 + 0.39 * moss));
+        g.color = mix(g.color, carpet * raised, floor_light * select(0.19 + 0.39 * moss, 0.04, TRIAL_LITTER_MAPS != 0u));
         let slope = vec2<f32>(0.8 * spores.y - 0.6 * spores.z, 0.6 * spores.y + 0.8 * spores.z);
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (0.18 * floor_light * moss);
         if TRIAL_LITTER_LIGHT != 0u {
