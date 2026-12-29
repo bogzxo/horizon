@@ -650,11 +650,18 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         shares = !refine(sphere, sphere, vec2<f32>(error), world, scale, error_scale(instance), falloff(instance)).y;
     }
     var is_tower = false;
+    var grove_parent = false;
     if c.child_page != NONE && refined.y && !shares {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
         // One of its kind asks for the page, and that may be one far away. So each decides for itself whether it is seen until then.
         let urgent = urgency(c, errors_of(c).y, c.lod_sphere, instance);
-        is_tower = (c.layout_bits & CLUSTER_BRICKS) != 0u && view.detail.y != 0.0 && bitcast<f32>(urgent) > TOWERS;
+        // A grouped stand already occupies this part of the scene. Keep
+        // its resident parent at full coverage until the child arrives,
+        // regardless of urgency or whether the parent lost last frame.
+        let model = instances[instance];
+        grove_parent = (model.user & 0xf800u) == 0x2000u && (view.flags & VIEW_ORTHO) == 0u
+            && (model.flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u;
+        is_tower = !grove_parent && (c.layout_bits & CLUSTER_BRICKS) != 0u && view.detail.y != 0.0 && bitcast<f32>(urgent) > TOWERS;
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
             if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgent); }
@@ -713,7 +720,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         && remembers_leaves(c.layout_bits, instances[instance]) && rest_leaf(instance, cluster, box, screen) {
         return DROP;
     }
-    let history = (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
+    let history = !grove_parent && (view.flags & VIEW_PLANT_HISTORY) != 0u && (c.layout_bits & CLUSTER_BRICKS) != 0u
         && (instances[instance].user & 8192u) != 0u
         && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
         && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u;
