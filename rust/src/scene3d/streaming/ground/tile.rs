@@ -119,8 +119,8 @@ fn material(p: Vec2, site: Site, world: &World, talus: f32) -> [u8; 4] {
     // the same coordinates at all grid spacings, including tile joins.
     let shade = if world.land.forest_floor && site.trees > 0.17 {
         let patch = noise(p, 5.5, seed ^ 0xa602) * 0.62 + noise(p, 15.0, seed ^ 0xa603) * 0.38;
-        smooth(0.17, 0.63, site.trees) * smooth(0.29, 0.72, patch)
-            * (0.29 + 0.31 * site.wetness + 0.16 * site.understory) * (1.0 - smooth(0.38, 0.71, site.slope.length()))
+        smooth(0.17, 0.63, site.trees) * (0.22 + 0.78 * smooth(0.24, 0.72, patch))
+            * (0.35 + 0.32 * site.wetness + 0.19 * site.understory) * (1.0 - smooth(0.38, 0.71, site.slope.length()))
     } else {
         0.0
     };
@@ -129,7 +129,7 @@ fn material(p: Vec2, site: Site, world: &World, talus: f32) -> [u8; 4] {
     let mut rooted = (growth * (1.0 - litter)).max(mat).max(shade);
     if world.land.forest_floor && site.trees > 0.17 {
         let clump = smooth(0.28, 0.72, noise(p, 3.8, seed ^ 0x8c21));
-        rooted *= 1.0 - smooth(0.17, 0.75, site.trees) * (0.92 - 0.80 * clump);
+        rooted *= 1.0 - smooth(0.17, 0.75, site.trees) * (0.66 - 0.62 * clump);
     }
     let density = rooted * (1.0 - rock) * (1.0 - smooth(0.28, 0.8, soil)) * smooth(0.0, 0.56, site.bank);
     let leaves = litter * (1.0 - 0.72 * moss);
@@ -237,7 +237,10 @@ impl Tile {
                     let i = z * n + x;
                     let cut = 0.35 * (1.0 - site.understory) + 0.43 * (1.0 - growth);
                     let cut = if world.land.forest_floor {
-                        cut + (0.48 - cut * 0.7) * smooth(0.18, 0.75, site.trees)
+                        // Long blades in openings and short mats below the crowns.
+                        let shade = smooth(0.18, 0.75, site.trees);
+                        let clipped = 0.45 + 0.35 * (1.0 - growth) - 0.23 * site.understory;
+                        cut + (clipped - cut) * shade
                     } else {
                         cut
                     };
@@ -382,6 +385,30 @@ mod tests {
         }
         assert!(low < 100 && high > 210);
         assert!(grass_sites > 64);
+    }
+
+    #[test]
+    fn short_grass_survives_under_a_closed_canopy_but_stops_at_water() {
+        let mut world = World::new(8, 4831);
+        world.land.forest_floor = true;
+        let mut site = world.sample(Vec2::ZERO);
+        site.slope = Vec2::ZERO;
+        site.wetness = 0.35;
+        site.trees = 1.0;
+        site.understory = 0.0;
+        site.scree = 0.0;
+        site.bank = 30.0;
+        let mut low = u8::MAX;
+        let mut high = 0;
+        for x in 0..128 {
+            let p = Vec2::X * x as f32;
+            let grass = material(p, site, &world, 0.0)[3];
+            low = low.min(grass);
+            high = high.max(grass);
+        }
+        assert!(low > 0 && high > low * 2, "{low}..{high}");
+        site.bank = 0.0;
+        assert_eq!(material(Vec2::ZERO, site, &world, 0.0)[3], 0);
     }
 
     #[test]

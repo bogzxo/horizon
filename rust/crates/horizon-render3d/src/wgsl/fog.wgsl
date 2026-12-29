@@ -3,7 +3,7 @@
 //
 // cs_fog_light finds the light that the air sends to the camera at as many places as the volume has texels, one new place in each froxel a frame,
 // and mixes it with what the frames before found. cs_fog_sum adds it up away from the camera. fs_fog lays it over the
-// image. For uniform height fog the integral is analytical. With placed fog each slice stores its own extinction.
+// image. Each slice stores its own extinction, including the contribution from local regions.
 struct FogRegion {
     centre: vec3<f32>, density: f32,
     turns: vec4<f32>,
@@ -32,6 +32,7 @@ struct FogView {                      // 2736 bytes, uniform
 @group(2) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(2) @binding(1) var<storage, read> light_masks: array<u32>;
 
+const TRIAL_AUTO_MIST = 0u;
 const TRIAL_SUN_SHAFTS = 1.0;
 const FOG_LONGEST = 32000.0;
 /// How far up the sky the fog of the horizon runs out, as a sine. The fog near the ground is a thin layer. Along the horizon it is
@@ -39,10 +40,6 @@ const FOG_LONGEST = 32000.0;
 const FOG_HORIZON_FADE = 0.045;
 const GI_OFF = 0u;
 const SUN_SHADOWS = 4u;
-/// Frames that the light of a froxel is the mean of, `FRESH` in fog/mod.rs. With `fog.skips` each froxel counts its own, as one that
-/// was behind a wall has none. Alpha holds their share of this, and the light is stored times it, so what lies between a froxel
-/// with a history and one without is the light of the first.
-const KEPT = 20.0;
 /// Slices that are lit behind the farthest one that a pixel reads, so that the next frames find something there.
 const SPARE = 2.0;
 
@@ -110,7 +107,8 @@ fn medium_at(p: vec3<f32>, xy: vec2<f32>, sun: f32) -> vec4<f32> {
     let uniform_density = environment.fog_density * exp(-max(environment.fog_falloff, 0.0) * above);
     // Water, low ground and the ambient weather describe the same air.
     // Keep its densest estimate. Independent plumes still add scattering.
-    var mist = valley_density(p, sun);
+    var mist = 0.0;
+    if TRIAL_AUTO_MIST != 0u { mist = valley_density(p, sun); }
     var result = vec4<f32>(uniform_density * environment.fog_color, uniform_density);
     let tile = min(vec2<u32>(xy * vec2<f32>(16.0, 9.0)), vec2<u32>(15u, 8u));
     var bits = fog.tiles[tile.y * 4u + (tile.x >> 2u)][tile.x & 3u];
@@ -157,13 +155,11 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
         // place or a coarser one, and the search goes that way until one answers.
         let up = -environment.sun_direction;
         let toward = dot(environment.sun_direction, onward);
-        let spatial = TRIAL_PLACED_FOG != 0u;
-        let terrain = spatial || (view.flags & VIEW_STREAMED_AIR) != 0u;
-        let far = select(0.0, select(smoothstep(65.0, 160.0, length(p)), smoothstep(205.0, 260.0, length(p)), spatial), terrain);
+        let far = smoothstep(205.0, 260.0, length(p));
         var lit = 1.0;
         if (environment.flags & SUN_SHADOWS) != 0u && far < 1.0 {
             var open = select(0.0, 1.0, sun_lit(p, up));
-            if TRIAL_SUN_SHAFTS != 0.0 && terrain && (view.flags & VIEW_FINE_AIR) != 0u && toward > 0.6 {
+            if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u && toward > 0.6 {
                 // Sample opposite halves of a froxel under a backlit
                 // crown. The same jitter crosses a gap from either side.
                 let paired = select(0.0, 1.0, sun_lit(opposite, up));
@@ -171,48 +167,39 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
             }
             lit = distant_sun(open, p, view.camera_pos, 1.0, up.y);
         }
-        if terrain {
-            // A crown shades the air beneath it as well as the ground.
-            // The last slices stand for the kilometres beyond the volume.
-            // There use the weather's mean sunlight, otherwise a nearby
-            // tree could cast a shaft all the way to the horizon.
-            sum *= mix(0.10, 1.0, max(far, lit));
-            var direct = 0.0;
-            if lit > 0.0 && far < 1.0 { direct = lit * sun_past_clouds(p, up); }
-            let forward = smoothstep(0.2, 1.0, toward);
-            let tint = mix(vec3<f32>(0.82, 0.91, 1.0), vec3<f32>(1.14, 1.06, 0.96), forward);
-            let broad = fog_turned(toward);
-            var phase = broad;
-            if TRIAL_SUN_SHAFTS != 0.0 && far < 1.0 && direct > 0.0 {
-                // Give some of the light a narrower scattering angle in
-                // damp, low air. The two lobes each integrate to one.
-                // Never extend the narrow lobe into the distant average.
-                let damp = mix(0.15, 0.27, clamp(view.weather.wetness, 0.0, 1.0));
-                let share = damp * smoothstep(0.0, 0.45, environment.fog_anisotropy);
-                phase = mix(phase, fog_lobe(toward, 0.87), share);
-            }
-            if spatial {
-                var horizon = 1.0;
-                let base = shadow_views[9].light;
-                if far > 0.0 && base != 0u && (view.flags & VIEW_STREAMED_AIR) != 0u {
-                    let centre = vec2<f32>(bitcast<f32>(shadow_table[base]), bitcast<f32>(shadow_table[base + 1u]));
-                    let delta = view.camera_pos.xz - centre + p.xz;
-                    let metres = max(abs(delta.x), abs(delta.y));
-                    let height = view.camera_pos.y + p.y;
-                    horizon = mix(swept_sun(base, delta, height, 0u), swept_sun(base, delta, height, 1u),
-                        smoothstep(2500.0, 2944.0, metres));
-                }
-                if far > 0.0 { direct = mix(direct, horizon * sun_past_clouds(p, up), far); }
-                sunshine = direct;
-                let warm = forward * forward * direct;
-                let air = mix(vec3<f32>(0.75, 0.87, 1.0), vec3<f32>(1.08, 1.0, 0.93), warm);
-                sum = sum * air + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun;
-            } else {
-                sum += mix(direct * phase, broad, far) * sky_light.sun * tint;
-            }
-        } else if lit > 0.0 {
-            sum += lit * sky_light.sun * fog_turned(toward) * sun_past_clouds(p, up);
+        // A crown shades the air beneath it as well as the ground.
+        // The last slices stand for the kilometres beyond the volume.
+        // There use the weather's mean sunlight, otherwise a nearby
+        // tree could cast a shaft all the way to the horizon.
+        sum *= mix(0.10, 1.0, max(far, lit));
+        var direct = 0.0;
+        if lit > 0.0 && far < 1.0 { direct = lit * sun_past_clouds(p, up); }
+        let forward = smoothstep(0.2, 1.0, toward);
+        let broad = fog_turned(toward);
+        var phase = broad;
+        if TRIAL_SUN_SHAFTS != 0.0 && far < 1.0 && direct > 0.0 {
+            // Give some of the light a narrower scattering angle in
+            // damp, low air. The two lobes each integrate to one.
+            // Never extend the narrow lobe into the distant average.
+            let damp = mix(0.15, 0.27, clamp(view.weather.wetness, 0.0, 1.0));
+            let share = damp * smoothstep(0.0, 0.45, environment.fog_anisotropy);
+            phase = mix(phase, fog_lobe(toward, 0.87), share);
         }
+        var horizon = 1.0;
+        let base = shadow_views[9].light;
+        if far > 0.0 && base != 0u && (view.flags & VIEW_STREAMED_AIR) != 0u {
+            let centre = vec2<f32>(bitcast<f32>(shadow_table[base]), bitcast<f32>(shadow_table[base + 1u]));
+            let delta = view.camera_pos.xz - centre + p.xz;
+            let metres = max(abs(delta.x), abs(delta.y));
+            let height = view.camera_pos.y + p.y;
+            horizon = mix(swept_sun(base, delta, height, 0u), swept_sun(base, delta, height, 1u),
+                smoothstep(2500.0, 2944.0, metres));
+        }
+        if far > 0.0 { direct = mix(direct, horizon * sun_past_clouds(p, up), far); }
+        sunshine = direct;
+        let warm = forward * forward * direct;
+        let air = mix(vec3<f32>(0.75, 0.87, 1.0), vec3<f32>(1.08, 1.0, 0.93), warm);
+        sum = sum * air + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun;
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words != 0u {
@@ -232,11 +219,8 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
             }
         }
     }
-    if TRIAL_PLACED_FOG != 0u {
-        let media = medium_at(p, xy, sunshine);
-        return vec4<f32>(sum * (media.rgb / max(media.a, 1.0e-8)), min(media.a * 1000.0, FOG_BRIGHTEST));
-    }
-    return vec4<f32>(sum * environment.fog_color, 1.0);
+    let media = medium_at(p, xy, sunshine);
+    return vec4<f32>(sum * (media.rgb / max(media.a, 1.0e-8)), min(media.a * 1000.0, FOG_BRIGHTEST));
 }
 
 /// The last slice of a column that a pixel reads. A pixel mixes the four columns around it, so it goes by the farthest surface up to
@@ -288,16 +272,11 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
         let held = textureSampleLevel(fog_map, linear, old, 0.0);
         known = held.rgb;
         fresh = fog.fresh;
-        if TRIAL_PLACED_FOG != 0u {
-            // A turn moves even a stationary eye across a light shaft.
-            let travel = length((middle.xy - old.xy) * size.xy);
-            fresh = max(fresh, smoothstep(0.5, 5.0, travel));
-            previous_density = held.a;
-            if held.a <= 0.0 { fresh = 1.0; }
-        } else if skips {
-            known /= max(held.a, 1.0e-4);
-            fresh = max(fresh, 1.0 / (held.a * KEPT + 1.0));
-        }
+        // A turn moves even a stationary eye across a light shaft.
+        let travel = length((middle.xy - old.xy) * size.xy);
+        fresh = max(fresh, smoothstep(0.5, 5.0, travel));
+        previous_density = held.a;
+        if held.a <= 0.0 { fresh = 1.0; }
     }
     // The first look into a froxel that comes into view goes to its middle, which is the least wrong for all of it.
     let offset = select(fog.jitter, vec3<f32>(0.0), skips && fresh >= 1.0) / size;
@@ -306,7 +285,7 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u { opposite = fog_point(middle - offset); }
     let wide = 0.5 * distance(fog_point(vec3<f32>(middle.xy, f32(id.z) / size.z)), fog_point(vec3<f32>(middle.xy, f32(id.z + 1u) / size.z)));
     var current: vec4<f32>;
-    if TRIAL_PLACED_FOG != 0u && fresh > 0.45 && dot(p, p) < 1600.0 {
+    if fresh > 0.45 && dot(p, p) < 1600.0 {
         // With little history, resolve the front and back halves of a near
         // shaft in the same frame. Weight radiance by local extinction.
         let shift = vec3<f32>(0.0, 0.0, 0.25 / size.z);
@@ -319,7 +298,6 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     } else {
         current = fog_light(p, opposite, max(wide, 0.05), middle.xy + offset.xy);
     }
-    var light = min(current.rgb, vec3<f32>(FOG_BRIGHTEST));
     if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_STREAMED_AIR) != 0u && fresh < 1.0 {
         // Reprojection drags a shaft across a newly occluded branch at
         // speed. Give the current observation more weight as the camera
@@ -327,20 +305,14 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
         let crossed = length(fog.moved) / max(2.0 * wide, 0.1);
         fresh = max(fresh, 0.35 * smoothstep(0.10, 1.0, crossed));
     }
-    if TRIAL_PLACED_FOG != 0u {
-        // Leave three stops for forward scatter before integrating into f16.
-        let scaled = current.rgb * 0.125;
-        light = scaled * min(1.0, FOG_BRIGHTEST / max(1.0, max(scaled.x, max(scaled.y, scaled.z))));
-        let drift = abs(previous_density - current.a) / max(max(previous_density, current.a), 1.0e-5);
-        fresh = max(fresh, smoothstep(0.25, 0.9, drift));
-        let density = mix(previous_density, current.a, fresh);
-        let weight = fresh * current.a / max(density, 1.0e-8);
-        textureStore(fog_out, id, vec4<f32>(mix(known, light, weight), density));
-        return;
-    }
-    if fresh < 1.0 { light = mix(known, light, fresh); }
-    let share = select(1.0, min(1.0 / (fresh * KEPT), 1.0), skips);
-    textureStore(fog_out, id, vec4<f32>(light * share, share));
+    // Leave three stops for forward scatter before integrating into f16.
+    let scaled = current.rgb * 0.125;
+    let light = scaled * min(1.0, FOG_BRIGHTEST / max(1.0, max(scaled.x, max(scaled.y, scaled.z))));
+    let drift = abs(previous_density - current.a) / max(max(previous_density, current.a), 1.0e-5);
+    fresh = max(fresh, smoothstep(0.25, 0.9, drift));
+    let density = mix(previous_density, current.a, fresh);
+    let weight = fresh * current.a / max(density, 1.0e-8);
+    textureStore(fog_out, id, vec4<f32>(mix(known, light, weight), density));
 }
 
 @compute @workgroup_size(8, 8)
@@ -352,19 +324,11 @@ fn cs_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
     var from_here = fog_point(vec3<f32>(across, 0.0));
     var sum = vec3<f32>(0.0);
     var left = 1.0;
-    var light = vec3<f32>(0.0);
     for (var slice = 0u; slice < texels.z; slice++) {
         let there = fog_point(vec3<f32>(across, f32(slice + 1u) / size.z));
-        var lost = 0.0;
-        // Where nobody looked it stays as in front of there, for a particle that reaches out of a wall.
         let found = textureLoad(fog_map, vec3<u32>(id.xy, slice), 0);
-        if TRIAL_PLACED_FOG != 0u {
-            lost = 1.0 - exp(-found.a * 0.001 * distance(from_here, there));
-            light = found.rgb * 8.0;
-        } else {
-            lost = fog_between(from_here, there);
-            if found.a > 0.0 { light = found.rgb / found.a; }
-        }
+        let lost = 1.0 - exp(-found.a * 0.001 * distance(from_here, there));
+        let light = found.rgb * 8.0;
         sum += light * lost * left;
         left *= 1.0 - lost;
         textureStore(fog_out, vec3<u32>(id.xy, slice), vec4<f32>(min(sum, vec3<f32>(FOG_BRIGHTEST)), 1.0 - left));

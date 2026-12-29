@@ -122,7 +122,9 @@ fn ground(place: vec2<f32>) -> Ground {
         }
         s.x = base + dot(rise, offset);
         // Sparse sites lose roots before they lose the height of the stand.
-        s.z = 0.85 + 0.15 * s.z;
+        var cut_weight = 0.15;
+        if TRIAL_FOREST_FLOOR != 0u { cut_weight += 0.78 * smoothstep(0.12, 0.67, s.w); }
+        s.z = 1.0 - cut_weight * (1.0 - s.z);
         slope = rise / field.spacing;
     }
     var inner = 1.0;
@@ -260,7 +262,7 @@ fn wood_blade(color: vec3<f32>, stand: f32) -> vec3<f32> {
     if TRIAL_FOREST_FLOOR == 0u || field.patches.w <= 0.0 { return color; }
     let shade = smoothstep(0.12, 0.52, stand);
     let value = dot(color, vec3<f32>(0.21, 0.72, 0.07));
-    return mix(color, value * vec3<f32>(0.67, 0.75, 0.17), shade);
+    return mix(color, value * vec3<f32>(0.49, 0.69, 0.23), shade);
 }
 
 fn colors_on(earth: Earth, even: vec3<f32>) -> Colors {
@@ -570,7 +572,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let is_short = streamed && fract(17.0 * b.y + 3.0 * b.x) < 0.12 + 0.11 * clump.y;
     if streamed {
         it.high = it.tall * alive * (0.86 + 0.20 * b.x + 0.17 * clump.x);
-        if is_short { it.high *= 0.81; }
+        if is_short { it.high *= select(0.81, 0.44 + 0.33 * b.z, TRIAL_FOREST_FLOOR != 0u); }
     }
     if streamed && !is_short && b.z > 0.978 - 0.062 * clump.y && ground_here.tall > 0.48 {
         it.kind = SEED_HEAD;
