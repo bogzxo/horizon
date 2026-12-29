@@ -24,6 +24,7 @@ pub struct Land {
     ledges: bool,
     shore_mix: bool,
     pub(super) crown_gaps: bool,
+    pub(super) canopy_leaf: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -79,6 +80,7 @@ impl Land {
             ledges: crate::render3d::trial::ROCK_LEDGES.on(),
             shore_mix: crate::render3d::trial::SHORE_MIX.on(),
             crown_gaps: crate::render3d::trial::CROWN_GAPS.on(),
+            canopy_leaf: crate::render3d::trial::CANOPY_LEAF.on(),
         }
     }
 

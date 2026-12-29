@@ -239,6 +239,55 @@ fn a_crown_ends_before_its_neighbours_tip() {
     }
 }
 
+// A coarse column represents the visible leaves on several crowns.
+// The height of a column between two tips is not a depth of foliage
+// above it. Average the exposed cap before quantizing the sky fraction.
+#[derive(Default)]
+struct Caps {
+    area: f32,
+    height: f32,
+}
+
+impl Caps {
+    fn add(&mut self, area: f32, height: f32) {
+        self.area += area;
+        self.height += area * height;
+    }
+
+    fn leaves(&self, column: Column) -> [u8; 4] {
+        let peak = (column.top / column.light).clamp(0.0, 1.0);
+        let mean = if self.area > 0.0 { self.height / self.area } else { peak };
+        // An exposed hemispherical cap sees (1 + normal.y) / 2 of
+        // the sky. Keep the local tip as well as the neighbouring caps.
+        let up = (0.5 * (peak + mean)).clamp(0.0, 1.0);
+        let sky = 0.5 + 0.5 * up;
+        // Random leaf orientations present half their area on average.
+        // Keep the measured stand colour and its variation towards the rim.
+        let projected = 0.5 + 0.16 * (peak - 0.5);
+        let leaf = (column.color * (255.0 * projected)).round();
+        [leaf.x as u8, leaf.y as u8, leaf.z as u8, (255.0 * sky).round() as u8]
+    }
+}
+
+#[test]
+fn crown_exposure_uses_projected_area_and_preserves_stand_colour() {
+    let mut caps = Caps::default();
+    caps.add(1.0, 1.0);
+    caps.add(3.0, 0.5);
+    let mut column = Column { top: 5.0, light: 10.0, color: Vec3::new(0.08, 0.13, 0.03), ..Default::default() };
+    let middle = caps.leaves(column);
+    assert_eq!(middle, [10, 17, 4, 199]);
+    column.top = 1.0;
+    let rim = caps.leaves(column);
+    column.top = 10.0;
+    let tip = caps.leaves(column);
+    assert!(rim[1] < middle[1] && middle[1] < tip[1]);
+    assert!(rim[3] < middle[3] && middle[3] < tip[3]);
+    // The three-bit lighting field must retain some light at the rim.
+    assert!((7.0 * rim[3] as f32 / 255.0).round() >= 1.0);
+    assert_eq!(Caps::default().leaves(column)[3], 255);
+}
+
 pub(super) fn build(
     key: Node,
     template: usize,
@@ -283,6 +332,7 @@ pub(super) fn build(
             let i = q.y as usize * 17 + q.x as usize;
             let f = t - q;
             let sample = field[i].lerp(field[i + 1], f.x).lerp(field[i + 17].lerp(field[i + 18], f.x), f.y);
+            let mut caps = Caps::default();
             let column = if let Some(stands) = stands {
                 stands.columns[z * stride + x]
             } else {
@@ -309,6 +359,9 @@ pub(super) fn build(
                         let round = share.sqrt();
                         let cone = 1.0 - (1.0 - share).sqrt();
                         let shape = round + (cone - round) * stand.pointed;
+                        if world.land.canopy_leaf {
+                            caps.add(crown.radius_sq * share, shape);
+                        }
                         let h = stand.height * (0.15 + 0.85 * crown.height * shape);
                         if h > top {
                             top = h;
@@ -335,6 +388,10 @@ pub(super) fn build(
             mesh.positions.push(Vec3::new(p.x, y + top, p.y));
             mesh.normals.push(Vec3::ZERO);
             mesh.uvs.push(offset / 4.0);
+            if world.land.canopy_leaf {
+                colors.push(caps.leaves(column));
+                continue;
+            }
             // The surface represents many leaves with different orientations and
             // gaps. Its projected area receives less light than a solid roof.
             let shade = 0.16 + 0.32 * (top / column.light).min(1.0);
