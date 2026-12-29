@@ -105,6 +105,7 @@ impl Ring {
             world.fog_shafts = None;
             world.grass.clear();
             world.emitters.clear();
+            world.soon.clear();
             world.waters.clear();
             world.ripples.clear();
             world.ground.clear();
