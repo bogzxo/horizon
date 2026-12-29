@@ -5,6 +5,8 @@ use crate::physics3d::{Filter, Physics3D, TerrainCollider3D};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::sync::Arc;
 
+mod clearance;
+
 struct Empty;
 
 // Find a real broken edge shared by two 128 m cells, away from a bank.
