@@ -332,7 +332,9 @@ impl Fog {
         let settings = &ctx.view.settings;
         let compare = settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
             && !crate::trial::VALLEY_HAZE.on();
-        if ctx.targets.capture || !places::needed(ctx.world) && ctx.environment().fog_density <= 0.0 || compare {
+        if ctx.targets.capture || !crate::trial::AIR_PASS.on() || compare
+            || (!places::needed(ctx.world) && ctx.environment().fog_density <= 0.0)
+        {
             if slot.take().is_some() {
                 ctx.targets.no_fog(ctx.gpu);
             }
