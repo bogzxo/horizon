@@ -137,6 +137,7 @@ impl LogView {
     fn press(&mut self, ctx: &mut EventCtx, event: &Event, point: Vec2) {
         let bounds = ctx.bounds;
         if point.x >= bounds.right() - BAR
+            && !self.is_in_page
             && let Some(thumb) = self.thumb(bounds)
         {
             let is_on = (thumb.y..thumb.bottom()).contains(&point.y);
@@ -255,10 +256,12 @@ impl LogView {
             Some(Held::Prompt) => {
                 self.ask(ctx, event);
             }
+            Some(Held::Fold) => {}
             None => {
                 let over = self.link_at(ctx.bounds, point);
-                if over != self.over_link {
-                    self.over_link = over;
+                let over_fold = self.is_fold_at(ctx.bounds, point);
+                if over != self.over_link || over_fold != self.over_fold {
+                    (self.over_link, self.over_fold) = (over, over_fold);
                     ctx.redraw();
                 }
                 return;
@@ -278,6 +281,8 @@ impl LogView {
                     self.held = Some(Held::Prompt);
                     self.unmark();
                     self.ask(ctx, event);
+                } else if self.is_fold_at(ctx.bounds, point) {
+                    self.held = Some(Held::Fold);
                 } else {
                     self.press(ctx, event, point);
                 }
@@ -287,6 +292,11 @@ impl LogView {
                 match self.held.take() {
                     Some(Held::Prompt) => {
                         self.ask(ctx, event);
+                    }
+                    Some(Held::Fold) if pointer.phase == Phase::Up && self.is_fold_at(ctx.bounds, point) => {
+                        self.folding.is_open = !self.folding.is_open;
+                        ctx.emit(Action::Changed);
+                        ctx.relayout();
                     }
                     Some(Held::Marks { .. }) if pointer.phase == Phase::Up && !self.has_mark() => {
                         self.over_link = self.link_at(ctx.bounds, point);
@@ -313,6 +323,8 @@ impl LogView {
             Key::C if primary && self.has_mark() => ctx.copy_text(self.marked()),
             Key::A if primary && self.typed().is_empty() => self.mark_all(),
             Key::Escape if self.has_mark() => self.unmark(),
+            // The page scrolls, and goes on with everything else.
+            _ if self.is_in_page && !has_prompt => return,
             Key::PageUp => self.scroll_to(self.scroll_y - page, most),
             Key::PageDown => self.scroll_to(self.scroll_y + page, most),
             Key::Home if primary || !has_prompt => self.scroll_to(0.0, most),
@@ -338,7 +350,7 @@ impl LogView {
             InputEvent::Pointer(pointer) if pointer.button == MouseButton::Left => {
                 self.take_pointer(ctx, event, pointer);
             }
-            InputEvent::Scroll(scroll) if ctx.bounds.contains(event.mouse) => {
+            InputEvent::Scroll(scroll) if !self.is_in_page && ctx.bounds.contains(event.mouse) => {
                 let most = self.max_scroll(ctx.bounds.height);
                 if scroll.unit == ScrollUnit::Lines {
                     let by = -scroll.delta.y * 3.0 * self.high;
