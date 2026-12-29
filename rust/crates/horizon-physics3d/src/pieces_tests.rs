@@ -1,7 +1,7 @@
 //! Walls, crates and pots that are cut into pieces and then hit, dropped, blown up, saved and mended.
 
 use glam::{Quat, Vec3};
-use horizon_blockout3d::pieces::{Cutting, Pattern, cut};
+use horizon_blockout3d::pieces::{Cutting, Pattern, cut, serial};
 use horizon_blockout3d::{BlockShape, BlockSpec};
 use horizon_scene::{EntityId, Spatial, World};
 
@@ -105,6 +105,38 @@ impl Yard {
         colliders.map(|collider| collider.compute_aabb().maxs.y).fold(f32::NEG_INFINITY, f32::max)
     }
 
+    /// How many bodies the solver works on.
+    fn moving(&self) -> usize {
+        self.physics.state().sim.islands.active_bodies().count()
+    }
+
+    /// Where every loose thing is that touches nothing which stands on the ground in the end.
+    fn hanging(&self) -> Vec<Vec3> {
+        let sim = &self.physics.state().sim;
+        let of = |collider| sim.colliders.get(collider).and_then(|one: &rapier3d::geometry::Collider| one.parent());
+        let pairs: Vec<_> =
+            sim.narrow.contact_pairs().filter(|pair| pair.has_any_active_contact()).map(|pair| [of(pair.collider1), of(pair.collider2)]).collect();
+        let is_loose = |body: &Option<rapier3d::dynamics::RigidBodyHandle>| {
+            body.and_then(|body| sim.bodies.get(body)).is_some_and(|body| body.is_dynamic())
+        };
+        let mut stands = std::collections::BTreeSet::new();
+        loop {
+            let before = stands.len();
+            for [a, b] in &pairs {
+                for (one, other) in [(a, b), (b, a)] {
+                    if is_loose(one) && (!is_loose(other) || stands.contains(&other.map(|body| body.into_raw_parts()))) {
+                        stands.insert(one.map(|body| body.into_raw_parts()));
+                    }
+                }
+            }
+            if stands.len() == before {
+                break;
+            }
+        }
+        let loose = sim.bodies.iter().filter(|(_, body)| body.is_dynamic());
+        loose.filter(|(body, _)| !stands.contains(&Some(body.into_raw_parts()))).map(|(_, body)| convert::vec3(body.center_of_mass())).collect()
+    }
+
     /// How fast each loose part of a thing goes that isn't at rest.
     fn awake(&self, id: EntityId) -> Vec<f32> {
         let state = self.physics.state();
@@ -119,7 +151,7 @@ const WIDE: f32 = 200.0;
 /// What a box breaks into.
 pub fn cut_box(size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> ShapeData {
     let mesh = BlockSpec { shape: BlockShape::Box, size }.mesh();
-    let cut = cut(&mesh, &Cutting { pieces, seed: 7, pattern, scale }).expect("a box can be cut");
+    let cut = cut(&mesh, &Cutting { pieces, seed: 7, pattern, scale, ..Default::default() }, &serial).expect("a box can be cut");
     let pieces = cut.pieces.iter().map(|piece| Fragment3D {
         points: piece.hull.points.clone(),
         triangles: piece.hull.triangles.clone(),
@@ -132,7 +164,7 @@ pub fn cut_box(size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> ShapeD
 }
 
 fn stone(pieces: ShapeKey) -> Breakable3DSetup {
-    Breakable3DSetup { pieces, toughness: STONE, density: 2400.0, friction: 0.7, restitution: 0.05, span: 0.0, stays: 0.0 }
+    Breakable3DSetup { pieces, toughness: STONE, density: 2400.0, friction: 0.7, restitution: 0.05, span: 0.0, stays: 0.0, anchored: vec![] }
 }
 
 #[test]
@@ -460,6 +492,59 @@ fn loose_pieces_go_after_their_time_and_get_smaller_first() {
     assert!(between, "they get smaller before they are gone");
     assert_eq!(yard.physics.state().sim.bodies.len(), 0);
     assert!(yard.places(wall).iter().any(|place| place.size == 1.0), "what stands stays");
+}
+
+#[test]
+fn anchored_pieces_stay_whatever_hits_the_thing() {
+    // It hangs in the air, and only its two upper corners hold it.
+    let mut yard = Yard::new();
+    let wall = yard.breakable(Vec3::new(0.0, 4.0, 0.0), Vec3::new(3.0, 2.0, 0.3), Vec3::ONE, 40, Pattern::Lumps);
+    let corners = [Vec3::new(-1.45, 0.95, 0.0), Vec3::new(1.45, 0.95, 0.0)];
+    yard.physics.set_breakable(wall, &Breakable3DSetup { anchored: corners.to_vec(), ..stone(ShapeKey([yard.keys; 32])) });
+    yard.step();
+    yard.physics.shatter(wall, None, None);
+    yard.steps(120);
+    let standing = yard.physics.state().breakables[&wall].standing().to_vec();
+    assert!((1..=2).contains(&standing.len()), "{} pieces stand", standing.len());
+    let share = yard.physics.broken_share(wall);
+    assert!(share > 0.9 && share < 1.0, "{share}");
+    // An explosion right there doesn't take them either.
+    yard.physics.explode(Vec3::new(-1.4, 4.9, 0.4), 3.0, 50_000.0);
+    yard.steps(60);
+    assert_eq!(yard.physics.state().breakables[&wall].standing(), standing);
+}
+
+/// Three walls in one heap, each in 80 pieces of another kind.
+fn heap(yard: &mut Yard) -> Vec<EntityId> {
+    let place = |number: usize| Vec3::new(0.0, 1.5, number as f32 * 1.2);
+    let kinds = [Pattern::Lumps, Pattern::Splinters, Pattern::Crumbs].into_iter().enumerate();
+    let walls: Vec<_> = kinds.map(|(number, kind)| yard.breakable(place(number), Vec3::new(4.0, 3.0, 0.4), Vec3::ONE, 80, kind)).collect();
+    yard.step();
+    walls.iter().for_each(|wall| yard.physics.shatter(*wall, None, None));
+    walls
+}
+
+#[test]
+fn a_heap_comes_to_rest() {
+    let mut yard = Yard::new();
+    let walls = heap(&mut yard);
+    yard.steps(20 * 60);
+    // Nothing of it costs anything after 20 seconds, nothing went through the ground for that, and nothing hangs in the air.
+    assert_eq!(yard.moving(), 0);
+    assert_eq!(yard.sunk(0.05), Vec::<[Vec3; 2]>::new());
+    assert_eq!(yard.hanging(), Vec::<Vec3>::new());
+
+    // Half of the heap is gone, and what lay on it falls and comes to rest again.
+    yard.world.destroy(walls[0]);
+    yard.steps(2);
+    assert!(yard.moving() > 0, "what lay on it wakes");
+    yard.steps(20 * 60);
+    assert_eq!((yard.moving(), yard.hanging()), (0, vec![]));
+
+    // And what is hit wakes too.
+    yard.ball(Vec3::new(0.0, 1.5, -4.0), Vec3::new(0.0, 0.0, 12.0), 200.0);
+    yard.steps(60);
+    assert!(yard.moving() > 1, "{} move", yard.moving());
 }
 
 /// `cargo test --release -p horizon-physics3d what_breaking_costs -- --ignored --nocapture`

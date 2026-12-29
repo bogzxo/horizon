@@ -199,7 +199,10 @@ behaviour Bomb(velocity: vec3 = (0, 0, 0), strength: f32 in 0 to 50 = 4) for pre
 - Throw projectiles via `spawn(prefabs.bomb, at: from, velocity: way * 15)` using `scene.Camera.camera.screen_to_ray(input.pointer())`.
 - Stacked bodies may touch cleanly and sleep at rest.
 - `on_break(impact)` runs each time chunks detach, `me.breaks.shatter()` breaks the whole object, and `me.breaks.broken` runs from `0` to `1` (test `> 0.4` because the largest piece remains).
-- Chunks persist until `destroy(me)`.
+- Chunks persist until `destroy(me)`, or for `lifetime` seconds.
+- An imported model has to be closed. For `the model isn't closed: N open edges`, set `repair: true`; it closes holes and gives flat parts a `thickness` without changing the file.
+- `pattern` is `auto` (by `surface`), `even`, `point` (smallest chunks at `center`), `grain` or `slabs`. `anchored: [(0, 0, 0)]` keeps chunks in place; those on a static collider hold anyway.
+- In Hex, one `scene_edit` step cuts, tests and bakes a model: `{"do": "break", "entity": "Wall", "fields": {"chunks": 40, "repair": true}, "simulate": {"cause": "hit", "impulse": 3000}, "bake": "chunks"}`. The answer has the number of chunks and how much broke. `baked` then names the file that the game loads. `"bake": "rubble"` adds the result of the simulation as a static mesh.
 - Reference fracture impulses: glass breaks at a few hundred, brick around `1000`, and stone higher.
 - `physics3d.explode` takes `impulse` in newton-seconds per square meter (`1000` topples a stack, `3000` scatters it).
 - All fields: [api-3d-physics.md](api-3d-physics.md).

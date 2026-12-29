@@ -13,7 +13,7 @@
 
 use glam::Vec3;
 use horizon_scene::EntityId;
-use rapier3d::dynamics::{CoefficientCombineRule, RigidBody, RigidBodyBuilder, RigidBodyHandle};
+use rapier3d::dynamics::{CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyHandle};
 use rapier3d::geometry::{Aabb, Collider, ColliderBuilder, ColliderHandle, Group as Layers, InteractionGroups};
 use rapier3d::math::Pose;
 use rapier3d::parry::bounding_volume::BoundingVolume;
@@ -24,8 +24,8 @@ use crate::character::MASS;
 use crate::convert::{quat, vec3, vector};
 use crate::floats::{Afloat, Part};
 use crate::scaled::{cast_shapes, distance};
-use crate::shapes::{Built, Fragments3D, ShapeRegistry, SharedData};
-use crate::solver::{Kind, Record, Source, State, rapier};
+use crate::shapes::{Built, Fragment3D, Fragments3D, ShapeRegistry, SharedData};
+use crate::solver::{Kind, Record, Sim, Source, State, rapier};
 use crate::{ALL_LAYERS, Physics3D, ShapeKey};
 
 /// So many metres from where a blow lands, half of it is left. Beyond that it is soon gone, so a ball goes through a wall and
@@ -84,6 +84,20 @@ const SIDES: [Vec3; 8] = [
     Vec3::new(0.7, 0.0, -0.7),
     Vec3::new(-0.7, 0.0, 0.7),
 ];
+/// Seconds after which a loose piece that has stayed in its place counts as lying.
+const LIES: f32 = 2.0;
+/// How far, in metres, it may go and still be in its place. In a heap that has been moving for more than so many seconds that
+/// grows by so much a second, up to the last of them, as such a heap settles a little for minutes and costs a lot meanwhile.
+const NEAR: [f32; 4] = [0.02, 3.0, 0.02, 0.2];
+/// Seconds after which one that only trembles is held back, and how much, for its way and for its turn.
+const CALMS: f32 = 0.5;
+const HOLDS_BACK: [f32; 2] = [2.0, 6.0];
+/// The momentum that frees a held piece, for each kilogram of it.
+const STIRS: f32 = 0.5;
+/// How far around what moves that is looked for, in metres. A figure stops a little before what it runs into.
+const NEARBY: f32 = 0.05;
+/// What turns is always held back a little.
+const TURNS: f32 = 0.1;
 /// How close, in metres, things have to come to touch in the next step.
 const TOUCH: f32 = 0.002;
 /// Where a collider has the number of its piece, and one more. Below it are the bits of the figures.
@@ -107,6 +121,8 @@ pub struct Breakable3DSetup {
     pub span: f32,
     /// Seconds that a loose piece lies there before it goes. With 0 it stays as long as there is room for it.
     pub stays: f32,
+    /// Places in the space of the thing. The pieces in which they are never come loose, unless it has a body that moves.
+    pub anchored: Vec<Vec3>,
 }
 
 /// Something that broke in the last step.
@@ -181,6 +197,9 @@ pub struct Breakable {
     /// Newton seconds. Less than this tears none of the bonds.
     #[serde(skip)]
     weakest: f32,
+    /// By piece, whether it is anchored. Empty if none is.
+    #[serde(skip)]
+    anchored: Vec<bool>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -215,8 +234,23 @@ struct Group {
     afloat: Option<Afloat>,
     /// Seconds for which it has been asleep.
     calm: f32,
+    /// Seconds for which it has been loose.
+    age: f32,
+    /// Seconds for which it has been in its place, up to [`LIES`], and where that is.
+    stays: f32,
+    rests: Pose,
+    /// While it is held in its place: what it lies on or leans against, and where the middle of each of that was.
+    against: Option<Vec<(ColliderHandle, Vec3)>>,
     /// Where it was when it began to vanish, and how long ago.
     vanishes: Option<(Pose, f32)>,
+}
+
+/// What happens to a loose piece that comes to rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rest {
+    Free,
+    HeldBack,
+    Held,
 }
 
 /// Something that is about to hit a thing.
@@ -245,6 +279,12 @@ enum Striker {
 }
 
 impl Breakable {
+    /// The pieces that stay where they are.
+    #[cfg(test)]
+    pub(crate) fn standing(&self) -> &[u16] {
+        self.broken.as_ref().map_or(&[], |broken| &broken.groups[0].pieces)
+    }
+
     fn is_torn(&self, bond: usize) -> bool {
         has(&self.torn, bond)
     }
@@ -429,6 +469,10 @@ impl Broken {
 /// By how much a push of one newton second at a place changes the speed there. Nothing for what isn't pushed away.
 fn gives(body: Option<&RigidBody>, at: Vec3, way: Vec3) -> f32 {
     let Some(body) = body.filter(|body| body.is_dynamic()) else { return 0.0 };
+    if body.locked_axes() == LockedAxes::all() {
+        // It is only held until something hits it.
+        return 1.0 / body.mass().max(LIGHTEST);
+    }
     let mass = body.mass_properties();
     let turn = (at - vec3(mass.world_com)).cross(way);
     vec3(mass.effective_inv_mass).dot(way * way) + turn.dot(vec3(mass.effective_world_inv_inertia * vector(turn)))
@@ -457,6 +501,99 @@ fn half_of(fragments: &Fragments3D, pieces: &[u16], scale: Vec3) -> Vec3 {
     ((high - low) * 0.5).max(Vec3::ZERO)
 }
 
+/// The piece in which each place is, or which is the nearest to it.
+fn pieces_at(fragments: &Fragments3D, places: &[Vec3]) -> Vec<bool> {
+    let mut chosen = vec![false; if places.is_empty() { 0 } else { fragments.pieces.len() }];
+    // How far a place is outside of the side that it is furthest from.
+    let outside = |piece: &Fragment3D, place: Vec3| {
+        let sides = piece.triangles.iter().filter_map(|corners| {
+            let [a, b, c] = corners.map(|corner| piece.points[corner as usize]);
+            Some((b - a).cross(c - a).try_normalize()?.dot(place - a))
+        });
+        sides.fold(f32::NEG_INFINITY, f32::max)
+    };
+    for place in places.iter().filter(|place| place.is_finite()) {
+        let far = fragments.pieces.iter().filter(|piece| !piece.triangles.is_empty()).map(|piece| outside(piece, *place));
+        let nearest = far.enumerate().min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((piece, _)) = nearest {
+            chosen[piece] = true;
+        }
+    }
+    chosen
+}
+
+/// How far the corner of a loose piece that moved the most is from where it was, in metres. Both places are of its middle. A
+/// splinter that rolls about its length hardly moves by that, however fast it is.
+fn drift(from: &Pose, to: &Pose, half: Vec3) -> f32 {
+    let way = vec3(to.translation) - vec3(from.translation);
+    let corners = [Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0), Vec3::new(1.0, -1.0, 1.0), Vec3::new(1.0, 1.0, -1.0)];
+    let turned = corners.map(|corner| quat(to.rotation) * (corner * half) - quat(from.rotation) * (corner * half));
+    turned.into_iter().flat_map(|corner| [way + corner, way - corner]).map(Vec3::length).fold(0.0, f32::max)
+}
+
+/// What a body touches, by its own collider and the other one.
+fn touched<'a>(sim: &'a Sim, body: &'a RigidBody) -> impl Iterator<Item = ColliderHandle> + 'a {
+    body.colliders().iter().flat_map(|own| {
+        let pairs = sim.narrow.contact_pairs_with(*own).filter(|pair| pair.has_any_active_contact());
+        pairs.map(move |pair| if pair.collider1 == *own { pair.collider2 } else { pair.collider1 })
+    })
+}
+
+impl Group {
+    /// Says what happens to it when that changes. A heap only sleeps as a whole, and in a large one there is always a piece
+    /// that trembles and keeps the others awake. So a piece that stays in its place is held there, until something hits it or
+    /// what it lies on goes away.
+    fn watch(&mut self, body: &RigidBody, sim: &Sim, dt: f32) -> Option<Rest> {
+        self.age += dt;
+        if body.is_sleeping() {
+            // What wakes it pushes it in the same step, so nothing that sleeps is held.
+            self.stays = 0.0;
+            return self.against.take().map(|_| Rest::Free);
+        }
+        let place = Pose::from_parts(body.center_of_mass(), *body.rotation());
+        let [near, from, grows, most] = NEAR;
+        let near = (near + (self.age - from).max(0.0) * grows).min(most);
+        let is_gone = |(other, was): &(ColliderHandle, Vec3)| {
+            let Some(there) = sim.colliders.get(*other) else { return true };
+            vec3(there.compute_aabb().center()).distance(*was) > NEAR[0] && !touched(sim, body).any(|one| one == *other)
+        };
+        // What floats goes up and down with the water.
+        let moves = self.afloat.is_some()
+            || drift(&self.rests, &place, self.half) > near
+            || self.against.as_ref().is_some_and(|against| body.is_moving() || against.iter().any(is_gone));
+        if moves {
+            let was = std::mem::take(&mut self.stays);
+            self.rests = place;
+            return (self.against.take().is_some() || was >= CALMS).then_some(Rest::Free);
+        }
+        let was = self.stays;
+        self.stays += dt;
+        if self.against.is_none() && self.stays >= LIES {
+            let middle = |other| Some((other, vec3(sim.colliders.get(other)?.compute_aabb().center())));
+            let against: Vec<_> = touched(sim, body).filter_map(middle).collect();
+            if !against.is_empty() {
+                self.against = Some(against);
+                return Some(Rest::Held);
+            }
+        }
+        (was < CALMS && self.stays >= CALMS).then_some(Rest::HeldBack)
+    }
+}
+
+fn set_rest(body: &mut RigidBody, rest: Rest) {
+    let [way, turn] = if rest == Rest::Free { [0.0, TURNS] } else { HOLDS_BACK };
+    body.set_linear_damping(way);
+    body.set_angular_damping(turn);
+    if rest == Rest::Held {
+        body.set_linvel(vector(Vec3::ZERO), false);
+        body.set_angvel(vector(Vec3::ZERO), false);
+        body.set_locked_axes(LockedAxes::all(), false);
+    } else if body.locked_axes() == LockedAxes::all() {
+        let sleeps = body.is_sleeping();
+        body.set_locked_axes(LockedAxes::empty(), !sleeps);
+    }
+}
+
 impl State {
     pub fn is_broken(&self, id: EntityId) -> bool {
         self.breakables.get(&id).is_some_and(|thing| thing.broken.is_some())
@@ -470,6 +607,7 @@ impl State {
             thing.known = Some(shared.clone());
             let sound = shared.fragments().filter(|fragments| fragments.is_sound());
             let least = sound.map(|fragments| fragments.bonds.iter().map(|bond| bond.area).fold(f32::INFINITY, f32::min));
+            thing.anchored = sound.map_or(Vec::new(), |fragments| pieces_at(fragments, &thing.setup.anchored));
             thing.weakest = least.map_or(f32::INFINITY, |least| least * thing.setup.toughness * 0.5);
             if sound.is_none() {
                 let message = "The object can't break: its cooked pieces are damaged. Cook it again.".into();
@@ -489,6 +627,7 @@ impl State {
             restitution: sound(setup.restitution),
             span: sound(setup.span),
             stays: sound(setup.stays),
+            anchored: setup.anchored.clone(),
         };
         match self.breakables.get_mut(&id) {
             Some(thing) if thing.setup == setup => {}
@@ -547,6 +686,7 @@ impl State {
             return;
         }
         self.follow_things();
+        self.free_the_hit(dt);
         for strike in std::mem::take(&mut self.strikes) {
             match (strike.entity, strike.at, strike.impulse) {
                 (Some(entity), at, impulse) => {
@@ -693,6 +833,85 @@ impl State {
                 state.sim.refresh(handle);
             }
         });
+    }
+
+    /// The number of the group of a thing that a collider belongs to, if that is held.
+    fn held_piece(&self, handle: ColliderHandle) -> Option<(EntityId, usize)> {
+        let id = self.owner(handle)?;
+        let broken = self.breakables.get(&id)?.broken.as_ref()?;
+        let group = usize::from(*broken.group.get(usize::from(piece_of(self.sim.colliders.get(handle)?)?))?);
+        broken.groups.get(group)?.against.as_ref()?;
+        Some((id, group))
+    }
+
+    /// Lets a piece that is held move again.
+    pub fn free_piece(&mut self, handle: ColliderHandle) {
+        let Some((id, group)) = self.held_piece(handle) else { return };
+        let broken = self.breakables.get_mut(&id).and_then(|thing| thing.broken.as_mut());
+        let Some(group) = broken.and_then(|broken| broken.groups.get_mut(group)) else { return };
+        (group.against, group.stays) = (None, 0.0);
+        if let Some(body) = group.body.and_then(|body| self.sim.bodies.get_mut(body)) {
+            set_rest(body, Rest::Free);
+        }
+    }
+
+    /// Before a step: lets the held pieces move again that something is about to hit.
+    fn free_the_hit(&mut self, dt: f32) {
+        let held = |thing: &Breakable| thing.broken.as_ref().is_some_and(|broken| broken.groups.iter().any(|group| group.against.is_some()));
+        if !self.breakables.values().any(held) {
+            return;
+        }
+        let sim = &self.sim;
+        let queries = sim.queries(QueryFilter::default().exclude_sensors());
+        let mut hit = Vec::new();
+        for body in sim.islands.active_bodies().filter_map(|body| sim.bodies.get(body)).filter(|body| body.is_enabled()) {
+            let velocity = match self.record_of(body).and_then(|record| record.character.as_ref()) {
+                // A held piece may be what stops it.
+                Some(walk) if walk.component.velocity.length() > walk.went.length() => walk.component.velocity,
+                _ if body.is_kinematic() => self.leads(body, dt),
+                _ => vec3(body.linvel()),
+            };
+            let fast = velocity.length();
+            if !(fast >= SLOWEST) {
+                continue;
+            }
+            let weighs = if body.is_dynamic() { body.mass() } else { HEAVY };
+            for around in body.colliders().iter().filter_map(|own| sim.colliders.get(*own)).map(Collider::compute_aabb) {
+                let way = vector(velocity * dt);
+                let space = around.merged(&Aabb::new(around.mins + way, around.maxs + way)).loosened(NEARBY);
+                for (other, collider) in queries.intersect_aabb_conservative(space) {
+                    let Some(there) = collider.parent().and_then(|there| sim.bodies.get(there)) else { continue };
+                    if there.locked_axes() == LockedAxes::all() && weighs * fast > there.mass() * STIRS {
+                        hit.push(other);
+                    }
+                }
+            }
+        }
+        for handle in hit {
+            self.free_piece(handle);
+        }
+    }
+
+    /// The held pieces that lean only against each other, so that nothing holds them any more.
+    fn hanging(&self) -> Vec<ColliderHandle> {
+        let sim = &self.sim;
+        let mut held = std::collections::BTreeMap::new();
+        for group in self.breakables.values().filter_map(|thing| thing.broken.as_ref()).flat_map(|broken| &broken.groups) {
+            if let Some((handle, body)) = group.body.and_then(|body| Some((body, sim.bodies.get(body)?))).filter(|_| group.against.is_some()) {
+                held.insert(handle.into_raw_parts(), body);
+            }
+        }
+        let parent = |collider| sim.colliders.get(collider).and_then(Collider::parent).map(|body| body.into_raw_parts());
+        let on_others = |body| touched(sim, body).any(|other| parent(other).is_none_or(|other| !held.contains_key(&other)));
+        let mut standing: Vec<_> = held.iter().filter(|(_, body)| on_others(body)).map(|(handle, body)| (*handle, *body)).collect();
+        let mut left = held.clone();
+        left.retain(|handle, _| !standing.iter().any(|(one, _)| one == handle));
+        while let Some((_, body)) = standing.pop() {
+            for other in touched(sim, body).filter_map(parent) {
+                standing.extend(left.remove(&other).map(|body| (other, body)));
+            }
+        }
+        left.values().filter_map(|body| body.colliders().first().copied()).collect()
     }
 
     /// Looks where each body that moves will be after this step, and what it hits on the way there.
@@ -1085,7 +1304,7 @@ impl State {
                 let area = piece.volume * grown / (piece.length * longer).max(1e-6);
                 let away = (piece.middle * scale).distance(here);
                 let (load, bears) = load(away, area);
-                if load > thing.setup.toughness * bears {
+                if load > thing.setup.toughness * bears && !thing.anchored.get(number).copied().unwrap_or(false) {
                     freed.push(number as u16);
                 }
             }
@@ -1181,7 +1400,10 @@ impl State {
                 _ => None,
             });
             let shapes = known.pieces(place.scale);
-            let held = if kind == Kind::Static { self.held(id, &shapes, place.pose()) } else { vec![false; shapes.len()] };
+            let mut held = if kind == Kind::Static { self.held(id, &shapes, place.pose()) } else { vec![false; shapes.len()] };
+            if kind == Kind::Static {
+                held.iter_mut().zip(&thing.anchored).for_each(|(held, anchored)| *held |= anchored);
+            }
             let reached = reach(fragments, &held, place.scale, place.pose(), |_| Some(1.0));
             fresh = Some(Broken {
                 reached,
@@ -1295,7 +1517,7 @@ impl State {
                 part.iter().for_each(|piece| broken.group[usize::from(*piece)] = GONE);
                 continue;
             }
-            let body = self.sim.bodies.insert(RigidBodyBuilder::dynamic().pose(pose).angular_damping(0.1));
+            let body = self.sim.bodies.insert(RigidBodyBuilder::dynamic().pose(pose).angular_damping(TURNS));
             for piece in &part {
                 broken.colliders[usize::from(*piece)] = make(self, *piece, Some(body));
                 broken.group[usize::from(*piece)] = broken.groups.len() as u16;
@@ -1319,12 +1541,16 @@ impl State {
         }
         let left = &mut broken.groups[group];
         (left.half, left.calm) = (half_of(fragments, &kept, broken.scale), 0.0);
+        (left.against, left.stays) = (None, 0.0);
         left.pieces = kept;
         if let (Some(old), Some((..))) = (old, before)
             && let Some(body) = self.sim.bodies.get_mut(old)
         {
             if group == 0 {
                 body.set_additional_mass(0.0, true);
+            }
+            if body.locked_axes() == LockedAxes::all() {
+                set_rest(body, Rest::Free);
             }
             // What the water did to all of it would throw the rest into the air.
             body.reset_forces(true);
@@ -1372,6 +1598,7 @@ impl State {
     pub fn watch_pieces(&mut self, dt: f32) {
         let mut out: Vec<(EntityId, usize)> = Vec::new();
         let mut kinds: [Vec<(f32, EntityId, usize)>; 2] = Default::default();
+        let mut changed = Vec::new();
         for (id, thing) in &mut self.breakables {
             let Some(broken) = &mut thing.broken else { continue };
             let deepest = vec3(broken.at.translation).y - LOST;
@@ -1385,6 +1612,9 @@ impl State {
                 }
                 let Some(body) = group.body.and_then(|body| self.sim.bodies.get(body)) else { continue };
                 let sleeps = body.is_sleeping();
+                if let Some(rest) = group.watch(body, &self.sim, dt) {
+                    changed.extend(group.body.map(|body| (body, rest)));
+                }
                 group.calm = if sleeps { group.calm + dt } else { 0.0 };
                 let place = vec3(body.translation());
                 if thing.setup.stays > 0.0 && group.calm > thing.setup.stays || !(place.y > deepest && place.is_finite()) {
@@ -1395,6 +1625,14 @@ impl State {
                 let stays = body.mass() / (1.0 + group.calm);
                 kinds[usize::from(sleeps)].push((stays, *id, number));
             }
+        }
+        for (body, rest) in &changed {
+            if let Some(body) = self.sim.bodies.get_mut(*body) {
+                set_rest(body, *rest);
+            }
+        }
+        if changed.iter().any(|(_, rest)| *rest != Rest::HeldBack) {
+            self.hanging().into_iter().for_each(|piece| self.free_piece(piece));
         }
         for (loose, most) in kinds.iter_mut().zip([MOST_MOVING, MOST_LYING]) {
             if loose.len() > most {

@@ -15,7 +15,7 @@ fn block(shape: BlockShape, size: Vec3) -> TriMesh {
 }
 
 fn cutting(pieces: u32, pattern: Pattern) -> Cutting {
-    Cutting { pieces, seed: 7, pattern, scale: Vec3::ONE }
+    Cutting { pieces, seed: 7, pattern, ..Cutting::default() }
 }
 
 /// A ball with a room in it.
@@ -60,7 +60,7 @@ fn is_beside(hulls: [&Hull; 2], scale: Vec3) -> bool {
 /// What has to be so for all of them.
 fn check(name: &str, mesh: &TriMesh, cutting: &Cutting) -> Pieces {
     let started = std::time::Instant::now();
-    let pieces = cut(mesh, cutting).unwrap_or_else(|error| panic!("{name}: {error}"));
+    let pieces = cut(mesh, cutting, &serial).unwrap_or_else(|error| panic!("{name}: {error}"));
     let scale = cutting.scale.abs();
     let triangles: usize = pieces.pieces.iter().map(|piece| piece.mesh.indices.len()).sum();
     let corners: usize = pieces.pieces.iter().map(|piece| piece.hull.points.len()).sum();
@@ -183,10 +183,10 @@ fn unusual_sizes_break_as_well() {
 #[test]
 fn equal_input_gives_equal_pieces() {
     let wall = block(BlockShape::Box, Vec3::new(4.0, 3.0, 0.3));
-    let first = cut(&wall, &cutting(32, Pattern::Lumps)).unwrap();
-    assert_eq!(first, cut(&wall, &cutting(32, Pattern::Lumps)).unwrap());
+    let first = cut(&wall, &cutting(32, Pattern::Lumps), &serial).unwrap();
+    assert_eq!(first, cut(&wall, &cutting(32, Pattern::Lumps), &serial).unwrap());
     let other = Cutting { seed: 8, ..cutting(32, Pattern::Lumps) };
-    assert_ne!(first, cut(&wall, &other).unwrap());
+    assert_ne!(first, cut(&wall, &other, &serial).unwrap());
 }
 
 #[test]
@@ -195,31 +195,144 @@ fn what_cannot_be_cut_says_why() {
     open.indices.pop();
     open.triangle_slots.pop();
     let usual = cutting(8, Pattern::Lumps);
-    assert_eq!(cut(&open, &usual), Err(PiecesError::Open));
+    assert_eq!(cut(&open, &usual, &serial), Err(PiecesError::Open(3)));
     let mut inside_out = block(BlockShape::Box, Vec3::ONE);
     inside_out.indices.iter_mut().for_each(|corners| corners.swap(0, 1));
-    assert!(cut(&inside_out, &usual).is_err());
+    assert!(cut(&inside_out, &usual, &serial).is_err());
     let cube = block(BlockShape::Box, Vec3::ONE);
     for scale in [Vec3::new(1.0, 0.0, 1.0), Vec3::splat(f32::NAN), Vec3::splat(1e-6), Vec3::splat(f32::INFINITY)] {
-        assert_eq!(cut(&cube, &Cutting { scale, ..usual }), Err(PiecesError::Flat), "{scale}");
+        assert_eq!(cut(&cube, &Cutting { scale, ..usual }, &serial), Err(PiecesError::Flat), "{scale}");
     }
-    assert_eq!(cut(&TriMesh::default(), &usual), Err(PiecesError::Flat));
+    assert_eq!(cut(&TriMesh::default(), &usual, &serial), Err(PiecesError::Flat));
     let mut boned = cube.clone();
     boned.influences = vec![Default::default(); boned.positions.len()];
-    assert_eq!(cut(&boned, &usual), Err(PiecesError::Bones));
+    assert_eq!(cut(&boned, &usual, &serial), Err(PiecesError::Bones));
     let mut broken = cube;
     broken.positions[0].x = f32::NAN;
-    assert_eq!(cut(&broken, &usual), Err(PiecesError::Open));
+    assert!(cut(&broken, &usual, &serial).is_err());
     // A sheet of paper has no inside.
     let sheet = primitives::plane(1.0, 1);
-    assert!(cut(&sheet, &usual).is_err());
+    assert!(matches!(cut(&sheet, &usual, &serial), Err(PiecesError::Open(_))));
+}
+
+/// Many threads in any order.
+fn spread_out(count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if at >= count {
+                        return;
+                    }
+                    job(count - 1 - at);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn the_pieces_are_the_same_on_many_threads() {
+    let wall = block(BlockShape::Box, Vec3::new(4.0, 3.0, 0.3));
+    for pattern in [Pattern::Lumps, Pattern::Splinters, Pattern::Shards] {
+        for spread in [Spread::Auto, Spread::Point] {
+            let cutting = Cutting { spread, center: Vec3::new(1.0, 0.5, 0.0), ..cutting(40, pattern) };
+            assert_eq!(cut(&wall, &cutting, &serial), cut(&wall, &cutting, &spread_out), "{pattern:?} {spread:?}");
+        }
+    }
+    assert_eq!(cut(&wall, &cutting(8, Pattern::Lumps), &|_, _| {}), Err(PiecesError::Cancelled));
+}
+
+#[test]
+fn a_spread_puts_the_cuts_where_it_says() {
+    let wall = block(BlockShape::Box, Vec3::new(4.0, 3.0, 0.3));
+    let center = Vec3::new(-1.2, 0.8, 0.15);
+    for pattern in [Pattern::Lumps, Pattern::Splinters, Pattern::Shards, Pattern::Crumbs] {
+        let at_point = check("at a point", &wall, &Cutting { spread: Spread::Point, center, ..cutting(48, pattern) });
+        let mut by_distance: Vec<_> = at_point.pieces.iter().map(|piece| (piece.middle.distance(center), piece.volume)).collect();
+        by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mean = |some: &[(f32, f32)]| some.iter().map(|(_, volume)| volume).sum::<f32>() / some.len() as f32;
+        let part = by_distance.len() / 4;
+        let (near, far) = (mean(&by_distance[..part]), mean(&by_distance[by_distance.len() - part..]));
+        assert!(near * 3.0 < far, "{pattern:?}: {near} near it and {far} far away");
+    }
+    // How long and how high a usual piece is.
+    let sizes = |name, spread, size| {
+        let pieces = check(name, &block(BlockShape::Box, size), &Cutting { spread, ..cutting(32, Pattern::Lumps) });
+        let sum = pieces.pieces.iter().map(|piece| piece.mesh.bounds().unwrap()).map(|(low, high)| high - low).sum::<Vec3>();
+        sum / pieces.pieces.len() as f32
+    };
+    let even = sizes("even", Spread::Even, Vec3::splat(2.0));
+    assert!(even.max_element() < even.min_element() * 1.4, "{even}");
+    let along = sizes("along the grain", Spread::Grain, Vec3::new(3.0, 1.0, 1.0));
+    assert!(along.x > along.y * 2.0, "{along}");
+    let slabs = sizes("slabs", Spread::Slabs, Vec3::splat(2.0));
+    assert!(slabs.x > slabs.y * 2.0 && slabs.z > slabs.y * 2.0, "{slabs}");
+}
+
+/// Open in one way or another, and all of it is closed for the pieces.
+#[test]
+fn an_open_model_breaks_once_it_is_repaired() {
+    let mended = |pieces| Cutting { repair: Some(0.02), ..cutting(pieces, Pattern::Lumps) };
+    let without = |count: usize| {
+        let mut mesh = block(BlockShape::Box, Vec3::ONE);
+        mesh.indices.truncate(mesh.indices.len() - count);
+        mesh.triangle_slots.truncate(mesh.indices.len());
+        mesh
+    };
+    // A side of six is missing.
+    let boxed = check("box without a side", &without(2), &mended(8));
+    assert!((boxed.volume - 1.0).abs() < 1e-3, "{}", boxed.volume);
+    // Only a floor and nothing on it.
+    let sheet = check("sheet", &primitives::plane(2.0, 4), &Cutting { scale: Vec3::new(2.0, 1.0, 1.0), ..mended(12) });
+    assert!((sheet.volume - 4.0 * 2.0 * 0.02).abs() < 0.01, "{}", sheet.volume);
+    // Inside out as a whole.
+    let mut inverted = block(BlockShape::Box, Vec3::ONE);
+    inverted.indices.iter_mut().for_each(|corners| corners.swap(0, 1));
+    assert!((check("inside out", &inverted, &mended(8)).volume - 1.0).abs() < 1e-3);
+    // A room keeps its place in what is around it.
+    let mut pot = hollow();
+    let before = cut(&pot, &cutting(12, Pattern::Lumps), &serial).unwrap().volume;
+    pot.indices.pop();
+    pot.triangle_slots.pop();
+    let after = check("pot with a hole", &pot, &mended(12)).volume;
+    assert!((after / before - 1.0).abs() < 0.02, "{after} of {before}");
+    // Two boxes with an edge in common, as boards of a crate have.
+    let mut boards = without(2);
+    let other = block(BlockShape::Box, Vec3::ONE);
+    let first = boards.positions.len() as u32;
+    // The second is off by less than the grid, across a border of its cells.
+    boards.positions.extend(other.positions.iter().map(|p| *p + Vec3::new(1.00002, 0.99998, 0.0)));
+    boards.normals.extend(&other.normals);
+    boards.uvs.extend(&other.uvs);
+    boards.indices.extend(other.indices.iter().map(|corners| corners.map(|corner| corner + first)));
+    boards.triangle_slots.extend(&other.triangle_slots);
+    let pair = check("two boxes at an edge", &boards, &mended(8)).volume;
+    assert!((pair - 2.0).abs() < 2e-3, "{pair}");
+    // What is closed already stays as it is.
+    let cube = block(BlockShape::Box, Vec3::ONE);
+    assert_eq!(cut(&cube, &mended(8), &serial), cut(&cube, &cutting(8, Pattern::Lumps), &serial));
+    // Slots, colours and textures come along.
+    let mut painted = without(2);
+    painted.colors = Some(vec![[200, 10, 10, 255]; painted.positions.len()]);
+    let pieces = cut(&painted, &mended(4), &serial).unwrap();
+    let slots = painted.slots.len();
+    for piece in &pieces.pieces {
+        let colors = piece.mesh.colors.as_ref().unwrap();
+        for (corners, _) in piece.mesh.indices.iter().zip(&piece.mesh.triangle_slots).filter(|(_, slot)| usize::from(**slot) < slots) {
+            assert!(corners.iter().all(|corner| colors[*corner as usize] == [200, 10, 10, 255]));
+        }
+    }
+    assert_eq!(open_edges(&without(2)), 4);
 }
 
 /// The two sides of a crack are in the same place, so nobody sees a gap as long as nothing has moved.
 #[test]
 fn the_sides_of_a_crack_fit() {
     let wall = block(BlockShape::Box, Vec3::new(2.0, 2.0, 0.4));
-    let pieces = cut(&wall, &cutting(12, Pattern::Lumps)).unwrap();
+    let pieces = cut(&wall, &cutting(12, Pattern::Lumps), &serial).unwrap();
     let cracks = |piece: &Piece| {
         let last = piece.mesh.slots.len() - 1;
         let of = piece.mesh.indices.iter().zip(&piece.mesh.triangle_slots).filter(move |(_, slot)| usize::from(**slot) == last);

@@ -78,7 +78,9 @@ pub use day::{DayPhase, sun_height};
 pub use preset::{EnvironmentPreset3D, between, eased};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use breaking::{Puff, pieces_of};
-pub use breaking::{Breakable3D, Look3D, Pieces3D};
+pub use breaking::{Breakable3D, ChunkHit3D, Look3D, Pieces3D, cut_pieces_of};
+#[cfg(not(target_arch = "wasm32"))]
+pub use breaking::{Cause3D, Trial3D};
 pub(crate) use camera::{active_camera, jumps};
 pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
 pub(crate) use ground::{GroundAsked, up_at};

@@ -11,9 +11,12 @@
 
 mod cells;
 mod hull;
+mod repair;
 mod rough;
 #[cfg(test)]
 mod tests;
+
+use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::{Affine3A, DVec3, Mat3, Vec3};
 use horizon_mesh3d::convex::{Plane, Volume};
@@ -22,17 +25,37 @@ use horizon_mesh3d::{MaterialSlot, TriMesh};
 use crate::csg::{CsgError, Stock};
 use cells::Cell;
 pub use hull::Hull;
+pub use repair::open_edges;
 
 /// Nothing is cut into more.
 pub const MOST_PIECES: usize = 256;
-/// Finer models take too long and too much memory to be cut.
-pub const MOST_TRIANGLES: usize = 400_000;
 /// Name of the material slot that the faces of the cracks have.
 pub const INTERIOR: &str = "interior";
 /// Pieces with less than this share of a usual one are left out. Nobody sees them, and physics would only suffer.
 const LEAST: f64 = 0.01;
 /// The volume of the pieces may be this much off that of the whole.
 const OFF: f64 = 0.01;
+
+/// Runs so many jobs and returns when all have ended, in any order and on any threads. Without a job that didn't run, because
+/// somebody has given up, there is no result.
+pub type Run<'a> = dyn Fn(usize, Arc<dyn Fn(usize) + Send + Sync>) + 'a;
+
+/// One job after the other on the caller's thread.
+pub fn serial(count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
+    (0..count).for_each(|at| job(at));
+}
+
+/// What each job gives, in their order.
+fn each<T: Send + 'static>(run: &Run, count: usize, job: impl Fn(usize) -> T + Send + Sync + 'static) -> Result<Vec<T>, PiecesError> {
+    let given: Arc<Vec<Mutex<Option<T>>>> = Arc::new((0..count).map(|_| Mutex::new(None)).collect());
+    let into = given.clone();
+    run(count, Arc::new(move |at| {
+        let gives = job(at);
+        *into[at].lock().unwrap_or_else(PoisonError::into_inner) = Some(gives);
+    }));
+    let take = |one: &Mutex<Option<T>>| one.lock().unwrap_or_else(PoisonError::into_inner).take();
+    given.iter().map(take).collect::<Option<_>>().ok_or(PiecesError::Cancelled)
+}
 
 /// How something parts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -48,6 +71,22 @@ pub enum Pattern {
     Crumbs,
 }
 
+/// Where the cuts go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Spread {
+    /// As the [`Pattern`] has it.
+    #[default]
+    Auto,
+    /// Pieces of about the same size everywhere.
+    Even,
+    /// Small pieces around [`Cutting::center`], and larger ones further away.
+    Point,
+    /// Long pieces along the longest side.
+    Grain,
+    /// Flat pieces that lie on each other. In something that lies flat itself they stand side by side.
+    Slabs,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cutting {
     /// About how many pieces. Hollow things and those with thin parts give some more.
@@ -55,6 +94,11 @@ pub struct Cutting {
     /// Another number gives other pieces.
     pub seed: u32,
     pub pattern: Pattern,
+    pub spread: Spread,
+    /// For [`Spread::Point`], in the model's space.
+    pub center: Vec3,
+    /// Closes a model that isn't closed, and then gives what is only a sheet so many metres of thickness.
+    pub repair: Option<f32>,
     /// How large the model stands in the world, by each axis. A pane that is a flat box pulled long has to break as the
     /// long pane that it is. A mirrored one breaks as the other one does.
     pub scale: Vec3,
@@ -62,7 +106,15 @@ pub struct Cutting {
 
 impl Default for Cutting {
     fn default() -> Self {
-        Self { pieces: 32, seed: 0, pattern: Pattern::Lumps, scale: Vec3::ONE }
+        Self {
+            pieces: 32,
+            seed: 0,
+            pattern: Pattern::Lumps,
+            spread: Spread::Auto,
+            center: Vec3::ZERO,
+            repair: None,
+            scale: Vec3::ONE,
+        }
     }
 }
 
@@ -104,15 +156,21 @@ pub struct Pieces {
 /// Why something can't be cut. The words are for whoever made the model.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum PiecesError {
-    #[error("the model has holes or intersecting faces, so its inside is undefined. Close it, or break a block instead")]
-    Open,
+    #[error("the model isn't closed: {0} open edges. Set `repair` to close it")]
+    Open(usize),
+    /// Every edge has two sides, and still there is no inside.
+    #[error("the model has no inside: its faces point inward or intersect. Set `repair` to correct it")]
+    Inverted,
+    #[error("the model can't be repaired: {0} % of its surface can't be closed")]
+    Unrepaired(i32),
+    /// Closed and still not a body, such as a face that three others share an edge with.
+    #[error("the model can't be repaired: some of its faces share an edge with more than one other")]
+    Tangled,
     /// For whoever reads the models.
     #[error("the model is cooked. Use its source model to break it into pieces")]
     Cooked,
     #[error("models with bones can't be broken into pieces")]
     Bones,
-    #[error("the model has {0} triangles, the limit for breaking is {MOST_TRIANGLES}")]
-    TooFine(usize),
     #[error("the model has no volume at this size")]
     Flat,
     #[error("the model has {0} materials. With the materials of the cracks it exceeds the limit of 256")]
@@ -121,17 +179,43 @@ pub enum PiecesError {
     Volume(i32),
     #[error("can't break the model: one of the pieces isn't closed")]
     Torn,
+    #[error("canceled")]
+    Cancelled,
 }
 
-/// Cuts a closed model into pieces.
-pub fn cut(mesh: &TriMesh, cutting: &Cutting) -> Result<Pieces, PiecesError> {
+/// Cuts a model into pieces. The result doesn't depend on how `run` shares out the work.
+pub fn cut(mesh: &TriMesh, cutting: &Cutting, run: &Run) -> Result<Pieces, PiecesError> {
+    let scale = cutting.scale.abs();
+    let done = cut_closed(mesh, cutting, scale, run);
+    // A sheet is flat and open. Something squeezed to nothing is only flat, and a thickness doesn't help it.
+    let done = match done {
+        Err(PiecesError::Flat) if scale.is_finite() && scale.min_element() > 0.0 => match repair::open_edges(mesh) {
+            0 => Err(PiecesError::Flat),
+            open => Err(PiecesError::Open(open)),
+        },
+        other => other,
+    };
+    let Some(thick) = cutting.repair.filter(|_| matches!(done, Err(PiecesError::Open(_) | PiecesError::Inverted))) else {
+        return done;
+    };
+    // At its real size, so that a thickness in metres is one.
+    let mut real = mesh.clone();
+    real.positions.iter_mut().for_each(|p| *p *= scale);
+    real.normals.iter_mut().for_each(|n| *n = (*n / scale).try_normalize().unwrap_or(*n));
+    let mended = repair::repair(&real, if thick.is_finite() { thick.max(1e-3) } else { 0.02 })?;
+    let mended = cut_closed(&mended, &Cutting { center: cutting.center * scale, ..*cutting }, Vec3::ONE, run);
+    let mut pieces = mended.map_err(|error| match error {
+        PiecesError::Open(_) | PiecesError::Inverted => PiecesError::Tangled,
+        other => other,
+    })?;
+    pieces.stretch(scale.recip());
+    Ok(pieces)
+}
+
+fn cut_closed(mesh: &TriMesh, cutting: &Cutting, scale: Vec3, run: &Run) -> Result<Pieces, PiecesError> {
     if mesh.rig.is_some() || !mesh.influences.is_empty() {
         return Err(PiecesError::Bones);
     }
-    if mesh.indices.len() > MOST_TRIANGLES {
-        return Err(PiecesError::TooFine(mesh.indices.len()));
-    }
-    let scale = cutting.scale.abs();
     if !(scale.is_finite() && scale.min_element() > 0.0) || mesh.is_empty() {
         return Err(PiecesError::Flat);
     }
@@ -145,7 +229,10 @@ pub fn cut(mesh: &TriMesh, cutting: &Cutting) -> Result<Pieces, PiecesError> {
     let stock = Stock::new(mesh, &Affine3A::from_mat3(Mat3::from_diagonal(scale))).map_err(|error| match error {
         CsgError::Flat { .. } => PiecesError::Flat,
         CsgError::TooManySlots { .. } => PiecesError::TooManySlots(mesh.slots.len()),
-        _ => PiecesError::Open,
+        _ => match open_edges(mesh) {
+            0 => PiecesError::Inverted,
+            open => PiecesError::Open(open),
+        },
     })?;
     let slots = stock.slots();
     let (low, high) = stock.bounds();
@@ -153,11 +240,12 @@ pub fn cut(mesh: &TriMesh, cutting: &Cutting) -> Result<Pieces, PiecesError> {
     let whole = volume(places.iter().map(|at| crate::csg::snapped(*at)), &mesh.indices).0;
     // Inside out.
     if !(whole.is_finite() && whole > 0.0) {
-        return Err(PiecesError::Open);
+        return Err(PiecesError::Inverted);
     }
 
     let wanted = cutting.pieces.clamp(2, MOST_PIECES as u32) as usize;
-    let strewn = cells::strew(&places, &mesh.indices, (low, high), wanted, cutting);
+    let model = Arc::new(cells::Faces::new(places, mesh.indices.clone()));
+    let strewn = cells::strew(&model, (low, high), wanted, cutting, scale, run)?;
     let look = rough::Look::new(cutting, &strewn);
     let all = strewn.cells((low, high), look.reach());
     // The cells have at most one side for each other cell, but a slot is a byte.
@@ -166,36 +254,48 @@ pub fn cut(mesh: &TriMesh, cutting: &Cutting) -> Result<Pieces, PiecesError> {
         return Err(PiecesError::TooManySlots(slots));
     }
 
-    let mut cut = Vec::new();
-    for (at, cell) in all.into_iter().enumerate() {
+    let usual = whole / strewn.len().max(1) as f64;
+    let done = each(run, all.len(), move |at| {
+        let cell = &all[at];
         // Where the rough cell can't be cut, a flat one can.
-        let part = match stock.inside(&look.mesh(&cell, true)) {
+        let part = match stock.inside(&look.mesh(cell, true)) {
             Ok(part) => Ok(part),
-            Err(_) => stock.inside(&look.mesh(&cell, false)),
+            Err(_) => stock.inside(&look.mesh(cell, false)),
         };
-        let Some(part) = part.map_err(|_| PiecesError::Torn)? else { continue };
-        cut.extend(apart(part, cell, slots).into_iter().map(|part| (at, part)));
+        let parts = part.map_err(|_| PiecesError::Torn)?.map_or(Vec::new(), |part| apart(part, cell.clone(), slots));
+        let with_hull = |part: Part| {
+            let hull = if part.volume > usual * LEAST { hull::of(&part, slots) } else { None };
+            (part, hull)
+        };
+        Ok(parts.into_iter().map(with_hull).collect::<Vec<_>>())
+    })?;
+    let mut cut = Vec::new();
+    for (at, parts) in done.into_iter().enumerate() {
+        cut.extend(parts?.into_iter().map(|(part, hull)| (at, part, hull)));
     }
-    let parts: f64 = cut.iter().map(|(_, part)| part.volume).sum();
+    let parts: f64 = cut.iter().map(|(_, part, _)| part.volume).sum();
     if !((parts - whole).abs() <= OFF * whole) {
         return Err(PiecesError::Volume((parts / whole * 100.0).round() as i32));
     }
-    let usual = whole / strewn.len().max(1) as f64;
-    cut.retain(|(_, part)| part.volume > usual * LEAST);
-
-    let mut hulls = Vec::with_capacity(cut.len());
-    cut.retain(|(_, part)| match hull::of(part, slots) {
-        Some(hull) => {
-            hulls.push(hull);
-            true
-        }
-        None => false,
-    });
-    cut.truncate(MOST_PIECES);
+    let (cut, hulls): (Vec<_>, Vec<_>) =
+        cut.into_iter().filter_map(|(at, part, hull)| Some(((at, part), hull?))).take(MOST_PIECES).unzip();
     let bonds = bonds(&cut, scale);
     let back = scale.recip();
     let pieces = cut.into_iter().zip(hulls).map(|((_, part), hull)| part.finish(hull, slots, back)).collect();
     Ok(Pieces { pieces, bonds, volume: whole as f32 })
+}
+
+impl Pieces {
+    /// Brings what was cut at its real size into the space of the model.
+    fn stretch(&mut self, by: Vec3) {
+        for piece in &mut self.pieces {
+            piece.mesh.positions.iter_mut().for_each(|p| *p *= by);
+            piece.mesh.normals.iter_mut().for_each(|n| *n = (*n / by).try_normalize().unwrap_or(*n));
+            piece.hull.points.iter_mut().for_each(|p| *p *= by);
+            piece.middle *= by;
+        }
+        self.bonds.iter_mut().for_each(|bond| bond.middle *= by);
+    }
 }
 
 /// Something that was cut out in one go, at its real size.

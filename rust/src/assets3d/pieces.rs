@@ -11,13 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, CookFailure, CookId};
 use crate::blockout3d::csg::BlockTree;
-use crate::blockout3d::pieces::{Cutting, Pieces, cut};
+use crate::blockout3d::pieces::{Cutting, Pieces, Run, cut};
 use crate::physics3d::{Bond3D, Fragment3D, Fragments3D};
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, Placement, Rig};
 
 /// Goes up when the same thing falls into other pieces than before.
-pub(super) const PIECES_VERSION: u32 = 3;
+pub(super) const PIECES_VERSION: u32 = 4;
 
 /// What is cut into pieces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,8 @@ pub enum Whole {
 pub struct PiecesOf {
     pub of: Whole,
     pub cutting: Cutting,
+    /// A file that [`bake_chunks`](super::bake_chunks) has written. Then nothing is cut, and of `cutting` only the scale counts.
+    pub baked: AssetPath,
 }
 
 impl PiecesOf {
@@ -41,7 +43,7 @@ impl PiecesOf {
     pub fn is_like(&self, other: &Self) -> bool {
         let near = |a: Vec3, b: Vec3| (a - b).abs().cmple(a.abs() * 1e-3).all();
         let same = Cutting { scale: other.cutting.scale, ..self.cutting } == other.cutting;
-        same && near(self.cutting.scale, other.cutting.scale)
+        same && self.baked == other.baked && near(self.cutting.scale, other.cutting.scale)
             && match (&self.of, &other.of) {
                 (Whole::Model(a), Whole::Model(b)) => a == b,
                 (Whole::Block(a), Whole::Block(b)) => a.is_like(b),
@@ -65,11 +67,11 @@ impl PiecesOf {
 }
 
 /// The mesh of all pieces of `mesh`.
-pub(crate) fn broken_up(mesh: &TriMesh, cutting: &Cutting) -> Result<TriMesh, CookFailure> {
-    laid_apart(cut(mesh, cutting)?, cutting.scale)
+pub(crate) fn broken_up(mesh: &TriMesh, cutting: &Cutting, run: &Run) -> Result<TriMesh, CookFailure> {
+    laid_apart(cut(mesh, cutting, run)?, cutting.scale)
 }
 
-fn laid_apart(pieces: Pieces, scale: Vec3) -> Result<TriMesh, CookFailure> {
+pub(super) fn laid_apart(pieces: Pieces, scale: Vec3) -> Result<TriMesh, CookFailure> {
     let bounds: Vec<_> = pieces.pieces.iter().map(|piece| piece.mesh.bounds().unwrap_or_default()).collect();
     let largest = bounds.iter().map(|(low, high)| *high - *low).fold(Vec3::ZERO, Vec3::max);
     let (room, side) = shelf(largest, pieces.pieces.len() as u32);
@@ -140,7 +142,7 @@ fn shelf(largest: Vec3, count: u32) -> (Vec3, UVec3) {
 mod tests {
     use super::*;
     use crate::blockout3d::{BlockShape, BlockSpec};
-    use crate::blockout3d::pieces::{INTERIOR, Pattern};
+    use crate::blockout3d::pieces::{INTERIOR, serial};
     use crate::render3d::nanite::{CookOptions, SerialJobs, cook};
 
     fn wall() -> TriMesh {
@@ -149,8 +151,8 @@ mod tests {
 
     #[test]
     fn the_bones_bring_the_pieces_back_together() {
-        let cutting = Cutting { pieces: 24, seed: 7, pattern: Pattern::Lumps, scale: Vec3::ONE };
-        let mesh = broken_up(&wall(), &cutting).unwrap();
+        let cutting = Cutting { pieces: 24, seed: 7, ..Cutting::default() };
+        let mesh = broken_up(&wall(), &cutting, &serial).unwrap();
         assert_eq!(mesh.validate(), Ok(()));
         assert_eq!(mesh.slots.last().unwrap().name, INTERIOR);
         let rig = mesh.rig.clone().unwrap();
@@ -180,7 +182,7 @@ mod tests {
     #[test]
     fn the_file_of_the_mesh_keeps_what_physics_needs() {
         let cutting = Cutting { pieces: 8, ..Cutting::default() };
-        let mesh = broken_up(&wall(), &cutting).unwrap();
+        let mesh = broken_up(&wall(), &cutting, &serial).unwrap();
         let before = Fragments3D::from_bytes(&mesh.rig.as_ref().unwrap().beside).unwrap();
         let cooked = cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap();
         let mut file = vec![];

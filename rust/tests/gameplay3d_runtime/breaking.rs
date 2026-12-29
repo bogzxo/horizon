@@ -1,7 +1,7 @@
 //! What scripts do with things that break: `shatter`, `broken`, `on_break` and `physics3d.explode`. The chunks are cut here, because
 //! no assets are cooked in these tests.
 use horizon::{
-    blockout3d::{BlockShape, BlockSpec, pieces::{Cutting, Pattern, cut}},
+    blockout3d::{BlockShape, BlockSpec, pieces::{Cutting, cut, serial}},
     components3d::Breakable3D,
     physics3d::{Bond3D, Breakable3DSetup, Fragment3D, Fragments3D, ShapeData, ShapeKey},
 };
@@ -50,7 +50,7 @@ fn script(body: &str) -> String {
 /// Cuts what `name` breaks into and tells physics.
 fn cut_up(game: &mut Game, name: &str, size: Vec3) {
     let mesh = BlockSpec { shape: BlockShape::Box, size }.mesh();
-    let cut = cut(&mesh, &Cutting { pieces: 24, seed: 7, pattern: Pattern::Lumps, scale: Vec3::ONE }).expect("a box can be cut");
+    let cut = cut(&mesh, &Cutting { pieces: 24, seed: 7, ..Cutting::default() }, &serial).expect("a box can be cut");
     let pieces = cut.pieces.iter().map(|piece| Fragment3D {
         points: piece.hull.points.clone(),
         triangles: piece.hull.triangles.clone(),
@@ -64,7 +64,16 @@ fn cut_up(game: &mut Game, name: &str, size: Vec3) {
     let id = game.entity(name);
     let physics = game.world.resources.get_or_default::<Physics3D>();
     physics.shapes_mut().insert(key, ShapeData::Fragments(fragments));
-    let stone = Breakable3DSetup { pieces: key, toughness: 1500.0, density: 2400.0, friction: 0.7, restitution: 0.05, span: 0.0, stays: 0.0 };
+    let stone = Breakable3DSetup {
+        pieces: key,
+        toughness: 1500.0,
+        density: 2400.0,
+        friction: 0.7,
+        restitution: 0.05,
+        span: 0.0,
+        stays: 0.0,
+        anchored: vec![],
+    };
     physics.set_breakable(id, &stone);
 }
 

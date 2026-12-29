@@ -61,7 +61,7 @@ impl MeshLibrary3D for Shelf {
             Some(MeshSource::Pieces(pieces)) => {
                 let Whole::Block(tree) = &pieces.of else { return MeshState3D::Failed("no file".into()) };
                 let make = || {
-                    let mesh = broken_up(&tree.mesh().unwrap(), &pieces.cutting).unwrap();
+                    let mesh = broken_up(&tree.mesh().unwrap(), &pieces.cutting, &crate::blockout3d::pieces::serial).unwrap();
                     let slots = mesh.slots.iter().map(|slot| slot.name.clone()).collect();
                     ReadyMesh3D { slots, ..ready(Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap())) }
                 };

@@ -30,6 +30,8 @@ use crate::terrain::Part;
 mod blocks;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub(crate) use blocks::pack_opaque_part;
+#[cfg(not(target_arch = "wasm32"))]
+mod bake;
 pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
@@ -64,6 +66,8 @@ pub mod thumbnails;
 pub(crate) use key::{shipped_look, shipped_mask, shipped_tile};
 #[cfg(not(target_arch = "wasm32"))]
 pub use flatten::flatten;
+#[cfg(not(target_arch = "wasm32"))]
+pub use bake::{Bake, BakeState, bake_chunks, bake_rubble, bake_state};
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};
@@ -306,6 +310,9 @@ pub enum CookFailure {
     Cut(#[from] CsgError),
     #[error(transparent)]
     Pieces(#[from] PiecesError),
+    /// The file has no chunks that can be used, or none could be written.
+    #[error("{file}: {message}")]
+    Bake { file: String, message: String },
     #[error("no free layer for the texture {texture}. All {layers} layers for {size} px are in use")]
     NoRoom { texture: String, size: u32, layers: u32 },
     #[error("cooking was canceled")]

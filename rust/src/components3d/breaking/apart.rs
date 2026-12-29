@@ -16,9 +16,62 @@ pub struct Look3D {
     pub largest: f32,
 }
 
+/// A place on one of the chunks of a thing that stands whole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChunkHit3D {
+    /// In the world.
+    pub at: Vec3,
+    /// The number of the chunk, and its middle in the space of the model.
+    pub chunk: usize,
+    pub middle: Vec3,
+}
+
+/// How far along `way` a triangle is met from either side.
+pub(super) fn meets(from: Vec3, way: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
+    let (one, other) = (b - a, c - a);
+    let across = way.cross(other);
+    let size = one.dot(across);
+    if size.abs() < 1e-12 {
+        return None;
+    }
+    let away = from - a;
+    let u = away.dot(across) / size;
+    let turned = away.cross(one);
+    let v = way.dot(turned) / size;
+    let far = other.dot(turned) / size;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && far > 0.0).then_some(far)
+}
+
 impl Pieces3D {
+    /// The chunk of the thing that is looked at which a ray meets first, as if it stood whole. `None` also while it is being
+    /// cut.
+    pub fn hit(world: &World, from: Vec3, direction: Vec3) -> Option<ChunkHit3D> {
+        let all = world.resources.get::<Self>()?;
+        let id = all.only?;
+        let fragments = all.fragments(id)?.ok()?;
+        let place = world_pose(world, id)?.matrix();
+        let mut first: Option<(f32, usize)> = None;
+        for (chunk, piece) in fragments.pieces.iter().enumerate() {
+            let points: Vec<Vec3> = piece.points.iter().map(|point| place.transform_point3(*point)).collect();
+            for corners in &piece.triangles {
+                let far = meets(from, direction, corners.map(|corner| points[corner as usize]));
+                if let Some(far) = far.filter(|far| first.is_none_or(|(before, _)| *far < before)) {
+                    first = Some((far, chunk));
+                }
+            }
+        }
+        let (far, chunk) = first?;
+        Some(ChunkHit3D { at: from + direction * far, chunk, middle: fragments.pieces[chunk].middle })
+    }
+
+    /// The thing that is looked at, see [`look_at`](Self::look_at).
+    pub(super) fn looked_at(world: &World) -> Option<EntityId> {
+        world.resources.get::<Self>()?.only
+    }
+
     /// Cuts this thing alone from now on, for a world without ticks, and puts the one before it together again. With `None`
-    /// nothing is cut any more. The cooker does the work when it is asked for what the world collides with.
+    /// nothing is cut any more. The cooker does the work when it is asked for what the world collides with. Chunks in a file
+    /// don't count here, as somebody looks at what the settings give now.
     pub fn look_at(world: &mut World, id: Option<EntityId>) {
         let before = world.resources.get::<Self>().and_then(|all| all.only);
         if before == id {
@@ -59,14 +112,22 @@ impl Pieces3D {
             rotation: pose.rotation,
             size: 1.0,
         });
-        let now: Vec<_> = places.collect();
+        let places: Vec<_> = places.collect();
+        Self::lay(world, places);
+        true
+    }
+
+    /// Lays the pieces of the thing that is looked at where they are to be, in the world. A [`Trial3D`](super::Trial3D) says
+    /// where they fall. [`lay_apart`](Self::lay_apart) brings them back.
+    pub fn lay(world: &mut World, now: Vec<PiecePlace3D>) {
+        let Some(id) = world.resources.get::<Self>().and_then(|all| all.only) else { return };
+        let Some(pose) = world_pose(world, id) else { return };
         let apart = Broken { scale: pose.scale, share: 1.0, before: now.clone(), now };
         // Asking for it to change it counts as a change, and what is still doesn't have to be drawn again.
         let same = world.get::<Breakable3D>(id).is_none_or(|breaks| breaks.broken.as_deref() == Some(&apart));
         if !same && let Some(breaks) = world.get_mut::<Breakable3D>(id) {
             breaks.broken = Some(Box::new(apart));
         }
-        true
     }
 
     /// What the thing that is looked at breaks into, or why it can't. `None` as long as nobody knows.
@@ -94,7 +155,7 @@ impl Pieces3D {
     }
 
     /// The cooked pieces of a thing, or why there are none. `None` as long as the cooker hasn't answered.
-    fn fragments(&self, id: EntityId) -> Option<Result<&Fragments3D, &str>> {
+    pub(super) fn fragments(&self, id: EntityId) -> Option<Result<&Fragments3D, &str>> {
         let thing = self.things.get(&id)?;
         let made = self.made.iter().find(|made| Arc::ptr_eq(&made.pieces, &thing.pieces))?;
         match made.cooked.as_ref()? {

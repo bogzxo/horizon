@@ -1,9 +1,11 @@
 //! Points strewn in a model, and the convex cell around each.
 
-use glam::{DVec2, DVec3};
+use std::sync::Arc;
+
+use glam::{DVec2, DVec3, Vec3};
 use horizon_mesh3d::convex::{Convex, Plane};
 
-use super::{Cutting, MOST_PIECES, Pattern};
+use super::{Cutting, MOST_PIECES, Pattern, PiecesError, Run, Spread, each};
 
 /// Pieces of wood are so many times longer along the grain.
 const GRAIN: f64 = 4.0;
@@ -16,6 +18,15 @@ const TRIES: usize = 12;
 const BOARDS: usize = 3;
 const BREAKS: usize = 24;
 const CLOSEST: f64 = 0.3;
+/// Of so many places when the pieces around a point are the smallest, as only few lie near it. Pieces right there are this much
+/// of the size of those that are furthest away.
+const TRIES_AT_POINT: usize = 48;
+const SMALLEST: f64 = 0.12;
+/// Slabs are so many times flatter than wide.
+const SLABS: f64 = 4.0;
+/// Triangles that have one box around them, and places that one job works out.
+const TOGETHER: usize = 64;
+const PLACES: usize = 16;
 
 /// Numbers that are the same everywhere, for one seed.
 pub struct Dice(u64);
@@ -83,30 +94,134 @@ fn axes(size: DVec3) -> [usize; 2] {
     [order[0], order[2]]
 }
 
+/// The triangles of the model, with boxes around those that follow each other.
+pub struct Faces {
+    places: Vec<DVec3>,
+    indices: Vec<[u32; 3]>,
+    boxes: Vec<(DVec3, DVec3)>,
+    /// Twice the area of all triangles up to each one.
+    areas: Vec<f64>,
+}
+
+impl Faces {
+    pub fn new(places: Vec<DVec3>, indices: Vec<[u32; 3]>) -> Self {
+        let around = |some: &[[u32; 3]]| {
+            let corners = some.iter().flatten().map(|corner| places[*corner as usize]);
+            corners.fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| (low.min(p), high.max(p)))
+        };
+        let boxes = indices.chunks(TOGETHER).map(around).collect();
+        let mut sum = 0.0;
+        let area = |corners: &[u32; 3]| {
+            let [a, b, c] = corners.map(|corner| places[corner as usize]);
+            sum += (b - a).cross(c - a).length();
+            sum
+        };
+        let areas = indices.iter().map(area).collect();
+        Self { places, indices, boxes, areas }
+    }
+
+    fn corners(&self, triangle: usize) -> [DVec3; 3] {
+        self.indices[triangle].map(|corner| self.places[corner as usize])
+    }
+
+    /// A place in the model, by four numbers from 0 to 1.
+    fn place(&self, [along, mut u, mut v, depth]: [f64; 4]) -> DVec3 {
+        let along = along * self.areas.last().copied().unwrap_or(0.0);
+        let triangle = self.areas.partition_point(|area| *area <= along).min(self.indices.len() - 1);
+        let [a, b, c] = self.corners(triangle);
+        if u + v > 1.0 {
+            (u, v) = (1.0 - u, 1.0 - v);
+        }
+        let on = a + (b - a) * u + (c - a) * v;
+        // From the surface straight in, as far as it goes. So a point is inside also where the walls are thin.
+        let Some(inward) = (c - a).cross(b - a).try_normalize() else { return on };
+        let mut through = f64::INFINITY;
+        for (number, (low, high)) in self.boxes.iter().enumerate() {
+            if !passes(on, inward, *low, *high, through) {
+                continue;
+            }
+            let first = number * TOGETHER;
+            for other in (first..(first + TOGETHER).min(self.indices.len())).filter(|other| *other != triangle) {
+                if let Some(far) = hit(on, inward, self.corners(other)) {
+                    through = through.min(far);
+                }
+            }
+        }
+        if through.is_finite() { on + inward * through * depth } else { on }
+    }
+}
+
+/// Whether a ray comes into a box before it has gone `most`.
+fn passes(from: DVec3, along: DVec3, low: DVec3, high: DVec3, most: f64) -> bool {
+    let (mut enters, mut leaves) = (0.0f64, most);
+    for axis in 0..3 {
+        // A little more, so that nothing on the border is lost to rounding.
+        let (low, high) = (low[axis] - 1e-6 - from[axis], high[axis] + 1e-6 - from[axis]);
+        if along[axis] == 0.0 {
+            if low > 0.0 || high < 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = (low / along[axis], high / along[axis]);
+        (enters, leaves) = (enters.max(a.min(b)), leaves.min(a.max(b)));
+    }
+    enters <= leaves
+}
+
 pub fn strew(
-    places: &[DVec3],
-    indices: &[[u32; 3]],
+    model: &Arc<Faces>,
     (low, high): (DVec3, DVec3),
     wanted: usize,
     cutting: &Cutting,
-) -> Strewn {
+    scale: Vec3,
+    run: &Run,
+) -> Result<Strewn, PiecesError> {
     let size = high - low;
     let [long, thin] = axes(size);
     let middle_size = size.element_sum() - size[long] - size[thin];
     let mut dice = Dice::new(cutting.seed);
     let mut metric = DVec3::ONE;
     let mut grain = None;
-    if cutting.pattern == Pattern::Splinters {
-        metric[long] = 1.0 / GRAIN;
+    let splinters = cutting.pattern == Pattern::Splinters;
+    if splinters {
         grain = Some(DVec3::AXES[long]);
     }
-    let points = if cutting.pattern == Pattern::Shards && size[thin] < middle_size * FLAT {
-        rings(low, size, thin, wanted, &mut dice)
+    let is_flat = size[thin] < middle_size * FLAT;
+    match cutting.spread {
+        Spread::Auto if splinters => metric[long] = 1.0 / GRAIN,
+        Spread::Grain => metric[long] = 1.0 / GRAIN,
+        Spread::Slabs => metric[if is_flat && thin == 1 { long } else { 1 }] = SLABS,
+        _ => {}
+    }
+    let center = (cutting.spread == Spread::Point).then(|| (cutting.center * scale).as_dvec3().clamp(low, high));
+    let in_rings = matches!(cutting.spread, Spread::Auto | Spread::Point);
+    let points = if in_rings && cutting.pattern == Pattern::Shards && is_flat {
+        rings(low, size, thin, wanted, center, &mut dice)
     } else {
-        lumps(places, indices, wanted, metric, cutting.pattern, &mut dice)
+        let sizes = center.map(|center| (center, size.length() * 0.5));
+        let how = How { metric, sizes, pattern: cutting.pattern, boards: splinters && matches!(cutting.spread, Spread::Auto | Spread::Grain) };
+        lumps(model, wanted, &how, &mut dice, run)?
     };
     let usual = usual(&points, metric, size);
-    Strewn { points, metric, grain, usual }
+    Ok(Strewn { points, metric, grain, usual })
+}
+
+/// How points are strewn.
+struct How {
+    metric: DVec3,
+    /// Where the pieces are the smallest, and how far away they are as large as they get.
+    sizes: Option<(DVec3, f64)>,
+    pattern: Pattern,
+    /// Some long boards, and splinters around the places where they break.
+    boards: bool,
+}
+
+impl How {
+    /// How large pieces are at a place, compared to the largest.
+    fn size_at(&self, p: DVec3) -> f64 {
+        self.sizes.map_or(1.0, |(center, reach)| (SMALLEST + p.distance(center) / reach).min(1.0))
+    }
 }
 
 /// How far a point is from the nearest other one, in the middle over all.
@@ -119,12 +234,17 @@ fn usual(points: &[DVec3], metric: DVec3, size: DVec3) -> f64 {
     if sum > 0.0 { sum / points.len() as f64 } else { size.max_element() }
 }
 
-/// Rays that run out from a place near the middle, and rings around it.
-fn rings(low: DVec3, size: DVec3, thin: usize, wanted: usize, dice: &mut Dice) -> Vec<DVec3> {
+/// Rays that run out from `center`, or from a place near the middle, and rings around it.
+fn rings(low: DVec3, size: DVec3, thin: usize, wanted: usize, center: Option<DVec3>, dice: &mut Dice) -> Vec<DVec3> {
     let (across, up) = ((thin + 1) % 3, (thin + 2) % 3);
     let half = DVec2::new(size[across], size[up]) * 0.5;
     let from = DVec2::new(dice.roll() - 0.5, dice.roll() - 0.5) * half * 0.5;
-    let reach = half.length();
+    let from = center.map_or(from, |center| {
+        let at = center - low - size * 0.5;
+        // Right on the edge half of the pane would have no point of its own.
+        DVec2::new(at[across], at[up]).clamp(half * -0.95, half * 0.95)
+    });
+    let reach = half.length() + if center.is_some() { from.length() } else { 0.0 };
     let turn = dice.roll();
     let strewn = |rays: usize, count: usize| {
         let mut dice = Dice(dice.0);
@@ -166,52 +286,42 @@ fn rings(low: DVec3, size: DVec3, thin: usize, wanted: usize, dice: &mut Dice) -
 }
 
 /// Points in the model, as far from each other as chance and a few tries make them.
-fn lumps(
-    places: &[DVec3],
-    indices: &[[u32; 3]],
-    wanted: usize,
-    metric: DVec3,
-    pattern: Pattern,
-    dice: &mut Dice,
-) -> Vec<DVec3> {
-    let corners = |triangle: usize| indices[triangle].map(|corner| places[corner as usize]);
-    let mut sum = 0.0;
-    let areas: Vec<f64> = (0..indices.len())
-        .map(|triangle| {
-            let [a, b, c] = corners(triangle);
-            sum += (b - a).cross(c - a).length();
-            sum
-        })
-        .collect();
-    let mut place = || {
-        let along = dice.roll() * sum;
-        let triangle = areas.partition_point(|area| *area <= along).min(indices.len() - 1);
-        let [a, b, c] = corners(triangle);
-        let (mut u, mut v) = (dice.roll(), dice.roll());
-        if u + v > 1.0 {
-            (u, v) = (1.0 - u, 1.0 - v);
-        }
-        let on = a + (b - a) * u + (c - a) * v;
-        let depth = dice.roll();
-        // From the surface straight in, as far as it goes. So a point is inside also where the walls are thin.
-        let Some(inward) = (c - a).cross(b - a).try_normalize() else { return on };
-        let through = (0..indices.len())
-            .filter(|other| *other != triangle)
-            .filter_map(|other| hit(on, inward, corners(other)))
-            .fold(f64::INFINITY, f64::min);
-        if through.is_finite() { on + inward * through * depth } else { on }
+fn lumps(model: &Arc<Faces>, wanted: usize, how: &How, dice: &mut Dice, run: &Run) -> Result<Vec<DVec3>, PiecesError> {
+    let metric = how.metric;
+    // The dice are thrown in one order, and only then the places are worked out on many threads.
+    let mut places = |count: usize| -> Result<Vec<DVec3>, PiecesError> {
+        let rolls: Vec<[f64; 4]> = (0..count).map(|_| std::array::from_fn(|_| dice.roll())).collect();
+        let model = model.clone();
+        let some = each(run, count.div_ceil(PLACES), move |at| {
+            rolls.iter().skip(at * PLACES).take(PLACES).map(|rolls| model.place(*rolls)).collect::<Vec<_>>()
+        })?;
+        Ok(some.into_iter().flatten().collect())
     };
     // Crumbs are strewn without care, so some are large and some small.
-    let tries = if pattern == Pattern::Crumbs { 2 } else { TRIES };
+    let tries = match how.sizes {
+        Some(_) => TRIES_AT_POINT,
+        None if how.pattern == Pattern::Crumbs => 2,
+        None => TRIES,
+    };
     let mut points: Vec<DVec3> = Vec::with_capacity(wanted);
-    let boards = if pattern == Pattern::Splinters { wanted.div_ceil(BOARDS) } else { wanted };
-    while points.len() < boards {
-        let far = |p: DVec3| points.iter().map(|q| ((*q - p) * metric).length_squared()).fold(f64::INFINITY, f64::min);
-        let mut best = place();
+    let boards = if how.boards { wanted.div_ceil(BOARDS) } else { wanted };
+    if how.sizes.is_some() {
+        // One lies right there, or as near as the model comes to it.
+        let near = |p: &DVec3| how.size_at(*p);
+        points.extend(places(TRIES_AT_POINT * 4)?.into_iter().min_by(|a, b| near(a).total_cmp(&near(b))));
+    }
+    for tried in places(boards * tries)?.chunks(tries) {
+        if points.len() >= boards {
+            break;
+        }
+        let far = |p: DVec3| {
+            let nearest = points.iter().map(|q| ((*q - p) * metric).length_squared()).fold(f64::INFINITY, f64::min);
+            nearest / how.size_at(p).powi(2)
+        };
+        let mut best = tried[0];
         let mut distance = far(best);
-        for _ in 1..tries {
-            let other = place();
-            let is = far(other);
+        for other in &tried[1..] {
+            let (other, is) = (*other, far(*other));
             if is > distance {
                 (best, distance) = (other, is);
             }
@@ -222,18 +332,17 @@ fn lumps(
         points.push(best);
     }
     if points.len() < 2 || points.len() == wanted {
-        return points;
+        return Ok(points);
     }
-    let (low, high) = places.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| (low.min(*p), high.max(*p)));
+    let (low, high) = model.places.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| (low.min(*p), high.max(*p)));
     let apart = usual(&points, metric, high - low) * CLOSEST;
     let away = |from: &[DVec3], p: DVec3| from.iter().map(|q| ((*q - p) * metric).length()).fold(f64::INFINITY, f64::min);
     // It breaks near its middle first, like a pane.
     let mut breaks = vec![(low + high) * 0.5];
     breaks.extend(points.iter().copied().take(wanted / BREAKS));
-    while points.len() < wanted {
-        let tried: [DVec3; TRIES] = std::array::from_fn(|_| place());
+    for tried in places((wanted - points.len()) * TRIES)?.chunks(TRIES) {
         let mut best: Option<(f64, DVec3)> = None;
-        for p in tried.into_iter().filter(|p| away(&points, *p) > apart) {
+        for p in tried.iter().copied().filter(|p| away(&points, *p) > apart) {
             let is = away(&breaks, p);
             if best.is_none_or(|(least, _)| is < least) {
                 best = Some((is, p));
@@ -243,7 +352,7 @@ fn lumps(
         let Some((_, best)) = best else { break };
         points.push(best);
     }
-    points
+    Ok(points)
 }
 
 /// How far a ray goes until it meets a triangle from either side.

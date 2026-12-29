@@ -6,6 +6,7 @@ use super::*;
 use crate::assets2d::layers::{ALL, LayerUse};
 use crate::assets2d::props::{describe, number_value, read_float, read_text, read_vec3, vec3_value};
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
+use crate::blockout3d::pieces::Spread;
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
 use crate::nature::{SurfaceType, Path3D, River3D, Water3D, WaterShape3D, Weather};
@@ -634,8 +635,10 @@ fn locomotion() -> ComponentType<Locomotion3D> {
 }
 
 fn breakable() -> ComponentType<Breakable3D> {
-    let breakable = texts!(component::<Breakable3D>("Physics", "Breakable3D", "Physics"); Asset: interior = AssetPath::new);
-    fields!(breakable; uint: chunks, seed; float: strength;)
+    let breakable = texts!(component::<Breakable3D>("Physics", "Breakable3D", "Physics"); Asset: interior = AssetPath::new, baked = AssetPath::new);
+    let breakable = choice!(breakable, pattern: Spread { "auto" = Auto, "even" = Even, "point" = Point, "grain" = Grain, "slabs" = Slabs });
+    let breakable = list(breakable, "anchored", |c| &mut c.anchored, |c| &c.anchored, |place| vec3_value(*place), read_vec3);
+    fields!(breakable; uint: chunks, seed; float: strength, thickness, lifetime; vec3: center; bool: repair;)
 }
 
 fn nav_mesh() -> ComponentType<NavMesh3D> {

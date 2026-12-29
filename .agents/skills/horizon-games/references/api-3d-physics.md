@@ -165,6 +165,13 @@ Breaks the model or block of the same entity into chunks on a strong impact. The
 | `strength` | float | `1` | Strength relative to the default of its surface type. 2 withstands an impact twice as strong. |
 | `seed` | int | `0` | Random seed for the shape of the chunks. |
 | `interior` | asset | `""` | Texture of the fracture surfaces, repeated every meter. By default, the look of the object itself. A `Material3D` with the slot `interior` overrides it. |
+| `pattern` | auto, even, point, grain, slabs | `auto` | Fracture pattern. `auto` follows the surface type, `even` makes chunks of similar size, `point` makes them smaller towards `center`, `grain` cuts long splinters along the longest side, `slabs` cuts flat layers. |
+| `center` | vec3 | `(0, 0, 0)` | Position of the smallest chunks with `pattern: point`, in the space of the model. |
+| `repair` | bool | `false` | Closes an open or flat model before it is cut. The model itself doesn't change. Without it, an open model doesn't break and the engine reports the number of open edges. |
+| `thickness` | float | `0.02` | Thickness in meters that `repair` gives to flat surfaces. |
+| `anchored` | list<vec3> | `[]` | Positions in the space of the model. The chunks that contain them never come loose. Chunks that touch a static collider at the start hold without it. |
+| `baked` | asset | `""` | Baked chunks (`.chunks.glb`) from Hex. The game loads them and cuts nothing, and `chunks`, `seed`, `pattern`, `center`, `repair` and `thickness` have no effect. |
+| `lifetime` | float | `0` | Time in seconds after which loose chunks disappear. With 0, they stay until the limit of the scene is reached. |
 | `broken` | float | | Only to read. Fraction that has broken off, from 0 (intact) to 1. The largest part of a `RigidBody3D` counts as remaining, so check for `broken > 0.5` instead of 1. |
 | `shatter(at?: vec3, impulse?: float)` |  | | Breaks it. Without `impulse`, it breaks completely. With `impulse` in newton seconds, it breaks like after an impact of that strength at `at`, possibly not at all. The default for `at` is its center. |
 

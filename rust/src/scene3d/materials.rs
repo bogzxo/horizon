@@ -568,6 +568,13 @@ pub(super) fn block_material(name: &str) -> GpuMaterial {
     PrototypePreset::from_name(name).unwrap_or(PrototypePreset::Putty).material()
 }
 
+/// The colour of a prototype material, how much of a metal it is and how rough. For whoever writes it into a file.
+#[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "nothing is written in a browser"))]
+pub(crate) fn block_look(name: &str) -> ([f32; 4], f32, f32) {
+    let material = block_material(name);
+    (material.base_color, material.metallic, material.roughness)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

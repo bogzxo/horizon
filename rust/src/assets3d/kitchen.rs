@@ -18,14 +18,15 @@ use super::ground;
 use super::key::{BC5, BC7, Key, opened, shipped_look, shipped_mask, shipped_tile};
 use super::light::LightCache;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
-use super::pieces::{self, PIECES_VERSION, Whole};
+use super::bake;
+use super::pieces::{self, PIECES_VERSION, PiecesOf, Whole};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::spent::{self, Work};
 use super::texture::{self, Lost, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
 use crate::blockout3d::csg::BlockTree;
-use crate::blockout3d::pieces::{Cutting, PiecesError};
+use crate::blockout3d::pieces::PiecesError;
 use crate::blockout3d::shape;
 use crate::components3d::{Anatomy, ClipEvent3D, GroundPaint, LookFile, LookKind, SOFTENED, soften};
 use crate::desktop::PlatformPaths;
@@ -41,7 +42,7 @@ use crate::rig3d::{self, RigFile};
 use crate::render3d::nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
 use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
 use crate::render3d::nanite::page::StreamedMesh;
-use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
+use crate::render3d::nanite::{self, CookOptions, HMeshError, Jobs, MeshAsset};
 use crate::terrain::{Heights, read_tile, tile_of_name};
 
 /// Goes up when the same parts of a prefab give another mesh than before.
@@ -457,8 +458,8 @@ impl Kitchen {
             }
             MeshSource::Pieces(pieces) => match &pieces.of {
                 Whole::Model(path) if is_cooked(path.file()) => Err(PiecesError::Cooked.into()),
-                Whole::Model(path) => self.model(path, Some(&pieces.cutting), options, live, jobs, &mender),
-                Whole::Block(tree) => self.broken_block(tree, &pieces.cutting, options, live, jobs, &mender),
+                Whole::Model(path) => self.model(path, Some(pieces), options, live, jobs, &mender),
+                Whole::Block(tree) => self.broken_block(tree, pieces, options, live, jobs, &mender),
             },
             MeshSource::Terrain(part) => self.block(ground::mesh_of(part), options, keep, live, jobs, &mender),
         }
@@ -468,14 +469,17 @@ impl Kitchen {
     fn broken_block(
         &self,
         tree: &BlockTree,
-        cutting: &Cutting,
+        pieces: &PiecesOf,
         options: &CookOptions,
         live: &Live,
         jobs: &Lanes,
         mender: &Mender,
     ) -> Result<CookedMesh, CookFailure> {
         let what = Key::new("pieces of a block").cooker(options).part(format!("{tree:?}").as_bytes());
-        let record_file = self.cache_file(&format!("{}.json", of_cutting(what, cutting).finish()));
+        let reader = self.reader(&if pieces.baked.is_empty() { AssetPath::new("block") } else { pieces.baked.clone() }, live)?;
+        let baked = (!pieces.baked.is_empty()).then(|| reader.content(pieces.baked.as_str()));
+        let what = baked.iter().flatten().fold(what, |key, content| key.part(&content.0));
+        let record_file = self.cache_file(&format!("{}.json", of_pieces(what, pieces).finish()));
         let recorded = || -> Option<(Record, StreamedMesh)> {
             let record: Record = serde_json::from_slice(&opened(shipped::read(&record_file).ok()?)?).ok()?;
             let mesh = self.cached_geometry(record.mesh)?;
@@ -484,14 +488,25 @@ impl Kitchen {
         if let Some((record, mesh)) = self.has(&record_file).then(recorded).flatten() {
             return Ok(self.serve_record(record, mesh, mender));
         }
-        let mesh = pieces::broken_up(&tree.mesh()?, cutting)?;
-        live.check()?;
+        let mesh = self.pieces_of(&tree.mesh()?, pieces, &reader, live, jobs)?;
         let (id, mesh) = self.geometry(mesh, "", options, &SeenThrough::default(), live, jobs)?;
         let materials = vec![None; mesh.slots().len()];
         let record = Record { files: vec![], mesh: id, materials, textures: vec![], warnings: vec![], rig: None, events: vec![], softened: SOFTENED };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
         Ok(self.serve_record(record, mesh, mender))
+    }
+
+    /// The mesh of all pieces of `mesh`, cut now or read from the file that somebody has baked.
+    fn pieces_of(&self, mesh: &TriMesh, pieces: &PiecesOf, reader: &Reader<'_>, live: &Live, jobs: &Lanes) -> Result<TriMesh, CookFailure> {
+        let done = if pieces.baked.is_empty() {
+            pieces::broken_up(mesh, &pieces.cutting, &|count, job| jobs.run(count, job))
+        } else {
+            bake::read_chunks(&pieces.baked, reader, &mesh.slots).and_then(|(pieces, scale)| pieces::laid_apart(pieces, scale))
+        };
+        // Somebody who has given up isn't told that the model can't be cut.
+        live.check()?;
+        done
     }
 
     fn block(
@@ -780,11 +795,11 @@ impl Kitchen {
         Ok((reader, name, bytes))
     }
 
-    /// A model, or with `cutting` the pieces that it breaks into.
+    /// A model, or with `cut` the pieces that it breaks into.
     fn model(
         self: &Arc<Self>,
         path: &AssetPath,
-        cutting: Option<&Cutting>,
+        cut: Option<&PiecesOf>,
         options: &CookOptions,
         live: &Arc<Live>,
         jobs: &Lanes,
@@ -805,7 +820,7 @@ impl Kitchen {
             let key = if list.is_some() { key.number(clips::CARRIED) } else { key };
             let key = if rig.is_some() { key.part(b"rig").number(rig3d::RIGGED) } else { key };
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes()));
-            let key = cutting.into_iter().fold(key, of_cutting).finish();
+            let key = cut.into_iter().fold(key, of_pieces).finish();
             self.cache_file(&format!("{key}.json"))
         };
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
@@ -814,25 +829,28 @@ impl Kitchen {
             [&list, &rig].into_iter().flatten().all(|wanted| record.files.iter().any(|(file, _)| file == wanted))
         });
         // Only what has bones is made anew for soft parts.
-        let recorded = recorded.filter(|(record, mesh)| record.softened == SOFTENED || cutting.is_some() || mesh.rig().is_none());
+        let recorded = recorded.filter(|(record, mesh)| record.softened == SOFTENED || cut.is_some() || mesh.rig().is_none());
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh, mender));
         }
         live.check()?;
         let read = self.read_model(path, &name, [&list, &rig], live, jobs)?;
-        let ReadModel { content, files, mesh, mut materials, textures, mut warnings, rig_file, events } = read;
+        let ReadModel { content, mut files, mesh, mut materials, textures, mut warnings, rig_file, events } = read;
         // The file may be another one by now.
         let record_file = record_file_of(content);
-        let mut mesh = match cutting {
+        let mut mesh = match cut {
             None => {
                 let mut mesh = mesh;
                 soften(&mut mesh, &rig_file);
                 mesh
             }
-            Some(cutting) => {
-                let pieces = pieces::broken_up(&mesh, cutting)?;
-                live.check()?;
+            Some(cut) => {
+                let pieces = self.pieces_of(&mesh, cut, &reader, live, jobs)?;
+                if !cut.baked.is_empty() {
+                    let baked = cut.baked.as_str();
+                    files.push((baked.into(), reader.content(baked)));
+                }
                 // Slots that were equal are one now, and that of the cracks has no material of its own.
                 let of = |slot| materials.get(mesh.slots.iter().position(|old| old == slot)?)?.clone();
                 materials = pieces.slots.iter().map(of).collect();
@@ -1526,8 +1544,9 @@ impl SeenThrough {
     }
 }
 
-fn of_cutting(key: Key, cutting: &Cutting) -> Key {
-    key.number(PIECES_VERSION).part(format!("{cutting:?}").as_bytes())
+fn of_pieces(key: Key, pieces: &PiecesOf) -> Key {
+    let key = key.number(PIECES_VERSION).part(format!("{:?}", pieces.cutting).as_bytes());
+    if pieces.baked.is_empty() { key } else { key.part(pieces.baked.as_str().as_bytes()) }
 }
 
 /// Whether bricks stand for the mesh from far away. Triangles can't be made fewer where every leaf is one of its own.
@@ -1587,7 +1606,7 @@ fn maps(material: &mut ImportedMaterial) -> [(&mut Option<usize>, TextureKind); 
     ]
 }
 
-fn is_cooked(path: &str) -> bool {
+pub(super) fn is_cooked(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("hmesh"))
 }
 
