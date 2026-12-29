@@ -515,7 +515,7 @@ impl TerrainHeights3D {
         let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
         for tile in tiles {
             if physics.shapes().get(tile.shape).is_none() {
-                physics.shapes_mut().insert(tile.shape, ShapeData::Heights(tile.part.clone()));
+                physics.shapes_mut().insert(tile.shape, tile.collider());
             }
             keys.insert((tile.key.x, tile.key.z), tile.shape);
         }

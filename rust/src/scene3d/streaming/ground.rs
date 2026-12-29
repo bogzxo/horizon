@@ -1,11 +1,14 @@
 //! Seeded relief and vegetation in world coordinates. Changing the extent only adds cells.
 mod active;
+mod cliffs;
 mod cover;
 mod mesh;
 #[cfg(test)]
 mod tests;
 mod tile;
 pub use active::ActiveGround;
+pub(super) use cliffs::CLIFF_REACH;
+pub use cliffs::Cliff;
 pub use cover::Cover;
 pub use tile::Tile;
 

@@ -18,7 +18,8 @@ pub struct Tile {
     pub part: Part,
     pub grass: Option<GrassField>,
     pub shape: ShapeKey,
-    paint: Vec<[u8; 4]>,
+    pub(super) faces: Option<Box<super::cliffs::Faces>>,
+    pub(super) paint: Vec<[u8; 4]>,
     habitat: Vec<Vec2>,
     normals: Vec<Vec3>,
     bank_height: Vec<f32>,
@@ -30,6 +31,7 @@ impl PartialEq for Tile {
             && self.template == other.template
             && self.detail == other.detail
             && self.part == other.part
+            && self.shape == other.shape
             && self.paint == other.paint
             && self.habitat == other.habitat
             && self.normals == other.normals
@@ -262,7 +264,7 @@ impl Tile {
             field.samples = samples.into();
             field.under = paint.iter().map(dominant).collect();
         }
-        Self { template, detail, key, part, grass, shape, paint, habitat, normals, bank_height }
+        Self { template, detail, key, part, grass, shape, faces: None, paint, habitat, normals, bank_height }
     }
 
     pub(super) fn near_water(&self) -> bool {

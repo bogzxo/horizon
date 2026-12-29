@@ -18,6 +18,8 @@ pub struct Cover {
     pub litter: Option<usize>,
     pub deadwood: Option<usize>,
     pub rocks: Vec<usize>,
+    /// Optional rock faces, with collision triangles in the same frame as the template.
+    pub cliffs: Vec<super::Cliff>,
     pub gravel: Option<usize>,
     pub reeds: Option<usize>,
     pub cattail: Option<usize>,
@@ -49,6 +51,7 @@ impl Cover {
             .chain([self.grass, self.fern, self.small_fern, self.scrub, self.sapling, self.roots].into_iter().flatten())
             .chain([self.deadwood, self.litter, self.gravel, self.reeds, self.sedge, self.cattail].into_iter().flatten())
             .all(|i| i < templates)
+            && self.cliffs.iter().all(|scan| scan.valid(templates))
     }
 }
 
