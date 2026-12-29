@@ -11,6 +11,7 @@ use crate::raster::merge::Merge;
 use crate::resources::{ViewResources, storage_buffer};
 use crate::{Camera, Caps3D, HardwareRaster, Projection3D, RenderWorld3D, View3D};
 
+mod splats;
 mod timing;
 
 #[test]
@@ -339,6 +340,7 @@ struct Bench {
     generations: u64,
     /// The moment of the wind that the ground sways in.
     wind: Option<f64>,
+    compact: Option<crate::cull::Cull>,
 }
 
 /// Lists in GPU memory.
@@ -400,7 +402,7 @@ impl Bench {
 
     fn new(rig: Rig) -> Self {
         let (software, merge) = (Software::new(&rig.gpu), Merge::new(&rig.gpu));
-        Self { rig, software, merge, targets: vec![], generations: 0, wind: None }
+        Self { rig, software, merge, targets: vec![], generations: 0, wind: None, compact: None }
     }
 
     fn tiers(&self) -> Vec<SoftwareRaster> {
@@ -414,9 +416,14 @@ impl Bench {
     }
 
     fn load(&mut self, lists: &Lists, hardware: HardwareRaster) -> Loaded {
-        let resources = self.rig.load(&lists.scene).resources;
+        let mut resources = self.rig.load(&lists.scene).resources;
         let gpu = &self.rig.gpu;
         let write = |buffer: &wgpu::Buffer, at: u64, bytes: &[u8]| gpu.queue.write_buffer(buffer, at, bytes);
+        if self.compact.is_some() {
+            let words = BRICK_RECORDS + 17 * VISIBLE_CAP + 4;
+            resources.raster_list = storage_buffer(gpu, "compact test list", u64::from(words) * 4);
+            resources.changed();
+        }
         let place = u64::from(BIN_SOFTWARE * VISIBLE_CAP) * 4;
         write(&resources.raster_list, place, bytemuck::cast_slice(&lists.software));
         write(&resources.counters, 0, bytemuck::cast_slice(&lists.counters()));
@@ -458,6 +465,9 @@ impl Bench {
         for (view_index, view) in views.iter().enumerate() {
             let targets = &mut self.targets[view_index];
             let mut uniform = uniform_of(view);
+            if self.compact.is_some() {
+                uniform.flags |= VIEW_BRICK_PACK | VIEW_BRICK_RETRY;
+            }
             // As in a view that has a compute rasteriser.
             uniform.detail[1] = 1.0 + crate::trial::FADE.get();
             if let Some(time) = self.wind {
@@ -486,6 +496,9 @@ impl Bench {
                 self.software.record(&mut ctx, pass);
                 around(&mut ctx.encoder);
                 self.merge.record(&mut ctx, pass, &self.software);
+                if pass == Occlusion::First && let Some(cull) = &mut self.compact {
+                    cull.hzb(&mut ctx, pass);
+                }
                 around(&mut ctx.encoder);
             }
         }

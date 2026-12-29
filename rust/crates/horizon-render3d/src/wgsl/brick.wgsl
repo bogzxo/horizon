@@ -45,6 +45,21 @@ fn crown_offset(place: u32, cell: u32) -> vec3<f32> {
 var<private> cell_id: u32;
 var<private> tested_pixels: u32;
 
+// Use the identical clipping, leaf disc, timber and fade tests in both paths.
+fn splat_pixel(pixel: vec2<i32>, at: vec2<f32>, reach: vec2<f32>, timber: bool, partial: bool,
+               all_pixels: bool, own: vec2<f32>, depth: u32, payload: u32) {
+    if COUNT_BRICK_TESTS { tested_pixels++; }
+    if timber && reach.x > 1.0 {
+        let d = (vec2<f32>(pixel) + 0.5 - at) / reach;
+        if dot(d, d) > 1.24 { return; }
+    }
+    if partial && reach.x > 0.75 {
+        let delta = vec2<f32>(pixel) + 0.5 - at;
+        if dot(delta, delta) > reach.x * reach.x { return; }
+    }
+    if all_pixels || takes(own, pixel) { plot(vec2<u32>(pixel), depth, payload); }
+}
+
 /// 8 invocations a brick, each with 8 of its cells.
 fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let brick = local >> 3u;
@@ -163,18 +178,21 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let lo = max(vec2<i32>(ceil(at - reach - 0.5)), vec2<i32>(0));
         let hi = min(vec2<i32>(ceil(at + reach - 0.5)) - 1, last);
         let depth = bitcast<u32>(clip.z / clip.w);
+        // Classify the actual clipped integer rectangle. A radius test
+        // alone could lose a border pixel when a centre falls on a tie.
+        if TRIAL_SPLAT_DRAW != 0u && TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u && all(hi - lo <= vec2<i32>(1)) {
+            if any(hi < lo) { continue; }
+            splat_pixel(lo, at, reach, timber, partial, all_pixels, own, depth, payload);
+            if hi.x != lo.x { splat_pixel(vec2<i32>(hi.x, lo.y), at, reach, timber, partial, all_pixels, own, depth, payload); }
+            if hi.y != lo.y {
+                splat_pixel(vec2<i32>(lo.x, hi.y), at, reach, timber, partial, all_pixels, own, depth, payload);
+                if hi.x != lo.x { splat_pixel(hi, at, reach, timber, partial, all_pixels, own, depth, payload); }
+            }
+            continue;
+        }
         for (var y = lo.y; y <= hi.y; y++) {
             for (var x = lo.x; x <= hi.x; x++) {
-                if COUNT_BRICK_TESTS { tested_pixels++; }
-                if timber && reach.x > 1.0 {
-                    let d = (vec2<f32>(vec2<i32>(x, y)) + 0.5 - at) / reach;
-                    if dot(d, d) > 1.24 { continue; }
-                }
-                if partial && reach.x > 0.75 {
-                    let delta = vec2<f32>(vec2<i32>(x, y)) + 0.5 - at;
-                    if dot(delta, delta) > reach.x * reach.x { continue; }
-                }
-                if all_pixels || takes(own, vec2<i32>(x, y)) { plot(vec2<u32>(vec2<i32>(x, y)), depth, payload); }
+                splat_pixel(vec2<i32>(x, y), at, reach, timber, partial, all_pixels, own, depth, payload);
             }
         }
     }

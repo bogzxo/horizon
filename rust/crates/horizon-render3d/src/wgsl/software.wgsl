@@ -119,6 +119,23 @@ fn snap(clip: vec4<f32>) -> vec3<f32> {
     return vec3<f32>(snapped, other.x + other.y * 4.0);
 }
 
+fn compact_brick(index: u32, local: u32) {
+    let head = packed_start();
+    if index >= listed_cluster(head + 1u) { return; }
+    let code = listed_cluster(head - 16u * VISIBLE_CAP + index);
+    if (code & (1u << ((local >> 2u) & 1u))) == 0u { return; }
+    let at = code >> 6u;
+    let lane = (((code >> 2u) & 15u) << 3u) | (local & 7u);
+    draw_bricks(at, visible_clusters[at], lane);
+}
+
+// The compact list has no triangles. This entry needs neither shared
+// triangle storage nor an offset past a variable number of groups.
+@compute @workgroup_size(128)
+fn cs_splats(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    compact_brick((group.y * 128u + group.x) * 16u + (local >> 3u), local);
+}
+
 @compute @workgroup_size(128)
 fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     // Rows of 128 groups, and the last row is seldom full.
@@ -130,13 +147,9 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
         let head = packed_start();
         let triangles = listed_cluster(head);
         if offset >= triangles {
-            let index = (offset - triangles) * 16u + (local >> 3u);
-            if index >= listed_cluster(head + 1u) { return; }
-            let code = listed_cluster(head - 16u * VISIBLE_CAP + index);
-            if (code & (1u << ((local >> 2u) & 1u))) == 0u { return; }
-            let at = code >> 6u;
-            let lane = (((code >> 2u) & 15u) << 3u) | (local & 7u);
-            draw_bricks(at, visible_clusters[at], lane);
+            if TRIAL_SPLAT_DRAW == 0u {
+                compact_brick((offset - triangles) * 16u + (local >> 3u), local);
+            }
             return;
         }
         visible = listed_cluster(head + 4u + offset);

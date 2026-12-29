@@ -1,4 +1,6 @@
 // brick_shape.wgsl: shared by the depth test and the cell rasterizer.
+const TRIAL_SPLAT_DRAW = 0u;
+const TRIAL_BRICK_MIP = 0u;
 const BRICK_TRIANGLES = 6u;                       // X, Y and Z, each facing up its axis and then down
 const CELL_GROWTH = 1.15;
 @group(0) @binding(3) var brick_hzb: texture_2d<f32>;
@@ -11,6 +13,22 @@ fn behind_leaves(lo: vec2<u32>, hi: vec2<u32>, depth: f32) -> bool {
     let first = lo >> vec2<u32>(1u);
     let last = hi >> vec2<u32>(1u);
     if any(last - first >= vec2<u32>(8u)) { return false; }
+    // Choose the smallest mip covering the rectangle in at most 2x2
+    // texels. A hole outside the rectangle can only send us to the
+    // exact test. Preserve strict depth comparison, including ties.
+    if TRIAL_BRICK_MIP != 0u {
+        let span = max(hi.x - lo.x, hi.y - lo.y);
+        let level = firstLeadingBit(max(span, 1u));
+        if level > 0u && level < view.hzb_mips {
+            let a = first >> vec2<u32>(level);
+            let b = last >> vec2<u32>(level);
+            let mip = i32(level);
+            let far = min(
+                min(textureLoad(brick_hzb, a, mip).x, textureLoad(brick_hzb, vec2<u32>(b.x, a.y), mip).x),
+                min(textureLoad(brick_hzb, vec2<u32>(a.x, b.y), mip).x, textureLoad(brick_hzb, b, mip).x));
+            if depth < far { return true; }
+        }
+    }
     for (var i = 0u; i < 8u; i++) {
         let y = first.y + i;
         if y > last.y { break; }

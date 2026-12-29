@@ -5,7 +5,7 @@ struct MaskParams { bin: u32, second_pass: u32, phase: u32, epoch: u32 }
 @group(0) @binding(1) var<uniform> raster: MaskParams;
 @group(1) @binding(5) var<storage, read_write> raster_list: array<u32>;
 @group(1) @binding(6) var<storage, read> counters: array<u32, 64>;
-@group(2) @binding(0) var<storage, read_write> dispatch: array<atomic<u32>, 5>;
+@group(2) @binding(0) var<storage, read_write> dispatch: array<atomic<u32>, 8>;
 
 const TRIAL_GROVE_COMPACT = 0u;
 var<workgroup> half_mask: atomic<u32>;
@@ -13,15 +13,16 @@ var<workgroup> half_mask: atomic<u32>;
 var<workgroup> first_brick: u32;
 
 // Reserve one row for each 128 triangle clusters and 2048 bricks.
-// The draw consumes triangle groups first and then 16 bricks per group.
-// Rounding the two counts separately wastes at most one extra row.
+// Words 3 and 4 remain the two counts copied to the list header.
+// The separate brick draw uses its own indirect grid at words 5..7.
 fn rows_for(first: u32, count: u32, row: u32) {
+    let grid = select(0u, 5u, TRIAL_SPLAT_DRAW != 0u && row == 2048u);
     if first == 0u {
-        atomicStore(&dispatch[0], 128u);
-        atomicStore(&dispatch[2], 1u);
+        atomicStore(&dispatch[grid], 128u);
+        atomicStore(&dispatch[grid + 2u], 1u);
     }
     if (first + row - 1u) / row < (first + count + row - 1u) / row {
-        atomicAdd(&dispatch[1], 1u);
+        atomicAdd(&dispatch[grid + 1u], 1u);
     }
 }
 

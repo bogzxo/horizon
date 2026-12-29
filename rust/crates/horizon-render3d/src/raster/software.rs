@@ -51,12 +51,12 @@ const fn variant(
 /// S64, S64T and S32, in this order.
 pub const PASSES: &[PassDesc] = &[
     variant(
-        &[],
+        &["cs_splats"],
         &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, SHAPE, BRICK, SOFTWARE64],
         &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)], MAPS],
     ),
     variant(
-        &["cs_forget"],
+        &["cs_forget", "cs_splats"],
         &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, SHAPE, BRICK, SOFTWARE64_TEXTURE],
         &[
             VIEW,
@@ -66,7 +66,7 @@ pub const PASSES: &[PassDesc] = &[
         ],
     ),
     variant(
-        &[],
+        &["cs_splats"],
         &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, SHAPE, BRICK, SOFTWARE32],
         &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)], MAPS],
     ),
@@ -236,6 +236,7 @@ struct Variant {
     pipeline: wgpu::ComputePipeline,
     /// cs_forget on S64T, cs_grove_difference on the diagnostic variant.
     secondary: Option<wgpu::ComputePipeline>,
+    splats: Option<wgpu::ComputePipeline>,
     mask: Option<mask::Mask>,
     /// Each with the generation it was made for.
     geometry: Option<(u64, wgpu::BindGroup, Option<wgpu::BindGroup>)>,
@@ -276,14 +277,17 @@ impl Variant {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
+        let splats = (desc.also.contains(&"cs_splats") && crate::trial::SPLAT_DRAW.on()).then(|| pipeline("cs_splats"));
+        let auxiliary = desc.also.iter().copied().find(|name| *name != "cs_splats");
         let (pipeline, (mask, secondary)) = join(
             || pipeline(desc.entry),
-            || ((desc.entry == "cs_software").then(|| mask::Mask::new(gpu)), desc.also.first().map(|entry| pipeline(entry))),
+            || ((desc.entry == "cs_software").then(|| mask::Mask::new(gpu)), auxiliary.map(&pipeline)),
         );
         Self {
             pipeline,
             mask,
             secondary,
+            splats,
             layouts,
             geometry: None,
             maps: None,
@@ -470,10 +474,16 @@ impl Software {
         compute.set_bind_group(1, geometry, &[]);
         compute.set_bind_group(2, &*group, &[]);
         compute.set_bind_group(3, maps, &[]);
-        compute.set_pipeline(&variant.pipeline);
+        // On S32 all depth writes, including bricks, must finish before
+        // either kind of geometry resolves IDs in the second phase.
         for phase in 0..if two_phases { 2 } else { 1 } {
             compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, phase)]);
+            compute.set_pipeline(&variant.pipeline);
             compute.dispatch_workgroups_indirect(&ctx.scene.frame_args, offset_of!(GpuFrameArgs, software) as u64);
+            if compact && pack && let Some(splats) = &variant.splats {
+                compute.set_pipeline(splats);
+                compute.dispatch_workgroups_indirect(&variant.mask.as_ref().unwrap().counters, 20);
+            }
         }
         if depth || pack { ctx.part(if depth { "software 2: draw" } else { "software 1: draw" }); }
     }

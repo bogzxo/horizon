@@ -182,6 +182,14 @@ pub static GROVE_FIRST: Switch = Switch::new(
     "grove_first", "Draw winning grove clusters first and retest the rest against the current canopy.",
     [0.0, 1.0, 1.0], 1.0, "",
 );
+pub static SPLAT_DRAW: Switch = Switch::new(
+    "splat_draw", "Dispatch compact bricks separately and unroll footprints up to two pixels per side.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_SPLAT_DRAW",
+);
+pub static BRICK_MIP: Switch = Switch::new(
+    "brick_mip", "Reject covered bricks with one conservative pyramid level before the exact pixel test.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_MIP",
+);
 pub static BRICK_PACK: Switch = Switch::new(
     "brick_pack", "Compact the second software dispatch to clusters with surviving cells and triangles.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -1498,10 +1506,10 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 222] = [
+pub static ALL: [&Switch; 224] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
@@ -1897,6 +1905,23 @@ mod tests {
                     values[i] = 0.0;
                 }
                 assert_eq!(values, usual);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_draw_and_depth_trials_are_independent() {
+        for streaming in [false, true] {
+            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            for (trial, draw, mip) in [("splat_draw=1", 1.0, 0.0), ("brick_mip=1", 0.0, 1.0),
+                                        ("splat_draw=1,brick_mip=1", 1.0, 1.0)] {
+                let mut actual = with_defaults(trial, false, streaming, streaming).unwrap();
+                for (switch, expected) in [(&SPLAT_DRAW, draw), (&BRICK_MIP, mip)] {
+                    let i = ALL.iter().position(|s| s.name == switch.name).unwrap();
+                    assert_eq!(actual[i], expected);
+                    actual[i] = 0.0;
+                }
+                assert_eq!(actual, usual);
             }
         }
     }
