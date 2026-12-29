@@ -67,6 +67,7 @@ mod tab_tear_reference;
 mod table_cells;
 mod table_form_contracts;
 mod table_hit_mapping;
+mod table_pages;
 mod terminal_features;
 mod terminal_fold_geometry;
 mod terminal_panes;

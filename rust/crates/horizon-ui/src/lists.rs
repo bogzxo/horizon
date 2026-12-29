@@ -18,6 +18,7 @@ use std::rc::Rc;
 mod cards;
 mod cells;
 mod lines;
+mod pages;
 pub use cards::{Card, CardBadge, CardFace, CardGrid, CardLayout, CardSign, CardSource, Poster, cover, paint_cover};
 pub use cells::CellEdit;
 use cells::Cells;
@@ -419,6 +420,8 @@ pub struct TableView {
     cells: Option<Cells>,
     has_numbers: bool,
     is_page: bool,
+    /// Whether there are more rows than the ones here, for a table that gets them in pages.
+    pages: Option<bool>,
     menu: Vec<ContextMenuEntry>,
 }
 
@@ -436,6 +439,7 @@ impl TableView {
             cells: None,
             has_numbers: false,
             is_page: false,
+            pages: None,
             menu: Vec::new(),
         }
     }
@@ -607,6 +611,10 @@ impl TableView {
             .column(column)
             .map(|c| c.sort_kind)
             .unwrap_or_default();
+        if self.pages.is_some() {
+            // The other rows aren't here, so it only says which order is wanted.
+            return self.table.sort_by(column, direction, |_, _| std::cmp::Ordering::Equal);
+        }
         self.table.sort_by(column, direction, |a, b| {
             let left = a.get(column).map(String::as_str).unwrap_or("");
             let right = b.get(column).map(String::as_str).unwrap_or("");
