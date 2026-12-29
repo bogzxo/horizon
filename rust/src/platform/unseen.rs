@@ -30,6 +30,8 @@ pub struct UnseenFrame {
     pub look: Option<crate::render3d::Camera>,
     #[cfg(feature = "nanite")]
     pub view: Option<crate::render3d::DebugView>,
+    /// It doesn't wait for the bounced light, which takes the longest, and says how much of it is there.
+    pub quick: bool,
     /// It follows the last frame after so little time that the two belong together, as in a film. Otherwise it is drawn as if the
     /// camera had cut there, and nothing of the last frame is in it.
     pub follows: bool,
@@ -70,13 +72,13 @@ pub struct Unseen {
 }
 
 enum Wanted {
-    Frame(UnseenFrame, Box<dyn FnOnce(Result<(), String>)>),
+    Frame(UnseenFrame, Box<dyn FnOnce(Result<Option<String>, String>)>),
     Trial(UnseenTrial, Box<dyn FnOnce(Result<UnseenTimes, String>)>),
 }
 
 impl Unseen {
-    /// Draws the game as it is after this tick and says when the file is there.
-    pub fn draw(&mut self, frame: UnseenFrame, done: impl FnOnce(Result<(), String>) + 'static) {
+    /// Draws the game as it is after this tick and says when the file is there, and what is missing in the frame, if anything.
+    pub fn draw(&mut self, frame: UnseenFrame, done: impl FnOnce(Result<Option<String>, String>) + 'static) {
         self.wanted.push_back(Wanted::Frame(frame, Box::new(done)));
     }
 
@@ -88,6 +90,9 @@ impl Unseen {
 
 /// So long nobody asks anything before the game looks by itself, as for a model that has been loaded.
 const NAP: Duration = Duration::from_millis(50);
+/// How long a frame waits for files that were changed. A large model is cooked for minutes, and the one before is shown until then.
+#[cfg(feature = "nanite")]
+const FOR_NEW_FILES: Duration = Duration::from_secs(120);
 
 impl GameEngine {
     /// Runs a game without a window until it ends or whoever plays it leaves. It is paused from the start, and
@@ -179,8 +184,8 @@ impl GameEngine {
             Wanted::Frame(frame, done) => {
                 let drawn = self.draw_unseen_frame(presenter, &frame);
                 let lost = matches!(&drawn, Err(RunError::DeviceLost(_)));
-                done(drawn.as_ref().map(drop).map_err(ToString::to_string));
-                if lost { drawn } else { Ok(()) }
+                done(drawn.as_ref().map(Clone::clone).map_err(ToString::to_string));
+                if lost { drawn.map(drop) } else { Ok(()) }
             }
             Wanted::Trial(trial, done) => {
                 let times = self.measure_unseen(presenter, &trial);
@@ -207,7 +212,21 @@ impl GameEngine {
         act(self)
     }
 
-    fn draw_unseen_frame(&mut self, presenter: &mut Presenter, frame: &UnseenFrame) -> Result<(), RunError> {
+    /// Says what is missing in it, if anything.
+    fn draw_unseen_frame(&mut self, presenter: &mut Presenter, frame: &UnseenFrame) -> Result<Option<String>, RunError> {
+        #[cfg_attr(not(feature = "nanite"), expect(unused_mut))]
+        let mut late = None;
+        #[cfg(feature = "nanite")]
+        {
+            let began = Instant::now();
+            while self.takes_new_files() {
+                if began.elapsed() > FOR_NEW_FILES {
+                    late = Some("the new content of a changed file".to_owned());
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let (tell, told) = std::sync::mpsc::channel::<Result<Capture, CaptureError>>();
         let mut file = vec![Sink::Pixels(Box::new(move |capture| _ = tell.send(capture)))];
         #[cfg(feature = "nanite")]
@@ -222,24 +241,26 @@ impl GameEngine {
         let drawn = self.from_outside(
             #[cfg(feature = "nanite")]
             frame.look,
-            |engine| {
+            |engine| -> Result<_, RunError> {
                 #[cfg(feature = "nanite")]
                 let is_first = engine.awaits_first_3d();
                 #[cfg(not(feature = "nanite"))]
                 let is_first = false;
-                let mut film = Film { engine, presenter, step: 0.0, hurries: false };
+                let mut film = Film { engine, presenter, step: 0.0, hurries: false, is_alone: true, is_quick: frame.quick, missing: None };
                 if frame.follows && !is_first {
                     film.engine.tick_still();
                     if !film.is_new() {
                         film.present(&mut file)?;
-                        return film.settle(Until::Sharp);
+                        film.settle(Until::Sharp)?;
+                        return Ok(film.missing);
                     }
                 }
                 #[cfg(feature = "nanite")]
                 film.engine.scenes.commands.cut_3d();
                 film.engine.tick_still();
                 film.settle(Until::Whole)?;
-                film.smooth(&mut file)
+                film.smooth(&mut file)?;
+                Ok(film.missing)
             },
         );
         #[cfg(feature = "nanite")]
@@ -256,10 +277,11 @@ impl GameEngine {
             }
         }
         presenter.finish_captures();
-        drawn?;
+        let missing = drawn?;
         let capture = told.recv_timeout(Duration::from_secs(10)).map_err(|_| RunError::Render("the graphics device didn't return the frame".into()))?;
         let saved = capture.and_then(|capture| capture.save_png(&frame.file));
-        saved.map_err(|why| RunError::Render(why.to_string()))
+        saved.map_err(|why| RunError::Render(why.to_string()))?;
+        Ok(missing.map(|lack| lack.says()).or(late))
     }
 
     /// Draws the same moment many times, as a camera would that stands still, and leaves out the frames in which it still gets
@@ -276,7 +298,7 @@ impl GameEngine {
             |engine| {
                 #[cfg(feature = "nanite")]
                 engine.awaits_first_3d();
-                let mut film = Film { engine, presenter, step: 0.0, hurries: false };
+                let mut film = Film { engine, presenter, step: 0.0, hurries: false, is_alone: true, is_quick: false, missing: None };
                 film.engine.tick_still();
                 film.settle(Until::Whole)?;
                 film.smooth(&mut vec![])?;

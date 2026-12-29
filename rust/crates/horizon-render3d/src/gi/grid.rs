@@ -155,11 +155,16 @@ pub struct Grid {
     pub share: f32,
 }
 
+/// How many light probes a box of this size has along each axis.
+pub fn probe_counts(size: Vec3, spacing: f32) -> [u32; 3] {
+    let spacing = if spacing.is_finite() { spacing.max(0.1) } else { 1.0 };
+    (size.max(Vec3::splat(0.01)) / spacing).to_array().map(|cells| (cells.round() as u32).clamp(1, MOST_PROBES) + 1)
+}
+
 impl Grid {
     pub fn new(volume: LightProbeVolume, first: u32) -> Self {
         let size = (volume.half_extent * 2.0).max(Vec3::splat(0.01));
-        let spacing = if volume.spacing.is_finite() { volume.spacing.max(0.1) } else { 1.0 };
-        let counts = (size / spacing).to_array().map(|cells| (cells.round() as u32).clamp(1, MOST_PROBES) + 1);
+        let counts = probe_counts(size, volume.spacing);
         let step = size / Vec3::from(counts.map(|count| (count - 1) as f32));
         Self { volume, counts, step, first, share: 0.0 }
     }

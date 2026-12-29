@@ -87,6 +87,8 @@ pub use horizon_tooling as tooling;
 #[cfg(feature = "effects")]
 pub use horizon_tween as tween;
 pub use horizon_ui as ui;
+#[cfg(feature = "nanite")]
+pub use horizon_walk as walk;
 
 #[cfg(feature = "assets")]
 pub mod assets2d;
