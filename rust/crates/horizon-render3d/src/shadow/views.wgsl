@@ -78,6 +78,21 @@ const FLAG_LEAVES_HIDDEN = 64u;
 /// of theirs at once.
 const SWAY_REACH = 1.25;
 fn sway_room_of(layout_bits: u32) -> f32 { return exp2(f32((layout_bits >> ROOM_SHIFT) & 31u) - 16.0) * SWAY_REACH; }
+
+// Sun pages hold upright geometry. Only their displacement field reaches
+// beyond that box. It uses the two weights in sways.wgsl, never leaf flutter.
+// Bound every gust for the lifetime of the page, including a turn of the wind.
+const TRIAL_SUN_SWAY_BOUNDS = 0u;
+fn field_reach(bits: u32, weights: u32, code: u32) -> f32 {
+    let full = sway_room_of(bits);
+    if code == 0u { return full; }
+    let stem = f32((weights >> 7u) & 127u);
+    let branch = f32((weights >> 14u) & 127u);
+    // Each transverse component is at most half the branch swing.
+    // sqrt(1 + 0.5² + 0.5²) < 1.225. The grid code rounds upwards.
+    let weight = (stem + 1.225 * branch) / 127.0;
+    return min(full, full * f32(code) * weight / (128.0 * SWAY_REACH));
+}
 /// From this bit of `flags` on: for how many frames a page keeps its place after a pixel wanted it.
 const HOLD_SHIFT = 8u;
 const PAGE = 128u;

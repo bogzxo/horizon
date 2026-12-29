@@ -923,5 +923,24 @@ fn exchange(gpu: &Gpu, buffer: &mut wgpu::Buffer, larger: wgpu::Buffer, bytes: u
     *buffer = larger;
 }
 
+/// Feed the shadow fixture the same packed weights and reverse hierarchy
+/// as a fully resident plant. Leave other fixtures on the unpacked path.
+#[cfg(test)]
+pub(crate) fn plant_bounds(mesh: &horizon_nanite::NaniteMesh, headers: &mut [GpuClusterHeader], nodes: &mut Vec<GpuBvhNode>) {
+    let mut parents = parents::Parents::new(headers, NONE, mesh.pages.len(), mesh.bvh.len());
+    for (n, page) in mesh.pages.iter().enumerate() {
+        let first = page.first_cluster as usize;
+        let part = &mut headers[first..first + page.cluster_count as usize];
+        for c in &mut *part {
+            motion::pack(c, &mesh.page_data[n * PAGE_WORDS as usize..]);
+        }
+        parents.add(n, first, part);
+    }
+    parents.build(&mesh.bvh, headers);
+    for i in (0..=mesh.bvh.len()).rev() {
+        nodes.push(GpuBvhNode { children: std::array::from_fn(|k| parents.at(i, k)) });
+    }
+}
+
 #[cfg(test)]
 mod tests;

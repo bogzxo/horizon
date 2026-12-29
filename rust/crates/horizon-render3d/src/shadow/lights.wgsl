@@ -6,12 +6,29 @@
 // the second occlusion pass, whose answers are final, and what hides a thing is that it touches no page.
 var<private> view: GpuView;
 var<private> looking_through: u32;
-// Cached caster lists outlive this gust and have to cover later gusts.
-// Shadow pages can outlive the current wind.
+// The instance pass has no hierarchy binding. It keeps the mesh bound.
+fn instance_room(instance: u32, mesh: GpuMesh, before: bool) -> Room {
+    return room_of(instance, mesh.bounds_center, mesh.half_extent, mesh.flags);
+}
+fn use_field(instance: u32, bits: u32) -> bool {
+    return TRIAL_SUN_SWAY_BOUNDS != 0u && looking_through < SUN_VIEWS &&
+        (instances[instance].flags & INSTANCE_SWAYS) != 0u && (bits & CLUSTER_SWAYS) != 0u &&
+        instances[instance].pose == 0u && (instances[instance].user & 0x7000u) != 0x7000u;
+}
 fn parent_room(instance: u32, mesh: GpuMesh, index: u32, number: u32, center: vec3<f32>, extent: vec3<f32>, before: bool) -> Room {
+    if (mesh.flags & 32768u) != 0u && use_field(instance, mesh.flags) {
+        // As in cull/camera.wgsl, the bounds precede the regular nodes.
+        let span = bvh_nodes[mesh.bvh_base - 1u - index].children[number];
+        let reach = field_reach(mesh.flags, span.child, u32(span.max_parent_error));
+        return Room(span.center, span.half_extent + select(0.0, reach, wind_in_page(looking_through)));
+    }
     return room_of(instance, center, extent, mesh.flags);
 }
 fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
+    if use_field(instance, c.layout_bits) {
+        let reach = field_reach(c.layout_bits, c.group, c.counts >> 24u);
+        return Room(c.cull_center, c.half_extent + select(0.0, reach, wind_in_page(looking_through)));
+    }
     return room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
 }
 /// MOVER when the thing is one. Then every page that is drawn wants it, and otherwise only those that want what is still.
