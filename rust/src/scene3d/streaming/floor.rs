@@ -44,7 +44,13 @@ impl Roots {
 }
 
 impl Terrain {
-    pub(super) fn woodland(&self, tile: &ground::Tile, fraction: f32, out: &mut Vec<Placement>) {
+    pub(super) fn woodland(
+        &self,
+        tile: &ground::Tile,
+        fraction: f32,
+        out: &mut Vec<Placement>,
+        colonies: &mut Vec<(std::ops::Range<usize>, PlantId)>,
+    ) {
         let biome = &self.biome;
         let cover = &biome.cover;
         if cover
@@ -65,7 +71,7 @@ impl Terrain {
             low - 23.0,
             high + 23.0,
             |_| true,
-            |p, stand, member| {
+            |p, stand, member, _| {
                 roots.insert(p, stand.scale * member.scale * member.crown.radius);
             },
         );
@@ -188,6 +194,8 @@ impl Terrain {
                 let minimum = if shade > 0.75 && fern_first != 0 { 5 } else { 3 };
                 if out.len() - first < minimum {
                     out.truncate(first);
+                } else {
+                    colonies.push((first..out.len(), PlantId::generated(tile.key, Layer::Floor, (z * STEPS + x) as u64, 0)));
                 }
             }
         }

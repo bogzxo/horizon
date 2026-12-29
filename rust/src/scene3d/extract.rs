@@ -708,6 +708,14 @@ impl Extractor3D {
         self.listener = None;
         {
             let _slow = SlowRender::scope("3D scene", "take in meshes");
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.covered && crate::render3d::trial::CELL_BUDGET.on()
+                && world.resources.contains::<crate::scene3d::streaming::authored::Runtime>() {
+                self.meshes.update_cells(self.ring.epoch() + 1);
+            } else {
+                self.meshes.update(self.ring.epoch() + 1, self.covered);
+            }
+            #[cfg(target_arch = "wasm32")]
             self.meshes.update(self.ring.epoch() + 1, self.covered);
         }
         let slow = SlowRender::scope("3D scene", "take in textures");

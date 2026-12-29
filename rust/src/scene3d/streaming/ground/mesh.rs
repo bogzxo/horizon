@@ -52,7 +52,22 @@ fn canopy_step(key: Node, shore: bool, height: &impl Fn(Vec2) -> f32) -> f32 {
     width / 16.0
 }
 
-pub(super) fn streamed_grid(key: Node, detail: Detail, world: &World) -> (Part, Vec<(Site, Rock)>) {
+fn edited_vertex(p: Vec2, detail: Detail, height: &impl Fn(Vec2) -> f32, edits: &super::super::edits::Snapshot) -> f32 {
+    let coarse = vertex(p, detail, &|q| height(q) + edits.sample(q).height);
+    if detail == Detail::Trees && ((p.x % CELL == 0.0 && p.y % 8.0 != 0.0) || (p.y % CELL == 0.0 && p.x % 8.0 != 0.0)) {
+        // Here vertex() interpolated two anchors and did not sample p.
+        return coarse + edits.sample(p).height;
+    }
+    coarse
+}
+
+pub(super) fn streamed_grid(
+    key: Node,
+    detail: Detail,
+    world: &World,
+    edits: &super::super::edits::Snapshot,
+) -> (Part, Vec<(Site, Rock)>) {
+    let detail = if detail != Detail::Trees && edits.fine_edge(key) { Detail::Trees } else { detail };
     let cell = if detail == Detail::Canopy && key.level > 0 {
         canopy_step(key, world.network.mask(key) != 0, &|p| world.height(p))
     } else {
@@ -67,7 +82,7 @@ pub(super) fn streamed_grid(key: Node, detail: Detail, world: &World) -> (Part, 
     let mut sites = Vec::with_capacity(area.count());
     let part = Part::sample(area, cell, |p| {
         if p.cmplt(lo).any() || p.cmpgt(hi).any() {
-            return vertex(p, detail, &|q| world.height(q));
+            return edited_vertex(p, detail, &|q| world.height(q), edits);
         }
         let (mut site, mut rock) = world.sample_rock(p);
         if rock.strength > 0.0 && cell > 8.0 {
@@ -79,7 +94,7 @@ pub(super) fn streamed_grid(key: Node, detail: Detail, world: &World) -> (Part, 
             rock.talus *= keep;
         }
         sites.push((site, rock));
-        vertex(p, detail, &|q| if p == q { site.height } else { world.height(q) })
+        edited_vertex(p, detail, &|q| if p == q { site.height } else { world.height(q) }, edits)
     });
     (part, sites)
 }
@@ -93,6 +108,24 @@ pub(in crate::scene3d::streaming) fn grid(key: Node, detail: Detail, height: imp
 }
 
 impl Land {
+    pub(in crate::scene3d::streaming) fn edited_surface(
+        &self,
+        p: Vec2,
+        detail: Detail,
+        height: impl Fn(Vec2) -> f32,
+        edits: &super::super::edits::Snapshot,
+    ) -> (f32, Vec2) {
+        let key = (p / CELL).floor().as_ivec2();
+        let detail =
+            if detail != Detail::Trees && edits.fine_edge(Node { x: key.x, z: key.y, level: 0 }) { Detail::Trees } else { detail };
+        let step = step(detail);
+        let base = (p / step).floor() * step;
+        let corners =
+            [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE].map(|offset| edited_vertex(base + offset * step, detail, &height, edits));
+        let (y, slope) = on_cell(corners, (p - base) / step);
+        (y, slope / step)
+    }
+
     /// Height and gradient on the rendered triangle in a 128 m leaf cell.
     pub fn surface(&self, p: Vec2, detail: Detail, height: impl Fn(Vec2) -> f32) -> (f32, Vec2) {
         let step = step(detail);

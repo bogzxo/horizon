@@ -1,0 +1,177 @@
+use super::*;
+use crate::components3d::Terrain3D;
+use crate::physics3d::{CharacterBody3D, Filter, LandscapeRay, Physics3D, TerrainCollider3D};
+use edits::{Edits, Layer, Paint, Reason, Record, Stroke};
+use glam::Vec3Swizzles;
+
+const KEY: Node = Node { x: -1, z: 0, level: 0 };
+
+#[test]
+fn a_stationary_view_replaces_only_the_painted_tile_in_both_directions() {
+    struct Pair(Edits);
+    impl CellSource for Pair {
+        fn edits(&self) -> Option<&Edits> {
+            Some(&self.0)
+        }
+        fn roots(&self) -> Vec<Node> {
+            vec![KEY, Node { x: 0, ..KEY }]
+        }
+        fn count(&self) -> u64 {
+            0
+        }
+        fn load(&self, key: Node, _: Detail) -> Cell {
+            let value = self.0.paint([key.x * 64 + 32, 32]);
+            Cell { trees: u64::from(value.grass.unwrap_or(0)), ..Default::default() }
+        }
+    }
+    let edits = Edits::open(crate::content::ContentStore::global(), "").unwrap();
+    let loader = Loader::start(Arc::new(Pair(edits.clone())), |cell| cell.trees);
+    let view = View { eye: Vec2::ZERO, ahead: Vec2::ZERO, vegetation: Vegetation::for_foliage(1.) };
+    let receive = || loader.ready.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    loader.update(view);
+    let mut seen = 0;
+    while seen < 2 {
+        seen += receive().len();
+    }
+    let mut stroke = Stroke(vec![Record::Paint { vertex: [-32, 32], value: Paint { grass: Some(37), ..Default::default() } }]);
+    for value in [37, 0, 37] {
+        stroke = edits.apply(stroke).unwrap();
+        assert!(loader.edited());
+        loader.update(view);
+        let batch = receive();
+        assert!(!loader.edited());
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].remove, [KEY]);
+        assert_eq!(batch[0].add, [(KEY, Detail::Trees, value)]);
+    }
+}
+
+fn scene() -> (Biome, Edits, Streaming3D) {
+    let b = biome(10_000, 8, 1000);
+    let edits = Edits::open(crate::content::ContentStore::global(), "").unwrap();
+    let stream = b.clone().with_edits(edits.clone()).unwrap();
+    (b, edits, stream)
+}
+
+#[test]
+fn one_member_changes_only_its_stand_and_survives_a_recipe_reorder() {
+    let (mut b, edits, stream) = scene();
+    let before = stream.source.load(KEY, Detail::Trees);
+    let tree = before.tile.as_ref().unwrap().plants.items.iter().find(|p| p.id.layer == Layer::Tree).unwrap();
+    let original = Some(tree.transform.translation.to_array());
+    let undo = edits.apply(Stroke(vec![Record::Remove { id: tree.id, seed: b.seed, original }])).unwrap();
+    let after = stream.source.load(KEY, Detail::Trees);
+    assert_eq!(after.trees + 1, before.trees);
+    let mut expected = before.plants.clone();
+    expected.retain(|p| p.transform != tree.transform);
+    assert_eq!(after.plants, expected);
+    let groups = stream.source.load(KEY, Detail::Groups);
+    assert_eq!(groups.plants.iter().filter(|p| p.template == 1).count(), 9);
+    assert_eq!(stream.source.load(KEY, Detail::Canopy).trees, after.trees);
+    b.groups[0].members.reverse();
+    let changed = b.clone().with_edits(edits.clone()).unwrap();
+    assert!(
+        changed
+            .source
+            .load(KEY, Detail::Trees)
+            .plants
+            .iter()
+            .all(|p| p.transform.translation.xz() != tree.transform.translation.xz())
+    );
+    for member in &mut b.groups[0].members {
+        member.offset[2] += 10.0;
+    }
+    assert_eq!(b.clone().with_edits(edits.clone()).unwrap().source.gone()[0].reason, Reason::StandChanged);
+    b.seed += 1;
+    assert_eq!(b.with_edits(edits.clone()).unwrap().source.gone()[0].reason, Reason::OtherSeed);
+    edits.apply(undo).unwrap();
+    assert_eq!(before.plants, stream.source.load(KEY, Detail::Trees).plants);
+}
+
+#[test]
+fn border_paint_reaches_both_height_fields_and_no_unrelated_tile() {
+    let (_, edits, stream) = scene();
+    let left = stream.source.load(KEY, Detail::Trees).tile.unwrap();
+    let p = Vec2::new(0.0, 64.0);
+    let height = left.part.surface_at(p).unwrap().0;
+    edits
+        .apply(Stroke(vec![Record::Paint {
+            vertex: [0, 32],
+            value: Paint { height: 2.0, grass: Some(0), layers: Some([255, 0, 0]) },
+        }]))
+        .unwrap();
+    assert_eq!(edits.changed_since(0).1, [[-1, 0], [0, 0]]);
+    for x in [-1, 0] {
+        let next = stream.source.load(Node { x, ..KEY }, Detail::Trees).tile.unwrap();
+        assert_eq!(next.part.surface_at(p).unwrap().0, height + 2.0);
+        assert_eq!(next.shares(p), Some([0.0, 1.0, 0.0, 0.0]));
+        assert_eq!((next.grass.as_ref().unwrap().samples[32 * 65 + if x == -1 { 64 } else { 0 }] >> 16) & 255, 0);
+    }
+}
+
+#[test]
+fn shared_edge_keeps_vertices_between_the_coarse_samples() {
+    let (_, edits, stream) = scene();
+    let point = Vec2::new(0., 66.);
+    let y = stream.source.load(KEY, Detail::Trees).tile.unwrap().part.surface_at(point).unwrap().0;
+    edits.apply(Stroke(vec![Record::Paint { vertex: [0, 33], value: Paint { height: 1., ..Default::default() } }])).unwrap();
+    for detail in [Detail::Trees, Detail::Groups] {
+        for x in [-1, 0] {
+            let tile = stream.source.load(Node { x, ..KEY }, detail).tile.unwrap();
+            assert!((tile.part.surface_at(point).unwrap().0 - y - 1.).abs() < 0.0001);
+        }
+    }
+}
+
+#[test]
+fn a_crowded_contact_ring_keeps_actor_cells_before_neighbour_cells() {
+    let active = ground::ActiveGround::default();
+    let spots = (0..40).map(|i| [96 * i + 1, 16]).collect::<Vec<_>>();
+    active.focus(&spots);
+    let keys = active.focus_nodes();
+    assert_eq!(keys.len(), 64);
+    for i in 0..40 {
+        assert!(keys.contains(&Node { x: 3 * i, z: 0, level: 0 }));
+    }
+    let version = active.focus_version();
+    active.focus(&spots.into_iter().rev().collect::<Vec<_>>());
+    assert_eq!(active.focus_version(), version);
+}
+
+#[test]
+fn a_trunk_is_queryable_before_contacts_and_while_the_character_moves_away() {
+    let (_, _, stream) = scene();
+    let tile = stream.source.load(KEY, Detail::Trees).tile.unwrap();
+    let plant = tile.plants.items.iter().find(|p| p.id.layer == Layer::Tree).unwrap();
+    let from = plant.transform.translation + Vec3::Y * 1.5 + Vec3::X * 0.4;
+    let dir = Vec3::NEG_X;
+    assert!(stream.cast(from, dir, 0.5).is_some());
+    let active = stream.active.clone();
+    let mut world = crate::scene::World::new();
+    let owner = world.spawn("Ground");
+    world.add(owner, Terrain3D { vertex_colors: true, ..Default::default() });
+    world.resources.insert(stream);
+    world.fixed_update(1.0 / 60.0);
+    active.replace(&[], std::iter::once((owner, tile.clone())));
+    world.fixed_update(1.0 / 60.0);
+    assert_eq!(active.plant(plant.id), Some(*plant));
+    assert!(active.pick(from, dir, 0.5).is_some());
+    let hit = |world: &crate::scene::World| {
+        world.resources.get::<Physics3D>().unwrap().raycast(from, dir, 0.5, Filter::default()).unwrap()
+    };
+    let count = |world: &crate::scene::World| world.entity(owner).unwrap().components::<TerrainCollider3D>().count();
+    assert_eq!(count(&world), 1);
+    assert_eq!(hit(&world).entity, owner);
+    let walker = world.spawn("Walker");
+    world.add(walker, CharacterBody3D::default());
+    world.set_spatial(walker, crate::scene::Spatial::D3(crate::scene::Transform3D { position: from, ..Default::default() }));
+    world.fixed_update(1.0 / 60.0);
+    assert!(count(&world) > 1);
+    world.set_spatial(
+        walker,
+        crate::scene::Spatial::D3(crate::scene::Transform3D { position: Vec3::splat(1000.0), ..Default::default() }),
+    );
+    world.fixed_update(1.0 / 60.0);
+    assert_eq!(count(&world), 1);
+    assert_eq!(hit(&world).entity, owner);
+}

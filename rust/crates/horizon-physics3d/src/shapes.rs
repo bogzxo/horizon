@@ -279,7 +279,10 @@ impl SharedData {
             if self.ahead().iter().any(|(of, is_hull, _)| of == scale && is_hull == hull) {
                 continue;
             }
-            let shape = self.triangles(*scale, *hull, true);
+            let shape = match (&*self.data, *hull) {
+                (ShapeData::Pieces(pieces), false) => compound(pieces, *scale, false),
+                _ => self.triangles(*scale, *hull, true),
+            };
             self.ahead().push((*scale, *hull, shape));
         }
     }
@@ -463,17 +466,12 @@ impl Built {
                 }
             }
             (ShapeData::Pieces(pieces), false) => {
-                let mut parts: Vec<_> = pieces.iter().filter_map(|piece| part(piece, self.scale)).collect();
-                match parts.len() {
-                    0 => None,
-                    // One piece in the middle needs no list around it.
-                    // But rapier turns every corner of a hull to find the box around it, each time it moves. A list
-                    // knows its own box, and only that is turned.
-                    1 if parts[0].0 == Pose::IDENTITY && !(self.carried && corners_of(&parts[0].1) >= MANY) => {
-                        parts.pop().map(|(_, shape)| shape)
-                    }
-                    _ => Some(SharedShape::compound(parts)),
+                if !self.carried
+                    && let Some(done) = shape.take_ahead(self.scale, false)
+                {
+                    return done;
                 }
+                compound(pieces, self.scale, self.carried)
             }
             (ShapeData::Heights(part), _) => heights(part, self.scale),
             (ShapeData::Fragments(_), _) => {
@@ -512,6 +510,18 @@ fn corners_of(shape: &SharedShape) -> usize {
 fn hull(points: impl Iterator<Item = Vec3>) -> Option<SharedShape> {
     let points: Vec<_> = points.map(vector).collect();
     if points.len() < 4 { None } else { SharedShape::convex_hull(&points) }
+}
+
+fn compound(pieces: &[ShapePiece], scale: Vec3, carried: bool) -> Option<SharedShape> {
+    let mut parts: Vec<_> = pieces.iter().filter_map(|piece| part(piece, scale)).collect();
+    match parts.len() {
+        0 => None,
+        // One piece in the middle needs no list around it.
+        // But rapier turns every corner of a hull to find the box around it, each time it moves. A list
+        // knows its own box, and only that is turned.
+        1 if parts[0].0 == Pose::IDENTITY && !(carried && corners_of(&parts[0].1) >= MANY) => parts.pop().map(|(_, shape)| shape),
+        _ => Some(SharedShape::compound(parts)),
+    }
 }
 
 fn part(piece: &ShapePiece, scale: Vec3) -> Option<(Pose, SharedShape)> {

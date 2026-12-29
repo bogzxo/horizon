@@ -333,7 +333,11 @@ impl Resident {
         let delta = eye - self.last.replace(eye).unwrap_or(eye);
         let lead = if delta.length() < 64.0 { (delta * 24.0).clamp_length_max(128.0) } else { Vec2::ZERO };
         let view = View { eye, ahead: eye + lead, vegetation };
-        if self.request.is_none_or(|v| v.vegetation != vegetation || v.eye.distance(eye) >= 12.0 || v.ahead.distance(view.ahead) >= 48.0) {
+        if self.loader.as_ref().is_some_and(Loader::edited)
+            || self
+                .request
+                .is_none_or(|v| v.vegetation != vegetation || v.eye.distance(eye) >= 12.0 || v.ahead.distance(view.ahead) >= 48.0)
+        {
             let Some(loader) = &self.loader else { return };
             loader.update(view);
             self.request = Some(view);
@@ -371,6 +375,10 @@ impl Resident {
 
     fn remove(&mut self, key: Node) -> Loaded {
         let old = self.cells.remove(&key).expect("a node is retired once");
+        if let Some(tile) = &old.tile {
+            self.world = self.world.saturating_add_signed(-tile.population_change[0]);
+            self.world_bushes = self.world_bushes.saturating_add_signed(-tile.population_change[1]);
+        }
         self.count[old.kind.ring()] -= old.trees - old.surface_trees;
         self.count[2] -= old.surface_trees;
         let shrub_ring = if old.kind.undergrowth() { old.kind.ring() } else { 2 };
@@ -602,6 +610,10 @@ impl Resident {
                     }
                 }
                 self.mesh_bytes += entry.mesh_bytes;
+                if let Some(tile) = &entry.tile {
+                    self.world = self.world.saturating_add_signed(tile.population_change[0]);
+                    self.world_bushes = self.world_bushes.saturating_add_signed(tile.population_change[1]);
+                }
                 self.count[entry.kind.ring()] += entry.trees - entry.surface_trees;
                 self.count[2] += entry.surface_trees;
                 let shrub_ring = if entry.kind.undergrowth() { entry.kind.ring() } else { 2 };
@@ -816,7 +828,8 @@ impl Extractor3D {
                     }
                 }
                 r.crowns = crown_table(config, &models);
-                r.loader = Some(Loader::start(config.source.clone(), move |cell| prepare(cell, &models)));
+                r.loader =
+                    Some(Loader::for_ground(config.source.clone(), config.active.clone(), move |cell| prepare(cell, &models)));
                 r.ground_runs = templates
                     .iter()
                     .copied()

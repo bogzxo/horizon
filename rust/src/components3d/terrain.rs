@@ -39,6 +39,10 @@ pub struct TerrainHeights3D {
     rivers: Rivers,
     #[cfg(not(target_arch = "wasm32"))]
     streamed: Option<StreamedBody>,
+    #[cfg(not(target_arch = "wasm32"))]
+    characters: crate::scene::Holders<crate::physics3d::CharacterBody3D>,
+    #[cfg(not(target_arch = "wasm32"))]
+    moving: crate::scene::Holders<crate::physics3d::RigidBody3D>,
 }
 
 /// The rivers of a world, and where they dig.
@@ -510,6 +514,7 @@ impl TerrainHeights3D {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct StreamedBody {
+    spots: Vec<[i32; 2]>,
     owner: EntityId,
     version: u64,
     keys: BTreeMap<(i32, i32), ShapeKey>,
@@ -523,23 +528,95 @@ impl TerrainHeights3D {
         let Some(stream) = world.resources.get::<crate::scene3d::streaming::Streaming3D>() else {
             if let Some(old) = self.streamed.take() {
                 set(world, old.owner, &BTreeMap::new(), 1.0);
+                if let Some(physics) = world.resources.get_mut::<Physics3D>() {
+                    physics.landscape(None);
+                }
                 self.left.extend(old.keys.into_values());
             }
             return;
         };
         let Some(physics) = world.resources.get::<Physics3D>() else { return };
-        let seen = self.streamed.as_ref().filter(|_| self.done.1 == physics.shapes().losses()).map(|old| (old.owner, old.version));
+        let mut spots = Vec::new();
+        let mut add = |id, body| {
+            if !world.hierarchy_enabled(id) {
+                return;
+            }
+            let Some(matrix) = world.world_matrix(id) else { return };
+            let p = matrix.translation;
+            if !p.is_finite() || (body && !physics.awake(id, p)) {
+                return;
+            }
+            spots.push([(p.x / 4.0).round() as i32, (p.z / 4.0).round() as i32]);
+        };
+        for (id, e) in self.characters.find(world) {
+            if e.enabled_components::<crate::physics3d::CharacterBody3D>().next().is_some() {
+                add(id, false);
+            }
+        }
+        for (id, e) in self.moving.find(world) {
+            if e.enabled_components::<crate::physics3d::RigidBody3D>().next().is_some() {
+                add(id, true);
+            }
+        }
+        spots.sort_unstable();
+        spots.dedup();
+        let same = self.streamed.as_ref().is_some_and(|old| old.spots == spots);
+        if !same {
+            stream.active.focus(&spots);
+        }
+        let seen =
+            self.streamed.as_ref().filter(|_| same && self.done.1 == physics.shapes().losses()).map(|old| (old.owner, old.version));
         let Some((owner, version, tiles)) = stream.active.collision(seen) else { return };
         let Some(matrix) = world.world_matrix(owner) else { return };
         if matrix.matrix3 != glam::Mat3::IDENTITY { return; }
         let mut keys = BTreeMap::new();
         let cell = tiles.first().map_or(1.0, |tile| tile.part.cell());
+        let ray = crate::scene3d::streaming::Streaming3D {
+            active: stream.active.clone(),
+            names: Vec::new(),
+            source: stream.source.clone(),
+        };
         let Some(physics) = world.resources.get_mut::<Physics3D>() else { return };
-        for tile in tiles {
+        physics.landscape(Some((owner, Arc::new(ray))));
+        let mut near = Vec::new();
+        for tile in &tiles {
+            for &[x, z] in &spots {
+                let p = glam::Vec2::new(x as f32, z as f32) * 4.0;
+                if tile.key.distance(p) > 36.0 {
+                    continue;
+                }
+                for group in tile.batches() {
+                    let d = p.distance_squared(glam::Vec2::new(group.center.x, group.center.z));
+                    if d <= 20.0 * 20.0 {
+                        near.push((d, group));
+                    }
+                }
+            }
             if physics.shapes().get(tile.shape).is_none() {
                 physics.shapes_mut().insert(tile.shape, tile.collider());
             }
             keys.insert((tile.key.x, tile.key.z), tile.shape);
+        }
+        // Positions of batches are independent of the height grid. Give them
+        // a disjoint range of piece numbers and keep the closest groups first.
+        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.key.cmp(&b.1.key)));
+        let mut offsets = BTreeMap::new();
+        let mut count = 0;
+        for (_, group) in near {
+            if offsets.contains_key(&group.key) {
+                continue;
+            }
+            if count + group.count > 512 {
+                break;
+            }
+            count += group.count;
+            if physics.shapes().get(group.key).is_none() {
+                physics.shapes_mut().insert_shared(group.key, group.shape.clone());
+            }
+            offsets.insert(group.key, group.center);
+        }
+        for (i, &key) in offsets.keys().enumerate() {
+            keys.insert((i32::MAX, i as i32), key);
         }
         if let Some(old) = self.streamed.take() {
             if old.owner != owner { set(world, old.owner, &BTreeMap::new(), 1.0); }
@@ -547,17 +624,24 @@ impl TerrainHeights3D {
                 if keys.get(&position) != Some(&key) { self.left.push_back(key); }
             }
         }
-        set_at(world, owner, &keys, cell, -matrix.translation);
-        self.streamed = Some(StreamedBody { owner, version, keys });
+        set_at(world, owner, &keys, cell, -matrix.translation, &offsets);
+        self.streamed = Some(StreamedBody { owner, version, keys, spots });
     }
 }
 
 /// Makes the colliders of an entity these ones.
 fn set(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>, cell: f32) {
-    set_at(world, id, keys, cell, Vec3::ZERO);
+    set_at(world, id, keys, cell, Vec3::ZERO, &BTreeMap::new());
 }
 
-fn set_at(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>, cell: f32, origin: Vec3) {
+fn set_at(
+    world: &mut World,
+    id: EntityId,
+    keys: &BTreeMap<(i32, i32), ShapeKey>,
+    cell: f32,
+    origin: Vec3,
+    offsets: &BTreeMap<ShapeKey, Vec3>,
+) {
     let Some(entity) = world.entity(id) else { return };
     let kind = TypeId::of::<TerrainCollider3D>();
     let mut there: BTreeMap<(i32, i32), (ComponentId, TerrainCollider3D)> = BTreeMap::new();
@@ -569,8 +653,11 @@ fn set_at(world: &mut World, id: EntityId, keys: &BTreeMap<(i32, i32), ShapeKey>
         }
     }
     let collider = |(x, z): (i32, i32), geometry| {
-        let middle = (IVec2::new(x, z) * PIECE).as_vec2() + PIECE as f32 * 0.5;
-        TerrainCollider3D { geometry, offset: origin + Vec3::new(middle.x, 0.0, middle.y) * cell, piece: IVec2::new(x, z), layer: 1 }
+        let center = offsets.get(&geometry).copied().unwrap_or_else(|| {
+            let middle = (IVec2::new(x, z) * PIECE).as_vec2() + PIECE as f32 * 0.5;
+            Vec3::new(middle.x, 0.0, middle.y) * cell
+        });
+        TerrainCollider3D { geometry, offset: origin + center, piece: IVec2::new(x, z), layer: 1 }
     };
     for (piece, key) in keys {
         let new = collider(*piece, *key);

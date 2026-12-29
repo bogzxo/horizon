@@ -1,3 +1,4 @@
+use super::super::edits::{Layer, PlantId};
 use super::super::{CELL, Detail, Placement, World, plants::noise};
 use super::{Tile, smooth};
 use glam::{Affine3, Mat3, Vec2, Vec3};
@@ -79,7 +80,7 @@ const EXPOSED_STONE: u32 = 0xffec_b098;
 impl Tile {
     // The same rocks remain on a hillside as the terrain subdivides. Work
     // in world coordinates even for a block spanning several root cells.
-    fn outcrops(&self, rocks: &[usize], world: &World, out: &mut Vec<Placement>) {
+    fn outcrops(&self, rocks: &[usize], world: &World, out: &mut Vec<Placement>, ids: &mut Vec<PlantId>) {
         let lo = self.key.min();
         let hi = lo + Vec2::splat(self.key.size());
         let first = match self.detail {
@@ -131,6 +132,10 @@ impl Tile {
                     let pos = Vec3::new(p.x, y - scale * seat, p.y);
                     let mut block = rooted(template, pos, slope.clamp_length_max(1.4) * 0.69, rand(16), scale, site.trees);
                     block.tint = super::super::visibility::undergrowth(EXPOSED_STONE, site.trees);
+                    let home = (p / CELL).floor().as_ivec2();
+                    let key = super::super::Node { x: home.x, z: home.y, level: 0 };
+                    let number = u64::from(band) * 16 + (z.rem_euclid(4) * 4 + x.rem_euclid(4)) as u64;
+                    ids.push(PlantId::generated(key, Layer::Rock, number, 0));
                     out.push(block);
                 }
             }
@@ -139,8 +144,13 @@ impl Tile {
 
     // A clump can start in a neighbouring cell. Both cells visit the same
     // seed. Each only emits roots inside its half-open rectangle.
-    fn clumps(&self, config: &Cover, world: &World, out: &mut Vec<Placement>) {
-        if config.flowers.is_empty() && config.fern.is_none() && config.small_fern.is_none() && config.scrub.is_none() && config.sapling.is_none() {
+    fn clumps(&self, config: &Cover, world: &World, out: &mut Vec<Placement>, ids: &mut Vec<PlantId>) {
+        if config.flowers.is_empty()
+            && config.fern.is_none()
+            && config.small_fern.is_none()
+            && config.scrub.is_none()
+            && config.sapling.is_none()
+        {
             return;
         }
         let lo = self.key.min();
@@ -195,7 +205,7 @@ impl Tile {
                     if site.bank < 2.4 {
                         continue;
                     }
-                    let (template, scale) = if woodland {
+                    let (layer, template, scale) = if woodland {
                         let small = member != 0 && sample(2) < 0.72;
                         let fern = if small { config.small_fern.or(config.fern) } else { config.fern.or(config.small_fern) };
                         let gap = smooth(0.05, 0.46, site.understory);
@@ -203,18 +213,20 @@ impl Tile {
                         // A few stems rise through each patch of low
                         // fronds where there is light between crowns.
                         if member == 0 && young < 0.22 * gap && config.sapling.is_some() {
-                            (config.sapling, 0.83 + 0.95 * sample(3))
+                            (Layer::Sapling, config.sapling, 0.83 + 0.95 * sample(3))
                         } else if young < 0.09 + 0.32 * gap && config.scrub.is_some() {
-                            (config.scrub, 0.93 + 0.53 * site.wetness + 0.72 * sample(3))
+                            (Layer::Scrub, config.scrub, 0.93 + 0.53 * site.wetness + 0.72 * sample(3))
                         } else {
-                            (fern, 0.88 + 0.72 * site.wetness + 0.77 * sample(3))
+                            (Layer::Fern, fern, 0.88 + 0.72 * site.wetness + 0.77 * sample(3))
                         }
                     } else {
                         let flower = choose(&config.flowers, species);
-                        (flower, 0.69 + 0.39 * site.understory + 0.53 * sample(3))
+                        (Layer::Flower, flower, 0.69 + 0.39 * site.understory + 0.53 * sample(3))
                     };
                     let Some(template) = template else { continue };
                     let pos = Vec3::new(p.x, y - 0.016 * scale, p.y);
+                    let number = ((z + 1) * 34 + x + 1) as u64 * 16 + u64::from(member);
+                    ids.push(PlantId::generated(self.key, layer, number, 0));
                     out.push(rooted(template, pos, slope * 0.72, sample(4), scale, site.trees));
                 }
             }
@@ -224,7 +236,7 @@ impl Tile {
     // In sheltered shallows stems form narrow colonies parallel to
     // the shore. Sample the whole patch on both sides of a tile edge,
     // but only emit each stem from the tile that owns its foot.
-    fn marsh(&self, config: &Cover, world: &World, out: &mut Vec<Placement>) {
+    fn marsh(&self, config: &Cover, world: &World, out: &mut Vec<Placement>, ids: &mut Vec<PlantId>) {
         if config.reeds.is_none() && config.cattail.is_none() && config.sedge.is_none() {
             return;
         }
@@ -249,7 +261,8 @@ impl Tile {
                 let s = world.sample(centre);
                 let across = s.slope.try_normalize().unwrap_or(Vec2::Y);
                 let along = across.perp();
-                let reed = if rand(3) < 0.68 { config.reeds.or(config.cattail) } else { config.cattail.or(config.reeds) };
+                let reed_first = rand(3) < 0.68;
+                let reed = if reed_first { config.reeds.or(config.cattail) } else { config.cattail.or(config.reeds) };
                 for i in 0..(2 + (wet * 5.0) as u32) {
                     let pick = |salt: u32| rand(10 + i * 6 + salt);
                     let p = centre + along * (5.5 * pick(0) - 2.75) + across * (2.2 * pick(1) - 1.1);
@@ -270,6 +283,15 @@ impl Tile {
                     };
                     let Some(template) = template else { continue };
                     let pos = Vec3::new(p.x, y - 0.037 * scale, p.y);
+                    let layer = if sedge {
+                        Layer::Sedge
+                    } else if reed_first {
+                        Layer::Reed
+                    } else {
+                        Layer::Cattail
+                    };
+                    let number = ((z + 1) * 34 + x + 1) as u64 * 16 + u64::from(i);
+                    ids.push(PlantId::generated(self.key, layer, number, 0));
                     out.push(rooted(template, pos, slope * dry, pick(4), scale, site.trees));
                 }
             }
@@ -277,14 +299,23 @@ impl Tile {
     }
 
     pub fn scatter(&self, config: &Cover, world: &World, out: &mut Vec<Placement>) {
+        self.scatter_ids(config, world, out, &mut Vec::new());
+    }
+    pub(in crate::scene3d::streaming) fn scatter_ids(
+        &self,
+        config: &Cover,
+        world: &World,
+        out: &mut Vec<Placement>,
+        ids: &mut Vec<PlantId>,
+    ) {
         if !config.rocks.is_empty() {
-            self.outcrops(&config.rocks, world, out);
+            self.outcrops(&config.rocks, world, out, ids);
         }
         if self.detail != Detail::Trees {
             return;
         }
-        self.clumps(config, world, out);
-        self.marsh(config, world, out);
+        self.clumps(config, world, out, ids);
+        self.marsh(config, world, out, ids);
         if config.rocks.is_empty()
             && config.grass.is_none()
             && config.litter.is_none()
@@ -310,14 +341,14 @@ impl Tile {
                 // Placement follows the same triangle and layer weights the
                 // terrain shows, including the interpolated border samples.
                 let Some([_, _, soil, stone]) = self.shares(p) else { continue };
-                let (template, scale, depth, tilt) = if site.bank < -0.6 {
+                let (layer, template, scale, depth, tilt) = if site.bank < -0.6 {
                     continue;
                 } else if site.bank < 2.4 {
                     let wrack = patch(16.0, 106);
                     if config.litter.is_some() && site.bank_height > 0.05 && grade.length() < 0.31 && roll < 0.24 * wrack {
-                        (config.litter, 0.83 + rand(601) * 1.35, 0.024, 1.0)
+                        (Layer::Litter, config.litter, 0.83 + rand(601) * 1.35, 0.024, 1.0)
                     } else if roll < 0.16 + 0.66 * patch(9.0, 315) {
-                        (config.gravel, 0.24 + rand(602) * 0.64, 0.043, 1.0)
+                        (Layer::Gravel, config.gravel, 0.24 + rand(602) * 0.64, 0.043, 1.0)
                     } else {
                         continue;
                     }
@@ -328,23 +359,23 @@ impl Tile {
                         continue;
                     }
                     if grade.length() < 0.82 && rand(604) < 0.72 && config.gravel.is_some() {
-                        (config.gravel, 0.45 + 0.73 * rand(603), 0.042, 1.0)
+                        (Layer::Gravel, config.gravel, 0.45 + 0.73 * rand(603), 0.042, 1.0)
                     } else {
-                        (choose(&config.rocks, rand(604)), 0.38 + 1.35 * rand(603) * stone, 0.13, 0.6)
+                        (Layer::Rock, choose(&config.rocks, rand(604)), 0.38 + 1.35 * rand(603) * stone, 0.13, 0.6)
                     }
                 } else if stone > 0.55 || soil > 0.58 || grade.length() > 0.64 || site.water.is_some_and(|level| level >= y) {
                     continue;
                 } else if site.trees > 0.52 {
                     let fallen = patch(9.0, 320) * site.trees;
                     if roll < 0.025 * site.trees {
-                        (config.deadwood, 0.6 + rand(605) * 0.65, 0.07, 1.0)
+                        (Layer::Deadwood, config.deadwood, 0.6 + rand(605) * 0.65, 0.07, 1.0)
                     } else if roll < 0.061 + 0.30 * fallen {
-                        (config.litter, 0.63 + rand(606) * 0.72, 0.036, 1.0)
+                        (Layer::Litter, config.litter, 0.63 + rand(606) * 0.72, 0.036, 1.0)
                     } else {
                         continue;
                     }
                 } else if roll > 1.0 - site.understory * (0.09 + 0.58 * patch(13.0, 319)) {
-                    (config.grass, 0.75 + 0.65 * site.understory + rand(609) * 0.93, 0.014, 0.7)
+                    (Layer::Grass, config.grass, 0.75 + 0.65 * site.understory + rand(609) * 0.93, 0.014, 0.7)
                 } else {
                     continue;
                 };
@@ -354,6 +385,7 @@ impl Tile {
                 if site.bank >= 2.4 && (config.rocks.contains(&template) || config.gravel == Some(template)) {
                     placement.tint = super::super::visibility::undergrowth(EXPOSED_STONE, site.trees);
                 }
+                ids.push(PlantId::generated(self.key, layer, 64 + (z * 32 + x) as u64, 0));
                 out.push(placement);
             }
         }
@@ -379,7 +411,7 @@ mod tests {
                 }
                 let tile = Tile::new(key, Detail::Trees, 0, &world);
                 let mut blocks = Vec::new();
-                tile.outcrops(&cover.rocks, &world, &mut blocks);
+                tile.outcrops(&cover.rocks, &world, &mut blocks, &mut Vec::new());
                 let mut batch = Vec::new();
                 tile.scatter(&cover, &world, &mut batch);
                 for stone in batch {
