@@ -28,6 +28,7 @@ struct Tick {
     close: bool,
     drawable: bool,
     window_status: crate::WindowSizeStatus,
+    has_pointer: bool,
 }
 
 /// What a presenter is made of. AppKit wants a surface created on the event loop's thread, so that
@@ -56,6 +57,7 @@ struct WindowUpdate {
     ime: Option<bool>,
     ime_area: Option<(horizon_core::Rect, horizon_core::Rect)>,
     copy: Option<String>,
+    grab: Option<bool>,
 }
 
 impl WindowUpdate {
@@ -67,6 +69,7 @@ impl WindowUpdate {
             ime: commands.ime.take(),
             ime_area: commands.ime_cursor_area.take(),
             copy: commands.copy.take(),
+            grab: commands.grab.take(),
         }
     }
 
@@ -77,6 +80,7 @@ impl WindowUpdate {
         commands.ime = self.ime;
         commands.ime_cursor_area = self.ime_area;
         commands.copy = self.copy;
+        commands.grab = self.grab;
         let _ = apply_window_commands(window, commands, clipboard);
     }
 }
@@ -101,6 +105,7 @@ fn simulation(
     for tick in std::iter::once(first).chain(ticks) {
         engine.resize(tick.extent, tick.scale);
         engine.scenes.commands.window_status = tick.window_status;
+        engine.scenes.commands.has_pointer = tick.has_pointer;
         for event in tick.input {
             engine.input.push_at(event.time, event.event);
         }
@@ -243,6 +248,7 @@ impl<F> Host<F> {
             close: std::mem::take(&mut self.close),
             drawable,
             window_status: self.commands.window_status,
+            has_pointer: self.commands.has_pointer,
         };
         self.pending_wake = false;
         match ticks.try_send(tick) {
@@ -371,6 +377,7 @@ where
     fn device_event(&mut self, _events: &ActiveEventLoop, _device: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && self.input.focused
+            && self.commands.counts_motion()
         {
             self.events.push(Event {
                 time: self.start.elapsed().as_secs_f64(),
@@ -404,6 +411,9 @@ where
                 self.request();
             }
             other => {
+                if matches!(other, WindowEvent::Focused(_)) {
+                    self.commands.settle_pointer(window);
+                }
                 let time = self.start.elapsed().as_secs_f64();
                 let routed = crate::keys::route_input(
                     &other,

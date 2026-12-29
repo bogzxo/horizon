@@ -55,6 +55,12 @@ impl GameEngine {
         let control = cfg!(target_os = "macos") && program && self.input.modifiers.control;
         let turned = self.control_click.turn(event, control);
         let event = turned.as_ref().unwrap_or(event);
+        #[cfg(target_os = "macos")]
+        let dragged = crate::desktop::mac_frame::dragged().filter(|_| program).map(|by| by * f64::from(scale));
+        #[cfg(not(target_os = "macos"))]
+        let dragged = None;
+        let further = self.past_edge.follow(event, dragged);
+        let event = further.as_ref().unwrap_or(event);
         // Pointer positions arrive in physical pixels and the scene thinks in its own units.
         if matches!(event, WindowEvent::Focused(false)) {
             self.layout = Default::default();

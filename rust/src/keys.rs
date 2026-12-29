@@ -110,6 +110,52 @@ impl ControlClick {
     }
 }
 
+/// Lets a drag with the right or the middle button go on where the pointer stops at the edge of the screen, for those look
+/// around and move a scene along. The mouse still says how far it went, and the pointer is taken to be that much further.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PastEdge {
+    /// How many of the two buttons are down.
+    held: u32,
+    /// Where the pointer was the last time in the drag.
+    last: Option<glam::DVec2>,
+    further: glam::DVec2,
+}
+
+impl PastEdge {
+    /// The motion of the pointer as if the screen had no edge, `None` where it is what the system says. `dragged` is how far the
+    /// mouse went with this event, in the units of its position. Without it nothing is changed.
+    pub(crate) fn follow(&mut self, event: &WindowEvent, dragged: Option<glam::DVec2>) -> Option<WindowEvent> {
+        use winit::event::MouseButton::{Middle, Right};
+        match event {
+            WindowEvent::MouseInput { state, button: Right | Middle, .. } => {
+                self.held = if *state == ElementState::Pressed { self.held + 1 } else { self.held.saturating_sub(1) };
+                if self.held == 0 {
+                    *self = Self::default();
+                }
+                None
+            }
+            WindowEvent::Focused(false) => {
+                *self = Self::default();
+                None
+            }
+            WindowEvent::CursorMoved { device_id, position } if self.held > 0 => {
+                let at = glam::DVec2::new(position.x, position.y);
+                if let (Some(last), Some(by)) = (self.last.replace(at), dragged) {
+                    // Each direction for itself: along an edge the pointer goes on.
+                    let stands = (at - last).abs().cmplt(glam::DVec2::splat(0.01));
+                    self.further += glam::DVec2::select(stands, by, glam::DVec2::ZERO);
+                }
+                let at = at + self.further;
+                (self.further != glam::DVec2::ZERO).then_some(WindowEvent::CursorMoved {
+                    device_id: *device_id,
+                    position: winit::dpi::PhysicalPosition::new(at.x, at.y),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// What keys mean by the layout of the keyboard, for shortcuts. A key is told by its place, which a game wants: W, A, S
 /// and D are in a block on every keyboard. A shortcut goes by the letter on the key. Where Y stands on an English
 /// keyboard a German one has Z, and Undo is what is printed there.
@@ -576,6 +622,40 @@ mod tests {
         send(&left);
         send(&WindowEvent::CursorEntered { device_id });
         assert!(!send(&button(ElementState::Released)).0);
+    }
+    #[test]
+    fn a_look_goes_on_where_the_pointer_stops_at_the_edge_of_the_screen() {
+        use glam::DVec2;
+        use winit::event::MouseButton as M;
+        let device_id = DeviceId::dummy();
+        let press = |state, button| WindowEvent::MouseInput { device_id, state, button };
+        let to = |x, y| WindowEvent::CursorMoved { device_id, position: PhysicalPosition::new(x, y) };
+        let place = |event: Option<WindowEvent>| match event {
+            Some(WindowEvent::CursorMoved { position, .. }) => Some((position.x, position.y)),
+            _ => None,
+        };
+        let by = |x, y| Some(DVec2::new(x, y));
+        let mut edge = PastEdge::default();
+        assert_eq!(place(edge.follow(&to(990., 50.), by(10., 0.))), None, "no button is down");
+        for button in [M::Right, M::Middle] {
+            edge.follow(&press(ElementState::Pressed, button), None);
+            assert_eq!(place(edge.follow(&to(1000., 50.), by(10., 0.))), None);
+            assert_eq!(place(edge.follow(&to(1000., 53.), by(8., 3.))), Some((1008., 53.)), "only to the side it stands");
+            assert_eq!(place(edge.follow(&to(1000., 53.), by(5., 0.))), Some((1013., 53.)));
+            assert_eq!(place(edge.follow(&to(996., 53.), by(-4., 0.))), Some((1009., 53.)), "the way back is no jump");
+            assert_eq!(place(edge.follow(&to(996., 53.), None)), Some((1009., 53.)));
+            edge.follow(&press(ElementState::Released, button), None);
+            assert_eq!(place(edge.follow(&to(996., 53.), by(5., 0.))), None);
+        }
+        // The left button selects and drags things, which stay where the pointer is.
+        edge.follow(&press(ElementState::Pressed, M::Left), None);
+        edge.follow(&to(1000., 50.), by(4., 0.));
+        assert_eq!(place(edge.follow(&to(1000., 50.), by(5., 0.))), None);
+        // A release that another window got.
+        edge.follow(&press(ElementState::Pressed, M::Right), None);
+        edge.follow(&WindowEvent::Focused(false), None);
+        edge.follow(&to(1000., 50.), by(4., 0.));
+        assert_eq!(place(edge.follow(&to(1000., 50.), by(5., 0.))), None);
     }
     #[test]
     fn control_and_a_click_are_the_right_button_from_the_press_to_the_release() {
