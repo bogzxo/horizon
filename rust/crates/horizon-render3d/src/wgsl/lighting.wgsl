@@ -346,7 +346,7 @@ fn answer_now(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
     if TRIAL_QUICK_LAMPS != 0u { return quick_answer(s, l, spread); }
     return answer(s, l, spread);
 }
-const TRIAL_MATTE_LIGHT = 0u;
+const TRIAL_MATTE_LIGHT = 1u;
 /// The same, or without what a surface mirrors if that is left out.
 fn answer_to(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
     if is_left_out(LEFT_GLOSS) || (TRIAL_MATTE_LIGHT != 0u && s.coat == 0.0 && all(s.boost == vec3<f32>(0.0))) {
