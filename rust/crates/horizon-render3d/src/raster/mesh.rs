@@ -12,6 +12,15 @@ use crate::shaders::{COMMON, DETAIL, ENABLE_MESH_SHADER, GEOMETRY, GUSTS, MESH, 
 const T: ShaderStages = ShaderStages::TASK;
 const M: ShaderStages = ShaderStages::MESH;
 
+// The task needs only the visible ID and header to count a pair's
+// triangles. Vertex data and instance transforms stay in the mesh stage.
+const GEOMETRY_LAYOUT: [BindGroupLayoutEntry; 7] = {
+    let mut entries = geometry_bindings(M, T);
+    entries[1].visibility = M.union(T);
+    entries[4].visibility = M.union(T);
+    entries
+};
+
 const VIEW: &[BindGroupLayoutEntry] = &[
     uniform::<GpuView>(0, M.union(ShaderStages::FRAGMENT)),
     uniform_offset::<GpuRasterParams>(1, T.union(M)),
@@ -26,7 +35,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::IndirectMeshTasks,
         max_storage: 7,
         shader: SHADER,
-        groups: &[VIEW, &geometry_bindings(M.union(T), T)],
+        groups: &[VIEW, &GEOMETRY_LAYOUT],
     },
     PassDesc {
         entry: "ts_visibility",
@@ -34,7 +43,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::IndirectMeshTasks,
         max_storage: 7,
         shader: SHADER,
-        groups: &[VIEW, &geometry_bindings(M.union(T), T), MASKED_MATERIALS, MASKED_MAPS],
+        groups: &[VIEW, &GEOMETRY_LAYOUT, MASKED_MATERIALS, MASKED_MAPS],
     },
 ];
 
