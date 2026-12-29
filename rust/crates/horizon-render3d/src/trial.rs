@@ -1278,10 +1278,6 @@ pub static WIND_MOTION: Switch = Switch::new(
     1.0,
     "TRIAL_WIND_MOTION",
 );
-pub static ROCK_FACES: Switch = Switch::new(
-    "rock_faces", "Build projecting stone shelves on steep slopes when the world loads",
-    [0.0, 1.0, 1.0], 0.0, "",
-);
 pub static SHORE_MIX: Switch = Switch::new(
     "shore_mix", "Vary the width of gravel and wet soil when the world loads",
     [0.0, 1.0, 1.0], 1.0, "TRIAL_SHORE_MIX",
@@ -1434,7 +1430,7 @@ pub static ALL: [&Switch; 206] = [
     &PLANT_TILES,
     &WIND_MOTION,
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
-    &ROCK_LEDGES, &ROCK_FACES, &SHORE_MIX,
+    &ROCK_LEDGES, &SHORE_MIX,
     &GRASS_PIXELS,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,

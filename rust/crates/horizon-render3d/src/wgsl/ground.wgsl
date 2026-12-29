@@ -433,13 +433,17 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (density * meadow);
         g.roughness = mix(g.roughness, max(g.roughness, 0.86), meadow);
     }
-    if terrain && stone > 0.01 && TRIAL_ROCK_LEDGES == 0u {
+    // Scanned relief is resolved up close. Keep the minerals as distant
+    // folds take over the normals, occlusion and runoff of the wall.
+    let folds = smoothstep(40.0, 80.0, length(s.position));
+    if terrain && stone > 0.01 {
         let silt = share.z * smoothstep(1.1, 4.0, s.bank_height) * smoothstep(0.32, 0.78, share.w);
-        let wet = (1.0 - smoothstep(0.61, 0.86, s.normal.y)) * smoothstep(0.026, 0.14, silt);
+        let wet = (1.0 - folds) * (1.0 - smoothstep(0.61, 0.86, s.normal.y)) * smoothstep(0.026, 0.14, silt);
         let rock = bed_color(s.position + view.camera_pos, s.normal.y, pixel);
         g.color *= mix(vec3<f32>(1.0), rock * (1.0 - 0.37 * wet), stone);
         g.roughness = mix(g.roughness, min(g.roughness, 0.41), stone * wet);
-    } else if terrain && stone > 0.01 {
+    }
+    if terrain && stone > 0.01 && folds > 0.0 {
         // Two oblique fracture planes meet in broken facets. Project both
         // through the hill so that even a vertical wall has detail. Keep
         // their spacing in metres as the height grid changes resolution.
@@ -494,7 +498,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
             slope += dip * dot(weight * vec2<f32>(0.37, 0.19), cos(bands));
             strata = dot(weight * vec2<f32>(0.19, 0.10), sin(bands));
         }
-        normal -= stone * (slope - s.normal * dot(slope, s.normal));
+        normal -= folds * stone * (slope - s.normal * dot(slope, s.normal));
         let relief = strata + broad * (0.46 * (max(face.x, flank.x) - 0.11) - 0.16 * edge) + 0.32 * chip * chips.x
             + scale * (0.36 * beds.x - 0.21 * split + 0.23 * weather.x)
             + exposed * (0.76 * (abs(cut) - 0.20) - 0.09) - 0.29 * seam;
@@ -506,9 +510,9 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let stain = seam * smoothstep(0.12, 0.4, weather.x);
         let mineral = vec3<f32>(1.0) + stain * vec3<f32>(0.14, 0.03, -0.05);
         let dark = max(0.21, 1.0 + relief) * (1.0 - 0.42 * runoff);
-        g.color *= mix(vec3<f32>(1.0), mineral * dark, stone);
-        g.roughness = mix(g.roughness, min(g.roughness, 0.43), stone * runoff);
-        g.occlusion *= 1.0 + stone * clamp(relief, -0.67, 0.0);
+        g.color *= mix(vec3<f32>(1.0), mineral * dark, folds * stone);
+        g.roughness = mix(g.roughness, min(g.roughness, 0.43), folds * stone * runoff);
+        g.occlusion *= 1.0 + folds * stone * clamp(relief, -0.67, 0.0);
     }
     // Break up the litter between the trunks. The red channel is leaf
     // cover. In gaps between leaves the same low mat appears in the

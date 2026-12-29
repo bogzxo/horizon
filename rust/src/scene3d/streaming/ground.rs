@@ -2,7 +2,6 @@
 mod active;
 mod cover;
 mod mesh;
-mod shelves;
 #[cfg(test)]
 mod tests;
 mod tile;
@@ -19,7 +18,6 @@ pub struct Land {
     phase: f32,
     // All cells in a world must see the same rock, even during a trial.
     ledges: bool,
-    faces: bool,
     shore_mix: bool,
     pub(super) crown_gaps: bool,
 }
@@ -75,7 +73,6 @@ impl Land {
             seed,
             phase: noise(Vec2::ZERO, 1.0, seed ^ 141),
             ledges: crate::render3d::trial::ROCK_LEDGES.on(),
-            faces: crate::render3d::trial::ROCK_FACES.on(),
             shore_mix: crate::render3d::trial::SHORE_MIX.on(),
             crown_gaps: crate::render3d::trial::CROWN_GAPS.on(),
         }
