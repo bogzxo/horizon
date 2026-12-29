@@ -25,7 +25,9 @@ const NOTCH: f32 = 1.2;
 /// A press that moves less than this is meant for the region below it.
 const STILL: f32 = 4.0;
 /// Regions that are smaller than this on the screen stand without a gap between them.
-const GAPS_FROM: f32 = 8.0;
+const GAPS_FROM: f32 = 3.0;
+/// From this size on, those that are used have an edge.
+const EDGES_FROM: f32 = 8.0;
 /// The room around the land when all of it is in sight.
 const AROUND: f32 = 14.0;
 const DRAWN: &str = "drawn:";
@@ -225,11 +227,12 @@ impl Widget for RegionMap {
                 if !area.intersects(bounds) {
                     continue;
                 }
-                let gap = if area.width.min(area.height) >= GAPS_FROM { line::THIN * 0.5 } else { 0.0 };
+                let side = area.width.min(area.height);
+                let (gap, has_edges) = (if side >= GAPS_FROM { line::THIN * 0.5 } else { 0.0 }, side >= EDGES_FROM);
                 let area = area.expand(-gap);
-                canvas.fill_rect(area, if region.is_on { t.chosen() } else { t.field() });
-                if region.is_on && gap > 0.0 {
-                    canvas.stroke_rect(area, 0.0, line::THIN, t.accent.with_alpha(OFF));
+                canvas.fill_rect(area, if region.is_on { t.accent.with_alpha(OFF) } else { t.border });
+                if region.is_on && has_edges {
+                    canvas.stroke_rect(area, 0.0, line::THIN, t.accent);
                 }
                 if region.tone != Tone::Neutral {
                     // In the corner, so that it is told apart by more than its color.
