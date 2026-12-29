@@ -56,7 +56,16 @@ fn cs_casters(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     // comes or goes changes the still part, but a thing or two that come during play probably move.
     let was = select(BOX_STILL, BOX_MOVER, moves[index] != 0u);
     let comes = before.key == 0u;
-    let moving = now.key != 0u && (!comes || (shadows.flags & FLAG_NEW_MOVE) != 0u);
+    // A streamed tree changes its mask at the end of a fade. Treating
+    // this as motion would bake its upright shadow into the rigid layer
+    // until the next redraw, even after the mover comes to rest.
+    var moving = now.key != 0u && (!comes || (shadows.flags & FLAG_NEW_MOVE) != 0u);
+    if moving && (shadows.flags & FLAG_PLANTS) != 0u && (instances[index].user & 0x3000u) != 0u
+            && (instances[index].flags & INSTANCE_SWAYS) != 0u && instances[index].pose == 0u {
+        let world = instances[index].world;
+        let prev = instances[index].prev_world;
+        moving = any(world[0] != prev[0]) || any(world[1] != prev[1]) || any(world[2] != prev[2]);
+    }
     let is = select(BOX_STILL, BOX_MOVER, moving);
     moves[index] = select(0u, shadows.frame + 1u, moving);
     atomicOr(&groups[index / GROUP].changed, 1u | ((select(was, 0u, comes) | select(is, 0u, now.key == 0u)) << 1u));

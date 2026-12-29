@@ -2194,6 +2194,36 @@ fn plants_on_show_keep_their_places() {
     });
 }
 
+/// Finishing the mask fade changes the caster key without moving the
+/// tree. Its shadow still needs a wind field on the refreshed pages.
+#[test]
+#[ignore = "needs a GPU"]
+fn streamed_tree_keeps_wind_after_its_mask_fades() {
+    each("streamed_tree_keeps_wind_after_its_mask_fades", |name, gpu| {
+        let mut models = meshes();
+        models.push(plant::tree());
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        let mut tree = instance(models.len() as u32 - 1, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+        tree.flags |= crate::wind::tests::swaying(9, 0) | INSTANCE_FORCE_MASKED;
+        tree.user = 0x5354_1103;
+        world.instances.push(tree);
+        world.wind = crate::wind::Wind { direction: glam::Vec2::X, strength: 1.0, ..Default::default() };
+        let mut rig = Rig::with_bounds(name, gpu.clone(), &models, world, true);
+        (0..40).for_each(|_| rig.draw());
+        let has_tree = |rig: &Rig| rig.depth_pages(true).iter().any(|page| page.texels.iter().any(|&z| z > 0.0));
+        assert!(has_tree(&rig), "{name}: missing tree before fade");
+        rig.world.instances[1].flags &= !INSTANCE_FORCE_MASKED;
+        rig.world.instances[1].user = 0x1000;
+        rig.world.moved.push(1..2);
+        rig.draw();
+        assert!(rig.drawn() > 0, "{name}: mask change missed");
+        assert!(rig.state()[770] > 0, "{name}: no wind pairs after fade");
+        (0..60).for_each(|_| rig.draw());
+        assert!(has_tree(&rig), "{name}: wind depth lost after settling");
+    });
+}
+
 /// The displacement field can lose pages containing nothing but spare
 /// room for the wind. Every texel with plant depth has to survive.
 #[test]
