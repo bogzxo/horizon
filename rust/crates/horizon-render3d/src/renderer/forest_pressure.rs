@@ -6,13 +6,13 @@ use horizon_core::log_warning;
 
 pub(super) struct ForestPressure {
     step: u32,
-    base: u32,
-    wait: u32,
+    base: u8,
+    wait: u8,
     trial: Option<(u32, u32, f32)>,
     floor: Option<(u32, f32)>,
     plateau: Option<u32>,
     prior: f32,
-    reserve: u32,
+    reserve: u8,
     moved: bool,
     cautious: bool,
 }
@@ -20,7 +20,7 @@ pub(super) struct ForestPressure {
 impl Default for ForestPressure {
     fn default() -> Self {
         // Start cuts and initial loading with room for incoming meshes.
-        Self { step: 10, base: 0, wait: Pressure::LATE, trial: None, floor: None, plateau: None, prior: 0.0, reserve: 0, moved: true, cautious: false }
+        Self { step: 10, base: 0, wait: Pressure::LATE as u8, trial: None, floor: None, plateau: None, prior: 0.0, reserve: 0, moved: true, cautious: false }
     }
 }
 
@@ -30,10 +30,10 @@ impl ForestPressure {
     const LAST: u32 = 14;
     const MIDDLE: u32 = 6;
 
-    pub(super) fn base(&self) -> u32 { self.base }
+    pub(super) fn base(&self) -> u32 { self.base.into() }
 
     pub(super) fn preset(base: u32) -> Self {
-        Self { step: base, base, ..Self::default() }
+        Self { step: base, base: base as u8, ..Self::default() }
     }
 
     pub(super) fn manual() -> f32 {
@@ -64,7 +64,7 @@ impl ForestPressure {
 
     fn change(&mut self, step: u32, visible: u32, used: f32) {
         self.step = step;
-        self.wait = Pressure::LATE + 2;
+        self.wait = Pressure::LATE as u8 + 2;
         if self.near() > 1.5 {
             log_warning!("Forest near error x{}, {} visible, lists {:.1}% full.", self.near(), visible, used * 100.0);
         }
@@ -85,7 +85,7 @@ impl ForestPressure {
             self.floor = None;
             self.plateau = None;
             self.trial = None;
-            self.wait = Pressure::LATE;
+            self.wait = Pressure::LATE as u8;
         }
         self.moved = travel;
         if !travel || (self.step > Self::MIDDLE && self.wait > 0) { return; }
@@ -100,10 +100,10 @@ impl ForestPressure {
             return;
         };
         if self.step <= bound {
-            self.reserve = 3 * Pressure::LATE;
+            self.reserve = 3 * Pressure::LATE as u8;
             if self.step < bound {
                 self.step = bound;
-                self.wait = Pressure::LATE + 2;
+                self.wait = Pressure::LATE as u8 + 2;
                 self.trial = None;
                 self.plateau = None;
                 self.floor = None;
@@ -149,7 +149,7 @@ impl ForestPressure {
             self.plateau = None;
             self.trial = Some((self.step, visible, used));
             self.change(self.step + 1, visible, used);
-        } else if self.reserve == 0 && self.step > self.base && (self.step > Self::MIDDLE || visible < target.saturating_mul(9) / 10) {
+        } else if self.reserve == 0 && self.step > self.base() && (self.step > Self::MIDDLE || visible < target.saturating_mul(9) / 10) {
             if let Some((n, share)) = self.floor {
                 if visible as f32 >= n as f32 * 0.85 && used >= share * 0.85 { return; }
             }
@@ -164,10 +164,10 @@ impl ForestPressure {
             } else if spare {
                 self.step.saturating_sub(2)
             } else { self.step - 1 };
-            self.change(next.max(self.base), visible, used);
+            self.change(next.max(self.base()), visible, used);
             // Once stationary, the first sample from the new cut is enough
             // to continue. A failed probe still observes the longer delay.
-            if !self.moved && !self.cautious { self.wait = Pressure::LATE; }
+            if !self.moved && !self.cautious { self.wait = Pressure::LATE as u8; }
         }
     }
 }
