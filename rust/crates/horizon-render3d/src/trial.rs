@@ -155,8 +155,8 @@ pub static BRICK_RETRY: Switch = Switch::new(
     [0.0, 1.0, 1.0], 0.0, "",
 );
 pub static SCENE_CLOCK: Switch = Switch::new(
-    "scene_clock", "For fixed-step comparisons, schedule pictures, jitter and noise by scene time after loading.",
-    [0.0, 1.0, 1.0], 0.0, "",
+    "scene_clock", "Schedule fixed-step captures, jitter and noise by scene time after loading.",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_COUNTS: Switch = Switch::new(
     "brick_counts", "Report brick size and visible fraction every N frames. Waits for the GPU. Zero disables readback.",
@@ -1421,9 +1421,9 @@ pub static CASTER_FADE: Switch = Switch::new(
 );
 pub static RIVER_CURRENT: Switch = Switch::new(
     "river_current",
-    "Carry broad surface currents and wakes along the bed of streamed rivers",
+    "Carry broad surface currents and wakes along the bed of rivers",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_RIVER_CURRENT",
 );
 pub static MEADOW_STRAW: Switch = Switch::new(
@@ -1435,9 +1435,9 @@ pub static MEADOW_STRAW: Switch = Switch::new(
 );
 pub static WATER_EDGES: Switch = Switch::new(
     "water_edges",
-    "Filter sun and reflection edges over the visible footprint of streamed water",
+    "Filter sun and reflection edges over the visible footprint of water",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_WATER_EDGES",
 );
 pub static WOOD_LIGHT: Switch = Switch::new(
@@ -1724,10 +1724,10 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
         "day_clouds" | "open_water" | "forest_floor" | "litter_light" => 1.0,
+        "caster_fade" | "wood_light" | "meadow_straw" | "litter_maps" => 1.0,
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
-        "caster_fade" | "river_current" | "water_edges" | "wood_light" | "meadow_straw" => 1.0,
         "aerosol" => day.aerosol,
         "cloud_edge" => day.cloud_edge,
         "plant_sky" => day.plant_sky,
@@ -2097,11 +2097,11 @@ mod tests {
         let of = |streaming| with_defaults("river_current=0", false, streaming, streaming).unwrap();
         let (scene, landscape) = (of(false), of(true));
         let at = |switch: &Switch| ALL.iter().position(|other| other.name == switch.name).unwrap();
-        for switch in [&CASTER_FADE, &WATER_EDGES, &WOOD_LIGHT, &MEADOW_STRAW] {
+        for switch in [&CASTER_FADE, &WOOD_LIGHT, &MEADOW_STRAW, &LITTER_MAPS] {
             assert_eq!((scene[at(switch)], landscape[at(switch)]), (0.0, 1.0), "{}", switch.name);
         }
         assert_eq!(landscape[at(&RIVER_CURRENT)], 0.0, "what somebody gave counts more");
-        assert_eq!([landscape[at(&AUTO_MIST)], landscape[at(&LITTER_MAPS)]], [0.0; 2]);
+        assert_eq!(landscape[at(&AUTO_MIST)], 0.0);
 
         let mut now = followed(&scene, &scene, &landscape);
         assert_eq!(now, landscape);
@@ -2158,12 +2158,25 @@ mod tests {
     }
 
     #[test]
+    fn fixed_step_time_and_listed_model_choices_apply_before_the_first_view() {
+        for switch in [&SCENE_CLOCK, &BRICK_STEPS, &BRICK_OFFSETS] {
+            let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
+            for streaming in [false, true] {
+                assert_eq!(with_defaults("", false, streaming, false).unwrap()[index], 1.0);
+                assert_eq!(with_defaults(&format!("{}=0", switch.name), false, streaming, false).unwrap()[index], 0.0);
+            }
+        }
+    }
+
+    #[test]
     fn outdoor_changes_can_be_compared_separately() {
         for streaming in [false, true] {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
-            for switch in [&WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER] {
+            for switch in [
+                &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &CASTER_FADE, &MEADOW_STRAW, &LITTER_MAPS,
+            ] {
                 let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
-                let expected = if streaming && switch.name != WOOD_LIGHT.name { 1.0 } else { 0.0 };
+                let expected = if streaming { 1.0 } else { 0.0 };
                 assert_eq!(usual[index], expected);
                 let other = 1.0 - expected;
                 let mut changed = with_defaults(&format!("{}={other}", switch.name), false, streaming, streaming).unwrap();
