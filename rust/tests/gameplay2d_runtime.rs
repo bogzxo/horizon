@@ -1381,6 +1381,23 @@ fn a_script_shakes_the_gamepad_and_a_preview_does_not() {
 }
 
 #[test]
+fn a_script_switches_simulate_ahead_and_a_preview_does_not() {
+    let mut game = Game::new(
+        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; if this.tick == 2 { simulate_ahead(true); simulate_ahead(false); } } }",
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.record_history(60);
+    game.step();
+    assert_eq!(game.host.take_simulate_ahead(), None);
+    game.step();
+    assert_eq!(game.host.take_simulate_ahead(), Some(false), "the last one counts");
+    assert_eq!(game.host.take_simulate_ahead(), None);
+    let probe = game.entity("Probe");
+    game.host.preview_replay(&mut game.world, DT, probe, 0, &Default::default()).unwrap();
+    assert_eq!(game.host.take_simulate_ahead(), None);
+}
+
+#[test]
 fn a_camera_follows_the_entity_it_names() {
     let mut game = Game::new(
         "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; me.position = vec2(this.tick as f32, 0.0); \

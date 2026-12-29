@@ -664,7 +664,8 @@ pub type ParticleRenderHook2D = Box<
         &GraphicsDevice,
         &wgpu::TextureView,
         &ParticlePassContext,
-    ) -> Result<(), GraphicsError>,
+    ) -> Result<(), GraphicsError>
+    + Send,
 >;
 
 #[cfg(feature = "gameplay")]

@@ -6,10 +6,12 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### What a game or a program has to change
 
+- **Passes and hooks of the 2D pipeline are `Send`,** because the renderer can have a thread of its own: `PostPass2D`, `BeforeResolveHook`, `ParticleRenderHook2D` and what `add_graphics_effect` takes. State they share with the game goes into an `Arc` in place of an `Rc`.
 - **New lakes and rivers look like the water of the generated landscape.** Without values of their own `Water3D` and `River3D` have `visibility: 1.25` and `color: (0.063, 0.103, 0.089, 1)`, where they had 5 and 3 meters and a light turquoise. A scene that wants the clear turquoise water back writes `color: (0.19, 0.44, 0.41, 1)` and its `visibility`.
 
 ### New
 
+- **A game can simulate the next frame while the last one is rendered.** `EngineConfig::simulate_ahead`, or `simulate_ahead: true` in `project.hor`, moves the renderer of a game on Windows and Linux to a thread of its own. A frame then takes as long as the longer of the two parts, and what the player does shows up to one frame later. `SceneCommands::set_simulate_ahead` switches it off and on while the game runs. On macOS the renderer has its own thread already, and the setting decides whether the simulation waits for it. The default is `false`, and nothing changes for a game without it.
 - **Rivers in every scene show their current.** Bands of ripples travel down a `River3D` as fast as its water, slower at the banks and around bends, where only rivers of the generated landscape had them. The edges of sunlight and of reflections on water are smoother in every scene as well.
 - **Large 3D scenes are loaded in cells.** A scene wider than 1,024 m loads the cells of 128 m around the camera, and each cell further away is one merged mesh. Whatever moves, runs a script or is named by one stays loaded. `loading: always` and `loading: near` on an entity decide it by hand, and a `Streaming3D` sets the distance. `await world.load_around(place)` loads a place before something goes there.
 - **A scene can contain other scenes.** `Area3D area { scene: "scenes/Harbor.scene.hor" }` on an entity at the root of a scene puts the entities of that file below it. The file still opens and plays alone.

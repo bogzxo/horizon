@@ -78,6 +78,11 @@ pub struct EngineConfig {
     /// How often the window of an application looks whether something came that nobody woke it for, while it draws nothing, see
     /// [`GameEngine::look`]. It looks less often if a look takes long. `None`, the usual, trusts everybody to wake it.
     pub look_every: Option<Duration>,
+    /// Simulates the next frame of a game while this one is rendered. What the player does shows up to one frame later. In return
+    /// a frame takes only as long as the longer of the two parts, where the processor and not the graphics card is the limit.
+    ///
+    /// It has no effect in an application, a browser, on a phone, in films and while a debugger holds the game.
+    pub simulate_ahead: bool,
 }
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -89,6 +94,7 @@ impl Default for EngineConfig {
             max_catch_up: 8,
             max_delta: 0.25,
             look_every: None,
+            simulate_ahead: false,
         }
     }
 }
@@ -573,8 +579,31 @@ pub struct SceneCommands {
     pub(crate) ime_cursor_area: Option<(Rect, Rect)>,
     #[cfg(feature = "nanite")]
     cut_3d: bool,
+    /// What a scene last said about simulating ahead, also one that is gone.
+    simulate_ahead: Option<bool>,
+    /// The game stands still although its frames go on.
+    rests: bool,
+    /// How often the game went to another moment, see [`GameEngine::moment`].
+    jumps: u64,
 }
 impl SceneCommands {
+    /// Switches [`EngineConfig::simulate_ahead`] off and on in a game that was started with it. It holds until the next call, also
+    /// in other scenes.
+    pub fn set_simulate_ahead(&mut self, on: bool) {
+        self.simulate_ahead = Some(on);
+    }
+
+    /// Whether the game stands still although its frames go on, as while somebody looks at its past. No frame is simulated ahead
+    /// then. It holds until the next call.
+    pub fn set_resting(&mut self, on: bool) {
+        self.rests = on;
+    }
+
+    /// The game is at another moment now, after a jump in time. A frame from before it that is still to be rendered is left out.
+    pub fn jump_in_time(&mut self) {
+        self.jumps += 1;
+    }
+
     /// The next 3D frame has nothing to do with the last one, so nothing is blended or remembered across
     /// them. Call it after a snapshot was restored, after the time jumped and when a camera cuts to another
     /// place. Another scene, or a camera on another entity, needs no call.
@@ -1882,6 +1911,30 @@ impl GameEngine {
         if frames || smooth || paced || moves || self.pumps_pending() { Some(Duration::ZERO) } else { timed }
     }
 
+    /// Whether the next frame may be simulated while this one is rendered, as far as the game is concerned.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn wants_ahead(&self) -> bool {
+        let commands = &self.scenes.commands;
+        self.config.simulate_ahead
+            && commands.simulate_ahead.unwrap_or(true)
+            // A debugger, or somebody who looks at the past, sees each frame before the next one is made.
+            && !self.scenes.paused
+            && !commands.rests
+            // Frames at set times show just that time.
+            && self.capture.options().frame_time.is_none()
+            && !self.capture.awaits_pictures()
+    }
+    /// Counts up when the game goes to another moment or another scene. Older frames have nothing to do with the newer ones then.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn moment(&self) -> u64 {
+        self.scenes.generation + self.scenes.commands.jumps
+    }
+    /// Whether the renderer measures the steps of a frame.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn times_steps(&self) -> bool {
+        let time = |pipeline: &crate::scene3d::Pipeline3D| pipeline.time_steps;
+        self.capture_options().time_steps || self.resources.get().is_some_and(time)
+    }
     pub(crate) fn clear_scale_sample(&mut self) {
         self.frame.presentation.render_scale.gpu_frame_ms = None;
     }

@@ -54,6 +54,8 @@ pub enum RunError {
     Render(String),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod ahead;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod early;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -403,6 +405,10 @@ pub struct Presenter {
     /// What the device refused since it is there, and the frames in a row it did so in.
     errors: Arc<ReportedErrors>,
     refused_frames: RefusedFrames,
+    /// It draws on a thread of its own. Its times aren't those of the frame that the host has open then.
+    is_apart: bool,
+    /// When the display gave the image of the last frame.
+    acquired: Option<Instant>,
 }
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
@@ -686,6 +692,8 @@ impl Presenter {
             waited: Duration::ZERO,
             errors: Default::default(),
             refused_frames: Default::default(),
+            is_apart: false,
+            acquired: None,
         };
         presenter.reconfigure();
         Ok(presenter)
@@ -1019,12 +1027,21 @@ impl Presenter {
 
     pub(crate) fn publish_color(&mut self, engine: &mut GameEngine, pacer: &Pacer) {
         use crate::presentation::{DisplayColorStatus, HdrPreference};
-        let requested = engine
-            .resources
-            .get::<HdrPreference>()
-            .copied()
-            .unwrap_or_default()
-            .resolve(self.hdr_override.as_deref());
+        let preference = engine.resources.get::<HdrPreference>().copied().unwrap_or_default();
+        let status = self.settle_color(preference, pacer.power_of(engine.resources.get::<FramePolicy>()));
+        if engine.resources.get::<DisplayColorStatus>() != Some(&status) {
+            engine.resources.insert(status);
+        }
+    }
+
+    /// Gives the surface the colors that a scene prefers, as far as its display and the `power` allow it.
+    fn settle_color(
+        &mut self,
+        preference: crate::presentation::HdrPreference,
+        power: FramePolicy,
+    ) -> crate::presentation::DisplayColorStatus {
+        use crate::presentation::DisplayColorStatus;
+        let requested = preference.resolve(self.hdr_override.as_deref());
         let want = requested && !self.backdrop_sdr && self.surface.is_some();
         let now = Instant::now();
         if self.last_color_request != Some(want)
@@ -1056,11 +1073,6 @@ impl Presenter {
             self.last_color_request = Some(want);
             self.last_color_probe = Some(now);
         }
-        let mut power = pacer.policy;
-        if let Some(p) = engine.resources.get::<FramePolicy>() {
-            power.battery |= p.battery;
-            power.low_power |= p.low_power;
-        }
         let status = DisplayColorStatus::resolve(
             requested,
             self.color_report,
@@ -1068,9 +1080,7 @@ impl Presenter {
             power,
         );
         self.pipeline.display_color = Some(status);
-        if engine.resources.get::<DisplayColorStatus>() != Some(&status) {
-            engine.resources.insert(status);
-        }
+        status
     }
 
     pub(crate) fn present_engine(
@@ -1109,9 +1119,8 @@ impl Presenter {
         engine.clear_scale_sample();
         #[cfg(feature = "nanite")]
         if let Some(scene) = &mut self.scene3d {
-            let time = |pipeline: &crate::scene3d::Pipeline3D| pipeline.time_steps;
             let render = scene.render_mut();
-            render.time_steps(engine.capture_options().time_steps || engine.resources.get().is_some_and(time));
+            render.time_steps(engine.times_steps());
             if let Some(stats) = engine.resources.get_mut::<crate::render3d::Stats3D>() {
                 stats.clone_from(render.stats());
             }
@@ -1201,7 +1210,8 @@ impl Presenter {
         // ordinary frame path alone and acquire before allocating a mirror.
         let mirror = !self.detached && !captures.is_empty() && !self.allow_capture();
         let profiler = self.diagnostics.clone();
-        let stage = |stage| profiler.as_ref().map(|d| d.frames.stage(stage));
+        let is_apart = self.is_apart;
+        let stage = |stage| profiler.as_ref().filter(|_| !is_apart).map(|d| d.frames.stage(stage));
         // The display gives a frame back when it has shown the last one, so until then the card may still draw. A scene that is
         // recorded meanwhile begins right behind it, and the card has nothing to wait for. The world of the frame is made
         // already, so nobody sees it later. A window that shows nothing has no wait, and would have the card draw without end.
@@ -1230,6 +1240,7 @@ impl Presenter {
             self.waited += since.elapsed();
         }
         drop(acquiring);
+        self.acquired = Some(Instant::now());
         let (texture, suboptimal) = if let Some(acquired) = acquired {
             let (surface_frame, suboptimal) = match acquired {
                 Status::Success(texture) => (texture, false),
@@ -2251,6 +2262,15 @@ impl Pacer {
     pub(crate) fn mode(&self) -> RunMode {
         self.mode
     }
+    /// The policy with what the scene says of the battery.
+    fn power_of(&self, scene: Option<&FramePolicy>) -> FramePolicy {
+        let mut power = self.policy;
+        if let Some(scene) = scene {
+            power.battery |= scene.battery;
+            power.low_power |= scene.low_power;
+        }
+        power
+    }
     /// Tells the pacer the refresh rate of the display the window is on, in hertz.
     pub(crate) fn set_refresh_hz(&mut self, hz: Option<f64>) {
         self.refresh_hz = hz.filter(|hz| hz.is_finite() && *hz > 0.);
@@ -2506,6 +2526,9 @@ enum HostEvent {
     Nudge,
     #[cfg(not(target_arch = "wasm32"))]
     WorkReady,
+    /// What the rendering thread with this number says.
+    #[cfg(not(target_arch = "wasm32"))]
+    Rendered(u64, ahead::Told),
     /// The system wants something of the program and not of a window.
     #[cfg(target_os = "macos")]
     Asked(horizon_macos::Asked),
@@ -2780,12 +2803,21 @@ impl Looks {
     }
 }
 
+/// How the 2D pipeline drew a frame, for the log.
+fn gpu_line(stats: &Pipeline2DStats) -> String {
+    let ([w, h], [shown_w, shown_h]) = (stats.target_extent, stats.output_extent);
+    format!("[Engine] GPU path {:?}, {} passes, target {w}x{h} for {shown_w}x{shown_h}", stats.path, stats.post_passes)
+}
+
 struct Host<S> {
     engine: GameEngine,
     looks: Looks,
     scene: Option<S>,
     window: Option<Arc<Window>>,
+    /// `None` too while it draws on a thread of its own, see [`ahead`].
     presenter: Option<Presenter>,
+    #[cfg(not(target_arch = "wasm32"))]
+    ahead: ahead::Ahead,
     next_device: NextDevice,
     last: Option<Instant>,
     /// When a game that an editor asks last went on without being seen.
@@ -2913,16 +2945,18 @@ impl<S: Scene> Opened<S> {
 
     #[cfg(test)]
     pub(crate) fn backend(&self) -> Option<&'static str> {
-        self.0.presenter.as_ref().map(|p| p.gpu.adapter.get_info().backend.to_str())
+        self.0.engine.resources.get::<GraphicsDevice>().map(|gpu| gpu.adapter.get_info().backend.to_str())
     }
 
     #[cfg(test)]
     pub(crate) fn lose_device(&self) {
-        self.0.presenter.as_ref().expect("a presenter").gpu.device.destroy();
+        self.0.engine.resources.get::<GraphicsDevice>().expect("a device").device.destroy();
     }
 
     #[cfg(test)]
-    pub(crate) fn validation_errors(&self) -> u32 {
+    pub(crate) fn validation_errors(&mut self) -> u32 {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.0.bring_back();
         self.0.presenter.as_ref().map_or(0, |p| p.errors.count())
     }
 
@@ -2935,7 +2969,9 @@ impl<S: Scene> Opened<S> {
     }
 
     #[cfg(test)]
-    pub(crate) fn finish_captures(&self) {
+    pub(crate) fn finish_captures(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.0.bring_back();
         if let Some(p) = &self.0.presenter {
             p.finish_captures();
         }
@@ -3011,6 +3047,8 @@ impl GameEngine {
             scene: Some(scene),
             window: None,
             presenter: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ahead: Default::default(),
             next_device: NextDevice::from_env(),
             last: None,
             #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
@@ -3169,6 +3207,11 @@ impl<S: Scene> Host<S> {
     }
     /// Opens, moves and closes the secondary windows as the queue has it.
     fn drain_secondary_queue(&mut self, events: &ActiveEventLoop) {
+        // Another window may take the 3D renderer along.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ahead.is_running() && self.secondary_queue.has_commands() {
+            self.bring_back();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = self.secondary.drain_queue_beside(events, &self.secondary_queue, self.presenter.as_mut());
         #[cfg(target_arch = "wasm32")]
@@ -3180,6 +3223,10 @@ impl<S: Scene> Host<S> {
         }
     }
     fn resize(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ahead.is_running() {
+            self.resize_ahead();
+        }
         if let (Some(w), Some(p)) = (&self.window, &mut self.presenter) {
             let s = crate::mobile::surface_size(w);
             self.engine
@@ -3220,10 +3267,15 @@ impl<S: Scene> Host<S> {
             // To fill the same monitor again is no change for winit, unless the window was a plain one in between.
             window.set_fullscreen(None);
             window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
-            if let Some(p) = &mut self.presenter {
-                p.display_changed();
-            }
+            self.display_changed();
         }
+    }
+    fn display_changed(&mut self) {
+        if let Some(p) = &mut self.presenter {
+            p.display_changed();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ahead.display_changed();
     }
     /// Tells audio when the window is hidden, minimized, covered or suspended, and when it isn't.
     fn sync_audio_pause(&mut self) {
@@ -3293,14 +3345,22 @@ impl<S: Scene> Host<S> {
             || self.suspended
             || self.occluded
             || self.minimized
-            || self
-                .presenter
-                .as_ref()
-                .is_none_or(|p| p.size().contains(&0))
+            || self.surface_size().is_none_or(|size| size.contains(&0))
+    }
+    /// `None` while there is no surface.
+    fn surface_size(&self) -> Option<[u32; 2]> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(size) = self.ahead.size() {
+            return Some(size);
+        }
+        self.presenter.as_ref().map(Presenter::size)
     }
     fn drain_desktop_commands(&mut self) {
-        let Some(p) = &mut self.presenter else { return };
-        if let Some(w) = &self.window {
+        if self.surface_size().is_none() {
+            return;
+        }
+        if let Some(w) = self.window.clone() {
+            let w = &w;
             let prior_sdr = self.desktop.backdrop().prefer_sdr();
             let mut events = self.desktop.drain_commands(w);
             // A runtime request may be the first backdrop this window has used.
@@ -3312,7 +3372,13 @@ impl<S: Scene> Host<S> {
                         | crate::desktop::DesktopEvent::ThemeChanged { .. }
                 )
             });
-            if (backdrop_changed || prior_sdr != self.desktop.backdrop().prefer_sdr())
+            let surface_changes = backdrop_changed || prior_sdr != self.desktop.backdrop().prefer_sdr();
+            #[cfg(not(target_arch = "wasm32"))]
+            if surface_changes {
+                self.bring_back();
+            }
+            if surface_changes
+                && let Some(p) = &mut self.presenter
                 && let Some(caps) = p.surface_capabilities()
             {
                 let backdrop = self.desktop.backdrop_mut();
@@ -3354,6 +3420,13 @@ impl<S: Scene> Host<S> {
         }
     }
     fn draw(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.goes_ahead() {
+                return self.draw_ahead(event_loop);
+            }
+            self.bring_back();
+        }
         let Some(p) = &mut self.presenter else { return };
         if self.hidden_for_exit {
             return;
@@ -3464,17 +3537,7 @@ impl<S: Scene> Host<S> {
         self.engine.process_close_request();
         lap.record(&mut self.engine.loops, Loop::Render);
         if let Some(log) = &mut self.engine.loops {
-            let stats = p.stats();
-            let gpu = format!(
-                "[Engine] GPU path {:?}, {} passes, target {}x{} for {}x{}",
-                stats.path,
-                stats.post_passes,
-                stats.target_extent[0],
-                stats.target_extent[1],
-                stats.output_extent[0],
-                stats.output_extent[1],
-            );
-            if let Some(report) = log.due(Instant::now(), Some(gpu)) {
+            if let Some(report) = log.due(Instant::now(), Some(gpu_line(&p.stats()))) {
                 capture::log(&report);
             }
         }
@@ -3533,7 +3596,7 @@ impl<S: Scene> Host<S> {
         let goes_on = self.hidden()
             && !self.suspended
             && !self.hidden_for_exit
-            && self.presenter.is_some()
+            && self.surface_size().is_some()
             && self.engine.resources.contains::<crate::engine::LocalBridge>();
         if !goes_on {
             self.covered = None;
@@ -3582,10 +3645,13 @@ impl<S: Scene> Host<S> {
         // From the renderer itself, because a game has a `Stats3D` among its resources only if it wants to show one. In a frame
         // without 3D it still has the numbers of the last one that had it.
         #[cfg(feature = "nanite")]
+        let own = self.presenter.as_ref().and_then(|presenter| Some(presenter.scene3d.as_ref()?.render().stats()));
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        let own = own.or(self.ahead.stats3d.as_deref());
+        #[cfg(feature = "nanite")]
         if self.engine.frame().world3d.is_some()
-            && let Some(scene) = self.presenter.as_ref().and_then(|presenter| presenter.scene3d.as_ref())
+            && let Some(stats) = own
         {
-            let stats = scene.render().stats();
             happened.pages_resident = stats.pages_resident;
             happened.pages_missing = stats.pages_missing;
             happened.shadows_waiting = stats.shadows_waiting;
@@ -3726,7 +3792,10 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
     }
     fn suspended(&mut self, _: &ActiveEventLoop) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.engine.set_work_waker(None);
+        {
+            self.engine.set_work_waker(None);
+            self.bring_back();
+        }
         self.mobile.on_suspended();
         self.mobile.sync_snapshot_to_engine(&mut self.engine);
         if let Some(presenter) = &mut self.presenter {
@@ -3754,6 +3823,9 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.start.finish();
         self.hide_for_exit();
+        // The surface goes before its window, and not while another thread draws on it.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.bring_back();
         #[cfg(not(target_arch = "wasm32"))]
         self.engine.set_work_waker(None);
         if let Some(presenter) = &mut self.presenter {
@@ -3777,6 +3849,8 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             // must not force a frame after detach, suspend or an intervening tick.
             #[cfg(not(target_arch = "wasm32"))]
             HostEvent::WorkReady => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            HostEvent::Rendered(number, told) => self.rendered(_events, number, told),
             // Unlike a window that closes, and the scene may still say no.
             #[cfg(target_os = "macos")]
             HostEvent::Asked(horizon_macos::Asked::Quit) => {
@@ -3914,8 +3988,13 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             WindowEvent::Focused(_) | WindowEvent::ScaleFactorChanged { .. } => true,
             _ => false,
         };
-        if monitor_changed && let Some(p) = &mut self.presenter {
-            p.display_changed();
+        if monitor_changed {
+            // The window is borrowed here, or `display_changed` of the host would do it.
+            if let Some(p) = &mut self.presenter {
+                p.display_changed();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.ahead.display_changed();
         }
         // Back from another window of the program, whose dialogs were its own.
         #[cfg(windows)]
@@ -4058,10 +4137,12 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             }
         }
         #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
-        if let Some(p) = &self.presenter
-            && self.engine.editor_frame_pending()
-        {
-            p.readbacks.poll(&p.gpu);
+        if self.surface_size().is_some() && self.engine.editor_frame_pending() {
+            if let Some(p) = &self.presenter {
+                p.readbacks.poll(&p.gpu);
+            } else if let Some(gpu) = self.engine.resources.get::<GraphicsDevice>() {
+                crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
+            }
             if self.engine.publish_editor_frame() {
                 let next = Instant::now() + Duration::from_millis(8);
                 due = Some(due.map_or(next, |d| d.min(next)));
@@ -4110,7 +4191,17 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         {
             due = due.into_iter().chain(self.go_on_covered(events, now)).min();
         }
-        let mut wake = self.pacer.schedule(now, in_use, self.hidden());
+        // Hidden, held by a debugger or about to end, it goes on as every other game does.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ahead.is_running() && !self.goes_ahead() {
+            self.bring_back();
+        }
+        // An event says when the rendering thread has time for the next frame.
+        #[cfg(not(target_arch = "wasm32"))]
+        let is_busy = self.ahead.is_busy();
+        #[cfg(target_arch = "wasm32")]
+        let is_busy = false;
+        let mut wake = if is_busy { Wake::Idle } else { self.pacer.schedule(now, in_use, self.hidden()) };
         let rests = matches!(wake, Wake::Idle | Wake::At(_)) && !self.hidden() && self.presenter.is_some();
         if let Some(at) = self.looks.next(self.last).filter(|_| rests) {
             if at <= now {

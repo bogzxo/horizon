@@ -598,6 +598,12 @@ impl Default for SecondaryWindowQueue {
 }
 
 impl SecondaryWindowQueue {
+    /// Whether a window is to be opened, moved or closed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_commands(&self) -> bool {
+        LOCAL_COMMANDS.with(|map| map.borrow().contains_key(&self.queue_id)) || self.commands.lock().is_ok_and(|queue| !queue.is_empty())
+    }
+
     pub fn new() -> Self {
         Self {
             queue_id: NEXT_QUEUE_ID.fetch_add(1, Ordering::Relaxed),

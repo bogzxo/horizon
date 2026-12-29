@@ -129,14 +129,21 @@ pub struct Progress {
 impl Game {
     pub fn read(files: Files) -> Result<Self, Box<dyn Error>> {
         let mut registry = Registry::standard();
+        let mut first = EngineConfig::default();
         if let Ok(mut manifest) = files.source.open_read("project.hor") {
             let mut text = String::new();
             std::io::Read::read_to_string(&mut manifest, &mut text)?;
             registry.set_layers(project_layers(&text));
+            #[cfg(feature = "scripting")]
+            {
+                let module = hidl_compiler::Module { path: "project.hor", source: &text };
+                // What is wrong in it is said when the scripts are compiled.
+                first.simulate_ahead = hidl_compiler::packages::parse_manifest(module).is_ok_and(|manifest| manifest.simulate_ahead);
+            }
         }
         let store = Assets2D::new(Arc::new(ContentStore::new(files.source)));
         let Opened { title, config, assets, scene } =
-            Opened::read(&store, &files.scene, files.name.as_deref(), EngineConfig::default())?;
+            Opened::read(&store, &files.scene, files.name.as_deref(), first)?;
         // The renderer compiles its shaders while the scene loads, and those of a landscape are others.
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
         if scene.uses("Landscape3D") {
@@ -411,6 +418,13 @@ impl Player {
                 resources.insert(look);
             }
         }
+        if let Some(on) = host.take_simulate_ahead() {
+            if self.way.config.simulate_ahead {
+                ctx.commands.set_simulate_ahead(on);
+            } else if on && !std::mem::replace(&mut self.way.told_ahead, true) {
+                complain("simulate_ahead(true) has no effect. Add `simulate_ahead: true,` to project.hor, then restart the game");
+            }
+        }
         host.play_sounds(ctx.world);
         if let Some((strength, seconds)) = host.take_rumble() {
             ctx.commands.rumble(strength, seconds);
@@ -536,6 +550,9 @@ impl Scene2DApp for Player {
         }
         #[cfg(feature = "scripting")]
         {
+            // Whoever looks at a moment of the past sees each frame before the next one is made.
+            let rests = self.gameplay.as_ref().is_some_and(|host| host.borrow().is_paused());
+            ctx.commands.set_resting(rests);
             self.go_to_next_scene(ctx);
             // After a fault, or while a debugger holds a script, no tick says that it is over.
             let goes_on = self.gameplay.as_ref().is_some_and(|host| host.borrow().is_skipping());
@@ -758,6 +775,8 @@ const SKIPPING: f32 = 0.4;
 struct Way {
     name: Option<String>,
     config: EngineConfig,
+    /// Whether somebody was told that the project has no `simulate_ahead`.
+    told_ahead: bool,
     /// Whether somebody plays. Otherwise a scene is read at once, so that every run has the same ticks.
     hears: bool,
     made_up: Option<MadeUp>,
@@ -945,6 +964,7 @@ impl Player {
                 hears: self.way.hears,
                 made_up: self.way.made_up.clone(),
                 keeper: self.way.keeper.clone(),
+                told_ahead: self.way.told_ahead,
                 followed: true,
                 brought_mouse: has_mouse,
                 ..Way::default()

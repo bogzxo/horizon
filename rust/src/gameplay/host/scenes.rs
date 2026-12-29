@@ -26,6 +26,7 @@ pub struct SceneChange {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::gameplay) struct Wishes {
     quit: bool,
+    ahead: Option<bool>,
     scene: Option<SceneChange>,
 }
 
@@ -40,6 +41,7 @@ pub(super) struct Last {
 #[derive(Clone, Copy)]
 pub(super) struct Asked {
     quit: Global,
+    ahead: Global,
     scene: Global,
     /// What `change_scene` gave along, for the behaviours of the next scene.
     values: Global,
@@ -73,6 +75,7 @@ impl Asked {
         let find = |name: &str| names.get(name).copied();
         Some(Self {
             quit: find("quit_wanted")?,
+            ahead: find("ahead_wanted")?,
             scene: find("scene_wanted")?,
             values: find("scene_values")?,
             sounds: find("sounds_wanted")?,
@@ -126,7 +129,7 @@ impl GameplayHost {
     fn hear(&mut self) -> Result<Option<String>, Trap> {
         self.hear_sounds()?;
         self.hear_rumble()?;
-        let Asked { quit, scene, values, .. } = self.globals.asked;
+        let Asked { quit, ahead, scene, values, .. } = self.globals.asked;
         if self.state.begun && self.state.entered.take().is_some() {
             // Whoever comes into the scene later has nothing from the door.
             self.vm.set_global(values, Value::Null)?;
@@ -134,6 +137,10 @@ impl GameplayHost {
         if *self.vm.global(quit)? == Value::Bool(true) {
             self.vm.set_global(quit, Value::Bool(false))?;
             self.wishes.quit = true;
+        }
+        if let Value::Bool(on) = *self.vm.global(ahead)? {
+            self.vm.set_global(ahead, Value::Null)?;
+            self.wishes.ahead = Some(on);
         }
         let Value::Object(asked) = *self.vm.global(scene)? else { return Ok(None) };
         self.vm.set_global(scene, Value::Null)?;
@@ -172,6 +179,11 @@ impl GameplayHost {
     /// program then.
     pub fn take_quit(&mut self) -> bool {
         std::mem::take(&mut self.wishes.quit)
+    }
+
+    /// What a script last said with `simulate_ahead` since the last call.
+    pub fn take_simulate_ahead(&mut self) -> Option<bool> {
+        self.wishes.ahead.take()
     }
 
     /// The scene a script wants to go to, if one said so since the last call. Of several the last one counts, and a game

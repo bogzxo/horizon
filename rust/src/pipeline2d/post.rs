@@ -20,10 +20,11 @@ pub struct PostContext {
 
 /// Optional callback invoked on `OffscreenFancy` and `DeferredFancy` right before post-processing and resolve.
 pub type BeforeResolveHook =
-    Box<dyn FnMut(&GraphicsDevice, &RenderTarget, &PostContext) -> Result<(), GraphicsError>>;
+    Box<dyn FnMut(&GraphicsDevice, &RenderTarget, &PostContext) -> Result<(), GraphicsError> + Send>;
 
-/// Offscreen post-processing pass executed in order on `OffscreenFancy` and `DeferredFancy`.
-pub trait PostPass2D {
+/// Offscreen post-processing pass executed in order on `OffscreenFancy` and `DeferredFancy`. It is `Send` because the renderer may
+/// have a thread of its own.
+pub trait PostPass2D: Send {
     fn name(&self) -> &str;
 
     fn enabled(&self) -> bool {
@@ -56,7 +57,7 @@ impl<E> GraphicsEffectPass<E> {
     }
 }
 
-impl<E: GraphicsPostEffect> PostPass2D for GraphicsEffectPass<E> {
+impl<E: GraphicsPostEffect + Send> PostPass2D for GraphicsEffectPass<E> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -100,7 +101,7 @@ impl PostProcessor2D {
         self.passes.push(pass);
     }
 
-    pub fn add_graphics_effect<E: GraphicsPostEffect + 'static>(
+    pub fn add_graphics_effect<E: GraphicsPostEffect + Send + 'static>(
         &mut self,
         name: impl Into<String>,
         effect: E,
