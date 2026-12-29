@@ -3,13 +3,21 @@
 /// glass and water read the shadow maps themselves, and only for light that would be seen: `least` is what may be left out. It reads each
 /// map once. A filter takes 25 reads for each lamp and layer, for soft edges on something that is mostly clear.
 fn pane_direct(p: Point, least: f32) -> vec3<f32> {
+    return pane_with_sun(p, least, -1.0);
+}
+/// Water can supply the sun coverage already measured over its footprint.
+fn pane_with_sun(p: Point, least: f32, visibility: f32) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
         var light = answer_now(p.lit, -environment.sun_direction, spread) * sky_light.sun;
         if max(light.r, max(light.g, light.b)) > least {
             if (environment.flags & SUN_SHADOWS) != 0u {
-                light *= select(0.0, 1.0, sun_lit_now(p.position, p.lit.normal, environment.sun_direction));
+                if visibility >= 0.0 {
+                    light *= visibility;
+                } else {
+                    light *= select(0.0, 1.0, sun_lit_now(p.position, p.lit.normal, environment.sun_direction));
+                }
             }
             sum += light * sun_past_clouds(p.position, -environment.sun_direction);
         }

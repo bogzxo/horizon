@@ -2,6 +2,14 @@
 // The nearest sun grid has two extra planes, the unswept surface and the canopy above it.
 const TRIAL_AEROSOL = 1.0;
 const TRIAL_WATER_LAND = 1.0;
+const TRIAL_OPEN_WATER = 0u;
+
+fn open_water() -> bool {
+    return TRIAL_OPEN_WATER != 0u && (view.flags & VIEW_LANDSCAPE_SKY) != 0u;
+}
+fn water_in_air() -> bool {
+    return TRIAL_OPEN_WATER == 1u && (view.flags & VIEW_STREAMED_AIR) != 0u && textureDimensions(water_air).x > 1u;
+}
 const TRIAL_WATER_WIND = 1.0;
 const TRIAL_WATER_DEPTH = 1.0;
 
@@ -82,8 +90,11 @@ fn reflected_land(p: vec3<f32>, way: vec3<f32>, sky: vec3<f32>, spread: f32) -> 
     // adds the local fog between the eye and the water, once.
     let km = max(0.0, (view.camera_pos.y + p.y + bank.top) * 0.0005);
     let loss = 0.017487 * exp(-km / 8.0) + 0.055933 * TRIAL_AEROSOL * exp(-km / 1.2);
-    let through = exp(-loss * 0.001 * (length(p) + far)) * (1.0 - fog_between(p, hit));
-    return mix(sky, land, best * through);
+    // The surface pass accounts for the eye leg when it samples the aerial volume.
+    let path = select(length(p) + far, far, water_in_air());
+    let through = exp(-loss * 0.001 * path) * (1.0 - fog_between(p, hit));
+    let sky_share = select(0.0, 0.35 * smoothstep(48.0, 320.0, far) * smoothstep(0.0, 0.08, spread), open_water());
+    return mix(sky, land, best * through * (1.0 - sky_share));
 }
 
 // The short waves travel with the wind above the lake. A bank or trees
