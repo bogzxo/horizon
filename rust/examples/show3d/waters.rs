@@ -48,6 +48,7 @@ impl Lake {
             turn,
             size: self.size,
             is_disc: self.disc,
+            shore: None,
             color: self.color,
             clear: self.clear,
             foam: self.foam,

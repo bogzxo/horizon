@@ -1,6 +1,103 @@
 use super::*;
 use crate::scene3d::streaming::World;
 
+fn lake_edge(lake: &Water, p: Vec2) -> f32 {
+    lake.shore_distance(p - lake.position.xz()).unwrap()
+}
+
+#[test]
+fn the_lake_does_not_extend_across_a_dry_meadow() {
+    let world = World::new(112, 4831);
+    let p = Vec2::new(370.1, 2399.0);
+    let lake = world.network.water.iter().find(|w| w.is_disc && w.position.xz().distance(p) < w.size.x * 0.5).unwrap();
+    assert!(world.network.bank(p, world.seed).distance > 15.0);
+    assert!(lake_edge(lake, p) > 0.5);
+    assert!(lake_edge(lake, lake.position.xz()) < 0.0);
+}
+
+#[test]
+fn a_dry_bend_follows_the_sloping_cross_sections() {
+    let a = Stretch { middle: Vec3::new(10.0, 15.0, 0.0), along: Vec2::X, half: 27.0, ..Default::default() };
+    let b = Stretch { middle: Vec3::new(42.0, 10.0, 3.0), along: Vec2::from_angle(0.28), half: 31.0, ..a };
+    for i in 0..=RIVER_ACROSS {
+        let bank = 2.0 * i as f32 / RIVER_ACROSS as f32 - 1.0;
+        let point = |c: Stretch| c.middle.xz() + c.along.perp() * (bank * c.half);
+        let p = point(a).lerp(point(b), 0.75);
+        assert!((strip_height(a, b, p).unwrap() - 11.25).abs() < 0.001);
+    }
+    let lip = Bank { distance: 12.0, level: 11.25, depth: 4.0, deposit: 1.0, ripple: 0.0 };
+    assert!(lip.carve(-100.0) > lip.level);
+}
+
+#[test]
+#[ignore = "measure water coverage on the selected map at two metre intervals"]
+fn survey_all_shores() {
+    use crate::scene3d::streaming::Detail;
+    let side = std::env::var("GROUND_SIDE").unwrap().parse().unwrap();
+    let seed = std::env::var("GROUND_SEED").unwrap().parse().unwrap();
+    let world = World::new(side, seed);
+    let network = &world.network;
+    let mut checked = 0u64;
+    let mut leaks = (0.0, Vec2::ZERO);
+    let mut gaps = leaks;
+    let mut high = leaks;
+    let mut errors = [0u64; 2];
+    for (&(x, z), &bits) in &network.surfaces {
+        if x < -side / 2 || x >= side / 2 || z < -side / 2 || z >= side / 2 {
+            continue;
+        }
+        let base = Vec2::new(x as f32, z as f32) * CELL;
+        let node = Node { x, z, level: 0 };
+        let water = network.cells(node);
+        assert_eq!(water.len(), bits.count_ones() as usize);
+        let tile = super::super::ground::survey_grid(node, Detail::Trees, |p| world.height(p));
+        for j in 0..64 {
+            for i in 0..64 {
+                let p = base + Vec2::new(i as f32, j as f32) * 2.0 + Vec2::ONE;
+                let bank = network.bank(p, seed);
+                let ground = tile.surface_at(p).unwrap().0;
+                let mut surface = f32::NEG_INFINITY;
+                for &(id, k) in &network.nearby[&(x, z)] {
+                    if bits & (1u64 << id) == 0 {
+                        continue;
+                    }
+                    let w = &network.water[id];
+                    if let Some(cuts) = &w.river {
+                        let a = cuts[k];
+                        let b = cuts[k + 1];
+                        let h = Vec2::splat(a.half.max(b.half));
+                        if p.cmpge(a.middle.xz().min(b.middle.xz()) - h).all()
+                            && p.cmple(a.middle.xz().max(b.middle.xz()) + h).all()
+                            && let Some(y) = strip_height(a, b, p)
+                        {
+                            surface = surface.max(y);
+                        }
+                    } else if p.distance(w.position.xz()) <= w.size.x * 0.5 && lake_edge(w, p) <= 0.5 {
+                        surface = surface.max(w.position.y);
+                    }
+                }
+                checked += 1;
+                if surface > ground && bank.distance > 0.0 {
+                    if bank.distance > 2.0 && bank.distance > leaks.0 {
+                        println!("leak {p:?} distance {} level {} surface {surface} ground {ground}", bank.distance, bank.level);
+                    }
+                    errors[0] += 1;
+                    if bank.distance > leaks.0 { leaks = (bank.distance, p); }
+                    if surface - ground > high.0 { high = (surface - ground, p); }
+                } else if surface <= ground && bank.distance < 0.0 {
+                    if bank.distance < -2.0 && -bank.distance > gaps.0 {
+                        println!("gap {p:?} distance {} level {} surface {surface} ground {ground}", bank.distance, bank.level);
+                    }
+                    errors[1] += 1;
+                    if -bank.distance > gaps.0 { gaps = (-bank.distance, p); }
+                }
+            }
+        }
+    }
+    println!("shore samples {checked}, outside/inside {errors:?}, widest outside {leaks:?}, highest {high:?}, widest inside {gaps:?}");
+    assert!(checked > 0 && leaks.0 <= 2.0 && gaps.0 <= 2.0);
+}
+
 #[test]
 fn channels_join_level_lakes_and_cross_cells_continuously() {
     for seed in [0, 73, 4831] {

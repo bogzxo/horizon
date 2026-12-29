@@ -118,6 +118,7 @@ fn seen(world: &World, waters: &Waters, basin: &Basin, share: f32) -> Option<Wat
         turn: basin.turn(),
         size: basin.size,
         is_disc: basin.shape == WaterShape3D::Disc,
+        shore: None,
         color: rgb(look.color, 1.0).into(),
         clear: look.visibility,
         foam: look.foam.clamp(0.0, 1.0),

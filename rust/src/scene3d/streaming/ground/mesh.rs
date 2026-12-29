@@ -85,7 +85,7 @@ pub(super) fn streamed_grid(key: Node, detail: Detail, world: &World) -> (Part, 
 }
 
 #[cfg(test)]
-pub(super) fn grid(key: Node, detail: Detail, height: impl Fn(Vec2) -> f32) -> Part {
+pub(in crate::scene3d::streaming) fn grid(key: Node, detail: Detail, height: impl Fn(Vec2) -> f32) -> Part {
     let cell = if detail == Detail::Canopy { key.size() / 16.0 } else { step(detail) };
     let min = (key.min() / cell).as_ivec2();
     let area = Area::new(min, min + glam::IVec2::splat((key.size() / cell) as i32 + 1));
