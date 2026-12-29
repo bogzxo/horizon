@@ -2,20 +2,20 @@
 
 The examples belong to the game in [SKILL.md](../SKILL.md).
 
-## Which check finds what
+## Four-step verification
 
-| Command | Finds | Needs |
+| Command | Checks | Requires |
 | --- | --- | --- |
-| `hidl check .` | Wrong names, types, fields, files, values outside a range | Nothing |
-| `hidl test .` | Wrong rules and a game that doesn't go as it should | `horizon-player` beside `hidl` or in the `PATH`. Without it scene tests are skipped, and the output says so |
-| `hidl run . -- --headless-ticks 600` | Errors of scripts at run time, output of `println` | The same |
-| `horizon-player --project . --render shots …` | What nobody can see in the text: camera, light, sizes, overlapping HUD | A GPU |
+| `hidl check .` | Names, types, fields, asset paths, range bounds | Nothing |
+| `hidl test .` | Pure logic tests and `@scene` integration tests | `horizon-player` beside `hidl` or on `PATH` (otherwise `@scene` tests skip) |
+| `hidl run . -- --headless-ticks 600` | Runtime script errors and `println` output | Same |
+| `horizon-player --project . --render shots …` | Camera framing, lighting, scale, HUD layout | GPU |
 
-Use all four. A game that passes the first two can still show a black screen.
+Run all four—passing static checks and tests can still render a black screen.
 
-## Tests
+## Unit and `@scene` tests
 
-Put rules into functions that take only values, and test them without a scene. A test with `@scene` plays a scene like a player:
+Keep game rules in pure functions for instant unit tests, and use `@scene` tests to drive scenes headlessly:
 
 ```hor file=scripts/Tests.hor
 namespace Coins;
@@ -50,53 +50,41 @@ test "both coins are there at the start" {
 }
 ```
 
-- The test starts in the first tick, after `on ready` of all entities. It knows `scene`, `world`, `prefabs`, `input`, but no `me`.
-- `input.press(jump)` holds an action until `input.release(jump)`. `input.press(move_x, -1)` sets an axis. Both work only in a test.
-- `await 1s` is game time and takes a few milliseconds. The random numbers are the same in each run. `load` finds nothing, `save` is undone.
-- Wait for something to happen before you `assert` it: contacts, spawned entities and `destroy` need a tick or two.
-- Keep an entity in a variable if it may be destroyed, and ask `one.enabled`.
-- Positions aren't exact. Compare with a tolerance.
-- A test fails on a false `assert`, an error in any script of the scene, after its `limit` (60 s), and when the scene changes before its end.
-- **The scene needs a `Camera3D` for models, ragdolls and chunks to be loaded before the test starts.**
-- The chunks of a `Breakable3D` are made beside the game, and until then a blow breaks nothing. Repeat it:
-  `while wall.breaks.broken == 0 { wall.breaks.shatter(); await 1s; }`, with `limit: 3600s` for a busy computer.
-- `input.pointer()` is the middle of the view in a test. Give a function that aims the point as a parameter.
-- To follow a game through several scenes, copy the project, add a behaviour that calls `on_pressed` and prints with `println`, and run it with
-  `--headless-ticks 2000`.
-- To test a restart, let it reset the state in place. `change_scene` ends the test.
-- Move the player to the place of interest instead of walking there for a minute.
-- `hidl test . --only coins` runs the tests with this word in their name.
+- `@scene` tests start on tick 1 after all `on ready` hooks run, with `scene`, `world`, `prefabs`, and `input` in scope (no `me`).
+- Test-only helpers `input.press(jump)`, `input.release(jump)`, and `input.press(move_x, -1)` hold actions/axes until released.
+- `await 1s` advances virtual game time in milliseconds, RNG is deterministic per run, and storage starts empty and resets after the test.
+- Wait a tick or two before asserting contacts, `spawn`, or `destroy`, check `entity.enabled` on variables holding destructible entities, and compare positions with tolerances.
+- A scene test fails on a false `assert`, any runtime script error, exceeding `limit` (default `60s`), or a `change_scene` call before completion.
+- **3D preload rule:** include a `Camera3D` in the tested scene so models, ragdolls, and fracture chunks load before the test begins.
+- `Breakable3D` chunks build asynchronously, so loop until broken (`while wall.breaks.broken == 0 { wall.breaks.shatter(); await 1s; }` with `limit: 3600s` on busy hosts).
+- `input.pointer()` stays centered in tests, so pass target points explicitly to aiming functions.
+- Test multi-scene flows by running a temporary copy with a driver behaviour and `--headless-ticks 2000`, test restarts via in-place state reset, and teleport the player to the test area rather than walking for a minute.
+- Filter tests with `hidl test . --only coins`.
 
-## Screenshots
+## Headless screenshots
 
 ```sh
 horizon-player --project . --render shots --frames 1 --after 2s --size 1280x720
 ```
 
-writes `shots/frame_00000.png` and the sound as `shots/sound.wav`. No window opens. With `--frames 1` the sound has the
-length of one frame, `--frames 60 --fps 30` gives two seconds. The first start of a 3D game takes about half a minute.
+Writes `shots/frame_00000.png` and `shots/sound.wav` with no window (first 3D launch takes ~30 s; `--frames 60 --fps 30` captures 2 s of audio and video).
 
-- `--scene scenes/Cave.scene.hor` renders another scene, `--from StartNorth` lets the entity with the tag `player` start at that entity.
-- `--frames 60 --fps 10` makes a series. `--fps` goes from 5 to 1000. Look at a few of them to judge a movement.
-- To look from another place, add a scene for it: `scenes/Look.scene.hor` with the prefabs in question, a light and a camera.
-- To see the middle or the end of a game, add such a scene with one more entity, whose behaviour sets the state in `on ready`: `scene.Game.game.points = 990;`.
-- An animation or an effect needs its time: choose `--after` so that it is on screen.
-- With `--render` the options `--headless-ticks` and `--watch` aren't allowed. `hidl run` adds `--watch`, so call `horizon-player` itself.
+- Use `--scene scenes/Cave.scene.hor` for non-entry scenes, `--from StartNorth` to place the `player`-tagged entity at that marker, and `--frames 60 --fps 10` (`--fps` from `5` to `1000`) to inspect motion.
+- Add dedicated staging scenes (`scenes/Look.scene.hor`) with a light, camera, and optional `on ready` state-setup behaviour to inspect mid/late-game states.
+- Pick `--after` long enough for animations or effects to appear on screen.
+- Call `horizon-player` directly for `--render`, which rejects `--headless-ticks` and `--watch` (added automatically by `hidl run`).
 
-What to check in an image: Is the subject in view and lit? Do feet touch the floor? Is something cut by a wall? Is text readable at this size?
-
-| Image | Usual cause |
+| Rendered issue | Likely cause |
 | --- | --- |
-| Black | No light, no `Camera3D`, or the camera is inside a block or looks away. It looks along its -Z |
-| Only the sky | The camera looks too high. For a view from above it needs a negative first number in `rotation` |
-| An entity is missing | Model still loading, `enabled: false`, below the floor, or the `asset` is wrong |
-| The hero is gone | It fell: no collider below it, or the layers of the colliders don't meet |
-| No HUD | The `CanvasLayer` isn't in this scene, or its entity is off. Read the output: a wrong line in a layout is reported there |
+| Black image | Missing light or `Camera3D`, or camera inside a block/facing away (cameras look along `-Z`) |
+| Sky only | Camera pitched too high (look-down views need negative X `rotation`) |
+| Missing entity | Model still loading, `enabled: false`, below floor, or wrong `asset` |
+| Hero gone | Fell through floor due to missing collider or mismatched collider layers |
+| Missing HUD | `CanvasLayer` absent or disabled, or layout error printed to stdout/stderr |
 
-## Finding an error
+## Runtime debugging
 
-- `println($"{me.position} {this.mood}")` appears in the output of `--headless-ticks` and of a test.
-- An error of a script names file and line. The game goes on without that call, so read the output of a run even if the game seems to work.
-- `--headless-ticks 3600 --repeat play.txt` lets a made-up player press keys for a minute. The first run writes the file, the second one compares,
-  and a difference means that the game doesn't repeat itself.
-- `debug.line`, `debug.circle` and `debug.text` draw over a 2D game. In 3D spawn a small `PrototypeBlock3D` with `collision: false`.
+- `println($"{me.position} {this.mood}")` prints in both `--headless-ticks` and `hidl test`.
+- Script errors print file and line without aborting the game, so always inspect command output.
+- Verify simulation determinism with `--headless-ticks 3600 --repeat play.txt` (first run records input/state, second run flags any divergence).
+- Visualize positions with `debug.line`, `debug.circle`, and `debug.text` in 2D, or non-colliding `PrototypeBlock3D` markers in 3D.

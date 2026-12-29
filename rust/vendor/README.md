@@ -1,21 +1,20 @@
-# Changed copies of other people's crates
+# Vendored crate patches
 
-`wgpu-hal` is version 31.0.1 from crates.io without its examples. Its first change is that it asks `SHADER_STORE` for a
-shader before it compiles one for DX12, because wgpu has no cache for them there, and with a store it doesn't keep the
-texts of the last shaders in memory. When wgpu goes
-up, take the new version and make the same change again, in `src/dx12/mod.rs`, `src/dx12/device.rs` and
-`src/dx12/shader_compilation.rs`, or leave the copy out if wgpu can do it by itself by then.
-`horizon-graphics/src/shader_store.rs` is the other half.
+Local modifications to `wgpu-hal` `31.0.1` (from crates.io, examples stripped). Every patched site is marked with `Horizon` in comments, except `map_err` closures in `src/vulkan`.
 
-The second change is about devices that Vulkan gives up, in `src/vulkan/mod.rs`, `src/vulkan/adapter.rs` and
-`src/vulkan/swapchain/native.rs`. A window's picture that the display doesn't give back within a second is waited for again
-in the next frame, where wgpu takes the end of that second for an unknown error and loses the whole device. An unknown
-result of acquiring or presenting costs only the surface. And each such result is kept with its number and the line that
-called, for `vulkan_refusals` in `horizon-graphics/src/card.rs`, which is why every `map_err` in `src/vulkan` has a closure.
+## DX12 shader cache
 
-The third change is for even frames. `src/made.rs` counts what is made while a program draws, with a line each in
-`create_buffer`, `create_texture` and their opposites in `src/dx12/device.rs` and `src/vulkan/device.rs`. And
-`src/dx12/suballocation.rs` has an allocator of its own for uploads, as `src/vulkan/memory.rs` has from the start, because the
-memory for them was made and destroyed whenever something loaded.
+- Checks `SHADER_STORE` before compiling DX12 shaders and avoids retaining compiled shader source in memory (`src/dx12/mod.rs`, `src/dx12/device.rs`, `src/dx12/shader_compilation.rs`).
+- Pairs with `horizon-graphics/src/shader_store.rs` on the engine side.
+- Reapply this patch on `wgpu` upgrades, or drop the vendored copy once upstream adds DX12 caching.
 
-Each place says "Horizon", except those closures.
+## Vulkan swapchain resilience and diagnostics
+
+- Retries swapchain acquires that exceed 1 second on the next frame instead of treating timeouts as device loss.
+- Limits unknown acquire and present errors to surface loss rather than device loss.
+- Records error codes and call sites via `map_err` closures for `vulkan_refusals` (`src/vulkan/mod.rs`, `src/vulkan/adapter.rs`, `src/vulkan/swapchain/native.rs`, paired with `horizon-graphics/src/card.rs`).
+
+## Frame allocation tracking and DX12 upload suballocation
+
+- `src/made.rs` tracks buffer and texture creation and destruction in `src/dx12/device.rs` and `src/vulkan/device.rs`.
+- `src/dx12/suballocation.rs` adds a dedicated upload allocator matching `src/vulkan/memory.rs`.

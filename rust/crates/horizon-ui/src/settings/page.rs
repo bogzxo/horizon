@@ -1502,8 +1502,10 @@ impl SettingsPage {
 
     /// Goes on where another page was, for a program that builds its page again because the settings on it changed:
     /// what is typed in the search and in a value, the row with the keyboard, the folding and how far the rows are
-    /// scrolled. Rows are known by their keys, so they may stand elsewhere in the new page.
-    pub fn take_over(&mut self, before: Self) {
+    /// scrolled. What was changed and nobody has taken yet with [`Self::take_events`] is told by the new page. Rows are known by
+    /// their keys, so they may stand elsewhere in the new page.
+    pub fn take_over(&mut self, mut before: Self) {
+        self.events.splice(0..0, std::mem::take(&mut before.events));
         if self.around == Around::default() {
             self.around = before.around.clone();
         }

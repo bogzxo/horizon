@@ -1,5 +1,3 @@
 # TextMate grammar of HIDL
 
-`syntaxes/hidl.tmLanguage.json` is compiled into the crate `horizon-syntax`, which highlights `.hor` files with it.
-
-The VS Code extension for HIDL is in the [repository of HIDL](https://github.com/bogzxo/hidl), in the folder `editors/vscode`.
+`syntaxes/hidl.tmLanguage.json` is embedded in `horizon-syntax` for `.hor` syntax highlighting. The VS Code extension lives in `editors/vscode` of the [HIDL repository](https://github.com/bogzxo/hidl).

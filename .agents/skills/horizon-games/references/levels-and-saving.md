@@ -2,9 +2,9 @@
 
 The examples belong to the game in [SKILL.md](../SKILL.md).
 
-## From scene to scene
+## Scene transitions and cross-scene state
 
-**A variable of a file belongs to the game, a variable of a behaviour to its scene.** Keep the score, settings and progress in a file.
+**File-level `var` persists across scenes; behaviour `var` resets with its scene.** Store score, settings, and progress at file level.
 
 ```hor file=scripts/Progress.hor
 namespace Coins;
@@ -50,28 +50,20 @@ behaviour Tower(door: text = "gate") for scenes.Tower {
 }
 ```
 
-- `change_scene(scenes.Tower)` takes effect at the end of the tick. All entities, tasks, sounds and the physics of the old scene end.
-- Named values such as `door` go to the behaviour that is written `for scenes.Tower`. The checker knows them.
-- `change_scene` to the current scene starts it again.
-- `fade: 0s` cuts. Without `fade` there is a short transition.
+- `change_scene(scenes.Tower)` takes effect at tick end, destroying all entities, tasks, sounds, and physics state of the current scene.
+- Named parameters such as `door: "roof"` pass to the behaviour declared `for scenes.Tower` and are type-checked.
+- Calling `change_scene` with the active scene reloads it, `fade: 0s` cuts immediately, and omitting `fade` uses a short transition.
 
 ## Saving
 
-- **Only a game with a window keeps what it saves.** With `--headless-ticks`, `--render` and in a scene test each start is the first one. `load` after `save` in one
-  test works, and so do rules that take the loaded value as a parameter.
-- `save("name", value)` keeps numbers, text, `bool`, times, vectors, and lists, maps and structs of them. No entities and no objects of
-  a class. `save("name", null)` removes it.
-- `load("name")` returns the value or `null`. The type it goes to decides how it is read, so give it one: `let best: Best? = load("best");`.
-  Data that doesn't fit the type is `null`. A field that the struct got later has its default.
-- It is written after the tick, at most once a second, and always before the game ends. Save where something is reached and not only in
-  `on quit`: a web page or a crash may give no time for it.
-- The folder is named after `name` and `authors` of `project.hor`. Before you rename a published game, write the old folder down with
-  `save_folder: "Coin Run (Ann Lee)"`.
-- A scene test starts with nothing saved and leaves nothing behind.
+- **Persistence works in windowed runs only:** `--headless-ticks`, `--render`, and `@scene` tests start with empty storage and discard saves on exit (within one test, `load` reads what `save` wrote).
+- `save("name", value)` accepts numbers, `text`, `bool`, durations, vectors, and lists/maps/structs of them—never entities or class instances (`save("name", null)` deletes a key).
+- Annotate `load("name")` with a target type (`let best: Best? = load("best");`): incompatible data yields `null`, and newly added struct fields use defaults.
+- Saves flush after the tick at most once per second and on exit, so save at milestones rather than relying on `on quit` (crashes or closing a browser tab skip `on quit`).
+- **Rename warning:** save folders derive from `name` and `authors` in `project.hor`, so before renaming a published game set `save_folder: "Coin Run (Ann Lee)"` to keep player saves.
 
-## A server
+## Networking
 
-A game reaches the network only through web sockets, and only with `uses: [net]` in `project.hor`:
-`let socket = await ws.connect("wss://…");`, `socket.send(value)`, `await socket.receive()`. Messages arrive at the start of a tick.
-Keep the socket in a variable of a file if it has to outlive the scene. The skill `hidl` describes `ws` and `json`. A game has no `fs`,
-`http`, `process`, `env` or `time`.
+- Games support WebSockets only when `uses: [net]` is declared in `project.hor`: `let socket = await ws.connect("wss://…");`, `socket.send(value)`, `await socket.receive()`.
+- Incoming messages deliver at tick start, and storing the socket in a file-level `var` keeps it alive across scene transitions (see `hidl` skill for `ws` and `json`).
+- Games do not have access to `fs`, `http`, `process`, `env`, or `time`.

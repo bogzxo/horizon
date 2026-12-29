@@ -1384,7 +1384,7 @@ fn a_body_below_an_unevenly_scaled_parent_is_reported_by_name() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].entity, id);
     let message = &problems[0].message;
-    assert!(message.contains("body 'Crate'") && message.contains("below 'Cart'"), "{message}");
+    assert!(message.contains("body 'Crate'") && message.contains("child of 'Cart'"), "{message}");
 
     // What the message is about: it should have fallen by five metres.
     assert!(scene.position(id).y > 19.9);

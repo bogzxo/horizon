@@ -90,8 +90,8 @@ fn every_link_leads_to_a_page() {
 #[test]
 fn the_documents_have_no_dead_link_and_no_form_that_is_gone() {
     // Records of the port from C#, which quote what was there, and texts that others wrote.
-    const RECORDS: [&str; 6] =
-        ["rust/docs/coverage/", "rust/docs/wip/", "rust/docs/HORIZON_3D", "rust/PORTING.md", "rust/vendor/", "rust/crates/horizon-syntax/grammars/"];
+    const RECORDS: [&str; 4] =
+        ["rust/docs/coverage/", "rust/docs/HORIZON_3D", "rust/vendor/", "rust/crates/horizon-syntax/grammars/"];
     let mut all = documents::all(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
     let (count, wrong) = documents::links(&all);
     assert!(count > 50 && wrong.is_empty(), "{count} {wrong:#?}");

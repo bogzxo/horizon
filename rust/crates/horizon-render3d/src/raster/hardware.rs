@@ -731,6 +731,8 @@ pub(crate) mod rig {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args([&path, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
                     .env(BACKEND, backend)
+                    // Off otherwise, and these tests are about it.
+                    .env("HORIZON_METAL_MESH", "1")
                     .output()
                     .unwrap();
                 let text = String::from_utf8_lossy(&output.stdout);

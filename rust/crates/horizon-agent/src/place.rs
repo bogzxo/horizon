@@ -157,7 +157,9 @@ mod tests {
         let folders = Folders::new([root]);
         let new = folders.resolve_to_write("scripts/new/Door.hor").expect("it may be made");
         assert_eq!(folders.show(&new), "scripts/new/Door.hor");
-        for refused in ["../out.txt", "scripts/../../out.txt", ".git/hooks/pre-commit", ".GIT/config", ".hex/settings.json", "", "C:/Windows/x.txt", "/etc/x"] {
+        // Elsewhere than on Windows a drive is a name like every other, and the file lies in the project.
+        let drive = cfg!(windows).then_some("C:/Windows/x.txt");
+        for refused in ["../out.txt", "scripts/../../out.txt", ".git/hooks/pre-commit", ".GIT/config", ".hex/settings.json", "", "/etc/x"].into_iter().chain(drive) {
             assert!(folders.resolve_to_write(refused).is_err(), "{refused}");
         }
     }

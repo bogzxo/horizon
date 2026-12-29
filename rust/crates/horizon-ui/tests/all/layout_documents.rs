@@ -224,6 +224,8 @@ fn the_example_of_the_specification_works() {
     let text = include_str!("../../../../../../hidl/docs/spec/v1/games.md");
     let chapter = text.split("## Layouts").nth(1).expect("the chapter");
     let example = chapter.split("```hor").nth(1).and_then(|block| block.split("```").next()).expect("the example");
+    // The line of the fence also says how the block is checked.
+    let (_, example) = example.split_once('\n').expect("the text below the fence");
     for (coins, says, bold) in [(4, "4 coins", None), (0, "0 coins", Some(horizon_hidl::Value::Bool(true)))] {
         let game = Game::with(&[("coins", Reading::Int(coins))]);
         let tree = document(example.trim_start()).evaluate(&game).unwrap();

@@ -2,9 +2,9 @@
 
 The examples belong to the game in [SKILL.md](../SKILL.md).
 
-## Particles
+## 3D GPU particles
 
-`ParticleEmitter3D` runs on the GPU, so thousands cost the scripts nothing.
+`ParticleEmitter3D` runs on the GPU so thousands of particles add zero script cost.
 
 ```hor file=prefabs/fire.prefab.hor
 prefab 3d
@@ -85,22 +85,17 @@ public:
 }
 ```
 
-- What glows has `lit: 0` and an emissive strength of thousands. Smoke and dust keep `lit: 1` and are lit by sun and lamps.
-- `drag` above 0 is needed for `wind` and `turbulence`. `prewarm: true` starts smoke or rain as if it had run for long.
-- `burst(count)` also works while `emitting` is false. `burst_at_start: 40` with `duration: 0.1` is an impact that a script spawns.
-- `max_particles` (1024) limits `rate` × `lifetime`. Raise it for rain and snow.
-- Weather needs no emitter: set `rain` or `snow` in the `Environment3D`.
+- Glowing particles use `lit: 0` with emissive strength in the thousands, while smoke and dust keep `lit: 1`.
+- `drag > 0` is required for `wind` and `turbulence` to take effect, and `prewarm: true` fills continuous emitters at startup.
+- `burst(count)` works even with `emitting: false`, and `burst_at_start: 40` with `duration: 0.1` handles spawned one-shot impacts.
+- `max_particles` (default `1024`) caps `rate * lifetime`—raise it for dense rain or snow, or use `Environment3D` `rain`/`snow` for scene weather.
 
 ## Sound
 
-- `play_sound("assets/audio/coin.wav", at: me.position, volume: 0.8, pitch: 1.2, bus: effects)` plays once and needs no entity, so the
-  entity may be destroyed right away. Without `at` it is the same everywhere.
-- `AudioSource3D` belongs to an entity: `play()`, `stop()`, `loop`, `autoplay`. Walls muffle it (`occlusion`), rooms echo (`reverb`).
-- 3D sound needs one `AudioListener3D`, beside the camera.
-- `bus` is `music`, `effects` or `interface`. Scripts can't set the volume of a bus: keep it in the settings and pass it as `volume`.
-- `Footsteps3D` beside a `CharacterBody3D` plays a step each time a foot comes down. A `FootstepSound3D { surface: gravel, audio: … }` beside
-  it is for one kind of ground. The ground says it by its `surface`.
-- Paths of files are written out in full. The checker finds a wrong one, and publishing packs only files that it finds named. For a path
-  that a script builds, list the files under `keep` in `project.hor` (warning W005).
-
-All fields: [api-3d-light.md](api-3d-light.md) for particles, [api-3d-physics.md](api-3d-physics.md) for sound.
+- `play_sound("assets/audio/coin.wav", at: me.position, volume: 0.8, pitch: 1.2, bus: effects)` plays one-shot audio independently of the calling entity (omit `at` for non-positional audio).
+- `AudioSource3D` attaches positional sound (`play()`, `stop()`, `loop`, `autoplay`) to an entity with wall `occlusion` and room `reverb`.
+- 3D audio requires one `AudioListener3D` beside the active camera.
+- `bus` is `music`, `effects`, or `interface`—scripts cannot set bus volume directly, so store user volume in settings and pass it via `volume`.
+- Attach `Footsteps3D` plus one or more `FootstepSound3D { surface: gravel, audio: … }` beside `CharacterBody3D` to trigger surface-matched steps.
+- Write full literal asset paths so `hidl check` verifies them and publishing bundles them (for dynamically constructed paths, list files under `keep` in `project.hor` to avoid `W005`).
+- References: [api-3d-light.md](api-3d-light.md) for particles and [api-3d-physics.md](api-3d-physics.md) for audio.

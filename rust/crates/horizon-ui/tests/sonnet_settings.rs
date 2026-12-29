@@ -2771,6 +2771,16 @@ fn a_page_built_again_keeps_the_search_and_the_keyboard_in_it() {
 }
 
 #[test]
+fn a_page_built_again_tells_what_was_changed_before() {
+    let mut page = with_a_section_in_front();
+    let value = Value::String("serif".to_owned());
+    assert!(page.enter("font", value.clone()));
+    let mut anew = with_a_section_in_front();
+    anew.take_over(page);
+    assert_eq!(anew.take_events(), [SettingsEvent::Changed { key: "font".to_owned(), value }]);
+}
+
+#[test]
 fn a_page_built_again_keeps_a_value_that_is_being_typed() {
     let mut driver = Driver::new(keyed_page());
     go_to(&mut driver, "font");

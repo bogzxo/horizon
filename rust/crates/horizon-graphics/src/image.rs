@@ -656,6 +656,18 @@ mod tests {
         assert!(Image::from_rgba(u32::MAX, u32::MAX, [0; 4], Filter::Linear).is_err());
     }
 
+    /// On Windows another crate brought this format along, so it was missing on Linux and macOS alone.
+    #[test]
+    fn a_bitmap_is_read_on_every_system() {
+        let mut file = b"BM".to_vec();
+        file.extend([58_u32, 0, 54, 40, 1, 1].map(u32::to_le_bytes).concat());
+        file.extend([1_u16, 24].map(u16::to_le_bytes).concat());
+        file.extend([0; 24]);
+        file.extend([30, 20, 10, 0]);
+        let image = Image::decode(&file, Filter::Nearest).unwrap();
+        assert_eq!((image.width(), image.height(), image.rgba()), (1, 1, vec![10, 20, 30, 255]));
+    }
+
     #[test]
     fn a_quarter_turn_puts_the_left_column_on_top() {
         let of = |letters: &str, width: u32| {

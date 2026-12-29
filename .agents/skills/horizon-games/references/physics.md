@@ -1,18 +1,18 @@
 # Physics in 3D
 
-The examples belong to the game in [SKILL.md](../SKILL.md). For 2D see [game-2d.md](game-2d.md).
+The examples belong to the game in [SKILL.md](../SKILL.md). For 2D physics see [game-2d.md](game-2d.md).
 
-## Which body
+## Choosing a body
 
-| The entity | Components |
+| Behavior | Components |
 | --- | --- |
-| Stands still: floor, wall, tree | `Collider3D` alone. `PrototypeBlock3D` has one of its own unless `collision: false` |
-| Is moved by the physics: crate, ball | `RigidBody3D` and `Collider3D` |
-| Is moved by a script or a tween and pushes others: lift, door | `RigidBody3D body { kind: kinematic }` and `Collider3D` |
-| Walks | `CharacterBody3D` and a capsule as `Collider3D` |
-| Only notices others: pickup, trigger | `Collider3D touch { sensor: true }` |
+| Static floor, wall, tree | `Collider3D` alone (`PrototypeBlock3D` includes one unless `collision: false`) |
+| Dynamic crate, ball | `RigidBody3D` + `Collider3D` |
+| Script/tween-driven lift or door | `RigidBody3D body { kind: kinematic }` + `Collider3D` |
+| Walking character | `CharacterBody3D` + capsule `Collider3D` |
+| Trigger or pickup | `Collider3D touch { sensor: true }` |
 
-A block that gets a body or a collider beside it needs `collision: false`, or it has two.
+Always set `collision: false` on a `PrototypeBlock3D` when adding a sibling `Collider3D` or body to avoid duplicate colliders.
 
 ```hor file=prefabs/crate.prefab.hor
 prefab 3d
@@ -58,25 +58,17 @@ behaviour Lift(height: f32 in 0.5 to 20 = 3, time: duration = 2s) for prefabs.li
 }
 ```
 
-## Mass, grip, material
+## Mass, surface and contacts
 
-- Leave `mass` out. It follows from the size of the collider and from `surface`: a solid cube of stone of 1 m weighs 2.5 t. `hollow: 0.8`
-  is a crate or a barrel that can be pushed.
-- `surface` of a collider, block, material or terrain layer also sets friction, the sound of steps, how it breaks and how it looks in
-  the rain. `auto` goes by a word in a name, so a layer `wet_gravel` is gravel.
-- `apply_impulse(vec3(0, 50, 0))` is in newton seconds: divide by the mass for the change of speed. `velocity` sets the speed at once.
-- `continuous: true` for small bodies that are fast. `lock_rotation: true` for one that may not fall over.
+- Omit `mass` to derive realistic mass from collider volume and `surface` (a 1 m stone cube weighs 2.5 t).
+- Set `hollow: 0.8` for pushable crates or barrels.
+- `surface` on a collider, block, material, or terrain layer also controls friction, footstep audio, fracture shape, and rain wetness (`auto` infers from names like `wet_gravel`).
+- `apply_impulse(vec3(0, 50, 0))` takes newton-seconds (divide by mass for velocity change), while `velocity` sets speed directly.
+- Set `continuous: true` on small fast bodies and `lock_rotation: true` on bodies that must stay upright.
+- `func on_contact(contact)` fires on both entities for contact start and end—check `contact.began` first and note `contact.entity` can be `null` if the other entity was destroyed (`sensor`, `point`, `normal`, and `surface` are also available).
+- `layer` sets a collider's layer and `mask` filters collisions (`mask: [world, actors]`), and colliders or blocks without an explicit `layer` default to the first entry in `project.hor` `layers` regardless of the entity's `layer`.
 
-## Contacts
-
-`func on_contact(contact)` is called on the behaviours of both entities when they touch and when they let go. Test `contact.began` first.
-`contact.entity` is the other one, and `null` if it left the game while they touched. `contact.sensor`, `point`, `normal` and `surface` say more.
-
-`layer` is what a collider is on, `mask` what it touches: `mask: [world, actors]`. A collider without a
-`layer`, and each block, is on the first of the `layers` of `project.hor`. The `layer` of the entity doesn't change that, so give a block that
-belongs on another layer `collision: false` and a `Collider3D` beside it.
-
-## Questions to the world
+## World queries
 
 ```hor file=scripts/Hands.hor
 namespace Coins;
@@ -95,10 +87,9 @@ behaviour Hands(reach: f32 = 2.5, force: f32 = 120) {
 }
 ```
 
-- `raycast(from, direction, distance, layer)` returns the first `Hit3D` or `null`. Its `direction` has length 1. The entity that asks is
-  never in the answer. `layer: world` or `layer: [world, actors]` limits the search.
-- `sweep_sphere` and `sweep_capsule` are rays with a width. `overlap(at, radius)` returns all entities that a sphere touches.
-- The answers describe the world after the last physics step. A ray costs little, but ask `world.query` once per tick, not once per entity.
+- `physics3d.raycast(from, direction, distance, layer)` requires a unit `direction`, excludes the calling entity, accepts `layer: world` or `layer: [world, actors]`, and returns `Hit3D?`.
+- `sweep_sphere` and `sweep_capsule` cast shaped rays, and `overlap(at, radius)` returns all entities intersecting a sphere.
+- Queries reflect the world after the previous physics step (run `world.query` once per tick rather than once per entity).
 
 ## Joints
 
@@ -130,10 +121,10 @@ entity Wing {
 }
 ```
 
-`kind` is `hinge`, `ball`, `slider` or `fixed`. `to: "Post"` names the other body, and without it the joint holds to the next body above
-or to the world. `min`, `max` and `motor_speed` are plain numbers: degrees for a hinge, meters for a slider.
+- `Joint3D` supports `hinge`, `ball`, `slider`, and `fixed`, binding to `to: "Post"` or the nearest ancestor body or world if omitted.
+- `Joint3D` takes plain numbers for `min`, `max`, and `motor_speed` (degrees for hinges, meters for sliders).
 
-## Breaking things
+## Breakables and explosions
 
 ```hor file=prefabs/barrel.prefab.hor
 prefab 3d
@@ -160,8 +151,6 @@ behaviour Barrel(power: f32 in 500 to 20000 = 6000) for prefabs.barrel {
     }
 }
 ```
-
-A body that is thrown and explodes when it hits something hard. All that a body needs stands beside it:
 
 ```hor file=prefabs/bomb.prefab.hor
 prefab 3d
@@ -205,14 +194,12 @@ behaviour Bomb(velocity: vec3 = (0, 0, 0), strength: f32 in 0 to 50 = 4) for pre
 }
 ```
 
-- A `Breakable3D` beside such a body lets it break by itself when it hits something hard, by its `surface`. It needs no `on_contact`.
-- A velocity or an impulse that `on ready` gives to a spawned body is lost: `await 1fr` first.
-- Throw it with `spawn(prefabs.bomb, at: from, velocity: way * 15)`. `scene.Camera.camera.screen_to_ray(input.pointer())` gives `from` and `direction`.
-- Bodies in a stack may touch exactly. A stack falls asleep and stands still.
-- `Breakable3D` breaks the block or model beside it where it is hit, by its `surface`: lumps, boards or shards. More `chunks` cost more.
-- `on_break(impact)` comes each time that chunks come loose. `me.breaks.shatter()` breaks all of it. `me.breaks.broken` goes from 0 to 1:
-  test for `> 0.4`, since the largest part of a body stays, and with few `chunks` that part is large.
-- The chunks stay until `destroy(me)`. As a guide for `impulse`: glass gives way at a few hundred, brick at about 1000, stone above that.
-  The `impulse` of `physics3d.explode` is newton seconds for each square meter: 1000 topples a tower of blocks, 3000 throws it about.
-
-All fields: [api-3d-physics.md](api-3d-physics.md).
+- `Breakable3D` fractures sibling blocks or meshes automatically on strong impact based on `surface` without requiring `on_contact` (higher `chunks` costs more).
+- Always `await 1fr` in `on ready` before setting `velocity` or applying an impulse on a freshly spawned body.
+- Throw projectiles via `spawn(prefabs.bomb, at: from, velocity: way * 15)` using `scene.Camera.camera.screen_to_ray(input.pointer())`.
+- Stacked bodies may touch cleanly and sleep at rest.
+- `on_break(impact)` runs each time chunks detach, `me.breaks.shatter()` breaks the whole object, and `me.breaks.broken` runs from `0` to `1` (test `> 0.4` because the largest piece remains).
+- Chunks persist until `destroy(me)`.
+- Reference fracture impulses: glass breaks at a few hundred, brick around `1000`, and stone higher.
+- `physics3d.explode` takes `impulse` in newton-seconds per square meter (`1000` topples a stack, `3000` scatters it).
+- All fields: [api-3d-physics.md](api-3d-physics.md).

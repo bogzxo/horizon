@@ -879,7 +879,7 @@ mod device_3d {
             ("card.rs", "adapter.as_hal::<wgpu::hal::api::Dx12>()?.raw_adapter().GetDesc1()"),
             ("card.rs", "instance.get_physical_device_memory_properties(card.raw_physical_device())"),
             ("card.rs", "adapter.as_hal::<wgpu::hal::api::Vulkan>() }?.memory_budget()"),
-            ("cpu_vulkan.rs", "std::env::set_var(SETTING, width)"),
+            ("cpu_vulkan.rs", "std::env::set_var(name, value)"),
             ("experimental.rs", "ExperimentalFeatures::enabled()"),
             ("heap.rs", "HeapSummary(GetProcessHeap(), 0, &mut found)"),
             ("pipeline_store.rs", "let cache = "),
@@ -924,6 +924,14 @@ mod device_3d {
             Ok("1"),
             "set HORIZON_GPU_TEST=1 to run hardware checks"
         );
+    }
+
+    /// They are off on Metal, see `Caps3D::that_work_on`.
+    fn needs_mesh_shaders() {
+        needs_opt_in();
+        if cfg!(target_os = "macos") {
+            assert_eq!(std::env::var("HORIZON_METAL_MESH").as_deref(), Ok("1"), "set HORIZON_METAL_MESH=1");
+        }
     }
 
     /// Runs the named test again in a process of its own and says whether this is that process.
@@ -1185,7 +1193,7 @@ mod device_3d {
     #[test]
     #[ignore = "requires a Metal adapter with mesh shaders"]
     fn mesh_and_int64_are_on_with_metal() {
-        needs_opt_in();
+        needs_mesh_shaders();
         pollster::block_on(is_tier_1(&second(), wgpu::Backend::Metal));
     }
 
@@ -1320,7 +1328,7 @@ mod device_3d {
     #[test]
     #[ignore = "requires a Vulkan adapter with mesh shaders"]
     fn a_refused_device_is_asked_for_again_without_extras() {
-        needs_opt_in();
+        needs_mesh_shaders();
         pollster::block_on(async {
             let refuse = wgpu::ExperimentalFeatures::disabled;
             let (gpu, caps) =

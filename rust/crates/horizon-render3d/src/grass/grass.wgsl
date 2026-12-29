@@ -658,7 +658,10 @@ fn cs_grass_blades(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     if seen && first != NONE { kept_out[first + countOneBits(all & ((1u << index) - 1u))] = packed(it); }
 }
 
-const NOWHERE = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0));
+/// Use a function because Metal rejects a struct constant.
+fn nowhere() -> Blade {
+    return Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0));
+}
 /// Of a blade: how many times it bends, and how many corners it has.
 fn bends_of() -> u32 {
     let bends = select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u);
@@ -708,7 +711,7 @@ fn shoots_at_root() -> u32 {
 fn shoot_corner(root: Grown, blade: u32, step: u32) -> Blade {
     if blade < 4u { return corner_of(shoot_of(root, blade), step); }
     let distance = away_from(root.foot);
-    if distance >= 2.599 { return NOWHERE; }
+    if distance >= 2.599 { return nowhere(); }
     let growth = 1.0 - smoothstep(1.45, 2.6, distance);
     let seed = fract(vec3<f32>(13.7, 47.9, 5.3) * root.turn + f32(blade) * vec3<f32>(0.47, 0.31, 0.61));
     let offset = (seed.xy - 0.5) * 0.21;
@@ -747,14 +750,14 @@ fn tuft_corner(vertex: u32, tier: u32) -> Blade {
     let start = field.bands[tier];
     let end = field.bands[tier + 1u];
     let delta = root - view.camera_pos.xz + field.eye.xz;
-    if dot(delta, delta) >= end * end { return NOWHERE; }
+    if dot(delta, delta) >= end * end { return nowhere(); }
     let here = ground(root);
-    if a.z >= here.density * min(field.amount, 1.0) { return NOWHERE; }
+    if a.z >= here.density * min(field.amount, 1.0) { return nowhere(); }
     let foot = vec3<f32>(root.x, here.height, root.y) - view.camera_pos;
     let distance = away_from(foot);
     // The same fade on adjacent scales keeps the mean area covered.
     let fade = smoothstep(0.75 * start, start, distance) - smoothstep(0.75 * end, end, distance);
-    if fade <= 0.0 { return NOWHERE; }
+    if fade <= 0.0 { return nowhere(); }
     let side = select(-1.0, 1.0, vertex % 6u >= 3u);
     let b = chances(vec3<u32>(seed, 197u + tier));
     let tip = vertex % 3u == 2u;
@@ -812,7 +815,7 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let blade = vertex / corners;
     let shoots = shoots_at_root();
     var it = blade_of(bundles[at], blade / shoots);
-    if it.kind == GONE { return NOWHERE; }
+    if it.kind == GONE { return nowhere(); }
     // A bundle may find room in one frame and none in the next, and nobody may see that.
     if is_left { it = unpacked(packed(it)); }
     return shoot_corner(it, blade % shoots, vertex % corners);
@@ -825,7 +828,7 @@ fn vs_grass_kept(@builtin(vertex_index) vertex: u32, @builtin(instance_index) in
     let blade = vertex / corners;
     let shoots = shoots_at_root();
     let number = blade / shoots;
-    if number >= found.y { return NOWHERE; }
+    if number >= found.y { return nowhere(); }
     return shoot_corner(unpacked(kept_blades[found.x + number]), blade % shoots, vertex % corners);
 }
 

@@ -1184,26 +1184,29 @@ impl Widget for Spinner {
 /// running in a browser on a Mac still writes Ctrl; pass `mac` to the `*_for` functions to override.
 pub const PRIMARY_IS_COMMAND: bool = cfg!(target_os = "macos");
 
-fn mac_key_name(key: &str) -> String {
-    match key.to_ascii_lowercase().as_str() {
-        "enter" | "return" => "↩".into(),
-        "backspace" => "⌫".into(),
-        "delete" | "del" => "⌦".into(),
-        "escape" | "esc" => "⎋".into(),
-        "tab" => "⇥".into(),
-        "left" => "←".into(),
-        "right" => "→".into(),
-        "up" => "↑".into(),
-        "down" => "↓".into(),
-        "pageup" => "⇞".into(),
-        "pagedown" => "⇟".into(),
-        "home" => "↖".into(),
-        "end" => "↘".into(),
-        _ => key.to_string(),
-    }
+fn mac_key_name(key: &str) -> &str {
+    const NAMES: [(&str, &str); 16] = [
+        ("enter", "↩"),
+        ("return", "↩"),
+        ("backspace", "⌫"),
+        ("delete", "⌦"),
+        ("del", "⌦"),
+        ("escape", "⎋"),
+        ("esc", "⎋"),
+        ("tab", "⇥"),
+        ("left", "←"),
+        ("right", "→"),
+        ("up", "↑"),
+        ("down", "↓"),
+        ("pageup", "⇞"),
+        ("pagedown", "⇟"),
+        ("home", "↖"),
+        ("end", "↘"),
+    ];
+    NAMES.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)).map_or(key, |(_, sign)| sign)
 }
 
-fn mac_stroke(text: &str) -> String {
+fn mac_stroke(text: &str, built: &mut String) {
     let (key, held) = if text.len() > 1 && text.ends_with('+') {
         ("+", &text[..text.len() - 1])
     } else {
@@ -1214,15 +1217,12 @@ fn mac_stroke(text: &str) -> String {
     };
     let (mut control, mut option, mut shift, mut command) = (false, false, false, false);
     for part in held.split('+').map(str::trim).filter(|p| !p.is_empty()) {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" | "super" | "win" | "cmd" | "command" => command = true,
-            "alt" | "option" => option = true,
-            "shift" => shift = true,
-            "rawctrl" => control = true,
-            _ => {}
-        }
+        let is = |names: &[&str]| names.iter().any(|name| name.eq_ignore_ascii_case(part));
+        command |= is(&["ctrl", "control", "super", "win", "cmd", "command"]);
+        option |= is(&["alt", "option"]);
+        shift |= is(&["shift"]);
+        control |= is(&["rawctrl"]);
     }
-    let mut built = String::new();
     if control {
         built.push('⌃');
     }
@@ -1235,8 +1235,7 @@ fn mac_stroke(text: &str) -> String {
     if command {
         built.push('⌘');
     }
-    built.push_str(&mac_key_name(key.trim()));
-    built
+    built.push_str(mac_key_name(key.trim()));
 }
 
 /// A shortcut as written (`"Ctrl+Shift+S"`) as a Mac's keyboard says it (`"⇧⌘S"`) when `mac`, else as written.
@@ -1246,12 +1245,15 @@ pub fn shortcut_shown(written: &str, mac: bool) -> String {
     if !mac || written.is_empty() {
         return written.to_string();
     }
-    written
-        .split(' ')
-        .filter(|s| !s.is_empty())
-        .map(mac_stroke)
-        .collect::<Vec<_>>()
-        .join(" ")
+    // A menu asks for all of its rows whenever the mouse moves, so there is one text and nothing beside it.
+    let mut shown = String::with_capacity(written.len() * 2);
+    for stroke in written.split(' ').filter(|stroke| !stroke.is_empty()) {
+        if !shown.is_empty() {
+            shown.push(' ');
+        }
+        mac_stroke(stroke, &mut shown);
+    }
+    shown
 }
 
 // ============================================================================

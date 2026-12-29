@@ -82,10 +82,10 @@ impl Shown {
     fn keys(&mut self, written: &str) {
         let stroke = parse_key_stroke(written).expect("a key");
         let held = Modifiers {
-            control: stroke.control,
+            control: stroke.control && !crate::display::PRIMARY_IS_COMMAND,
             shift: stroke.shift,
             alt: stroke.alt,
-            super_key: cfg!(target_os = "macos") && stroke.control,
+            super_key: stroke.control && crate::display::PRIMARY_IS_COMMAND,
             ..Modifiers::default()
         };
         self.give(InputEvent::key(stroke.key, true), held);
@@ -155,7 +155,7 @@ fn keys_that_are_pressed_show_all_that_is_on_them() {
     shown.keys("Ctrl+Enter");
     assert_eq!(shown.names(), ["Insert Line Below", "Open Beside"]);
     let (says, tone, _) = shown.page.plate_says().expect("two commands have the same keys");
-    assert!(says.starts_with("2 commands use Ctrl+Enter") && tone == Tone::Info, "{says}");
+    assert!(says.starts_with(&format!("2 commands use {}", crate::display::shortcut_shown("Ctrl+Enter", crate::display::PRIMARY_IS_COMMAND))) && tone == Tone::Info, "{says}");
     // The first keys of two show what goes on with others, and those two go together.
     shown.keys("Ctrl+K");
     assert_eq!(shown.names(), ["Shortcuts"]);

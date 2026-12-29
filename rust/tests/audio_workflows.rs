@@ -405,8 +405,10 @@ fn leaving_a_scene_stops_its_sounds_and_loading_it_again_starts_over_with_one_vo
     assert_eq!(mixer(&engine).playing(), 1);
     let first = render(&engine, 480);
 
-    // To a scene with no audio: the bell is silent at once and the listener it published is gone
+    // To a scene with no audio: the bell goes out over a twentieth of a second, because a cut would click, and the listener it
+    // published is gone
     load(&mut engine, "quiet.hor", false);
+    render(&engine, 4800);
     assert_eq!(
         mixer(&engine).playing(),
         0,
@@ -439,6 +441,7 @@ fn leaving_a_scene_stops_its_sounds_and_loading_it_again_starts_over_with_one_vo
 
     // Reloading while it plays does not leave the old voice behind
     load(&mut engine, "stage.hor", true);
+    render(&engine, 4800);
     assert_eq!(mixer(&engine).playing(), 0);
     play(&mut engine, "bell");
     assert_eq!(mixer(&engine).playing(), 1);

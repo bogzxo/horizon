@@ -4,8 +4,6 @@ The examples belong to the game in [SKILL.md](../SKILL.md).
 
 ## Third-person player
 
-The prefab has the capsule, the model and a camera on an arm. The script turns the arm with the mouse or the right stick.
-
 ```hor file=prefabs/hero.prefab.hor
 prefab 3d
 entity Hero {
@@ -87,23 +85,22 @@ behaviour Hero(
 }
 ```
 
-- The scene must not have a second camera with `active: true`, or it isn't clear which one shows the game. Remove `View` from the scene.
-- For first person set `length: 0` and leave `Look` out. `look_x` and `look_y` are the way of the mouse since the last tick, so no `dt`.
-- `CharacterBody3D` climbs steps up to `step_height` and slopes up to `slope_limit`, and rides on kinematic bodies.
-- While the game holds the mouse, Escape first gives it back. A menu needs `input.capture_mouse(false)`.
+- Keep only one `Camera3D` with `active: true` in the scene (remove `View` when using the player's camera).
+- For first-person view set `length: 0` on `SpringArm3D` and omit `Look`.
+- `look_x` and `look_y` report per-tick mouse delta directly, so do not multiply by `dt`.
+- `CharacterBody3D` climbs steps up to `step_height`, slopes up to `slope_limit`, and rides kinematic bodies.
+- When mouse capture is active, `Escape` releases the cursor first, and menus must call `input.capture_mouse(false)`.
 
-## Animated models
-
-Which component fits:
+## Animated characters and navigation
 
 | Need | Component |
 | --- | --- |
-| Play clips of a model, blend two, wave with one arm, look at something | `Animator3D` beside the `Mesh3D` |
-| Walk, run, turn, stumble with clips that match the real speed | `Locomotion3D` beside the `CharacterBody3D` |
-| Find a way around walls | `NavMeshAgent3D` beside the `CharacterBody3D`, and one `NavMesh3D` in the scene |
-| Go limp and get up | `Ragdoll3D` beside the `Animator3D` |
-| Feet on stairs and slopes, without `Locomotion3D` | `FootPlacement3D` beside the `Animator3D` |
-| Something in a hand or on a head | A child entity with `BoneAttachment3D` |
+| Play/blend clips, layer arms, look/IK | `Animator3D` beside `Mesh3D` |
+| Speed-matched walk/run/turn/balance | `Locomotion3D` beside `CharacterBody3D` |
+| Pathfinding around obstacles | `NavMeshAgent3D` beside `CharacterBody3D`, plus `NavMesh3D` in the scene |
+| Ragdoll fall and recovery | `Ragdoll3D` beside `Animator3D` |
+| Foot IK on stairs/slopes without `Locomotion3D` | `FootPlacement3D` beside `Animator3D` |
+| Held item or hat on a bone | Child entity with `BoneAttachment3D` |
 
 ```hor file=prefabs/guard.prefab.hor
 prefab 3d
@@ -216,16 +213,16 @@ entity View {
 entity Guard: prefabs.guard { guard.route: (0, 0, 8) }
 ```
 
-- Orders such as `move_to`, `walk_to`, `turn_to` and `play` return a `Task<bool>`: `true` once done, `false` if something was in the way or
-  another order took over. Calling `move_to` in each tick is fine for a moving goal.
-- `NavMeshAgent3D` and a script must not both add gravity. The agent does it. Neither may both set `velocity`.
-- `Locomotion3D` finds clips by common names (`Idle`, `Walk`, `Run`, `Walk_Loop`). Set `walk_clip` and the others where a model has different ones.
-- `me.walk` has `walk_to`, `run_to`, `turn_to`, `face`, `look_at`, `play`, `stumble`, `fall`, `get_up`, `apply_impulse`, `stop`.
-- Hooks: `on_navigation(state)`, `on_locomotion(state)`, `on_ragdoll(state)`, `on_finished(clip)`, `on_animation_event(name)`.
+- Character orders (`move_to`, `walk_to`, `turn_to`, `play`) return `Task<bool>`, yielding `true` on completion or `false` if blocked or superseded.
+- Calling `move_to` every tick is valid for moving targets.
+- Do not add gravity or assign `velocity` in a script while `NavMeshAgent3D` controls the `CharacterBody3D`.
+- `Locomotion3D` auto-matches standard clip names (`Idle`, `Walk`, `Run`, `Walk_Loop`), and `walk_clip` plus sibling fields override nonstandard names.
+- `Locomotion3D` methods: `walk_to`, `run_to`, `turn_to`, `face`, `look_at`, `play`, `stumble`, `fall`, `get_up`, `apply_impulse`, `stop`.
+- Character hooks: `on_navigation(state)`, `on_locomotion(state)`, `on_ragdoll(state)`, `on_finished(clip)`, `on_animation_event(name)`.
 
-## Moments of a clip
+## Animation events and bone IK
 
-A file beside the model names them, for `guard.glb` it is `guard.clips.hor`. The time is in seconds from the start of the clip.
+Define clip timestamps in seconds in a sidecar file (`guard.clips.hor` beside `guard.glb`):
 
 ```hor file=assets/models/guard.clips.hor
 let clips = {
@@ -233,13 +230,7 @@ let clips = {
 };
 ```
 
-`await me.animator.animation_event("arm_up")` waits for it, and `func on_animation_event(name)` is called each time. Use them for the
-sound of a hit or the release of a throw instead of counting seconds.
-
-## One arm, a head, a hand
-
-`me.animator.play_layer("LeftArm", "Wave", 200ms)` plays a clip on a bone and what hangs on it. `look_at("Head", place, 1)` turns a head,
-`ik_to("RightHand", place, weight)` holds a hand at a place, `release_bone("Head")` ends both. A gesture that no clip has is made
-this way too: `tween` a field from 0 to 1 and pass it as `weight` in `on tick`. It works beside a clip of `Locomotion3D`. Call the first two again whenever the place moves.
-
-All fields: [api-3d-characters.md](api-3d-characters.md).
+- Sync sounds or projectile releases to clips via `await me.animator.animation_event("arm_up")` or `func on_animation_event(name)` instead of hard-coded timers.
+- Layer partial-body animations with `me.animator.play_layer("LeftArm", "Wave", 200ms)`.
+- Aim bones with `look_at("Head", place, 1)` and `ik_to("RightHand", place, weight)` (call again when `place` moves, animate custom gestures by tweening `weight` in `on tick`, and clear with `release_bone("Head")`).
+- All fields: [api-3d-characters.md](api-3d-characters.md).

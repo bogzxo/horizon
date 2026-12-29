@@ -2,6 +2,7 @@
 //!
 //! Each takes the area it has and asks the theme for its colors. None of them knows where it is, or what a click on it does.
 
+use std::borrow::Cow;
 use std::sync::{PoisonError, RwLock};
 
 use glam::Vec2;
@@ -12,7 +13,7 @@ use horizon_syntax::SyntaxSpan;
 
 use super::{FAINT, Icon, OFF, State, control, corner, height, icon, ink_on, line, space, text};
 use crate::containers::SplitAxis;
-use crate::rich_text::{TextTrimming, syntax_color, trim_text};
+use crate::rich_text::{TextTrimming, UITextTrim, syntax_color};
 use crate::settings::LineEdit;
 use crate::theme::{Elevation, Theme, towards};
 
@@ -34,13 +35,13 @@ pub fn bold() -> &'static Font {
     })
 }
 
-/// `text` cut to `width` with dots behind it, all of it if it fits.
+/// `text` cut to `width` with dots behind it, all of it if it fits. Then it isn't copied, because this is asked in every frame.
 #[must_use]
-pub fn fit(font: &Font, text: &str, px: f32, width: f32) -> String {
+pub fn fit<'a>(font: &Font, text: &'a str, px: f32, width: f32) -> Cow<'a, str> {
     if width <= 0.0 {
-        String::new()
+        Cow::Borrowed("")
     } else {
-        trim_text(font, text, px, width, TextTrimming::End)
+        UITextTrim::fit(font, text, px, width, TextTrimming::End, false, false)
     }
 }
 
@@ -94,7 +95,7 @@ pub fn wrap_some(font: &Font, said: &str, px: f32, width: f32, most: usize) -> V
         // It never fits, not even if what is left of it were short enough.
         last.push('\u{2026}');
         if font.measure(&last, px).x > width {
-            last = fit(font, &last, px, width);
+            last = fit(font, &last, px, width).into_owned();
         }
         lines.push(last);
         lines.truncate(most);

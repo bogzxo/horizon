@@ -225,7 +225,9 @@ fn a_file_goes_away_only_when_that_is_all_that_was_asked() {
 #[test]
 fn an_edit_never_leaves_the_project() {
     let desk = Desk::with(&[("a.txt", "one\n")]);
-    for path in ["../b.txt", ".git/config", ".hex/agents.json", "C:/Windows/b.txt", "/etc/b"] {
+    // Elsewhere than on Windows a drive is a name like every other, and the file lies in the project.
+    let drive = cfg!(windows).then_some("C:/Windows/b.txt");
+    for path in ["../b.txt", ".git/config", ".hex/agents.json", "/etc/b"].into_iter().chain(drive) {
         assert!(refused(&desk, "edit_file", json!({"path": path, "content": "x"})).len() > 10, "{path}");
     }
     assert!(refused(&desk, "edit_file", json!({"path": "a.txt", "text": "x"})).contains("unknown field `text`"));

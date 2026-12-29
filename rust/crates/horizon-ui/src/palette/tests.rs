@@ -62,7 +62,8 @@ impl Shown {
 
     fn with_control(&mut self, key: Key) {
         let control = Modifiers {
-            control: true,
+            control: !crate::display::PRIMARY_IS_COMMAND,
+            super_key: crate::display::PRIMARY_IS_COMMAND,
             ..Modifiers::default()
         };
         self.give(InputEvent::Modifiers(control));

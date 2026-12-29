@@ -2,9 +2,7 @@
 
 ## Actions
 
-Scripts ask for them with `input.axis`, `input.held` and `input.pressed`. The
-engine has keys and buttons of a gamepad for these. A `project.hor` can give them
-others and can have more of its own, in the same form:
+Query built-in input actions with `input.axis`, `input.held`, and `input.pressed`. Override defaults or add custom actions in `project.hor`:
 
 ```hor fragment
 project {
@@ -20,8 +18,8 @@ project {
 | --- | --- |
 | `move_x`, `steer` | `{ minus: [A, Left, Pad.LeftStickLeft, Pad.DPadLeft], plus: [D, Right, Pad.LeftStickRight, Pad.DPadRight] }` |
 | `move_y` | `{ minus: [S, Down, Pad.LeftStickDown, Pad.DPadDown], plus: [W, Up, Pad.LeftStickUp, Pad.DPadUp] }` |
-| `look_x`, `look_y` | The mouse and the right stick, in 3D |
-| `pointer_x`, `pointer_y` | Where the pointer is. `input.pointer()` has both |
+| `look_x`, `look_y` | Mouse delta and right stick, in 3D |
+| `pointer_x`, `pointer_y` | Pointer coordinates (`input.pointer()` returns both) |
 | `jump` | `[Space, W, Up, Z, K, Pad.A]`, in 3D `[Space, Pad.A]` |
 | `sprint` | `[ShiftLeft, ShiftRight, Pad.LeftStick]`, in 3D |
 | `run` | `[ShiftLeft, ShiftRight, X, J, Pad.B]` |
@@ -38,28 +36,20 @@ project {
 | `render_toggle` | `[P]` |
 | `quit` | `[Escape, Pad.Back]` |
 
-- Any key of a list is enough, and what the project writes takes the place of all
-  the keys the engine has for that action.
-- Keys are named by where they are on an American keyboard: `A` to `Z`, `Number0`
-  to `Number9`, `F1` to `F25`, `Space`, `Enter`, `Tab`, `Escape`, `Left`, `Right`,
-  `Up`, `Down`, `ShiftLeft`, `ControlLeft`, `AltLeft` and so on.
-- `Mouse.Left`, `Mouse.Right`, `Mouse.Middle`, `Mouse.Button4` and
-  `Mouse.Button5` are the buttons of a mouse.
-- `Pad.A`, `Pad.B`, `Pad.X`, `Pad.Y`, `Pad.Start`, `Pad.Back`, `Pad.LeftBumper`,
-  `Pad.DPadUp`, `Pad.LeftTrigger`, `Pad.LeftStickUp` and so on are those of a
-  gamepad, as an Xbox has them. For a trigger or a stick `input.axis` says how far
-  it is pushed, and `input.held` is true from the middle on. `Pad.LeftStick` is the
-  left stick pressed down like a button.
+- Any binding in an action's list activates it. Redefining an action in `project.hor` replaces all default bindings for that action.
+- Keyboard keys use US layout positions: `A`–`Z`, `Number0`–`Number9`, `F1`–`F25`, `Space`, `Enter`, `Tab`, `Escape`, `Left`, `Right`, `Up`, `Down`, `ShiftLeft`, `ControlLeft`, `AltLeft`, etc.
+- Mouse buttons: `Mouse.Left`, `Mouse.Right`, `Mouse.Middle`, `Mouse.Button4`, `Mouse.Button5`.
+- Gamepad controls use Xbox naming (`Pad.A`, `Pad.B`, `Pad.X`, `Pad.Y`, `Pad.Start`, `Pad.Back`, `Pad.LeftBumper`, `Pad.DPadUp`, `Pad.LeftTrigger`, `Pad.LeftStickUp`, `Pad.LeftStick` for stick press). Analog sticks and triggers report magnitude via `input.axis` and become `input.held` past 50%.
 
-## What the engine calls
+## Lifecycle hooks
 
-| In a behaviour | When |
+| Hook | When called |
 | --- | --- |
-| `on ready` | Once, when the entity is in the game |
-| `on fixed_tick(dt)` | In every step of the game, sixty times a second unless the scene says otherwise |
-| `on tick(dt)` | As often as `on fixed_tick`, after the physics and the animations. For what follows them, such as a camera |
-| `on enable`, `on disable` | When the entity or the behaviour is switched on or off |
-| `on destroy` | Before it leaves the game, also when the scene changes |
-| `on quit` | Before the game ends, for all of them together at most a second |
-| `on reload(old)` | After its script was changed in the running game. `old` has the values from before |
-| `on change health(old)` | Each time that its variable `health` has got another value. `old` is the one from before. A class can have it too |
+| `on ready` | Once when the entity enters the active scene. |
+| `on fixed_tick(dt)` | Every fixed simulation step (default 60 Hz, configurable via scene `tick_rate`). |
+| `on tick(dt)` | Every step after physics and animation updates (for followers such as cameras). |
+| `on enable`, `on disable` | When the entity or behaviour is enabled or disabled. |
+| `on destroy` | Before the entity is destroyed or the scene unloads. |
+| `on quit` | Before process exit (shared 1 s budget across all `on quit` hooks). |
+| `on reload(old)` | After hot-reloading the script; `old` holds the previous state. |
+| `on change field(old)` | After an assignment changes `field` (`!=`); also supported on classes. |

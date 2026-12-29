@@ -1,25 +1,23 @@
 # Horizon
 
-Horizon is a game engine for 2D and 3D with a retained UI library, Horizon UI. It is written in Rust and renders through WebGPU (`wgpu`) with WGSL shaders, on the desktop and in the browser. Games are scripted in [HIDL](https://github.com/bogzxo/hidl) and edited in [Hex](https://github.com/bogzxo/hex), which is itself an application of Horizon UI. The engine can also be used from Rust alone, as described below.
-
-The C# projects in the parent directory (`Horizon/`, `Horizon.UI/`, `samples/`) are the previous version of the engine.
+2D and 3D Rust game engine with the retained Horizon UI library, rendering through WebGPU (`wgpu`) and WGSL shaders on desktop and web. Games are scripted in [HIDL](https://github.com/bogzxo/hidl) and edited in [Hex](https://github.com/bogzxo/hex). The C# projects in the parent directory (`Horizon/`, `Horizon.UI/`, `samples/`) are the legacy implementation.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `src/` | The crate `horizon`: engine, frame loop, window, scenes, scripting and re-exports of the crates below |
-| `src/bin/` | The players: `horizon-player` runs games and renders frames, `horizon-page` runs them in the browser |
-| `crates/horizon-*` | One crate per area, for example `horizon-render3d`, `horizon-physics3d`, `horizon-ui`, `horizon-audio` and `horizon-terrain` |
-| `examples/` | Examples for the engine, the UI and the 3D renderer |
-| `web/` | Browser page and packaging scripts, see [web/README.md](web/README.md) |
-| `mobile/` | Device checks for Android and iOS |
-| `scripts/verify.ps1` | Runs checks, tests, format and Wasm builds |
+| `src/` | Root `horizon` crate: engine, frame loop, windowing, scenes, scripting, and sub-crate re-exports |
+| `src/bin/` | Players: `horizon-player` for desktop games and headless rendering, `horizon-page` for browser games |
+| `crates/horizon-*` | Modular engine crates (`horizon-render3d`, `horizon-physics3d`, `horizon-ui`, `horizon-audio`, `horizon-terrain`, and others) |
+| `examples/` | Engine, UI, and 3D renderer examples |
+| `web/` | Browser host page and WebGPU packaging scripts ([web/README.md](web/README.md)) |
+| `mobile/` | Device verification harnesses for Android and iOS |
+| `scripts/verify.ps1` | Repeatable check, test, format, and Wasm build runner |
 
 ## Requirements
 
-- A stable Rust toolchain with edition 2024.
-- The repository of HIDL next to this one, because the engine uses its crates from `../../hidl/rust`:
+- Stable Rust toolchain supporting Edition 2024.
+- A sibling checkout of the HIDL repository at `../../hidl/rust`:
 
 ```sh
 git clone https://github.com/bogzxo/horizon
@@ -27,7 +25,7 @@ git clone https://github.com/bogzxo/hidl
 cd horizon/rust
 ```
 
-- For browser builds, the Wasm target: `rustup target add wasm32-unknown-unknown`.
+- For browser builds: `rustup target add wasm32-unknown-unknown`.
 
 ## Examples
 
@@ -37,9 +35,15 @@ cargo run --example hello_desktop_app
 cargo run --release --features nanite --example show3d -- PROJECT OUTPUT_FOLDER
 ```
 
-The 3D renderer is the feature `nanite`, which is off by default in the library. The default features are `gameplay`, `assets`, `tools`, `audio`, `editor`, `effects`, `gamepad`, `scripting` and `network`.
+- Default features: `gameplay`, `assets`, `tools`, `audio`, `editor`, `effects`, `gamepad`, `scripting`, and `network`.
+- The 3D renderer (`nanite`) is opt-in and disabled by default.
+- On Windows, a release build needs `dxcompiler.dll` to draw 3D. Set `HORIZON_DXC` to its folder, or copy the file next to the program (`target/release/examples` for an example):
 
-To build an example for the browser, use `web/build.ps1` on Windows or `web/build.sh` elsewhere. The output is in `target/web/` and requires a browser with WebGPU:
+```powershell
+$env:HORIZON_DXC = "crates/horizon-graphics/vendor/dxc/x64"
+```
+
+- Package browser examples to `target/web/` (requires a WebGPU-capable browser) with `web/build.ps1` on Windows or `web/build.sh` on POSIX:
 
 ```sh
 ./web/build.sh hello_game
@@ -72,7 +76,7 @@ fn main() -> Result<(), horizon::RunError> {
 }
 ```
 
-`EngineConfig::new(title, width, height)` redraws continuously, for games. With `.application()`, the window only redraws on input, animations and timers.
+- `EngineConfig::new(title, width, height)` redraws continuously for games, while `.application()` redraws on demand for input, animations, and timers.
 
 ## UI
 
@@ -94,12 +98,13 @@ for (source, action) in actions {
 frame.draw_ui(&mut ui);
 ```
 
-`ui.set_style(id, style)` places a widget with a `horizon::layout::Style`. `ui.load_layout(source)` loads a layout written in HIDL.
+- `ui.set_style(id, style)` positions a widget using `horizon::layout::Style`.
+- `ui.load_layout(source)` loads a layout written in HIDL.
 
 ## Documentation
 
-- [Guide to HIDL](https://github.com/bogzxo/hidl/tree/master/docs/guide), including a 2D and a 3D game
+- [Guide to HIDL](https://github.com/bogzxo/hidl/tree/master/docs/guide), including 2D and 3D game tutorials
 - [Contributing](CONTRIBUTING.md)
 - [Changes](../CHANGELOG.md)
 
-Horizon is under the [MIT License](../LICENSE).
+Licensed under the [MIT License](../LICENSE).
