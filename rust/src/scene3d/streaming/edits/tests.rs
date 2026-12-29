@@ -80,8 +80,9 @@ fn desktop_and_browser_packs_keep_the_same_landscape_edits() {
     let plants = "landscape/Valley/-1_0.plants";
     let paint = "landscape/Valley/-1_0.paint";
     let bytes = Pack::test_archive(&[
-        (plants, &std::fs::read(root.join(plants)).unwrap()),
+        // A pack has its files in the order of their names.
         (paint, &std::fs::read(root.join(paint)).unwrap()),
+        (plants, &std::fs::read(root.join(plants)).unwrap()),
         ("landscape/Valley2/-1_0.paint", b"not part of this landscape"),
     ]);
     let path = root.join("game.hpak");

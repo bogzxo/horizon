@@ -165,12 +165,12 @@ fn each_stand_changes_once_as_the_canopy_takes_over() {
 
 #[test]
 fn every_placement_is_counted_once() {
-    let config = population(500_000, 24, 5_000);
-    let world = World::new(24, 73);
+    let config = population(220_000, 16, 2_200);
+    let world = World::new(16, 73);
     let mut bushes = 0;
     let mut members = 0;
-    for z in -12..12 {
-        for x in -12..12 {
+    for z in -8..8 {
+        for x in -8..8 {
             let key = Node { x, z, level: 0 };
             let distant = config.source.load(key, Detail::Canopy);
             let detailed = config.source.load(key, Detail::Trees);

@@ -1376,6 +1376,8 @@ pub struct GameEngine {
     physics: FixedStepAccumulator,
     /// The next frame shows the same moment once more, see [`tick_still`](Self::tick_still).
     stands_still: bool,
+    /// Seconds of all frames but those that waited for shaders and meshes.
+    loaded_time: f64,
     /// The next frame ends a sleep of an application at the time it asked for, and all of that time has passed for it.
     pub(crate) slept_until_asked: bool,
     /// The next tick ends where drawing would begin, see [`look`](Self::look).
@@ -1491,6 +1493,7 @@ impl GameEngine {
             inactive,
             physics,
             stands_still: false,
+            loaded_time: 0.0,
             #[cfg(feature = "nanite")]
             loading_ends: None,
             slept_until_asked: false,
@@ -1664,7 +1667,7 @@ impl GameEngine {
 
     fn capture_time(&self, use_scene: bool) -> f64 {
         if use_scene && self.capture.options().frame_time.is_some() {
-            self.scenes.time()
+            self.loaded_time
         } else {
             self.runtime
         }
@@ -2515,6 +2518,9 @@ impl GameEngine {
         #[cfg(not(feature = "nanite"))]
         let [waits, begins] = [false; 2];
         self.waited = waits;
+        if !waits {
+            self.loaded_time += elapsed as f64;
+        }
         // The first step of a game that starts is made behind its cover. What begins in it is heard and seen once that is gone.
         let single = single || begins;
         #[cfg(feature = "nanite")]
@@ -3580,6 +3586,11 @@ mod transition_tests {
         assert_eq!(engine.capture_time(true), engine.scenes.time());
         assert!((engine.capture_time(true) - 1. / 30.).abs() < 1e-6);
         assert!(engine.capture_time(false) > 17.);
+        // A film of a game that is paused has to end too.
+        engine.scenes.paused = true;
+        engine.tick(0.01);
+        assert!((engine.capture_time(true) - 2. / 30.).abs() < 1e-6);
+        assert!((engine.scenes.time() - 1. / 30.).abs() < 1e-6);
     }
 
     #[test]
