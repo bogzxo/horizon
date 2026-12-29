@@ -10,6 +10,7 @@
 
 mod rings;
 mod river;
+pub use river::ACROSS as RIVER_ACROSS;
 mod swell;
 mod table;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -54,6 +55,10 @@ const SIDE: f32 = 0.25;
 const NO_WAVES: u32 = u32::MAX;
 const IS_DISC: u32 = 1;
 const IS_RIVER: u32 = 2;
+const HAS_SHORE: u32 = 4;
+/// Signed distance to the dry bank in quarter metres, four samples per word.
+pub const SHORE_SIDE: usize = 256;
+const SHORE_BYTES: usize = SHORE_SIDE * SHORE_SIDE;
 /// The layers after those of the waters have the ripples of all rivers.
 const RIPPLES: u32 = 2 * WAVE_TABLES as u32;
 /// Metres after which they repeat, and the top of the largest.
@@ -75,6 +80,8 @@ pub struct Water {
     pub size: Vec3,
     /// A disc that fills the rectangle, and not the rectangle itself.
     pub is_disc: bool,
+    /// Optional sampled shoreline over the local water rectangle, from low x,z to high x,z.
+    pub shore: Option<std::sync::Arc<[u32]>>,
     /// The light that deep water sends back, as a share of what falls on it.
     pub color: Vec3,
     /// Metres one can see into it.
@@ -99,6 +106,7 @@ impl Default for Water {
             turn: 0.0,
             size: Vec3::new(10.0, 2.0, 10.0),
             is_disc: false,
+            shore: None,
             color: Vec3::new(0.03, 0.16, 0.14),
             clear: 5.0,
             foam: 1.0,
@@ -206,11 +214,12 @@ pub const PASSES: &[PassDesc] = &[
         entry: "vs_water",
         also: &["fs_water"],
         kind: PassKind::Draw,
-        max_storage: 1,
+        max_storage: 2,
         shader: &[COMMON, WAVES, DRAW],
         groups: &[&[
             uniform::<GpuView>(0, V),
             uniform::<[GpuRing; MOST_RINGS]>(1, V),
+            storage(2, ShaderStages::FRAGMENT),
             storage(27, V),
             texture_smooth(28, V, ARRAY),
             filtering(29, V),
@@ -401,13 +410,28 @@ fn may_be_in(water: &Water, eye: Vec3, near: f32) -> bool {
         let over = river::over(river, eye);
         return over.is_some_and(|over| over > -RIVER_HIGHEST - 4.0 * near && over < water.depth_of_river() + 4.0 * near);
     }
-    let local = into_water(water.turn, eye - water.position).abs() - Vec3::splat(4.0 * near);
+    let point = into_water(water.turn, eye - water.position);
+    let local = point.abs() - Vec3::splat(4.0 * near);
     let highest = water.waves.as_ref().map_or(0.0, |waves| waves.highest);
     let y = (eye - water.position).y;
     local.x < water.size.x * 0.5 && local.z < water.size.z * 0.5 && y < highest + 4.0 * near && y > -water.size.y - 4.0 * near
+        && water.shore_distance(Vec2::new(point.x, point.z)).is_none_or(|d| d <= 0.5 + 4.0 * near)
 }
 
 impl Water {
+    /// Signed distance in metres at a local point on a sampled lake. Match fs_water.
+    pub fn shore_distance(&self, p: Vec2) -> Option<f32> {
+        let field = self.shore.as_ref()?;
+        let span = (SHORE_SIDE - 1) as f32;
+        let uv = (p / Vec2::new(self.size.x, self.size.z) + Vec2::splat(0.5)).clamp(Vec2::ZERO, Vec2::ONE) * span;
+        let origin = uv.floor().min(Vec2::splat(span - 1.0));
+        let f = uv - origin;
+        let first = origin.y as usize * SHORE_SIDE + origin.x as usize;
+        let read = |i: usize| (field[i / 4].to_le_bytes()[i % 4] as f32 - 128.0) * 0.25;
+        let row = |i| read(i) * (1.0 - f.x) + read(i + 1) * f.x;
+        Some(row(first) * (1.0 - f.y) + row(first + SHORE_SIDE) * f.y)
+    }
+
     /// Metres down to the ground of a river. Its box goes from its highest place to the ground of its lowest.
     fn depth_of_river(&self) -> f32 {
         let lowest = self.river.iter().flat_map(|river| river.iter()).map(|cut| cut.middle.y).fold(f32::MAX, f32::min);
@@ -466,7 +490,7 @@ fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
         strengths: [0.8, 0.55],
         drifts: [first[0], first[1], second[0], second[1]],
         table,
-        flags: u32::from(water.is_disc) * IS_DISC,
+        flags: u32::from(water.is_disc) * IS_DISC | u32::from(water.shore.is_some()) * HAS_SHORE,
         highest: water.waves.as_ref().map_or(0.0, |waves| waves.highest),
         slope: water.waves.as_ref().map_or(0.0, |waves| waves.slope),
         first: 0,
@@ -704,6 +728,7 @@ impl Kit {
         let [last_rings, next_rings] = self.rings.each_ref().map(|rings| part(rings, 0, 0));
         let head = Input::of::<[u32; 4]>(gpu);
         let waters = storage_buffer(gpu, "visible water parameters", (size_of::<GpuWaters>() + capacity * size_of::<GpuWater>()) as u64);
+        let shores = storage_buffer(gpu, "water edges", (capacity * SHORE_BYTES) as u64);
         let rings = Input::of::<[GpuRing; MOST_RINGS]>(gpu);
         let inputs = Input::of::<LightingInputs>(gpu);
         let uniform = || (0, targets.uniform.as_entire_binding());
@@ -769,6 +794,7 @@ impl Kit {
                 &[
                     uniform(),
                     (1, rings.binding()),
+                    (2, shores.as_entire_binding()),
                     (27, waters.as_entire_binding()),
                     (28, TextureView(&tables)),
                     (29, Sampler(&self.repeating)),
@@ -842,6 +868,8 @@ impl Kit {
             marks,
             tiles,
             waters,
+            shores,
+            shore_sources: vec![None; capacity],
             head,
             capacity,
             rings,
@@ -868,6 +896,8 @@ struct ViewState {
     marks: wgpu::TextureView,
     tiles: wgpu::Buffer,
     waters: wgpu::Buffer,
+    shores: wgpu::Buffer,
+    shore_sources: Vec<Option<std::sync::Arc<[u32]>>>,
     head: Input,
     capacity: usize,
     rings: Input,
@@ -1233,6 +1263,13 @@ impl Lakes {
             }
             let table = Self::table_of(&mut self.tables, kit, ctx.gpu, shown[owners[number]]);
             parameters[number] = gpu_water(water, camera.position, table);
+            if let Some(shore) = &water.shore
+                && state.shore_sources[number].as_ref().is_none_or(|old| !std::sync::Arc::ptr_eq(old, shore))
+            {
+                assert_eq!(shore.len() * 4, SHORE_BYTES);
+                ctx.gpu.queue.write_buffer(&state.shores, (number * SHORE_BYTES) as u64, bytemuck::cast_slice(shore.as_ref()));
+                state.shore_sources[number] = Some(shore.clone());
+            }
             if water.waves.is_some() {
                 if table == NO_WAVES {
                     self.stats.unsimulated += 1;

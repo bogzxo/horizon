@@ -3,7 +3,7 @@ use super::{CELL, Node, drainage, ground::Land, plants::noise};
 #[cfg(test)]
 #[path = "water_tests.rs"]
 mod tests;
-use crate::{nature::Stretch, render3d::water::Water};
+use crate::{nature::Stretch, render3d::water::{RIVER_ACROSS, SHORE_SIDE, Water}};
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use std::{collections::HashMap, sync::Arc};
 
@@ -78,7 +78,11 @@ impl Bank {
         let shoulder = self.level + rise + 2.0 * smooth((d - shelf) / 23.0);
         // The shoulder returns to the original relief over the whole valley.
         // Its reach must not oscillate with the curvature of each section.
-        shoulder + (relief - shoulder) * smooth((d - 3.0) / (VALLEY - 3.0))
+        let restored = shoulder + (relief - shoulder) * smooth((d - 3.0) / (VALLEY - 3.0));
+        // A low neighbouring valley can dip back under the extended
+        // strip. Finish the dry shelf before descending into that valley.
+        let lip = self.level + rise + 0.55 * smooth(d / 5.0);
+        restored + (lip - restored).max(0.0) * (1.0 - smooth((d - 36.0) / 28.0))
     }
 }
 
@@ -117,7 +121,22 @@ fn split(path: &[Vec2]) -> Vec<Vec2> {
 
 fn river(land: &Land, basin: &drainage::Basin, path: &[Vec2], seed: u32) -> Water {
     let end = path.iter().position(|p| p.distance(basin.center) < basin.radius * 0.47).unwrap_or(path.len() - 1);
-    let points = split(&path[..=end.max(1)]);
+    // Round centreline corners before splitting them at cell edges. A
+    // reversal within one channel width folds the upstream strip back
+    // across the lower one and leaves a vertical step in the carved bed.
+    let mut bends = path[..=end.max(1)].to_vec();
+    for _ in 0..6 {
+        let old = bends.clone();
+        for (i, p) in old.windows(3).enumerate() {
+            let a = p[1] - p[0];
+            let b = p[2] - p[1];
+            let turn = (a.normalize_or_zero() - b.normalize_or_zero()).length();
+            let extent = (a.length() + b.length()) * 0.5;
+            let excess = (turn - extent / (2.0 * MAX_HALF)).max(0.0);
+            bends[i + 1] = p[1].lerp((p[0] + p[2]) * 0.5, 0.55 * (excess / turn.max(0.001)));
+        }
+    }
+    let points = split(&bends);
     let n = points.len();
     let mut levels = vec![basin.level; n];
     // A bend can leave the disc again. Stay level from the first overlap
@@ -192,6 +211,15 @@ impl Network {
                 out.add(river(land, &basin, path, seed));
             }
         }
+        // Sample after all tributaries are present so the mouth has the
+        // same smooth union here, in the carved bed and in water queries.
+        for id in 0..out.water.len() {
+            let lake = &out.water[id];
+            if lake.is_disc {
+                let shore = out.shore(lake, seed);
+                Arc::make_mut(&mut out.water[id]).shore = Some(shore);
+            }
+        }
         if let Some(path) = std::env::var_os("HORIZON_STREAM_WATER")
             && let Ok(file) = std::fs::File::create(path)
         {
@@ -211,6 +239,26 @@ impl Network {
             }
         }
         out
+    }
+
+    fn shore(&self, lake: &Water, seed: u32) -> Arc<[u32]> {
+        let radius = lake.size.x * 0.5;
+        let step = lake.size.x / (SHORE_SIDE - 1) as f32;
+        let mut field = Vec::with_capacity(SHORE_SIDE * SHORE_SIDE / 4);
+        for z in 0..SHORE_SIDE {
+            for x in (0..SHORE_SIDE).step_by(4) {
+                let bytes = std::array::from_fn(|i| {
+                    let local = Vec2::new((x + i) as f32, z as f32) * step - Vec2::splat(radius);
+                    let bank = self.bank(lake.position.xz() + local, seed);
+                    if bank.level != lake.position.y {
+                        return 255;
+                    }
+                    (128.0 + (4.0 * bank.distance).round()) as u8
+                });
+                field.push(u32::from_le_bytes(bytes));
+            }
+        }
+        field.into()
     }
 
     fn add(&mut self, water: Water) {
@@ -268,6 +316,7 @@ impl Network {
         let key = (p / CELL).floor().as_ivec2();
         let mut best = Bank { distance: f32::INFINITY, level: 0.0, depth: 0.0, deposit: 0.0, ripple: 0.0 };
         let mut lake = best;
+        let mut surface = f32::NEG_INFINITY;
         let Some(entries) = self.nearby.get(&(key.x, key.y)) else {
             return best;
         };
@@ -283,6 +332,13 @@ impl Network {
                 let t = ((p - a.middle.xz()).dot(delta) / delta.length_squared().max(0.0001)).clamp(0.0, 1.0);
                 let middle = a.middle.lerp(b.middle, t);
                 let lateral = p - middle.xz();
+                if lateral.length_squared() <= MAX_HALF * MAX_HALF
+                    && let Some(y) = strip_height(a, b, p)
+                {
+                    // On a tight inside bend several pieces may overlap.
+                    // From above, the depth pass retains the highest one.
+                    surface = surface.max(y);
+                }
                 let curvature = |j: usize| {
                     let prev = cuts[j.saturating_sub(1)];
                     let next = cuts[(j + 1).min(cuts.len() - 1)];
@@ -322,6 +378,43 @@ impl Network {
                 best = here;
             }
         }
+        if surface.is_finite() {
+            best.level = surface;
+        }
         best.inlet(lake)
     }
+}
+
+// Match the two triangles of each square in vs_river. Projecting onto
+// the centre line instead can put the surface a metre above a dry bend.
+fn strip_height(a: Stretch, b: Stretch, p: Vec2) -> Option<f32> {
+    let across = RIVER_ACROSS as f32;
+    let edge = |cut: Stretch| {
+        let side = cut.along.perp() * cut.half;
+        (cut.middle.xz() - side, side * (2.0 / across))
+    };
+    let (start, u) = edge(a);
+    let (end, v) = edge(b);
+    let triangle = |origin: Vec2, bank: Vec2, next: Vec2| {
+        let q = p - origin;
+        let along = next - origin;
+        let area = bank.perp_dot(along);
+        if area.abs() < 1.0e-6 {
+            return None;
+        }
+        let t = bank.perp_dot(q) / area;
+        let x = q.perp_dot(along) / area;
+        (t >= -0.0001 && x >= -0.0001 && t + x <= 1.0001).then_some(t.clamp(0.0, 1.0))
+    };
+    for i in 0..RIVER_ACROSS {
+        let left = start + u * i as f32;
+        let right = end + v * (i + 1) as f32;
+        if let Some(t) = triangle(left, u, end + v * i as f32) {
+            return Some(a.middle.y + (b.middle.y - a.middle.y) * t);
+        }
+        if let Some(t) = triangle(right, -v, start + u * (i + 1) as f32) {
+            return Some(b.middle.y + (a.middle.y - b.middle.y) * t);
+        }
+    }
+    None
 }

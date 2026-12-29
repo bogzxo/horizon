@@ -4,6 +4,8 @@ mod cliffs;
 mod cover;
 mod mesh;
 #[cfg(test)]
+pub(super) use mesh::grid as survey_grid;
+#[cfg(test)]
 mod tests;
 mod tile;
 pub use active::ActiveGround;
