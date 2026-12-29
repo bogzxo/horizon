@@ -4,54 +4,6 @@ use crate::scene3d::streaming::Biome;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{env, fs};
 
-/// Sample the same cooked canopy triangles that reach the renderer.
-/// Each record contains three vertices in order, each with world position,
-/// normal (six little-endian floats) and linear RGBA (four bytes).
-#[test]
-#[ignore = "survey canopy cells from a local project and a CSV of x,z,level"]
-fn survey_canopy_triangles() {
-    use crate::render3d::nanite::payload::ClusterReader;
-    use std::io::{BufWriter, Write};
-
-    let cells = fs::read(env::var_os("HORIZON_STREAMING").unwrap()).unwrap();
-    let biome: Biome = serde_json::from_slice(&cells).unwrap();
-    let half = biome.side / 2;
-    let source = biome.streaming().unwrap().source;
-    let list = fs::read_to_string(env::var_os("GROUND_NODES").unwrap()).unwrap();
-    let file = fs::File::create_new(env::var_os("GROUND_TRIANGLES").unwrap()).unwrap();
-    let mut out = BufWriter::new(file);
-    let mut count = 0;
-    for line in list.lines().skip(1) {
-        let mut parts = line.split(',');
-        let key = Node {
-            x: parts.next().unwrap().parse().unwrap(),
-            z: parts.next().unwrap().parse().unwrap(),
-            level: parts.next().unwrap().parse().unwrap(),
-        };
-        assert!(key.level <= 6);
-        let side = 1 << key.level;
-        assert!([key.x, key.z].iter().all(|&v| (-half..=half - side).contains(&v)));
-        let before = count;
-        if let Some((_, mesh)) = source.load(key, Detail::Canopy).proxy {
-            for (i, header) in mesh.clusters.iter().enumerate() {
-                let reader = ClusterReader::new(mesh.cluster_words(i as u32), header).unwrap();
-                for face in 0..reader.triangle_count() {
-                    for index in reader.triangle(face).vertices.map(usize::from) {
-                        for value in reader.position(index).to_array().into_iter().chain(reader.normal(index).to_array()) {
-                            out.write_all(&value.to_le_bytes()).unwrap();
-                        }
-                        out.write_all(&reader.color(index).unwrap()).unwrap();
-                    }
-                    count += 1;
-                }
-            }
-        }
-        println!("canopy,{line},{before},{count}");
-    }
-    out.flush().unwrap();
-    assert!(count > 0);
-}
-
 /// Count generated tree origins inside the camera frustum. Trees behind
 /// other trees or ridges still count. This is independent of rasterization.
 #[test]
