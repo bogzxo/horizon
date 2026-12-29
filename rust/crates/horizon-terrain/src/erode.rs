@@ -18,6 +18,8 @@ const WIDE: i32 = 3;
 /// Drops for each cell at an amount of 1, and never more than so many.
 const DROPS: f32 = 0.9;
 const MOST: usize = 400_000;
+/// Land with more corners than this is washed out with half as many along each side, which leaves wider valleys and takes no longer.
+const FINE: usize = 300_000;
 
 /// Numbers that look random and are the same on every system.
 struct Dice(u64);
@@ -94,7 +96,11 @@ impl Land<'_> {
             let (height, up) = self.at(place);
             along = (along * KEEPS - up * (1.0 - KEEPS)).normalize_or_zero();
             let next = place + along;
-            if along == Vec2::ZERO || !self.is_in(next) {
+            if !self.is_in(next) {
+                // It takes along what it carries, or there would be a wall at the edge.
+                return;
+            }
+            if along == Vec2::ZERO {
                 break;
             }
             let by = self.at(next).0 - height;
@@ -124,13 +130,43 @@ pub(crate) fn erode(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, se
     if size.x < 4 || size.y < 4 || heights.len() != (size.x * size.y) as usize {
         return;
     }
-    heights.iter_mut().for_each(|height| *height /= cell);
-    let drops = ((heights.len() as f32 * DROPS * amount.clamp(0.0, 1.0)) as usize).min(MOST);
+    if heights.len() > FINE {
+        return erode_coarse(heights, size, cell, amount, seed);
+    }
     let (mut dice, within) = (Dice(seed), (size - 2).as_vec2());
-    let mut land = Land { heights: &mut *heights, size };
+    // A small brush has less than one drop in a frame, so the dice say whether there is one.
+    let drops = ((heights.len() as f32 * DROPS * amount.clamp(0.0, 1.0) + dice.next()) as usize).min(MOST);
+    if drops == 0 {
+        return;
+    }
+    let before: Vec<f32> = heights.iter().map(|height| height / cell).collect();
+    let mut washed = before.clone();
+    let mut land = Land { heights: &mut washed, size };
     for _ in 0..drops {
         let place = Vec2::new(dice.next(), dice.next()) * within;
         land.drop(place);
     }
-    heights.iter_mut().for_each(|height| *height *= cell);
+    // Where no drop came it stays exactly as it was.
+    for ((height, before), washed) in heights.iter_mut().zip(before).zip(washed) {
+        *height += (washed - before) * cell;
+    }
+}
+
+fn erode_coarse(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64) {
+    let half = (size + 1) / 2;
+    let corner = |x: i32, y: i32| heights[(y * size.x + x) as usize];
+    let before: Vec<f32> = (0..half.y).flat_map(|y| (0..half.x).map(move |x| (x, y))).map(|(x, y)| corner(x * 2, y * 2)).collect();
+    let mut washed = before.clone();
+    erode(&mut washed, half, cell * 2.0, amount, seed);
+    // What is finer than that stays, and only the difference goes over it.
+    let by = |x: i32, y: i32| {
+        let number = (y.min(half.y - 1) * half.x + x.min(half.x - 1)) as usize;
+        washed[number] - before[number]
+    };
+    for (number, height) in heights.iter_mut().enumerate() {
+        let (x, y) = (number as i32 % size.x, number as i32 / size.x);
+        let (left, top) = (x / 2, y / 2);
+        let (right, bottom) = (left + x % 2, top + y % 2);
+        *height += (by(left, top) + by(right, top) + by(left, bottom) + by(right, bottom)) * 0.25;
+    }
 }

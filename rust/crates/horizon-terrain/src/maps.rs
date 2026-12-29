@@ -84,6 +84,26 @@ impl HeightMap {
         self.numbers().flat_map(u16::to_le_bytes).collect()
     }
 
+    /// Whether a file with this name is a height map by its ending.
+    pub fn is_name(name: &str) -> bool {
+        Self::is_raw(name) || name.to_ascii_lowercase().ends_with(".png")
+    }
+
+    fn is_raw(name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        [".raw", ".r16"].iter().any(|ending| name.ends_with(ending))
+    }
+
+    /// Reads a file by the ending of its `name`, bare numbers for `.raw` and `.r16` and else a PNG.
+    pub fn read(name: &str, file: &[u8]) -> Result<Self, MapError> {
+        if Self::is_raw(name) { Self::from_raw(file) } else { Self::from_png(file) }
+    }
+
+    /// The bytes for a file, by the ending of its `name` as well.
+    pub fn write(&self, name: &str) -> Result<Vec<u8>, MapError> {
+        if Self::is_raw(name) { Ok(self.to_raw()) } else { self.to_png() }
+    }
+
     /// The value at a place from 0 to 1 along both sides, smooth between the pixels.
     pub fn at(&self, place: Vec2) -> f32 {
         let last = IVec2::new(self.size[0] as i32 - 1, self.size[1] as i32 - 1);

@@ -4,6 +4,8 @@
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
 use glam::Vec2;
 
+use crate::erode::erode;
+use crate::shape::terrace;
 use crate::{Area, BLOCK, Heights, Patch};
 
 /// What a brush does under it.
@@ -18,16 +20,20 @@ pub enum Tool {
     Flatten,
     /// Makes rough ground, never the same twice.
     Noise,
+    /// Goes to steps as high as [`Brush::step`].
+    Terrace,
+    /// Lets it rain, which cuts valleys and fills the hollows below them.
+    Erode,
 }
 
 impl Tool {
-    /// What it does with Ctrl. Flatten takes a height that one gives then, and stays what it is.
+    /// What it does with Ctrl. Flatten takes a height that one gives then, and stays what it is. Steps and valleys go away again.
     pub fn opposite(self) -> Self {
         match self {
             Self::Raise => Self::Lower,
             Self::Lower => Self::Raise,
             Self::Smooth => Self::Noise,
-            Self::Noise => Self::Smooth,
+            Self::Noise | Self::Terrace | Self::Erode => Self::Smooth,
             Self::Flatten => Self::Flatten,
         }
     }
@@ -71,6 +77,8 @@ pub struct Brush {
     pub falloff: Falloff,
     /// The height that Flatten goes to. `None` for the one where the stroke begins.
     pub level: Option<f32>,
+    /// Metres from one step of Terrace to the next.
+    pub step: f32,
     /// Does the same on the other side of the middle of the terrain, along x and along z.
     pub mirror: [bool; 2],
 }
@@ -83,6 +91,7 @@ impl Default for Brush {
             strength: 0.5,
             falloff: Falloff::Soft,
             level: None,
+            step: 2.0,
             mirror: [false; 2],
         }
     }
@@ -105,6 +114,8 @@ pub struct Stroke {
     last: Vec2,
     touched: Area,
     noise: FastNoiseLite,
+    /// Another number for each time that it rains.
+    rain: u64,
     around: Vec<f32>,
     smooth: Vec<f32>,
     sums: Vec<f32>,
@@ -128,6 +139,7 @@ impl Stroke {
             last: place,
             touched: Area::EMPTY,
             noise,
+            rain: (seed as u32 as u64) << 32,
             around: Vec::new(),
             smooth: Vec::new(),
             sums: Vec::new(),
@@ -224,6 +236,16 @@ impl Stroke {
         if blur > 0 {
             self.blur(seen, blur);
         }
+        if tool == Tool::Erode {
+            self.rain += 1;
+            self.smooth.clone_from(&self.around);
+            erode(&mut self.smooth, seen.size(), cell, strength * seconds, self.rain);
+        }
+        if tool == Tool::Terrace {
+            // By the ground before the stroke, or the steps would wander while the brush rests.
+            self.before.read(seen, &mut self.smooth);
+        }
+        let step = self.brush.step.max(0.01);
 
         let (wide, size) = (seen.size().x as usize, area.size());
         for row in 0..size.y {
@@ -243,6 +265,8 @@ impl Stroke {
                     Tool::Lower => height - rise * weight,
                     Tool::Smooth => height + (self.smooth[here] - height) * share(weight),
                     Tool::Flatten => height + (self.level - height) * share(weight),
+                    Tool::Terrace => height + (terrace(self.smooth[here], step) - height) * share(weight),
+                    Tool::Erode => height + (self.smooth[here] - height) * weight,
                     Tool::Noise => {
                         let place = Vec2::new(x as f32, (area.min.y + row) as f32) * cell * side;
                         height + self.noise.get_noise_2d(place.x, place.y) * rise * 0.5 * weight

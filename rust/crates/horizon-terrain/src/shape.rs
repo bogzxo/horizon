@@ -25,7 +25,7 @@ pub enum Shape {
 /// The part of a step that is level.
 const LEVEL: f32 = 0.7;
 
-fn terrace(height: f32, step: f32) -> f32 {
+pub(crate) fn terrace(height: f32, step: f32) -> f32 {
     let steps = height / step;
     let up = ((steps - steps.floor() - LEVEL) / (1.0 - LEVEL)).clamp(0.0, 1.0);
     (steps.floor() + up * up * (3.0 - 2.0 * up)) * step
