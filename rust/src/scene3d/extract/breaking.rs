@@ -13,6 +13,7 @@ use crate::components3d::{Breakable3D, Pieces3D, Puff};
 use crate::nature::{RisesFrom, WeatherNow, Waters};
 use crate::physics3d::{ALL_LAYERS, Physics3D};
 use crate::render3d::Soon;
+use crate::render3d::nanite::MeshAsset;
 use crate::render3d::particles::{Emitter, Floor, Lands, Look, NO_GROUND, Shape as From};
 
 /// The pieces of something, and what they take from it.
@@ -52,6 +53,18 @@ pub(super) struct Crack {
     waits: Option<(f64, u32)>,
     /// The ball around all of it, and by how much its mesh is scaled. `None` while nobody may see it.
     ball: Option<(Vec3, f32, f32)>,
+    /// The same ball as the mesh has it, and which version of which mesh that is.
+    rest: Option<((MeshHandle, u32), (Vec3, f32))>,
+}
+
+/// The ball around all pieces while they hold together. In their mesh they lie side by side, and only their bones put them where they belong.
+fn ball_at_rest(mesh: &dyn MeshAsset) -> (Vec3, f32) {
+    let header = mesh.header();
+    let (low, high) = match mesh.rig() {
+        Some(rig) => rig.bounds_of(&rig.bones_of(&rig.joints_of(&rig.rest()))),
+        None => (header.bounds_min.into(), header.bounds_max.into()),
+    };
+    ((low + high) * 0.5, (high - low).length() * 0.5)
 }
 
 /// Seconds that something which has broken stays whole at most because the geometry of its pieces isn't there. By then holes are better
@@ -124,17 +137,20 @@ impl Extractor3D {
         let mesh = self.slots[at].as_ref().and_then(|slot| slot.mesh);
         // Without a mesh the thing stands there whole for a moment longer, which is better than a hole. So it does without the
         // geometry, of which only a few pages are always there.
-        let ready = mesh.and_then(|mesh| Some((mesh, self.meshes.get(mesh).1?)));
-        let bounds = ready.map(|(_, ready)| {
-            let (low, high) = (Vec3::from(ready.mesh.header().bounds_min), Vec3::from(ready.mesh.header().bounds_max));
-            ((low + high) * 0.5, (high - low).length() * 0.5)
+        let ready = mesh.and_then(|mesh| {
+            let (version, ready) = self.meshes.get(mesh);
+            Some(((mesh, version), ready?))
         });
+        let known = self.slots[at].as_ref().and_then(|slot| slot.crack.rest);
+        // It takes a look at every bone, and most frames have the mesh of the last one.
+        let rest = ready.map(|(which, ready)| known.filter(|known| known.0 == which).unwrap_or_else(|| (which, ball_at_rest(&*ready.mesh))));
         let can = shown && model.is_none_or(|mesh| mesh.visible);
-        let mesh = ready.map(|(mesh, _)| mesh).filter(|_| breaks.is_broken());
+        let mesh = ready.map(|((mesh, _), _)| mesh).filter(|_| breaks.is_broken());
         let mut there = false;
         if let Some(slot) = &mut self.slots[at] {
             there = slot.crack.comes(mesh, |mesh| !can || self.link.are_ready([number(mesh, at)]), self.time);
-            slot.crack.ball = bounds.filter(|_| can).map(|(middle, radius)| {
+            slot.crack.rest = rest;
+            slot.crack.ball = rest.filter(|_| can).map(|(_, (middle, radius))| {
                 let whole = Affine3 { matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale), ..matrix };
                 let scale = largest_scale(&whole);
                 (whole.transform_point3(middle), radius * scale, scale)
