@@ -17,6 +17,7 @@ mod plane2d;
 mod project;
 mod replay;
 mod ring;
+mod uses;
 mod view3d;
 
 pub use begin_from::begin_from;
@@ -40,4 +41,6 @@ pub use project::{DirFiles, META, Pack, PackSource, ProjectFiles, ScriptProject}
 pub use replay::{
     Counterfactual, FieldOverride, PoseWriter, ReplayChange, TRAIL_LIMIT, TrailPose,
 };
+pub use crate::hidl::uses::{ScriptUses, Spot};
+pub use uses::script_uses;
 pub use ring::{HeatLine, HistoryPace, TimeTravelStatus};

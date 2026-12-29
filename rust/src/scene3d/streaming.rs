@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 
+pub mod authored;
 mod canopy;
 mod drainage;
 pub mod ground;
@@ -20,6 +21,7 @@ mod tests;
 pub use plants::{Biome, CrownProfile, Habitat, Member, PlantGroup, Shrub};
 
 pub(super) const CELL: f32 = 128.0;
+const _: () = assert!(CELL == crate::render3d::water::RIVER_CELL);
 const MARGIN: f32 = 32.0;
 
 /// Optional world resource. Mesh names refer to the scene's static mesh templates.
@@ -70,6 +72,8 @@ pub struct Placement {
 
 #[derive(Debug, Default)]
 pub struct Cell {
+    pub authored: Option<crate::assets2d::SceneSpec>,
+    pub surfaces: authored::Surfaces,
     pub proxy: Option<(Placement, Arc<crate::render3d::nanite::NaniteMesh>)>,
     pub tile: Option<Arc<ground::Tile>>,
     /// Canopy reflectance and height on the habitat grid, only until preparation.
@@ -85,6 +89,13 @@ pub struct Cell {
 
 pub trait CellSource: Send + Sync {
     fn roots(&self) -> Vec<Node>;
+    /// Authored objects already have a fixed owner on the quadtree. Their
+    /// bounds, including parts beyond the owner, decide when to expand.
+    /// On an inner node Trees descends to its four children. None uses
+    /// the vegetation distances of the active preset.
+    fn fixed_detail(&self, _key: Node, _eye: Vec2, _ahead: Vec2, _active: Option<Detail>) -> Option<Detail> {
+        None
+    }
     fn count(&self) -> u64;
     /// Whether to prepare water pipelines before the first cells arrive. This must not load a cell.
     fn has_water(&self) -> bool {
@@ -213,10 +224,22 @@ fn changes(node: Node, active: &Cut, next: &Cut, plans: &mut Vec<Plan>) {
     }
 }
 
-fn plan(roots: &[Node], view: View, active: &Cut) -> Vec<Plan> {
+fn select_source(source: &dyn CellSource, root: Node, view: View, active: &Cut, next: &mut Cut) {
+    match source.fixed_detail(root, view.eye, view.ahead, active.get(&root).copied()) {
+        Some(Detail::Trees) if root.level != 0 => {
+            for child in root.children() {
+                select_source(source, child, view, active, next);
+            }
+        }
+        Some(detail) => { next.insert(root, detail); }
+        None => select(root, view, active, next),
+    }
+}
+
+fn plan(source: &dyn CellSource, roots: &[Node], view: View, active: &Cut) -> Vec<Plan> {
     let mut next = Cut::new();
     for &root in roots {
-        select(root, view, active, &mut next);
+        select_source(source, root, view, active, &mut next);
     }
     let mut plans = vec![];
     if active.is_empty() {
@@ -258,7 +281,7 @@ impl<T: Send + 'static> Loader<T> {
                 while requests.recv().is_ok() {
                     let Some(view) = latest.lock().unwrap().take() else { continue };
                     let first = active.is_empty();
-                    let changes = plan(&roots, view, &active);
+                    let changes = plan(&*source, &roots, view, &active);
                     // Indexed parallel collection preserves request order. No locks or channel sends
                     // occur inside worker jobs, even while a new camera request is pending.
                     for group in changes.chunks(workers * 2) {

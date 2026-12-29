@@ -184,6 +184,10 @@ impl Lattice {
     fn new(grid: &Grid, look: &PlantKind3D) -> Option<Self> {
         let whole = grid.whole();
         let middle = Vec2::new(grid.corner.x, grid.corner.z) + whole * 0.5;
+        Self::in_field(look, middle, whole)
+    }
+
+    fn in_field(look: &PlantKind3D, middle: Vec2, whole: Vec2) -> Option<Self> {
         // Not a number is none of these.
         if look.asset.as_str().is_empty() || !(look.weight > 0.0 && look.scale > 0.0) || !whole.is_finite() || !middle.is_finite() {
             return None;
@@ -376,9 +380,8 @@ impl Grown {
         let mut found = Vec::new();
         for z in from.y..to.y {
             for x in from.x..to.x {
-                let [a, b, c, d] = chances(x, z, seed);
-                let from_middle = (Vec2::new(x as f32, z as f32) + 0.5 + 0.7 * (Vec2::new(a, b) - 0.5)) * lattice.spacing;
-                let there = paint.at(from_middle + (Vec2::new(c, d) - 0.5) * 2.0 * BLUR).unwrap_or(look.density);
+                let (from_middle, brush) = sample(x, z, seed, lattice.spacing);
+                let there = paint.at(brush).unwrap_or(look.density);
                 let much = there.clamp(0.0, 1.0) * look.weight.min(1.0) * groups.at(from_middle);
                 let [chance, turn, lean, way] = chances(x, z, seed ^ 0x5bd1_e995);
                 if chance >= much * MOST_AMOUNT {
@@ -517,6 +520,36 @@ fn chances(x: i32, z: i32, seed: u32) -> [f32; 4] {
     v = v.map(|v| v ^ v >> 16);
     stir(&mut v);
     v.map(|v| (v >> 8) as f32 / (1 << 24) as f32)
+}
+
+fn sample(x: i32, z: i32, seed: u32, spacing: f32) -> (Vec2, Vec2) {
+    let [a, b, c, d] = chances(x, z, seed);
+    let p = (Vec2::new(x as f32, z as f32) + 0.5 + 0.7 * (Vec2::new(a, b) - 0.5)) * spacing;
+    (p, p + (Vec2::new(c, d) - 0.5) * 2.0 * BLUR)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PlantKind3D {
+    /// The same painted lattice and independent choices of position, size
+    /// and angle as a live field, without its physics queries.
+    pub(crate) fn crowns(&self, middle: Vec2, whole: Vec2, twin: u32, mut put: impl FnMut(Vec2, f32, f32, f32)) {
+        let Some(lattice) = Lattice::in_field(self, middle, whole) else { return };
+        let seed = seed_of(self.asset.as_str(), twin);
+        let groups = Groups::new(self, seed);
+        let paint = super::plant_field::PlantPaint::read(&self.painted);
+        for z in -lattice.half.y..lattice.half.y {
+            for x in -lattice.half.x..lattice.half.x {
+                let (p, brush) = sample(x, z, seed, lattice.spacing);
+                let there = paint.as_ref().and_then(|paint| paint.at(brush)).unwrap_or(self.density);
+                let much = there.clamp(0.0, 1.0) * self.weight.min(1.0) * groups.at(p);
+                let [chance, turn, ..] = chances(x, z, seed ^ 0x5bd1_e995);
+                if chance >= much || p.abs().cmpgt(whole * 0.5).any() { continue }
+                let [size, own, ..] = chances(x, z, seed ^ 0x1b87_3593);
+                let scale = self.scale * (1.0 + self.scale_spread.clamp(0.0, 0.95) * (size * 2.0 - 1.0));
+                put(middle + p, scale, turn * std::f32::consts::TAU, own);
+            }
+        }
+    }
 }
 
 /// A number for a model that stays the same between two versions of the compiler (FNV-1a).

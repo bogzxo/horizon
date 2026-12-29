@@ -4,7 +4,7 @@ struct Cut {
     middle: vec3<f32>, half: f32,                   // from the middle of its box, and metres to a bank
     along: vec2<f32>, speed: f32, slope: f32,       // where it flows, metres a second in the middle along the surface, metres up on each
     gone: f32, own: f32, white: f32, shown: f32,    // metres from the beginning, less than 1 where it becomes a lake, foam, less than 1 at its ends
-    since: f32, pad_1: f32, pad_2: f32, pad_3: f32, // seconds that the water has been on its way
+    since: f32, bend: f32, wake: f32, pad: f32,    // travel time and signed turns here and upstream
 }
 @group(0) @binding(34) var<storage, read> river_cuts: array<Cut>;
 
@@ -15,6 +15,7 @@ struct Reach {
     own: f32, white: f32, shown: f32,
     since: f32, rest: f32,                          // `rest` are the metres to the bank
     fall: f32,                                      // 1 where it falls, and 0 where it flows
+    bend: f32, wake: f32,
 }
 /// Metres down on each along the ground from which on a river begins to be a fall, and from which on it is nothing else.
 const FALL = vec2<f32>(0.35, 0.9);
@@ -44,6 +45,8 @@ fn reach_of(w: Water, cut: u32, p: vec3<f32>) -> Reach {
     r.white = mix(a.white, b.white, part);
     r.shown = mix(a.shown, b.shown, part);
     r.since = mix(a.since, b.since, part);
+    r.bend = mix(a.bend, b.bend, part);
+    r.wake = mix(a.wake, b.wake, part);
     return r;
 }
 

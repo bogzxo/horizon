@@ -29,6 +29,7 @@ use crate::blockout3d::pieces::{Cutting, PiecesError};
 use crate::blockout3d::shape;
 use crate::components3d::{Anatomy, ClipEvent3D, GroundPaint, LookFile, LookKind};
 use crate::desktop::PlatformPaths;
+use crate::physics3d::ShapeStore;
 use crate::render3d::LightStore;
 use crate::render3d::nanite::brick::{Holes, brick_version};
 use crate::render3d::nanite::mesh3d::import::{
@@ -90,6 +91,39 @@ pub(super) struct Kitchen {
     packed: PackedIndex,
     /// By file: the models that somebody wants parts of.
     shelves: Mutex<HashMap<String, Weak<Shelf>>>,
+}
+
+/// The shapes of large colliders lie beside the cooked meshes. A cliff takes seconds to work out and a moment to read.
+struct Shapes(Arc<Kitchen>);
+
+impl Shapes {
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.cache_file(&format!("{}.shape", Key::new("collision shape").part(name.as_bytes()).finish()))
+    }
+}
+
+impl ShapeStore for Shapes {
+    fn has(&self, name: &str) -> bool {
+        self.0.has(&self.file(name))
+    }
+
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        let file = self.file(name);
+        if !self.0.has(&file) {
+            return None;
+        }
+        let bytes = shipped::read(&file).ok().and_then(opened);
+        if bytes.is_none() {
+            // The next one who makes it writes it again.
+            locked(&self.0.damaged).insert(file);
+        }
+        bytes
+    }
+
+    fn write(&self, name: &str, bytes: Vec<u8>) {
+        let (file, bytes) = (self.file(name), sealed(bytes));
+        _ = self.0.save(&file, &Live::default(), |out| out.write_all(&bytes).map_err(|why| file_failure(&file, why)));
+    }
 }
 
 /// Holds one model open while parts of it are cooked. A street is one file of 200 MB with 500 parts, and without this
@@ -268,6 +302,11 @@ impl Kitchen {
     pub fn changed(&self, path: &AssetPath) {
         self.changes.fetch_add(1, Ordering::AcqRel);
         self.digests.forget(&self.root, path);
+    }
+
+    /// Keeps the shapes of colliders for the next start.
+    pub fn shapes(self: &Arc<Self>) -> Option<Arc<dyn ShapeStore>> {
+        Some(Arc::new(Shapes(self.clone())))
     }
 
     pub fn light(&self) -> Option<Arc<dyn LightStore>> {
@@ -1217,7 +1256,7 @@ fn shares(mesh: &TriMesh) -> Vec<f32> {
 /// The cache that all projects of the user share, so that a copy of a project, another program or a test finds what
 /// was cooked already. The names of the files say what they were made from and how, so they can't be mixed up.
 /// [`SHARED_CACHE`] gives another folder, or none if it is empty. The unit tests count what is cooked and have none.
-fn shared_cache() -> Option<(PathBuf, &'static str)> {
+pub(super) fn shared_cache() -> Option<(PathBuf, &'static str)> {
     if cfg!(test) {
         return None;
     }

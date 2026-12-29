@@ -76,6 +76,20 @@ impl Extractor3D {
         look: TerrainLook,
         (matrix, shown): (Affine3, bool),
     ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let look = match crate::scene3d::streaming::authored::section(walk.world, component.owner) {
+            Some(area) => TerrainLook { area, ..look },
+            None => look,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let areas = crate::scene3d::streaming::authored::visible_sections(walk.world, component.owner);
+        #[cfg(target_arch = "wasm32")]
+        let areas: Option<&[Area]> = None;
+        let pieces = || {
+            areas.unwrap_or(std::slice::from_ref(&look.area)).iter().flat_map(|&area| {
+                Area { max: area.max - 1, ..area }.squares(crate::terrain::PIECE)
+            })
+        };
         let _slow = SlowRender::scope("a terrain", "bring up to date");
         // In no list as long as it is worked on, because its pieces are made with the help of all others.
         let known = self.terrains.all.remove(&component);
@@ -103,7 +117,7 @@ impl Extractor3D {
                 let own = own.get_or_insert_with(|| now.heights.clone().with_cell(look.cell));
                 MeshSource::Terrain(own.part(Area::of_piece(piece)))
             };
-            for place in look.pieces() {
+            for place in pieces() {
                 let piece = ground.pieces.entry((place.x, place.y)).or_insert_with(|| {
                     let mesh = self.meshes.terrain(component, place, || source(place));
                     Piece { at: self.new_slot(component, Shape::Terrain(place), mesh, Vec3::ONE) as u32, is_old: false, calm: 0 }
@@ -122,7 +136,7 @@ impl Extractor3D {
             }
         }
         // Those beyond a new edge aren't visited, so they are gone after this frame.
-        for place in look.pieces() {
+        for place in pieces() {
             if let Some(piece) = ground.pieces.get(&(place.x, place.y)) {
                 self.instance(walk, entity, piece.at as usize, matrix, shown);
             }

@@ -141,12 +141,20 @@ class InputFrame { public:
     func pressed(action: text): bool => this.edges[action] ?? false;
     func pointer(): vec2 => vec2(this.axis("pointer_x"), this.axis("pointer_y"));
 }
+// The places that scripts want loaded, the last one first. The tasks have no parts, as the one of `tween`.
+var cells_wanted: dynamic = null;
+func want_cells(place: dynamic): dynamic {
+    let task = all();
+    cells_wanted = new { place: place, task: task, before: cells_wanted };
+    return task;
+}
 class WorldView { public:
     var by_tag: map<text, dynamic> = {};
     var by_kind: map<text, dynamic> = {};
     var count = 0;
     func query(tag: text): dynamic => this.by_tag[tag] ?? [];
     func all(kind: text): dynamic => this.by_kind[kind] ?? [];
+    func load_around(place: dynamic): dynamic => want_cells(place);
 }
 class BodyView { public:
     var velocity: dynamic = vec2(0.0, 0.0);

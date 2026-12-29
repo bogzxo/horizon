@@ -206,6 +206,19 @@ pub static GROVE_COMPACT: Switch = Switch::new(
     "grove_compact", "Dispatch only surviving bricks. Refresh siblings in four frames.",
     [0.0, 4.0, 4.0], 0.0, "TRIAL_GROVE_COMPACT",
 );
+// Timing bounds only. They deliberately skip work without repairing the image.
+pub static BRICK_LIMIT: Switch = Switch::new(
+    "brick_limit", "After 480 draws, submit only winning tree bricks beyond 50 m on compact lists.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_LIMIT",
+);
+pub static LEAF_LIMIT: Switch = Switch::new(
+    "leaf_limit", "After 480 draws, submit only masked tree clusters that won a pixel last frame.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_LEAF_LIMIT",
+);
+pub static SAMPLE_LIMIT: Switch = Switch::new(
+    "sample_limit", "Measure a single material and shadow sample set per coherent quad. Other pixels show grey.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_SAMPLE_LIMIT",
+);
 pub static GROVE_HALF: Switch = Switch::new(
     "grove_half", "In compact mode test unsheltered distant losses every other frame. Winners keep the full guard.",
     [0.0, 1.0, 1.0], 0.0, "TRIAL_GROVE_HALF",
@@ -1338,6 +1351,34 @@ pub static SHELTERED_SKY: Switch = Switch::new(
     1.0,
     "TRIAL_SHELTERED_SKY",
 );
+pub static CASTER_FADE: Switch = Switch::new(
+    "caster_fade",
+    "Hand shadow texels from outgoing vegetation to the next cell over the same six draws as the camera",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_CASTER_FADE",
+);
+pub static RIVER_CURRENT: Switch = Switch::new(
+    "river_current",
+    "Carry broad surface currents and wakes along the bed of streamed rivers",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_RIVER_CURRENT",
+);
+pub static MEADOW_STRAW: Switch = Switch::new(
+    "meadow_straw",
+    "Warm dry patches of grass and open shrubs on streamed land",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_MEADOW_STRAW",
+);
+pub static WATER_EDGES: Switch = Switch::new(
+    "water_edges",
+    "Filter sun and reflection edges over the visible footprint of streamed water",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_WATER_EDGES",
+);
 pub static WOOD_LIGHT: Switch = Switch::new(
     "wood_light",
     "Let lit leaves and the open sky illuminate the understory in streamed daylight",
@@ -1531,10 +1572,11 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 228] = [
+pub static ALL: [&Switch; 235] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
+    &BRICK_LIMIT, &LEAF_LIMIT, &SAMPLE_LIMIT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
@@ -1553,7 +1595,7 @@ pub static ALL: [&Switch; 228] = [
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
+    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -1964,6 +2006,22 @@ mod tests {
             assert_eq!(pair("", true), (4.0, 1.0));
             assert_eq!(pair("grove_half=0", true), (4.0, 0.0));
             assert_eq!(pair("grove_half=0,grove_compact=0", true), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn timing_bounds_require_an_explicit_opt_in() {
+        for dx12 in [false, true] {
+            for stream in [false, true] {
+                let mut expected = with_defaults("", dx12, stream, stream).unwrap();
+                for limit in [&BRICK_LIMIT, &LEAF_LIMIT, &SAMPLE_LIMIT] {
+                    let i = ALL.iter().position(|s| s.name == limit.name).unwrap();
+                    assert_eq!(expected[i], 0.0);
+                    expected[i] = 1.0;
+                    assert_eq!(with_defaults(&format!("{}=1", limit.name), dx12, stream, stream).unwrap(), expected);
+                    expected[i] = 0.0;
+                }
+            }
         }
     }
 

@@ -358,6 +358,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             reverb: 0.2,
         },
         AudioListener3D { active: false },
+        Streaming3D { distance: 640.0 },
         Footsteps3D {
             audio: AssetPath::new("assets/audio/step.wav"),
             volume: 0.5,
@@ -448,7 +449,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D, Streaming3D);
     }
     out
 }
@@ -497,6 +498,27 @@ fn grid(n: u32) -> CollisionMesh {
             .collect(),
         ..Default::default()
     }
+}
+
+#[test]
+fn an_entity_keeps_when_it_is_loaded() {
+    use crate::assets2d::Loading;
+    let document = "scene 3d\nentity Gate { loading: always, entity Lamp { loading: near } }\nentity Rock { loading: auto }";
+    let (world, report) = load(document);
+    assert!(report.unknown_properties.is_empty(), "{:?}", report.unknown_properties);
+    let saved = save(&world);
+    assert_eq!(saved.matches("loading:").count(), 2, "{saved}");
+    let scene = read(&saved);
+    let of = |name: &str| scene.entities.iter().find(|entity| entity.name == name).unwrap();
+    assert_eq!((of("Gate").loading, of("Gate").children[0].loading, of("Rock").loading), (Loading::Always, Loading::Near, Loading::Auto));
+}
+
+#[test]
+fn a_wrong_loading_is_refused_and_2d_does_not_know_it() {
+    let error = SceneSpec::parse("scene 3d\nentity Gate { loading: later }").unwrap_err();
+    assert!(error.to_string().contains("entity 'Gate': loading must be auto, always or near"), "{error}");
+    let (_, report) = load("scene 2d\nentity Gate { loading: always }");
+    assert!(report.unknown_properties.iter().any(|name| name.contains("loading")), "{:?}", report.unknown_properties);
 }
 
 #[test]

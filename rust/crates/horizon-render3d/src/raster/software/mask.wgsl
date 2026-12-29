@@ -8,6 +8,7 @@ struct MaskParams { bin: u32, second_pass: u32, phase: u32, epoch: u32 }
 @group(2) @binding(0) var<storage, read_write> dispatch: array<atomic<u32>, 8>;
 
 const TRIAL_GROVE_COMPACT = 0u;
+const TRIAL_BRICK_LIMIT = 0u;
 var<workgroup> half_mask: atomic<u32>;
 
 var<workgroup> first_brick: u32;
@@ -52,7 +53,11 @@ fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
                 let valid = select((1u << ((2u * bricks) & 31u)) - 1u, 0xffffffffu, bricks == 16u);
                 possible = raster_list[BRICK_MASKS + at] & valid;
             }
-            if compact && (!second || (view.flags & VIEW_BRICK_DEPTH) == 0u) {
+            // Normal compact masks have paired bits. The winner-only
+            // trial writes odd bits alone and skips the late depth test.
+            let winners_only = TRIAL_BRICK_LIMIT != 0u && (possible & 0x55555555u) == 0u;
+            if winners_only { possible |= possible >> 1u; }
+            if compact && (winners_only || !second || (view.flags & VIEW_BRICK_DEPTH) == 0u) {
                 if local == 0u { atomicStore(&half_mask, possible); }
             } else if (view.flags & VIEW_BRICK_EARLY) != 0u {
                 // Sixteen lanes cover the cluster. Keep both halves when

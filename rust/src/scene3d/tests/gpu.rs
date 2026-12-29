@@ -485,10 +485,14 @@ const FRAMES: u32 = 100;
 /// Draws until the scene has all it asked for, and gives back the last frame. On a new presenter that is always
 /// the one with the same number.
 fn settle(engine: &mut GameEngine, presenter: &mut Presenter) -> Capture {
+    settle_for(engine, presenter, FRAMES, 30)
+}
+
+fn settle_for(engine: &mut GameEngine, presenter: &mut Presenter, min_frames: u32, min_still: u32) -> Capture {
     let deadline = Instant::now() + Duration::from_secs(60);
     let (mut frames, mut still, mut resident) = (0, 0, 0);
     // What the shaders ask for is known a few frames later, and it comes a few frames after that.
-    while still < 30 || frames < FRAMES {
+    while still < min_still || frames < min_frames {
         assert!(Instant::now() < deadline, "the scene never came to rest");
         let shown = presenter.present(engine.tick(1.0 / 60.0)).unwrap();
         frames += u32::from(shown);
@@ -513,6 +517,233 @@ impl ApplicationHandler for Show {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 }
 
+/// Runs `lost_device_returns_to_the_same_image` on `backend` through the real `Host` recovery path.
+fn run_lost_device(backend: &str) {
+    let started = Instant::now();
+    let mut config = EngineConfig::default();
+    config.window.title = "Horizon 3D lost-device test".into();
+    config.window.size = SIZE;
+    config.window.visible = false;
+    config.window.vsync = false;
+    let mut engine = GameEngine::new(config);
+    let mut shelf = Shelf::default();
+    shelf.files.insert(0, ready(Arc::new(boulder())));
+    engine.resources.insert(Meshes3D::shared(Arc::new(Mutex::new(shelf))));
+    engine.resources.insert(Pipeline3D { settings: plain(), ..Default::default() });
+    engine.resources.insert(crate::render3d::Stats3D::default());
+
+    let mut events = crate::Events::for_test().unwrap();
+    let mut opened = engine.open(&events, Gallery);
+
+    let wait_settled = |opened: &mut crate::Opened<Gallery>, events: &mut crate::Events, device_not: Option<u64>| -> u64 {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let (mut frames, mut still, mut resident) = (0u32, 0u32, 0u32);
+        let mut device_id = 0u64;
+        while still < 20 || frames < 40 {
+            assert!(Instant::now() < deadline, "the scene never settled (frames={frames}, still={still})");
+            assert!(opened.pump(events, Duration::from_millis(5)).unwrap(), "window closed early");
+            let current = opened.engine().resources.get::<crate::SurfaceStatus>().map(|s| s.device_id);
+            let Some(id) = current.filter(|id| Some(*id) != device_not) else {
+                continue;
+            };
+            if device_id == 0 {
+                assert_eq!(opened.backend(), Some(backend));
+                device_id = id;
+            }
+            frames += 1;
+            let stats = opened.engine().resources.get::<crate::render3d::Stats3D>().cloned().unwrap_or_default();
+            let quiet = stats.triangles > 0 && stats.pages_missing == 0 && stats.pages_resident == resident;
+            (still, resident) = (if quiet { still + 1 } else { 0 }, stats.pages_resident);
+        }
+        device_id
+    };
+
+    let capture = |opened: &mut crate::Opened<Gallery>, events: &mut crate::Events| -> Capture {
+        let (send, receive) = mpsc::channel();
+        opened.capture_next(move |picture| {
+            let _ = send.send(picture);
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline, "capture never arrived");
+            assert!(opened.pump(events, Duration::from_millis(5)).unwrap(), "window closed during capture");
+            opened.finish_captures();
+            if let Ok(result) = receive.try_recv() {
+                return result.unwrap();
+            }
+        }
+    };
+
+    let first_device = wait_settled(&mut opened, &mut events, None);
+    let first = capture(&mut opened, &mut events);
+    assert_eq!(opened.validation_errors(), 0, "validation errors before device loss");
+
+    // Lose the device on purpose while the game is running and let Host::recover rebuild it.
+    opened.lose_device();
+    let second_device = wait_settled(&mut opened, &mut events, Some(first_device));
+    assert_ne!(first_device, second_device, "device_id did not advance after recovery");
+    let second = capture(&mut opened, &mut events);
+
+    assert_eq!(opened.validation_errors(), 0, "validation errors after device recovery");
+    assert!(
+        opened.engine().resources.get::<crate::refused::RefusedFrames>().is_none(),
+        "frames were refused after device recovery"
+    );
+    assert_eq!([first.width, first.height], [second.width, second.height]);
+    assert!(first.width > 0 && first.height > 0);
+    let differ = differences(&first, &second);
+    let apart = far_apart(&first, &second);
+    println!(
+        "{backend}: lost_device_returns_to_the_same_image in {:.2}s ({}x{}, {differ} pixels differ, {apart} far apart)",
+        started.elapsed().as_secs_f32(),
+        first.width,
+        first.height
+    );
+    assert!(apart < 200, "{backend}: {apart} pixels differ by >24 after recovery");
+    assert!(started.elapsed() < Duration::from_secs(60), "exceeded 60 s");
+}
+
+/// Runs `minimise_and_resize_100_times` on `backend`: 100 size changes plus 10 minimises to 0x0,
+/// checking final image, zero validation errors, and stable GPU memory vs after the first 10.
+struct ResizeShow {
+    backend: String,
+    done: bool,
+}
+
+impl ResizeShow {
+    fn run(&mut self, window: Arc<Window>) {
+        let started = Instant::now();
+        let mut engine = GameEngine::new(EngineConfig::default());
+        let mut shelf = Shelf::default();
+        shelf.files.insert(0, ready(Arc::new(boulder())));
+        engine.resources.insert(Meshes3D::shared(Arc::new(Mutex::new(shelf))));
+        engine.resources.insert(Pipeline3D {
+            settings: Settings3D { auto_exposure: false, ..Default::default() },
+            ..Default::default()
+        });
+        engine.start(Gallery);
+
+        // Add fog, glass, lamp and grass so all view-sized targets resize together.
+        {
+            let world = engine.scenes.world_mut().unwrap();
+            let sky = world.query::<Environment3D>().next().unwrap().0;
+            world.get_mut::<Environment3D>(sky).unwrap().fog = EnvironmentFog3D {
+                density: 0.01,
+                height: 2.0,
+                ..Default::default()
+            };
+            let pane = place(world, Vec3::new(2.6, 1.0, 3.6));
+            world.add(
+                pane,
+                PrototypeBlock3D {
+                    shape: BlockKind3D::Box,
+                    size: Vec3::new(1.4, 2.0, 0.05),
+                    material: "glass".into(),
+                    ..Default::default()
+                },
+            );
+            let lamp = place(world, Vec3::new(-0.8, 1.2, 4.0));
+            world.add(lamp, OmniLight3D { intensity: 2500.0, range: 6.0, cast_shadows: true, ..Default::default() });
+            let lawn = place(world, Vec3::new(5.0, 0.5, 4.5));
+            world.add(lawn, PlantField3D { size: Vec3::new(5.0, 2.0, 3.0), ..Default::default() });
+        }
+
+        let mut presenter = pollster::block_on(Presenter::new(window.clone(), false)).unwrap();
+        let info = presenter.gpu.adapter.get_info();
+        println!("minimise_and_resize_100_times: {:?} on {}", info.backend, info.name);
+        assert_eq!(info.backend.to_str(), self.backend);
+
+        engine.resize(presenter.size(), 1.0);
+        let before = settle_for(&mut engine, &mut presenter, 40, 20);
+        let check = Show { backend: self.backend.clone(), pictures: None, done: false };
+        check.check(&before);
+
+        // 10 diverse sizes (including odd, small, large, portrait/landscape) and monitor scale factors,
+        // ending at SIZE and scale 1.0 on step 10 and 100.
+        let sizes: [([u32; 2], f32); 10] = [
+            ([640, 360], 1.0),
+            ([1920, 1080], 1.5),
+            ([801, 603], 1.25),
+            ([320, 240], 2.0),
+            ([1600, 900], 1.25),
+            ([1024, 768], 1.0),
+            ([513, 385], 1.5),
+            ([960, 540], 2.0),
+            ([1440, 900], 1.25),
+            (SIZE, 1.0),
+        ];
+
+        let mut mem_after_10: Option<CardMemory> = None;
+        for step in 1..=100usize {
+            if step % 10 == 0 {
+                // Minimise to 0x0 and ensure presenting skips cleanly with no validation error.
+                presenter.resize([0, 0]);
+                engine.resize([0, 0], 1.0);
+                engine.tick(1.0 / 60.0);
+                let shown = presenter.present_engine(&mut engine, &mut vec![]).unwrap();
+                assert!(!shown, "minimised frame should not present (step {step})");
+            }
+            let (size, scale) = sizes[(step - 1) % sizes.len()];
+            let _ = window.request_inner_size(PhysicalSize::new(size[0], size[1]));
+            presenter.resize(size);
+            engine.resize(size, scale);
+            engine.tick(1.0 / 60.0);
+            let shown = presenter.present_engine(&mut engine, &mut vec![]).unwrap();
+            assert!(shown, "resized frame did not present at {size:?} (step {step})");
+
+            if step == 10 {
+                // Present one more frame at SIZE and flush GPU before taking the baseline memory snapshot.
+                engine.tick(1.0 / 60.0);
+                presenter.present_engine(&mut engine, &mut vec![]).unwrap();
+                crate::graphics::poll(&presenter.gpu.device, wgpu::PollType::wait_indefinitely());
+                mem_after_10 = CardMemory::of(&presenter.gpu.device);
+            }
+        }
+
+        let after = settle_for(&mut engine, &mut presenter, 40, 20);
+        crate::graphics::poll(&presenter.gpu.device, wgpu::PollType::wait_indefinitely());
+        let mem_after_100 = CardMemory::of(&presenter.gpu.device).unwrap();
+        let mem_after_10 = mem_after_10.unwrap();
+
+        assert_eq!(presenter.validation_errors(), 0, "validation errors during 100 resizes");
+        assert!(
+            engine.resources.get::<crate::refused::RefusedFrames>().is_none(),
+            "frames were refused during 100 resizes"
+        );
+        check.check(&after);
+        let apart = far_apart(&before, &after);
+        let [used_10, used_100] = [mem_after_10.used() >> 20, mem_after_100.used() >> 20];
+        println!(
+            "{}: minimise_and_resize_100_times in {:.2}s: {apart} pixels far apart; memory after 10 = {used_10} MiB (reserved {} MiB), after 100 = {used_100} MiB (reserved {} MiB)",
+            self.backend,
+            started.elapsed().as_secs_f32(),
+            mem_after_10.reserved >> 20,
+            mem_after_100.reserved >> 20
+        );
+        assert!(apart < 200, "{}: image drifted after 100 resizes ({apart} pixels far apart)", self.backend);
+        assert!(
+            mem_after_100.used() <= mem_after_10.used() + (16 << 20),
+            "{}: memory grew across 100 resizes\nafter 10:\n{mem_after_10}\nafter 100:\n{mem_after_100}",
+            self.backend
+        );
+        assert!(started.elapsed() < Duration::from_secs(60), "exceeded 60 s");
+        self.done = true;
+    }
+}
+
+impl ApplicationHandler for ResizeShow {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        let attributes = Window::default_attributes()
+            .with_title("Horizon 3D resize test")
+            .with_visible(false)
+            .with_active(false)
+            .with_inner_size(PhysicalSize::new(SIZE[0], SIZE[1]));
+        self.run(Arc::new(events.create_window(attributes).unwrap()));
+        events.exit();
+    }
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+}
+
 /// Called on the main thread by `tests/scene3d_window.rs`.
 #[cfg(target_os = "macos")]
 pub fn run() {
@@ -520,23 +751,27 @@ pub fn run() {
     let mut show = Show { backend: "metal".into(), pictures, done: false };
     EventLoop::new().unwrap().run_app(&mut show).unwrap();
     assert!(show.done);
+    run_lost_device("metal");
+    let mut resize = ResizeShow { backend: "metal".into(), done: false };
+    EventLoop::new().unwrap().run_app(&mut resize).unwrap();
+    assert!(resize.done);
 }
 
 #[cfg(windows)]
-#[test]
-#[ignore = "needs a GPU and a desktop"]
-fn a_scene_is_drawn_in_a_window_and_again_on_a_new_device() {
+fn run_on_backends(test_name: &str, run_one: fn(String)) {
     assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
     if let Ok(backend) = std::env::var(BACKEND) {
-        let pictures = std::env::var_os("HORIZON_SCENE3D_PICTURES").map(PathBuf::from);
-        let mut show = Show { backend, pictures, done: false };
-        EventLoop::builder().with_any_thread(true).build().unwrap().run_app(&mut show).unwrap();
-        assert!(show.done);
+        run_one(backend);
         return;
     }
-    let path = format!("{}::{}", module_path!().split_once("::").unwrap().1, "a_scene_is_drawn_in_a_window_and_again_on_a_new_device");
+    let path = format!("{}::{}", module_path!().split_once("::").unwrap().1, test_name);
+    let only = std::env::var("HORIZON_GPU_TEST_ONLY").ok();
+    let backends: Vec<&str> = match only.as_deref() {
+        Some(one) => vec![one],
+        None => vec!["dx12", "vulkan"],
+    };
     let mut failed = vec![];
-    for backend in ["dx12", "vulkan"] {
+    for backend in backends {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([&path, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
             .env(BACKEND, backend)
@@ -550,4 +785,36 @@ fn a_scene_is_drawn_in_a_window_and_again_on_a_new_device() {
         }
     }
     assert!(failed.is_empty(), "failed on {failed:?}");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a GPU and a desktop"]
+fn a_scene_is_drawn_in_a_window_and_again_on_a_new_device() {
+    run_on_backends("a_scene_is_drawn_in_a_window_and_again_on_a_new_device", |backend| {
+        let pictures = std::env::var_os("HORIZON_SCENE3D_PICTURES").map(PathBuf::from);
+        let mut show = Show { backend, pictures, done: false };
+        EventLoop::builder().with_any_thread(true).build().unwrap().run_app(&mut show).unwrap();
+        assert!(show.done);
+    });
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a GPU and a desktop"]
+fn lost_device_returns_to_the_same_image() {
+    run_on_backends("lost_device_returns_to_the_same_image", |backend| {
+        run_lost_device(&backend);
+    });
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a GPU and a desktop"]
+fn minimise_and_resize_100_times() {
+    run_on_backends("minimise_and_resize_100_times", |backend| {
+        let mut resize = ResizeShow { backend, done: false };
+        EventLoop::builder().with_any_thread(true).build().unwrap().run_app(&mut resize).unwrap();
+        assert!(resize.done);
+    });
 }

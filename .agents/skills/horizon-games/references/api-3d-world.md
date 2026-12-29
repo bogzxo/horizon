@@ -186,3 +186,21 @@ Emits particles, for example smoke, sparks, dust or rain.
 | `max_particles` | int | `1024` | Maximum number of particles. |
 | `seed` | int | `1` | Random seed. The same number creates the same particles. |
 | `burst(count: int)` |  | | Emits a number of particles at once, independent of `rate` and `emitting`. |
+
+## `Streaming3D`
+
+How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `distance` | float | `0` | Distance from the camera within which cells are loaded, in meters. Simplified meshes are displayed behind it. `0` uses the distance of the quality preset. |
+
+## `Area3D`
+
+A part of the scene in its own scene file, which can also be opened alone. The entities of the file are children of this entity. Only an entity at the root of the scene can have an area.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `scene` | asset | `""` | The 3D scene file. Its `Camera3D`, `DirectionalLight3D`, `Environment3D` and `Streaming3D` at the root are used only when it is opened alone. |

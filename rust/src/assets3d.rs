@@ -69,7 +69,7 @@ pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use service::step_back;
-pub use service::{CookService, CookStats};
+pub use service::{AheadLeft, CookAhead, CookService, CookStats};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shipped::ship;
 pub(crate) use texture::{Lost, size_for};
@@ -83,6 +83,34 @@ pub const CACHE_DIRECTORY: &str = ".hex/cache/nanite";
 /// for caches. Empty means that there is none, and cooked files go into the project. Set it while you change the
 /// cooker, or every project gets what a half-finished cooker made until `BUILDER_VERSION` goes up.
 pub const SHARED_CACHE: &str = "HORIZON_COOK_CACHE";
+
+/// Proxy geometry uses the same atomic writes, validation and ageing as
+/// models. A missing, broken or read-only cache never blocks a scene.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cell_mesh(
+    id: impl FnOnce() -> CookId,
+    build: impl FnOnce() -> Option<crate::render3d::nanite::NaniteMesh>,
+) -> Option<crate::render3d::nanite::NaniteMesh> {
+    use crate::render3d::nanite::NaniteMesh;
+    let Some((root, place)) = kitchen::shared_cache() else { return build() };
+    let folder = root.join(place);
+    let file = folder.join(format!("{}.hmesh", id()));
+    if let Ok(bytes) = std::fs::read(&file)
+        && let Some(bytes) = key::opened(bytes)
+        && let Ok(mesh) = NaniteMesh::read(&bytes)
+    {
+        cache::mark_used(&file);
+        return Some(mesh);
+    }
+    let mesh = build()?;
+    let mut bytes = Vec::new();
+    if mesh.write(&mut bytes).is_ok() && std::fs::create_dir_all(folder).is_ok() {
+        let _ = cache::save(&file, &service::Live::default(), |out| {
+            out.write_all(&cache::sealed(bytes)).map_err(|error| cache::file_failure(&file, error))
+        });
+    }
+    Some(mesh)
+}
 
 /// A path as a document writes it: relative to the project, with `/` between its parts. Empty for none.
 /// Cheap to clone.

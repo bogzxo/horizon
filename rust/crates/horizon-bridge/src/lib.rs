@@ -39,7 +39,7 @@ pub use input::{
 };
 pub use protocol::{ENVIRONMENT_VARIABLE, WORD_VARIABLE, editor_word};
 pub use protocol::{
-    BridgeControlAction, BridgeMessage, BridgeMessageError, ExternalMemoryKind, FRAME_HEADER_LEN,
+    BridgeControlAction, BridgeMessage, BridgeMessageError, CellMetrics, ExternalMemoryKind, FRAME_HEADER_LEN,
     FrameReady, HelloAck, HelloMessage, LogLevel, MAX_FRAME_BYTES, Metrics, PROTOCOL_VERSION,
     ReloadResult, StateMessage, decode_frame, encode_frame, read_frame, write_frame,
 };
@@ -208,11 +208,12 @@ mod tests {
                 cpu_frame_ms: Some(2.1),
                 draw_calls: Some(10),
                 triangles: Some(2048),
-                gpu_passes: Some(json!([{"name":"main","ms":3.0}])),
+                gpu_passes: Some(json!([{"name":"main","milliseconds":3.0}])),
+                cells: Some(CellMetrics { loaded: 67, waiting: 3, main_bytes: 1 << 33, ..CellMetrics::default() }),
             },
         };
         let parsed = BridgeMessage::from_json(&metrics.to_json()).unwrap();
-        assert_eq!(parsed.message_type(), "metrics");
+        assert_eq!(parsed, metrics);
     }
 
     #[test]

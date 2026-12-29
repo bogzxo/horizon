@@ -107,6 +107,7 @@ pub struct Render3D {
     generations: u64,
     frame: u32,
     pressure: Pressure,
+    logged_pool: Option<u32>,
     forest: Box<ForestPressure>,
     forecast: Forecast,
     picks: Picks,
@@ -150,6 +151,7 @@ impl Render3D {
             generations: 0,
             frame: 0,
             pressure: Pressure::default(),
+            logged_pool: (std::env::var("HORIZON_LOG_MEMORY").as_deref() == Ok("2")).then_some(0),
             forest: Default::default(),
             forecast: Forecast::default(),
             picks: Picks::default(),
@@ -309,6 +311,12 @@ impl Render3D {
             self.stats.over_budget |= state.budget.is_over(view.settings.triangle_budget);
         }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
+        if let Some(last) = &mut self.logged_pool
+            && *last != scene.most_heap_pages
+        {
+            *last = scene.most_heap_pages;
+            horizon_core::log_info!("Geometry pool {} pages of {} bytes, including the coarsest mesh levels.", *last, PAGE_BYTES);
+        }
         let is_short = Pressure::is_short([stream.pages_missing, stream.pages_again], stream.pages_free);
         self.stats.shadow_geometry_missing = stream.shadow_geometry_missing;
         self.stats.pages_stuck = is_short || stream.pages_missing > 0 && !passes.stream.is_reading();

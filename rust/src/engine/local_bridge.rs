@@ -383,7 +383,25 @@ impl GameEngine {
             gpu_passes,
             draw_calls: snapshot.counters.map(|c| c.draw_calls),
             triangles: snapshot.counters.map(|c| u64::from(c.triangles)),
+            cells: self.cell_metrics(),
         }
+    }
+    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+    fn cell_metrics(&self) -> Option<bridge::CellMetrics> {
+        let told = crate::scene3d::streaming::authored::stats(self.scenes.world()?);
+        // A scene that is loaded as a whole has none.
+        (told.loaded + told.waiting + told.failed > 0).then_some(bridge::CellMetrics {
+            loaded: told.loaded,
+            waiting: told.waiting,
+            failed: told.failed,
+            main_bytes: told.main_bytes,
+            gpu_bytes: told.gpu_bytes,
+            main_us: told.main_us,
+        })
+    }
+    #[cfg(not(all(feature = "nanite", not(target_arch = "wasm32"))))]
+    fn cell_metrics(&self) -> Option<bridge::CellMetrics> {
+        None
     }
 }
 

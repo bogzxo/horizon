@@ -21,6 +21,8 @@ mod materials;
 mod meshes;
 mod painted;
 #[cfg(not(target_arch = "wasm32"))]
+mod ahead;
+#[cfg(not(target_arch = "wasm32"))]
 mod pack;
 #[cfg(not(target_arch = "wasm32"))]
 mod shine;
@@ -41,6 +43,8 @@ pub use link::{SceneRenderer3D, WorldFrame3D};
 #[cfg(test)]
 pub(crate) use link::FakeRenderer;
 pub(crate) use link::{Making3D, STANDS_STILL};
+#[cfg(not(target_arch = "wasm32"))]
+pub use ahead::wanted_ahead;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};
 #[cfg(not(target_arch = "wasm32"))]

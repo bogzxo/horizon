@@ -210,6 +210,8 @@ pub fn register(registry: &mut Registry) {
             |c, v| c.layer = v,
         ))
         .register(audio_source())
+        .register(fields!(component::<Streaming3D>("Rendering", "Streaming3D", "Rendering"); float: distance;))
+        .register(texts!(component::<Area3D>("Rendering", "Area3D", "Rendering"); Asset: scene = AssetPath::new))
         .register(fields!(component::<AudioListener3D>("Audio", "AudioListener3D", "Audio"); bool: active;))
         .register(footsteps())
         .register(step_sound());

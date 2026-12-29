@@ -829,6 +829,10 @@ impl Presenter {
     pub fn device_lost(&self) -> Option<String> {
         self.lost.lock().ok()?.clone()
     }
+    #[cfg(test)]
+    pub(crate) fn validation_errors(&self) -> u32 {
+        self.errors.count()
+    }
     /// Why the surface gave no picture. wgpu calls every error at this place one of validation, so also a device that the
     /// driver has just taken away. A device that was destroyed says so once its last work is done.
     fn refused(&self) -> RunError {
@@ -2848,6 +2852,30 @@ impl Events {
         }
         Ok(Self(loop_))
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Result<Self, RunError> {
+        StartupTrace::begin();
+        let _ = crate::core::logging::install_log_facade(crate::core::logging::LevelFilter::Error);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        prepare_graphics();
+        event_clock();
+        let mut builder = EventLoop::<HostEvent>::with_user_event();
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_any_thread(true);
+        }
+        #[cfg(target_os = "macos")]
+        if test_level().is_some() {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            builder
+                .with_activate_ignoring_other_apps(false)
+                .with_activation_policy(ActivationPolicy::Accessory);
+        }
+        crate::mobile::prepare_event_loop(&mut builder)?;
+        Ok(Self(builder.build()?))
+    }
 }
 
 /// An engine with its window for a program that does something else with its thread as well. The window only moves while the
@@ -2872,6 +2900,36 @@ impl<S: Scene> Opened<S> {
 
     pub fn engine(&mut self) -> &mut GameEngine {
         &mut self.0.engine
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backend(&self) -> Option<&'static str> {
+        self.0.presenter.as_ref().map(|p| p.gpu.adapter.get_info().backend.to_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lose_device(&self) {
+        self.0.presenter.as_ref().expect("a presenter").gpu.device.destroy();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn validation_errors(&self) -> u32 {
+        self.0.presenter.as_ref().map_or(0, |p| p.errors.count())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_next(
+        &mut self,
+        done: impl FnOnce(Result<crate::Capture, crate::CaptureError>) + Send + 'static,
+    ) {
+        self.0.captures.push(crate::capture::Sink::Pixels(Box::new(done)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_captures(&self) {
+        if let Some(p) = &self.0.presenter {
+            p.finish_captures();
+        }
     }
 
     /// Has the scene updated and drawn at the next chance, or wakes up a [`pump`](Self::pump) that waits.

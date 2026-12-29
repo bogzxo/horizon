@@ -156,7 +156,8 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     var own = found;
     if sways && !foot.beside { own = touched(aim, foot.lo, foot.hi); }
     // Leaves without holes need no look at their map. The pipelines without one draw both sides, as leaves need it.
-    let is_masked = (flags & INSTANCE_NO_HOLES) == 0u && (((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u);
+    let is_masked = caster_phase(flags, instances[instance].user) != 0u ||
+        ((flags & INSTANCE_NO_HOLES) == 0u && (((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u));
     let masked = select(BIN_OPAQUE, BIN_MASKED, is_masked);
     var next = vec4<u32>(0u);
     var next_under = vec4<u32>(0u);

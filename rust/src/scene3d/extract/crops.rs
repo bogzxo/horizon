@@ -484,6 +484,11 @@ fn groups_of(sown: &Sown, block: &Block, amount: f32) -> usize {
 /// Both marks of plants with parts, which nothing else has, are for one that ends at a distance.
 pub(super) const ENDS: u32 = INSTANCE_PART | INSTANCE_WHOLE;
 
+pub(super) fn plant_tint(own: f32) -> u32 {
+    let (light, dry) = (0.8 + 0.2 * own, (own * 7.0).fract());
+    u32::from_le_bytes([light, light * (1.0 - 0.06 * dry), light * (1.0 - 0.18 * dry), 1.0].map(|v| (v * 255.0).round() as u8))
+}
+
 fn instance_of(template: &GpuInstance, placed: &Placed, reach: f32) -> GpuInstance {
     let matrix = Affine3::from_scale_rotation_translation(Vec3::splat(placed.scale), placed.rotation, placed.at);
     let rows = matrix.matrix3.transpose();
@@ -495,14 +500,12 @@ fn instance_of(template: &GpuInstance, placed: &Placed, reach: f32) -> GpuInstan
         flags |= phase(t.into()) << INSTANCE_PHASE_SHIFT | turn(&matrix) << INSTANCE_TURN_SHIFT;
     }
     // No two of a meadow have quite the same colour.
-    let (light, dry) = (0.8 + 0.2 * placed.own, (placed.own * 7.0).fract());
-    let tint = [light, light * (1.0 - 0.06 * dry), light * (1.0 - 0.18 * dry), 1.0].map(|v| (v * 255.0).round() as u8);
     GpuInstance {
         world,
         prev_world: world,
         max_scale: placed.scale * template.max_scale,
         flags,
-        tint: u32::from_le_bytes(tint),
+        tint: plant_tint(placed.own),
         // The last bit is `MARKED`.
         user: reach.to_bits() & !MARKED,
         ..*template

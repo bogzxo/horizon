@@ -279,6 +279,8 @@ const FACES_BEHIND_A_COVER: u32 = 64;
 pub struct Extractor3D {
     #[cfg(not(target_arch = "wasm32"))]
     cells: Option<Box<streaming::Resident>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    proxies: streaming::Proxies,
     ring: Ring,
     link: Arc<Link>,
     meshes: MeshTable,

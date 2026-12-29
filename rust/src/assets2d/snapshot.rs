@@ -8,7 +8,7 @@ use crate::components2d::{
     CanvasLayer, CombatShape2D, HitShape2D, Hitbox2D, Hurtbox2D, SpriteQueue,
 };
 
-use super::{ComponentNames, EntityLayer, FontSource, SceneAssets, SpawnPoint2D, SpriteSource};
+use super::{ComponentNames, EntityLayer, EntityLoading, FontSource, Loading, SceneAssets, SpawnPoint2D, SpriteSource};
 
 #[derive(Default)]
 struct Encoder(Vec<u8>);
@@ -157,6 +157,15 @@ pub fn standard_snapshot_codecs(
         "horizon.entity-layer/1",
         |value: &EntityLayer, state| state.i32(value.0),
         |state| Ok(EntityLayer(state.i32()?)),
+    )?;
+    component(
+        &mut codecs,
+        "horizon.entity-loading/1",
+        |value: &EntityLoading, state| state.i32(value.0 as i32),
+        |state| {
+            let at = state.i32()? as usize;
+            Ok(EntityLoading(Loading::NAMES.get(at).map_or(Loading::Auto, |(_, loading)| *loading)))
+        },
     )?;
     component(
         &mut codecs,

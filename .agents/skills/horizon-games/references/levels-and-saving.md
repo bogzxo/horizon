@@ -54,6 +54,21 @@ behaviour Tower(door: text = "gate") for scenes.Tower {
 - Named parameters such as `door: "roof"` pass to the behaviour declared `for scenes.Tower` and are type-checked.
 - Calling `change_scene` with the active scene reloads it, `fade: 0s` cuts immediately, and omitting `fade` uses a short transition.
 
+## Large 3D scenes
+
+A 3D scene larger than 1 km on an axis is loaded in cells of 128 m around the camera, and simplified meshes are displayed behind them. It needs no splitting. `loading` on an entity overrides the automatic choice for it and its children:
+
+| `loading` | |
+| --- | --- |
+| `auto` | Static models, lights, plants and terrain are loaded near the camera. Everything that moves, runs a script or is named by `scene.Name`, `world.query(tag)`, `world.all(Type)` or a layout is always loaded. |
+| `always` | Loaded wherever the camera is, for example a landmark. |
+| `near` | Loaded with its cell, unless a script needs it. |
+
+- Load the destination before moving something far away, `if await world.load_around(place) { me.position = place; }`. It returns `false` if the place couldn't be loaded.
+- A `Streaming3D { distance: 384 }` in the scene sets the distance within which cells are loaded.
+- To let two people work on two parts, put a part in a scene file of its own and add it with `Area3D area { scene: "scenes/Harbor.scene.hor" }` on an entity at the root of the scene. Its entities become children of that entity. An area can't contain another one.
+- `world.query(tags.lamp)` keeps every lamp in the scene loaded. Query a tag that only the needed entities have.
+
 ## Saving
 
 - **Persistence works in windowed runs only:** `--headless-ticks`, `--render`, and `@scene` tests start with empty storage and discard saves on exit (within one test, `load` reads what `save` wrote).

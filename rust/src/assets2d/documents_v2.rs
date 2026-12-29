@@ -365,8 +365,13 @@ impl DocumentV2 {
         let mut resolver = Resolver { in_3d, stack, budget: MAX_ENTITIES, load, without };
         let mut entity_budget = MAX_ENTITIES;
         let entity = |node| {
-            let resolved = resolver.node(node, path, None, 0)?;
-            EntitySpec::parse(&resolved.into_value(self.in_3d), 0, &mut entity_budget)
+            let mut entity = resolver.entity(node, path, &mut entity_budget)?;
+            match (resolver.area(&mut entity, path, &mut entity_budget), &mut *resolver.without) {
+                (Err(why), Some(without)) => without.push(why),
+                (Err(why), None) => return Err(why),
+                (Ok(()), _) => {}
+            }
+            Ok(entity)
         };
         self.roots.iter().map(entity).collect()
     }
@@ -522,6 +527,7 @@ impl Resolved {
         for (key, value) in self.fields {
             match key.as_str() {
                 "tags" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
+                "loading" if in_3d => entity.push((key, value)),
                 // Only the view of an editor asks for it.
                 "locked" => {}
                 "position" | "rotation" | "size" | "scale" | "origin" | "z_offset" | "inherit_parent" => {
@@ -656,6 +662,40 @@ where
         Ok(result)
     }
 
+    fn entity(&mut self, node: &Node, path: &str, budget: &mut usize) -> Result<EntitySpec, String> {
+        let resolved = self.node(node, path, None, 0)?;
+        EntitySpec::parse(&resolved.into_value(self.in_3d), 0, budget)
+    }
+
+    /// Puts what is in the scene of an [area](crate::components3d::Area3D) below the entity that has it.
+    fn area(&mut self, entity: &mut EntitySpec, owner: &str, budget: &mut usize) -> Result<(), String> {
+        let name = &entity.name;
+        if entity.children.iter().any(has_area) {
+            return Err(format!("An entity below '{name}' has an Area3D. Only an entity at the root of the scene can have one"));
+        }
+        let Some(scene) = area_of(entity) else { return Ok(()) };
+        let (path, document) = (self.load)(owner, scene)?;
+        if document.kind != DocumentKind::Scene || !document.in_3d {
+            return Err(format!("Area3D of '{name}': '{path}' isn't a 3D scene"));
+        }
+        if self.stack.contains(&path) {
+            return Err(format!("Area3D of '{name}': '{path}' is the scene itself"));
+        }
+        self.stack.push(path.clone());
+        let made: Result<Vec<_>, _> = document.roots.iter().map(|node| self.entity(node, &path, budget)).collect();
+        self.stack.pop();
+        for inner in made? {
+            if has_area(&inner) {
+                return Err(format!("Area3D of '{name}': '{}' in '{path}' has an Area3D itself. An area can't contain another one", inner.name));
+            }
+            // What the scene has itself of one name comes first.
+            if !is_for_a_whole_scene(&inner) && !entity.children.iter().any(|child| child.name == inner.name) {
+                entity.children.push(inner);
+            }
+        }
+        Ok(())
+    }
+
     /// What the prefab `base` gives an entity of the document `owner`.
     fn prefab(&mut self, base: &str, owner: &str, depth: usize) -> Result<Resolved, String> {
         let (path, prefab) = (self.load)(owner, base)?;
@@ -679,6 +719,23 @@ where
         self.stack.pop();
         result
     }
+}
+
+fn has_area(entity: &EntitySpec) -> bool {
+    entity.components.iter().any(|component| component.type_name == "Area3D") || entity.children.iter().any(has_area)
+}
+
+/// The scene file that the area of an entity names.
+fn area_of(entity: &EntitySpec) -> Option<&str> {
+    let area = entity.components.iter().find(|component| component.type_name == "Area3D")?;
+    let (_, scene) = area.properties.iter().find(|(name, _)| name == "scene")?;
+    scene.as_str().filter(|scene| !scene.is_empty())
+}
+
+/// What a scene has once. The one with the areas has its own, and that of an area is there for when it is opened alone.
+fn is_for_a_whole_scene(entity: &EntitySpec) -> bool {
+    let once = ["Camera3D", "DirectionalLight3D", "Environment3D", "Streaming3D"];
+    entity.components.iter().any(|component| once.contains(&&*component.type_name))
 }
 
 pub(super) fn no_prefab(_: &str, name: &str) -> Result<(String, DocumentV2), String> {
@@ -760,7 +817,7 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
                     fields.iter().for_each(|(key, value)| write_field(out, &inner, key, value));
                 }
                 ("enabled", Value::Bool(true)) | ("name" | "components" | "children", _) => {}
-                ("tags" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
+                ("tags" | "layer" | "spatial" | "loading", value) => write_name(out, &inner, &key, &value),
                 (_, value) => write_field(out, &inner, &key, &value),
             }
         }
@@ -1221,6 +1278,32 @@ entity Character {
         assert_eq!(clear("clear: 0xff8000"), Ok(Some(Color::rgb8(255, 128, 0))));
         assert_eq!(clear("clear: (0.25, 0.5, 1)"), Ok(Some(Color::rgba(0.25, 0.5, 1.0, 1.0))));
         assert!(clear("clear: (0.25, 0.5)").unwrap_err().starts_with("clear: "));
+    }
+
+    #[test]
+    fn an_area_has_what_is_in_its_scene() {
+        let read = |main: &str, harbor: &str| {
+            let load = |_: &str, name: &str| match name {
+                "Harbor.scene.hor" => Ok((name.to_owned(), DocumentV2::parse(harbor)?)),
+                _ => Err(format!("no {name}")),
+            };
+            DocumentV2::parse(main).unwrap().scene("Main.scene.hor", load).map(|scene| scene.entities)
+        };
+        let main = "scene 3d
+entity Harbor { position: (500, 0, 0), Area3D area { scene: \"Harbor.scene.hor\" }, entity Crane { position: (1, 0, 0) } }";
+        let harbor = "scene 3d
+entity Eye { Camera3D camera {} }
+entity Sun { DirectionalLight3D light {} }
+entity Quay { position: (4, 0, 0), entity Bollard {} }
+entity Crane { position: (9, 0, 0) }";
+        let entities = read(main, harbor).unwrap();
+        let [area] = &entities[..] else { panic!("{entities:?}") };
+        let names: Vec<_> = area.children.iter().map(|child| (&*child.name, child.transform3d.unwrap().position.unwrap().x)).collect();
+        assert_eq!(names, [("Crane", 1.0), ("Quay", 4.0)]);
+        let wrong = |main: &str, harbor: &str| read(main, harbor).unwrap_err();
+        assert!(wrong(main, main).ends_with("An area can't contain another one"));
+        assert!(wrong(main, "scene 2d entity A {}").ends_with("isn't a 3D scene"));
+        assert!(wrong("scene 3d entity A { entity B { Area3D area { scene: \"Harbor.scene.hor\" } } }", harbor).contains("at the root of the scene"));
     }
 
     #[test]

@@ -19,6 +19,10 @@ fn caster(index: u32) -> Caster {
     let comes = select(0u, 0x80000000u, is_coming(index, meshes[mesh].flags));
     // The cluster base tells a mesh that arrived again from the one before.
     var key = vec2<u32>(mix_in(mesh, flags | comes, 0x9e3779b1u), mix_in(mesh, meshes[mesh].cluster_base, 0x85ebca77u));
+    // The mask flag stays set while the threshold advances. Invalidate
+    // even if the incoming mesh normally draws in the masked bin.
+    let phase = caster_phase(instances[index].flags, instances[index].user);
+    if phase != 0u { key.y = mix_in(key.y, phase, 0x85ebca77u); }
     for (var row = 0u; row < 3u; row++) {
         for (var column = 0u; column < 4u; column++) {
             let bits = bitcast<u32>(world[row][column]);

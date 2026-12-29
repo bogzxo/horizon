@@ -146,7 +146,7 @@ fn every_placement_is_counted_once() {
 }
 
 fn apply(config: &Streaming3D, cut: &mut Cut, eye: Vec2, ahead: Vec2) {
-    let plans = plan(&config.source.roots(), View { eye, ahead, vegetation: Vegetation::for_foliage(1.0) }, cut);
+    let plans = plan(&*config.source, &config.source.roots(), View { eye, ahead, vegetation: Vegetation::for_foliage(1.0) }, cut);
     for p in plans {
         for k in p.remove {
             assert!(cut.remove(&k).is_some());

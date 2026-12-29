@@ -63,6 +63,8 @@ pub(super) struct Asked {
     #[cfg(feature = "nanite")]
     pub navigation: Option<Global>,
     #[cfg(feature = "nanite")]
+    pub cells: Global,
+    #[cfg(feature = "nanite")]
     pub animation_events: Option<Global>,
 }
 
@@ -89,6 +91,8 @@ impl Asked {
             locomotion: find("locomotion_wanted"),
             #[cfg(feature = "nanite")]
             navigation: find("navigation_wanted"),
+            #[cfg(feature = "nanite")]
+            cells: find("cells_wanted")?,
             #[cfg(feature = "nanite")]
             animation_events: find("animation_events_wanted"),
         })
@@ -321,6 +325,7 @@ impl GameplayHost {
             self.give_up_blends()?;
             self.give_up_orders()?;
             self.give_up_navigation()?;
+            self.give_up_cells()?;
             self.give_up_animation_events()?;
             self.give_up_explosions()?;
         }

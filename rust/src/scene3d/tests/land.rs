@@ -29,6 +29,30 @@ fn asked(stage: &Stage) -> Vec<MeshSource> {
     stage.shelf.lock().unwrap().tickets.iter().flatten().cloned().collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_edit_window_requests_only_its_own_pieces_and_releases_the_rest() {
+    use crate::scene3d::streaming::authored::show_sections;
+
+    let mut stage = Stage::new();
+    let id = island(&mut stage);
+    give(&mut stage, &Heights::new(0.5), None);
+    let a = Area::of_piece(IVec2::ZERO);
+    let b = Area::of_piece(IVec2::splat(-1));
+    show_sections(&mut stage.world, id, Some(vec![a, b]));
+    assert_eq!(shown(&stage.frame()), 2);
+    assert_eq!(asked(&stage).len(), 2);
+    let changed = stage.world.changed(id);
+    show_sections(&mut stage.world, id, Some(vec![a, b]));
+    assert_eq!(stage.world.changed(id), changed);
+    show_sections(&mut stage.world, id, Some(vec![b]));
+    assert_eq!(shown(&stage.frame()), 1);
+    show_sections(&mut stage.world, id, Some(vec![]));
+    assert_eq!(shown(&stage.frame()), 0);
+    show_sections(&mut stage.world, id, None);
+    assert_eq!(shown(&stage.frame()), 16);
+}
+
 #[test]
 fn a_brush_only_makes_the_pieces_anew_that_are_under_it() {
     let mut stage = Stage::new();
