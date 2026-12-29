@@ -21,7 +21,7 @@ pub(crate) mod tests;
 
 mod grove;
 mod mask;
-const SHAPE: &str = include_str!("wgsl/brick_shape.wgsl");
+const SHAPE: &str = include_str!("../wgsl/brick_shape.wgsl");
 pub(crate) use grove::checking;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
