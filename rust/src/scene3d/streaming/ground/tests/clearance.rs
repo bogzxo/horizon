@@ -1,5 +1,5 @@
 //! Read a local camera track without opening a window or advancing a scene.
-use super::{ActiveGround, CELL, Detail, Node, Vec2, Vec3, Vec3Swizzles, World};
+use super::{ActiveGround, CELL, Detail, Node, Vec3, Vec3Swizzles, World};
 use crate::scene3d::streaming::Biome;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{env, fs};

@@ -393,7 +393,7 @@ impl Terrain {
         let entry = self.stands(key);
         let stands = entry.get().unwrap();
         // Stand counts can change without changing the identity of any bush.
-        let mut state = seed(key.x, key.z, b.seed ^ 0x97ae_8cd3);
+        let mut state = seed(key.x, key.z, b.seed ^ u32::from_le_bytes(*b"bush"));
         let mut rand = || {
             state = state.wrapping_add(0x9e3779b9);
             unit(hash(state))
