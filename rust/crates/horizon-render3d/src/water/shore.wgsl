@@ -65,7 +65,10 @@ fn fs_shore(in: Boxed) -> @location(0) vec4<f32> {
     // Fast and white water washes further up, here more and there less.
     let fast = min(abs(mix(a.speed, b.speed, part)), 4.0);
     let eddies = textureSampleLevel(wave_tables, around_and_around, vec2<f32>(mix(a.gone, b.gone, part) * 0.6, aside) / 1.7, w.table, 0.0).y / max(w.highest, 1.0e-3);
-    let reach = min((0.07 + 0.05 * fast + 0.12 * mix(a.white, b.white, part)) * (1.0 + 0.8 * clamp(eddies, -0.8, 0.8)), OVER);
+    let white = mix(a.white, b.white, part);
+    // A calm brook leaves an even edge, and only one that breaks washes up the bank in tongues.
+    let tongues = select(mix(0.15, 0.8, smoothstep(0.05, 0.5, white)), 0.8, (view.flags & VIEW_LANDSCAPE_SKY) != 0u);
+    let reach = min((0.07 + 0.05 * fast + 0.12 * white) * (1.0 + tongues * clamp(eddies, -0.8, 0.8)), OVER);
     let wet = 1.0 - smoothstep(0.35 * reach, reach, max(above, 0.0) + 0.3 * beside);
     // Deep down it is the water that takes the light, and the bed of a lake into which it flows goes on as that of the river.
     let sunk = (1.0 - smoothstep(SUNK.x, SUNK.y, -above)) * mix(a.own, b.own, part);

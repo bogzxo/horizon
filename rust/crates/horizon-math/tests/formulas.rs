@@ -58,8 +58,9 @@ fn every_formula_of_the_list_is_laid_out() {
             }
         }
     }
-    // The chemistry isn't built in.
-    refused.retain(|line| !line.contains(r"\ce{") && !line.contains(r"\pu{"));
+    // The chemistry isn't built in, and a formula loads no images.
+    let left_out = [r"\ce{", r"\pu{", r"\includegraphics"];
+    refused.retain(|line| !left_out.iter().any(|command| line.contains(command)));
     assert!(refused.is_empty(), "{}", refused.join("\n"));
 }
 
@@ -137,11 +138,15 @@ fn deep_and_long_formulas_need_little_stack() {
     };
     let sources = [
         nested(8),
+        // As deep as the library goes, and one more.
+        nested(16),
+        nested(17),
         nested(500),
         "{".repeat(20_000) + &"}".repeat(20_000),
         "x+".repeat(3_000) + "y",
         r"\left(".repeat(400) + &r"\right)".repeat(400),
         r"\def\a{\a\a}\a".to_owned(),
+        r"\def\a#1{\sqrt{\frac{1}{#1}}}".to_owned() + &r"\a{".repeat(16) + "x" + &"}".repeat(16),
         r"\def\a#1{#1#1}".to_owned() + &r"\a{".repeat(30) + "x" + &"}".repeat(30),
         "x".repeat(100_000),
     ];
