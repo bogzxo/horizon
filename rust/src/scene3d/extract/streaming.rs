@@ -114,7 +114,18 @@ struct Loaded {
 struct Fade {
     outgoing: Vec<Loaded>,
     incoming: Vec<(Node, u64)>,
-    age: u32,
+    // Nonpositive ages keep the old set untouched and all newly
+    // staged instances invisible to the camera and the shadow atlas.
+    age: i32,
+}
+
+// Use the same clock for every child of a split and for every part of
+// a tree. Adjacent cells should not all change their first texel on the
+// same draw. Use the enclosing node to keep a reverse crossing stable.
+fn first_age(key: Node) -> i32 {
+    let mut h = (key.x as u32).wrapping_mul(0x9e37_79b1) ^ (key.z as u32).wrapping_mul(0x85eb_ca77) ^ u32::from(key.level);
+    h = (h ^ (h >> 16)).wrapping_mul(0x7feb_352d);
+    -(((h ^ (h >> 15)) % 6) as i32)
 }
 
 // Bit 0 belongs to the material. Bit 10 says that the tint carries baked occlusion.
@@ -374,11 +385,16 @@ impl Resident {
             };
 
             fade.age += 1;
+            if fade.age <= 0 {
+                self.fading.push_back(fade);
+                continue;
+            }
+            let age = fade.age as u32;
             for (key, generation) in &fade.incoming {
                 if let Some(cell) = self.cells.get(key)
                     && cell.generation == *generation
                 {
-                    cell.fade(renderer, fade.age, true);
+                    cell.fade(renderer, age, true);
                 }
             }
             if fade.age >= 6 {
@@ -387,7 +403,7 @@ impl Resident {
                 }
             } else {
                 for old in &fade.outgoing {
-                    old.fade(renderer, fade.age, false);
+                    old.fade(renderer, age, false);
                 }
                 self.fading.push_back(fade);
             }
@@ -407,10 +423,10 @@ impl Resident {
 
     // Upload only one group at a time. Its predecessor survives until the last group is present.
     fn upload(&mut self, renderer: &mut Extractor3D, deadline: Instant) {
-        self.upload_until(renderer, || Instant::now() < deadline);
+        self.upload_until(renderer, crate::render3d::trial::CASTER_FADE.on(), || Instant::now() < deadline);
     }
 
-    fn upload_until(&mut self, renderer: &mut Extractor3D, mut within_budget: impl FnMut() -> bool) {
+    fn upload_until(&mut self, renderer: &mut Extractor3D, stagger: bool, mut within_budget: impl FnMut() -> bool) {
         'upload: while within_budget() {
             if self.current.is_none() {
                 if self.pending.is_empty() {
@@ -493,9 +509,24 @@ impl Resident {
                 }
                 continue;
             }
+            // A reversal while the new cell is still hidden must not
+            // hand off from that invisible set. Keep the replacement
+            // staged until its predecessor is fully visible.
+            if stagger
+                && !upload.change.remove.is_empty()
+                && self.fading.iter().any(|f| f.incoming.iter().any(|(key, _)| upload.change.remove.contains(key)))
+            {
+                break;
+            }
             let upload = self.current.take().unwrap();
-            let mut fade = Fade { incoming: vec![], outgoing: vec![], age: 1 };
             let blend = !upload.change.remove.is_empty() && upload.staged.len() <= 4 && upload.change.remove.len() <= 4;
+            let age = if blend && stagger && !upload.staged.is_empty() {
+                let nodes = upload.staged.iter().map(|(key, _)| key).chain(&upload.change.remove);
+                first_age(*nodes.max_by_key(|key| key.level).unwrap())
+            } else {
+                1
+            };
+            let mut fade = Fade { incoming: vec![], outgoing: vec![], age };
             self.active.replace(
                 &upload.change.remove,
                 upload.staged.iter().filter_map(|(_, entry)| {
@@ -507,7 +538,9 @@ impl Resident {
             for key in upload.change.remove {
                 let old = self.remove(key);
                 if blend {
-                    old.fade(renderer, 1, false);
+                    if age > 0 {
+                        old.fade(renderer, 1, false);
+                    }
                     fade.outgoing.push(old);
                 } else {
                     Self::release(renderer, old);
@@ -527,7 +560,9 @@ impl Resident {
                 }
                 entry.refresh_ground(renderer, &self.templates);
                 if blend {
-                    entry.fade(renderer, 1, true);
+                    if age > 0 {
+                        entry.fade(renderer, 1, true);
+                    }
                     fade.incoming.push((key, entry.generation));
                 }
                 if !blend {
@@ -818,12 +853,12 @@ mod tests {
         let visible = |renderer: &Extractor3D| renderer.instances.iter().filter(|i| i.flags & INSTANCE_VISIBLE != 0).count() - 1;
         for _ in 0..groups {
             let mut once = true;
-            r.upload_until(&mut renderer, || std::mem::take(&mut once));
+            r.upload_until(&mut renderer, false, || std::mem::take(&mut once));
             assert_eq!(r.cells[&key].kind, Detail::Canopy);
             assert_eq!((visible(&renderer), r.grass().count(), r.waters().count(), r.mesh_bytes), (2, 0, 0, 0));
         }
         renderer.instances[template].material_base = 17;
-        r.upload_until(&mut renderer, || true);
+        r.upload_until(&mut renderer, false, || true);
         let slot = r.cells[&key].slot(193);
         let level = |i: usize, renderer: &Extractor3D| (renderer.instances[i].user >> VEGETATION_SHIFT) & 3;
         assert_eq!(level(slot, &renderer), 0);
@@ -863,6 +898,48 @@ mod tests {
         assert_eq!(r.grass().count(), 1);
         r.last = Some(Vec2::splat(1024.0));
         assert_eq!(r.grass().count(), 0);
+    }
+
+    #[test]
+    fn staggered_cells_start_hidden_and_exchange_all_parts_together() {
+        let config = Streaming3D { active: Default::default(), names: vec!["mesh".into()], source: Arc::new(Example) };
+        let mut r = Resident::new(&config);
+        let mut renderer = Extractor3D::default();
+        let template = renderer.another();
+        renderer.instances[template].flags = INSTANCE_VISIBLE;
+        r.templates.push(template);
+        let mut offsets = [false; 6];
+        for x in -24..24 {
+            let key = Node { x, z: -7, level: 0 };
+            let delay = (-first_age(key)) as usize;
+            offsets[delay] = true;
+            r.install(&mut renderer, key, Detail::Groups, Example.load(key, Detail::Groups));
+            let old = r.cells[&key].slot(0);
+            let incoming = prepare(Example.load(key, Detail::Trees), &[(renderer.instances[template], 100)]);
+            r.pending.push_back(Change { remove: vec![key], add: vec![(key, Detail::Trees, incoming)] });
+            r.upload_until(&mut renderer, true, || true);
+            let first = r.cells[&key].slot(0);
+            let last = r.cells[&key].slot(192);
+            for _ in 0..=delay {
+                assert_ne!(renderer.instances[old].flags & INSTANCE_VISIBLE, 0);
+                assert_eq!(renderer.instances[first].flags & INSTANCE_VISIBLE, 0);
+                assert_eq!(renderer.instances[last].flags & INSTANCE_VISIBLE, 0);
+                r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));
+            }
+            for age in 1..6 {
+                for slot in [old, first, last] {
+                    let instance = renderer.instances[slot];
+                    assert_ne!(instance.flags & INSTANCE_VISIBLE, 0);
+                    assert_eq!((instance.user >> 1) & 7, age);
+                    assert_eq!(instance.user & 256 != 0, slot != old);
+                }
+                r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));
+            }
+            assert!(r.fading.is_empty());
+            assert_eq!(renderer.instances[old].flags & INSTANCE_VISIBLE, 0);
+            assert_ne!(renderer.instances[first].flags & INSTANCE_VISIBLE, 0);
+        }
+        assert_eq!(offsets, [true; 6]);
     }
 
     #[test]
