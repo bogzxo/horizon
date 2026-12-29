@@ -132,7 +132,7 @@ fn a_ray_meets_flat_ground() {
 #[test]
 fn a_stroke_goes_by_time_and_not_by_steps() {
     let place = Vec2::new(10.0, -20.0);
-    for tool in [Tool::Raise, Tool::Lower, Tool::Flatten, Tool::Noise] {
+    for tool in [Tool::Raise, Tool::Lower, Tool::Flatten, Tool::Noise, Tool::Terrace] {
         let brush = Brush { tool, level: Some(30.0), ..Brush::default() };
         let (mut slow, mut quick) = (hills(), hills());
         stroke(&mut slow, brush, &[place; 10], 0.1, 7);
@@ -195,6 +195,22 @@ fn flatten_goes_to_where_the_stroke_began() {
 }
 
 #[test]
+fn rain_under_a_brush_goes_by_time_too_and_stays_under_it() {
+    let brush = Brush { tool: Tool::Erode, strength: 1.0, radius: 12.0, ..Brush::default() };
+    let rained = |frames: usize, seconds: f32| {
+        let mut heights = hills();
+        let patch = stroke(&mut heights, brush, &vec![Vec2::new(10.0, -20.0); frames], seconds, 3).expect("another land");
+        assert!(Area::around(Vec2::new(20.0, -40.0), 25.0).join(&patch.area()) == Area::around(Vec2::new(20.0, -40.0), 25.0), "{:?}", patch.area());
+        let (mut now, mut old) = (Vec::new(), Vec::new());
+        heights.read(patch.area(), &mut now);
+        hills().read(patch.area(), &mut old);
+        now.iter().zip(&old).map(|(now, old)| (now - old).abs()).sum::<f32>()
+    };
+    let (slow, quick) = (rained(20, 0.1), rained(480, 1.0 / 240.0));
+    assert!(slow > 1.0 && (slow / quick - 1.0).abs() < 0.35, "{slow} and {quick}");
+}
+
+#[test]
 fn a_mirrored_brush_does_the_same_on_the_other_side() {
     let mut heights = Heights::new(0.5);
     let brush = Brush { tool: Tool::Noise, mirror: [true, true], ..Brush::default() };
@@ -241,9 +257,9 @@ fn way(n: i32) -> Vec<Vec2> {
 }
 
 fn brush(n: i32) -> Brush {
-    let tool = [Tool::Raise, Tool::Smooth, Tool::Lower, Tool::Flatten, Tool::Noise][n as usize % 5];
+    let tool = [Tool::Raise, Tool::Smooth, Tool::Lower, Tool::Flatten, Tool::Noise, Tool::Terrace, Tool::Erode][n as usize % 7];
     let falloff = [Falloff::Soft, Falloff::Round, Falloff::Hard][n as usize % 3];
-    Brush { tool, falloff, radius: 1.0 + (n % 7) as f32 * 3.0, strength: 0.9, level: None, mirror: [n % 11 == 0, false] }
+    Brush { tool, falloff, radius: 1.0 + (n % 7) as f32 * 3.0, strength: 0.9, level: None, step: 2.0, mirror: [n % 11 == 0, false] }
 }
 
 #[test]
@@ -252,8 +268,8 @@ fn a_hundred_strokes_and_a_hundred_undos_give_the_first_terrain_and_as_many_redo
         let mut heights = first.clone();
         let mut patches: Vec<_> =
             (0..100).filter_map(|n| stroke(&mut heights, brush(n), &way(n), 1.0 / 60.0, n)).collect();
-        // Some begin beyond the edge, and there is nothing to smooth on flat ground.
-        assert!(patches.len() > 60, "{}", patches.len());
+        // Some begin beyond the edge, and there is nothing to smooth or to wash out on flat ground.
+        assert!(patches.len() > 40, "{}", patches.len());
         let last = heights.clone();
         for patch in patches.iter_mut().rev() {
             heights.swap(patch);

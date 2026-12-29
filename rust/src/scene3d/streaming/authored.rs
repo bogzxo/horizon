@@ -76,9 +76,15 @@ pub struct Plan {
     decisions: HashMap<Vec<usize>, Decision>,
     entries: BTreeMap<Key, Vec<Entry>>,
     bounds: Bounds,
+    open: HashSet<usize>,
 }
 
 impl Plan {
+    /// Whether what is below this root is in cells of its own, one entity at a time, while the root itself stays loaded.
+    pub fn opens(&self, root: usize) -> bool {
+        self.open.contains(&root)
+    }
+
     pub fn keys(&self, path: &[usize]) -> &[Key] {
         if !self.decisions.contains_key(path) {
             return &[];
@@ -134,9 +140,17 @@ fn is_area(e: &EntitySpec) -> bool {
     e.components.iter().any(|c| c.type_name == "Area3D")
 }
 
-fn groups(scene: &SceneSpec) -> impl Iterator<Item = Group> + '_ {
-    scene.entities.iter().enumerate().flat_map(|(root, e)| {
-        let children = if is_area(e) { e.children.len() } else { 0 };
+/// The roots whose children go into cells by themselves: an area, and a scattered group that could be unloaded itself. If a script
+/// looks for the group, or something moves it, it stays together.
+fn open(scene: &SceneSpec, uses: &ScriptUses, names: &HashMap<String, Why>) -> HashSet<usize> {
+    let is_scattered = |e: &EntitySpec| e.components.iter().any(|c| c.type_name == "Scatter3D");
+    let opens = |e: &EntitySpec| is_area(e) || is_scattered(e) && keep_alone(e, uses, names).is_none();
+    scene.entities.iter().enumerate().filter(|(_, e)| opens(e)).map(|(root, _)| root).collect()
+}
+
+fn groups(scene: &SceneSpec, opens: impl Fn(usize) -> bool) -> impl Iterator<Item = Group> {
+    scene.entities.iter().enumerate().flat_map(move |(root, e)| {
+        let children = if opens(root) { e.children.len() } else { 0 };
         std::iter::once(Group { root, child: None }).chain((0..children).map(move |i| Group {
             root,
             child: Some(i),
@@ -249,6 +263,16 @@ fn extent(entity: &EntitySpec, parent: Affine3) -> Bounds {
 }
 
 fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -> Option<Why> {
+    keep_alone(e, uses, names).or_else(|| {
+        let child = e.children.iter().find(|child| keep(child, uses, names).is_some())?;
+        Some(Why::Contains {
+            child: child.name.clone(),
+        })
+    })
+}
+
+/// The same without what is below it.
+fn keep_alone(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -> Option<Why> {
     if e.loading == Loading::Always {
         return Some(Why::Set);
     }
@@ -293,7 +317,7 @@ fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -> Opti
         match name.as_str() {
             "Mesh3D" | "Material3D" | "PrototypeBlock3D" | "Collider3D" | "BlockCollider3D"
             | "OmniLight3D" | "SpotLight3D" | "ReflectionProbe3D" | "LightProbeVolume3D"
-            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Streaming3D"
+            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Scatter3D" | "Streaming3D"
             | "FogVolume3D" => {}
             "AudioSource3D"
                 if !e.nowhere && matches!(field(c, "spatialize"), Some(Value::Bool(true))) => {}
@@ -308,13 +332,6 @@ fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -> Opti
                     component: name.clone(),
                 });
             }
-        }
-    }
-    for child in &e.children {
-        if keep(child, uses, names).is_some() {
-            return Some(Why::Contains {
-                child: child.name.clone(),
-            });
         }
     }
     None
@@ -402,6 +419,7 @@ pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
             min: Vec2::splat(f32::INFINITY),
             max: Vec2::splat(f32::NEG_INFINITY),
         },
+        open: HashSet::new(),
     };
     let mut names = HashMap::new();
     for e in &scene.entities {
@@ -424,19 +442,21 @@ pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
         out.bounds.include(*b);
     }
     out.streamed = scene.is_3d() && (out.bounds.max - out.bounds.min).max_element() > 1024.0;
+    out.open = open(scene, uses, &names);
+    let opened = out.open.clone();
     let mut covered = BTreeMap::new();
-    for group in groups(scene) {
+    for group in groups(scene, |root| opened.contains(&root)) {
         let e = group.entity(scene);
         let mut path = group.path();
         let parent = group.parent(scene);
-        if group.child.is_none() && is_area(e) {
+        if group.child.is_none() && opened.contains(&group.root) {
             out.decisions.insert(
                 path,
                 Decision {
                     loading: Loading::Always,
                     why: if out.streamed {
                         Why::Component {
-                            component: "Area3D".into(),
+                            component: if is_area(e) { "Area3D" } else { "Scatter3D" }.into(),
                         }
                     } else {
                         Why::SmallScene

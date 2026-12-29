@@ -17,6 +17,7 @@ const SOURCES: [&str; 24] = [
     include_str!("locomotion.rs"),
     include_str!("particles.rs"),
     include_str!("ragdoll.rs"),
+    include_str!("scatter.rs"),
     include_str!("steps.rs"),
     include_str!("streaming.rs"),
     include_str!("landscape.rs"),

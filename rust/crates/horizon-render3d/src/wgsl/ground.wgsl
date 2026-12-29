@@ -14,7 +14,8 @@
 // `reserved.z` is how much its colour changes over many metres, and `reserved.w` is 1 if its pictures are moved about
 // and 2 if each of them holds 2 x 2 images.
 // `clearcoat` and `clearcoat_roughness` are how much the normal of the ground points up where the layer begins to lie on steep
-// ground of the base by itself, and where it lies whole. Both are 0 if it only lies where it is painted.
+// ground of the base by itself, and where it lies whole. Both are 0 if it asks for no slope. `emissive` has the two heights of the
+// world between which it lies by itself, and how many metres to both sides of them it runs out, 0 if it asks for no height.
 const GROUND = 6u;
 // A shade invocation resolves one pixel. Count candidate and winning
 // layers, then their axes and colour projections including patch blends.
@@ -75,16 +76,24 @@ fn mask_at(material: GpuMaterial, s: Surface, tint: vec3<f32>) -> vec4<f32> {
     return shares(painted);
 }
 
-/// What of the base goes to the layers that lie on steep ground by themselves. What is painted stays. `on_slope` in Rust says the
-/// same for plants and steps.
-fn steep_ground(painted: vec4<f32>, numbers: vec4<f32>, up: f32) -> vec4<f32> {
+/// What of the base goes to the layers that lie on steep ground or between two heights by themselves. What is painted stays.
+/// `by_rules` in Rust says the same for plants and steps.
+fn ruled_ground(painted: vec4<f32>, numbers: vec4<f32>, up: f32, height: f32) -> vec4<f32> {
     var share = painted;
     for (var i = 1u; i < 4u; i++) {
         if numbers[i] < 0.0 { continue; }
         let begins = materials[u32(numbers[i])].clearcoat;
-        if begins <= 0.0 || up >= begins { continue; }
-        let part = saturate((begins - up) / max(begins - materials[u32(numbers[i])].clearcoat_roughness, 1.0e-4));
-        let taken = share.x * part * part * (3.0 - 2.0 * part);
+        let band = materials[u32(numbers[i])].emissive;
+        if begins <= 0.0 && band.z <= 0.0 { continue; }
+        var taken = share.x;
+        if begins > 0.0 {
+            if up >= begins { continue; }
+            let part = saturate((begins - up) / max(begins - materials[u32(numbers[i])].clearcoat_roughness, 1.0e-4));
+            taken *= part * part * (3.0 - 2.0 * part);
+        }
+        if band.z > 0.0 {
+            taken *= smoothstep(band.x - band.z, band.x + band.z, height) * (1.0 - smoothstep(band.y - band.z, band.y + band.z, height));
+        }
         share.x -= taken;
         share[i] += taken;
     }
@@ -537,7 +546,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     let missing = numbers < vec4<f32>(0.0);
     share.x += dot(select(vec3<f32>(0.0), share.yzw, missing.yzw), vec3<f32>(1.0));
     share = select(share, vec4<f32>(0.0), vec4<bool>(false, missing.yzw));
-    share = steep_ground(share, numbers, s.normal.y);
+    share = ruled_ground(share, numbers, s.normal.y, s.position.y + view.camera_pos.y);
 
     let at = drift_at(s.position + view.camera_pos);
     let covers = max(length(s.position_dx), length(s.position_dy));

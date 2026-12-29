@@ -30,6 +30,8 @@ pub struct MeshShapes3D {
     meshes: BTreeMap<AssetPath, ShapeKey>,
     /// Those whose vertices have colours, which a ground can ask for its layers.
     painted: BTreeMap<AssetPath, Arc<CollisionMesh>>,
+    /// The lowest and the highest corner of each model.
+    bounds: BTreeMap<AssetPath, [Vec3; 2]>,
     /// The keys of the blocks as they were last seen, which saves hashing each one in every tick.
     blocks: HashMap<EntityId, (PrototypeBlock3D, ShapeKey)>,
     /// The same for blocks that have parts.
@@ -64,6 +66,16 @@ impl MeshShapes3D {
     /// `None` as long as nobody has provided the collision mesh of `asset`.
     pub fn get(&self, asset: &AssetPath) -> Option<ShapeKey> {
         self.meshes.get(asset).copied()
+    }
+
+    /// The box round a model, as its lowest and its highest corner. `None` as long as nobody has provided its collision mesh.
+    pub fn bounds(&self, asset: &AssetPath) -> Option<[Vec3; 2]> {
+        self.bounds.get(asset).copied()
+    }
+
+    #[cfg(test)]
+    pub(super) fn know_bounds(&mut self, asset: &AssetPath, bounds: [Vec3; 2]) {
+        self.bounds.insert(asset.clone(), bounds);
     }
 
     pub(super) fn painted(&self, asset: &AssetPath) -> Option<&Arc<CollisionMesh>> {
@@ -129,6 +141,10 @@ pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &Collisi
     physics.prepare_with(update, super::made_of);
     physics.shapes_mut().insert_shared(key, shape);
     let shapes = world.resources.get_or_default::<MeshShapes3D>();
+    let corners = mesh.positions.iter().map(|at| Vec3::from(*at));
+    if let Some([low, high]) = corners.map(|at| [at, at]).reduce(|[low, high], [at, _]| [low.min(at), high.max(at)]) {
+        shapes.bounds.insert(asset.clone(), [low, high]);
+    }
     if mesh.colors.is_empty() {
         shapes.painted.remove(asset);
     } else {
@@ -350,6 +366,7 @@ struct Found {
 /// that shape. It costs what has changed, and in a world where nothing did it allocates nothing.
 pub(super) fn update(world: &mut World) {
     super::terrain::update(world);
+    super::fences::update(world);
     let Some(losses) = world.resources.get::<Physics3D>().map(|physics| physics.shapes().losses()) else { return };
     // Taken out for as long as the world is read.
     let mut known = std::mem::take(world.resources.get_or_default::<MeshShapes3D>());

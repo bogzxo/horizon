@@ -21,7 +21,7 @@ pub fn height_grids(
 pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> HeightsByPath {
     let mut result = HashMap::new();
     let Some(files) = files else { return result };
-    for c in groups(scene)
+    for c in groups(scene, |root| is_area(&scene.entities[root]))
         .map(|group| group.entity(scene))
         .flat_map(|e| &e.components)
         .filter(|c| c.type_name == "Terrain3D")

@@ -410,6 +410,44 @@ fn expanded_area_keeps_parent_but_streams_children_with_world_bounds() {
     assert!(world.find("Far").is_none());
 }
 
+/// Stones over 3 km, all of them below one group, which has the recipe that they were placed by.
+fn scattered(own: &str) -> Arc<SceneSpec> {
+    let stones: String = [-1400, -300, 300, 1400].map(|x| format!("entity stone{x} {{ position: ({x}, 0, 0), Mesh3D mesh {{ asset: \"stone.glb\" }} }}\n").replace("stone-", "stone_")).concat();
+    let text = format!("scene 3d\nentity Eye {{ Camera3D view {{}} }}\nentity Stones {{\nposition: (0, 0, 40),\n{own}Scatter3D scatter {{ models: [\"stone.glb\"] }},\n{stones}}}\n");
+    Arc::new(SceneSpec::parse(&text).unwrap())
+}
+
+#[test]
+fn scattered_things_are_in_the_cells_where_they_lie() {
+    let file = scattered("");
+    let cut = plan(&file, &ScriptUses::default());
+    assert!(cut.streamed && cut.opens(1) && !cut.opens(0));
+    assert_eq!(cut.decision(&[1]).unwrap().loading, Loading::Always);
+    let cells: HashSet<Key> = (0..4).map(|stone| cut.keys(&[1, stone])[0]).collect();
+    assert_eq!(cells.len(), 4, "each has one of its own");
+    assert!((0..4).all(|stone| cut.decision(&[1, stone]).unwrap().loading == Loading::Near));
+    let mut world = World::new();
+    apply(&mut world, &file, &Registry::standard(), None, &ScriptUses::default());
+    let group = world.find("Stones").unwrap();
+    assert!(world.find("stone1400").is_none() && world.find("stone_1400").is_none(), "they are far from the camera");
+    assert!(world.get::<crate::components3d::Scatter3D>(group).is_some());
+}
+
+/// Whoever looks for a group finds all of it, and one that moves takes everything along.
+#[test]
+fn a_scattered_group_that_has_to_stay_stays_as_a_whole() {
+    for own in ["loading: always,\n", "RigidBody3D body {},\n"] {
+        let file = scattered(own);
+        let cut = plan(&file, &ScriptUses::default());
+        assert!(cut.streamed && !cut.opens(1), "{own}");
+        assert_eq!(cut.decision(&[1]).unwrap().loading, Loading::Always);
+        assert!((0..4).all(|stone| cut.decision(&[1, stone]).unwrap().loading == Loading::Always));
+        let mut world = World::new();
+        apply(&mut world, &file, &Registry::standard(), None, &ScriptUses::default());
+        assert!(world.find("stone1400").is_some(), "{own}");
+    }
+}
+
 #[test]
 fn river_bed_is_shared_with_distant_pieces_and_survives_a_move() {
     let mut file = scene(2048);

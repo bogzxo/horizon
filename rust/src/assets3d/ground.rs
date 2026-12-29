@@ -1,5 +1,7 @@
 //! A piece of a terrain as a mesh for the cooker.
 
+use std::collections::BTreeSet;
+
 use glam::{Vec2, Vec3};
 
 use super::TERRAIN_SLOT;
@@ -16,6 +18,14 @@ pub(crate) fn mesh_of(part: &Part) -> TriMesh {
     let (mut positions, mut normals, mut indices) = (surface.positions, surface.normals, surface.triangles);
     let (wide, deep) = (part.area().size().x as u32, part.area().size().y as u32);
     if wide > 1 && deep > 1 {
+        // Without ground beside it a skirt would be a wall across the hole.
+        let holes: BTreeSet<(u32, u32)> = part.holes().map(|(row, column)| (row as u32, column as u32)).collect();
+        let is_open = |first: u32, second: u32| {
+            let (row, column) = (first / wide, first % wide);
+            // Along a row the cell is below or above it, along a column to its right or left.
+            let cell = if second == first + 1 { (row.min(deep - 2), column) } else { (row, column.min(wide - 2)) };
+            holes.contains(&cell)
+        };
         // Once around, so that the outside is always on the same side.
         let far = (0..deep).map(|row| row * wide);
         let last = (0..wide).map(|column| (deep - 1) * wide + column);
@@ -31,10 +41,22 @@ pub(crate) fn mesh_of(part: &Part) -> TriMesh {
                 normals.push(normals[corner]);
             }
             for (at, pair) in (below..).zip(side.windows(2)) {
+                if is_open(pair[0].min(pair[1]), pair[0].max(pair[1])) {
+                    continue;
+                }
                 let [a, b] = [pair[0], pair[1]];
                 indices.extend([[a, at, b], [b, at, at + 1]]);
             }
         }
+    }
+    if indices.is_empty() {
+        // The cooker wants something. Nobody sees a speck deep below.
+        let lowest = positions.iter().map(|place| place.y).fold(f32::MAX, f32::min);
+        let first = positions.len() as u32;
+        let at = Vec3::new(positions[0].x, lowest - 100.0, positions[0].z);
+        positions.extend([at, at + Vec3::Z * 0.01, at + Vec3::X * 0.01]);
+        normals.extend([Vec3::Y; 3]);
+        indices.push([first, first + 1, first + 2]);
     }
     TriMesh {
         uvs: positions.iter().map(|place| Vec2::new(place.x, place.z)).collect(),

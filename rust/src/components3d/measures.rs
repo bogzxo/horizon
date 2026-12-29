@@ -233,6 +233,8 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("height", 0.0, 2.0, Unit::NONE),
             share("variation"),
             slider("slope_min", 0.0, 90.0, Unit::DEGREES),
+            only("altitude_min", Unit::METRES),
+            only("altitude_max", Unit::METRES),
         ],
     ),
     (
@@ -282,6 +284,37 @@ const MEASURES: &[(&str, &[Measure])] = &[
     ),
     ("GroundCover3D", &[share("moisture")]),
     ("Path3D", &[slider("width", 0.2, 30.0, Unit::METRES)]),
+    (
+        "Scatter3D",
+        &[
+            slider("count", 0.0, 500.0, Unit::NONE),
+            slider("min_distance", -5.0, 30.0, Unit::METRES),
+            slider("max_distance", 0.0, 50.0, Unit::METRES),
+            slider("spacing", 0.0, 10.0, Unit::METRES),
+            share("clumping"),
+            slider("scale", 0.1, 4.0, Unit::TIMES),
+            share("scale_spread"),
+            slider("random_rotation", 0.0, 360.0, Unit::DEGREES),
+            slider("random_tilt", 0.0, 45.0, Unit::DEGREES),
+            share("follow_slope"),
+            slider("slope_limit", 0.0, 90.0, Unit::DEGREES),
+            slider("ground_offset", -1.0, 1.0, Unit::CENTIMETRES),
+            slider("max_water_depth", 0.0, 3.0, Unit::METRES),
+        ],
+    ),
+    (
+        "Road3D",
+        &[slider("shoulder", 0.0, 10.0, Unit::METRES), slider("slope_limit", 1.0, 45.0, Unit::DEGREES)],
+    ),
+    ("TerrainHole3D", &[only("size", Unit::METRES)]),
+    (
+        "Fence3D",
+        &[
+            slider("edge_distance", 0.0, 5.0, Unit::METRES),
+            slider("spacing", 0.0, 30.0, Unit::METRES),
+            slider("ground_offset", -1.0, 1.0, Unit::CENTIMETRES),
+        ],
+    ),
     (
         "River3D",
         &[

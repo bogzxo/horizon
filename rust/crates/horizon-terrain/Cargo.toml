@@ -11,6 +11,8 @@ glam.workspace = true
 exr = { version = "1.74", default-features = false }
 # Noise for the brush, the same on every system.
 fastnoise-lite = "1.1"
+# Height maps as pictures with 16 bits.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [lints]
 workspace = true

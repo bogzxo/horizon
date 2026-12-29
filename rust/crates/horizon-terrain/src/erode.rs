@@ -1,0 +1,172 @@
+//! Rain that washes a piece of land out: drops run down, take ground along where it is steep and lay it down where it is level. The way
+//! a drop goes and what it carries follow Hans Theobald Beyer, "Implementation of a method for hydraulic erosion" (2015).
+
+use glam::{IVec2, Vec2};
+
+/// How much of its way a drop keeps where the ground would turn it.
+const KEEPS: f32 = 0.1;
+/// How much ground a drop carries, for its speed, its water and the slope.
+const CARRIES: f32 = 6.0;
+const LEAST_SLOPE: f32 = 0.01;
+const TAKES: f32 = 0.3;
+const LAYS: f32 = 0.3;
+const DRIES: f32 = 0.02;
+const FALLS: f32 = 4.0;
+const STEPS: u32 = 48;
+/// Cells to each side from which a drop takes ground. With fewer it would cut lines into the land.
+const WIDE: i32 = 3;
+/// Drops for each cell at an amount of 1, and never more than so many.
+const DROPS: f32 = 0.9;
+const MOST: usize = 400_000;
+/// Land with more corners than this is washed out with half as many along each side, which leaves wider valleys and takes no longer.
+const FINE: usize = 300_000;
+
+/// Numbers that look random and are the same on every system.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> f32 {
+        // SplitMix64, by Sebastiano Vigna, in the public domain.
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) >> 40) as f32 / (1_u32 << 24) as f32
+    }
+}
+
+/// Heights in cells, row after row.
+struct Land<'a> {
+    heights: &'a mut [f32],
+    size: IVec2,
+}
+
+impl Land<'_> {
+    fn number(&self, at: IVec2) -> usize {
+        (at.y * self.size.x + at.x) as usize
+    }
+
+    /// The height at a place between four corners, and how it goes up along x and z.
+    fn at(&self, place: Vec2) -> (f32, Vec2) {
+        let corner = place.floor().as_ivec2();
+        let (part, first) = (place - corner.as_vec2(), self.number(corner));
+        let wide = self.size.x as usize;
+        let [a, b, c, d] = [first, first + 1, first + wide, first + wide + 1].map(|number| self.heights[number]);
+        let height = (a * (1.0 - part.x) + b * part.x) * (1.0 - part.y) + (c * (1.0 - part.x) + d * part.x) * part.y;
+        (height, Vec2::new((b - a) * (1.0 - part.y) + (d - c) * part.y, (c - a) * (1.0 - part.x) + (d - b) * part.x))
+    }
+
+    fn is_in(&self, place: Vec2) -> bool {
+        place.x >= 0.0 && place.y >= 0.0 && place.x < (self.size.x - 1) as f32 && place.y < (self.size.y - 1) as f32
+    }
+
+    fn lay(&mut self, place: Vec2, much: f32) {
+        let corner = place.floor().as_ivec2();
+        let part = place - corner.as_vec2();
+        for (by, share) in [
+            (IVec2::ZERO, (1.0 - part.x) * (1.0 - part.y)),
+            (IVec2::X, part.x * (1.0 - part.y)),
+            (IVec2::Y, (1.0 - part.x) * part.y),
+            (IVec2::ONE, part.x * part.y),
+        ] {
+            let number = self.number(corner + by);
+            self.heights[number] += much * share;
+        }
+    }
+
+    fn take(&mut self, place: Vec2, much: f32) {
+        let middle = place.floor().as_ivec2();
+        let share = |at: IVec2| (WIDE as f32 - (at.as_vec2() - place).length()).max(0.0);
+        let around = || (-WIDE..=WIDE).flat_map(|y| (-WIDE..=WIDE).map(move |x| IVec2::new(x, y)));
+        let is_there = |at: &IVec2| at.x >= 0 && at.y >= 0 && at.x < self.size.x && at.y < self.size.y;
+        let all: f32 = around().map(|by| middle + by).filter(is_there).map(share).sum();
+        if all > 0.0 {
+            for at in around().map(|by| middle + by) {
+                if at.x >= 0 && at.y >= 0 && at.x < self.size.x && at.y < self.size.y {
+                    let number = self.number(at);
+                    self.heights[number] -= much * share(at) / all;
+                }
+            }
+        }
+    }
+
+    fn drop(&mut self, mut place: Vec2) {
+        let (mut along, mut speed, mut water, mut carried) = (Vec2::ZERO, 1.0_f32, 1.0_f32, 0.0_f32);
+        for _ in 0..STEPS {
+            let (height, up) = self.at(place);
+            along = (along * KEEPS - up * (1.0 - KEEPS)).normalize_or_zero();
+            let next = place + along;
+            if !self.is_in(next) {
+                // It takes along what it carries, or there would be a wall at the edge.
+                return;
+            }
+            if along == Vec2::ZERO {
+                break;
+            }
+            let by = self.at(next).0 - height;
+            let most = (-by).max(LEAST_SLOPE) * speed * water * CARRIES;
+            if by > 0.0 || carried > most {
+                // Uphill it fills the hollow behind it.
+                let laid = if by > 0.0 { by.min(carried) } else { (carried - most) * LAYS };
+                carried -= laid;
+                self.lay(place, laid);
+            } else {
+                // Never deeper than where it goes to, or it would dig a hole.
+                let taken = ((most - carried) * TAKES).min(-by);
+                carried += taken;
+                self.take(place, taken);
+            }
+            speed = (speed * speed - by * FALLS).max(0.0).sqrt();
+            water *= 1.0 - DRIES;
+            place = next;
+        }
+        // What it still has stays where it dries up.
+        self.lay(place, carried);
+    }
+}
+
+/// Lets it rain on heights in metres, `size` corners along x and z. `amount` goes from 0 to 1. The same `seed` gives the same land.
+pub(crate) fn erode(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64) {
+    if size.x < 4 || size.y < 4 || heights.len() != (size.x * size.y) as usize {
+        return;
+    }
+    if heights.len() > FINE {
+        return erode_coarse(heights, size, cell, amount, seed);
+    }
+    let (mut dice, within) = (Dice(seed), (size - 2).as_vec2());
+    // A small brush has less than one drop in a frame, so the dice say whether there is one.
+    let drops = ((heights.len() as f32 * DROPS * amount.clamp(0.0, 1.0) + dice.next()) as usize).min(MOST);
+    if drops == 0 {
+        return;
+    }
+    let before: Vec<f32> = heights.iter().map(|height| height / cell).collect();
+    let mut washed = before.clone();
+    let mut land = Land { heights: &mut washed, size };
+    for _ in 0..drops {
+        let place = Vec2::new(dice.next(), dice.next()) * within;
+        land.drop(place);
+    }
+    // Where no drop came it stays exactly as it was.
+    for ((height, before), washed) in heights.iter_mut().zip(before).zip(washed) {
+        *height += (washed - before) * cell;
+    }
+}
+
+fn erode_coarse(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64) {
+    let half = (size + 1) / 2;
+    let corner = |x: i32, y: i32| heights[(y * size.x + x) as usize];
+    let before: Vec<f32> = (0..half.y).flat_map(|y| (0..half.x).map(move |x| (x, y))).map(|(x, y)| corner(x * 2, y * 2)).collect();
+    let mut washed = before.clone();
+    erode(&mut washed, half, cell * 2.0, amount, seed);
+    // What is finer than that stays, and only the difference goes over it.
+    let by = |x: i32, y: i32| {
+        let number = (y.min(half.y - 1) * half.x + x.min(half.x - 1)) as usize;
+        washed[number] - before[number]
+    };
+    for (number, height) in heights.iter_mut().enumerate() {
+        let (x, y) = (number as i32 % size.x, number as i32 / size.x);
+        let (left, top) = (x / 2, y / 2);
+        let (right, bottom) = (left + x % 2, top + y % 2);
+        *height += (by(left, top) + by(right, top) + by(left, bottom) + by(right, bottom)) * 0.25;
+    }
+}

@@ -43,6 +43,11 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "fog-volume-3d": FogVolume3D,
         "plant-field-3d": PlantField3D,
         "plant-kind-3d": PlantKind3D,
+        "scatter-3d": Scatter3D,
+        "road-3d": Road3D,
+        "terrain-hole-3d": TerrainHole3D,
+        "fence-3d": Fence3D,
+        "fence-part-3d": FencePart3D,
         "particle-emitter-3d": ParticleEmitter3D,
         "camera-3d": Camera3D,
         "spring-arm-3d": SpringArm3D,
@@ -100,6 +105,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // Empty between two ticks, but for what a picture still wants to show.
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
+    codecs.host_resource::<super::Fences>();
     codecs.host_resource::<super::TerrainHeights3D>();
     codecs.host_resource::<super::LookFiles3D>();
     codecs.host_resource::<super::EnvironmentPresets3D>();

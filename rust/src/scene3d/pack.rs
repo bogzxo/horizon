@@ -19,7 +19,7 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Beds, Breakable3D, EnvironmentPreset3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Terrain3D, TerrainLayer3D, TerrainLook, beds_in, block_tree, look_files,
+    Breakable3D, EnvironmentPreset3D, Fence3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
@@ -55,8 +55,8 @@ pub(super) struct Wanted {
     masks: BTreeSet<AssetPath>,
     /// Ground that somebody has sculpted.
     terrains: Vec<TerrainLook>,
-    /// The beds that the rivers of each scene dig into it, by its folder.
-    beds: BTreeMap<AssetPath, Vec<Beds>>,
+    /// The rivers and roads of each scene that dig into it, by its folder.
+    sites: BTreeMap<AssetPath, Vec<Site>>,
     /// Tables of colours and masks for the lens.
     looks: BTreeSet<(LookKind, AssetPath)>,
     /// What the light of the scenes' light probes is kept under.
@@ -83,10 +83,13 @@ impl Wanted {
         if sky {
             self.models.extend(merged_stands(path, world).into_iter().map(|mesh| (mesh.asset.clone(), mesh.plant(), sky)));
         }
-        beds_in(world).into_iter().for_each(|(path, beds)| self.beds.entry(path).or_default().push(beds));
+        sites_in(world).into_iter().for_each(|(path, site)| self.sites.entry(path).or_default().push(site));
         for (id, entity) in world.iter() {
             for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
                 self.models.insert((mesh.asset.clone(), mesh.plant(), sky));
+            }
+            for fence in entity.components::<Fence3D>().filter(|fence| !fence.model.is_empty()) {
+                self.models.insert((fence.model.clone(), None, false));
             }
             for kind in entity.components::<PlantKind3D>().filter(|kind| !kind.asset.is_empty()) {
                 self.models.insert((kind.asset.clone(), kind.mesh().plant(), sky));
@@ -216,7 +219,7 @@ pub fn cook_game(
             Err(why) => game.problems.push(format!("{}: {why}", path.as_str())),
         }
     }
-    let ground = pack_terrains(&root, wanted.terrains, &wanted.beds, &mut game, &mut index);
+    let ground = pack_terrains(&root, wanted.terrains, &wanted.sites, &mut game, &mut index);
     let models = wanted.models.into_iter().map(|(path, plant, plant_sky)| {
         (MeshSource::File(path), CookOptions { plant, plant_sky, ..CookOptions::default() })
     });
@@ -313,11 +316,11 @@ pub fn cook_game(
 }
 
 /// Takes along the heights of terrains, and gives all their pieces to be cooked: as they were sculpted, which is what a script sees
-/// that takes a river away, and with the beds of the rivers of each scene. A browser asks for them by their heights and can't cook any.
+/// that takes a river away, and with the rivers and roads of each scene. A browser asks for them by their heights and can't cook any.
 fn pack_terrains(
     root: &Path,
     terrains: Vec<TerrainLook>,
-    beds: &BTreeMap<AssetPath, Vec<Beds>>,
+    sites: &BTreeMap<AssetPath, Vec<Site>>,
     game: &mut CookedGame,
     index: &mut PackedIndex,
 ) -> Vec<MeshSource> {
@@ -342,7 +345,8 @@ fn pack_terrains(
         tiles.sort_unstable_by_key(|tile| tile.to_array());
         index.add_terrain(&look.path, tiles);
         pieces.extend(look.pieces().map(|piece| MeshSource::Terrain(heights.part(Area::of_piece(piece)))));
-        for beds in beds.get(&look.path).into_iter().flatten() {
+        for site in sites.get(&look.path).into_iter().flatten() {
+            let beds = site.beds(&heights);
             let mut dug = heights.clone();
             beds.dig(&mut dug);
             for piece in look.changed(Some(beds.area())) {

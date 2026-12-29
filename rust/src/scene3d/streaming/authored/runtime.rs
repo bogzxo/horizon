@@ -235,7 +235,7 @@ pub fn apply(
             .filter(|(i, _)| p.decision(&[*i]).unwrap().loading == Loading::Always)
             .map(|(i, e)| {
                 let mut root = e.clone();
-                if is_area(e) {
+                if p.opens(i) {
                     let mut child = 0;
                     root.children.retain(|_| {
                         let keep = p.decision(&[i, child]).unwrap().loading == Loading::Always;
@@ -259,7 +259,7 @@ pub fn apply(
     for (i, e) in scene.entities.iter().enumerate() {
         if p.decision(&[i]).unwrap().loading == Loading::Always
             && let Some(id) = by_name.get_mut(e.name.as_str()).and_then(Vec::pop)
-            && is_area(e)
+            && p.opens(i)
         {
             areas.insert(i, id);
         }
@@ -274,7 +274,7 @@ pub fn apply(
         .filter(|(_, e)| e.components::<CharacterBody3D>().next().is_some())
         .map(|(id, _)| id)
         .collect();
-    let paths = groups(scene)
+    let paths = groups(scene, |root| p.opens(root))
         .map(|group| group.entity(scene))
         .flat_map(|e| &e.components)
         .filter(|c| c.type_name == "Terrain3D")
