@@ -715,6 +715,8 @@ const HAIR_UNEVEN = 0.16;
 const HAIR_ALONE = 0.0006;
 /// How much of what is around it a head of hair mirrors, of what a smooth surface would.
 const HAIR_MIRRORS = 0.45;
+/// The same for black hair, which has nothing else in the shade. Without a sheen of the sky it would be a hole.
+const HAIR_MIRRORS_BLACK = 1.0;
 /// The parts of the light: from the surface, through the strand, back out of it, and what many strands scatter together.
 const HAIR_LOBES = vec4<f32>(1.8, 0.6, 1.0, 1.0);
 
@@ -808,7 +810,8 @@ fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
     let n_v = clamp(dot(h.normal, p.to_eye), 0.25, 1.0);
     let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
     p.lit = lit_of(h.normal, p.to_eye, h.color, 0.0, p.roughness, 0.0, 0.0, table, vec2<f32>(1.0, 0.0));
-    p.lit.reflected *= HAIR_MIRRORS * h.glint;
+    let lightest = max(color.r, max(color.g, color.b));
+    p.lit.reflected *= mix(HAIR_MIRRORS_BLACK, HAIR_MIRRORS, smoothstep(0.008, 0.03, lightest)) * h.glint;
     p.tangent = h.tangent;
     // From all around, too, more light comes out of the depth of lighter hair.
     p.lit.diffuse = max(h.color - p.lit.reflected, 0.3 * h.color) * pow(vec3<f32>(max(p.occlusion, 0.02)), h.layers - 1.0);
