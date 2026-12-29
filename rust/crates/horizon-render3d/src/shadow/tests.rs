@@ -12,6 +12,8 @@ fn coarse_sun_casters_keep_the_root_cut_and_near_detail() {
         assert_eq!(plant_shadow_scale(texel, 0), 1.0);
         let root = plant_shadow_scale(texel, 2);
         let near = plant_shadow_scale(texel, 3);
+        let floor = plant_shadow_scale(texel, 4);
+        assert_eq!(floor, match level { 0..=4 => 1.0, 5 => 0.125, _ => root });
         assert_eq!(near, if level <= 5 { 0.25 } else { root });
         assert!(ROOT_ERROR * 0.01 * root / 65536.0 > 1.0);
         assert!(128.0 * 16.0 * root / (texel as f32 * 0.5) < 1.0);
