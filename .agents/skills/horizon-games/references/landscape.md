@@ -106,4 +106,4 @@ behaviour Cart(speed: f32 in 0.1 to 20 = 2) for prefabs.cart {
 ```
 
 - `me.path.position_at(meters)` clamps at endpoints unless `closed: true`, and `distance_at(place)` projects a point back to path distance.
-- All fields: [api-3d-world.md](api-3d-world.md).
+- All fields: [api-3d-world.md](api-3d-world.md) and [api-3d-plants.md](api-3d-plants.md).

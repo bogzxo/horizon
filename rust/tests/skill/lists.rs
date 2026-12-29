@@ -49,10 +49,16 @@ const PAGES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "api-3d-world",
-        "3D: terrain, water, plants and particles",
+        "3D: terrain, water, roads and large scenes",
         &[
-            "Terrain3D", "TerrainLayer3D", "Water3D", "Path3D", "River3D", "Road3D", "TerrainHole3D", "Fence3D", "Scatter3D", "PlantField3D", "PlantKind3D", "ParticleEmitter3D", "Streaming3D",
-            "Area3D", "Landscape3D", "TreeStand3D", "GroundCover3D",
+            "Terrain3D", "TerrainLayer3D", "TerrainHole3D", "Water3D", "Path3D", "River3D", "Road3D", "Fence3D", "Streaming3D", "Area3D",
+        ],
+    ),
+    (
+        "api-3d-plants",
+        "3D: plants, scattered models, landscapes and particles",
+        &[
+            "PlantField3D", "PlantKind3D", "Scatter3D", "Landscape3D", "TreeStand3D", "GroundCover3D", "ParticleEmitter3D",
         ],
     ),
     (
