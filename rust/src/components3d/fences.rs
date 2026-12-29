@@ -10,7 +10,7 @@ use super::shapes::attach;
 use super::terrain::Grounds;
 use super::{AssetPath, Collider3D, Mesh3D, MeshShapes3D, TerrainHeights3D, place};
 use crate::nature::{Line, Path3D};
-use crate::scene::{Component, Context, EntityId, SeenChanges, World};
+use crate::scene::{Component, Context, EntityId, SeenChanges, Spatial, Transform3D, World};
 
 /// The most models that one fence has.
 const MOST: usize = 4_000;
@@ -31,7 +31,9 @@ pub enum FenceSide3D {
 /// A model that is repeated along the [`Path3D`] of the same entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fence3D {
+    /// One section or post, which is repeated.
     pub model: AssetPath,
+    /// On the path itself, or beside it as somebody sees it who goes along.
     pub side: FenceSide3D,
     /// Metres from the edge of the path. It has no meaning on the path itself.
     pub edge_distance: f32,
@@ -89,6 +91,8 @@ pub(crate) struct Fences {
     slots: Vec<usize>,
     /// The version of the heights, and how many of the models had a known size.
     laid: (u64, usize),
+    /// Whether the size of a model isn't known yet.
+    waits: bool,
 }
 
 impl Fences {
@@ -122,7 +126,9 @@ impl Fences {
             self.slots.dedup();
         }
         let heights = world.resources.get::<TerrainHeights3D>().map_or(0, TerrainHeights3D::version);
-        let known = self.all.iter().filter(|id| world.get::<Fence3D>(**id).is_some_and(|fence| size_of(world, &fence.model).is_some())).count();
+        let models = || self.all.iter().filter_map(|id| world.get::<Fence3D>(*id)).map(|fence| &fence.model).filter(|model| !model.is_empty());
+        let known = models().filter(|model| size_of(world, model).is_some()).count();
+        self.waits = known < models().count();
         let before = std::mem::replace(&mut self.laid, (heights, known));
         !self.all.is_empty() && (is_new || before != self.laid)
     }
@@ -131,6 +137,14 @@ impl Fences {
 /// The lowest and the highest corner of a model, once somebody has cooked it.
 fn size_of(world: &World, model: &AssetPath) -> Option<[Vec3; 2]> {
     world.resources.get::<MeshShapes3D>()?.bounds(model)
+}
+
+/// Lets the fences stand in the world of an editor, which has no ticks and starts no component. Call it before each frame. Returns
+/// whether the size of a model isn't known yet, which [`provide_collisions`](crate::assets3d::CookService::provide_collisions) tells.
+pub fn show_fences(world: &mut World) -> bool {
+    world.resources.get_or_default::<Fences>();
+    update(world);
+    world.resources.get::<Fences>().is_some_and(|fences| fences.waits)
 }
 
 /// Lets the models of every fence stand where they belong. It costs what has changed. Returns whether anything is new.
@@ -172,6 +186,8 @@ fn lay(world: &mut World, id: EntityId, grounds: &Grounds) -> bool {
                 Some(part) => part,
                 None => {
                     let Ok(part) = world.spawn_child(id, format!("Part {}", number + 1)) else { return is_new };
+                    // Its components would give it one, but not before the first tick, and in an editor never.
+                    world.set_spatial(part, Spatial::D3(Transform3D::default()));
                     world.add(part, FencePart3D);
                     world.set_world_matrix(part, *place);
                     world.snap(part);
@@ -322,7 +338,6 @@ fn turn(way: Vec3, is_along_x: bool) -> Option<Mat3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Spatial, Transform3D};
 
     /// A section of a fence that is 2 m long from its origin.
     const SECTION: [Vec3; 2] = [Vec3::new(0.0, 0.0, -0.05), Vec3::new(2.0, 1.0, 0.05)];
@@ -395,13 +410,20 @@ mod tests {
         world.set_spatial(fence, Spatial::D3(Transform3D::default()));
         world.add(fence, Path3D { points: vec![Vec3::ZERO, Vec3::X * 20.0], ..Default::default() });
         world.add(fence, Fence3D { model: AssetPath::new("fence.glb"), ..Fence3D::default() });
-        world.resources.get_or_default::<Fences>();
-        assert!(update(&mut world));
+        assert!(!update(&mut world), "no component has started");
+        assert!(show_fences(&mut world), "an editor starts none, and has to show it all the same");
         assert_eq!(world.children_of(fence).unwrap().len(), 1, "one stands there until its size is known");
 
         world.resources.get_or_default::<MeshShapes3D>().know_bounds(&AssetPath::new("fence.glb"), SECTION);
         assert!(update(&mut world));
-        assert_eq!(world.children_of(fence).unwrap().len(), 10);
+        let along = |world: &World| {
+            let parts = world.children_of(fence).unwrap().iter();
+            parts.map(|part| world.world_matrix(*part).unwrap().translation).collect::<Vec<_>>()
+        };
+        let there = along(&world);
+        assert_eq!(there.len(), 10);
+        assert!(there.iter().zip(0..).all(|(at, number)| (at.x - number as f32 * 2.0).abs() < 1.0e-3), "{there:?}");
+        assert!(!show_fences(&mut world));
         update(&mut world);
         assert!(!update(&mut world), "nothing is new");
 
@@ -409,7 +431,8 @@ mod tests {
         assert!(update(&mut world));
         let parts = world.children_of(fence).unwrap().to_vec();
         assert_eq!(parts.len(), 4);
-        assert!(parts.iter().all(|part| world.world_matrix(*part).unwrap().translation.x.abs() < 1.0e-3));
+        let there = along(&world);
+        assert!(there.iter().zip(0..).all(|(at, number)| at.x.abs() < 1.0e-3 && (at.z - number as f32 * 2.0).abs() < 1.0e-3), "{there:?}");
         assert!(world.query::<Collider3D>().all(|(_, collider)| collider.size == SECTION[1] - SECTION[0]));
 
         world.get_mut::<Fence3D>(fence).unwrap().model = AssetPath::default();

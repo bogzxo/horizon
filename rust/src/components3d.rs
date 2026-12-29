@@ -97,7 +97,7 @@ pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
 pub(crate) use ragdoll::tests::rig as somebody_for_tests;
 pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Ragdolls3D, ragdoll_shapes};
 pub(crate) use registry::register;
-pub use fences::{Fence3D, FenceSide3D};
+pub use fences::{Fence3D, FenceSide3D, show_fences};
 pub(crate) use fences::{FencePart3D, Fences, update as lay_fences};
 pub use holes::{HoleShape3D, TerrainHole3D};
 pub use roads::Road3D;
