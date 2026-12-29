@@ -260,7 +260,7 @@ fn wood_blade(color: vec3<f32>, stand: f32) -> vec3<f32> {
     if TRIAL_FOREST_FLOOR == 0u || field.patches.w <= 0.0 { return color; }
     let shade = smoothstep(0.12, 0.52, stand);
     let value = dot(color, vec3<f32>(0.21, 0.72, 0.07));
-    return mix(color, value * vec3<f32>(0.55, 0.95, 0.32), shade);
+    return mix(color, value * vec3<f32>(0.67, 0.75, 0.17), shade);
 }
 
 fn colors_on(earth: Earth, even: vec3<f32>) -> Colors {

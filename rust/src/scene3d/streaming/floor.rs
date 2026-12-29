@@ -69,7 +69,9 @@ impl Terrain {
                 roots.insert(p, stand.scale * member.scale * member.crown.radius);
             },
         );
-        const STEPS: i32 = 20;
+        // Keep colonies close enough to be seen between trunks. Shade
+        // changes their composition more than their chance of taking root.
+        const STEPS: i32 = 27;
         for z in 0..STEPS {
             for x in 0..STEPS {
                 let id = seed(tile.key.x * STEPS + x, tile.key.z * STEPS + z, biome.seed ^ 0x3261_a41c);
@@ -88,12 +90,12 @@ impl Terrain {
                 let (_, gap) = roots.sample(centre);
                 let light = (gap * 0.72 + site.understory * 0.48).clamp(0.0, 1.0);
                 let patch = noise(centre, 17.0, biome.seed ^ 0x5293);
-                let chance = (site.trees * 3.0).min(1.0) * (0.18 + 0.68 * light) * (0.42 + patch);
+                let chance = (site.trees * 3.0).min(1.0) * (0.24 + 0.17 * light) * (0.42 + patch);
                 if random(4) >= chance {
                     continue;
                 }
                 let axis = Vec2::from_angle(random(5) * std::f32::consts::TAU);
-                let count = 3 + (random(6) * (4.0 + 6.0 * light)) as u32;
+                let count = 5 + (random(6) * (3.0 + 3.0 * light)) as u32;
                 let shrub = biome.shrubs.iter().min_by(|a, b| {
                     (a.moisture - site.wetness)
                         .abs()
@@ -129,7 +131,9 @@ impl Terrain {
                     if here.bank < 1.8 || here.trees < 0.07 {
                         continue;
                     }
-                    let leader = i < 2 && distance > 1.0 && r(2) < 0.12 + open * light;
+                    // Leave a fern in every mixed group. A seedling can live in
+                    // a much smaller opening than an adult shrub.
+                    let leader = i == 1 && distance > 0.75 && r(2) < 0.50 + light + 0.3 * open;
                     let spacing = if leader { 0.95 } else { 0.27 };
                     if out[first..].iter().any(|plant| {
                         let pos = plant.transform.translation;
@@ -137,18 +141,18 @@ impl Terrain {
                     }) {
                         continue;
                     }
-                    let (model, scale) = if leader && r(7) < 0.32 && cover.sapling.is_some() {
-                        (cover.sapling, 0.95 + 0.82 * r(3))
+                    let (model, scale) = if leader && r(7) < 0.70 - 0.55 * light && cover.sapling.is_some() {
+                        (cover.sapling, 0.57 + 0.47 * r(3))
                     } else if leader && let Some(bush) = shrub {
                         (Some(bush.template), (1.1 + 1.14 * r(3)) / bush.height)
-                    } else if distance < 2.25 && r(4) < 0.42 {
+                    } else if i > 1 && distance < 2.25 && r(4) < 0.20 {
                         (cover.litter.or(cover.gravel), 0.68 + 0.56 * r(3))
-                    } else if light > 0.48 && r(4) < 0.18 && cover.scrub.is_some() {
+                    } else if i > 1 && light > 0.20 && r(4) < 0.23 && cover.scrub.is_some() {
                         (cover.scrub, 1.12 + 0.94 * r(3))
-                    } else if r(5) < 0.35 {
-                        (cover.fern.or(cover.small_fern), 0.91 + 0.82 * r(3))
+                    } else if i == 0 || r(5) < 0.55 {
+                        (cover.fern.or(cover.small_fern), 1.48 + 0.96 * r(3))
                     } else {
-                        (cover.small_fern.or(cover.fern), 0.84 + 1.12 * r(3))
+                        (cover.small_fern.or(cover.fern), 1.18 + 1.12 * r(3))
                     };
                     let Some(template) = model else { continue };
                     let tint = super::super::visibility::undergrowth(u32::MAX, here.trees);

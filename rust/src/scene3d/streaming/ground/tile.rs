@@ -124,7 +124,13 @@ fn material(p: Vec2, site: Site, world: &World, talus: f32) -> [u8; 4] {
     } else {
         0.0
     };
-    let rooted = (growth * (1.0 - litter)).max(mat).max(shade);
+    // Apply gaps to the final density. Otherwise the underlying
+    // meadow and moss refill the spaces between shade tufts.
+    let mut rooted = (growth * (1.0 - litter)).max(mat).max(shade);
+    if world.land.forest_floor && site.trees > 0.17 {
+        let clump = smooth(0.28, 0.72, noise(p, 3.8, seed ^ 0x8c21));
+        rooted *= 1.0 - smooth(0.17, 0.75, site.trees) * (0.92 - 0.80 * clump);
+    }
     let density = rooted * (1.0 - rock) * (1.0 - smooth(0.28, 0.8, soil)) * smooth(0.0, 0.56, site.bank);
     let leaves = litter * (1.0 - 0.72 * moss);
     // A film of earth carried down the cliff records the wet streak in

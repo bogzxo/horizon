@@ -419,6 +419,12 @@ impl Terrain {
                     let (ground, slope) = world.surface(Vec2::new(p.x, p.z), detail);
                     p.y += ground - y;
                     let size = scale * member.scale;
+                    // An upright trunk needs its downhill edge below the
+                    // surface too. Its footprint scales with the tree.
+                    if world.land.forest_floor {
+                        let radius = (0.13 * member.crown.radius).clamp(0.22, 0.85);
+                        p.y -= size * (0.08 + radius * slope.length());
+                    }
                     let foot = Vec3::new(p.x, ground, p.z);
                     if let Some(root) = b.cover.root(foot, slope, member.crown.radius * size, density, b.seed) {
                         roots.push(root);
