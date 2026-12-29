@@ -748,7 +748,7 @@ fn hair_answer(h: HairPoint, l: vec3<f32>, spread: f32, open: f32) -> vec3<f32> 
     return HAIR_LOBES.x * first + HAIR_LOBES.y * second + HAIR_LOBES.z * third + HAIR_LOBES.w * many;
 }
 /// The colour that a head of hair has in even light, for strands of this colour.
-fn hair_albedo(color: vec3<f32>) -> vec3<f32> { return 0.6 * pow(color, vec3<f32>(0.75)); }
+fn hair_albedo(color: vec3<f32>) -> vec3<f32> { return 0.45 * pow(color, vec3<f32>(0.75)); }
 
 fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
     let params = textureLoad(gb_params, pixel, 0);

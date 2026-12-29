@@ -65,6 +65,8 @@ const BOTH: f32 = 0.93;
 const FADES: f32 = 0.05;
 /// Words of a point in `posed_hair`.
 const POSED_WORDS: u64 = 6;
+/// Room for so many points is made at least.
+const FEWEST_POINTS: u32 = 4096;
 /// Frames for which a groom that nobody draws stays on the card.
 const PATIENCE: u32 = 300;
 
@@ -367,10 +369,10 @@ impl Strands {
             let place = &mut self.views[ctx.view_index][at];
             let made_for = [ctx.scene.generation(), ctx.targets.generation()];
             let fits = |figure: &Figure| {
-                figure.made_for.0 == made_for && Arc::ptr_eq(&figure.made_for.1, &hair.groom) && (points..=points.saturating_mul(8)).contains(&figure.room)
+                figure.made_for.0 == made_for && Arc::ptr_eq(&figure.made_for.1, &hair.groom) && (points..=points.saturating_mul(8).max(FEWEST_POINTS)).contains(&figure.room)
             };
             if !place.as_ref().is_some_and(fits) {
-                *place = Some(Figure::new(ctx, kit, &self.grooms[kept], points.next_power_of_two().max(4096)));
+                *place = Some(Figure::new(ctx, kit, &self.grooms[kept], points.next_power_of_two().max(FEWEST_POINTS)));
             }
             if let Some(figure) = place {
                 figure.uniform.write(0, bytemuck::bytes_of(given));
