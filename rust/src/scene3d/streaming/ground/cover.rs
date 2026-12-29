@@ -120,15 +120,10 @@ impl Tile {
                     let mut seat = 0.19 + 0.11 * steep - 0.15 * rock_face.talus;
                     // Seat the exposed part of a cliff in its wall.
                     // Keep the same site and tint at every LOD.
-                    let embedded = world.land.faces && site.slope.length() > 0.91;
-                    if embedded {
-                        seat += 0.23 * smooth(0.91, 1.9, site.slope.length());
-                    }
+                    seat += 0.23 * smooth(0.91, 1.9, site.slope.length());
                     let pos = Vec3::new(p.x, y - scale * seat, p.y);
                     let mut block = rooted(template, pos, slope.clamp_length_max(1.4) * 0.69, rand(16), scale, site.trees);
-                    if world.land.faces {
-                        block.tint = super::super::visibility::undergrowth(EXPOSED_STONE, site.trees);
-                    }
+                    block.tint = super::super::visibility::undergrowth(EXPOSED_STONE, site.trees);
                     out.push(block);
                 }
             }
@@ -317,11 +312,9 @@ impl Tile {
                     }
                 } else if roll < stone * (0.36 + 0.48 * patch(12.0, 315)) {
                     // Small fragments gather on aprons below the face.
-                    if world.land.faces {
-                        let steep = grade.length().max(site.slope.length());
-                        if steep > 0.64 + 0.22 * rand(605) {
-                            continue;
-                        }
+                    let steep = grade.length().max(site.slope.length());
+                    if steep > 0.64 + 0.22 * rand(605) {
+                        continue;
                     }
                     if grade.length() < 0.82 && rand(604) < 0.72 && config.gravel.is_some() {
                         (config.gravel, 0.45 + 0.73 * rand(603), 0.042, 1.0)
@@ -347,9 +340,7 @@ impl Tile {
                 let Some(template) = template else { continue };
                 let pos = Vec3::new(p.x, y - depth * scale, p.y);
                 let mut placement = rooted(template, pos, grade * tilt, rand(610), scale, site.trees);
-                if world.land.faces && site.bank >= 2.4
-                    && (config.rocks.contains(&template) || config.gravel == Some(template))
-                {
+                if site.bank >= 2.4 && (config.rocks.contains(&template) || config.gravel == Some(template)) {
                     placement.tint = super::super::visibility::undergrowth(EXPOSED_STONE, site.trees);
                 }
                 out.push(placement);
@@ -366,7 +357,7 @@ mod tests {
     #[test]
     fn only_embedded_blocks_remain_on_steep_walls() {
         let mut world = World::new(12, 4831);
-        world.land.faces = true;
+        world.land.faces = false;
         let cover = Cover { rocks: vec![1, 2], ..Default::default() };
         let mut embedded = 0;
         let mut loose = 0;
