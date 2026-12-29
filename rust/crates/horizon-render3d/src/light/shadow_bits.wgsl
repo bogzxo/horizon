@@ -343,19 +343,10 @@ fn on_screen(clip: vec4<f32>) -> vec2<f32> {
     return (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
 }
 
-const TRIAL_FAR_TAPS = 0u;
 /// Whether the sun reaches a pixel, with a bit for each of the `SUN_BITS` places of the filter.
 fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: array<vec2<f32>, 4>) -> u32 {
     if !has_sun_shadow() { return ALL_SUN; }
     var taps = places;
-    // Alternating neighbouring pairs keep the 4 by 4 reconstruction balanced.
-    // Without temporal accumulation every receiver needs all four taps.
-    let paired = TRIAL_FAR_TAPS != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY
-        && any(view.jitter.xy != vec2<f32>(0.0)) && dot(position, position) > 100.0 * 100.0;
-    if paired && ((pixel.x ^ pixel.y ^ view.frame) & 1u) != 0u {
-        taps[0] = taps[2];
-        taps[1] = taps[3];
-    }
     let edge_level = sun_filter_level(look.level, look.radius);
     var lit = 0u;
     // Two loops, as in `sun_look`.
@@ -365,13 +356,11 @@ fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: ve
         for (var i = 0u; i < SUN_BITS; i++) {
             let gap = sun_gap_now(around, taps[i], look.reach, slack, position, look.normal, look.push, direction);
             if sun_reaches(pixel, position, look, direction, taps[i], gap) { lit |= 1u << i; }
-            if paired && i == 1u { return lit | (lit << 2u); }
         }
     } else {
         for (var i = 0u; i < SUN_BITS; i++) {
             let gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
             if sun_reaches(pixel, position, look, direction, taps[i], gap) { lit |= 1u << i; }
-            if paired && i == 1u { return lit | (lit << 2u); }
         }
     }
     return lit;

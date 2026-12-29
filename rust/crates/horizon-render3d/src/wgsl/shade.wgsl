@@ -235,21 +235,13 @@ struct BrickSample {
     open: f32,
 }
 
-fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, texel: vec3<f32>, normal: vec3<f32>, plant: bool) -> BrickSample {
+fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, normal: vec3<f32>, plant: bool) -> BrickSample {
     let first = h.vertices.x;
     let m = instances[h.instance].world;
     let way = sight(h.world * h.lambda.value);
     let local = m[0].xyz * way.x + m[1].xyz * way.y + m[2].xyz * way.z;
     let slots = brick_look(h.cluster, h.data, first);
     let rounded = plant && TRIAL_CROWN_NORMALS != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u;
-    // Bricks have orthogonal UV gradients. When even the short axis
-    // covers the whole map, every UV in this slot reads the same 1x1 mip.
-    var reuse = false;
-    if TRIAL_COARSE_MAPS != 0u && rounded && dot(s.position, s.position) > 10000.0 {
-        let mat = materials[material_of(h.instance, h.material_slot)];
-        let footprint = abs(vec2<f32>(s.uv_dx.x, s.uv_dy.y) * mat.uv_scale);
-        reuse = (mat.flags & MATERIAL_TRIPLANAR) == 0u && all(footprint >= vec2<f32>(1.25));
-    }
     let tint = instances[h.instance].tint;
     let dye = select(unpack4x8unorm(tint).rgb, vec3<f32>(1.0), tint == 0u);
     let words = attribute_words(h.cluster);
@@ -274,14 +266,10 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, texel: vec3<f32>, normal
         if v != h.look {
             let slot = slot_in(slots, v, h.material_slot);
             let mat = materials[material_of(h.instance, slot)];
-            var sample_color = texel;
-            if !reuse || slot != h.material_slot {
-                var other = s;
-                other.uv = uv_of(h.cluster, h.data, v);
-                other.material_slot = slot;
-                sample_color = sample_surface(COLOR_MAP, mat.base_color_map, mapping_of(mat, other), other, vec4<f32>(1.0)).rgb;
-            }
-            color = mat.base_color.rgb * dye * sample_color;
+            var other = s;
+            other.uv = uv_of(h.cluster, h.data, v);
+            other.material_slot = slot;
+            color = mat.base_color.rgb * dye * sample_surface(COLOR_MAP, mat.base_color_map, mapping_of(mat, other), other, vec4<f32>(1.0)).rgb;
             if painted {
                 let paint = unpack4x8unorm(geometry_heap[attributes_at(h.cluster, h.data) + 2u + v * words]);
                 color *= paint.rgb;
@@ -365,7 +353,6 @@ fn bed_color(p: vec3<f32>, up: f32, pixel: f32) -> vec3<f32> {
 }
 
 const TRIAL_SHADE_FLOOR = 0u;
-const TRIAL_COARSE_MAPS = 0u;
 
 // Keep the normal and material class so a plain material still takes
 // the usual visibility, shadow and G-buffer paths in the timing run.
@@ -393,7 +380,6 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     g.normal = s.normal;
     g.occlusion = 1.0;
     var bumps = 0.0;
-    var texel = vec3<f32>(1.0);
     if kind == PROTOTYPE {
         var place = s.position + view.camera_pos;
         var right = s.position_dx;
@@ -416,8 +402,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         g.emissive = material.emissive;
     } else {
         let m = mapping_of(material, s);
-        texel = sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
-        g.color = material.base_color.rgb * s.color.rgb * texel;
+        g.color = material.base_color.rgb * s.color.rgb * sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
         g.emissive = emitted(material, m, s);
         if kind != UNLIT {
             let orm = sample_surface(DATA_MAP, material.orm_map, m, s, vec4<f32>(1.0));
@@ -463,7 +448,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         && (instances[s.instance].tint >> 24u) < 128u;
     var branch = 0.0;
     if brick {
-        let surface = brick_sample(found.hit, s, g.color, texel, g.normal, plant && !bark);
+        let surface = brick_sample(found.hit, s, g.color, g.normal, plant && !bark);
         g.color = surface.color;
         g.normal = surface.normal;
         s.color.a = surface.open;

@@ -37,18 +37,6 @@ fn streamed_sun_samples_cover_the_disk_and_preserve_the_lit_fraction() {
     }
     assert!(occupied.into_iter().all(|used| used));
 
-    // At every pixel the two far filters cover complementary pairs. Their
-    // four-bit masks retain the same average visibility for a static edge.
-    for mask in 0u32..16 {
-        for parity in 0u32..2 {
-            let taps = |frame: u32| {
-                let pair = (mask >> (2 * ((frame ^ parity) & 1))) & 3;
-                (pair | pair << 2).count_ones()
-            };
-            assert_eq!(taps(0) + taps(1), 2 * mask.count_ones());
-        }
-    }
-
     // The four bits for the sun can be summed by pixel or by bit plane, including the carry at 16.
     for count in 1..=16 {
         for seed in 0..=255u32 {
