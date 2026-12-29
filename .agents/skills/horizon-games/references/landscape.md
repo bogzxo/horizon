@@ -64,16 +64,12 @@ entity Brook {
 }
 ```
 
-- **Terrain:** `heights` names a folder. It is sculpted and painted in Hex. Without files in it the terrain is flat, and it collides either
-  way. Up to four `TerrainLayer3D`: `paint: base` everywhere, `red`, `green`, `blue` where painted. `slope_min` lays rock on steep ground by itself.
-- **Plants:** `PlantField3D` grows grass on all colliders in its box that stand still, and what each `PlantKind3D` beside it adds. Nothing
-  collides with plants. Trees that block the way are entities with a `Mesh3D { wind: tree }` and a `Collider3D`.
-- **Water:** the entity is in the middle of the surface. Bodies float by their weight. `func on_water(touch)` tells who falls in or gets out,
-  `water3d.at(place)` returns the water at a place with its `depth`, or `null`, and `water3d.surface_height(place)` includes the waves.
-- **A river** flows along the `Path3D` beside it from the first point to the last. The points are relative to the entity. It digs its bed
-  into a `Terrain3D` by itself (`carves_terrain`). A steep part becomes a waterfall. `turbulence` goes from 0 to 3.
+- **Terrain:** `heights` points to a Hex sculpt/paint folder (flat with collision if empty), supporting up to four `TerrainLayer3D` entries with `paint` set to `base`, `red`, `green`, or `blue` and `slope_min` for steep slopes.
+- **Plants:** `PlantField3D` scatters grass and sibling `PlantKind3D` models across static colliders inside its box with no collision (blocking trees need entities with `Mesh3D { wind: tree }` and `Collider3D`).
+- **Water:** `Water3D` centers on the water surface, applies buoyancy automatically, fires `func on_water(touch)` on entry/exit, and exposes `water3d.at(place)` (with `.depth` or `null`) and wave-inclusive `water3d.surface_height(place)`.
+- **Rivers:** `River3D` flows along a sibling `Path3D` whose points are relative to the entity, carves into `Terrain3D` via `carves_terrain`, turns steep drops into waterfalls, and scales agitation via `turbulence` from `0` to `3`.
 
-## Along a path
+## Moving along a path
 
 ```hor file=prefabs/cart.prefab.hor
 prefab 3d
@@ -109,6 +105,5 @@ behaviour Cart(speed: f32 in 0.1 to 20 = 2) for prefabs.cart {
 }
 ```
 
-`position_at(meters)` stops at the ends, and a `closed` path goes round. `distance_at(place)` is the way back.
-
-All fields: [api-3d-world.md](api-3d-world.md).
+- `me.path.position_at(meters)` clamps at endpoints unless `closed: true`, and `distance_at(place)` projects a point back to path distance.
+- All fields: [api-3d-world.md](api-3d-world.md).

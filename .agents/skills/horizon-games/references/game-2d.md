@@ -1,10 +1,9 @@
 # 2D games
 
-The project on this page is complete by itself: a platformer with a hero, a slime and a coin. `Text2D` stands in for images here, and floors aren't drawn.
-With an image it is `Sprite2D look { asset: "assets/sprites/hero.png" }`, drawn as large as the `size` of the entity.
+Standalone 2D platformer using `Text2D` placeholders (for sprites use `Sprite2D look { asset: "assets/sprites/hero.png" }`, drawn at the entity's `size`).
 
-One unit is one pixel, x goes right, y goes up. `position` is a `vec2` and the middle of the entity unless `origin` says otherwise.
-`rotation` is one angle, `90deg`, counter-clockwise.
+- 2D uses pixel units with `+X` right and `+Y` up.
+- `position` is a `vec2` at the entity center unless `origin` overrides it, and `rotation` is a counter-clockwise angle such as `90deg`.
 
 ```hor file=project.hor
 project {
@@ -183,9 +182,9 @@ stack hud {
 }
 ```
 
-## Blocks and circles without images
+## Prototyping rectangles and circles without art
 
-There is no block for 2D. A `Sprite2D` without an `asset` shows nothing. Save this as `shapes.hor` beside the folder of the project and run it once from inside: `hidl run ../shapes.hor`.
+There is no 2D prototype block, and a `Sprite2D` without `asset` draws nothing. Save this script beside the project folder as `shapes.hor` and run `hidl run ../shapes.hor` from inside the project to generate tintable white PNGs (`Sprite2D { asset: "assets/box.png", tint: 0xff5d5d }` or `dot.png` with `smooth: true`):
 
 ```hor run
 /// Writes a white point and a white circle.
@@ -198,43 +197,30 @@ func main() {
 }
 ```
 
-Then a brick is an entity with `size: (36, 10)` and `Sprite2D look { asset: "assets/box.png", tint: 0xff5d5d }`, a ball one with `dot.png` and `smooth: true`.
+## Physics, combat and queries
 
-## What moves and what touches
-
-| For | Component |
+| Need | Component or call |
 | --- | --- |
-| Walls and floors | `Collider2D`. `one_way: true` lets a jump through from below. `sensor: true` stops nothing |
-| Hero and enemies that walk | `CharacterBody2D`: a script sets `velocity`, the `gravity` of the scene pulls it. `on_floor()`, `on_wall()` |
-| A game seen from above | `top_down: true` at the body, and `gravity: (0, 0)` in the scene |
-| Crates, balls | `RigidBody2D` with `box_size`, pushed with `apply_impulse(vec2(…))` |
-| Damage | `Hitbox2D` hurts a `Hurtbox2D`. The behaviour beside the `Hurtbox2D` gets `func on_hit(hit)` with `damage`, `knockback`, `source` |
-| Something to pick up | `distance(…)` in `fixed_tick`, as above. There is no `on_contact` in 2D |
-| A shot, a line of sight | `physics2d.raycast(from, direction, distance, layer)`, `physics2d.overlap(at, radius, layer)` |
+| Walls and floors | `Collider2D` (`one_way: true` for pass-through platforms, `sensor: true` for non-solid) |
+| Walking characters | `CharacterBody2D` (script sets `velocity`, scene `gravity` applies; `on_floor()`, `on_wall()`) |
+| Top-down movement | `CharacterBody2D { top_down: true }` with scene `gravity: (0, 0)` |
+| Physics crates/balls | `RigidBody2D` with `box_size`, pushed via `apply_impulse(vec2(…))` |
+| Damage | `Hitbox2D` triggers `func on_hit(hit)` (`damage`, `knockback`, `source`) on sibling of `Hurtbox2D` |
+| Pickups | `distance(…)` check in `fixed_tick` (2D has no `on_contact`) |
+| Rays and overlaps | `physics2d.raycast(from, direction, distance, layer)` and `physics2d.overlap(at, radius, layer)` |
 
-- A ball that bounces and breaks things is quickest as arithmetic in `fixed_tick`: move, compare boxes, turn the direction round. The physics tells no script what a
-  `RigidBody2D` met.
-- `me` has no `size` in a script. Keep a size that the script needs as a parameter of the behaviour or a `const`.
-- Arm a `Hitbox2D` only for the blow: `me.blade.active = true; await 100ms; me.blade.active = false;`.
-- A small fast body needs `continuous: true`, or it passes through a thin wall.
+- Implement arcade bouncing balls with explicit box arithmetic in `fixed_tick` because `RigidBody2D` does not emit contact callbacks to scripts.
+- `me` does not expose `size` to scripts, so store needed dimensions in behaviour parameters or constants.
+- Enable attack `Hitbox2D` components only during active frames (`me.blade.active = true; await 100ms; me.blade.active = false;`).
+- Set `continuous: true` on small fast bodies to prevent tunneling through thin walls.
 
-## Images, maps and light
+## Sprites, tilemaps, lighting and camera
 
-- `Animator2D` beside a `Sprite2D` plays the animations of an Aseprite file or a sheet: `me.motion.play("run")`. The clip that plays already goes
-  on, so it can be called in every tick. `loop: false` calls `func on_finished(clip)` at the end.
-- `sorting_layer` and `order_in_layer` decide what is in front, after the `layer` of the entity. A child doesn't take over the `layer` of its
-  parent, so an eye on a hero with `layer: actors` needs it too. `y_sort: true` puts what stands lower in front, for a view from above.
-- `tiled: true` repeats an image over the `size` instead of stretching it. `nine_slice_border` keeps corners.
-- `Tilemap2D { asset: "assets/maps/cave.tmx", collision: true }` shows a map from Tiled, and its tiles are walls.
-- Light needs one `RenderPipeline2D` in the scene, then `Light2D` is a lamp. Without a `RenderPipeline2D` everything is evenly bright.
-- `ParticleEmitter2D` has `burst(20)`.
-
-## Camera
-
-`viewport` is how much of the world is seen. A window of another shape stretches it, so give it the shape of the window, 16:9 as a rule. `follow: "Hero"` goes after an entity at the top of the scene, `world_bounds` is
-x, y, width and height of the part it never leaves. `me.camera.shake(4, time: 200ms)` shakes it.
-`me.camera.screen_to_world(input.pointer())` is where the mouse points.
-
-`debug.line(from, to)`, `debug.circle(at, radius)` and `debug.text(at, value)` draw for one tick while you work on the game.
-
-All fields: [api-2d-components.md](api-2d-components.md), [api-2d-effects.md](api-2d-effects.md). Scripts: [api-2d-scripts.md](api-2d-scripts.md).
+- `Animator2D` drives the sibling `Sprite2D` (`me.motion.play("run")` is idempotent per tick, and `loop: false` fires `func on_finished(clip)`).
+- Draw order uses `layer`, then `sorting_layer` and `order_in_layer`, and children do not inherit their parent's `layer` (`y_sort: true` sorts top-down entities by vertical position).
+- Use `tiled: true` to repeat a sprite across `size` and `nine_slice_border` to preserve UI/frame corners.
+- `Tilemap2D { asset: "assets/maps/cave.tmx", collision: true }` renders a Tiled map with wall colliders.
+- Add one `RenderPipeline2D` to enable `Light2D` lighting (without it, everything renders unlit), and trigger `ParticleEmitter2D` bursts with `burst(20)`.
+- Match `Camera2D` `viewport` aspect ratio to the window (typically 16:9) to avoid stretching, track root entities with `follow: "Hero"`, clamp via `world_bounds: (x, y, width, height)`, shake with `me.camera.shake(4, time: 200ms)`, and convert cursor coordinates with `me.camera.screen_to_world(input.pointer())`.
+- Draw one-tick debug overlays with `debug.line(from, to)`, `debug.circle(at, radius)`, and `debug.text(at, value)`.
+- References: [api-2d-components.md](api-2d-components.md), [api-2d-effects.md](api-2d-effects.md), [api-2d-scripts.md](api-2d-scripts.md).

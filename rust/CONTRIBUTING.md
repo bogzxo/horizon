@@ -1,38 +1,41 @@
 # Contributing to Horizon
 
-This workspace is the engine. The C# projects in the parent directory (`Horizon/`, `Horizon.UI/`) are its previous version and no longer define the behavior. Prefer small owned types, traits for behavior, explicit handles for long-lived objects, iterators, `Result` and `Option`. Keep dependencies narrow and each crate buildable on its own.
+Engineering standards and workflow for the `horizon/rust` workspace. The C# projects in the parent directory (`Horizon/`, `Horizon.UI/`) are legacy and no longer define behavior.
+
+- Prefer small owned types, traits for polymorphism, explicit handles for long-lived objects, iterators, `Result`, and `Option`.
+- Keep dependency trees narrow and every crate buildable standalone.
 
 ## Units and conventions
 
-- Time is in seconds. Space is logical pixels; the UI and 2D world both use +X right, +Y down.
-- Use `glam` from the workspace for math.
-- `horizon_core::Rect { x, y, width, height }` has `f32` fields. Constructors and queries: `Rect::new`, `min()`, `max()`, `size()`, `center()`, `right()`, `bottom()`, `contains(Vec2)`, `inset(Insets)`, `intersection(Rect) -> Option<Rect>`. An edge is inclusive at the top-left and exclusive at the bottom-right.
-- `Insets { left, top, right, bottom }` with `Insets::all(v)` and `Insets::symmetric(h, v)`.
-- `Color { r, g, b, a }` stores normalized straight-alpha `f32` channels: `Color::rgba`, `rgb8`, `rgba8`, `to_rgba8()`, `from_hex`, plus `WHITE`, `BLACK`, `TRANSPARENT`.
-- Rendering uses WebGPU with WGSL and the 0 to 1 depth range. Code that runs in the browser uses no native-only extensions.
-- `unsafe_code` is forbidden, except in modules made for it.
+- Time uses seconds, and screen/UI/2D world coordinates use logical pixels with `+X` right and `+Y` down.
+- Use the workspace `glam` dependency for math.
+- `horizon_core::Rect { x, y, width, height }` uses `f32` fields with top-left inclusive and bottom-right exclusive edges (`Rect::new`, `min()`, `max()`, `size()`, `center()`, `right()`, `bottom()`, `contains(Vec2)`, `inset(Insets)`, `intersection(Rect) -> Option<Rect>`).
+- `Insets { left, top, right, bottom }` provides `Insets::all(v)` and `Insets::symmetric(h, v)`.
+- `Color { r, g, b, a }` stores normalized straight-alpha `f32` channels (`Color::rgba`, `rgb8`, `rgba8`, `to_rgba8()`, `from_hex`, `WHITE`, `BLACK`, `TRANSPARENT`).
+- Rendering targets WebGPU and WGSL with a `0` to `1` depth range, avoiding native-only extensions in browser-reachable code.
+- `unsafe_code` is forbidden by default except in explicitly designated modules.
 
 ## Unsafe code
 
-A safe way or an established crate with the same speed comes first. Where `unsafe` saves time that can be measured, it is allowed:
+Prefer safe Rust or an established crate when performance is equivalent. When `unsafe` delivers a measurable speedup:
 
-- The commit names the time before and after, on a quiet machine.
-- A `SAFETY` comment above each one says what must be true, why it is true here and what checks it.
-- It stands in a small module of its own behind a safe function. That crate changes `unsafe_code` from `forbid` to `deny`, and a test names the modules that allow it, like `unsafe_is_only_where_it_is_allowed` in `horizon-graphics`.
-- Debug builds check the condition where they can, and a test covers the edges.
+- Record before-and-after timings from a quiet machine in the commit message.
+- Place a `SAFETY` comment above every `unsafe` block stating the invariant, why it holds, and what enforces it.
+- Isolate the code in a small dedicated module behind a safe API, change the crate lint from `forbid` to `deny`, and add an allowlist test such as `unsafe_is_only_where_it_is_allowed` in `horizon-graphics`.
+- Add debug assertions for the precondition where practical and unit tests covering boundary cases.
 
 ## Keep it portable
 
 Every library crate must compile for `wasm32-unknown-unknown`.
 
-- No `std::time::Instant` or `SystemTime`; use `web_time`, or `horizon_core::MonotonicClock` for tick sources.
-- No `std::thread::spawn` or blocking waits on the Wasm path. Background work goes through `horizon_core::threading::WorkScheduler`, which runs cooperatively from `pump()` in the browser.
-- Keep platform code out of simulation and UI crates. Pure logic should be runnable headless.
-- Add new shared value types to `horizon-core` rather than duplicating them in another crate.
+- Never use `std::time::Instant` or `SystemTime` directly (use `web_time`, or `horizon_core::MonotonicClock` for ticks).
+- Never use `std::thread::spawn` or blocking waits on the Wasm path (route background work through `horizon_core::threading::WorkScheduler`, driven cooperatively via `pump()` in browsers).
+- Keep platform I/O out of simulation and UI crates so pure logic runs headless.
+- Add shared value types to `horizon-core` instead of duplicating them across crates.
 
 ## Workflow
 
-From `horizon/rust`, with `%USERPROFILE%\.cargo\bin` on `PATH` (see the README):
+Run from `horizon/rust` with Cargo on `PATH`:
 
 ```sh
 cargo fmt --all
@@ -42,11 +45,13 @@ cargo check --workspace --lib --keep-going --message-format short
 cargo test -p horizon-NAME
 ```
 
-`scripts/verify.ps1` runs the same steps as a repeatable set. GPU tests are `#[ignore]` and opt-in; run them explicitly on a machine with an adapter. The change description states what was tested and what was not.
+- `scripts/verify.ps1` runs the full static and opt-in runtime checks repeatably.
+- GPU tests are marked `#[ignore]` and require an explicit run on a machine with a GPU adapter.
+- State clearly in every change description what was tested and what wasn't.
 
 ## Adding a feature
 
-1. Decide which crate owns it. Code that more than one crate needs belongs in a lower crate, not in a copy.
-2. Return `Result` for operations that can fail. Do not panic on invalid input from users, files or clocks.
-3. Document new public types. If scripts can use them, add them to the schema of HIDL, from which the reference is generated.
-4. Add tests that run without a GPU where possible.
+1. Place shared functionality in the lowest owning crate rather than duplicating it.
+2. Return `Result` for fallible operations and never panic on invalid user, file, or clock input.
+3. Document new public types and register script-visible APIs in the HIDL schema so the reference stays in sync.
+4. Add headless unit tests wherever a GPU isn't required.

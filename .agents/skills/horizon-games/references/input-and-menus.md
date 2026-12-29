@@ -4,9 +4,7 @@ The examples belong to the game in [SKILL.md](../SKILL.md).
 
 ## Actions
 
-Scripts ask for actions, not for keys. The engine has keys and gamepad buttons for `move_x`, `move_y`, `look_x`, `look_y`, `jump`, `run`, `sprint`,
-`crouch`, `dash`, `fire`, `attack`, `interact`, `quit` and more ([list](api-actions.md)). In 2D `jump` is also W, Up, Z and K. Others stand in `project.hor`, and
-what stands there replaces all keys that the engine has for this action:
+Query named actions rather than raw keys—built-in actions include `move_x`, `move_y`, `look_x`, `look_y`, `jump` (also `W`/`Up`/`Z`/`K` in 2D), `run`, `sprint`, `crouch`, `dash`, `fire`, `attack`, `interact`, and `quit` ([full list](api-actions.md)). Defining an action in `project.hor` replaces all of its default bindings:
 
 ```hor file=project.hor
 project {
@@ -24,21 +22,20 @@ project {
 }
 ```
 
-| Call | Result |
+| Call | Behavior |
 | --- | --- |
-| `input.pressed(jump)` | True in the one tick in which it went down |
-| `input.held(sprint)` | True while it is down |
-| `input.axis(move_x)` | -1 to 1. A gamepad stick gives values between |
-| `input.pointer()` | Mouse in the viewport: `(0, 0)` is the middle, 1 up is the upper edge |
-| `input.capture_mouse(true)` | 3D: hides the pointer, `look_x` and `look_y` turn the camera |
-| `input.rumble(0.5, time: 200ms)` | Shakes the gamepad |
+| `input.pressed(jump)` | `true` on the single tick the action goes down |
+| `input.held(sprint)` | `true` while held down |
+| `input.axis(move_x)` | `-1` to `1` (analog on gamepad sticks) |
+| `input.pointer()` | Viewport mouse coords: `(0, 0)` center, `+1` top edge |
+| `input.capture_mouse(true)` | 3D mouse lock for `look_x`/`look_y` |
+| `input.rumble(0.5, time: 200ms)` | Gamepad vibration |
 
-`E` can be `interact` and `zoom` at once. Then both are pressed.
+- Two actions sharing a key (such as `E` for `interact` and `zoom`) both trigger when pressed.
 
-## A menu
+## Menus and rebinding
 
-A layout shows values of the scene and names what was pressed. `on_pressed` and `on_changed` of every behaviour in the scene get that name.
-`menu: true` at the `CanvasLayer` gives arrows, Enter, Space and the gamepad to the menu while it is visible, and chooses its first button.
+`on_pressed` and `on_changed` fire on every behaviour in the scene with the widget's event string. Setting `menu: true` on a `CanvasLayer` routes arrows, Enter, Space, and gamepad navigation to the menu while visible and focuses its first button.
 
 ```hor file=layouts/menu.layout.hor
 layout
@@ -132,16 +129,15 @@ behaviour Menu for scenes.Menu {
 }
 ```
 
-- `input.next_button()` gives `null` when the player pressed Escape. It may also be `Mouse.Left`.
-- `input.rebind(jump, button)` replaces the key and keeps the button of the gamepad. It lasts until the game ends. An action that had the key
-  loses it, so refuse those that another needs: `button in input.buttons_of(move_x, minus)`.
-- `play_sound` doesn't know about the slider: pass `volume: settings.volume`. No function sets the volume of a whole `bus`.
-- `input.reset(jump)` gives an action the keys of the project back.
-- A click on a button or a key that did something in a layout doesn't reach the actions.
+- `await input.next_button()` returns the next key or `Mouse.Left`, or `null` if cancelled with `Escape`.
+- `input.rebind(jump, button)` lasts until exit, preserves gamepad bindings, and steals the key from any other action (check `button in input.buttons_of(move_x, minus)` to guard essential keys).
+- Pass `volume: settings.volume` to `play_sound` (there is no bus-level volume setter).
+- Restore default project bindings with `input.reset(jump)`.
+- Button clicks and keys consumed by a layout do not pass through to game actions.
 
 ## Pausing
 
-No function stops the whole game. A variable says that it is paused, and everything that moves by itself asks for it:
+Horizon has no global pause call—maintain a shared `is_paused` flag and check it in moving behaviours:
 
 ```hor file=layouts/pause.layout.hor
 layout
@@ -207,11 +203,11 @@ behaviour Platform(speed: f32 = 1) {
 }
 ```
 
-- A body stands still with `me.body.enabled = !is_paused;` and keeps its velocity.
-- `await 2s` goes on during a pause. Count with `dt` where that matters.
-- Only arrows, Enter, Space, the left stick and `A` of the gamepad belong to a `menu: true`. Escape still reaches `pause`.
+- Pause physics bodies with `me.body.enabled = !is_paused;` (preserves velocity).
+- `await 2s` continues ticking during a pause, so accumulate `dt` in `fixed_tick` for pause-aware timers.
+- `menu: true` consumes arrows, Enter, Space, left stick, and gamepad `A`, leaving `Escape` free for `pause`.
 
-## Layouts
+## Layout rules
 
 ```hor file=layouts/status.layout.hor
 layout
@@ -230,19 +226,16 @@ stack status {
 }
 ```
 
-- A file holds one part, so put a HUD of several into one `group` with `fill: both`. A menu over it is a layout of its own.
-- Every value follows the game by itself. No script sets text in a layout.
-- A layout reads fields. It calls no function of a script and reads no member with `=>`. Keep what it shows in a `var`, or calculate it in the layout.
-- `anchor` puts a part at the parent's `center`, `top_left`, `bottom` and so on. `stack` is a column, or a row with `direction: horizontal`.
-- `if condition { … } else { … }` holds values or parts, `for i in [0, 1, 2] { … }` repeats a part, `...name` puts in a `style`.
-- `include hp { file: "hp.layout.hor" }` uses another layout, with a path from this file.
-- `@design { size: (1600, 900), fit: contain }` scales the whole layout with the window. Without it the viewport is 1080 high,
-  so a button of 300 is 150 wide in a window of 960x540. Take a small `size` such as `(960, 540)`, and normal text is easy to read.
-- `style` stands first, then `@design` and `@preview`, right above the part. A part that takes a `style` needs all fields of it, and a `button` has no `color`.
-- A row of lives: `for i in [0, 1, 2] { symbol life { icon: "circle-filled", size: (24, 24), color: i < scene.Hero.hero.lives ? 0xffffff : 0x5a6068 } }`.
-- A color with eight digits ends with its opacity, `0x14181ecc`.
-- `text_scale`: a normal text is about `0.45`, `0.6` a large one, `1` a heading, `1.5` a title. It doesn't multiply the normal size.
-- `@preview` holds numbers, texts and `bool` values for the editor. A case of an enum is a text there, `"calm"`. The game ignores them.
-- To show one part only at times, write `visible: scene.Menu.menu.is_open`. To switch the whole layer: `me.page.visible = false`.
-
-All parts: [api-layouts.md](api-layouts.md), more of them in [api-layouts-more.md](api-layouts-more.md).
+- Each `.layout.hor` file has one root element (wrap multi-part HUDs in `group` with `fill: both`, and keep overlay menus in separate files).
+- Layouts reactively read `var` fields only—never script functions or computed `=>` properties—and scripts never push text into layouts.
+- Position widgets with `anchor` (`center`, `top_left`, `bottom`), lay out rows/columns with `stack` and `direction: horizontal`, branch with `if ... { ... } else { ... }`, repeat with `for i in [0, 1, 2] { ... }`, and spread styles with `...name`.
+- Embed sub-layouts via `include hp { file: "hp.layout.hor" }` using a path relative to the current file.
+- `@design { size: (960, 540), fit: contain }` scales the layout to the window (without it the virtual height is `1080`, halving sizes in a `960x540` window).
+- Header order is `style`, then `@design`, then `@preview`, immediately above the root element.
+- Every property in a spread `style` must be valid on the target widget (`button` has no `color`).
+- Life icons pattern: `for i in [0, 1, 2] { symbol life { icon: "circle-filled", size: (24, 24), color: i < scene.Hero.hero.lives ? 0xffffff : 0x5a6068 } }`.
+- Eight-digit hex colors such as `0x14181ecc` encode RGBA.
+- `text_scale` is absolute (~`0.45` normal, `0.6` large, `1` heading, `1.5` title).
+- `@preview` supplies editor-only preview numbers, strings (enum cases as strings like `"calm"`), and booleans.
+- Toggle individual widgets via `visible: scene.Menu.menu.is_open` and entire layers via `me.page.visible = false`.
+- Widget references: [api-layouts.md](api-layouts.md) and [api-layouts-more.md](api-layouts-more.md).

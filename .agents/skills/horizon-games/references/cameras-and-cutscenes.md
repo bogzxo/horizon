@@ -1,8 +1,8 @@
 # Cameras and cutscenes in 3D
 
-The examples belong to the game in [SKILL.md](../SKILL.md). The camera of a third-person player is in [characters.md](characters.md).
+The examples belong to the game in [SKILL.md](../SKILL.md). Third-person player camera setup is in [characters.md](characters.md).
 
-## A camera that follows
+## Follow camera
 
 ```hor file=scripts/Follow.hor
 namespace Coins;
@@ -16,10 +16,10 @@ behaviour Follow(offset: vec3 = (0, 7, 9), smoothing: f32 in 1 to 30 = 6) {
 }
 ```
 
-It goes on an entity with a `Camera3D`. `on tick` runs after the physics, so the image doesn't jitter. Exactly one camera has
-`active: true`. `me.camera.show(fade: 800ms)` changes to another one, `me.camera.look_at(scene.Hero)` keeps one turned to an entity.
+- Attach to an entity with `Camera3D` and update in `on tick(dt)` after physics to avoid jitter.
+- Keep exactly one `Camera3D` with `active: true`, transition cameras with `me.camera.show(fade: 800ms)`, and track targets with `me.camera.look_at(scene.Hero)`.
 
-## From the pointer into the world
+## Screen-to-world raycasts and lens
 
 ```hor file=scripts/Pointing.hor
 namespace Coins;
@@ -38,18 +38,13 @@ behaviour Pointing {
 }
 ```
 
-`input.pointer()` counts from the middle of the viewport, 1 up is its upper edge. `me.camera.world_to_screen(place)` is the way back,
-such as for a name above a head, and `null` behind the camera.
-
-## Lens
-
-`fov: 60deg` or `focal_length: 85` (millimeters), not both. With `aperture: 1.8` only what is at `focus_distance` is sharp. Also
-`motion_blur`, `vignette`, `chromatic_aberration`, `lens_dirt_intensity`. A script may change and `tween` all of them. Exposure, bloom and
-the colors of the image are in the `Environment3D`, see [light-and-weather.md](light-and-weather.md).
+- `input.pointer()` is centered at `(0, 0)` with `+1` at the top edge, and `me.camera.world_to_screen(place)` projects back (`null` if behind the camera).
+- Set either `fov: 60deg` or `focal_length: 85` in mm (never both), plus optional `aperture: 1.8`, `focus_distance`, `motion_blur`, `vignette`, `chromatic_aberration`, and `lens_dirt_intensity`—all scriptable and tweenable.
+- Exposure, bloom, and color grading live on `Environment3D` (see [light-and-weather.md](light-and-weather.md)).
 
 ## Cutscenes
 
-A cutscene is an `async func` that reads from top to bottom. `cutscene.play` takes its task and the controls of the player.
+A cutscene is a top-to-bottom `async func` passed to `cutscene.play`, which takes over player controls.
 
 ```hor file=prefabs/arrival.prefab.hor
 prefab 3d
@@ -93,15 +88,11 @@ behaviour Arrival for prefabs.arrival {
 }
 ```
 
-- The controls, the camera that was active and the bars of `letterbox` come back however the scene ends: played, skipped, stopped or
-  failed. Don't restore them yourself.
-- `skip: jump` lets the player skip. The rest then runs at once behind a black screen, so everything ends up where the scene leaves it.
-  Don't write a second ending.
-- Put `await` before each part that has to end first, and `all(…)` around parts that run together.
-- `await cutscene.play(…)` returns `true` if it was played to its end. `cutscene.playing` tells other scripts. `save` is an error meanwhile.
-- In a test the rest of a skipped scene still takes its ticks: `input.press(jump); while cutscene.playing { await 1fr; }`, then `assert` how
-  everything stands. Do the same without the skip, both have to end alike.
-- A subtitle is a layout of its own `CanvasLayer`. It is drawn over the bars, which take about an eighth of the height each.
-- To look at a whole scene: `--render shots --frames 100 --fps 5` gives 20 seconds.
-- Wait for a moment of a clip with `await scene.Guard.walk.animation_event("arm_up")`, not with a time that you counted.
-- Characters act with the orders of `Locomotion3D`: `await scene.Guard.walk.walk_to(scene.Door, facing: scene.Hero)`.
+- Controls, the prior active camera, and `letterbox` bars restore automatically on finish, skip, stop, or error—do not restore them manually.
+- `skip: jump` fast-forwards the remaining sequence behind a black screen so end state matches without writing separate skip logic.
+- Sequence steps with `await` and parallelize with `await all(…)`.
+- `await cutscene.play(…)` returns `true` if unskipped, `cutscene.playing` reports active state, and `save` throws while a cutscene is playing.
+- In `@scene` tests, wait for a skip to finish with `input.press(jump); while cutscene.playing { await 1fr; }` and assert identical final state for skipped and full playback.
+- Put subtitles on their own `CanvasLayer` so they render above the letterbox bars (~1/8 screen height each).
+- Preview cutscenes headlessly with `--render shots --frames 100 --fps 5`.
+- Sync beats to clips with `await scene.Guard.walk.animation_event("arm_up")` and drive characters with `Locomotion3D` orders (`await scene.Guard.walk.walk_to(scene.Door, facing: scene.Hero)`).
