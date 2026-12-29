@@ -27,6 +27,7 @@ const TRIAL_ROCK_LEDGES = 0u;
 const TRIAL_ROCK_DETAIL = 0u;
 const TRIAL_SHORE_MIX = 1u;
 const TRIAL_MEADOW_COVER = 1u;
+const TRIAL_LITTER_LIGHT = 0u;
 const TRIAL_TURF_LAYER = 1u;
 const TRIAL_LAYER_BOUNDS = 1u;
 const TRIAL_FAR_LAYERS = 1u;
@@ -399,6 +400,22 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
     return GroundLayers(g, lost, soaked, meadow, stone);
 }
 
+// The first UV of streamed terrain is stand density. The downhill
+// direction of that field points towards the more open sky. Evaluate
+// the gradient on the actual terrain triangle, independent of the eye.
+fn canopy_opening(h: Hit) -> vec2<f32> {
+    let a = h.world[1].xz - h.world[0].xz;
+    let b = h.world[2].xz - h.world[0].xz;
+    let determinant = a.x * b.y - a.y * b.x;
+    if abs(determinant) < 1.0e-6 { return vec2<f32>(0.0); }
+    let first = uv_of(h.cluster, h.data, h.vertices.x).x;
+    let da = first - uv_of(h.cluster, h.data, h.vertices.y).x;
+    let db = first - uv_of(h.cluster, h.data, h.vertices.z).x;
+    let slope = vec2<f32>(da * b.y - db * a.y, db * a.x - da * b.x) / determinant;
+    // Average the opening over a crown radius. Flat stands have no preferred side.
+    return slope * inverseSqrt(0.04 + dot(slope, slope));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let found = find(group, local.xy, GROUND);
@@ -594,6 +611,23 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         g.color = mix(g.color, carpet * raised, floor_light * (0.19 + 0.39 * moss));
         let slope = vec2<f32>(0.8 * spores.y - 0.6 * spores.z, 0.6 * spores.y + 0.8 * spores.z);
         normal -= vec3<f32>(slope.x, 0.0, slope.y) * (0.18 * floor_light * moss);
+        if TRIAL_LITTER_LIGHT != 0u {
+            // Small curled leaves sit on broader folds. Filter each by
+            // its longer footprint so the ridges disappear without crawl.
+            let foliage = floor_light * smoothstep(0.04, 0.62, share.y);
+            let fine = 1.0 - smoothstep(0.034, 0.12, covers);
+            let medium = 1.0 - smoothstep(0.13, 0.42, covers);
+            let leaves = patch_relief(aslant(place) * vec2<f32>(4.1, 6.3));
+            let ridges = patch_relief(place * vec2<f32>(1.86, 2.67));
+            let curl = vec2<f32>(0.8 * leaves.y - 0.6 * leaves.z, 0.6 * leaves.y + 0.8 * leaves.z);
+            let tilt = 0.52 * fine * curl + 0.39 * medium * ridges.yz;
+            let lifted = vec3<f32>(tilt.x, 0.0, tilt.y);
+            normal -= foliage * (lifted - dot(lifted, s.normal) * s.normal);
+            let gap = canopy_opening(found.hit);
+            let toward = dot(normalize(normal).xz, gap);
+            let hollow = max(0.0, -leaves.x * fine - ridges.x * medium * 0.65);
+            g.occlusion *= max(0.0, 1.0 + foliage * (0.82 * toward - 0.48 * hollow));
+        }
     }
     // Signed metres above the water follow the same triangles as the bed.
     // The shelf of an inside bend therefore exposes more gravel than a cut bank.

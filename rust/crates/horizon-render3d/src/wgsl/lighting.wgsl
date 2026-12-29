@@ -35,6 +35,7 @@ const TRIAL_LEAF_LIGHT = 1.0;
 const TRIAL_SKY_FILL = 1.0;
 const TRIAL_SHELTERED_SKY = 1.0;
 const TRIAL_WOOD_LIGHT = 0u;
+const TRIAL_LITTER_LIGHT = 0u;
 const TRIAL_CROWN_NORMALS = 1.0;
 const TRIAL_BRANCH_LIGHT = 0.0;
 const SUN_SHADOWS = 4u;
@@ -573,6 +574,13 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
         let bounce = select(0.44, 0.36, stand > 0.0);
         let bounced = select(0.28, bounce, in_wood) * (sqrt(p.occlusion) - p.occlusion);
         diffuse_open += bounced * shelter;
+        if TRIAL_LITTER_LIGHT != 0u && stand > 0.0 {
+            // Direct sun already has its own visibility. At the root of a
+            // trunk the blocked side also loses most of the sky return.
+            let foot = smoothstep(0.16, 0.72, stand) * (1.0 - smoothstep(32.0, 50.0, length(p.position)));
+            let side = 1.0 - min(1.0, closed.a);
+            diffuse_open *= mix(1.0, side * side, foot);
+        }
     }
     let open = p.occlusion * (1.0 - closed.a);
     var arriving = environment.ambient * PI;
@@ -596,7 +604,17 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
             arriving = sky_irradiance(sky_light, bent);
             if (view.flags & VIEW_CANOPY_LIGHT) != 0u && inputs.capture == 0u {
                 if stand > 0.0 {
-                    arriving = through_crown(arriving, 1.0 - exp(-CLOSED_LAYERS * LEAF_TRANSMISSION * stand));
+                    let crossed = 1.0 - exp(-CLOSED_LAYERS * LEAF_TRANSMISSION * stand);
+                    let lit = through_crown(arriving, crossed);
+                    if TRIAL_LITTER_LIGHT != 0u {
+                        // Part of the green return comes from sun-facing
+                        // leaves. Project that part along the incoming beam
+                        // instead of treating every fold as horizontal.
+                        let sun = -environment.sun_direction;
+                        let side = dot(bent, sun) - sun.y;
+                        let correction = 0.55 * crossed * 0.74 * side;
+                        arriving = max(vec3<f32>(0.0), lit + sky_light.sun * vec3<f32>(1.05, 1.15, 0.59) * correction);
+                    } else { arriving = lit; }
                 } else if p.crown < 1.0 && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
                     let near = 1.0 - smoothstep(32.0, 64.0, length(p.position));
                     if near > 0.0 { arriving = mix(arriving, under_crown(p, place, arriving), near); }
