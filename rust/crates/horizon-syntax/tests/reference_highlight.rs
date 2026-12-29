@@ -1509,6 +1509,69 @@ fn a_fenced_block_in_markdown_is_coloured_by_the_grammar_of_its_language() {
     assert_eq!(kind_at(&spans, 1, 3), SyntaxKind::Call);
 }
 
+/// HIDL with words that are only words of it where they stand, and a function over several lines.
+const HIDL_IN_MARKDOWN: &str = "entity Door {
+    var speed: float = 2.5; // meters per second
+    on change open { play(\"creak\"); }
+
+    func open(
+        by: Player,
+        force: float,
+    ): bool requires by.has_key ensures this.is_open {
+        once { this.count += 1; }
+        when this.count > 3 { return false; }
+        return $\"{by.name} opens\" != \"\";
+    }
+}
+layout for App";
+
+#[test]
+fn a_block_of_hidl_in_markdown_is_coloured_as_a_script_is() {
+    let script = read_ext(".hor", HIDL_IN_MARKDOWN);
+    let many = script.len();
+    for (open, close) in [("```hidl", "```"), ("~~~~ hor", "~~~~"), ("```hidl,ignore", "```"), ("```HIDL", "")] {
+        let text = format!("# Doors\n\nThey `open`:\n{open}\n{HIDL_IN_MARKDOWN}\n{close}\nand close.\n");
+        assert_eq!(read_ext(".md", &text)[4..4 + many], script[..], "{open}");
+        let builtin = Highlighter::new(Language::Markdown).with_fence_delegation(true);
+        assert_eq!(builtin.highlight(&text).lines[4..4 + many], Highlighter::new(Language::Hidl).highlight(HIDL_IN_MARKDOWN).lines[..], "{open}");
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(builtin.highlight_shared_lines(&lines).lines[4].to_vec(), builtin.highlight(&text).lines[4], "{open}");
+    }
+    let words = read_ext(".md", "~~~\n```hidl\nonce { }\n```\n~~~\n```hidl\nlet a = 1;\n```\nlet a = 1;\n");
+    let plain = read_ext(".md", "~~~\n```text\nonce { }\n```\n~~~\n```hidl\nlet a = 1;\n```\nlet a = 1;\n");
+    assert_eq!((words[2].clone(), words[8].clone()), (plain[2].clone(), plain[8].clone()), "a block in a block and the text behind one");
+    assert_eq!(kind_at(&words, 6, 0), kind_at(&read_ext(".hor", "let a = 1;"), 0, 0));
+}
+
+#[test]
+fn an_edit_in_a_block_of_hidl_is_read_as_a_whole_read_is_and_reads_only_that_line() {
+    let text = |line: &str| format!("Text\n```hidl\n{}\n```\nmore\n```hidl\nlet b = 2;\n```", HIDL_IN_MARKDOWN.replace("        by: Player,", line));
+    let (before, after) = (text("        by: Player,"), text("        by: Playe,"));
+    let (before, after): (Vec<&str>, Vec<&str>) = (before.split('\n').collect(), after.split('\n').collect());
+    for (from, to, dirty) in [(&before, &after, 7), (&after, &before, 7)] {
+        assert_incremental_equals_whole("a.md", from, to, dirty);
+        let mut fast = registry_highlighter("a.md");
+        fast.read_window(from, 1, from.len());
+        let lexed = fast.read_edit_fast(to, 2, TextEdit { start_line: dirty, old_end_line: dirty, new_end_line: dirty }, usize::MAX);
+        assert_eq!(lexed, 1);
+        let mut whole = registry_highlighter("a.md");
+        let whole = whole.read_lines(to);
+        assert!((0..to.len()).all(|line| fast.span_at(line) == &whole[line][..]));
+        let builtin = Highlighter::new(Language::Markdown).with_fence_delegation(true);
+        let edit = TextEdit { start_line: dirty, old_end_line: dirty, new_end_line: dirty };
+        assert_eq!(builtin.highlight_lines_incremental(to, &builtin.highlight_lines(from), edit), builtin.highlight_lines(to));
+    }
+    // Another language of the block, and a block that ends sooner.
+    let changed = |at: usize, line: &'static str| {
+        let mut lines = before.clone();
+        lines[at] = line;
+        lines
+    };
+    assert_incremental_equals_whole("a.md", &before, &changed(1, "```rust"), 1);
+    assert_incremental_equals_whole("a.md", &changed(1, "```rust"), &before, 1);
+    assert_incremental_equals_whole("a.md", &before, &changed(5, "```"), 5);
+}
+
 #[test]
 fn shell_is_coloured() {
     let spans = read_ext(".sh", "#!/bin/bash\nif [ -f x ]; then\n  echo \"hi\"\nfi\n");

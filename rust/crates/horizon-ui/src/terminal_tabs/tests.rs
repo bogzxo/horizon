@@ -396,6 +396,19 @@ fn a_panel_has_the_row_only_with_several_terminals() {
 }
 
 #[test]
+fn a_program_reads_the_lines_of_its_tabs() {
+    let read = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let lines = Rc::clone(&read);
+    let mut terminal = TerminalTabs::new();
+    terminal.set_on_line(move |tab, line| lines.borrow_mut().push((tab, line.to_owned())));
+    let tab = terminal.open_default_tab(None, None, false);
+    prints(&mut terminal, "  \u{1b}[32mLocal\u{1b}[39m:   http://local");
+    assert!(read.borrow().is_empty(), "the line goes on");
+    prints(&mut terminal, "host:5173/\r\n\r\n");
+    assert_eq!(*read.borrow(), [(tab, "  Local:   http://localhost:5173/".to_owned())]);
+}
+
+#[test]
 fn without_a_terminal_a_button_asks_for_one() {
     let mut terminal = TerminalTabs::new();
     tick(&mut terminal);

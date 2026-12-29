@@ -47,6 +47,8 @@ pub const LLDB_DAP: &str = "lldb-dap";
 pub const NODE: &str = "pwa-node";
 /// Delve, for Go.
 pub const DELVE: &str = "go";
+/// java-debug, which is a part of the Java language server and listens on a port of it.
+pub const JAVA: &str = "java";
 /// CodeLLDB, for Rust, C and C++, which knows the types of Rust.
 pub const CODELLDB: &str = "lldb";
 
@@ -385,7 +387,7 @@ pub struct LaunchOptions {
     /// For [`CODELLDB`], a program written in Rust, whose texts, lists and enums it then shows as such.
     pub rust: bool,
     /// What only this kind of debugger takes, such as the `runtimeArgs` of [`NODE`] or the `mode` of [`DELVE`]. It goes into the
-    /// launch as it is, over anything of the same name, and `null` takes that out.
+    /// launch as it is, over anything of the same name, and `null` takes that out. A `request` of `attach` makes it one.
     pub more: Vec<(String, Value)>,
 }
 
@@ -404,6 +406,100 @@ impl LaunchOptions {
             rust: false,
             more: Vec::new(),
         }
+    }
+
+    /// The arguments of the `launch` that the adapter gets. `in_terminal` says whether the client gives the program a terminal.
+    #[must_use]
+    pub fn into_launch(self, in_terminal: bool) -> Value {
+        let options = self;
+        let kind = options.kind.clone();
+        let args = options.arguments.clone();
+        let mut launch = if kind == CORECLR || kind == PYTHON {
+            json!({
+                "name": "Horizon", "type": kind, "request": "launch",
+                "program": options.program, "args": args, "cwd": options.working_directory,
+                "stopAtEntry": false, "console": "internalConsole", "justMyCode": options.just_my_code
+            })
+        } else {
+            json!({
+                "name": "Horizon", "type": kind, "request": "launch",
+                "program": options.program, "args": args, "cwd": options.working_directory,
+                "stopOnEntry": false
+            })
+        };
+        if kind == CORECLR {
+            launch["enableStepFiltering"] = json!(options.just_my_code);
+        }
+        if kind == HIDL_KIND {
+            // Keep fast scripts alive at their final step so the F7 execution heatmap,
+            // inline values, and time-travel scrubber remain inspectable on screen. The heat itself is
+            // asked for when it is shown: counting it at every stop would hold up stepping.
+            launch["keepAliveOnExit"] = json!(true);
+        }
+        if kind == PYTHON {
+            let object = launch.as_object_mut().expect("a launch is an object");
+            object.remove("stopAtEntry");
+            if let Some(module) = &options.module {
+                object.remove("program");
+                object.insert("module".into(), json!(module));
+            }
+            object.insert("stopOnEntry".into(), json!(false));
+            // In a terminal it is seen as it is written, and there a program can also ask for something.
+            object.insert("redirectOutput".into(), json!(!in_terminal));
+            if let Some(interpreter) = &options.interpreter {
+                object.insert("python".into(), json!([interpreter]));
+            }
+        }
+        if kind == CODELLDB {
+            // In the console an expression is meant, a command of LLDB begins with "/cmd".
+            launch["_adapterSettings"] = json!({ "consoleMode": "evaluate" });
+            if options.rust {
+                launch["sourceLanguages"] = json!(["rust"]);
+            }
+        }
+        if [CODELLDB, PYTHON, JAVA].contains(&kind.as_str()) {
+            // Without a terminal what the program writes comes out of the pipes of the debugger.
+            launch["console"] = json!(if in_terminal { "integratedTerminal" } else { "internalConsole" });
+        }
+        // The others take variables as an object, lldb-dap as NAME=value lines
+        if !options.environment.is_empty() {
+            launch["env"] = if [CORECLR, PYTHON, CODELLDB, NODE, DELVE, JAVA].contains(&kind.as_str()) {
+                Value::Object(
+                    options
+                        .environment
+                        .iter()
+                        .map(|(k, v)| (k.clone(), json!(v)))
+                        .collect(),
+                )
+            } else {
+                Value::Array(
+                    options
+                        .environment
+                        .iter()
+                        .map(|(k, v)| json!(format!("{k}={v}")))
+                        .collect(),
+                )
+            };
+        }
+        if kind == NODE {
+            launch["console"] = json!("internalConsole");
+            // Everything it writes, not only what goes through `console`.
+            launch["outputCapture"] = json!("std");
+            launch["skipFiles"] = json!(["<node_internals>/**"]);
+            // Many packages name maps that they don't bring along. Each would be a line of the console.
+            launch["resolveSourceMapLocations"] = json!(["**", "!**/node_modules/**"]);
+        }
+        // What it writes into a file, stdin left as it is and stdout and stderr both there
+        if let Some(output) = &options.output {
+            launch["stdio"] = json!([null, output, output]);
+        }
+        for (name, value) in options.more {
+            match value {
+                Value::Null => _ = launch.as_object_mut().and_then(|launch| launch.remove(&name)),
+                value => launch[name] = value,
+            }
+        }
+        launch
     }
 }
 
@@ -1006,92 +1102,10 @@ impl DebugClient {
         now_ms: u64,
     ) {
         let kind = options.kind.clone();
-        let args = options.arguments.clone();
-        let in_terminal = self.native.routes("runInTerminal");
-        let mut launch = if kind == CORECLR || kind == PYTHON {
-            json!({
-                "name": "Horizon", "type": kind, "request": "launch",
-                "program": options.program, "args": args, "cwd": options.working_directory,
-                "stopAtEntry": false, "console": "internalConsole", "justMyCode": options.just_my_code
-            })
-        } else {
-            json!({
-                "name": "Horizon", "type": kind, "request": "launch",
-                "program": options.program, "args": args, "cwd": options.working_directory,
-                "stopOnEntry": false
-            })
-        };
-        if kind == CORECLR {
-            launch["enableStepFiltering"] = json!(options.just_my_code);
-        }
-        if kind == HIDL_KIND {
-            // Keep fast scripts alive at their final step so the F7 execution heatmap,
-            // inline values, and time-travel scrubber remain inspectable on screen. The heat itself is
-            // asked for when it is shown: counting it at every stop would hold up stepping.
-            launch["keepAliveOnExit"] = json!(true);
-        }
-        if kind == PYTHON {
-            let object = launch.as_object_mut().expect("a launch is an object");
-            object.remove("stopAtEntry");
-            if let Some(module) = &options.module {
-                object.remove("program");
-                object.insert("module".into(), json!(module));
-            }
-            object.insert("stopOnEntry".into(), json!(false));
-            // In a terminal it is seen as it is written, and there a program can also ask for something.
-            object.insert("redirectOutput".into(), json!(!in_terminal));
-            if let Some(interpreter) = &options.interpreter {
-                object.insert("python".into(), json!([interpreter]));
-            }
-        }
-        if kind == CODELLDB {
-            // In the console an expression is meant, a command of LLDB begins with "/cmd".
-            launch["_adapterSettings"] = json!({ "consoleMode": "evaluate" });
-            if options.rust {
-                launch["sourceLanguages"] = json!(["rust"]);
-            }
-        }
-        if kind == CODELLDB || kind == PYTHON {
-            // Without a terminal what the program writes comes out of the pipes of the debugger.
-            launch["console"] = json!(if in_terminal { "integratedTerminal" } else { "internalConsole" });
-        }
-        // The others take variables as an object, lldb-dap as NAME=value lines
-        if !options.environment.is_empty() {
-            launch["env"] = if [CORECLR, PYTHON, CODELLDB, NODE, DELVE].contains(&kind.as_str()) {
-                Value::Object(
-                    options
-                        .environment
-                        .iter()
-                        .map(|(k, v)| (k.clone(), json!(v)))
-                        .collect(),
-                )
-            } else {
-                Value::Array(
-                    options
-                        .environment
-                        .iter()
-                        .map(|(k, v)| json!(format!("{k}={v}")))
-                        .collect(),
-                )
-            };
-        }
-        if kind == NODE {
-            launch["console"] = json!("internalConsole");
-            // Everything it writes, not only what goes through `console`.
-            launch["outputCapture"] = json!("std");
-            launch["skipFiles"] = json!(["<node_internals>/**"]);
-        }
-        // What it writes into a file, stdin left as it is and stdout and stderr both there
-        if let Some(output) = &options.output {
-            launch["stdio"] = json!([null, output, output]);
-        }
-        for (name, value) in options.more {
-            match value {
-                Value::Null => _ = launch.as_object_mut().and_then(|launch| launch.remove(&name)),
-                value => launch[name] = value,
-            }
-        }
-        self.request = Some(("launch".to_owned(), launch));
+        let launch = options.into_launch(self.native.routes("runInTerminal"));
+        // Some programs run already and only wait for the debugger. Their options say so.
+        let request = launch["request"].as_str().unwrap_or("launch").to_owned();
+        self.request = Some((request, launch));
         self.initial_breakpoints = breakpoints;
         self.initialize(&kind, now_ms);
     }
@@ -1332,7 +1346,7 @@ impl DebugClient {
         self.send(
             Kind::SetBreakpoints { key, generation },
             "setBreakpoints",
-            Some(json!({ "source": { "path": file, "name": name }, "breakpoints": list })),
+            Some(json!({ "source": { "path": as_the_system_writes(file), "name": name }, "breakpoints": list })),
         );
     }
 
@@ -1945,6 +1959,10 @@ impl DebugClient {
                         return;
                     }
                     self.capabilities = body.unwrap_or(Value::Null);
+                    if self.adapter_kind == DELVE {
+                        // It builds the program first, for minutes when Go has to compile its own packages for the debugger.
+                        self.configure_deadline = None;
+                    }
                     if let Some((command, arguments)) = self.request.take() {
                         self.send(Kind::Launch, &command, Some(arguments));
                     }
@@ -2612,6 +2630,13 @@ fn parse_exception(body: &Value) -> DebugException {
     }
 }
 
+/// A path with a drive in the way of Windows. netcoredbg compares it with the one in the symbols letter by letter, so a breakpoint
+/// in `D:/shop/Cart.cs` would never be hit.
+fn as_the_system_writes(path: &str) -> String {
+    let has_drive = path.as_bytes().get(1) == Some(&b':');
+    if has_drive { path.replace('/', "\\") } else { path.to_owned() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2679,6 +2704,12 @@ mod tests {
             json!({"seq": 9, "type": "event", "event": "terminated"}),
         ));
         assert_eq!(client.state(), DebugState::Ended);
+    }
+
+    #[test]
+    fn a_debugger_gets_the_paths_of_windows_with_backslashes() {
+        assert_eq!(as_the_system_writes("D:/shop/src\\Cart.cs"), r"D:\shop\src\Cart.cs");
+        assert_eq!(as_the_system_writes("/shop/Cart.cs"), "/shop/Cart.cs");
     }
 
     /// What was chosen for one adapter says nothing of the filters of another.
@@ -2749,6 +2780,19 @@ mod tests {
             let answers: Vec<_> = client.take_replies().into_iter().map(|reply| reply.answer).collect();
             assert_eq!(answers, [wanted]);
         }
+    }
+
+    #[test]
+    fn delve_has_the_time_it_needs_to_build_the_program() {
+        let mut client = DebugClient::new();
+        let mut options = LaunchOptions::new("", "/shop");
+        options.kind = DELVE.to_owned();
+        client.launch(options, Vec::new(), 0);
+        let (commands, hello) = asked(&mut client);
+        assert_eq!(commands, ["initialize"]);
+        answer(&mut client, hello, "initialize");
+        client.tick(10 * CONFIGURE_TIMEOUT_MS);
+        assert_eq!(client.state(), DebugState::Starting);
     }
 
     #[test]

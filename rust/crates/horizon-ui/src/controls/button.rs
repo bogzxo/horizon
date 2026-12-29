@@ -520,6 +520,7 @@ impl Button {
         Face {
             icon,
             text: label,
+            beside: [""; 2],
             keys: &self.keys,
             opens: self.opens,
             joins: self.joins,

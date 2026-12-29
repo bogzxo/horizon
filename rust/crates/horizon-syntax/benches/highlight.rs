@@ -5,11 +5,14 @@
 //!
 //! With `--file <path>`, such as `tests/shapes.cpp`, as often as wanted, it reads those files instead and says how many of their lines the grammar
 //! gave up on.
+//!
+//! With `--markdown` it measures a key press in a Markdown file of 2,000 lines with 200 code blocks, once with blocks of HIDL and once
+//! with blocks of plain text, which only the grammar of Markdown reads.
 
 use std::path::Path;
 use std::time::Instant;
 
-use horizon_syntax::{Language, LanguageRegistry, TextMateHighlighter};
+use horizon_syntax::{Language, LanguageRegistry, TextEdit, TextMateHighlighter};
 
 const START: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -63,6 +66,38 @@ fn read_own_files(registry: &LanguageRegistry, paths: &[String]) {
     }
 }
 
+fn press_keys_in_markdown(registry: &LanguageRegistry) {
+    println!("{:>8} {:>12} {:>12} {:>14} {:>14}", "blocks", "median us", "slowest us", "lines a press", "whole file us");
+    for fence in ["text", "hidl"] {
+        let opening = format!("```{fence}");
+        let block = [
+            "## Door", "", "Opens for `Player`.", "", &opening, "entity Door {", "    on change open { play(\"creak\"); }", "}", "```", "",
+        ];
+        let mut lines: Vec<String> = (0..200).flat_map(|_| block).map(str::to_owned).collect();
+        let mut reader = registry.textmate_for_scope("text.html.markdown").expect("the grammar of Markdown");
+        reader.read_window(&lines, 1, lines.len());
+        let began = Instant::now();
+        reader.read_window(&lines, 2, lines.len());
+        let whole = began.elapsed().as_secs_f64() * 1e6;
+        let (mut times, mut read) = (Vec::new(), 0);
+        for press in 0..1_000_usize {
+            let line = (press / 2 * 37 % 200) * 10 + 6;
+            let edit = TextEdit { start_line: line, old_end_line: line, new_end_line: line };
+            if press % 2 == 0 { lines[line].push('a') } else { lines[line] = block[6].to_owned() }
+            let began = Instant::now();
+            read += reader.read_edit_fast(&lines, press as u64 + 3, edit, usize::MAX);
+            times.push(began.elapsed().as_secs_f64() * 1e6);
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{fence:>8} {:>12.1} {:>12.1} {:>14.2} {whole:>14.0}",
+            times[times.len() / 2],
+            times[times.len() - 1],
+            read as f64 / times.len() as f64
+        );
+    }
+}
+
 fn main() {
     let (mut runs, mut wanted, mut own) = (10_usize, Vec::<String>::new(), Vec::new());
     let mut args = std::env::args().skip(1);
@@ -71,6 +106,7 @@ fn main() {
             "--runs" => runs = args.next().and_then(|n| n.parse().ok()).unwrap_or(10),
             "--file" => own.extend(args.next()),
             "--bench" => {}
+            "--markdown" => return press_keys_in_markdown(&LanguageRegistry::new()),
             part => wanted.push(part.to_owned()),
         }
     }

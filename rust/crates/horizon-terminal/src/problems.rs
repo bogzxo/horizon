@@ -305,12 +305,14 @@ fn is_row_start(sequence: &[char]) -> bool {
 }
 
 type Exists = Box<dyn Fn(&str) -> bool + Send + Sync>;
+type OnLine = Box<dyn FnMut(&str)>;
 
 /// What a terminal's program printed, read a line at a time for problems.
 pub struct ProblemReader {
     matchers: Vec<ProblemMatcher>,
     columns: usize,
     exists: Option<Exists>,
+    on_line: Option<OnLine>,
     tail: Vec<u8>,
     pending: Vec<char>,
     // Whether the last thing read was a carriage return, which a new line may or may not follow (in the next bytes, even)
@@ -347,6 +349,7 @@ impl ProblemReader {
             matchers,
             columns: 0,
             exists: None,
+            on_line: None,
             tail: Vec::new(),
             pending: Vec::new(),
             returned: false,
@@ -379,6 +382,12 @@ impl ProblemReader {
     /// line before.
     pub fn set_exists(&mut self, exists: Option<Exists>) {
         self.exists = exists;
+    }
+
+    /// Is given each line that isn't empty, without prompts and escape sequences and put together again where the terminal
+    /// broke it. For what a program looks for in the output besides problems, such as the address of a server.
+    pub fn set_on_line(&mut self, on_line: Option<Box<dyn FnMut(&str)>>) {
+        self.on_line = on_line;
     }
 
     /// Text the program wrote, for a test.
@@ -605,6 +614,9 @@ impl ProblemReader {
         let line = stripped.trim_end().to_string();
         self.line_before = self.last_line.take();
         self.last_line = Some(line.clone());
+        if let Some(on_line) = self.on_line.as_mut().filter(|_| !line.is_empty()) {
+            on_line(&line);
+        }
 
         // A D problem said without its column has it from the ^ under the code it quotes on the line after
         if let Some(waiting) = self.held.clone() {

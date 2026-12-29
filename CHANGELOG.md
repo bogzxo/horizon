@@ -25,6 +25,12 @@ What a game or a program has to change when it takes a new version of the engine
 - **Fog in one place.** `FogVolume3D` is a box or a sphere of fog that the sun, lamps and shadows light like the fog of the scene. `fog.shafts` of the `Environment3D` sets the strength of light shafts, from 0 to 2.
 - **A landscape from a seed.** `Landscape3D` generates hills, rivers, forest and meadows and loads them in cells around the camera. Its biome is a prefab with a `TreeStand3D` for each group of trees, a `GroundCover3D` for each plant or stone, and one `Terrain3D` with its layers.
 - **`horizon_ui::region_map::RegionMap`** shows land in regions from above, such as the cells of a scene, and says which region was pressed and which rectangle was drawn. It is behind the feature `tool-controls`.
+- **Several programs in one debug session.** `DebugSession::start_together` starts each `BesideProgram` with a debugger of its own next to the first one, and `launch_beside` adds one later. All threads, breakpoints and output are in the one session.
+- **A debugger that already listens.** If the only argument of an adapter is `ADAPTER_LISTENS` with a port, the session connects to that port and starts no process. The debugger inside the Java language server works this way.
+- Paths with a drive go to the debugger with backslashes, so breakpoints of netcoredbg hold however the folder was opened. Delve has as long as it needs to build the program.
+- `LaunchOptions` can hold `request`, so a session can attach to a program instead of starting it.
+- `LanguageServer::has_loaded` says whether a server such as the Eclipse JDT Language Server has read its projects.
+- `TerminalTabs::set_on_line` and `ProblemReader::set_on_line` give a program each line that is written in a terminal.
 
 ## Release 18
 

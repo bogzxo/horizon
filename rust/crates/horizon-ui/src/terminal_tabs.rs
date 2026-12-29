@@ -62,6 +62,7 @@ const SESSION_DEBOUNCE_SECS: f32 = 3.0;
 const MOST_RECENT_COMMANDS: usize = 500;
 
 type FileExistsFn = Rc<dyn Fn(&str) -> bool>;
+type OnLine = dyn FnMut(TerminalTabId, &str);
 type FindProgram = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
 /// The clock of the program, see [`TerminalTabs::set_time`].
@@ -96,6 +97,7 @@ pub struct TerminalTabs {
     active_file_dir: Option<String>,
     file_exists: Option<FileExistsFn>,
     find_program: Option<FindProgram>,
+    on_line: Option<Rc<RefCell<OnLine>>>,
     /// Where the terminal keeps what it gives the shells, `None` for shells that start as they are.
     shell_folder: Option<PathBuf>,
     /// The shells of this machine were looked for, and which WSL distributions there are isn't known yet.
@@ -160,6 +162,7 @@ impl TerminalTabs {
             active_file_dir: None,
             file_exists: None,
             find_program: None,
+            on_line: None,
             shell_folder: None,
             waits_for_wsl: false,
             events: Rc::new(RefCell::new(events)),
@@ -205,6 +208,12 @@ impl TerminalTabs {
     pub fn set_offers_agent(&mut self, offers: bool) {
         self.options.offers_agent = offers;
         self.each_pane(|pane| pane.set_offers_agent(offers));
+    }
+
+    /// Is given each line that the programs of the tabs write, without colors and prompts. It counts for tabs that are opened
+    /// afterwards, and runs on the thread of the window.
+    pub fn set_on_line(&mut self, on_line: impl FnMut(TerminalTabId, &str) + 'static) {
+        self.on_line = Some(Rc::new(RefCell::new(on_line)));
     }
 
     /// Looks for the program of a task before the system does, for tools that aren't on `PATH`. It is asked on the thread that
@@ -1174,7 +1183,11 @@ impl TerminalTabs {
         let events = Rc::clone(&self.events);
         let exists = self.file_exists.clone();
         let fallback_cwd = cwd.map(str::to_owned);
-        pane.set_problem_reader(ProblemReader::shipped(), move |raw| {
+        let mut reader = ProblemReader::shipped();
+        if let Some(on_line) = self.on_line.clone() {
+            reader.set_on_line(Some(Box::new(move |line| on_line.borrow_mut()(tab_id, line))));
+        }
+        pane.set_problem_reader(reader, move |raw| {
             let problem = TerminalProblem::from_horizon(raw, fallback_cwd.as_deref());
             if let Some(check) = &exists
                 && problem.path.contains(['/', '\\', '.'])

@@ -173,7 +173,7 @@ fn plain(cell: &str) -> String {
 impl Code {
     /// `before` is what was there of the same code before it grew. All of its lines but the last one are taken over.
     fn new(language: String, code: &str, before: Option<Self>) -> Self {
-        let reader = Highlighter::for_language_id(&language).or_else(|| Highlighter::for_extension(&language));
+        let reader = horizon_syntax::Language::from_fence_info(&language).map(Highlighter::new);
         let many = code.lines().count().max(1);
         let Self { mut lines, mut colors, .. } = before.filter(|before| before.language == language).unwrap_or_default();
         let old_end = lines.len().saturating_sub(1);
@@ -509,13 +509,13 @@ mod tests {
 
     #[test]
     fn code_has_the_colors_of_its_language_and_is_copied_as_it_is() {
-        let text = "Look:\n\n```hidl\nlet\ta = 1;\n```\n\n```rs\nfn a() {}\n```\n\n```\nplain\n```";
+        let text = "Look:\n\n```hidl\nlet\ta = 1;\n```\n\n```rs\nfn a() {}\n```\n\n```\nplain\n```\n\n```hor,ignore\nonce { }";
         let said = Said::new(&fonts(), text, 600.0);
         let colored = said.blocks().iter().filter_map(|block| match &block.kind {
             Kind::Code(code) => Some(code.colors.line(0).is_some_and(|spans| !spans.is_empty())),
             _ => None,
         });
-        assert_eq!(colored.collect::<Vec<_>>(), [true, true, false]);
+        assert_eq!(colored.collect::<Vec<_>>(), [true, true, false, true]);
         assert_eq!(code(text, 1).as_deref(), Some("let\ta = 1;"));
         assert_eq!(code(text, 0), None);
     }
