@@ -155,8 +155,8 @@ pub static BRICK_RETRY: Switch = Switch::new(
     [0.0, 1.0, 1.0], 0.0, "",
 );
 pub static SCENE_CLOCK: Switch = Switch::new(
-    "scene_clock", "For fixed-step comparisons, schedule pictures, jitter and noise by scene time after loading.",
-    [0.0, 1.0, 1.0], 0.0, "",
+    "scene_clock", "Schedule fixed-step captures, jitter and noise by scene time after loading.",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_COUNTS: Switch = Switch::new(
     "brick_counts", "Report brick size and visible fraction every N frames. Waits for the GPU. Zero disables readback.",
@@ -683,12 +683,12 @@ pub static MIXED_BRICKS: Switch = Switch::new(
 pub static BRICK_STEPS: Switch = Switch::new(
     "brick_steps",
     "From the next cook on. Fill the gaps between brick sizes selected in HORIZON_BRICK_MODELS",
-    [0.0, 1.0, 1.0], 0.0, "",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_OFFSETS: Switch = Switch::new(
     "brick_offsets",
     "From the next cook on. Group whole octants into fewer bricks for the meshes in HORIZON_BRICK_MODELS",
-    [0.0, 1.0, 1.0], 0.0, "",
+    [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static BRICK_FINE: Switch = Switch::new(
     "brick_fine",
@@ -1722,6 +1722,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
         "day_clouds" | "open_water" | "forest_floor" | "litter_light" => 1.0,
+        "caster_fade" | "wood_light" | "meadow_straw" | "litter_maps" => 1.0,
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
@@ -2114,12 +2115,25 @@ mod tests {
     }
 
     #[test]
+    fn fixed_step_time_and_listed_model_choices_apply_before_the_first_view() {
+        for switch in [&SCENE_CLOCK, &BRICK_STEPS, &BRICK_OFFSETS] {
+            let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
+            for streaming in [false, true] {
+                assert_eq!(with_defaults("", false, streaming, false).unwrap()[index], 1.0);
+                assert_eq!(with_defaults(&format!("{}=0", switch.name), false, streaming, false).unwrap()[index], 0.0);
+            }
+        }
+    }
+
+    #[test]
     fn outdoor_changes_can_be_compared_separately() {
         for streaming in [false, true] {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
-            for switch in [&WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER] {
+            for switch in [
+                &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &CASTER_FADE, &MEADOW_STRAW, &LITTER_MAPS,
+            ] {
                 let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
-                let expected = if streaming && switch.name != WOOD_LIGHT.name { 1.0 } else { 0.0 };
+                let expected = if streaming { 1.0 } else { 0.0 };
                 assert_eq!(usual[index], expected);
                 let other = 1.0 - expected;
                 let mut changed = with_defaults(&format!("{}={other}", switch.name), false, streaming, streaming).unwrap();
