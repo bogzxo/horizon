@@ -23,6 +23,9 @@ const STRETCHES: [f32; 2] = [0.35, 0.12];
 const APART: f32 = 0.07;
 /// How much of what shakes a buttock comes from the thigh below it. So each of them feels its own foot come down.
 const BESIDE: f32 = 0.3;
+/// Metres of a swing below which it is damped more and more, and how much more at most, as a share. The last of it is lost in skin and clothes, and nobody
+/// who stands still goes on for a second.
+const CALMS: (f32, f32) = (0.012, 1.3);
 /// In how many parts a tick goes for a spring that isn't the same above its place and below it.
 const PARTS: usize = 4;
 /// Seconds in which muscles get firm and loose again, and how much faster and less they swing then.
@@ -53,7 +56,7 @@ struct Usual {
 /// The chest is measured. Running at 10 km/h it goes 78 mm up and down without support, 51 mm in an everyday bra and 40 mm in a sports
 /// bra (Scurr et al. 2011). It swings five times a second with 0.317 kg and a damping of 0.2 (Zhou et al. 2014), three times as fast
 /// below its place as above it (Cai et al. 2018, 73.5 and 658 N/m), and to the sides nearly as far as up and down (Milligan and Scurr
-/// 2015), for which it has to be softer there. The one here has the 3.5 Hz of the softer spring,
+/// 2015), for which it has to be softer there. The one here is a little softer than the softer of the two,
 /// with which somebody of the usual size goes as far as those who ran. To the front
 /// it goes 0.7 times as far as up. The trunk moves too little that way for it, and braking with each foot adds a millimetre, so nearly
 /// all of it is the arc.
@@ -63,9 +66,9 @@ struct Usual {
 fn usual(part: SoftPart) -> Usual {
     let of = |hertz, damping, limit, tenses| Usual { hertz, damping, limit, uneven: 1.0, aside: 1.0, arc: 0.0, tenses };
     match part {
-        SoftPart::Chest => Usual { uneven: 3.0, aside: 0.7, arc: 0.6, ..of([9.0, 3.5], 0.22, [0.015, 0.11], false) },
-        SoftPart::Belly => of([8.0, 4.5], 0.25, [0.02, 0.09], false),
-        SoftPart::Buttocks => of([5.5; 2], 0.22, [0.075; 2], true),
+        SoftPart::Chest => Usual { uneven: 3.0, aside: 0.7, arc: 0.6, ..of([9.0, 3.35], 0.22, [0.015, 0.09], false) },
+        SoftPart::Belly => of([8.0, 4.5], 0.25, [0.02, 0.075], false),
+        SoftPart::Buttocks => of([5.5; 2], 0.22, [0.055; 2], true),
         SoftPart::Thigh => of([12.0; 2], 0.25, [0.05; 2], true),
         SoftPart::Calf => of([15.0; 2], 0.3, [0.03; 2], true),
         SoftPart::UpperArm => of([6.5; 2], 0.25, [0.04; 2], true),
@@ -87,7 +90,7 @@ fn support(cover: f32) -> f32 {
 /// What a build does to the limits and to how fast it swings.
 fn build(build: SoftBuild3D, body: &SoftBody) -> [f32; 2] {
     const SLIM: [f32; 2] = [0.6, 1.15];
-    const HEAVY: [f32; 2] = [1.8, 0.75];
+    const HEAVY: [f32; 2] = [1.5, 0.75];
     match build {
         SoftBuild3D::Slim => SLIM,
         SoftBuild3D::Muscular => [0.7, 1.3],
@@ -187,10 +190,14 @@ pub(super) fn swing(body: &SoftBody, region: &SoftRegion, own: &SoftMotion3D, as
 impl Swing {
     /// One tick. `down` is where its weight pulls it at rest and `out` the way out of the body, both in the axes of the world.
     fn go_on(&self, now: [Vec3; 2], rests: Vec3, [out, down]: [Vec3; 2], dt: f32) -> [Vec3; 2] {
+        // How far it still swings, with what is in its speed.
+        let far = now[0].distance(rests).hypot(now[1].length() / self.spring.turns());
+        let damping = self.spring.damping * (1.0 + CALMS.1 * (1.0 - far / CALMS.0).max(0.0));
+        let own = Spring::new(self.spring.hertz, damping);
         if self.uneven == 1.0 && self.aside == 1.0 {
-            return self.spring.go_on(now, rests, dt);
+            return own.go_on(now, rests, dt);
         }
-        let of = |by: f32| Spring::new(self.spring.hertz * by, self.spring.damping);
+        let of = |by: f32| Spring::new(own.hertz * by, damping);
         // Half of a swing above and half of it below take as long as a whole one of an even spring.
         let (above, below, beside) = (of((1.0 + 1.0 / self.uneven) * 0.5), of((1.0 + self.uneven) * 0.5), of(self.aside));
         let out = out.reject_from_normalized(down).normalize_or(down.any_orthonormal_vector());
@@ -200,7 +207,7 @@ impl Swing {
             let high = along(now, down);
             let upright = if high[0].dot(down) < 0.0 { above } else { below };
             let dt = dt / PARTS as f32;
-            let all = [upright.go_on(high, Vec3::ZERO, dt), self.spring.go_on(along(now, out), Vec3::ZERO, dt), beside.go_on(along(now, left), Vec3::ZERO, dt)];
+            let all = [upright.go_on(high, Vec3::ZERO, dt), own.go_on(along(now, out), Vec3::ZERO, dt), beside.go_on(along(now, left), Vec3::ZERO, dt)];
             [rests + all[0][0] + all[1][0] + all[2][0], all[0][1] + all[1][1] + all[2][1]]
         })
     }

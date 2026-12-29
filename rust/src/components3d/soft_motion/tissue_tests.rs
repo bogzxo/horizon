@@ -311,7 +311,7 @@ fn clothes_come_nearer_by(amount: f32) -> f32 {
         pairs.extend(over.map(|over| (at, *over)));
     }
     assert!(pairs.len() > 500, "{}", pairs.len());
-    let mut closest = f32::MAX;
+    let mut closest = (f32::MAX, 0);
     let mut tick = 0;
     for way in [Vec3::NEG_Z * 6.0, Vec3::ZERO, Vec3::Y * 5.0, Vec3::NEG_Y * 6.0, Vec3::ZERO] {
         stage.moves(way, 2.0, 24, |stage| {
@@ -326,12 +326,15 @@ fn clothes_come_nearer_by(amount: f32) -> f32 {
             let (soft, stiff) = (skinned(&mesh, &bones), skinned(&mesh, &stiff));
             for (skin, cloth) in &pairs {
                 let normal = (stiff[*cloth] - stiff[*skin]).normalize();
-                closest = closest.min((soft[*cloth] - soft[*skin]).dot(normal) - (stiff[*cloth] - stiff[*skin]).length());
+                let nearer = (soft[*cloth] - soft[*skin]).dot(normal) - (stiff[*cloth] - stiff[*skin]).length();
+                closest = if nearer < closest.0 { (nearer, *skin) } else { closest };
             }
         });
     }
-    println!("amount {amount}: cloth comes {:.2} mm nearer to the skin at most, of {} mm", -closest * 1e3, away * 1e3);
-    -closest
+    let (nearer, skin) = closest;
+    let part = stage.rig.soft.regions.iter().find(|region| region.bones.iter().any(|bone| mesh.influences[skin].bones.contains(bone))).unwrap().part;
+    println!("amount {amount}: cloth comes {:.2} mm nearer to the skin at most, of {} mm, at {part:?}", -nearer * 1e3, away * 1e3);
+    -nearer
 }
 
 #[test]
