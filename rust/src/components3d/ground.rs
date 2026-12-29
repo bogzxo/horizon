@@ -113,11 +113,11 @@ pub struct TerrainLayer3D {
     /// where it is painted.
     #[serde(default)]
     pub slope_min: f32,
-    /// It also lies on ground of the base between these two heights of the world, in metres, as snow does on mountains and sand at the
-    /// sea. With `slope_min` only where it is that steep as well. 0 for both for every height, and an `altitude_max` below
-    /// `altitude_min` for no upper end.
+    /// It also lies on ground of the base from this height of the world on, in metres, as snow does on mountains. With `slope_min`
+    /// only where it is that steep as well. 0 for both altitudes for every height.
     #[serde(default)]
     pub altitude_min: f32,
+    /// The height of the world where that ends, in metres, as for sand at the sea. One below `altitude_min` for no upper end.
     #[serde(default)]
     pub altitude_max: f32,
     /// Picture with the colour of the surface.
