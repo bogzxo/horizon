@@ -336,6 +336,8 @@ const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 // skip list, reserve one reason per queued cluster and eight words per
 // submitted cluster. Zero in the queue means the parent was deferred.
 const TRIAL_GROVE_COMPACT = 0u;
+const TRIAL_BRICK_LIMIT = 0u;
+const TRIAL_LEAF_LIMIT = 0u;
 const TRIAL_GROVE_AUDIT = 0u;
 const TRIAL_GROVE_LATE = 0u;
 const AUDIT_QUEUE = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * CLUSTER_CAP;
@@ -702,6 +704,31 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
         && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u;
     let compact = TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u;
+    // Deliberately incomplete timing trials. Let the world load first, then
+    // discard losers before reserving a visible slot or a raster workgroup.
+    if (TRIAL_BRICK_LIMIT != 0u || TRIAL_LEAF_LIMIT != 0u) && view.weather.page_stamp >= 480u &&
+        (view.flags & (VIEW_PLANT_HISTORY | VIEW_ORTHO | VIEW_OF_PROBE)) == VIEW_PLANT_HISTORY &&
+        (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
+        let tree_ring = (instances[instance].user >> 12u) & 3u;
+        if tree_ring == 1u || tree_ring == 2u {
+            if (c.layout_bits & CLUSTER_BRICKS) != 0u {
+                let near_point = max(abs(box.center) - box.extent, vec3<f32>(0.0));
+                if TRIAL_BRICK_LIMIT != 0u && compact && dot(near_point, near_point) > 2500.0 {
+                    let key = brick_key(GpuVisibleCluster(instance, cluster), instances[instance]);
+                    let record = raster_list[key.x];
+                    if (record & 0xffff0000u) != key.y || (record & 65535u) == 0u { return DROP; }
+                    // Only the odd bits identify this list to cs_brick_mask.
+                    grove_keep = spread_halves(record & 65535u) & 0xaaaaaaaau;
+                    return bin;
+                }
+            } else if TRIAL_LEAF_LIMIT != 0u && masked && (flags & INSTANCE_LEAVES) != 0u {
+                let bit = winner_bit(instance, cluster);
+                let word = raster_list[3u * VISIBLE_CAP + (bit >> 5u)];
+                if (word & (1u << (bit & 31u))) == 0u { return DROP; }
+                return bin;
+            }
+        }
+    }
     let may_skip = !later || TRIAL_GROVE_LATE != 0u || compact;
     if history && (may_skip || auditing()) {
         // A parent deferred as a unit never visited this test in pass one.

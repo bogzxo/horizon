@@ -28,6 +28,8 @@ override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs. With 2 they do so after two reads.
 const TRIAL_SUN_TILES = 0u;
 const TRIAL_LIGHT_FLOOR = 0u;
+const TRIAL_SAMPLE_LIMIT = 0u;
+var<workgroup> quad_sun: array<u32, 16>;
 const TRIAL_SUN_CENSUS = 0u;
 const TRIAL_FOREST_TILES = 2u;
 const TRIAL_CLOUD_TILES = 0u;
@@ -327,7 +329,12 @@ fn cs_tile_bits(
         beyond = any(abs(sun_clip(9u, mine.position).xy) > vec2<f32>(1.02));
     }
     if beyond { bits.x = ALL_SUN << LAMP_SUN; }
-    if !beyond && is_there && sun_shines && !sun_hides && dot(sunny, sun) < TURNED_AWAY {
+    var follower = false;
+    if TRIAL_SAMPLE_LIMIT != 0u && outdoor && is_there && index != first_pixel {
+        let marker = textureLoad(gb_params, pixel, 0).xy;
+        follower = all(vec2<u32>(marker * 255.0 + 0.5) == vec2<u32>(173u, 91u));
+    }
+    if !follower && !beyond && is_there && sun_shines && !sun_hides && dot(sunny, sun) < TURNED_AWAY {
         let least = dot(min(tile.normal_lo * sun, tile.normal_hi * sun), vec3<f32>(1.0));
         // The box around the normals doesn't know the other side of a leaf.
         if least < TRIAL_TILE_AWAY + 1.0e-3 || dot(sunny, mine.normal) < 0.0 {
@@ -381,6 +388,11 @@ fn cs_tile_bits(
         } else if can_be == SUN_OPEN {
             bits.x = ALL_SUN << LAMP_SUN;
         }
+    }
+    if TRIAL_SAMPLE_LIMIT != 0u && outdoor {
+        if index == first_pixel { quad_sun[square] = bits.x; }
+        workgroupBarrier();
+        if follower { bits.x = quad_sun[square]; }
     }
     if SUN_APART {
         let row = sun_rows_at(group.xy) + (index >> 3u);

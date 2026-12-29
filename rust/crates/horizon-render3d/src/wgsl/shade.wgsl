@@ -353,6 +353,31 @@ fn bed_color(p: vec3<f32>, up: f32, pixel: f32) -> vec3<f32> {
 }
 
 const TRIAL_SHADE_FLOOR = 0u;
+const TRIAL_SAMPLE_LIMIT = 0u;
+
+// All invocations participate, even where this class has no surface.
+// A quad stays full rate at sky, material boundaries and sharp folds.
+struct Receiver {
+    normal: vec3<f32>,
+    range: f32,
+    material: u32,
+}
+var<workgroup> receivers: array<Receiver, 64>;
+
+fn same_surface(a: Receiver, b: Receiver) -> bool {
+    return a.material == b.material && dot(a.normal, b.normal) >= 0.95 &&
+        abs(a.range - b.range) <= 0.005 * a.range;
+}
+
+fn sample_follower(local: vec2<u32>, found: Found, s: Surface) -> bool {
+    let lane = local.y * 8u + local.x;
+    let first = lane & ~9u;
+    receivers[lane] = Receiver(s.normal, length(s.position), select(0u, found.material + 1u, found.there));
+    workgroupBarrier();
+    let a = receivers[first];
+    return lane != first && a.material != 0u && same_surface(a, receivers[first + 1u]) &&
+        same_surface(a, receivers[first + 8u]) && same_surface(a, receivers[first + 9u]);
+}
 
 // The surface snapshot reads these bytes before water. Grass can
 // replace a terrain pixel, so require the marker in both attachments.
@@ -374,11 +399,28 @@ fn grey_surface(pixel: vec2<u32>, kind: u32, s: Surface) {
 
 fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     let found = find(group, local, dispatch);
+    var s: Surface;
+    if found.there { s = surface_of(found.hit); }
+    var follower = false;
+    if TRIAL_SAMPLE_LIMIT != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY {
+        follower = sample_follower(local, found, s);
+    }
     if !found.there { return; }
     let material = materials[found.material];
     let leaf = TRIAL_PLANT_TILES != 0u && dispatch == STANDARD && (material.shader_class & 15u) == FOLIAGE;
     let kind = select(dispatch, FOLIAGE, leaf);
-    var s = surface_of(found.hit);
+    if follower {
+        // Omit material reads and keep this pixel's own geometry normal.
+        // Roughness and occlusion bytes identify omitted samples to the
+        // shadow filter and in the opaque surface snapshot.
+        var grey: GBuffer;
+        grey.color = vec3<f32>(0.18);
+        grey.roughness = 173.0 / 255.0;
+        grey.occlusion = 91.0 / 255.0;
+        grey.normal = s.normal;
+        fill(found.pixel, kind, grey, s.to_eye);
+        return;
+    }
     let brick = has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE);
     if TRIAL_SHADE_FLOOR == 1u || (TRIAL_SHADE_FLOOR == 3u && brick) || (TRIAL_SHADE_FLOOR == 4u && !brick) {
         grey_surface(found.pixel, kind, s);
