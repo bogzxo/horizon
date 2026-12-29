@@ -3200,8 +3200,7 @@ fn first_person_player_casts_a_shadow() {
 
         let figure_pixels = |stage: &Stage, fig_index: u32| -> usize {
             let visible: Vec<GpuVisibleCluster> = stage.buffer(rig, &stage.scene.visible_clusters);
-            let ids = rig.gpu.read_texture(&stage.targets.visibility.texture, 0);
-            let ids = bytemuck::cast_slice::<u8, [u32; 2]>(&ids);
+            let ids: Vec<[u32; 2]> = rig.gpu.read_texture(&stage.targets.visibility.texture, 0);
             ids.iter().filter(|id| id[0] != 0 && visible[id[0] as usize - 1].instance == fig_index).count()
         };
 
@@ -3217,8 +3216,8 @@ fn first_person_player_casts_a_shadow() {
 
         // 2. Compare the floor shadow of the fresh shadow-only figure against the drawn figure
         // from a camera that sees the floor shadow without seeing the figure itself.
-        let cam_pos = Vec3::new(1.5, 2.2, -1.9);
-        let cam_to = Vec3::new(0.85, 0.0, -1.15);
+        let cam_pos = Vec3::new(0.63, 0.84, -0.66);
+        let cam_to = Vec3::new(0.53, 0.0, -1.31);
         let (mut so_stage, so_fig, _) = build(cam_pos, cam_to, INSTANCE_SHADOW_ONLY, true);
         so_stage.settle(rig);
         let so_shot = so_stage.shoot(rig);
@@ -3319,7 +3318,8 @@ fn hidden_instances_never_cast_shadows() {
             view.settings.gi = GiMode::Off;
             let mut stage = Stage::new(rig, view);
             let block = stage.cook(&cube);
-            stage.place(block, Vec3::new(0.0, -0.25, 0.0), Quat::IDENTITY, Vec3::new(20.0, 0.5, 20.0), matte);
+            // Beyond the edges of the view, as the background is black like a shadow.
+            stage.place(block, Vec3::new(0.0, -0.25, 0.0), Quat::IDENTITY, Vec3::new(60.0, 0.5, 60.0), matte);
             let caster = stage.world.instances.len();
             stage.place(block, Vec3::new(0.0, 3.0, 0.0), Quat::IDENTITY, Vec3::new(3.0, 0.5, 3.0), matte);
             stage.world.instances[caster].flags = caster_flags;
