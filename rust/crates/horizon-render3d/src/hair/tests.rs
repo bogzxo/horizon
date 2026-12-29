@@ -159,8 +159,9 @@ fn strands_take_the_place_of_the_cards() {
         println!("{}: {} pixels with strands of {}", rig.name, strands.len(), there.len());
         assert!(strands.len() > 2800 && strands.len() == there.len(), "{} of {}", strands.len(), there.len());
         // The middle of the ball has no holes.
-        let middle = |pixel: &&usize| (*pixel % 320).abs_diff(160) < 25 && (*pixel / 320).abs_diff(120) < 25;
-        assert!(strands.iter().filter(middle).count() > 49 * 49 * 9 / 10);
+        let middle = |pixel: &&usize| (*pixel % 320).abs_diff(160) < 15 && (*pixel / 320).abs_diff(120) < 15;
+        let filled = strands.iter().filter(middle).count();
+        assert!(filled == 29 * 29, "{filled} of {}", 29 * 29);
         let light: f32 = strands.iter().map(|pixel| shot.hdr[*pixel].y).sum::<f32>() / strands.len() as f32;
         let dark = strands.iter().filter(|pixel| shot.hdr[**pixel].y <= 0.0).count();
         assert!(light > 100.0 && dark * 10 < strands.len(), "{light}, {dark} dark ones");
