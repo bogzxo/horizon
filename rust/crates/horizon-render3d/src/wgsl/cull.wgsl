@@ -550,6 +550,17 @@ fn urgency(c: GpuClusterHeader, error: f32, sphere: vec4<f32>, instance: u32) ->
     let looks = select(0.25, 1.0, view.detail.y != 0.0);
     return bitcast<u32>(error * too_much(sphere, instance) * loose * looks);
 }
+
+// Ring three without a canopy mesh is an authored stand outside the live
+// cells. Its requests follow the positive errors of resident fields.
+fn distant_plant(instance: u32) -> bool {
+    return (instances[instance].user & 0xf800u) == 0x3000u &&
+        (instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u;
+}
+
+fn page_rank(instance: u32, urgent: u32) -> u32 {
+    return select(urgent, 0u, distant_plant(instance));
+}
 /// The urgency from which on a camera sees nothing in place of cubes that are this much too large. A plant that somebody paints near by
 /// after others of its kind far away would be a tower of them until its pages are there. Between this and `GOOD_ENOUGH` in stream/mod.rs
 /// cubes stand in for what is missing, so a plant that is already there doesn't go when the camera comes a little closer.
@@ -591,7 +602,7 @@ fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32
 fn ask_for_itself(c: GpuClusterHeader, instance: u32) {
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.page) { return; }
     let at = atomicAdd(&counters[C_REQUESTS], 1u);
-    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.page, urgency(c, errors_of(c).x, c.parent_sphere, instance)); }
+    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.page, page_rank(instance, urgency(c, errors_of(c).x, c.parent_sphere, instance))); }
 }
 
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`. One that only `comes` asks for
@@ -648,10 +659,10 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         is_tower = !grove_parent && (c.layout_bits & CLUSTER_BRICKS) != 0u && view.detail.y != 0.0 && bitcast<f32>(urgent) > TOWERS;
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
-            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgent); }
+            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, page_rank(instance, urgent)); }
         }
     }
-    if !refined.y && c.child_page != NONE && travel() > 0.0 { look_ahead(c, instance, world, scale); }
+    if !refined.y && c.child_page != NONE && travel() > 0.0 && !distant_plant(instance) { look_ahead(c, instance, world, scale); }
     use_page(c.page);
     if shares { use_page(c.child_page); }
     if comes || is_tower { return DROP; }
