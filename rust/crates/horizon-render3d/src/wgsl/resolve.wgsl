@@ -131,11 +131,8 @@ fn ndc_of(pixel: vec2<u32>) -> vec2<f32> {
     return (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
 }
 
-const TRIAL_BRICK_SURFACE = 0u;
-
 /// A triangle and where a pixel's centre lies on it. Columns are corners.
 struct Hit {
-    normals: mat4x3<f32>,             // four leaf normals used to choose this brick's visible sample
     instance: u32, cluster: u32, data: u32, vertices: vec3<u32>, material_slot: u32,
     local: mat3x3<f32>,
     world: mat3x3<f32>,               // camera-relative
@@ -191,11 +188,7 @@ fn place_from(item: GpuVisibleCluster, data: u32, t: Triangle, ndc: vec2<f32>) -
 fn hit_of(item: GpuVisibleCluster, data: u32, t: Triangle, ndc: vec2<f32>) -> Hit {
     var h = place_from(item, data, t, ndc);
     if has_bricks(h.cluster) {
-        let first = h.vertices.x;
-        let normals = mat4x3<f32>(normal_of(h.cluster, h.data, first), normal_of(h.cluster, h.data, first + 1u),
-            normal_of(h.cluster, h.data, first + 2u), normal_of(h.cluster, h.data, first + 3u));
-        h.look = look_at(h, normals);
-        if TRIAL_BRICK_SURFACE != 0u { h.normals = normals; }
+        h.look = look_at(h);
         h.material_slot = slot_in(brick_look(h.cluster, h.data, h.look), h.look, h.material_slot);
     }
     return h;
@@ -211,7 +204,7 @@ fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
     return hit_of(item, data, triangle(item.cluster, data, visible.y), ndc);
 }
 /// Each vertex of a brick has the normal, the UV, the colour and the material of a leaf, and each cell shows one of them.
-fn look_at(h: Hit, normals: mat4x3<f32>) -> u32 {
+fn look_at(h: Hit) -> u32 {
     let first = h.vertices.x;
     let start = heap_vec4(lattice_of(h.cluster, h.data));
     // Where the cell is without the wind. Asked for where it is now, a cell would show another leaf in each frame.
@@ -223,6 +216,8 @@ fn look_at(h: Hit, normals: mat4x3<f32>) -> u32 {
     // A leaf seen from its edge covers less than one seen from its face, and is shown by fewer cells.
     let m = instances[h.instance].world;
     let way = sight(h.world * h.lambda.value);
+    let normals = mat4x3<f32>(normal_of(h.cluster, h.data, first), normal_of(h.cluster, h.data, first + 1u),
+        normal_of(h.cluster, h.data, first + 2u), normal_of(h.cluster, h.data, first + 3u));
     let seen = abs((m[0].xyz * way.x + m[1].xyz * way.y + m[2].xyz * way.z) * normals);
     let sums = vec3<f32>(seen.x, seen.x + seen.y, seen.x + seen.y + seen.z);
     let drawn = f32(mixed >> 8u) / 16777216.0 * (sums.z + seen.w);
@@ -278,35 +273,28 @@ fn plant_visibility(h: Hit, s: Surface) -> f32 {
     return mix(1.0, open * side, TRIAL_PLANT_SKY);
 }
 
-fn surface_of(h: Hit) -> Surface { return resolve_surface(h, false); }
-
-// Only streamed brick shading ignores the tangent frame. Its UV gradients
-// come from the leaf density below, independent of the triangle's corners.
-fn resolve_surface(h: Hit, leaf: bool) -> Surface {
+fn surface_of(h: Hit) -> Surface {
     var s: Surface;
     let l = h.lambda;
     s.position = h.world * l.value;
     s.position_dx = h.world * l.ddx;
     s.position_dy = h.world * l.ddy;
     let v = h.vertices;
-    var uvs: mat3x2<f32>;
-    if !leaf {
-        uvs = mat3x2<f32>(uv_of(h.cluster, h.data, v.x), uv_of(h.cluster, h.data, v.y), uv_of(h.cluster, h.data, v.z));
-        // Generated ground always maps metres in XZ. Restore its coordinates
-        // before taking either gradient, including the one for the tangent frame.
-        let tag = instances[h.instance].user;
-        if ((tag & 0xfffffffeu) == 2048u || (tag & 0xffff0800u) == 0x53540800u) &&
-            (instances[h.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
-            let habitat = uvs * l.value;
-            s.stand = habitat.x;
-            s.bank_height = habitat.y;
-            uvs = mat3x2<f32>(h.world[0].xz, h.world[1].xz, h.world[2].xz);
-            s.uv = view.camera_pos.xz;
-        }
-        s.uv += uvs * l.value;
-        s.uv_dx = uvs * l.ddx;
-        s.uv_dy = uvs * l.ddy;
+    var uvs = mat3x2<f32>(uv_of(h.cluster, h.data, v.x), uv_of(h.cluster, h.data, v.y), uv_of(h.cluster, h.data, v.z));
+    // Generated ground always maps metres in XZ. Restore its coordinates
+    // before taking either gradient, including the one for the tangent frame.
+    let tag = instances[h.instance].user;
+    if ((tag & 0xfffffffeu) == 2048u || (tag & 0xffff0800u) == 0x53540800u) &&
+        (instances[h.instance].flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u {
+        let habitat = uvs * l.value;
+        s.stand = habitat.x;
+        s.bank_height = habitat.y;
+        uvs = mat3x2<f32>(h.world[0].xz, h.world[1].xz, h.world[2].xz);
+        s.uv = view.camera_pos.xz;
     }
+    s.uv += uvs * l.value;
+    s.uv_dx = uvs * l.ddx;
+    s.uv_dy = uvs * l.ddy;
     let bricks = has_bricks(h.cluster);
     let look = h.look;
     if bricks {
@@ -322,14 +310,9 @@ fn resolve_surface(h: Hit, leaf: bool) -> Surface {
     let e1 = h.world[1] - h.world[0];
     let e2 = h.world[2] - h.world[0];
     s.face = normalize(cross(e1, e2)) * mirrored;
-    var n: vec3<f32>;
-    if leaf {
-        n = h.normals[look - v.x];
-    } else {
-        n = mat3x3<f32>(posed_normal(h.cluster, h.data, v.x, h.instance), posed_normal(h.cluster, h.data, v.y, h.instance),
-            posed_normal(h.cluster, h.data, v.z, h.instance)) * l.value;
-        if bricks { n = normal_of(h.cluster, h.data, look); }
-    }
+    var n = mat3x3<f32>(posed_normal(h.cluster, h.data, v.x, h.instance), posed_normal(h.cluster, h.data, v.y, h.instance),
+        posed_normal(h.cluster, h.data, v.z, h.instance)) * l.value;
+    if bricks { n = normal_of(h.cluster, h.data, look); }
     // Cofactors give the inverse transpose: right for any non-uniform scale, with no second matrix stored.
     let r = instances[h.instance].world;
     let k = 1.0 / instances[h.instance].max_scale;                   // or the squares of small scales vanish
@@ -345,24 +328,22 @@ fn resolve_surface(h: Hit, leaf: bool) -> Surface {
     // Of a leaf in a brick the side is seen that faces the camera, whichever way the card lies.
     s.normal *= select(side, select(1.0, -1.0, dot(s.normal, eye) > 0.0), bricks);
 
-    if !leaf {
-        // Tangent frame from the triangle's own UV gradient, made square with the shading normal. The side of
-        // the bitangent is read from the gradient too, which holds for mirrored UVs, mirrored instances and backs.
-        let d1 = uvs[1] - uvs[0]; let d2 = uvs[2] - uvs[0];
-        let handed = select(-1.0, 1.0, d1.x * d2.y - d2.x * d1.y >= 0.0);
-        let along_u = (e1 * d2.y - e2 * d1.y) * handed;
-        let along_v = (e2 * d1.x - e1 * d2.x) * handed;
-        let flat_u = along_u - s.normal * dot(s.normal, along_u);
-        let reach = length(flat_u);
-        if reach > 1e-20 {
-            s.tangent = flat_u / reach;
-        } else {
-            // Without UVs any direction will do.
-            s.tangent = normalize(cross(s.normal, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(s.normal.x) > 0.7)));
-        }
-        let across = cross(s.normal, s.tangent);
-        s.bitangent = across * select(1.0, -1.0, dot(across, along_v) > 0.0);
+    // Tangent frame from the triangle's own UV gradient, made square with the shading normal. The side of
+    // the bitangent is read from the gradient too, which holds for mirrored UVs, mirrored instances and backs.
+    let d1 = uvs[1] - uvs[0]; let d2 = uvs[2] - uvs[0];
+    let handed = select(-1.0, 1.0, d1.x * d2.y - d2.x * d1.y >= 0.0);
+    let along_u = (e1 * d2.y - e2 * d1.y) * handed;
+    let along_v = (e2 * d1.x - e1 * d2.x) * handed;
+    let flat_u = along_u - s.normal * dot(s.normal, along_u);
+    let reach = length(flat_u);
+    if reach > 1e-20 {
+        s.tangent = flat_u / reach;
+    } else {
+        // Without UVs any direction will do.
+        s.tangent = normalize(cross(s.normal, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(s.normal.x) > 0.7)));
     }
+    let across = cross(s.normal, s.tangent);
+    s.bitangent = across * select(1.0, -1.0, dot(across, along_v) > 0.0);
 
     // An instance without a tint has 0 there. A cluster has two attribute words, one more for colours and last
     // one for the wind or two for bones.
