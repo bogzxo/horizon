@@ -258,8 +258,12 @@ fn bed_moves(p: vec2<f32>, scale: vec2<f32>, cover: f32, pixel: f32) -> Moves {
     let seam = (hills(q * 2.37) - 0.5) * (1.0 - smoothstep(0.05, 0.19, pixel));
     let level = 1.15 + 5.2 * broad + 2.34 * clump + 0.57 * seam + 0.47 * cover;
     let n = floor(level);
-    let a = bed_patch(p * scale, n);
-    let b = bed_patch(p * scale, n + 1.0);
+    // Distort the repeats over the same 1.8 m pockets that select a scan.
+    // The shift stays continuous where two different rotations exchange.
+    let warp = vec2<f32>(clump, hills(q * 0.56 + vec2<f32>(3.4, 6.2))) - 0.5;
+    let warped = (p + warp * 0.54) * scale;
+    let a = bed_patch(warped, n);
+    let b = bed_patch(warped, n + 1.0);
     return Moves(a, b, fract(level), false);
 }
 
@@ -275,8 +279,11 @@ fn bed_sample(kind: u32, handle: u32, spot: vec3<f32>, m: Mapping, s: Surface, f
 fn bed_height(layer: GpuMaterial, m: Mapping, s: Surface, plain: vec4<f32>, way: ptr<function, Moves>, pixel: f32) -> vec4<f32> {
     let first = bed_sample(DATA_MAP, layer.orm_map, (*way).first, m, s, plain);
     let d = (*way).much - 0.5;
-    let band = 0.055 + 0.19 * smoothstep(0.008, 0.086, pixel);
-    let relief = 0.42 * clamp(layer.reserved.x, 0.0, 1.0);
+    let moss = all((*way).first.xy > vec2<f32>(0.5)) || all((*way).second.xy > vec2<f32>(0.5));
+    let band = select(0.055, 0.10, moss) + 0.19 * smoothstep(0.008, 0.086, pixel);
+    // A neighbour that leaves the pair must be fully hidden at either end.
+    let edge = 1.0 - smoothstep(0.19, 0.5, abs(d));
+    let relief = select(0.42, 0.64, moss) * edge * clamp(layer.reserved.x, 0.0, 1.0);
     if d + relief * (1.0 - first.a) <= -band {
         (*way).much = 0.0;
         return first;
@@ -407,7 +414,9 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
                 if litter && part_of == 1u {
                     let spot = select(way.first, way.second, k == 1u);
                     let base = bed_sample(COLOR_MAP, layer.base_color_map, spot, m, s, vec4<f32>(1.0));
-                    painted += of_it * base.rgb;
+                    let needles = spot.x > 0.5 && spot.y < 0.5;
+                    let value = dot(base.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+                    painted += of_it * mix(base.rgb, vec3<f32>(value), select(0.0, 0.15, needles));
                     var facing = s.normal;
                     if detail > 0.0 && has_map(layer.normal_map) {
                         let texel = bed_sample(NORMAL_MAP, layer.normal_map, spot, m, s, FLAT);
