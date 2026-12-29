@@ -3,7 +3,7 @@
 // `cs_hair` brings the points of the strands that a view draws from the head at rest to where the bones of this frame have them.
 // `vs_hair` makes a ribbon of each strand that faces the camera, and `fs_hair` writes it into the G-buffer. A strand is at least one
 // pixel wide. What it is thinner than that, it leaves out: the share of the pixels it covers is that of its real width. The pixels
-// change from frame to frame through eight steps, the same number as TAA has places for a pixel, so their mean stands still.
+// change from frame to frame and come back after 32, less than TAA takes the mean of where nothing moves, so that stands still.
 struct GpuHair {                      // 256 bytes
     low: vec3<f32>, points: u32,      // points of a strand in the file
     size: vec3<f32>, steps: u32,      // points of a strand that is drawn
@@ -308,11 +308,13 @@ struct HairPixel {
     @location(4) motion: u32,
 }
 
-/// Interleaved gradient noise (Jimenez 2014), another one for each strand, moved on by an eighth in each frame.
+/// Interleaved gradient noise (Jimenez 2014), another one for each strand, moved on by an eighth in each frame. The jitter of TAA has eight
+/// places too, so every eight frames the steps begin somewhere else. Otherwise each place always met the same step, and hair at rest kept a
+/// pattern of dots.
 fn left_out(pixel: vec2<f32>, chance: f32) -> f32 {
     let even = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
-    let turn = select(0u, view.frame & 7u, hair.changes != 0u);
-    let step = ((turn & 1u) << 2u) | (turn & 2u) | (turn >> 2u);
+    let turn = select(0u, view.frame & 31u, hair.changes != 0u);
+    let step = (((turn & 1u) << 2u) | (turn & 2u) | ((turn >> 2u) & 1u)) + (((turn >> 3u) & 1u) << 2u) + ((turn >> 4u) << 1u);
     return fract(even + chance + f32(step) * 0.125);
 }
 

@@ -410,7 +410,13 @@ fn cs_taa(
             return;
         }
     }
-    if asks {
+    let calm = clamp(1.0 - speed, 0.0, 1.0);
+    let strands = hair_around(pixel, size);
+    let hair = strands.x;
+    // What stays behind moving hair is calm itself, and its history is the hair that was there.
+    let resting = hair * calm * clamp(1.0 - HAIR_LEAVES * strands.y, 0.0, 1.0);
+    // A strand comes back within 32 frames, not within the eight of the jitter, so hair at rest isn't taken for something that has left.
+    if asks && resting < 0.5 {
         var left: bool;
         if TRIAL_LEFT_TILES != 0u {
             left = has_left_near(local.xy, mean, state.jump * state.jump);
@@ -423,14 +429,9 @@ fn cs_taa(
     // A wire thinner than a pixel is missing from whole frames, with everything around it. What the pixel itself has gone
     // through of late tells that from something that has left, as long as it hardly moves. The jitter brings the wire back
     // within eight frames. What hasn't come back by then is forgotten, or it would stand there as a ghost.
-    let calm = clamp(1.0 - speed, 0.0, 1.0);
     // The largest jump of the last eight frames would keep more of a wire that seldom hits the pixel, but it changes in steps,
     // and the history swung with it.
     let known = KNOWN * state.jump * state.jump * calm;
-    let strands = hair_around(pixel, size);
-    let hair = strands.x;
-    // What stays behind moving hair is calm itself, and its history is the hair that was there.
-    let resting = hair * calm * clamp(1.0 - HAIR_LEAVES * strands.y, 0.0, 1.0);
     let half = mix(SPREAD, HAIR_SPREAD, hair) * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + HAIR_KNOWN * resting + 1.0e-5;
     let off = old - mean;
     let over = abs(off) / half;
@@ -491,7 +492,7 @@ fn cs_taa(
     // off, and a long mean would take seconds to lose it. A wire or a lamp comes back with the jitter, and then the pixel stands
     // out by at least the mean of its jumps. If it hasn't for all eight frames, the history goes.
     let out = abs(near[middle].xyz - mean) * calm;
-    let quiet = inputs.memory != 0u && usual > LARGE && max(out.x, max(out.y, out.z)) < SAME * usual;
+    let quiet = resting < 0.5 && inputs.memory != 0u && usual > LARGE && max(out.x, max(out.y, out.z)) < SAME * usual;
     state = State(floor(count + 1.5), sqrt(mix(usual, far, 1.0 / min(count + 1.0, 8.0))), select(0u, state.ago + 1u, quiet));
     if state.ago >= KNOWN_FRAMES { state = State(1.0, 0.0, 0u); }
     // Half floats would swallow the small steps of a long mean, so the last digit is rounded up or down by chance.
