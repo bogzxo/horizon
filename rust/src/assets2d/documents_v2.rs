@@ -376,7 +376,7 @@ impl DocumentV2 {
         self.roots.iter().map(entity).collect()
     }
 
-    pub(super) fn scene<F>(&self, path: &str, load: F) -> Result<SceneSpec, String>
+    pub(crate) fn scene<F>(&self, path: &str, load: F) -> Result<SceneSpec, String>
     where
         F: FnMut(&str, &str) -> Result<(String, DocumentV2), String>,
     {
