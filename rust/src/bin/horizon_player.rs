@@ -1519,6 +1519,9 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             let local = local.with_news(move |engine| {
                 let mut host = saved.borrow_mut();
                 let mut news = reloaded(engine, &mut host, once);
+                if !news.is_empty() {
+                    engine.scenes.commands.jump_in_time();
+                }
                 if host.take_states_news() {
                     let mut state = states_json(&host);
                     // Not the answer to anything.
@@ -1533,6 +1536,10 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                 let world = engine.scenes.world_mut().ok_or("no active scene")?;
                 let mut host = host_rc.borrow_mut();
                 let reply = handle_time_travel(&mut host, world, dt, viewport, op, args);
+                #[cfg(feature = "nanite")]
+                if host.take_cut() {
+                    engine.scenes.commands.jump_in_time();
+                }
                 engine.scenes.commands.request_frame();
                 reply
             })

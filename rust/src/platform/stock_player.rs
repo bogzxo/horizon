@@ -1,21 +1,29 @@
-//! Desktop stock-player host with one frame in flight across the three owners.
+//! Desktop stock-player host with one frame in flight across the three owners, or one more with `simulate_ahead`.
 //! The event loop owns AppKit and input, the simulation worker owns GameEngine and
 //! World, and the presentation worker consumes completed frame recordings.
 use std::{
+    sync::atomic::{AtomicU64, Ordering},
     sync::mpsc::{self, Receiver, SyncSender},
     thread::{self, JoinHandle},
 };
 
 use horizon_input::{Event, InputEvent, InputState};
 
+use super::ahead::Flight;
 use super::stock_messages::{Arrivals, Tick, WindowUpdate, pictures};
 use super::*;
 
 enum EventLoopMessage {
     Wake,
     Ready,
-    Window(WindowUpdate),
-    Presented,
+    /// What the last tick asked of the window, and whether the next one may start before its frame is rendered.
+    Window(WindowUpdate, bool),
+    /// The render thread has begun with a frame.
+    Taken,
+    /// A frame came to the display, which gave an image for it at this time.
+    Presented(Instant),
+    /// A tick had no frame, or that was left out because it shows an older moment.
+    NoFrame { taken: bool },
     /// The render thread's device is gone and it waits for a [`Display`] to go on with.
     DeviceLost,
     Done(Result<(), RunError>),
@@ -38,12 +46,15 @@ struct Recorded {
     frame: Frame,
     extent: [u32; 2],
     captures: Vec<Sink>,
+    /// See [`GameEngine::moment`].
+    moment: u64,
 }
 
 fn simulation(
     make: impl FnOnce([u32; 2], f32) -> Result<GameEngine, String>,
     ticks: Receiver<Tick>,
     render: SyncSender<Recorded>,
+    newest: &AtomicU64,
     proxy: &EventLoopProxy<EventLoopMessage>,
 ) -> Result<(), RunError> {
     let Ok(first) = ticks.recv() else {
@@ -80,7 +91,9 @@ fn simulation(
             copy
         });
         let captures = pictures(&mut engine, drawable);
-        let recorded = held.map(|frame| Recorded { frame, extent: tick.extent, captures });
+        let moment = engine.moment();
+        newest.store(moment, Ordering::Release);
+        let recorded = held.map(|frame| Recorded { frame, extent: tick.extent, captures, moment });
         engine.process_close_request();
         if engine.exiting() {
             // Whoever leaves with a picture gets it first.
@@ -90,14 +103,14 @@ fn simulation(
             break;
         }
         let change = WindowUpdate::take(&mut engine.scenes.commands);
-        if proxy.send_event(EventLoopMessage::Window(change)).is_err() {
+        if proxy.send_event(EventLoopMessage::Window(change, engine.wants_ahead())).is_err() {
             break;
         }
         if let Some(recorded) = recorded {
             if render.send(recorded).is_err() {
                 break;
             }
-        } else if proxy.send_event(EventLoopMessage::Presented).is_err() {
+        } else if proxy.send_event(EventLoopMessage::NoFrame { taken: false }).is_err() {
             break;
         }
     }
@@ -111,6 +124,7 @@ fn presentation(
     make: impl Fn(Display) -> Result<Presenter, RunError>,
     displays: Receiver<Display>,
     frames: Receiver<Recorded>,
+    newest: &AtomicU64,
     proxy: &EventLoopProxy<EventLoopMessage>,
 ) -> Result<(), RunError> {
     let Ok(first) = displays.recv() else {
@@ -124,6 +138,16 @@ fn presentation(
     let mut captures = Vec::new();
     while let Ok(mut recorded) = frames.recv() {
         captures.append(&mut recorded.captures);
+        if proxy.send_event(EventLoopMessage::Taken).is_err() {
+            break;
+        }
+        if recorded.moment < newest.load(Ordering::Acquire) {
+            if proxy.send_event(EventLoopMessage::NoFrame { taken: true }).is_err() {
+                break;
+            }
+            continue;
+        }
+        presenter.acquired = None;
         if presenter.size() != recorded.extent {
             presenter.resize(recorded.extent);
         }
@@ -150,7 +174,8 @@ fn presentation(
             }
             Err(error) => return Err(error),
         }
-        if proxy.send_event(EventLoopMessage::Presented).is_err() {
+        let at = presenter.acquired.unwrap_or_else(Instant::now);
+        if proxy.send_event(EventLoopMessage::Presented(at)).is_err() {
             break;
         }
     }
@@ -171,7 +196,9 @@ struct Host<F> {
     events: Vec<Event>,
     start: Instant,
     last: Option<Instant>,
-    waiting: bool,
+    flight: Flight,
+    /// Whether the game wants the next tick before the frame of the last one is rendered.
+    ahead: bool,
     ready: bool,
     hidden: bool,
     /// What the simulation was last told of that. It rests while the window is hidden, and has to hear of it first.
@@ -186,27 +213,37 @@ struct Host<F> {
 impl<F> Host<F> {
     fn request(&self) {
         if self.ready
-            && !self.waiting
+            && self.flight.may_begin(self.ahead)
             && let Some(window) = &self.window
         {
             window.request_redraw();
         }
     }
 
+    /// The next tick may start now. A hidden window only wants one if there is a reason.
+    fn go_on(&mut self, events: &ActiveEventLoop) {
+        if !self.hidden {
+            self.request();
+        } else if self.close || self.pending_wake || !self.told_hidden || !self.events.is_empty() {
+            self.tick(events);
+        }
+    }
+
     fn tick(&mut self, events: &ActiveEventLoop) {
         let Some(window) = &self.window else { return };
         let Some(ticks) = &self.ticks else { return };
-        if self.waiting || !self.ready {
+        if !self.ready || !self.flight.may_begin(self.ahead) {
             return;
         }
         let size = window.inner_size();
         let scale = window.scale_factor();
         self.commands.observe_size([size.width, size.height], scale);
         let now = Instant::now();
-        let elapsed = self
-            .last
-            .replace(now)
-            .map_or(0.0, |last| (now - last).as_secs_f32());
+        let elapsed = if self.ahead {
+            self.flight.elapsed(now, &mut self.last)
+        } else {
+            self.last.replace(now).map_or(0.0, |last| (now - last).as_secs_f32())
+        };
         let drawable = !self.hidden && size.width > 0 && size.height > 0;
         let tick = Tick {
             input: std::mem::take(&mut self.events),
@@ -222,7 +259,7 @@ impl<F> Host<F> {
         self.pending_wake = false;
         match ticks.try_send(tick) {
             Ok(()) => {
-                self.waiting = true;
+                self.flight.sent();
                 self.told_hidden = self.hidden;
             }
             Err(error) => {
@@ -250,6 +287,8 @@ where
             let vsync = self.config.vsync;
             let (render, frames) = mpsc::sync_channel(1);
             let (ticks, requests) = mpsc::sync_channel(1);
+            let newest = Arc::new(AtomicU64::new(0));
+            let made = newest.clone();
             let proxy = self.proxy.clone();
             self.presentation = Some(
                 thread::Builder::new()
@@ -266,7 +305,7 @@ where
                                     None,
                                 ))
                             };
-                            presentation(make, given, frames, &proxy)
+                            presentation(make, given, frames, &newest, &proxy)
                         });
                         if result.is_err() {
                             let _ = proxy.send_event(EventLoopMessage::Done(result));
@@ -279,7 +318,7 @@ where
                 thread::Builder::new()
                     .name("horizon-simulation".into())
                     .spawn(move || {
-                        let result = run_worker(|| simulation(make, requests, render, &proxy));
+                        let result = run_worker(|| simulation(make, requests, render, &made, &proxy));
                         let _ = proxy.send_event(EventLoopMessage::Done(result));
                     })
                     .map_err(|error| RunError::StockPlayer(error.to_string()))?,
@@ -311,21 +350,29 @@ where
                 self.ready = true;
                 self.tick(events);
             }
-            EventLoopMessage::Window(change) => {
+            EventLoopMessage::Window(change, ahead) => {
+                self.ahead = ahead;
                 if let Some(window) = &self.window {
                     change.put(&mut self.commands);
                     let _ = apply_window_commands(window, &mut self.commands, &mut self.clipboard);
                 }
             }
-            EventLoopMessage::Presented => {
-                self.waiting = false;
-                if self.hidden {
-                    if self.close || self.pending_wake || !self.told_hidden || !self.events.is_empty() {
-                        self.tick(events);
-                    }
-                } else {
-                    self.request();
+            EventLoopMessage::Taken => {
+                self.flight.taken();
+                if self.ahead {
+                    self.go_on(events);
                 }
+            }
+            EventLoopMessage::Presented(at) => {
+                self.flight.shown(at);
+                self.go_on(events);
+            }
+            EventLoopMessage::NoFrame { taken } => {
+                if !taken {
+                    self.flight.taken();
+                }
+                self.flight.shown(Instant::now());
+                self.go_on(events);
             }
             EventLoopMessage::DeviceLost => {
                 let (Some(window), Some(displays)) = (&self.window, &self.displays) else {
@@ -441,7 +488,8 @@ pub fn run_stock_player(
         events: Vec::new(),
         start: Instant::now(),
         last: None,
-        waiting: false,
+        flight: Flight::default(),
+        ahead: false,
         ready: false,
         hidden: false,
         told_hidden: false,

@@ -384,6 +384,11 @@ impl Schedule {
     pub(crate) fn has_all_pictures(&self) -> bool {
         self.options.screenshots.as_ref().is_some_and(|plan| self.taken >= plan.count)
     }
+    /// Whether pictures at set times are still to come.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn awaits_pictures(&self) -> bool {
+        self.options.screenshots.as_ref().is_some_and(|plan| self.taken < plan.count)
+    }
     /// Asks for what is due at `runtime` seconds into the run.
     pub(crate) fn advance(&mut self, runtime: f64, commands: &mut SceneCommands) {
         let is_over = self.has_all_pictures();
