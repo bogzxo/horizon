@@ -175,7 +175,12 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
         // Skylight still reaches shaded mist through the open horizon.
         let low_sun = select(0.0, smoothstep(0.04, 0.25, up.y) * (1.0 - smoothstep(0.44, 0.65, up.y)),
             (view.flags & VIEW_STREAMED_AIR) != 0u);
-        sum *= mix(0.10 + 0.055 * low_sun, 1.0, max(far, lit));
+        // The sky irradiance is measured in the open. Beneath a canopy
+        // it overstates the light in the shaded air closest to the eye.
+        // Let the view open gradually into the lit banks of low mist.
+        let reach = length(p);
+        let shaded = mix(0.10, 0.004 + 0.096 * smoothstep(12.0, 80.0, reach), low_sun);
+        sum *= mix(shaded, 1.0, max(far, lit));
         var direct = 0.0;
         if lit > 0.0 && far < 1.0 { direct = lit * sun_past_clouds(p, up); }
         let forward = smoothstep(0.2, 1.0, toward);
@@ -204,7 +209,8 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
         let warm = forward * forward * direct;
         let air = mix(vec3<f32>(0.75, 0.87, 1.0), vec3<f32>(1.08, 1.0, 0.93), warm);
         let beam = mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.79, 0.53), low_sun);
-        sum = sum * air + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun * beam;
+        let skylight = mix(1.0, smoothstep(9.0, 28.0, reach), low_sun);
+        sum = sum * air * skylight + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun * beam;
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words != 0u {
