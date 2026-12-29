@@ -184,7 +184,7 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
                 sunshine = direct;
                 let warm = forward * forward * direct;
                 let air = mix(vec3<f32>(0.75, 0.87, 1.0), vec3<f32>(1.08, 1.0, 0.93), warm);
-                sum = sum * air + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun * tint;
+                sum = sum * air + fog.shafts * direct * mix(phase, broad, far) * sky_light.sun;
             } else {
                 sum += mix(direct * phase, broad, far) * sky_light.sun * tint;
             }
@@ -269,7 +269,7 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
         if TRIAL_PLACED_FOG != 0u {
             // A turn moves even a stationary eye across a light shaft.
             let travel = length((middle.xy - old.xy) * size.xy);
-            fresh = max(fresh, 0.3 * smoothstep(0.5, 4.0, travel));
+            fresh = max(fresh, smoothstep(0.5, 5.0, travel));
             previous_density = held.a;
             if held.a <= 0.0 { fresh = 1.0; }
         } else if skips {
@@ -283,7 +283,20 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
     var opposite = p;
     if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u { opposite = fog_point(middle - offset); }
     let wide = 0.5 * distance(fog_point(vec3<f32>(middle.xy, f32(id.z) / size.z)), fog_point(vec3<f32>(middle.xy, f32(id.z + 1u) / size.z)));
-    let current = fog_light(p, opposite, max(wide, 0.05), middle.xy + offset.xy);
+    var current: vec4<f32>;
+    if TRIAL_PLACED_FOG != 0u && fresh > 0.45 && dot(p, p) < 1600.0 {
+        // With little history, resolve the front and back halves of a near
+        // shaft in the same frame. Weight radiance by local extinction.
+        let shift = vec3<f32>(0.0, 0.0, 0.25 / size.z);
+        let a = fog_point(middle - shift);
+        let b = fog_point(middle + shift);
+        let left = fog_light(a, a, wide, middle.xy);
+        let right = fog_light(b, b, wide, middle.xy);
+        let total = left.a + right.a;
+        current = vec4<f32>((left.rgb * left.a + right.rgb * right.a) / max(total, 1.0e-8), 0.5 * total);
+    } else {
+        current = fog_light(p, opposite, max(wide, 0.05), middle.xy + offset.xy);
+    }
     var light = min(current.rgb, vec3<f32>(FOG_BRIGHTEST));
     if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_STREAMED_AIR) != 0u && fresh < 1.0 {
         // Reprojection drags a shaft across a newly occluded branch at
@@ -293,6 +306,9 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
         fresh = max(fresh, 0.35 * smoothstep(0.10, 1.0, crossed));
     }
     if TRIAL_PLACED_FOG != 0u {
+        // Leave three stops for forward scatter before integrating into f16.
+        let scaled = current.rgb * 0.125;
+        light = scaled * min(1.0, FOG_BRIGHTEST / max(1.0, max(scaled.x, max(scaled.y, scaled.z))));
         let drift = abs(previous_density - current.a) / max(max(previous_density, current.a), 1.0e-5);
         fresh = max(fresh, smoothstep(0.25, 0.9, drift));
         let density = mix(previous_density, current.a, fresh);
@@ -322,7 +338,7 @@ fn cs_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
         let found = textureLoad(fog_map, vec3<u32>(id.xy, slice), 0);
         if TRIAL_PLACED_FOG != 0u {
             lost = 1.0 - exp(-found.a * 0.001 * distance(from_here, there));
-            light = found.rgb;
+            light = found.rgb * 8.0;
         } else {
             lost = fog_between(from_here, there);
             if found.a > 0.0 { light = found.rgb / found.a; }
