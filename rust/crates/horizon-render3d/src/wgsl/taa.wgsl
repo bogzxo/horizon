@@ -508,7 +508,9 @@ fn cs_taa(
     // the pixel has changed along with all of those, and what was there must not count as known. Neither must what goes by:
     // its edge stands out too, and in the next frame it is gone from here.
     let jump = min(abs(now - old), abs(now - mean)) * calm;
-    let far = max(jump.x, max(jump.y, jump.z));
+    // The history of hair has limits of its own. Its jumps would count as those of a wire in the pixels that it leaves, and it
+    // would stay on the sky there for eight frames.
+    let far = select(max(jump.x, max(jump.y, jump.z)), 0.0, hair > 0.0);
     let usual = state.jump * state.jump;
     // Something large may have gone for good while part of it is still in the history, too close to the pixels around to be cut
     // off, and a long mean would take seconds to lose it. A wire or a lamp comes back with the jitter, and then the pixel stands
