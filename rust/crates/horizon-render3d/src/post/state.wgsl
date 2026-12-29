@@ -42,7 +42,7 @@ fn over_threshold(light: vec3<f32>, threshold: f32) -> vec3<f32> {
 // yellow as the channels roll over separately. Shape both ends in scene
 // light with a single scale for RGB. Keep zero black and allow the sun
 // and reflections much brighter than the metered sky to reach white.
-const TRIAL_SHADE_ROLL = 0.0;
+const TRIAL_SHADE_ROLL = 1.0;
 fn daylight_response(source: vec3<f32>, mode: u32, curve: u32, eye: Adapted) -> vec3<f32> {
     if mode != 2u || curve != 2u { return source; }
     // Preserve the original sky exposure and chromaticity. This shoulder

@@ -1330,7 +1330,7 @@ pub static SHADE_ROLL: Switch = Switch::new(
     "shade_roll",
     "Compress sunlit highlights together when the daylight meter opens in deep shade",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_SHADE_ROLL",
 );
 
