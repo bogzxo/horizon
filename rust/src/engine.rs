@@ -1400,7 +1400,7 @@ pub struct GameEngine {
     /// Seconds that the last picture shows the world later than the game is, and the steps of the physics before it.
     pub(crate) last_later: f64,
     pub(crate) last_steps: usize,
-    pub(crate) update_us: [u32; 8],
+    pub(crate) update_us: [u32; 9],
     pub(crate) capture: Schedule,
     #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     film_sound: Option<crate::film_sound::FilmSound>,
@@ -1506,7 +1506,7 @@ impl GameEngine {
             under_water: Default::default(),
             last_later: 0.,
             last_steps: 0,
-            update_us: [0; 8],
+            update_us: [0; 9],
             capture: Schedule::new(CaptureOptions::default()),
             #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
             film_sound: None,
@@ -2550,7 +2550,7 @@ impl GameEngine {
         let updating = stages.stage(FrameStage::Update);
         // Keep the frame's work together, including all catch-up ticks. The
         // next report's since_last_ms describes the interval starting here.
-        let mut parts = [0u32; 8];
+        let mut parts = [0u32; 9];
         let mut stamp = stages.is_enabled().then(web_time::Instant::now);
         let mut mark = |index: usize| {
             if let Some(last) = &mut stamp {
@@ -2660,8 +2660,11 @@ impl GameEngine {
                     mark(6);
                     if scene.interpolates() {
                         ctx.world.capture_transforms();
-                        scene.fixed_step_captured(&mut ctx);
                         mark(7);
+                        // The player runs scripts' on tick handlers here. They
+                        // may request a teleport before any new cells arrive.
+                        scene.fixed_step_captured(&mut ctx);
+                        mark(8);
                         if ctx.commands.hold {
                             break 'steps;
                         }
@@ -2679,6 +2682,7 @@ impl GameEngine {
                 // Nobody saw where anything was before it, so nothing comes from there.
                 for layer in self.scenes.layers.iter_mut().filter(|layer| layer.below.updates() && layer.scene.interpolates()) {
                     layer.world.capture_transforms();
+                    mark(7);
                 }
             }
             if std::mem::take(&mut self.scenes.commands.hold) {
