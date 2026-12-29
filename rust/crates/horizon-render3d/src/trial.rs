@@ -194,14 +194,6 @@ pub static SPLAT_DRAW: Switch = Switch::new(
     "splat_draw", "Dispatch compact bricks separately and unroll footprints up to two pixels per side.",
     [0.0, 1.0, 1.0], 0.0, "TRIAL_SPLAT_DRAW",
 );
-pub static LEAF_RETRY: Switch = Switch::new(
-    "leaf_retry", "Test masked mesh triangles against the previous depth pyramid, recovering them against current depth.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_LEAF_RETRY",
-);
-pub static BRICK_ROWS: Switch = Switch::new(
-    "brick_rows", "Cull subpixel crown cells before projection and use a bounded depth test for deferred bricks.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_ROWS",
-);
 pub static BRICK_MIP: Switch = Switch::new(
     "brick_mip", "Reject covered bricks with one conservative pyramid level before the exact pixel test.",
     [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_MIP",
@@ -1336,14 +1328,6 @@ pub static AIR_PASS: Switch = Switch::new(
     "",
 );
 
-pub static LEAF_ATLAS: Switch = Switch::new(
-    "leaf_atlas",
-    "Resolve one atlas and mip footprint for the four leaves of a single-material brick",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_LEAF_ATLAS",
-);
-
 pub static SHADE_ROLL: Switch = Switch::new(
     "shade_roll",
     "Compress sunlit highlights together when the daylight meter opens in deep shade",
@@ -1637,10 +1621,10 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 245] = [
+pub static ALL: [&Switch; 242] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &LEAF_RETRY, &BRICK_ROWS, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
     &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
@@ -1661,7 +1645,7 @@ pub static ALL: [&Switch; 245] = [
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &CELL_PARTS, &CELL_BUDGET,
     &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &AIR_PASS, &LEAF_ATLAS, &SHADE_ROLL, &AUTO_MIST, &LITTER_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
+    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &AIR_PASS, &SHADE_ROLL, &AUTO_MIST, &LITTER_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &CASTER_FADE, &RIVER_CURRENT, &MEADOW_STRAW, &WATER_EDGES, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -2131,7 +2115,7 @@ mod tests {
         for dx12 in [false, true] {
             for stream in [false, true] {
                 let mut expected = with_defaults("", dx12, stream, stream).unwrap();
-                for limit in [&FAR_CROWN, &SUN_FLAT, &LEAF_RETRY, &BRICK_ROWS] {
+                for limit in [&FAR_CROWN, &SUN_FLAT] {
                     let i = ALL.iter().position(|s| s.name == limit.name).unwrap();
                     assert_eq!(expected[i], 0.0);
                     expected[i] = 1.0;
@@ -2199,19 +2183,6 @@ mod tests {
                 changed[index] = 1.0;
                 assert_eq!(changed, usual);
             }
-        }
-    }
-
-    #[test]
-    fn a_shared_leaf_atlas_requires_an_explicit_trial() {
-        let index = ALL.iter().position(|s| s.name == LEAF_ATLAS.name).unwrap();
-        for streamed in [false, true] {
-            let usual = with_defaults("", false, streamed, streamed).unwrap();
-            assert_eq!(usual[index], 0.0);
-            let mut shared = with_defaults("leaf_atlas=1", false, streamed, streamed).unwrap();
-            assert_eq!(shared[index], 1.0);
-            shared[index] = 0.0;
-            assert_eq!(shared, usual);
         }
     }
 
