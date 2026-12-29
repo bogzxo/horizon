@@ -9,8 +9,11 @@
 //! | [`Action::Changed`] | typed something else |
 //! | [`Action::Selected`] | went to another row, for a program that shows what it would do |
 //! | [`Action::Custom`]`("dismiss")` | pressed Escape or something else than the palette |
+//! | [`Action::Custom`]`("step")` | went to another step of the [`PaletteSide`] |
+//! | [`Action::Custom`] with the id of a button | pressed that button of the [`PaletteSide`] |
 mod answer;
 mod draw;
+mod side;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +26,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, Pointer, ScrollUnit};
 
 pub use answer::{Answer, answer};
+pub use side::PaletteSide;
 
 use crate::accessibility::{AccessNode, Role};
 use crate::commands::{Choice, RecentList, match_spans, rank_choices};
@@ -63,6 +67,12 @@ pub struct PaletteRow {
     pub is_off: bool,
     /// It is there for whoever goes to it. Enter takes it only if nothing else fits.
     pub is_spare: bool,
+    /// A quiet word right behind the name, which belongs to it.
+    pub note: String,
+    /// A word in a frame behind the name, for the one among many that has something the others don't.
+    pub tag: String,
+    /// What it says stands at the end of the row, where a list of names that are alike is easier to read.
+    pub says_at_end: bool,
     marks: Vec<(usize, usize)>,
     says_marks: Vec<(usize, usize)>,
 }
@@ -101,6 +111,25 @@ impl PaletteRow {
     #[must_use]
     pub fn saying(mut self, says: impl Into<String>) -> Self {
         self.says = says.into();
+        self
+    }
+
+    /// The same, at the end of the row.
+    #[must_use]
+    pub fn saying_at_end(mut self, says: impl Into<String>) -> Self {
+        self.says_at_end = true;
+        self.saying(says)
+    }
+
+    #[must_use]
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = tag.into();
         self
     }
 
@@ -237,6 +266,11 @@ pub struct CommandPalette {
     is_theirs: bool,
     takes_text: bool,
     keeps_height: bool,
+    /// The head of a group stays in sight as long as its rows are.
+    keeps_heads: bool,
+    side: Option<PaletteSide>,
+    /// The button of the side that Tab went to.
+    at_button: Option<usize>,
     wide: f32,
     most_rows: usize,
     is_open: bool,
@@ -261,6 +295,8 @@ impl CommandPalette {
     pub const TOP: f32 = 96.0;
     /// The id of the row with the [`answer`].
     pub const ANSWER: &'static str = "palette.answer";
+    /// What [`Action::Custom`] says after somebody went to another step of the side.
+    pub const STEPPED: &'static str = "step";
 
     /// Looks through these rows by itself.
     #[must_use]
@@ -300,6 +336,9 @@ impl CommandPalette {
             is_theirs: false,
             takes_text: false,
             keeps_height: false,
+            keeps_heads: false,
+            side: None,
+            at_button: None,
             wide: width::PALETTE,
             most_rows: MOST_ROWS,
             is_open: true,
@@ -334,6 +373,13 @@ impl CommandPalette {
     #[must_use]
     pub fn that_keeps_its_height(mut self) -> Self {
         self.keeps_height = true;
+        self
+    }
+
+    /// The head of a group stays at the top while its rows pass below it.
+    #[must_use]
+    pub fn that_keeps_heads(mut self) -> Self {
+        self.keeps_heads = true;
         self
     }
 
@@ -469,6 +515,7 @@ impl CommandPalette {
         if self.rows.get(at).is_some_and(PaletteRow::can_be_taken) {
             self.chosen = Some(at);
             self.is_theirs = true;
+            self.at_button = None;
             self.bring_into_sight(at);
         }
     }
@@ -600,10 +647,27 @@ impl CommandPalette {
         (self.whole() - self.room).max(0.0)
     }
 
+    /// The head that stays at the top, how far it stands above the list as the next one pushes it out, and how much of it is seen.
+    fn kept_head(&self) -> Option<(usize, f32, f32)> {
+        if !self.keeps_heads || self.scroll <= 0.0 {
+            return None;
+        }
+        let first = self.tops.partition_point(|&top| top <= self.scroll).checked_sub(1)?;
+        let at = self.rows.iter().take(first + 1).rposition(|row| row.is_head)?;
+        let next = self.rows.iter().skip(at + 1).position(|row| row.is_head);
+        let end = next.map_or(f32::INFINITY, |next| self.tops[at + 1 + next] - self.scroll);
+        let seen = end.min(self.line.line);
+        Some((at, self.line.line - seen, seen))
+    }
+
     fn bring_into_sight(&mut self, at: usize) {
-        // The head of a group comes into sight with its first row.
-        let has_head = at > 0 && self.rows[at - 1].is_head;
-        let top = self.tops[at - usize::from(has_head)];
+        // The head of a group comes into sight with its first row, or with each of them if it stays.
+        let has_head = if self.keeps_heads {
+            self.rows[..at].iter().any(|row| row.is_head)
+        } else {
+            at > 0 && self.rows[at - 1].is_head
+        };
+        let top = self.tops[at] - if has_head { self.line.line } else { 0.0 };
         let bottom = self.tops[at + 1];
         if self.room > 0.0 {
             self.scroll = self.scroll.max(bottom - self.room).min(top).clamp(0.0, self.most());
@@ -647,6 +711,10 @@ impl CommandPalette {
         let is_empty = self.field.text().is_empty();
         let was = self.chosen;
         match key {
+            Key::Tab => self.step_button(event.modifiers.shift),
+            Key::Enter | Key::KeypadEnter if self.press_button(ctx) => {}
+            Key::Left | Key::Right
+                if !is_primary && !event.modifiers.shift && self.step_side(ctx, if key == Key::Left { -1 } else { 1 }) => {}
             Key::Up | Key::Down if is_primary => self.step_group(key == Key::Down),
             Key::Up => self.step(-1),
             Key::Down => self.step(1),
@@ -677,6 +745,7 @@ impl CommandPalette {
         let took_it = child.consumed();
         ctx.absorb(child);
         if is_other {
+            self.at_button = None;
             self.look();
             ctx.emit(Action::Changed);
         }
@@ -685,7 +754,8 @@ impl CommandPalette {
 
     /// The row there, whether it can be taken or not.
     fn row_at(&self, list: Rect, at: Vec2) -> Option<usize> {
-        if !list.contains(at) {
+        let below = self.kept_head().map_or(list.y, |(_, _, seen)| list.y + seen);
+        if !list.contains(at) || at.y < below {
             return None;
         }
         let y = at.y - list.y + self.scroll;
@@ -702,6 +772,11 @@ impl CommandPalette {
             Phase::Down if places.head.contains(at) => {
                 ctx.focus();
                 self.ask_field(ctx, event);
+            }
+            Phase::Down if places.side.contains(at) => {
+                if pointer.button == MouseButton::Left {
+                    self.press_side(ctx, places.side, at);
+                }
             }
             Phase::Down if pointer.button == MouseButton::Left => {
                 if let Some(thumb) = self
@@ -766,8 +841,9 @@ impl Widget for CommandPalette {
                 if shown.is_head {
                     return AccessNode::new(Role::Heading, &*shown.name, area);
                 }
+                let behind = [&*shown.note, &*shown.tag, &*shown.says].into_iter().filter(|said| !said.is_empty());
                 AccessNode::new(Role::ListBoxOption, &*shown.name, area)
-                    .describing(&*shown.says)
+                    .describing(behind.collect::<Vec<_>>().join(", "))
                     .with_keys(&*shown.keys)
                     .selected(self.chosen == Some(row))
                     .disabled(shown.is_off)
@@ -778,7 +854,8 @@ impl Widget for CommandPalette {
         let name = if self.rows.is_empty() { &*self.empty } else { "Results" };
         let rows = AccessNode::new(Role::ListBox, name, places.list).with_children(rows);
         let foot = AccessNode::new(Role::Status, self.foot_says(), places.foot);
-        Some(AccessNode::new(Role::Dialog, self.hint(), places.card).with_children([field, rows, foot]))
+        let side = self.side_node(places.side);
+        Some(AccessNode::new(Role::Dialog, self.hint(), places.card).with_children([field, rows].into_iter().chain(side).chain([foot])))
     }
 
     fn visual_outset(&self) -> f32 {
@@ -881,6 +958,11 @@ impl Widget for CommandPalette {
         self.is_open
     }
 
+    /// Only where Tab has somewhere to go.
+    fn wants_tab(&self) -> bool {
+        self.is_open && self.side.as_ref().is_some_and(|side| !side.buttons.is_empty())
+    }
+
     fn accepts_scroll(&self) -> bool {
         true
     }
@@ -889,6 +971,9 @@ impl Widget for CommandPalette {
         let places = self.places(bounds);
         if places.field.contains(point) {
             return self.field.cursor(places.field, point);
+        }
+        if places.side.contains(point) {
+            return self.side_is_pressable(places.side, point).then_some(Cursor::Pointer);
         }
         let row = self.row_at(places.list, point).filter(|_| !self.takes_text)?;
         self.rows[row].can_be_taken().then_some(Cursor::Pointer)

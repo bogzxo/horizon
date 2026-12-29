@@ -371,7 +371,7 @@ impl ChatViews {
 }
 
 fn button(name: &str, tip: &str) -> ChatButton {
-    ChatButton { name: name.to_owned(), tip: tip.to_owned() }
+    ChatButton { name: name.to_owned(), tip: tip.to_owned(), ..ChatButton::default() }
 }
 
 /// Where the pointer was, for a menu.

@@ -2,7 +2,7 @@
 //! reordering, font fallback, wrapping, caret and selection metrics, and a
 //! bounded glyph atlas shared by every font.
 
-use crate::{Canvas, Color, Filter, Image, Rect};
+use crate::{Canvas, Color, Filter, Image, OutlineStep, Rect};
 use glam::Vec2;
 use horizon_core::shelf;
 use std::{
@@ -36,6 +36,8 @@ const HINT_MAX_DENSITY: f32 = 2.0;
 const SUBPIXEL_MAX_PX: f32 = 72.0;
 /// Above this pixel density, `TextSmoothing::Auto` falls back to grayscale.
 const SUBPIXEL_MAX_DENSITY: f32 = 2.0;
+/// A glyph of more pixels isn't drawn. It would push all others out of the pages.
+const LARGEST_CUT: usize = 4 * (PAGE * PAGE) as usize;
 const LAYOUT_CACHE_ENTRIES: usize = 1024;
 const LAYOUT_CACHE_TEXT: usize = 2048;
 const LAYOUT_TLS_INITIAL: usize = 64;
@@ -882,6 +884,11 @@ impl Face {
     fn glyph_metrics(&self, index: u16, px: f32) -> font_raster::Metrics {
         self.raster.metrics(self.file(), index, px)
     }
+    /// Whether a glyph has more pixels than the atlas takes, which is known before any of them is drawn.
+    fn is_too_large(&self, index: u16, px: f32) -> bool {
+        let m = self.glyph_metrics(index, px);
+        m.width.saturating_mul(m.height) > LARGEST_CUT
+    }
     fn rasterize(&self, index: u16, px: f32, slanted: bool) -> (font_raster::Metrics, Vec<u8>) {
         self.raster.rasterize(self.file(), index, px, if slanted { SLANT } else { 0. })
     }
@@ -914,6 +921,8 @@ struct FontData {
     weight_em: f32,
     /// The glyphs lean to the right, as those of an italic face do. Their widths are the upright ones.
     slanted: bool,
+    /// Letters keep the size they were asked for, see [`Font::exact`].
+    exact: bool,
     /// When true, the OS colour emoji font (`seguiemj.ttf` / `NotoColorEmoji.ttf`) is loaded
     /// lazily only if a grapheme with codepoint `>= 0x2000` (outside PUA) misses every face.
     lazy_emoji: bool,
@@ -978,8 +987,23 @@ impl Font {
         Self::from_file(FontBytes::Shared(bytes.into()), index)
     }
     /// A font that is part of the program, which is read in place.
-    fn from_program(bytes: &'static [u8]) -> Result<Self, &'static str> {
+    pub fn from_program(bytes: &'static [u8]) -> Result<Self, &'static str> {
         Self::from_file(FontBytes::Program(bytes), 0)
+    }
+    /// A font whose glyphs are `outlines`, filled, in em with y down and the baseline at 0. It has no characters. Its
+    /// glyphs are drawn by their number with a [`TextLayout`] that the caller puts together, and they're as sharp as
+    /// letters at every size. This is for signs that are made while the program runs, such as a brace that is as wide
+    /// as what it embraces. The font keeps to exact sizes, see [`Font::exact`].
+    pub fn from_outlines(outlines: impl IntoIterator<Item = Box<[OutlineStep]>>) -> Self {
+        let outlines = outlines.into_iter().take(usize::from(u16::MAX)).collect();
+        let face = Face {
+            id: NEXT_FACE.fetch_add(1, Ordering::Relaxed),
+            index: 0,
+            color: false,
+            bytes: FontBytes::Program(&[]),
+            raster: font_raster::FontRaster::of_outlines(outlines),
+        };
+        Self::chain(vec![Arc::new(face)], FontFeatures::default()).exact()
     }
     fn from_file(bytes: FontBytes, index: u32) -> Result<Self, &'static str> {
         let face = rustybuzz::Face::from_slice(&bytes, index).ok_or("the font has no OpenType face")?;
@@ -1006,13 +1030,14 @@ impl Font {
         }
     }
     fn chain(faces: Vec<Arc<Face>>, features: FontFeatures) -> Self {
-        Self::chain_styled(faces, features, 0.0, false, false)
+        Self::chain_styled(faces, features, 0.0, false, false, false)
     }
     fn chain_styled(
         faces: Vec<Arc<Face>>,
         features: FontFeatures,
         weight_em: f32,
         slanted: bool,
+        exact: bool,
         lazy_emoji: bool,
     ) -> Self {
         Self(Arc::new(FontData {
@@ -1025,16 +1050,18 @@ impl Font {
                 0.0
             },
             slanted,
+            exact,
             lazy_emoji,
             layouts: Mutex::new(LayoutCache::default()),
             derived: Mutex::default(),
         }))
     }
-    fn derive(&self, features: &FontFeatures, weight_em: f32, slanted: bool) -> Font {
+    fn derive(&self, features: &FontFeatures, weight_em: f32, slanted: bool, exact: bool) -> Font {
         let mut derived = locked(&self.0.derived);
         if let Some(at) = derived.iter().position(|font| {
             font.0.weight_em.to_bits() == weight_em.to_bits()
                 && font.0.slanted == slanted
+                && font.0.exact == exact
                 && font.0.features == *features
         }) {
             derived[at..].rotate_left(1);
@@ -1047,6 +1074,7 @@ impl Font {
                 features.clone(),
                 weight_em,
                 slanted,
+                exact,
                 self.0.lazy_emoji,
             ));
         }
@@ -1060,7 +1088,7 @@ impl Font {
         if features == self.0.features {
             return self.clone();
         }
-        self.derive(&features, self.0.weight_em, self.0.slanted)
+        self.derive(&features, self.0.weight_em, self.0.slanted, self.0.exact)
     }
     /// Returns a derived font with synthetic horizontal ink weight (`extra_em`, e.g. `0.028` for
     /// SemiBold, `0.048` for Bold), widening glyph advances and emboldening rasterized outlines.
@@ -1073,7 +1101,7 @@ impl Font {
         if (clamped - self.0.weight_em).abs() <= 1.0e-5 {
             return self.clone();
         }
-        self.derive(&self.0.features, clamped, self.0.slanted)
+        self.derive(&self.0.features, clamped, self.0.slanted, self.0.exact)
     }
     /// Synthetic SemiBold weight (`0.028 em`).
     pub fn semibold(&self) -> Font {
@@ -1090,7 +1118,16 @@ impl Font {
         if self.0.slanted {
             return self.clone();
         }
-        self.derive(&self.0.features, self.0.weight_em, true)
+        self.derive(&self.0.features, self.0.weight_em, true, self.0.exact)
+    }
+    /// The same font with its glyphs drawn at the size that was asked for, to a quarter of a pixel. Text of an
+    /// interface is drawn at whole pixels and its height is fitted to them, which makes each line even, but letters of
+    /// different sizes that belong together, as those of a formula do, would no longer fit each other.
+    pub fn exact(&self) -> Font {
+        if self.0.exact {
+            return self.clone();
+        }
+        self.derive(&self.0.features, self.0.weight_em, self.0.slanted, true)
     }
     /// Synthetic horizontal ink weight in `em` units (`0.0` for regular).
     pub fn weight_em(&self) -> f32 {
@@ -1203,7 +1240,7 @@ impl Font {
             let base = Self::inter()
                 .with_fallback(&Self::icons())
                 .with_fallback(&Self::mono());
-            Self::chain_styled(base.0.faces.clone(), base.0.features.clone(), base.0.weight_em, false, true)
+            Self::chain_styled(base.0.faces.clone(), base.0.features.clone(), base.0.weight_em, false, false, true)
         })
         .clone()
     }
@@ -1232,6 +1269,7 @@ impl Font {
             self.0.features.clone(),
             self.0.weight_em,
             self.0.slanted,
+            self.0.exact,
             self.0.lazy_emoji || fallback.0.lazy_emoji,
         )
     }
@@ -1254,6 +1292,21 @@ impl Font {
             return emoji::system_face().is_some_and(|f| f.has(c));
         }
         false
+    }
+    /// The glyph of a character, for a [`PositionedGlyph`] that the caller places itself: the face of the chain it comes
+    /// from and its number there.
+    pub fn glyph_of(&self, c: char) -> Option<(u16, u16)> {
+        let at = self.face_of(c)?;
+        let index = self.0.faces.get(at)?.raster.lookup_glyph_index(c);
+        Some((at as u16, index))
+    }
+    /// The box around the ink of a character, from the left end of its baseline with y down. `None` when no face has the
+    /// character or it has no outline, like a space or a colored emoji.
+    pub fn ink_of(&self, c: char, px: f32) -> Option<Rect> {
+        let (at, index) = self.glyph_of(c)?;
+        let ink = self.0.faces.get(usize::from(at))?.glyph_metrics(index, px).bounds;
+        (ink.width > 0. && ink.height > 0.)
+            .then(|| Rect::new(ink.xmin, -(ink.ymin + ink.height), ink.width, ink.height))
     }
     fn primary(&self) -> &Face {
         &self.0.faces[0]
@@ -1498,6 +1551,14 @@ impl Font {
             bytes: a.pages.len() * (PAGE * PAGE * 4) as usize,
             evictions: a.evictions,
         }
+    }
+}
+impl std::fmt::Debug for Font {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Font")
+            .field("uid", &self.0.uid)
+            .field("faces", &self.0.faces.len())
+            .finish_non_exhaustive()
     }
 }
 impl Default for Font {
@@ -2270,6 +2331,22 @@ struct Slot {
     source: Rect,
     offset: Vec2,
 }
+/// The picture of a glyph with its places in the pages.
+enum Pieces {
+    /// A glyph without ink.
+    None,
+    One(Image, Slot),
+    Many(Vec<(Image, Slot)>),
+}
+impl Pieces {
+    fn each(self, mut paint: impl FnMut(Image, Slot)) {
+        match self {
+            Self::None => {}
+            Self::One(image, slot) => paint(image, slot),
+            Self::Many(pieces) => pieces.into_iter().for_each(|(image, slot)| paint(image, slot)),
+        }
+    }
+}
 struct Page {
     image: Image,
     filter: Filter,
@@ -2280,6 +2357,8 @@ struct Atlas {
     pages: Vec<Page>,
     /// A glyph without ink, like a space, is remembered as None.
     glyphs: HashMap<GlyphKey, Option<Slot>>,
+    /// The pieces of glyphs that are larger than a page, such as a wide brace.
+    cut: HashMap<GlyphKey, Box<[Slot]>>,
     clock: u64,
     evictions: u64,
     cursor_linear: Option<usize>,
@@ -2407,6 +2486,8 @@ impl Atlas {
             self.pages[oldest] = page;
             self.glyphs
                 .retain(|_, s| s.is_some_and(|s| s.page != oldest));
+            self.cut
+                .retain(|_, slots| slots.iter().all(|slot| slot.page != oldest));
             if self.cursor_linear == Some(oldest) {
                 self.cursor_linear = None;
             }
@@ -2469,10 +2550,82 @@ impl Atlas {
         *crow = (*crow).max(h);
         Some(at)
     }
+    /// Puts a picture into the pages, in pieces if it is larger than one, and remembers it.
+    fn keep(&mut self, key: GlyphKey, w: usize, h: usize, rgba: &[u8], subpixel: bool, offset: Vec2) -> Pieces {
+        let filter = if subpixel { Filter::Nearest } else { Filter::Linear };
+        if w == 0 || h == 0 || w * h > LARGEST_CUT {
+            self.glyphs.insert(key, None);
+            return Pieces::None;
+        }
+        if let Some((page, x, y)) = self.place(w as u32, h as u32, filter) {
+            let image = self.pages[page].image.clone();
+            image
+                .update(x, y, w as u32, h as u32, rgba)
+                .expect("glyph region fits in its page");
+            let source = Rect::new(x as f32, y as f32, w as f32, h as f32);
+            let slot = Slot { color: false, subpixel, page, source, offset };
+            self.pages[page].last_use = self.clock;
+            self.glyphs.insert(key, Some(slot));
+            return Pieces::One(image, slot);
+        }
+        let most = PAGE as usize - 2;
+        let mut slots = Vec::with_capacity(w.div_ceil(most) * h.div_ceil(most));
+        for top in (0..h).step_by(most) {
+            for left in (0..w).step_by(most) {
+                let (width, height) = ((w - left).min(most), (h - top).min(most));
+                let Some((page, x, y)) = self.place(width as u32, height as u32, filter) else {
+                    continue;
+                };
+                // With a border of what lies next to it, so that nothing shows between two pieces that are sampled
+                // between their pixels.
+                let mut pixels = Vec::with_capacity((width + 2) * (height + 2) * 4);
+                for row in top as isize - 1..=(top + height) as isize {
+                    for column in left as isize - 1..=(left + width) as isize {
+                        let inside = (0..h as isize).contains(&row) && (0..w as isize).contains(&column);
+                        let at = (row.max(0) as usize * w + column.max(0) as usize) * 4;
+                        let pixel = rgba.get(at..at + 4).filter(|_| inside);
+                        pixels.extend_from_slice(pixel.unwrap_or(&[0; 4]));
+                    }
+                }
+                self.pages[page]
+                    .image
+                    .update(x - 1, y - 1, width as u32 + 2, height as u32 + 2, &pixels)
+                    .expect("glyph region fits in its page");
+                self.pages[page].last_use = self.clock;
+                slots.push(Slot {
+                    color: false,
+                    subpixel,
+                    page,
+                    source: Rect::new(x as f32, y as f32, width as f32, height as f32),
+                    offset: offset + Vec2::new(left as f32, top as f32),
+                });
+            }
+        }
+        self.cut.insert(key, slots.into());
+        self.known(&key).unwrap_or(Pieces::None)
+    }
+    /// What was kept for a key.
+    fn known(&mut self, key: &GlyphKey) -> Option<Pieces> {
+        if let Some(entry) = self.glyphs.get(key) {
+            let Some(slot) = *entry else {
+                return Some(Pieces::None);
+            };
+            self.pages[slot.page].last_use = self.clock;
+            return Some(Pieces::One(self.pages[slot.page].image.clone(), slot));
+        }
+        let slots = self.cut.get(key)?;
+        let mut pieces = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let page = &mut self.pages[slot.page];
+            page.last_use = self.clock;
+            pieces.push((page.image.clone(), *slot));
+        }
+        Some(Pieces::Many(pieces))
+    }
     /// The distance field of a glyph for text larger than [`LARGEST_BITMAP`]: rasterized once at the
     /// field size of the HUD fonts and shared by every size above it, so large text costs a quad
     /// per glyph, stays sharp at any size and is not limited by the page.
-    fn field_glyph(&mut self, face: &Face, index: u16, slanted: bool) -> Option<(Image, Slot)> {
+    fn field_glyph(&mut self, face: &Face, index: u16, slanted: bool) -> Pieces {
         use crate::distance_field::{FIELD_EM, SPREAD};
         self.clock += 1;
         let key = GlyphKey {
@@ -2485,15 +2638,17 @@ impl Atlas {
             slanted,
             lcd: 0,
         };
-        if let Some(entry) = self.glyphs.get(&key) {
-            let slot = (*entry)?;
-            self.pages[slot.page].last_use = self.clock;
-            return Some((self.pages[slot.page].image.clone(), slot));
+        if let Some(known) = self.known(&key) {
+            return known;
+        }
+        if face.is_too_large(index, FIELD_EM as f32) {
+            self.glyphs.insert(key, None);
+            return Pieces::None;
         }
         let (m, coverage) = face.rasterize(index, FIELD_EM as f32, slanted);
         if m.width == 0 || m.height == 0 {
             self.glyphs.insert(key, None);
-            return None;
+            return Pieces::None;
         }
         let pad = SPREAD as usize;
         let (w, h) = (m.width + 2 * pad, m.height + 2 * pad);
@@ -2502,34 +2657,18 @@ impl Atlas {
             inside[(i / m.width + pad) * w + pad + i % m.width] = *alpha >= 128;
         }
         let field = crate::signed_distance_field(&inside, w as u32, h as u32, SPREAD);
-        let Some((page, x, y)) = self.place(w as u32, h as u32, Filter::Linear) else {
-            self.glyphs.insert(key, None);
-            return None;
-        };
         if field.len() != w * h {
-            return None;
+            return Pieces::None;
         }
         let mut rgba = Vec::with_capacity(field.len() * 4);
         for d in &field {
             rgba.extend_from_slice(&[255, 255, 255, *d]);
         }
-        let image = self.pages[page].image.clone();
-        image
-            .update(x, y, w as u32, h as u32, &rgba)
-            .expect("glyph region fits in its page");
-        let slot = Slot {
-            color: false,
-            subpixel: false,
-            page,
-            source: Rect::new(x as f32, y as f32, w as f32, h as f32),
-            offset: Vec2::new(
-                m.xmin as f32 - pad as f32,
-                -(m.ymin as f32 + m.height as f32 + pad as f32),
-            ),
-        };
-        self.pages[page].last_use = self.clock;
-        self.glyphs.insert(key, Some(slot));
-        Some((image, slot))
+        let offset = Vec2::new(
+            m.xmin as f32 - pad as f32,
+            -(m.ymin as f32 + m.height as f32 + pad as f32),
+        );
+        self.keep(key, w, h, &rgba, false, offset)
     }
     /// The picture of a glyph, rasterized the first time it is wanted.
     #[allow(clippy::too_many_arguments)]
@@ -2543,7 +2682,7 @@ impl Atlas {
         weight: u8,
         slanted: bool,
         lcd: u8,
-    ) -> Option<(Image, Slot)> {
+    ) -> Pieces {
         self.clock += 1;
         let use_lcd = if face.color { 0 } else { lcd };
         let use_hint = !face.color && hint;
@@ -2558,17 +2697,19 @@ impl Atlas {
             slanted: slanted && !face.color,
             lcd: use_lcd,
         };
-        if let Some(entry) = self.glyphs.get(&key) {
-            let slot = (*entry)?;
-            self.pages[slot.page].last_use = self.clock;
-            return Some((self.pages[slot.page].image.clone(), slot));
+        if let Some(known) = self.known(&key) {
+            return known;
         }
         count_text(|work| work.rastered += 1);
         let base_px = size as f32 / 4.;
         if let Some((w, h, offset, pixels)) = emoji::raster(face, index, base_px) {
-            let (page, x, y) = self.place(w, h, Filter::Linear)?;
+            let Some((page, x, y)) = self.place(w, h, Filter::Linear) else {
+                return Pieces::None;
+            };
             let image = self.pages[page].image.clone();
-            image.update(x, y, w, h, &pixels).ok()?;
+            if image.update(x, y, w, h, &pixels).is_err() {
+                return Pieces::None;
+            }
             let slot = Slot {
                 page,
                 source: Rect::new(x as f32, y as f32, w as f32, h as f32),
@@ -2578,15 +2719,14 @@ impl Atlas {
             };
             self.pages[page].last_use = self.clock;
             self.glyphs.insert(key, Some(slot));
-            return Some((image, slot));
+            return Pieces::One(image, slot);
         }
         let px = hinted_px(face, base_px, use_hint);
+        if face.is_too_large(index, px) {
+            self.glyphs.insert(key, None);
+            return Pieces::None;
+        }
         let bold_px = use_weight as f32 / 8.0;
-        let filter = if use_lcd != 0 {
-            Filter::Nearest
-        } else {
-            Filter::Linear
-        };
         let (m, left_adj, w, rgba) = if phase == 0 && bold_px == 0.0 && use_lcd == 0 {
             let (m, c) = face.rasterize(index, px, slanted);
             let mut rgba = Vec::with_capacity(c.len() * 4);
@@ -2598,7 +2738,7 @@ impl Atlas {
             let (m, cells) = face.rasterize_subpixel(index, px, slanted);
             if m.width == 0 || m.height == 0 {
                 self.glyphs.insert(key, None);
-                return None;
+                return Pieces::None;
             }
             let (left_adj, w, data) =
                 resample_subpixel_glyph(&cells, m.width, m.height, phase as usize, bold_px, use_lcd);
@@ -2614,28 +2754,8 @@ impl Atlas {
             (m, left_adj, w, rgba)
         };
         let h = m.height;
-        if w == 0 || h == 0 {
-            self.glyphs.insert(key, None);
-            return None;
-        }
-        let Some((page, x, y)) = self.place(w as u32, h as u32, filter) else {
-            self.glyphs.insert(key, None);
-            return None;
-        };
-        let image = self.pages[page].image.clone();
-        image
-            .update(x, y, w as u32, h as u32, &rgba)
-            .expect("glyph region fits in its page");
-        let slot = Slot {
-            color: false,
-            subpixel: use_lcd != 0,
-            page,
-            source: Rect::new(x as f32, y as f32, w as f32, h as f32),
-            offset: Vec2::new((m.xmin + left_adj) as f32, -(m.ymin as f32 + h as f32)),
-        };
-        self.pages[page].last_use = self.clock;
-        self.glyphs.insert(key, Some(slot));
-        Some((image, slot))
+        let offset = Vec2::new((m.xmin + left_adj) as f32, -(m.ymin as f32 + h as f32));
+        self.keep(key, w, h, &rgba, use_lcd != 0, offset)
     }
 }
 
@@ -2645,11 +2765,16 @@ impl Atlas {
 /// Under pure translation (`axis_aligned == true`) at UI/editor sizes (`<= SUBPIXEL_MAX_PX`
 /// physical pixels), glyphs are rasterized at whole physical device pixels so `factor * density`
 /// equals `1.0` exactly—zero post-rasterization vertical resampling and crisp 1:1 texel alignment.
-fn glyph_raster_params(px: f32, density: f32, axis_aligned: bool) -> (u16, f32) {
+/// An `exact` font keeps its size to a quarter of a pixel and is placed the same way.
+fn glyph_raster_params(px: f32, density: f32, axis_aligned: bool, exact: bool) -> (u16, f32) {
     let phys_px = px * density;
     if axis_aligned && phys_px <= SUBPIXEL_MAX_PX {
-        let whole_px = phys_px.round().clamp(1.0, MAX_RASTER);
-        ((whole_px * 4.0) as u16, 1.0 / density)
+        let quarters = if exact {
+            (phys_px * 4.0).round()
+        } else {
+            phys_px.round() * 4.0
+        };
+        (quarters.clamp(if exact { 1.0 } else { 4.0 }, MAX_RASTER * 4.0) as u16, 1.0 / density)
     } else {
         let size = (phys_px.min(MAX_RASTER) * 4.0)
             .round()
@@ -2705,9 +2830,9 @@ impl Canvas {
         }
         let phys_px = px * density;
         let axis_aligned = self.is_axis_aligned_1x();
-        let (size, factor) = glyph_raster_params(px, density, axis_aligned);
+        let (size, factor) = glyph_raster_params(px, density, axis_aligned, font.0.exact);
         let field = phys_px > LARGEST_BITMAP;
-        let hint = density <= HINT_MAX_DENSITY;
+        let hint = density <= HINT_MAX_DENSITY && !font.0.exact;
         let weight = ((phys_px * font.0.weight_em) * 8.0)
             .round()
             .clamp(0.0, 255.0) as u8;
@@ -2760,12 +2885,12 @@ impl Canvas {
             if field && !face.color {
                 self.finish_glyphs(&mut subpixel_run, &mut earlier);
                 // Large letters are exact in place and in size, there is no pixel grid to keep to.
-                if let Some((image, slot)) = atlas.field_glyph(face, g.index, font.0.slanted) {
-                    use crate::distance_field::{FIELD_EM, SPREAD};
-                    let k = px / FIELD_EM as f32;
-                    // A heavier letter grows by half of its weight to each side here, and to the right alone when it is a
-                    // bitmap, so it is moved by that half to stand in the same place.
-                    let half = font.0.weight_em * 0.5;
+                use crate::distance_field::{FIELD_EM, SPREAD};
+                let k = px / FIELD_EM as f32;
+                // A heavier letter grows by half of its weight to each side here, and to the right alone when it is a
+                // bitmap, so it is moved by that half to stand in the same place.
+                let half = font.0.weight_em * 0.5;
+                atlas.field_glyph(face, g.index, font.0.slanted).each(|image, slot| {
                     let pos = at + g.baseline + slot.offset * k + Vec2::X * half * px;
                     self.sdf_sprite_with_bias(
                         &image,
@@ -2776,7 +2901,7 @@ impl Canvas {
                         false,
                         half * FIELD_EM as f32 / (2 * SPREAD) as f32,
                     );
-                }
+                });
                 continue;
             }
             let x_phys = (shift.x + at.x + g.baseline.x) / factor;
@@ -2795,28 +2920,25 @@ impl Canvas {
                     snapped_y
                 }
             };
-            let Some((image, slot)) =
-                atlas.glyph(face, g.index, size, phase, hint, weight, font.0.slanted, lcd)
-            else {
-                continue;
-            };
-            let pos = Vec2::new(
-                (whole + slot.offset.x) * factor,
-                (baseline_phys_y + slot.offset.y) * factor,
-            ) - shift;
-            let dest = Rect::from_min_size(pos, slot.source.size() * factor);
-            if slot.color {
-                self.finish_glyphs(&mut subpixel_run, &mut earlier);
-                self.sprite(&image, slot.source, dest, Color::rgba(1., 1., 1., color.a));
-            } else if slot.subpixel {
-                if self.glyph_row.and_then(|row| row.area).is_some_and(|area| area.intersects(dest)) {
+            atlas.glyph(face, g.index, size, phase, hint, weight, font.0.slanted, lcd).each(|image, slot| {
+                let pos = Vec2::new(
+                    (whole + slot.offset.x) * factor,
+                    (baseline_phys_y + slot.offset.y) * factor,
+                ) - shift;
+                let dest = Rect::from_min_size(pos, slot.source.size() * factor);
+                if slot.color {
                     self.finish_glyphs(&mut subpixel_run, &mut earlier);
+                    self.sprite(&image, slot.source, dest, Color::rgba(1., 1., 1., color.a));
+                } else if slot.subpixel {
+                    if self.glyph_row.and_then(|row| row.area).is_some_and(|area| area.intersects(dest)) {
+                        self.finish_glyphs(&mut subpixel_run, &mut earlier);
+                    }
+                    subpixel_run.push((image, slot.source, dest, color));
+                } else {
+                    self.finish_glyphs(&mut subpixel_run, &mut earlier);
+                    self.glyph_sprite(&image, slot.source, dest, color);
                 }
-                subpixel_run.push((image, slot.source, dest, color));
-            } else {
-                self.finish_glyphs(&mut subpixel_run, &mut earlier);
-                self.glyph_sprite(&image, slot.source, dest, color);
-            }
+            });
         }
         drop(atlas);
         if let Some(row) = &mut self.glyph_row {
@@ -2855,7 +2977,7 @@ mod hidpi_text_tests {
             (28.0, 2.0, 56.0),
             (14.0, 1.75, 25.0),
         ] {
-            let (size_q4, factor) = glyph_raster_params(px, density, true);
+            let (size_q4, factor) = glyph_raster_params(px, density, true, false);
             let raster_px = f32::from(size_q4) / 4.0;
             assert!(
                 (raster_px - expected_phys_px).abs() <= 1.0e-3,
@@ -2988,7 +3110,7 @@ mod tests {
     fn ui_text_snaps_to_whole_physical_pixels_and_shared_line_baseline() {
         for density in [1.0f32, 1.25, 1.5, 2.0] {
             for px in [11.0f32, 12.0, 13.0, 14.0, 14.4, 15.0, 16.0] {
-                let (size, factor) = glyph_raster_params(px, density, true);
+                let (size, factor) = glyph_raster_params(px, density, true, false);
                 assert_eq!(
                     size % 4,
                     0,
@@ -3438,6 +3560,81 @@ mod tests {
         assert_eq!(face.glyph_metrics(index, 40.), face.rasterize(index, 40., false).0);
     }
 
+    fn bar(width: f32, height: f32) -> Box<[OutlineStep]> {
+        let corner = |x: f32, y: f32| OutlineStep::Line(Vec2::new(x, y));
+        let start = OutlineStep::Move(Vec2::ZERO);
+        [start, corner(width, 0.), corner(width, height), corner(0., height), OutlineStep::Close].into()
+    }
+
+    #[test]
+    fn an_exact_font_keeps_sizes_between_whole_pixels() {
+        let font = Font::inter();
+        let exact = font.exact();
+        assert!(exact.0.exact && !font.0.exact);
+        assert_eq!(exact.id(), font.exact().id(), "asking again gives another font");
+        assert_eq!(exact.id(), exact.exact().id());
+        assert!(exact.semibold().0.exact && exact.slanted().0.exact);
+        // 14 px and the exponent of it, whose size must stay 0.7 of that.
+        assert_eq!(glyph_raster_params(9.8, 1., true, true), (39, 1.));
+        assert_eq!(glyph_raster_params(9.8, 1., true, false), (40, 1.));
+        assert_eq!(glyph_raster_params(9.8, 2., true, true), (78, 0.5));
+        assert_eq!(glyph_raster_params(0.01, 1., true, true).0, 1);
+    }
+
+    #[test]
+    fn the_ink_of_a_letter_is_where_it_is_drawn() {
+        let font = Font::inter();
+        let x = font.ink_of('x', 100.).unwrap();
+        let p = font.ink_of('p', 100.).unwrap();
+        assert!(x.y < -50. && x.bottom().abs() < 1., "{x:?}");
+        assert!(p.bottom() > 15., "{p:?}");
+        assert_eq!(font.ink_of(' ', 100.), None);
+        assert_eq!(font.glyph_of('x').unwrap().0, 0);
+        assert_eq!(font.glyph_of('\u{10FFFE}'), None);
+    }
+
+    #[test]
+    fn an_outline_is_drawn_like_a_glyph() {
+        // One em wide, a quarter of one high, right below the baseline.
+        let font = Font::from_outlines([bar(1., 0.25)]);
+        let (m, coverage) = font.0.faces[0].rasterize(0, 16., false);
+        assert_eq!((m.xmin, m.ymin, m.width, m.height), (0, -4, 16, 4));
+        assert!(coverage.iter().all(|c| *c == 255), "{coverage:?}");
+        // A contour that runs the other way inside is a hole, and one that is left open is closed.
+        let corner = |x: f32, y: f32| OutlineStep::Line(Vec2::new(x, y));
+        let mut frame = bar(1., 1.).into_vec();
+        frame.extend([OutlineStep::Move(Vec2::splat(0.25)), corner(0.25, 0.75), corner(0.75, 0.75), corner(0.75, 0.25)]);
+        let font = Font::from_outlines([frame.into()]);
+        let (m, coverage) = font.0.faces[0].rasterize(0, 16., false);
+        assert_eq!((m.width, m.height), (16, 16));
+        assert_eq!((coverage[0], coverage[8 * 16 + 8], coverage[8 * 16 + 2]), (255, 0, 255));
+        assert!(font.layout("a", 16.).glyphs.is_empty());
+    }
+
+    #[test]
+    fn a_glyph_larger_than_a_page_is_drawn_in_pieces() {
+        let font = Font::from_outlines([bar(75., 0.5), bar(1000., 1000.)]);
+        let face = font.0.faces[0].clone();
+        let mut atlas = Atlas::default();
+        for again in [false, true] {
+            let mut pieces = Vec::new();
+            atlas.glyph(&face, 0, 64, 0, false, 0, false, 0).each(|image, slot| pieces.push((image, slot)));
+            assert!(pieces.len() == 3, "{} pieces, again {again}", pieces.len());
+            let mut x = 0.;
+            for (image, slot) in pieces {
+                assert_eq!((slot.offset.x, slot.offset.y, slot.source.height), (x, 0., 8.));
+                assert!(slot.source.x >= 1. && slot.source.right() < image.width() as f32);
+                x = slot.offset.x + slot.source.width;
+            }
+            assert_eq!(x, 1200.);
+        }
+        assert_eq!(atlas.cut.len(), 1);
+        // One with more pixels than all pages have isn't even drawn.
+        let mut count = 0;
+        atlas.glyph(&face, 1, 64, 0, false, 0, false, 0).each(|_, _| count += 1);
+        assert_eq!(count, 0);
+    }
+
     #[test]
     fn texts_whose_keys_fall_together_are_all_kept() {
         let mut cache = GrowCache::<(u64, usize)>::default();
@@ -3593,10 +3790,24 @@ impl Font {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct FontState {
-    faces: Vec<(u32, Arc<[u8]>)>,
+    faces: Vec<FaceState>,
     features: FontFeatures,
     weight_em: f32,
     slanted: bool,
+    exact: bool,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+enum FaceState {
+    File { index: u32, bytes: Arc<[u8]> },
+    Outlines(Vec<Box<[OutlineStep]>>),
+}
+impl FaceState {
+    fn of(face: &Face) -> Self {
+        match face.raster.drawn() {
+            [] => Self::File { index: face.index, bytes: Arc::from(&*face.bytes) },
+            drawn => Self::Outlines(drawn.to_vec()),
+        }
+    }
 }
 
 impl serde::Serialize for Font {
@@ -3605,10 +3816,11 @@ impl serde::Serialize for Font {
             return number.serialize(serializer);
         }
         FontState {
-            faces: self.0.faces.iter().map(|face| (face.index, Arc::from(&*face.bytes))).collect(),
+            faces: self.0.faces.iter().map(|face| FaceState::of(face)).collect(),
             features: self.0.features.clone(),
             weight_em: self.0.weight_em,
             slanted: self.0.slanted,
+            exact: self.0.exact,
         }.serialize(serializer)
     }
 }
@@ -3623,10 +3835,15 @@ impl<'de> serde::Deserialize<'de> for Font {
             return Err(serde::de::Error::custom("a font requires at least one face"));
         }
         let mut faces = Vec::with_capacity(state.faces.len());
-        for (index, bytes) in state.faces {
-            let font = Self::from_collection(bytes, index).map_err(serde::de::Error::custom)?;
+        for face in state.faces {
+            let font = match face {
+                FaceState::File { index, bytes } => {
+                    Self::from_collection(bytes, index).map_err(serde::de::Error::custom)?
+                }
+                FaceState::Outlines(outlines) => Self::from_outlines(outlines),
+            };
             faces.push(font.0.faces[0].clone());
         }
-        Ok(Self::chain_styled(faces, state.features, state.weight_em, state.slanted, false))
+        Ok(Self::chain_styled(faces, state.features, state.weight_em, state.slanted, state.exact, false))
     }
 }

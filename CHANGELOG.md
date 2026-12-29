@@ -25,6 +25,12 @@ What a game or a program has to change when it takes a new version of the engine
 - **Fog in one place.** `FogVolume3D` is a box or a sphere of fog that the sun, lamps and shadows light like the fog of the scene. `fog.shafts` of the `Environment3D` sets the strength of light shafts, from 0 to 2.
 - **A landscape from a seed.** `Landscape3D` generates hills, rivers, forest and meadows and loads them in cells around the camera. Its biome is a prefab with a `TreeStand3D` for each group of trees, a `GroundCover3D` for each plant or stone, and one `Terrain3D` with its layers.
 - **`horizon_ui::region_map::RegionMap`** shows land in regions from above, such as the cells of a scene, and says which region was pressed and which rectangle was drawn. It is behind the feature `tool-controls`.
+- **Several programs in one debug session.** `DebugSession::start_together` starts each `BesideProgram` with a debugger of its own next to the first one, and `launch_beside` adds one later. All threads, breakpoints and output are in the one session.
+- **A debugger that already listens.** If the only argument of an adapter is `ADAPTER_LISTENS` with a port, the session connects to that port and starts no process. The debugger inside the Java language server works this way.
+- Paths with a drive go to the debugger with backslashes, so breakpoints of netcoredbg hold however the folder was opened. Delve has as long as it needs to build the program.
+- `LaunchOptions` can hold `request`, so a session can attach to a program instead of starting it.
+- `LanguageServer::has_loaded` says whether a server such as the Eclipse JDT Language Server has read its projects.
+- `TerminalTabs::set_on_line` and `ProblemReader::set_on_line` give a program each line that is written in a terminal.
 
 ## Release 18
 
@@ -73,6 +79,9 @@ What a game or a program has to change when it takes a new version of the engine
 - **An image with all that is known about it,** and two versions of one, are in `horizon_ui::image_tools`, for tools (feature `tool-controls`). `ImageInspector` says the pixel, the color, the size and what your program knows about the file. An HDR image gets buttons and keys for its exposure, the tone maps of the engine, false colors, stripes over what a screen can't show, and a comparison with an ordinary screen. `ImagePairView` shows two versions beside each other, over each other, or with the pixels that differ marked.
 - **The icon of a program at any size:** `AppIconView` takes the drawing from an icon file that fits, on whole pixels, so its lines stay sharp.
 - `Image` has `pixel`, `with_filter` and `quarter_turned`.
+- **Formulas in LaTeX,** behind the feature `formulas` of `horizon-ui`. `RichText`, `MarkdownDoc` and `MarkdownView` draw what stands between dollars, by the rules of GitHub, on the baseline and in the color of the text. `FormulaView` shows one in a place of its own with a button that copies it, and `Formula` lays one out for a program that draws it itself. A mistake shows the source and says what is wrong. Without the feature nothing of it is in a program.
+- **Lines that aren't shown:** `CodeEditor::set_hidden_lines` leaves lines out of the view, such as the marks between the cells of a notebook. They stay in the text. The caret and the search go around them, a selection stays between two of them, and no edit takes one out.
+- `Font::from_outlines` makes a font out of paths, `Font::exact` keeps sizes between whole pixels, and a glyph larger than a page of the atlas is drawn as well.
 - **Icons of Horizon's own.** 42 drawn icons for what a scene has, such as terrain, water, a light or a collider, are in the font `horizon_icons`. `Button::set_icon` and `icon` in a layout take their names as well as those of the Codicons, and a name that is no icon is now a mistake with its line.
 - **More kinds of buttons.** One that makes something run is green (`Variant::Go`), one can show its keys and an arrow for a list, two can be one piece, and a small note can stand behind the word.
 - **A notice can ask.** `NoticeCard` has a title, a place, a reason and up to a few buttons that all weigh the same. With `that_asks` Enter presses the careful one, for a question of trust, and `most_lines` says how long its reason may be.

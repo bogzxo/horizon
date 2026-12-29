@@ -211,6 +211,7 @@ impl LogView {
     fn change(&mut self, at: usize, line: LogLine) {
         let rows = self.broken(&line.says);
         let Some(kept) = self.lines.get_mut(at) else { return };
+        self.changes += 1;
         let before = kept.many();
         (kept.line, kept.rows) = (line, rows);
         let after = kept.many();

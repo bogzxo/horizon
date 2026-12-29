@@ -203,6 +203,11 @@ impl LineState {
             && self.fence_language.is_none()
             && self.fence_state.is_none()
     }
+
+    /// Markdown: inside of a fenced block of HIDL.
+    fn is_in_fenced_hidl(&self) -> bool {
+        self.in_fenced_code && self.fence_language == Some(Language::Hidl)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -386,7 +391,7 @@ impl Language {
     #[must_use]
     pub fn from_language_id(id: &str) -> Option<Self> {
         match id.to_ascii_lowercase().as_str() {
-            "hidl" => Some(Self::Hidl),
+            "hidl" | "hor" => Some(Self::Hidl),
             "rust" | "rs" => Some(Self::Rust),
             "csharp" | "c#" | "cs" => Some(Self::CSharp),
             "wgsl" => Some(Self::Wgsl),
@@ -2184,7 +2189,7 @@ fn highlight_markdown_line(
             if let Some(lang) = state.fence_language {
                 if lang != Language::Markdown {
                     let inner_start = state.fence_state.as_deref().cloned().unwrap_or_default();
-                    let hl = Highlighter::new(lang).highlight_line(line, &inner_start);
+                    let hl = Highlighter::new(lang).highlight_line_raw(line, &inner_start);
                     state.fence_state = Some(Box::new(hl.end_state));
                     return HighlightedLine {
                         spans: hl.spans,
@@ -2639,7 +2644,7 @@ impl Highlighter {
         if lines.is_empty() {
             lines.push(Vec::new());
         }
-        self.overlay_names(&texts, &mut lines);
+        self.overlay_names(&texts, &mut lines, &states);
 
         HighlightResult { lines, states }
     }
@@ -2665,7 +2670,7 @@ impl Highlighter {
             lines.push(hl.spans);
             states.push(state.clone());
         }
-        self.overlay_names(source_lines, &mut lines);
+        self.overlay_names(source_lines, &mut lines, &states);
 
         HighlightResult { lines, states }
     }
@@ -2674,7 +2679,12 @@ impl Highlighter {
     #[must_use]
     pub fn highlight_line(&self, line: &str, start: &LineState) -> HighlightedLine {
         let mut read = self.highlight_line_raw(line, start);
-        if self.language == Language::Hidl {
+        let is_hidl = match self.language {
+            Language::Hidl => true,
+            Language::Markdown => read.end_state.is_in_fenced_hidl() && start.is_in_fenced_hidl(),
+            _ => false,
+        };
+        if is_hidl {
             // What the names of the line are is read from the line alone here, as C# `ReadLine` does
             let mut rows = vec![std::mem::take(&mut read.spans)];
             hidl_lex::overlay(&[line], 0, 1, &mut rows);
@@ -2852,7 +2862,7 @@ impl Highlighter {
             lines.push(Arc::from(hl.spans));
             states.push(state.clone());
         }
-        self.overlay_names(source_lines, &mut lines);
+        self.overlay_names(source_lines, &mut lines, &states);
 
         SharedHighlightResult { lines, states }
     }
@@ -2967,9 +2977,17 @@ impl Highlighter {
     }
 
     /// For HIDL, the pass over the tokens of the whole text that says what each name is (see `hidl_lex`).
-    fn overlay_names<S: AsRef<str>>(&self, lines: &[S], rows: &mut impl hidl_lex::SpanRows) {
-        if self.language == Language::Hidl {
-            hidl_lex::overlay(lines, 0, lines.len(), rows);
+    /// A HIDL block of a Markdown text is read as a text of its own.
+    fn overlay_names<S: AsRef<str>>(
+        &self,
+        lines: &[S],
+        rows: &mut impl hidl_lex::SpanRows,
+        states: &[LineState],
+    ) {
+        match self.language {
+            Language::Hidl => hidl_lex::overlay(lines, 0, lines.len(), rows),
+            Language::Markdown => overlay_fences(lines, rows, states, 0, lines.len()),
+            _ => {}
         }
     }
 
@@ -2985,8 +3003,26 @@ impl Highlighter {
         if self.language == Language::Hidl {
             let (start, end) = hidl_lex::window(lines, |line| states.get(line), from, fresh_end);
             hidl_lex::overlay(lines, start, end, rows);
+        } else if self.language == Language::Markdown {
+            overlay_fences(lines, rows, states, from, fresh_end);
         }
     }
+}
+
+/// The same pass over the HIDL blocks of a Markdown text that have a line in `from..to`. `states` are those before each line.
+fn overlay_fences<S: AsRef<str>>(
+    lines: &[S],
+    rows: &mut impl hidl_lex::SpanRows,
+    states: &[LineState],
+    from: usize,
+    to: usize,
+) {
+    let code = |line: usize| {
+        let (before, after) = (states.get(line)?, states.get(line + 1)?);
+        let is_code = before.is_in_fenced_hidl() && after.is_in_fenced_hidl();
+        before.fence_state.as_deref().filter(|_| is_code)
+    };
+    hidl_lex::overlay_blocks(lines, code, from, to, rows);
 }
 
 /// A foldable range of lines. `start` is the line that remains visible.
