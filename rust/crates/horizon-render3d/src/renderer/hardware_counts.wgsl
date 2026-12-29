@@ -69,7 +69,7 @@ fn summarise(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
         let b = position_xyw(item, data, tri.vertices.y);
         let c = position_xyw(item, data, tri.vertices.z);
         let area = dot(a, cross(b, c));
-        back = select(area < 0.0, area > 0.0, (model.flags & INSTANCE_MIRRORED) != 0u);
+        back = select((area < 0.0), (area > 0.0), (model.flags & INSTANCE_MIRRORED) != 0u);
     }
     let reject = back && (!masked || (mat.flags & MATERIAL_TWO_SIDED) == 0u);
     let hidden = covered > 0u && (bits & AT_DEPTH) == 0u;
