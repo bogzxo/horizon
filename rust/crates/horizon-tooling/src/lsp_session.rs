@@ -176,6 +176,8 @@ pub struct ClientOptions {
     pub allow_workspace_edits: bool,
     /// Advertise only when the host has granted a workspace file capability.
     pub allow_resource_operations: bool,
+    /// The notifications of the server's own that the host takes with [`crate::LanguageServer::take_told`]. Others are dropped.
+    pub listens_to: Vec<String>,
     pub process_id: Option<u32>,
     pub client_name: String,
     pub client_version: String,
@@ -197,6 +199,7 @@ impl ClientOptions {
             pull_diagnostics: false,
             allow_workspace_edits: true,
             allow_resource_operations: false,
+            listens_to: Vec::new(),
             process_id: None,
             client_name: "Horizon".to_owned(),
             client_version: "1.0".to_owned(),
@@ -471,6 +474,7 @@ pub struct LanguageSession {
     edits: VecDeque<EditRequest>,
     questions: VecDeque<Question>,
     said: VecDeque<Said>,
+    told: VecDeque<(String, Value)>,
     progress: Vec<Progress>,
     has_loaded: bool,
     refreshes: VecDeque<Refresh>,
@@ -493,6 +497,7 @@ impl LanguageSession {
             edits: VecDeque::new(),
             questions: VecDeque::new(),
             said: VecDeque::new(),
+            told: VecDeque::new(),
             progress: Vec::new(),
             has_loaded: false,
             refreshes: VecDeque::new(),
@@ -597,6 +602,9 @@ impl LanguageSession {
                         warning: false,
                     });
                 }
+            }
+            _ if self.options.listens_to.iter().any(|name| name == method) => {
+                self.told.push_back((method.to_owned(), params.cloned().unwrap_or_default()));
             }
             _ => {}
         }
@@ -712,6 +720,11 @@ impl LanguageSession {
 
     pub fn take_said(&mut self) -> Option<Said> {
         self.said.pop_front()
+    }
+
+    /// The next notification of [`ClientOptions::listens_to`], its method and its parameters.
+    pub fn take_told(&mut self) -> Option<(String, Value)> {
+        self.told.pop_front()
     }
 
     pub fn take_question(&mut self) -> Option<Question> {
@@ -1208,6 +1221,17 @@ mod tests {
         assert_eq!(session.progress.len(), MAX_PROGRESS);
         session.abandon_waiting();
         assert_eq!(session.progress(), None);
+    }
+
+    #[test]
+    fn a_host_takes_the_notifications_that_it_listens_to() {
+        let mut options = ClientOptions::new("vue", "vue", "/shop");
+        options.listens_to = vec!["tsserver/request".to_owned()];
+        let mut session = LanguageSession::new(options);
+        session.handle_notification("tsserver/request", Some(&json!([[1, "_vue:projectInfo", {}]])));
+        session.handle_notification("vue/other", Some(&json!({})));
+        assert_eq!(session.take_told(), Some(("tsserver/request".to_owned(), json!([[1, "_vue:projectInfo", {}]]))));
+        assert_eq!(session.take_told(), None);
     }
 
     #[test]

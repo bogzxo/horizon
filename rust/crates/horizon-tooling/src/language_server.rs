@@ -598,6 +598,12 @@ impl LanguageServer {
             .with(|client, _| client.session_mut().take_said())
     }
 
+    /// Takes the next notification of the server's own that [`ClientOptions::listens_to`] names.
+    pub fn take_told(&self) -> Option<(String, Value)> {
+        self.shared
+            .with(|client, _| client.session_mut().take_told())
+    }
+
     /// What the server is at work on and how far it is.
     pub fn progress(&self) -> Option<Progress> {
         self.shared.client().session().progress().cloned()
