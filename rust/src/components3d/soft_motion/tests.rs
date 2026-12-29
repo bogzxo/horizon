@@ -363,6 +363,28 @@ fn a_ponytail_hangs_swings_and_comes_to_rest() {
 }
 
 #[test]
+fn a_ponytail_goes_with_the_wind_and_hangs_still_without_one() {
+    use crate::nature::{Weather, WeatherNow};
+    let mut stage = Stage::with("Stand", SoftMotion3D { breathing: 0.0, weight_shift: 0.0, ..Default::default() });
+    let mut blows = |wind: f32| {
+        let weather = Weather { wind, wind_direction: 90.0, gusts: 0.0, ..Default::default() };
+        stage.world.resources.insert(WeatherNow::settled(&weather, 0.0));
+        stage.go_on(240);
+        let hair = stage.hair();
+        stage.go_on(1);
+        (hair, stage.hair().distance(hair))
+    };
+    let (calm, still) = blows(0.0);
+    let (wind, _) = blows(0.5);
+    let (after, still_again) = blows(0.0);
+    println!("calm {calm}, in the wind {wind}, after it {after}");
+    // The wind blows along z. The hair keeps its length.
+    assert!(wind.z - calm.z > 0.01, "{calm} {wind}");
+    assert!((wind.length() - calm.length()).abs() < 1.0e-3);
+    assert!(after.distance(calm) < 2.0e-3 && still.max(still_again) < 1.0e-4, "{after} {still} {still_again}");
+}
+
+#[test]
 fn a_head_looks_where_it_should_and_an_arm_that_waves_is_that_of_its_clip() {
     let mut stage = Stage::new("Swing");
     let place = Vec3::new(1.5, 1.4, -4.0);

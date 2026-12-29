@@ -39,7 +39,7 @@ use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
 use super::materials::{
-    GroundLook, MaterialTable, RunId, block_material, dry_until, ground, imported, keeps_holes, made, raster_flags, textured,
+    GroundLook, MaterialTable, RunId, block_material, dry_until, dyed, ground, imported, keeps_holes, made, raster_flags, textured,
 };
 use super::meshes::{MeshTable, Meshes3D, ReadyMesh3D};
 use super::ring::Ring;
@@ -206,6 +206,8 @@ struct Slot {
     scale: Vec3,
     overrides: Vec<Material3D>,
     ground: Option<Box<GroundLook>>,
+    /// The colors of the hair of a figure on its cards and its scalp.
+    dye: Option<[[f32; 3]; 2]>,
     /// What the collider said when the materials were made.
     made_of: Option<SurfaceType>,
     materials: Option<RunId>,
@@ -1628,6 +1630,7 @@ impl Extractor3D {
             scale,
             overrides: vec![],
             ground: None,
+            dye: None,
             made_of: None,
             materials: None,
             textures: None,
@@ -1701,6 +1704,7 @@ impl Extractor3D {
         let same = is_crop
             || slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
                 && GroundLook::is_of(slot.ground.as_deref(), entity)
+                && slot.dye == hair::dye_of(entity)
                 && slot.made_of == collider_made_of(entity);
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
@@ -1714,6 +1718,7 @@ impl Extractor3D {
                 slot.overrides.clear();
                 slot.overrides.extend(entity.enabled_components::<Material3D>().cloned());
                 slot.ground = GroundLook::of(entity).map(Box::new);
+                slot.dye = hair::dye_of(entity);
                 slot.made_of = collider_made_of(entity);
                 if slot.ground.is_some()
                     && let Some(fault) = Terrain3D::fault(entity)
@@ -1780,7 +1785,11 @@ impl Extractor3D {
                     } else {
                         GpuMaterial::default().into()
                     };
-                    dry_until(made(dressed, of), dry)
+                    let mut dressed = made(dressed, of);
+                    if let Some((color, is_painted)) = slot.dye.and_then(|dye| hair::dye_for(name, own, dye)) {
+                        dressed = dyed(dressed, color, is_painted);
+                    }
+                    dry_until(dressed, dry)
                 }));
                 slot.materials = Some(run);
                 slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);

@@ -3,13 +3,14 @@
 
 use bytemuck::Zeroable;
 use glam::Quat;
-use horizon_nanite::gpu::{GpuMaterial, INSTANCE_FORCE_MASKED, INSTANCE_STRANDS_SHIFT};
+use horizon_nanite::gpu::{GpuEnvironment, GpuMaterial, INSTANCE_FORCE_MASKED, INSTANCE_STRANDS_SHIFT, SKY_COLOR, SKY_COLOR_SHIFT, SUN_SHADOWS};
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
 use crate::GiMode;
 use crate::light::tests::{NOON_LUX, Shot, Stage, gi_view, looking, sun_from};
 use crate::raster::hardware::rig::{Random, Rig};
+use crate::wind::Wind;
 
 /// Strands that stand on a ball with a radius of 10 cm, 8 cm long.
 fn ball(strands: u32, points: u32) -> Groom {
@@ -26,12 +27,16 @@ fn ball(strands: u32, points: u32) -> Groom {
     };
     for strand in 0..strands {
         let way = (random.rotation() * Vec3::Y).normalize();
+        // The normal is that of the head, as `fold` in hair.wgsl puts it into two numbers.
+        let flat = way / way.abs().element_sum();
+        let folded = if flat.z >= 0.0 { [flat.x, flat.y] } else { [(1.0 - flat.y.abs()).copysign(flat.x), (1.0 - flat.x.abs()).copysign(flat.y)] };
+        let normal = folded.map(|value| ((value * 0.5 + 0.5) * 255.0).round() as u8);
         for point in 0..points {
             let along = point as f32 / (points - 1) as f32;
             let place = way * (0.1 + 0.08 * along) + Vec3::Y * -0.03 * along * along;
             groom.places.push(((place + half) / (half * 2.0) * 65535.0).round().to_array().map(|value| value as u16));
             groom.weights.push(u16::from(strand % 5 == 0) | ((along * 4095.0) as u16) << 4);
-            groom.normals.push([128 + (strand % 100) as u8, (point * 7) as u8]);
+            groom.normals.push(normal);
             groom.openness.push((along * 255.0) as u8);
             groom.widths.push(255);
         }
@@ -50,7 +55,59 @@ fn a_groom_comes_back_as_it_was() {
     let first = groom.place(0);
     assert!((first.length() - 0.1).abs() < 1e-4, "{first}");
     let words = groom.words();
-    assert_eq!((words.len(), words[0][0] & 0xffff), (8000, u32::from(groom.places[0][0])));
+    // Three for each point, two for each strand and two for each point of the three guides.
+    assert_eq!((words.len(), words[0] & 0xffff), (24_000 + 1000 + 96, u32::from(groom.places[0][0])));
+    let strand = &words[24_000 + 2 * 7..][..2];
+    assert_eq!(strand[0] & 0xffff, 7 % 3);
+    assert!((f32::from_bits(strand[1]) - groom.length(7)).abs() < 1e-6 && (0.06..0.12).contains(&groom.length(7)));
+    assert_eq!(words[25_000] & 0xffff, u32::from(groom.guide_places[0][0]));
+}
+
+/// A head that looks along -Z, with a strand from each of `ends`, given as root and tip.
+fn head(ends: &[(Vec3, Vec3)], tail_from: usize) -> Groom {
+    let half = Vec3::splat(0.5);
+    let place = |p: Vec3| ((p + half) * 65535.0).round().to_array().map(|value| value as u16);
+    Groom {
+        points: 2,
+        low: -half,
+        high: half,
+        slot: "hair".into(),
+        bones: vec!["Head".into(), "Tail1".into()],
+        pairs: vec![[0, 0], [0, 1]],
+        places: ends.iter().flat_map(|(root, tip)| [place(*root), place(*tip)]).collect(),
+        weights: (0..ends.len()).flat_map(|strand| [0, if strand >= tail_from { 1 | 4095 << 4 } else { 0 }]).collect(),
+        normals: vec![[128, 128]; ends.len() * 2],
+        openness: vec![255; ends.len() * 2],
+        widths: vec![255; ends.len() * 2],
+        guides: vec![0; ends.len()],
+        guide_places: vec![[0; 3]; 2],
+    }
+}
+
+#[test]
+fn each_strand_belongs_to_a_region_of_the_head() {
+    let v = Vec3::new;
+    let knot = v(0.0, 0.08, 0.1);
+    let ends = [
+        // Beside the face, and a short one above the forehead.
+        (v(0.06, 0.07, -0.08), v(0.08, -0.1, -0.07)),
+        (v(0.0, 0.08, -0.1), v(0.0, 0.09, -0.09)),
+        // Over the head and past the ear into the knot, and up from the neck.
+        (v(0.0, 0.1, 0.0), knot),
+        (v(0.1, 0.02, 0.0), knot),
+        (v(0.02, -0.1, 0.08), knot),
+        // Down the neck, without the knot.
+        (v(-0.02, -0.08, 0.09), v(-0.02, -0.25, 0.1)),
+        (knot, v(0.0, -0.3, 0.14)),
+    ];
+    use HairRegion::*;
+    let wanted = [(Fringe, false), (Fringe, false), (Crown, true), (Sides, true), (Nape, true), (Nape, false), (Tail, false)];
+    assert_eq!(head(&ends, 6).regions(), wanted);
+    // Without a tail nothing is tied back.
+    assert!(head(&ends[..6], 6).regions().iter().all(|(region, is_tied)| *region != Tail && !is_tied));
+    // A single strand, and strands that all begin in one place, are somewhere too.
+    assert_eq!(head(&ends[2..3], 9).regions().len(), 1);
+    let _ = head(&[(v(0.0, 0.0, 0.0), v(0.0, 0.0, 0.0)); 3], 9).regions();
 }
 
 #[test]
@@ -114,6 +171,29 @@ fn hair_has_as_many_strands_as_its_height_needs() {
 
 const SIZE: [u32; 2] = [320, 240];
 
+/// Hair as it is in the file.
+fn usual() -> Hair {
+    Hair {
+        groom: Arc::default(),
+        instance: 0,
+        bones: vec![],
+        root: [0.1; 3],
+        tip: [0.1; 3],
+        root_darkness: 0.35,
+        variation: 0.3,
+        thickness: 0.0004,
+        tip_thickness: 0.0003,
+        density: 1.0,
+        length: 1.0,
+        clumping: 0.0,
+        wave: 0.0,
+        wave_length: 0.08,
+        frizz: 0.0,
+        regions: Default::default(),
+        gloss: 0.5,
+    }
+}
+
 /// Red cards in the shape of a ball, and strands that can take their place.
 fn figure(rig: &Rig, away: f32) -> Stage {
     let camera = looking(Vec3::new(0.0, 0.1, away), Vec3::ZERO);
@@ -130,15 +210,12 @@ fn figure(rig: &Rig, away: f32) -> Stage {
     stage.world.instances.extend([still(one); 2]);
     stage.world.environment.sun_direction = sun_from(50.0, 20.0);
     stage.world.environment.sun_color = [NOON_LUX; 3];
+    stage.world.environment.sun_cos_radius = 0.265f32.to_radians().cos();
     stage.world.hair.push(Hair {
         groom: Arc::new(ball(6000, 8)),
         instance: 0,
         bones: vec![0, 1],
-        root: [0.1, 0.1, 0.1],
-        tip: [0.1, 0.1, 0.1],
-        thickness: 0.0004,
-        density: 1.0,
-        gloss: 0.5,
+        ..usual()
     });
     stage.settle(rig);
     stage
@@ -173,7 +250,7 @@ fn coverage(groom: &Groom, eye: Vec3) -> Vec<f32> {
             let ((a, size), (b, _)) = (place(step), place(step + 1));
             let late = (((step as f32 + 0.5) / ((points - 1) * STEPS) as f32 - 0.55) / 0.45).clamp(0.0, 1.0);
             let kept = f32::from(groom.widths[strand * points + step / STEPS]) / 255.0;
-            let width = 0.0004 * picked.thicker * ends * kept * (1.0 - 0.58 * late * late * (3.0 - 2.0 * late));
+            let width = 0.0004 * picked.thicker * ends * kept * (1.0 - 0.25 * late * late * (3.0 - 2.0 * late));
             let at = (a + b) / 2.0;
             *areas.entry(at.y as usize * SIZE[0] as usize + at.x as usize).or_default() += a.distance(b) * width / size;
         }
@@ -211,13 +288,24 @@ fn strands_take_the_place_of_the_cards() {
         let covered = coverage(&ball(6000, 8), Vec3::new(0.0, 0.1, 0.8));
         assert!(is_covered(rig.name, &shot, &covered), "the hair covers less or more than its strands");
         let light: f32 = strands.iter().map(|pixel| shot.hdr[*pixel].y).sum::<f32>() / strands.len() as f32;
-        let dark = strands.iter().filter(|pixel| shot.hdr[**pixel].y <= 0.0).count();
-        assert!(light > 100.0 && dark * 10 < strands.len(), "{light}, {dark} dark ones");
-        // The pixels that a thin strand leaves out go through eight steps with TAA, so hair at rest is the same again after eight frames.
-        let mut cycle: Vec<_> = (0..8).map(|_| stage.shoot(&rig)).collect();
+        // The sun is the only light, so what faces it is lit, and the other side is dark.
+        let to_sun = -Vec3::from(stage.world.environment.sun_direction);
+        let faces_it = |pixel: usize| {
+            let [x, y] = [shot.normal[pixel] as i16, (shot.normal[pixel] >> 16) as i16].map(|value| f32::from(value) / 32767.0);
+            let z = 1.0 - x.abs() - y.abs();
+            let under = (-z).max(0.0);
+            Vec3::new(x - under.copysign(x), y - under.copysign(y), z).normalize().dot(to_sun) > 0.05
+        };
+        let facing: Vec<_> = strands.iter().filter(|pixel| faces_it(**pixel)).collect();
+        let dark = facing.iter().filter(|pixel| shot.hdr[***pixel].y <= 0.0).count();
+        println!("{}: {light} on average, {dark} of {} pixels that face the sun are dark", rig.name, facing.len());
+        assert!(light > 100.0 && dark == 0 && facing.len() * 2 > strands.len(), "{light}, {dark} of {}", facing.len());
+        // The pixels that a thin strand leaves out change with TAA, and are the same again after 32 frames. Each eighth frame has the same
+        // jitter, so it must not be the same one before.
+        let mut cycle: Vec<_> = (0..32).map(|_| stage.shoot(&rig)).collect();
         let after = cycle.pop().unwrap();
-        assert!(after.color == shot.color && after.depth == shot.depth, "hair at rest is another one after eight frames");
-        assert!(cycle.iter().all(|other| other.depth != shot.depth), "a step of the eight is there twice");
+        assert!(after.color == shot.color && after.depth == shot.depth, "hair at rest is another one after 32 frames");
+        assert!([7, 15, 23].iter().all(|other| cycle[*other].depth != shot.depth), "each place of the jitter always meets the same step");
         // Nothing takes the mean of the steps without TAA, so there each frame is the same.
         stage.world.views[0].settings.taa = false;
         let [first, second] = [(); 2].map(|_| stage.shoot(&rig));
@@ -255,5 +343,315 @@ fn strands_take_the_place_of_the_cards() {
         stage.world.views[0].camera = looking(Vec3::new(0.0, 0.0, far), Vec3::ZERO);
         stage.shoot(&rig);
         assert!(is_cards(&stage.shoot(&rig)), "at {far} m");
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_stays_whole_at_both_ends_of_every_value() {
+    Rig::each(module_path!(), "hair_stays_whole_at_both_ends_of_every_value", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        // Without TAA each frame leaves out the same pixels of a thin strand.
+        stage.world.views[0].settings.taa = false;
+        let plain = stage.world.hair[0].clone();
+        // How many pixels have hair, how far the furthest is from the middle, and the holes in the middle of the ball.
+        let mut look = |hair: Hair| {
+            stage.world.hair[0] = hair;
+            let shot = stage.shoot(&rig);
+            let strands: Vec<_> = (0..shot.depth.len()).filter(|pixel| class(&shot, *pixel) == 7 && shot.depth[*pixel] > 0.0).collect();
+            assert!(strands.iter().all(|pixel| shot.hdr[*pixel].is_finite() && shot.depth[*pixel].is_finite()));
+            let away = |pixel: &usize| (*pixel as f32 % 320.0 - 160.0).hypot((*pixel / 320) as f32 - 120.0);
+            let middle = strands.iter().filter(|pixel| away(pixel) < 25.0).count();
+            // Hair at rest stands still, whatever it is like.
+            assert!(stage.shoot(&rig).depth == shot.depth);
+            (strands.len(), strands.iter().map(away).fold(0.0, f32::max), middle)
+        };
+        let all = |density, length| [HairPart { density, length }; 5];
+        let (whole, reach, middle) = look(plain.clone());
+        println!("{}: {whole} pixels, {reach:.0} from the middle, {middle} in the middle", rig.name);
+        let with = |name: &str, change: &dyn Fn(&mut Hair)| {
+            let mut hair = plain.clone();
+            change(&mut hair);
+            (name.to_owned(), hair)
+        };
+        // Nothing but a density or a thickness of 0 leaves holes, and nothing but more length reaches much further.
+        for (name, hair) in [
+            with("clumping", &|hair| hair.clumping = 1.0),
+            with("wave", &|hair| hair.wave = 1.0),
+            with("curls", &|hair| (hair.wave, hair.wave_length) = (1.0, 0.02)),
+            with("long waves", &|hair| (hair.wave, hair.wave_length) = (1.0, 1.0)),
+            with("frizz", &|hair| hair.frizz = 1.0),
+            with("all of it", &|hair| (hair.wave, hair.frizz, hair.clumping) = (1.0, 1.0, 1.0)),
+            with("density", &|hair| hair.density = 2.0),
+            with("gloss", &|hair| hair.gloss = 1.0),
+            with("dull", &|hair| hair.gloss = 0.0),
+            with("dark roots", &|hair| (hair.root_darkness, hair.variation) = (1.0, 1.0)),
+            with("even color", &|hair| (hair.root_darkness, hair.variation) = (0.0, 0.0)),
+            with("regions", &|hair| hair.regions = all(2.0, 1.0)),
+            with("far beyond", &|hair| (hair.wave, hair.frizz, hair.clumping, hair.density, hair.wave_length) = (1e9, 1e9, 1e9, 1e9, -1e9)),
+        ] {
+            let (now, far, inside) = look(hair);
+            println!("  {name}: {now}, {far:.0}, {inside}");
+            assert!(now * 10 > whole * 6 && now < whole * 2 && far < reach * 1.25 && inside * 10 > middle * 8, "{name}: {now} {far} {inside}");
+        }
+        // What is no number is the value that a new component has.
+        let new = look(with("", &|hair| (hair.thickness, hair.tip_thickness) = (0.000_12, 0.000_05)).1);
+        let no_numbers = look(with("", &|hair| {
+            (hair.wave, hair.frizz, hair.clumping, hair.length, hair.gloss) = (f32::NAN, f32::NAN, f32::NAN, f32::NAN, f32::NAN);
+            (hair.wave_length, hair.thickness, hair.tip_thickness, hair.density) = (f32::NAN, f32::NAN, f32::NAN, f32::NAN);
+            (hair.root_darkness, hair.variation, hair.regions) = (f32::NAN, f32::NAN, all(f32::NAN, f32::NAN));
+        }).1);
+        assert_eq!(no_numbers, new);
+        let long = look(with("", &|hair| hair.length = 1.5).1);
+        let short = look(with("", &|hair| hair.length = 0.0).1);
+        println!("  length: {long:?} and {short:?}");
+        assert!(long.1 > reach * 1.05 && long.1 < reach * 1.6 && short.1 < reach * 0.85, "{long:?} {short:?}");
+        let part = look(with("", &|hair| hair.regions = all(1.0, 0.1)).1);
+        assert!(part.1 < reach * 0.85, "{part:?}");
+        let half = look(with("", &|hair| hair.regions = all(0.3, 1.0)).1);
+        assert!(half.0 < whole, "{half:?}");
+        for name in ["density", "regions", "thickness"] {
+            let bald = look(with(name, &|hair| match name {
+                "density" => hair.density = 0.0,
+                "regions" => hair.regions = all(0.0, 1.0),
+                _ => (hair.thickness, hair.tip_thickness) = (0.0, 0.0),
+            }).1);
+            assert_eq!(bald.0, 0, "{name}");
+        }
+        assert_eq!(look(plain.clone()), (whole, reach, middle), "back to where it was");
+    });
+}
+
+/// Colors of hair as people pick them, in sRGB.
+const COLORS: [(&str, [u8; 3]); 3] = [("dirty blonde", [152, 127, 96]), ("red", [128, 58, 32]), ("black", [28, 24, 22])];
+
+/// How a color comes out in white light from all sides and from behind the camera: as strands and as cards `away` meters from the
+/// camera. Both and the color itself are in sRGB from 0 to 255, and a white ball in the same light says what white is. The cards are
+/// those of a view without strands, or of one with strands at the distance `beyond`.
+fn seen(rig: &Rig, color: [u8; 3], away: f32, beyond: Option<f32>) -> [Vec3; 3] {
+    let shown = |light: Vec3| light.max(Vec3::ZERO).powf(1.0 / 2.2) * 255.0;
+    let field = Vec3::from(color.map(f32::from));
+    let linear = (field / 255.0).powf(2.2).to_array();
+    let mut stage = figure(rig, away);
+    // As open as the outer strands of a head.
+    let mut groom = Groom::clone(&stage.world.hair[0].groom);
+    groom.openness.fill(140);
+    stage.world.hair[0].groom = Arc::new(groom);
+    let ball = stage.cook(&primitives::sphere(0.16, 48));
+    stage.world.instances[0].mesh = ball;
+    stage.world.environment = GpuEnvironment {
+        flags: SKY_COLOR | 0xff_ffff << SKY_COLOR_SHIFT,
+        sky_intensity: 5_000.0,
+        gi_intensity: 1.0,
+        gi_mode: GiMode::Sky as u32,
+        sun_direction: sun_from(40.0, 0.0),
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [NOON_LUX * 0.3; 3],
+        ..Default::default()
+    };
+    stage.world.views[0].settings.gi = GiMode::Sky;
+    let white = GpuMaterial { base_color: [1.0; 4], roughness: 1.0, ..Default::default() };
+    (stage.world.hair[0].root, stage.world.hair[0].tip) = (linear, linear);
+    let mut mean = |is_hair: bool, material: GpuMaterial| {
+        stage.world.materials[0] = material;
+        stage.world.views[0].settings.hair = is_hair;
+        if let Some(beyond) = beyond && !is_hair {
+            // The view draws strands, but not this far away.
+            stage.world.views[0].settings.hair = material.flags != white.flags;
+            stage.world.views[0].camera = looking(Vec3::new(0.0, 0.1, beyond), Vec3::ZERO);
+        }
+        stage.settle(rig);
+        let shot = stage.shoot(rig);
+        let there: Vec<_> = (0..shot.depth.len()).filter(|pixel| shot.depth[*pixel] > 0.0).collect();
+        assert!(there.iter().all(|pixel| (class(&shot, *pixel) == 7) == is_hair));
+        there.iter().map(|pixel| shot.hdr[*pixel]).sum::<Vec3>() / there.len() as f32
+    };
+    let strands = mean(true, white);
+    let bright = mean(false, white);
+    [shown(strands / bright), shown(mean(false, white.dyed(linear, false)) / bright), field]
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_comes_out_in_the_color_that_was_picked() {
+    Rig::each(module_path!(), "hair_comes_out_in_the_color_that_was_picked", |rig| {
+        let all = COLORS.map(|(name, color)| (name, seen(&rig, color, 0.8, None)));
+        for (name, [strands, cards, field]) in &all {
+            println!("{}: {name} {field:.0} comes out as {strands:.0}, cards as {cards:.0}", rig.name);
+        }
+        // Hair shows its own color, darker where strands shade each other, and a sheen that is as white as the light.
+        let linear = |color: Vec3| (color / 255.0).powf(2.2);
+        for (name, [strands, cards, field]) in all {
+            for (what, color, least, most) in [("strands", strands, 0.5, 1.0), ("cards", cards, 0.9, 1.1)] {
+                let (color, field) = (linear(color), linear(field));
+                let own = if name == "black" { 1.0 } else { (color.x - color.z) / (field.x - field.z) };
+                let sheen = color - field * own;
+                println!("  {name} {what}: {own:.2} of the color and a sheen of {sheen:.3}");
+                assert!(own > least - 0.001 && own < most + 0.001, "{name} {what}: {own}");
+                assert!(sheen.min_element() > -0.01 && sheen.max_element() < 0.045, "{name} {what}: {sheen}");
+                assert!(sheen.max_element() - sheen.min_element() < 0.015, "{name} {what}: {sheen}");
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_keeps_its_color_where_cards_take_over() {
+    Rig::each(module_path!(), "hair_keeps_its_color_where_cards_take_over", |rig| {
+        // The last place that has only strands, and the first that has only cards.
+        let end = reach(&looking(Vec3::Z, Vec3::ZERO), SIZE[1]);
+        let last = end * BOTH * 0.98;
+        let all = COLORS.map(|(name, color)| (name, seen(&rig, color, last, Some(end * 1.02))));
+        for (name, [strands, cards, field]) in &all {
+            println!("{}: {name} {field:.0} at {last:.1} m, strands {strands:.0} and cards {cards:.0}", rig.name);
+        }
+        for (name, [strands, cards, _]) in all {
+            assert!((strands - cards).abs().max_element() < 14.0, "{name}: {strands} {cards}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_under_a_roof_is_in_shadow() {
+    Rig::each(module_path!(), "hair_under_a_roof_is_in_shadow", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        stage.world.environment.flags |= SUN_SHADOWS;
+        // Shadow pages are asked for before strands are drawn, by the head below them.
+        let head = stage.cook(&primitives::sphere(0.09, 32));
+        stage.place(head, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, GpuMaterial::default());
+        let block = stage.cook(&primitives::cuboid(Vec3::ONE));
+        // Out of view, between the sun and the hair.
+        let to_sun = -Vec3::from(stage.world.environment.sun_direction);
+        stage.place(block, to_sun * 3.0, Quat::IDENTITY, Vec3::splat(1.5), GpuMaterial::default());
+        let roof = stage.world.instances.len() - 1;
+        let mut light = |is_there: bool| {
+            stage.world.instances[roof].flags = u32::from(is_there);
+            // Shadows are drawn again only for what is named here.
+            stage.world.moved = vec![roof as u32..roof as u32 + 1];
+            stage.settle(&rig);
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            let shot = stage.shoot(&rig);
+            let strands: Vec<_> = (0..shot.depth.len()).filter(|pixel| class(&shot, *pixel) == 7 && shot.depth[*pixel] > 0.0).collect();
+            strands.iter().map(|pixel| shot.hdr[*pixel].y).sum::<f32>() / strands.len() as f32
+        };
+        let (shade, sun) = (light(true), light(false));
+        println!("{}: {shade} under a roof, {sun} without", rig.name);
+        assert!(sun > 100.0 && shade < sun * 0.03, "{shade} {sun}");
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_goes_with_the_wind() {
+    Rig::each(module_path!(), "hair_goes_with_the_wind", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        stage.world.views[0].settings.taa = false;
+        // The middle of all pixels with hair, and how many there are.
+        let mut look = |strength: f32, time: f64| {
+            stage.world.wind = Wind { direction: glam::Vec2::X, strength, time, ..Wind::default() };
+            let shot = stage.shoot(&rig);
+            let there: Vec<_> = (0..shot.depth.len()).filter(|pixel| class(&shot, *pixel) == 7 && shot.depth[*pixel] > 0.0).collect();
+            assert!(there.iter().all(|pixel| shot.hdr[*pixel].is_finite()));
+            (there.iter().map(|pixel| (pixel % 320) as f32).sum::<f32>() / there.len() as f32, there.len(), shot.depth)
+        };
+        let (calm, all, still) = look(0.0, 1.0);
+        assert!(look(0.0, 9.0).2 == still, "without wind it stands still at any time");
+        let (storm, left, blown) = look(1.0, 9.0);
+        println!("{}: from {calm} to {storm}, {all} and {left} pixels", rig.name);
+        // Strands of 8 cm bend by a few millimeters, which is a pixel at their tips.
+        let others = blown.iter().zip(&still).filter(|(a, b)| a != b).count();
+        assert!(storm - calm > 0.1 && others * 4 > all, "{calm} {storm}, {others} of {all}");
+        assert!(left * 10 > all * 8 && left * 10 < all * 14, "{all} {left}");
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_that_goes_by_leaves_nothing_on_the_sky() {
+    use crate::post::tests::{expose, film, jitter, read, resolved};
+    Rig::each(module_path!(), "hair_that_goes_by_leaves_nothing_on_the_sky", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        stage.world.environment.flags = SKY_COLOR | 0xb0_a090 << SKY_COLOR_SHIFT;
+        stage.world.environment.sky_intensity = 5_000.0;
+        stage.world.views[0].settings.bloom = false;
+        expose(&mut stage, 0.18 / 2_000.0);
+        stage.settle(&rig);
+        let (camera, [width, height]) = (stage.world.views[0].camera, stage.targets.size.map(|side| side as usize));
+        for frame in 0..24 {
+            film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+        }
+        // How many frames ago a pixel, or one up to two pixels beside it, had hair. Tips thinner than a pixel are in some of the frames only.
+        const NEVER: usize = usize::MAX;
+        let mut ago = vec![NEVER; width * height];
+        let mut stained = [(0, 0, 0.0f32); 8];
+        for frame in 24..48 {
+            // The cards and both bones go to the right, about two pixels in each frame.
+            for i in [0, 2, 3] {
+                let instance = &mut stage.world.instances[i];
+                instance.prev_world = instance.world;
+                instance.world[0][3] += 0.008;
+            }
+            film(&rig, &mut stage, camera, jitter(frame), false);
+            let image = resolved(&rig, &stage);
+            let params = read(&rig, &stage.targets.gb_color.texture, 1).split_off(width * height);
+            let encoder = rig.device.encoder("read back");
+            let depth = rig.read(encoder, &[(&stage.targets.depth.texture, wgpu::TextureAspect::DepthOnly, 1)]).remove(0);
+            let is_drawn: Vec<_> = depth.iter().map(|depth| f32::from_bits(*depth) > 0.0).collect();
+            for before in ago.iter_mut().filter(|before| **before != NEVER) {
+                *before += 1;
+            }
+            for pixel in (0..ago.len()).filter(|pixel| is_drawn[*pixel] && params[*pixel] >> 24 & 15 == 7) {
+                let (x, y) = (pixel % width, pixel / width);
+                for y in y.saturating_sub(2)..(y + 3).min(height) {
+                    ago[y * width + x.saturating_sub(2)..y * width + (x + 3).min(width)].fill(0);
+                }
+            }
+            // The corner has never had anything else than sky.
+            let sky = image[0];
+            for pixel in (0..ago.len()).filter(|pixel| (1..NEVER).contains(&ago[*pixel]) && !is_drawn[*pixel]) {
+                let off = (image[pixel] - sky).abs().max_element() / sky.max_element();
+                let (all, off_ones, most) = &mut stained[ago[pixel].min(8) - 1];
+                (*all, *off_ones, *most) = (*all + 1, *off_ones + usize::from(off > 0.03), most.max(off));
+            }
+        }
+        println!("{}: by how many frames ago there was hair, all pixels, those that aren't sky, and how far off: {stained:.2?}", rig.name);
+        for (frames, (all, off, _)) in stained.iter().enumerate().skip(2) {
+            assert!(*all > 200 && off * 100 < *all, "{off} of {all} pixels still show hair of {} frames ago", frames + 1);
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn two_figures_wear_the_same_groom_in_their_own_way() {
+    Rig::each(module_path!(), "two_figures_wear_the_same_groom_in_their_own_way", |rig| {
+        let mut stage = figure(&rig, 1.2);
+        // The bones are where the first figure stands, so the second one is its neighbor by its own place.
+        let mut second = stage.world.instances[0];
+        for (world, x) in [(&mut second.world, 0.4), (&mut second.prev_world, 0.4)] {
+            world[0][3] = x;
+        }
+        stage.world.instances.push(second);
+        let instance = stage.world.instances.len() as u32 - 1;
+        let first = stage.world.hair[0].clone();
+        stage.world.hair[0].root = [0.5, 0.02, 0.02];
+        stage.world.hair[0].tip = [0.5, 0.02, 0.02];
+        stage.world.hair.push(Hair { instance, root: [0.02, 0.02, 0.5], tip: [0.02, 0.02, 0.5], length: 0.3, ..first });
+        stage.settle(&rig);
+        let shot = stage.shoot(&rig);
+        let side = |right: bool| {
+            let there = (0..shot.depth.len()).filter(|pixel| class(&shot, *pixel) == 7 && shot.depth[*pixel] > 0.0 && (pixel % 320 > 192) == right);
+            let pixels: Vec<_> = there.map(|pixel| shot.color[pixel].to_le_bytes()).collect();
+            let red = pixels.iter().filter(|[r, _, b, _]| r > b).count();
+            (pixels.len(), red)
+        };
+        let (left, right) = (side(false), side(true));
+        println!("{}: {left:?} and {right:?}", rig.name);
+        assert!(left.0 > 1200 && left.1 * 100 > left.0 * 97, "{left:?}");
+        assert!(right.0 > 400 && right.1 * 100 < right.0 * 3 && right.0 * 10 < left.0 * 8, "{right:?}");
     });
 }

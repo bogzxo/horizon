@@ -20,7 +20,7 @@ use glam::{Mat3, Vec3};
 use horizon_nanite::gpu::{GpuInstance, GpuView, INSTANCE_VISIBLE};
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
-pub use groom::{Groom, GroomError, Hair, MOST_PAIRS};
+pub use groom::{Groom, GroomError, Hair, HairPart, HairRegion, MOST_PAIRS};
 
 use crate::api::{Camera, Projection3D, RenderWorld3D, Settings3D, View3D};
 use crate::at_once::join;
@@ -65,6 +65,11 @@ const BOTH: f32 = 0.93;
 const FADES: f32 = 0.05;
 /// Words of a point in `posed_hair`.
 const POSED_WORDS: u64 = 6;
+/// Points on a strand at most, `MOST_STEPS` in hair.wgsl.
+const MOST_STEPS: u32 = 32;
+/// Meters that waves and frizz go to the side at most.
+const WIDEST_WAVE: f32 = 0.02;
+const WIDEST_FRIZZ: f32 = 0.006;
 /// Room for so many points is made at least.
 const FEWEST_POINTS: u32 = 4096;
 /// Frames for which a groom that nobody draws stays on the card.
@@ -87,8 +92,20 @@ struct GpuHair {
     fade_from: f32,
     pixel: f32,
     changes: u32,
-    pad: [u32; 3],
+    tip_width: f32,
+    clumping: f32,
+    frizz: f32,
     bones: [u32; MOST_PAIRS],
+    wave: f32,
+    wave_length: f32,
+    strand_words: u32,
+    guide_words: u32,
+    regions: [[f32; 4]; 5],
+}
+
+/// The number that code has set, within what makes sense, or `usual` for one that is none.
+fn within(value: f32, from: f32, to: f32, usual: f32) -> f32 {
+    if value.is_nan() { usual } else { value.clamp(from, to) }
 }
 
 /// How many strands are drawn, with how many points each, and how much thicker than all of them would be.
@@ -161,7 +178,16 @@ fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 
     // Around the middle of the hair, as the bone of most of it has it. What hangs from the others can be further away.
     let head = world.instances.get((figure.pose + 1 + bone(groom.pairs.first()?[0])) as usize)?;
     let middle = moved_by(figure, moved_by(head, (groom.low + groom.high) * 0.5)) - camera.position;
-    let radius = (groom.high - groom.low).length() * 0.65 * figure.max_scale;
+    let length = within(hair.length, 0.1, 1.5, 1.0);
+    let mut regions = hair.regions.map(|part| {
+        let own = within(part.length, 0.1, 1.5, 1.0);
+        // Hair that is tied back can end before the knot, and not after it.
+        [within(part.density, 0.0, 2.0, 1.0), (length * own).clamp(0.1, 1.5), own.min(1.0), 0.0]
+    });
+    regions[0][3] = within(hair.root_darkness, 0.0, 1.0, 0.35);
+    regions[1][3] = within(hair.variation, 0.0, 1.0, 0.3);
+    let longest = regions.iter().fold(1.0, |longest: f32, [_, loose, ..]| longest.max(*loose));
+    let radius = (groom.high - groom.low).length() * 0.65 * longest * figure.max_scale;
     if crate::view::planes(camera, size).iter().any(|[x, y, z, w]| Vec3::new(*x, *y, *z).dot(middle) + w < -radius) {
         return None;
     }
@@ -193,7 +219,8 @@ fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 
     if on_screen[2] == 0 || on_screen[3] == 0 {
         return None;
     }
-    let all = (groom.strands() as f32 * hair.density.clamp(0.0, 1.0)) as u32;
+    let density = within(hair.density, 0.0, 2.0, 1.0);
+    let all = (groom.strands() as f32 * density.min(1.0)) as u32;
     if all == 0 {
         return None;
     }
@@ -203,21 +230,34 @@ fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 
     };
     let tall = (groom.high.y - groom.low.y) * figure.max_scale;
     let picked = selection(all, tall / away * crate::trial::HAIR_AMOUNT.get());
+    let width = |of: f32, usual: f32| within(of, 0.0, 0.002, usual) * density.max(1.0) * picked.thicker * figure.max_scale * crate::trial::HAIR_WIDTH.get();
+    let (wave, frizz) = (within(hair.wave, 0.0, 1.0, 0.0), within(hair.frizz, 0.0, 1.0, 0.0));
+    let wave_length = within(hair.wave_length, 0.02, 1.0, 0.08);
+    // Waves need more points than hair that is straight.
+    let steps = if wave > 0.0 || frizz > 0.0 { (picked.steps * 2).min(MOST_STEPS) } else { picked.steps };
+    let strand_words = groom.strands() * groom.points * 3;
     let given = GpuHair {
         low: groom.low.into(),
         points: groom.points,
         size: (groom.high - groom.low).into(),
-        steps: picked.steps,
+        steps,
         root: hair.root,
-        width: hair.thickness.max(0.0) * picked.thicker * figure.max_scale * crate::trial::HAIR_WIDTH.get(),
+        width: width(hair.thickness, 0.000_12),
         tip: hair.tip,
-        roughness: 0.65 - 0.45 * hair.gloss.clamp(0.0, 1.0),
+        roughness: 0.65 - 0.45 * within(hair.gloss, 0.0, 1.0, 0.5),
         instance: hair.instance,
         strands: picked.strands,
         fade_from: if picked.strands < all { picked.strands as f32 * (1.0 - FADES) } else { picked.strands as f32 },
         pixel,
         changes: changes.into(),
-        pad: [0; 3],
+        tip_width: width(hair.tip_thickness, 0.000_05),
+        clumping: within(hair.clumping, 0.0, 1.0, 0.0),
+        frizz: frizz * WIDEST_FRIZZ,
+        wave: wave * (wave_length * 0.22).min(WIDEST_WAVE),
+        wave_length,
+        strand_words,
+        guide_words: strand_words + groom.strands() * 2,
+        regions,
         bones: std::array::from_fn(|at| groom.pairs.get(at).map_or(0, |[a, b]| bone(*a) | bone(*b) << 16)),
     };
     Some(Seen { hair, given, on_screen })

@@ -75,6 +75,7 @@ fn vs_lighting(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32
 
 struct Point { position: vec3<f32>, to_eye: vec3<f32>, lit: Lit, roughness: f32, coat_roughness: f32, occlusion: f32, unlit: bool,
     crown: f32,
+    tangent: vec3<f32>,               // along a strand of hair
     through: vec3<f32>,               // the part of the light on the other side of a leaf that comes out on this one
 }
 
@@ -649,6 +650,14 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
             // Where there is no sky a smooth surface mirrors the light of its surroundings, as far as the probes know it.
             let around = arriving / PI * (1.0 - sky_share);
             mirrored = mirrored * sky_share + around + unknown;
+            if HAIR {
+                // A strand mirrors a ring of directions around it. The one that faces the eye the most says how bright the band across the
+                // hair is there, and all of them together have next to no color.
+                let across = normalize(p.to_eye - dot(p.to_eye, p.tangent) * p.tangent + 0.5 * n);
+                let band = textureSampleLevel(sky_map, linear, sky_map_place(reflect(-p.to_eye, across)), sky_map_level(sky_map, 0.45)).rgb * sky_share + around + unknown;
+                let light = 0.5 * (band + arriving / PI + unknown);
+                mirrored = mix(vec3<f32>(dot(light, LUMA)), light, 0.4);
+            }
             coat_mirrored = coat_mirrored * sky_share + around + unknown;
         }
         // The probe gain controls the returned light. An unobstructed
@@ -701,9 +710,15 @@ const HAIR_DEEP = 0.04;
 const HAIR_GTAO = 0.35;
 /// How far the scales of a strand lean its highlight to the root, in radians, and by how much that differs between strands.
 const HAIR_SHIFT = 0.035;
-const HAIR_UNEVEN = 0.05;
+const HAIR_UNEVEN = 0.16;
+/// Up to this height of a pixel, in meters, the strands in it are told apart.
+const HAIR_ALONE = 0.0006;
+/// How much of what is around it a head of hair mirrors, of what a smooth surface would.
+const HAIR_MIRRORS = 0.45;
+/// The same for black hair, which has nothing else in the shade. Without a sheen of the sky it would be a hole.
+const HAIR_MIRRORS_BLACK = 1.0;
 /// The parts of the light: from the surface, through the strand, back out of it, and what many strands scatter together.
-const HAIR_LOBES = vec4<f32>(0.22, 0.6, 1.0, 1.0);
+const HAIR_LOBES = vec4<f32>(1.8, 0.6, 1.0, 1.0);
 
 fn hair_lobe(width: f32, angle: f32) -> f32 { return exp(-0.5 * angle * angle / (width * width)) / (2.5066283 * width); }
 fn hair_fresnel(cosine: f32) -> f32 {
@@ -712,12 +727,25 @@ fn hair_fresnel(cosine: f32) -> f32 {
     let square = away * away;
     return 0.0465 + 0.9535 * square * square * away;
 }
-struct HairPoint { tangent: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, color: vec3<f32>, roughness: f32, uneven: f32 }
+struct HairPoint { tangent: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, color: vec3<f32>, roughness: f32, uneven: f32, glint: f32, tint: vec3<f32>, layers: vec3<f32> }
+
+/// What a strand lets through, for hair that has this color as a whole. The light has gone through many strands before it comes back
+/// out, so one alone is much lighter than all of them.
+fn hair_strand(color: vec3<f32>) -> vec3<f32> { return sqrt(color); }
+/// The part of `color` that the light needs many strands for. The three lobes give the rest, which is this much on average.
+fn hair_many(color: vec3<f32>) -> vec3<f32> {
+    return max(color - 0.006 - 0.07 * pow(color, vec3<f32>(0.6)), 0.3 * color) * 1.1;
+}
+/// How many layers of strands the light of a color feels, where dark brown hair has one. Blond hair is lit deep into it, and what comes
+/// from there is warm.
+fn hair_layers(color: vec3<f32>) -> vec3<f32> { return clamp(log(hair_strand(color) * 0.92) * -0.6, vec3<f32>(0.1), vec3<f32>(1.25)); }
+/// How much a strand mirrors beside the next one. Without a difference a highlight on dark hair is a gray sheet.
+fn hair_glint(uneven: f32) -> f32 { let n = fract(uneven * 6.4 + 0.31); return 0.25 + 2.25 * n * n; }
 
 /// The light that a strand sends to the eye for each lux from `l`. The three lobes are those of Karis, "Physically Based Hair Shading
-/// in Unreal", SIGGRAPH 2016 course notes, after Marschner et al. 2003 and d'Eon et al. 2011. `open` is the part of the light that
-/// arrives at the hair here. What comes on through other strands takes more of their colour the deeper that is.
-fn hair_answer(h: HairPoint, l: vec3<f32>, spread: f32, open: f32) -> vec3<f32> {
+/// in Unreal", SIGGRAPH 2016 course notes, after Marschner et al. 2003 and d'Eon et al. 2011. `inside` is the part of the light that
+/// arrives here in dark brown hair. More of it comes through lighter strands, and it takes on more of their color the deeper that is.
+fn hair_answer(h: HairPoint, l: vec3<f32>, spread: f32, inside: f32) -> vec3<f32> {
     let sin_l = clamp(dot(h.tangent, l), -1.0, 1.0);
     let sin_v = clamp(dot(h.tangent, h.to_eye), -1.0, 1.0);
     let cos_d = max(cos(0.5 * abs(asin(sin_v) - asin(sin_l))), 0.05);
@@ -736,19 +764,23 @@ fn hair_answer(h: HairPoint, l: vec3<f32>, spread: f32, open: f32) -> vec3<f32> 
     let across = half_phi * (1.0 + bends * (0.6 - 0.8 * cos_phi));
     let enters = 1.0 - hair_fresnel(cos_d * sqrt(clamp(1.0 - across * across, 0.0, 1.0)));
     let long = 0.5 * sqrt(max(1.0 - across * across * bends * bends, 0.0)) / cos_d;
-    let second = hair_lobe(0.5 * wide, sum - shift) * exp(-3.65 * cos_phi - 3.98) * enters * enters * pow(h.color, vec3<f32>(2.0 * long));
+    let second = hair_lobe(0.5 * wide, sum - shift) * exp(-3.65 * cos_phi - 3.98) * enters * enters * pow(h.tint, vec3<f32>(2.0 * long));
     // Back from its far side.
     let turned = hair_fresnel(0.5 * cos_d);
     let third = hair_lobe(2.0 * wide, sum - 4.0 * shift) * exp(17.0 * cos_phi - 16.78) * (1.0 - turned) * (1.0 - turned) * turned
-        * pow(h.color, vec3<f32>(0.8 / cos_d));
+        * pow(h.tint, vec3<f32>(2.0 / cos_d));
+
+    // Against the light the strands in front of the eye shade each other, except at the edge of the head.
+    let edge = 1.0 - clamp(dot(h.normal, h.to_eye), 0.0, 1.0);
+    let behind = mix(1.0, edge * edge * edge, clamp(-1.5 * dot(l, h.to_eye), 0.0, 1.0));
+
+    // Where the head turns away from the light the shadow ends in steps, so the lobes fade out before.
+    let facing = smoothstep(0.0, 0.35, dot(h.normal, l));
 
     let wrapped = clamp((dot(h.normal, l) + 0.4) / 1.4, 0.0, 1.0);
-    let hue = h.color / max(dot(h.color, LUMA), 1.0e-4);
-    let many = hair_albedo(h.color) * wrapped * wrapped / PI * pow(hue, vec3<f32>(1.0 - open));
-    return HAIR_LOBES.x * first + HAIR_LOBES.y * second + HAIR_LOBES.z * third + HAIR_LOBES.w * many;
+    let many = hair_many(h.color) * wrapped * wrapped / PI;
+    return ((HAIR_LOBES.x * h.glint * first + HAIR_LOBES.y * second) * behind * facing + HAIR_LOBES.z * third * facing + HAIR_LOBES.w * many) * pow(vec3<f32>(max(inside, 1.0e-3)), h.layers);
 }
-/// The colour that a head of hair has in even light, for strands of this colour.
-fn hair_albedo(color: vec3<f32>) -> vec3<f32> { return 0.45 * pow(color, vec3<f32>(0.75)); }
 
 fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
     let params = textureLoad(gb_params, pixel, 0);
@@ -769,11 +801,20 @@ fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
     // Light from all around also comes through the strands above.
     p.occlusion = sqrt(params.y);
     p.crown = 1.0;
-    let h = HairPoint(normalize(tangent), lighting_normal(pixel), p.to_eye, max(roots.rgb * roots.rgb, vec3<f32>(1.0e-4)), params.x, f32(packed >> 4u) / 15.0);
+    let color = max(roots.rgb * roots.rgb, vec3<f32>(1.0e-4));
+    // A pixel from further away has many strands, and one of them says nothing about the others. It would sparkle in motion.
+    let beside = view.inv_view_proj * vec4<f32>((place + vec2<f32>(0.0, view.viewport.w)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), z, 1.0);
+    let alone = clamp(HAIR_ALONE / max(distance(beside.xyz / beside.w, p.position), 1.0e-6), 0.0, 1.0);
+    let own = f32(packed >> 4u) / 15.0;
+    let h = HairPoint(normalize(tangent), lighting_normal(pixel), p.to_eye, color, params.x, mix(0.5, own, alone), mix(1.0, hair_glint(own), alone), hair_strand(color), hair_layers(color));
     let n_v = clamp(dot(h.normal, p.to_eye), 0.25, 1.0);
     let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
-    p.lit = lit_of(h.normal, p.to_eye, hair_albedo(h.color), 0.0, p.roughness, 0.0, 0.0, table, vec2<f32>(1.0, 0.0));
-    p.lit.reflected *= 0.3;
+    p.lit = lit_of(h.normal, p.to_eye, h.color, 0.0, p.roughness, 0.0, 0.0, table, vec2<f32>(1.0, 0.0));
+    let lightest = max(color.r, max(color.g, color.b));
+    p.lit.reflected *= mix(HAIR_MIRRORS_BLACK, HAIR_MIRRORS, smoothstep(0.008, 0.03, lightest)) * h.glint;
+    p.tangent = h.tangent;
+    // From all around, too, more light comes out of the depth of lighter hair.
+    p.lit.diffuse = max(h.color - p.lit.reflected, 0.3 * h.color) * pow(vec3<f32>(max(p.occlusion, 0.02)), h.layers - 1.0);
 
     let seen = seen_around(pixel, z, 0.0);
     var light = vec3<f32>(0.0);
@@ -788,7 +829,10 @@ fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
         }
         if open > 0.0 {
             let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
-            light += hair_answer(h, to_sun, spread, open * inside) * sky_light.sun * open * inside * cloud_light_at(pixel, p.position, to_sun);
+            // The cards that throw the shadow lie in many layers, and light that comes in low is lost between them. The strands on
+            // top get all of it.
+            open = smoothstep(0.0, mix(0.3, 0.6, clamp(-1.5 * dot(to_sun, h.to_eye), 0.0, 1.0)), open);
+            light += hair_answer(h, to_sun, spread, inside) * sky_light.sun * open * cloud_light_at(pixel, p.position, to_sun);
         }
     }
     let words = (froxel.light_count + 31u) / 32u;
@@ -811,7 +855,7 @@ fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
                 }
             }
             if open <= 0.0 { continue; }
-            light += hair_answer(h, found.way, found.spread, open * inside) * lights[i].color * found.part * open * inside;
+            light += hair_answer(h, found.way, found.spread, inside) * lights[i].color * found.part * open;
         }
     }
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 1.0);

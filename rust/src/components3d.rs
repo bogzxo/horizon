@@ -793,23 +793,62 @@ impl Default for FogVolume3D {
     }
 }
 
+/// How the hair of one region of a head differs from the rest. Both are shares of what [`Hair3D`] says for the whole head.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HairRegion3D {
+    /// From 0 for a bald region to 2. Up to 1 it is the share of the strands that are drawn, above that they are wider.
+    pub density: f32,
+    /// From 0.1 to 1.5. Hair that ends in a ponytail can be shorter, but not longer.
+    pub length: f32,
+}
+
+impl Default for HairRegion3D {
+    fn default() -> Self {
+        Self { density: 1.0, length: 1.0 }
+    }
+}
+
 /// Strands of hair on the head of a figure, beside its `Mesh3D` and `Animator3D`. They take the place of the hair cards of the model
 /// with the qualities `cinematic`, `quality` and `balanced`, up to about 30 m from the camera. The cards still throw the shadow, and
-/// they are the hair everywhere else.
+/// they are the hair everywhere else. Every value can change at any time, and nothing has to be cooked again for it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hair3D {
     /// A `.groom` file, which was made for the model. It names the bones that the strands follow and the material of the cards.
     pub groom: AssetPath,
-    /// Color at the roots.
+    /// The color that the hair has as a whole in even light, near the roots.
     pub color: Color,
-    /// Color at the tips.
+    /// The same toward the tips.
     pub tip_color: Color,
-    /// Millimeters across a strand.
-    pub thickness: f32,
-    /// The share of the strands in the file, from 0 to 1.
-    pub density: f32,
+    /// How much darker the hair is where it grows out of the head, from 0 to 1. The scalp takes this color too.
+    pub root_darkness: f32,
+    /// How much strands differ from one another in their color, from 0 to 1.
+    pub variation: f32,
     /// From 0 for dull hair to 1 for hair with narrow, bright highlights.
     pub gloss: f32,
+    /// From 0 to 2. Up to 1 it is the share of the strands in the file, above that they are wider.
+    pub density: f32,
+    /// The share of the length in the file, from 0.1 to 1.5. Hair that ends in a ponytail keeps its length.
+    pub length: f32,
+    /// Millimeters across a strand at its root.
+    pub thickness: f32,
+    /// Millimeters across a strand at its tip.
+    pub tip_thickness: f32,
+    /// How far strands come together to locks toward their tips, from 0 for hair as it is in the file to 1.
+    pub clumping: f32,
+    /// How curly it is, from 0 for hair as it is in the file to 1.
+    pub wave: f32,
+    /// Meters from one wave to the next, from 0.02 to 1. Short ones are curls.
+    pub wave_length: f32,
+    /// How far strands stand off by themselves, from 0 to 1.
+    pub frizz: f32,
+    /// Hair that falls beside or over the face, and the short hairs above the forehead.
+    pub fringe: HairRegion3D,
+    pub crown: HairRegion3D,
+    /// Above and behind the ears.
+    pub sides: HairRegion3D,
+    pub nape: HairRegion3D,
+    /// The ponytail or braid, which is all hair that hangs from bones of its own.
+    pub tail: HairRegion3D,
 }
 
 impl Default for Hair3D {
@@ -818,9 +857,22 @@ impl Default for Hair3D {
             groom: AssetPath::default(),
             color: Color::rgb8(60, 46, 37),
             tip_color: Color::rgb8(84, 64, 50),
-            thickness: 0.12,
-            density: 1.0,
+            root_darkness: 0.35,
+            variation: 0.3,
             gloss: 0.5,
+            density: 1.0,
+            length: 1.0,
+            thickness: 0.12,
+            tip_thickness: 0.05,
+            clumping: 0.0,
+            wave: 0.0,
+            wave_length: 0.08,
+            frizz: 0.0,
+            fringe: HairRegion3D::default(),
+            crown: HairRegion3D::default(),
+            sides: HairRegion3D::default(),
+            nape: HairRegion3D::default(),
+            tail: HairRegion3D::default(),
         }
     }
 }

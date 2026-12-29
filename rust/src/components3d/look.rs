@@ -68,6 +68,8 @@ pub struct LookFiles3D {
     looked: SeenChanges,
     /// Grooms that are being read for the first time. A scene counts as loaded only when its figures have their hair.
     pub(crate) grooms_to_come: usize,
+    /// Grooms that can't be read, each with one sentence about why. The figures keep their cards.
+    pub(crate) lost_grooms: BTreeMap<AssetPath, String>,
 }
 
 /// The files that this entity names.
@@ -103,6 +105,21 @@ impl LookFiles3D {
             None => world.iter().for_each(|(_, entity)| look(entity)),
         }
         self.files.iter_mut()
+    }
+
+    /// Notes whether a groom can be read, and says so in the log when that is new.
+    pub(crate) fn note_groom(&mut self, path: &AssetPath, fault: Option<String>) {
+        let fault = fault.map(|why| format!("The hair cards of a figure are drawn in place of its strands, because the file can't be read: {why}"));
+        match fault {
+            None => {
+                self.lost_grooms.remove(path);
+            }
+            Some(fault) if self.lost_grooms.get(path) == Some(&fault) => {}
+            Some(fault) => {
+                crate::core::log_warning!("{fault}.");
+                self.lost_grooms.insert(path.clone(), fault);
+            }
+        }
     }
 
     fn get(&self, kind: LookKind, path: &AssetPath) -> Option<&LookFile> {

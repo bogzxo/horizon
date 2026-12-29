@@ -72,6 +72,8 @@ const HAIR_AROUND = 0.65;
 /// The share of the history that hair keeps in front of something that moves another way. Between its strands both are seen, so there
 /// is no edge that the history could be on the wrong side of.
 const HAIR_LOOSE = 0.85;
+/// Hair that moves with fewer frames of history than this takes more of the 5 x 5 pixels around.
+const HAIR_SETTLED = 6.0;
 
 const ROW = 10u;
 /// Luma and two chromas, and the depth. Half floats would take everything far brighter than white for the brightest.
@@ -82,16 +84,45 @@ const TRIAL_TAA_CHANNELS = 0u;
 var<workgroup> channels: array<vec3<f32>, 100>;
 var<workgroup> velocity: array<vec2<f32>, 100>;
 
-/// 1 between strands of hair, and 0 where none is beside the pixel.
-fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> f32 {
-    let from_left = pixel + 1 - vec2<i32>(inputs.hair.xy);
-    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 1) { return 0.0; }
+/// How far the history of hair at rest may be from the pixels around, on the curve of the image from 0 to 1. The end of a lock has
+/// strands in a few of its pixels only, and in many frames none of them is near. The history is right then, and the frame isn't.
+const HAIR_KNOWN = 0.4;
+/// How fast that ends with the motion of the hair: at one pixel in this many frames nothing is left of it.
+const HAIR_LEAVES = 3.0;
+
+/// Whether a pixel is hair, and how many pixels that moves in a frame. Nothing writes the class of the sky, so hair that went by
+/// is still in there.
+fn strand_at(at: vec2<i32>) -> vec2<f32> {
+    if (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) != CLASS_HAIR || textureLoad(depth, at, 0) <= 0.0 { return vec2<f32>(0.0); }
+    return vec2<f32>(1.0, length(unpack2x16float(textureLoad(motion, at, 0).r) * view.viewport.xy));
+}
+
+/// The way to one of the sixteen pixels around the 3 x 3 in the middle.
+fn ring(i: i32) -> vec2<i32> {
+    let along = i % 4 - 2;
+    return array(vec2<i32>(along, -2), vec2<i32>(2, along), vec2<i32>(-along, 2), vec2<i32>(-2, -along))[i / 4];
+}
+
+/// 1 between strands of hair and 0 where none is within two pixels, and how fast the fastest of them moves.
+fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
+    let from_left = pixel + 2 - vec2<i32>(inputs.hair.xy);
+    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 3) { return vec2<f32>(0.0); }
     var strands = 0.0;
+    var speed = 0.0;
     for (var i = 0; i < 9; i++) {
         let at = clamp(pixel + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), size - 1);
-        strands += select(0.0, 1.0, (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
+        let its = strand_at(at);
+        strands += its.x;
+        speed = max(speed, its.y);
     }
-    return min(strands / 1.5, 1.0);
+    if strands >= 1.5 { return vec2<f32>(1.0, speed); }
+    for (var i = 0; i < 16; i++) {
+        let at = clamp(pixel + ring(i), vec2<i32>(0), size - 1);
+        let its = strand_at(at);
+        strands += its.x;
+        speed = max(speed, its.y);
+    }
+    return vec2<f32>(min(strands / 1.5, 1.0), speed);
 }
 
 fn movement(i: u32) -> vec2<f32> {
@@ -384,7 +415,29 @@ fn cs_taa(
             return;
         }
     }
-    if asks {
+    let calm = clamp(1.0 - speed, 0.0, 1.0);
+    let strands = hair_around(pixel, size);
+    let hair = strands.x;
+    // What stays behind moving hair is calm itself, and its history is the hair that was there.
+    let resting = hair * calm * clamp(1.0 - HAIR_LEAVES * strands.y, 0.0, 1.0);
+    // Three by three pixels of thin strands often miss a highlight that is there. The history was then cut off in one block and stayed
+    // in the next, and hair that turned showed squares. So the limits of moving hair come from 5 x 5 pixels.
+    let gliding = select(hair * clamp(speed * 8.0, 0.0, 1.0), 0.0, still);
+    var wide = mean;
+    if gliding > 0.0 {
+        var sum = mean * 9.0;
+        var sum_squares = squares * 9.0;
+        for (var i = 0; i < 16; i++) {
+            let c = into_curve(textureLoad(color, clamp(pixel + ring(i), vec2<i32>(0), size - 1), 0).rgb, exposure);
+            sum += c;
+            sum_squares += c * c;
+        }
+        wide = sum / 25.0;
+        mean = mix(mean, wide, gliding);
+        squares = mix(squares, sum_squares / 25.0, gliding);
+    }
+    // A strand comes back within 32 frames, not within the eight of the jitter, so hair at rest isn't taken for something that has left.
+    if asks && resting < 0.5 {
         var left: bool;
         if TRIAL_LEFT_TILES != 0u {
             left = has_left_near(local.xy, mean, state.jump * state.jump);
@@ -397,12 +450,10 @@ fn cs_taa(
     // A wire thinner than a pixel is missing from whole frames, with everything around it. What the pixel itself has gone
     // through of late tells that from something that has left, as long as it hardly moves. The jitter brings the wire back
     // within eight frames. What hasn't come back by then is forgotten, or it would stand there as a ghost.
-    let calm = clamp(1.0 - speed, 0.0, 1.0);
     // The largest jump of the last eight frames would keep more of a wire that seldom hits the pixel, but it changes in steps,
     // and the history swung with it.
     let known = KNOWN * state.jump * state.jump * calm;
-    let hair = hair_around(pixel, size);
-    let half = mix(SPREAD, HAIR_SPREAD, hair) * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + 1.0e-5;
+    let half = mix(SPREAD, HAIR_SPREAD, hair) * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + HAIR_KNOWN * resting + 1.0e-5;
     let off = old - mean;
     let over = abs(off) / half;
     let farthest = max(max(over.x, over.y), max(over.z, 1.0));
@@ -442,13 +493,14 @@ fn cs_taa(
         // red. So no channel may get brighter or darker than in all nine.
         now = mix(from_channels(clamp(filtered, low, high)), now, steady);
     }
-    if hair > 0.0 && !still {
+    if gliding > 0.0 {
         var around = vec3<f32>(0.0);
         for (var i = 0u; i < 9u; i++) {
             let share = select(1.0, 2.0, i % 3u == 1u) * select(1.0, 2.0, i / 3u == 1u) / 16.0;
             around += near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz * share;
         }
-        now = mix(now, around, HAIR_AROUND * hair * clamp(speed * 8.0, 0.0, 1.0));
+        let settled = clamp(count / HAIR_SETTLED, 0.0, 1.0);
+        now = mix(now, mix(wide, around, settled), mix(1.0, HAIR_AROUND, settled) * gliding);
     }
     let mixed = out_of_curve(mix(kept, now, 1.0 / (count + 1.0)), exposure);
 
@@ -456,13 +508,15 @@ fn cs_taa(
     // the pixel has changed along with all of those, and what was there must not count as known. Neither must what goes by:
     // its edge stands out too, and in the next frame it is gone from here.
     let jump = min(abs(now - old), abs(now - mean)) * calm;
-    let far = max(jump.x, max(jump.y, jump.z));
+    // The history of hair has limits of its own. Its jumps would count as those of a wire in the pixels that it leaves, and it
+    // would stay on the sky there for eight frames.
+    let far = select(max(jump.x, max(jump.y, jump.z)), 0.0, hair > 0.0);
     let usual = state.jump * state.jump;
     // Something large may have gone for good while part of it is still in the history, too close to the pixels around to be cut
     // off, and a long mean would take seconds to lose it. A wire or a lamp comes back with the jitter, and then the pixel stands
     // out by at least the mean of its jumps. If it hasn't for all eight frames, the history goes.
     let out = abs(near[middle].xyz - mean) * calm;
-    let quiet = inputs.memory != 0u && usual > LARGE && max(out.x, max(out.y, out.z)) < SAME * usual;
+    let quiet = resting < 0.5 && inputs.memory != 0u && usual > LARGE && max(out.x, max(out.y, out.z)) < SAME * usual;
     state = State(floor(count + 1.5), sqrt(mix(usual, far, 1.0 / min(count + 1.0, 8.0))), select(0u, state.ago + 1u, quiet));
     if state.ago >= KNOWN_FRAMES { state = State(1.0, 0.0, 0u); }
     // Half floats would swallow the small steps of a long mean, so the last digit is rounded up or down by chance.

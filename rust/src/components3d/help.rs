@@ -57,6 +57,7 @@ pub fn field_help(component: &str, field: &str) -> Option<&'static str> {
                 _ => None,
             },
             ("Environment3D", "weather") => field_help("Weather", name),
+            ("Hair3D", _) => field_help("HairRegion3D", name),
             // All parts of a body have the same fields.
             ("SoftMotion3D", _) => field_help("SoftRegion3D", name),
             _ => {

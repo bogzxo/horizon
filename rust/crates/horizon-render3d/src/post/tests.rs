@@ -28,7 +28,7 @@ use crate::raster::hardware::rig::Rig;
 use crate::{Camera, GiMode};
 
 /// The eight places of the renderer's jitter, in pixels from the middle.
-fn jitter(frame: u32) -> Vec2 {
+pub fn jitter(frame: u32) -> Vec2 {
     let radical = |mut i: u32, base: u32| {
         let (mut value, mut digit) = (0.0, 1.0);
         while i > 0 {
@@ -70,19 +70,19 @@ fn picture_camera() -> Camera {
 }
 
 /// Draws a frame of a view that goes on from the last one.
-fn film(rig: &Rig, stage: &mut Stage, camera: Camera, offset: Vec2, cut: bool) {
+pub fn film(rig: &Rig, stage: &mut Stage, camera: Camera, offset: Vec2, cut: bool) {
     let view = &mut stage.world.views[0];
     (view.previous, view.camera, view.cut) = (view.camera, camera, cut);
     stage.jitter = [into_ndc(offset, view.extent), stage.jitter[0]];
     let encoder = stage.record(rig, FRAME, |_, _| ());
     rig.device.submit(encoder);
 }
-fn read(rig: &Rig, texture: &wgpu::Texture, words: u32) -> Vec<u32> {
+pub fn read(rig: &Rig, texture: &wgpu::Texture, words: u32) -> Vec<u32> {
     let encoder = rig.device.encoder("read back");
     rig.read(encoder, &[(texture, wgpu::TextureAspect::All, words)]).remove(0)
 }
 /// What the tone map reads: the image that TAA or the lens has left, or the HDR image without them.
-fn resolved(rig: &Rig, stage: &Stage) -> Vec<Vec3> {
+pub fn resolved(rig: &Rig, stage: &Stage) -> Vec<Vec3> {
     let view = &stage.passes.post.views[0];
     let texture = match Post::picture(view, stage.frame) {
         HDR => &stage.targets.hdr.texture,
@@ -197,7 +197,7 @@ fn difference(a: &[Vec3], b: &[Vec3]) -> [f32; 3] {
     [mean.sqrt() as f32, off[off.len() * 999 / 1000], off[off.len() - 1]]
 }
 /// Sets a fixed exposure that suits a scene.
-fn expose(stage: &mut Stage, exposure: f32) {
+pub fn expose(stage: &mut Stage, exposure: f32) {
     stage.world.environment.exposure_bias = 0.0;
     let settings = &mut stage.world.views[0].settings;
     (settings.auto_exposure, settings.exposure_ev100) = (false, 3.0 - (exposure / 0.18).log2());

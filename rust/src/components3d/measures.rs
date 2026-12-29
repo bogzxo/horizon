@@ -67,6 +67,29 @@ macro_rules! soft_motion {
     };
 }
 
+/// So do the regions of a head.
+macro_rules! hair {
+    ($($region:literal),+) => {
+        &[
+            share("root_darkness"),
+            share("variation"),
+            share("gloss"),
+            slider("density", 0.0, 2.0, Unit::PERCENT),
+            slider("length", 0.1, 1.5, Unit::PERCENT),
+            slider("thickness", 0.04, 0.4, MILLIMETRES),
+            slider("tip_thickness", 0.01, 0.4, MILLIMETRES),
+            share("clumping"),
+            share("wave"),
+            slider("wave_length", 0.02, 0.4, Unit::CENTIMETRES),
+            share("frizz"),
+            $(
+                slider(concat!($region, ".density"), 0.0, 2.0, Unit::PERCENT),
+                slider(concat!($region, ".length"), 0.1, 1.5, Unit::PERCENT),
+            )+
+        ]
+    };
+}
+
 const MEASURES: &[(&str, &[Measure])] = &[
     (
         "PrototypeBlock3D",
@@ -247,11 +270,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
     ),
     (
         "Hair3D",
-        &[
-            slider("thickness", 0.04, 0.4, MILLIMETRES),
-            share("density"),
-            share("gloss"),
-        ],
+        hair!("fringe", "crown", "sides", "nape", "tail"),
     ),
     (
         "Terrain3D",
