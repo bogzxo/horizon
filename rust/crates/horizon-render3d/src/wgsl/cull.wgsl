@@ -479,8 +479,9 @@ fn is_resident(page: u32) -> bool {
 /// Marks a page as used in this frame. True for the first who does. Most come later and only look.
 fn stamp(page: u32) -> bool {
     let at = view.page_capacity + page;
-    if atomicLoad(&page_table[at]) >= view.frame { return false; }
-    return atomicMax(&page_table[at], view.frame) < view.frame;
+    let frame = view.weather.page_stamp;
+    if atomicLoad(&page_table[at]) >= frame { return false; }
+    return atomicMax(&page_table[at], frame) < frame;
 }
 // Whether the workgroup has used the two pages it knows. One invocation stamps them for all.
 var<workgroup> used_page: atomic<u32>;
