@@ -72,6 +72,8 @@ const HAIR_AROUND = 0.65;
 /// The share of the history that hair keeps in front of something that moves another way. Between its strands both are seen, so there
 /// is no edge that the history could be on the wrong side of.
 const HAIR_LOOSE = 0.85;
+/// Hair that moves with fewer frames of history than this takes more of the 5 x 5 pixels around.
+const HAIR_SETTLED = 6.0;
 
 const ROW = 10u;
 /// Luma and two chromas, and the depth. Half floats would take everything far brighter than white for the brightest.
@@ -95,6 +97,12 @@ fn strand_at(at: vec2<i32>) -> vec2<f32> {
     return vec2<f32>(1.0, length(unpack2x16float(textureLoad(motion, at, 0).r) * view.viewport.xy));
 }
 
+/// The way to one of the sixteen pixels around the 3 x 3 in the middle.
+fn ring(i: i32) -> vec2<i32> {
+    let along = i % 4 - 2;
+    return array(vec2<i32>(along, -2), vec2<i32>(2, along), vec2<i32>(-along, 2), vec2<i32>(-2, -along))[i / 4];
+}
+
 /// 1 between strands of hair and 0 where none is within two pixels, and how fast the fastest of them moves.
 fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
     let from_left = pixel + 2 - vec2<i32>(inputs.hair.xy);
@@ -109,10 +117,7 @@ fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
     }
     if strands >= 1.5 { return vec2<f32>(1.0, speed); }
     for (var i = 0; i < 16; i++) {
-        // The sixteen pixels around those nine.
-        let along = i % 4 - 2;
-        let way = array(vec2<i32>(along, -2), vec2<i32>(2, along), vec2<i32>(-along, 2), vec2<i32>(-2, -along))[i / 4];
-        let at = clamp(pixel + way, vec2<i32>(0), size - 1);
+        let at = clamp(pixel + ring(i), vec2<i32>(0), size - 1);
         let its = strand_at(at);
         strands += its.x;
         speed = max(speed, its.y);
@@ -415,6 +420,22 @@ fn cs_taa(
     let hair = strands.x;
     // What stays behind moving hair is calm itself, and its history is the hair that was there.
     let resting = hair * calm * clamp(1.0 - HAIR_LEAVES * strands.y, 0.0, 1.0);
+    // Three by three pixels of thin strands often miss a highlight that is there. The history was then cut off in one block and stayed
+    // in the next, and hair that turned showed squares. So the limits of moving hair come from 5 x 5 pixels.
+    let gliding = select(hair * clamp(speed * 8.0, 0.0, 1.0), 0.0, still);
+    var wide = mean;
+    if gliding > 0.0 {
+        var sum = mean * 9.0;
+        var sum_squares = squares * 9.0;
+        for (var i = 0; i < 16; i++) {
+            let c = into_curve(textureLoad(color, clamp(pixel + ring(i), vec2<i32>(0), size - 1), 0).rgb, exposure);
+            sum += c;
+            sum_squares += c * c;
+        }
+        wide = sum / 25.0;
+        mean = mix(mean, wide, gliding);
+        squares = mix(squares, sum_squares / 25.0, gliding);
+    }
     // A strand comes back within 32 frames, not within the eight of the jitter, so hair at rest isn't taken for something that has left.
     if asks && resting < 0.5 {
         var left: bool;
@@ -472,13 +493,14 @@ fn cs_taa(
         // red. So no channel may get brighter or darker than in all nine.
         now = mix(from_channels(clamp(filtered, low, high)), now, steady);
     }
-    if hair > 0.0 && !still {
+    if gliding > 0.0 {
         var around = vec3<f32>(0.0);
         for (var i = 0u; i < 9u; i++) {
             let share = select(1.0, 2.0, i % 3u == 1u) * select(1.0, 2.0, i / 3u == 1u) / 16.0;
             around += near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz * share;
         }
-        now = mix(now, around, HAIR_AROUND * hair * clamp(speed * 8.0, 0.0, 1.0));
+        let settled = clamp(count / HAIR_SETTLED, 0.0, 1.0);
+        now = mix(now, mix(wide, around, settled), mix(1.0, HAIR_AROUND, settled) * gliding);
     }
     let mixed = out_of_curve(mix(kept, now, 1.0 / (count + 1.0)), exposure);
 
