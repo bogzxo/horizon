@@ -85,25 +85,39 @@ var<workgroup> velocity: array<vec2<f32>, 100>;
 /// How far the history of hair at rest may be from the pixels around, on the curve of the image from 0 to 1. The end of a lock has
 /// strands in a few of its pixels only, and in many frames none of them is near. The history is right then, and the frame isn't.
 const HAIR_KNOWN = 0.4;
+/// How fast that ends with the motion of the hair: at one pixel in this many frames nothing is left of it.
+const HAIR_LEAVES = 3.0;
 
-/// 1 between strands of hair, and 0 where none is within two pixels.
-fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> f32 {
+/// Whether a pixel is hair, and how many pixels that moves in a frame. Nothing writes the class of the sky, so hair that went by
+/// is still in there.
+fn strand_at(at: vec2<i32>) -> vec2<f32> {
+    if (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) != CLASS_HAIR || textureLoad(depth, at, 0) <= 0.0 { return vec2<f32>(0.0); }
+    return vec2<f32>(1.0, length(unpack2x16float(textureLoad(motion, at, 0).r) * view.viewport.xy));
+}
+
+/// 1 between strands of hair and 0 where none is within two pixels, and how fast the fastest of them moves.
+fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
     let from_left = pixel + 2 - vec2<i32>(inputs.hair.xy);
-    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 3) { return 0.0; }
+    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 3) { return vec2<f32>(0.0); }
     var strands = 0.0;
+    var speed = 0.0;
     for (var i = 0; i < 9; i++) {
         let at = clamp(pixel + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), size - 1);
-        strands += select(0.0, 1.0, (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
+        let its = strand_at(at);
+        strands += its.x;
+        speed = max(speed, its.y);
     }
-    if strands >= 1.5 { return 1.0; }
+    if strands >= 1.5 { return vec2<f32>(1.0, speed); }
     for (var i = 0; i < 16; i++) {
         // The sixteen pixels around those nine.
         let along = i % 4 - 2;
         let way = array(vec2<i32>(along, -2), vec2<i32>(2, along), vec2<i32>(-along, 2), vec2<i32>(-2, -along))[i / 4];
         let at = clamp(pixel + way, vec2<i32>(0), size - 1);
-        strands += select(0.0, 1.0, (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
+        let its = strand_at(at);
+        strands += its.x;
+        speed = max(speed, its.y);
     }
-    return min(strands / 1.5, 1.0);
+    return vec2<f32>(min(strands / 1.5, 1.0), speed);
 }
 
 fn movement(i: u32) -> vec2<f32> {
@@ -413,8 +427,11 @@ fn cs_taa(
     // The largest jump of the last eight frames would keep more of a wire that seldom hits the pixel, but it changes in steps,
     // and the history swung with it.
     let known = KNOWN * state.jump * state.jump * calm;
-    let hair = hair_around(pixel, size);
-    let half = mix(SPREAD, HAIR_SPREAD, hair) * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + HAIR_KNOWN * hair * calm + 1.0e-5;
+    let strands = hair_around(pixel, size);
+    let hair = strands.x;
+    // What stays behind moving hair is calm itself, and its history is the hair that was there.
+    let resting = hair * calm * clamp(1.0 - HAIR_LEAVES * strands.y, 0.0, 1.0);
+    let half = mix(SPREAD, HAIR_SPREAD, hair) * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + HAIR_KNOWN * resting + 1.0e-5;
     let off = old - mean;
     let over = abs(off) / half;
     let farthest = max(max(over.x, over.y), max(over.z, 1.0));
