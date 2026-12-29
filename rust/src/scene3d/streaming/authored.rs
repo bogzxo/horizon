@@ -33,6 +33,7 @@ pub enum Why {
     Tag { tag: String, spot: Spot },
     Kind { kind: String, spot: Spot },
     Component { component: String },
+    Field { entity: String, component: String },
     Contains { child: String },
     Within { parent: String },
     SmallScene,
@@ -188,7 +189,7 @@ fn extent(entity: &EntitySpec, parent: Affine3) -> Bounds {
     b
 }
 
-fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashSet<String>) -> Option<Why> {
+fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -> Option<Why> {
     if e.loading == Loading::Always {
         return Some(Why::Set);
     }
@@ -209,10 +210,8 @@ fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashSet<String>) -> Option<Wh
             }
         }
     }
-    if names.contains(&e.name) {
-        return Some(Why::Component {
-            component: "script reference".into(),
-        });
+    if let Some(why) = names.get(&e.name) {
+        return Some(why.clone());
     }
     for c in &e.components {
         let name = &c.type_name;
@@ -261,21 +260,28 @@ fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashSet<String>) -> Option<Wh
     None
 }
 
-fn references(e: &EntitySpec, uses: &ScriptUses, names: &mut HashSet<String>) {
-    fn collect(v: &Value, names: &mut HashSet<String>) {
+fn references(e: &EntitySpec, uses: &ScriptUses, names: &mut HashMap<String, Why>) {
+    fn collect(v: &Value, names: &mut HashMap<String, Why>, owner: &Why) {
         match v {
             Value::String(s) => {
-                names.insert(s.clone());
+                names.entry(s.clone()).or_insert_with(|| owner.clone());
             }
-            Value::Array(a) => a.iter().for_each(|v| collect(v, names)),
-            Value::Object(o) => o.iter().for_each(|(_, v)| collect(v, names)),
+            Value::Array(a) => a.iter().for_each(|v| collect(v, names, owner)),
+            Value::Object(o) => o.iter().for_each(|(_, v)| collect(v, names, owner)),
             _ => {}
         }
     }
     for c in &e.components {
         if uses.is_script(&c.type_name) {
             for (_, v) in &c.properties {
-                collect(v, names);
+                collect(
+                    v,
+                    names,
+                    &Why::Field {
+                        entity: e.name.clone(),
+                        component: c.type_name.clone(),
+                    },
+                );
             }
         }
     }
@@ -337,7 +343,7 @@ pub fn plan(scene: &SceneSpec, uses: &ScriptUses) -> Plan {
             max: Vec2::splat(f32::NEG_INFINITY),
         },
     };
-    let mut names = HashSet::new();
+    let mut names = HashMap::new();
     for e in &scene.entities {
         references(e, uses, &mut names);
         for c in &e.components {
