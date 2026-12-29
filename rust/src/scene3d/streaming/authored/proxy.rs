@@ -177,20 +177,51 @@ impl Surface {
     fn ground(&mut self, m: Affine3, area: Area, h: &crate::terrain::Heights, rgb: [u8; 4]) {
         let step = (8. / h.cell()).round().clamp(1., PIECE as f32) as i32;
         let count = (area.size() - 1 + step - 1) / step;
+        let sample = |surface: &mut Self, grid: Vec2| {
+            let p = grid * h.cell();
+            let slope = |d: Vec2| h.height_at(p - d) - h.height_at(p + d);
+            let n = Vec3::new(slope(Vec2::X), 2., slope(Vec2::Y));
+            surface.vertex(m, Vec3::new(p.x, h.height_at(p), p.y), n, rgb)
+        };
         let stride = count.x as u32 + 1;
+        let first = self.mesh.positions.len() as u32;
         for z in 0..=count.y {
             for x in 0..=count.x {
-                let p = (area.min + IVec2::new(x, z) * step)
-                    .min(area.max - 1)
-                    .as_vec2()
-                    * h.cell();
-                let slope = |d: Vec2| h.height_at(p - d) - h.height_at(p + d);
-                let n = Vec3::new(slope(Vec2::X), 2., slope(Vec2::Y));
-                let i = self.vertex(m, Vec3::new(p.x, h.height_at(p), p.y), n, rgb);
-                if x > 0 && z > 0 {
-                    self.mesh
-                        .indices
-                        .extend([[i - stride - 1, i - 1, i - stride], [i - stride, i - 1, i]]);
+                let grid = (area.min + IVec2::new(x, z) * step).min(area.max - 1);
+                sample(self, grid.as_vec2());
+            }
+        }
+        for z in 0..count.y {
+            for x in 0..count.x {
+                let i = first + z as u32 * stride + x as u32;
+                let [a, b, c, d] = [i, i + stride, i + stride + 1, i + 1];
+                if step == 1 || (x > 0 && z > 0 && x + 1 < count.x && z + 1 < count.y) {
+                    self.mesh.indices.extend([[a, b, d], [d, b, c]]);
+                    continue;
+                }
+                // A neighbour can already be resident at full resolution.
+                // Keep its exact edge samples and fan just the outer quads.
+                let lo = area.min + IVec2::new(x, z) * step;
+                let hi = (lo + step).min(area.max - 1);
+                let centre = sample(self, (lo + hi).as_vec2() * 0.5);
+                let left = IVec2::new(lo.x, hi.y);
+                let right = IVec2::new(hi.x, lo.y);
+                for (start, end, from, to, edge) in [
+                    (a, b, lo, left, x == 0),
+                    (b, c, left, hi, z + 1 == count.y),
+                    (c, d, hi, right, x + 1 == count.x),
+                    (d, a, right, lo, z == 0),
+                ] {
+                    let mut prev = start;
+                    if edge {
+                        let delta = to - from;
+                        for j in 1..delta.abs().max_element() {
+                            let next = sample(self, (from + delta.signum() * j).as_vec2());
+                            self.mesh.indices.push([centre, prev, next]);
+                            prev = next;
+                        }
+                    }
+                    self.mesh.indices.push([centre, prev, end]);
                 }
             }
         }
@@ -424,4 +455,41 @@ pub(super) fn merge(
     nanite::cook(&mesh, &options, &SerialJobs)
         .ok()
         .map(Arc::new)
+}
+
+#[cfg(test)]
+#[test]
+fn proxy_edges_match_full_resolution_even_on_a_partial_piece() {
+    let mut shape = Surface {
+        mesh: TriMesh::default(),
+        colors: Vec::new(),
+    };
+    let heights = crate::terrain::Heights::new(2.);
+    let lo = IVec2::new(-64, -16);
+    let hi = IVec2::new(-1, 19);
+    shape.ground(Affine3::IDENTITY, Area::new(lo, hi + 1), &heights, [255; 4]);
+    let grid: HashSet<_> = shape
+        .mesh
+        .positions
+        .iter()
+        .map(|p| (p.xz() / 2.).as_ivec2())
+        .collect();
+    for x in lo.x..=hi.x {
+        for z in [lo.y, hi.y] {
+            assert!(grid.contains(&IVec2::new(x, z)));
+        }
+    }
+    for z in lo.y..=hi.y {
+        for x in [lo.x, hi.x] {
+            assert!(grid.contains(&IVec2::new(x, z)));
+        }
+    }
+    let mut area = 0.;
+    for triangle in &shape.mesh.indices {
+        let [a, b, c] = triangle.map(|i| shape.mesh.positions[i as usize]);
+        let twice = (b - a).cross(c - a).y;
+        assert!(twice > 0.);
+        area += twice / 2.;
+    }
+    assert_eq!(area, ((hi.x - lo.x) * (hi.y - lo.y)) as f32 * 4.);
 }

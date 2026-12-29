@@ -438,6 +438,56 @@ impl Runtime {
             .collect()
     }
 
+    fn ensure_ground(
+        &mut self,
+        world: &mut World,
+        registry: &Registry,
+        assets: Option<&SceneAssets>,
+        protected: HashSet<Key>,
+        pinned: &HashSet<Key>,
+    ) {
+        // A sudden teleport must not expose a physics tick over absent
+        // ground. Use the same source synchronously only for the safety ring.
+        let release: Vec<_> = self
+            .emergency
+            .keys()
+            .copied()
+            .filter(|k| !pinned.contains(k))
+            .collect();
+        for key in release {
+            let cell = self.emergency.remove(&key).unwrap();
+            self.publish(world, registry, assets, key, cell);
+        }
+        for key in protected {
+            if self.loaded.contains_key(&key) {
+                continue;
+            }
+            let mut old = Cell::default();
+            if let Some(mesh) = world
+                .resources
+                .get::<Display>()
+                .and_then(|d| d.meshes.get(&key))
+            {
+                old.proxy = Some((
+                    super::super::Placement {
+                        template: 0,
+                        transform: Affine3::IDENTITY,
+                        tint: u32::MAX,
+                    },
+                    mesh.clone(),
+                ));
+            }
+            self.emergency.insert(key, old);
+            self.publish(
+                world,
+                registry,
+                assets,
+                key,
+                self.source.load(key, Detail::Trees),
+            );
+        }
+    }
+
     fn tick(&mut self, world: &mut World, registry: &Registry, assets: Option<&SceneAssets>) {
         use std::io::Write;
         let start = Instant::now();
@@ -458,6 +508,11 @@ impl Runtime {
                 .as_mut()
                 .is_some_and(|pending| !pending.poll(&mut source.models))
             {
+                // Model cooking can take longer than travelling through the
+                // starting area. Physics must not wait for distant outlines.
+                let ring = self.protect(world, eye);
+                self.ensure_ground(world, registry, assets, ring.clone(), &ring);
+                self.micros = start.elapsed().as_micros() as u64;
                 return;
             }
             self.requests_3d = None;
@@ -528,46 +583,7 @@ impl Runtime {
                 }
             }
         }
-        // A sudden teleport must not expose a physics tick over absent
-        // ground. Use the same source synchronously only for the safety ring.
-        let release: Vec<_> = self
-            .emergency
-            .keys()
-            .copied()
-            .filter(|k| !pinned.contains(k))
-            .collect();
-        for key in release {
-            let cell = self.emergency.remove(&key).unwrap();
-            self.publish(world, registry, assets, key, cell);
-        }
-        for key in protected {
-            if self.loaded.contains_key(&key) {
-                continue;
-            }
-            let mut old = Cell::default();
-            if let Some(mesh) = world
-                .resources
-                .get::<Display>()
-                .and_then(|d| d.meshes.get(&key))
-            {
-                old.proxy = Some((
-                    super::super::Placement {
-                        template: 0,
-                        transform: Affine3::IDENTITY,
-                        tint: u32::MAX,
-                    },
-                    mesh.clone(),
-                ));
-            }
-            self.emergency.insert(key, old);
-            self.publish(
-                world,
-                registry,
-                assets,
-                key,
-                self.source.load(key, Detail::Trees),
-            );
-        }
+        self.ensure_ground(world, registry, assets, protected, &pinned);
         if let Some(&(id, p)) = self.requests.front()
             && self
                 .around(p, self.source.distance)
