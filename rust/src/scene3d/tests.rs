@@ -28,6 +28,7 @@ mod cooked;
 #[cfg(windows)]
 mod gpu;
 mod bones;
+mod hair;
 mod breaking;
 mod land;
 #[cfg(not(target_arch = "wasm32"))]

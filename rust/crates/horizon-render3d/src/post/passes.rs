@@ -143,6 +143,7 @@ pub const PASSES: &[PassDesc] = &[
             filtering(7, C),
             written(8, HDR_FORMAT),
             texture_load(9, C),
+            texture_load(10, C),
         ]],
     ),
     compute("cs_bloom_first", 4, &[COMMON, STATE, BLOOM], &[BLOOM_LEVEL]),
@@ -307,6 +308,7 @@ pub(super) struct PostInputs {
     pub to_darker: f32,
     pub glow_taken: f32,
     pub bolt: u32,
+    pub hair: [u32; 4],
 }
 
 /// `Look` in look.wgsl.
@@ -362,7 +364,7 @@ pub(super) struct LensInputs {
 }
 
 // By the shaders.
-const _: () = assert!(size_of::<PostInputs>() == 112 && size_of::<Look>() == 160);
+const _: () = assert!(size_of::<PostInputs>() == 128 && size_of::<Look>() == 160);
 const _: () = assert!(size_of::<Seen>() == 32 && size_of::<LensInputs>() == 48);
 
 /// `Counted` in exposure.wgsl.

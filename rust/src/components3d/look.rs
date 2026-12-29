@@ -1,11 +1,12 @@
-//! The files that the look of a picture comes from: tables of colours, and masks with the dirt on a lens. A
-//! [`Environment3D`] and a [`Camera3D`] name them, and whoever cooks for the world reads them.
+//! The files that the look of a picture comes from: tables of colours, masks with the dirt on a lens, and strands of hair. An
+//! [`Environment3D`], a [`Camera3D`] and a [`Hair3D`] name them, and whoever cooks for the world reads them.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{AssetPath, Camera3D, Environment3D, EnvironmentPresets3D};
+use super::{AssetPath, Camera3D, Environment3D, EnvironmentPresets3D, Hair3D};
 use crate::graphics::{Filter, Image};
+use crate::render3d::hair::Groom;
 use crate::render3d::{ColorTable, DirtMask, Lens3D, Look3D, Mask, Settings3D, TableShare, mix_kelvin};
 use crate::scene::{Entity, SeenChanges, World};
 
@@ -16,12 +17,15 @@ pub(crate) enum LookKind {
     Table,
     /// A picture that is bright where the lens is dirty.
     Dirt,
+    /// A `.groom` file.
+    Groom,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum LookFile {
     Table(Arc<ColorTable>),
     Dirt(Mask),
+    Groom(Arc<Groom>),
 }
 
 impl LookFile {
@@ -41,6 +45,7 @@ impl LookFile {
                 let mask = mask.ok_or_else(|| format!("a mask can have at most 4096 pixels per side, this one has {} x {}", size[0], size[1]))?;
                 Ok(Self::Dirt(Mask(Arc::new(mask))))
             }
+            LookKind::Groom => Groom::read(bytes).map(|groom| Self::Groom(Arc::new(groom))).map_err(|why| why.to_string()),
         }
     }
 
@@ -49,17 +54,20 @@ impl LookFile {
         match (self, other) {
             (Self::Table(a), Self::Table(b)) => Arc::ptr_eq(a, b),
             (Self::Dirt(a), Self::Dirt(b)) => a == b,
+            (Self::Groom(a), Self::Groom(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
 }
 
-/// What the environments and cameras of a world name, by kind and path. `None` for a file that isn't there yet.
+/// What the environments, cameras and figures of a world name, by kind and path. `None` for a file that isn't there yet.
 #[derive(Default)]
 pub struct LookFiles3D {
     files: BTreeMap<(LookKind, AssetPath), Option<LookFile>>,
     /// Up to where the changes of the world are read.
     looked: SeenChanges,
+    /// Grooms that are being read for the first time. A scene counts as loaded only when its figures have their hair.
+    pub(crate) grooms_to_come: usize,
 }
 
 /// The files that this entity names.
@@ -69,7 +77,9 @@ pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, &As
         before.chain([&world.grading.lut]).map(|path| (LookKind::Table, path))
     });
     let masks = entity.components::<Camera3D>().map(|camera| (LookKind::Dirt, &camera.lens_dirt_texture));
-    tables.chain(masks).filter(|(_, path)| !path.is_empty())
+    // A browser draws the cards.
+    let grooms = entity.components::<Hair3D>().filter(|_| cfg!(not(target_arch = "wasm32"))).map(|hair| (LookKind::Groom, &hair.groom));
+    tables.chain(masks).chain(grooms).filter(|(_, path)| !path.is_empty())
 }
 
 impl LookFiles3D {
@@ -107,7 +117,7 @@ impl LookFiles3D {
     pub fn table(&self, path: &AssetPath) -> Option<Arc<ColorTable>> {
         match self.get(LookKind::Table, path)? {
             LookFile::Table(table) => Some(table.clone()),
-            LookFile::Dirt(_) => None,
+            LookFile::Dirt(_) | LookFile::Groom(_) => None,
         }
     }
 
@@ -115,7 +125,15 @@ impl LookFiles3D {
     pub fn dirt(&self, path: &AssetPath) -> Option<Mask> {
         match self.get(LookKind::Dirt, path)? {
             LookFile::Dirt(mask) => Some(mask.clone()),
-            LookFile::Table(_) => None,
+            LookFile::Table(_) | LookFile::Groom(_) => None,
+        }
+    }
+
+    /// The strands of a `.groom` file, once they are read.
+    pub fn groom(&self, path: &AssetPath) -> Option<Arc<Groom>> {
+        match self.get(LookKind::Groom, path)? {
+            LookFile::Groom(groom) => Some(groom.clone()),
+            LookFile::Table(_) | LookFile::Dirt(_) => None,
         }
     }
 }

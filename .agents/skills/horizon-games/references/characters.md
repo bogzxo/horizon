@@ -108,6 +108,7 @@ entity Body {
 | Ragdoll fall and recovery | `Ragdoll3D` beside `Animator3D` |
 | Foot IK on stairs/slopes without `Locomotion3D` | `FootPlacement3D` beside `Animator3D` |
 | More or less secondary motion (on by default: lean, landing, breathing, soft tissue, hair) | `SoftMotion3D` beside `Animator3D` |
+| Strands of hair | `Hair3D` with a `.groom` file beside `Mesh3D` and `Animator3D` |
 | Held item or hat on a bone | Child entity with `BoneAttachment3D` |
 
 ```hor file=prefabs/guard.prefab.hor
@@ -241,4 +242,4 @@ let clips = {
 - Sync sounds or projectile releases to clips via `await me.animator.animation_event("arm_up")` or `func on_animation_event(name)` instead of hard-coded timers.
 - Layer partial-body animations with `me.animator.play_layer("LeftArm", "Wave", 200ms)`.
 - Aim bones with `look_at("Head", place, 1)` and `ik_to("RightHand", place, weight)` (call again when `place` moves, animate custom gestures by tweening `weight` in `on tick`, and clear with `release_bone("Head")`).
-- All fields: [api-3d-characters.md](api-3d-characters.md).
+- All fields: [api-3d-characters.md](api-3d-characters.md), and [api-3d-hair.md](api-3d-hair.md) for `Hair3D` and `SoftMotion3D`.

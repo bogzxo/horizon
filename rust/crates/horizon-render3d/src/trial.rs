@@ -1612,6 +1612,27 @@ pub static CROWN_RELIEF: Switch = Switch::new(
     "TRIAL_CROWN_RELIEF",
 );
 
+pub static HAIR: Switch = Switch::new(
+    "hair",
+    "Strands of hair on figures that have some. 0 shows their hair cards",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
+pub static HAIR_AMOUNT: Switch = Switch::new(
+    "hair_amount",
+    "Strands of hair for each pixel of height, as a share of the usual 33. Fewer are thicker",
+    [0.1, 2.0, 0.05],
+    1.0,
+    "",
+);
+pub static HAIR_WIDTH: Switch = Switch::new(
+    "hair_width",
+    "How thick strands of hair are, as a share of what the figure says",
+    [0.25, 4.0, 0.05],
+    1.0,
+    "",
+);
 pub static CROWN_NORMALS: Switch = Switch::new(
     "crown_normals",
     "Streamed trees. Shade leaves as part of their own crown, including trees in grouped meshes",
@@ -1621,7 +1642,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 242] = [
+pub static ALL: [&Switch; 245] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
@@ -1640,6 +1661,7 @@ pub static ALL: [&Switch; 242] = [
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
     &ROCK_LEDGES, &ROCK_DETAIL, &LITTER_MAPS, &SHORE_MIX,
     &GRASS_PIXELS,
+    &HAIR, &HAIR_AMOUNT, &HAIR_WIDTH,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &CELL_PARTS, &CELL_BUDGET,

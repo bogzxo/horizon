@@ -27,7 +27,8 @@ pub(crate) fn table(clouds: &Clouds) -> GpuClouds {
         height: base(clouds, crate::trial::CLOUD_BASE.get()),
         per_metre: 1.0 / CLOUD,
         from_wind: clouds.from,
-        pad: [0.0; 2],
+        strands: 0.0,
+        pad: 0.0,
     }
 }
 

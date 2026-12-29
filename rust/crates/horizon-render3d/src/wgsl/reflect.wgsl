@@ -116,7 +116,8 @@ fn most_here(pixel: vec2<u32>, cosine: f32, roughness: f32) -> f32 {
 
 /// Whether a surface is too rough to mirror anything here, or has light of its own only.
 fn mirrors_nothing(params: vec4<f32>) -> bool {
-    return params.x >= select(ROUGH_TO, BOXED_TO, reflection_boxes.count != 0u) || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_UNLIT;
+    return params.x >= select(ROUGH_TO, BOXED_TO, reflection_boxes.count != 0u) || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_UNLIT
+        || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_HAIR;
 }
 
 fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {

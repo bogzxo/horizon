@@ -15,6 +15,7 @@
 @group(0) @binding(8) var resolved: texture_storage_2d<rgba16float, write>;
 /// How much of a pixel are particles, one texel without any.
 @group(0) @binding(9) var fresh: texture_2d<f32>;
+@group(0) @binding(10) var gb_params: texture_2d<f32>;
 
 const BRIGHTEST = 60000.0;
 /// Frames that count, for what stands still, and for what creeps by an eighth of a pixel. Every reading between two pixels
@@ -63,6 +64,15 @@ const SHARP_MOVING = 0.75;
 /// rain is there for one frame, which a long mean would swallow.
 const TRIAL_PARTICLE_PAST = 0.25;
 
+/// Hair that moves. A strand thinner than a pixel is in some of eight frames only, so more frames count than elsewhere, the history may
+/// be further from the pixels around, and a share of those is mixed into the new sample.
+const HAIR_FRAMES = 14.0;
+const HAIR_SPREAD = 2.2;
+const HAIR_AROUND = 0.65;
+/// The share of the history that hair keeps in front of something that moves another way. Between its strands both are seen, so there
+/// is no edge that the history could be on the wrong side of.
+const HAIR_LOOSE = 0.85;
+
 const ROW = 10u;
 /// Luma and two chromas, and the depth. Half floats would take everything far brighter than white for the brightest.
 var<workgroup> near: array<vec4<f32>, 100>;
@@ -71,6 +81,18 @@ var<workgroup> near_motion: array<u32, 100>;
 const TRIAL_TAA_CHANNELS = 0u;
 var<workgroup> channels: array<vec3<f32>, 100>;
 var<workgroup> velocity: array<vec2<f32>, 100>;
+
+/// 1 between strands of hair, and 0 where none is beside the pixel.
+fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> f32 {
+    let from_left = pixel + 1 - vec2<i32>(inputs.hair.xy);
+    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 1) { return 0.0; }
+    var strands = 0.0;
+    for (var i = 0; i < 9; i++) {
+        let at = clamp(pixel + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), size - 1);
+        strands += select(0.0, 1.0, (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
+    }
+    return min(strands / 1.5, 1.0);
+}
 
 fn movement(i: u32) -> vec2<f32> {
     if TRIAL_TAA_CHANNELS != 0u { return velocity[i]; }
@@ -379,7 +401,8 @@ fn cs_taa(
     // The largest jump of the last eight frames would keep more of a wire that seldom hits the pixel, but it changes in steps,
     // and the history swung with it.
     let known = KNOWN * state.jump * state.jump * calm;
-    let half = SPREAD * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + 1.0e-5;
+    let hair = hair_around(pixel, size);
+    let half = mix(SPREAD, HAIR_SPREAD, hair) * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + 1.0e-5;
     let off = old - mean;
     let over = abs(off) / half;
     let farthest = max(max(over.x, over.y), max(over.z, 1.0));
@@ -389,7 +412,8 @@ fn cs_taa(
     let apart = length((largest - least) * view.viewport.xy) / APART;
     let moving = 1.0 + TRIAL_WALK_FRAMES / max(speed, 1.0);
     let creeping = max(CREEPING, 1.0 + TRIAL_WALK_FRAMES);
-    let most = mix(mix(mix(STILL, creeping, clamp(speed * 8.0, 0.0, 1.0)), moving, clamp(speed, 0.0, 1.0)), 1.0, clamp(apart, 0.0, 1.0));
+    var most = mix(mix(mix(STILL, creeping, clamp(speed * 8.0, 0.0, 1.0)), moving, clamp(speed, 0.0, 1.0)), 1.0, clamp(apart, 0.0, 1.0));
+    most = mix(most, max(most, HAIR_FRAMES), hair * (1.0 - (1.0 - HAIR_LOOSE) * clamp(apart, 0.0, 1.0)));
     let covered = textureLoad(fresh, min(vec2<u32>(pixel), textureDimensions(fresh) - 1u), 0).r;
     let count = min(state.frames / farthest, most - 1.0) * mix(1.0, TRIAL_PARTICLE_PAST, covered);
 
@@ -417,6 +441,14 @@ fn cs_taa(
         // The parabola goes past the brightest of them beside a glint. This near to 1 the curve makes a lamp of that, first of its
         // red. So no channel may get brighter or darker than in all nine.
         now = mix(from_channels(clamp(filtered, low, high)), now, steady);
+    }
+    if hair > 0.0 && !still {
+        var around = vec3<f32>(0.0);
+        for (var i = 0u; i < 9u; i++) {
+            let share = select(1.0, 2.0, i % 3u == 1u) * select(1.0, 2.0, i / 3u == 1u) / 16.0;
+            around += near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz * share;
+        }
+        now = mix(now, around, HAIR_AROUND * hair * clamp(speed * 8.0, 0.0, 1.0));
     }
     let mixed = out_of_curve(mix(kept, now, 1.0 / (count + 1.0)), exposure);
 

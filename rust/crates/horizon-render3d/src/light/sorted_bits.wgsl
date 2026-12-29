@@ -40,8 +40,8 @@ fn place_at(pixel: vec2<u32>) -> Place {
     if place.depth == 0.0 { return place; }
     let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     let at = view.inv_view_proj * vec4<f32>(ndc, place.depth, 1.0);
-    place.position = at.xyz / at.w;
     place.normal = normal_at(pixel);
+    place.position = asks_from(pixel, at.xyz / at.w, place.normal);
     if TRIAL_LEAF_LAMPS != 0u && FOR_LAMPS { place.leaf = is_leaf(pixel); }
     return place;
 }

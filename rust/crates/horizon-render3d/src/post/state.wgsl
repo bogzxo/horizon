@@ -1,5 +1,5 @@
 // state.wgsl: what the passes after lighting share. Put it after common.wgsl.
-struct PostInputs {                   // 112 bytes, uniform
+struct PostInputs {                   // 128 bytes, uniform
     seconds: f32,                     // since the last frame
     bias: f32,                        // stops
     automatic: u32,                   // 0 manual, 1 automatic, 2 automatic in daylight
@@ -17,6 +17,7 @@ struct PostInputs {                   // 112 bytes, uniform
     to_darker: f32,
     glow_taken: f32,                  // the share of what glows that is missing where it came from, so that no light is added
     bolt: u32,                        // whether lightning is seen in the sky
+    hair: vec4<u32>,                  // the pixels with strands of hair: left, top, width and height, or zeros
 }
 /// The start of the buffer that cs_exposure_adapt leaves for the next frame.
 struct Adapted {

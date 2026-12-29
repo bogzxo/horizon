@@ -217,6 +217,7 @@ pub fn register(registry: &mut Registry) {
         ))
         .register(audio_source())
         .register(fog_volume())
+        .register(hair())
         .register(fields!(component::<Streaming3D>("Rendering", "Streaming3D", "Rendering"); float: distance;))
         .register(texts!(component::<Area3D>("Rendering", "Area3D", "Rendering"); Asset: scene = AssetPath::new))
         .register(landscape())
@@ -584,6 +585,12 @@ fn fog_volume() -> ComponentType<FogVolume3D> {
     let fog = component::<FogVolume3D>("Rendering", "FogVolume3D", "Rendering");
     let fog = choice!(fog, shape: FogShape3D { "box" = Box, "sphere" = Sphere });
     fields!(fog; vec3: size; float: density, edge_fade; color: color;)
+}
+
+fn hair() -> ComponentType<Hair3D> {
+    let hair = component::<Hair3D>("Rendering", "Hair3D", "Rendering");
+    let hair = texts!(hair; Asset: groom = AssetPath::new);
+    fields!(hair; color: color, tip_color; float: thickness, density, gloss;)
 }
 
 fn camera() -> ComponentType<Camera3D> {

@@ -419,12 +419,23 @@ fn sun_reaches(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: 
 /// Whether light comes through the surface of a pixel from its other side, as it does through a leaf.
 fn is_leaf(pixel: vec2<u32>) -> bool {
     let params = textureLoad(gb_params, pixel, 0);
-    return (u32(params.a * 255.0 + 0.5) & 15u) == 5u && params.z > 0.0;
+    let kind = u32(params.a * 255.0 + 0.5) & 15u;
+    return (kind == 5u && params.z > 0.0) || kind == CLASS_HAIR;
+}
+fn is_hair(pixel: vec2<u32>) -> bool { return (u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR; }
+
+/// Metres. Strands lie as far as this above and below the cards that throw their shadow.
+const HAIR_LIFT = 0.012;
+/// The place that a pixel asks from. Strands ask from above the cards, or those would throw their shadow on them at random.
+fn asks_from(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    return position + normal * select(0.0, HAIR_LIFT, is_hair(pixel));
 }
 
 /// The way a pixel looks when it asks for the sun. What comes through a leaf arrives on its other side, and on the side that is
 /// seen the sun gives it nothing then, so nobody misses the bits of that one.
 fn sunny_side(pixel: vec2<u32>, normal: vec3<f32>) -> vec3<f32> {
+    // Light goes through hair from every side.
+    if dot(normal, environment.sun_direction) > 0.0 && is_hair(pixel) { return -normal; }
     if (TRIAL_LEAF_BITS == 0u && !forest_sun()) || dot(normal, environment.sun_direction) <= 0.0 { return normal; }
     return select(normal, -normal, is_leaf(pixel));
 }

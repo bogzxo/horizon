@@ -16,6 +16,15 @@ fn sways(cluster: u32, instance: u32) -> bool {
         ((instances[instance].flags & INSTANCE_SWAYS) != 0u && (headers[cluster].layout_bits & CLUSTER_SWAYS) != 0u));
 }
 
+/// Whether strands of hair are drawn in place of the triangles with this material slot. They still throw their shadow.
+fn is_strands(instance: u32, slot: u32) -> bool {
+    if view.clouds.strands <= 0.0 || instances[instance].pose == 0u { return false; }
+    let flags = instances[instance].flags;
+    if (flags & INSTANCE_SWAYS) != 0u || ((flags >> INSTANCE_STRANDS_SHIFT) & 63u) != slot + 1u { return false; }
+    let world = instances[instance].world;
+    return distance(vec3<f32>(world[0].w, world[1].w, world[2].w), view.camera_pos) < view.clouds.strands;
+}
+
 /// The gust at the foot of a plant.
 fn gust_of(instance: u32, before: bool) -> vec2<i32> {
     if canopy_surface(instance) { return vec2<i32>(0); }

@@ -358,6 +358,7 @@ impl Post {
             to_darker: settings.exposure_to_darker.max(0.0),
             glow_taken: if switches[2] && GLOW_KEPT.on() { settings.bloom_intensity.min(1.0) } else { 0.0 },
             bolt: ctx.world.bolt.as_ref().is_some_and(|bolt| bolt.light > 0.0).into(),
+            hair: ctx.targets.hair.unwrap_or_default(),
         };
         view.inputs.write(0, bytemuck::bytes_of(&inputs));
         (view.frame, view.seconds) = (Some(ctx.frame), now);
@@ -427,6 +428,7 @@ impl Post {
                     (7, Sampler(&self.sampler)),
                     (8, Texture(histories[written])),
                     (9, Texture(&targets.fresh)),
+                    (10, Texture(&targets.gb_params.view)),
                 ];
                 make(RESOLVE, &entries)
             };

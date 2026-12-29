@@ -7,6 +7,8 @@ struct LightingInputs { gi: u32, capture: u32, split: u32, pad: u32 }
 override PLAIN: bool = false;
 // Outdoor main view with no local lights or active probe map.
 override DAY_VIEW: bool = false;
+// Lights the strands of hair and nothing else, see `lit_hair`. The other shaders leave those pixels to it.
+override HAIR: bool = false;
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -226,7 +228,9 @@ fn seen_around(pixel: vec2<u32>, middle: f32, ground: f32) -> Seen {
     let sides = vec4<f32>(textureLoad(depth, at + vec2<i32>(1, 0), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(1, 0), 0),
         textureLoad(depth, at + vec2<i32>(0, 1), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(0, 1), 0));
     let slope = select(sides.yw, sides.xz, abs(sides.xz) < abs(sides.yw));
-    let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
+    var off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
+    // Strands beside each other are no plane. Those within some centimetres share their light.
+    if HAIR { off = max(off, HAIR_DEEP * middle * middle / view.near); }
     // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
     // the edges of shadows would swing wherever no TAA takes the mean.
     let sun_only = DAY_VIEW || (TRIAL_FOREST_BITS != 0u && froxel.light_count == 0u &&
@@ -570,6 +574,8 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
     // GTAO gives how much is closed, and the way that is most open.
     var closed = vec4<f32>(0.0);
     if !is_left_out(LEFT_OCCLUSION) { closed = textureSampleLevel(occlusion_map, linear, place, 0.0); }
+    // It takes the gaps between strands for deep holes. What the hair itself keeps away is in `occlusion`.
+    if HAIR { closed.a *= HAIR_GTAO; }
     let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
     let outdoors = TRIAL_SKY_FILL != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u;
     var diffuse_open = p.occlusion;
@@ -685,14 +691,137 @@ fn is_shade_of_lamp(position: vec3<f32>) -> bool {
 /// Whether the shader with `PLAIN` lights a pixel.
 fn is_plain(pixel: vec2<u32>) -> bool {
     let params = textureLoad(gb_params, pixel, 0);
-    return params.z == 0.0 && (u32(params.a * 255.0 + 0.5) & 15u) != CLASS_FOLIAGE
+    let kind = u32(params.a * 255.0 + 0.5) & 15u;
+    return params.z == 0.0 && kind != CLASS_FOLIAGE && kind != CLASS_HAIR
         && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_ALONE) == 0u;
+}
+
+/// Metres in depth within which strands share the bits of their shadows, and how much of GTAO counts for them.
+const HAIR_DEEP = 0.04;
+const HAIR_GTAO = 0.35;
+/// How far the scales of a strand lean its highlight to the root, in radians, and by how much that differs between strands.
+const HAIR_SHIFT = 0.035;
+const HAIR_UNEVEN = 0.05;
+/// The parts of the light: from the surface, through the strand, back out of it, and what many strands scatter together.
+const HAIR_LOBES = vec4<f32>(0.22, 0.6, 1.0, 1.0);
+
+fn hair_lobe(width: f32, angle: f32) -> f32 { return exp(-0.5 * angle * angle / (width * width)) / (2.5066283 * width); }
+fn hair_fresnel(cosine: f32) -> f32 {
+    // Hair has a refractive index of 1.55.
+    let away = 1.0 - clamp(cosine, 0.0, 1.0);
+    let square = away * away;
+    return 0.0465 + 0.9535 * square * square * away;
+}
+struct HairPoint { tangent: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, color: vec3<f32>, roughness: f32, uneven: f32 }
+
+/// The light that a strand sends to the eye for each lux from `l`. The three lobes are those of Karis, "Physically Based Hair Shading
+/// in Unreal", SIGGRAPH 2016 course notes, after Marschner et al. 2003 and d'Eon et al. 2011. `open` is the part of the light that
+/// arrives at the hair here. What comes on through other strands takes more of their colour the deeper that is.
+fn hair_answer(h: HairPoint, l: vec3<f32>, spread: f32, open: f32) -> vec3<f32> {
+    let sin_l = clamp(dot(h.tangent, l), -1.0, 1.0);
+    let sin_v = clamp(dot(h.tangent, h.to_eye), -1.0, 1.0);
+    let cos_d = max(cos(0.5 * abs(asin(sin_v) - asin(sin_l))), 0.05);
+    let flat_l = l - sin_l * h.tangent;
+    let flat_v = h.to_eye - sin_v * h.tangent;
+    let cos_phi = dot(flat_l, flat_v) * inverseSqrt(dot(flat_l, flat_l) * dot(flat_v, flat_v) + 1.0e-4);
+    let half_phi = sqrt(clamp(0.5 + 0.5 * cos_phi, 0.0, 1.0));
+    let wide = h.roughness * h.roughness + 0.5 * spread;
+    let shift = HAIR_SHIFT + HAIR_UNEVEN * (h.uneven - 0.5);
+    let sum = sin_l + sin_v;
+
+    // Off the surface.
+    let first = hair_lobe(wide, sum + 2.0 * shift) * 0.25 * half_phi * hair_fresnel(sqrt(clamp(0.5 + 0.5 * dot(l, h.to_eye), 0.0, 1.0)));
+    // Through the strand, and mostly through a second one behind it.
+    let bends = 1.0 / (1.19 / cos_d + 0.36 * cos_d);
+    let across = half_phi * (1.0 + bends * (0.6 - 0.8 * cos_phi));
+    let enters = 1.0 - hair_fresnel(cos_d * sqrt(clamp(1.0 - across * across, 0.0, 1.0)));
+    let long = 0.5 * sqrt(max(1.0 - across * across * bends * bends, 0.0)) / cos_d;
+    let second = hair_lobe(0.5 * wide, sum - shift) * exp(-3.65 * cos_phi - 3.98) * enters * enters * pow(h.color, vec3<f32>(2.0 * long));
+    // Back from its far side.
+    let turned = hair_fresnel(0.5 * cos_d);
+    let third = hair_lobe(2.0 * wide, sum - 4.0 * shift) * exp(17.0 * cos_phi - 16.78) * (1.0 - turned) * (1.0 - turned) * turned
+        * pow(h.color, vec3<f32>(0.8 / cos_d));
+
+    let wrapped = clamp((dot(h.normal, l) + 0.4) / 1.4, 0.0, 1.0);
+    let hue = h.color / max(dot(h.color, LUMA), 1.0e-4);
+    let many = hair_albedo(h.color) * wrapped * wrapped / PI * pow(hue, vec3<f32>(1.0 - open));
+    return HAIR_LOBES.x * first + HAIR_LOBES.y * second + HAIR_LOBES.z * third + HAIR_LOBES.w * many;
+}
+/// The colour that a head of hair has in even light, for strands of this colour.
+fn hair_albedo(color: vec3<f32>) -> vec3<f32> { return 0.45 * pow(color, vec3<f32>(0.75)); }
+
+fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
+    let params = textureLoad(gb_params, pixel, 0);
+    let packed = u32(params.a * 255.0 + 0.5);
+    if (packed & 15u) != CLASS_HAIR { discard; }
+    let z = textureLoad(depth, pixel, 0);
+    let at = view.inv_view_proj * vec4<f32>(place * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), z, 1.0);
+    let roots = textureLoad(gb_color, pixel, 0);
+    let folded = vec2<f32>(roots.a, params.z) * 2.0 - 1.0;
+    var tangent = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
+    tangent -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), tangent.xy >= vec2<f32>(0.0)) * max(-tangent.z, 0.0), 0.0);
+
+    var p: Point;
+    p.position = at.xyz / at.w;
+    let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    p.to_eye = normalize(select(-p.position, along, (view.flags & VIEW_ORTHO) != 0u));
+    p.roughness = max(params.x, 0.5);
+    // Light from all around also comes through the strands above.
+    p.occlusion = sqrt(params.y);
+    p.crown = 1.0;
+    let h = HairPoint(normalize(tangent), lighting_normal(pixel), p.to_eye, max(roots.rgb * roots.rgb, vec3<f32>(1.0e-4)), params.x, f32(packed >> 4u) / 15.0);
+    let n_v = clamp(dot(h.normal, p.to_eye), 0.25, 1.0);
+    let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
+    p.lit = lit_of(h.normal, p.to_eye, hair_albedo(h.color), 0.0, p.roughness, 0.0, 0.0, table, vec2<f32>(1.0, 0.0));
+    p.lit.reflected *= 0.3;
+
+    let seen = seen_around(pixel, z, 0.0);
+    var light = vec3<f32>(0.0);
+    if !is_left_out(LEFT_AMBIENT) { light = ambient(p, place, vec4<f32>(0.0), 0.0); }
+    // The shadow maps know only the outside of the hair. Further in less light arrives.
+    let inside = smoothstep(0.0, 0.45, params.y);
+    let to_sun = -environment.sun_direction;
+    if any(sky_light.sun > vec3<f32>(0.0)) {
+        var open = 1.0;
+        if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
+            open = distant_sun(sun_open(seen), p.position, view.camera_pos, p.crown, to_sun.y);
+        }
+        if open > 0.0 {
+            let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
+            light += hair_answer(h, to_sun, spread, open * inside) * sky_light.sun * open * inside * cloud_light_at(pixel, p.position, to_sun);
+        }
+    }
+    let words = (froxel.light_count + 31u) / 32u;
+    if words == 0u || is_left_out(LEFT_LAMPS) { return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 1.0); }
+    let first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
+    for (var word = 0u; word < words; word++) {
+        var bits = tile_lamps[first + word];
+        while bits != 0u {
+            let i = word * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+            let found = arrival(i, lights[i].position - p.position);
+            if found.part <= 0.0 { continue; }
+            let slot = lamp_slots[i];
+            var open = 1.0;
+            if !is_left_out(LEFT_LAMP_SHADOWS) {
+                if slot < LAMP_SUN || slot >= LAMP_MORE { open = open_to(seen, slot); }
+                else if slot == LAMP_ALONE {
+                    let normal = select(h.normal, -h.normal, dot(h.normal, found.way) < 0.0);
+                    open = local_shadow(i, lights[i].position, lights[i].source_radius, p.position, normal, shadow_noise(pixel, 0u));
+                }
+            }
+            if open <= 0.0 { continue; }
+            light += hair_answer(h, found.way, found.spread, open * inside) * lights[i].color * found.part * open * inside;
+        }
+    }
+    return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 1.0);
 }
 
 /// Alpha is the part of the light in the HDR image that stays.
 @fragment
 fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
+    if HAIR { return lit_hair(pixel, at.xy * view.viewport.zw); }
     if !DAY_VIEW && TRIAL_DISCARD_OTHERS != 0u && inputs.split != 0u && is_plain(pixel) != PLAIN { discard; }
     if is_left_out(LEFT_ALL) || (!DAY_VIEW && inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if TRIAL_LIGHT_FLOOR != 0u {
@@ -705,6 +834,7 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let root = textureLoad(gb_color, pixel, 0).rgb;
         return vec4<f32>(root * root * sky_light.sun * (cosine * open / PI), 1.0);
     }
+    if !PLAIN && (u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if TRIAL_LIGHT_TURNS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_IS_OLD) != 0u {
         let came = at.xy - unpack2x16float(textureLoad(motion, pixel, 0).x) * view.viewport.xy;
         // What glows by itself is in there too.

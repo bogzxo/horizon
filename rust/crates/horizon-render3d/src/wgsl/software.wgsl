@@ -198,7 +198,7 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     }
     workgroupBarrier();
 
-    if !drawn { return; }
+    if !drawn || (both_sides && is_strands(item.instance, slot - instances[item.instance].material_base)) { return; }
     let given = v;
     // Counter-clockwise faces have a negative area once y points down, so two corners trade places.
     var turned = (flags & INSTANCE_MIRRORED) == 0u;

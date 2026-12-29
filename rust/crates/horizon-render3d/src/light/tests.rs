@@ -159,6 +159,9 @@ impl Stage {
         (uniform.wind_before, uniform.detail[3]) = (self.wind_before.table(), self.wind_before.reach());
         uniform.glow[0] = world.shares.glow();
         uniform.clouds = crate::clouds::table(&world.clouds);
+        let light = &mut self.passes.light;
+        let strands = self.passes.strands.cards_from(gpu, world, view, || light.lights_hair(gpu));
+        (uniform.clouds.strands, self.targets.strands) = (strands, strands);
         self.wind_before = world.wind;
         uniform.weather = crate::weather::table(gpu, &mut self.scene, world);
         // Without it every request for finer geometry is an old one, and all meshes stay as coarse as they begin.

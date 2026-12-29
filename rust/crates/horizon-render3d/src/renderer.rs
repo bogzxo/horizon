@@ -565,6 +565,9 @@ impl Render3D {
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
             uniform.glow[0] = world.shares.glow();
             uniform.clouds = clouds;
+            let light = &mut passes.light;
+            let strands = passes.strands.cards_from(&self.gpu, world, view, || light.lights_hair(&self.gpu));
+            (uniform.clouds.strands, state.resources.strands) = (strands, strands);
             let pixels = view.settings.vegetation.map_or_else(|| crate::trial::CUBE_PX.get(), |tier| tier.brick_px);
             let bounded = view.settings.vegetation.is_some() && crate::trial::FOREST_PRESSURE.on();
             let manual = ForestPressure::manual();
