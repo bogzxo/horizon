@@ -587,45 +587,93 @@ fn instance(template: GpuInstance, place: Placement) -> GpuInstance {
     GpuInstance { world, prev_world: world, max_scale: largest_scale(&m) * template.max_scale, tint: place.tint, user, flags, ..template }
 }
 
+struct SurfaceSlot {
+    mesh: Arc<NaniteMesh>,
+    handle: MeshHandle,
+    instance: usize,
+    age: u32,
+}
+
 #[derive(Default)]
 pub(super) struct Proxies {
-    revision:u64,
-    slots:HashMap<Node,(Arc<NaniteMesh>,MeshHandle,usize)>,
-    material:Option<RunId>,
+    revision: u64,
+    slots: HashMap<Node, SurfaceSlot>,
+    material: Option<RunId>,
+    changing: bool,
 }
 
 impl Extractor3D {
-    fn sync_proxies(&mut self,world:&World) {
-        let display=world.resources.get::<crate::scene3d::streaming::authored::Display>();
-        let revision=display.map_or(0,|d|d.revision);
-        if revision==self.proxies.revision {return}
-        let mut proxies=std::mem::take(&mut self.proxies);
-        proxies.slots.retain(|key,(mesh,handle,at)| {
-            if display.and_then(|d|d.meshes.get(key)).is_some_and(|new|Arc::ptr_eq(new,mesh)) {
-                return true
+    fn sync_proxies(&mut self, world: &World) {
+        use crate::scene3d::streaming::authored::{Display, Runtime};
+        let display = world.resources.get::<Display>();
+        let revision = display.map_or(0, |d| d.revision);
+        if revision == self.proxies.revision && !self.proxies.changing {
+            return;
+        }
+        let mut proxies = std::mem::take(&mut self.proxies);
+        let live = world.resources.contains::<Runtime>();
+        let loading = live && self.is_loading_models();
+        let mut changing = false;
+        proxies.slots.retain(|key, slot| {
+            let at = slot.instance;
+            let wanted = display.and_then(|d| d.meshes.get(key));
+            if wanted.is_some_and(|mesh| Arc::ptr_eq(mesh, &slot.mesh)) {
+                if slot.age > 0 {
+                    let mut instance = self.instances[at];
+                    instance.user = 0;
+                    instance.flags &= !INSTANCE_FORCE_MASKED;
+                    self.write(at, instance);
+                    slot.age = 0;
+                }
+                return true;
             }
-            self.meshes.release_streamed(*handle);
-            self.write(*at,GpuInstance::zeroed());
-            self.free.push(*at as u32);
+            // Attaching the entities starts their requests. Retain the surface
+            // until their models arrive, then fade it as in a seeded cell.
+            // Editor removals and direct replacements take effect immediately.
+            if live && wanted.is_none() && slot.age < 6 {
+                changing = true;
+                if !loading || slot.age > 0 {
+                    let mut instance = self.instances[at];
+                    instance.flags |= INSTANCE_FORCE_MASKED;
+                    instance.user = 0x53540000 | (slot.age << 1);
+                    self.write(at, instance);
+                    slot.age += 1;
+                }
+                return true;
+            }
+            self.meshes.release_streamed(slot.handle);
+            self.write(at, GpuInstance::zeroed());
+            self.free.push(at as u32);
             false
         });
-        proxies.revision=revision;
-        if let Some(display)=display {
-            for (&key,mesh) in &display.meshes {
-                if proxies.slots.contains_key(&key) {continue}
-                let Some(handle)=self.meshes.streamed(mesh.clone()) else {
-                    proxies.revision=0;
-                    break
+        proxies.revision = revision;
+        if let Some(display) = display {
+            for (&key, mesh) in &display.meshes {
+                if proxies.slots.contains_key(&key) {
+                    continue;
+                }
+                let Some(handle) = self.meshes.streamed(mesh.clone()) else {
+                    changing = true;
+                    break;
                 };
-                let run=*proxies.material.get_or_insert_with(||self.materials.acquire(std::iter::once(GpuMaterial::default())));
-                let template=GpuInstance{mesh:handle.0,material_base:self.materials.base(run),flags:INSTANCE_VISIBLE,max_scale:1.,..GpuInstance::zeroed()};
-                let at=self.vacant();
-                self.write(at,instance(template,Placement{template:0,transform:Affine3::IDENTITY,tint:u32::MAX}));
-                proxies.slots.insert(key,(mesh.clone(),handle,at));
+                let run = *proxies.material.get_or_insert_with(|| self.materials.acquire(std::iter::once(GpuMaterial::default())));
+                let template = GpuInstance {
+                    mesh: handle.0,
+                    material_base: self.materials.base(run),
+                    flags: INSTANCE_VISIBLE,
+                    max_scale: 1.,
+                    ..GpuInstance::zeroed()
+                };
+                let at = self.vacant();
+                self.write(at, instance(template, Placement { template: 0, transform: Affine3::IDENTITY, tint: u32::MAX }));
+                proxies.slots.insert(key, SurfaceSlot { mesh: mesh.clone(), handle, instance: at, age: 0 });
             }
         }
-        if proxies.slots.is_empty() && let Some(run)=proxies.material.take() {self.materials.release(run);}
-        self.proxies=proxies;
+        if proxies.slots.is_empty() && let Some(run) = proxies.material.take() {
+            self.materials.release(run);
+        }
+        proxies.changing = changing;
+        self.proxies = proxies;
     }
 
     pub(super) fn stream_cells(
