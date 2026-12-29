@@ -62,6 +62,42 @@ fn a_drag_round_trips_on_disk_and_in_a_published_game() {
 }
 
 #[test]
+#[cfg(feature = "scripting")]
+fn desktop_and_browser_packs_keep_the_same_landscape_edits() {
+    use crate::gameplay::Pack;
+
+    let directory = "landscape/Valley";
+    let root = std::env::temp_dir().join(format!(
+        "landscape-pack-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let disk = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+    let edits = Edits::open(&disk, directory).unwrap();
+    edits.apply(drag()).unwrap();
+    edits.save().unwrap();
+    let state = edits.0.state.read().unwrap();
+    let plants = "landscape/Valley/-1_0.plants";
+    let paint = "landscape/Valley/-1_0.paint";
+    let bytes = Pack::test_archive(&[
+        (plants, &std::fs::read(root.join(plants)).unwrap()),
+        (paint, &std::fs::read(root.join(paint)).unwrap()),
+        ("landscape/Valley2/-1_0.paint", b"not part of this landscape"),
+    ]);
+    let path = root.join("game.hpak");
+    std::fs::write(&path, &bytes).unwrap();
+    let desktop = Pack::open_leaving(&path, |name| name.starts_with(crate::assets3d::CACHE_DIRECTORY)).unwrap();
+    let browser = Pack::from_bytes(&bytes).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    for pack in [desktop, browser] {
+        let store = ContentStore::new(pack.source().content());
+        let loaded = Edits::open(&store, directory).unwrap();
+        assert!(loaded.0.state.read().unwrap().cells == state.cells);
+        assert!(loaded.unsaved_cells().is_empty());
+    }
+}
+
+#[test]
 fn a_failed_stroke_changes_nothing_and_a_drag_undo_reverses_repeated_samples() {
     let e = Edits::open(ContentStore::global(), "").unwrap();
     assert!(e.apply(Stroke(vec![vertex(2.0), vertex(f32::NAN)])).is_err());
