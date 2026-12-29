@@ -69,6 +69,9 @@ const TRIAL_PARTICLE_PAST = 0.25;
 const HAIR_FRAMES = 14.0;
 const HAIR_SPREAD = 2.2;
 const HAIR_AROUND = 0.65;
+/// `SHARP` for hair that moves by this many pixels in a frame or more. The usual one makes the noise at its edge stand out as dots.
+const HAIR_SOFT = 0.2;
+const HAIR_SOFT_SPEED = 4.0;
 /// The share of the history that hair keeps in front of something that moves another way. Between its strands both are seen, so there
 /// is no edge that the history could be on the wrong side of.
 const HAIR_LOOSE = 0.85;
@@ -90,11 +93,13 @@ const HAIR_KNOWN = 0.4;
 /// How fast that ends with the motion of the hair: at one pixel in this many frames nothing is left of it.
 const HAIR_LEAVES = 3.0;
 
-/// Whether a pixel is hair, and how many pixels that moves in a frame. Nothing writes the class of the sky, so hair that went by
+/// Whether a pixel is hair, how many pixels that moves in a frame, and its depth. Nothing writes the class of the sky, so hair that went by
 /// is still in there.
-fn strand_at(at: vec2<i32>) -> vec2<f32> {
-    if (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) != CLASS_HAIR || textureLoad(depth, at, 0) <= 0.0 { return vec2<f32>(0.0); }
-    return vec2<f32>(1.0, length(unpack2x16float(textureLoad(motion, at, 0).r) * view.viewport.xy));
+fn strand_at(at: vec2<i32>) -> vec3<f32> {
+    if (u32(textureLoad(gb_params, at, 0).a * 255.0 + 0.5) & 15u) != CLASS_HAIR { return vec3<f32>(0.0); }
+    let deep = textureLoad(depth, at, 0);
+    if deep <= 0.0 { return vec3<f32>(0.0); }
+    return vec3<f32>(1.0, length(unpack2x16float(textureLoad(motion, at, 0).r) * view.viewport.xy), deep);
 }
 
 /// The way to one of the sixteen pixels around the 3 x 3 in the middle.
@@ -103,26 +108,37 @@ fn ring(i: i32) -> vec2<i32> {
     return array(vec2<i32>(along, -2), vec2<i32>(2, along), vec2<i32>(-along, 2), vec2<i32>(-2, -along))[i / 4];
 }
 
-/// 1 between strands of hair and 0 where none is within two pixels, and how fast the fastest of them moves.
-fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> vec2<f32> {
+/// 1 between strands of hair and 0 where none is within two pixels, how fast the fastest of them moves, and where the nearest is.
+struct Around { strands: f32, speed: f32, nearest: f32, at: vec2<i32> }
+fn hair_around(pixel: vec2<i32>, size: vec2<i32>) -> Around {
     let from_left = pixel + 2 - vec2<i32>(inputs.hair.xy);
-    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 3) { return vec2<f32>(0.0); }
+    if inputs.hair.z == 0u || any(from_left < vec2<i32>(0)) || any(from_left > vec2<i32>(inputs.hair.zw) + 3) { return Around(0.0, 0.0, 0.0, pixel); }
     var strands = 0.0;
     var speed = 0.0;
+    var nearest = 0.0;
+    var place = pixel;
     for (var i = 0; i < 9; i++) {
         let at = clamp(pixel + vec2<i32>(i % 3, i / 3) - 1, vec2<i32>(0), size - 1);
         let its = strand_at(at);
         strands += its.x;
         speed = max(speed, its.y);
+        if its.z > nearest {
+            nearest = its.z;
+            place = at;
+        }
     }
-    if strands >= 1.5 { return vec2<f32>(1.0, speed); }
+    if strands >= 1.5 { return Around(1.0, speed, nearest, place); }
     for (var i = 0; i < 16; i++) {
         let at = clamp(pixel + ring(i), vec2<i32>(0), size - 1);
         let its = strand_at(at);
         strands += its.x;
         speed = max(speed, its.y);
+        if its.z > nearest {
+            nearest = its.z;
+            place = at;
+        }
     }
-    return vec2<f32>(min(strands / 1.5, 1.0), speed);
+    return Around(min(strands / 1.5, 1.0), speed, nearest, place);
 }
 
 fn movement(i: u32) -> vec2<f32> {
@@ -364,6 +380,16 @@ fn cs_taa(
             }
         }
     }
+    // At its edge thin hair has a strand within one pixel in some of the frames only. In the others the pixel would take the motion of
+    // what is behind and read its history from there.
+    var strands = Around(0.0, 0.0, 0.0, pixel);
+    if inside { strands = hair_around(pixel, size); }
+    let hair = strands.strands;
+    if strands.nearest > nearest {
+        moved = unpack2x16float(textureLoad(motion, strands.at, 0).r);
+        least = min(least, moved);
+        largest = max(largest, moved);
+    }
     let speed = length(moved * view.viewport.xy);
     let before = (vec2<f32>(pixel) + 0.5) * view.viewport.zw - moved;
 
@@ -375,7 +401,8 @@ fn cs_taa(
         if TRIAL_SHARP_PAST != 0u {
             light = sharper_history(before);
         } else {
-            light = sharp_history(before, mix(SHARP, SHARP_MOVING, clamp(speed, 0.0, 1.0)));
+            let sharp = mix(SHARP, SHARP_MOVING, clamp(speed, 0.0, 1.0));
+            light = sharp_history(before, mix(sharp, HAIR_SOFT, hair * clamp(speed / HAIR_SOFT_SPEED, 0.0, 1.0)));
         }
     }
     let old = into_curve(light, exposure);
@@ -416,10 +443,8 @@ fn cs_taa(
         }
     }
     let calm = clamp(1.0 - speed, 0.0, 1.0);
-    let strands = hair_around(pixel, size);
-    let hair = strands.x;
     // What stays behind moving hair is calm itself, and its history is the hair that was there.
-    let resting = hair * calm * clamp(1.0 - HAIR_LEAVES * strands.y, 0.0, 1.0);
+    let resting = hair * calm * clamp(1.0 - HAIR_LEAVES * strands.speed, 0.0, 1.0);
     // Three by three pixels of thin strands often miss a highlight that is there. The history was then cut off in one block and stayed
     // in the next, and hair that turned showed squares. So the limits of moving hair come from 5 x 5 pixels.
     let gliding = select(hair * clamp(speed * 8.0, 0.0, 1.0), 0.0, still);
