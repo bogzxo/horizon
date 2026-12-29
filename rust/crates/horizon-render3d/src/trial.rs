@@ -399,7 +399,7 @@ pub static SUN_PAIR_BUDGET: Switch = Switch::new(
 pub static DAY_DRAW: Switch = Switch::new(
     "day_draw",
     "Light streamed views without local lights or probe maps in one draw. 1 uses the general shader, 2 specializes for sky and sun.",
-    [0.0, 2.0, 1.0], 2.0, "",
+    [0.0, 2.0, 1.0], 0.0, "",
 );
 pub static SHADE_FLOOR: Switch = Switch::new(
     "shade_floor",
@@ -1580,6 +1580,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     let day = crate::Settings3D::STREAMED_DAY;
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
+        "day_draw" => 2.0,
         "aerosol" => day.aerosol,
         "cloud_edge" => day.cloud_edge,
         "plant_sky" => day.plant_sky,
@@ -1903,6 +1904,7 @@ mod tests {
         for streaming in [false, true] {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
             let index = ALL.iter().position(|s| s.name == DAY_DRAW.name).unwrap();
+            assert_eq!(usual[index], if streaming { 2.0 } else { 0.0 });
             for mode in [0, 1, 2] {
                 let mut changed = with_defaults(&format!("day_draw={mode}"), false, streaming, streaming).unwrap();
                 assert_eq!(changed[index], mode as f32);
