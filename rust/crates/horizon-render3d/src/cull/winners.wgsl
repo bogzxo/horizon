@@ -14,7 +14,8 @@
 fn cs_known(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= min(counts[C_VISIBLE], VISIBLE_CAP) { return; }
     let item = submitted[id.x];
-    if (clusters[item.cluster].layout_bits & CLUSTER_BRICKS) == 0u { return; }
+    let bits = clusters[item.cluster].layout_bits;
+    if (bits & CLUSTER_BRICKS) == 0u && (TRIAL_LEAF_REST == 0u || !remembers_leaves(bits, objects[item.instance])) { return; }
     let model = objects[item.instance];
     if (model.user & 12288u) == 0u { return; }
     let key = brick_key(item, model);
@@ -65,6 +66,10 @@ fn cs_winners(@builtin(global_invocation_id) id: vec3<u32>) {
     if arrayLength(&bins) > BRICK_RECORDS && (clusters[item.cluster].layout_bits & CLUSTER_BRICKS) != 0u {
         let key = brick_key(item, objects[item.instance]);
         atomicOr(&bins[key.x], 1u << (pixel.y / 6u));
+    } else if TRIAL_LEAF_REST != 0u && arrayLength(&bins) > BRICK_RECORDS &&
+        remembers_leaves(clusters[item.cluster].layout_bits, objects[item.instance]) {
+        let key = brick_key(item, objects[item.instance]);
+        atomicOr(&bins[key.x], 1u);
     }
     if duplicate { return; }
     let bit = winner_bit(item.instance, item.cluster);

@@ -174,6 +174,10 @@ pub static LEAF_BOUNDS: Switch = Switch::new(
     "leaf_bounds", "Use the projected bound for this gust to route small masked trees to the software alpha test, in pixels.",
     [0.0, 48.0, 1.0], 0.0, "TRIAL_LEAF_BOUNDS",
 );
+pub static LEAF_REST: Switch = Switch::new(
+    "leaf_rest", "Skip alternate draws of small distant masked leaves after two losses. Requires grove history.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_LEAF_REST",
+);
 pub static LEAF_REPLAY: Switch = Switch::new(
     "leaf_replay", "With pass timing enabled, replay the first hardware lists at half and full viewport size.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -1498,10 +1502,10 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 222] = [
+pub static ALL: [&Switch; 223] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REST, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
