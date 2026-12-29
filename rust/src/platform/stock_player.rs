@@ -8,6 +8,7 @@ use std::{
 
 use horizon_input::{Event, InputEvent, InputState};
 
+use super::stock_messages::{Arrivals, Tick, WindowUpdate, pictures};
 use super::*;
 
 enum EventLoopMessage {
@@ -18,17 +19,6 @@ enum EventLoopMessage {
     /// The render thread's device is gone and it waits for a [`Display`] to go on with.
     DeviceLost,
     Done(Result<(), RunError>),
-}
-
-struct Tick {
-    input: Vec<Event>,
-    extent: [u32; 2],
-    scale: f32,
-    elapsed: f32,
-    close: bool,
-    drawable: bool,
-    window_status: crate::WindowSizeStatus,
-    has_pointer: bool,
 }
 
 /// What a presenter is made of. AppKit wants a surface created on the event loop's thread, so that
@@ -47,42 +37,7 @@ const MOST_LOSSES: u32 = 3;
 struct Recorded {
     frame: Frame,
     extent: [u32; 2],
-}
-
-#[derive(Default)]
-struct WindowUpdate {
-    size_request: Option<(u64, crate::WindowSize)>,
-    title: Option<String>,
-    cursor: Option<winit::window::CursorIcon>,
-    ime: Option<bool>,
-    ime_area: Option<(horizon_core::Rect, horizon_core::Rect)>,
-    copy: Option<String>,
-    grab: Option<bool>,
-}
-
-impl WindowUpdate {
-    fn take(commands: &mut SceneCommands) -> Self {
-        Self {
-            size_request: commands.size_request.take(),
-            title: commands.title.take(),
-            cursor: commands.cursor.take(),
-            ime: commands.ime.take(),
-            ime_area: commands.ime_cursor_area.take(),
-            copy: commands.copy.take(),
-            grab: commands.grab.take(),
-        }
-    }
-
-    fn apply(self, commands: &mut SceneCommands, window: &Window, clipboard: &mut Clipboard) {
-        commands.size_request = self.size_request;
-        commands.title = self.title;
-        commands.cursor = self.cursor;
-        commands.ime = self.ime;
-        commands.ime_cursor_area = self.ime_area;
-        commands.copy = self.copy;
-        commands.grab = self.grab;
-        let _ = apply_window_commands(window, commands, clipboard);
-    }
+    captures: Vec<Sink>,
 }
 
 fn simulation(
@@ -102,27 +57,36 @@ fn simulation(
             let _ = proxy.send_event(EventLoopMessage::Wake);
         }));
     }
-    for tick in std::iter::once(first).chain(ticks) {
-        engine.resize(tick.extent, tick.scale);
-        engine.scenes.commands.window_status = tick.window_status;
-        engine.scenes.commands.has_pointer = tick.has_pointer;
-        for event in tick.input {
-            engine.input.push_at(event.time, event.event);
-        }
+    let mut arrivals = Arrivals::default();
+    #[cfg(feature = "gamepad")]
+    let mut gamepad = GamepadHost::new();
+    for mut tick in std::iter::once(first).chain(ticks) {
+        let drawable = tick.drawable;
+        arrivals.take_in(&mut engine, &mut tick, |input| {
+            #[cfg(feature = "gamepad")]
+            if drawable {
+                gamepad.poll(input, Instant::now());
+            }
+            #[cfg(not(feature = "gamepad"))]
+            let _ = input;
+        });
         if tick.close && engine.close_requested() {
             break;
         }
         let frame = engine.tick(tick.elapsed);
-        let recorded = tick.drawable.then(|| {
+        let held = drawable.then(|| {
             let mut copy = frame.hold();
             copy.dt = frame.dt;
-            Recorded {
-                frame: copy,
-                extent: tick.extent,
-            }
+            copy
         });
+        let captures = pictures(&mut engine, drawable);
+        let recorded = held.map(|frame| Recorded { frame, extent: tick.extent, captures });
         engine.process_close_request();
         if engine.exiting() {
+            // Whoever leaves with a picture gets it first.
+            if let Some(last) = recorded.filter(|last| !last.captures.is_empty()) {
+                let _ = render.send(last);
+            }
             break;
         }
         let change = WindowUpdate::take(&mut engine.scenes.commands);
@@ -157,11 +121,13 @@ fn presentation(
         return Ok(());
     }
     let mut losses = 0;
-    while let Ok(recorded) = frames.recv() {
+    let mut captures = Vec::new();
+    while let Ok(mut recorded) = frames.recv() {
+        captures.append(&mut recorded.captures);
         if presenter.size() != recorded.extent {
             presenter.resize(recorded.extent);
         }
-        match presenter.present(&recorded.frame) {
+        match presenter.present_capturing(&recorded.frame, &mut captures) {
             Ok(shown) => {
                 if shown {
                     losses = 0;
@@ -208,6 +174,8 @@ struct Host<F> {
     waiting: bool,
     ready: bool,
     hidden: bool,
+    /// What the simulation was last told of that. It rests while the window is hidden, and has to hear of it first.
+    told_hidden: bool,
     pending_wake: bool,
     close: bool,
     clipboard: Clipboard,
@@ -247,12 +215,16 @@ impl<F> Host<F> {
             elapsed: if drawable { elapsed } else { 0.0 },
             close: std::mem::take(&mut self.close),
             drawable,
+            hidden: self.hidden,
             window_status: self.commands.window_status,
             has_pointer: self.commands.has_pointer,
         };
         self.pending_wake = false;
         match ticks.try_send(tick) {
-            Ok(()) => self.waiting = true,
+            Ok(()) => {
+                self.waiting = true;
+                self.told_hidden = self.hidden;
+            }
             Err(error) => {
                 self.error = Some(RunError::StockPlayer(format!(
                     "simulation queue closed: {error}"
@@ -341,13 +313,14 @@ where
             }
             EventLoopMessage::Window(change) => {
                 if let Some(window) = &self.window {
-                    change.apply(&mut self.commands, window, &mut self.clipboard);
+                    change.put(&mut self.commands);
+                    let _ = apply_window_commands(window, &mut self.commands, &mut self.clipboard);
                 }
             }
             EventLoopMessage::Presented => {
                 self.waiting = false;
                 if self.hidden {
-                    if self.close || self.pending_wake || !self.events.is_empty() {
+                    if self.close || self.pending_wake || !self.told_hidden || !self.events.is_empty() {
                         self.tick(events);
                     }
                 } else {
@@ -403,7 +376,11 @@ where
             WindowEvent::Occluded(hidden) => {
                 self.hidden = hidden;
                 self.last = None;
-                self.request();
+                if hidden {
+                    self.tick(events);
+                } else {
+                    self.request();
+                }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.last = None;
@@ -440,10 +417,15 @@ where
 
 /// Starts the native player host. The factory runs on the simulation thread so its
 /// mutable state never needs to cross threads, including non-Send script and UI state.
+/// It calls [`sound::activate_host`](crate::sound::activate_host) before it starts its scene, or
+/// the game has no sound. `HORIZON_WINDOW_SIZE` and `HORIZON_VSYNC` win over `config`.
 pub fn run_stock_player(
-    config: WindowConfig,
+    mut config: WindowConfig,
     make: impl FnOnce([u32; 2], f32) -> Result<GameEngine, String> + Send + 'static,
 ) -> Result<(), RunError> {
+    let asked = crate::CaptureOptions::from_env();
+    config.size = asked.window_size.unwrap_or(config.size);
+    config.vsync = asked.vsync.unwrap_or(config.vsync);
     let event_loop = EventLoop::<EventLoopMessage>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
@@ -462,6 +444,7 @@ pub fn run_stock_player(
         waiting: false,
         ready: false,
         hidden: false,
+        told_hidden: false,
         pending_wake: false,
         close: false,
         clipboard: Clipboard::new(),

@@ -22,8 +22,10 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{DeviceEvent, DeviceId, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId, WindowLevel},
+    window::{Fullscreen, Window, WindowAttributes, WindowId, WindowLevel},
 };
+#[cfg(not(target_os = "macos"))]
+use winit::window::CursorGrabMode;
 
 #[derive(Debug, Error)]
 pub enum RunError {
@@ -69,6 +71,8 @@ pub use early::prepare_3d;
 mod gpu_probe;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod pointer_lock;
+#[cfg(any(all(target_os = "macos", feature = "tools"), test))]
+mod stock_messages;
 #[cfg(all(target_os = "macos", feature = "tools"))]
 mod stock_player;
 #[cfg(all(target_os = "macos", feature = "tools"))]
