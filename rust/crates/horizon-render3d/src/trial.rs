@@ -1581,6 +1581,8 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
     match switch.name {
         "cull_corners" | "hzb_footprint" | "winner_quads" | "gtao_centre" | "taa_channels" | "fog_columns" | "fog_behind" | "crown_fill" | "crown_relief" | "branch_light" | "cloud_tiles" => 1.0,
         "day_draw" => 2.0,
+        "grove_compact" => 4.0,
+        "grove_half" => 1.0,
         "aerosol" => day.aerosol,
         "cloud_edge" => day.cloud_edge,
         "plant_sky" => day.plant_sky,
@@ -1896,6 +1898,21 @@ mod tests {
                 }
                 assert_eq!(values, usual);
             }
+        }
+    }
+
+    #[test]
+    fn streamed_groves_use_compact_lists_and_allow_full_shelter() {
+        for dx12 in [false, true] {
+            let index = |s: &Switch| ALL.iter().position(|other| other.name == s.name).unwrap();
+            let pair = |trial, stream| {
+                let v = with_defaults(trial, dx12, stream, stream).unwrap();
+                (v[index(&GROVE_COMPACT)], v[index(&GROVE_HALF)])
+            };
+            assert_eq!(pair("", false), (0.0, 0.0));
+            assert_eq!(pair("", true), (4.0, 1.0));
+            assert_eq!(pair("grove_half=0", true), (4.0, 0.0));
+            assert_eq!(pair("grove_half=0,grove_compact=0", true), (0.0, 0.0));
         }
     }
 
