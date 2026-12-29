@@ -423,11 +423,14 @@ pub enum GiMode {
     Probes,
 }
 
-/// Resolution of the atmosphere in a streamed landscape.
+/// The daylight of a streamed landscape: its sky, its exposure, and the light in leaves and under trees. Every preset has it, or
+/// the same place would have another brightness and another mood in each of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LandscapeLight {
+    /// The light of any other scene. No preset takes it, only settings that are put together by hand.
     #[default]
     Basic,
+    /// `Quality` and `Cinematic` differ in the samples of clouds and air alone.
     Quality,
     Cinematic,
 }
@@ -605,6 +608,7 @@ impl Settings3D {
 
     pub fn low() -> Self {
         Self {
+            landscape_light: LandscapeLight::Quality,
             // One and a half of the pixels that are shown. With twice that, cloth sank below the rods that hold it up.
             threshold_px: 1.0,
             triangle_budget: 2_000_000,
@@ -632,6 +636,7 @@ impl Settings3D {
     /// are drawn once build on them.
     pub fn balanced() -> Self {
         Self {
+            landscape_light: LandscapeLight::Quality,
             triangle_budget: 3_000_000,
             lod_distance: 120.0,
             geometry_heap_bytes: 256 << 20,
@@ -1029,6 +1034,14 @@ mod tests {
             assert!(page.texture_budget_bytes <= settings.texture_budget_bytes);
         }
         assert_eq!(Settings3D::low().in_a_browser(), Settings3D::low());
+    }
+
+    #[test]
+    fn every_preset_has_the_daylight_of_landscapes() {
+        for settings in [Settings3D::low(), Settings3D::balanced(), Settings3D::high()] {
+            assert_ne!(settings.landscape_light, LandscapeLight::Basic);
+            assert!(settings.auto_exposure, "the exposure of landscapes comes with the automatic one");
+        }
     }
 
     #[test]
