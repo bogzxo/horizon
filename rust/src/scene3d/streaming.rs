@@ -73,6 +73,7 @@ pub struct Placement {
 #[derive(Debug, Default)]
 pub struct Cell {
     pub authored: Option<crate::assets2d::SceneSpec>,
+    pub surfaces: authored::Surfaces,
     pub proxy: Option<(Placement, Arc<crate::render3d::nanite::NaniteMesh>)>,
     pub tile: Option<Arc<ground::Tile>>,
     /// Canopy reflectance and height on the habitat grid, only until preparation.

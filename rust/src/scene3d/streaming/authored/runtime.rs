@@ -117,17 +117,9 @@ impl CellSource for Source {
         };
         if detail == Detail::Trees {
             cell.authored = Some(batch(&self.scene, entries));
-        } else if let Some(mesh) =
-            proxy::merge_at(&self.scene, entries, &self.heights, &self.models, key.level)
-        {
-            cell.proxy = Some((
-                super::super::Placement {
-                    template: 0,
-                    transform: Affine3::IDENTITY,
-                    tint: u32::MAX,
-                },
-                mesh,
-            ));
+        } else {
+            cell.surfaces =
+                proxy::merge_at(&self.scene, entries, &self.heights, &self.models, key.level);
         }
         cell
     }
@@ -164,15 +156,26 @@ pub fn show_sections(world: &mut World, owner: EntityId, sections: Option<Vec<Ar
         return;
     }
     // A changed owner is revisited even if the heights stayed the same.
-    if world.entity_mut(owner).is_some() && let Some(areas) = sections {
-        world.resources.get_or_default::<VisibleSections>().0.insert(owner, areas);
+    if world.entity_mut(owner).is_some()
+        && let Some(areas) = sections
+    {
+        world
+            .resources
+            .get_or_default::<VisibleSections>()
+            .0
+            .insert(owner, areas);
     } else if let Some(current) = world.resources.get_mut::<VisibleSections>() {
         current.0.remove(&owner);
     }
 }
 
 pub(crate) fn visible_sections(world: &World, owner: EntityId) -> Option<&[Area]> {
-    world.resources.get::<VisibleSections>()?.0.get(&owner).map(Vec::as_slice)
+    world
+        .resources
+        .get::<VisibleSections>()?
+        .0
+        .get(&owner)
+        .map(Vec::as_slice)
 }
 
 struct Loaded {
@@ -461,13 +464,16 @@ impl Runtime {
                     bytes,
                 },
             );
-            world.resources.get_or_default::<Display>().set(key, None);
+            world
+                .resources
+                .get_or_default::<Display>()
+                .set(key, Default::default());
             report
         } else {
             world
                 .resources
                 .get_or_default::<Display>()
-                .set(key, cell.proxy.map(|(_, mesh)| mesh));
+                .set(key, cell.surfaces);
             if let Some(old) = self.loaded.remove(&key) {
                 for id in old.roots {
                     world.resources.get_or_default::<Sections>().0.remove(&id);
@@ -526,14 +532,7 @@ impl Runtime {
                 .get::<Display>()
                 .and_then(|d| d.meshes.get(&key))
             {
-                old.proxy = Some((
-                    super::super::Placement {
-                        template: 0,
-                        transform: Affine3::IDENTITY,
-                        tint: u32::MAX,
-                    },
-                    mesh.clone(),
-                ));
+                old.surfaces = mesh.clone();
             }
             self.emergency.insert(key, old);
             self.publish(
@@ -761,9 +760,7 @@ pub fn cells(world: &World) -> Vec<CellStatus> {
                     } else {
                         State::Waiting
                     },
-                    p.map_or(0, |(owner, m)| {
-                        m.page_data.len() as u64 * 4 / (1 << (owner.level * 2))
-                    }),
+                    p.map_or(0, |(owner, m)| m.bytes() / (1 << (owner.level * 2))),
                 ),
             };
             CellStatus {

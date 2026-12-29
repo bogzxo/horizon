@@ -69,7 +69,14 @@ fn a_wide_object_survives_a_complete_parent_over_the_same_ground() {
     size[0] = 2400.;
     let cut = plan(&file, &ScriptUses::default());
     let key = cut.keys(&[2])[0];
-    assert_eq!(key, Key { x: 7, z: 0, level: 0 });
+    assert_eq!(
+        key,
+        Key {
+            x: 7,
+            z: 0,
+            level: 0
+        }
+    );
     let leaf = cut.cells.iter().find(|c| c.key == key).unwrap();
     assert!(leaf.max.x - leaf.min.x >= 2400.);
     let parents = cut.proxy_branch(key);
@@ -86,7 +93,11 @@ fn changing_one_gate_replaces_only_its_branch() {
     let cut = plan(&file, &ScriptUses::default());
     let branch = cut.proxy_branch(cut.keys(&[2])[0]);
     assert_eq!(branch.len(), 4);
-    let other = Key { x: -8, z: 0, level: 3 };
+    let other = Key {
+        x: -8,
+        z: 0,
+        level: 3,
+    };
     let mut keys = branch.clone();
     keys.push(other);
     let mut grids = TerrainHeights3D::default();
@@ -107,11 +118,33 @@ fn changing_one_gate_replaces_only_its_branch() {
     preview.take(cook(file.as_ref(), &branch));
     show_proxies(&mut world, &preview, &keys);
     let new = &world.resources.get::<Display>().unwrap().meshes;
-    assert!(Arc::ptr_eq(&old[&other], &new[&other]));
+    assert!(Arc::ptr_eq(
+        old[&other].ground.as_ref().unwrap(),
+        new[&other].ground.as_ref().unwrap()
+    ));
     for key in branch {
-        assert!(new[&key].collision.positions.is_empty());
-        assert!(new[&key].collision.indices.is_empty());
-        assert!(!Arc::ptr_eq(&old[&key], &new[&key]));
+        assert!(
+            new[&key]
+                .ground
+                .as_ref()
+                .unwrap()
+                .collision
+                .positions
+                .is_empty()
+        );
+        assert!(
+            new[&key]
+                .ground
+                .as_ref()
+                .unwrap()
+                .collision
+                .indices
+                .is_empty()
+        );
+        assert!(!Arc::ptr_eq(
+            old[&key].ground.as_ref().unwrap(),
+            new[&key].ground.as_ref().unwrap()
+        ));
         assert!(old[&key].page_data != new[&key].page_data);
     }
 }
@@ -397,26 +430,35 @@ fn expanded_area_keeps_parent_but_streams_children_with_world_bounds() {
 #[test]
 fn river_bed_is_shared_with_distant_pieces_and_survives_a_move() {
     let mut file = scene(2048);
-    let brook = SceneSpec::parse(r#"scene 3d
+    let brook = SceneSpec::parse(
+        r#"scene 3d
 entity Brook {
     Path3D path { points: [(-960, 0, 0), (960, 0, 0)], width: 16 },
     River3D river { depth: 2 },
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     Arc::make_mut(&mut file).entities.extend(brook.entities);
     let registry = Registry::standard();
     let mut world = World::new();
     let report = apply(&mut world, &file, &registry, None, &ScriptUses::default());
     assert!(report.is_clean(), "{report:?}");
     let path = AssetPath::new("terrain/Island");
-    world.resources.get_or_default::<TerrainHeights3D>().sculpt(&path, &Heights::new(2.), None);
-    world.fixed_update(1./60.);
+    world
+        .resources
+        .get_or_default::<TerrainHeights3D>()
+        .sculpt(&path, &Heights::new(2.), None);
+    world.fixed_update(1. / 60.);
     let grids = world.resources.get::<TerrainHeights3D>().unwrap();
     let version = grids.version();
-    assert!(grids.get(&path).unwrap().height_at(Vec2::new(900.,0.)) < -1.);
+    assert!(grids.get(&path).unwrap().height_at(Vec2::new(900., 0.)) < -1.);
     let eye = world.find("Eye").unwrap();
-    world.set_world_matrix(eye, Affine3::from_translation(Vec3::new(900.,4.,0.)));
+    world.set_world_matrix(eye, Affine3::from_translation(Vec3::new(900., 4., 0.)));
     update(&mut world, &registry, None);
-    world.fixed_update(1./60.);
-    assert_eq!(world.resources.get::<TerrainHeights3D>().unwrap().version(),version);
+    world.fixed_update(1. / 60.);
+    assert_eq!(
+        world.resources.get::<TerrainHeights3D>().unwrap().version(),
+        version
+    );
 }

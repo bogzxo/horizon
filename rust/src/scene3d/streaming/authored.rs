@@ -21,6 +21,8 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 pub(crate) use proxy::Display;
+pub use proxy::Surfaces;
+mod profile;
 pub use proxy::{
     Proxies, cook_cells, cook_cells_with_grids, cook_cells_with_models, cook_proxies,
     cook_with_heights, cook_with_models, height_grids, show_proxies,

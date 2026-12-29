@@ -33,19 +33,29 @@ impl Field {
 
     /// An authored field can lie over a height file, a model or both.
     /// Its caller supplies the ground below each occupied column.
-    pub fn surface(&self, mut vertex: impl FnMut(Vec2, f32, Vec3) -> u32, indices: &mut Vec<[u32; 3]>) {
-        let mut corners = vec![u32::MAX; self.columns.len()];
+    pub fn surface(&self, mesh: &mut TriMesh, colors: &mut Vec<[u8; 4]>, scale: f32, ground: impl Fn(Vec2) -> f32) {
+        let mut at = vec![u32::MAX; self.columns.len()];
+        let gaps = crate::render3d::trial::CROWN_GAPS.on() && scale < 4.0;
+        let leaves = crate::render3d::trial::CANOPY_LEAF.on();
+        let mut owners = if gaps { vec![Vec2::ZERO; mesh.positions.len()] } else { Vec::new() };
+        let density = self.columns.iter().filter(|c| c.top > 0.0).count() as f32 / self.columns.len() as f32;
         let stride = STEPS + 1;
-        for (i, column) in self.columns.iter().enumerate() {
-            if column.top > 0.0 {
-                let place = self.origin + Vec2::new((i % stride) as f32, (i / stride) as f32) * STEP;
-                corners[i] = vertex(place, column.top, column.color);
+        for (i, &column) in self.columns.iter().enumerate() {
+            if column.top <= 0.0 {
+                continue;
             }
-            if i > stride && i % stride != 0 {
-                let [a, b, c, d] = [i - stride - 1, i - stride, i - 1, i].map(|j| corners[j]);
-                indices.extend([[a, c, b], [b, c, d]].into_iter().filter(|face| !face.contains(&u32::MAX)));
+            let offset = Vec2::new((i % stride) as f32, (i / stride) as f32) * (STEP * scale);
+            let p = self.origin * scale + offset;
+            at[i] = mesh.positions.len() as u32;
+            if gaps {
+                owners.push(column.centre * scale);
             }
+            mesh.positions.push(Vec3::new(p.x, ground(p) + column.top, p.y));
+            mesh.normals.push(Vec3::ZERO);
+            mesh.uvs.push(offset / 4.0);
+            colors.push(crown_color(column, &Caps::default(), density, leaves));
         }
+        crown_faces(&at, &owners, mesh, colors, STEP * scale, STEPS, gaps);
     }
 
     pub fn cover(&mut self, p: Vec2, scale: f32, yaw: f32, crown: &super::CrownProfile, tint: u32) {
@@ -190,6 +200,51 @@ impl Tops {
             color: self.color.lerp(other.color, t),
             height: self.height + t * (other.height - self.height),
             pointed: self.pointed + t * (other.pointed - self.pointed),
+        }
+    }
+}
+
+fn crown_color(column: Column, caps: &Caps, density: f32, canopy_leaf: bool) -> [u8; 4] {
+    let top = column.top;
+    if canopy_leaf {
+        return caps.leaves(column);
+    }
+    // The surface represents many leaves with different orientations and
+    // gaps. Its projected area receives less light than a solid roof.
+    let shade = 0.16 + 0.32 * (top / column.light).min(1.0);
+    let leaf = column.color * (255.0 * shade);
+    // The outer leaves of a column receive more light than its interior.
+    let shelter = 0.52 * (column.light - top).max(0.0);
+    let sky = super::visibility::sky(top, top + shelter, density);
+    [leaf.x as u8, leaf.y as u8, leaf.z as u8, sky]
+}
+
+fn crown_faces(at: &[u32], owners: &[Vec2], mesh: &mut TriMesh, colors: &mut Vec<[u8; 4]>, width: f32, n: usize, gaps: bool) {
+    let stride = n + 1;
+    for z in 0..n {
+        for x in 0..n {
+            let i = z * stride + x;
+            let [a, b, c, d] = [at[i], at[i + 1], at[i + stride], at[i + stride + 1]];
+            let faces = if b == u32::MAX || c == u32::MAX { [[a, c, d], [a, d, b]] } else { [[a, c, b], [b, c, d]] };
+            for face in faces {
+                if face.contains(&u32::MAX) {
+                    continue;
+                }
+                let face = if gaps {
+                    let Some(trimmed) = crown_face(face, owners, mesh, colors, width) else {
+                        continue;
+                    };
+                    trimmed
+                } else {
+                    face
+                };
+                let [p, q, r] = face.map(|i| mesh.positions[i as usize]);
+                let normal = (q - p).cross(r - p);
+                for index in face {
+                    mesh.normals[index as usize] += normal;
+                }
+                mesh.indices.push(face);
+            }
         }
     }
 }
@@ -405,46 +460,10 @@ pub(super) fn build(
             mesh.positions.push(Vec3::new(p.x, y + top, p.y));
             mesh.normals.push(Vec3::ZERO);
             mesh.uvs.push(offset / 4.0);
-            if world.land.canopy_leaf {
-                colors.push(caps.leaves(column));
-                continue;
-            }
-            // The surface represents many leaves with different orientations and
-            // gaps. Its projected area receives less light than a solid roof.
-            let shade = 0.16 + 0.32 * (top / column.light).min(1.0);
-            let leaf = column.color * (255.0 * shade);
-            // The outer leaves of a column receive more light than its interior.
-            let shelter = 0.52 * (column.light - top).max(0.0);
-            let sky = super::visibility::sky(top, top + shelter, sample.x);
-            colors.push([leaf.x as u8, leaf.y as u8, leaf.z as u8, sky]);
+            colors.push(crown_color(column, &caps, sample.x, world.land.canopy_leaf));
         }
     }
-    for z in 0..n {
-        for x in 0..n {
-            let i = z * stride + x;
-            let [a, b, c, d] = [at[i], at[i + 1], at[i + stride], at[i + stride + 1]];
-            let faces = if b == u32::MAX || c == u32::MAX { [[a, c, d], [a, d, b]] } else { [[a, c, b], [b, c, d]] };
-            for face in faces {
-                if face.contains(&u32::MAX) {
-                    continue;
-                }
-                let face = if gaps {
-                    let Some(trimmed) = crown_face(face, &owners, &mut mesh, &mut colors, width) else {
-                        continue;
-                    };
-                    trimmed
-                } else {
-                    face
-                };
-                let [p, q, r] = face.map(|i| mesh.positions[i as usize]);
-                let normal = (q - p).cross(r - p);
-                for index in face {
-                    mesh.normals[index as usize] += normal;
-                }
-                mesh.indices.push(face);
-            }
-        }
-    }
+    crown_faces(&at, &owners, &mut mesh, &mut colors, width, n, gaps);
     if gaps && !mesh.indices.is_empty() {
         // A view through a break in the canopy sees shaded branches.
         // Use the terrain's continuous stand map to leave real clearings
