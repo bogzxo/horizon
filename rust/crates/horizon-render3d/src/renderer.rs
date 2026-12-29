@@ -476,6 +476,7 @@ impl Render3D {
         let stats = &mut self.stats;
         stats.forest_cut = 0;
         [stats.light_probes, stats.light_probes_left, stats.light_probe_faces, stats.light_probe_steps] = passes.gi.counts();
+        self.stats.light_probe_share = passes.gi.progress();
         self.stats.light_probes_left += passes.probe.left();
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());

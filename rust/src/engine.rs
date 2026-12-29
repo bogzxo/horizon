@@ -1378,9 +1378,9 @@ pub struct GameEngine {
     stands_still: bool,
     /// Seconds of all frames but those that waited for shaders and meshes.
     loaded_time: f64,
-    /// Faces of light probes that such a frame may draw, where that is more than usual.
+    /// Faces of light probes that such a frame draws. With [`Just`](crate::scene3d::Faces::Just) a scene that begins has no cover either.
     #[cfg(feature = "nanite")]
-    pub(crate) still_faces: u32,
+    pub(crate) still_faces: crate::scene3d::Faces,
     /// A file was changed since the last [`takes_new_files`](Self::takes_new_files).
     #[cfg(feature = "nanite")]
     has_new_files: bool,
@@ -1501,7 +1501,7 @@ impl GameEngine {
             stands_still: false,
             loaded_time: 0.0,
             #[cfg(feature = "nanite")]
-            still_faces: 0,
+            still_faces: Default::default(),
             #[cfg(feature = "nanite")]
             has_new_files: false,
             #[cfg(feature = "nanite")]
@@ -3059,7 +3059,8 @@ impl GameEngine {
         if starts {
             layer.scene3d.wait_for_renderer(true);
         }
-        layer.scene3d.cover(starts);
+        // Behind a cover a scene first gets a good part of its light, for which nobody waits in a single frame.
+        layer.scene3d.cover(starts && !matches!(self.still_faces, crate::scene3d::Faces::Just(_)));
         layer.scene3d.light_with(self.still_faces);
         #[cfg(feature = "scripting")]
         let (quality, debug, soft_flashes) = {

@@ -256,7 +256,10 @@ impl GameEngine {
                     }
                 }
                 #[cfg(feature = "nanite")]
-                film.engine.scenes.commands.cut_3d();
+                {
+                    film.engine.scenes.commands.cut_3d();
+                    film.engine.still_faces = crate::scene3d::Faces::Just(0);
+                }
                 film.engine.tick_still();
                 film.settle(Until::Whole)?;
                 film.smooth(&mut file)?;
@@ -275,6 +278,10 @@ impl GameEngine {
             if let Some(kept) = kept {
                 world.resources.insert(kept);
             }
+        }
+        #[cfg(feature = "nanite")]
+        {
+            self.still_faces = crate::scene3d::Faces::Usual;
         }
         presenter.finish_captures();
         let missing = drawn?;
@@ -299,8 +306,18 @@ impl GameEngine {
                 #[cfg(feature = "nanite")]
                 engine.awaits_first_3d();
                 let mut film = Film { engine, presenter, step: 0.0, hurries: false, is_alone: true, is_quick: false, missing: None };
+                #[cfg(feature = "nanite")]
+                {
+                    film.engine.still_faces = crate::scene3d::Faces::Just(0);
+                }
                 film.engine.tick_still();
-                film.settle(Until::Whole)?;
+                let settled = film.settle(Until::Whole);
+                #[cfg(feature = "nanite")]
+                {
+                    // What is measured has the faces that belong to it.
+                    film.engine.still_faces = crate::scene3d::Faces::Usual;
+                }
+                settled?;
                 film.smooth(&mut vec![])?;
                 // The 3D renderer times its own steps. Without one a frame is timed from its first command to its last.
                 film.presenter.probe = Some(gpu_probe::Probe::of_trial(&film.presenter.gpu));

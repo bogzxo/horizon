@@ -270,6 +270,17 @@ struct LastView {
 /// Faces of light probes in a frame that nobody sees. It may take longer, and the less is dark when the cover comes off.
 const FACES_BEHIND_A_COVER: u32 = 64;
 
+/// How many faces of light probes a frame draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Faces {
+    /// As many as the settings say, and more behind a cover.
+    #[default]
+    Usual,
+    AtLeast(u32),
+    /// So many whatever the settings say, but none in a scene that has no probes. With 0 the light stays as it is.
+    Just(u32),
+}
+
 /// Belongs to the simulation, one for each [`World`] that is drawn in 3D.
 ///
 /// Everything about the renderer that could go wrong is taken care of here and in
@@ -360,7 +371,7 @@ pub struct Extractor3D {
     /// See [`cover`](Self::cover).
     covered: bool,
     /// See [`light_with`](Self::light_with).
-    faces: u32,
+    faces: Faces,
     /// Instances that the wind moves.
     swaying: usize,
     /// See [`sways`](Self::sways).
@@ -425,9 +436,9 @@ impl Extractor3D {
         self.covered = on;
     }
 
-    /// The next frame may draw so many faces of light probes, if that is more than the settings say. For one that nobody sees, because the
-    /// same moment is drawn until its light is there. The few of a game that runs would take minutes for that.
-    pub(crate) fn light_with(&mut self, faces: u32) {
+    /// How many faces of light probes the next frames draw. For those that nobody sees, because the same moment is drawn until its light is
+    /// there. The few of a game that runs would take minutes for that.
+    pub(crate) fn light_with(&mut self, faces: Faces) {
         self.faces = faces;
     }
 
@@ -936,7 +947,11 @@ impl Extractor3D {
                     settings.light_probe_faces = 0;
                 } else if settings.light_probe_faces > 0 {
                     let covered = if self.covered { FACES_BEHIND_A_COVER } else { 0 };
-                    settings.light_probe_faces = settings.light_probe_faces.max(covered).max(self.faces);
+                    settings.light_probe_faces = match self.faces {
+                        Faces::Usual => settings.light_probe_faces.max(covered),
+                        Faces::AtLeast(faces) => settings.light_probe_faces.max(covered).max(faces),
+                        Faces::Just(faces) => faces,
+                    };
                 }
                 out.views.push(View3D {
                     layer: request.layer,

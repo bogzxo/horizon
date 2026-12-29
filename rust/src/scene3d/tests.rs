@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec3};
 
-use super::extract::{Extractor3D, ViewRequest3D};
+use super::extract::{Extractor3D, Faces, ViewRequest3D};
 use super::link::{FakeRenderer, WorldFrame3D};
 use super::materials::block_material;
 use super::meshes::{Meshes3D, ReadyMesh3D};
@@ -515,9 +515,14 @@ fn previous_transform_is_last_rendered() {
     stage.extractor.cover(false);
     assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces);
     // Nor for one that is drawn until nothing is missing in it.
-    stage.extractor.light_with(faces * 8);
+    stage.extractor.light_with(Faces::AtLeast(faces * 8));
     assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces * 8);
-    stage.extractor.light_with(0);
+    // One that is in a hurry leaves the light as it is, also behind a cover.
+    stage.extractor.cover(true);
+    stage.extractor.light_with(Faces::Just(0));
+    assert_eq!(stage.frame().views[0].settings.light_probe_faces, 0);
+    stage.extractor.cover(false);
+    stage.extractor.light_with(Faces::Usual);
     assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces);
 }
 
