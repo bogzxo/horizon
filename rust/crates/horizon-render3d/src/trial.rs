@@ -403,8 +403,8 @@ pub static DAY_DRAW: Switch = Switch::new(
 );
 pub static SHADE_FLOOR: Switch = Switch::new(
     "shade_floor",
-    "Diagnostic. Decode visibility and write a grey material with geometry normals, skipping surface maps.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_SHADE_FLOOR",
+    "Diagnostic. 1 grey materials, 2 surface counts, 3 grey bricks, 4 grey other models, 5 omit rock relief, 6 omit banks, 7 grey ground.",
+    [0.0, 7.0, 1.0], 0.0, "TRIAL_SHADE_FLOOR",
 );
 pub static LIGHT_FLOOR: Switch = Switch::new(
     "light_floor",
@@ -1877,6 +1877,12 @@ mod tests {
             let usual = with_defaults("", false, streaming, streaming).unwrap();
             for (text, expected) in [
                 ("shade_floor=1", [1.0, 0.0, 0.0]),
+                ("shade_floor=2", [2.0, 0.0, 0.0]),
+                ("shade_floor=3", [3.0, 0.0, 0.0]),
+                ("shade_floor=4", [4.0, 0.0, 0.0]),
+                ("shade_floor=5", [5.0, 0.0, 0.0]),
+                ("shade_floor=6", [6.0, 0.0, 0.0]),
+                ("shade_floor=7", [7.0, 0.0, 0.0]),
                 ("light_floor=1", [0.0, 1.0, 0.0]),
                 ("shade_floor=1,light_floor=1", [1.0, 1.0, 0.0]),
                 ("sun_census=1", [0.0, 0.0, 1.0]),
