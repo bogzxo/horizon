@@ -69,6 +69,24 @@ fn stands_may_differ_in_size_and_need_no_merged_model() {
 }
 
 #[test]
+fn the_first_cells_can_come_together() {
+    let (done, all) = mpsc::channel();
+    std::thread::spawn(move || {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        for _ in 0..200 {
+            let source = population(5_000, 12, 700).source;
+            let cells: Vec<_> = (-6..6).flat_map(|x| (-6..6).map(move |z| Node { x, z, level: 0 })).collect();
+            let of = |cell: &Node| source.population(*cell);
+            let (trees, bushes) = pool.install(|| cells.par_iter().map(of).reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1)));
+            assert_eq!((trees, bushes), (5_000, 700));
+        }
+        done.send(()).unwrap();
+    });
+    let told = all.recv_timeout(std::time::Duration::from_secs(50));
+    assert!(told.is_ok(), "the first cells wait for each other, {told:?}");
+}
+
+#[test]
 fn water_is_known_before_loading_the_first_cell() {
     assert!(!example(5_000, 12).source.has_water());
     assert!(example(5_000, 16).source.has_water());

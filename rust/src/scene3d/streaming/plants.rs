@@ -274,7 +274,15 @@ impl Terrain {
                 })
                 .collect::<Vec<_>>()
         };
-        let weights: Vec<_> = (-half..half).into_par_iter().flat_map_iter(row).collect();
+        // Whoever loads the first cell gets here with `counts` taken, on a thread of a pool. A thread that waits for others of its pool
+        // takes the next cell meanwhile, and that one would wait for `counts` for ever. So the rows have threads of their own.
+        let rows: Vec<_> = (-half..half).collect();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 8));
+        let weights: Vec<_> = std::thread::scope(|scope| {
+            let parts = rows.chunks(rows.len().div_ceil(threads).max(1));
+            let parts: Vec<_> = parts.map(|part| scope.spawn(|| part.iter().copied().flat_map(row).collect::<Vec<_>>())).collect();
+            parts.into_iter().flat_map(|part| part.join().expect("the plants of a row are counted")).collect()
+        });
         let totals = [b.trees / b.places(), b.bushes];
         let stride = (b.side + 1) as usize;
         std::array::from_fn(|kind| {
