@@ -102,6 +102,10 @@ pub trait CellSource: Send + Sync {
     fn rock_templates(&self) -> &[usize] {
         &[]
     }
+    /// Open rock faces keep their solid mesh cut across vegetation rings.
+    fn cliff_templates(&self) -> Vec<usize> {
+        Vec::new()
+    }
     fn load(&self, key: Node, detail: Detail) -> Cell;
     fn population(&self, key: Node) -> (u64, u64) {
         let cell = self.load(key, Detail::Canopy);

@@ -1,5 +1,29 @@
 // resolve.wgsl: from a pixel of the visibility buffer back to a surface, and the maps of a material (plan
 // sections 6.1 and 6.3). Reads geometry.wgsl and expects a `view: GpuView` in the module it is joined to.
+/// A number from 0 to 1 for each corner of a grid.
+fn corner(at: vec2<i32>) -> f32 {
+    var h = (u32(at.x) * 0x8da6b343u) ^ (u32(at.y) * 0xd8163841u);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777215.0;
+}
+
+// Height and derivatives of a patch. Differentiating the interpolation
+// gives the slope without reading a height map several times.
+fn patch_relief(p: vec2<f32>) -> vec3<f32> {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let q = f * f * (3.0 - 2.0 * f);
+    let a = corner(i);
+    let b = corner(i + vec2<i32>(1, 0));
+    let c = corner(i + vec2<i32>(0, 1));
+    let d = corner(i + vec2<i32>(1, 1));
+    let low = mix(a, b, q.x);
+    let high = mix(c, d, q.x);
+    let slope = 6.0 * f * (1.0 - f) * vec2<f32>(mix(b - a, d - c, q.y), high - low);
+    return vec3<f32>(mix(low, high, q.y) - 0.5, slope);
+}
+
 @group(2) @binding(0) var<storage, read> materials: array<GpuMaterial>;
 @group(2) @binding(1) var<storage, read> instance_materials: array<u32>;
 @group(3) @binding(0) var color_maps_512: texture_2d_array<f32>;     // sRGB: base colour and emissive

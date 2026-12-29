@@ -58,7 +58,7 @@ fn camera_distance(sphere: vec4<f32>, world: mat3x4<f32>) -> f32 {
     let y = exact(world[1] * p);
     let z = exact(world[2] * p);
     let away = ((vec3<f32>(x.x, y.x, z.x) + vec3<f32>(x.y, y.y, z.y)) + vec3<f32>(x.z, y.z, z.z)) + vec3<f32>(x.w, y.w, z.w)
-        - view.camera_pos;
+        - cut_origin();
     let squares = exact(vec4<f32>(away * away, 0.0));
     return sqrt((squares.x + squares.y) + squares.z);
 }
@@ -74,7 +74,7 @@ fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f
     let nearest = max(distance - radii_and_errors.xy, vec2<f32>(view.near));
     // It must never fall as the distance grows, or a parent could be refined after its children.
     let grown = nearest * max(nearest * falloff, vec2<f32>(1.0));
-    let limit = select(grown, vec2<f32>(1.0), (view.flags & VIEW_ORTHO) != 0u);
+    let limit = select(grown, vec2<f32>(1.0), fixed_cut());
     return radii_and_errors.zw > limit;
 }
 
@@ -83,9 +83,9 @@ fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f
 fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, error_scale: f32,
               falloff: f32) -> bool {
     let projected = error * error_scale * (1.0 + 4.0 * ROUNDING);
-    if (view.flags & VIEW_ORTHO) != 0u { return projected > 1.0; }
-    let ball = world_box(world, view.camera_pos, sphere.xyz, vec3<f32>(sphere.w));
-    let slack = (length(ball.center) + length(ball.extent) + length(view.camera_pos)) * 4.0 * ROUNDING;
+    if fixed_cut() { return projected > 1.0; }
+    let ball = world_box(world, cut_origin(), sphere.xyz, vec3<f32>(sphere.w));
+    let slack = (length(ball.center) + length(ball.extent) + length(cut_origin())) * 4.0 * ROUNDING;
     let nearest = max(length(ball.center) - sphere.w * scale - slack, view.near);
     return projected > nearest * max(nearest * falloff, 1.0);
 }

@@ -52,6 +52,8 @@ struct Shadows {
     stale: array<vec4<u32>, 3>,       // a bit for each view that has to be drawn again as a whole
     ranges: array<vec4<u32>, 128>,    // instances that may have changed: two of (first, how many come before)
     lights: array<MarkLight, 256>,
+    eye_scale: vec4<f32>,             // camera position and pixels per allowed metre at unit depth
+    eye_limits: vec4<f32>,            // near plane, falloff and reach of the camera cut
 }
 @group(0) @binding(0) var<uniform> page_views: array<PageView, 267>;
 @group(0) @binding(1) var<uniform> shadows: Shadows;
@@ -220,6 +222,18 @@ fn meets_strip(aim: u32, mask: u32, found: Touched) -> bool {
 }
 
 fn all_of(aim: u32) -> Touched { return Touched(vec2<u32>(0u), vec2<u32>(side_of(aim) - 1u), true); }
+
+/// Solid scans are outcrops outside every vegetation ring. A scan has
+/// its origin on the wall. Include its radius when testing the reach so
+/// that a large face crossing the limit still has one cut on all pages.
+fn eye_cut(aim: u32, model: GpuInstance) -> bool {
+    if aim >= SUN_VIEWS || (model.flags & (INSTANCE_WHOLE | INSTANCE_PART)) != 0u ||
+        (model.user & 0xf800u) != 0x8000u || shadows.eye_limits.z <= 0.0 { return false; }
+    let tag = model.user >> 16u;
+    if tag != 0u && tag != 0x5354u { return false; }
+    let p = vec3<f32>(model.world[0].w, model.world[1].w, model.world[2].w);
+    return distance(p, shadows.eye_scale.xyz) <= shadows.eye_limits.z + model.max_scale;
+}
 
 /// Pages with half the texels each way are drawn from geometry with twice the error.
 fn lod_scale_of(aim: u32, flags: u32, user: u32) -> f32 {

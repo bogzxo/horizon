@@ -5,6 +5,8 @@
 /// There is one view, so work items name it nowhere.
 fn enter(item: GpuWorkItem) -> GpuWorkItem { return item; }
 fn lost_aim() -> u32 { return 0u; }
+fn cut_origin() -> vec3<f32> { return view.camera_pos; }
+fn fixed_cut() -> bool { return (view.flags & VIEW_ORTHO) != 0u; }
 
 // The stem phase and direction are identical for every vertex. Bend
 // the centre by the midpoint of the weighted displacement interval.

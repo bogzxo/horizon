@@ -29,7 +29,7 @@ const BROKEN: Band = Band { seed: 0xc510, spacing: 22.0, shortest: 13.0, longest
 #[derive(Clone, Deserialize)]
 #[serde(from = "Mesh")]
 pub struct Cliff {
-    pub(super) template: usize,
+    pub(in crate::scene3d::streaming) template: usize,
     positions: Arc<[Vec3]>,
     indices: Arc<[[u32; 3]]>,
     extent: Vec3,

@@ -382,21 +382,6 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
     return GroundLayers(g, lost, soaked, meadow, stone);
 }
 
-// A change of mineral follows the dip of the beds. The scan supplies
-// the surface normal. Only the triangles can form a lip or a shadow.
-fn bed_color(p: vec3<f32>, up: f32, pixel: f32) -> vec3<f32> {
-    let q = vec2<f32>(0.8 * p.x - 0.6 * p.z, 0.6 * p.x + 0.8 * p.z);
-    let region = patch_relief(q / 330.0).x;
-    let wash = patch_relief((q + p.y * vec2<f32>(0.09, -0.13)) / 42.0).x;
-    let level = p.y + 0.105 * p.x - 0.14 * p.z;
-    let resolved = 1.0 - smoothstep(1.0, 6.0, pixel);
-    let bed = resolved * patch_relief(vec2<f32>(q.y / 16.0, (level + 3.8 * wash) / 6.5)).x;
-    let warm = smoothstep(-0.28, 0.31, wash + 0.63 * region + 0.62 * bed);
-    let tint = mix(vec3<f32>(0.78, 0.84, 0.91), vec3<f32>(1.07, 0.89, 0.72), warm);
-    let moss = smoothstep(0.53, 0.82, up) * smoothstep(0.21, 0.46, wash - region);
-    return mix(tint, vec3<f32>(0.48, 0.61, 0.24), moss) * (1.0 + 0.52 * wash + 0.46 * region + 0.32 * bed);
-}
-
 @compute @workgroup_size(8, 8)
 fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let found = find(group, local.xy, GROUND);

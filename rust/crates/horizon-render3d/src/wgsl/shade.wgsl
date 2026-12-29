@@ -354,6 +354,21 @@ fn brick_sample(h: Hit, s: Surface, primary: vec3<f32>, texel: vec3<f32>, normal
 }
 
 
+// A change of mineral follows the dip of the beds. The scan supplies
+// the surface normal. Only the triangles can form a lip or a shadow.
+fn bed_color(p: vec3<f32>, up: f32, pixel: f32) -> vec3<f32> {
+    let q = vec2<f32>(0.8 * p.x - 0.6 * p.z, 0.6 * p.x + 0.8 * p.z);
+    let region = patch_relief(q / 330.0).x;
+    let wash = patch_relief((q + p.y * vec2<f32>(0.09, -0.13)) / 42.0).x;
+    let level = p.y + 0.105 * p.x - 0.14 * p.z;
+    let resolved = 1.0 - smoothstep(1.0, 6.0, pixel);
+    let bed = resolved * patch_relief(vec2<f32>(q.y / 16.0, (level + 3.8 * wash) / 6.5)).x;
+    let warm = smoothstep(-0.28, 0.31, wash + 0.63 * region + 0.62 * bed);
+    let tint = mix(vec3<f32>(0.78, 0.84, 0.91), vec3<f32>(1.07, 0.89, 0.72), warm);
+    let moss = smoothstep(0.53, 0.82, up) * smoothstep(0.21, 0.46, wash - region);
+    return mix(tint, vec3<f32>(0.48, 0.61, 0.24), moss) * (1.0 + 0.52 * wash + 0.46 * region + 0.32 * bed);
+}
+
 fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
     let found = find(group, local, dispatch);
     if !found.there { return; }
@@ -481,7 +496,15 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         let stone = face * (1.0 - moss);
         let value = dot(g.color, vec3<f32>(0.2126, 0.7152, 0.0722));
         let mineral = 0.112 * value / (0.053 + value);
-        g.color = mix(g.color, vec3<f32>(mineral), stone);
+        if (user & 0x3000u) == 0u {
+            // A solid scan and its host wall cut through the same beds.
+            // Keep the scan's grain and part of the local mineral colour.
+            let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
+            let host = bed_color(s.position + view.camera_pos, s.normal.y, pixel);
+            g.color = mix(g.color, mineral * host, 0.60);
+        } else {
+            g.color = mix(g.color, vec3<f32>(mineral), stone);
+        }
         g.roughness = max(g.roughness, 0.88 * stone);
         g.metallic *= 1.0 - stone;
     }
