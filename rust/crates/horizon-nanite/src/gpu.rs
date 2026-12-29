@@ -333,6 +333,9 @@ pub const QUEUE_CAP: u32 = 262_144;
 /// candidates than actually survive per-cluster wind and depth tests.
 pub const CLUSTER_CAP: u32 = 2_097_152;
 pub const VISIBLE_CAP: u32 = 524_288;
+/// How much larger than its cell the shader draws a full one, see `brick.wgsl`.
+/// Squares on a lattice that is turned leave gaps, and this much larger they leave few.
+pub const CELL_GROWTH: f32 = 1.15;
 /// Word offset of the per-cluster masks after the raster lists and history bits.
 pub const BRICK_MASKS: u32 = VISIBLE_CAP * 3 + VISIBLE_CAP / 8;
 /// Word offset of the optional previous-frame brick records.

@@ -981,7 +981,7 @@ impl Pressure {
     /// fill the lists at every error. Cancel the brick multiplier from `errors_of` at the triangle
     /// transition so a larger view error never tightens this cut.
     fn near_scale(&self, focal: f32, overlap: f32, cubes: f32, responsive: bool) -> f32 {
-        let limit = 2.0 / (horizon_nanite::brick::CELL_GROWTH * overlap);
+        let limit = 2.0 / (horizon_nanite::gpu::CELL_GROWTH * overlap);
         let pixels = if responsive { self.brick_limit(limit) * cubes.max(1.0) } else { limit };
         focal / pixels
     }
