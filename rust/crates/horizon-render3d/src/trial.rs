@@ -194,6 +194,14 @@ pub static SPLAT_DRAW: Switch = Switch::new(
     "splat_draw", "Dispatch compact bricks separately and unroll footprints up to two pixels per side.",
     [0.0, 1.0, 1.0], 0.0, "TRIAL_SPLAT_DRAW",
 );
+pub static LEAF_RETRY: Switch = Switch::new(
+    "leaf_retry", "Test masked mesh triangles against the previous depth pyramid, recovering them against current depth.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_LEAF_RETRY",
+);
+pub static BRICK_ROWS: Switch = Switch::new(
+    "brick_rows", "Cull subpixel crown cells before projection and use a bounded depth test for deferred bricks.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_ROWS",
+);
 pub static BRICK_MIP: Switch = Switch::new(
     "brick_mip", "Reject covered bricks with one conservative pyramid level before the exact pixel test.",
     [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_MIP",
@@ -1629,10 +1637,10 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 243] = [
+pub static ALL: [&Switch; 245] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &LEAF_RETRY, &BRICK_ROWS, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
     &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
@@ -2079,7 +2087,7 @@ mod tests {
         for dx12 in [false, true] {
             for stream in [false, true] {
                 let mut expected = with_defaults("", dx12, stream, stream).unwrap();
-                for limit in [&FAR_CROWN, &SUN_FLAT] {
+                for limit in [&FAR_CROWN, &SUN_FLAT, &LEAF_RETRY, &BRICK_ROWS] {
                     let i = ALL.iter().position(|s| s.name == limit.name).unwrap();
                     assert_eq!(expected[i], 0.0);
                     expected[i] = 1.0;

@@ -1,6 +1,7 @@
 // brick_shape.wgsl: shared by the depth test and the cell rasterizer.
 const TRIAL_SPLAT_DRAW = 0u;
 const TRIAL_BRICK_MIP = 0u;
+const TRIAL_BRICK_ROWS = 0u;
 const BRICK_TRIANGLES = 6u;                       // X, Y and Z, each facing up its axis and then down
 const CELL_GROWTH = 1.15;
 @group(0) @binding(3) var brick_hzb: texture_2d<f32>;
@@ -13,6 +14,23 @@ fn behind_leaves(lo: vec2<u32>, hi: vec2<u32>, depth: f32) -> bool {
     let first = lo >> vec2<u32>(1u);
     let last = hi >> vec2<u32>(1u);
     if any(last - first >= vec2<u32>(8u)) { return false; }
+    if TRIAL_BRICK_ROWS != 0u {
+        // One to four pixels: the four corners already cover every sample.
+        if all(hi - lo <= vec2<u32>(1u)) {
+            let z = min(
+                min(textureLoad(plant_depth, lo, 0), textureLoad(plant_depth, vec2<u32>(hi.x, lo.y), 0)),
+                min(textureLoad(plant_depth, vec2<u32>(lo.x, hi.y), 0), textureLoad(plant_depth, hi, 0)));
+            return depth < z;
+        }
+        // An uncovered sample in a full interior tile ends the test. A
+        // failed test on a partial edge tile still needs the original walk.
+        let inside = (lo + 1u) >> vec2<u32>(1u);
+        let end = (hi + 1u) >> vec2<u32>(1u);
+        if all(inside < end) {
+            let middle = (inside + end) >> vec2<u32>(1u);
+            if textureLoad(brick_hzb, middle, 0).x <= depth { return false; }
+        }
+    }
     // Choose the smallest mip covering the rectangle in at most 2x2
     // texels. A hole outside the rectangle can only send us to the
     // exact test. Preserve strict depth comparison, including ties.
