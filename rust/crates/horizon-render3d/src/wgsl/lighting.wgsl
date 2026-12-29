@@ -34,6 +34,7 @@ const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const TRIAL_LEAF_LIGHT = 1.0;
 const TRIAL_SKY_FILL = 1.0;
 const TRIAL_SHELTERED_SKY = 1.0;
+const TRIAL_WOOD_LIGHT = 0u;
 const TRIAL_CROWN_NORMALS = 1.0;
 const TRIAL_BRANCH_LIGHT = 0.0;
 const SUN_SHADOWS = 4u;
@@ -246,7 +247,14 @@ fn seen_around(pixel: vec2<u32>, middle: f32, ground: f32) -> Seen {
         let bottom = four_at(at, vec2<i32>(0, 3), middle, slope, off, false);
         let bits = (sun_hits(left) + sun_hits(right)) + (sun_hits(top) + sun_hits(bottom));
         let samples = left.pixels + right.pixels + top.pixels + bottom.pixels;
-        seen.rim += vec2<f32>(f32(bits) / f32(SUN_BITS), samples) * (0.55 * ground);
+        // Keep the round rim in deep shadow. Where light already passes
+        // between leaves, give the central disc more weight than the rim.
+        var weight = 0.55;
+        if TRIAL_WOOD_LIGHT != 0u && (view.flags & VIEW_LANDSCAPE_SKY) != 0u && inputs.capture == 0u {
+            let centre = f32(sun_hits(a) + sun_hits(b) + sun_hits(c) + sun_hits(d)) / f32(SUN_BITS);
+            weight = mix(weight, 0.18, smoothstep(0.05, 0.35, centre / max(seen.pixels, 1.0)));
+        }
+        seen.rim += vec2<f32>(f32(bits) / f32(SUN_BITS), samples) * (weight * ground);
     }
     if more { seen.second = count_bits(a.second, b.second, c.second, d.second); }
     return seen;
@@ -551,7 +559,9 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
         // diffuse return travels through the stand only once. Keep the
         // near contact term and the specular visibility independent.
         let shelter = max(stand, 1.0 - p.crown);
-        let bounced = 0.28 * (sqrt(p.occlusion) - p.occlusion);
+        let in_wood = TRIAL_WOOD_LIGHT != 0u && inputs.capture == 0u &&
+            (inputs.gi < GI_PROBES || textureDimensions(indirect_map).x == 1u);
+        let bounced = select(0.28, 0.44, in_wood) * (sqrt(p.occlusion) - p.occlusion);
         diffuse_open += bounced * shelter;
     }
     let open = p.occlusion * (1.0 - closed.a);
@@ -693,7 +703,10 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             let upright = 1.0 - abs(p.lit.normal.y);
             let side = select(0.0, upright * sqrt(sqrt(p.occlusion)), kind == 0u);
             let canopy = near * (1.0 - smoothstep(0.0, 0.30, p.occlusion)) * (1.0 - side);
-            around = mix(around, vec3<f32>(dot(around, LUMA)), 0.13 * canopy) * (1.0 - (2.0 / 3.0) * canopy);
+            // Stand visibility has already attenuated the irradiance.
+            // Retain diffuse return from the ground and adjacent crowns.
+            let lost = select(2.0 / 3.0, 0.36, TRIAL_WOOD_LIGHT != 0u && (view.flags & VIEW_LANDSCAPE_SKY) != 0u);
+            around = mix(around, vec3<f32>(dot(around, LUMA)), 0.13 * canopy) * (1.0 - lost * canopy);
         }
     }
     if TRIAL_CONE_SHADOW > 0.0 {
@@ -716,7 +729,12 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let daylight = smoothstep(0.0, 0.20, sun.y);
         let thin = smoothstep(0.10, 0.78, select(p.occlusion, p.crown, crown));
         let upper = smoothstep(-0.46, 0.32, p.lit.normal.y);
-        let share = forward * daylight * upper * thin * smoothstep(16.0, 40.0, length(p.position));
+        // Near, individually resolved leaves transmit the direct beam
+        // in leaf_sun. A crown normal represents several layers even close up.
+        let distance_weight = smoothstep(16.0, 40.0, length(p.position));
+        let backlit = TRIAL_WOOD_LIGHT != 0u && crown;
+        let reach = select(distance_weight, 0.45 + 0.55 * distance_weight, backlit);
+        let share = forward * daylight * reach * select(upper * thin, (0.3 + 0.7 * upper) * sqrt(thin), backlit);
         if share > 0.0 {
             // The diffuse field supplies the scattered part even beside a
             // shadow. Only the unblocked solar beam can light a bright rim.

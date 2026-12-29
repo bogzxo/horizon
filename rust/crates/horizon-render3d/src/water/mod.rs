@@ -299,7 +299,7 @@ pub const PASSES: &[PassDesc] = &[
                 crate::probe::bindings()[1],
             ],
             &[storage(0, C), storage(1, C), texture_smooth(2, C, FLAT), filtering(3, C), uniform::<[GpuLight; MAX_LIGHTS as usize]>(8, C)],
-            &[uniform::<GpuSkyLight>(0, C), texture_smooth(1, C, FLAT)],
+            &[uniform::<GpuSkyLight>(0, C), texture_smooth(1, C, FLAT), texture_smooth(2, C, TextureViewDimension::D3)],
             &sample_bindings(C),
         ],
     },
@@ -751,7 +751,11 @@ impl Kit {
                     (8, scene.lights.as_entire_binding()),
                 ],
             ),
-            group(LIGHT_STAGE, 2, &[(0, scene.sky.light.as_entire_binding()), (1, TextureView(&scene.sky.sky_map))]),
+            group(
+                LIGHT_STAGE,
+                2,
+                &[(0, scene.sky.light.as_entire_binding()), (1, TextureView(&scene.sky.sky_map)), (2, TextureView(&scene.sky.air))],
+            ),
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadows on water"),
                 layout: &self.layouts[LIGHT_STAGE][3],

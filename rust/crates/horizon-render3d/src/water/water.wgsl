@@ -12,6 +12,7 @@
 @group(0) @binding(23) var with_water: texture_storage_2d<rgba16float, write>;
 /// The sum that fog.wgsl made, one texel without fog.
 @group(0) @binding(24) var fog_map: texture_3d<f32>;
+@group(2) @binding(2) var water_air: texture_3d<f32>;
 @group(0) @binding(26) var water_motion: texture_storage_2d<r32uint, write>;
 
 const INDEX = 1.333;
@@ -125,6 +126,15 @@ fn known_around(pixel: vec2<u32>, layer: u32) -> vec4<f32> {
 
 /// Two even numbers from 0 to 1 that differ from pixel to pixel and from frame to frame, for the antialiasing to take the mean of.
 fn noise_at(pixel: vec2<u32>) -> vec2<f32> {
+    if open_water() {
+        // Radius and azimuth start independently. A fixed rotation in
+        // each dimension visits new slopes while the camera stands still.
+        var h = pixel.x * 0x9e3779b1u + pixel.y * 0x85ebca77u;
+        h = (h ^ (h >> 16u)) * 0x7feb352du;
+        h = (h ^ (h >> 15u)) * 0x846ca68bu;
+        let start = vec2<f32>(f32(h & 65535u), f32(h >> 16u)) / 65536.0;
+        return fract(start + vec2<f32>(0.7548777, 0.5698403) * f32(view.frame & 1023u));
+    }
     let at = vec2<f32>(pixel) + 5.588238 * f32(view.frame & 63u);
     let a = fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715))));
     return vec2<f32>(a, fract(a * 61.8033989 + 0.7548777 * f32(view.frame & 63u)));
@@ -422,7 +432,21 @@ fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
         light.open = sky_light.sun * sun_down * sun_past_clouds(p, -environment.sun_direction);
         light.from_sun = light.open;
         if (environment.flags & SUN_SHADOWS) != 0u {
-            let visible = select(0.0, 1.0, sun_lit_now(p, up, environment.sun_direction));
+            var visible = 0.0;
+            if open_water() && has_sun_shadow() {
+                // The same two samples cover the body and its sun glint.
+                // Integrate over the footprint on the water plane, which
+                // stretches towards the eye at grazing angles.
+                let jitter = noise_at(pixel) - 0.5;
+                let along = normalize(p.xz + vec2<f32>(1.0e-5, 0.0));
+                let extent = max(sun_pixel(p), shadow_views[sun_level(p)].texel_m);
+                let offset = extent * (along * (jitter.x / max(abs(p.y) / max(length(p), 0.01), 0.18)) + vec2<f32>(-along.y, along.x) * jitter.y);
+                let step = vec3<f32>(offset.x, 0.0, offset.y);
+                visible = select(0.0, 0.5, sun_lit_now(p + step, up, environment.sun_direction))
+                        + select(0.0, 0.5, sun_lit_now(p - step, up, environment.sun_direction));
+            } else {
+                visible = select(0.0, 1.0, sun_lit_now(p, up, environment.sun_direction));
+            }
             light.from_sun *= distant_sun(visible, p, view.camera_pos, 1.0, -environment.sun_direction.y);
         }
     }
@@ -505,6 +529,19 @@ fn shore_light(p: vec3<f32>, way: vec3<f32>, found: Found, reflected: vec3<f32>,
     return mix(reflected, result, 0.88 * best);
 }
 
+// At a low angle several metres of a bend project onto a single pixel.
+// Filter the gradient and the speed that sets ripple variance together.
+// Consecutive sections use the same values at their shared endpoint.
+fn water_section(w: Water, i: u32) -> vec2<f32> {
+    let section = river_cuts[w.first + min(i, w.cuts - 1u)];
+    return vec2<f32>(clamp(section.slope, -FALL.x, FALL.x), section.speed);
+}
+fn wide_section(w: Water, i: u32) -> vec2<f32> {
+    let ends = water_section(w, max(i, 2u) - 2u) + water_section(w, i + 2u);
+    let sides = water_section(w, max(i, 1u) - 1u) + water_section(w, i + 1u);
+    return (ends + 4.0 * sides + 6.0 * water_section(w, i)) * 0.0625;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local_id: vec3<u32>) {
     let pixel = pixel_of(group, local_id);
@@ -542,6 +579,18 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     if RIVERS && (w.flags & IS_RIVER) != 0u {
         cut = (mark - 1u) & 8191u;
         reach = reach_of(w, cut, p);
+        if open_water() && reach.fall == 0.0 && reach.own > 0.0 {
+            let pixel_m = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
+            let footprint = pixel_m / max(abs(to_eye.y), 0.08);
+            let first = river_cuts[w.first + cut].gone;
+            let last = river_cuts[w.first + cut + 1u].gone;
+            let t = clamp((reach.gone - first) / max(last - first, 0.001), 0.0, 1.0);
+            let mean = mix(wide_section(w, cut), wide_section(w, cut + 1u), t);
+            let amount = smoothstep(0.3, 4.0, footprint) * reach.own * (1.0 - smoothstep(0.22, FALL.x, abs(reach.slope)));
+            reach.slope = mix(reach.slope, mean.x, amount);
+            reach.fast = mix(reach.fast, mean.y, amount);
+            reach.speed = reach.fast * (1.0 - reach.bank * reach.bank);
+        }
     }
     // Where it goes down steeply its front is seen from below as well.
     let faces = normalize(vec3<f32>(-reach.along.x * reach.slope, 1.0, -reach.along.y * reach.slope));
@@ -556,7 +605,12 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     if !RIVERS || cut == NO_CUT {
         slope = slope_at(w, at_rest(w, into_water(w, p - w.place).xz, mesh_level(w, far)), wide, lake_ripples(p));
     } else {
-        slope = leans_at(w, cut, p, wide);
+        if open_water() {
+            slope = stream_at(w, reach, wide);
+            slope.by += rings_at(w, into_water(w, p - w.place).xz, wide);
+        } else {
+            slope = leans_at(w, cut, p, wide);
+        }
         if reach.fall < 1.0 { streaks = white_at(w, reach, p, wide); }
         if reach.fall > 0.0 {
             let sheet = sheet_at(w, reach, wide);
@@ -587,6 +641,15 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let drops = drops_at(view.camera_pos + p, wide);
     slope.by += into_water(w, vec3<f32>(drops.x, 0.0, drops.y)).xz;
     slope.spread += drops.z;
+    if open_water() {
+        // Roll the last resolved ripples into the slope variance. Keep
+        // the tilt of a river and the energy of its unresolved waves.
+        let base = reach.along * reach.slope;
+        let wave = slope.by - base;
+        let resolved = 1.0 - 0.72 * smoothstep(0.20, 1.5, wide);
+        slope.by = base + wave * resolved;
+        slope.spread += dot(wave, wave) * (1.0 - resolved * resolved);
+    }
     let is_below = dot(to_eye, faces) < 0.0;
     var n = normalize(out_of_water(w, vec3<f32>(-slope.by.x, 1.0, -slope.by.y)));
     if is_below { n = -n; }
@@ -686,7 +749,12 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             mirrored = sky + environment.ambient;
             if textureDimensions(water_around).x > 1u {
                 let found = known_around(pixel, 0u);
-                mirrored = sky * found.a + found.rgb / PI * (1.0 - found.a);
+                var sky_weight = found.a;
+                if open_water() {
+                    // Near probes cannot resolve distant outdoor water.
+                    sky_weight = mix(sky_weight, 1.0, smoothstep(0.20, 1.25, pixel_side));
+                }
+                mirrored = sky * sky_weight + found.rgb / PI * (1.0 - sky_weight);
             }
         }
         let landscape = TRIAL_WATER_LAND != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u;
@@ -709,7 +777,14 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         }
         let boxed = boxed_light(p, way, roughness, smooth_sampler);
         mirrored = mirrored * (1.0 - boxed.a) + boxed.rgb;
-        mirrored = shore_light(p, way, found, mirrored, pixel_side);
+        let shore = shore_light(p, way, found, mirrored, pixel_side);
+        if open_water() {
+            // The short search grows wider than a tree at a distance.
+            // Fade its estimate and retain the measured ray hit below.
+            mirrored = mix(shore, mirrored, smoothstep(0.50, 2.0, pixel_side));
+        } else {
+            mirrored = shore;
+        }
         if found.share > 0.0 {
             mirrored = mix(mirrored, textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, 0.0).rgb, found.share);
         }
@@ -727,10 +802,18 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let through = (1.0 - mirrors) * (1.0 - foam);
     var fog = vec4<f32>(0.0);
     if textureDimensions(fog_map).x > 1u { fog = fog_seen(p); }
+    if water_in_air() && !is_below {
+        let air = air_before(water_air, smooth_sampler, (vec2<f32>(pixel) + 0.5) * view.viewport.zw, far);
+        fog += air * (1.0 - fog.a);
+    }
     // The picture behind has all the fog as far as the ground. The part of it in front of the water loses no colour.
     let passes = through * share_behind;
     var light = seen * through + (1.0 - passes) * fog.rgb + (sent * through + mirrored * mirrors * (1.0 - foam * 0.5) + lit.diffuse / PI * from_above) * (1.0 - fog.a);
-    light += pane_direct(point, max(light.r, max(light.g, light.b)) * 0.002) * (1.0 - fog.a);
+    var visibility = -1.0;
+    if open_water() && !is_below && reach.fall == 0.0 && on_water.open.g > 0.0 {
+        visibility = on_water.from_sun.g / on_water.open.g;
+    }
+    light += pane_with_sun(point, max(light.r, max(light.g, light.b)) * 0.002, visibility) * (1.0 - fog.a);
     if RIVERS && reach.fall > 0.0 {
         // The sun goes on inside white water, so what stands edge-on to it is lit too, and some comes out behind. `pane_direct` has what
         // meets the front of a smooth wall already. With that alone a fall with the sun beside it was white and grey in blotches.
@@ -740,6 +823,8 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     }
     if is_inside { light = through_water(w, pixel, light, far); }
     if RIVERS && cut != NO_CUT && reach.shown < 1.0 { light = mix(textureLoad(behind, pixel, 0).rgb, light, smoothstep(0.0, 1.0, reach.shown)); }
+    if open_water() && TRIAL_OPEN_WATER == 2u { light = (seen + sent) * through; }
+    if open_water() && TRIAL_OPEN_WATER == 3u { light = mirrored * mirrors * (1.0 - foam * 0.5); }
     textureStore(with_water, pixel, vec4<f32>(clamp(light, vec3<f32>(0.0), vec3<f32>(BRIGHTEST)), 1.0));
 
     // The antialiasing goes with what is mostly seen, the surface or the ground.

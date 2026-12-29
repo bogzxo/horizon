@@ -1334,6 +1334,27 @@ pub static SHELTERED_SKY: Switch = Switch::new(
     1.0,
     "TRIAL_SHELTERED_SKY",
 );
+pub static WOOD_LIGHT: Switch = Switch::new(
+    "wood_light",
+    "Let lit leaves and the open sky illuminate the understory in streamed daylight",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_WOOD_LIGHT",
+);
+pub static DAY_CLOUDS: Switch = Switch::new(
+    "day_clouds",
+    "Light the upper cloud layer above a shared base in fair streamed daylight",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_DAY_CLOUDS",
+);
+pub static OPEN_WATER: Switch = Switch::new(
+    "open_water",
+    "Streamed water in air. 1 for the surface, 2 for body alone, 3 for reflection alone, 4 for the surface without air",
+    [0.0, 4.0, 1.0],
+    0.0,
+    "TRIAL_OPEN_WATER",
+);
 pub static DAYLIGHT_LAND: Switch = Switch::new(
     "daylight_land",
     "Maximum extra stops for the ground beneath a broad bright sky in streamed daylight",
@@ -1506,7 +1527,7 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 224] = [
+pub static ALL: [&Switch; 227] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
@@ -1528,7 +1549,7 @@ pub static ALL: [&Switch; 224] = [
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
+    &TURN_READS, &PROBE_FIRST, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG, &AEROSOL, &CLOUD_BASE, &CLOUD_EDGE, &PLANT_SKY, &DISTANT_SUN, &SHARED_SUN, &CLOUD_TILES, &CANOPY_LIGHT, &VALLEY_HAZE, &FAIR_CLOUDS, &CLOUD_LIGHT, &DAYLIGHT_METER, &DAYLIGHT_STOPS, &DAYLIGHT_LAND, &SHADE_STOPS, &SHELTERED_SKY, &WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER, &DISTANT_GRASS, &LEAF_LIGHT, &SUN_SHAFTS, &WATER_LAND, &WATER_WIND, &WATER_DEPTH, &SKY_FILL, &CROWN_FILL, &BRANCH_LIGHT, &CROWN_RELIEF, &CROWN_NORMALS,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -1951,6 +1972,21 @@ mod tests {
                 let mut changed = with_defaults(&format!("day_draw={mode}"), false, streaming, streaming).unwrap();
                 assert_eq!(changed[index], mode as f32);
                 changed[index] = usual[index];
+                assert_eq!(changed, usual);
+            }
+        }
+    }
+
+    #[test]
+    fn outdoor_changes_can_be_compared_separately() {
+        for streaming in [false, true] {
+            let usual = with_defaults("", false, streaming, streaming).unwrap();
+            for switch in [&WOOD_LIGHT, &DAY_CLOUDS, &OPEN_WATER] {
+                let index = ALL.iter().position(|s| s.name == switch.name).unwrap();
+                assert_eq!(usual[index], 0.0);
+                let mut changed = with_defaults(&format!("{}=1", switch.name), false, streaming, streaming).unwrap();
+                assert_eq!(changed[index], 1.0);
+                changed[index] = 0.0;
                 assert_eq!(changed, usual);
             }
         }

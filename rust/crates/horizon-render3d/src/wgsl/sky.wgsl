@@ -96,6 +96,7 @@ const CLOUD_HAZE = 30000.0;
 const CLOUD_THICK = 0.55;
 // Narrow the visible transition around half coverage. Leave the broad shadow filter unchanged.
 const TRIAL_CLOUD_EDGE = 1.0;
+const TRIAL_DAY_CLOUDS = 0u;
 /// What the heavy part of a cloud sends for what the sky does on average, in fair weather and in a cloudburst.
 const CLOUD_DARK = vec2<f32>(0.6, 0.2);
 /// And what its thin part sends.
@@ -147,17 +148,18 @@ fn cloud_light(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>, seen:
         let fair = (1.0 - front.shelf) * (1.0 - heavy) * (1.0 - smoothstep(0.62, 0.96, cover));
         let detail = smoothstep(0.0, 0.12, direction.y) * smoothstep(0.0, 0.20, to_sun.y) * fair;
         let middle = cloud_edge(cover) + 0.5 * CLOUD_SOFT;
-        let half_width = 0.26 * TRIAL_CLOUD_EDGE * CLOUD_SOFT;
+        let exposed = smoothstep(-0.055, 0.085, field - towards_sun);
+        let half_width = select(0.26, 0.26 - 0.14 * exposed, TRIAL_DAY_CLOUDS != 0u) * TRIAL_CLOUD_EDGE * CLOUD_SOFT;
         opacity = mix(opacity, smoothstep(middle - half_width, middle + half_width, field), detail);
 
         // At an exposed edge the density falls off towards the sun.
         // Along a dark base there is water both above and sunward.
         let body = smoothstep(-0.02, 0.17, field - middle);
         let above_rim = max(towards_sun - middle + 0.025, 0.0);
-        let facing = smoothstep(-0.055, 0.085, field - towards_sun);
-        let rim = (1.0 - body) * (0.18 + 0.82 * facing);
+        let rim = (1.0 - body) * (0.18 + 0.82 * exposed);
         let sunward = (0.24 + 0.76 * rim) * exp(-14.0 * above_rim);
-        let bounce = mix(vec3<f32>(0.98), vec3<f32>(0.34, 0.39, 0.48), body);
+        let core = select(vec3<f32>(0.34, 0.39, 0.48), vec3<f32>(0.53, 0.59, 0.67) + 0.13 * exposed, TRIAL_DAY_CLOUDS != 0u);
+        let bounce = mix(vec3<f32>(0.98), core, body);
         let base = plain * bounce * (1.0 - 0.46 * bulges);
         let edge = sky_light.sun * view.clouds.gain * sunward * (0.085 + 0.16 * pow(across, 12.0));
         own = mix(own, base + edge, detail);
@@ -174,7 +176,15 @@ fn under_clouds(behind: vec3<f32>, disc: vec3<f32>, direction: vec3<f32>, to_sun
     if view.clouds.cover <= 0.0 || direction.y <= 0.0 { return behind + disc; }
     let seen = cloud_seen(vec3<f32>(0.0), direction);
     let place = seen.place;
-    let field = cloud_field(place, 6.0);
+    var field = cloud_field(place, 6.0);
+    if TRIAL_DAY_CLOUDS != 0u && sky_light.landscape != 0u && view.clouds.heavy < 1.0 {
+        // Follow the ray up through the bottom tenth of the cloud layer.
+        // The taller parts share a broad base, with less fine relief aloft.
+        let thickness = 0.12 * seen.wide * view.clouds.per_metre;
+        let upper = cloud_field(place + direction.xz * thickness, 4.0);
+        let fair = (1.0 - view.clouds.heavy) * (1.0 - smoothstep(0.55, 0.85, view.clouds.cover));
+        field += max(upper - 0.04 - field, 0.0) * fair * smoothstep(0.025, 0.14, direction.y) * smoothstep(0.0, 0.20, to_sun.y);
+    }
     let towards = to_sun.xz * (180.0 * view.clouds.per_metre / max(to_sun.y, 0.35));
     // What bulges down is darker on the side that is seen, and what lies behind it a little brighter.
     let nearer = place - normalize(direction.xz + vec2<f32>(1.0e-5, 0.0)) * (seen.wide * 0.05 * view.clouds.per_metre);
