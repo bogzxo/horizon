@@ -51,6 +51,7 @@ use rstar::{
 };
 
 struct Source {
+    branches: branches::Branches,
     index: RTree<GeomWithData<Rectangle<[f32; 2]>, Key>>,
     scene: Arc<SceneSpec>,
     entries: BTreeMap<Key, Vec<Entry>>,
@@ -63,7 +64,7 @@ struct Source {
 
 impl CellSource for Source {
     fn roots(&self) -> Vec<Key> {
-        self.entries.keys().copied().collect()
+        self.branches.roots.clone()
     }
     fn count(&self) -> u64 {
         self.entries.len() as u64
@@ -76,16 +77,27 @@ impl CellSource for Source {
         ahead: Vec2,
         active: Option<Detail>,
     ) -> Option<Detail> {
-        let b = self.bounds[&key];
+        let b = if key.level == 0 {
+            self.bounds[&key]
+        } else {
+            self.branches.bounds[&key]
+        };
         let distance = |p: Vec2| p.distance(p.clamp(b.min, b.max));
-        let margin = if active == Some(Detail::Trees) {
+        let margin = if active == Some(Detail::Trees) || (key.level != 0 && active.is_none()) {
             super::super::MARGIN
         } else {
             0.
         };
         Some(
-            if self.pinned.read().unwrap().contains(&key)
-                || distance(eye).min(distance(ahead)) <= self.distance + margin
+            if distance(eye).min(distance(ahead))
+                <= self
+                    .distance
+                    .max(if key.level == 0 { 0. } else { key.size() * 2.5 })
+                    + margin
+                || {
+                    let pin = self.pinned.read().unwrap();
+                    branches::leaves(key).any(|leaf| pin.contains(&leaf))
+                }
             {
                 Detail::Trees
             } else {
@@ -96,18 +108,18 @@ impl CellSource for Source {
 
     fn load(&self, key: Key, detail: Detail) -> Cell {
         let mut cell = Cell::default();
-        let entries = &self.entries[&key];
+        let grouped;
+        let entries = if key.level == 0 {
+            &self.entries[&key]
+        } else {
+            grouped = branches::joined(&self.entries, key);
+            &grouped
+        };
         if detail == Detail::Trees {
             cell.authored = Some(batch(&self.scene, entries));
-        } else if let Some(mesh) = proxy::merge(&self.scene, entries, &self.heights, &self.models) {
-            cell.proxy = Some((
-                super::super::Placement {
-                    template: 0,
-                    transform: Affine3::IDENTITY,
-                    tint: u32::MAX,
-                },
-                mesh,
-            ));
+        } else {
+            cell.surfaces =
+                proxy::merge_at(&self.scene, entries, &self.heights, &self.models, key.level);
         }
         cell
     }
@@ -134,6 +146,38 @@ pub(crate) fn section(world: &World, owner: EntityId) -> Option<Area> {
     world.resources.get::<Sections>()?.0.get(&owner).copied()
 }
 
+#[derive(Default)]
+struct VisibleSections(HashMap<EntityId, Vec<Area>>);
+
+/// Limit the pieces drawn for one editable terrain without splitting its
+/// heights or collision data. An empty selection hides it. None restores it.
+pub fn show_sections(world: &mut World, owner: EntityId, sections: Option<Vec<Area>>) {
+    if visible_sections(world, owner) == sections.as_deref() {
+        return;
+    }
+    // A changed owner is revisited even if the heights stayed the same.
+    if world.entity_mut(owner).is_some()
+        && let Some(areas) = sections
+    {
+        world
+            .resources
+            .get_or_default::<VisibleSections>()
+            .0
+            .insert(owner, areas);
+    } else if let Some(current) = world.resources.get_mut::<VisibleSections>() {
+        current.0.remove(&owner);
+    }
+}
+
+pub(crate) fn visible_sections(world: &World, owner: EntityId) -> Option<&[Area]> {
+    world
+        .resources
+        .get::<VisibleSections>()?
+        .0
+        .get(&owner)
+        .map(Vec::as_slice)
+}
+
 struct Loaded {
     roots: Vec<EntityId>,
     failed: bool,
@@ -141,6 +185,7 @@ struct Loaded {
 }
 
 pub(crate) struct Runtime {
+    pub(crate) tree_models: BTreeMap<String, EntityId>,
     source: Arc<Source>,
     loader: Option<Loader<Cell>>,
     requests_3d: Option<models::Requests>,
@@ -246,7 +291,63 @@ pub fn apply(
             })
             .collect(),
     );
+    let bounds = p
+        .cells
+        .iter()
+        .map(|c| {
+            (
+                c.key,
+                Bounds {
+                    min: c.min,
+                    max: c.max,
+                },
+            )
+        })
+        .collect();
+    // Own one hidden model per kind as long as distant cells can refer to it.
+    // It uses the usual mesh and material services even when no nearby field
+    // happens to contain the same plant. It never draws at the origin.
+    let mut tree_models = BTreeMap::new();
+    fn templates(e: &EntitySpec, world: &mut World, models: &mut BTreeMap<String, EntityId>) {
+        use crate::components3d::{AssetPath, Mesh3D, WindKind3D};
+        for c in e.components.iter().filter(|c| c.type_name == "PlantKind3D") {
+            let Some(path) = field(c, "asset")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if models.contains_key(path) {
+                continue;
+            }
+            let wind = match field(c, "wind").and_then(Value::as_str) {
+                Some("tree") => WindKind3D::Tree,
+                Some("bush") => WindKind3D::Bush,
+                Some("grass") => continue,
+                _ => WindKind3D::None,
+            };
+            let id = world.spawn("");
+            world.set_spatial(id, crate::scene::Spatial::D3(Transform3D::default()));
+            world.add(
+                id,
+                Mesh3D {
+                    asset: AssetPath::new(path),
+                    wind,
+                    visible: false,
+                    ..Default::default()
+                },
+            );
+            models.insert(path.to_owned(), id);
+        }
+        for child in &e.children {
+            templates(child, world, models);
+        }
+    }
+    for entry in p.entries.values().flatten() {
+        templates(entry.group.entity(scene), world, &mut tree_models);
+    }
     let source = Arc::new(Source {
+        branches: branches::Branches::new(&bounds),
         index,
         scene: scene.clone(),
         entries: p.entries,
@@ -254,19 +355,7 @@ pub fn apply(
         distance: p.distance,
         heights: HeightsByPath::default(),
         models: models::Models::default(),
-        bounds: p
-            .cells
-            .iter()
-            .map(|c| {
-                (
-                    c.key,
-                    Bounds {
-                        min: c.min,
-                        max: c.max,
-                    },
-                )
-            })
-            .collect(),
+        bounds,
     });
     use std::io::Write;
     let log = std::env::var_os("HORIZON_STREAM_LOG").and_then(|file| {
@@ -279,6 +368,7 @@ pub fn apply(
         Some(out)
     });
     let mut live = Runtime {
+        tree_models,
         source,
         cameras,
         areas,
@@ -300,7 +390,7 @@ pub fn apply(
     let eye = live.eye(world);
     // The very first physics step can run before the first extraction.
     // Materialise its starting neighbourhood while the scene is covered.
-    let mut first = live.source.roots();
+    let mut first: Vec<_> = live.source.entries.keys().copied().collect();
     let protected = live.protect(world, eye);
     first.retain(|&k| {
         protected.contains(&k) || live.source.fixed_detail(k, eye, eye, None) == Some(Detail::Trees)
@@ -346,12 +436,15 @@ pub(crate) fn provide(world: &mut World, library: &crate::scene3d::Meshes3D) {
 /// Wait for a model provider before starting the worker in that interval.
 pub fn preparing(world: &World) -> bool {
     world.resources.get::<Runtime>().is_some_and(|live| {
-        (live.requests_3d.is_some() || live.loader.is_some()) && live.seen.len() < live.source.entries.len()
+        (live.requests_3d.is_some() || live.loader.is_some())
+            && live.seen.len() < live.source.entries.len()
     })
 }
 
 pub(crate) fn remaining(world: &World) -> usize {
-    world.resources.get::<Runtime>().map_or(0, |live| live.source.entries.len().saturating_sub(live.seen.len()))
+    world.resources.get::<Runtime>().map_or(0, |live| {
+        live.source.entries.len().saturating_sub(live.seen.len())
+    })
 }
 
 impl Runtime {
@@ -377,7 +470,7 @@ impl Runtime {
         key: Key,
         cell: Cell,
     ) -> SpawnReport {
-        self.seen.insert(key);
+        self.seen.extend(branches::leaves(key));
         if let Some(scene) = cell.authored {
             if self.loaded.contains_key(&key) {
                 return SpawnReport::default();
@@ -415,13 +508,16 @@ impl Runtime {
                     bytes,
                 },
             );
-            world.resources.get_or_default::<Display>().set(key, None);
+            world
+                .resources
+                .get_or_default::<Display>()
+                .set(key, Default::default());
             report
         } else {
             world
                 .resources
                 .get_or_default::<Display>()
-                .set(key, cell.proxy.map(|(_, mesh)| mesh));
+                .set(key, cell.surfaces);
             if let Some(old) = self.loaded.remove(&key) {
                 for id in old.roots {
                     world.resources.get_or_default::<Sections>().0.remove(&id);
@@ -480,14 +576,7 @@ impl Runtime {
                 .get::<Display>()
                 .and_then(|d| d.meshes.get(&key))
             {
-                old.proxy = Some((
-                    super::super::Placement {
-                        template: 0,
-                        transform: Affine3::IDENTITY,
-                        tint: u32::MAX,
-                    },
-                    mesh.clone(),
-                ));
+                old.surfaces = mesh.clone();
             }
             self.emergency.insert(key, old);
             self.publish(
@@ -580,6 +669,19 @@ impl Runtime {
             let Some(change) = self.pending.pop_front() else {
                 break;
             };
+            // Replace the complete cut together. A coarse parent trades
+            // its one slot for all descendants, or the other way around.
+            for old in change.remove {
+                if change.add.iter().any(|(key, _, _)| *key == old) {
+                    continue;
+                }
+                if pinned.contains(&old) && self.loaded.contains_key(&old) {
+                    self.emergency.insert(old, Cell::default());
+                } else {
+                    self.emergency.remove(&old);
+                    self.publish(world, registry, assets, old, Cell::default());
+                }
+            }
             for (key, _, cell) in change.add {
                 if cell.authored.is_none()
                     && pinned.contains(&key)
@@ -675,7 +777,18 @@ pub fn cells(world: &World) -> Vec<CellStatus> {
         .bounds
         .keys()
         .map(|&key| {
-            let p = display.and_then(|d| d.meshes.get(&key));
+            let p = display.and_then(|d| {
+                let mut owner = key;
+                loop {
+                    if let Some(mesh) = d.meshes.get(&owner) {
+                        break Some((owner, mesh));
+                    }
+                    if owner.level == 3 {
+                        break None;
+                    }
+                    owner = branches::parent(owner);
+                }
+            });
             let (state, bytes) = match live.loaded.get(&key) {
                 Some(entry) => (
                     if entry.failed {
@@ -691,7 +804,7 @@ pub fn cells(world: &World) -> Vec<CellStatus> {
                     } else {
                         State::Waiting
                     },
-                    p.map_or(0, |m| m.page_data.len() as u64 * 4),
+                    p.map_or(0, |(owner, m)| m.bytes() / (1 << (owner.level * 2))),
                 ),
             };
             CellStatus {

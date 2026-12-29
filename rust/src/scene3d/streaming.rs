@@ -73,6 +73,7 @@ pub struct Placement {
 #[derive(Debug, Default)]
 pub struct Cell {
     pub authored: Option<crate::assets2d::SceneSpec>,
+    pub surfaces: authored::Surfaces,
     pub proxy: Option<(Placement, Arc<crate::render3d::nanite::NaniteMesh>)>,
     pub tile: Option<Arc<ground::Tile>>,
     /// Canopy reflectance and height on the habitat grid, only until preparation.
@@ -90,6 +91,8 @@ pub trait CellSource: Send + Sync {
     fn roots(&self) -> Vec<Node>;
     /// Authored objects already have a fixed owner on the quadtree. Their
     /// bounds, including parts beyond the owner, decide when to expand.
+    /// On an inner node Trees descends to its four children. None uses
+    /// the vegetation distances of the active preset.
     fn fixed_detail(&self, _key: Node, _eye: Vec2, _ahead: Vec2, _active: Option<Detail>) -> Option<Detail> {
         None
     }
@@ -115,6 +118,10 @@ pub trait CellSource: Send + Sync {
         Vec::new()
     }
     fn load(&self, key: Node, detail: Detail) -> Cell;
+    /// The seed and tree population stay fixed across all foliage settings.
+    fn load_with_understory(&self, key: Node, detail: Detail, _fraction: f32) -> Cell {
+        self.load(key, detail)
+    }
     fn population(&self, key: Node) -> (u64, u64) {
         let cell = self.load(key, Detail::Canopy);
         (cell.trees, cell.bushes)
@@ -221,14 +228,22 @@ fn changes(node: Node, active: &Cut, next: &Cut, plans: &mut Vec<Plan>) {
     }
 }
 
+fn select_source(source: &dyn CellSource, root: Node, view: View, active: &Cut, next: &mut Cut) {
+    match source.fixed_detail(root, view.eye, view.ahead, active.get(&root).copied()) {
+        Some(Detail::Trees) if root.level != 0 => {
+            for child in root.children() {
+                select_source(source, child, view, active, next);
+            }
+        }
+        Some(detail) => { next.insert(root, detail); }
+        None => select(root, view, active, next),
+    }
+}
+
 fn plan(source: &dyn CellSource, roots: &[Node], view: View, active: &Cut) -> Vec<Plan> {
     let mut next = Cut::new();
     for &root in roots {
-        if let Some(detail) = source.fixed_detail(root, view.eye, view.ahead, active.get(&root).copied()) {
-            next.insert(root, detail);
-        } else {
-            select(root, view, active, &mut next);
-        }
+        select_source(source, root, view, active, &mut next);
     }
     let mut plans = vec![];
     if active.is_empty() {
@@ -276,7 +291,7 @@ impl<T: Send + 'static> Loader<T> {
                     for group in changes.chunks(workers * 2) {
                         let make = |change: &Plan| Change {
                             remove: change.remove.clone(),
-                            add: change.add.iter().map(|&(key, detail)| (key, detail, prepare(source.load(key, detail)))).collect(),
+                            add: change.add.iter().map(|&(key, detail)| (key, detail, prepare(source.load_with_understory(key, detail, view.vegetation.understory)))).collect(),
                         };
                         let batch: Vec<_> = match &pool {
                             Some(pool) => pool.install(|| group.par_iter().map(make).collect()),

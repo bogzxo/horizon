@@ -10,6 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) type HeightsByPath = HashMap<String, crate::terrain::Heights>;
 
+/// Snapshot only grids used by the scene before sending a cook to a worker.
+pub fn height_grids(
+    scene: &SceneSpec,
+    files: &TerrainHeights3D,
+) -> HashMap<String, crate::terrain::Heights> {
+    heights(scene, Some(files))
+}
+
 pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> HeightsByPath {
     let mut result = HashMap::new();
     let Some(files) = files else { return result };
@@ -29,7 +37,61 @@ pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> He
 }
 
 #[derive(Default, Clone)]
-pub struct Proxies(HashMap<Key, Option<Arc<NaniteMesh>>>);
+pub struct Proxies(HashMap<Key, Surfaces>);
+
+/// The lattice already supplied these samples for the canopy. Keep them
+/// together by asset to avoid one transform and asset path per instance.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Root {
+    pub position: Vec3,
+    pub scale: f32,
+    pub yaw: f32,
+    pub own: f32,
+}
+
+#[derive(Debug)]
+pub(crate) struct Stand {
+    pub asset: String,
+    pub diameter: f32,
+    pub roots: Vec<Root>,
+}
+
+fn ground_at(p: Vec2, ground: Option<&(Affine3, crate::terrain::Heights)>, base: f32) -> f32 {
+    ground.map_or(base, |(transform, grid)| {
+        let local = transform
+            .inverse()
+            .transform_point3(Vec3::new(p.x, 0., p.y));
+        transform
+            .transform_point3(Vec3::new(local.x, grid.height_at(local.xz()), local.z))
+            .y
+    })
+}
+
+/// The canopy has its own lighting and vertex alpha, even over bare terrain.
+#[derive(Clone, Debug, Default)]
+pub struct Surfaces {
+    pub ground: Option<Arc<NaniteMesh>>,
+    pub canopy: Option<Arc<NaniteMesh>>,
+    pub(crate) stands: Arc<[Stand]>,
+}
+
+impl Surfaces {
+    pub fn get(&self, canopy: bool) -> Option<&Arc<NaniteMesh>> {
+        if canopy {
+            self.canopy.as_ref()
+        } else {
+            self.ground.as_ref()
+        }
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.ground
+            .iter()
+            .chain(&self.canopy)
+            .map(|m| m.page_data.len() as u64 * 4)
+            .sum()
+    }
+}
 
 impl Proxies {
     /// Entries with no geometry are tombstones for older versions of that cell.
@@ -84,19 +146,44 @@ pub fn cook_cells_with_models(
     go_on: &dyn Fn() -> bool,
     assets: &HashMap<String, crate::scene3d::ReadyMesh3D>,
 ) -> Proxies {
+    cook_cells_with_grids(scene, plan, keys, &heights(scene, files), go_on, assets)
+}
+
+/// Cook a chosen set of branches without borrowing the editor world.
+pub fn cook_cells_with_grids(
+    scene: &SceneSpec,
+    plan: &Plan,
+    keys: &[Key],
+    heights: &HashMap<String, crate::terrain::Heights>,
+    go_on: &dyn Fn() -> bool,
+    assets: &HashMap<String, crate::scene3d::ReadyMesh3D>,
+) -> Proxies {
     let mut models = models::Models::default();
     for (path, asset) in assets {
         models.add(path.clone(), asset.clone());
     }
-    let heights = heights(scene, files);
     Proxies(
         keys.iter()
             .take_while(|_| go_on())
             .map(|&key| {
-                let mesh = plan
-                    .entries
-                    .get(&key)
-                    .and_then(|entries| merge(scene, entries, &heights, &models));
+                let mesh = if key.level == 0 {
+                    plan.entries
+                        .get(&key)
+                        .map(|entries| merge_at(scene, entries, heights, &models, 0))
+                        .unwrap_or_default()
+                } else if key.level <= 3
+                    && branches::leaves(key).all(|k| plan.entries.contains_key(&k))
+                {
+                    merge_at(
+                        scene,
+                        &branches::joined(&plan.entries, key),
+                        heights,
+                        &models,
+                        key.level,
+                    )
+                } else {
+                    Surfaces::default()
+                };
                 (key, mesh)
             })
             .collect(),
@@ -105,23 +192,30 @@ pub fn cook_cells_with_models(
 
 #[derive(Default)]
 pub(crate) struct Display {
-    pub meshes: HashMap<Key, Arc<NaniteMesh>>,
+    pub meshes: HashMap<Key, Surfaces>,
     pub bytes: u64,
     pub revision: u64,
 }
 
 impl Display {
-    pub(super) fn set(&mut self, key: Key, mesh: Option<Arc<NaniteMesh>>) {
-        match (self.meshes.get(&key), &mesh) {
-            (None, None) => return,
-            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => return,
-            _ => {}
+    pub(super) fn set(&mut self, key: Key, mesh: Surfaces) {
+        let old = self.meshes.get(&key);
+        if old.map_or(mesh.stands.is_empty(), |p| {
+            Arc::ptr_eq(&p.stands, &mesh.stands) || (p.stands.is_empty() && mesh.stands.is_empty())
+        }) && [false, true].into_iter().all(|canopy| {
+            match (old.and_then(|pair| pair.get(canopy)), mesh.get(canopy)) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+        }) {
+            return;
         }
         if let Some(old) = self.meshes.remove(&key) {
-            self.bytes -= old.page_data.len() as u64 * 4;
+            self.bytes -= old.bytes();
         }
-        if let Some(mesh) = mesh {
-            self.bytes += mesh.page_data.len() as u64 * 4;
+        if mesh.ground.is_some() || mesh.canopy.is_some() || !mesh.stands.is_empty() {
+            self.bytes += mesh.bytes();
             self.meshes.insert(key, mesh);
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -140,10 +234,10 @@ pub fn show_proxies(world: &mut World, proxies: &Proxies, keys: &[Key]) {
         .filter(|k| !wanted.contains(k))
         .collect();
     for key in remove {
-        display.set(key, None);
+        display.set(key, Surfaces::default());
     }
     for key in wanted {
-        display.set(key, proxies.0.get(&key).cloned().flatten());
+        display.set(key, proxies.0.get(&key).cloned().unwrap_or_default());
     }
     if display.revision != revision {
         world.note_given();
@@ -160,6 +254,9 @@ fn color(c: &ComponentSpec, fallback: [u8; 4]) -> [u8; 4] {
 }
 
 struct Surface {
+    stands: Vec<Stand>,
+    stride: f32,
+    patches: BTreeMap<(Key, u32), super::super::canopy::Field>,
     mesh: TriMesh,
     colors: Vec<[u8; 4]>,
 }
@@ -179,7 +276,9 @@ impl Surface {
     }
 
     fn ground(&mut self, m: Affine3, area: Area, h: &crate::terrain::Heights, rgb: [u8; 4]) {
-        let step = (8. / h.cell()).round().clamp(1., PIECE as f32) as i32;
+        let step = (8. * self.stride / h.cell())
+            .round()
+            .clamp(1., PIECE as f32) as i32;
         let count = (area.size() - 1 + step - 1) / step;
         let sample = |surface: &mut Self, grid: Vec2| {
             let p = grid * h.cell();
@@ -259,18 +358,25 @@ impl Surface {
         models: &models::Models,
         ground: Option<&(Affine3, crate::terrain::Heights)>,
     ) {
-        use super::super::{CrownProfile, canopy::Field};
+        use super::super::canopy::Field;
         use crate::components3d::PlantKind3D;
         let middle = m.translation.xz();
         let whole = size(field_spec).xz().abs();
-        let mut patches = BTreeMap::new();
+        let stride = self.stride;
+        let base = if ground.is_some() {
+            0
+        } else {
+            m.translation.y.to_bits()
+        };
         for (i, c) in e
             .components
             .iter()
             .enumerate()
             .filter(|(_, c)| c.type_name == "PlantKind3D")
         {
-            let Some(model) = models.get(c) else { continue };
+            let Some(profile) = models.crown(c) else {
+                continue;
+            };
             let Some(asset) = field(c, "asset").and_then(Value::as_str) else {
                 continue;
             };
@@ -289,8 +395,7 @@ impl Surface {
                     .to_owned(),
                 ..Default::default()
             };
-            let dimensions = model.high - model.low;
-            if dimensions.y * look.scale < 1. {
+            if profile.height * look.scale < 1. {
                 continue;
             }
             let twin = e.components[..i]
@@ -299,57 +404,58 @@ impl Surface {
                     prev.type_name == "PlantKind3D" && field(prev, "asset") == field(c, "asset")
                 })
                 .count();
-            let crown = CrownProfile {
-                height: model.high.y,
-                radius: dimensions.x.max(dimensions.z) * 0.5,
-                pointed: dimensions.y > 2.5 * dimensions.x.max(dimensions.z),
-                color: [0.059, 0.131, 0.039],
-                heights: vec![],
-            };
-            look.crowns(middle, whole, twin as u32, |p, scale, yaw| {
+            let mut crown = profile.clone();
+            crown.radius /= stride;
+            let offset = number(c, "ground_offset", 0.);
+            let mut roots = Vec::new();
+            look.crowns(middle, whole, twin as u32, |p, scale, yaw, own| {
+                let y = ground_at(p, ground, m.translation.y) + offset;
+                roots.push(Root {
+                    position: Vec3::new(p.x, y, p.y),
+                    scale,
+                    yaw,
+                    own,
+                });
+                let p = p / stride;
                 let q = (p / CELL).floor().as_ivec2();
                 let key = Key {
                     x: q.x,
                     z: q.y,
                     level: 0,
                 };
-                patches.entry(key).or_insert_with(|| Field::new(key)).cover(
-                    p,
-                    scale,
-                    yaw,
-                    &crown,
-                    u32::MAX,
-                );
+                self.patches
+                    .entry((key, base))
+                    .or_insert_with(|| Field::new(key))
+                    .cover(p, scale, yaw, &crown, u32::MAX);
+            });
+            if !roots.is_empty() {
+                self.stands.push(Stand {
+                    asset: asset.to_owned(),
+                    diameter: 2. * profile.radius * look.scale,
+                    roots,
+                });
+            }
+        }
+    }
+
+    fn finish_stands(
+        &mut self,
+        ground: Option<&(Affine3, crate::terrain::Heights)>,
+    ) -> Option<Arc<NaniteMesh>> {
+        let mut mesh = TriMesh {
+            slots: vec![MaterialSlot::opaque("Canopy")],
+            ..Default::default()
+        };
+        let mut colors = Vec::new();
+        for ((_, base), patch) in std::mem::take(&mut self.patches) {
+            patch.surface(&mut mesh, &mut colors, self.stride, |p| {
+                ground_at(p, ground, f32::from_bits(base))
             });
         }
-        let mut indices = vec![];
-        for patch in patches.values() {
-            patch.surface(
-                |p, h, tint| {
-                    let y = ground.map_or(m.translation.y, |(transform, grid)| {
-                        let local = transform
-                            .inverse()
-                            .transform_point3(Vec3::new(p.x, 0., p.y));
-                        transform
-                            .transform_point3(Vec3::new(
-                                local.x,
-                                grid.height_at(local.xz()),
-                                local.z,
-                            ))
-                            .y
-                    });
-                    let linear = tint * 255.;
-                    self.vertex(
-                        Affine3::IDENTITY,
-                        Vec3::new(p.x, y + h, p.y),
-                        Vec3::Y,
-                        [linear.x as u8, linear.y as u8, linear.z as u8, 255],
-                    )
-                },
-                &mut indices,
-            );
+        for n in &mut mesh.normals {
+            *n = n.try_normalize().unwrap_or(Vec3::Y);
         }
-        self.mesh.indices.extend(indices);
+        cook_surface(mesh, colors)
     }
 
     fn add(
@@ -410,13 +516,17 @@ impl Surface {
     }
 }
 
-pub(super) fn merge(
+pub(super) fn merge_at(
     scene: &SceneSpec,
     entries: &[Entry],
     heights: &HeightsByPath,
     models: &models::Models,
-) -> Option<Arc<NaniteMesh>> {
+    level: u8,
+) -> Surfaces {
     let mut surface = Surface {
+        stride: (1 << level) as f32,
+        patches: BTreeMap::new(),
+        stands: Vec::new(),
         mesh: TriMesh {
             slots: vec![MaterialSlot::opaque("Distant ground")],
             ..Default::default()
@@ -445,25 +555,42 @@ pub(super) fn merge(
             ground.as_ref(),
         );
     }
-    let mut mesh = surface.mesh;
+    Surfaces {
+        canopy: surface.finish_stands(ground.as_ref()),
+        ground: cook_surface(surface.mesh, surface.colors),
+        stands: surface.stands.into(),
+    }
+}
+
+fn cook_surface(mut mesh: TriMesh, colors: Vec<[u8; 4]>) -> Option<Arc<NaniteMesh>> {
     if mesh.indices.is_empty() {
         return None;
     }
-    mesh.colors = Some(surface.colors);
+    mesh.colors = Some(colors);
     mesh.triangle_slots.resize(mesh.indices.len(), 0);
     let options = CookOptions {
         finest_only: true,
         sdf_resolution: 0,
         ..Default::default()
     };
-    crate::assets3d::cell_mesh(|| mesh_key(&mesh), || nanite::cook(&mesh, &options, &SerialJobs).ok()).map(Arc::new)
+    crate::assets3d::cell_mesh(
+        || mesh_key(&mesh),
+        || {
+            let mut cooked = nanite::cook(&mesh, &options, &SerialJobs).ok()?;
+            // Only the near entities own collision. A distant surface is
+            // drawn as one mesh and never queried by the physics world.
+            cooked.collision = Default::default();
+            Some(cooked)
+        },
+    )
+    .map(Arc::new)
 }
 
 // Key the actual worker input. Edits to a terrain border, material,
 // placement or imported model invalidate only the affected cells.
 fn mesh_key(mesh: &TriMesh) -> crate::assets3d::CookId {
     let mut hash = blake3::Hasher::new();
-    hash.update(b"Horizon authored surface 1");
+    hash.update(b"Horizon authored surface 2");
     hash.update(&nanite::BUILDER_VERSION.to_le_bytes());
     for bytes in [
         bytemuck::cast_slice(&mesh.positions),
@@ -482,6 +609,9 @@ fn mesh_key(mesh: &TriMesh) -> crate::assets3d::CookId {
 #[test]
 fn proxy_edges_match_full_resolution_even_on_a_partial_piece() {
     let mut shape = Surface {
+        stride: 1.,
+        patches: BTreeMap::new(),
+        stands: Vec::new(),
         mesh: TriMesh::default(),
         colors: Vec::new(),
     };

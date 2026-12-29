@@ -1,5 +1,5 @@
 //! Read the coarsest cut once per distinct asset. Waiting for the normal
-//! cook ticket requires no import or texture decode on the streaming worker.
+//! cook ticket keeps source imports off the streaming worker.
 use super::*;
 use crate::assets3d::{AssetPath, CookTicket, MeshSource};
 use crate::render3d::nanite::{
@@ -77,15 +77,37 @@ impl Drop for Requests {
 }
 
 #[derive(Default)]
-pub(super) struct Models(HashMap<String, (ReadyMesh3D, OnceLock<Outline>)>);
+pub(super) struct Models(HashMap<String, Model>);
+
+struct Model {
+    ready: ReadyMesh3D,
+    outline: OnceLock<Outline>,
+    crown: OnceLock<super::super::CrownProfile>,
+}
 
 impl Models {
     pub fn add(&mut self, path: String, ready: ReadyMesh3D) {
-        self.0.insert(path, (ready, OnceLock::new()));
+        self.0.insert(
+            path,
+            Model {
+                ready,
+                outline: OnceLock::new(),
+                crown: OnceLock::new(),
+            },
+        );
+    }
+
+    pub fn crown(&self, c: &ComponentSpec) -> Option<&super::super::CrownProfile> {
+        let model = self.0.get(field(c, "asset")?.as_str()?)?;
+        Some(
+            model
+                .crown
+                .get_or_init(|| super::profile::read(&model.ready)),
+        )
     }
 
     pub fn get(&self, c: &ComponentSpec) -> Option<&Outline> {
-        let (ready, outline) = self.0.get(field(c, "asset")?.as_str()?)?;
+        let Model { ready, outline, .. } = self.0.get(field(c, "asset")?.as_str()?)?;
         Some(outline.get_or_init(|| Outline::read(ready)))
     }
 }
@@ -94,18 +116,12 @@ impl Models {
 pub(super) struct Outline {
     pub vertices: Vec<(Vec3, Vec3, [u8; 4])>,
     pub triangles: Vec<[u32; 3]>,
-    pub low: Vec3,
-    pub high: Vec3,
 }
 
 impl Outline {
     fn read(ready: &ReadyMesh3D) -> Self {
         let mesh = &ready.mesh;
-        let mut out = Self {
-            low: mesh.header().bounds_min.into(),
-            high: mesh.header().bounds_max.into(),
-            ..Self::default()
-        };
+        let mut out = Self::default();
         let span = mesh.coarsest();
         let mut page = None;
         let mut buffer = Vec::new();

@@ -157,6 +157,10 @@ impl Tile {
                 let stand = world.sample(centre);
                 let shade = smooth(0.21, 0.75, stand.trees);
                 let woodland = rand(704) < shade;
+                if woodland && world.land.forest_floor {
+                    // The understorey pass uses actual roots and canopy gaps here.
+                    continue;
+                }
                 let strength = if woodland {
                     grove * (0.31 + 0.46 * stand.wetness + 0.23 * stand.understory)
                 } else {

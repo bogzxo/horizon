@@ -106,6 +106,7 @@ const VIEW_SUN_STRIPS = VIEW_GROVE_CHECK;
 const TRIAL_GROVE_SHELTER = 1u;
 const TRIAL_GROVE_HALF = 0u;
 const TRIAL_LEAF_BOUNDS = 0.0;
+const TRIAL_CROWN_ORDER = 0u;
 const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
     if (view.flags & (VIEW_ORTHO | VIEW_SUN_STRIPS)) == (VIEW_ORTHO | VIEW_SUN_STRIPS) {
@@ -671,6 +672,15 @@ fn guarded_tree(c: GpuClusterHeader, instance: u32, cluster: u32, screen: Screen
     return BIN_SOFTWARE;
 }
 
+// The ordinary camera has eight spare counters here. The separate
+// left-out diagnostic uses the same offsets in its own counter buffer.
+const C_CROWN = 48u;
+var<private> crown_band: u32;
+
+fn ordering() -> bool {
+    return CAMERA_QUEUE && !LEFT_OUT && !BOTH_SIDES && TRIAL_CROWN_ORDER != 0u && params.pass_index == 0u;
+}
+
 fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool, revisiting: bool) -> u32 {
     if BOTH_SIDES && instances[instance].pose != 0u { return DROP; }
     let world = instances[instance].world;
@@ -723,6 +733,12 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool, 
     let masked = is_masked(c, instance);
     let screen = project_box(box, view.view_proj);
     var bin = select(BIN_OPAQUE, BIN_MASKED, masked);
+    if masked && ordering() {
+        let d = dot(box.center, box.center);
+        // Boundaries in metres: 4, 8, 12, 16, 24, 32, 48.
+        crown_band = u32(d > 16.0) + u32(d > 64.0) + u32(d > 144.0) + u32(d > 256.0)
+                   + u32(d > 576.0) + u32(d > 1024.0) + u32(d > 2304.0);
+    }
     if meets_no_pixel(screen) { return DROP; }
     // Near cutouts normally use a whole season's wind room. For small leaves
     // allow the projected box for this gust. It encloses every displacement
@@ -922,6 +938,8 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     var of_cubes = false;
     if id.x < known.count {
         item = enter(cluster_queue[params.pass_index * CLUSTER_CAP + id.x]);
+        // Only this lane reads this slot. Retries go to the other half.
+        if ordering() { cluster_queue[id.x] = GpuWorkItem(NONE, 0u); }
         let comes = (item.index & COMES) != 0u;
         let revisiting = (item.index & REVISIT) != 0u;
         item.index &= ~(COMES | REVISIT);
@@ -984,7 +1002,12 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         }
     }
     visible_clusters[visible] = GpuVisibleCluster(leave(item).instance, item.index);
-    raster_list[kind * VISIBLE_CAP + at] = visible;
+    if kind == BIN_MASKED && ordering() {
+        let rank = atomicAdd(&counters[C_CROWN + crown_band], 1u);
+        cluster_queue[id.x] = GpuWorkItem(visible, (crown_band << 24u) | rank);
+    } else {
+        raster_list[kind * VISIBLE_CAP + at] = visible;
+    }
     if auditing() && of_cubes { audit_item(item, visible, id.x); }
     if of_cubes && (view.flags & (VIEW_BRICK_RETRY | VIEW_ORTHO)) == VIEW_BRICK_RETRY {
         if TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u {
@@ -994,4 +1017,24 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
             raster_list[BRICK_MASKS + visible] = retry_mask(GpuVisibleCluster(item.instance, item.index));
         }
     }
+}
+
+// Reuse the first dispatch dimensions. Rank assignment happened only
+// after the visible cap, so these contiguous bands fill exactly the same
+// masked range as unsorted culling even on a crowded frame.
+@compute @workgroup_size(64)
+fn cs_crown_order(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= min(atomicLoad(&counters[C_CLUSTERS]), CLUSTER_CAP) { return; }
+    let item = cluster_queue[id.x];
+    if item.instance == NONE { return; }
+    let band = item.index >> 24u;
+    var offset = item.index & 0xffffffu;
+    if band > 0u { offset += atomicLoad(&counters[C_CROWN + 0u]); }
+    if band > 1u { offset += atomicLoad(&counters[C_CROWN + 1u]); }
+    if band > 2u { offset += atomicLoad(&counters[C_CROWN + 2u]); }
+    if band > 3u { offset += atomicLoad(&counters[C_CROWN + 3u]); }
+    if band > 4u { offset += atomicLoad(&counters[C_CROWN + 4u]); }
+    if band > 5u { offset += atomicLoad(&counters[C_CROWN + 5u]); }
+    if band > 6u { offset += atomicLoad(&counters[C_CROWN + 6u]); }
+    raster_list[BIN_MASKED * VISIBLE_CAP + offset] = item.instance;
 }

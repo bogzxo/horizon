@@ -3,6 +3,8 @@ use crate::api::Settings3D;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vegetation {
+    /// Fraction of the seeded understory patches to include in a near cell.
+    pub understory: f32,
     pub individual: f32,
     pub groups: f32,
     /// Keep grouped tree bricks after the undergrowth falls below a few pixels.
@@ -43,7 +45,8 @@ impl Vegetation {
         } else {
             groups
         };
-        Self { individual, groups, crowns, canopy, brick_px, clusters, forest_level, leaf_error, error, triangles, falloff }
+        let understory = if amount > 1.5 { 1.0 } else if amount >= 0.8 { 0.6 } else if amount >= 0.5 { 0.45 } else { 0.3 };
+        Self { understory, individual, groups, crowns, canopy, brick_px, clusters, forest_level, leaf_error, error, triangles, falloff }
     }
 
     /// Match the projected size of a 2 m crown sample at the handover.

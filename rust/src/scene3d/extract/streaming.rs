@@ -13,6 +13,7 @@ use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
 mod outcrops;
+mod stands;
 use outcrops::{Outcrop, RangeView};
 
 struct Prepared {
@@ -172,23 +173,27 @@ impl Loaded {
                     instance.user = (instance.user & !VEGETATION_RING) | ((1 + ring as u32) << VEGETATION_SHIFT);
                 }
             }
-            let masked = if instance.user & 0xffff0000 == 0x53540000 {
-                instance.user & 512 != 0
-            } else {
-                instance.flags & INSTANCE_FORCE_MASKED != 0
-            };
-            if age >= 6 {
-                instance.user &= KEEP_ON_FADE;
-                if !masked {
-                    instance.flags &= !INSTANCE_FORCE_MASKED;
-                }
-            } else {
-                instance.flags |= INSTANCE_FORCE_MASKED;
-                instance.user =
-                    0x53540000 | (age << 1) | (u32::from(incoming) << 8) | (u32::from(masked) << 9) | (instance.user & KEEP_ON_FADE);
-            }
+            fade_instance(&mut instance, age, incoming);
             renderer.write(at, instance);
         }
+    }
+}
+
+fn fade_instance(instance: &mut GpuInstance, age: u32, incoming: bool) {
+    let masked = if instance.user & 0xffff0000 == 0x53540000 {
+        instance.user & 512 != 0
+    } else {
+        instance.flags & INSTANCE_FORCE_MASKED != 0
+    };
+    if age >= 6 {
+        instance.user &= KEEP_ON_FADE;
+        if !masked {
+            instance.flags &= !INSTANCE_FORCE_MASKED;
+        }
+    } else {
+        instance.flags |= INSTANCE_FORCE_MASKED;
+        instance.user =
+            0x53540000 | (age << 1) | (u32::from(incoming) << 8) | (u32::from(masked) << 9) | (instance.user & KEEP_ON_FADE);
     }
 }
 
@@ -375,7 +380,26 @@ impl Resident {
         old
     }
 
+    fn fade_cost(&self, fade: &Fade) -> u64 {
+        fade.incoming.iter().filter_map(|(key, generation)| {
+            self.cells.get(key).filter(|cell| cell.generation == *generation).map(|cell| cell.triangles)
+        }).sum()
+    }
+
     fn advance(&mut self, renderer: &mut Extractor3D, deadline: Instant) {
+        let limit = (crate::render3d::trial::FADE_TRIANGLES.get() * 1_000_000.0) as u64;
+        self.advance_with_limit(renderer, deadline, limit);
+    }
+
+    fn advance_with_limit(&mut self, renderer: &mut Extractor3D, deadline: Instant, limit: u64) {
+        // Never pause a transition part way through. Count even the ones
+        // near retirement in case the time budget runs out before their turn.
+        let mut active = if limit == 0 {
+            0
+        } else {
+            self.fading.iter().filter(|fade| fade.age > 0).map(|fade| self.fade_cost(fade)).sum::<u64>()
+        };
+        let mut waiting = false;
         for _ in 0..self.fading.len() {
             if Instant::now() >= deadline {
                 break;
@@ -384,6 +408,17 @@ impl Resident {
                 break;
             };
 
+            if limit != 0 && fade.age == 0 {
+                let cost = self.fade_cost(&fade);
+                // One oversized split can always run by itself. Keep its
+                // place ahead of cheaper arrivals while active fades drain.
+                if waiting || (active != 0 && active + cost > limit) {
+                    waiting = true;
+                    self.fading.push_back(fade);
+                    continue;
+                }
+                active += cost;
+            }
             fade.age += 1;
             if fade.age <= 0 {
                 self.fading.push_back(fade);
@@ -423,7 +458,8 @@ impl Resident {
 
     // Upload only one group at a time. Its predecessor survives until the last group is present.
     fn upload(&mut self, renderer: &mut Extractor3D, deadline: Instant) {
-        self.upload_until(renderer, crate::render3d::trial::CASTER_FADE.on(), || Instant::now() < deadline);
+        let stagger = crate::render3d::trial::CASTER_FADE.on() || crate::render3d::trial::FADE_TRIANGLES.get() > 0.0;
+        self.upload_until(renderer, stagger, || Instant::now() < deadline);
     }
 
     fn upload_until(&mut self, renderer: &mut Extractor3D, stagger: bool, mut within_budget: impl FnMut() -> bool) {
@@ -631,34 +667,37 @@ struct SurfaceSlot {
 
 #[derive(Default)]
 pub(super) struct Proxies {
+    forest: stands::Forest,
     revision: u64,
-    slots: HashMap<Node, SurfaceSlot>,
+    slots: HashMap<(Node, bool), SurfaceSlot>,
     material: Option<RunId>,
     changing: bool,
 }
 
 impl Extractor3D {
-    fn sync_proxies(&mut self, world: &World) {
+    fn sync_proxies(&mut self, world: &World, camera: Option<Camera>) {
         use crate::scene3d::streaming::authored::{Display, Runtime};
         let display = world.resources.get::<Display>();
         let revision = display.map_or(0, |d| d.revision);
-        if revision == self.proxies.revision && !self.proxies.changing {
-            return;
-        }
         let mut proxies = std::mem::take(&mut self.proxies);
         let live = world.resources.contains::<Runtime>();
         let loading = live && self.is_loading_models();
+        let moved = proxies.forest.sync(self, world, camera, loading);
+        if revision == proxies.revision && !proxies.changing && !moved {
+            self.proxies = proxies;
+            return;
+        }
         let mut changing = false;
         proxies.slots.retain(|key, slot| {
             let at = slot.instance;
-            let wanted = display.and_then(|d| d.meshes.get(key));
-            if wanted.is_some_and(|mesh| Arc::ptr_eq(mesh, &slot.mesh)) {
-                if slot.age > 0 {
+            let wanted = display.and_then(|d| d.meshes.get(&key.0)).and_then(|pair| pair.get(key.1));
+            let coverage = if key.1 { proxies.forest.coverage(key.0) } else { 0 };
+            if coverage < 6 && wanted.is_some_and(|mesh| Arc::ptr_eq(mesh, &slot.mesh)) {
+                if slot.age > 0 || coverage > 0 {
                     let mut instance = self.instances[at];
-                    instance.user = 0;
-                    instance.flags &= !INSTANCE_FORCE_MASKED;
+                    fade_instance(&mut instance, if coverage == 0 { 6 } else { coverage }, false);
                     self.write(at, instance);
-                    slot.age = 0;
+                    slot.age = coverage;
                 }
                 return true;
             }
@@ -669,8 +708,7 @@ impl Extractor3D {
                 changing = true;
                 if !loading || slot.age > 0 {
                     let mut instance = self.instances[at];
-                    instance.flags |= INSTANCE_FORCE_MASKED;
-                    instance.user = 0x53540000 | (slot.age << 1);
+                    fade_instance(&mut instance, slot.age, false);
                     self.write(at, instance);
                     slot.age += 1;
                 }
@@ -683,8 +721,11 @@ impl Extractor3D {
         });
         proxies.revision = revision;
         if let Some(display) = display {
-            for (&key, mesh) in &display.meshes {
-                if proxies.slots.contains_key(&key) {
+            for (key, mesh) in display.meshes.iter().flat_map(|(&node, pair)| {
+                [false, true].into_iter().filter_map(move |canopy| pair.get(canopy).map(|mesh| ((node, canopy), mesh)))
+            }) {
+                let coverage = if key.1 { proxies.forest.coverage(key.0) } else { 0 };
+                if coverage >= 6 || proxies.slots.contains_key(&key) {
                     continue;
                 }
                 let Some(handle) = self.meshes.streamed(mesh.clone()) else {
@@ -695,13 +736,19 @@ impl Extractor3D {
                 let template = GpuInstance {
                     mesh: handle.0,
                     material_base: self.materials.base(run),
+                    user: if key.1 { CANOPY_SURFACE } else { 0 },
                     flags: INSTANCE_VISIBLE,
                     max_scale: 1.,
                     ..GpuInstance::zeroed()
                 };
                 let at = self.vacant();
-                self.write(at, instance(template, Placement { template: 0, transform: Affine3::IDENTITY, tint: u32::MAX }));
-                proxies.slots.insert(key, SurfaceSlot { mesh: mesh.clone(), handle, instance: at, age: 0 });
+                let tint = if key.1 { crate::scene3d::streaming::visibility::tint(u32::MAX, 0.) } else { u32::MAX };
+                let mut placed = instance(template, Placement { template: 0, transform: Affine3::IDENTITY, tint });
+                if coverage > 0 {
+                    fade_instance(&mut placed, coverage, false);
+                }
+                self.write(at, placed);
+                proxies.slots.insert(key, SurfaceSlot { mesh: mesh.clone(), handle, instance: at, age: coverage });
             }
         }
         if proxies.slots.is_empty() && let Some(run) = proxies.material.take() {
@@ -718,7 +765,7 @@ impl Extractor3D {
         views: &[ViewRequest3D],
         look: Option<&Environment3D>,
     ) -> Option<(EntityId, Camera)> {
-        self.sync_proxies(world);
+        self.sync_proxies(world, views.first().and_then(|v| v.camera).or(own.map(|(_, camera)| camera)));
         let Some(config) = world.resources.get::<Streaming3D>() else {
             if let Some(mut resident) = self.cells.take() {
                 let keys: Vec<_> = resident.cells.keys().copied().collect();
@@ -1029,6 +1076,40 @@ mod tests {
             assert_ne!(renderer.instances[first].flags & INSTANCE_VISIBLE, 0);
         }
         assert_eq!(offsets, [true; 6]);
+    }
+
+    #[test]
+    fn triangle_limit_holds_whole_exchanges_and_allows_one_oversized_cell() {
+        let config = Streaming3D { active: Default::default(), names: vec!["mesh".into()], source: Arc::new(Example) };
+        let mut r = Resident::new(&config);
+        let mut renderer = Extractor3D::default();
+        let template = renderer.another();
+        renderer.instances[template].flags = INSTANCE_VISIBLE;
+        r.templates.push(template);
+        let mut slots = vec![];
+        for x in 0..3 {
+            let key = Node { x, z: 0, level: 0 };
+            r.install(&mut renderer, key, Detail::Groups, Example.load(key, Detail::Groups));
+            let old = r.cells[&key].slot(0);
+            let incoming = prepare(Example.load(key, Detail::Trees), &[(renderer.instances[template], 100)]);
+            r.pending.push_back(Change { remove: vec![key], add: vec![(key, Detail::Trees, incoming)] });
+            r.upload_until(&mut renderer, true, || true);
+            // Force all three starts onto the same frame.
+            r.fading.back_mut().unwrap().age = 0;
+            slots.push((old, r.cells[&key].slot(0)));
+        }
+        let cost = r.fade_cost(&r.fading[0]);
+        assert!(cost > 0);
+        for frame in 1..=12 {
+            let cap = if frame <= 6 { 2 * cost } else { cost - 1 };
+            r.advance_with_limit(&mut renderer, Instant::now() + Duration::from_secs(1), cap);
+            for (i, &(old, new)) in slots.iter().enumerate() {
+                let start = if i == 2 { 7 } else { 1 };
+                assert_eq!(renderer.instances[old].flags & INSTANCE_VISIBLE != 0, frame < start + 5);
+                assert_eq!(renderer.instances[new].flags & INSTANCE_VISIBLE != 0, frame >= start);
+            }
+        }
+        assert!(r.fading.is_empty());
     }
 
     #[test]

@@ -77,6 +77,7 @@ fn enter(item: GpuWorkItem) -> GpuWorkItem {
     return GpuWorkItem(instance, item.index);
 }
 // Lost nodes and clusters can affect any page of their aim, and no other sun level.
+const CAMERA_QUEUE = false;
 fn lost_aim() -> u32 { return 1u << (8u + min(looking_through, SUN_VIEWS)); }
 fn leave(item: GpuWorkItem) -> GpuWorkItem {
     return GpuWorkItem(item.instance | (looking_through << VIEW_SHIFT) | mover, item.index);
