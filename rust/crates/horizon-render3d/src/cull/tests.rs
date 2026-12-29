@@ -25,6 +25,14 @@ use crate::{Camera, MeshHandle, Projection3D, RenderWorld3D, Settings3D, Softwar
 
 const EVERYTHING: &dyn Fn(u32) -> bool = &|_| true;
 
+#[test]
+fn exposure_bytes_pad_each_tile_row() {
+    assert_eq!(super::exposure_bytes([1, 1]), 4);
+    assert_eq!(super::exposure_bytes([256, 8]), 4);
+    assert_eq!(super::exposure_bytes([257, 9]), 16);
+    assert_eq!(super::exposure_bytes([1920, 1080]), 8 * 135 * 4);
+}
+
 fn no_features() -> Vec<Device> {
     devices(wgpu::Features::empty())
 }

@@ -120,11 +120,14 @@ pub const PASSES: &[PassDesc] = &[
     },
     PassDesc {
         entry: "cs_winners",
-        also: &["cs_known", "cs_grove_age"],
+        also: &["cs_known", "cs_grove_age", "cs_exposed"],
         kind: PassKind::Compute,
-        max_storage: 5,
+        max_storage: 6,
         shader: &[COMMON, include_str!("winners.wgsl")],
-        groups: &[&[texture_uint(0, C)], &[storage(0, C), storage_mut(1, C), storage(2, C), storage(3, C), storage(4, C)]],
+        groups: &[
+            &[texture_uint(0, C), texture_depth(1, C), uniform::<GpuView>(2, C), storage_mut(3, C)],
+            &[storage(0, C), storage_mut(1, C), storage(2, C), storage(3, C), storage(4, C)],
+        ],
     },
 ];
 
@@ -242,6 +245,7 @@ pub struct Cull {
     stages: Vec<Stage>,
     known: Stage,
     grove_age: Stage,
+    exposed: Stage,
     /// `cs_cluster_cull` for the faces of a cube.
     both_sides: Late<Stage>,
     /// Made when somebody first wants to see what isn't drawn.
@@ -328,6 +332,11 @@ fn one<T>(buffer: &wgpu::Buffer) -> BindingResource<'_> {
     BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size })
 }
 
+// One bit per 8x8 tile, padded to complete words at the right edge.
+pub(crate) fn exposure_bytes([width, height]: [u32; 2]) -> u64 {
+    u64::from(width.div_ceil(256)) * u64::from(height.div_ceil(8)) * 4
+}
+
 impl Cull {
     pub fn new(gpu: &Gpu) -> Self {
         let module = |label, pass: usize| {
@@ -346,6 +355,7 @@ impl Cull {
         Self {
             stages,
             known: Stage::of(gpu, &PASSES[WINNERS], "cs_known", &winners),
+            exposed: Stage::of(gpu, &PASSES[WINNERS], "cs_exposed", &winners),
             grove_age: Stage::of(gpu, &PASSES[WINNERS], "cs_grove_age", &winners),
             both_sides: Late::default(),
             left_out: Late::default(),
@@ -423,6 +433,10 @@ impl Cull {
                 screen: targets.size.map(|v| v.div_ceil(2 << mip).div_ceil(8)),
             }
         });
+        let pixels = if crate::trial::BRICK_GUARD.on() && !targets.capture {
+            u64::from(targets.size[0]) * u64::from(targets.size[1])
+        } else { 1 };
+        let previous = storage_buffer(gpu, "previous camera depths", pixels * 4);
         ViewGroups {
             generation: targets.generation(),
             // The three culling stages describe this group alike, so it serves them all.
@@ -437,7 +451,12 @@ impl Cull {
             ),
             hzb: hzb.collect(),
             hzb_whole: false,
-            winners: self.stages[WINNERS].bind(gpu, 0, &[(0, BindingResource::TextureView(&targets.visibility.view))]),
+            winners: self.stages[WINNERS].bind(gpu, 0, &[
+                (0, BindingResource::TextureView(&targets.visibility.view)),
+                (1, BindingResource::TextureView(&targets.depth.view)),
+                (2, targets.uniform.as_entire_binding()),
+                (3, previous.as_entire_binding()),
+            ]),
             still: None,
             remembered: 0,
         }
@@ -606,6 +625,25 @@ impl Cull {
             self.views[ctx.view_index].as_mut().expect("refresh has made them").still = Some(group);
         }
         self.pyramid(ctx, step);
+        if history && pass == Occlusion::First && crate::trial::BRICK_GUARD.on()
+            && ctx.world.views.len() == 1 && !ctx.view.freeze_culling
+            && crate::trial::GROVE_FIRST.on() && crate::trial::GROVE_COMPACT.on()
+            && crate::trial::GROVE_PERIOD.get() >= 2.0
+            && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on())
+        {
+            use horizon_nanite::gpu::{CLUSTER_CAP, VISIBLE_CAP};
+            let bytes = exposure_bytes(ctx.targets.size);
+            let masks = if crate::raster::software::checking(ctx.world) { CLUSTER_CAP } else { 0 };
+            let end = ctx.scene.raster_list.size() - 4 * u64::from(17 * VISIBLE_CAP + 4 + masks);
+            ctx.encoder.clear_buffer(&ctx.scene.raster_list, end - bytes, Some(bytes));
+            let (scene, view) = self.groups(ctx.view_index);
+            let [x, y] = ctx.targets.size.map(|n| n.div_ceil(8));
+            let compute = ctx.encoder.compute("exposed tree tiles");
+            compute.set_pipeline(&self.exposed.pipeline);
+            compute.set_bind_group(0, &view.winners, &[]);
+            compute.set_bind_group(1, &scene.winners, &[]);
+            compute.dispatch_workgroups(x, y, 1);
+        }
         if history && pass == Occlusion::Second {
             use horizon_nanite::gpu::VISIBLE_CAP;
             // The clear touches only the prediction bits after the three lists.

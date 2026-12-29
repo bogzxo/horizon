@@ -68,5 +68,5 @@ fn sun_comes_through(cells: SunCells, index: u32) -> bool {
     let words = shadow_views[6].light + (slot - 1u) * HIDE_WORDS;
     if shadow_table[words] != entry + 1u { return true; }
     let inside = cell % HIDE_CELLS;
-    return bitcast<f32>(shadow_table[words + 1u + inside.y * HIDE_CELLS + inside.x]) <= cells.limit;
+    return bitcast<f32>(shadow_table[words + 1u + inside.y * HIDE_CELLS + inside.x] & 0x7fffffffu) <= cells.limit;
 }

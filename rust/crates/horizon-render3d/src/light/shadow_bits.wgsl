@@ -35,6 +35,7 @@ fn forest_sun() -> bool {
 const TRIAL_LEAF_LAMPS = 1u;
 /// Whether the places of a filter are projected together, `sun_once` in trial.rs.
 const TRIAL_SUN_ONCE = 0u;
+const TRIAL_SUN_FLAT = 0u;
 /// Places in the unit disk: of the search for what throws the shadow, and of the filter.
 struct ShadowTaps { search: vec2<f32>, edge: vec2<f32> }
 /// A normal map may turn a surface away from a light that its neighbours still see. They count this pixel's bit, so it is
@@ -218,6 +219,36 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     return sun_search(position, shading, direction, cos_radius, places, SUN_BITS, 0u);
 }
 
+// A single lookup replaces the blocker search AND edge filter only
+// inside one certified 8x8 cell on a static page. Both filters fit the
+// search radius. Grazing receivers can move by up to seven radii along
+// the sun. Allow for the normal bias changing with distance as well.
+fn uniform_sun(level: u32, position: vec3<f32>, normal: vec3<f32>, radius: f32) -> u32 {
+    let table = shadow_views[6].light;
+    if table == 0u || sun_moves() { return 0u; }
+    let map = sun_map(level, position, normal, vec4<f32>(0.0));
+    let entry = sun_page(map, map.clip);
+    if entry == 0u { return 0u; }
+    let texel = sun_texel(map.clip);
+    let page = sun_entry(level, vec2<u32>(texel) / SHADOW_PAGE);
+    let words = table + (entry - 1u) * 257u;
+    if shadow_table[words] != page + 1u { return 0u; }
+    let cell = vec2<u32>(texel) / 8u;
+    let record = shadow_table[words + 1u + (cell.y & 15u) * 16u + (cell.x & 15u)];
+    if (record & 0x80000000u) == 0u { return 0u; }
+    let scale = shadow_views[level].texel_m;
+    let far = vec3<f32>(length(position) + radius * 8.0, 0.0, 0.0);
+    let bias = shadow_offset(far, max(scale, 2.0 * sun_pixel(far)))
+             - shadow_offset(position, max(scale, 2.0 * sun_pixel(position)));
+    let edge = abs(texel - (vec2<f32>(cell) * 8.0 + 4.0));
+    if max(edge.x, edge.y) + (radius + bias) / scale >= 3.98 { return 0u; }
+    let raw = bitcast<f32>(record & 0x7fffffffu);
+    let depth = select(0.0, raw + bitcast<f32>(shadow_table[SHADOW_DEPTH_SHIFT + entry - 1u]), raw != 0.0);
+    let gap = (depth - map.clip.z) * SUN_DEPTH_RANGE;
+    if abs(gap) <= 8.0 * radius + bias + 0.02 { return 0u; }
+    return select(SUN_OPEN, SUN_CLOSED, gap > 0.0);
+}
+
 // The short search keeps its centre sample and blocker estimate when a neighbouring pixel
 // disagrees. The subsequent edge filter still reads all four places on every such pixel.
 fn sun_search(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32,
@@ -232,6 +263,12 @@ fn sun_search(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos
     let search = max(slope * 50.0, sharp);
     let search_level = sun_filter_level(level, search);
     let push = sun_push(level, position, search);
+    if TRIAL_SUN_FLAT != 0u && level == search_level && push.w == 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
+        let answer = uniform_sun(level, position, normal, search);
+        if answer != 0u {
+            return SunLook(normal, level, push, -1.0, answer, answer == SUN_CLOSED, false, SunReach(0.0, 0.0));
+        }
+    }
     let middle = max(sun_gap(level, position, normal, push), 0.0);
     var reach = SunReach(0.0, 0.0);
     var gaps = middle;
@@ -347,6 +384,7 @@ fn on_screen(clip: vec4<f32>) -> vec2<f32> {
 fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: array<vec2<f32>, 4>) -> u32 {
     if !has_sun_shadow() { return ALL_SUN; }
     var taps = places;
+    if TRIAL_SUN_FLAT != 0u && look.radius < 0.0 { return select(0u, ALL_SUN, look.can_be == SUN_OPEN); }
     let edge_level = sun_filter_level(look.level, look.radius);
     var lit = 0u;
     // Two loops, as in `sun_look`.

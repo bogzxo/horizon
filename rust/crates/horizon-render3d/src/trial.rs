@@ -206,18 +206,17 @@ pub static GROVE_COMPACT: Switch = Switch::new(
     "grove_compact", "Dispatch only surviving bricks. Refresh siblings in four frames.",
     [0.0, 4.0, 4.0], 0.0, "TRIAL_GROVE_COMPACT",
 );
-// Timing bounds only. They deliberately skip work without repairing the image.
-pub static BRICK_LIMIT: Switch = Switch::new(
-    "brick_limit", "After 480 draws, submit only winning tree bricks beyond 50 m on compact lists.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_LIMIT",
+pub static BRICK_GUARD: Switch = Switch::new(
+    "brick_guard", "Replay distant tree winners, repair exposed tiles and refresh one brick in sixteen.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_BRICK_GUARD",
 );
-pub static LEAF_LIMIT: Switch = Switch::new(
-    "leaf_limit", "After 480 draws, submit only masked tree clusters that won a pixel last frame.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_LEAF_LIMIT",
+pub static FAR_CROWN: Switch = Switch::new(
+    "far_crown", "Use a single filtered leaf material on distant crowns, retaining normals and shelter.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_FAR_CROWN",
 );
-pub static SAMPLE_LIMIT: Switch = Switch::new(
-    "sample_limit", "Measure a single material and shadow sample set per coherent quad. Other pixels show grey.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_SAMPLE_LIMIT",
+pub static SUN_FLAT: Switch = Switch::new(
+    "sun_flat", "Reuse a sun depth within a uniform shadow filter footprint.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_SUN_FLAT",
 );
 pub static GROVE_HALF: Switch = Switch::new(
     "grove_half", "In compact mode test unsheltered distant losses every other frame. Winners keep the full guard.",
@@ -1576,7 +1575,7 @@ pub static ALL: [&Switch; 235] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
-    &BRICK_LIMIT, &LEAF_LIMIT, &SAMPLE_LIMIT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &BRICK_GUARD, &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
@@ -1913,6 +1912,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hardware_census_pipeline_is_valid() {
+        let mut source = crate::raster::vertex::PASSES[0].source();
+        source.push_str(include_str!("renderer/hardware_counts.wgsl"));
+        check(&source).unwrap();
+    }
+
+    #[test]
     fn an_explicit_light_setting_wins_over_the_streaming_preset() {
         // The scene can change this while a renderer makes its pipelines.
         assert!(CANOPY_LIGHT.constant.is_empty());
@@ -2010,11 +2016,11 @@ mod tests {
     }
 
     #[test]
-    fn timing_bounds_require_an_explicit_opt_in() {
+    fn brick_and_light_trials_require_an_explicit_opt_in() {
         for dx12 in [false, true] {
             for stream in [false, true] {
                 let mut expected = with_defaults("", dx12, stream, stream).unwrap();
-                for limit in [&BRICK_LIMIT, &LEAF_LIMIT, &SAMPLE_LIMIT] {
+                for limit in [&BRICK_GUARD, &FAR_CROWN, &SUN_FLAT] {
                     let i = ALL.iter().position(|s| s.name == limit.name).unwrap();
                     assert_eq!(expected[i], 0.0);
                     expected[i] = 1.0;
