@@ -22,7 +22,7 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     use wgpu::{BindingResource, BindGroupEntry, TextureFormat};
     let Some(lengths) = read::<2>(gpu, &scene.counters, u64::from(C_RASTER_P1) * 4) else { return };
     let capacity = lengths[0].max(lengths[1]).clamp(1, WINDOW);
-    let tally = storage_buffer(gpu, "triangle samples", START + u64::from(capacity) * 124 * 12);
+    let tally = storage_buffer(gpu, "triangle samples", START + u64::from(capacity) * 124 * 16);
     let mut source = crate::raster::vertex::PASSES[0].source();
     source.push_str(include_str!("hardware_counts.wgsl"));
     let device = &gpu.device;
@@ -107,10 +107,10 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
         }
     }
     gpu.queue.submit([encoder.finish()]);
-    if let Some(rows) = read::<64>(gpu, &tally, 0) {
-        eprintln!("HW1 frame={frame} lists={lengths:?} sent back reject empty hidden small union fragments cut won small_live outgoing incoming back_fragments masked");
-        for (label, row) in ["leaves", "bark", "ground", "other"].iter().zip(rows.chunks_exact(16)) {
-            eprintln!("HW1 {label} {:?}", &row[..15]);
+    if let Some(rows) = read::<80>(gpu, &tally, 0) {
+        eprintln!("HW1 frame={frame} lists={lengths:?} sent back reject empty hidden small union fragments cut won small_live outgoing incoming back_fragments masked behind_leaf");
+        for (label, row) in ["leaves_near", "bark", "ground", "other", "leaves_far"].iter().zip(rows.chunks_exact(16)) {
+            eprintln!("HW1 {label} {:?}", row);
         }
     }
 }
