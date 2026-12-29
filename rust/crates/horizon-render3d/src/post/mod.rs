@@ -12,7 +12,7 @@ mod lens;
 mod passes;
 mod shown;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(crate) mod tests;
 mod white;
 
 use glam::Mat4;

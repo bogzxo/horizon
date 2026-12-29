@@ -231,8 +231,9 @@ fn strands_take_the_place_of_the_cards() {
         println!("{}: {} pixels with strands of {}", rig.name, strands.len(), there.len());
         assert!(strands.len() > 2800 && strands.len() == there.len(), "{} of {}", strands.len(), there.len());
         // The middle of the ball has no holes.
-        let middle = |pixel: &&usize| (*pixel % 320).abs_diff(160) < 25 && (*pixel / 320).abs_diff(120) < 25;
-        assert!(strands.iter().filter(middle).count() > 49 * 49 * 9 / 10);
+        let middle = |pixel: &&usize| (*pixel % 320).abs_diff(160) < 15 && (*pixel / 320).abs_diff(120) < 15;
+        let filled = strands.iter().filter(middle).count();
+        assert!(filled == 29 * 29, "{filled} of {}", 29 * 29);
         let light: f32 = strands.iter().map(|pixel| shot.hdr[*pixel].y).sum::<f32>() / strands.len() as f32;
         let dark = strands.iter().filter(|pixel| shot.hdr[**pixel].y <= 0.0).count();
         assert!(light > 100.0 && dark * 10 < strands.len(), "{light}, {dark} dark ones");
@@ -449,6 +450,56 @@ fn hair_goes_with_the_wind() {
         let (storm, left, _) = look(1.0, 9.0);
         println!("{}: from {calm} to {storm}, {all} and {left} pixels", rig.name);
         assert!((storm - calm).abs() > 1.0 && left * 10 > all * 8 && left * 10 < all * 14, "{calm} {storm} {all} {left}");
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_that_goes_by_leaves_nothing_on_the_sky() {
+    use crate::post::tests::{expose, film, jitter, read, resolved};
+    Rig::each(module_path!(), "hair_that_goes_by_leaves_nothing_on_the_sky", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        stage.world.environment.flags = SKY_COLOR | 0xb0_a090 << SKY_COLOR_SHIFT;
+        stage.world.environment.sky_intensity = 5_000.0;
+        stage.world.views[0].settings.bloom = false;
+        expose(&mut stage, 0.18 / 2_000.0);
+        stage.settle(&rig);
+        let (camera, [width, height]) = (stage.world.views[0].camera, stage.targets.size.map(|side| side as usize));
+        for frame in 0..24 {
+            film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+        }
+        let mut was = vec![false; width * height];
+        let (mut stained, mut left) = (0, 0);
+        for frame in 24..48 {
+            // The cards and both bones go to the right, about two pixels in each frame.
+            for i in [0, 2, 3] {
+                let instance = &mut stage.world.instances[i];
+                instance.prev_world = instance.world;
+                instance.world[0][3] += 0.008;
+            }
+            film(&rig, &mut stage, camera, jitter(frame), false);
+            let image = resolved(&rig, &stage);
+            let params = read(&rig, &stage.targets.gb_color.texture, 1).split_off(width * height);
+            let encoder = rig.device.encoder("read back");
+            let depth = rig.read(encoder, &[(&stage.targets.depth.texture, wgpu::TextureAspect::DepthOnly, 1)]).remove(0);
+            let is_drawn: Vec<_> = depth.iter().map(|depth| f32::from_bits(*depth) > 0.0).collect();
+            // Strands thinner than a pixel are in some of the frames only, so the pixels around the hair are left out.
+            let is_clear = |pixel: usize| {
+                let (x, y) = (pixel % width, pixel / width);
+                (y.saturating_sub(4)..(y + 5).min(height)).all(|y| (x.saturating_sub(4)..(x + 5).min(width)).all(|x| !is_drawn[y * width + x]))
+            };
+            // The corner has never had anything else than sky.
+            let sky = image[0];
+            for pixel in (0..was.len()).filter(|pixel| was[*pixel] && is_clear(*pixel)) {
+                left += 1;
+                stained += usize::from((image[pixel] - sky).abs().max_element() > sky.max_element() * 0.03);
+            }
+            for (pixel, was) in was.iter_mut().enumerate() {
+                *was |= is_drawn[pixel] && params[pixel] >> 24 & 15 == 7;
+            }
+        }
+        println!("{}: {stained} of {left} pixels still show hair", rig.name);
+        assert!(left > 2_000 && stained * 100 < left, "{stained} of {left}");
     });
 }
 
