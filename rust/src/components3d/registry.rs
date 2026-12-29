@@ -473,8 +473,8 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
         .maybe_float("lod_distance", 0.0, |c| c.lod_distance, |c, v| c.lod_distance = v)
 }
 
-/// The groups `wind` and `weather` of an [`Environment3D`]. Its `fog` is that of the scene, so the mist of the weather, which
-/// scripts can have come and go, has no field in a document.
+/// The groups `wind` and `weather` of an [`Environment3D`]. `weather.fog` is the mist that comes and goes with the weather, on top of
+/// the haze of `fog.density`.
 fn weather() -> ComponentType<Weather> {
     ComponentType::new("Horizon.World.Weather", Weather::default)
         .float("wind.strength", |c| c.wind, |c, v| c.wind = v)
@@ -483,6 +483,7 @@ fn weather() -> ComponentType<Weather> {
         .float("weather.clouds", |c| c.clouds, |c, v| c.clouds = v)
         .float("weather.rain", |c| c.rain, |c, v| c.rain = v)
         .float("weather.snow", |c| c.snow, |c, v| c.snow = v)
+        .float("weather.fog", |c| c.fog, |c, v| c.fog = v)
         .float("weather.thunder", |c| c.thunder, |c, v| c.thunder = v)
         .float("weather.temperature", |c| c.temperature, |c, v| c.temperature = v)
         .float("weather.dry_time", |c| c.dry_time, |c, v| c.dry_time = v)

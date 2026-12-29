@@ -169,6 +169,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
             share("weather.clouds"),
             share("weather.rain"),
             share("weather.snow"),
+            share("weather.fog"),
             share("weather.thunder"),
             slider("weather.temperature", -20.0, 40.0, CELSIUS),
             slider("weather.dry_time", 10.0, 600.0, Unit::SECONDS),

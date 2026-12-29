@@ -41,7 +41,7 @@ pub struct EnvironmentGi3D {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentFog3D {
-    /// How thick the fog is. 0 for none.
+    /// How thick the constant haze of the scene is. 0 for none. `weather.fog` adds the mist of the weather to it.
     pub density: f32,
     /// Metres. Up to this height the fog has its full density.
     pub height: f32,

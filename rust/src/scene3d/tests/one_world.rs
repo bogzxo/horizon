@@ -141,6 +141,28 @@ fn a_pond_is_drawn_with_the_waves_of_the_game() {
     assert!(stage.frame().waters.is_empty());
 }
 
+/// A scene file has the mist of its weather. An editor draws it before anything runs, and the game draws the same.
+#[test]
+fn the_mist_of_a_scene_file_is_the_same_in_an_editor_and_in_the_game() {
+    use crate::assets2d::{Registry, SceneSpec};
+    let frame_of = |fields: &str, ticks: u32| {
+        let text = format!("scene 3d entity Sky {{ Environment3D around {{ fog: {{ density: 0.002 }}, {fields} }} }}");
+        let mut stage = Stage::new();
+        let report = SceneSpec::parse(&text).unwrap().apply(&mut stage.world, &Registry::standard());
+        assert!(report.is_clean(), "{report:?}");
+        run(&mut stage.world, ticks);
+        let environment = stage.frame().environment;
+        (environment.fog_density, environment.fog_falloff, environment.fog_height)
+    };
+    let clear = frame_of("", 0);
+    assert_eq!(clear.0, 0.002);
+    let mist = frame_of("weather: { fog: 0.3 },", 0);
+    assert!(mist.0 > 0.01, "{mist:?}");
+    for ticks in [1, 2, 60] {
+        assert_eq!(frame_of("weather: { fog: 0.3 },", ticks), mist, "after {ticks} ticks");
+    }
+}
+
 /// The light follows the clouds by its shares alone. A change of the surroundings would have every light probe drawn again.
 #[test]
 fn a_storm_darkens_the_land_and_thickens_the_air() {
