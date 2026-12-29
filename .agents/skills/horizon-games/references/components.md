@@ -68,6 +68,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | `SpotLight3D` | Light in a cone along the entity's -Z. |
 | `Environment3D` | Sky, ambient light, fog, wind, weather and camera settings of the scene. Related values are grouped, for example `fog: { density: 0.02 }`. If several are enabled, the first is used. |
 | `EnvironmentVolume3D` | An area with its own fog, exposure, bloom and color grading. Uses the shape of the `Collider3D` on the same entity: box, sphere, capsule or cylinder. |
+| `FogVolume3D` | Fog in one place, for example mist over a pond or dust in a beam of light. Adds to the `fog` of the `Environment3D` and is lit by the sun and all lights. |
 | `LightProbeVolume3D` | Bounced light for everything inside its box, including walls at its edge. |
 | `ReflectionProbe3D` | Reflections for everything inside its box. |
 

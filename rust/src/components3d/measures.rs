@@ -179,6 +179,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("fog.height", -5.0, 40.0, Unit::METRES),
             slider("fog.falloff", 0.0, 1.0, Unit::NONE),
             slider("fog.anisotropy", -1.0, 1.0, Unit::NONE),
+            slider("fog.shafts", 0.0, 2.0, Unit::TIMES),
             slider("sky.intensity", 0.0, 3.0, Unit::TIMES),
             slider("sky.sun_intensity", 0.0, 130_000.0, LUX),
             slider("gi.intensity", 0.0, 3.0, Unit::TIMES),
@@ -203,6 +204,14 @@ const MEASURES: &[(&str, &[Measure])] = &[
     (
         "EnvironmentVolume3D",
         &[slider("blend", 0.0, 50.0, Unit::METRES), share("intensity")],
+    ),
+    (
+        "FogVolume3D",
+        &[
+            only("size", Unit::METRES),
+            slider("density", 0.0, 0.5, Unit::NONE),
+            share("edge_fade"),
+        ],
     ),
     (
         "Terrain3D",

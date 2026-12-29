@@ -981,6 +981,31 @@ fn a_view_in_a_volume_has_its_fog_and_its_colors() {
 }
 
 #[test]
+fn fog_of_a_place_and_its_shafts_come_along() {
+    let mut stage = Stage::new();
+    let sky = place(&mut stage.world, Vec3::ZERO);
+    let mut scene = Environment3D::default();
+    scene.fog.shafts = 0.4;
+    stage.world.add(sky, scene);
+    assert_eq!(stage.frame().fog_shafts, Some(0.4));
+    let pond = place(&mut stage.world, Vec3::new(3.0, 1.0, -2.0));
+    stage.world.entity_mut(pond).unwrap().transform3d_mut().unwrap().scale = Vec3::new(2.0, 1.0, 0.5);
+    let mist = FogVolume3D { shape: FogShape3D::Sphere, size: Vec3::new(4.0, 2.0, 6.0), density: 0.3, edge_fade: 0.5, ..Default::default() };
+    stage.world.add(pond, mist);
+    let seen = stage.frame().fog_volumes.clone();
+    let [fog] = &seen[..] else { panic!("{seen:?}") };
+    assert_eq!((fog.shape, fog.position), (crate::render3d::FogShape3D::Sphere, Vec3::new(3.0, 1.0, -2.0)));
+    assert!((fog.size - Vec3::new(8.0, 2.0, 3.0)).length() < 1e-5, "{fog:?}");
+    assert_eq!((fog.density, fog.edge_fade, fog.color), (0.3, 0.5, Vec3::ONE));
+    // It goes on being there while nothing changes, and follows what a script writes.
+    assert_eq!(stage.frame().fog_volumes, seen);
+    stage.world.get_mut::<FogVolume3D>(pond).unwrap().density = 0.1;
+    assert_eq!(stage.frame().fog_volumes[0].density, 0.1);
+    stage.world.destroy(pond);
+    assert_eq!(stage.frame().fog_volumes, []);
+}
+
+#[test]
 fn lights_and_surroundings_come_along() {
     let mut stage = Stage::new();
     let sun = place(&mut stage.world, Vec3::ZERO);

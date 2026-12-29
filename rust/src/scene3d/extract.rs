@@ -13,7 +13,7 @@ use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
@@ -317,6 +317,7 @@ pub struct Extractor3D {
     light_ids: Vec<u64>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    fogs: Vec<crate::render3d::FogVolume3D>,
     /// Places with a preset of the environment of their own.
     volumes: Vec<VolumeNow>,
     /// The fields of grass that are switched on, and where they are.
@@ -696,6 +697,7 @@ impl Extractor3D {
         self.light_ids.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.fogs.clear();
         self.volumes.clear();
         self.grass.clear();
         self.flows.listed.clear();
@@ -799,6 +801,7 @@ impl Extractor3D {
         if let Some((inside, _)) = &inside {
             environment = with_fog_of(&environment_of(inside), environment);
         }
+        let shafts = inside.as_ref().map(|(inside, _)| inside).or(look).map(|look| look.fog.shafts);
         let wind = self.wind_of_frame(world, interpolation, cut);
         let weather = self.weather_of_frame(world, camera);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
@@ -841,6 +844,8 @@ impl Extractor3D {
             out.light_ids.extend_from_slice(&self.light_ids);
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
+            out.fog_volumes.extend_from_slice(&self.fogs);
+            out.fog_shafts = shafts;
             out.emitters.extend_from_slice(&self.flows.out);
             out.waters.extend_from_slice(&self.waters.out);
             #[cfg(not(target_arch = "wasm32"))]
@@ -1385,6 +1390,23 @@ impl Extractor3D {
                     spacing: volume.spacing,
                     blend,
                     priority: volume.priority,
+                });
+            } else if kind == TypeId::of::<FogVolume3D>() {
+                let (Some(fog), (true, Some(matrix))) = (walk.world.component::<FogVolume3D>(info.id), place()) else {
+                    continue;
+                };
+                let (scale, rotation, position) = matrix.to_scale_rotation_translation();
+                self.fogs.push(crate::render3d::FogVolume3D {
+                    shape: match fog.shape {
+                        FogShape3D::Box => crate::render3d::FogShape3D::Box,
+                        FogShape3D::Sphere => crate::render3d::FogShape3D::Sphere,
+                    },
+                    position,
+                    rotation: rotation.normalize(),
+                    size: (fog.size * scale).abs(),
+                    density: fog.density,
+                    color: rgb(fog.color, 1.0).into(),
+                    edge_fade: fog.edge_fade,
                 });
             } else if kind == TypeId::of::<EnvironmentVolume3D>() && walk.world.hierarchy_enabled(id) {
                 let presets = walk.world.resources.get::<EnvironmentPresets3D>();

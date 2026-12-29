@@ -143,6 +143,7 @@ Volumetric fog in the whole scene.
 | `falloff` | float | `0.1` | Falloff of the fog above `height`. |
 | `anisotropy` | float | `0.3` | Scattering direction of light in fog, from -1 (back to the light) to 1 (forward). |
 | `color` | color | `0xffffff` | Color of the fog. |
+| `shafts` | float | `1` | Strength of light shafts, from 0 (none) to 2. 1 is physically correct for the density of the air. |
 
 ### `Environment3D.wind`
 
@@ -219,6 +220,19 @@ An area with its own fog, exposure, bloom and color grading. Uses the shape of t
 | `blend` | float | `2` | Fade distance outside the shape in meters. |
 | `priority` | int | `0` | Higher priorities override lower ones. Areas with the same priority are blended where they overlap. |
 | `intensity` | float | `1` | Weight of the preset, from 0 to 1. |
+
+## `FogVolume3D`
+
+Fog in one place, for example mist over a pond or dust in a beam of light. Adds to the `fog` of the `Environment3D` and is lit by the sun and all lights.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `shape` | box, sphere | `box` | Outline of the fog. `sphere` fills `size`, so three different sizes give an ellipsoid. |
+| `size` | vec3 | `(10, 4, 10)` | Size around the entity in meters. Rotates and scales with the entity. |
+| `density` | float | `0.1` | Density, as for `fog.density` of the `Environment3D`. 0 is off. |
+| `color` | color | `0xffffff` | Color of the fog. |
+| `edge_fade` | float | `0.25` | Part of the volume over which the fog thins out toward the edge, from 0 (hard edge) to 1 (from the center on). |
 
 ## `LightProbeVolume3D`
 

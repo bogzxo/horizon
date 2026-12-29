@@ -129,7 +129,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
                 sun_intensity: 80_000.0,
             },
             gi: EnvironmentGi3D { mode: Gi3D::Sky, intensity: 0.9, ambient_color: color(0.6), ambient_intensity: 2_500.0 },
-            fog: EnvironmentFog3D { density: 0.02, height: 2.0, falloff: 0.25, anisotropy: -0.4, color: color(0.7) },
+            fog: EnvironmentFog3D { density: 0.02, height: 2.0, falloff: 0.25, anisotropy: -0.4, color: color(0.7), shafts: 1.4 },
             exposure: EnvironmentExposure3D {
                 mode: Exposure3D::Manual,
                 ev100: 7.5,
@@ -173,6 +173,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         },
         LightProbeVolume3D { size: Vec3::new(24.0, 4.0, 16.0), spacing: 0.5, blend: 0.75, priority: 2 },
         EnvironmentVolume3D { preset: AssetPath::new("environments/cave.environment.hor"), blend: 3.5, priority: -2, intensity: 0.75 },
+        FogVolume3D { shape: FogShape3D::Sphere, size: Vec3::new(12.0, 3.0, 8.0), density: 0.2, color: color(0.9), edge_fade: 0.6 },
         FootPlacement3D {
             left: "ankle_l".into(),
             right: "ankle_r".into(),
@@ -447,7 +448,7 @@ fn state(world: &World) -> Vec<(String, String)> {
     for (_id, entity) in world.iter() {
         add!(_id, entity; Mesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Terrain3D,
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
+            Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D, Streaming3D);
     }

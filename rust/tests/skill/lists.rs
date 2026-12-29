@@ -44,7 +44,7 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "3D: camera, light and environment",
         &[
             "Camera3D", "SpringArm3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D", "Environment3D", "EnvironmentVolume3D",
-            "LightProbeVolume3D", "ReflectionProbe3D",
+            "FogVolume3D", "LightProbeVolume3D", "ReflectionProbe3D",
         ],
     ),
     (
