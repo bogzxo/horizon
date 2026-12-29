@@ -2287,6 +2287,12 @@ fn shadows_follow_plants_in_the_wind() {
                 .collect();
             let seen: Vec<bool> = ground.iter().map(|r| in_view(&rig.world, r.position)).collect();
             let (mut truths, mut answers) = (vec![], vec![]);
+            if light == NONE {
+                let taps: Vec<_> = ground.iter().map(|r| Receiver { position: r.position, normal: r.normal, light: NONE - 1 }).collect();
+                let depth = rig.ask(&taps);
+                assert!(depth.iter().any(|pair| pair[1] > 0.5), "{name}: expected an upright tree shadow");
+                assert!(depth.iter().all(|pair| pair[0] == pair[1]), "{name}: missing wind field lost upright plant depth");
+            }
             // Points on the tree on which the wind changes the light, and how many of them don't have it.
             let [mut changed, mut late] = [0; 2];
             for wind in &moments {

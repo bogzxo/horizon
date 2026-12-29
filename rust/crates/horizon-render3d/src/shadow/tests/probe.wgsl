@@ -16,7 +16,14 @@ fn cs_probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     if at >= arrayLength(&receivers) { return; }
     let r = receivers[at];
     let noise = shadow_noise(vec2<u32>(at, at / 7u), sun.frame);
-    if r.light == NONE {
+    if r.light == NONE - 1u {
+        // At a page edge the filter centre may lack a wind field while
+        // the tap itself has plant depth. Compare with a still field.
+        let level = sun_level(r.position);
+        let missing = sun_gap(level, r.position, r.normal, vec4<f32>(0.0));
+        let still = sun_gap(level, r.position, r.normal, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        answers[at] = vec2<f32>(f32(missing > 0.0), f32(still > 0.0));
+    } else if r.light == NONE {
         answers[at] = vec2<f32>(f32(sun_lit(r.position, r.normal)), sun_shadow(r.position, r.normal, sun.direction, sun.cos_radius, noise));
     } else {
         let first = first_local_view(r.light);
