@@ -616,7 +616,7 @@ impl Cull {
             let records = u64::from(horizon_nanite::gpu::BRICK_RECORDS) * 4;
             if ctx.scene.raster_list.size() > records {
                 ctx.encoder.clear_buffer(&ctx.scene.raster_list, records, Some(u64::from(VISIBLE_CAP) * 16));
-                if crate::trial::BRICK_RETRY.on() || crate::trial::BRICK_FIRST.on() || crate::trial::GROVE_PERIOD.on() {
+                if crate::trial::BRICK_RETRY.on() || crate::trial::GROVE_PERIOD.on() {
                     let compute = ctx.encoder.compute("seen brick clusters");
                     compute.set_pipeline(&self.known.pipeline);
                     compute.set_bind_group(0, &view.winners, &[]);

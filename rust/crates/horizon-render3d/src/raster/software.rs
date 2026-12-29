@@ -19,6 +19,9 @@ use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 
+mod grove;
+pub(crate) use grove::checking;
+
 const C: ShaderStages = ShaderStages::COMPUTE;
 const SLOTS: usize = 2048;
 const VIEW: &[BindGroupLayoutEntry] = &[
@@ -63,6 +66,11 @@ pub const PASSES: &[PassDesc] = &[
         &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, SOFTWARE32],
         &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C)], MAPS],
     ),
+    PassDesc {
+        entry: "cs_grove_check", also: &["cs_grove_difference"], kind: PassKind::IndirectCompute, max_storage: 8,
+        shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, RESOLVE, BRICK, include_str!("software/grove.wgsl")],
+        groups: &[VIEW, &SOFTWARE_GEOMETRY, &[storage_mut(0, C)], MAPS],
+    },
 ];
 
 /// Bytes a pixel takes, whichever way it is kept.
@@ -259,7 +267,7 @@ impl Variant {
         };
         let (pipeline, (mask, forget)) = join(
             || pipeline(desc.entry),
-            || (pipeline("cs_brick_mask"), desc.also.get(1).map(|entry| pipeline(entry))),
+            || (pipeline(desc.also[0]), desc.also.get(1).map(|entry| pipeline(entry))),
         );
         Self {
             pipeline,
@@ -350,11 +358,12 @@ pub struct Software {
     variants: [Option<Variant>; 3],
     generations: u64,
     card: Card,
+    check: Option<grove::Check>,
 }
 
 impl Software {
     pub fn new(gpu: &Gpu) -> Self {
-        Self { params: Params::new(gpu), cutouts: Cutouts::new(gpu), variants: [None, None, None], generations: 0, card: Card::new(gpu) }
+        Self { params: Params::new(gpu), cutouts: Cutouts::new(gpu), variants: [None, None, None], generations: 0, card: Card::new(gpu), check: None }
     }
 
     /// The pipelines, ahead of the first frame.
@@ -380,6 +389,10 @@ impl Software {
             variant.geometry.take_if(|(made_for, _)| *made_for != ctx.scene.generation());
         }
         let Some(number) = number(ctx.software) else { return };
+        if pass == Occlusion::Second && grove::active(ctx) {
+            self.check.get_or_insert_with(|| grove::Check::new(ctx))
+                .test(ctx, &self.params, &self.cutouts);
+        }
         let variant = self.variants[number].get_or_insert_with(|| Variant::new(ctx.gpu, number));
         if pass == Occlusion::First {
             self.cutouts.update(ctx);
@@ -406,6 +419,12 @@ impl Software {
         if forget && let Kept::Buffer(buffer) = &pixels.kept {
             ctx.encoder.clear_buffer(buffer, 0, None);
         }
+        let depth = pass == Occlusion::Second && ctx.view.settings.vegetation.is_some()
+            && ctx.view.settings.occlusion_culling && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on());
+        let pack = depth && crate::trial::BRICK_PACK.on() && crate::trial::GROVE_FIRST.on()
+            && ctx.world.views.len() == 1 && !ctx.view.freeze_culling && !ctx.targets.capture;
+        let header = ctx.scene.raster_list.size().saturating_sub(u64::from(horizon_nanite::gpu::VISIBLE_CAP) * 4 + 16);
+        if pack { ctx.encoder.clear_buffer(&ctx.scene.raster_list, header, Some(16)); }
         let compute = ctx.encoder.compute("software raster");
         compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, 0)]);
         compute.set_bind_group(1, geometry, &[]);
@@ -415,17 +434,25 @@ impl Software {
             compute.set_pipeline(pipeline);
             compute.dispatch_workgroups(pixels.size[0].div_ceil(8), pixels.size[1].div_ceil(8), 1);
         }
-        if pass == Occlusion::Second && ctx.view.settings.vegetation.is_some()
-            && ctx.view.settings.occlusion_culling && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on())
-        {
+        if depth {
             compute.set_pipeline(&variant.mask);
-            compute.dispatch_workgroups_indirect(&ctx.scene.frame_args, offset_of!(GpuFrameArgs, software) as u64);
+            let args = offset_of!(GpuFrameArgs, software) as u64;
+            compute.dispatch_workgroups_indirect(&ctx.scene.frame_args, args);
+            if pack {
+                ctx.encoder.copy_buffer_to_buffer(&ctx.scene.raster_list, header, &ctx.scene.frame_args, args, 12);
+            }
+            ctx.part("software 2: brick depth");
         }
+        let compute = ctx.encoder.compute("software draw");
+        compute.set_bind_group(1, geometry, &[]);
+        compute.set_bind_group(2, &*group, &[]);
+        compute.set_bind_group(3, maps, &[]);
         compute.set_pipeline(&variant.pipeline);
         for phase in 0..if two_phases { 2 } else { 1 } {
             compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, phase)]);
             compute.dispatch_workgroups_indirect(&ctx.scene.frame_args, offset_of!(GpuFrameArgs, software) as u64);
         }
+        if depth { ctx.part("software 2: draw"); }
     }
 }
 

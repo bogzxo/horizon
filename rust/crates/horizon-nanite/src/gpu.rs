@@ -248,11 +248,13 @@ pub const VIEW_PARENT_SWAY: u32 = 131072;
 pub const VIEW_GROVE_FIRST: u32 = 262144;
 /// Test all occupied cells in a brick against current depth as a unit.
 pub const VIEW_BRICK_EARLY: u32 = 524288;
-/// Split a single visible slot between its winning and remaining bricks.
-pub const VIEW_BRICK_FIRST: u32 = 1048576;
+/// Compact the second software pass after testing the brick masks.
+pub const VIEW_BRICK_PACK: u32 = 1048576;
 /// Slow-camera retest interval for repeatedly hidden groves.
 pub const VIEW_GROVE_TWO: u32 = 2097152;
 pub const VIEW_GROVE_FOUR: u32 = 4194304;
+/// Record the clusters skipped in the first pass for a private depth comparison.
+pub const VIEW_GROVE_CHECK: u32 = 8388608;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 
@@ -336,12 +338,11 @@ pub const C_REQUESTS: u32 = 43;
 pub const C_TRIANGLES: u32 = 44;
 /// Those of them that stand for cubes.
 pub const C_CUBES: u32 = 45;
+pub const C_GROVE_SKIPPED: u32 = 46;
 /// The length of the camera's request list before shadows append to it.
 pub const C_CAMERA_REQUESTS: u32 = 47;
 /// Visible vegetation clusters by streaming level. Words 48 through 58 belong to culling diagnostics.
 pub const C_VEGETATION: u32 = 60;
-/// First-pass software slots also have work in the second pass.
-pub const C_BRICK_SPLIT: u32 = 63;
 pub const BIN_OPAQUE: u32 = 0;
 pub const BIN_MASKED: u32 = 1;
 pub const BIN_SOFTWARE: u32 = 2;

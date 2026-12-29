@@ -6,6 +6,8 @@ use super::*;
 const BINS: usize = 5;
 const MESHES: usize = 257;
 const STRIDE: usize = 8;
+// Two passes, eight slots (the last includes all higher slots), six screen bands.
+const HARDWARE_ROWS: usize = MESHES * 2 * 8 * 6;
 const SOURCE: &str = r#"
 @group(0) @binding(0) var final_ids: texture_2d<u32>;
 @group(0) @binding(1) var<storage, read_write> wins: array<atomic<u32>>;
@@ -17,14 +19,72 @@ const SOURCE: &str = r#"
 @compute @workgroup_size(8, 8)
 fn mark(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= textureDimensions(final_ids)) { return; }
-    if arrayLength(&wins) > 2u * VISIBLE_CAP {
-        let address = 2u * VISIBLE_CAP + id.y * textureDimensions(final_ids).x + id.x;
+    if atomicLoad(&totals[257u * 40u + 16u * 8u + 12u]) != 0u {
+        let address = arrayLength(&wins) - textureDimensions(final_ids).x * textureDimensions(final_ids).y + id.y * textureDimensions(final_ids).x + id.x;
         atomicStore(&wins[address], bitcast<u32>(textureLoad(depth_image, id.xy, 0)));
     }
     let prim = textureLoad(final_ids, id.xy, 0).xy;
     if prim.x > 0u && prim.x <= VISIBLE_CAP {
         atomicOr(&wins[prim.x - 1u], 1u << (prim.y / 6u));
     }
+}
+
+// Read the submitted hardware lists, not a guessed bin from the projected
+// size. An alpha-tested triangle needs both a masked draw and a cutoff.
+fn hardware(index: u32) {
+    let opaque = counts[C_RASTER + BIN_OPAQUE];
+    let masked = index >= opaque;
+    let entry = select(index, index - opaque, masked);
+    if entry >= counts[C_RASTER + u32(masked)] { return; }
+    let at = atomicLoad(&wins[(2u + u32(masked)) * VISIBLE_CAP + entry]);
+    let item = visible_clusters[at];
+    let model = instances[item.instance];
+    let data = cluster_data(item.cluster);
+    let won = atomicLoad(&wins[at]) != 0u;
+    var lo = view.viewport.xy;
+    var hi = vec2<f32>(0.0);
+    for (var i = 0u; i < vertex_count(item.cluster); i++) {
+        let p = bent(item.cluster, data, i, item.instance, false);
+        let clip = view.view_proj * vec4<f32>(to_world(model.world, p) - view.camera_pos, 1.0);
+        if clip.w <= 0.0 { lo = vec2<f32>(0.0); hi = view.viewport.xy; break; }
+        let pixel = clamp(0.5 * (clip.xy / clip.w + 1.0) * view.viewport.xy, vec2<f32>(0.0), view.viewport.xy);
+        lo = min(lo, pixel);
+        hi = max(hi, pixel);
+    }
+    let side = max(hi.x - lo.x, hi.y - lo.y);
+    let band = u32(side >= 16.0) + u32(side >= 32.0) + u32(side >= 64.0) + u32(side >= 128.0) + u32(side >= 256.0);
+    let phase = u32(entry >= counts[C_RASTER_P1 + u32(masked)]);
+    let mesh = select(min(model.mesh, 255u), 256u, (model.user & 16384u) != 0u);
+    let base = 257u * 40u + 20u * 8u + ((mesh * 2u + phase) * 6u + band) * 64u;
+    let n = triangle_count(item.cluster);
+    var slots = 0u;
+    var alpha = false;
+    let table = 4u * VISIBLE_CAP;
+    let materials = table + atomicLoad(&wins[table]) + 1u;
+    for (var i = 0u; i < n; i++) {
+        let slot = triangle(item.cluster, data, i).material_slot;
+        let row = base + min(slot, 7u) * 8u;
+        let material = atomicLoad(&wins[table + 1u + model.material_base + slot]);
+        let test = masked && bitcast<f32>(atomicLoad(&wins[materials + material * 32u + 7u])) > 0.0;
+        let count = select(1u, n, (headers[item.cluster].layout_bits & CLUSTER_ONE_SLOT) != 0u);
+        atomicAdd(&totals[row+2u], count);
+        if test { atomicAdd(&totals[row+3u], count); }
+        alpha = alpha || test;
+        let bit = 1u << min(slot, 7u);
+        if (slots & bit) == 0u {
+            atomicAdd(&totals[row+4u], 1u);
+            if won { atomicAdd(&totals[row+5u], 1u); }
+            slots |= bit;
+        }
+        if count == n { break; }
+    }
+    // A mixed cluster counts only once, in its first slot. The per-slot
+    // membership above includes the cluster in every material it uses.
+    let row = base + min(7u, triangle(item.cluster, data, 0u).material_slot) * 8u;
+    atomicAdd(&totals[row], 1u);
+    if won { atomicAdd(&totals[row+1u], 1u); }
+    if alpha { atomicAdd(&totals[row+6u], 1u); }
+    if masked { atomicAdd(&totals[row+7u], 1u); }
 }
 
 // Only visible cluster slots exist. Each brick has six primitive ids.
@@ -53,6 +113,7 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if at >= min(counts[C_VISIBLE], VISIBLE_CAP) { return; }
+    hardware(at);
     let item = visible_clusters[at];
     let h = headers[item.cluster];
     let model = instances[item.instance];
@@ -86,8 +147,6 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         kept = atomicLoad(&wins[VISIBLE_CAP + at]);
     }
     let summary = 257u * 40u + 16u * 8u;
-    let split = (view.flags & VIEW_BRICK_FIRST) != 0u;
-    if split { kept = atomicLoad(&wins[VISIBLE_CAP + at]); }
     let slot_base = summary + 16u + 8u * u32(at >= first_count);
     atomicAdd(&totals[slot_base], 1u);
     atomicAdd(&totals[slot_base + 1u], u32(mask != 0u));
@@ -96,10 +155,9 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         let occupied = u32(geometry_heap[words] != 0u) | (u32(geometry_heap[words + 1u] != 0u) << 1u);
         // Clusters count their one allocated slot. Bricks and their cells
         // count the pass in which each brick was tested.
-        let early = select(at < first_count, (kept & (65536u << i)) != 0u, split);
+        let early = at < first_count;
         let pass_base = summary + 16u + 8u * u32(!early);
-        let drawn = early || (kept & (1u << i)) != 0u;
-        let halves = select(occupied & (kept >> (2u * i)), select(0u, occupied, drawn), split);
+        let halves = occupied & (kept >> (2u * i));
         let touched = select(0u, countOneBits(geometry_heap[words]), (halves & 1u) != 0u)
                     + select(0u, countOneBits(geometry_heap[words + 1u]), (halves & 2u) != 0u);
         atomicAdd(&totals[pass_base + 2u], 1u);
@@ -171,11 +229,14 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     }
     let limit = (MESHES * BINS * STRIDE * size_of::<u32>()) as u64;
     let summary = limit + size_of_val(&probes) as u64;
-    let bytes = summary + (4 * STRIDE * size_of::<u32>()) as u64;
+    let bytes = summary + ((4 + HARDWARE_ROWS) * STRIDE * size_of::<u32>()) as u64;
     let dump = std::env::var_os("HORIZON_BRICK_DEPTH_FILE");
     let depth_bytes = if dump.is_some() { u64::from(targets.size[0]) * u64::from(targets.size[1]) * 4 } else { 0 };
     let slots = u64::from(VISIBLE_CAP) * 4;
-    let wins = storage_buffer(gpu, "brick masks", 2 * slots + depth_bytes);
+    let table = 4 * slots;
+    let materials = table + 4 + scene.instance_materials.size();
+    let depths = materials + scene.materials.size();
+    let wins = storage_buffer(gpu, "brick masks", depths + depth_bytes);
     let totals = storage_buffer(gpu, "brick counts", bytes);
     let copy = Late::new(gpu, "brick readback", bytes + depth_bytes);
     let group = |p: &wgpu::ComputePipeline, i, entries: &[wgpu::BindGroupEntry<'_>]| {
@@ -186,6 +247,7 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     let mark_inputs = group(&mark, 0, &[
         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.visibility.view) },
         wgpu::BindGroupEntry { binding: 1, resource: wins.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 4, resource: totals.as_entire_binding() },
         wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&targets.depth.view) },
     ]);
     let inputs = group(&measure, 0, &[
@@ -199,9 +261,14 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     encoder.clear_buffer(&wins, 0, Some(slots));
     encoder.copy_buffer_to_buffer(&scene.raster_list, 3 * slots + slots / 8, &wins, slots, slots);
+    encoder.copy_buffer_to_buffer(&scene.raster_list, 0, &wins, 2 * slots, 2 * slots);
+    gpu.queue.write_buffer(&wins, table, &((scene.instance_materials.size() / 4) as u32).to_ne_bytes());
+    encoder.copy_buffer_to_buffer(&scene.instance_materials, 0, &wins, table + 4, scene.instance_materials.size());
+    encoder.copy_buffer_to_buffer(&scene.materials, 0, &wins, materials, scene.materials.size());
     encoder.clear_buffer(&totals, summary, None);
     encoder.copy_buffer_to_buffer(&scene.counters, 4 * u64::from(C_OVERFLOW), &totals, summary + 32, 4);
     encoder.copy_buffer_to_buffer(&scene.counters, 4 * u64::from(C_CLUSTERS), &totals, summary + 36, 12);
+    if depth_bytes > 0 { encoder.copy_buffer_to_buffer(&wins, table, &totals, summary + 48, 4); }
     gpu.queue.write_buffer(&totals, limit, bytemuck::cast_slice(&probes));
     encoder.clear_buffer(&totals, 0, Some(limit));
     {
@@ -216,7 +283,7 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
     }
     encoder.copy_buffer_to_buffer(&totals, 0, &copy.buffer, 0, bytes);
     if depth_bytes != 0 {
-        encoder.copy_buffer_to_buffer(&wins, 2 * slots, &copy.buffer, bytes, depth_bytes);
+        encoder.copy_buffer_to_buffer(&wins, depths, &copy.buffer, bytes, depth_bytes);
     }
     gpu.queue.submit([encoder.finish()]);
     copy.state.store(Late::RECORDED, Ordering::Release);
@@ -230,7 +297,12 @@ pub(super) fn report(gpu: &Gpu, scene: &SceneResources, targets: &ViewResources,
             }
         }
         for (i, row) in bytemuck::cast_slice::<_, u32>(&data[..bytes as usize]).chunks_exact(STRIDE).enumerate() {
-            if i == MESHES * BINS + 16 {
+            if i >= MESHES * BINS + 20 {
+                let j = i - MESHES * BINS - 20;
+                if row[2] > 0 {
+                    eprintln!("Hardware {frame} mesh {} pass {} band {} slot {} {row:?}", j / 96, j / 48 % 2 + 1, j / 8 % 6, j % 8);
+                }
+            } else if i == MESHES * BINS + 16 {
                 eprintln!("Brick mask {frame} {row:?}");
             } else if i == MESHES * BINS + 17 {
                 eprintln!("Brick lists {frame} overflow {} candidates {} {} visible {}", row[0], row[1], row[2], row[3]);

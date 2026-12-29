@@ -1,0 +1,134 @@
+//! Optional readback for skipped grove clusters. Uses the production
+//! cell rasterizer, with a separate scratch depth and cell ID per pixel.
+use super::*;
+use crate::renderer::Late;
+use crate::resources::storage_buffer;
+use std::sync::atomic::Ordering;
+
+const BYTES: u64 = (4 + 2 * 32768) * 4;
+
+pub(crate) fn checking(world: &crate::RenderWorld3D) -> bool {
+    let start = crate::trial::GROVE_CHECK.get();
+    start > 0.0 && world.seconds >= f64::from(start)
+}
+
+pub(super) fn active(ctx: &FrameContext<'_>) -> bool {
+    checking(ctx.world) && crate::trial::GROVE_PERIOD.on() && crate::trial::GROVE_FIRST.on()
+        && !ctx.targets.capture && ctx.world.views.len() == 1 && ctx.view.settings.vegetation.is_some()
+        && ctx.view.settings.occlusion_culling && !ctx.view.freeze_culling
+}
+
+pub(super) struct Check {
+    shader: Variant,
+    scratch: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    read: Late,
+    size: [u32; 2],
+    frame: u32,
+    seconds: f64,
+}
+
+impl Check {
+    pub(super) fn new(ctx: &FrameContext<'_>) -> Self {
+        let gpu = ctx.gpu;
+        let shader = Variant::new(gpu, 3);
+        let size = ctx.targets.size;
+        let bytes = BYTES + u64::from(size[0]) * u64::from(size[1]) * 8;
+        let scratch = storage_buffer(gpu, "skipped grove depth", bytes);
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("grove check"), layout: &shader.layouts[2],
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: scratch.as_entire_binding() }],
+        });
+        Self { shader, scratch, group, read: Late::new(gpu, "grove holes", BYTES), size, frame: 0, seconds: 0.0 }
+    }
+
+    pub(super) fn test(&mut self, ctx: &mut FrameContext<'_>, params: &Params, cutouts: &Cutouts) {
+        if self.size != ctx.targets.size { *self = Self::new(ctx); }
+        self.shader.update(ctx, params, cutouts);
+        self.frame = ctx.frame;
+        self.seconds = ctx.world.seconds;
+        ctx.encoder.clear_buffer(&self.scratch, 0, None);
+        self.dispatch(ctx, params, false);
+    }
+
+    fn dispatch(&self, ctx: &mut FrameContext<'_>, params: &Params, compare: bool) {
+        let shader = &self.shader;
+        let view = &shader.views[ctx.view_index].as_ref().unwrap().1;
+        let pass = ctx.encoder.compute("grove readback");
+        pass.set_pipeline(if compare { &shader.mask } else { &shader.pipeline });
+        pass.set_bind_group(1, &shader.geometry.as_ref().unwrap().1, &[]);
+        pass.set_bind_group(2, &self.group, &[]);
+        pass.set_bind_group(3, &shader.maps.as_ref().unwrap().1, &[]);
+        for phase in 0..if compare { 1 } else { 2 } {
+            pass.set_bind_group(0, view, &[params.offset(0, Occlusion::Second, phase)]);
+            if compare {
+                pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
+            } else {
+                pass.dispatch_workgroups_indirect(&ctx.scene.frame_args, offset_of!(GpuFrameArgs, occluded_instances) as u64);
+            }
+        }
+    }
+}
+
+impl Software {
+    pub(crate) fn compare_check(&self, ctx: &mut FrameContext<'_>) {
+        let Some(check) = &self.check else { return };
+        if !active(ctx) || check.frame != ctx.frame { return; }
+        check.dispatch(ctx, &self.params, true);
+        ctx.encoder.copy_buffer_to_buffer(&check.scratch, 0, &check.read.buffer, 0, BYTES);
+        check.read.state.store(Late::RECORDED, Ordering::Release);
+    }
+
+    pub(crate) fn finish_check(&mut self, gpu: &Gpu) {
+        let Some(check) = &self.check else { return };
+        if check.read.state() == Late::RECORDED {
+            check.read.map();
+            if gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_err() { return; }
+            let _ = check.read.take(|data| {
+                let words: &[u32] = bytemuck::cast_slice(data);
+                let hits = words[2] as usize;
+                let points = &words[4..4 + hits.min(32768) * 2];
+                let (largest, cells) = holes(points, check.size[0]);
+                eprintln!("Grove check {} {:.6} skipped {} passed {} pixels {} largest {} cells {} overflow {} truncated {}",
+                    check.frame, check.seconds, words[0], words[1], hits, largest, cells, words[3], hits > 32768);
+            });
+        }
+        if !crate::trial::GROVE_CHECK.on() { self.check = None; }
+    }
+}
+
+// Components include diagonal neighbours. Count distinct winning cells
+// in each component, not just its width in pixels.
+fn holes(points: &[u32], width: u32) -> (usize, usize) {
+    use std::collections::{HashMap, HashSet};
+    let mut remaining: HashMap<_, _> = points.chunks_exact(2)
+        .map(|p| (((p[0] % width) as i32, (p[0] / width) as i32), p[1])).collect();
+    let mut largest = 0;
+    let mut cells = 0;
+    let mut stack = Vec::new();
+    let mut owners = HashSet::new();
+    for p in points.chunks_exact(2) {
+        stack.push(((p[0] % width) as i32, (p[0] / width) as i32));
+        owners.clear();
+        let mut n = 0;
+        while let Some((x,y)) = stack.pop() {
+            if let Some(cell) = remaining.remove(&(x,y)) {
+                n += 1;
+                owners.insert(cell);
+                for i in x-1..=x+1 {
+                    for j in y-1..=y+1 { stack.push((i,j)); }
+                }
+            }
+        }
+        largest = largest.max(n);
+        cells = cells.max(owners.len());
+    }
+    (largest, cells)
+}
+
+#[test]
+fn grove_check_counts_cells_in_a_connected_hole_without_wrapping_rows() {
+    assert_eq!(holes(&[], 4), (0, 0));
+    assert_eq!(holes(&[3,1, 4,2], 4), (1, 1));
+    assert_eq!(holes(&[0,1, 5,1, 6,2, 12,3], 4), (3, 2));
+}

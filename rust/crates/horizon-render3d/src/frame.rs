@@ -433,7 +433,10 @@ impl Passes {
                 if pass == Occlusion::Second { self.cull.after_hardware(ctx); }
                 self.raster.software.record(ctx, pass);
             }
-            MergeSoftware(pass) => self.raster.merge.record(ctx, pass, &self.raster.software),
+            MergeSoftware(pass) => {
+                self.raster.merge.record(ctx, pass, &self.raster.software);
+                if pass == Occlusion::Second { self.raster.software.compare_check(ctx); }
+            }
             Hzb(pass) => self.cull.hzb(ctx, pass),
             ShadowPages => self.shadow.record(ctx, self.stream.loaded(), self.stream.stats().pages_missing),
             LightMasks => self.light.masks(ctx),

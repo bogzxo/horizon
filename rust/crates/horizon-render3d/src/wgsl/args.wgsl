@@ -42,14 +42,15 @@ fn cs_make_args() {
             frame_args.occluded_instances = groups(counters[C_OCCLUDED_INSTANCES], QUEUE_CAP, 64u);
         }
         case 2u: { node_args_even[C_NODES_P2] = groups(counters[C_NODES_P2], QUEUE_CAP, 8u); }
-        case 3u: { frame_args.clusters[1] = groups(counters[C_CLUSTERS + 1u], CLUSTER_CAP, 64u); }
+        case 3u: { frame_args.clusters[1] = groups(max(counters[C_CLUSTERS + 1u], counters[C_GROVE_SKIPPED]), CLUSTER_CAP, 64u); }
         default: {
+            // After the second instance pass its dispatch slot is free.
+            if counters[C_GROVE_SKIPPED] != 0u { frame_args.occluded_instances = rows(counters[C_GROVE_SKIPPED]); }
             // Shadows append requests after both camera passes.
             counters[C_CAMERA_REQUESTS] = counters[C_REQUESTS];
             frame_args.draws[2] = draw(BIN_OPAQUE, counters[C_RASTER_P1 + BIN_OPAQUE]);
             frame_args.draws[3] = draw(BIN_MASKED, counters[C_RASTER_P1 + BIN_MASKED]);
-            let begin = select(counters[C_RASTER_P1 + BIN_SOFTWARE], 0u, counters[C_BRICK_SPLIT] != 0u);
-            frame_args.software = rows(listed(BIN_SOFTWARE, begin));
+            frame_args.software = rows(listed(BIN_SOFTWARE, counters[C_RASTER_P1 + BIN_SOFTWARE]));
         }
     }
 }

@@ -395,6 +395,7 @@ impl Render3D {
     /// that, together with what was in the encoder before, and leaves the encoder empty.
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) {
         let Some((scene, passes)) = &mut self.scene else { return };
+        passes.raster.software.finish_check(&self.gpu);
         self.frame = self.frame.wrapping_add(1).max(1);
         // The commands of the last frame are submitted.
         #[cfg(not(target_arch = "wasm32"))]
@@ -410,14 +411,16 @@ impl Render3D {
         }
         // Allocate the retry table only for its trial. A cut starts with
         // fresh evidence even when the frame clock also starts over.
-        let split = crate::trial::GROVE_FIRST.on() && crate::trial::BRICK_FIRST.on();
+        let pack = crate::trial::BRICK_PACK.on() && crate::trial::GROVE_FIRST.on() && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on());
         let period = if crate::trial::GROVE_FIRST.on() { crate::trial::GROVE_PERIOD.get() as u32 } else { 0 };
         let retry = world.views.len() == 1 && world.views[0].settings.vegetation.is_some()
             && world.views[0].settings.occlusion_culling && !world.views[0].freeze_culling
-            && (split || period >= 2 || (crate::trial::BRICK_RETRY.on() && crate::trial::PLANT_HISTORY.on()));
+            && (pack || period >= 2 || (crate::trial::BRICK_RETRY.on() && crate::trial::PLANT_HISTORY.on()));
         if retry {
             let start = u64::from(horizon_nanite::gpu::BRICK_RECORDS) * 4;
-            let bytes = start + u64::from(VISIBLE_CAP) * if period >= 2 { 32 } else { 16 };
+            let mut bytes = start + u64::from(VISIBLE_CAP) * if period >= 2 { 32 } else { 16 };
+            if period >= 2 && crate::trial::GROVE_CHECK.on() { bytes += u64::from(CLUSTER_CAP) * 8; }
+            if pack { bytes += 16 + u64::from(VISIBLE_CAP) * 4; }
             if scene.raster_list.size() < bytes {
                 scene.raster_list = storage_buffer(&self.gpu, "raster list with brick history", bytes);
                 scene.changed();
@@ -549,8 +552,9 @@ impl Render3D {
                     uniform.weather.reserved[3] = preset_leaf_scale(focal, tier.brick_px, uniform.glow[1]);
                 }
             }
+            if retry && pack { uniform.flags |= VIEW_BRICK_PACK; }
             if retry && uniform.flags & VIEW_GROVE_FIRST != 0 {
-                if split { uniform.flags |= VIEW_BRICK_FIRST; }
+                if period >= 2 && crate::raster::software::checking(world) { uniform.flags |= VIEW_GROVE_CHECK; }
                 let last = &state.last;
                 let stable = (last.flags ^ uniform.flags) & (15 << VIEW_FOREST_SHIFT) == 0
                     && last.glow[1] == uniform.glow[1] && last.lod_scale == uniform.lod_scale

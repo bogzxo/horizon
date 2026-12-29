@@ -608,6 +608,13 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         // A new instance or LOD may have no history at all. It must
         // still go through the second pass, never directly to DROP.
         if (view.flags & (VIEW_GROVE_TWO | VIEW_GROVE_FOUR)) != 0u && rest_grove(instance, cluster, box, screen) {
+            // Never admit the sample to the real lists, even in the diagnostic.
+            if (view.flags & VIEW_GROVE_CHECK) != 0u {
+                let slot = atomicAdd(&counters[C_GROVE_SKIPPED], 1u);
+                let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * slot;
+                raster_list[offset] = instance;
+                raster_list[offset + 1u] = cluster;
+            }
             return DROP;
         }
         let bit = winner_bit(instance, cluster);
@@ -671,6 +678,16 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         asked = first;
     }
     known = workgroupUniformLoad(&asked);
+    // Use the same HZB and projection as a delayed cluster. In particular,
+    // don't use the final pyramid here, which includes the other retries.
+    if params.pass_index == 1u && (view.flags & VIEW_GROVE_CHECK) != 0u && id.x < atomicLoad(&counters[C_GROVE_SKIPPED]) {
+        let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * id.x;
+        let instance = raster_list[offset];
+        let cluster = raster_list[offset + 1u];
+        let room = cluster_room(instance, headers[cluster], false);
+        let box = world_box(instances[instance].world, view.camera_pos, room.center, room.extent);
+        if occluded(steady(project_box(box, view.view_proj), view.jitter.xy)) { raster_list[offset + 1u] = NONE; }
+    }
     var kind = DROP;
     var item = GpuWorkItem(0u, 0u);
     var triangles = 0u;
@@ -683,9 +700,6 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         triangles = (c.counts >> 8u) & 255u;
         of_cubes = (c.layout_bits & CLUSTER_BRICKS) != 0u;
         kind = judge_cluster(c, item.instance, item.index, comes);
-        if id.x == 0u && params.pass_index == 0u && (view.flags & (VIEW_BRICK_FIRST | VIEW_ORTHO)) == VIEW_BRICK_FIRST {
-            atomicStore(&counters[C_BRICK_SPLIT], 1u);
-        }
     }
     var place = 0u;
     var shown = 0u;
@@ -730,21 +744,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     }
     visible_clusters[visible] = GpuVisibleCluster(leave(item).instance, item.index);
     raster_list[kind * VISIBLE_CAP + at] = visible;
-    if of_cubes && (view.flags & (VIEW_BRICK_FIRST | VIEW_ORTHO)) == VIEW_BRICK_FIRST {
-        // Upper bits are drawn now. Lower bits go through the depth
-        // test later, using the same visible ID and no extra list slots.
-        var early = 0u;
-        if params.pass_index == 0u {
-            early = 65535u;
-            let model = instances[item.instance];
-            if (model.user & 0x3000u) == 0x2000u && (model.flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u {
-                let key = brick_key(GpuVisibleCluster(item.instance, item.index), model);
-                let record = raster_list[key.x];
-                if (record & 0xffff0000u) == key.y { early = record & 65535u; }
-            }
-        }
-        raster_list[BRICK_MASKS + visible] = (early << 16u) | (65535u ^ early);
-    } else if of_cubes && (view.flags & (VIEW_BRICK_RETRY | VIEW_ORTHO)) == VIEW_BRICK_RETRY {
+    if of_cubes && (view.flags & (VIEW_BRICK_RETRY | VIEW_ORTHO)) == VIEW_BRICK_RETRY {
         raster_list[BRICK_MASKS + visible] = retry_mask(GpuVisibleCluster(item.instance, item.index));
     }
 }

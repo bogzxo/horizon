@@ -146,12 +146,10 @@ var<workgroup> half_mask: atomic<u32>;
 // or eight raster lanes. Empty groups skip the cell and pixel loops.
 @compute @workgroup_size(32)
 fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    let split = (view.flags & VIEW_BRICK_FIRST) != 0u;
-    let entry = select(counters[C_RASTER_P1 + BIN_SOFTWARE], 0u, counters[C_BRICK_SPLIT] != 0u) + group.y * 128u + group.x;
+    let entry = counters[C_RASTER_P1 + BIN_SOFTWARE] + group.y * 128u + group.x;
     if local == 0u { atomicStore(&half_mask, 0u); }
     workgroupBarrier();
     var visible = NONE;
-    var prior = 0u;
     if entry < counters[C_RASTER + BIN_SOFTWARE] {
         let at = listed_cluster(BIN_SOFTWARE * VISIBLE_CAP + entry);
         let item = visible_clusters[at];
@@ -160,12 +158,7 @@ fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
             let flags = instances[item.instance].flags;
             let ring = (instances[item.instance].user >> 12u) & 3u;
             let plant = ring != 0u && (flags & (INSTANCE_WHOLE | INSTANCE_PART)) == 0u;
-            if split {
-                prior = listed_cluster(BRICK_MASKS + visible);
-                if local < 16u && (prior & (1u << local)) != 0u && (ring != 2u || !plant || !hidden_cells(item, local)) {
-                    atomicOr(&half_mask, 1u << local);
-                }
-            } else if (view.flags & VIEW_BRICK_EARLY) != 0u {
+            if (view.flags & VIEW_BRICK_EARLY) != 0u {
                 // Sixteen lanes cover the cluster. Keep both halves when
                 // any projected sample could be closer than current depth.
                 if local < 16u && (ring != 2u || !plant || !hidden_cells(item, local)) {
@@ -181,10 +174,26 @@ fn cs_brick_mask(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
     if local == 0u && visible != NONE {
         var keep = atomicLoad(&half_mask);
         if (view.flags & VIEW_BRICK_RETRY) != 0u { keep &= listed_cluster(BRICK_MASKS + visible); }
-        if split { keep |= prior & 0xffff0000u; }
         save_mask(BRICK_MASKS + visible, keep);
     }
+    if local == 0u && (view.flags & VIEW_BRICK_PACK) != 0u && entry < counters[C_RASTER + BIN_SOFTWARE] {
+        // Triangles have no mask. Copy their ID too, without changing
+        // the original bin or the visible slots referenced by pixels.
+        if visible != NONE && listed_cluster(BRICK_MASKS + visible) == 0u { return; }
+        let head = packed_start();
+        let slot = atomicAdd(&raster_list[head + 3u], 1u);
+        save_mask(head + 4u + slot, listed_cluster(BIN_SOFTWARE * VISIBLE_CAP + entry));
+        if slot == 0u {
+            save_mask(head, 128u);
+            save_mask(head + 2u, 1u);
+        }
+        if (slot & 127u) == 0u { atomicMax(&raster_list[head + 1u], slot / 128u + 1u); }
+    }
 }
+
+// Only the diagnostic plot reads this value. An entry owns up to
+// sixteen bricks, each with 64 positions.
+var<private> cell_id: u32;
 
 /// 8 invocations a brick, each with 8 of its cells.
 fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
@@ -272,6 +281,7 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     while remaining != 0u {
         let bit = firstTrailingBit(remaining);
         remaining &= remaining - 1u;
+        cell_id = (visible << 10u) | (local << 3u) | bit;
         var clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
         let radius = select(reaches.x, reaches.y, (bit & 2u) != 0u);
         if crown && radius < half_cell && half_cell > 0.55 * clip.w {

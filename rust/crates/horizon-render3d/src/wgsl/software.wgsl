@@ -14,9 +14,10 @@ struct SoftwareParams { bin: u32, second_pass: u32, phase: u32, epoch: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> raster: SoftwareParams;
 const TRIAL_BRICK_READS = 1.0;
-@group(1) @binding(5) var<storage, read_write> raster_list: array<u32>;
-fn listed_cluster(index: u32) -> u32 { return raster_list[index]; }
-fn save_mask(index: u32, value: u32) { raster_list[index] = value; }
+@group(1) @binding(5) var<storage, read_write> raster_list: array<atomic<u32>>;
+fn packed_start() -> u32 { return arrayLength(&raster_list) - VISIBLE_CAP - 4u; }
+fn listed_cluster(index: u32) -> u32 { return atomicLoad(&raster_list[index]); }
+fn save_mask(index: u32, value: u32) { atomicStore(&raster_list[index], value); }
 @group(1) @binding(6) var<storage, read> counters: array<u32, 64>;
 
 // One record per slot, as cutout_slot in raster/software.rs. Only plant
@@ -123,23 +124,26 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     // Rows of 128 groups, and the last row is seldom full.
     let latched = counters[C_RASTER_P1 + BIN_SOFTWARE];
     let second = raster.second_pass == 1u;
-    let entry = select(0u, latched, second && counters[C_BRICK_SPLIT] == 0u) + group.y * 128u + group.x;
-    if entry >= select(latched, counters[C_RASTER + BIN_SOFTWARE], second) { return; }
-    let visible = listed_cluster(BIN_SOFTWARE * VISIBLE_CAP + entry);
+    let offset = group.y * 128u + group.x;
+    var visible = NONE;
+    if second && (view.flags & VIEW_BRICK_PACK) != 0u {
+        let head = packed_start();
+        if offset >= listed_cluster(head + 3u) { return; }
+        visible = listed_cluster(head + 4u + offset);
+    } else {
+        let entry = select(0u, latched, second) + offset;
+        if entry >= select(latched, counters[C_RASTER + BIN_SOFTWARE], second) { return; }
+        visible = listed_cluster(BIN_SOFTWARE * VISIBLE_CAP + entry);
+    }
     let item = visible_clusters[visible];
     if has_bricks(item.cluster) {
-        if (view.flags & VIEW_BRICK_FIRST) != 0u {
-            let halves = listed_cluster(BRICK_MASKS + visible);
-            let index = (local >> 3u) + select(16u, 0u, second);
-            if (halves & (1u << index)) == 0u { return; }
-        } else if (view.flags & VIEW_BRICK_RETRY) != 0u || (second && (view.flags & VIEW_BRICK_DEPTH) != 0u) {
+        if (view.flags & VIEW_BRICK_RETRY) != 0u || (second && (view.flags & VIEW_BRICK_DEPTH) != 0u) {
             let keep = listed_cluster(BRICK_MASKS + visible);
             if (keep & (1u << (local >> 2u))) == 0u { return; }
         }
         draw_bricks(visible, item, local);
         return;
     }
-    if second && entry < latched { return; }
     let data = cluster_data(item.cluster);
     let flags = instances[item.instance].flags;
     let both_sides = (headers[item.cluster].layout_bits & CLUSTER_MASKED) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u;
