@@ -16,7 +16,7 @@ pub(super) struct Region {
     density: f32,
     turns: [f32; 4],
     inverse: [f32; 3],
-    sphere: u32,
+    flags: u32, // bit 0 for a sphere, bit 1 for moisture shared with the surrounding air
     color: [f32; 3],
     edge: f32,
 }
@@ -28,10 +28,22 @@ pub(super) struct Places {
     regions: [Region; LIMIT],
 }
 
+fn moisture(world: &RenderWorld3D) -> f32 {
+    let wet = world.weather.as_ref().map_or(0.0, |w| w.wetness.max(w.rain));
+    let height = -world.environment.sun_direction[1];
+    let morning = if world.environment.sun_color.iter().any(|&c| c > 0.0) {
+        (1.0 - height * 2.0).min((height + 0.1) * 10.0).max(0.0)
+    } else {
+        0.0
+    };
+    (wet + morning).min(1.0)
+}
+
 pub(super) fn needed(world: &RenderWorld3D) -> bool {
     world.environment.fog_density > 0.0 || (crate::trial::PLACED_FOG.on() &&
         (world.fog_volumes.iter().any(|v| v.density > 0.0)
             || world.emitters.iter().any(|e| e.look == Look::Smoke && e.born > 0.0)
+            || ((!world.waters.is_empty() || world.sun_ground.is_some()) && moisture(world) > 0.0)
             || world.waters.iter().any(|w| w.river.is_some())))
 }
 
@@ -65,7 +77,7 @@ fn active(world: &RenderWorld3D, camera: Vec3, view: &GpuFroxelView) -> Places {
     let mut out = Places::zeroed();
     let mut count = 0;
     let mut costs = [f32::INFINITY; LIMIT];
-    let mut put = |v: FogVolume3D, priority: f32| {
+    let mut put = |v: FogVolume3D, priority: f32, water: bool| {
         if !(v.density > 0.0 && v.size.min_element() > 0.0 && v.position.is_finite() && v.size.is_finite()
             && v.rotation.is_normalized() && v.density.is_finite() && v.color.is_finite() && v.edge_fade.is_finite()) { return; }
         let p = v.position - camera;
@@ -90,14 +102,14 @@ fn active(world: &RenderWorld3D, camera: Vec3, view: &GpuFroxelView) -> Places {
         out.regions[i] = Region {
             centre: p.into(), density: v.density.min(20.0), turns: v.rotation.conjugate().to_array(),
             inverse: (v.size.max(Vec3::splat(0.001)).recip() * 2.0).into(),
-            sphere: u32::from(v.shape == FogShape3D::Sphere),
+            flags: u32::from(v.shape == FogShape3D::Sphere) | (u32::from(water) << 1),
             color: v.color.clamp(Vec3::ZERO, Vec3::ONE).into(), edge: v.edge_fade.clamp(0.001, 1.0),
         };
         for y in y0..=y1 {
             for x in x0..=x1 { out.tiles[y * 4 + x / 4][x % 4] |= 1u32 << i; }
         }
     };
-    for &v in &world.fog_volumes { put(v, 0.0); }
+    for &v in &world.fog_volumes { put(v, 0.0, false); }
     for emitter in &world.emitters {
         if emitter.look != Look::Smoke || emitter.follows || emitter.born <= 0.0 { continue; }
         let age = emitter.lifetime.max(0.0).min(emitter.since.max(0.0));
@@ -109,11 +121,9 @@ fn active(world: &RenderWorld3D, camera: Vec3, view: &GpuFroxelView) -> Places {
         put(FogVolume3D {
             shape: FogShape3D::Sphere, position: Vec3::from(emitter.place.translation) + travel * 0.5,
             size: travel.abs() + Vec3::splat(radius * 2.0), density, color, edge_fade: 1.0, ..Default::default()
-        }, 8192.0);
+        }, 8192.0, false);
     }
-    let wet = world.weather.as_ref().map_or(0.0, |w| w.wetness.max(w.rain));
-    let morning = (1.0 + world.environment.sun_direction[1] * 2.0).clamp(0.0, 1.0);
-    let moisture = (wet + morning).min(1.0);
+    let moisture = moisture(world);
     for water in &world.waters {
         // Spray and river mist are near-field detail. Beyond the transition
         // the valley grid already supplies the broad layer above the water.
@@ -127,7 +137,7 @@ fn active(world: &RenderWorld3D, camera: Vec3, view: &GpuFroxelView) -> Places {
             size: Vec3::new(water.size.x, 9.0, water.size.z),
             density: 0.002 * moisture, color: Vec3::new(0.82, 0.93, 1.0), edge_fade: 0.72,
         };
-        let Some(cuts) = &water.river else { put(mist, 16384.0); continue };
+        let Some(cuts) = &water.river else { put(mist, 16384.0, true); continue };
         for pair in cuts.windows(2) {
             let [a, b] = [&pair[0], &pair[1]];
             let centre = (a.middle + b.middle) * 0.5 + Vec3::Y;
@@ -144,7 +154,7 @@ fn active(world: &RenderWorld3D, camera: Vec3, view: &GpuFroxelView) -> Places {
                 rotation: Quat::from_rotation_arc(Vec3::Z, delta.try_normalize().unwrap_or(Vec3::Z)),
                 size: Vec3::new(width, 7.0 + 6.0 * spray, length * 1.65),
                 density: (mist.density + 0.04 * spray) * a.own * fade, ..mist
-            }, if spray > 0.0 { 8192.0 } else { 16384.0 });
+            }, if spray > 0.0 { 8192.0 } else { 16384.0 }, true);
         }
     }
     out
@@ -188,6 +198,8 @@ mod tests {
         let v = active(&world, Vec3::ZERO, &view());
         assert_eq!(v.regions[0].centre, [0.0, 0.5, 0.0]);
         assert_eq!(v.regions[1].centre, [0.0, 0.0, -9.5]);
+        assert_eq!(v.regions[0].flags, 1);
+        assert_eq!(v.regions[1].flags, 3);
         assert!((v.regions[1].density - 0.01).abs() < 1.0e-5);
         assert_eq!(v.tiles[4 * 4 + 2][0], 3);
         assert_eq!(active(&world, Vec3::Z * 500.0, &view()).regions[1].density, 0.0);
