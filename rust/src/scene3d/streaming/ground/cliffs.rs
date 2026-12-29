@@ -277,4 +277,3 @@ impl Faces {
         found
     }
 }
-}
