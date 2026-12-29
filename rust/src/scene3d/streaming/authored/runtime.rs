@@ -9,6 +9,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod arrival;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum State {
     Unloaded,
@@ -190,6 +192,7 @@ pub(crate) struct Runtime {
     loader: Option<Loader<Cell>>,
     requests_3d: Option<models::Requests>,
     pending: VecDeque<super::super::Change<Cell>>,
+    arrivals: HashMap<Key, arrival::Arrival>,
     loaded: HashMap<Key, Loaded>,
     areas: HashMap<usize, EntityId>,
     cameras: Vec<EntityId>,
@@ -378,6 +381,7 @@ pub fn apply(
         requests_3d: None,
         loaded: HashMap::new(),
         pending: VecDeque::new(),
+        arrivals: HashMap::new(),
         last: None,
         requests: VecDeque::new(),
         answers: HashMap::new(),
@@ -475,7 +479,10 @@ impl Runtime {
             if self.loaded.contains_key(&key) {
                 return SpawnReport::default();
             }
-            let (roots, report) = scene.add_under(world, None, registry, assets);
+            let (roots, report) = match self.arrivals.remove(&key) {
+                Some(arrival) => arrival.finish(scene, world, registry, assets),
+                None => scene.add_under(world, None, registry, assets),
+            };
             for (entry, &id) in self.source.entries[&key].iter().zip(&roots) {
                 if entry.group.child.is_some()
                     && let Some(&owner) = self.areas.get(&entry.group.root)
@@ -651,7 +658,11 @@ impl Runtime {
             });
             self.last = Some((eye, ahead));
         }
-        while start.elapsed().as_micros() < 900 {
+        let limit = crate::render3d::trial::CELL_BUDGET.on();
+        let parts = crate::render3d::trial::CELL_PARTS.on();
+        let mut budget = arrival::Budget::default();
+        let deadline = if limit { 400 } else { 900 };
+        while start.elapsed().as_micros() < deadline {
             if self.pending.is_empty() {
                 let Ok(items) = self
                     .loader
@@ -665,6 +676,33 @@ impl Runtime {
                     break;
                 };
                 self.pending = items.into();
+                // The worker delivers independent cuts in distance order. A
+                // previous request may have been made before a teleport.
+                if limit {
+                    self.pending.make_contiguous().sort_by_key(|change| {
+                        change
+                            .add
+                            .iter()
+                            .map(|(key, _, _)| {
+                                (
+                                    !protected.contains(key),
+                                    key.distance(eye).min(key.distance(ahead) + 64.) as u32,
+                                )
+                            })
+                            .min()
+                    });
+                }
+            }
+            if limit
+                && self
+                    .pending
+                    .front()
+                    .is_some_and(|change| !budget.admit(change))
+            {
+                break;
+            }
+            if parts && self.prepare_parts(world, registry, assets, &protected) {
+                break;
             }
             let Some(change) = self.pending.pop_front() else {
                 break;

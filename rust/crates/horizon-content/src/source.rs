@@ -28,6 +28,10 @@ pub trait ContentSource: Send + Sync {
     fn enumerate_dirs(&self, directory: &str) -> Vec<String>;
     /// A canonical path for relative references and cache keys.
     fn resolve_path(&self, path: &str) -> String;
+    /// A real writable file location, never a virtual path inside a package.
+    fn disk_path(&self, _path: &str) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Stable non-zero identity distinguishing separate source instances that resolve the same
     /// path (used by source-keyed caches). Returns `0` when unspecified by a custom source.
     fn source_id(&self) -> u64 {
