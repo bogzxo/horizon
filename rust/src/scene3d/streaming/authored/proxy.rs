@@ -93,10 +93,23 @@ pub fn cook_cells_with_models(
         keys.iter()
             .take_while(|_| go_on())
             .map(|&key| {
-                let mesh = plan
-                    .entries
-                    .get(&key)
-                    .and_then(|entries| merge(scene, entries, &heights, &models));
+                let mesh = if key.level == 0 {
+                    plan.entries
+                        .get(&key)
+                        .and_then(|entries| merge_at(scene, entries, &heights, &models, 0))
+                } else if key.level <= 3
+                    && branches::leaves(key).all(|k| plan.entries.contains_key(&k))
+                {
+                    merge_at(
+                        scene,
+                        &branches::joined(&plan.entries, key),
+                        &heights,
+                        &models,
+                        key.level,
+                    )
+                } else {
+                    None
+                };
                 (key, mesh)
             })
             .collect(),
@@ -160,6 +173,8 @@ fn color(c: &ComponentSpec, fallback: [u8; 4]) -> [u8; 4] {
 }
 
 struct Surface {
+    stride: f32,
+    patches: BTreeMap<(Key, u32), super::super::canopy::Field>,
     mesh: TriMesh,
     colors: Vec<[u8; 4]>,
 }
@@ -179,7 +194,9 @@ impl Surface {
     }
 
     fn ground(&mut self, m: Affine3, area: Area, h: &crate::terrain::Heights, rgb: [u8; 4]) {
-        let step = (8. / h.cell()).round().clamp(1., PIECE as f32) as i32;
+        let step = (8. * self.stride / h.cell())
+            .round()
+            .clamp(1., PIECE as f32) as i32;
         let count = (area.size() - 1 + step - 1) / step;
         let sample = |surface: &mut Self, grid: Vec2| {
             let p = grid * h.cell();
@@ -263,7 +280,12 @@ impl Surface {
         use crate::components3d::PlantKind3D;
         let middle = m.translation.xz();
         let whole = size(field_spec).xz().abs();
-        let mut patches = BTreeMap::new();
+        let stride = self.stride;
+        let base = if ground.is_some() {
+            0
+        } else {
+            m.translation.y.to_bits()
+        };
         for (i, c) in e
             .components
             .iter()
@@ -301,32 +323,35 @@ impl Surface {
                 .count();
             let crown = CrownProfile {
                 height: model.high.y,
-                radius: dimensions.x.max(dimensions.z) * 0.5,
+                radius: dimensions.x.max(dimensions.z) * 0.5 / stride,
                 pointed: dimensions.y > 2.5 * dimensions.x.max(dimensions.z),
                 color: [0.059, 0.131, 0.039],
                 heights: vec![],
             };
             look.crowns(middle, whole, twin as u32, |p, scale, yaw| {
+                let p = p / stride;
                 let q = (p / CELL).floor().as_ivec2();
                 let key = Key {
                     x: q.x,
                     z: q.y,
                     level: 0,
                 };
-                patches.entry(key).or_insert_with(|| Field::new(key)).cover(
-                    p,
-                    scale,
-                    yaw,
-                    &crown,
-                    u32::MAX,
-                );
+                self.patches
+                    .entry((key, base))
+                    .or_insert_with(|| Field::new(key))
+                    .cover(p, scale, yaw, &crown, u32::MAX);
             });
         }
+    }
+
+    fn finish_stands(&mut self, ground: Option<&(Affine3, crate::terrain::Heights)>) {
         let mut indices = vec![];
-        for patch in patches.values() {
+        let stride = self.stride;
+        for ((_, base), patch) in std::mem::take(&mut self.patches) {
             patch.surface(
                 |p, h, tint| {
-                    let y = ground.map_or(m.translation.y, |(transform, grid)| {
+                    let p = p * stride;
+                    let y = ground.map_or(f32::from_bits(base), |(transform, grid)| {
                         let local = transform
                             .inverse()
                             .transform_point3(Vec3::new(p.x, 0., p.y));
@@ -410,13 +435,16 @@ impl Surface {
     }
 }
 
-pub(super) fn merge(
+pub(super) fn merge_at(
     scene: &SceneSpec,
     entries: &[Entry],
     heights: &HeightsByPath,
     models: &models::Models,
+    level: u8,
 ) -> Option<Arc<NaniteMesh>> {
     let mut surface = Surface {
+        stride: (1 << level) as f32,
+        patches: BTreeMap::new(),
         mesh: TriMesh {
             slots: vec![MaterialSlot::opaque("Distant ground")],
             ..Default::default()
@@ -445,6 +473,7 @@ pub(super) fn merge(
             ground.as_ref(),
         );
     }
+    surface.finish_stands(ground.as_ref());
     let mut mesh = surface.mesh;
     if mesh.indices.is_empty() {
         return None;
@@ -456,7 +485,11 @@ pub(super) fn merge(
         sdf_resolution: 0,
         ..Default::default()
     };
-    crate::assets3d::cell_mesh(|| mesh_key(&mesh), || nanite::cook(&mesh, &options, &SerialJobs).ok()).map(Arc::new)
+    crate::assets3d::cell_mesh(
+        || mesh_key(&mesh),
+        || nanite::cook(&mesh, &options, &SerialJobs).ok(),
+    )
+    .map(Arc::new)
 }
 
 // Key the actual worker input. Edits to a terrain border, material,
@@ -482,6 +515,8 @@ fn mesh_key(mesh: &TriMesh) -> crate::assets3d::CookId {
 #[test]
 fn proxy_edges_match_full_resolution_even_on_a_partial_piece() {
     let mut shape = Surface {
+        stride: 1.,
+        patches: BTreeMap::new(),
         mesh: TriMesh::default(),
         colors: Vec::new(),
     };

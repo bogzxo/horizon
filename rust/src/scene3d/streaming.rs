@@ -90,6 +90,8 @@ pub trait CellSource: Send + Sync {
     fn roots(&self) -> Vec<Node>;
     /// Authored objects already have a fixed owner on the quadtree. Their
     /// bounds, including parts beyond the owner, decide when to expand.
+    /// On an inner node Trees descends to its four children. None uses
+    /// the vegetation distances of the active preset.
     fn fixed_detail(&self, _key: Node, _eye: Vec2, _ahead: Vec2, _active: Option<Detail>) -> Option<Detail> {
         None
     }
@@ -221,14 +223,22 @@ fn changes(node: Node, active: &Cut, next: &Cut, plans: &mut Vec<Plan>) {
     }
 }
 
+fn select_source(source: &dyn CellSource, root: Node, view: View, active: &Cut, next: &mut Cut) {
+    match source.fixed_detail(root, view.eye, view.ahead, active.get(&root).copied()) {
+        Some(Detail::Trees) if root.level != 0 => {
+            for child in root.children() {
+                select_source(source, child, view, active, next);
+            }
+        }
+        Some(detail) => { next.insert(root, detail); }
+        None => select(root, view, active, next),
+    }
+}
+
 fn plan(source: &dyn CellSource, roots: &[Node], view: View, active: &Cut) -> Vec<Plan> {
     let mut next = Cut::new();
     for &root in roots {
-        if let Some(detail) = source.fixed_detail(root, view.eye, view.ahead, active.get(&root).copied()) {
-            next.insert(root, detail);
-        } else {
-            select(root, view, active, &mut next);
-        }
+        select_source(source, root, view, active, &mut next);
     }
     let mut plans = vec![];
     if active.is_empty() {

@@ -14,6 +14,7 @@ pub use super::Node as Key;
 pub use crate::assets2d::Loading;
 pub use crate::hidl::uses::{ScriptUses, Spot};
 
+mod branches;
 mod models;
 mod proxy;
 mod runtime;

@@ -264,11 +264,32 @@ fn travel_through_an_authored_level() {
     }
     assert_eq!(ready(&world, ticket), Some(true));
     tick(&mut world, target.x, target.z);
-    settle(&mut world, 0.);
+    settle(&mut world, -2.);
+    // End the teleport before measuring repeated crossings. The benchmark
+    // drives the simulation much faster than the background worker.
+    let footprint = |world: &World| {
+        let s = stats(world);
+        (s.loaded, s.main_bytes, s.gpu_bytes, world.roots().len())
+    };
+    let mut before = footprint(&world);
+    let mut stable = Instant::now();
+    let start = Instant::now();
+    while stable.elapsed() < Duration::from_millis(500) {
+        tick(&mut world, -2., 12.);
+        let now = footprint(&world);
+        if before != now {
+            stable = Instant::now();
+            before = now;
+        }
+        assert!(start.elapsed() < Duration::from_secs(45));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    eprintln!("before crossing {before:?}");
     for _ in 0..100 {
         tick(&mut world, 2., 12.);
         tick(&mut world, -2., 12.);
     }
+    assert_eq!(footprint(&world), before);
     eprintln!(
         "after crossing {:#?}, {} roots",
         stats(&world),
