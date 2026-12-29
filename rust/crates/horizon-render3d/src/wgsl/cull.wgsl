@@ -101,11 +101,11 @@ fn in_frustum(box: WorldBox) -> bool {
 /// Pixels, and the greatest depth, which is the nearest. When it crosses the near plane the rest is unknown.
 struct ScreenBox { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, crosses_near: bool }
 
-// Set only by shadow/lights.wgsl. The sun has an affine projection and no near plane.
-const VIEW_SUN_STRIPS = 0x00800000u;
+// An orthographic sun and a perspective grove check share one bit.
+const VIEW_SUN_STRIPS = VIEW_GROVE_CHECK;
 const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
-    if (view.flags & VIEW_SUN_STRIPS) != 0u {
+    if (view.flags & (VIEW_ORTHO | VIEW_SUN_STRIPS)) == (VIEW_ORTHO | VIEW_SUN_STRIPS) {
         let middle = view_proj * vec4<f32>(box.center, 1.0);
         let reach = abs(view_proj[0].xyz) * box.extent.x + abs(view_proj[1].xyz) * box.extent.y + abs(view_proj[2].xyz) * box.extent.z;
         let at = (middle.xy * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
@@ -609,7 +609,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         // still go through the second pass, never directly to DROP.
         if (view.flags & (VIEW_GROVE_TWO | VIEW_GROVE_FOUR)) != 0u && rest_grove(instance, cluster, box, screen) {
             // Never admit the sample to the real lists, even in the diagnostic.
-            if (view.flags & VIEW_GROVE_CHECK) != 0u {
+            if (view.flags & (VIEW_GROVE_CHECK | VIEW_ORTHO)) == VIEW_GROVE_CHECK {
                 let slot = atomicAdd(&counters[C_GROVE_SKIPPED], 1u);
                 let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * slot;
                 raster_list[offset] = instance;
@@ -680,7 +680,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     known = workgroupUniformLoad(&asked);
     // Use the same HZB and projection as a delayed cluster. In particular,
     // don't use the final pyramid here, which includes the other retries.
-    if params.pass_index == 1u && (view.flags & VIEW_GROVE_CHECK) != 0u && id.x < atomicLoad(&counters[C_GROVE_SKIPPED]) {
+    if params.pass_index == 1u && (view.flags & (VIEW_GROVE_CHECK | VIEW_ORTHO)) == VIEW_GROVE_CHECK && id.x < atomicLoad(&counters[C_GROVE_SKIPPED]) {
         let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * id.x;
         let instance = raster_list[offset];
         let cluster = raster_list[offset + 1u];
