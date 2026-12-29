@@ -113,72 +113,6 @@ pub fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
 
 /// Two pictures of one setting are 0.004 of 255 apart too, so nothing is held to less than this.
 const SAME: [f32; 2] = [0.02, 0.05];
-/// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
-/// sees.
-const WAYS: [(&str, [f32; 2]); 59] = [
-    ("", SAME),
-    ("few_passes=0", SAME),
-    ("close_apart=0", SAME),
-    ("close_apart=0,few_passes=0", SAME),
-    ("hand_early=0", SAME),
-    ("few_passes=0,hand_early=0", SAME),
-    ("left_tiles=1", SAME),
-    ("left_tiles=2", SAME),
-    ("known_lists=0", SAME),
-    ("glass_seen=0", SAME),
-    ("lamp_places=0", SAME),
-    ("small_pages=1", SAME),
-    ("near_marks=1", SAME),
-    ("plain_tiles=1", SAME),
-    ("counted=1", SAME),
-    ("bits_apart=1", SAME),
-    ("bits_apart=2", SAME),
-    ("sort_tiles=1", SAME),
-    ("sort_tiles=2", SAME),
-    ("short_ask=1", SAME),
-    ("short_ask=1,sort_tiles=1", SAME),
-    ("sort_tiles=1,shadow_turns=1", [0.03, 0.1]),
-    ("sort_tiles=1,shadow_turns=2", [0.1, 0.5]),
-    ("sort_tiles=1,light_turns=1", [0.03, 0.1]),
-    ("sort_tiles=1,light_turns=2", [0.1, 0.5]),
-    ("reflect_turns=2", [0.1, 0.5]),
-    ("reflect_turns=4", [0.1, 0.5]),
-    ("filter_places=1", SAME),
-    ("uniform_views=0", SAME),
-    ("uniform_views=1", SAME),
-    ("uniform_views=2", SAME),
-    ("discard_others=1", SAME),
-    ("one_pane=0", SAME),
-    ("quick_lamps=1", [0.03, 0.1]),
-    ("hidden_casters=1", SAME),
-    ("hidden_sun=1", SAME),
-    ("hidden_sun=1,bits_apart=2", SAME),
-    ("shared_masks=0", SAME),
-    ("classify_moves=0", SAME),
-    ("classify_moves=0,plain_tiles=1", SAME),
-    ("chains_by_turns=0", SAME),
-    ("short_pairs=1", SAME),
-    ("inside_pairs=1", SAME),
-    ("inside_pairs=1,short_pairs=1", SAME),
-    ("far_offset=1", [0.1, 0.5]),
-    ("tile_away=0", [0.1, 0.5]),
-    ("leaf_bits=1", [0.1, 0.5]),
-    ("leaf_lamps=0", [0.1, 0.5]),
-    ("sun_tiles=1", [0.1, 0.5]),
-    ("sun_tiles=2", [0.1, 0.5]),
-    ("sun_once=1", [0.03, 0.1]),
-    ("gtao_once=1", [0.3, 1.0]),
-    ("gtao_open=1", [0.5, 3.0]),
-    ("rough_half=1", [0.5, 3.0]),
-    ("walk_frames=8,sharp_past=1", [0.3, 2.0]),
-    // What is usual on Vulkan, and what is on DX12.
-    ("bits_apart=0,uniform_views=3,filter_places=0", SAME),
-    ("bits_apart=2,uniform_views=3,filter_places=1", SAME),
-    // The ways to read shadows that take the least time are meant to be used together.
-    ("bits_apart=2,uniform_views=3,filter_places=1,sun_once=1", [0.03, 0.1]),
-    ("sort_tiles=1,filter_places=1,sun_once=1,discard_others=1", [0.03, 0.1]),
-];
-
 /// Ways in which some pixels go on with what was found a few frames ago, each with the way that it is compared with.
 const TURNS: [(&str, &str); 6] = [
     ("sort_tiles=1", "sort_tiles=1,shadow_turns=1"),
@@ -277,42 +211,105 @@ fn the_map_shows_which_tiles_wait() {
     });
 }
 
-/// Which of `count` things this run looks at. `HORIZON_PART=3/8` takes the third of eight parts, so that eight programs share a long
-/// list, and without it one program looks at all of them.
-fn part(count: usize) -> impl Iterator<Item = usize> {
-    let asked = std::env::var("HORIZON_PART").unwrap_or_else(|_| "1/1".into());
-    let numbers = asked.split_once('/').and_then(|(part, parts)| Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?)));
-    let (part, parts) = numbers.filter(|(part, parts)| (1..=*parts).contains(part)).unwrap_or_else(|| panic!("HORIZON_PART={asked} isn't like 3/8"));
-    (part - 1..count).step_by(parts)
-}
+/// One test for each way, because every one of them makes a renderer with shaders of its own, and all of them together take minutes.
+mod every_way_draws_the_picture_of_the_usual_one {
+    use super::*;
 
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn every_way_draws_the_picture_of_the_usual_one() {
-    Rig::each(module_path!(), "every_way_draws_the_picture_of_the_usual_one", |rig| {
-        let shoot = |way: &str| {
-            crate::trial::set(way).unwrap();
-            let mut shown = Shown::new(&rig, room(&rig, true, true));
-            shown.draw(&rig, FRAMES);
-            shown.picture(&rig)
-        };
-        let usual = shoot("");
-        let bright = usual.iter().filter(|pixel| pixel[1] > 100).count();
-        assert!(bright > usual.len() / 2, "{bright} pixels of {} are lit", usual.len());
-        let mut wrong = vec![];
-        for (way, most) in part(WAYS.len()).map(|at| WAYS[at]) {
+    fn compare(test: &str, way: &str, most: [f32; 2]) {
+        Rig::each(module_path!(), test, |rig| {
+            let shoot = |way: &str| {
+                crate::trial::set(way).unwrap();
+                let mut shown = Shown::new(&rig, room(&rig, true, true));
+                shown.draw(&rig, FRAMES);
+                shown.picture(&rig)
+            };
+            let usual = shoot("");
+            let bright = usual.iter().filter(|pixel| pixel[1] > 100).count();
+            assert!(bright > usual.len() / 2, "{bright} pixels of {} are lit", usual.len());
             let (begun, before) = (Instant::now(), compiled());
-            let off = apart(&usual, &shoot(way));
-            let [mean, many] = off;
+            let [mean, many] = apart(&usual, &shoot(way));
             let (took, made) = (begun.elapsed().as_secs_f32(), compiled() - before);
+            crate::trial::set("").unwrap();
             println!("{}: {way}: {mean:.3} of 255 in the mean, {many:.3} % of the pixels by more than 2, {took:.1} s and {made} pipelines", rig.name);
-            if off[0] > most[0] || off[1] > most[1] {
-                wrong.push(way);
+            assert!(mean <= most[0] && many <= most[1], "another picture with {way}");
+        });
+    }
+
+    macro_rules! ways {
+        ($($name:ident: $way:literal, $most:expr;)*) => {$(
+            #[test]
+            #[ignore = "needs a GPU with mesh shaders"]
+            fn $name() {
+                compare(stringify!($name), $way, $most);
             }
-        }
-        crate::trial::set("").unwrap();
-        assert!(wrong.is_empty(), "another picture with {wrong:?}");
-    });
+        )*};
+    }
+
+    // Those with `SAME` only do less for the same picture. The others leave something out, and the limits are how much of it nobody
+    // sees.
+    ways! {
+        nothing_changed: "", SAME;
+        few_passes_0: "few_passes=0", SAME;
+        close_apart_0: "close_apart=0", SAME;
+        close_apart_0_and_few_passes_0: "close_apart=0,few_passes=0", SAME;
+        hand_early_0: "hand_early=0", SAME;
+        few_passes_0_and_hand_early_0: "few_passes=0,hand_early=0", SAME;
+        left_tiles_1: "left_tiles=1", SAME;
+        left_tiles_2: "left_tiles=2", SAME;
+        known_lists_0: "known_lists=0", SAME;
+        glass_seen_0: "glass_seen=0", SAME;
+        lamp_places_0: "lamp_places=0", SAME;
+        small_pages_1: "small_pages=1", SAME;
+        near_marks_1: "near_marks=1", SAME;
+        plain_tiles_1: "plain_tiles=1", SAME;
+        counted_1: "counted=1", SAME;
+        bits_apart_1: "bits_apart=1", SAME;
+        bits_apart_2: "bits_apart=2", SAME;
+        sort_tiles_1: "sort_tiles=1", SAME;
+        sort_tiles_2: "sort_tiles=2", SAME;
+        short_ask_1: "short_ask=1", SAME;
+        short_ask_1_and_sort_tiles_1: "short_ask=1,sort_tiles=1", SAME;
+        sort_tiles_1_and_shadow_turns_1: "sort_tiles=1,shadow_turns=1", [0.03, 0.1];
+        sort_tiles_1_and_shadow_turns_2: "sort_tiles=1,shadow_turns=2", [0.1, 0.5];
+        sort_tiles_1_and_light_turns_1: "sort_tiles=1,light_turns=1", [0.03, 0.1];
+        sort_tiles_1_and_light_turns_2: "sort_tiles=1,light_turns=2", [0.1, 0.5];
+        reflect_turns_2: "reflect_turns=2", [0.1, 0.5];
+        reflect_turns_4: "reflect_turns=4", [0.1, 0.5];
+        filter_places_1: "filter_places=1", SAME;
+        uniform_views_0: "uniform_views=0", SAME;
+        uniform_views_1: "uniform_views=1", SAME;
+        uniform_views_2: "uniform_views=2", SAME;
+        discard_others_1: "discard_others=1", SAME;
+        one_pane_0: "one_pane=0", SAME;
+        quick_lamps_1: "quick_lamps=1", [0.03, 0.1];
+        hidden_casters_1: "hidden_casters=1", SAME;
+        hidden_sun_1: "hidden_sun=1", SAME;
+        hidden_sun_1_and_bits_apart_2: "hidden_sun=1,bits_apart=2", SAME;
+        shared_masks_0: "shared_masks=0", SAME;
+        classify_moves_0: "classify_moves=0", SAME;
+        classify_moves_0_and_plain_tiles_1: "classify_moves=0,plain_tiles=1", SAME;
+        chains_by_turns_0: "chains_by_turns=0", SAME;
+        short_pairs_1: "short_pairs=1", SAME;
+        inside_pairs_1: "inside_pairs=1", SAME;
+        inside_pairs_1_and_short_pairs_1: "inside_pairs=1,short_pairs=1", SAME;
+        far_offset_1: "far_offset=1", [0.1, 0.5];
+        tile_away_0: "tile_away=0", [0.1, 0.5];
+        leaf_bits_1: "leaf_bits=1", [0.1, 0.5];
+        leaf_lamps_0: "leaf_lamps=0", [0.1, 0.5];
+        sun_tiles_1: "sun_tiles=1", [0.1, 0.5];
+        sun_tiles_2: "sun_tiles=2", [0.1, 0.5];
+        sun_once_1: "sun_once=1", [0.03, 0.1];
+        gtao_once_1: "gtao_once=1", [0.3, 1.0];
+        gtao_open_1: "gtao_open=1", [0.5, 3.0];
+        rough_half_1: "rough_half=1", [0.5, 3.0];
+        walk_frames_8_and_sharp_past_1: "walk_frames=8,sharp_past=1", [0.3, 2.0];
+        // What is usual on Vulkan, and what is on DX12.
+        bits_apart_0_and_uniform_views_3_and_filter_places_0: "bits_apart=0,uniform_views=3,filter_places=0", SAME;
+        bits_apart_2_and_uniform_views_3_and_filter_places_1: "bits_apart=2,uniform_views=3,filter_places=1", SAME;
+        // The ways to read shadows that take the least time are meant to be used together.
+        bits_apart_2_and_uniform_views_3_and_filter_places_1_and_sun_once_1: "bits_apart=2,uniform_views=3,filter_places=1,sun_once=1", [0.03, 0.1];
+        sort_tiles_1_and_filter_places_1_and_sun_once_1_and_discard_others_1: "sort_tiles=1,filter_places=1,sun_once=1,discard_others=1", [0.03, 0.1];
+    }
 }
 
 /// A world with more lamps than there is room for, and with more shadows of them. The renderer picks the lamps before it fills the
