@@ -70,6 +70,9 @@ pub enum Shape {
     Along { cuts: Vec<Cut>, side: Side, from_edge: bool, distance: [f32; 2] },
     /// Around a point, so many metres from it.
     Around { center: Vec3, distance: [f32; 2] },
+    /// Along the edge of a water that has the land on its left, so many metres onto the land. Below 0 it is in the water. A lake with
+    /// an island has more than one line.
+    Shore { lines: Vec<Vec<Cut>>, distance: [f32; 2] },
 }
 
 /// Something that is placed, at a scale of 1.
@@ -195,6 +198,24 @@ fn flat(at: Vec3) -> Vec2 {
     Vec2::new(at.x, at.z)
 }
 
+/// The piece of a line that is so many metres from its beginning, and how much of that piece is gone.
+fn piece_at(cuts: &[Cut], gone: f32) -> Option<(&Cut, &Cut, f32)> {
+    let last = cuts.len().checked_sub(1).filter(|last| *last > 0)?;
+    let next = cuts.partition_point(|cut| cut.gone <= gone).clamp(1, last);
+    let (from, to) = (&cuts[next - 1], &cuts[next]);
+    Some((from, to, (gone - from.gone) / (to.gone - from.gone).max(1.0e-6)))
+}
+
+/// To the left of whoever goes there. With y up, x is to the right and z towards the viewer.
+fn left_of(from: &Cut, to: &Cut, part: f32) -> Vec2 {
+    let along = from.along.lerp(to.along, part).normalize_or(from.along);
+    Vec2::new(along.y, -along.x)
+}
+
+fn length(cuts: &[Cut]) -> f32 {
+    cuts.last().map_or(0.0, |last| last.gone)
+}
+
 /// How far a place is from a line of points with a width, below 0 inside.
 fn beside(at: Vec2, from: Vec3, to: Vec3) -> f32 {
     let (start, way) = (from.truncate(), to.truncate() - from.truncate());
@@ -297,9 +318,10 @@ impl<'a> Field<'a> {
             Shape::Area { .. } => self.grains.len() as f32 * self.grain * self.grain,
             Shape::Along { cuts, side, distance: [near, far], .. } => {
                 let sides = if *side == Side::Both { 2.0 } else { 1.0 };
-                cuts.last().map_or(0.0, |last| last.gone) * (far - near).max(0.0) * sides
+                length(cuts) * (far - near).max(0.0) * sides
             }
             Shape::Around { distance: [near, far], .. } => std::f32::consts::PI * (far * far - near * near).max(0.0),
+            Shape::Shore { lines, distance: [near, far] } => lines.iter().map(|line| length(line)).sum::<f32>() * (far - near).max(0.0),
         }
     }
 
@@ -312,26 +334,31 @@ impl<'a> Field<'a> {
                 Some(Vec3::new(at.x, *height, at.y))
             }
             Shape::Along { cuts, side, from_edge, distance: [near, far] } => {
-                let gone = chance.share() * cuts.last()?.gone;
-                let next = cuts.partition_point(|cut| cut.gone <= gone).clamp(1, cuts.len().checked_sub(1).filter(|last| *last > 0)?);
-                let (from, to) = (cuts[next - 1], cuts[next]);
-                let part = (gone - from.gone) / (to.gone - from.gone).max(1.0e-6);
+                let (from, to, part) = piece_at(cuts, chance.share() * length(cuts))?;
                 let is_left = match side {
                     Side::Both => chance.share() < 0.5,
                     Side::Left => true,
                     Side::Right => false,
                 };
                 let edge = if *from_edge { from.half + (to.half - from.half) * part } else { 0.0 };
-                let along = from.along.lerp(to.along, part).normalize_or(from.along);
-                // With y up, x to the right and z towards the viewer, this is to the left.
-                let left = Vec2::new(along.y, -along.x);
-                let by = left * (edge + chance.between(*near, *far)) * if is_left { 1.0 } else { -1.0 };
+                let by = left_of(from, to, part) * (edge + chance.between(*near, *far)) * if is_left { 1.0 } else { -1.0 };
                 Some(from.at.lerp(to.at, part) + Vec3::new(by.x, 0.0, by.y))
             }
             Shape::Around { center, distance: [near, far] } => {
                 let (turn, share) = (chance.share() * std::f32::consts::TAU, chance.share());
                 let away = (near * near + (far * far - near * near) * share).max(0.0).sqrt();
                 Some(*center + Vec3::new(turn.cos(), 0.0, turn.sin()) * away)
+            }
+            Shape::Shore { lines, distance: [near, far] } => {
+                let mut gone = chance.share() * lines.iter().map(|line| length(line)).sum::<f32>();
+                let line = lines.iter().find(|line| {
+                    let is_here = gone <= length(line);
+                    gone -= if is_here { 0.0 } else { length(line) };
+                    is_here
+                });
+                let (from, to, part) = piece_at(line.or(lines.last())?, gone)?;
+                let by = left_of(from, to, part) * chance.between(*near, *far);
+                Some(from.at.lerp(to.at, part) + Vec3::new(by.x, 0.0, by.y))
             }
         }
     }
@@ -355,6 +382,14 @@ impl<'a> Field<'a> {
             }
             Shape::Around { center, distance: [near, far] } => {
                 let away = at.distance(flat(*center));
+                away >= near - NEARLY && away <= far + NEARLY
+            }
+            Shape::Shore { lines, distance: [near, far] } => {
+                let edge = |cut: &Cut| flat(cut.at).extend(0.0);
+                let pairs = lines.iter().flat_map(|line| line.windows(2)).map(|pair| (beside(at, edge(&pair[0]), edge(&pair[1])), pair));
+                let Some((away, pair)) = pairs.min_by(|a, b| a.0.total_cmp(&b.0)) else { return false };
+                let is_land = left_of(&pair[0], &pair[1], 0.5).dot(at - flat(pair[0].at)) >= 0.0;
+                let away = if is_land { away } else { -away };
                 away >= near - NEARLY && away <= far + NEARLY
             }
         }
@@ -609,6 +644,29 @@ mod tests {
             let answer = scatter(&shape(side), &things, &recipe, &[], &even);
             assert!(answer.placed.len() > 10 && answer.placed.iter().all(|rock| (flat(rock.at).distance(center) > 40.0) == is_outside), "{side:?}");
         }
+    }
+
+    /// A lake of 20 m with an island of 4 m, whose edges have the land to their left.
+    #[test]
+    fn stones_lie_on_the_shore_and_reeds_in_the_water() {
+        let ring = |radius: f32, way: f32| {
+            let at = |step: i32| {
+                let turn = step as f32 / 90.0 * std::f32::consts::TAU * way;
+                let (sin, cos) = turn.sin_cos();
+                Cut { at: Vec3::new(cos * radius, 0.0, sin * radius), along: Vec2::new(-sin, cos) * way, half: 0.0, gone: turn.abs() * radius }
+            };
+            (0..=90).map(at).collect::<Vec<_>>()
+        };
+        let shape = |distance| Shape::Shore { lines: vec![ring(20.0, 1.0), ring(4.0, -1.0)], distance };
+        let recipe = Recipe { count: 80, spacing: 0.0, ..Recipe::default() };
+        let away = |answer: &Answer| answer.placed.iter().map(|one| flat(one.at).length()).collect::<Vec<_>>();
+        let stones = away(&scatter(&shape([0.5, 3.0]), &[rock(0.2, 1.0)], &recipe, &[], &even));
+        assert!(stones.len() > 70 && stones.iter().all(|away| (20.4..23.1).contains(away) || (0.9..3.6).contains(away)), "{stones:?}");
+        assert!(stones.iter().any(|away| *away < 4.0), "some are on the island");
+        let reeds = away(&scatter(&shape([-2.0, 0.0]), &[rock(0.2, 1.0)], &recipe, &[], &even));
+        assert!(reeds.len() > 70 && reeds.iter().all(|away| (17.9..20.1).contains(away) || (3.9..6.1).contains(away)), "{reeds:?}");
+        assert_eq!(shape([0.5, 3.0]).outline().len(), 4);
+        assert!((shape([0.0, 1.0]).size() - 24.0 * std::f32::consts::TAU).abs() < 0.5);
     }
 
     #[test]

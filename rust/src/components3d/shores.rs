@@ -7,6 +7,7 @@ use glam::{IVec2, Vec2, Vec3};
 
 use super::terrain::Grounds;
 use crate::nature::{Basin, Path3D, River3D, Water3D, WaterShape3D, Waters};
+use crate::scatter::Cut;
 use crate::scene::{EntityId, World};
 
 /// The most squares of a lake along each side in which its edge is looked for, and how small they are at least, in metres.
@@ -22,6 +23,41 @@ pub struct Shore3D {
     /// Lines in the world at the height of the surface. That of a lake comes back to its first point, unless it ends at another
     /// water. A river has one on each side.
     pub lines: Vec<Vec<Vec3>>,
+}
+
+impl Shore3D {
+    /// Its lines for whoever places things along them, see [`Shape::Shore`](crate::scatter::Shape::Shore). Those of a lake have the
+    /// land to their left.
+    pub fn cuts(&self) -> Vec<Vec<Cut>> {
+        self.lines.iter().map(|line| cuts_of(line)).filter(|cuts| cuts.len() > 1).collect()
+    }
+}
+
+/// A line cut through at equal distances. The direction is that over two of them, or each corner of the terrain would be a bend.
+fn cuts_of(line: &[Vec3]) -> Vec<Cut> {
+    const STEP: f32 = 1.0;
+    let mut points: Vec<(Vec3, f32)> = vec![];
+    let mut gone = 0.0;
+    for pair in line.windows(2) {
+        let length = flat(pair[0]).distance(flat(pair[1]));
+        while points.len() as f32 * STEP <= gone + length && length > 0.0 {
+            let there = points.len() as f32 * STEP;
+            points.push((pair[0].lerp(pair[1], (there - gone) / length), there));
+        }
+        gone += length;
+    }
+    let (Some(first), Some(last)) = (line.first(), line.last()) else { return vec![] };
+    if points.last().is_some_and(|(_, there)| gone - there > STEP * 0.1) {
+        points.push((*last, gone));
+    }
+    let (is_closed, many) = (first.distance(*last) < 1.0e-3 && points.len() > 3, points.len());
+    let at = |number: usize| flat(points[number].0);
+    let along = |number: usize| {
+        let before = if number > 0 { at(number - 1) } else if is_closed { at(many - 2) } else { at(0) };
+        let after = if number + 1 < many { at(number + 1) } else if is_closed { at(1) } else { at(number) };
+        (after - before).normalize_or(Vec2::X)
+    };
+    (0..many).map(|number| Cut { at: points[number].0, along: along(number), half: 0.0, gone: points[number].1 }).collect()
 }
 
 /// The water over a place.
@@ -249,6 +285,10 @@ mod tests {
             let line = &shore.lines[0];
             assert!(line.iter().all(|at| (flat(*at).length() - 20.0).abs() < 0.2 && at.y == -2.0));
             assert_eq!(line[0], line[line.len() - 1], "it comes back");
+            let cuts = &shore.cuts()[0];
+            assert!((cuts[cuts.len() - 1].gone - 40.0 * std::f32::consts::PI).abs() < 2.0);
+            let is_out = |cut: &Cut| Vec2::new(cut.along.y, -cut.along.x).dot(flat(cut.at).normalize()) > 0.95;
+            assert!(cuts.iter().all(is_out), "the land is on the left");
 
             let middle = shores.at(Vec3::Y * 50.0).unwrap();
             assert!(middle.surface == -2.0 && (middle.bed + 4.0).abs() < 0.05, "{middle:?}");

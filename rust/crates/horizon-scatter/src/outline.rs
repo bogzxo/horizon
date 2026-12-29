@@ -36,6 +36,14 @@ impl Shape {
                 let ring = |away: f32| (0..=AROUND).map(|step| *center + turned(step) * away).collect();
                 distance.iter().filter(|away| **away > 0.0).map(|away| ring(*away)).collect()
             }
+            Self::Shore { lines, distance } => {
+                let beside = |line: &Vec<Cut>, away: f32| {
+                    let at = |cut: &Cut| cut.at + Vec3::new(cut.along.y, 0.0, -cut.along.x) * away;
+                    line.iter().map(at).collect::<Vec<_>>()
+                };
+                let all = lines.iter().flat_map(|line| distance.map(|away| beside(line, away)));
+                all.filter(|line| line.len() > 1).collect()
+            }
         }
     }
 
@@ -56,6 +64,10 @@ impl Shape {
                 cuts.iter().map(|cut| around(Vec2::new(cut.at.x, cut.at.z), cut.half + distance[1].max(0.0))).reduce(join)
             }
             Self::Around { center, distance } => Some(around(Vec2::new(center.x, center.z), distance[1].max(0.0))),
+            Self::Shore { lines, distance } => {
+                let away = distance[0].abs().max(distance[1].abs());
+                lines.iter().flatten().map(|cut| around(Vec2::new(cut.at.x, cut.at.z), away)).reduce(join)
+            }
         }
     }
 }
