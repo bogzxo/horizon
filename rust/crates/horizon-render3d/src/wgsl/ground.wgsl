@@ -26,6 +26,7 @@ const TRIAL_SHORE_MIX = 1u;
 const TRIAL_MEADOW_COVER = 1u;
 const TRIAL_TURF_LAYER = 1u;
 const TRIAL_LAYER_BOUNDS = 1u;
+const TRIAL_FAR_LAYERS = 0u;
 const TRIAL_TUFT_WINDOWS = 1u;
 /// A layer without an ORM map: no occlusion, nothing but its own roughness, no metal, and as high as the middle.
 const PLAIN = vec4<f32>(1.0, 1.0, 0.0, 0.5);
@@ -225,7 +226,9 @@ fn turf_layer(layer: GpuMaterial, s: Surface, at: vec2<f32>, pixel: f32, covers:
 fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f32>, stand: f32,
                  terrain: bool, pixel: f32, covers: f32, trace: f32, trim: bool) -> GroundLayers {
     let numbers = material.reserved;
-    if TRIAL_TURF_LAYER != 0u && terrain && numbers.x >= 0.0 && share.x > trace && all(share.yzw <= vec3<f32>(trace)) {
+    var far_mix = 0.0;
+    if TRIAL_FAR_LAYERS != 0u && terrain { far_mix = smoothstep(150.0, 210.0, length(s.position)); }
+    if far_mix == 0.0 && TRIAL_TURF_LAYER != 0u && terrain && numbers.x >= 0.0 && share.x > trace && all(share.yzw <= vec3<f32>(trace)) {
         let layer = materials[u32(numbers.x)];
         let m = mapping_of(layer, s);
         if m.triplanar && m.weights.y == 1.0 { return turf_layer(layer, s, at, pixel, covers, trim); }
@@ -253,21 +256,24 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
         let m = mapping_of(layer, s);
         // Until its map has arrived nothing is lost of its bumps.
         let plain = vec4<f32>(PLAIN.rgb, select(PLAIN.a, 1.0, layer.reserved.y == 1.0));
-        var way = moves_of(layer, at);
-        let rotate = TRIAL_ROCK_DETAIL != 0u && terrain && i == 3u && m.triplanar;
-        var found_orm = rock_orm(layer, m, moved(s, way.first), plain, rotate && way.odd);
-        if TRIAL_LAYER_BOUNDS != 0u && terrain && below_patch(way.much, layer.reserved.x, found_orm.a) {
-            way.much = 0.0;
+        orm[i] = plain;
+        if far_mix < 1.0 {
+            var way = moves_of(layer, at);
+            let rotate = TRIAL_ROCK_DETAIL != 0u && terrain && i == 3u && m.triplanar;
+            var found_orm = rock_orm(layer, m, moved(s, way.first), plain, rotate && way.odd);
+            if TRIAL_LAYER_BOUNDS != 0u && terrain && below_patch(way.much, layer.reserved.x, found_orm.a) {
+                way.much = 0.0;
+            }
+            if way.much > 0.0 {
+                // Between two patches the higher one wins, as between two layers.
+                let other = rock_orm(layer, m, moved(s, way.second), plain, rotate && !way.odd);
+                let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - found_orm.a);
+                way.much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
+                found_orm = mix(found_orm, other, way.much);
+            }
+            orm[i] = mix(found_orm, plain, far_mix);
+            moves[i] = way;
         }
-        if way.much > 0.0 {
-            // Between two patches the higher one wins, as between two layers.
-            let other = rock_orm(layer, m, moved(s, way.second), plain, rotate && !way.odd);
-            let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - found_orm.a);
-            way.much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
-            found_orm = mix(found_orm, other, way.much);
-        }
-        orm[i] = found_orm;
-        moves[i] = way;
         score[i] = share[i] + 0.5 + (orm[i].a - 0.5) * layer.reserved.x;
     }
     // The same patches that grow taller blades project above nearby
@@ -312,23 +318,44 @@ fn ground_layers(material: GpuMaterial, s: Surface, at: vec2<f32>, share: vec4<f
         let repeat = pixel * min(abs(m.scale.x), abs(m.scale.y));
         let detail = select(1.0, 1.0 - smoothstep(0.052, 0.18, repeat), trim);
         var painted = vec3<f32>(0.0);
-        for (var k = 0u; k < 2u; k++) {
-            let of_it = select(1.0 - way.much, way.much, k == 1u);
-            if of_it <= 0.01 { continue; }
-            var there = moved(s, select(way.first, way.second, k == 1u));
-            var mapping = m;
-            let turn = TRIAL_ROCK_DETAIL != 0u && terrain && part_of == 3u && m.triplanar && way.odd != (k == 1u);
-            if turn {
-                there = turn_rock(there);
-                mapping.weights = m.weights.yzx;
+        if far_mix < 1.0 {
+            for (var k = 0u; k < 2u; k++) {
+                let of_it = select(1.0 - way.much, way.much, k == 1u);
+                if of_it <= 0.01 { continue; }
+                var there = moved(s, select(way.first, way.second, k == 1u));
+                var mapping = m;
+                let turn = TRIAL_ROCK_DETAIL != 0u && terrain && part_of == 3u && m.triplanar && way.odd != (k == 1u);
+                if turn {
+                    there = turn_rock(there);
+                    mapping.weights = m.weights.yzx;
+                }
+                painted += of_it * sample_surface(COLOR_MAP, layer.base_color_map, mapping, there, vec4<f32>(1.0)).rgb;
+                var facing = s.normal;
+                if detail > 0.0 {
+                    let mapped = mapped_normal(layer, mapping, there);
+                    facing = mix(s.normal, select(mapped, mapped.zxy, turn), detail);
+                }
+                normal += a * of_it * (1.0 - far_mix) * facing;
             }
-            painted += of_it * sample_surface(COLOR_MAP, layer.base_color_map, mapping, there, vec4<f32>(1.0)).rgb;
-            var facing = s.normal;
-            if detail > 0.0 {
-                let mapped = mapped_normal(layer, mapping, there);
-                facing = mix(s.normal, select(mapped, mapped.zxy, turn), detail);
+        }
+        if far_mix > 0.0 {
+            // One world-anchored projection per winning layer. Fade the
+            // filtered colours, not the coordinates of unrelated patches.
+            var coarse = m;
+            if m.triplanar {
+                let axis = select(select(2u, 0u, m.weights.x >= m.weights.z), 1u,
+                    m.weights.y >= max(m.weights.x, m.weights.z));
+                coarse.weights = vec3<f32>(0.0);
+                coarse.weights[axis] = 1.0;
             }
-            normal += a * of_it * facing;
+            var broad = s;
+            broad.position_dx *= 2.0;
+            broad.position_dy *= 2.0;
+            broad.uv_dx *= 2.0;
+            broad.uv_dy *= 2.0;
+            let filtered = sample_surface(COLOR_MAP, layer.base_color_map, coarse, broad, vec4<f32>(1.0));
+            painted = mix(painted, filtered.rgb, far_mix);
+            normal += a * far_mix * s.normal;
         }
         var albedo = layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
         if terrain && part_of == 3u {
