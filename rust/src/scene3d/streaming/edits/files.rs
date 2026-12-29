@@ -5,7 +5,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const TEXT: &str = ".plants.hor";
+// A .hor suffix would make the project scanner compile these records as scripts.
+const TEXT: &str = ".plants";
 const PAINT: &str = ".paint";
 const HEADER: &[u8] = b"HPNT\x01";
 
