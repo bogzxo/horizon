@@ -68,22 +68,37 @@ fn stands_may_differ_in_size_and_need_no_merged_model() {
     assert_eq!(places, (merged + loose / 2) * 10);
 }
 
+/// The plants are counted once, while the first cell has the count locked. A thread that took another cell meanwhile would wait for itself.
 #[test]
-fn the_first_cells_can_come_together() {
-    let (done, all) = mpsc::channel();
-    std::thread::spawn(move || {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
-        for _ in 0..200 {
-            let source = population(5_000, 12, 700).source;
-            let cells: Vec<_> = (-6..6).flat_map(|x| (-6..6).map(move |z| Node { x, z, level: 0 })).collect();
-            let of = |cell: &Node| source.population(*cell);
-            let (trees, bushes) = pool.install(|| cells.par_iter().map(of).reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1)));
-            assert_eq!((trees, bushes), (5_000, 700));
-        }
-        done.send(()).unwrap();
-    });
-    let told = all.recv_timeout(std::time::Duration::from_secs(50));
-    assert!(told.is_ok(), "the first cells wait for each other, {told:?}");
+fn a_thread_that_counts_the_plants_takes_no_other_cell() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    thread_local!(static COUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let taken = AtomicUsize::new(0);
+    for _ in 0..30 {
+        let source = population(5_000, 12, 700).source;
+        // They come from outside the pool, so a thread first helps others with their parts and then takes the next one.
+        pool.in_place_scope(|scope| {
+            for i in 0..200 {
+                let (source, taken) = (&source, &taken);
+                scope.spawn(move |_| {
+                    taken.fetch_add(usize::from(COUNTS.get()), Ordering::Relaxed);
+                    if i == 20 {
+                        COUNTS.set(true);
+                        source.population(Node { x: 0, z: 0, level: 0 });
+                        COUNTS.set(false);
+                    } else {
+                        let begun = Instant::now();
+                        while begun.elapsed() < Duration::from_micros(50) {
+                            std::hint::spin_loop();
+                        }
+                    }
+                });
+            }
+        });
+    }
+    assert_eq!(taken.into_inner(), 0, "cells taken while counting");
 }
 
 #[test]
