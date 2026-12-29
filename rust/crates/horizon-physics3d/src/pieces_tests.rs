@@ -105,6 +105,38 @@ impl Yard {
         colliders.map(|collider| collider.compute_aabb().maxs.y).fold(f32::NEG_INFINITY, f32::max)
     }
 
+    /// How many bodies the solver works on.
+    fn moving(&self) -> usize {
+        self.physics.state().sim.islands.active_bodies().count()
+    }
+
+    /// Where every loose thing is that touches nothing which stands on the ground in the end.
+    fn hanging(&self) -> Vec<Vec3> {
+        let sim = &self.physics.state().sim;
+        let of = |collider| sim.colliders.get(collider).and_then(|one: &rapier3d::geometry::Collider| one.parent());
+        let pairs: Vec<_> =
+            sim.narrow.contact_pairs().filter(|pair| pair.has_any_active_contact()).map(|pair| [of(pair.collider1), of(pair.collider2)]).collect();
+        let is_loose = |body: &Option<rapier3d::dynamics::RigidBodyHandle>| {
+            body.and_then(|body| sim.bodies.get(body)).is_some_and(|body| body.is_dynamic())
+        };
+        let mut stands = std::collections::BTreeSet::new();
+        loop {
+            let before = stands.len();
+            for [a, b] in &pairs {
+                for (one, other) in [(a, b), (b, a)] {
+                    if is_loose(one) && (!is_loose(other) || stands.contains(&other.map(|body| body.into_raw_parts()))) {
+                        stands.insert(one.map(|body| body.into_raw_parts()));
+                    }
+                }
+            }
+            if stands.len() == before {
+                break;
+            }
+        }
+        let loose = sim.bodies.iter().filter(|(_, body)| body.is_dynamic());
+        loose.filter(|(body, _)| !stands.contains(&Some(body.into_raw_parts()))).map(|(_, body)| convert::vec3(body.center_of_mass())).collect()
+    }
+
     /// How fast each loose part of a thing goes that isn't at rest.
     fn awake(&self, id: EntityId) -> Vec<f32> {
         let state = self.physics.state();
@@ -482,26 +514,37 @@ fn anchored_pieces_stay_whatever_hits_the_thing() {
     assert_eq!(yard.physics.state().breakables[&wall].standing(), standing);
 }
 
+/// Three walls in one heap, each in 80 pieces of another kind.
+fn heap(yard: &mut Yard) -> Vec<EntityId> {
+    let place = |number: usize| Vec3::new(0.0, 1.5, number as f32 * 1.2);
+    let kinds = [Pattern::Lumps, Pattern::Splinters, Pattern::Crumbs].into_iter().enumerate();
+    let walls: Vec<_> = kinds.map(|(number, kind)| yard.breakable(place(number), Vec3::new(4.0, 3.0, 0.4), Vec3::ONE, 80, kind)).collect();
+    yard.step();
+    walls.iter().for_each(|wall| yard.physics.shatter(*wall, None, None));
+    walls
+}
+
 #[test]
 fn a_heap_comes_to_rest() {
     let mut yard = Yard::new();
-    let mut walls = vec![];
-    for (number, pattern) in [Pattern::Lumps, Pattern::Splinters, Pattern::Crumbs].into_iter().enumerate() {
-        let at = Vec3::new(0.0, 1.5, number as f32 * 1.2);
-        walls.push(yard.breakable(at, Vec3::new(4.0, 3.0, 0.4), Vec3::ONE, 80, pattern));
-    }
-    yard.step();
-    for wall in &walls {
-        yard.physics.shatter(*wall, None, None);
-    }
-    for seconds in [2, 8, 10] {
-        yard.steps(seconds * 60);
-        let awake: Vec<f32> = walls.iter().flat_map(|wall| yard.awake(*wall)).collect();
-        println!("{} awake after {seconds} s more, the fastest at {:.3} m/s", awake.len(), awake.iter().copied().fold(0.0, f32::max));
-    }
-    // All of it within 20 seconds, and nothing went through the ground for that.
-    assert_eq!(walls.iter().map(|wall| yard.awake(*wall).len()).sum::<usize>(), 0);
+    let walls = heap(&mut yard);
+    yard.steps(20 * 60);
+    // Nothing of it costs anything after 20 seconds, nothing went through the ground for that, and nothing hangs in the air.
+    assert_eq!(yard.moving(), 0);
     assert_eq!(yard.sunk(0.05), Vec::<[Vec3; 2]>::new());
+    assert_eq!(yard.hanging(), Vec::<Vec3>::new());
+
+    // Half of the heap is gone, and what lay on it falls and comes to rest again.
+    yard.world.destroy(walls[0]);
+    yard.steps(2);
+    assert!(yard.moving() > 0, "what lay on it wakes");
+    yard.steps(20 * 60);
+    assert_eq!((yard.moving(), yard.hanging()), (0, vec![]));
+
+    // And what is hit wakes too.
+    yard.ball(Vec3::new(0.0, 1.5, -4.0), Vec3::new(0.0, 0.0, 12.0), 200.0);
+    yard.steps(60);
+    assert!(yard.moving() > 1, "{} move", yard.moving());
 }
 
 /// `cargo test --release -p horizon-physics3d what_breaking_costs -- --ignored --nocapture`
