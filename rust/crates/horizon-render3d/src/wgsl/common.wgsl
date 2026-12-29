@@ -106,8 +106,6 @@ fn winner_bit(instance: u32, cluster: u32) -> u32 {
 // per brick and a tag for the cluster that used this slot last frame.
 const BRICK_MASKS = VISIBLE_CAP * 3u + VISIBLE_CAP / 8u;
 const BRICK_RECORDS = BRICK_MASKS + VISIBLE_CAP;
-const TRIAL_LEAF_REST = 0u;
-
 // A masked triangle cluster needs only one winner bit. Keep all of its
 // winners, even when another cluster shares the hash slot. A tag mismatch
 // in culling always forces a draw.

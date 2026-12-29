@@ -8,6 +8,8 @@
 @group(1) @binding(3) var<storage, read> counts: array<u32, 64>;
 @group(1) @binding(4) var<storage, read> clusters: array<GpuClusterHeader>;
 
+const TRIAL_LEAF_REST = 0u;
+
 // Clear precedes this dispatch. Keep one tag per slot. On a collision
 // an unmatched cluster draws fully, and both sets of winners are kept.
 @compute @workgroup_size(64)

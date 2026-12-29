@@ -106,6 +106,7 @@ const VIEW_SUN_STRIPS = VIEW_GROVE_CHECK;
 const TRIAL_GROVE_SHELTER = 1u;
 const TRIAL_GROVE_HALF = 0u;
 const TRIAL_LEAF_BOUNDS = 0.0;
+const TRIAL_LEAF_REST = 0u;
 const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
     if (view.flags & (VIEW_ORTHO | VIEW_SUN_STRIPS)) == (VIEW_ORTHO | VIEW_SUN_STRIPS) {
