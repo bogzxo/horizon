@@ -472,6 +472,7 @@ pub struct LanguageSession {
     questions: VecDeque<Question>,
     said: VecDeque<Said>,
     progress: Vec<Progress>,
+    has_loaded: bool,
     refreshes: VecDeque<Refresh>,
     registrations: Vec<Registration>,
     waiting_questions: HashMap<u64, Vec<Value>>,
@@ -493,6 +494,7 @@ impl LanguageSession {
             questions: VecDeque::new(),
             said: VecDeque::new(),
             progress: Vec::new(),
+            has_loaded: false,
             refreshes: VecDeque::new(),
             registrations: Vec::new(),
             waiting_questions: HashMap::new(),
@@ -582,6 +584,11 @@ impl LanguageSession {
                     self.take_progress(params);
                 }
             }
+            // jdtls says it once the projects are read. The commands of its plugins are there from then on.
+            "language/status" => {
+                let kind = params.and_then(|p| p.get("type")).and_then(Value::as_str);
+                self.has_loaded |= kind == Some("ServiceReady");
+            }
             // serve-d's word on how an install it was asked for is going
             "coded/logInstall" => {
                 if let Some(line) = params.and_then(Value::as_str).filter(|l| !l.is_empty()) {
@@ -639,6 +646,11 @@ impl LanguageSession {
     /// last.
     pub fn progress(&self) -> Option<&Progress> {
         self.progress.last()
+    }
+
+    /// Whether a server that says when it has read the projects, as jdtls does, has said so. Others never do.
+    pub fn has_loaded(&self) -> bool {
+        self.has_loaded
     }
 
     /// Takes in a diagnostics report, either published by the server or pulled by the client. One
@@ -751,6 +763,7 @@ impl LanguageSession {
         self.questions.clear();
         self.edits.clear();
         self.progress.clear();
+        self.has_loaded = false;
     }
 
     /// A request of the server's answered on the spot where it can be: its settings when it asks
@@ -1195,5 +1208,18 @@ mod tests {
         assert_eq!(session.progress.len(), MAX_PROGRESS);
         session.abandon_waiting();
         assert_eq!(session.progress(), None);
+    }
+
+    #[test]
+    fn a_server_that_says_when_it_has_read_the_projects_has_loaded() {
+        let mut session = LanguageSession::new(ClientOptions::new("server", "java", "/project"));
+        for kind in ["Starting", "ProjectStatus", "Started"] {
+            session.handle_notification("language/status", Some(&json!({ "type": kind, "message": "Ready" })));
+            assert!(!session.has_loaded(), "{kind}");
+        }
+        session.handle_notification("language/status", Some(&json!({ "type": "ServiceReady", "message": "ServiceReady" })));
+        assert!(session.has_loaded());
+        session.abandon_waiting();
+        assert!(!session.has_loaded(), "the next one begins anew");
     }
 }
