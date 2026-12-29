@@ -577,7 +577,7 @@ impl Light {
             masks,
             plain,
             still,
-            daylight: Late::beside(true),
+            daylight: Late::default(),
             swaying: Late::default(),
             tried: None,
             apart: Apart::default(),
