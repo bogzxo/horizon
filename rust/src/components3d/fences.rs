@@ -303,7 +303,13 @@ fn posts(way: &[Vec3], step: f32, is_joined: bool) -> Vec<Vec3> {
         let part = ((metres - gone[next - 1]) / (gone[next] - gone[next - 1]).max(1.0e-9)).clamp(0.0, 1.0);
         way[next - 1].lerp(way[next], part)
     };
-    (0..=count).map(|number| at(first + number as f32 * step)).collect()
+    let mut all: Vec<Vec3> = (0..=count).map(|number| at(first + number as f32 * step)).collect();
+    // Round a closed way the last single one would stand in the first or too close to it.
+    let is_round = flat(way[0], way[way.len() - 1]) < SAME;
+    if is_round && !is_joined && all.len() > 1 && flat(all[0], all[all.len() - 1]) < step * 0.5 {
+        all.pop();
+    }
+    all
 }
 
 /// Turns the x or the z of a model along `way`, with its head up.

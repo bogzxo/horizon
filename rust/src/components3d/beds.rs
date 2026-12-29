@@ -277,7 +277,8 @@ impl Digger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components3d::{AssetPath, Terrain3D, TerrainHeights3D};
+    use crate::assets2d::ComponentNames;
+    use crate::components3d::{AssetPath, GroundMasks3D, GroundPaint, GroundPart3D, Road3D, Terrain3D, TerrainHeights3D, TerrainLayer3D};
     use crate::nature::{Path3D, River3D};
     use crate::physics3d::{Filter, Physics3D};
     use crate::scene::{EntityId, Spatial, Transform3D, World};
@@ -346,6 +347,69 @@ mod tests {
         world.destroy(brook);
         world.fixed_update(1.0 / 60.0);
         assert_eq!(ground(&world, 0.0, 20.0), 2.0);
+    }
+
+    /// A valley with a step of 2 m in it, a mask, and a road from left to right over it.
+    fn with_a_road(road: Road3D) -> (World, EntityId, AssetPath) {
+        let mut world = World::new();
+        let mask = AssetPath::new("terrain/Vale.png");
+        let ground = world.spawn("Vale");
+        world.add(ground, Terrain3D { heights: folder(), mask: mask.clone(), size: Vec2::splat(128.0), ..Terrain3D::default() });
+        world.add(ground, TerrainLayer3D::default());
+        world.add(ground, TerrainLayer3D { paint: GroundPart3D::Green, ..TerrainLayer3D::default() });
+        let entries = ["grass", "earth"].map(|name| (name.to_owned(), "TerrainLayer3D".to_owned())).into();
+        world.add(ground, ComponentNames { entries });
+        let way = world.spawn("Road");
+        world.set_spatial(way, at(0.0));
+        world.add(way, Path3D { points: vec![Vec3::new(-50.0, 9.0, 0.0), Vec3::new(50.0, 9.0, 0.0)], width: 4.0, ..Default::default() });
+        world.add(way, road);
+        let mut heights = level(2.0);
+        let area = Terrain3D { heights: folder(), size: Vec2::splat(128.0), ..Terrain3D::default() }.area().unwrap();
+        let steps: Vec<f32> = (area.min.y..area.max.y).flat_map(|_| (area.min.x..area.max.x).map(|x| if x < 0 { 2.0 } else { 4.0 })).collect();
+        heights.write(area, &steps);
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &heights, None);
+        world.resources.get_or_default::<GroundMasks3D>().paint(&mask, &GroundPaint::new([256, 256], Vec2::splat(128.0)), None);
+        world.fixed_update(1.0 / 60.0);
+        (world, way, mask)
+    }
+
+    fn earth(world: &World, mask: &AssetPath, x: f32, z: f32) -> f32 {
+        world.resources.get::<GroundMasks3D>().unwrap().get(mask).unwrap().at(Vec2::new(x, z))[GroundPart3D::Green as usize]
+    }
+
+    #[test]
+    fn a_road_levels_and_paints_the_ground_and_leaves_nothing_behind() {
+        let (mut world, way, mask) = with_a_road(Road3D { terrain_layer: "earth".into(), ..Road3D::default() });
+        let along: Vec<f32> = (-40..=40).map(|x| ground(&world, x as f32, 0.0)).collect();
+        assert!(along.windows(2).all(|pair| (pair[1] - pair[0]).abs() < 0.2), "it goes up the step slowly: {along:?}");
+        assert!((along[0] - 2.0).abs() < 0.05 && (along[80] - 4.0).abs() < 0.05);
+        assert!((ground(&world, 2.0, 1.5) - ground(&world, 2.0, -1.5)).abs() < 0.02, "it is level from side to side");
+        assert_eq!((ground(&world, -3.0, 6.0), ground(&world, 3.0, 6.0)), (2.0, 4.0), "beside it nothing changes");
+        assert!(earth(&world, &mask, 10.0, 0.0) > 0.98 && earth(&world, &mask, 10.0, 6.0) == 0.0);
+        let hand = world.resources.get::<GroundMasks3D>().unwrap().painted(&mask).unwrap().at(Vec2::new(10.0, 0.0));
+        assert_eq!(hand[GroundPart3D::Green as usize], 0.0, "what is saved doesn't have the road");
+
+        world.set_spatial(way, at(20.0));
+        world.fixed_update(1.0 / 60.0);
+        assert_eq!((ground(&world, -1.0, 0.0), ground(&world, 1.0, 0.0)), (2.0, 4.0));
+        assert!(earth(&world, &mask, 10.0, 20.0) > 0.98 && earth(&world, &mask, 10.0, 0.0) == 0.0, "the paint goes along");
+        world.destroy(way);
+        world.fixed_update(1.0 / 60.0);
+        assert_eq!((ground(&world, -1.0, 20.0), earth(&world, &mask, 10.0, 20.0)), (2.0, 0.0));
+    }
+
+    /// The river has the last word where a road goes through it.
+    #[test]
+    fn a_road_ends_at_the_water() {
+        let (mut world, _) = vale(River3D { depth: 0.8, ..Default::default() });
+        let before = ground(&world, 0.0, 0.0);
+        let way = world.spawn("Road");
+        world.set_spatial(way, at(0.0));
+        world.add(way, Path3D { points: vec![Vec3::new(0.0, 2.0, -40.0), Vec3::new(0.0, 2.0, 40.0)], width: 4.0, ..Default::default() });
+        world.add(way, Road3D::default());
+        world.fixed_update(1.0 / 60.0);
+        assert!((ground(&world, 0.0, 0.0) - before).abs() < 0.01, "{} in the river", ground(&world, 0.0, 0.0));
+        assert!((ground(&world, 0.0, 20.0) - 2.0).abs() < 0.01);
     }
 
     /// Whoever sculpts changes the land and not the bed in it.
