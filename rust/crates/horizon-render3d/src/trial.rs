@@ -1670,6 +1670,8 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// See [`begins_on`].
 static ON_DX12: AtomicBool = AtomicBool::new(false);
 static STREAMED_CANOPY: AtomicBool = AtomicBool::new(false);
+/// Whether the scene has a landscape in cells.
+static LANDSCAPE: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Shaders from the disk, by the first line of the one in the program.
 static TEXTS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
@@ -1725,6 +1727,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
         "day_draw" => 2.0,
         "grove_compact" => 4.0,
         "grove_half" => 1.0,
+        "caster_fade" | "river_current" | "water_edges" | "wood_light" | "meadow_straw" => 1.0,
         "aerosol" => day.aerosol,
         "cloud_edge" => day.cloud_edge,
         "plant_sky" => day.plant_sky,
@@ -1737,7 +1740,7 @@ fn streamed_default(switch: &Switch, usual: f32) -> f32 {
 /// Quality is known after scene loading. The cooker does not need this
 /// shading switch. Keep an explicit value from the trial file across startup.
 pub fn streamed_canopy(enabled: bool) {
-    if std::env::var_os("HORIZON_STREAMING").is_none() {
+    if !streaming() {
         return;
     }
     STREAMED_CANOPY.store(enabled, Relaxed);
@@ -1748,10 +1751,29 @@ pub fn streamed_canopy(enabled: bool) {
     }
 }
 
+/// Tells whether the scene that starts now has a landscape in cells. One that comes later has its own answer, so the switches
+/// go back to what is usual without one. Those that were set to something else in between stay.
+pub fn landscape(on: bool) {
+    let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let usual = || wanted(&given, ON_DX12.load(Relaxed)).unwrap_or_else(|_| ALL.map(Switch::get).to_vec());
+    let before = usual();
+    LANDSCAPE.store(on, Relaxed);
+    let now = ALL.map(Switch::get);
+    ALL.iter().zip(followed(&now, &before, &usual())).for_each(|(switch, value)| switch.set(value));
+}
+
+/// The numbers in `now`, with those of `after` where nobody has changed what was in `before`.
+fn followed(now: &[f32], before: &[f32], after: &[f32]) -> Vec<f32> {
+    now.iter().zip(before).zip(after).map(|((now, before), after)| if now == before { *after } else { *now }).collect()
+}
+
+fn streaming() -> bool {
+    LANDSCAPE.load(Relaxed) || std::env::var_os("HORIZON_STREAMING").is_some()
+}
+
 /// The number of each switch with `text`, which counts more than what is usual.
 fn wanted(text: &str, dx12: bool) -> Result<Vec<f32>, String> {
-    let streaming = std::env::var_os("HORIZON_STREAMING").is_some();
-    with_defaults(text, dx12, streaming, STREAMED_CANOPY.load(Relaxed))
+    with_defaults(text, dx12, streaming(), STREAMED_CANOPY.load(Relaxed))
 }
 
 fn with_defaults(text: &str, dx12: bool, streaming: bool, canopy: bool) -> Result<Vec<f32>, String> {
@@ -1822,7 +1844,7 @@ pub(crate) fn look() {
     }
     let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
     if first {
-        if std::env::var_os("HORIZON_STREAMING").is_some() {
+        if streaming() {
             let _ = set("");
         }
         files.shaders = std::env::var_os("HORIZON_TRIAL_SHADERS").map(PathBuf::from);
@@ -2065,6 +2087,25 @@ mod tests {
                 assert_eq!(actual, usual);
             }
         }
+    }
+
+    #[test]
+    fn a_landscape_has_its_own_defaults_until_the_next_scene() {
+        let of = |streaming| with_defaults("river_current=0", false, streaming, streaming).unwrap();
+        let (scene, landscape) = (of(false), of(true));
+        let at = |switch: &Switch| ALL.iter().position(|other| other.name == switch.name).unwrap();
+        for switch in [&CASTER_FADE, &WATER_EDGES, &WOOD_LIGHT, &MEADOW_STRAW] {
+            assert_eq!((scene[at(switch)], landscape[at(switch)]), (0.0, 1.0), "{}", switch.name);
+        }
+        assert_eq!(landscape[at(&RIVER_CURRENT)], 0.0, "what somebody gave counts more");
+        assert_eq!([landscape[at(&AUTO_MIST)], landscape[at(&LITTER_MAPS)]], [0.0; 2]);
+
+        let mut now = followed(&scene, &scene, &landscape);
+        assert_eq!(now, landscape);
+        now[at(&AUTO_MIST)] = 1.0;
+        let back = followed(&now, &landscape, &scene);
+        assert_eq!(back[at(&AUTO_MIST)], 1.0, "a change from the panel stays");
+        assert_eq!(followed(&landscape, &landscape, &scene), scene);
     }
 
     #[test]

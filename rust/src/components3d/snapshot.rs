@@ -110,8 +110,9 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // The world on disk that a host streams from. The host put it there and it doesn't change.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use crate::scene3d::streaming::{Streaming3D, authored};
+        use crate::scene3d::streaming::{Streaming3D, authored, landscape};
         codecs.host_resource::<Streaming3D>();
+        codecs.host_resource::<landscape::Live>();
         codecs.host_resource::<authored::Runtime>();
         codecs.host_resource::<authored::Sections>();
         codecs.host_resource::<authored::Folders>();

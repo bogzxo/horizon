@@ -50,7 +50,9 @@ pub enum Habitat {
 pub struct PlantGroup {
     #[serde(default)]
     pub habitat: Habitat,
-    pub template: usize,
+    /// All members in one mesh, for the ring behind the nearest one. Without it they are drawn one by one there too.
+    pub template: Option<usize>,
+    /// Groups may differ in length. Whoever has fewer than the longest leaves the other places empty.
     pub members: Vec<Member>,
 }
 
@@ -70,6 +72,7 @@ pub struct Biome {
     pub names: Vec<String>,
     pub seed: u32,
     pub side: i32,
+    /// Places for trees, a multiple of those in the longest group.
     pub trees: u64,
     pub groups: Vec<PlantGroup>,
     pub canopy: usize,
@@ -125,6 +128,11 @@ struct Terrain {
 }
 
 impl Biome {
+    /// Places in each stand. All counts of trees are counts of places, so a cell knows its own without choosing its stands.
+    pub(super) fn places(&self) -> u64 {
+        self.groups.iter().map(|g| g.members.len()).max().unwrap_or(0) as u64
+    }
+
     pub fn streaming(self) -> Result<Streaming3D, &'static str> {
         self.source(None)
     }
@@ -135,14 +143,14 @@ impl Biome {
 
     fn source(self, edits: Option<Edits>) -> Result<Streaming3D, &'static str> {
         let n = self.names.len();
-        let members = self.groups.first().map_or(0, |g| g.members.len());
+        let places = self.places();
         if self.bushes > 0 && self.shrubs.is_empty()
             || self.side < 2
             || self.side > 4096
             || self.side % 2 != 0
             || self.trees == 0
-            || members == 0
-            || !self.trees.is_multiple_of(members as u64)
+            || places == 0
+            || !self.trees.is_multiple_of(places)
             || self.canopy >= n
             || !self.cover.valid(n)
             || self.terrain >= n
@@ -151,8 +159,8 @@ impl Biome {
                 .iter()
                 .any(|s| s.template >= n || s.proxy >= n || !s.height.is_finite() || s.height <= 0.0 || !(0.0..=1.0).contains(&s.moisture))
             || self.groups.iter().any(|g| {
-                g.template >= n
-                    || g.members.len() != members
+                g.template.is_some_and(|merged| merged >= n)
+                    || g.members.is_empty()
                     || g.members.iter().any(|m| {
                         m.template >= n
                             || !(m.crown.radius > 0.0 && m.crown.height > 0.0)
@@ -267,7 +275,7 @@ impl Terrain {
                 .collect::<Vec<_>>()
         };
         let weights: Vec<_> = (-half..half).into_par_iter().flat_map_iter(row).collect();
-        let totals = [b.trees / b.groups[0].members.len() as u64, b.bushes];
+        let totals = [b.trees / b.places(), b.bushes];
         let stride = (b.side + 1) as usize;
         std::array::from_fn(|kind| {
             let mut prefix = vec![0; stride * stride];
@@ -407,6 +415,7 @@ impl Terrain {
 
     fn grow(&self, key: Node, detail: Detail, out: &mut Cell, changes: &changes::Changes, records: &mut Plants) {
         let b = &self.biome;
+        let places = b.places();
         let base = key.min();
         let world = self.world();
         let entry = self.stands(key);
@@ -423,23 +432,23 @@ impl Terrain {
             let edited = changes.edited_stand(key, number as u64);
             if stand.in_surface(detail) {
                 if edited {
-                    out.surface_trees += b.groups[group]
-                        .members
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| !changes.removed(PlantId::generated(key, Layer::Tree, number as u64, *i as u32)))
-                        .count() as u64;
+                    let gone = |i| changes.removed(PlantId::generated(key, Layer::Tree, number as u64, i));
+                    out.surface_trees += places - (0..b.groups[group].members.len() as u32).filter(|&i| gone(i)).count() as u64;
                     continue;
                 }
-                out.surface_trees += b.groups[group].members.len() as u64;
+                out.surface_trees += places;
                 continue;
             }
             let group = &b.groups[group];
             let (y, grad) = changes.surface(world, spot, detail);
             let pos = Vec3::new(spot.x, y, spot.y);
             let tint = super::visibility::tint(tint, density);
-            if detail != Detail::Trees && !edited && !changes.paint {
-                out.plants.push(placed(group.template, pos, yaw, scale, grad, tint));
+            if let Some(merged) = group.template
+                && detail != Detail::Trees
+                && !edited
+                && !changes.paint
+            {
+                out.plants.push(placed(merged, pos, yaw, scale, grad, tint));
             } else {
                 let rotation = Mat3::from_rotation_y(yaw) * scale;
                 for (index, member) in group.members.iter().enumerate() {
@@ -573,7 +582,7 @@ impl CellSource for Terrain {
         &self.biome.groups
     }
     fn population(&self, key: Node) -> (u64, u64) {
-        let trees = self.groups(key) * self.biome.groups[0].members.len() as u64;
+        let trees = self.groups(key) * self.biome.places();
         let bushes = self.amount(key, &self.counts.get_or_init(|| self.index())[1]);
         (trees, bushes)
     }

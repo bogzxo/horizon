@@ -1,0 +1,228 @@
+//! Starts the [`Landscape3D`] of a scene. Its templates become entities far below the ground, their models are loaded, and once
+//! the crowns are measured the world gets its [`Streaming3D`].
+use super::super::{CrownProfile, Streaming3D, authored, edits::Edits};
+use super::{Landscape, Template};
+use crate::assets2d::{Registry, SceneAssets};
+use crate::assets3d::{CookTicket, MeshSource};
+use crate::components3d::{Landscape3D, Material3D, PrototypeBlock3D};
+use crate::scene::{EntityId, Spatial, Transform3D, World};
+use crate::scene3d::{MeshState3D, Meshes3D, ReadyMesh3D};
+use glam::Vec3;
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::sync::Arc;
+
+/// Metres. Nobody comes to where the templates are, and no light reaches them.
+const FAR_BELOW: f32 = -65536.0;
+
+/// The landscape of a world, from [`start`] on.
+pub(crate) struct Live {
+    templates: Vec<EntityId>,
+    step: Step,
+}
+
+enum Step {
+    /// Until the first call of [`provide`].
+    New(Box<Plan>),
+    Loading(Box<Plan>, Requests),
+    Measuring(Receiver<Result<Streaming3D, String>>),
+    Done,
+}
+
+struct Plan {
+    landscape: Arc<Landscape>,
+    of: Landscape3D,
+    edits: Option<Edits>,
+}
+
+/// Models that are asked for as an entity asks for them, so each is loaded once.
+struct Requests {
+    library: Meshes3D,
+    waiting: Vec<(usize, CookTicket)>,
+    ready: HashMap<usize, ReadyMesh3D>,
+    failed: Vec<String>,
+}
+
+impl Requests {
+    fn new(landscape: &Landscape, library: &Meshes3D) -> Self {
+        let mut service = library.lock();
+        let models = landscape.templates.iter().enumerate().filter_map(|(at, template)| match template {
+            Template::Model(mesh) => Some((at, mesh)),
+            Template::Canopy | Template::Ground(..) => None,
+        });
+        let waiting = models.map(|(at, mesh)| (at, service.request(MeshSource::File(mesh.asset.clone()), mesh.plant()))).collect();
+        drop(service);
+        Self { library: library.clone(), waiting, ready: HashMap::new(), failed: Vec::new() }
+    }
+
+    /// Whether nothing is waited for any more.
+    fn poll(&mut self, landscape: &Landscape) -> bool {
+        let mut service = self.library.lock();
+        self.waiting.retain(|&(at, ticket)| {
+            match service.state(ticket) {
+                MeshState3D::Waiting => return true,
+                MeshState3D::Ready(ready) => {
+                    self.ready.insert(at, ready);
+                }
+                MeshState3D::Failed(why) => {
+                    let Template::Model(mesh) = &landscape.templates[at] else { unreachable!("only models are asked for") };
+                    self.failed.push(format!("`{}`: {why}", mesh.asset.as_str()));
+                }
+            }
+            service.release(ticket);
+            false
+        });
+        self.waiting.is_empty()
+    }
+}
+
+impl Drop for Requests {
+    fn drop(&mut self) {
+        if !self.waiting.is_empty() {
+            let mut service = self.library.lock();
+            self.waiting.drain(..).for_each(|(_, ticket)| service.release(ticket));
+        }
+    }
+}
+
+/// Starts the first enabled [`Landscape3D`] of a world, in place of one that was started before. Call it once the scene is there.
+/// The result says whether there is one, which `render3d::trial::landscape` has to hear before the next frame. With an error the
+/// world goes on without it.
+pub fn start(world: &mut World, registry: &Registry, assets: &SceneAssets) -> Result<bool, String> {
+    stop(world);
+    let of = world.iter().find_map(|(id, entity)| {
+        let of = entity.enabled_components::<Landscape3D>().next()?;
+        world.hierarchy_enabled(id).then(|| of.clone())
+    });
+    let Some(of) = of else { return Ok(false) };
+    if of.biome.is_empty() {
+        return Err("Landscape3D: `biome` is empty. It names the prefab of the plants and the ground".to_owned());
+    }
+    let prefab = assets.prefab_spec(of.biome.as_str()).map_err(|error| format!("Landscape3D: {error}"))?;
+    let landscape = Landscape::read(&prefab, registry)
+        .map_err(|wrong| format!("Landscape3D: the biome `{}` has mistakes\n{}", of.biome.as_str(), wrong.join("\n")))?;
+    let edits = (!of.edits.is_empty())
+        .then(|| Edits::open(assets.assets().store(), of.edits.as_str()))
+        .transpose()
+        .map_err(|error| format!("Landscape3D: `{}` can't be read: {error}", of.edits.as_str()))?;
+    let templates = landscape.names().into_iter().zip(&landscape.templates).map(|(name, template)| spawn(world, name, template)).collect();
+    let plan = Box::new(Plan { landscape: Arc::new(landscape), of, edits });
+    world.resources.insert(Live { templates, step: Step::New(plan) });
+    Ok(true)
+}
+
+/// Takes the landscape out of the world, with all that [`start`] put there.
+pub fn stop(world: &mut World) {
+    let Some(live) = world.resources.remove::<Live>() else { return };
+    if matches!(live.step, Step::Done) {
+        world.resources.remove::<Streaming3D>();
+    }
+    for id in live.templates {
+        world.destroy(id);
+    }
+}
+
+fn spawn(world: &mut World, name: String, template: &Template) -> EntityId {
+    let id = world.spawn(name);
+    world.set_spatial(id, Spatial::D3(Transform3D::at(Vec3::Y * FAR_BELOW)));
+    // Only the material of these two is of use.
+    let block = PrototypeBlock3D { collision: false, ..Default::default() };
+    match template {
+        Template::Model(mesh) => {
+            world.add(id, mesh.clone());
+        }
+        Template::Canopy => {
+            world.add(id, block);
+            world.add(id, Material3D { roughness: 0.98, two_sided: true, ..Default::default() });
+        }
+        Template::Ground(terrain, layers) => {
+            world.add(id, block);
+            world.add(id, (**terrain).clone());
+            for layer in layers {
+                world.add(id, layer.clone());
+            }
+        }
+    }
+    id
+}
+
+/// Goes on with what [`start`] began, without waiting for anything.
+fn advance(world: &mut World, library: &Meshes3D) {
+    let Some(live) = world.resources.get_mut::<Live>() else { return };
+    live.step = match std::mem::replace(&mut live.step, Step::Done) {
+        Step::Done => return,
+        Step::New(plan) => {
+            let requests = Requests::new(&plan.landscape, library);
+            Step::Loading(plan, requests)
+        }
+        Step::Loading(plan, mut requests) => {
+            if !requests.poll(&plan.landscape) {
+                Step::Loading(plan, requests)
+            } else if requests.failed.is_empty() {
+                Step::Measuring(measure(*plan, std::mem::take(&mut requests.ready)))
+            } else {
+                requests.failed.sort();
+                return give_up(world, &format!("these models can't be used\n{}", requests.failed.join("\n")));
+            }
+        }
+        Step::Measuring(result) => match result.try_recv() {
+            Err(TryRecvError::Empty) => Step::Measuring(result),
+            Ok(Ok(streaming)) => {
+                world.resources.insert(streaming);
+                return;
+            }
+            Ok(Err(why)) => return give_up(world, &why),
+            Err(TryRecvError::Disconnected) => return give_up(world, "its crowns can't be measured"),
+        },
+    };
+}
+
+fn give_up(world: &mut World, why: &str) {
+    if let Some(live) = world.resources.remove::<Live>() {
+        for id in live.templates {
+            world.destroy(id);
+        }
+    }
+    crate::core::log_error!("Landscape3D: {why}");
+}
+
+/// Reads every leaf of the trees, which takes longer than a frame.
+fn measure(plan: Plan, models: HashMap<usize, ReadyMesh3D>) -> Receiver<Result<Streaming3D, String>> {
+    let (done, result) = sync_channel(1);
+    rayon::spawn(move || {
+        use rayon::prelude::*;
+        let Plan { landscape, of, edits } = plan;
+        let crowns: HashMap<usize, CrownProfile> =
+            landscape.measured().into_par_iter().filter_map(|at| Some((at, authored::crown(models.get(&at)?)))).collect();
+        let biome = landscape.biome(&of, |at| crowns[&at].clone());
+        let streaming = match edits {
+            Some(edits) => biome.with_edits(edits),
+            None => biome.streaming(),
+        };
+        // Nobody listens once the world is gone.
+        _ = done.send(streaming.map_err(str::to_owned));
+    });
+    result
+}
+
+/// Called in every frame and before every tick.
+pub(crate) fn provide(world: &mut World, library: &Meshes3D) {
+    if waits(world) {
+        advance(world, library);
+    }
+}
+
+/// Whether the landscape isn't there yet, so that a body would fall through it.
+pub(crate) fn waits(world: &World) -> bool {
+    world.resources.get::<Live>().is_some_and(|live| !matches!(live.step, Step::Done))
+}
+
+/// How many models are still to come, and one more until the crowns are measured.
+pub(crate) fn remaining(world: &World) -> usize {
+    world.resources.get::<Live>().map_or(0, |live| match &live.step {
+        Step::New(plan) => plan.landscape.templates.len(),
+        Step::Loading(_, requests) => requests.waiting.len() + 1,
+        Step::Measuring(_) => 1,
+        Step::Done => 0,
+    })
+}

@@ -30,6 +30,8 @@ mod gpu;
 mod bones;
 mod breaking;
 mod land;
+#[cfg(not(target_arch = "wasm32"))]
+mod landscape;
 mod one_world;
 mod quiet;
 mod shelf;

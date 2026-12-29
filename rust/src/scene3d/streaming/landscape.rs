@@ -5,13 +5,16 @@ use crate::assets2d::{PrefabSpec, Registry};
 use crate::components3d::{CoverKind3D, GroundCover3D, Landscape3D, Mesh3D, StandHabitat3D, Terrain3D, TerrainLayer3D, TreeStand3D};
 use crate::scene::{EntityId, World};
 use glam::Affine3;
+use std::collections::BTreeSet;
+
+mod runtime;
+pub use runtime::{start, stop};
+pub(crate) use runtime::{Live, provide, remaining, waits};
 
 /// What a [`Biome`] draws copies of.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
     Model(Mesh3D),
-    /// All trees of a stand in one mesh, by its index in [`Landscape::stands`].
-    Stand(usize),
     /// The surface of a forest far away, with the colours of its vertices.
     Canopy,
     Ground(Box<Terrain3D>, Vec<TerrainLayer3D>),
@@ -32,6 +35,8 @@ pub struct Stand {
     /// Of its entity.
     pub name: String,
     pub habitat: StandHabitat3D,
+    /// The template with all of its trees in one mesh, if it has one.
+    pub merged: Option<usize>,
     pub trees: Vec<Tree>,
 }
 
@@ -95,7 +100,6 @@ impl Landscape {
         if !wrong.is_empty() {
             return Err(wrong);
         }
-        all.templates.extend((0..all.stands.len()).map(Template::Stand));
         all.templates.push(Template::Canopy);
         all.templates.extend(ground);
         Ok(all)
@@ -104,10 +108,12 @@ impl Landscape {
     fn stand(&mut self, world: &World, id: EntityId, habitat: StandHabitat3D, wrong: &mut Vec<String>) {
         let name = world.entity(id).map_or_else(String::new, |entity| entity.name.clone());
         let to_stand = world.world_matrix(id).unwrap_or(Affine3::IDENTITY).inverse();
+        let merged = drawn(world, id).map(|mesh| self.template(mesh));
         let mut trees = Vec::new();
         each_below(world, id, &mut |tree| {
             let Some(entity) = world.entity(tree) else { return false };
             if entity.enabled
+                && tree != id
                 && let Some(mesh) = drawn(world, tree)
             {
                 match world.world_matrix(tree).and_then(|at| upright(to_stand * at)) {
@@ -120,7 +126,7 @@ impl Landscape {
         if trees.is_empty() {
             wrong.push(format!("`{name}`: TreeStand3D needs entities with a Mesh3D below it"));
         }
-        self.stands.push(Stand { name, habitat, trees });
+        self.stands.push(Stand { name, habitat, merged, trees });
     }
 
     /// The template of a model. The same model with the same fields has one.
@@ -141,7 +147,6 @@ impl Landscape {
         for template in &self.templates {
             let name = match template {
                 Template::Model(mesh) => format!("landscape:{}", mesh.asset.as_str()),
-                Template::Stand(at) => format!("landscape:#stand {at}"),
                 Template::Canopy => "landscape:#canopy".to_owned(),
                 Template::Ground(..) => "landscape:#ground".to_owned(),
             };
@@ -153,19 +158,25 @@ impl Landscape {
         names
     }
 
+    /// The templates whose crown [`biome`](Self::biome) asks for.
+    fn measured(&self) -> BTreeSet<usize> {
+        let trees = self.stands.iter().flat_map(|stand| &stand.trees).map(|tree| tree.template);
+        let bushes = self.cover.iter().filter(|(_, cover, _)| cover.kind == CoverKind3D::Bush).map(|(.., template)| *template);
+        trees.chain(bushes).collect()
+    }
+
     /// What the cells are made of. `crown` measures the model of a template, once for each that needs it.
     pub fn biome(&self, of: &Landscape3D, mut crown: impl FnMut(usize) -> CrownProfile) -> Biome {
         let mut known: Vec<Option<CrownProfile>> = vec![None; self.templates.len()];
         let mut crown = |template: usize| known[template].get_or_insert_with(|| crown(template)).clone();
-        let after_models = self.templates.len() - self.stands.len() - 2;
-        let groups = self.stands.iter().enumerate().map(|(at, stand)| PlantGroup {
+        let groups = self.stands.iter().map(|stand| PlantGroup {
             habitat: match stand.habitat {
                 StandHabitat3D::Mixed => Habitat::Mixed,
                 StandHabitat3D::Bank => Habitat::Bank,
                 StandHabitat3D::Edge => Habitat::Edge,
                 StandHabitat3D::Snag => Habitat::Snag,
             },
-            template: after_models + at,
+            template: stand.merged,
             members: stand
                 .trees
                 .iter()
@@ -177,6 +188,8 @@ impl Landscape {
         let all = |kind| several(kind).map(|(.., template)| *template).collect::<Vec<_>>();
         let one = |kind| several(kind).map(|(.., template)| *template).next();
         let trees: usize = self.stands.iter().map(|stand| stand.trees.len()).sum();
+        // Every stand counts with the places of the largest one. The smaller ones leave some of theirs empty.
+        let places = self.stands.iter().map(|stand| stand.trees.len()).max().unwrap_or(0);
         let shrubs: Vec<_> = several(CoverKind3D::Bush)
             .map(|&(_, cover, template)| Shrub { template, proxy: template, height: crown(template).height, moisture: cover.moisture.clamp(0.0, 1.0) })
             .collect();
@@ -202,7 +215,7 @@ impl Landscape {
             names: self.names(),
             seed: of.seed,
             side: of.cells(),
-            trees: of.stands(trees as f64 / self.stands.len() as f64) * self.stands[0].trees.len() as u64,
+            trees: of.stands(trees as f64 / self.stands.len() as f64) * places as u64,
             groups,
             canopy: self.templates.len() - 2,
             terrain: self.templates.len() - 1,
@@ -281,16 +294,17 @@ entity Biome {
             measured.push(template);
             crown(template)
         });
-        // Beech, oak, willow, daisy, hazel and fern, then two stands, the canopy and the ground.
-        assert_eq!((biome.names.len(), biome.canopy, biome.terrain), (10, 8, 9));
+        // Beech, oak, willow, daisy, hazel and fern, then the canopy and the ground.
+        assert_eq!((biome.names.len(), biome.canopy, biome.terrain), (8, 6, 7));
         assert_eq!(measured, [0, 1, 2, 4], "each model is measured once");
+        assert_eq!(measured, Vec::from_iter(landscape.measured()));
         assert_eq!((biome.side, biome.seed), (12, 73));
         assert_eq!(biome.cover.flowers, [3, 3]);
         assert_eq!((biome.cover.fern, biome.cover.reeds), (Some(5), None));
         assert_eq!((biome.shrubs[0].template, biome.shrubs[0].height, biome.shrubs[0].moisture), (4, 9.0, 0.8));
-        assert_eq!(biome.groups.iter().map(|g| (g.habitat, g.template)).collect::<Vec<_>>(), [(Habitat::Mixed, 6), (Habitat::Bank, 7)]);
+        assert_eq!(biome.groups.iter().map(|g| (g.habitat, g.template)).collect::<Vec<_>>(), [(Habitat::Mixed, None), (Habitat::Bank, None)]);
         assert_eq!(biome.groups[1].members[0].template, 0, "both stands share the beech");
-        let Template::Ground(terrain, layers) = &landscape.templates[9] else { panic!("no ground") };
+        let Template::Ground(terrain, layers) = &landscape.templates[7] else { panic!("no ground") };
         assert_eq!((terrain.sharpness, layers.len()), (0.6, 2));
 
         let trees = biome.trees;
@@ -302,7 +316,7 @@ entity Biome {
     fn a_model_keeps_its_name_when_the_biome_changes() {
         let before = read(BIOME).unwrap().names();
         assert_eq!(before[..2], ["landscape:models/beech.glb", "landscape:models/oak.glb"]);
-        assert_eq!(before[6..], ["landscape:#stand 0", "landscape:#stand 1", "landscape:#canopy", "landscape:#ground"]);
+        assert_eq!(before[6..], ["landscape:#canopy", "landscape:#ground"]);
 
         let first = "    entity Moss { GroundCover3D cover { kind: rock }, Mesh3D mesh { asset: \"models/moss.glb\" } },\n    entity Ground {";
         let after = read(&BIOME.replace("    entity Ground {", first)).unwrap().names();
@@ -324,6 +338,22 @@ entity Biome {
     }
 
     #[test]
+    fn stands_can_have_a_merged_model_and_different_sizes() {
+        let prefab = BIOME
+            .replace("TreeStand3D stand {},", "TreeStand3D stand {}, Mesh3D merged { asset: \"models/beeches.glb\" },")
+            .replace("entity B { position: (4, 0, 0), Mesh3D mesh { asset: \"models/willow.glb\", wind: tree } },", "");
+        let landscape = read(&prefab).unwrap();
+        let stands: Vec<_> = landscape.stands.iter().map(|stand| (stand.merged, stand.trees.len())).collect();
+        assert_eq!(stands, [(Some(0), 2), (None, 1)], "the merged model is not one of the trees");
+        let of = Landscape3D { size: 1536.0, ..Default::default() };
+        let biome = landscape.biome(&of, crown);
+        // Three trees in two stands, and two places in each of them.
+        assert_eq!(biome.trees, of.stands(1.5) * 2);
+        let trees = biome.trees;
+        assert_eq!(biome.streaming().unwrap().source.count(), trees);
+    }
+
+    #[test]
     fn a_tree_stands_in_the_landscape_as_in_its_stand() {
         let tree = read(BIOME).unwrap().stands[0].trees[0];
         // From the middle of the stand, which is at 100 m itself.
@@ -337,7 +367,7 @@ entity Biome {
         let wrong = read(&fewer).unwrap_err();
         assert!(matches!(&wrong[..], [one] if one.contains("`Hazel`") && one.contains("Mesh3D")), "{wrong:?}");
         let landscape = read(&BIOME.replace("entity Fern {", "entity Fern { enabled: false,")).unwrap();
-        assert_eq!(landscape.templates.len(), 9);
+        assert_eq!(landscape.templates.len(), 7);
     }
 
     #[test]

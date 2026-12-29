@@ -23,6 +23,22 @@ pub use world::{Site, World};
 mod tests;
 pub use plants::{Biome, CrownProfile, Habitat, Member, PlantGroup, Shrub};
 
+/// Lets what the cells of a world need come in from `meshes`. Called in every frame and before every tick.
+pub(crate) fn provide(world: &mut crate::scene::World, meshes: &crate::scene3d::Meshes3D) {
+    authored::provide(world, meshes);
+    landscape::provide(world, meshes);
+}
+
+/// How much is still to come before a game can start.
+pub(crate) fn remaining(world: &crate::scene::World) -> usize {
+    authored::remaining(world) + landscape::remaining(world)
+}
+
+/// Whether bodies have to wait, as the ground isn't there yet.
+pub(crate) fn waiting_for_ground(world: &crate::scene::World) -> bool {
+    authored::waiting_for_ground(world) || landscape::waits(world)
+}
+
 pub(super) const CELL: f32 = 128.0;
 const _: () = assert!(CELL == crate::render3d::water::RIVER_CELL);
 const MARGIN: f32 = 32.0;

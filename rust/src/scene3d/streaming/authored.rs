@@ -24,6 +24,7 @@ pub(crate) use proxy::Display;
 pub(crate) use proxy::Stand;
 pub use proxy::Surfaces;
 mod profile;
+pub(in crate::scene3d::streaming) use profile::read as crown;
 pub use proxy::{
     Proxies, cook_cells, cook_cells_with_grids, cook_cells_with_models, cook_proxies,
     cook_with_heights, cook_with_models, height_grids, show_proxies,

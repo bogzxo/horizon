@@ -229,7 +229,7 @@ fn crown_table(config: &Streaming3D, models: &[(GpuInstance, u64)]) -> Option<Ar
                 ..tree
             });
         }
-        if let Some((model, _)) = models.get(group.template) {
+        if let Some((model, _)) = group.template.and_then(|merged| models.get(merged)) {
             profiles.insert(model.mesh, trees);
         }
     }

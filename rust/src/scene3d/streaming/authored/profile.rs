@@ -33,7 +33,7 @@ fn heights(points: &[Vec3], radius: f32) -> Vec<f32> {
     grid
 }
 
-pub(super) fn read(ready: &ReadyMesh3D) -> CrownProfile {
+pub(in crate::scene3d::streaming) fn read(ready: &ReadyMesh3D) -> CrownProfile {
     let mesh = &ready.mesh;
     let header = mesh.header();
     let low = Vec3::from(header.bounds_min);

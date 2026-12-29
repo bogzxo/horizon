@@ -17,7 +17,7 @@ fn biome(trees: u64, side: i32, bushes: u64) -> Biome {
         trees,
         groups: vec![PlantGroup {
             habitat: Default::default(),
-            template: 2,
+            template: Some(2),
             members: (0..10)
                 .map(|i| Member {
                     template: 1,
@@ -36,6 +36,37 @@ fn biome(trees: u64, side: i32, bushes: u64) -> Biome {
 }
 
 mod landscape;
+
+#[test]
+fn stands_may_differ_in_size_and_need_no_merged_model() {
+    let mut b = biome(5_000, 12, 0);
+    let mut pair = b.groups[0].clone();
+    pair.members.truncate(2);
+    // One is chosen by its share of conifers, so both occur.
+    pair.members.iter_mut().for_each(|m| m.crown.pointed = true);
+    pair.template = None;
+    b.groups.push(pair);
+    let source = b.streaming().unwrap().source;
+    let (mut places, mut seen, mut merged, mut loose) = (0, 0, 0, 0);
+    for x in -6..6 {
+        for z in -6..6 {
+            let key = Node { x, z, level: 0 };
+            let trees = |cell: &Cell| cell.plants.iter().filter(|p| p.template == 1).count() as u64;
+            let near = source.load(key, Detail::Trees);
+            let mid = source.load(key, Detail::Groups);
+            assert_eq!(near.trees, mid.trees);
+            assert_eq!(near.trees, source.load(key, Detail::Canopy).trees, "a cell has one number in every ring");
+            places += near.trees;
+            seen += trees(&near);
+            merged += mid.plants.iter().filter(|p| p.template == 2).count() as u64;
+            loose += trees(&mid);
+        }
+    }
+    assert_eq!((places, source.count()), (5_000, 5_000));
+    assert!(merged > 0 && loose > 0, "{merged} stands of ten in one mesh, {loose} trees of the others");
+    assert_eq!(seen, merged * 10 + loose, "every tree near by is in the ring behind as well");
+    assert_eq!(places, (merged + loose / 2) * 10);
+}
 
 #[test]
 fn water_is_known_before_loading_the_first_cell() {

@@ -2611,7 +2611,7 @@ impl GameEngine {
                     meshes.provide_collisions(&mut layer.world);
                     mark(3);
                     #[cfg(not(target_arch = "wasm32"))]
-                    crate::scene3d::streaming::authored::provide(&mut layer.world, meshes);
+                    crate::scene3d::streaming::provide(&mut layer.world, meshes);
                     mark(4);
                 }
             }
@@ -2620,7 +2620,7 @@ impl GameEngine {
             #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
             let steps = if steps > 0 && self.resources.get::<crate::scene3d::Meshes3D>().is_some()
                 && self.scenes.layers.iter().any(|layer| layer.below.updates()
-                    && crate::scene3d::streaming::authored::waiting_for_ground(&layer.world))
+                    && crate::scene3d::streaming::waiting_for_ground(&layer.world))
             {
                 self.last_steps = 0;
                 0
@@ -3085,11 +3085,11 @@ impl GameEngine {
         let shapes = asked.zip(meshes).map(|(asked, meshes)| {
             #[cfg(not(target_arch = "wasm32"))]
             let remaining = {
-                use crate::scene3d::streaming::authored;
-                let remaining = authored::remaining(&layer.world);
+                use crate::scene3d::streaming;
+                let remaining = streaming::remaining(&layer.world);
                 if remaining > 0 {
                     meshes.provide_collisions(&mut layer.world);
-                    authored::provide(&mut layer.world, meshes);
+                    streaming::provide(&mut layer.world, meshes);
                 }
                 remaining
             };
