@@ -123,8 +123,17 @@ fn ground(place: vec2<f32>) -> Ground {
         s.x = base + dot(rise, offset);
         // Sparse sites lose roots before they lose the height of the stand.
         var cut_weight = 0.15;
-        if TRIAL_FOREST_FLOOR != 0u { cut_weight += 0.78 * smoothstep(0.12, 0.67, s.w); }
+        if TRIAL_FOREST_FLOOR != 0u {
+            let canopy = smoothstep(0.10, 0.65, s.w);
+            let grass_edge = smoothstep(0.03, 0.48, s.y);
+            s.y = mix(s.y, min(1.0, s.y * 1.68 + 0.10 * smoothstep(0.0, 0.06, s.y)), canopy);
+            s.z *= mix(0.38, 1.0, grass_edge);
+            cut_weight += 0.69 * canopy;
+        }
         s.z = 1.0 - cut_weight * (1.0 - s.z);
+        if TRIAL_FOREST_FLOOR != 0u {
+            s.z *= mix(0.35, 1.0, smoothstep(0.02, 0.38, s.y));
+        }
         slope = rise / field.spacing;
     }
     var inner = 1.0;
@@ -532,12 +541,14 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     if woodland {
         shade = smoothstep(0.12, 0.52, ground_here.stand);
         let colony = noise(root * 1.65, 721u);
-        if colony + 0.18 * (b.y - 0.5) < 0.46 * shade { return gone(); }
+        let edge = smoothstep(0.02, 0.33, colony + 0.24 * (b.y - 0.5) - 0.15 * shade);
+        if a.z > ground_here.density * (0.35 + 0.65 * edge) { return gone(); }
     }
     var it = gone();
     it.foot = foot;
     it.normal = ground_here.normal;
     it.tall = field.blade_height * ground_here.tall;
+    if woodland { it.tall *= 0.64 + 0.68 * smoothstep(0.08, 0.73, noise(root * 1.65, 721u)); }
     it.cover = cover(ground_here, distance);
     let steep = abs(dot(normalize(foot), ground_here.normal));
     let far = settles_on_ground(distance, steep);
@@ -1073,6 +1084,9 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     let meadow = field.eye.w;
     let keeps = mix(1.0 - follows(earth), 1.0, meadow) * step(1.001, field.made.z);
     let ends = smoothstep(mix(1.0, max(0.7 * field.made.z, 1.0), meadow), max(field.made.z, 1.001), far);
+    if TRIAL_FOREST_FLOOR != 0u && field.patches.w > 0.0 {
+        there_is *= smoothstep(0.22, 0.68, here.density) * (1.0 - 0.87 * smoothstep(0.09, 0.54, here.stand));
+    }
     there_is *= mix(1.0, keeps * (1.0 - ends), smoothstep(0.8, 1.0, far));
     if PART == 1u {
         if there_is <= 0.5 { discard; }
