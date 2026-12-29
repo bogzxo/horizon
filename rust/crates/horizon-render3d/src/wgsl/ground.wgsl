@@ -17,6 +17,8 @@
 // ground of the base by itself, and where it lies whole. Both are 0 if it asks for no slope. `emissive` has the two heights of the
 // world between which it lies by itself, and how many metres to both sides of them it runs out, 0 if it asks for no height.
 const GROUND = 6u;
+/// Beside it in the G-buffer where a meadow covers the ground, `PIXEL_MEADOW` in horizon-nanite.
+const MEADOW = 8u;
 // A shade invocation resolves one pixel. Count candidate and winning
 // layers, then their axes and colour projections including patch blends.
 var<private> layer_counts: vec4<u32>;
@@ -832,7 +834,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let visible = 1.0 - resolved_grass(length(s.position), abs(dot(s.to_eye, s.normal)));
         let dry = smoothstep(0.48, 0.84, surface.roughness);
         surface.metallic = meadow * dry * visible * (0.62 + 0.38 * mass);
-        kind = GROUND | 8u;
+        kind = GROUND | MEADOW;
     }
     fill(found.pixel, kind, surface, s.to_eye);
     if TRIAL_SHADE_FLOOR == 2u {

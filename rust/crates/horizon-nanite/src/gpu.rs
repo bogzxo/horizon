@@ -403,6 +403,11 @@ pub const CLASS_GROUND: u32 = 6;
 /// Strands of hair. Only the pass that draws them writes it, no material has it.
 pub const CLASS_HAIR: u32 = 7;
 pub const CLASSES: u32 = 16;
+/// The bits of the class that a pixel of the G-buffer has. No surface there has a class above [`CLASS_HAIR`].
+pub const PIXEL_CLASS: u32 = 7;
+/// Beside [`CLASS_GROUND`] in the G-buffer where a meadow covers the ground, see `MEADOW` in `ground.wgsl`. What such a pixel says of
+/// its metal is how much of the ground the grass hides.
+pub const PIXEL_MEADOW: u32 = 8;
 
 /// `GpuMaterial::flags`.
 pub const MATERIAL_SLOPE_ACCENT: u32 = 1;

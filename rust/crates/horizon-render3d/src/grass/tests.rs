@@ -134,7 +134,8 @@ fn streamed_meadow_covers_the_ground() {
         stage.world.instances[0].user = 1 << 11;
         stage.settle(&rig);
         let bare = stage.shoot(&rig);
-        assert_eq!((bare.params[bare.params.len() / 2 + SIZE[0] as usize / 2] >> 24) & 15, CLASS_GROUND);
+        let middle = bare.params[bare.params.len() / 2 + SIZE[0] as usize / 2] >> 24;
+        assert_eq!(middle & PIXEL_CLASS, CLASS_GROUND, "{middle:#x}");
         let count = 65usize * 65;
         let mut samples = vec![GrassField::sample(0.0, 1.0) | (2 << 24); count];
         samples.resize(count + count.div_ceil(32), 0);
