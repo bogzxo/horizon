@@ -1168,7 +1168,9 @@ mod tests {
         let data = prepare(Example.load(key, Detail::Trees), &[(renderer.instances[template], 100)]);
         assert!(data.instances.len() > 64, "need more than one upload chunk");
         r.pending.push_back(Change { remove: vec![], add: vec![(key, Detail::Trees, data)] });
-        r.upload(&mut renderer, Instant::now());
+        // One pass takes one group of instances.
+        let mut first = true;
+        r.upload_until(&mut renderer, false, || std::mem::take(&mut first));
         assert!(r.current.is_some(), "expected partial upload");
         for (i, instance) in renderer.instances.iter().enumerate() {
             if i == template {

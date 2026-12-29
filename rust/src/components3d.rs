@@ -754,6 +754,7 @@ pub enum FogShape3D {
 /// shadows light it in the same way.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FogVolume3D {
+    /// Whether it fills a box, or a sphere that touches the sides of that box.
     pub shape: FogShape3D,
     /// Metres. The space around the entity that it fills. It turns and grows with the entity.
     pub size: Vec3,

@@ -587,7 +587,9 @@ fn what_is_hidden_or_off_is_not_drawn() {
 fn shadow_only_and_hidden_flags_stay_consistent() {
     let mut stage = Stage::new();
     let id = stage.mesh(Vec3::new(0.0, 1.0, 0.0));
-    let flags = |stage: &mut Stage| instance(&stage.frame(), id).1.flags;
+    // Its place among the instances stays, also when no camera sees it.
+    let (at, _) = instance(&stage.frame(), id);
+    let flags = |stage: &mut Stage| stage.frame().instances[at].flags;
 
     // Shadow-only casts shadows without being drawn in cameras, reflections, or probes.
     {
