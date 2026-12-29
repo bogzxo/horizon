@@ -242,7 +242,7 @@ impl SmartBlockState {
         Some(Duration::from_secs_f64((until - started).max(0.0)))
     }
 
-    /// A duration for a header: `42 ms`, `3.4 s`, `2m 15s`, `1h 2m 5s`.
+    /// A duration for a header: `42 ms`, `3.4 s`, `2 min 15 s`, `1 h 2 min`.
     #[must_use]
     pub fn format_duration(duration: Duration) -> String {
         let millis = duration.as_secs_f64() * 1000.0;
@@ -255,18 +255,18 @@ impl SmartBlockState {
         }
         let whole = duration.as_secs();
         if whole < 3600 {
-            return format!("{}m {}s", whole / 60, whole % 60);
+            return format!("{} min {} s", whole / 60, whole % 60);
         }
-        format!("{}h {}m {}s", whole / 3600, whole / 60 % 60, whole % 60)
+        format!("{} h {} min", whole / 3600, whole / 60 % 60)
     }
 
-    /// The badge on a folded block's header: `[+ 142 lines collapsed]`, empty for none.
+    /// How much a folded block hides: `142 more lines`, empty for none.
     #[must_use]
     pub fn format_collapsed_summary(lines: usize) -> String {
         match lines {
             0 => String::new(),
-            1 => "[+ 1 line collapsed]".to_owned(),
-            n => format!("[+ {n} lines collapsed]"),
+            1 => "1 more line".to_owned(),
+            n => format!("{n} more lines"),
         }
     }
 
@@ -288,14 +288,14 @@ impl SmartBlockState {
         if has_output || block.end_row > block.prompt_row.max(block.input_row) {
             actions.push(action(
                 BlockActionKind::ToggleCollapse,
-                if collapsed { "Expand" } else { "Collapse" },
+                if collapsed { "Unfold" } else { "Fold" },
                 false,
             ));
         }
         if block.failed() {
             actions.push(action(
                 BlockActionKind::AskAgentToFix,
-                "Ask Agent to Fix",
+                "Ask Agent",
                 true,
             ));
         }
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(state.collapsed_line_count_at_prompt(0), 142);
         assert_eq!(
             state.collapsed_summary_at_prompt(0),
-            "[+ 142 lines collapsed]"
+            "142 more lines"
         );
 
         assert_eq!(state.map_visible_row_to_screen_row(0), Some(0));
@@ -665,8 +665,8 @@ mod tests {
         let f = SmartBlockState::format_duration;
         assert_eq!(f(Duration::from_millis(42)), "42 ms");
         assert_eq!(f(Duration::from_secs_f64(3.4)), "3.4 s");
-        assert_eq!(f(Duration::from_secs(135)), "2m 15s");
-        assert_eq!(f(Duration::from_secs(3600 + 2 * 60 + 5)), "1h 2m 5s");
+        assert_eq!(f(Duration::from_secs(135)), "2 min 15 s");
+        assert_eq!(f(Duration::from_secs(3600 + 2 * 60 + 5)), "1 h 2 min");
         assert_eq!(f(Duration::ZERO), "0 ms");
         assert_eq!(f(Duration::from_millis(999)), "999 ms");
         assert_eq!(f(Duration::from_micros(999_600)), "1.0 s");
@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(state.duration(10, 150.0), Some(Duration::ZERO));
         assert_eq!(
             SmartBlockState::format_collapsed_summary(1),
-            "[+ 1 line collapsed]"
+            "1 more line"
         );
         assert_eq!(SmartBlockState::format_collapsed_summary(0), "");
     }
@@ -724,7 +724,7 @@ mod tests {
         assert!(
             actions
                 .iter()
-                .any(|a| a.kind == BlockActionKind::ToggleCollapse && a.label == "Expand")
+                .any(|a| a.kind == BlockActionKind::ToggleCollapse && a.label == "Unfold")
         );
 
         let actions = SmartBlockState::actions(&running, false);

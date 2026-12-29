@@ -15,6 +15,9 @@ type TimeTravelHandler =
 type Drawings = Box<dyn FnMut(&mut GameEngine, bool)>;
 type News = Box<dyn FnMut(&mut GameEngine) -> Vec<Msg>>;
 
+/// Plays the game from outside. Also asked without a [`Drive`] in every frame, for the answers that took their time.
+type Driver = Box<dyn FnMut(&mut GameEngine, Option<(i64, bridge::drive::Drive)>) -> Vec<bridge::drive::Driven>>;
+
 type Debugger = Box<dyn FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value>>;
 
 /// Install in engine resources. Native callers may pass the link returned by
@@ -24,6 +27,7 @@ pub struct LocalBridge {
     reload: Option<Reload>,
     time_travel: Option<TimeTravelHandler>,
     debugger: Option<Debugger>,
+    driver: Option<Driver>,
     drawings: Option<Drawings>,
     news: Option<News>,
     authoring: Option<authoring::Authoring>,
@@ -39,6 +43,7 @@ impl LocalBridge {
             reload: None,
             time_travel: None,
             debugger: None,
+            driver: None,
             drawings: None,
             news: None,
             authoring: None,
@@ -63,6 +68,14 @@ impl LocalBridge {
         handler: impl FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value> + 'static,
     ) -> Self {
         self.debugger = Some(Box::new(handler));
+        self
+    }
+    /// Lets somebody play the game from outside, see [`bridge::drive`].
+    pub fn with_driver(
+        mut self,
+        handler: impl FnMut(&mut GameEngine, Option<(i64, bridge::drive::Drive)>) -> Vec<bridge::drive::Driven> + 'static,
+    ) -> Self {
+        self.driver = Some(Box::new(handler));
         self
     }
     /// Shows or hides what the scripts draw to see what they do ([`Msg::ScriptDrawings`]).
@@ -125,7 +138,18 @@ impl LocalBridge {
         for message in self.news.as_mut().map(|news| news(engine)).unwrap_or_default() {
             self.link.send(&message)?;
         }
-        self.debug(engine, None)
+        self.debug(engine, None)?;
+        self.drive(engine, None)
+    }
+    fn drive(&mut self, engine: &mut GameEngine, asked: Option<(i64, bridge::drive::Drive)>) -> Result<(), bridge::BridgeMessageError> {
+        let answers = match (&mut self.driver, asked) {
+            (Some(driver), asked) => driver(engine, asked),
+            (None, Some((request_id, _))) => {
+                vec![bridge::drive::Driven { request_id, result: Err("this game can't be controlled remotely".into()) }]
+            }
+            (None, None) => return Ok(()),
+        };
+        answers.into_iter().try_for_each(|answer| self.link.send(&Msg::Driven(answer)))
     }
     fn debug(
         &mut self,
@@ -153,6 +177,10 @@ impl LocalBridge {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(packet) = bridge::debug::packet(&msg) {
                 self.debug(engine, Some(packet))?;
+                continue;
+            }
+            if let Msg::Drive { request_id, what } = msg {
+                self.drive(engine, Some((request_id, what)))?;
                 continue;
             }
             if let Some(reply) = self.respond(engine, msg) {

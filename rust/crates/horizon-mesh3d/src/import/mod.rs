@@ -35,7 +35,7 @@ pub trait ImportFiles {
 pub struct NoFiles;
 impl ImportFiles for NoFiles {
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no file {path}")))
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("file {path} not found")))
     }
 }
 
@@ -187,14 +187,14 @@ pub struct ImportedImage {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
-    #[error("{name}: cannot import this kind of file")]
+    #[error("{name}: unsupported file format")]
     UnknownFormat { name: String },
     #[error("{name}: {message}")]
     Damaged { name: String, message: String },
-    #[error("{name}: cannot read {file}: {source}")]
+    #[error("{name}: can't read {file}: {source}")]
     File { name: String, file: String, source: std::io::Error },
     /// No importer gives this any more.
-    #[error("{name}: the importer is not built yet")]
+    #[error("{name}: no importer for this format yet")]
     NotBuilt { name: String },
 }
 
@@ -218,7 +218,7 @@ pub fn import_part(
     match ModelFormat::of(name) {
         Some(ModelFormat::Gltf) => gltf_reader::read(name, bytes, files, Some(part)).map(with_few_warnings),
         Some(ModelFormat::Obj) => {
-            Err(ImportError::Damaged { name: name.into(), message: "an .obj is one mesh and has no parts".into() })
+            Err(ImportError::Damaged { name: name.into(), message: "an .obj file is a single mesh and has no parts".into() })
         }
         None => Err(ImportError::UnknownFormat { name: name.into() }),
     }
@@ -236,7 +236,7 @@ impl OpenModel {
         match ModelFormat::of(name) {
             Some(ModelFormat::Gltf) => gltf_reader::Package::open(name, bytes, files).map(Self),
             Some(ModelFormat::Obj) => {
-                Err(ImportError::Damaged { name: name.into(), message: "an .obj is one mesh and has no parts".into() })
+                Err(ImportError::Damaged { name: name.into(), message: "an .obj file is a single mesh and has no parts".into() })
             }
             None => Err(ImportError::UnknownFormat { name: name.into() }),
         }
@@ -290,7 +290,7 @@ fn with_few_warnings(mut model: ImportedModel) -> ImportedModel {
     let more = model.warnings.len().saturating_sub(MAX_WARNINGS);
     if more > 0 {
         model.warnings.truncate(MAX_WARNINGS);
-        model.warnings.push(format!("And {more} more warnings."));
+        model.warnings.push(format!("{more} more warnings."));
     }
     model
 }
@@ -326,7 +326,9 @@ const LEAF: f32 = 0.6;
 
 /// How much light comes through a material whose file doesn't say it. What has holes and two sides is a leaf, unless it is metal like
 /// the wire of a fence. Its picture has to have the holes, as some programs write that they cut out for every wall. Needles are often
-/// triangles without holes, and there only the name is left to go by. It can be set as `Material3D::translucency` where this guesses wrong.
+/// triangles without holes, and there only the name is left to go by. Hair has holes and two sides as well, and light through it would
+/// make it grey, so a name that says hair is none, unless it says a plant too, like maidenhair fern. It can be set as
+/// `Material3D::translucency` where this guesses wrong.
 fn light_through(material: &ImportedMaterial, images: &[ImportedImage]) -> f32 {
     if !material.two_sided || material.unlit || material.opacity < 1.0 {
         return 0.0;
@@ -339,8 +341,9 @@ fn light_through(material: &ImportedMaterial, images: &[ImportedImage]) -> f32 {
         let picture = material.base_color_map.and_then(|map| images.get(map));
         material.alpha_cutout > 0.0 && picture.is_some_and(gltf_reader::has_holes)
     };
+    let hair = || named(&["hair", "lash", "beard", "fur"]) || name.replace("brown", "").contains("brow");
     let leaf = named(&["leaf", "leaves", "foliage", "needle", "twig", "fern"])
-        || holes() && (named(&["hedge", "flower", "ivy", "plant", "grass", "bush"]) || !is_metal(material, images));
+        || holes() && (named(&["hedge", "flower", "ivy", "plant", "grass", "bush"]) || !hair() && !is_metal(material, images));
     if leaf { LEAF } else { 0.0 }
 }
 

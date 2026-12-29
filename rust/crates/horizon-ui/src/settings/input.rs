@@ -4,7 +4,6 @@
 //! number, Enter starts typing or opens a choice, `/` and Ctrl+F go to the search and Ctrl+Left to the sections.
 use super::model::*;
 use super::page::*;
-use super::said::resolved;
 use crate::commands::{CaretReach, KeyChord, KeyStroke, format_chord};
 use crate::{Action, EventCtx, Widget};
 use glam::Vec2;
@@ -72,16 +71,14 @@ impl SettingsPage {
             None => {}
         }
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
-        let nav_most = frame
-            .nav
-            .map_or(0.0, |nav| (self.nav_total() - nav.height).max(0.0));
-        self.nav_scroll = self.nav_scroll.clamp(0.0, nav_most);
+        self.nav_scroll = self.nav_scroll.clamp(0.0, self.nav_most(ctx.bounds));
         self.update_current_group();
     }
 
     pub(super) fn on_tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.last_font = Some(ctx.font.clone());
         self.sync(ctx);
+        self.glide_on(ctx, dt);
         self.tick_panels(ctx, dt);
         if ctx.focused
             && (self.editor.is_some() || self.focus == Focus::Search)
@@ -242,19 +239,10 @@ impl SettingsPage {
     // ----- what is under a pointer -------------------------------------------------------------------------------
 
     fn hit(&self, at: Vec2, font: &Font, bounds: Rect) -> Hit {
-        let frame = self.frame(bounds);
-        let z = self.zoom;
-        if let Some(title) = frame.title {
-            let close = Rect::new(
-                title.right() - title.height,
-                title.y,
-                title.height,
-                title.height,
-            );
-            if close.contains(at) {
-                return Hit::Chrome(Chrome::Close);
-            }
+        if let Some(chrome) = self.around_at(bounds, at) {
+            return Hit::Chrome(chrome);
         }
+        let frame = self.frame(bounds);
         if frame.search.contains(at) {
             let (filter, clear) = self.search_buttons(frame.search);
             if filter.contains(at) {
@@ -265,24 +253,11 @@ impl SettingsPage {
             }
             return Hit::Search;
         }
-        if let Some(area) = frame.chips {
-            for (chrome, _, _, rect) in self.chip_rects(area, font) {
-                if rect.contains(at) {
-                    return Hit::Chrome(chrome);
-                }
-            }
-            if self
-                .reset_all_rect(area, font)
-                .is_some_and(|r| r.contains(at))
-            {
-                return Hit::Chrome(Chrome::ResetAll);
-            }
-        }
         if let Some(nav) = frame.nav
             && nav.contains(at)
         {
             let items = self.nav_items();
-            let rects = self.nav_rects(nav, items.len());
+            let rects = self.nav_rects(nav, &items);
             for (item, rect) in items.into_iter().zip(rects) {
                 if rect.contains(at) {
                     return Hit::Chrome(item.chrome);
@@ -301,18 +276,7 @@ impl SettingsPage {
                         part: self.part_at(*index, rect, font, at),
                     },
                     Entry::Nothing => {
-                        let line = Rect::new(rect.x, rect.y + 24.0 * z, rect.width, 28.0 * z);
-                        let w = font
-                            .measure(&resolved(&self.texts.clear_search), self.help_px())
-                            .x
-                            + 28.0 * z;
-                        let button = Rect::new(
-                            rect.x + (rect.width - w) * 0.5,
-                            line.bottom() + 8.0 * z,
-                            w,
-                            28.0 * z,
-                        );
-                        if button.contains(at) {
+                        if self.nothing_places(rect, font).1.contains(at) {
                             Hit::Chrome(Chrome::SearchClear)
                         } else {
                             Hit::Entry { entry, part: None }
@@ -361,19 +325,19 @@ impl SettingsPage {
         let moved = hover != self.hover || chrome != self.hover_chrome;
         self.hover = hover;
         self.hover_chrome = chrome;
-        self.tip = self.tip_for(self.hover, self.hover_chrome.clone());
+        self.tip = self.tip_for(self.hover, self.hover_chrome.clone(), font, bounds);
         moved
     }
 
     /// What resting on a place explains: what a reset puts back, what a number can be, all of a sentence that is
     /// cut to its first, and the buttons of the page's own.
-    fn tip_for(&self, hover: Option<(usize, Target)>, chrome: Option<Chrome>) -> String {
+    fn tip_for(&self, hover: Option<(usize, Target)>, chrome: Option<Chrome>, font: &Font, bounds: Rect) -> String {
         if let Some(chrome) = chrome {
             return match chrome {
                 Chrome::Close => self.texts.close_tooltip.clone(),
                 Chrome::SearchClear => self.texts.clear_tooltip.clone(),
                 Chrome::Filter => self.texts.filter_tooltip.clone(),
-                _ => String::new(),
+                chrome => self.around_tip(&chrome, font, bounds),
             };
         }
         let Some((entry, target)) = hover else {
@@ -544,16 +508,14 @@ impl SettingsPage {
 
     /// Where in the search box's text a pointer's x is.
     fn search_place(&self, x: f32, font: &Font, bounds: Rect) -> usize {
-        let frame = self.frame(bounds);
-        let inner_x = frame.search.x + 10.0 * self.zoom;
-        self.search.place_at(font, self.body_px(), x - inner_x)
+        let words = self.search_words(self.frame(bounds).search);
+        self.search.place_at(font, self.body_px(), x - words.x)
     }
 
     fn keep_search_caret(&mut self, font: &Font, bounds: Rect) {
-        let frame = self.frame(bounds);
-        let room = (frame.search.width - 60.0 * self.zoom).max(1.0);
+        let words = self.search_words(self.frame(bounds).search);
         let px = self.body_px();
-        self.search.keep_caret_in(font, px, room);
+        self.search.keep_caret_in(font, px, words.width);
     }
 
     /// A press on the rows' scroll bar: on the thumb it is taken where it is, on the track the thumb goes there.
@@ -597,13 +559,18 @@ impl SettingsPage {
                 self.set_search("");
                 self.focus = Focus::Search;
             }
-            Chrome::ChipAll => {
-                self.toggle_filter("@modified", Some(false));
-                self.toggle_filter("@common", Some(false));
+            Chrome::Scope(at) => {
+                self.focus = Focus::Around(chrome);
+                self.choose_scope(at);
             }
-            Chrome::ChipModified => self.toggle_filter("@modified", None),
-            Chrome::ChipCommon => self.toggle_filter("@common", None),
-            Chrome::ResetAll => self.ask_reset_all(),
+            Chrome::Link(at) => {
+                self.focus = Focus::Around(chrome);
+                self.events.push(SettingsEvent::Link(at));
+            }
+            Chrome::Foot(at) => {
+                self.focus = Focus::Around(chrome);
+                self.events.push(SettingsEvent::Foot(at));
+            }
             // Opened under the funnel by the click on it, which knows where that is
             Chrome::Filter => {}
             Chrome::NavLink(group) => self.open_link(&group, false),
@@ -614,8 +581,8 @@ impl SettingsPage {
         }
     }
 
-    /// A word of the search that narrows what's shown put in or taken out: on when `want` says so, flipped for `None`.
-    fn toggle_filter(&mut self, token: &str, want: Option<bool>) {
+    /// A word of the search that narrows what's shown put in, or taken out if it is there.
+    fn toggle_filter(&mut self, token: &str) {
         let words: Vec<String> = self
             .search
             .text()
@@ -623,15 +590,11 @@ impl SettingsPage {
             .map(str::to_owned)
             .collect();
         let has = words.iter().any(|w| w.eq_ignore_ascii_case(token));
-        let on = want.unwrap_or(!has);
-        if on == has {
-            return;
-        }
         let mut kept: Vec<String> = words
             .into_iter()
             .filter(|w| !w.eq_ignore_ascii_case(token))
             .collect();
-        if on {
+        if !has {
             kept.push(token.to_owned());
         }
         self.set_search(&kept.join(" "));
@@ -641,7 +604,7 @@ impl SettingsPage {
     fn open_link(&mut self, group: &str, into_rows: bool) {
         self.dropdown = None;
         if group == COMMON_LINK {
-            self.toggle_filter("@common", None);
+            self.toggle_filter("@common");
             self.focus = Focus::Nav(group.to_owned());
             return;
         }
@@ -741,6 +704,7 @@ impl SettingsPage {
                 ctx.capture();
             }
             Target::Dropdown => self.open_dropdown(index),
+            Target::Segment(which) => self.pick_card(index, which),
             Target::Number
             | Target::Text
             | Target::Component(_)
@@ -759,6 +723,12 @@ impl SettingsPage {
                     return;
                 }
                 let px = self.body_px();
+                let number = self
+                    .editor
+                    .as_ref()
+                    .filter(|editor| editor.target == Target::Number)
+                    .and_then(|editor| editor.fields.first())
+                    .map(|typed| self.typed_area(index, target, rect, typed.text(), font).x);
                 if let Some(editor) = self.editor.as_mut() {
                     if let Target::Component(i) = target {
                         editor.active = i.min(editor.fields.len().saturating_sub(1));
@@ -772,7 +742,8 @@ impl SettingsPage {
                         rect.x
                     };
                     if let Some(field) = editor.fields.get_mut(editor.active) {
-                        let place = field.place_at(font, px, at.x - (first + 8.0 * z));
+                        let from = number.unwrap_or(first + 8.0 * z);
+                        let place = field.place_at(font, px, at.x - from);
                         field.move_to(place, false);
                     }
                 }
@@ -947,6 +918,13 @@ impl SettingsPage {
         );
     }
 
+    /// The next of a few choices that stand beside each other, and the first one after the last.
+    fn next_beside(&mut self, index: usize) {
+        if !self.step_choice(index, 1) {
+            self.pick_card(index, 0);
+        }
+    }
+
     /// The choice next to the one a dropdown or cards row has, skipping the ones that can't be had.
     fn step_choice(&mut self, index: usize, direction: i32) -> bool {
         let setting = self.settings[index].clone();
@@ -984,6 +962,30 @@ impl SettingsPage {
 
     // ----- the wheel ---------------------------------------------------------------------------------------------
 
+    /// The rows and the sections go on to where the wheel sent them.
+    fn glide_on(&mut self, ctx: &mut EventCtx, dt: f32) {
+        let before = (self.scroll, self.nav_scroll);
+        let (most, nav_most) = (self.max_scroll(), self.nav_most(ctx.bounds));
+        let rows = self.glide.step(&mut self.scroll, most, dt);
+        let nav = self.nav_glide.step(&mut self.nav_scroll, nav_most, dt);
+        if before != (self.scroll, self.nav_scroll) {
+            self.update_current_group();
+            // The pointer is over something else now.
+            self.hover = None;
+            self.hover_chrome = None;
+            ctx.redraw();
+        }
+        if rows || nav {
+            ctx.request_smooth();
+        }
+    }
+
+    /// The most the sections down the left can scroll.
+    fn nav_most(&self, bounds: Rect) -> f32 {
+        let nav = self.frame(bounds).nav;
+        nav.map_or(0.0, |nav| (self.nav_total() - nav.height).max(0.0))
+    }
+
     fn on_scroll(&mut self, ctx: &mut EventCtx, event: &Event, scroll: &Scroll) -> bool {
         let at = event.mouse;
         if !ctx.hovered && !ctx.bounds.contains(at) {
@@ -1017,8 +1019,20 @@ impl SettingsPage {
             && nav.contains(at)
         {
             let most = (self.nav_total() - nav.height).max(0.0);
-            self.nav_scroll = (self.nav_scroll - delta).clamp(0.0, most);
+            if scroll.unit == horizon_input::ScrollUnit::Lines {
+                self.nav_glide.wheel(self.nav_scroll, -delta, most);
+                ctx.request_smooth();
+            } else {
+                self.nav_scroll = (self.nav_scroll - delta).clamp(0.0, most);
+            }
             return true;
+        }
+        if scroll.unit == horizon_input::ScrollUnit::Lines {
+            let moves = self.glide.wheel(self.scroll, -delta, self.max_scroll());
+            if moves {
+                ctx.request_smooth();
+            }
+            return moves;
         }
         let before = self.scroll;
         self.scroll = (self.scroll - delta).clamp(0.0, self.max_scroll());
@@ -1063,7 +1077,8 @@ impl SettingsPage {
         }
         match self.focus.clone() {
             Focus::Search => self.search_key(font, bounds, key, mods),
-            stop @ (Focus::Nav(_) | Focus::Part(..)) => self.nav_key(stop, key, mods),
+            stop @ (Focus::Nav(_) | Focus::Part(..) | Focus::Around(Chrome::Link(_))) => self.nav_key(stop, key, mods),
+            Focus::Around(here) => self.around_key(&here, key, mods),
             Focus::Row(index) => self.row_key(font, bounds, index, key, mods),
             Focus::Panel(index) => self.panel_key(index, key, mods),
             Focus::None => match key {
@@ -1120,7 +1135,7 @@ impl SettingsPage {
     /// goes in (the search, the sections, the rows).
     fn row_tab(&mut self, back: bool) -> bool {
         if !back {
-            return self.move_row(1);
+            return self.move_row(1) || self.focus_foot();
         }
         let first = self.stops_showing().first().copied();
         let here = match self.focus {
@@ -1153,7 +1168,7 @@ impl SettingsPage {
             Focus::Nav(_) | Focus::Part(..) => {
                 let nav = frame.nav?;
                 let items = self.nav_items();
-                let rects = self.nav_rects(nav, items.len());
+                let rects = self.nav_rects(nav, &items);
                 let at = self
                     .nav_stops()
                     .iter()
@@ -1162,7 +1177,7 @@ impl SettingsPage {
                     .get(at)
                     .map(|rect| Vec2::new(rect.x + 24.0 * self.zoom, rect.bottom()))
             }
-            Focus::Panel(_) | Focus::None => None,
+            Focus::Panel(_) | Focus::Around(_) | Focus::None => None,
         }
     }
 
@@ -1184,13 +1199,16 @@ impl SettingsPage {
         match menu {
             Some(menu) if menu.model.has_shown_actions() => {
                 self.open_menu(menu, at);
+                if let Some(popup) = &mut self.popup {
+                    popup.widget.light_first();
+                }
                 true
             }
             _ => false,
         }
     }
 
-    fn escape(&mut self) -> bool {
+    pub(super) fn escape(&mut self) -> bool {
         if self.query.searching && !self.close_on_escape_with_search {
             self.set_search("");
             self.focus = Focus::Search;
@@ -1384,8 +1402,12 @@ impl SettingsPage {
             rect.width
         };
         let px = self.body_px();
+        let unit = match target {
+            Target::Number => self.unit_width(&self.settings[editor.setting], font),
+            _ => 0.0,
+        };
         if let Some(field) = self.editor.as_mut().and_then(|e| e.fields.get_mut(active)) {
-            field.keep_caret_in(font, px, (room - 16.0 * z).max(1.0));
+            field.keep_caret_in(font, px, (room - unit - 16.0 * z).max(1.0));
         }
     }
 
@@ -1404,6 +1426,7 @@ impl SettingsPage {
                 }
                 return true;
             }
+            Key::Tab if self.focus_scopes() => return true,
             Key::A if primary => {
                 self.search.select_all();
                 return true;
@@ -1434,9 +1457,7 @@ impl SettingsPage {
         if self.search.text() != before {
             self.search_changed();
         }
-        let frame = self.frame(bounds);
-        let room = (frame.search.width - 60.0 * self.zoom).max(1.0);
-        self.search.keep_caret_in(font, self.body_px(), room);
+        self.keep_search_caret(font, bounds);
         true
     }
 
@@ -1484,11 +1505,13 @@ impl SettingsPage {
             Key::Enter | Key::Space => match &here {
                 Focus::Nav(group) => self.open_link(group, true),
                 Focus::Part(part, _) => self.toggle_part(part),
+                Focus::Around(Chrome::Link(at)) => self.events.push(SettingsEvent::Link(*at)),
                 _ => {}
             },
             Key::Right if !mods.shift => match &here {
                 Focus::Nav(group) => self.open_link(group, true),
                 Focus::Part(part, _) => self.set_part_collapsed(part, false),
+                Focus::Around(Chrome::Link(at)) => self.events.push(SettingsEvent::Link(*at)),
                 _ => {}
             },
             Key::Left if !mods.shift => match &here {
@@ -1602,6 +1625,7 @@ impl SettingsPage {
                 }
                 match setting.kind {
                     SettingKind::Flag => self.flip(index),
+                    SettingKind::Choice if self.segments(&setting).is_some() => self.next_beside(index),
                     SettingKind::Choice => self.open_dropdown(index),
                     SettingKind::Shortcut => self.capture = Some(Capture::Shortcut(index)),
                     _ if key == Key::Space => return false,
@@ -1643,9 +1667,7 @@ impl SettingsPage {
             Focus::Search => {
                 self.search.insert(&typed);
                 self.search_changed();
-                let frame = self.frame(bounds);
-                let room = (frame.search.width - 60.0 * self.zoom).max(1.0);
-                self.search.keep_caret_in(font, self.body_px(), room);
+                self.keep_search_caret(font, bounds);
                 true
             }
             Focus::Row(index) => {
@@ -1676,7 +1698,7 @@ impl SettingsPage {
                 false
             }
             Focus::Panel(_) => false,
-            Focus::Nav(_) | Focus::Part(..) | Focus::None => {
+            Focus::Nav(_) | Focus::Part(..) | Focus::Around(_) | Focus::None => {
                 if typed == "/" {
                     self.focus_search();
                 } else if typed.trim().is_empty() {

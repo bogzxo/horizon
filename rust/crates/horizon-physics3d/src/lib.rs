@@ -172,7 +172,7 @@ impl Default for Physics3D {
     }
 }
 
-const AWAY: &str = "nothing asks for physics in the middle of a tick";
+const AWAY: &str = "physics can't be queried in the middle of a tick";
 
 impl Physics3D {
     fn state(&self) -> &solver::State {

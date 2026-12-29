@@ -37,6 +37,9 @@ pub const FILE: &str = "settings.hor";
 /// How long the cursor takes to glide to where it goes unless the settings say, in seconds.
 pub const DEFAULT_CURSOR_GLIDE: f32 = 0.036;
 
+/// How far the rows are apart unless the settings say, in lines of the font.
+pub const DEFAULT_LINE_SPACING: f32 = 1.2;
+
 /// The themes of the skin the terminals are drawn in when the program knows no better (`TerminalSettings.Themes` falls
 /// back to the choices the theme setting is described with).
 pub const DEFAULT_THEMES: [&str; 8] = [
@@ -147,10 +150,11 @@ impl TerminalSettingInfo {
 }
 
 /// The keys of every setting, in the order they are written.
-pub const KEYS: [&str; 28] = [
+pub const KEYS: [&str; 29] = [
     "theme",
     "profile",
     "text_scale",
+    "line_spacing",
     "scale",
     "scrollback",
     "terminal_minimap",
@@ -249,7 +253,7 @@ fn stroke(text: &str) -> String {
 #[must_use]
 pub fn zoom_help(mac: bool) -> String {
     format!(
-        "How big the terminals' text is, {} and {} change it.",
+        "Font size of the terminals. {} and {} change it.",
         shown_shortcut("Ctrl+Shift+=", mac),
         shown_shortcut("Ctrl+Shift+-", mac)
     )
@@ -287,12 +291,12 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
         .map(|tool| format!("\"{tool}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut wsl = info("wsl", Flag, "true", "Whether the WSL distributions are asked for as profiles.".to_owned());
+    let mut wsl = info("wsl", Flag, "true", "Whether installed WSL distributions are listed as profiles.".to_owned());
     wsl.windows_only = true;
 
     vec![
         choices(
-            info("theme", Choice, "\"horizon\"", "The colours Dusk is drawn in, its terminals' sixteen colours made from them.".to_owned()),
+            info("theme", Choice, "\"horizon\"", "Color theme of the terminal. Also defines the 16 ANSI colors.".to_owned()),
             &DEFAULT_THEMES,
         ),
         info(
@@ -300,39 +304,40 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
             Text,
             "\"\"",
             pick(
-                "The id of the shell a new tab opens with (pwsh, powershell, cmd, git_bash, wsl:Ubuntu), empty for the first one found.",
-                "The id of the shell a new tab opens with (zsh, bash, fish), empty for the first one found.",
+                "Default profile for new tabs by ID (pwsh, powershell, cmd, git_bash, wsl:Ubuntu). Empty: first shell found.",
+                "Default profile for new tabs by ID (zsh, bash, fish). Empty: first shell found.",
             ),
         ),
         ranged(info("text_scale", Number, "0.16", zoom_help(mac)), 0.06, 0.6),
+        ranged(info("line_spacing", Number, "1.2", "Line height as a multiple of the font height. 1 is the minimum of the font.".to_owned()), 1.0, 2.0),
         ranged(
-            info("scale", Number, "1", "Dusk's interface size, how big the whole window is drawn, its title bar, tabs and bars, on top of the scale the system has for the screen. 1 for 100%. The terminals' text has its own size on top of it.".to_owned()),
+            info("scale", Number, "1", "Scale of the user interface (title bar, tabs, bars), on top of the system scale. 1 is 100%. Doesn't affect the font size of the terminals.".to_owned()),
             0.5,
             3.0,
         ),
-        ranged(info("scrollback", Whole, "5000", "How many rows every terminal keeps of what went off the top.".to_owned()), 0.0, 100_000.0),
-        info("terminal_minimap", Flag, "true", "Whether every terminal has its rows drawn small down its right, the code editor's minimap for what went off the top. The rows in sight are under a slider that's dragged to scroll, a click anywhere else goes there, and the prompts are marked by how their commands ended.".to_owned()),
-        info("animations", Flag, "true", "Whether anything moves, splits sliding open, tabs sliding over, a tab folding away, the cursor's glide.".to_owned()),
-        ranged(info("animation_time", Number, "0.16", "How long each of those takes, in seconds.".to_owned()), 0.02, 1.0),
-        ranged(info("cursor_glide", Number, "0.036", "How long the cursor takes to glide to where it goes, in seconds, 0 for it jumping there. It jumps anyway with the animations off.".to_owned()), 0.0, 0.3),
-        info("font", Text, "\"hack\"", "The font the terminals write in, a folder of Assets/fonts, empty for the skin's.".to_owned()),
+        ranged(info("scrollback", Whole, "5000", "Maximum number of scrollback lines per terminal.".to_owned()), 0.0, 100_000.0),
+        info("terminal_minimap", Flag, "false", "Whether terminals have a minimap of the scrollback. Drag the slider or click to scroll. Prompts are marked with the result of their command.".to_owned()),
+        info("animations", Flag, "true", "Whether tabs, splits and the cursor are animated.".to_owned()),
+        ranged(info("animation_time", Number, "0.16", "Duration of the animations in seconds.".to_owned()), 0.02, 1.0),
+        ranged(info("cursor_glide", Number, "0.036", "Duration of the cursor animation in seconds. 0: no animation. Requires animations.".to_owned()), 0.0, 0.3),
+        info("font", Text, "\"hack\"", "Terminal font, a folder in Assets/fonts. Empty: font of the skin.".to_owned()),
         wsl,
-        info("close_on_exit", Flag, "true", "Whether a pane closes by itself when its shell ends well. One that ended with an error stays, to be read, and Enter starts it again.".to_owned()),
-        info("history", Flag, "true", "Whether Up and Down step the history of the lines run in every shell, kept in history.txt. Off, they are the shell's own.".to_owned()),
-        ranged(info("history_size", Whole, &DEFAULT_LIMIT.to_string(), "How many lines the history keeps.".to_owned()), 10.0, 100_000.0),
-        info("restore_sessions", Flag, "true", "Whether the tabs that were open come back on the next start.".to_owned()),
+        info("close_on_exit", Flag, "true", "Whether a pane closes when its shell exits successfully. After an error it stays open, and Enter restarts the shell.".to_owned()),
+        info("history", Flag, "true", "Whether Up and Down use a shared history of all shells, saved in history.txt. Off: history of the shell.".to_owned()),
+        ranged(info("history_size", Whole, &DEFAULT_LIMIT.to_string(), "Maximum number of history entries.".to_owned()), 10.0, 100_000.0),
+        info("restore_sessions", Flag, "true", "Whether open tabs are restored on start.".to_owned()),
         info(
             "shell_integration",
             Flag,
             "true",
             pick(
-                "Whether PowerShell and bash are started with a script that has them say where their prompts and commands are, for the blocks, the jumps between commands and the colours of the line. Nothing is written into a profile.",
-                "Whether zsh and bash are started with a script that has them say where their prompts and commands are, for the blocks, the jumps between commands and the colours of the line. Nothing is written into a profile.",
+                "Starts PowerShell and bash with a script that reports prompts and commands. Required for command blocks, command navigation and syntax highlighting. Shell profiles are not changed.",
+                "Starts zsh and bash with a script that reports prompts and commands. Required for command blocks, command navigation and syntax highlighting. Shell profiles are not changed.",
             ),
         ),
-        info("clipboard_write", Flag, "false", "Whether a program may set the clipboard (OSC 52, a yank in vim over SSH). Off, a program could put anything on it.".to_owned()),
+        info("clipboard_write", Flag, "false", "Whether programs can write to the clipboard (OSC 52), for example vim over SSH. Any program in the terminal can then replace its content.".to_owned()),
         choices(
-            info("start_in", Choice, "\"workspace\"", "Where a new terminal starts in Hex, the workspace's folder or the folder of the file on screen.".to_owned()),
+            info("start_in", Choice, "\"workspace\"", "Start folder of new terminals in Hex: workspace folder or folder of the active file.".to_owned()),
             &["workspace", "file"],
         ),
         info(
@@ -340,8 +345,8 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
             Flag,
             "true",
             pick(
-                "Whether what is typed at a prompt is coloured as it is typed, a command green when it is there and red when it isn't, flags, strings and variables, and paths that exist underlined. PSReadLine's own colours are kept.",
-                "Whether what is typed at a prompt is coloured as it is typed, a command green when it is there and red when it isn't, flags, strings and variables, and paths that exist underlined.",
+                "Highlights the command line while typing: valid commands green, unknown commands red, existing paths underlined. Colors of PSReadLine are kept.",
+                "Highlights the command line while typing: valid commands green, unknown commands red, existing paths underlined.",
             ),
         ),
         info(
@@ -349,8 +354,8 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
             List,
             "[]",
             pick(
-                "The profiles whose typed line is left alone, by id (pwsh, cmd, wsl:Ubuntu).",
-                "The profiles whose typed line is left alone, by id (zsh, bash, fish).",
+                "Profiles without syntax highlighting of the command line, by ID (pwsh, cmd, wsl:Ubuntu).",
+                "Profiles without syntax highlighting of the command line, by ID (zsh, bash, fish).",
             ),
         ),
         info(
@@ -358,17 +363,17 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
             Flag,
             "true",
             pick(
-                "Whether cmd and bash get a list of the files and commands that fit what is being typed, tab takes one, escape puts it away. PowerShell does files and commands itself, it gets the tools' words below. fish is left to itself.",
-                "Whether bash and zsh get a list of the files and commands that fit what is being typed, tab takes one, escape puts it away. fish is left to itself.",
+                "Whether cmd and bash show completions for files and commands. Tab accepts, Esc closes. PowerShell and fish use their own completion.",
+                "Whether bash and zsh show completions for files and commands. Tab accepts, Esc closes. fish uses its own completion.",
             ),
         ),
-        info("completion_tools", List, &format!("[{tools}]"), "The tools whose subcommands and flags are completed out of what their --help says, and git's branches, remotes and changed files. Only these are ever run for it, a script that doesn't know --help would just run.".to_owned()),
-        info("highlight_output", Flag, "false", "Whether what programs write is coloured by what it looks like where they left it plain, paths, errors and warnings, diffs, stack frames, numbers.".to_owned()),
-        info("copy_on_select", Flag, "false", "Whether a selection is copied the moment it is made.".to_owned()),
-        info("right_click_paste", Flag, "false", "Whether a right click pastes. With something selected it copies that.".to_owned()),
-        info("multi_line_paste_warning", Flag, "true", "Whether you are asked before several lines are pasted into a shell that runs each of them at once.".to_owned()),
+        info("completion_tools", List, &format!("[{tools}]"), "Tools with completion of subcommands and flags, read from their --help output, and of Git branches, remotes and changed files. Hex runs only the listed tools with --help. Other programs might ignore the flag and start.".to_owned()),
+        info("highlight_output", Flag, "false", "Highlights uncolored output: paths, errors, warnings, diffs, stack frames and numbers.".to_owned()),
+        info("copy_on_select", Flag, "false", "Copies the selection to the clipboard immediately.".to_owned()),
+        info("right_click_paste", Flag, "false", "Pastes on right-click. With a selection, copies it instead.".to_owned()),
+        info("multi_line_paste_warning", Flag, "true", "Asks before pasting multiple lines into a shell that runs each line immediately.".to_owned()),
         choices(
-            info("bell", Choice, "\"flash\"", "What the bell does.".to_owned()),
+            info("bell", Choice, "\"flash\"", "Action on the bell character.".to_owned()),
             &["flash", "sound", "none"],
         ),
         info(
@@ -376,10 +381,10 @@ pub fn described(platform: Platform) -> Vec<TerminalSettingInfo> {
             Text,
             "\"\"",
             if windows {
-                "A key anywhere in Windows that drops Dusk's window from the top of the screen and takes it back up (Ctrl+`, F12), empty for none.".to_owned()
+                "Global shortcut that shows or hides the drop-down terminal (Ctrl+`, F12). Empty: none.".to_owned()
             } else {
                 format!(
-                    "A global shortcut that drops Dusk's window from the top of the screen and takes it back up ({}, F12), empty for none.",
+                    "Global shortcut that shows or hides the drop-down terminal ({}, F12). Empty: none.",
                     shown_shortcut("Ctrl+`", mac)
                 )
             },
@@ -464,6 +469,8 @@ pub struct TerminalSettings {
     pub profile: String,
     /// The scale of the terminals' text, Hack at 0.16 reads well at a window of 1600 by 900.
     pub text_scale: f32,
+    /// How far the rows are apart, in lines of the font.
+    pub line_spacing: f32,
     /// How big the window's own parts (the tabs, the bars) are drawn, Dusk's.
     pub scale: f32,
     /// How many rows every terminal keeps of what went off the top.
@@ -538,9 +545,10 @@ impl TerminalSettings {
             last_matched: None,
             profile: String::new(),
             text_scale: 0.16,
+            line_spacing: DEFAULT_LINE_SPACING,
             scale: 1.0,
             scrollback: 5000,
-            minimap: true,
+            minimap: false,
             animations: true,
             animation_time: 0.16,
             cursor_glide: DEFAULT_CURSOR_GLIDE,
@@ -712,7 +720,7 @@ mod hidl_values {
             return Ok(loose);
         }
         unwrapped(text).ok_or(SettingsReadError {
-            message: "it has to declare settings with an editor section, like let settings = { editor: { tab_size: 4 } };"
+            message: "the file must declare settings with an editor section: let settings = { editor: { tab_size: 4 } };"
                 .to_owned(),
             line: 0,
             column: 0,
@@ -793,6 +801,7 @@ mod hidl_values {
             self.theme = text_of(values, "theme", &self.theme);
             self.profile = text_of(values, "profile", &self.profile);
             self.text_scale = number_of(values, "text_scale", self.text_scale).clamp(0.06, 0.6);
+            self.line_spacing = number_of(values, "line_spacing", self.line_spacing).clamp(1.0, 2.0);
             self.scale = number_of(values, "scale", self.scale).clamp(0.5, 3.0);
             self.scrollback = number_of(values, "scrollback", self.scrollback as f32).clamp(0.0, 100_000.0) as i32;
             self.minimap = flag_of(values, "terminal_minimap", self.minimap);
@@ -870,6 +879,7 @@ mod hidl_values {
                 "theme" => Value::String(self.theme.clone()),
                 "profile" => Value::String(self.profile.clone()),
                 "text_scale" => number(self.text_scale),
+                "line_spacing" => number(self.line_spacing),
                 "scale" => number(self.scale),
                 "scrollback" => Value::Number(f64::from(self.scrollback)),
                 "terminal_minimap" => Value::Bool(self.minimap),
@@ -961,7 +971,7 @@ mod hidl_values {
         #[must_use]
         pub fn write_file(&self, platform: Platform, kept: &[(String, Value)]) -> String {
             let mut out = String::new();
-            out.push_str("// Hex's settings for the editor (Dawn) and the terminal (Dusk), one section each. Hex writes this file when a\n");
+            out.push_str("// Settings of Hex: one section for the editor, one for the terminal. Hex writes this file when a\n");
             out.push_str("// setting changes in the Settings window and reloads it when it is saved. You can edit it by hand. A missing key\n");
             out.push_str("// uses its default value.\n");
             out.push_str("#define dusk\n#define hex_settings\nlet settings = {\n");
@@ -989,9 +999,9 @@ mod hidl_values {
                     section.into_iter().map(|(key, value)| (key, value, None)).collect()
                 };
                 match name.as_str() {
-                    "terminal" => comment(&mut out, 1, "Terminal settings, for Dusk and Dawn's terminal page."),
-                    "editor" => comment(&mut out, 1, "Editor settings, for Dawn."),
-                    "extensions" => comment(&mut out, 1, "Extension settings, by extension id."),
+                    "terminal" => comment(&mut out, 1, "Terminal settings"),
+                    "editor" => comment(&mut out, 1, "Editor settings"),
+                    "extensions" => comment(&mut out, 1, "Extension settings by extension ID"),
                     _ => {}
                 }
                 out.push_str(&format!("    {}: ", written_key(&name)));

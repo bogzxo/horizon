@@ -261,7 +261,7 @@ impl Grown {
                 if let Some(lattice) = lattice.filter(|lattice| crop.lattice != Some(*lattice) && is_wider(lattice)) {
                     let whole = self.grid.whole();
                     crate::core::log_warning!(
-                        "A field of {:.0} by {:.0} m has room for {} only every {:.2} m, and not every {:.2} m. A smaller field leaves it as it is written.",
+                        "A field of {:.0} x {:.0} m has a minimum spacing for {} of {:.2} m. The configured {:.2} m isn't possible. Use a smaller field.",
                         whole.x,
                         whole.y,
                         look.asset.as_str(),

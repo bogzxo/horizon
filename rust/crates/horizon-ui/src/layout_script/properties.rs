@@ -1,5 +1,6 @@
 //! Script property adapters shared by constructors and live layout handlers.
 use super::*;
+use crate::controls::TextArea;
 use crate::display::{Badge, Meter, Readout};
 use crate::editor::CodeEditor;
 use crate::code_preview::CodePreview;
@@ -18,7 +19,7 @@ fn index(i: Option<usize>) -> Value {
 }
 fn texts(v: &Value, k: &str) -> Result<Vec<String>, String> {
     v.as_array()
-        .ok_or_else(|| format!("{k} needs an array"))?
+        .ok_or_else(|| format!("{k} expects an array"))?
         .iter()
         .map(|x| to_text(x, k))
         .collect()
@@ -33,7 +34,7 @@ fn choose(items: &[String], k: &str, v: &Value) -> Result<usize, String> {
             .map(|i| i as usize)
     };
     ix.filter(|i| *i < items.len())
-        .ok_or_else(|| format!("Invalid choice for {k}"))
+        .ok_or_else(|| format!("invalid option for {k}"))
 }
 
 pub(super) fn set_bar(b: &mut ProgressBar, k: &str, v: &Value) -> Result<bool, String> {
@@ -58,7 +59,7 @@ pub(super) fn set_bar(b: &mut ProgressBar, k: &str, v: &Value) -> Result<bool, S
 }
 pub(super) fn set_number(n: &mut NumericBox, k: &str, v: &Value) -> Result<bool, String> {
     match k {
-        "value" => n.set_value(v.as_f64().ok_or("Expected number")?),
+        "value" => n.set_value(v.as_f64().ok_or("expected a number")?),
         "step" => n.step = f64::from(to_f32(v, k)?.max(0.0)),
         "drag_step" => n.drag_step = f64::from(to_f32(v, k)?),
         "allow_decimals" => n.set_allow_decimals(to_bool(v, k)?),
@@ -73,7 +74,7 @@ pub(super) fn set_number(n: &mut NumericBox, k: &str, v: &Value) -> Result<bool,
             } else if k == "max" && limit >= n.min {
                 n.max = limit;
             } else {
-                return Err("Invalid numeric limits".into());
+                return Err("invalid number limits".into());
             }
             n.set_value(n.value);
         }
@@ -113,7 +114,7 @@ impl LayoutHost<'_, '_, '_> {
             (0.0, 0.0)
         };
         let ui = &mut *self.ui;
-        let bad = || format!("Cannot set widget property '{k}'");
+        let bad = || format!("Can't set widget property '{k}'");
         match k {
             "pos" | "size" | "max_size" | "min_size" | "padding" | "fill" | "anchor" | "pivot" => {
                 let style = ui.style_mut(id).ok_or_else(bad)?;
@@ -162,6 +163,7 @@ impl LayoutHost<'_, '_, '_> {
                     "placeholder" => field.set_placeholder(to_text(v, k)?),
                     "style" => field.set_style(to_text(v, k)?),
                     "max_length" => field.set_max_length(to_f32(v, k)? as usize),
+                    "secret" => field.set_secret(to_bool(v, k)?),
                     "text_scale" => field.set_text_scale(rel_14),
                     "button" => field.set_button(to_text(v, k)?),
                     "button_side" => {
@@ -228,6 +230,14 @@ impl LayoutHost<'_, '_, '_> {
                     _ => return Err(bad()),
                 }
             }
+            _ if read::<TextArea>(ui, id).is_some() => {
+                let area = control_mut::<TextArea>(ui, id)?;
+                match k {
+                    "placeholder" => area.hint = to_text(v, k)?,
+                    "read_only" => area.set_read_only(to_bool(v, k)?),
+                    _ => return Err(bad()),
+                }
+            }
             _ if read::<CodeEditor>(ui, id).is_some() => {
                 let e = control_mut::<CodeEditor>(ui, id)?;
                 match k {
@@ -259,7 +269,7 @@ impl LayoutHost<'_, '_, '_> {
 
     pub(super) fn get_control_property(&self, id: WidgetId, k: &str) -> Result<Value, String> {
         let ui = &*self.ui;
-        let bad = || format!("Cannot read widget property '{k}'");
+        let bad = || format!("Can't read widget property '{k}'");
         let style = ui.style(id).ok_or_else(bad)?;
         let number = |v: f32| Value::Number(f64::from(v));
         Ok(match k {
@@ -303,6 +313,7 @@ impl LayoutHost<'_, '_, '_> {
                 read::<Label>(ui, id)
                     .map(Label::text)
                     .or_else(|| read::<TextBox>(ui, id).map(TextBox::text))
+                    .or_else(|| read::<TextArea>(ui, id).map(TextArea::text))
                     .or_else(|| read::<NumericBox>(ui, id).map(NumericBox::text))
                     .or_else(|| read::<Button>(ui, id).map(|b| b.label.as_str()))
                     .or_else(|| read::<Toggle>(ui, id).map(|b| b.label.as_str()))
@@ -354,6 +365,7 @@ impl LayoutHost<'_, '_, '_> {
                 "placeholder" => Value::String(t.placeholder.clone()),
                 "style" => Value::String(t.style().to_owned()),
                 "max_length" => Value::Number(t.max_length() as f64),
+                "secret" => Value::Bool(t.is_secret()),
                 "button" => Value::String(t.button_label().to_owned()),
                 "button_side" => {
                     Value::String(if t.button_on_right() { "right" } else { "left" }.to_owned())
@@ -391,6 +403,11 @@ impl LayoutHost<'_, '_, '_> {
                 "tabs" => strings(t.tabs()),
                 "prev_hint" => Value::String(t.prev_hint.clone()),
                 "next_hint" => Value::String(t.next_hint.clone()),
+                _ => return Err(bad()),
+            },
+            _ if let Some(area) = read::<TextArea>(ui, id) => match k {
+                "placeholder" => Value::String(area.hint.clone()),
+                "read_only" => Value::Bool(area.is_read_only()),
                 _ => return Err(bad()),
             },
             _ if let Some(e) = read::<CodeEditor>(ui, id) => match k {
@@ -463,6 +480,15 @@ impl LayoutHost<'_, '_, '_> {
             restore = Box::new(move |ui| {
                 if let Ok(e) = control_mut::<CodeEditor>(ui, id) {
                     original(e);
+                }
+            });
+        } else if let Some(area) = read::<TextArea>(self.ui, id) {
+            let (text, hint, is_read_only) = (area.text().to_owned(), area.hint.clone(), area.is_read_only());
+            restore = Box::new(move |ui| {
+                if let Ok(area) = control_mut::<TextArea>(ui, id) {
+                    area.begin(&text);
+                    area.hint = hint;
+                    area.set_read_only(is_read_only);
                 }
             });
         } else if let Some(b) = read::<Breadcrumbs>(self.ui, id) {

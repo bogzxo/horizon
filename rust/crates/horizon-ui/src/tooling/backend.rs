@@ -284,8 +284,7 @@ impl ClientLanguage {
         }
         let closed = !sent || link.is_closed();
         if closed {
-            self.client
-                .closed(Some("the connection to the server closed"));
+            self.client.closed(Some("the connection to the server"));
         }
         for message in self.client.drain_outbox() {
             link.send(message);

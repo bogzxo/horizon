@@ -22,13 +22,13 @@ pub const MAX_ENCODED_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum ImageError {
-    #[error("RGBA image {0} x {1} needs four bytes per pixel and nonzero dimensions")]
+    #[error("an RGBA image of {0} × {1} requires 4 bytes per pixel and a size above 0")]
     Dimensions(u32, u32),
-    #[error("image update lies outside the target")]
+    #[error("the image update is outside of the target")]
     Bounds,
     #[error("image decoding failed: {0}")]
     Decode(#[from] image::ImageError),
-    #[error("image dimensions {0} x {1} are outside 1..={2}")]
+    #[error("image size {0} × {1} is outside of 1 to {2}")]
     DimensionsOutOfRange(u32, u32, u32),
     #[error("unsupported {format} image: {detail}")]
     Unsupported {
@@ -40,13 +40,13 @@ pub enum ImageError {
         format: &'static str,
         detail: String,
     },
-    #[error("tone-map exposure must be finite and nonnegative, got {0}")]
+    #[error("tone mapping exposure must be 0 or more, got {0}")]
     Exposure(f32),
-    #[error("image stream is larger than the {0} byte limit")]
+    #[error("the image file exceeds {0} bytes")]
     StreamTooLarge(u64),
-    #[error("decoded image exceeds {0} bytes")]
+    #[error("the decoded image exceeds {0} bytes")]
     DecodedTooLarge(u64),
-    #[error("image file could not be read: {0}")]
+    #[error("can't read the image file: {0}")]
     Io(#[from] std::io::Error),
 }
 
@@ -654,6 +654,18 @@ mod tests {
         assert_eq!(a.rgba(), [0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8]);
         assert!(a.update(u32::MAX, 0, 1, 1, &[0; 4]).is_err());
         assert!(Image::from_rgba(u32::MAX, u32::MAX, [0; 4], Filter::Linear).is_err());
+    }
+
+    /// On Windows another crate brought this format along, so it was missing on Linux and macOS alone.
+    #[test]
+    fn a_bitmap_is_read_on_every_system() {
+        let mut file = b"BM".to_vec();
+        file.extend([58_u32, 0, 54, 40, 1, 1].map(u32::to_le_bytes).concat());
+        file.extend([1_u16, 24].map(u16::to_le_bytes).concat());
+        file.extend([0; 24]);
+        file.extend([30, 20, 10, 0]);
+        let image = Image::decode(&file, Filter::Nearest).unwrap();
+        assert_eq!((image.width(), image.height(), image.rgba()), (1, 1, vec![10, 20, 30, 255]));
     }
 
     #[test]

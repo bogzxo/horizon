@@ -51,6 +51,9 @@ mod catalog;
 mod check_skins;
 #[path = "gallery2d/checks/ui_text.rs"]
 mod check_text;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/documents.rs"]
+mod documents;
 #[path = "gallery2d/dungeon.rs"]
 mod dungeon;
 #[path = "gallery2d/examples2d.rs"]
@@ -79,8 +82,47 @@ mod selector;
 mod sprites;
 #[path = "gallery2d/surface.rs"]
 mod surface;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/terminals.rs"]
+mod terminals;
 #[path = "gallery2d/town.rs"]
 mod town;
+#[cfg(feature = "nanite")]
+#[path = "gallery2d/scene_view.rs"]
+mod scene_view;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_images.rs"]
+mod tool_images;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_overlay.rs"]
+mod tool_overlay;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_dock.rs"]
+mod tool_dock;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_panes.rs"]
+mod tool_panes;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/chat_views.rs"]
+mod chat_views;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_run.rs"]
+mod tool_run;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_texts.rs"]
+mod tool_texts;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_canvas.rs"]
+mod tool_canvas;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_cards.rs"]
+mod tool_cards;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_start.rs"]
+mod tool_start;
+#[cfg(feature = "tool-controls")]
+#[path = "gallery2d/tool_views.rs"]
+mod tool_views;
 #[path = "gallery2d/ui_controls.rs"]
 mod ui_controls;
 #[path = "gallery2d/ui_layouts.rs"]
@@ -104,6 +146,12 @@ mod check_ui_basics;
 mod check_ui_controls;
 #[path = "gallery2d/checks/ui_layout.rs"]
 mod check_ui_layout;
+#[path = "gallery2d/checks/ui_dialogs.rs"]
+mod check_ui_dialogs;
+#[path = "gallery2d/checks/ui_menus.rs"]
+mod check_ui_menus;
+#[path = "gallery2d/checks/ui_new_project.rs"]
+mod check_ui_new_project;
 #[path = "gallery2d/checks/ui_navigation.rs"]
 mod check_ui_navigation;
 #[path = "gallery2d/checks/ui_parts.rs"]
@@ -502,6 +550,15 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
         SceneKind::Touch => Box::new(workbench::Panel::new(false)),
         SceneKind::Skins => Box::new(workbench::Panel::new(true)),
         SceneKind::Shell => Box::new(workbench::Shell::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::Terminals => Box::new(terminals::Terminals::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::Documents => Box::new(documents::Documents::new()),
+        #[cfg(not(feature = "tool-controls"))]
+        SceneKind::Terminals | SceneKind::Documents => Box::new(unsupported::UnsupportedScene::new(
+            test.name,
+            "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
+        )),
         SceneKind::CheckSkins => Box::new(check_skins::scene()),
         SceneKind::CheckText => Box::new(check_text::scene()),
         SceneKind::CheckPhysics => Box::new(physics::Physics::new()),
@@ -526,7 +583,54 @@ fn create_scene(test: &TestDef, opts: &GalleryOptions) -> Box<dyn GalleryScene> 
             ui_controls::UiControlsScene::new(opts.sprite_count),
             test.name,
         ),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolCanvas => Box::new(tool_canvas::ToolCanvas::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolCards => Box::new(tool_cards::ToolCards::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolStart => Box::new(tool_start::ToolStart::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolViews => Box::new(tool_views::ToolViews::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ChatViews => Box::new(chat_views::ChatViews::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolTexts => Box::new(tool_texts::ToolTexts::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolImages => Box::new(tool_images::ToolImages::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolOverlay => Box::new(tool_overlay::ToolOverlay::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolPanes => Box::new(tool_panes::ToolPanes::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolDock => Box::new(tool_dock::ToolDock::new()),
+        #[cfg(feature = "tool-controls")]
+        SceneKind::ToolRun => Box::new(tool_run::ToolRun::new()),
+        #[cfg(feature = "nanite")]
+        SceneKind::SceneView => Box::new(scene_view::SceneViewPage::new()),
+        #[cfg(not(feature = "nanite"))]
+        SceneKind::SceneView => Box::new(unsupported::UnsupportedScene::new(
+            test.name,
+            "Build the gallery with `--features nanite`, a game in 2D leaves the renderer for 3D out.",
+        )),
+        #[cfg(not(feature = "tool-controls"))]
+        SceneKind::ChatViews
+        | SceneKind::ToolCanvas
+        | SceneKind::ToolCards
+        | SceneKind::ToolStart
+        | SceneKind::ToolViews
+        | SceneKind::ToolTexts
+        | SceneKind::ToolImages
+        | SceneKind::ToolOverlay
+        | SceneKind::ToolPanes
+        | SceneKind::ToolDock
+        | SceneKind::ToolRun => Box::new(unsupported::UnsupportedScene::new(
+            test.name,
+            "Build the gallery with `--features tool-controls`, a finished game leaves these controls out.",
+        )),
         SceneKind::Pacing => Box::new(pacing::PacingScene::new(opts.seed, opts.sprite_count)),
+        SceneKind::CheckDialogs => Box::new(check_ui_dialogs::scene()),
+        SceneKind::CheckMenus => Box::new(check_ui_menus::scene()),
+        SceneKind::CheckNewProject => Box::new(check_ui_new_project::scene()),
         SceneKind::CheckParts => Box::new(check_ui_parts::scene()),
         SceneKind::CheckApple => Box::new(check_apple::scene()),
         SceneKind::CheckUi => Box::new(check_ui_basics::scene()),
@@ -1357,12 +1461,8 @@ fn print_list(tests: &[TestDef]) {
             .unsupported
             .map(|why| format!(" [not here: {why}]"))
             .unwrap_or_default();
-        println!(
-            "{} ({}, {}{aliases}){unsupported}",
-            test.id,
-            test.level.name(),
-            test.cs_ref
-        );
+        let file = if test.cs_ref.is_empty() { test.source } else { test.cs_ref };
+        println!("{} ({}, {file}{aliases}){unsupported}", test.id, test.level.name());
     }
 }
 

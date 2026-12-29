@@ -12,7 +12,7 @@ pub use crate::dialogs::{
     ColorPicker, ColorPickerDialog, classify_gamut, color_from_hex, color_to_hex, hsv_to_rgb,
     rgb_to_hsv,
 };
-pub use art::{ArtEntry, ArtPicker};
+pub use art::ArtPicker;
 pub use host::{PickerHost, PickerStage, route_picker_action};
 pub use render_scale::{
     RenderComposition, RenderScalePicker, RenderScalePlan, RenderScalePolicy, RenderScaleRequest,

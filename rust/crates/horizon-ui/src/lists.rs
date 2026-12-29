@@ -1,16 +1,31 @@
+use crate::accessibility::{AccessNode, Role};
 use crate::choices::{
     CellStyle, Dropdown, DropdownOutcome, ListBox, ListOutcome, Modifiers, SortDirection,
     TabOutcome, TabStrip, Table, TableOutcome, cell_ordering,
 };
-use crate::look::{Density, Icon, OFF, State, corner, height, icon, line, parts, space, text, width};
-use crate::theme::{Elevation, TextRole};
-use crate::{Action, Appearance, EventCtx, Paint, Widget};
+use crate::look::{
+    Density, Icon, OFF, State, corner, height, icon, line, parts, space, text, width,
+};
+use crate::theme::{Elevation, TextRole, Tone};
+use crate::{Action, Appearance, ContextMenuEntry, EventCtx, Paint, Ui, Widget, WidgetId};
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use std::cell::Cell;
 use std::rc::Rc;
+
+mod cards;
+mod cells;
+mod lines;
+pub use cards::{Card, CardBadge, CardFace, CardGrid, CardLayout, CardSign, CardSource, Poster, cover, paint_cover};
+pub use cells::CellEdit;
+use cells::Cells;
+pub(crate) use lines::Carried;
+pub use lines::{
+    BelowText, Landing, Lead, LineBelow, LineCell, LineColumn, LineGraph, LineInk, LineList, LineNumber, LinePart,
+    LineSign, LineSource, LineTool, LineValue, ListLine, Taken, lane_ink,
+};
 
 const ROW_H: f32 = 24.0;
 const HEADER_H: f32 = 28.0;
@@ -52,7 +67,8 @@ fn draw_scrollbar(paint: &mut Paint<'_>, area: Rect, content_h: f32, scroll_y: f
     }
     let track = scrollbar_track(area);
     let max_scroll = (content_h - area.height).max(1.0);
-    let thumb_h = (area.height / content_h * track.height).clamp(18.0_f32.min(track.height), track.height);
+    let thumb_h =
+        (area.height / content_h * track.height).clamp(18.0_f32.min(track.height), track.height);
     let thumb_y = track.y + (scroll_y / max_scroll) * (track.height - thumb_h);
     let thumb = Rect::new(track.x, thumb_y, track.width, thumb_h);
     parts::scroll(paint.canvas, paint.theme, thumb, State::Rest);
@@ -78,8 +94,7 @@ fn list_ground(ctx: &mut Paint<'_>) {
     } else {
         ctx.theme.line()
     };
-    ctx.canvas
-        .stroke_rect(ctx.bounds, round, line::THIN, line);
+    ctx.canvas.stroke_rect(ctx.bounds, round, line::THIN, line);
 }
 
 fn point_in(rect: Rect, p: Vec2) -> bool {
@@ -400,6 +415,11 @@ pub struct TableView {
     drag: Option<BarDrag>,
     pending_fit: Cell<Option<PendingFitColumns>>,
     last_fit_scale: Cell<f32>,
+    /// Single cells that are chosen and typed in, in place of whole rows.
+    cells: Option<Cells>,
+    has_numbers: bool,
+    is_page: bool,
+    menu: Vec<ContextMenuEntry>,
 }
 
 impl TableView {
@@ -413,7 +433,52 @@ impl TableView {
             drag: None,
             pending_fit: Cell::new(None),
             last_fit_scale: Cell::new(0.0),
+            cells: None,
+            has_numbers: false,
+            is_page: false,
+            menu: Vec::new(),
         }
+    }
+
+    /// Whether it is the whole of a document, on the ground of a text and without a line around it. The line around the chosen
+    /// cell says where the keyboard is.
+    #[must_use]
+    pub const fn as_page(mut self, is_page: bool) -> Self {
+        self.is_page = is_page;
+        self
+    }
+
+    /// Shows the number of each row at the left, as the rows are in the table and not as they are sorted.
+    pub fn set_row_numbers(&mut self, shown: bool) {
+        self.has_numbers = shown;
+    }
+
+    #[must_use]
+    pub fn with_row_numbers(mut self, shown: bool) -> Self {
+        self.set_row_numbers(shown);
+        self
+    }
+
+    /// The menu of a right click on a row, which chooses the row first, and on the name of a column where cells are typed in.
+    /// The id of the picked entry comes with [`Action::Custom`].
+    pub fn set_menu(&mut self, entries: Vec<ContextMenuEntry>) {
+        self.menu = entries;
+    }
+
+    /// The table right of the numbers of its rows.
+    fn columns_room(&self, bounds: Rect) -> Rect {
+        let numbers = self.numbers_width().min(bounds.width);
+        Rect::new(
+            bounds.x + numbers,
+            bounds.y,
+            bounds.width - numbers,
+            bounds.height,
+        )
+    }
+
+    /// The size of the text in the cells.
+    fn text_px(&self) -> f32 {
+        text::SIDE * self.table.text_factor()
     }
 
     /// Fit columns to content. Deferred until font/measure is available.
@@ -426,15 +491,22 @@ impl TableView {
         let Some(fit) = self.pending_fit.get() else {
             return false;
         };
-        let scale = if text_size > 0.0 { text_size } else { text::SIDE };
+        let scale = if text_size > 0.0 {
+            text_size
+        } else {
+            text::SIDE
+        };
         for c in 0..self.table.columns().len() {
             let title = self.table.columns()[c].title.clone();
-            let mut widest = font.measure(&title, scale).x + 24.0;
+            // The arrow of the column it is sorted by has room beside the title.
+            let mut widest =
+                parts::bold().measure(&title, scale).x + PAD_X * 2.0 + icon::ARROW + space::TIGHT;
             let rows = self.table.rows().len().min(400);
             for r in 0..rows {
                 if let Some(text) = self.table.rows()[r].get(c) {
                     if !text.is_empty() {
-                        widest = widest.max(font.measure(text, scale).x + 16.0);
+                        let first = text.lines().next().unwrap_or("");
+                        widest = widest.max(font.measure(first, scale).x + PAD_X * 2.0);
                     }
                 }
             }
@@ -574,13 +646,14 @@ impl TableView {
 
     /// The widths of the columns in the table's bounds.
     fn widths(&self, bounds: Rect) -> Vec<f32> {
-        self.table.resolved_widths(bounds.width)
+        self.table.resolved_widths(self.columns_room(bounds).width)
     }
 
     /// Where each column is on screen: its left edge, with the table scrolled sideways, and its width. The first
     /// column stays at the left edge when it is frozen, whatever the scroll.
     fn column_spans(&self, bounds: Rect) -> Vec<(f32, f32)> {
         let widths = self.widths(bounds);
+        let bounds = self.columns_room(bounds);
         let freeze = self.table.freeze_first()
             && widths
                 .first()
@@ -601,6 +674,7 @@ impl TableView {
     /// Whether the first column is frozen in a table `bounds` wide with these column spans: it is asked to be, and
     /// it leaves room to scroll the rest in. A frozen column as wide as the table would take the others out of reach.
     fn is_frozen(&self, spans: &[(f32, f32)], bounds: Rect) -> bool {
+        let bounds = self.columns_room(bounds);
         self.table.freeze_first()
             && spans
                 .first()
@@ -631,6 +705,7 @@ impl TableView {
         } else {
             0.0
         };
+        let bounds = self.columns_room(bounds);
         Rect::new(
             bounds.x + frozen,
             bounds.y,
@@ -640,6 +715,9 @@ impl TableView {
     }
 
     fn column_at(&self, bounds: Rect, x: f32) -> Option<usize> {
+        if x < self.columns_room(bounds).x {
+            return None;
+        }
         let spans = self.column_spans(bounds);
         let freeze = self.is_frozen(&spans, bounds);
         // The frozen column is over whatever scrolled under it.
@@ -677,7 +755,7 @@ impl TableView {
                 let reachable = if freeze && i > 0 {
                     edge >= room.x
                 } else {
-                    edge >= bounds.x
+                    edge >= self.columns_room(bounds).x
                 };
                 (resizable && (mouse.x - edge).abs() <= 4.0 && reachable && edge <= bounds.right())
                     .then_some(i)
@@ -730,7 +808,8 @@ impl TableView {
     fn sync_viewport(&mut self, bounds: Rect) {
         let body = self.body_rect(bounds);
         self.table.set_viewport_height(body.height);
-        self.table.set_viewport_width(bounds.width);
+        self.table
+            .set_viewport_width(self.columns_room(bounds).width);
     }
 
     /// The track of the sideways scrollbar, along the foot of the rows.
@@ -775,8 +854,7 @@ impl TableView {
 
 impl Widget for TableView {
     fn prepare_measure(&mut self, font: &Font) -> bool {
-        let text_size = text::SIDE * self.table.text_factor();
-        self.apply_fit_columns_mut(font, text_size)
+        self.apply_fit_columns_mut(font, self.text_px())
     }
 
     /// Rows are as tall as the theme says (or as its text is), and the text as big as it says; what the table was
@@ -805,10 +883,14 @@ impl Widget for TableView {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let b = ctx.bounds;
-        list_ground(ctx);
+        let ground = if self.is_page { ctx.theme.window() } else { ctx.theme.panel() };
+        if self.is_page {
+            ctx.canvas.fill_rect(b, ground);
+        } else {
+            list_ground(ctx);
+        }
 
-        let scale = self.table.text_factor();
-        let px = text::SIDE * scale;
+        let px = self.text_px();
         let header = self.header_rect(b);
         let body = self.body_rect(b);
         let row_h = self.table.row_height().max(1.0);
@@ -823,7 +905,12 @@ impl Widget for TableView {
         let sight = self.columns_in_sight(b, &spans);
         // What scrolls sideways is cut off at the frozen column, which is over it.
         let room = self.scrolling_room(b, &spans);
-        let frozen_width = if freeze { spans[0].1.min(b.width) } else { 0.0 };
+        let columns = self.columns_room(b);
+        let frozen_width = if freeze {
+            spans[0].1.min(columns.width)
+        } else {
+            0.0
+        };
         let scrolled_sideways = self.table.scroll_x() > 0.5;
 
         let head = header_ground(ctx.theme);
@@ -834,10 +921,16 @@ impl Widget for TableView {
             let rect = Rect::new(left, header.y, width, header.height);
             let sorted = col.sort_direction != SortDirection::None;
             let size = parts::bold().measure(&col.title, px);
-            let room = (width - PAD_X * 2.0).max(0.0);
+            let arrow = if sorted {
+                icon::ARROW + space::TIGHT
+            } else {
+                0.0
+            };
+            let room = (width - PAD_X * 2.0 - arrow).max(0.0);
             let tx = rect.x + PAD_X + col.align.factor() * (room - size.x).max(0.0);
             let ty = rect.y + (rect.height - size.y) * 0.5;
-            c.clipped(table_text_clip(rect), |cc| {
+            let clip = table_text_clip(Rect::new(rect.x, rect.y, rect.width - arrow, rect.height));
+            c.clipped(clip, |cc| {
                 cc.text(
                     parts::bold(),
                     &col.title,
@@ -879,7 +972,7 @@ impl Widget for TableView {
             }
         });
         if freeze {
-            let frozen_header = Rect::new(b.x, header.y, frozen_width, header.height);
+            let frozen_header = Rect::new(columns.x, header.y, frozen_width, header.height);
             ctx.canvas.clipped(frozen_header, |c| {
                 c.fill_rect(frozen_header, head);
                 paint_header(c, 0);
@@ -889,8 +982,8 @@ impl Widget for TableView {
         // The frozen column's strip under the rows, so the selection and the stripes tint it as they do the rest.
         if freeze && frozen_width > 0.0 {
             ctx.canvas.fill_rect(
-                Rect::new(body.x, body.y, frozen_width, body.height),
-                ctx.theme.panel(),
+                Rect::new(columns.x, body.y, frozen_width, body.height),
+                ground,
             );
         }
         let range = crate::choices::visible_range(
@@ -901,7 +994,7 @@ impl Widget for TableView {
             1,
         );
         let body_room = Rect::new(room.x, body.y, room.width, body.height);
-        let frozen_body = Rect::new(body.x, body.y, frozen_width, body.height);
+        let frozen_body = Rect::new(columns.x, body.y, frozen_width, body.height);
         ctx.canvas.clipped(body, |c| {
             // The row washes go across the whole row, the frozen column's too.
             for row in range.start..range.end {
@@ -910,12 +1003,15 @@ impl Widget for TableView {
                 };
                 let y = body.y + row as f32 * row_h - scroll_y;
                 let row_rect = Rect::new(body.x, y, body.width, row_h);
-                if self.table.is_selected(row_index) {
+                if self.table.is_selected(row_index) && self.cells.is_none() {
                     c.fill_rect(row_rect, ctx.theme.chosen());
                 } else if row % 2 == 1 {
                     c.fill_rect(row_rect, stripe(ctx.theme));
                 }
             }
+        });
+        self.paint_chosen(ctx, room);
+        ctx.canvas.clipped(body, |c| {
             let paint_cells = |c: &mut horizon_graphics::Canvas, clip: Rect, frozen: bool| {
                 c.clipped(clip, |c| {
                     for row in range.start..range.end {
@@ -936,7 +1032,9 @@ impl Widget for TableView {
                             let col = &self.table.columns()[ci];
                             let (left, width) = spans[ci];
                             let cell = Rect::new(left, y, width, row_h);
-                            let value = row_data.get(ci).map(String::as_str).unwrap_or("");
+                            // A cell can have several lines, there is room for the first.
+                            let value = row_data.get(ci).and_then(|cell| cell.lines().next());
+                            let value = value.unwrap_or("");
                             let style = self.cell_style_of(row_data, ci);
                             if let Some(background) = style.background {
                                 c.fill_rect(cell, background);
@@ -967,7 +1065,7 @@ impl Widget for TableView {
                 if scrolled_sideways {
                     c.fill_rect(
                         Rect::new(
-                            body.x + frozen_width - line::THIN,
+                            columns.x + frozen_width - line::THIN,
                             body.y,
                             line::THIN,
                             body.height,
@@ -977,6 +1075,8 @@ impl Widget for TableView {
                 }
             }
         });
+        self.paint_numbers(ctx, range.start..range.end);
+        self.paint_current(ctx, room);
         draw_scrollbar(ctx, body, content_h, scroll_y);
         if let Some(track) = self.hscroll_track(b) {
             let held = if self.drag == Some(BarDrag::Horizontal) {
@@ -993,7 +1093,7 @@ impl Widget for TableView {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        self.apply_fit_columns_mut(&ctx.font, self.table.row_height() * 0.52);
+        self.apply_fit_columns_mut(&ctx.font, self.text_px());
         self.sync_viewport(ctx.bounds);
         match &event.event {
             InputEvent::Pointer(p) => {
@@ -1022,7 +1122,12 @@ impl Widget for TableView {
                             return;
                         }
                         if point_in(header, p.position) {
+                            self.finish_typing();
                             if let Some(col) = self.column_at(ctx.bounds, p.position.x) {
+                                if p.button == MouseButton::Right {
+                                    self.choose_column(ctx, col);
+                                    return;
+                                }
                                 if self.sort_column(col, None) {
                                     ctx.emit(Action::Changed);
                                 }
@@ -1056,6 +1161,9 @@ impl Widget for TableView {
                                 return;
                             }
                         }
+                        if self.cell_pointer(ctx, event, p) {
+                            return;
+                        }
                         if let Some(row) = self.row_at(ctx.bounds, p.position) {
                             self.table.select_visible_row(row, mods_from_event(event));
                             if let Some(i) = self.table.current_row() {
@@ -1088,7 +1196,9 @@ impl Widget for TableView {
                                 ctx.consume();
                                 ctx.redraw();
                             }
-                            None => {}
+                            None => {
+                                self.cell_pointer(ctx, event, p);
+                            }
                         }
                     }
                     Phase::Up | Phase::Cancel => {
@@ -1096,6 +1206,8 @@ impl Widget for TableView {
                             ctx.release();
                             ctx.consume();
                             ctx.redraw();
+                        } else {
+                            self.cell_pointer(ctx, event, p);
                         }
                     }
                     _ => {}
@@ -1129,6 +1241,9 @@ impl Widget for TableView {
                 key, down: true, ..
             } => {
                 if !ctx.focused {
+                    return;
+                }
+                if self.cell_key(ctx, event, *key) {
                     return;
                 }
                 if *key == Key::Escape && !self.filter_text.is_empty() {
@@ -1187,6 +1302,10 @@ impl Widget for TableView {
                     TableOutcome::None => {}
                 }
             }
+            InputEvent::Focus(false) => self.cells_lose_keyboard(ctx),
+            InputEvent::Text(_) | InputEvent::Paste(_) if self.cells.is_some() => {
+                self.cell_text_event(ctx, &event.event);
+            }
             InputEvent::Text(text) => {
                 if !ctx.focused || text.is_empty() || text.chars().any(|c| c.is_control()) {
                     return;
@@ -1202,6 +1321,37 @@ impl Widget for TableView {
     }
 
     fn focusable(&self) -> bool {
+        true
+    }
+
+    fn accepts_text(&self) -> bool {
+        self.is_editable()
+    }
+
+    /// Tab goes from cell to cell.
+    fn wants_tab(&self) -> bool {
+        self.is_editable()
+    }
+
+    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<crate::Cursor> {
+        self.resize_edge_at(bounds, point)
+            .map(|_| crate::Cursor::ResizeHorizontal)
+    }
+
+    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
+        let is_column = self.is_editable()
+            && self.header_rect(bounds).contains(point)
+            && self.column_at(bounds, point.x).is_some();
+        if is_column || self.row_at(bounds, point).is_some() {
+            self.menu.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        self.finish_typing();
+        ctx.emit(Action::Custom(id.to_owned()));
         true
     }
 }
@@ -1235,6 +1385,9 @@ pub struct TabFace {
 pub struct TabShown<'a> {
     pub area: Rect,
     pub label: &'a str,
+    pub note: &'a str,
+    pub note_tone: Tone,
+    pub dot: Option<Tone>,
     /// What the program wrote into the tab as its icon.
     pub icon: &'a str,
     pub is_active: bool,
@@ -1255,7 +1408,12 @@ fn vec2_of(x: f32, y: f32) -> Vec2 {
 
 /// A title cut short in the middle with dots, so the start of it and the end of it (the extension) still show,
 /// to fit `room`. A title that fits is returned as it is.
-pub fn middle_cut<'a>(font: &Font, label: &'a str, size: f32, room: f32) -> std::borrow::Cow<'a, str> {
+pub fn middle_cut<'a>(
+    font: &Font,
+    label: &'a str,
+    size: f32,
+    room: f32,
+) -> std::borrow::Cow<'a, str> {
     if font.measure(label, size).x <= room {
         return std::borrow::Cow::Borrowed(label);
     }
@@ -1292,6 +1450,9 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
         TabShown {
             area,
             label: &tab.label,
+            note: &tab.note,
+            note_tone: tab.note_tone,
+            dot: tab.dot,
             icon: &tab.icon,
             is_active: self.active() == Some(index),
             is_closable: tab.closable,
@@ -1308,11 +1469,19 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
         let wide = (self.face.width)(font, &self.shown(index, Rect::ZERO));
         let most = self.max_tab_width();
         // A limit leaves room for a cross and some letters.
-        if most > 0.0 { wide.min(most.max(self.tab_height() * 2.0)) } else { wide }
+        if most > 0.0 {
+            wide.min(most.max(self.tab_height() * 2.0))
+        } else {
+            wide
+        }
     }
 
     fn scale(&self) -> f32 {
-        if self.face.grows { self.text_factor() } else { 1.0 }
+        if self.face.grows {
+            self.text_factor()
+        } else {
+            1.0
+        }
     }
 
     /// How tall a tab is.
@@ -1499,6 +1668,20 @@ impl<T: AsRef<str> + 'static> TabStrip<T> {
 }
 
 impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let (font, count) = (Font::ui(), self.len());
+        let tabs = self.tabs().iter().zip(self.tab_rects(bounds, &font)).enumerate();
+        let tabs = tabs.map(|(at, (tab, area))| {
+            AccessNode::new(Role::Tab, tab.label.clone(), area)
+                .with_value(tab.note.clone())
+                .describing(if tab.unsaved { "unsaved" } else { "" })
+                .selected(self.active() == Some(at))
+                .disabled(tab.disabled)
+                .placed(at, count)
+        });
+        Some(AccessNode::new(Role::TabList, "", bounds).with_children(tabs))
+    }
+
     fn theme_changed(&mut self, theme: &crate::Theme) {
         self.apply_theme(theme.text_ratio(crate::look::text::NAME, TextRole::Body));
     }
@@ -1613,7 +1796,7 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                     }
                     if tab.closable && point_in(self.close_rect(r), p.position) {
                         if self.close_tab(i).is_some() {
-                            ctx.emit(Action::Changed);
+                            ctx.emit(Action::Custom(format!("tab-closed:{i}")));
                             ctx.consume();
                             ctx.redraw();
                         }
@@ -1635,7 +1818,11 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                 }
                 let delta = s.pixels(Vec2::new(ctx.bounds.width, ctx.bounds.height));
                 // A wheel scrolls along the strip; so does sideways scrolling.
-                let along = if delta.x.abs() >= delta.y.abs() { delta.x } else { delta.y };
+                let along = if delta.x.abs() >= delta.y.abs() {
+                    delta.x
+                } else {
+                    delta.y
+                };
                 if along == 0.0 {
                     return;
                 }
@@ -1649,12 +1836,16 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                         .unwrap_or(rects.len().saturating_sub(1));
                     // A swipe sends dozens of small events where a wheel sends one.
                     let back = if s.unit == ScrollUnit::Pixels {
-                        let each = rects.get(first).map_or(horizon_input::NOTCH_POINTS, |r| r.width.max(1.0));
+                        let each = rects
+                            .get(first)
+                            .map_or(horizon_input::NOTCH_POINTS, |r| r.width.max(1.0));
                         self.drag.swipe.take(along, each)
                     } else {
                         along.signum() as i32
                     };
-                    let next = first.saturating_add_signed(-back as isize).min(rects.len().saturating_sub(1));
+                    let next = first
+                        .saturating_add_signed(-back as isize)
+                        .min(rects.len().saturating_sub(1));
                     rects
                         .get(next)
                         .map_or(before, |r| before + (r.x - ctx.bounds.x))
@@ -1737,6 +1928,22 @@ impl TabStripView {
         ))
     }
 
+    /// Puts what holds behind the title of a tab. `true` when it says something else than before.
+    pub fn say(ui: &mut Ui, strip: WidgetId, tab: usize, note: &str, tone: Tone) -> bool {
+        let is_new = ui
+            .get::<Self>(strip)
+            .and_then(|view| view.strip.tabs().get(tab))
+            .is_some_and(|tab| tab.note != note || tab.note_tone != tone);
+        if is_new
+            && let Some(view) = ui.get_mut::<Self>(strip)
+            && let Some(tab) = view.strip.tabs_mut().get_mut(tab)
+        {
+            note.clone_into(&mut tab.note);
+            tab.note_tone = tone;
+        }
+        is_new
+    }
+
     /// Multiplier on the default text size; 0 for the default.
     pub fn text_scale(&self) -> f32 {
         self.strip.text_scale()
@@ -1803,6 +2010,10 @@ impl Widget for TabStripView {
 
     fn accepts_scroll(&self) -> bool {
         <TabStrip<String> as Widget>::accepts_scroll(&self.strip)
+    }
+
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        <TabStrip<String> as Widget>::access_node(&self.strip, bounds)
     }
 
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
@@ -1897,10 +2108,17 @@ impl<T: AsRef<str> + 'static> Widget for Dropdown<T> {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let (t, area) = (ctx.theme, ctx.bounds);
-        let state = if ctx.focused || self.is_open() { State::Pressed } else { State::over(ctx.hovered) }.unless_off(!ctx.enabled);
+        let state = if ctx.focused || self.is_open() {
+            State::Pressed
+        } else {
+            State::over(ctx.hovered)
+        }
+        .unless_off(!ctx.enabled);
         parts::field(ctx.canvas, t, area, true, state);
         // What is chosen is shown as the locale has it. The filter being typed and the prompt are literal.
-        let chosen = self.selected().map(|i| crate::controls::shown(self.label_for(i)));
+        let chosen = self
+            .selected()
+            .map(|i| crate::controls::shown(self.label_for(i)));
         let label: &str = match &chosen {
             Some(label) => label,
             None if self.filter().is_empty() => "Select...",
@@ -1908,14 +2126,27 @@ impl<T: AsRef<str> + 'static> Widget for Dropdown<T> {
         };
         let ink = if chosen.is_some() { t.ink() } else { t.quiet() };
         let ink = ink.with_alpha(if ctx.enabled { ink.a } else { ink.a * OFF });
-        let arrow = Rect::new(area.right() - space::INNER - icon::ARROW, area.y, icon::ARROW, area.height);
-        let words = Rect::new(area.x + space::INNER, area.y, (arrow.x - space::TIGHT - area.x - space::INNER).max(0.0), area.height);
+        let arrow = Rect::new(
+            area.right() - space::INNER - icon::ARROW,
+            area.y,
+            icon::ARROW,
+            area.height,
+        );
+        let words = Rect::new(
+            area.x + space::INNER,
+            area.y,
+            (arrow.x - space::TIGHT - area.x - space::INNER).max(0.0),
+            area.height,
+        );
         parts::word(ctx.canvas, ctx.font, words, label, self.text_size, ink);
         parts::sign(ctx.canvas, arrow, Icon::DOWN, icon::ARROW, t.quiet());
     }
 
     fn overlay_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.is_open().then(|| self.popup_rect(bounds, viewport).expand(Elevation::E2.outset()))
+        self.is_open().then(|| {
+            self.popup_rect(bounds, viewport)
+                .expand(Elevation::E2.outset())
+        })
     }
 
     fn overlay_hit_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
@@ -1930,22 +2161,50 @@ impl<T: AsRef<str> + 'static> Widget for Dropdown<T> {
         let popup = self.popup_rect(ctx.bounds, ctx.viewport);
         parts::popup(ctx.canvas, t, popup);
         let rows = ((popup.height - POPUP_PAD * 2.0) / POPUP_ROW_H).round() as usize;
-        let shown = self.visible_indices().iter().enumerate().skip(self.first_visible()).take(rows);
+        let shown = self
+            .visible_indices()
+            .iter()
+            .enumerate()
+            .skip(self.first_visible())
+            .take(rows);
         for (row, (at, &index)) in shown.enumerate() {
             let y = popup.y + POPUP_PAD + row as f32 * POPUP_ROW_H;
-            let area = Rect::new(popup.x + POPUP_PAD, y, popup.width - POPUP_PAD * 2.0, POPUP_ROW_H);
+            let area = Rect::new(
+                popup.x + POPUP_PAD,
+                y,
+                popup.width - POPUP_PAD * 2.0,
+                POPUP_ROW_H,
+            );
             if self.highlighted() == Some(at) {
-                ctx.canvas.rounded_rect(area, t.radius(corner::FIELD), t.filled());
+                ctx.canvas
+                    .rounded_rect(area, t.radius(corner::FIELD), t.filled());
             }
             // The one that holds has a check at its end.
-            let check = Rect::new(area.right() - space::NEAR - icon::USUAL, area.y, icon::USUAL, area.height);
+            let check = Rect::new(
+                area.right() - space::NEAR - icon::USUAL,
+                area.y,
+                icon::USUAL,
+                area.height,
+            );
             let is_chosen = self.selected() == Some(index);
             if is_chosen {
                 parts::sign(ctx.canvas, check, Icon::CHECK, icon::USUAL, t.chosen_ink());
             }
             let end = if is_chosen { check.x } else { area.right() } - space::TIGHT;
-            let words = Rect::new(area.x + space::TIGHT, area.y, (end - area.x - space::TIGHT).max(0.0), area.height);
-            parts::word(ctx.canvas, ctx.font, words, &crate::controls::shown(self.label_for(index)), self.text_size, t.ink());
+            let words = Rect::new(
+                area.x + space::TIGHT,
+                area.y,
+                (end - area.x - space::TIGHT).max(0.0),
+                area.height,
+            );
+            parts::word(
+                ctx.canvas,
+                ctx.font,
+                words,
+                &crate::controls::shown(self.label_for(index)),
+                self.text_size,
+                t.ink(),
+            );
         }
     }
 
@@ -2041,6 +2300,12 @@ impl<T: AsRef<str> + 'static> Widget for Dropdown<T> {
                 self.set_filter(f, |item: &T| item.as_ref());
                 ctx.emit(Action::Changed);
                 ctx.consume();
+                ctx.redraw();
+            }
+            // Somebody pressed beside it or went on with Tab.
+            InputEvent::Focus(false) if self.is_open() => {
+                self.close();
+                ctx.emit(Action::Changed);
                 ctx.redraw();
             }
             InputEvent::Scroll(s)

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::behind::Behind;
 use crate::json::{JsonValue, get_field, get_flag, get_string, parse_json_value};
 use crate::scopes::SyntaxScopes;
 use crate::tm_engine::{
@@ -294,6 +295,8 @@ pub struct TextMateHighlighter {
     cached_version: Option<u64>,
     first_dirty_line: usize,
     last_lexed_lines: usize,
+    /// Where lines still have the colours of before an edit, see [`Self::read_behind`].
+    behind: Behind,
     builtin_hidl: bool,
 }
 
@@ -349,6 +352,7 @@ impl TextMateHighlighter {
             cached_version: None,
             first_dirty_line: 0,
             last_lexed_lines: 0,
+            behind: Behind::default(),
             builtin_hidl: false,
         }
     }
@@ -462,9 +466,9 @@ impl TextMateHighlighter {
             states.push(state.clone());
         }
         if self.builtin_hidl && limit > 0 {
-            let refs: Vec<&str> = lines[..limit].iter().map(AsRef::as_ref).collect();
-            hidl_lex::overlay(&refs, 0, limit, &mut spans);
+            hidl_lex::overlay(lines, 0, limit, &mut spans);
         }
+        self.behind.clear();
         self.cached_lines = Vec::new();
         self.cached_spans = spans;
         self.cached_cut = cuts;
@@ -568,11 +572,7 @@ impl TextMateHighlighter {
             lexed += 1;
         }
         if self.builtin_hidl && lexed > 0 {
-            let refs: Vec<&str> = lines[..target].iter().map(AsRef::as_ref).collect();
-            let plain = LineState::default();
-            let states = hidl_states(&self.cached_states[..=target], &plain);
-            let (from, to) = hidl_lex::window(&refs, &states, start, target);
-            hidl_lex::overlay(&refs, from, to, &mut self.cached_spans);
+            self.name_hidl(lines, start..target, target);
         }
         self.lexed_through = target;
         self.last_lexed_lines = lexed;
@@ -581,11 +581,15 @@ impl TextMateHighlighter {
 
     /// Updates the cache in place for `edit` in `O(lines re-lexed)` time with zero full-file
     /// cloning. Stops as soon as the end-of-line lexer state matches the cached next line.
+    ///
+    /// An edit that opens a comment changes every line below it. Those from `enough` on keep the colours they had, and
+    /// [`Self::read_behind`] reads them.
     pub fn read_edit_fast<S: AsRef<str>>(
         &mut self,
         lines: &[S],
         version: u64,
         edit: TextEdit,
+        enough: usize,
     ) -> usize {
         let new_count = lines.len().max(1);
         if self.cached_states.len() != self.lexed_through + 1
@@ -638,6 +642,7 @@ impl TextMateHighlighter {
                     std::iter::repeat_n(root, added_len),
                 );
                 self.lexed_through = (old_lexed as isize + line_delta) as usize;
+                self.behind.follow(start, old_range_end, new_range_end);
             } else {
                 // Edit crosses the lexed frontier: keep only the untouched prefix.
                 for &c in &self.cached_cut[start..old_lexed] {
@@ -650,6 +655,7 @@ impl TextMateHighlighter {
                 self.cached_lines.truncate(start);
                 self.cached_states.truncate(start + 1);
                 self.lexed_through = start;
+                self.behind.follow(start, usize::MAX, start);
             }
         }
 
@@ -668,13 +674,38 @@ impl TextMateHighlighter {
             self.lexed_through = lex_limit;
         }
 
+        let lexed = self.read_down(lines, start, new_end, enough);
+        self.cached_version = Some(version);
+        self.first_dirty_line = usize::MAX;
+        self.last_lexed_lines = lexed;
+        lexed
+    }
+
+    /// The first line that still has the colours of before an edit.
+    #[must_use]
+    pub fn first_behind(&self) -> Option<usize> {
+        self.behind.first()
+    }
+
+    /// Reads up to `most` of the lines that [`Self::read_edit_fast`] left as they were and returns which ones. `None` when every
+    /// line is up to date.
+    pub fn read_behind<S: AsRef<str>>(&mut self, lines: &[S], most: usize) -> Option<std::ops::Range<usize>> {
+        let start = self.behind.first()?;
+        let read = self.read_down(lines, start, start, start.saturating_add(most));
+        self.last_lexed_lines = read;
+        Some(start..start + read)
+    }
+
+    /// Reads the lines from `start` on until one ends in the state it ended in before, though not before `through` is read.
+    /// Where it has to stop at `enough` the reading goes on later.
+    fn read_down<S: AsRef<str>>(&mut self, lines: &[S], start: usize, through: usize, enough: usize) -> usize {
+        let keep_lines = !self.cached_lines.is_empty();
         let mut state = self.cached_states[start].clone();
-        let mut lexed = 0usize;
+        let mut settled = false;
         let mut i = start;
-        while i < self.lexed_through {
+        while i < self.lexed_through && !settled && (i <= through || i < enough) {
             let line = lines.get(i).map_or("", AsRef::as_ref);
             let read = self.read_line(line, &state);
-            lexed += 1;
             if keep_lines {
                 self.cached_lines[i].clear();
                 self.cached_lines[i].push_str(line);
@@ -690,29 +721,34 @@ impl TextMateHighlighter {
                 }
             }
             let next_state = self.keep_rules(read.open);
-            let converged = i >= new_end
-                && self.cached_states.get(i + 1).is_some_and(|s| *s == next_state);
+            settled = i >= through && self.cached_states.get(i + 1).is_some_and(|s| *s == next_state);
             self.cached_states[i + 1] = next_state.clone();
-            if converged {
-                break;
-            }
             state = next_state;
             i += 1;
         }
-
-        if self.builtin_hidl && (lexed > 0 || line_delta != 0) {
-            let upto = self.lexed_through.min(new_count);
-            let refs: Vec<&str> = lines[..upto].iter().map(AsRef::as_ref).collect();
-            let plain = LineState::default();
-            let states = hidl_states(&self.cached_states[..=upto], &plain);
-            let (from, to) = hidl_lex::window(&refs, &states, start, (start + lexed).min(upto));
-            hidl_lex::overlay(&refs, from, to, &mut self.cached_spans);
+        self.behind.was_read(start..i, !settled && i < self.lexed_through);
+        if self.builtin_hidl {
+            self.name_hidl(lines, start..i, self.lexed_through.min(lines.len().max(1)));
         }
+        i - start
+    }
 
-        self.cached_version = Some(version);
-        self.first_dirty_line = usize::MAX;
-        self.last_lexed_lines = lexed;
-        lexed
+    /// Says what the names in these lines of HIDL are, of the first `upto` lines that have colours.
+    fn name_hidl<S: AsRef<str>>(&mut self, lines: &[S], read: std::ops::Range<usize>, upto: usize) {
+        let lines = &lines[..upto.min(lines.len())];
+        let plain = LineState::default();
+        let states = &self.cached_states;
+        let state = |line: usize| states.get(line).map(|open| open.hidl.as_deref().unwrap_or(&plain));
+        // The middle of a comment has no names, and to say so nobody has to go back to where it begins.
+        let is_named = |line: &usize| {
+            state(*line).is_none_or(LineState::is_plain)
+                || self.cached_spans[*line].iter().any(|span| span.kind != SyntaxKind::Comment)
+        };
+        let Some(first) = read.clone().find(is_named) else {
+            return;
+        };
+        let (from, to) = hidl_lex::window(lines, state, first, read.end);
+        hidl_lex::overlay(lines, from, to, &mut self.cached_spans);
     }
 
     pub fn mark_dirty(&mut self, line: usize) {
@@ -771,6 +807,7 @@ impl TextMateHighlighter {
         let prev_len = self.cached_lines.len();
         if prev_len == 0
             || self.cached_spans.len() != prev_len
+            || self.behind.first().is_some()
             || self.cached_states.len() != prev_len + 1
             || self.cached_cut.len() != prev_len
         {
@@ -792,6 +829,7 @@ impl TextMateHighlighter {
             if self.builtin_hidl {
                 hidl_lex::overlay(lines, 0, count, &mut spans);
             }
+            self.behind.clear();
             self.cached_lines = stored_lines;
             self.cached_spans = spans;
             self.cached_states = states;
@@ -887,8 +925,8 @@ impl TextMateHighlighter {
 
         if self.builtin_hidl && (lexed > 0 || prev_len != count) {
             let plain = LineState::default();
-            let states = hidl_states(&new_states, &plain);
-            let (from, to) = hidl_lex::window(lines, &states, keep_prefix, keep_prefix + lexed);
+            let state = |line: usize| new_states.get(line).map(|open| open.hidl.as_deref().unwrap_or(&plain));
+            let (from, to) = hidl_lex::window(lines, state, keep_prefix, keep_prefix + lexed);
             hidl_lex::overlay(lines, from, to, &mut new_spans);
         }
         self.cached_lines = (0..count)
@@ -1086,13 +1124,6 @@ impl TextMateHighlighter {
 }
 
 /// The built-in HIDL lexer's state at the start of each line.
-fn hidl_states<'a>(lines: &'a [OpenRules], plain: &'a LineState) -> Vec<&'a LineState> {
-    lines
-        .iter()
-        .map(|line| line.hidl.as_deref().unwrap_or(plain))
-        .collect()
-}
-
 fn pick_chunk_end(line: &str, start: usize) -> usize {
     let target = (start + LONG_LINE_PIECE_BYTES).min(line.len());
     if target >= line.len() {

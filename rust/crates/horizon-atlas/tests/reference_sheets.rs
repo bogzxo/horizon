@@ -1,8 +1,8 @@
 //! Reference checks for sprite sheets and atlases, written against the C# `SpriteSheetDefinition`,
-//! `TextureAtlas` and `ShrunkCache` and the real sheets under `Horizon/Assets/uix`.
+//! `TextureAtlas` and `ShrunkCache` and the sheets of the test skins.
 //!
 //! The sheets in the first half are written out here and read through an in-memory resolver, so
-//! they run the same on native and on `wasm32`. The ones that read `Horizon/Assets/uix` need the
+//! they run the same on native and on `wasm32`. The ones that read the test skins need the
 //! disk and are native only.
 
 use std::collections::HashMap;
@@ -399,12 +399,13 @@ mod assets {
     use super::*;
     use std::path::PathBuf;
 
-    fn uix() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../Horizon/Assets/uix")
+    fn skins() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../Horizon.Testing/Assets/examples/skins")
     }
 
     fn open(sheet: &str) -> SpriteSheetDefinition {
-        let path = uix().join(sheet);
+        let path = skins().join(sheet);
         let path = path.to_string_lossy().replace('\\', "/");
         let text = std::fs::read_to_string(&path).unwrap();
         SpriteSheetDefinition::load_from_source_with_bytes(&path, &text, |p: &str| {
@@ -414,19 +415,19 @@ mod assets {
     }
 
     #[test]
-    fn dead_revolver_buttons_are_layers_and_states() {
-        let sheet = open("dead_revolver/sprites.hor");
+    fn buttons_are_layers_and_states() {
+        let sheet = open("blocks/sprites.hor");
         assert!(sheet.themes.contains_key("blue"));
         let button = sheet.get("button").unwrap();
         assert_eq!(
             (button.x, button.y, button.width, button.height),
-            (16, 171, 32, 21)
+            (1, 1, 24, 18)
         );
-        assert_eq!(button.border, [6.0, 5.0, 6.0, 8.0]);
-        // The states follow the art by one block of 208 pixels each.
-        assert_eq!(sheet.get("button_hover").unwrap().x, 16 + 208);
-        assert_eq!(sheet.get("button_pressed").unwrap().x, 16 + 2 * 208);
-        assert_eq!(sheet.get("button_selected").unwrap().x, 16 + 3 * 208);
+        assert_eq!(button.border, [4.0, 4.0, 4.0, 6.0]);
+        // The states follow the art by one block of 128 pixels each.
+        assert_eq!(sheet.get("button_hover").unwrap().x, 1 + 128);
+        assert_eq!(sheet.get("button_pressed").unwrap().x, 1 + 2 * 128);
+        assert_eq!(sheet.get("button_selected").unwrap().x, 1 + 3 * 128);
         // A theme is a layer of the file, an unknown one is the fallback layer.
         let blue = sheet.resolve("button", Some("blue")).unwrap();
         assert_eq!(blue.layer.as_deref(), Some("blue"));
@@ -435,46 +436,65 @@ mod assets {
         let other = sheet.themes.keys().find(|t| *t != "blue").cloned().unwrap();
         let themed = sheet.resolve("button", Some(&other)).unwrap();
         assert_eq!(themed.layer.as_deref(), Some(other.as_str()));
+        // An image that says white is its fallback stands in with that for a theme it hasn't got.
+        let check = sheet.resolve("check_on", Some("yellow")).unwrap();
+        assert_eq!(check.layer.as_deref(), Some("white"));
     }
 
     #[test]
-    fn adventure_is_its_own_art_over_dead_revolver_at_three_times() {
-        let dead = open("dead_revolver/sprites.hor");
-        let adventure = open("adventure/sprites.hor");
-        assert!(adventure.themes.contains_key("wood"));
-        assert!(!adventure.themes.contains_key("blue"));
+    fn frames_follow_each_other_or_are_where_the_sheet_says() {
+        let sheet = open("blocks/sprites.hor");
+        // Written by its cell, four frames side by side.
+        let star = sheet.get("star").unwrap();
+        assert_eq!((star.x, star.y, star.width, star.height), (0, 16, 16, 16));
+        assert_eq!(star.frame_count(), 4);
+        assert_eq!(star.frame_at(3), (48, 16));
+        // Written by a function of the sheet: as it sits, down, further down and back.
+        let pad = sheet.get("pad_b").unwrap();
+        assert_eq!(pad.frame_count(), 4);
+        let frames: Vec<_> = (0..4).map(|i| pad.frame_at(i)).collect();
+        assert_eq!(frames, [(48, 32), (64, 32), (80, 32), (64, 32)]);
+        assert_eq!(sheet.get("pad_b_pressed").unwrap().x, 64);
+    }
+
+    #[test]
+    fn patches_is_its_own_art_over_blocks_at_three_times() {
+        let blocks = open("blocks/sprites.hor");
+        let patches = open("patches/sprites.hor");
+        assert!(patches.themes.contains_key("wood"));
+        assert!(!patches.themes.contains_key("blue"));
         // Its own sprite, as written in its sheet.
-        let button = adventure.get("button").unwrap();
+        let button = patches.get("button").unwrap();
         assert_eq!(
             (button.x, button.y, button.width, button.height),
             (1, 1, 16, 12)
         );
         assert_eq!(button.scale, 0.0);
         assert_eq!(
-            adventure
+            patches
                 .resolve("button", Some("blue"))
                 .unwrap()
                 .layer
                 .as_deref(),
             Some("wood")
         );
-        // Everything of Dead Revolver's is there, and what it did not replace is at three times.
-        for name in dead.sprites.keys() {
-            assert!(adventure.get(name).is_some(), "{name} is missing");
+        // Everything of Blocks is there, and what it did not replace is at three times.
+        for name in blocks.sprites.keys() {
+            assert!(patches.get(name).is_some(), "{name} is missing");
         }
-        assert!(adventure.sprites.values().any(|s| s.scale == 3.0));
+        assert!(patches.sprites.values().any(|s| s.scale == 3.0));
     }
 
     #[test]
     fn a_part_of_a_file_is_cut_shrunk_and_read_back_from_the_cache() {
-        let file = uix().join("dead_revolver/buttons.aseprite");
+        let file = skins().join("blocks/buttons.aseprite");
         let dir = std::env::temp_dir().join(format!("horizon-atlas-ref-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let cut = |dir: &std::path::Path| {
             AtlasImage::from_file_part(
                 "button",
                 &file,
-                Some([16, 171, 32, 21]),
+                Some([1, 1, 24, 18]),
                 Some("blue"),
                 16,
                 Some(dir),
@@ -489,7 +509,7 @@ mod assets {
         let bare = AtlasImage::from_file_part(
             "button",
             &file,
-            Some([16, 171, 32, 21]),
+            Some([1, 1, 24, 18]),
             Some("blue"),
             16,
             None,

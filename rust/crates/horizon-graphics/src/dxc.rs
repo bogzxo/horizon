@@ -7,10 +7,27 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const FILE: &str = "dxcompiler.dll";
 /// Names the file, or the folder it lies in.
 const OVERRIDE: &str = "HORIZON_DXC";
+
+/// Why DX12 draws no 3D: whether the last instance for 3D was made without the compiler.
+static IS_MISSING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn note(is_there: bool) {
+    IS_MISSING.store(!is_there, Ordering::Relaxed);
+}
+
+/// What to tell somebody whose program has no compiler, `None` if it has one.
+pub(crate) fn what_is_missing() -> Option<String> {
+    let folder = || std::env::current_exe().ok()?.parent().map(|folder| folder.display().to_string());
+    IS_MISSING.load(Ordering::Relaxed).then(|| match folder() {
+        Some(folder) => format!("{FILE} is missing or damaged. Expected in {folder}"),
+        None => format!("{FILE} is missing or damaged. Expected next to the program"),
+    })
+}
 
 /// Beside the program, then `HORIZON_DXC`, then the copy in `vendor` for debug builds.
 pub(crate) fn find() -> Option<PathBuf> {

@@ -74,6 +74,8 @@ pub(super) use scenes::Wishes;
 use scenes::{Asked, scenes_of};
 mod drawings;
 mod scene_tests;
+pub use causes::{Again, Change, Place, Stood, Write};
+pub use outside::{Answered, Question};
 pub use scene_tests::TestEnd;
 use scene_tests::SceneTest;
 mod reloads;
@@ -102,6 +104,9 @@ mod touched;
 pub(super) use touched::Shelter;
 use touched::{Above, Changes, Touched};
 mod names;
+mod outside;
+/// Why a value is what it is, and how a script came to fail.
+mod causes;
 mod kinds;
 use names::Names;
 use kinds::Kinds;
@@ -132,12 +137,14 @@ pub(super) fn prelude(is_3d: bool) -> &'static str {
 
 /// The names the host gives scripts without an import, [`schema::host_names`] and what they lead to that the
 /// compiler can call directly.
-pub(super) fn host_names(is_3d: bool) -> Vec<&'static str> {
+pub(super) fn host_names(is_3d: bool, may_connect: bool) -> Vec<&'static str> {
+    // Without this one the compiler refuses `ws.connect` and says how to allow it.
+    let network: &[&str] = if may_connect { &[hidl_compiler::packages::sockets::NETWORK] } else { &[] };
     #[cfg(feature = "nanite")]
     if is_3d {
-        return [schema::host_names(true), &physics3d::QUERIES, &saves::NAMES, &buttons::NAMES].concat();
+        return [schema::host_names(true), &physics3d::QUERIES, &saves::NAMES, &buttons::NAMES, network].concat();
     }
-    [schema::host_names(is_3d), &plane2d::QUERIES, &saves::NAMES, &buttons::NAMES].concat()
+    [schema::host_names(is_3d), &plane2d::QUERIES, &saves::NAMES, &buttons::NAMES, network].concat()
 }
 
 /// One script file of a project: its project-relative path and text.
@@ -190,7 +197,7 @@ pub enum GameplayError {
 impl fmt::Display for GameplayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Compile(problems) => write!(f, "scripts did not compile:\n{}", problems.join("\n")),
+            Self::Compile(problems) => write!(f, "script compilation failed:\n{}", problems.join("\n")),
             Self::Vm(trap) => write!(f, "script runtime: {trap}"),
             Self::Script(message) => write!(f, "script failed: {message}"),
             Self::Snapshot(message) => write!(f, "snapshot: {message}"),
@@ -761,6 +768,8 @@ pub struct GameplayHost {
     /// Who has a script, so that a tick needn't look for new ones in the whole world.
     scripted: Holders<ScriptBinding>,
     fault: Option<ScriptFault>,
+    /// The last one, also when it was repaired, see `causes.rs`.
+    crash: Option<Box<causes::Crash>>,
     goes_on: bool,
     ring: Ring,
     pub(crate) recording: bool,
@@ -789,6 +798,8 @@ pub struct GameplayHost {
     last: Option<scenes::Last>,
     /// The hook whose changes the next writeback copies to the world.
     wrote_in: Lifecycle,
+    /// Whether scripts have become live since the last writeback, at the end of a tick.
+    has_spawned: bool,
     /// How long scripts ran since somebody asked.
     script_time: Duration,
     /// Entities the scene had before the first tick, with their names from the root.
@@ -826,6 +837,9 @@ pub struct GameplayHost {
     states: States,
     /// The test that runs in the scene.
     test: Option<SceneTest>,
+    /// Whether a line from outside runs, and the value that it had, see `outside.rs`.
+    outside: bool,
+    outside_said: Option<String>,
     #[cfg(feature = "nanite")]
     space: Space,
 }
@@ -1022,6 +1036,8 @@ fn fill_presets(heap: &mut Heap, table: Handle<hidl_runtime::Map>) -> Result<(),
 #[derive(Clone, Default)]
 pub(super) struct Rules {
     pub is_3d: bool,
+    /// Whether the scripts may connect to servers, `uses: [net]` in `project.hor`.
+    pub may_connect: bool,
     /// The namespace of a script that names none. `None` without a `project.hor`, and then such a script is on
     /// its own.
     namespace: Option<String>,
@@ -1062,7 +1078,7 @@ impl Rules {
         let (is_3d, scenes) = (project.is_3d, project.scenes.clone());
         // Scripts without a project have the usual typing, as in the editor.
         if project.manifest.trim().is_empty() {
-            return Ok(Self { is_3d, typing: TypingMode::default(), namespace: None, target, scenes });
+            return Ok(Self { is_3d, may_connect: false, typing: TypingMode::default(), namespace: None, target, scenes });
         }
         let input = Module { path: "project.hor", source: &project.manifest };
         let manifest = hidl_compiler::packages::parse_manifest(input).map_err(|wrong| {
@@ -1073,9 +1089,10 @@ impl Rules {
         let target = Recipe::read(input).and_then(|recipe| recipe.target(project.purpose(), &[], target));
         let target = target.map_err(|why| GameplayError::Compile(vec![why]))?;
         let typing = manifest.typing.unwrap_or_default();
+        let may_connect = manifest.uses.iter().flatten().any(|name| name == "net");
         // One that names no namespace is played as scripts without a project are.
         let namespace = Some(manifest.namespace).filter(|namespace| !namespace.is_empty());
-        Ok(Self { is_3d, typing, namespace, target, scenes })
+        Ok(Self { is_3d, may_connect, typing, namespace, target, scenes })
     }
 }
 
@@ -1209,8 +1226,8 @@ fn transform(source: &ScriptSource, rules: &Rules, offered: &[(&str, char)]) -> 
 /// What didn't come out of a scene or prefab as it is written, a sentence for each.
 pub fn scene_problems(report: &SpawnReport) -> Vec<String> {
     let failures = report.failures.iter().map(|(entity, _, why)| format!("{entity}: {}", why.trim_end_matches('.')));
-    let components = report.unknown_components.iter().map(|name| format!("There is no component '{name}'"));
-    let fields = report.unknown_properties.iter().map(|field| format!("Nothing has the field '{field}'"));
+    let components = report.unknown_components.iter().map(|name| format!("Unknown component '{name}'"));
+    let fields = report.unknown_properties.iter().map(|field| format!("Field '{field}' not found"));
     let mut said = std::collections::HashSet::new();
     failures.chain(components).chain(fields).filter(|problem| said.insert(problem.clone())).collect()
 }
@@ -1290,12 +1307,13 @@ pub(super) fn compile_texts(
         .iter()
         .map(|(path, source)| Module { path, source })
         .collect();
-    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(rules.is_3d));
+    let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(rules.is_3d, rules.may_connect));
     if !resolution.errors.is_empty() {
         let errors = CompileError::Type(resolution.errors.clone());
         return Err(GameplayError::Compile(errors.lines(&resolution)));
     }
-    hidl_compiler::bytecode::compile_gameplay_with(&resolution, profile, &WorldSchema::default(), rules.typing)
+    let world = WorldSchema { is_published: !rules.target.debug, ..WorldSchema::default() };
+    hidl_compiler::bytecode::compile_gameplay_with(&resolution, profile, &world, rules.typing)
         .map_err(|error| GameplayError::Compile(error.lines(&resolution)))
 }
 
@@ -1396,7 +1414,7 @@ impl GameplayHost {
         assets: Option<SceneAssets>,
     ) -> Result<Self, GameplayError> {
         if !project.unreadable.is_empty() {
-            let told = project.unreadable.iter().map(|path| format!("{path}: this is no UTF-8 text"));
+            let told = project.unreadable.iter().map(|path| format!("{path}: not UTF-8"));
             return Err(GameplayError::Compile(told.collect()));
         }
         let program = compile(&project.scripts, &Rules::of(&project)?)?;
@@ -1491,7 +1509,7 @@ impl GameplayHost {
         let environments = project.environments.clone();
         let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, saves, manifest, seed, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
-            return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
+            return Err(GameplayError::Script("a 3D project requires an engine with the feature `nanite`".into()));
         }
         let mut registry = Registry::standard();
         if !layers.is_empty() {
@@ -1505,7 +1523,7 @@ impl GameplayHost {
         // checkpoints, rewinding and a replay give the same ones, and `random.seed` starts one that is known.
         vm.heap_mut().seed_random(seed.unwrap_or_else(hidl_std::math::any_seed));
         install_math_effects(&mut vm);
-        install_standard_library(&mut vm)?;
+        install_standard_library(&mut vm, rules.may_connect)?;
         let named = Named::of(&sources, is_3d);
         #[cfg(feature = "nanite")]
         let space = Space::default();
@@ -1571,6 +1589,7 @@ impl GameplayHost {
             state: State::default(),
             scripted: Holders::default(),
             fault: None,
+            crash: None,
             goes_on: false,
             ring: Ring::default(),
             recording: false,
@@ -1590,6 +1609,7 @@ impl GameplayHost {
             has_ended: false,
             last: None,
             wrote_in: Lifecycle::Ready,
+            has_spawned: false,
             script_time: Duration::ZERO,
             scene_paths: HashMap::new(),
             is_3d,
@@ -1613,6 +1633,8 @@ impl GameplayHost {
             reloads,
             states: States::default(),
             test: None,
+            outside: false,
+            outside_said: None,
             #[cfg(feature = "nanite")]
             space,
         })
@@ -1629,12 +1651,12 @@ impl GameplayHost {
             names
                 .get(name)
                 .copied()
-                .ok_or_else(|| GameplayError::Script(format!("prelude lacks {name}")))
+                .ok_or_else(|| GameplayError::Script(format!("the prelude has no {name}")))
         };
         let object = |vm: &Vm, name: &str| -> Result<Handle<Object>, GameplayError> {
             match vm.global(find(name)?)? {
                 Value::Object(h) => Ok(*h),
-                _ => Err(GameplayError::Script(format!("prelude {name} is not an object"))),
+                _ => Err(GameplayError::Script(format!("{name} in the prelude isn't an object"))),
             }
         };
         let anchor = object(vm, "anchor")?;
@@ -1653,7 +1675,7 @@ impl GameplayHost {
         let presets = object(vm, "pipeline_presets")?;
         let spawn_queue = find("spawn_queue")?;
         let destroy_queue = find("destroy_queue")?;
-        let asked = Asked::find(names).ok_or_else(|| GameplayError::Script("prelude lacks change_scene".into()))?;
+        let asked = Asked::find(names).ok_or_else(|| GameplayError::Script("the prelude has no change_scene".into()))?;
         let scenes = object(vm, "scenes")?;
         let heap = vm.heap_mut();
         heap.set_field(anchor, "pipeline", Value::Object(pipeline))?;
@@ -1986,11 +2008,14 @@ impl GameplayHost {
                 water.and_then(|()| self.tell_breaks(world, 0, 0))
             }
             4 => self.deliver_figures(world),
-            5 => self.deliver_tasks(world),
+            5 => {
+                let tasks = self.deliver_tasks(world);
+                self.or_later(tasks, || Todo::Outside).and_then(|()| self.deliver_outside(world, true)).map(drop)
+            }
             6 => {
                 let ready = self.resume_ready(world);
                 // A stop among the timers still leaves the started calls to do.
-                self.or_later(ready, || Todo::Started).and_then(|()| self.deliver_started())
+                self.or_later(ready, || Todo::Started).and_then(|()| self.deliver_started(world))
             }
             7 => self.run_enable_changes(world, 0),
             8 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
@@ -2050,6 +2075,12 @@ impl GameplayHost {
     }
 
     fn end_fixed(&mut self, world: &mut World) -> Result<(), Halt> {
+        if std::mem::take(&mut self.has_spawned) {
+            // What `on ready` of the new ones wrote and asked for. Physics makes their bodies in the step that comes now, and the views
+            // show what became of those in the next tick, so it would be lost.
+            self.writeback(world)?;
+            self.carry_out(world)?;
+        }
         self.drive_bodies(world);
         let drawn = self.hand_drawings(world);
         self.trap(drawn, "debug", None)?;
@@ -2096,6 +2127,7 @@ impl GameplayHost {
     /// What the scripts printed since the last call. Only the newest 64 KiB are kept until then.
     pub fn take_output(&mut self) -> String {
         self.collect_output();
+        self.hear_outside();
         std::mem::take(&mut self.output)
     }
 
@@ -2179,7 +2211,7 @@ impl GameplayHost {
                 let several = self.several(&f.reason, instance);
                 format!("{} {}", f.reason.code(), several.unwrap_or_else(|| hidl_debug::describe_reason(&f.reason)))
             }
-            None => "script trapped".into(),
+            None => "script error".into(),
         };
         ScriptFault {
             tick,
@@ -2913,7 +2945,7 @@ impl GameplayHost {
         if self.everything {
             self.forget_what_is_known();
         }
-        let changed = self.find_touched();
+        let changed = self.find_touched(world);
         for (n, &id) in changed.iter().enumerate() {
             self.state.views.fetch_ahead(&changed, n, self.vm.heap());
             if !world.contains(id) {
@@ -3550,7 +3582,7 @@ impl GameplayHost {
     }
 
     fn give_field(&mut self, index: usize, object: Handle<Object>, name: &str, value: &Doc) -> Result<(), String> {
-        let ty = self.type_of_field(index, name).ok_or("there is no such field")?;
+        let ty = self.type_of_field(index, name).ok_or("field not found")?;
         has_unit_of(value, ty.as_deref())?;
         self.set_field_of(object, name, value, ty.as_deref())
     }
@@ -3713,7 +3745,8 @@ impl GameplayHost {
             {
                 heap.set_field(mutable, "entity", Value::Object(view.handle))?;
             }
-            close(heap, mutable, "")?;
+            // From here on its rules hold for this object.
+            self.vm.close_component(mutable, made)?;
             Ok(Value::Object(mutable))
         })();
         self.trap(mutable, "construct", Some(instance))
@@ -3860,7 +3893,7 @@ impl GameplayHost {
             };
             return Ok((instance, make, vec![arg]));
         }
-        Err(fail(format!("'{type_name}' is not a behaviour or component of the scripts")))
+        Err(fail(format!("'{type_name}' isn't a behaviour or component of the scripts")))
     }
 
     /// The hooks the behaviour `type_name` defines, as [`Instance::hooks`] keeps them.
@@ -4282,14 +4315,38 @@ impl GameplayHost {
 
     /// Tells of the calls that `race`, `all` and `within` started and that are through, or late, and goes on with who waits
     /// for them, until a tick has nothing left for them. This comes behind the timers, so whoever is through in the tick in
-    /// which its time ends was in time.
-    fn deliver_started(&mut self) -> Result<(), Halt> {
-        while self.vm.deliver_started() {
+    /// which its time ends was in time. Who asks the network for more meanwhile gets what is there already.
+    fn deliver_started(&mut self, world: &World) -> Result<(), Halt> {
+        loop {
+            let came = self.deliver_outside(world, false);
+            let came = self.or_later(came, || Todo::Started)?;
+            if !self.vm.deliver_started() && !came {
+                return Ok(());
+            }
             let ran = self.resume_tasks();
             self.or_later(ran, || Todo::Started)?;
             self.forget_ended();
         }
-        Ok(())
+    }
+
+    /// Goes on with the scripts for which something came over the network, and gives whether there was one. With `begins` at the
+    /// start of a tick. What comes later waits for the next one, so nothing changes in the middle of a tick, and a tick that is
+    /// played again hears the same.
+    fn deliver_outside(&mut self, world: &World, mut begins: bool) -> Result<bool, Halt> {
+        let mut any = false;
+        while let Some(came) = self.vm.next_from_outside(std::mem::take(&mut begins)) {
+            any = true;
+            let handle = came.0;
+            let position = self.state.suspended.iter().position(|(waiting, _)| *waiting == handle);
+            let owner = position.map(|position| self.state.suspended.remove(position).1);
+            if owner.is_some_and(|owner| self.owner_index(world, owner).is_none()) {
+                let _ = self.vm.cancel_suspension(handle);
+                continue;
+            }
+            // What is left is asked for once more where a tick looks after its started calls.
+            self.resume_one(owner, handle, |vm| vm.give(came))?;
+        }
+        Ok(any)
     }
 
     /// Takes out what waits for nothing more, as it lost in a `race` or was late.
@@ -4454,6 +4511,7 @@ impl GameplayHost {
         self.carry_out(world)?;
         self.sync_structure(world)?;
         self.refresh_views(world)?;
+        self.has_spawned = true;
         self.with_physics(world, Self::bind_new)
     }
 
@@ -5010,7 +5068,7 @@ impl GameplayHost {
         field: &str,
         value: &Doc,
     ) -> Result<(), GameplayError> {
-        let missing = || GameplayError::Reload(format!("no field {instance}.{field} on this entity"));
+        let missing = || GameplayError::Reload(format!("this entity has no field {instance}.{field}"));
         let view = self.state.views.get(&entity).ok_or_else(missing)?;
         let heap = self.vm.heap();
         let Some(&Value::Object(object)) = heap.object(view.handle)?.get(instance) else {
@@ -5039,7 +5097,7 @@ impl GameplayHost {
     pub(crate) fn reloadable(&self) -> Result<(), GameplayError> {
         match self.tier {
             ScriptTier::Native { .. } => Err(GameplayError::Reload(
-                "the scripts run from a NativeAOT image, which cannot be reloaded".into(),
+                "scripts in a NativeAOT image can't be reloaded".into(),
             )),
             _ => Ok(()),
         }
@@ -5707,11 +5765,18 @@ fn install_math_effects(vm: &mut Vm) {
 }
 
 /// Installs `core`: the pure part of the standard library (`math.*`, `print`, `println` and the other
-/// modules that reach neither the clock nor the machine, so a replay gives the same bytes).
-fn install_standard_library(vm: &mut Vm) -> Result<(), GameplayError> {
+/// modules that reach neither the clock nor the machine, so a replay gives the same bytes). A game that may use the network gets
+/// `ws` too, which keeps what came for the same reason.
+fn install_standard_library(vm: &mut Vm, may_connect: bool) -> Result<(), GameplayError> {
+    let failed = |error| GameplayError::Script(format!("standard library: {error:?}"));
+    if may_connect {
+        #[cfg(feature = "network")]
+        return hidl_std::install_with_links(vm).map_err(failed);
+        #[cfg(not(feature = "network"))]
+        return Err(GameplayError::Script("`uses: [net]` requires an engine with the feature `network`".into()));
+    }
     let exports: Vec<_> = hidl_std::exports().collect();
-    vm.install_core(&exports)
-        .map_err(|error| GameplayError::Script(format!("standard library: {error:?}")))
+    vm.install_core(&exports).map_err(failed)
 }
 
 /// A registered property's value as the heap holds it, by what the property is.

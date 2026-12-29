@@ -89,7 +89,7 @@ pub(crate) fn value(text: &str, item: &Item, has_names: bool) -> Result<Value, D
     match (wrong.into_iter().min_by_key(|one| (one.line, one.column)), read) {
         (None, Some(value)) => Ok(value),
         (Some(first), _) => Err(first),
-        (None, None) => Err(at(text, item.span, "This is no value".to_owned())),
+        (None, None) => Err(at(text, item.span, "Expected a value".to_owned())),
     }
 }
 
@@ -102,11 +102,11 @@ fn read_value(text: &str, item: &Item, has_names: bool, mistakes: &mut Vec<DataE
         Written::Null => Value::Null,
         Written::Bool(is) => Value::Bool(*is),
         Written::Text(written) => Value::String(written.clone()),
-        Written::Number(number) if !number.value().is_finite() => return wrong("This number is too large".to_owned()),
+        Written::Number(number) if !number.value().is_finite() => return wrong("The number is out of range".to_owned()),
         Written::Number(number) if number.unit.is_empty() => Value::Number(number.value()),
         Written::Number(number) => match Unit::of(number.unit) {
             Some(unit) => Value::Measure(number.value(), unit),
-            None => return wrong(format!("There is no unit '{}'", number.unit)),
+            None => return wrong(format!("Unknown unit '{}'", number.unit)),
         },
         Written::Vector(items) => {
             let number = |item: &Item| match item.value {
@@ -115,12 +115,12 @@ fn read_value(text: &str, item: &Item, has_names: bool, mistakes: &mut Vec<DataE
             };
             match items.iter().map(number).collect::<Option<Vec<f32>>>() {
                 Some(numbers) if (2..=4).contains(&numbers.len()) => Value::Vector(numbers),
-                _ => return wrong("A vector is made of two to four numbers".to_owned()),
+                _ => return wrong("A vector must have 2 to 4 numbers".to_owned()),
             }
         }
         Written::List(items) => Value::Array(list(text, items, has_names, mistakes)?),
         Written::Block(entries) => Value::Object(object(text, entries, has_names, mistakes)),
         Written::Name(name) if has_names => Value::String((*name).to_owned()),
-        Written::Name(name) => return wrong(format!("A text stands in quotes, \"{name}\"")),
+        Written::Name(name) => return wrong(format!("A text must be in quotes: \"{name}\"")),
     })
 }

@@ -93,7 +93,7 @@ fn finish_on(
     let (count, mut stopped) = (scenes.len(), false);
     for (number, (scene, mut world, volumes)) in scenes.into_iter().enumerate() {
         let done = match &device {
-            _ if stopped => Err("it was stopped".into()),
+            _ if stopped => Err("stopped".into()),
             Err(why) => Err(why.clone()),
             Ok(device) => {
                 let mut hears = |share, left| {
@@ -122,7 +122,7 @@ fn card(instance: &wgpu::Instance) -> Result<GraphicsDevice, String> {
     let info = device.adapter.get_info();
     if info.device_type == wgpu::DeviceType::Cpu {
         // It would take days.
-        return Err(format!("there is no graphics card for it, only {}", info.name));
+        return Err(format!("no graphics card for light baking, only {}", info.name));
     }
     Ok(device)
 }
@@ -170,7 +170,7 @@ fn finish(
             least = (missing, Instant::now());
         }
         if least.1.elapsed() > PATIENCE {
-            return Err(format!("its light doesn't get any further, {} probes are left", stats.light_probes_left));
+            return Err(format!("light baking stalled with {} probes remaining", stats.light_probes_left));
         }
         let start = *loaded.get_or_insert_with(Instant::now);
         if loading {
@@ -181,13 +181,13 @@ fn finish(
             said = Some(Instant::now());
             let left = (share > 0.02 && !loading).then(|| start.elapsed().mul_f32((1.0 - share) / share));
             if !hears(if loading { 0.0 } else { share }, left) {
-                return Err("it was stopped".into());
+                return Err("stopped".into());
             }
         }
     }
     let names = light_names(&extractor.extract(world, 1.0, &[]), cache);
     let written = names.iter().all(|[light, _]| matches!(cache.load(light), KeptLight::There(file) if is_finished(&file)));
-    if written { Ok(()) } else { Err("its light could not be written into the project's cache".into()) }
+    if written { Ok(()) } else { Err("can't write the baked light to the project cache".into()) }
 }
 
 #[cfg(test)]
@@ -266,10 +266,12 @@ entity Room {
         let flame = world.find("Flame").unwrap();
         let camera = Some(Camera { position: glam::Vec3::Y, ..Default::default() });
         let view = ViewRequest3D { extent: [320, 180], camera, quality: Quality3D::Balanced, ..Default::default() };
-        let (mut faces, mut drawn, start) = (0, 0, Instant::now());
+        let (mut faces, mut drawn, mut shown, start) = (0, 0, 0_u32, Instant::now());
         while drawn < frames {
             assert!(start.elapsed() < Duration::from_secs(120));
-            let phase = drawn as f32 * 0.7 + 1.0;
+            // It also flickers while the scene loads. One that stands still for 30 frames counts as another lamp, however long a mesh takes.
+            let phase = shown as f32 * 0.7 + 1.0;
+            shown += 1;
             world.get_mut::<OmniLight3D>(flame).unwrap().intensity = 200.0 * (1.0 + 0.2 * phase.sin());
             let frame = extractor.extract(&world, 1.0, std::slice::from_ref(&view));
             let mut encoder = device.encoder("a game");
@@ -389,7 +391,7 @@ entity Room {
             let on = || card(&kinds[made].1);
             // Whoever stops it at once has a game without finished light, and hears of it.
             let light = finish_on(&on, &scenes, project.service(), &mut |_| false);
-            assert_eq!(light.unlit, [("Room.scene.hor".to_owned(), "it was stopped".to_owned())]);
+            assert_eq!(light.unlit, [("Room.scene.hor".to_owned(), "stopped".to_owned())]);
 
             let (mut shares, start) = (vec![], Instant::now());
             let light = finish_on(&on, &scenes, project.service(), &mut |at| {

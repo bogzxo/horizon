@@ -5,6 +5,12 @@
 #[path = "horizon_player/game.rs"]
 mod game;
 
+// The game knows whoever keeps its input. A browser has no file for it, so nobody does here.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[path = "horizon_player/kept_inputs.rs"]
+mod kept_inputs;
+
 #[cfg(target_arch = "wasm32")]
 mod page {
     use std::cell::OnceCell;
@@ -19,7 +25,7 @@ mod page {
     use horizon::scene3d::{Meshes3D, StartWithRenderer3D};
     use wasm_bindgen::prelude::*;
 
-    use super::game::{Files, Game, Progress};
+    use super::game::{self, Files, Game, Progress};
 
     const PACK: &str = "game.hpak";
     /// The canvas in `web/game.html`.
@@ -73,12 +79,13 @@ mod page {
             engine.resources.insert(Meshes3D::new(service));
         }
         engine.resources.insert(StartWithRenderer3D::default());
+        game::take_loading_screen(&mut engine, &game.assets);
         #[cfg(feature = "audio")]
         {
             use horizon::sound::{AudioConfig, GameEngineAudioExt};
             engine.install_audio(AudioConfig::auto());
         }
-        let (scene, progress) = game.begin(true);
+        let (scene, progress) = game.begin(true, true);
         GAME.with(|game| _ = game.set(progress));
         Ok(engine.run(scene)?)
     }
@@ -87,5 +94,5 @@ mod page {
 /// In a browser the page calls `start`.
 fn main() {
     #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("horizon-page runs only in a browser, build it for wasm32-unknown-unknown");
+    eprintln!("horizon-page only runs in a browser. Build it for wasm32-unknown-unknown");
 }

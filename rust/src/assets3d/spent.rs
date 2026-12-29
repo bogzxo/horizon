@@ -17,12 +17,12 @@ pub(super) enum Work {
 }
 
 const NAMES: [&str; 6] = [
-    "models and pictures as they came",
+    "source models and textures",
     "meshes",
-    "smaller levels of textures",
+    "texture mipmaps",
     "writing textures",
-    "reading textures again",
-    "blocks for the graphics card",
+    "reading textures",
+    "GPU texture blocks",
 ];
 
 /// Microseconds of all threads together.
@@ -77,7 +77,7 @@ fn say(whole: Duration, spent: [u64; NAMES.len()], most: u64) -> Option<String> 
     let (whole, all, parts) = (whole.as_secs_f64(), seconds(all), parts.join(", "));
     let mut line = format!("The scene took {whole:.1} s to load, and the workers were busy for {all:.1} s: {parts}.");
     if most > 0 {
-        line += &format!(" At most {:.0} MB of main memory were in use.", most as f64 / 1e6);
+        line += &format!(" Peak memory: {:.0} MB.", most as f64 / 1e6);
     }
     Some(line)
 }
@@ -92,8 +92,8 @@ mod tests {
         assert_eq!(say(whole, [100_000, 200_000, 0, 0, 0, 0], 5_000_000), None);
         assert_eq!(
             say(whole, [1_000_000, 2_600_000, 0, 10_000, 0, 0], 1_234_000_000).unwrap(),
-            "The scene took 1.2 s to load, and the workers were busy for 3.6 s: meshes 2.6 s, models and pictures as they came 1.0 s. \
-             At most 1234 MB of main memory were in use."
+            "The scene took 1.2 s to load, and the workers were busy for 3.6 s: meshes 2.6 s, source models and textures 1.0 s. \
+             Peak memory: 1234 MB."
         );
     }
 }

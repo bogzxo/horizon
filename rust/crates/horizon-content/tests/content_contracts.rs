@@ -241,7 +241,7 @@ fn a_path_cannot_leave_the_package() {
         assert_eq!(error.kind(), ErrorKind::InvalidInput, "{escape}");
         assert_eq!(
             content_error(&error),
-            ContentError::invalid_path(escape, "A package path cannot leave its root."),
+            ContentError::invalid_path(escape, "The path is outside the package."),
             "{escape}"
         );
         assert!(!source.exists(escape), "{escape}");
@@ -324,10 +324,7 @@ fn a_missing_file_is_not_found_and_says_which() {
         content_error(&error),
         ContentError::not_found("Assets/data/nope.hor")
     );
-    assert_eq!(
-        error.to_string(),
-        "Content 'Assets/data/nope.hor' was not found."
-    );
+    assert_eq!(error.to_string(), "'Assets/data/nope.hor' not found.");
 
     // The path that is named is the one that was asked about, not the one it normalises to.
     let error = open_error(&source, r"Assets\data\nope.hor");
@@ -473,7 +470,7 @@ fn a_package_answers_for_the_absolute_paths_of_the_folder_it_stands_for() {
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
     assert_eq!(
         content_error(&error),
-        ContentError::invalid_path(&elsewhere, "The path is outside of the package.")
+        ContentError::invalid_path(&elsewhere, "The path is outside the package.")
     );
 
     // Asked by where it is on the disk, a listing answers with paths on the disk.
@@ -1582,14 +1579,11 @@ fn a_source_that_holds_a_limit_of_bytes_says_which_file_did_not_fit() {
     let error = primed.prime("b", vec![0u8; 5]).unwrap_err();
     assert_eq!(
         error,
-        ContentError::io(
-            "b",
-            "the 8 byte limit of the source would be exceeded by 5 bytes"
-        )
+        ContentError::io("b", "exceeds the limit of 8 bytes by 5 bytes")
     );
     assert_eq!(
         primed.load_state("b"),
-        LoadState::Failed("the 8 byte limit of the source would be exceeded by 5 bytes".into())
+        LoadState::Failed("exceeds the limit of 8 bytes by 5 bytes".into())
     );
     assert_eq!(primed.total_bytes(), 5);
 
@@ -1706,18 +1700,18 @@ mod fetching {
             block_on(fetch.fetch("/Cargo.toml")),
             Err(ContentError::invalid_path(
                 "/Cargo.toml",
-                "A fetched path must be relative."
+                "The path must be relative."
             ))
         );
         assert_eq!(
             block_on(fetch.fetch("")),
-            Err(ContentError::invalid_path("", "A fetched path is empty."))
+            Err(ContentError::invalid_path("", "The path is empty."))
         );
         assert_eq!(
             block_on(fetch.fetch("../Cargo.toml")),
             Err(ContentError::invalid_path(
                 "../Cargo.toml",
-                "A package path cannot leave its root."
+                "The path is outside the package."
             ))
         );
         assert!(primed.pending().is_empty() && primed.failures().is_empty() && primed.is_empty());
@@ -1734,7 +1728,7 @@ mod fetching {
         let error = block_on(fetch.fetch("Cargo.toml")).unwrap_err();
         assert_eq!(
             error,
-            ContentError::io("Cargo.toml", "larger than the 4 byte file limit")
+            ContentError::io("Cargo.toml", "exceeds the file size limit of 4 bytes")
         );
         assert!(matches!(
             fetch.source().load_state("Cargo.toml"),
@@ -2080,7 +2074,7 @@ fn includes_that_go_round_in_a_circle_fail_instead_of_running_for_ever() {
     let error = run_script(&store, "a/one.hor", no_host).unwrap_err();
 
     assert!(
-        matches!(&error, ContentError::InvalidData(message) if message.contains("round and round")),
+        matches!(&error, ContentError::InvalidData(message) if message.contains("Circular include")),
         "{error:?}"
     );
 }
@@ -2172,15 +2166,21 @@ fn a_language_that_is_not_there_or_does_not_read_leaves_the_loaded_one_alone() {
 
     assert_eq!(
         texts.load_from_source(&source, "Assets/lang", "de-de"),
-        Err("There is no de-de in Assets/lang, there is no Assets/lang/de-de.hor.".to_owned())
+        Err(
+            "Language de-de not found in Assets/lang: Assets/lang/de-de.hor doesn't exist."
+                .to_owned()
+        )
     );
     assert_eq!(
         texts.load_from_source(&source, "Assets/lang", "broken"),
-        Err("Assets/lang/broken.hor has menu.quit as something that isn't a text, a list of lines of one, or an object of them.".to_owned())
+        Err(
+            "Assets/lang/broken.hor: menu.quit must be text, a list of lines or an object."
+                .to_owned()
+        )
     );
     assert_eq!(
         texts.load_from_source(&source, "Assets/lang", "empty"),
-        Err("Assets/lang/empty.hor has to declare an object called strings.".to_owned())
+        Err("Assets/lang/empty.hor must declare an object named strings.".to_owned())
     );
 
     assert_eq!(
@@ -2201,10 +2201,13 @@ fn a_language_file_that_is_not_a_script_or_has_a_bad_line_says_so() {
     ]);
 
     let syntax = Localization::read_file(&source, "l/syntax.hor").unwrap_err();
-    assert!(syntax.starts_with("l/syntax.hor didn't run, "), "{syntax}");
+    assert!(
+        syntax.starts_with("Can't evaluate l/syntax.hor: "),
+        "{syntax}"
+    );
     assert_eq!(
         Localization::read_file(&source, "l/lines.hor"),
-        Err("l/lines.hor has a line of help that isn't a text.".to_owned())
+        Err("l/lines.hor: a line of help isn't text.".to_owned())
     );
     assert_eq!(
         Localization::read_file(&source, "l/ok.hor").unwrap(),
@@ -2222,7 +2225,7 @@ fn a_language_file_cannot_call_back_into_the_host() {
 
     let error = Localization::read_file(&source, "l/host.hor").unwrap_err();
 
-    assert!(error.starts_with("l/host.hor didn't run, "), "{error}");
+    assert!(error.starts_with("Can't evaluate l/host.hor: "), "{error}");
     assert!(error.contains("spawn_everything"), "{error}");
 }
 
@@ -2411,7 +2414,7 @@ fn a_language_file_includes_files_the_way_c_sharp_reads_them() {
     match error {
         ContentError::InvalidData(message) => {
             assert!(
-                message.starts_with("Assets/lang/beside.hor didn't run, "),
+                message.starts_with("Can't evaluate Assets/lang/beside.hor: "),
                 "{message}"
             );
             assert!(message.contains("shared/common.hor"), "{message}");
@@ -2443,7 +2446,7 @@ fn a_language_that_is_pending_or_has_a_pending_include_leaves_the_loaded_one_and
     );
     assert_eq!(
         texts.load_from_source(&primed, "lang", "fr-fr"),
-        Err("Content 'lang/fr-fr.hor' is still loading.".to_owned())
+        Err("'lang/fr-fr.hor' is still loading.".to_owned())
     );
 
     // The file is here and a file it includes is on its way: pending, naming the include.
@@ -2468,7 +2471,7 @@ fn a_language_that_is_pending_or_has_a_pending_include_leaves_the_loaded_one_and
     match texts.load(&primed, "lang", "fr-fr").unwrap_err() {
         ContentError::InvalidData(message) => {
             assert!(
-                message.starts_with("lang/fr-fr.hor didn't run, "),
+                message.starts_with("Can't evaluate lang/fr-fr.hor: "),
                 "{message}"
             );
             assert!(message.contains("404 from the server"), "{message}");
@@ -2766,10 +2769,7 @@ fn includes_over_a_source_say_what_they_read_and_what_is_still_arriving() {
     );
 
     let late = next_to.resolve("late.hor").unwrap_err();
-    assert_eq!(
-        late,
-        "include 'late.hor': Content 'lib/late.hor' is still loading."
-    );
+    assert_eq!(late, "include 'late.hor': 'lib/late.hor' is still loading.");
     assert_eq!(
         next_to.take_blocked(),
         Some(ContentError::pending("lib/late.hor"))
@@ -2785,7 +2785,7 @@ fn includes_over_a_source_say_what_they_read_and_what_is_still_arriving() {
     );
     assert_eq!(
         next_to.resolve("../../outside.hor").unwrap_err(),
-        "include '../../outside.hor': A package path cannot leave its root."
+        "include '../../outside.hor': The path is outside the package."
     );
     assert_eq!(next_to.take_blocked(), None);
     assert_eq!(next_to.into_includes(), ["lib/a.hor"]);
@@ -2877,7 +2877,7 @@ fn a_primed_source_treats_a_path_that_is_no_package_path_the_same_way_everywhere
     primed.mark_pending("data/late.hor").unwrap();
 
     let rooted_reason = "A package path must be relative.";
-    let leaving_reason = "A package path cannot leave its root.";
+    let leaving_reason = "The path is outside the package.";
     for (path, reason) in [
         ("/data/a.hor", rooted_reason),
         (r"\data\late.hor", rooted_reason),

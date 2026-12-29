@@ -80,6 +80,8 @@ pub mod height {
     pub const CHIP: f32 = 22.0;
     pub const BADGE: f32 = 18.0;
     pub const STATUS: f32 = 26.0;
+    /// The head of a dialog that fills a window of its own, with its title and a search.
+    pub const DIALOG: f32 = 56.0;
     /// The foot of a dialog, with its buttons.
     pub const FOOT: f32 = 54.0;
     /// The place of an icon in the activity bar, which is a little wider than high.
@@ -94,10 +96,16 @@ pub mod width {
     pub const RAIL: f32 = 48.0;
     /// A field to type in: at least, and at most for what is in it.
     pub const FIELD: [f32; 2] = [120.0, 320.0];
+    /// The search in the head of a dialog: at least, and at most.
+    pub const SEARCH: [f32; 2] = [200.0, 360.0];
     /// The field of a number.
     pub const NUMBER: f32 = 96.0;
     /// A few sentences, so that no line of them is too long to read.
     pub const WORDS: f32 = 320.0;
+    /// A card with a preview of what is written beside it, where there is room.
+    pub const PREVIEW: f32 = 440.0;
+    /// The list of everything that can be done or found.
+    pub const PALETTE: f32 = 576.0;
 }
 
 /// How large an icon is.
@@ -119,6 +127,8 @@ pub mod control {
     pub const TRACK: f32 = 4.0;
     pub const KNOB: f32 = 7.0;
     pub const DOT: f32 = 2.0;
+    /// The point of a breakpoint, or of a value that has changed.
+    pub const POINT: f32 = 3.5;
     pub const SWATCH: f32 = 16.0;
 }
 
@@ -127,6 +137,8 @@ pub mod card {
     pub const WIDTH: f32 = 136.0;
     pub const PICTURE: f32 = 92.0;
     pub const WORDS: f32 = 40.0;
+    /// The height of the words of a card that has them on it.
+    pub const CAPTION: f32 = 62.0;
     /// How much of the height of its thumbnail the icon of a file fills that has no thumbnail of its own.
     pub const SIGN: f32 = 0.5;
 }
@@ -215,6 +227,23 @@ impl State {
 pub const OFF: f32 = 0.4;
 /// The same for the icon of something that is only for those who look for it.
 pub const FAINT: f32 = 0.6;
+
+/// What a drawing takes its color from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    /// What it means.
+    Tone(crate::theme::Tone),
+    /// The color it would have in code.
+    Code(horizon_syntax::SyntaxKind),
+    /// The kind of file or component it is about.
+    Kind(Family),
+}
+
+impl Default for Ink {
+    fn default() -> Self {
+        Self::Tone(crate::theme::Tone::Neutral)
+    }
+}
 
 /// What a file or a component is, for the color of its icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

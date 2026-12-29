@@ -25,9 +25,12 @@ use horizon_terminal::smart_blocks::{
     BlockAction, BlockActionKind, BlockId, CommandBlock, SmartBlockState, StickyHeader,
 };
 
+use crate::look::{height, line, parts, space, text};
+use crate::theme::Theme;
+
 use super::ligatures::{LigatureRun, TerminalLigatures};
 use super::{
-    Action, EventCtx, SCROLL_BAR_WIDTH, TermAttrs, TermCell, TerminalPalette, TerminalWidget,
+    Action, EventCtx, SCROLL_BAR_WIDTH, TermAttrs, TermCell, TermRow, TerminalPalette, TerminalWidget,
 };
 
 /// What a block's header or sticky bar asks of the host, `terminal.block:` then the action's name
@@ -76,10 +79,20 @@ struct BarCache {
     rows: HashMap<u64, Vec<Bar<Color>>>,
 }
 
+/// The time as the host knows it, see [`TerminalWidget::set_time`].
+pub(super) struct HostTime {
+    pub(super) seconds: Box<dyn Fn() -> f64>,
+    pub(super) of_day: Box<dyn Fn() -> String>,
+}
+
 /// The state of this file's behaviours, one field of the pane.
 pub(super) struct Features {
     quoting: Quoting,
     quoting_chosen: bool,
+    /// See [`transport::loses_a_letter`](super::transport::loses_a_letter).
+    loses_a_letter: bool,
+    /// Its shell is known, so its blocks are to be expected.
+    has_shell: bool,
     drag: Option<usize>,
 
     ligatures: bool,
@@ -94,15 +107,26 @@ pub(super) struct Features {
     rows_drawn: StdCell<usize>,
     first_row: StdCell<usize>,
     cache: RefCell<BarCache>,
-    /// The header and the badges as last laid out, kept while nothing they read has changed.
-    overlay: RefCell<OverlayCache>,
 
-    smart_blocks: bool,
-    smart: SmartBlockState,
+    pub(super) smart_blocks: bool,
+    pub(super) smart: SmartBlockState,
+    /// When each command began, as the host said the time then.
+    pub(super) began: HashMap<BlockId, String>,
+    /// What those that ran tests came to.
+    pub(super) results: HashMap<BlockId, String>,
+    pub(super) time: Option<HostTime>,
+    /// When Enter was last pressed at a prompt.
+    entered: Option<f64>,
+    pub(super) offers_agent: bool,
+    /// Where the pointer is over the pane, and the prompt row of the block it points at.
+    pub(super) pointer: Option<Vec2>,
+    pub(super) pointed: Option<usize>,
+    /// What stands around the blocks, see [`blocks`](super::blocks).
+    pub(super) layout: RefCell<super::blocks::Layout>,
     pub(super) blocks: Vec<CommandBlock>,
     pub(super) hidden: Vec<(usize, usize)>,
     clock: f64,
-    key: Option<(u64, u64, usize, usize, usize)>,
+    pub(super) key: Option<(u64, u64, usize, usize, usize)>,
     skip_before: Option<BlockId>,
 }
 
@@ -111,6 +135,8 @@ impl Default for Features {
         Self {
             quoting: dropped::quoting_of("", ""),
             quoting_chosen: false,
+            loses_a_letter: false,
+            has_shell: false,
             drag: None,
             ligatures: true,
             split_at_cursor: true,
@@ -123,9 +149,16 @@ impl Default for Features {
             rows_drawn: StdCell::new(0),
             first_row: StdCell::new(0),
             cache: RefCell::new(BarCache::default()),
-            overlay: RefCell::new(OverlayCache::default()),
             smart_blocks: true,
             smart: SmartBlockState::new(),
+            began: HashMap::new(),
+            results: HashMap::new(),
+            time: None,
+            entered: None,
+            offers_agent: true,
+            pointer: None,
+            pointed: None,
+            layout: RefCell::default(),
             blocks: Vec::new(),
             hidden: Vec::new(),
             clock: 0.0,
@@ -139,6 +172,9 @@ impl Features {
     /// A new source has none of the old one's rows: nothing kept of them is true of it.
     pub(super) fn reset_for_source(&mut self) {
         self.smart = SmartBlockState::new();
+        self.began.clear();
+        self.pointed = None;
+        self.layout = RefCell::default();
         self.blocks.clear();
         self.hidden.clear();
         self.key = None;
@@ -146,7 +182,6 @@ impl Features {
         self.earned = false;
         self.dragging = false;
         *self.cache.borrow_mut() = BarCache::default();
-        *self.overlay.borrow_mut() = OverlayCache::default();
         self.rows_drawn.set(0);
     }
 
@@ -157,49 +192,6 @@ impl Features {
     pub(super) fn stop_minimap_drag(&mut self) {
         self.dragging = false;
     }
-}
-
-/// What the header and the badges were laid out from: when none of it has changed they are the same, so a frame
-/// builds none of their text and lists again.
-#[derive(Clone, Copy, PartialEq)]
-struct OverlayKey {
-    bounds: [u32; 4],
-    top: usize,
-    scrolled: usize,
-    columns: usize,
-    rows: usize,
-    font: usize,
-    px: u32,
-    blocks: Option<(u64, u64, usize, usize, usize)>,
-    smart: u64,
-    smart_blocks: bool,
-    /// Half seconds of the pane's clock while a header can be showing a running time.
-    bucket: u64,
-}
-
-#[derive(Default)]
-struct OverlayCache {
-    key: Option<OverlayKey>,
-    badges: Vec<Badge>,
-    sticky: Option<StickyLayout>,
-}
-
-/// A header's buttons laid out: where each is, and what it does.
-pub(super) struct StickyLayout {
-    header: StickyHeader,
-    rect: Rect,
-    pub(super) buttons: Vec<(Rect, BlockAction)>,
-    command: String,
-    command_at: Vec2,
-    duration_at: Option<(String, Vec2)>,
-    px: f32,
-}
-
-/// The "[+ N lines collapsed]" badge on a folded block's prompt row.
-pub(super) struct Badge {
-    pub(super) rect: Rect,
-    text: String,
-    pub(super) block: CommandBlock,
 }
 
 impl TerminalWidget {
@@ -221,9 +213,19 @@ impl TerminalWidget {
     /// Tells the pane which shell it has by the profile that started it, an id (`wsl-ubuntu`, `cmd`) and the command.
     /// What the dropped paths are quoted for, unless [`set_shell_quoting`](Self::set_shell_quoting) said otherwise.
     pub fn set_shell_command(&mut self, id: &str, command: &str) {
+        self.features.loses_a_letter = super::transport::loses_a_letter(command);
+        self.features.has_shell = true;
         if !self.features.quoting_chosen {
             self.features.quoting = dropped::quoting_of(id, command);
         }
+    }
+
+    pub(super) const fn has_shell(&self) -> bool {
+        self.features.has_shell
+    }
+
+    pub(super) const fn loses_a_letter(&self) -> bool {
+        self.features.loses_a_letter
     }
 
     /// Files dropped on the pane: their paths typed at the shell's prompt quoted the way it quotes, each followed by a
@@ -395,13 +397,13 @@ impl TerminalWidget {
 
     /// What tells a block from another, the row its prompt is on counted from the first row ever written, so a fold
     /// stays on its block as the oldest rows are dropped.
-    fn block_id(&self, block: &CommandBlock) -> BlockId {
+    pub(super) fn block_id(&self, block: &CommandBlock) -> BlockId {
         block.prompt_row as BlockId + self.source.rows_trimmed()
     }
 
     /// Whether the rows of a block's output can fold: those that are in the scrollback, whole. The rows of the screen
     /// are the program's, and what is hidden of them couldn't be typed at.
-    fn foldable(&self, block: &CommandBlock) -> bool {
+    pub(super) fn foldable(&self, block: &CommandBlock) -> bool {
         let total = self.source.scrollback_len() + self.source.rows();
         SmartBlockState::body_row_range(block, total)
             .is_some_and(|(_, end)| end < self.source.scrollback_len())
@@ -465,13 +467,15 @@ impl TerminalWidget {
             .actions_of(block, Some(self.block_id(block)))
     }
 
-    /// The command typed in a block, what is on its input row from the input's column up to where its output starts.
+    /// The command typed in a block, what is on its input row from the input's column up to where its output starts. PowerShell
+    /// goes to the next row by itself when one is full, and the terminal knows of no line that goes on there.
     #[must_use]
     pub fn command_of(&self, block: &CommandBlock) -> String {
         let total = self.source.scrollback_len() + self.source.rows();
         let last = match block.output_row {
             Some(output) => output.saturating_sub(1),
-            None => block.end_row.min(block.input_row),
+            // It wrote nothing, or nobody said where that begins.
+            None => block.end_row,
         };
         let mut text = String::new();
         for row in block.input_row..=last {
@@ -486,12 +490,25 @@ impl TerminalWidget {
             } else {
                 0
             };
-            text.push_str(&line.text(from, usize::MAX, !line.wrapped));
-            if !line.wrapped {
+            let goes_on = line.wrapped || row < last && self.is_full(&line, row + 1);
+            text.push_str(&line.text(from, usize::MAX, !goes_on));
+            if !goes_on {
                 break;
             }
         }
         text.trim().to_owned()
+    }
+
+    /// Whether what is typed fills a row and goes on in the one below. A space in the last column looks like nothing, so the one
+    /// before it counts too. A line of its own begins with a sign of the shell.
+    fn is_full(&self, line: &TermRow, below: usize) -> bool {
+        let Some(below) = self.source.row(below) else { return false };
+        let below = below.text(0, 5, true);
+        if below.starts_with('>') || below == "More?" {
+            return false;
+        }
+        let has = |back: usize| self.source.columns().checked_sub(back).is_some_and(|column| line.cell(column).ch != ' ');
+        has(1) || has(2) && !below.is_empty() && !below.starts_with(' ')
     }
 
     /// What a block's command wrote, every row of its output, the rows a line wrapped over joined.
@@ -541,6 +558,12 @@ impl TerminalWidget {
         )
     }
 
+    /// Enter went to the shell. If it is at its prompt, that is when its next command begins.
+    pub(super) fn note_enter(&mut self) {
+        let now = self.features.time.as_ref().map_or(self.features.clock, |time| (time.seconds)());
+        self.features.entered = self.source.at_prompt().then_some(now);
+    }
+
     /// What the pane keeps of the blocks when the shell has said something, the rows have moved or the size changed:
     /// when each command started and finished, which rows are folded away, the blocks as the header and the map read
     /// them. Costs nothing when none of it changed.
@@ -558,6 +581,7 @@ impl TerminalWidget {
             if self.scrolled > 0 { scrollback } else { 0 },
         );
         if !force && self.features.key == Some(key) {
+            self.follow_what_runs();
             return;
         }
         self.features.key = Some(key);
@@ -583,12 +607,26 @@ impl TerminalWidget {
             .smart
             .update_projection_by(&foldable, total, &id_of);
         self.features.smart.forget_before(trimmed as BlockId);
+        self.features.began.retain(|id, _| *id >= trimmed);
+        self.features.results.retain(|id, _| *id >= trimmed);
         self.features.hidden = if self.features.smart_blocks {
             self.features.smart.hidden_ranges()
         } else {
             Vec::new()
         };
         self.features.blocks = blocks;
+    }
+
+    /// The command that runs goes down to the last row that it wrote. The shell says nothing while one writes, so the blocks are
+    /// not worked out again for it.
+    fn follow_what_runs(&mut self) {
+        let end = self.source.last_used_row();
+        if let Some(last) = self.features.blocks.last_mut()
+            && last.exit.is_none()
+            && last.output_row.is_some()
+        {
+            last.end_row = end.max(last.prompt_row);
+        }
     }
 
     /// Notes when the newest commands started (their output began) and finished (their exit was said).
@@ -612,13 +650,20 @@ impl TerminalWidget {
             }
             let smart = &mut self.features.smart;
             if block.output_row.is_some() && smart.start_time(id).is_none() {
-                smart.record_start(id, now);
+                // A short command has begun and ended by the time the pane hears of it.
+                smart.record_start(id, self.features.entered.take().unwrap_or(now).min(now));
+                if let Some(time) = &self.features.time {
+                    self.features.began.insert(id, (time.of_day)());
+                }
             }
             if block.exit.is_some()
                 && smart.end_time(id).is_none()
                 && smart.start_time(id).is_some()
             {
                 smart.record_finish(id, now);
+                if let Some(result) = self.tests_of(block) {
+                    self.features.results.insert(id, result);
+                }
             }
         }
     }
@@ -634,7 +679,10 @@ impl TerminalWidget {
 
     /// The pane's own work every tick: the clock the durations read, the blocks, and the minimap's coming up.
     pub(super) fn features_tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        self.features.clock += f64::from(dt);
+        self.features.clock = match &self.features.time {
+            Some(time) => (time.seconds)(),
+            None => self.features.clock + f64::from(dt),
+        };
         // The marks that came ahead of their text wait for the shell to go quiet, and that is told by this clock
         let now_ms = (self.features.clock * 1000.0) as u64;
         if let Some(emulator) = self.emulator_mut() {
@@ -653,22 +701,7 @@ impl TerminalWidget {
                 ctx.redraw();
             }
         }
-        // A running command's time on the header goes on
-        if self.features.smart_blocks && self.scrolled() > 0 {
-            let running = self.with_overlay(ctx.bounds, |cache| {
-                cache.sticky.as_ref().is_some_and(|sticky| {
-                    sticky.header.duration.is_some()
-                        && self
-                            .features
-                            .smart
-                            .end_time(sticky.header.block_id)
-                            .is_none()
-                })
-            });
-            if running {
-                ctx.redraw_after(0.5);
-            }
-        }
+        self.tick_blocks(ctx);
     }
 
     /* Folded rows, between the rows of the whole and the rows of the view */
@@ -687,7 +720,7 @@ impl TerminalWidget {
     }
 
     /// The visible row before `row` (one that isn't folded away), `None` when there is none.
-    fn visible_before(&self, row: usize) -> Option<usize> {
+    pub(super) fn visible_before(&self, row: usize) -> Option<usize> {
         let mut at = row.checked_sub(1)?;
         loop {
             match self
@@ -870,200 +903,13 @@ impl TerminalWidget {
 
     /* Drawing */
 
-    /// Smaller text for the header and the badges, from its top left.
-    fn small_text(
-        &self,
-        canvas: &mut Canvas,
-        text: &str,
-        at: Vec2,
-        px: f32,
-        ink: Color,
-        scale: f32,
-    ) {
-        if text.is_empty() {
-            return;
-        }
-        let layout = self
-            .font
-            .layout_shared(text, px, &horizon_graphics::TextOptions::default());
-        canvas.draw_text(&self.font, &layout, at, px, scale, ink);
-    }
-
-    fn small_width(&self, text: &str, px: f32) -> f32 {
-        self.font.measure(text, px).x
-    }
-
-    /// A text cut to a width, an ellipsis at its end when it was.
-    fn fit_text(&self, text: &str, px: f32, width: f32) -> String {
-        if width <= 0.0 {
-            return String::new();
-        }
-        if self.small_width(text, px) <= width {
-            return text.to_owned();
-        }
-        let mut out = String::new();
-        for ch in text.chars() {
-            out.push(ch);
-            if self.small_width(&format!("{out}…"), px) > width {
-                out.pop();
-                break;
-            }
-        }
-        out.push('…');
-        out
-    }
-
-    /// Where the sticky header is and what is in it, for painting and for a press. The header covers the first row of
-    /// the view.
-    pub(super) fn sticky_layout(&self, bounds: Rect) -> Option<StickyLayout> {
-        let header = self.sticky_header()?;
-        let cell = self.cell_size();
-        let origin = self.origin(bounds);
-        let right = origin.x + self.source.columns() as f32 * cell.x;
-        let rect = Rect::new(bounds.x, origin.y, (right - bounds.x).max(0.0), cell.y);
-        let px = (self.font_size * 0.8).max(6.0);
-        let line = self.font.line_height(px);
-        let y = rect.y + ((rect.height - line) * 0.5).max(0.0);
-        let mut edge = rect.right() - 6.0;
-        let mut buttons = Vec::new();
-        for action in header.actions.iter().rev() {
-            let width = self.small_width(action.label, px) + 12.0;
-            // Room is kept for the command, and the buttons that don't fit go, the oldest of them first
-            if edge - width < rect.x + 140.0_f32.min(rect.width * 0.4) {
-                break;
-            }
-            let button = Rect::new(
-                edge - width,
-                rect.y + 2.0,
-                width,
-                (rect.height - 4.0).max(0.0),
-            );
-            buttons.push((button, *action));
-            edge -= width + 4.0;
-        }
-        let mut duration_at = None;
-        if !header.formatted_duration.is_empty() {
-            let width = self.small_width(&header.formatted_duration, px);
-            edge -= 6.0;
-            duration_at = Some((
-                header.formatted_duration.clone(),
-                Vec2::new(edge - width, y),
-            ));
-            edge -= width + 8.0;
-        }
-        let left = rect.x + 10.0;
-        let command = self.fit_text(&header.command, px, edge - left);
-        Some(StickyLayout {
-            header,
-            rect,
-            buttons,
-            command,
-            command_at: Vec2::new(left, y),
-            duration_at,
-            px,
-        })
-    }
-
-    fn layout_key(&self, bounds: Rect) -> OverlayKey {
-        OverlayKey {
-            bounds: [
-                bounds.x.to_bits(),
-                bounds.y.to_bits(),
-                bounds.width.to_bits(),
-                bounds.height.to_bits(),
-            ],
-            top: self.view_top(),
-            scrolled: self.scrolled(),
-            columns: self.source.columns(),
-            rows: self.source.rows(),
-            font: self.font.id(),
-            px: self.font_size.to_bits(),
-            blocks: self.features.key,
-            smart: self.features.smart.version(),
-            smart_blocks: self.features.smart_blocks,
-            bucket: if self.scrolled() > 0 {
-                (self.features.clock * 2.0) as u64
-            } else {
-                0
-            },
-        }
-    }
-
-    /// The header and the badges for a pane of these bounds, worked out again only when something they read changed,
-    /// so a frame that changes none of it allocates none of their text and lists.
-    fn with_overlay<R>(&self, bounds: Rect, read: impl FnOnce(&OverlayCache) -> R) -> R {
-        let key = self.layout_key(bounds);
-        if self.features.overlay.borrow().key != Some(key) {
-            let badges = self.build_badges(bounds);
-            let sticky = self.sticky_layout(bounds);
-            *self.features.overlay.borrow_mut() = OverlayCache {
-                key: Some(key),
-                badges,
-                sticky,
-            };
-        }
-        read(&self.features.overlay.borrow())
-    }
-
-    /// The badges of the folded blocks in view, laid out.
-    pub(super) fn build_badges(&self, bounds: Rect) -> Vec<Badge> {
-        let mut out = Vec::new();
-        if !self.features.smart_blocks || self.features.hidden.is_empty() {
-            return out;
-        }
-        let cell = self.cell_size();
-        let origin = self.origin(bounds);
-        let rows = self.source.rows();
-        let px = (self.font_size * 0.8).max(6.0);
-        let limit = origin.x + self.source.columns() as f32 * cell.x;
-        for block in &self.features.blocks {
-            let text = self
-                .features
-                .smart
-                .collapsed_summary_at_prompt(block.prompt_row);
-            if text.is_empty() {
-                continue;
-            }
-            let Some(display) = self.display_row_of(block.prompt_row) else {
-                continue;
-            };
-            if display >= rows {
-                continue;
-            }
-            // Past the words on the row, counted in cell columns so wide glyphs and combining marks align
-            let used = self.source.row(block.prompt_row).map_or(0, |row| {
-                row.cells
-                    .iter()
-                    .rposition(|c| {
-                        c.ch != ' ' || !c.combining.is_empty() || c.is_continuation() || c.is_wide()
-                    })
-                    .map_or(0, |last| last + 1)
-            });
-            let width = self.small_width(&text, px) + 10.0;
-            let x = (origin.x + (used + 1) as f32 * cell.x)
-                .min(limit - width)
-                .max(origin.x);
-            out.push(Badge {
-                rect: Rect::new(
-                    x,
-                    origin.y + display as f32 * cell.y + 1.0,
-                    width,
-                    cell.y - 2.0,
-                ),
-                text,
-                block: *block,
-            });
-        }
-        out
-    }
-
-    /// The line round the pane and the words of a drop held over it, the badges of folded blocks, the sticky header
-    /// and the minimap, over the cells.
+    /// What stands around the blocks, the minimap, and what a drop held over the pane would do, over the cells.
     pub(super) fn paint_features(
         &self,
         canvas: &mut Canvas,
         bounds: Rect,
         palette: &TerminalPalette,
+        theme: &Theme,
         reverse: bool,
         scale: f32,
     ) {
@@ -1074,118 +920,27 @@ impl TerminalWidget {
             } else {
                 1.0
             });
-        let pane = self.pane_background(palette, reverse);
-        let px = (self.font_size * 0.8).max(6.0);
-
-        self.with_overlay(bounds, |cache| {
-            // The folded blocks' badges
-            for badge in &cache.badges {
-                canvas.rounded_rect(badge.rect, 3.0, palette.foreground.with_alpha(0.14));
-                let y =
-                    badge.rect.y + ((badge.rect.height - self.font.line_height(px)) * 0.5).max(0.0);
-                self.small_text(
-                    canvas,
-                    &badge.text,
-                    Vec2::new(badge.rect.x + 5.0, y),
-                    px,
-                    palette.foreground.with_alpha(0.8),
-                    scale,
-                );
-            }
-        });
-
         self.paint_minimap(canvas, bounds, palette, reverse, scale);
+        self.paint_blocks(canvas, theme, bounds);
 
-        // The header that stays on top
-        self.with_overlay(bounds, |cache| {
-            let Some(sticky) = cache.sticky.as_ref() else {
-                return;
-            };
-            let ground = pane.lerp(palette.foreground.with_alpha(pane.a), 0.1);
-            canvas.fill_rect(sticky.rect, ground);
-            canvas.fill_rect(
-                Rect::new(
-                    sticky.rect.x,
-                    sticky.rect.bottom() - 1.0,
-                    sticky.rect.width,
-                    1.0,
-                ),
-                palette.foreground.with_alpha(0.18),
-            );
-            if sticky.header.has_error {
-                canvas.fill_rect(
-                    Rect::new(sticky.rect.x, sticky.rect.y, 2.0, sticky.rect.height),
-                    palette.ansi[1],
-                );
-            }
-            self.small_text(
-                canvas,
-                &sticky.command,
-                sticky.command_at,
-                sticky.px,
-                palette.foreground.with_alpha(0.9),
-                scale,
-            );
-            if let Some((text, at)) = &sticky.duration_at {
-                self.small_text(
-                    canvas,
-                    text,
-                    *at,
-                    sticky.px,
-                    palette.foreground.with_alpha(0.6),
-                    scale,
-                );
-            }
-            for (rect, action) in &sticky.buttons {
-                let hover = rect.contains(self.last_pointer);
-                if action.primary {
-                    canvas.rounded_rect(
-                        *rect,
-                        3.0,
-                        palette.ansi[1].with_alpha(if hover { 0.45 } else { 0.28 }),
-                    );
-                } else if hover {
-                    canvas.rounded_rect(*rect, 3.0, palette.foreground.with_alpha(0.14));
-                }
-                let y = rect.y + ((rect.height - self.font.line_height(sticky.px)) * 0.5).max(0.0);
-                self.small_text(
-                    canvas,
-                    action.label,
-                    Vec2::new(rect.x + 6.0, y),
-                    sticky.px,
-                    palette.foreground.with_alpha(0.85),
-                    scale,
-                );
-            }
-        });
-
-        // What letting go of the files held over the pane would do
         if let Some(count) = self.features.drag {
-            canvas.stroke_rect(bounds, 0.0, 2.0, palette.cursor.with_alpha(0.8));
+            canvas.stroke_rect(bounds, 0.0, line::MARK, theme.accent);
             let paths = if count == 1 {
                 "1 path".to_owned()
             } else {
                 format!("{count} paths")
             };
-            let text = format!("Paste {paths} into {}", self.features.quoting.shell_name());
-            let width = self.small_width(&text, px) + 20.0;
-            let height = self.font.line_height(px) + 10.0;
-            let rect = Rect::new(
-                bounds.x + (bounds.width - width) * 0.5,
-                bounds.bottom() - height - 12.0,
-                width,
-                height,
+            let says = format!("Paste {paths} into {}", self.features.quoting.shell_name());
+            let ui = Font::ui();
+            let wide = ui.measure(&says, text::NAME).x + space::EDGE * 2.0;
+            let area = Rect::new(
+                bounds.center().x - wide * 0.5,
+                bounds.bottom() - height::BUTTON - space::EDGE,
+                wide,
+                height::BUTTON,
             );
-            canvas.rounded_rect(rect, 4.0, pane.with_alpha(0.92));
-            canvas.stroke_rect(rect, 4.0, 1.0, palette.cursor.with_alpha(0.6));
-            self.small_text(
-                canvas,
-                &text,
-                Vec2::new(rect.x + 10.0, rect.y + 5.0),
-                px,
-                palette.foreground,
-                scale,
-            );
+            parts::popup(canvas, theme, area);
+            parts::word_in_middle(canvas, &ui, area, &says, text::NAME, theme.ink());
         }
     }
 
@@ -1197,9 +952,9 @@ impl TerminalWidget {
         self.features.minimap && self.features.earned
     }
 
-    /// Whether the minimap is on (default false). It comes up by itself once more than two screens of rows have gone
-    /// off the top (`horizon_terminal::minimap::AFTER_SCREENS`), takes the columns it needs from the cells, and stays
-    /// until the history is cleared.
+    /// Whether the minimap is on (default false). It takes the columns it needs from the cells at once, so that the program in the
+    /// pane doesn't get another size while it runs, and something is drawn there once more than two screens of rows have gone off
+    /// the top (`horizon_terminal::minimap::AFTER_SCREENS`), until the history is cleared.
     pub fn set_minimap(&mut self, enabled: bool) {
         self.features.minimap = enabled;
         if !enabled {
@@ -1229,18 +984,18 @@ impl TerminalWidget {
         minimap::WIDTH + minimap::GAP + SCROLL_BAR_WIDTH + 4.0
     }
 
-    /// What a pane asks for on top of its cells while the minimap is up, nothing while it is away.
-    pub(super) fn minimap_reserve_if_up(&self) -> f32 {
-        if self.minimap_up() {
+    /// What a pane asks for on top of its cells for the minimap, nothing without it.
+    pub(super) fn minimap_reserve_if_on(&self) -> f32 {
+        if self.features.minimap {
             self.minimap_reserve()
         } else {
             0.0
         }
     }
 
-    /// Whether the minimap is drawn in a pane this wide: the cells keep room for a few columns.
+    /// Whether there is room for the minimap in a pane this wide: the cells keep a few columns.
     fn minimap_fits(&self, width: f32) -> bool {
-        self.minimap_up()
+        self.features.minimap
             && width - self.minimap_reserve() - self.left_inset() >= self.cell_size().x * 10.0
     }
 
@@ -1260,7 +1015,7 @@ impl TerminalWidget {
     }
 
     fn minimap_area(&self, bounds: Rect) -> Option<Rect> {
-        if !self.minimap_fits(bounds.width) {
+        if !self.minimap_up() || !self.minimap_fits(bounds.width) {
             return None;
         }
         let scale = self.features.scale.get();
@@ -1521,52 +1276,12 @@ impl TerminalWidget {
         }
     }
 
-    /* Presses on the header, the badges and the map */
+    /* Presses on the blocks and the map */
 
-    /// A left press that is the features' own: on the minimap, a button of the sticky header, or the badge of a folded
-    /// block. False for a press anywhere else.
+    /// A left press that is the features' own: on the minimap, or on what stands around the blocks. False for a press
+    /// anywhere else.
     pub(super) fn features_pressed(&mut self, ctx: &mut EventCtx, point: Vec2) -> bool {
-        if self.minimap_pressed(ctx, point) {
-            return true;
-        }
-        let bounds = ctx.bounds;
-        // What the press is on, taken out of the laid out header and badges before anything is done about it
-        enum Hit {
-            Header(CommandBlock, Option<BlockActionKind>),
-            Badge(CommandBlock),
-        }
-        let hit = self.with_overlay(bounds, |cache| {
-            if let Some(sticky) = cache.sticky.as_ref()
-                && sticky.rect.contains(point)
-            {
-                let action = sticky
-                    .buttons
-                    .iter()
-                    .find(|(rect, _)| rect.contains(point))
-                    .map(|(_, action)| action.kind);
-                return Some(Hit::Header(sticky.header.block, action));
-            }
-            cache
-                .badges
-                .iter()
-                .find(|b| b.rect.contains(point))
-                .map(|badge| Hit::Badge(badge.block))
-        });
-        match hit {
-            Some(Hit::Header(block, action)) => {
-                if let Some(kind) = action {
-                    self.block_action(ctx, &block, kind);
-                }
-                ctx.redraw();
-                true
-            }
-            Some(Hit::Badge(block)) => {
-                self.toggle_block_collapse(&block);
-                ctx.redraw();
-                true
-            }
-            None => false,
-        }
+        self.minimap_pressed(ctx, point) || self.press_blocks(ctx, point)
     }
 
     /// What an action of a block does. Copying and folding are the pane's, the rest goes to the host as an action

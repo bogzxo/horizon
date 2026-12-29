@@ -75,7 +75,7 @@ pub(super) fn call(text: &str, name: &str, args: &Args) -> Res<V> {
         "replace" => {
             let from = args.text(0)?;
             if from.is_empty() {
-                return Err(args.wrong("there is nothing to look for in an empty text."));
+                return Err(args.wrong("the text to search for is empty."));
             }
             Ok(V::text(text.replace(from, args.text(1)?)))
         }
@@ -129,6 +129,6 @@ pub(super) fn call(text: &str, name: &str, args: &Args) -> Res<V> {
         "is_lower" => Ok(all(text, |c| c.is_ascii_lowercase())),
         "is_space" => Ok(all(text, char::is_whitespace)),
         "is_word" => Ok(all(text, |c| c.is_ascii_alphanumeric() || c == '_')),
-        other => Err(args.wrong(format!("a text has no '{other}'."))),
+        other => Err(args.wrong(format!("text has no member '{other}'."))),
     }
 }

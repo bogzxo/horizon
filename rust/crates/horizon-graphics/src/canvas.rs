@@ -170,6 +170,16 @@ struct QuadRun {
     first: u32,
 }
 
+/// A page of the glyph atlas, where on it a letter is, where it goes, and its colour.
+pub(crate) type GlyphSprite = (Image, Rect, Rect, Color);
+
+/// The pieces of a [`Canvas::text_row`] that wait to be drawn together.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct GlyphRow {
+    /// Around all their letters, `None` as long as there are none.
+    pub area: Option<Rect>,
+}
+
 /// A reusable ordered list of 2D drawing operations. Adjacent primitives with the
 /// same clip, image and blend mode form one draw. Overlap order is never changed.
 #[derive(Clone, Default, Debug)]
@@ -198,8 +208,11 @@ pub struct Canvas {
     pub(crate) points: Vec<Vec2>,
     triangles: Vec<usize>,
     ring: Vec<usize>,
-    /// The LCD glyphs of the text being drawn, kept between texts like the points. Empty in between.
-    pub(crate) glyph_run: Vec<(Image, Rect, Rect)>,
+    /// The LCD glyphs of the text being drawn, kept between texts like the points. Empty in between, unless a
+    /// [`Canvas::text_row`] is being drawn.
+    pub(crate) glyph_run: Vec<GlyphSprite>,
+    /// Set while a [`Canvas::text_row`] is drawn.
+    pub(crate) glyph_row: Option<GlyphRow>,
     /// Display density multiplier used by `Canvas::text` and `Canvas::text_with` (`0.0` = `1.0`).
     pixel_scale: f32,
 }
@@ -214,6 +227,34 @@ fn fade(color: &mut [f32; 4], blend: BlendMode, opacity: f32) {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn a_canvas_draws_the_same_until_something_in_it_is_another() {
+    let image = Image::solid(Color::WHITE);
+    let paint = |left: f32, tint: Color| {
+        let mut canvas = Canvas::new();
+        canvas.fill_rect(Rect::new(left, 0., 10., 10.), Color::BLACK);
+        canvas.clipped(Rect::new(0., 0., 50., 50.), |c| c.image(&image, Rect::new(1., 2., 3., 4.), tint));
+        canvas.circle(Vec2::splat(20.), 5., Color::WHITE);
+        canvas
+    };
+    let first = paint(1., Color::WHITE);
+    assert!(first.draws_the_same(&paint(1., Color::WHITE)));
+    assert!(!first.draws_the_same(&paint(1.25, Color::WHITE)));
+    assert!(!first.draws_the_same(&paint(1., Color::WHITE.with_alpha(0.5))));
+    let mut more = paint(1., Color::WHITE);
+    more.fill_rect(Rect::new(0., 0., 1., 1.), Color::WHITE);
+    assert!(!first.draws_the_same(&more));
+
+    let before = first.images_revision();
+    assert_eq!(before, paint(1., Color::WHITE).images_revision());
+    image.update(0, 0, 1, 1, &[10, 20, 30, 255]).unwrap();
+    assert_ne!(before, first.images_revision());
+
+    let mut layer = Canvas::new();
+    layer.gpu_layer(GpuLayer(1), Rect::new(0., 0., 9., 9.));
+    assert!(!layer.draws_the_same(&layer.clone()), "nobody knows what is on it");
+}
 #[cfg(test)]
 #[test]
 fn held_canvas_keeps_the_same_live_image_after_source_clear() {
@@ -541,6 +582,62 @@ impl Canvas {
         }
         Some(parts)
     }
+    /// Whether `other` comes out pixel for pixel like this one, as long as no image of theirs was updated in between, which
+    /// [`images_revision`](Self::images_revision) tells. Two that show a [`gpu_layer`](Self::gpu_layer) are never the same,
+    /// nobody here knows what is on it. It compares the memory of both and allocates nothing.
+    #[must_use]
+    pub fn draws_the_same(&self, other: &Canvas) -> bool {
+        let same_image = |a: &Option<Image>, b: &Option<Image>| a.as_ref().map(Image::key) == b.as_ref().map(Image::key);
+        let same_batch = |(a, b): (&Batch, &Batch)| {
+            let drawn = match (&a.draw, &b.draw) {
+                (Draw::Quads(a), Draw::Quads(b)) | (Draw::Mesh(a), Draw::Mesh(b)) => a == b,
+                _ => false,
+            };
+            drawn
+                && a.layer.is_none()
+                && b.layer.is_none()
+                && (a.fade, a.clip, a.blend, a.mask, a.depth, a.pop) == (b.fade, b.clip, b.blend, b.mask, b.depth, b.pop)
+                && a.factors == b.factors
+                && same_image(&a.image, &b.image)
+                && same_image(&a.surface, &b.surface)
+        };
+        self.quads.len() == other.quads.len()
+            && self.batches.len() == other.batches.len()
+            && self.mesh_vertices.len() == other.mesh_vertices.len()
+            && self.fades.len() == other.fades.len()
+            && self.mask_count == other.mask_count
+            && self.glass == other.glass
+            && self.batches.iter().zip(&other.batches).all(same_batch)
+            && self
+                .fades
+                .iter()
+                .zip(&other.fades)
+                .all(|(a, b)| (a.parent, a.row, a.lengths) == (b.parent, b.row, b.lengths))
+            && bytemuck::cast_slice::<_, u8>(&self.quads) == bytemuck::cast_slice::<_, u8>(&other.quads)
+            && bytemuck::cast_slice::<_, u8>(&self.mesh_vertices) == bytemuck::cast_slice::<_, u8>(&other.mesh_vertices)
+            && match (&self.geometry, &other.geometry) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.draws_the_same(b),
+                _ => false,
+            }
+    }
+
+    /// A number that is another once one of the images in here was updated in place.
+    #[must_use]
+    pub fn images_revision(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        let mut previous = None;
+        for batch in &self.batches {
+            for image in batch.image.iter().chain(&batch.surface) {
+                // Neighbours mostly share one, such as the page with the letters.
+                if previous.replace(image.key()) != Some(image.key()) {
+                    image.revision().hash(&mut hash);
+                }
+            }
+        }
+        hash.finish()
+    }
+
     pub fn batch_count(&self) -> usize {
         self.batches.len()
     }
@@ -551,6 +648,15 @@ impl Canvas {
         self.state.clip
     }
 
+    /// Whether what another canvas drew looks the same when it is appended here: nothing is moved or turned, nothing is a
+    /// mask or casts a shadow, and it goes over what is there as usual.
+    pub fn takes_copies(&self) -> bool {
+        self.state.transform == Affine2::IDENTITY
+            && !self.state.mask.1
+            && self.state.blend == BlendMode::default()
+            && !self.caster
+    }
+
     /// Appends everything drawn into `other` after what this canvas holds, in order and
     /// as `other` drew it: its colours, clips, blend modes, images and transforms were
     /// applied when each shape was recorded, so the current transform, clip and blend
@@ -558,6 +664,8 @@ impl Canvas {
     /// and can be appended again, which is how a UI that did not change is shown without
     /// painting it again. Quad and mesh ranges are remapped, and neighbouring batches
     /// that draw alike are merged.
+    ///
+    /// See [`Self::takes_copies`] for whether that would look the same.
     pub fn append(&mut self, other: &Canvas) {
         if let Some(g) = &other.geometry {
             self.geometry.get_or_insert_with(Default::default).append(g);
@@ -1275,29 +1383,55 @@ impl Canvas {
     }
     /// Draws a batch of ClearType RGB subpixel glyphs as exactly 2 passes:
     /// `SubpixelErase` for all glyphs followed by `SubpixelInk` for all glyphs.
-    pub(crate) fn subpixel_glyph_batch(
-        &mut self,
-        glyphs: &[(Image, Rect, Rect)],
-        tint: Color,
-    ) {
+    pub(crate) fn subpixel_glyph_batch(&mut self, glyphs: &[GlyphSprite]) {
         if glyphs.is_empty() {
             return;
         }
         let prev = self.state.blend;
         self.state.blend = BlendMode::SubpixelErase;
-        for (image, source, rect) in glyphs {
+        for (image, source, rect, tint) in glyphs {
             let a = source.min() / image.size();
             let b = source.max() / image.size();
-            self.push(*rect, Some(image), [a.x, a.y, b.x, b.y], tint, tint, [0.0; 4]);
+            self.push(*rect, Some(image), [a.x, a.y, b.x, b.y], *tint, *tint, [0.0; 4]);
         }
         self.state.blend = BlendMode::SubpixelInk;
-        for (image, source, rect) in glyphs {
+        for (image, source, rect, tint) in glyphs {
             let a = source.min() / image.size();
             let b = source.max() / image.size();
-            self.push(*rect, Some(image), [a.x, a.y, b.x, b.y], tint, tint, [0.0; 4]);
+            self.push(*rect, Some(image), [a.x, a.y, b.x, b.y], *tint, *tint, [0.0; 4]);
         }
         self.state.blend = prev;
     }
+
+    /// Draws the pieces of a row of text, one for each colour, which `draw` gives to [`Canvas::draw_text`]. Text with
+    /// subpixels takes two passes, and pieces drawn alone take two draws each, some thirty for a line of code. Together
+    /// they take two. The result is the same to the pixel, because a piece with a letter that reaches into one before it
+    /// is drawn after that one is finished.
+    ///
+    /// `draw` may draw nothing but text and leaves the clip, the transform and the opacity as they are.
+    pub fn text_row(&mut self, draw: impl FnOnce(&mut Self)) {
+        if self.glyph_row.is_some() {
+            return draw(self);
+        }
+        self.glyph_row = Some(GlyphRow::default());
+        draw(self);
+        self.glyph_row = None;
+        let mut waiting = std::mem::take(&mut self.glyph_run);
+        self.subpixel_glyph_batch(&waiting);
+        waiting.clear();
+        self.glyph_run = waiting;
+    }
+
+    /// Draws the first `count` letters that wait in a row, before something that has to go over them.
+    pub(crate) fn finish_glyphs(&mut self, waiting: &mut Vec<GlyphSprite>, count: &mut usize) {
+        self.subpixel_glyph_batch(&waiting[..*count]);
+        waiting.drain(..*count);
+        *count = 0;
+        if let Some(row) = &mut self.glyph_row {
+            row.area = None;
+        }
+    }
+
     /// Sets the display pixel scale (e.g. `1.0`, `1.25`, `2.0`) used by [`Canvas::text`] and
     /// [`Canvas::text_with`] when rasterizing glyphs.
     pub fn set_pixel_scale(&mut self, scale: f32) {

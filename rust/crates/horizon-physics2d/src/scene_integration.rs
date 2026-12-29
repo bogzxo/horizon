@@ -253,6 +253,7 @@ pub struct RigidBody2D {
     pub ignore_one_way: bool,
     pub filter: CollisionFilter,
     pending_colliders: Vec<PendingCollider>,
+    pending_pushes: Vec<Vec2>,
     registered_colliders: Vec<ColliderHandle>,
     #[serde(skip)]
     on_collision_enter: Option<PhysicsContactCallback>,
@@ -300,6 +301,7 @@ impl RigidBody2D {
             ignore_one_way: false,
             filter: CollisionFilter::default(),
             pending_colliders: Vec::new(),
+            pending_pushes: Vec::new(),
             registered_colliders: Vec::new(),
             on_collision_enter: None,
             on_collision_stay: None,
@@ -442,6 +444,11 @@ impl RigidBody2D {
         &self.registered_colliders
     }
 
+    /// An impulse for a body that isn't made yet, as that of an entity from this tick. It gets it at its start.
+    pub fn push_when_made(&mut self, impulse: Vec2) {
+        self.pending_pushes.push(impulse);
+    }
+
     pub fn with_on_collision_enter(
         mut self,
         cb: impl FnMut(&mut Context<'_>, &ContactEvent) + 'static,
@@ -555,6 +562,7 @@ impl Component for RigidBody2D {
             physics.link_body_with_sync(body, ctx.entity, self.offset, self.sync_body_to_transform);
             if let Some(b) = physics.world.body_mut(body) {
                 b.set_position(pos);
+                self.pending_pushes.drain(..).for_each(|impulse| b.apply_impulse(impulse));
             }
         }
     }

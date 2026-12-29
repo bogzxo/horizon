@@ -327,7 +327,7 @@ impl SkinRenderer {
                     let label = theme_name.unwrap_or(art);
                     return Err(SkinLoadError {
                         message: format!(
-                            "The theme '{label}' draws with the art '{art}', which the sprite sheet hasn't got. It has: {}.",
+                            "Theme '{label}' uses the sprite '{art}', which doesn't exist in the sprite sheet. Available: {}.",
                             has.join(", ")
                         ),
                     });
@@ -1153,6 +1153,9 @@ impl<W: crate::Widget> SkinnedSurface<W> {
 }
 
 impl<W: crate::Widget> crate::Widget for SkinnedSurface<W> {
+    fn access_node(&self, bounds: Rect) -> Option<crate::accessibility::AccessNode> {
+        self.inner.access_node(bounds)
+    }
     fn theme_changed(&mut self, theme: &crate::Theme) {
         self.inner.theme_changed(theme)
     }
@@ -1222,6 +1225,18 @@ impl<W: crate::Widget> crate::Widget for SkinnedSurface<W> {
     }
     fn accepts_scroll(&self) -> bool {
         self.inner.accepts_scroll()
+    }
+    fn accepts_scroll_in(&self, bounds: Rect) -> bool {
+        self.inner.accepts_scroll_in(bounds)
+    }
+    fn can_autoscroll_at(&self, bounds: Rect, point: glam::Vec2) -> (bool, bool) {
+        self.inner.can_autoscroll_at(bounds, point)
+    }
+    fn autoscroll_at(&mut self, bounds: Rect, anchor: glam::Vec2, delta_px: glam::Vec2) -> bool {
+        self.inner.autoscroll_at(bounds, anchor, delta_px)
+    }
+    fn scroll_area_hovered(&mut self, is_over: bool) -> bool {
+        self.inner.scroll_area_hovered(is_over)
     }
     fn tooltip(&self) -> Option<&str> {
         self.inner.tooltip()

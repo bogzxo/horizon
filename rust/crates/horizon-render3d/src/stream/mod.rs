@@ -480,14 +480,14 @@ impl Stream {
             if self.let_go(gpu, scene, usize::MAX) {
                 return self.register(gpu, scene, handle, asset);
             }
-            return refuse("the cluster headers of all meshes do not fit into one buffer");
+            return refuse("the cluster headers of all meshes exceed the buffer size");
         };
         let Some(nodes) = self.nodes.take(nodes, most(size_of::<GpuBvhNode>())) else {
             self.headers.give_back(headers);
             if self.let_go(gpu, scene, usize::MAX) {
                 return self.register(gpu, scene, handle, asset);
             }
-            return refuse("the hierarchies of all meshes do not fit into one buffer");
+            return refuse("the hierarchies of all meshes exceed the buffer size");
         };
         let own = u32::from(coarsest.is_some());
         let Some(numbers) = self.pages.take(pages.saturating_add(own), scene.capacity.virtual_pages) else {
@@ -496,7 +496,7 @@ impl Stream {
             if self.let_go(gpu, scene, usize::MAX) {
                 return self.register(gpu, scene, handle, asset);
             }
-            return refuse("all meshes together have too many pages");
+            return refuse("the meshes exceed the limit of pages in total");
         };
 
         let pages = numbers.start..numbers.end - own;
@@ -558,7 +558,7 @@ impl Stream {
         let needed = self.pinned.div_ceil(u64::from(PAGE_WORDS));
         if needed > u64::from(scene.most_heap_pages) {
             log_warning!(
-                "The geometry heap has {} pages, and the coarsest levels of all meshes need {}. Some will not be drawn.",
+                "The geometry heap has {} pages, but the coarsest levels of all meshes require {}. Some meshes aren't rendered.",
                 scene.most_heap_pages,
                 needed
             );

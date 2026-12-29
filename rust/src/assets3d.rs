@@ -57,6 +57,8 @@ mod shipped;
 mod spent;
 mod texture;
 mod texture_set;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub mod thumbnails;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use key::{shipped_look, shipped_mask, shipped_tile};
@@ -183,7 +185,7 @@ impl TryFrom<String> for CookId {
         let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
         let bytes: Option<Vec<u8>> =
             text.as_bytes().chunks(2).map(|c| Some(digit(c[0])? << 4 | digit(*c.get(1)?)?)).collect();
-        bytes.and_then(|b| b.try_into().ok()).map(Self).ok_or_else(|| format!("{text} is not a SHA-256"))
+        bytes.and_then(|b| b.try_into().ok()).map(Self).ok_or_else(|| format!("{text} isn't a SHA-256 hash"))
     }
 }
 
@@ -261,23 +263,23 @@ pub enum CookFailure {
     File { path: PathBuf, source: Arc<std::io::Error> },
     #[error("{path}: {source}")]
     HMesh { path: PathBuf, source: Arc<HMeshError> },
-    #[error("this block cannot be built: {0}")]
+    #[error("can't build the block: {0}")]
     Block(#[from] ShapeError),
     #[error(transparent)]
     Cut(#[from] CsgError),
     #[error(transparent)]
     Pieces(#[from] PiecesError),
-    #[error("there is no room for the texture {texture}: all {layers} layers for {size} pixels are taken")]
+    #[error("no free layer for the texture {texture}. All {layers} layers for {size} px are in use")]
     NoRoom { texture: String, size: u32, layers: u32 },
-    #[error("cooking was cancelled")]
+    #[error("cooking was canceled")]
     Cancelled,
     /// A bug in the cooker. The log has the panic.
     #[error("cooking stopped unexpectedly")]
     Stopped,
-    #[error("this platform cannot cook meshes and textures")]
+    #[error("cooking meshes and textures isn't supported on this platform")]
     NotBuilt,
     /// In a browser, where nothing can be cooked.
-    #[error("{what} was not published with the game. For a browser it has to be in a scene or a prefab")]
+    #[error("{what} wasn't published with the game. For the browser it must be used in a scene or prefab")]
     NotPacked { what: String },
 }
 

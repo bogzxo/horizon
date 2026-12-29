@@ -7,7 +7,7 @@
 
 use glam::Vec2;
 use hidl_compiler::gameplay::Lifecycle;
-use hidl_runtime::vm::LineCount;
+use hidl_runtime::vm::{LineCount, Reach};
 use horizon_hidl::Value as Doc;
 use horizon_scene::{EntityId, Transform3D, World};
 
@@ -120,7 +120,7 @@ impl GameplayHost {
         if let Some(start) = unknown.next() {
             let end = unknown.next_back().unwrap_or(start);
             let mut found = Vec::new();
-            let mut see = |tick, world: &World| found.push((tick, pose_of(world, entity, tick)));
+            let mut see = |_: &Self, tick, world: &World| found.push((tick, pose_of(world, entity, tick)));
             // What was found before something went wrong is right.
             let _ = self.aside(world, |host, world| {
                 host.play_ticks(world, start, end, &mut see)?;
@@ -147,7 +147,7 @@ impl GameplayHost {
                 self.ring()
                     .get(tick)
                     .map(|entry| entry.given.clone())
-                    .ok_or_else(|| history(format!("tick {tick} was not recorded")))
+                    .ok_or_else(|| history(format!("tick {tick} wasn't recorded")))
             })
             .collect()
     }
@@ -223,7 +223,7 @@ impl GameplayHost {
 
     /// Does `run`, which may go anywhere in the history, and puts the world, the scripts and the history
     /// back exactly as they were, whatever happened.
-    fn aside<T>(
+    pub(super) fn aside<T>(
         &mut self,
         world: &mut World,
         run: impl FnOnce(&mut Self, &mut World) -> Result<T, GameplayError>,
@@ -231,6 +231,11 @@ impl GameplayHost {
         self.ring_mut().note_arrivals(world);
         self.note_end(world);
         let input = self.last_input().clone();
+        if self.fault().is_some() {
+            // A machine whose last call has failed can't be kept. What failed is known here, and is there again afterwards.
+            self.vm_mut().forget_fault();
+            self.vm_mut().finish_tick()?;
+        }
         let saved = self.capture(world)?;
         let sources = self.sources().to_vec();
         let newest = self.newest();
@@ -270,7 +275,7 @@ impl GameplayHost {
         done
     }
 
-    /// Does `run` without anybody hearing of it: nothing is recorded, saved, printed or played, no debugger stops in it, and
+    /// Does `run` without anybody hearing of it: nothing is recorded, saved, printed, played or sent, no debugger stops in it, and
     /// no controller shakes. What was asked for before stays asked for.
     pub(super) fn unheard<T>(&mut self, world: &mut World, run: impl FnOnce(&mut Self, &mut World) -> T) -> T {
         let output = self.take_output();
@@ -289,7 +294,9 @@ impl GameplayHost {
         // Each line was counted when it ran the first time.
         let counts = self.vm_mut().hold_counters();
         let recording = std::mem::replace(&mut self.recording, false);
+        let reach = self.vm_mut().set_reach(Reach::Machine);
         let done = self.quietly(|host| run(host, world));
+        self.vm_mut().set_reach(reach);
         self.recording = recording;
         self.vm_mut().go_on_counting(counts);
         world.take_passes();
@@ -335,9 +342,9 @@ impl GameplayHost {
         }
         let from = tick.saturating_sub(1);
         let given = self.ring().get(tick).map(|entry| entry.given.clone());
-        let given = Given { dt, ..given.ok_or_else(|| history(format!("tick {tick} was not recorded")))? };
+        let given = Given { dt, ..given.ok_or_else(|| history(format!("tick {tick} wasn't recorded")))? };
         let lines = self.aside(world, |host, world| {
-            host.play_ticks(world, from, from, &mut |_, _| ())?;
+            host.play_ticks(world, from, from, &mut |_, _, _| ())?;
             host.enable_counters();
             // A tick that faults moved it before that.
             let _ = host.play_tick(world, &given);

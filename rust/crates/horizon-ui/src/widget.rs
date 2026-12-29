@@ -71,10 +71,31 @@ thread_local! {
     static PAINT_APPEARANCE:std::cell::Cell<Option<Appearance>>=const{std::cell::Cell::new(None)};
     static PAINT_FOCUS_VISIBLE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
     static PAINT_WAKE:std::cell::Cell<Option<f32>>=const{std::cell::Cell::new(None)};
+    /// How many trees are being drawn, one inside the other.
+    static DRAWING:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};
 }
 /// Takes the soonest frame a widget asked for while it was painted.
 pub(crate) fn take_paint_wake() -> Option<f32> {
     PAINT_WAKE.take()
+}
+/// While it lives a tree is drawn, which may be inside another one, as a pane is in the window. What was asked for in the one
+/// around it stays, and [`end`](Self::end) hands on what was asked for in this one. Nobody else tells the window of it.
+pub(crate) struct Drawing(Option<f32>);
+impl Drawing {
+    pub(crate) fn begin() -> Self {
+        let is_inside = DRAWING.replace(DRAWING.get() + 1) > 0;
+        Self(take_paint_wake().filter(|_| is_inside))
+    }
+    pub(crate) fn end(mut self, wake: Option<f32>) {
+        self.0 = self.0.into_iter().chain(wake).reduce(f32::min);
+    }
+}
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        let around = DRAWING.get() - 1;
+        DRAWING.set(around);
+        PAINT_WAKE.set(self.0.filter(|_| around > 0));
+    }
 }
 pub(crate) struct FocusVisibleGuard(bool);
 impl Drop for FocusVisibleGuard {
@@ -260,9 +281,11 @@ impl Paint<'_> {
     /// Asks for another frame `seconds` from now, for work a paint started and will find
     /// finished later, such as a picture being decoded on a thread. It is what
     /// [`EventCtx::redraw_after`] does, for the one place that has no `EventCtx`.
+    #[track_caller]
     pub fn redraw_after(&self, seconds: f32) {
         if seconds.is_finite() {
             let seconds = seconds.max(0.0);
+            crate::costs::asked(seconds);
             PAINT_WAKE.set(Some(PAINT_WAKE.get().map_or(seconds, |at| at.min(seconds))));
         }
     }
@@ -312,6 +335,7 @@ pub struct EventCtx {
     consumed: bool,
     pub(crate) text_focus: bool,
     request_focus: Option<bool>,
+    hands_back_focus: bool,
     capture: Option<bool>,
     redraw: bool,
     smooth: bool,
@@ -345,6 +369,7 @@ impl EventCtx {
             consumed: false,
             text_focus: false,
             request_focus: None,
+            hands_back_focus: false,
             capture: None,
             redraw: false,
             smooth: false,
@@ -375,6 +400,15 @@ impl EventCtx {
         self.request_focus = Some(false);
     }
 
+    /// Gives the keyboard to the widget that had it before this one took it, for a menu that is put away.
+    pub fn hand_back_focus(&mut self) {
+        self.hands_back_focus = true;
+    }
+
+    pub(crate) fn hands_back_focus(&self) -> bool {
+        self.hands_back_focus
+    }
+
     pub(crate) fn wants_blur(&self) -> bool {
         self.request_focus == Some(false)
     }
@@ -387,20 +421,26 @@ impl EventCtx {
         self.capture = Some(false);
     }
 
+    #[track_caller]
     pub fn redraw(&mut self) {
+        crate::costs::asked(0.0);
         self.redraw = true;
     }
 
     /// Say that the widget's size or the place of its children changed in a way the runtime cannot see from what
     /// the widget reports (its `measure`, insets, offset and which children it shows are looked at after every
     /// call that asked for a redraw). The widget, and what its size comes from, is laid out again.
+    #[track_caller]
     pub fn relayout(&mut self) {
+        crate::costs::asked(0.0);
         self.relayout = true;
         self.redraw = true;
     }
 
     /// Ask the host for the next display-paced frame. Renew while motion is active.
+    #[track_caller]
     pub fn request_smooth(&mut self) {
+        crate::costs::asked(0.0);
         self.smooth = true;
     }
 
@@ -419,12 +459,14 @@ impl EventCtx {
         self.smooth
     }
 
+    #[track_caller]
     pub fn redraw_after(&mut self, seconds: f32) {
         let seconds = if seconds.is_finite() && seconds > 0.0 {
             seconds
         } else {
             0.0
         };
+        crate::costs::asked(seconds);
         self.redraw_after = Some(match self.redraw_after {
             Some(current) => current.min(seconds),
             None => seconds,
@@ -469,12 +511,13 @@ impl EventCtx {
 
     /// Takes what a hosted child asked for during a call (see [`EventCtx::nested`]) as if this widget had
     /// asked for it: its actions go out in order, a wish for the keyboard or the pointer (or to let either go)
-    /// is this widget's, and its redraw, relayout, timer, clipboard text and caret area carry over. Says
+    /// is this widget's, and its redraw, relayout, smooth frames, timer, clipboard text and caret area carry over. Says
     /// whether the child consumed the event. A release this widget has already asked to keep as a capture
     /// is not undone by the child.
     pub fn absorb(&mut self, mut child: EventCtx) -> bool {
         self.actions.append(&mut child.actions);
         self.consumed |= child.consumed;
+        self.hands_back_focus |= child.hands_back_focus;
         match child.request_focus {
             Some(true) => self.request_focus = Some(true),
             Some(false) if self.request_focus != Some(true) => self.request_focus = Some(false),
@@ -487,6 +530,7 @@ impl EventCtx {
         }
         self.redraw |= child.redraw;
         self.relayout |= child.relayout;
+        self.smooth |= child.smooth;
         if let Some(after) = child.redraw_after {
             self.redraw_after(after);
         }
@@ -510,11 +554,23 @@ impl EventCtx {
         (result, consumed)
     }
 
-    pub(crate) fn take_actions(&mut self) -> Vec<Action> {
+    /// The same for a part of a control that is several in one. It has the keyboard only while the whole has it and it is the one
+    /// that was reached.
+    pub fn forward_to<R>(&mut self, bounds: Rect, is_reached: bool, f: impl FnOnce(&mut EventCtx) -> R) -> (R, bool) {
+        self.forward(bounds, |child| {
+            child.focused &= is_reached;
+            f(child)
+        })
+    }
+
+    /// What a hosted child asked for so far, taken out of its context before [`absorb`](EventCtx::absorb), for a widget that
+    /// answers to some of it itself. What should go out of this widget is said again with [`emit`](EventCtx::emit).
+    pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
     }
 
-    pub(crate) fn consumed(&self) -> bool {
+    /// Whether the event has been taken, so that nothing else gets it.
+    pub fn consumed(&self) -> bool {
         self.consumed
     }
 
@@ -571,6 +627,10 @@ pub struct Presentation {
 /// `horizon_layout`, and says through the child hooks where they start, whether they show and whether they are cut
 /// off at its edge.
 pub trait Widget: std::any::Any {
+    /// The type of the control, which [`costs`](crate::costs) counts it under.
+    fn kind_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
     /// Consumers opt in once on attachment. Delivery precedes layout, tick and input.
     fn uses_host_surface(&self) -> bool {
         false
@@ -609,6 +669,13 @@ pub trait Widget: std::any::Any {
     /// and when the runtime drains a queued widget mutation. Return true if
     /// the result needs repainting even when the measured size stays the same.
     fn prepare_measure(&mut self, _font: &Font) -> bool {
+        false
+    }
+
+    /// Whether the program changed something here that no frame shows yet. The runtime asks after the program had it in its hands
+    /// (`Ui::get_mut`) and draws once more, so the program asks for no frame itself. The answer is no again after the next tick,
+    /// which calls `ctx.redraw()`.
+    fn wants_drawing(&self) -> bool {
         false
     }
 
@@ -654,7 +721,7 @@ pub trait Widget: std::any::Any {
     /// A key press, offered once to every shown, enabled widget before the focused widget has it (inside the
     /// modal widget while there is one, the front widgets first), for accelerators that work wherever the
     /// keyboard is, a menu bar's shortcuts. [`EventCtx::consume`] it to end the pass and keep the press from the
-    /// focused widget. Called for key presses only.
+    /// focused widget. Besides presses it gets the moment Alt is let go of, if nothing else happened while it was held.
     fn shortcut(&mut self, _ctx: &mut EventCtx, _event: &Event) {}
     /// What the pointer looks like at `point` while it is over the widget (or over a child that says nothing),
     /// `None` for what the parent says, in the end the ordinary arrow.
@@ -709,6 +776,13 @@ pub trait Widget: std::any::Any {
     /// Which axes can scroll from this point, in horizontal and vertical order.
     fn can_autoscroll_at(&self, _bounds: Rect, _point: Vec2) -> (bool, bool) {
         (false, false)
+    }
+
+    /// The pointer came over the area this widget scrolls, or left it. Of areas inside one another only the
+    /// innermost that has something to scroll is told, once for each change and not for every move of the pointer.
+    /// Returns whether the widget wants to be painted again.
+    fn scroll_area_hovered(&mut self, _is_over: bool) -> bool {
+        false
     }
 
     /// Move the content offset by pixels. Returns whether it changed.
@@ -831,4 +905,12 @@ pub trait Widget: std::any::Any {
     }
     /// How large the children are together, before [`child_offset`](Self::child_offset), set after every layout.
     fn set_content_size(&mut self, _size: glam::Vec2) {}
+    /// The pointer is about to be taken away while the widget drags something. What it has reached stays as it is, as if the button
+    /// had been let go there. Without this the [`Phase::Cancel`](horizon_input::Phase::Cancel) that follows takes it back.
+    fn keep_drag(&mut self) {}
+    /// What the widget is, what it is called and what it holds, for a screen reader or a test, with the parts of it that can be used by
+    /// themselves. The widgets in it say it for themselves. `None` for one that is only there for how the others stand.
+    fn access_node(&self, _bounds: Rect) -> Option<crate::accessibility::AccessNode> {
+        None
+    }
 }

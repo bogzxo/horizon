@@ -74,7 +74,7 @@ impl Pieces3D {
         let all = world.resources.get::<Self>()?;
         let id = all.only?;
         if all.nothing {
-            return Some(Err("there is no block and no model beside it"));
+            return Some(Err("no block or model on the same entity"));
         }
         let fragments = match all.fragments(id)? {
             Ok(fragments) => fragments,

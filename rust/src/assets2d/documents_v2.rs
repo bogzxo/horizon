@@ -443,7 +443,7 @@ fn not_of_an_entity(field: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "an entity has no '{field}'. Give it a component, 'Sprite2D look {{ }}', or make it from a prefab, 'entity Coin: prefabs.coin {{ }}'"
+        "an entity has no '{field}'. Add a component ('Sprite2D look {{ }}') or create it from a prefab ('entity Coin: prefabs.coin {{ }}')"
     ))
 }
 
@@ -457,7 +457,7 @@ fn put_path(fields: &mut Fields, path: &[String], value: Value) -> Result<(), St
         fields.push((key.clone(), Value::Object(Vec::new())));
     }
     let Some((_, Value::Object(child))) = fields.iter_mut().find(|(name, _)| name == key) else {
-        return Err(format!("'{key}' is not an object"));
+        return Err(format!("'{key}' isn't an object"));
     };
     put_path(child, &path[1..], value)
 }
@@ -501,7 +501,7 @@ impl Resolved {
             }
             return put_path(fields, &path[1..], value);
         }
-        Err(format!("unknown override target '{}'", path.join(".")))
+        Err(format!("override target '{}' not found", path.join(".")))
     }
 
     fn remove(&mut self, name: &str) -> Result<(), String> {
@@ -510,7 +510,7 @@ impl Resolved {
         } else if let Some(i) = self.children.iter().position(|child| child.name == name) {
             self.children.remove(i);
         } else {
-            return Err(format!("unknown remove target '{name}'"));
+            return Err(format!("remove target '{name}' not found"));
         }
         Ok(())
     }
@@ -578,7 +578,7 @@ where
         depth: usize,
     ) -> Result<Resolved, String> {
         if depth > MAX_DEPTH || self.stack.len() > MAX_DEPTH || self.budget == 0 {
-            return Err("expanded prefab depth or entity count limit reached".into());
+            return Err("the expanded prefab exceeds the limit for depth or entity count".into());
         }
         self.budget -= 1;
         // What is written for the parts of a prefab has no place without it.
@@ -622,7 +622,7 @@ where
                     {
                         if inherited != kind {
                             return Err(format!(
-                                "{place}: component '{name}' already has type '{inherited}'"
+                                "{place}: component '{name}' is already defined with type '{inherited}'"
                             ));
                         }
                         let put = if has_groups(self.in_3d, kind) { put_in_group } else { put };
@@ -660,16 +660,16 @@ where
     fn prefab(&mut self, base: &str, owner: &str, depth: usize) -> Result<Resolved, String> {
         let (path, prefab) = (self.load)(owner, base)?;
         if self.stack.contains(&path) {
-            return Err(format!("prefab cycle: {} -> {path}", self.stack.join(" -> ")));
+            return Err(format!("circular prefab reference: {} -> {path}", self.stack.join(" -> ")));
         }
         if prefab.kind != DocumentKind::Prefab {
-            return Err(format!("'{path}' is not a prefab"));
+            return Err(format!("'{path}' isn't a prefab"));
         }
         if prefab.in_3d != self.in_3d {
             let kind = |in_3d| if in_3d { "3D" } else { "2D" };
             let owner = if owner.is_empty() { "this document" } else { owner };
             return Err(format!(
-                "'{owner}' is {} and its prefab '{path}' is {}. They have to be the same",
+                "'{owner}' is {}, but its prefab '{path}' is {}. Both must be 2D or both 3D",
                 kind(self.in_3d),
                 kind(prefab.in_3d)
             ));
@@ -683,7 +683,7 @@ where
 
 pub(super) fn no_prefab(_: &str, name: &str) -> Result<(String, DocumentV2), String> {
     Err(format!(
-        "cannot resolve prefab '{name}' without an asset store"
+        "can't resolve prefab '{name}' without an asset store"
     ))
 }
 
@@ -897,7 +897,7 @@ mod tests {
         let error = |text: &str| DocumentV2::parse(text).err().unwrap();
         assert_eq!(
             error("prefab 2d\nentity Coin { }\nentity Shine { }"),
-            "3:8: A prefab has one entity at its top, and 'Shine' is another one. Put it below 'Coin', between its braces"
+            "3:8: A prefab can only have one root entity. Move 'Shine' into the braces of 'Coin'"
         );
         assert!(error("scene 2d\nentity A: prefabs.b {\n    remove Arm.hand,\n}").starts_with("3:"));
         assert!(DocumentV2::parse("scene 2d entity Actor: variant { entity Arm { remove hand, }, remove leg }").is_ok());
@@ -926,7 +926,7 @@ mod tests {
         assert!(
             doc.prefab("loop", |_, _| Ok(("loop".into(), doc.clone())))
                 .unwrap_err()
-                .contains("cycle")
+                .contains("circular")
         );
     }
 
@@ -948,18 +948,18 @@ mod tests {
             ("tags: [hero], layer: 2, Sprite2D look { asset: \"a.png\", blend_mode: additive, sorting_layer: 3 }", ""),
             ("Horizon.Engine.Sprite2D look { tint: 0 }, Mine own { Speed: 1, kind: \"fast\" }", ""),
             ("tags: [\"two words\"], Text2D words { text: \"center\" }", ""),
-            ("tags: [\"hero\"]", "1:30: One of the known names is written without quotes, `hero`."),
-            ("Tags: [hero]", "1:23: 'Tags' is called 'tags'"),
-            ("sprite2d look {}", "1:23: 'sprite2d' is called 'Sprite2D'"),
-            ("Sprite2D look { BlendMode: additive }", "'BlendMode' is called 'blend_mode'"),
-            ("Sprite2D look { color: 0 }", "'color' is called 'tint'"),
-            ("Sprite2D look { blend_mode: \"additive\" }", "without quotes, `additive`"),
-            ("RigidBody2D body { mask: [1, \"hero\"] }", "without quotes, `hero`"),
+            ("tags: [\"hero\"]", "1:30: Fixed names have no quotes: `hero`."),
+            ("Tags: [hero]", "1:23: Use 'tags' instead of 'Tags'"),
+            ("sprite2d look {}", "1:23: Use 'Sprite2D' instead of 'sprite2d'"),
+            ("Sprite2D look { BlendMode: additive }", "Use 'blend_mode' instead of 'BlendMode'"),
+            ("Sprite2D look { color: 0 }", "Use 'tint' instead of 'color'"),
+            ("Sprite2D look { blend_mode: \"additive\" }", "Fixed names have no quotes: `additive`"),
+            ("RigidBody2D body { mask: [1, \"hero\"] }", "Fixed names have no quotes: `hero`"),
             ("look.blend_mode: multiply, Arm.tags: [hero]", ""),
-            ("look.blend_mode: \"multiply\"", "1:24: One of the known names"),
-            ("look.BlendMode: multiply", "1:24: 'BlendMode' is called"),
-            ("Arm.tags: [\"hero\"]", "1:24: One of the known names"),
-            ("Arm.at: (1, 1)", "1:24: 'at' is called 'position'"),
+            ("look.blend_mode: \"multiply\"", "1:24: Fixed names have no quotes"),
+            ("look.BlendMode: multiply", "1:24: Use 'blend_mode' instead of 'BlendMode'"),
+            ("Arm.tags: [\"hero\"]", "1:24: Fixed names have no quotes"),
+            ("Arm.at: (1, 1)", "1:24: Use 'position' instead of 'at'"),
         ] {
             let document = if body.contains("Arm.") || body.starts_with("look.") {
                 format!("scene 2d entity a: b {{ {body} }}")
@@ -979,7 +979,7 @@ mod tests {
         assert!(DocumentV2::parse("#define scene\nlet prefab = {};").is_err());
         for old in ["let scene = { name: \"a\", entities: [] };", ""] {
             let error = DocumentV2::parse(old).unwrap_err();
-            assert!(error.starts_with("1:1: A document starts with 'scene 2d'"), "{old}: {error}");
+            assert!(error.starts_with("1:1: A document must start with 'scene 2d'"), "{old}: {error}");
         }
     }
 
@@ -988,8 +988,8 @@ mod tests {
         let base = "prefab 2d entity Base { entity Arm {}, Mine own {} }";
         let load = |_: &str, _: &str| Ok(("b".into(), DocumentV2::parse(base)?));
         for (body, says) in [
-            ("type: Sprite2D", "1:24: an entity has no 'type'. Give it a component"),
-            ("properties: { tint: 0 }", "1:24: an entity has no 'properties'. Give it a component"),
+            ("type: Sprite2D", "1:24: an entity has no 'type'. Add a component"),
+            ("properties: { tint: 0 }", "1:24: an entity has no 'properties'. Add a component"),
             ("Arm.type: Sprite2D", "1:24: an entity has no 'type'"),
             ("entity Arm { type: Sprite2D }", "1:37: an entity has no 'type'"),
             // What a script calls its own fields is its business.
@@ -1021,7 +1021,7 @@ mod tests {
             ("Sprite2D a { visible: true tint: 0 }", "1:47: Expected ','"),
             ("entity b {} entity c {}", "1:32: Expected ','"),
             ("position: vec(0, 0)", "1:31: "),
-            ("at: (0, 0)", "1:21: 'at' is called 'position'"),
+            ("at: (0, 0)", "1:21: Use 'position' instead of 'at'"),
             ("tags: [hero]", ""),
             ("tags: [hero], Sprite2D a { visible: true, }, entity b {},", ""),
         ] {
@@ -1276,7 +1276,7 @@ entity Character {
         let spec = read("position: (1, 2, 3), scale: (2, 2, 2)").unwrap();
         assert!(spec.entities[0].components.is_empty());
         assert_eq!(spec.entities[0].transform3d.unwrap().position, Some(glam::Vec3::new(1.0, 2.0, 3.0)));
-        assert!(read("at: (1, 2, 3)").unwrap_err().contains("called 'position'"));
+        assert!(read("at: (1, 2, 3)").unwrap_err().contains("Use 'position' instead of 'at'"));
         assert_eq!(read("spatial: none").unwrap().entities[0].transform3d, None);
     }
 }

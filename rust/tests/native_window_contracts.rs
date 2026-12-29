@@ -24,6 +24,12 @@ fn restore_geometry_survives_transient_sizes_and_monitor_changes() {
     for x in [-900, 150] {
         let normal = WindowBounds::new(Some([x, 30]), [720, 480], false);
         assert_eq!(tracker.observe_geometry(normal, false, false), normal);
+        // A window of macOS keeps its points on another display, so it has more pixels there.
+        let kept = if cfg!(target_os = "macos") {
+            WindowBounds::new(Some([x * 3 / 2, 45]), [1080, 720], false)
+        } else {
+            normal
+        };
         for (minimized, maximized, fullscreen, size) in [
             (false, true, false, [1920, 1080]),
             (false, false, true, [2560, 1440]),
@@ -35,20 +41,20 @@ fn restore_geometry_survives_transient_sizes_and_monitor_changes() {
             let current = tracker.observe_geometry(observed, minimized, fullscreen);
             assert_eq!(
                 current.size,
-                if size.contains(&0) { normal.size } else { size }
+                if size.contains(&0) { kept.size } else { size }
             );
             assert_eq!(
                 tracker.normal_bounds(),
                 WindowBounds {
                     scale_factor: 1.5,
-                    ..normal
+                    ..kept
                 }
             );
         }
         let mut resized = WindowBounds::new(None, [800, 600], false);
         resized.scale_factor = f32::NAN;
         let current = tracker.observe_geometry(resized, false, false);
-        assert_eq!(current.position, normal.position);
+        assert_eq!(current.position, kept.position);
         assert_eq!(current.scale_factor, 1.);
         assert_eq!(current, tracker.normal_bounds());
     }

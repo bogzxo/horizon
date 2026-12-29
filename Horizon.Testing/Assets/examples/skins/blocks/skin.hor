@@ -1,0 +1,99 @@
+// The Blocks skin, plain pixel art in four themes, for the tests and the gallery.
+//
+// Everything up to "themes" is what the themes have in common, and under "themes" every one of them lists only what it
+// does differently. Whoever loads the skin says which one they want, or gets the one called "theme".
+//
+// The art is looked up in sprites.hor by name, in the theme of the skin. Components find the sprites that are named
+// after what they ask for by themselves (a button asks for "button", "button_hover" and "button_pressed"), so only
+// what goes by another name is listed under regions. A region is the name of a sprite, or an object when there is more
+// to say, like { sprite: "bar_fill", tint: (r, g, b, a) }.
+//
+// Icons are what [icon:name] in a text draws. Every sprite is an icon by its own name already, the ones listed here
+// give a sprite a shorter name. Every icon is drawn as tall as the line of text it is in. Icons that belong together
+// but whose art isn't all the same height say how many pixels of art make a line with height, which draws them all at
+// the one scale.
+//
+// A set of icons (icon_sets) says what some icons are called on another gamepad, or on a keyboard. A text that starts
+// with [icons:shapes] is written with the names on the left and shows the icons on the right.
+
+let ink = (0.11, 0.11, 0.17, 1.0);
+
+// The buttons of a theme that is too light to be written on in white
+func dark_text() {
+    let regions = {};
+    for (name in ["button", "button_pill"]) {
+        for (state in ["", "_hover", "_pressed", "_selected"]) {
+            regions[name + state] = { sprite: name + state, text_color: ink };
+        }
+    }
+    regions["header"] = { sprite: "header", text_color: ink };
+    return regions;
+}
+
+let skin = {
+    title: "Blocks",
+    sprites: "sprites.hor",
+    theme: "blue",
+    font: { dir: "Assets/examples/fonts/blocks/", file: "blocks.fnt" },
+
+    art_scale: 2,
+    text_scale: 0.4,
+    text_color: (0.93, 0.95, 1.0, 1.0),
+    control_text_color: (1.0, 1.0, 1.0, 1.0),
+    panel_color: (0.08, 0.1, 0.15, 0.96),
+    control_color: (0.16, 0.18, 0.28, 1.0),
+    field_color: (0.05, 0.05, 0.08, 0.95),
+    track_color: (0.0, 0.0, 0.0, 0.0),
+    hover_color: (1.0, 1.0, 1.0, 0.1),
+    disabled_tint: (1.0, 1.0, 1.0, 0.4),
+    icon_label_color: (1.0, 1.0, 1.0, 1.0),
+    icon_scale: 1.33,
+
+    button_padding: (14, 9),
+    progress_inset: (4, 4),
+    toggle_size: 20,
+    spacing: 10,
+
+    regions: {
+        progress_frame: "bar_frame",
+        progress_fill: "bar_fill",
+        toggle_on: "check_on",
+        toggle_off: "check_off",
+        slider_handle: "slider_knob",
+        textbox: "button_outline",
+        textbox_focused: "button_outline_selected",
+        selection: "selector"
+    },
+
+    icons: {
+        star: "star_flat",
+        check: "round_check",
+        cross: "round_cross",
+        plus: "round_plus",
+        minus: "round_minus",
+        up: { sprite: "arrow_up", height: 9 },
+        down: { sprite: "arrow_down", height: 9 },
+        left: { sprite: "arrow_left", height: 9 },
+        right: { sprite: "arrow_right", height: 9 },
+        lock: "icon_lock",
+        sword: "icon_sword",
+        shield: "icon_shield",
+        dpad: "pad_dpad",
+        stick_up: { sprite: "pad_stick_up", height: 9 },
+        stick_down: { sprite: "pad_stick_down", height: 9 },
+        stick_left: { sprite: "pad_stick_left", height: 9 },
+        stick_right: { sprite: "pad_stick_right", height: 9 }
+    },
+
+    icon_sets: {
+        shapes: { pad_a: "pad_cross", pad_b: "pad_circle", pad_x: "pad_square", pad_y: "pad_triangle" },
+        keyboard: { pad_a: "key_space", pad_b: "key_e", pad_x: "key_q", stick_up: "key_w", stick_left: "key_a", stick_down: "key_s", stick_right: "key_d" }
+    },
+
+    themes: {
+        blue: { accent_color: (0.23, 0.48, 0.84, 1.0) },
+        red: { accent_color: (0.84, 0.29, 0.3, 1.0) },
+        yellow: { accent_color: (0.95, 0.76, 0.19, 1.0), bar_text_color: ink, regions: dark_text() },
+        grey: { accent_color: (0.76, 0.79, 0.84, 1.0), bar_text_color: ink, regions: dark_text() }
+    }
+};

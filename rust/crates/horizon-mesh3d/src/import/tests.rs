@@ -392,7 +392,7 @@ fn single_pictures_are_read_and_packed() {
     assert_eq!((packed.width, packed.name.as_str(), &packed.pixels[..4]), (2, "orm", &[255, 50, 60, 255][..]));
     assert_eq!(pack_orm("orm", [None, None, None]).unwrap(), None);
     let error = read_image("a.png", b"nothing").unwrap_err().to_string();
-    assert!(error.contains("neither a PNG"), "{error}");
+    assert!(error.contains("isn't a PNG or JPEG"), "{error}");
 }
 
 #[test]
@@ -673,10 +673,19 @@ fn light_comes_through_leaves_whatever_their_name_is() {
     assert_eq!(through(&[0, 90, 0, 255, 0, 90, 255, 0], fence.clone()), 0.6);
     assert_eq!(through(&[0, 90, 255, 255, 0, 90, 0, 0], fence), 0.0);
     // The file has the last word, also when it says none.
-    for says in [0.25, 0.0] {
-        let mut leaf = sheet("Leaves", "MASK", true, 0.0);
-        leaf["extensions"] = json!({"KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": says}});
-        assert_eq!(through(&holes, leaf), says);
+    for (name, says) in [("Leaves", 0.25), ("Leaves", 0.0), ("Hair", 0.25)] {
+        let mut sheet = sheet(name, "MASK", true, 0.0);
+        sheet["extensions"] = json!({"KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": says}});
+        assert_eq!(through(&holes, sheet), says, "{name}");
+    }
+    // Hair is made of the same sheets with holes, and light through it makes it grey.
+    for name in ["Hair_01", "f004_hairDouble", "Eyelashes", "EYEBROWS", "Brown brows", "beard_long", "Fur"] {
+        for mode in ["MASK", "BLEND"] {
+            assert_eq!(through(&holes, sheet(name, mode, true, 0.0)), 0.0, "{name} {mode}");
+        }
+    }
+    for name in ["Maidenhair fern", "Hairgrass", "Leaves furry", "brown_weeds"] {
+        assert_eq!(through(&holes, sheet(name, "MASK", true, 0.0)), 0.6, "{name} is a plant");
     }
 }
 
@@ -694,7 +703,7 @@ fn a_blended_sheet_with_holes_is_cut_out() {
     let model = leaves(&[0, 90, 0, 255, 0, 90, 0, 0], 1.0);
     assert_eq!((model.materials[0].alpha_cutout, model.materials[0].opacity), (0.5, 1.0));
     assert_eq!(model.meshes[0].mesh.slots[0].raster, RasterClass::Masked);
-    assert!(model.warnings[0].starts_with("Leaves blends"), "{:?}", model.warnings);
+    assert!(model.warnings[0].starts_with("Leaves uses alpha blending"), "{:?}", model.warnings);
     // A solid one stays solid, and what is clear as a whole stays glass.
     let solid = leaves(&[0, 90, 0, 255, 0, 90, 0, 255], 1.0);
     let half = leaves(&[0, 90, 0, 100, 0, 90, 0, 100], 1.0);
@@ -1067,15 +1076,15 @@ fn packed_views_that_lie_are_errors() {
         load(&json, &blob).unwrap_err().to_string()
     };
     for (name, value, says) in [
-        ("byteOffset", json!(u64::MAX), "past the end"),
-        ("byteLength", json!(100_000), "past the end"),
-        ("buffer", json!(9), "past the end"),
-        ("count", json!(u64::MAX), "too large"),
-        ("count", json!(4_000_000), "more than its bytes"),
-        ("count", json!(5), "another length"),
-        ("byteStride", json!(0), "another length"),
+        ("byteOffset", json!(u64::MAX), "exceeds its buffer"),
+        ("byteLength", json!(100_000), "exceeds its buffer"),
+        ("buffer", json!(9), "exceeds its buffer"),
+        ("count", json!(u64::MAX), "is too large"),
+        ("count", json!(4_000_000), "more data than its size"),
+        ("count", json!(5), "decompressed size"),
+        ("byteStride", json!(0), "decompressed size"),
         ("mode", json!("WAVES"), "described wrongly"),
-        ("filter", json!("OCTAHEDRAL"), "doesn't go with"),
+        ("filter", json!("OCTAHEDRAL"), "doesn't match its stride"),
         ("byteLength", json!(3), "damaged"),
     ] {
         let message = refused(name, value.clone());

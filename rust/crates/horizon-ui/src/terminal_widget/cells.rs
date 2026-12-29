@@ -11,14 +11,16 @@ use crate::theme::towards;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CellMetrics {
     pub size: Vec2,
+    /// How far below the top of the cell its text begins, so that it is in the middle where rows stand apart.
+    pub text_top: f32,
     /// From the top of the cell to the baseline.
-    baseline: f32,
+    pub baseline: f32,
     /// How far the glyphs reach below the baseline.
     descent: f32,
 }
 
 impl CellMetrics {
-    pub fn of(font: &Font, px: f32) -> Self {
+    pub fn of(font: &Font, px: f32, spacing: f32) -> Self {
         // The advance of a long run of M so that rounding in the layout doesn't skew a single one
         const PROBE: usize = 16;
         let or = |value: f32, otherwise: f32| {
@@ -29,10 +31,22 @@ impl CellMetrics {
             }
         };
         let width = font.measure(&"M".repeat(PROBE), px).x / PROBE as f32;
-        let height = or(font.line_height(px).round(), px * 1.2);
+        let height = or((font.line_height(px) * spacing).round(), px * 1.2 * spacing);
+        let line = font.line_height(px).round();
+        let text_top = if spacing > 1.0 && line.is_finite() {
+            ((height - line) * 0.5).floor().max(0.0)
+        } else {
+            0.0
+        };
+        let ascent = font.ascent(px);
         Self {
             size: Vec2::new(or(width, px * 0.6), height),
-            baseline: or(font.ascent(px), height * 0.8).min(height),
+            text_top,
+            baseline: if ascent.is_finite() && ascent > 0.0 {
+                (text_top + ascent).min(height)
+            } else {
+                height * 0.8
+            },
             descent: or(font.descent(px).abs(), height * 0.2),
         }
     }
@@ -131,7 +145,8 @@ impl Face {
         }
         if self.strike {
             // Through the middle of the lower-case letters, a third of the ascent over the baseline
-            line(canvas, top + cell.baseline * 0.68 - t * 0.5, self.ink);
+            let above = cell.text_top;
+            line(canvas, top + above + (cell.baseline - above) * 0.68 - t * 0.5, self.ink);
         }
         if self.overline {
             line(canvas, top, self.ink);

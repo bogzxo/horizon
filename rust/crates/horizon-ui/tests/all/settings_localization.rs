@@ -78,7 +78,8 @@ fn page(keyed: &[&str]) -> SettingsPage {
             say("help", HELP),
         )
         .group("Herd · Coat")
-        .choices(["narrow", "broad"])
+        // Four of them, since up to three short ones stand beside each other and open no list.
+        .choices(["narrow", "broad", "even", "none"])
         .choice_labels([say("first", FIRST), say("second", SECOND)])
         .buttons([say("book", BUTTON)]),
         UiSetting::new("herd_name", "Herd", SettingKind::Text, "")
@@ -307,7 +308,7 @@ fn keyboard_help_overlay_and_save_failure_notice_localize_with_english_fallback(
     assert!(
         english
             .iter()
-            .any(|h| h.keys == "Space, Enter" && h.does == "Turn it on or off")
+            .any(|h| h.keys == "Space, Enter" && h.does == "Turn the setting on or off")
     );
 
     let snap = language(

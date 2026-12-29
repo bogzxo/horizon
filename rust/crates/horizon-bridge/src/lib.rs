@@ -11,6 +11,9 @@
 mod client;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod debug;
+pub mod drive;
+#[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
+pub mod editor;
 mod frame_ring;
 pub mod game_agent;
 mod input;
@@ -34,7 +37,7 @@ pub use input::{
     InputBatch, InputEvent, InputEventKind, KeyModifiers, MouseButton, PointerKind, ScrollPhase,
     apply_bridge_events_to_input_state, horizon_events_to_bridge,
 };
-pub use protocol::ENVIRONMENT_VARIABLE;
+pub use protocol::{ENVIRONMENT_VARIABLE, WORD_VARIABLE, editor_word};
 pub use protocol::{
     BridgeControlAction, BridgeMessage, BridgeMessageError, ExternalMemoryKind, FRAME_HEADER_LEN,
     FrameReady, HelloAck, HelloMessage, LogLevel, MAX_FRAME_BYTES, Metrics, PROTOCOL_VERSION,
@@ -104,6 +107,7 @@ mod tests {
             external_memory_kind: None,
             hdr: Some(false),
             debugger: Some("skyline".into()),
+            word: None,
         });
         let json = hello.to_json();
         let parsed = BridgeMessage::from_json(&json).unwrap();
@@ -334,6 +338,7 @@ mod session_tests {
             external_memory_kind: None,
             hdr: None,
             debugger: None,
+            word: None,
         })
         .unwrap();
         let hello = host.handshake().unwrap();

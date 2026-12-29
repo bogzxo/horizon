@@ -71,7 +71,7 @@ struct Near {
 }
 
 /// All beds in the heights of one folder.
-pub(super) struct Beds {
+pub(crate) struct Beds {
     blocks: BTreeMap<(i32, i32), Vec<(u16, Corner)>>,
     area: Area,
 }
@@ -100,7 +100,7 @@ impl Beds {
 
     /// Of `rivers` in the terrains with these heights, each with the place where it stands. As the heights are the same, each
     /// of them shows the beds of all.
-    pub fn of(terrains: &[(TerrainLook, Affine3)], rivers: &[Digger]) -> Self {
+    pub(super) fn of(terrains: &[(TerrainLook, Affine3)], rivers: &[Digger]) -> Self {
         let mut all: BTreeMap<(i32, i32), Vec<Corner>> = BTreeMap::new();
         for (look, place) in terrains {
             let back = place.inverse();

@@ -1,0 +1,214 @@
+/* One style for the three sites. Each page sets its accent and the height of its sun on <html>. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fffdfa, #12100e);
+  --surface: light-dark(#f7f2ec, #1c1814);
+  --ink: light-dark(#1c1512, #f7f1e8);
+  --soft: light-dark(#4d423a, #cdc1b1);
+  --muted: light-dark(#6b5e54, #a89986);
+  --line: light-dark(#ddd2c6, #3a3028);
+  --accent: light-dark(#b0360e, #ff8a4c);
+  --loud: var(--accent);
+  --fill: var(--accent);
+  --on-fill: light-dark(#ffffff, #1a0d06);
+  --word: light-dark(#a8350f, #ff9a62);
+  --string: light-dark(#7a5200, #f3c969);
+  --type: light-dark(#8c2f4a, #ffb3a0);
+  --head: Bahnschrift, "DIN Condensed", "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
+  --body: system-ui, "Segoe UI", Roboto, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, Menlo, monospace;
+  --edge: clamp(1rem, 4vw, 3.5rem);
+  --rise: 50%;
+}
+[data-site="horizon"] {
+  --accent: light-dark(#875400, #ffd159);
+  --loud: light-dark(#b56d00, #ffd159);
+  --fill: light-dark(#ffc23d, #ffd159);
+  --on-fill: #1c1206;
+  --rise: 0%;
+}
+[data-site="hidl"] {
+  --accent: light-dark(#a8232b, #ff7d68);
+  --rise: 72%;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-padding-top: 5rem; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 1.0625rem/1.6 var(--body);
+  overflow-wrap: break-word;
+}
+h1, h2, h3, .rows dt, .count td { font-variation-settings: "wdth" 75; }
+h1, h2, h3 { font-family: var(--head); font-stretch: condensed; line-height: 1.05; margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(3.25rem, 1.6rem + 7vw, 8rem); font-weight: 700; line-height: .95; letter-spacing: -.005em; }
+h1 em { color: var(--loud); font-style: normal; }
+h2 { font-size: clamp(2rem, 1.5rem + 1.8vw, 3.25rem); font-weight: 700; line-height: 1; }
+h3 { font-size: 1.375rem; font-weight: 600; line-height: 1.2; }
+p, ul, ol, dl, figure, pre, table { margin: 0; }
+p, li, dd { max-width: 64ch; text-wrap: pretty; }
+a { color: inherit; text-decoration-color: var(--accent); text-decoration-thickness: .12em; text-underline-offset: .2em; }
+a:hover { color: var(--accent); }
+:focus-visible { outline: .1875rem solid var(--accent); outline-offset: .1875rem; }
+img, video { display: block; max-width: 100%; height: auto; }
+code, kbd, pre { font-family: var(--mono); font-size: .9em; font-variant-ligatures: none; }
+
+.skip { position: absolute; left: -100vw; }
+.skip:focus { left: var(--edge); top: .5rem; z-index: 3; background: var(--bg); padding: .5rem 1rem; }
+
+/* Header: one row, the same on all three. */
+.top { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); }
+.top nav, .top ul { display: flex; align-items: center; }
+.top nav { justify-content: space-between; gap: .75rem; padding: 0 var(--edge); min-height: 3.5rem; }
+.top ul { list-style: none; padding: 0; gap: clamp(.75rem, 2.5vw, 2rem); }
+.top a { display: flex; align-items: center; gap: .5rem; min-height: 2.75rem; text-decoration: none; color: var(--soft); white-space: nowrap; }
+.top a:hover { color: var(--accent); }
+.top a[aria-current] { color: var(--ink); font-weight: 700; box-shadow: none; border-bottom: .1875rem solid var(--accent); padding-top: .1875rem; }
+.family a { font-family: var(--head); font-size: 1.25rem; }
+.top img { width: 1.5rem; height: 1.5rem; }
+
+/* The horizon: headline, sun, proof, water. */
+.hero { padding-top: clamp(2.25rem, 4.5vw, 4rem); overflow: clip; }
+.hero h1, .hero .pitch { margin-inline: var(--edge); }
+.pitch { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 2rem; align-items: end; margin-top: 1.75rem; }
+.pitch > div:first-child { padding-bottom: clamp(2rem, 4vw, 3.5rem); }
+.lede { font-size: clamp(1.125rem, 1rem + .6vw, 1.5rem); line-height: 1.45; color: var(--soft); max-width: 46ch; }
+.go { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; margin-top: 1.75rem; }
+.button { display: inline-flex; align-items: center; min-height: 3rem; padding: .5rem 1.375rem; background: var(--fill); color: var(--on-fill); font-weight: 650; text-decoration: none; border: 2px solid var(--fill); border-radius: .25rem; }
+.button:hover { background: var(--bg); color: var(--ink); border-color: var(--accent); }
+.fine { color: var(--muted); font-size: .9375rem; margin-top: 1rem; }
+.sky { align-self: end; overflow: hidden; height: clamp(9rem, 19vw, 17rem); }
+.sun { display: block; width: auto; height: 100%; margin-inline: auto; translate: 0 var(--rise); view-transition-name: sun; }
+.shore { position: relative; border-block: 1px solid var(--line); background: var(--surface); }
+.shore img { width: 100%; }
+figcaption, .credit { color: var(--muted); font-size: .9375rem; padding: .75rem 0 0; max-width: 72ch; }
+.shore + .water { margin-top: 0; }
+.hero figcaption { padding-inline: var(--edge); max-width: none; }
+.water { display: block; width: clamp(9rem, 24vw, 21rem); height: auto; margin-inline: auto; }
+.hero .water { margin: .75rem calc(var(--edge) + (100% - 2 * var(--edge)) * .2) 0 auto; translate: 50% 0; }
+
+/* A section: heading left, substance right, a line above. */
+section { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 1.5rem clamp(2rem, 5vw, 5rem); margin: clamp(3.5rem, 8vw, 7rem) var(--edge) 0; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+section > * { min-width: 0; }
+.body { display: grid; gap: 1.5rem; align-content: start; }
+.body > * { min-width: 0; }
+.body > .go { margin-top: 0; }
+.body > h3 { font-size: 1.75rem; margin-top: 1.5rem; }
+section > header p { margin-top: 1rem; color: var(--soft); max-width: 38ch; }
+.big { font-size: clamp(1.25rem, 1.1rem + .7vw, 1.625rem); line-height: 1.4; max-width: 44ch; }
+.wide { grid-column: 1 / -1; margin-top: 1rem; }
+.wide img, .wide video { width: 100%; border: 1px solid var(--line); }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 2rem 1.5rem; }
+
+/* Rows instead of cards. */
+.rows > div { display: grid; grid-template-columns: minmax(8rem, 3fr) minmax(0, 7fr); gap: .25rem 2rem; padding: 1.25rem 0; border-top: 1px solid var(--line); }
+.rows > div:first-child { border-top: 0; padding-top: 0; }
+.rows dt { font: 600 1.375rem/1.25 var(--head); font-stretch: condensed; }
+.rows dd { margin: 0; color: var(--soft); }
+.plain { padding-left: 1.25rem; }
+.plain li + li { margin-top: .625rem; }
+.plain li::marker { color: var(--accent); }
+
+/* Code. */
+.code { border: 1px solid var(--line); background: var(--surface); }
+.code figcaption { max-width: none; padding: .625rem 1rem; border-bottom: 1px solid var(--line); color: var(--soft); }
+pre { padding: 1rem; overflow-x: auto; line-height: 1.55; tab-size: 4; font-size: .9375rem; }
+pre code { font-size: 1em; }
+pre.out { border-top: 1px solid var(--line); color: var(--soft); white-space: pre-wrap; }
+pre.out strong { color: var(--loud); }
+.small img { max-width: 26.25rem; width: 100%; border: 1px solid var(--line); }
+pre b { color: var(--word); font-weight: 600; }
+pre i { color: var(--muted); font-style: normal; }
+pre q { color: var(--string); quotes: none; }
+pre q::before, pre q::after { content: none; }
+pre u { color: var(--type); text-decoration: none; }
+.shore .code { border: 0; display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); grid-template-rows: auto auto 1fr; }
+.shore .code > pre:not(.out) { grid-row: 2 / span 2; }
+.cases { grid-column: 2; display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; align-self: end; margin: 0 var(--edge) 1.25rem 1.5rem; font: 700 1.375rem/1 var(--head); font-variation-settings: "wdth" 75; }
+.cases span { display: grid; place-items: center; height: 2.25rem; color: #1c1206; background: color-mix(in oklab, #ffe3a1, #ff7d3c calc(var(--n) * 20%)); }
+.shore .code figcaption { grid-column: 1 / -1; }
+.shore pre { padding-inline: var(--edge); font-size: clamp(.875rem, .75rem + .5vw, 1.125rem); }
+.shore .code figcaption { padding-inline: var(--edge); }
+.shore pre.out { border-top: 0; padding-inline: 1.5rem var(--edge); }
+
+/* Tables. */
+.scroll { overflow-x: auto; container-type: inline-size; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+caption { text-align: left; color: var(--muted); font-size: .9375rem; padding-bottom: .75rem; }
+th, td { text-align: left; font-weight: 400; padding: .75rem 1rem .75rem 0; border-top: 1px solid var(--line); vertical-align: baseline; }
+thead th { color: var(--muted); font-size: .9375rem; border-top: 0; }
+td:last-child, th:last-child { padding-right: 0; }
+.count td { font: 700 clamp(1.75rem, 1.4rem + 1.2vw, 2.5rem)/1 var(--head); font-stretch: condensed; color: var(--loud); text-align: right; white-space: nowrap; }
+.bar { display: block; height: .5rem; margin-top: .375rem; background: linear-gradient(var(--accent) 0 0) 0 / calc(var(--ms) / 16.7 * 100%) 100% no-repeat var(--line); }
+@container (max-width: 34rem) {
+  .stack thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .stack tr, .stack th, .stack td { display: block; }
+  .stack tr { border-top: 1px solid var(--line); padding: .75rem 0; }
+  .stack th, .stack td { border: 0; padding: .125rem 0; }
+  .stack th { font-weight: 650; }
+  .stack td::before { content: attr(data-label) ": "; color: var(--muted); }
+}
+
+/* The switch from the settings of Hex, as a drawing. */
+.setting { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .25rem 1.5rem; padding: 1.25rem; border: 1px solid var(--line); background: var(--surface); }
+.setting p { color: var(--soft); }
+.setting svg { grid-row: 1 / span 2; grid-column: 2; width: 3.25rem; height: auto; }
+
+/* Works with. */
+.family-rows > div { grid-template-columns: minmax(6rem, 2fr) minmax(0, 8fr); }
+
+.bottom { margin: clamp(4rem, 9vw, 8rem) 0 0; border-top: 1px solid var(--line); padding: 2rem var(--edge) 3rem; color: var(--soft); }
+.bottom .water { margin: -2rem auto 2.5rem; translate: 0 .75rem; }
+.bottom ul { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; list-style: none; padding: 0; }
+.bottom li a { display: inline-block; padding: .25rem 0; }
+.bottom p { margin-top: 1rem; }
+
+@media (max-width: 56rem) {
+  section { grid-template-columns: minmax(0, 1fr); }
+  section > header p { max-width: 64ch; }
+}
+@media (max-width: 44rem) {
+  .pitch { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .pitch > div:first-child { padding-bottom: 1.5rem; }
+  .sky { height: 7rem; }
+  .hero .water { margin-inline: auto; translate: none; }
+  .rows > div, .family-rows > div { grid-template-columns: minmax(0, 1fr); }
+  .shore .code { grid-template-columns: minmax(0, 1fr); }
+  .cases { grid-column: 1; margin-inline: var(--edge); }
+  .shore .code > pre:not(.out) { grid-row: auto; }
+  .shore pre.out { border-left: 0; border-top: 1px solid var(--line); padding-inline: var(--edge); }
+  .top nav { gap: .5rem; }
+  .top ul { gap: .75rem; }
+  .top a { font-size: .9375rem; }
+  .family a { font-size: 1.125rem; }
+  .top img { display: none; }
+}
+@media (max-width: 23rem) {
+  .top ul:last-child li:nth-last-child(2):not(:first-child) { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+  .sun { animation: rise 1.4s cubic-bezier(.2, .7, .2, 1) backwards; }
+  @keyframes rise { from { translate: 0 100%; } }
+}
+@media (forced-colors: active) {
+  .bar { forced-color-adjust: none; }
+}
+@media print {
+  .top { position: static; }
+  video { display: none; }
+}
+@supports not (color: light-dark(#000, #fff)) {
+  /* One style for the three sites. Each page sets its accent and the height of its sun on <html>. */
+:root { --bg: #fffdfa; --surface: #f7f2ec; --ink: #1c1512; --soft: #4d423a; --muted: #6b5e54; --line: #ddd2c6; --accent: #b0360e; --on-fill: #ffffff; --word: #a8350f; --string: #7a5200; --type: #8c2f4a; }
+  [data-site="horizon"] { --accent: #875400; --loud: #b56d00; --fill: #ffc23d; }
+  [data-site="hidl"] { --accent: #a8232b; }
+}
+@supports not (color: light-dark(#000, #fff)) { @media (prefers-color-scheme: dark) {
+  /* One style for the three sites. Each page sets its accent and the height of its sun on <html>. */
+:root { --bg: #12100e; --surface: #1c1814; --ink: #f7f1e8; --soft: #cdc1b1; --muted: #a89986; --line: #3a3028; --accent: #ff8a4c; --on-fill: #1a0d06; --word: #ff9a62; --string: #f3c969; --type: #ffb3a0; }
+  [data-site="horizon"] { --accent: #ffd159; --loud: #ffd159; --fill: #ffd159; }
+  [data-site="hidl"] { --accent: #ff7d68; }
+} }

@@ -1,4 +1,4 @@
-//! The two games of HIDL's guide, `docs/guide` in `hidl`, and the one of its page for agents. After each section of a chapter the project has to load
+//! The two games of HIDL's guide, `docs/guide` in `hidl`. After each section of a chapter the project has to load
 //! and run without a word, and at the end the game is played.
 #![cfg(all(feature = "scripting", feature = "nanite"))]
 
@@ -183,7 +183,7 @@ fn walk(x: f32, jump: bool) -> TickInput {
 
 /// The first button of the menu.
 fn play() -> TickInput {
-    TickInput { said: vec![Said { name: "play".into(), value: None }], ..Default::default() }
+    TickInput { said: vec![Said { name: "play".into(), value: None, index: None, is_secret: false }], ..Default::default() }
 }
 
 fn purse(game: &Game, field: &str) -> f64 {
@@ -263,9 +263,9 @@ fn the_test_of_the_2d_game_plays_it() {
     let (_, files) = sections.iter().find(|(title, _)| title == "A test that plays").unwrap();
     let ends = |name: &str, files: &BTreeMap<String, String>| {
         let mut game = Game::new(name, files);
-        game.host.run_test("test_the_hero_takes_a_coin").unwrap();
+        game.host.run_test("the hero takes a coin").unwrap();
         for _ in 0..240 {
-            // A test that throws ends the tick with a fault, and its end says what it threw.
+            // An `assert` that isn't so ends the tick with a fault, and the end of the test says what it told.
             let ran = game.host.step(&mut game.world, DT, &TickInput::default());
             if let Some(end) = game.host.test_end(&game.world) {
                 assert!((60..=62).contains(&game.host.tick()), "{} ticks", game.host.tick());
@@ -278,8 +278,10 @@ fn the_test_of_the_2d_game_plays_it() {
     assert_eq!(ends("2d-test", files), TestEnd::Passed);
     let mut slow = files.clone();
     let hero = slow.get_mut("scripts/PlayerController.hor").unwrap();
-    *hero = hero.replace("speed: f32 = 180", "speed: f32 = 18");
-    let failed = TestEnd::Failed { why: "0 coins, not 1".into(), at: Some(("scripts/Tests.hor".into(), 9)) };
+    let (before, behind) = hero.split_once("speed: f32 in 10 to 600 = 180,").expect("the speed of the hero");
+    *hero = format!("{before}speed: f32 in 10 to 600 = 18,{behind}");
+    let why = "`scene.Hero.purse.coins == 1` is false\n  left:  0\n  right: 1".into();
+    let failed = TestEnd::Failed { why, at: Some(("scripts/Tests.hor".into(), 8)) };
     assert_eq!(ends("2d-test-slow", &slow), failed);
 }
 
@@ -311,47 +313,6 @@ fn the_3d_game_can_be_won() {
     game.step(&TickInput::default().with("interact", 0.0, true, true));
     assert_eq!(game.field("Door", "door", "open"), Value::Bool(true));
     game.until("out of the yard", 8.0, |game| to(game, 0.0, -13.0), |game| at(game).z < -10.5);
-    assert_eq!(game.said, "");
-}
-
-/// The game that the skill page shows to agents, played until it is lost and once more.
-#[test]
-fn the_game_of_the_skill_can_be_played() {
-    let sections = sections("../../.agents/skills/hidl/SKILL.md");
-    let (_, files) = sections.iter().find(|(title, _)| title == "A game").unwrap();
-    let files = files.iter().filter_map(|(file, text)| Some((file.strip_prefix("stars/")?.to_owned(), text.clone())));
-    let mut game = Game::new("skill", &files.collect());
-    let number = |game: &Game, field: &str| match game.field("Game", "sky", field) {
-        Value::Number(n) => n,
-        other => panic!("{field} is {other:?}"),
-    };
-    let lowest = |game: &Game| {
-        let stars = game.world.entities_with_tag("star").map(|id| game.world.world_position(id).unwrap());
-        stars.min_by(|a, b| a.y.total_cmp(&b.y)).map(|star| star.x)
-    };
-    let after = |game: &Game| {
-        let x = game.world.world_position(game.find("Basket")).unwrap().x;
-        walk(lowest(game).map_or(0.0, |star| (star - x).signum()), false)
-    };
-    game.step(&TickInput::default());
-    while number(&game, "caught") < 5.0 {
-        game.step(&after(&game));
-        assert!(game.host.tick() < 3600 && number(&game, "lost") < 3.0, "{} caught", number(&game, "caught"));
-    }
-    while number(&game, "lost") < 3.0 {
-        let away = if lowest(&game).unwrap_or(1.0) > 0.0 { -1.0 } else { 1.0 };
-        game.step(&walk(away, false));
-        assert!(game.host.tick() < 7200, "nothing is lost");
-    }
-    for _ in 0..120 {
-        game.step(&TickInput::default());
-    }
-    game.step(&walk(0.0, true));
-    game.step(&TickInput::default());
-    assert_eq!((number(&game, "caught"), number(&game, "lost")), (0.0, 0.0), "Space begins it again");
-    game.end();
-    let saved = fs::read_to_string(game.root.join("saves/save.json")).unwrap();
-    assert!(saved.contains("best") && saved.contains("caught"), "{saved}");
     assert_eq!(game.said, "");
 }
 

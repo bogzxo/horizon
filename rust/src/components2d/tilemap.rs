@@ -266,7 +266,7 @@ impl TileMapComponent {
 
     pub(crate) fn resolve(&mut self, scope: &SceneAssets) -> Result<(), String> {
         if scope.is_released() {
-            return Err("scene assets were released".into());
+            return Err("the scene assets were unloaded".into());
         }
         #[cfg(feature = "effects")]
         let source = scope.assets().store().source();

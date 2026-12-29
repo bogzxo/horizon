@@ -9,7 +9,7 @@ use thiserror::Error;
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum PlatformError {
     /// The platform, the build or the host has no way to do it. `reason` says which of them.
-    #[error("{feature} is unsupported: {reason}")]
+    #[error("{feature} isn't supported: {reason}")]
     Unsupported {
         feature: &'static str,
         reason: &'static str,

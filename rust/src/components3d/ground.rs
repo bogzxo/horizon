@@ -531,9 +531,9 @@ impl Terrain3D {
         entity.enabled_components::<TerrainLayer3D>().for_each(|layer| there[layer.paint as usize] += 1);
         const NAMES: [&str; 4] = ["base", "red", "green", "blue"];
         if let Some(at) = there.iter().position(|count| *count > 1) {
-            return Some(format!("{} layers of the ground lie on {}. Only the first is drawn", there[at], NAMES[at]));
+            return Some(format!("{} ground layers have the slot {}. Only the first is rendered", there[at], NAMES[at]));
         }
-        (there[0] == 0).then(|| "The ground has no layer on base, so it is grey where nothing is painted".into())
+        (there[0] == 0).then(|| "The ground has no layer in the slot base. Unpainted areas are gray".into())
     }
 }
 
@@ -842,7 +842,7 @@ impl GroundPaint {
         let size = [picture.width(), picture.height()];
         let pixels = picture.rgba().as_chunks::<4>().0.to_vec();
         Self::from_pixels(size, metres, pixels).ok_or_else(|| {
-            format!("a mask has at most {LARGEST_MASK} pixels each way, and this one {} x {}", size[0], size[1])
+            format!("a mask can have at most {LARGEST_MASK} pixels per side, this one has {} x {}", size[0], size[1])
         })
     }
 

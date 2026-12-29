@@ -11,15 +11,16 @@
 //! next tick. [`LanguageServer::set_woken`] is called on the reading thread
 //! when anything arrives, for an application that sleeps between frames.
 //! Anything asked before the server answered `initialize` waits in order, so a
-//! file can be opened the moment the server is started.
+//! file can be opened the moment the server is started. The process itself is
+//! started on a thread of its own, since a busy system can take a second for it.
 //!
 //! Questions return a [`PendingRequest`], nothing here blocks until one is
 //! waited on, and a request can be cancelled.
 
 use std::io::{self, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -57,11 +58,42 @@ struct Shared {
     writer: Mutex<Option<Sender<JsonRpcMessage>>>,
     woken: Mutex<Option<Woken>>,
     errors: Mutex<String>,
+    // The process, once there is one
+    child: Mutex<Option<Child>>,
+    // Somebody may answer at the other end
+    connected: AtomicBool,
     started: Instant,
     disposed: AtomicBool,
 }
 
 impl Shared {
+    fn new(options: ClientOptions) -> (Arc<Self>, Receiver<JsonRpcMessage>) {
+        let (sender, receiver) = mpsc::channel();
+        let shared = Self {
+            client: Mutex::new(LanguageClient::new(options)),
+            mailbox: Mutex::new(BoundedMap::new(MAILBOX_LIMIT)),
+            arrived: Condvar::new(),
+            writer: Mutex::new(Some(sender)),
+            woken: Mutex::new(None),
+            errors: Mutex::new(String::new()),
+            child: Mutex::new(None),
+            connected: AtomicBool::new(false),
+            started: Instant::now(),
+            disposed: AtomicBool::new(false),
+        };
+        (Arc::new(shared), receiver)
+    }
+
+    fn child(&self) -> MutexGuard<'_, Option<Child>> {
+        self.child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn is_disposed(&self) -> bool {
+        self.disposed.load(Ordering::SeqCst)
+    }
+
     fn now_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }
@@ -177,60 +209,183 @@ impl PendingRequest {
 /// A language server over a pipe.
 pub struct LanguageServer {
     shared: Arc<Shared>,
-    child: Mutex<Option<Child>>,
     name: String,
     language_id: String,
     root_directory: String,
 }
 
-impl LanguageServer {
-    /// Starts a server's process in a folder and begins initializing it. An error when the process
-    /// cannot be started (the command is not there).
-    pub fn start(options: ClientOptions, command: &str, arguments: &[String]) -> io::Result<Self> {
-        let mut process = build_command(command, arguments);
-        process
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if std::path::Path::new(&options.root_directory).is_dir() {
-            process.current_dir(&options.root_directory);
+/// The process of a server and what is written to and read from it.
+struct Launched {
+    child: Child,
+    input: ChildStdout,
+    output: ChildStdin,
+    errors: Option<ChildStderr>,
+}
+
+fn launch(command: &str, arguments: &[String], root_directory: &str) -> io::Result<Launched> {
+    let mut process = build_command(command, arguments);
+    process
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if std::path::Path::new(root_directory).is_dir() {
+        process.current_dir(root_directory);
+    }
+    let mut child = process.spawn()?;
+    let streams = (child.stdout.take(), child.stdin.take());
+    let errors = child.stderr.take();
+    match streams {
+        (Some(input), Some(output)) => Ok(Launched {
+            child,
+            input,
+            output,
+            errors,
+        }),
+        _ => {
+            end(&mut child);
+            Err(io::Error::other("the process has no pipes"))
         }
-        let mut child = process.spawn()?;
-        let input = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("no stdout"))?;
-        let output = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("no stdin"))?;
-        let errors = child.stderr.take();
-        let mut options = options;
-        options.process_id.get_or_insert(std::process::id());
-        let server = Self::over(options, input, output, Some(child));
-        if let Some(mut errors) = errors {
-            let shared = Arc::clone(&server.shared);
-            let _ = thread::Builder::new()
-                .name("language-server-stderr".into())
-                .spawn(move || {
-                    let mut buffer = [0u8; 2048];
-                    while let Ok(read) = errors.read(&mut buffer) {
-                        if read == 0 {
-                            break;
-                        }
-                        let mut text = shared.errors.lock().unwrap_or_else(|p| p.into_inner());
-                        text.push_str(&String::from_utf8_lossy(&buffer[..read]));
-                        if text.len() > ERROR_OUTPUT_LIMIT {
-                            let mut cut = text.len() - ERROR_OUTPUT_LIMIT;
-                            while !text.is_char_boundary(cut) {
-                                cut += 1;
-                            }
-                            text.drain(..cut);
+    }
+}
+
+fn end(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Keeps the end of what a server says beside the protocol.
+fn read_errors(shared: Arc<Shared>, mut errors: ChildStderr) {
+    let _ = thread::Builder::new()
+        .name("language-server-stderr".into())
+        .spawn(move || {
+            let mut buffer = [0u8; 2048];
+            while let Ok(read) = errors.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                let mut text = shared.errors.lock().unwrap_or_else(|p| p.into_inner());
+                text.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                if text.len() > ERROR_OUTPUT_LIMIT {
+                    let mut cut = text.len() - ERROR_OUTPUT_LIMIT;
+                    while !text.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    text.drain(..cut);
+                }
+            }
+        });
+}
+
+/// Begins to write what waits in `receiver` and to read what the server says.
+fn connect<R, W>(shared: &Arc<Shared>, receiver: Receiver<JsonRpcMessage>, input: R, output: W)
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    shared.connected.store(true, Ordering::SeqCst);
+
+    // The writer, one thread so what is sent goes out in the order it was made and a full pipe
+    // never holds up the reader
+    let writing = Arc::clone(shared);
+    let _ = thread::Builder::new()
+        .name("language-server-writer".into())
+        .spawn(move || {
+            let mut writer = ContentLengthWriter::new(output);
+            for message in receiver {
+                if writer.write_message(&message.to_value()).is_err() {
+                    let _ = writing.with(|client, _| {
+                        client.closed(Some("the connection to the language server was lost"))
+                    });
+                    writing.wake();
+                    break;
+                }
+            }
+        });
+
+    // The reader
+    let reading = Arc::clone(shared);
+    let _ = thread::Builder::new()
+        .name("language-server-reader".into())
+        .spawn(move || {
+            let mut reader = ContentLengthReader::new(input);
+            let mut why = None;
+            loop {
+                match reader.read_message(false) {
+                    Ok(Some(body)) if body.is_empty() => continue,
+                    Ok(Some(body)) => {
+                        if let Ok(message) = JsonRpcMessage::parse(&body) {
+                            reading.with(|client, _| client.receive(message));
+                            reading.wake();
                         }
                     }
-                });
+                    Ok(None) => break,
+                    Err(error) => {
+                        if !reading.is_disposed() {
+                            why = Some(error.to_string());
+                        }
+                        break;
+                    }
+                }
+            }
+            reading.with(|client, _| client.closed(why.as_deref()));
+            reading.wake();
+        });
+}
+
+impl LanguageServer {
+    /// Starts a server's process in a folder and begins initializing it. It returns at once, whatever the system takes to start the
+    /// process, and what is asked meanwhile waits. When the process can't be started, for example since the command isn't there,
+    /// the server has [`failed`](Self::failure).
+    pub fn start(mut options: ClientOptions, command: &str, arguments: &[String]) -> Self {
+        options.process_id.get_or_insert(std::process::id());
+        let (command, arguments) = (command.to_owned(), arguments.to_vec());
+        let root_directory = options.root_directory.clone();
+        Self::start_by(options, move || {
+            launch(&command, &arguments, &root_directory)
+        })
+    }
+
+    /// [`start`](Self::start) with `launch` for what starts the process, which runs on a thread of its own.
+    fn start_by(
+        options: ClientOptions,
+        launch: impl FnOnce() -> io::Result<Launched> + Send + 'static,
+    ) -> Self {
+        let (server, receiver) = Self::new(options);
+        let shared = Arc::clone(&server.shared);
+        let starting = thread::Builder::new()
+            .name("language-server-start".into())
+            .spawn(move || match launch() {
+                Ok(Launched {
+                    mut child,
+                    input,
+                    output,
+                    errors,
+                }) => {
+                    let mut place = shared.child();
+                    // Nobody wants it any more, and nobody else knows that it runs
+                    if shared.is_disposed() {
+                        drop(place);
+                        end(&mut child);
+                        return;
+                    }
+                    *place = Some(child);
+                    drop(place);
+                    if let Some(errors) = errors {
+                        read_errors(Arc::clone(&shared), errors);
+                    }
+                    connect(&shared, receiver, input, output);
+                }
+                Err(error) => {
+                    let why = format!("can't start the process: {error}");
+                    shared.with(|client, _| client.closed(Some(&why)));
+                    shared.wake();
+                }
+            });
+        if let Err(error) = starting {
+            let why = format!("can't create a thread: {error}");
+            server.shared.with(|client, _| client.closed(Some(&why)));
         }
-        Ok(server)
+        server
     }
 
     /// A server over streams that are already open, a server in the same process, or one a test provides.
@@ -239,68 +394,20 @@ impl LanguageServer {
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
+        let (server, receiver) = Self::new(options);
+        *server.shared.child() = child;
+        connect(&server.shared, receiver, input, output);
+        server
+    }
+
+    /// A server that nobody listens to yet. What it is told waits in the receiver.
+    fn new(options: ClientOptions) -> (Self, Receiver<JsonRpcMessage>) {
         let (name, language_id, root_directory) = (
             options.name.clone(),
             options.language_id.clone(),
             options.root_directory.clone(),
         );
-        let (sender, receiver) = mpsc::channel::<JsonRpcMessage>();
-        let shared = Arc::new(Shared {
-            client: Mutex::new(LanguageClient::new(options)),
-            mailbox: Mutex::new(BoundedMap::new(MAILBOX_LIMIT)),
-            arrived: Condvar::new(),
-            writer: Mutex::new(Some(sender)),
-            woken: Mutex::new(None),
-            errors: Mutex::new(String::new()),
-            started: Instant::now(),
-            disposed: AtomicBool::new(false),
-        });
-
-        // The writer, one thread so what is sent goes out in the order it was made and a full pipe
-        // never holds up the reader
-        let writing = Arc::clone(&shared);
-        let _ = thread::Builder::new()
-            .name("language-server-writer".into())
-            .spawn(move || {
-                let mut writer = ContentLengthWriter::new(output);
-                for message in receiver {
-                    if writer.write_message(&message.to_value()).is_err() {
-                        let _ = writing
-                            .with(|client, _| client.closed(Some("the pipe to the server broke")));
-                        writing.wake();
-                        break;
-                    }
-                }
-            });
-
-        // The reader
-        let reading = Arc::clone(&shared);
-        let _ = thread::Builder::new()
-            .name("language-server-reader".into())
-            .spawn(move || {
-                let mut reader = ContentLengthReader::new(input);
-                let mut why = None;
-                loop {
-                    match reader.read_message(false) {
-                        Ok(Some(body)) if body.is_empty() => continue,
-                        Ok(Some(body)) => {
-                            if let Ok(message) = JsonRpcMessage::parse(&body) {
-                                reading.with(|client, _| client.receive(message));
-                                reading.wake();
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(error) => {
-                            if !reading.disposed.load(Ordering::SeqCst) {
-                                why = Some(error.to_string());
-                            }
-                            break;
-                        }
-                    }
-                }
-                reading.with(|client, _| client.closed(why.as_deref()));
-                reading.wake();
-            });
+        let (shared, receiver) = Shared::new(options);
 
         // Time, for what is held back while typing and what waits to be asked about a still file
         let ticking: Weak<Shared> = Arc::downgrade(&shared);
@@ -308,7 +415,7 @@ impl LanguageServer {
             .name("language-server-timer".into())
             .spawn(move || {
                 while let Some(shared) = ticking.upgrade() {
-                    if shared.disposed.load(Ordering::SeqCst) {
+                    if shared.is_disposed() {
                         break;
                     }
                     shared.with(|client, now| client.tick(now));
@@ -318,25 +425,24 @@ impl LanguageServer {
             });
 
         shared.with(|client, _| client.start());
-        Self {
-            shared,
-            child: Mutex::new(child),
-            name,
-            language_id,
-            root_directory,
-        }
+        (
+            Self {
+                shared,
+                name,
+                language_id,
+                root_directory,
+            },
+            receiver,
+        )
+    }
+
+    /// The server's process, for a host that reports what its helpers cost. `None` while it is being started, when the client runs
+    /// over pipes of the host's own, or when the server has been taken down.
+    pub fn process_id(&self) -> Option<u32> {
+        self.shared.child().as_ref().map(Child::id)
     }
 
     /// What it is called in a configuration, csharp-ls, pyright, what a status bar says.
-    /// The server's process, for a host that reports what its helpers cost. `None` when the
-    /// client runs over pipes of the host's own, or the server has been taken down.
-    pub fn process_id(&self) -> Option<u32> {
-        self.child
-            .lock()
-            .ok()
-            .and_then(|child| child.as_ref().map(Child::id))
-    }
-
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -349,9 +455,13 @@ impl LanguageServer {
         &self.root_directory
     }
 
-    /// Called on the reading thread when something arrives, for the editor's thread to be woken.
+    /// Called on a thread of the server's when something arrives, for the editor's thread to be woken. A server that has failed
+    /// before this calls it at once.
     pub fn set_woken(&self, woken: impl Fn() + Send + Sync + 'static) {
         *self.shared.woken.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(woken));
+        if self.state() == ClientState::Failed {
+            self.shared.wake();
+        }
     }
 
     /// Whether initialize has been answered, after which what was asked goes straight out.
@@ -368,14 +478,13 @@ impl LanguageServer {
         self.shared.client().failure().map(str::to_owned)
     }
 
-    /// Whether its process is up and the connection open.
+    /// Whether its process is up or being started, and the connection open.
     pub fn is_running(&self) -> bool {
         let connected = !matches!(
             self.shared.client().state(),
             ClientState::Failed | ClientState::Stopped | ClientState::ShuttingDown
         );
-        let mut child = self.child.lock().unwrap_or_else(|p| p.into_inner());
-        let alive = match child.as_mut() {
+        let alive = match self.shared.child().as_mut() {
             Some(child) => matches!(child.try_wait(), Ok(None)),
             None => true,
         };
@@ -808,7 +917,8 @@ impl LanguageServer {
             return;
         }
         let pending = self.shared.with(|client, _| client.shutdown());
-        if let Some(id) = pending {
+        // A server whose process is still being started can't answer
+        if let Some(id) = pending.filter(|_| self.shared.connected.load(Ordering::SeqCst)) {
             let request = PendingRequest {
                 shared: Arc::clone(&self.shared),
                 id,
@@ -822,7 +932,8 @@ impl LanguageServer {
             .unwrap_or_else(|p| p.into_inner())
             .take();
         self.shared.with(|client, _| client.closed(None));
-        if let Some(mut child) = self.child.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        let child = self.shared.child().take();
+        if let Some(mut child) = child {
             loop {
                 match child.try_wait() {
                     Ok(Some(_)) => break,
@@ -831,8 +942,7 @@ impl LanguageServer {
                         thread::sleep(left.min(Duration::from_millis(5)));
                     }
                     _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        end(&mut child);
                         break;
                     }
                 }
@@ -950,6 +1060,84 @@ fn resolve_windows_command(command: &str) -> std::path::PathBuf {
 mod tests {
     use super::*;
 
+    fn until(is: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !is() {
+            assert!(Instant::now() < end, "it takes too long");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_command_that_is_not_there_is_a_server_that_failed() {
+        let options = ClientOptions::new("nobody", "text", ".");
+        let server = LanguageServer::start(options, "no-such-language-server", &[]);
+        let hears = || {
+            let (tells, told) = mpsc::channel();
+            server.set_woken(move || drop(tells.send(())));
+            told.recv_timeout(Duration::from_secs(60))
+                .expect("it says so");
+        };
+        hears();
+        let why = server.failure().expect("it failed");
+        assert!(why.starts_with("can't start the process: "), "{why}");
+        assert!(!server.is_running() && server.process_id().is_none());
+        hears(); // also for somebody who only listens now
+    }
+
+    /// The process is held back until the test lets it go, so this would never end if anything here waited for it.
+    #[test]
+    fn nothing_waits_for_the_process_to_start() {
+        let (go, may_go) = mpsc::channel::<()>();
+        let options = ClientOptions::new("slow", "text", ".");
+        let server = LanguageServer::start_by(options.clone(), move || {
+            let _ = may_go.recv();
+            Err(io::Error::other("the test says so"))
+        });
+        server.open("a.txt", "one");
+        server.change("a.txt", "two");
+        assert!(server.is_running() && !server.is_ready());
+        assert_eq!(server.process_id(), None);
+        drop(go);
+        until(|| server.state() == ClientState::Failed);
+        assert_eq!(
+            server.failure().as_deref(),
+            Some("can't start the process: the test says so")
+        );
+
+        // One that nobody wants any more isn't waited for either, and is ended as soon as it is there
+        let (go, may_go) = mpsc::channel::<()>();
+        let (tells, ended) = mpsc::channel();
+        let server = LanguageServer::start_by(options, move || {
+            let _ = may_go.recv();
+            let (command, arguments) = if cfg!(windows) {
+                ("ping", ["-n", "30", "127.0.0.1"].as_slice())
+            } else {
+                ("sleep", ["30"].as_slice())
+            };
+            let arguments: Vec<String> = arguments.iter().map(|a| (*a).to_owned()).collect();
+            let started = launch(command, &arguments, ".")?;
+            let _ = tells.send(started.child.id());
+            Ok(started)
+        });
+        let shared = Arc::clone(&server.shared);
+        let started = Instant::now();
+        server.dispose();
+        assert!(
+            started.elapsed() < DISPOSE_TIMEOUT / 2,
+            "nobody is there who could answer"
+        );
+        assert_eq!(server.state(), ClientState::Stopped);
+        drop(go);
+        ended
+            .recv_timeout(Duration::from_secs(60))
+            .expect("it was started");
+        // The thread lets go of what it shares once it has ended the process
+        drop(server);
+        until(|| Arc::strong_count(&shared) == 1);
+        assert!(shared.child().is_none());
+    }
+
     #[test]
     fn a_server_that_never_answers_is_ended_in_time() {
         // Runs for half a minute and reads nothing
@@ -965,8 +1153,12 @@ mod tests {
                 ClientOptions::new("silent", "text", "."),
                 command,
                 &arguments,
-            )
-            .unwrap();
+            );
+            assert!(
+                server.is_running(),
+                "while its process is being started too"
+            );
+            until(|| server.process_id().is_some());
             assert!(server.is_running());
             let started = Instant::now();
             match within {
@@ -981,7 +1173,7 @@ mod tests {
             // The program goes on for half a minute if nobody ends it. How long Windows needs to end one depends on what
             // else it has to do.
             assert!(took < Duration::from_secs(15), "{took:?}");
-            assert!(server.child.lock().unwrap().is_none());
+            assert!(server.shared.child().is_none());
             assert!(!server.is_running());
             // A second time there is nothing left to wait for
             let again = Instant::now();

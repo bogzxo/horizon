@@ -13,8 +13,8 @@ pub enum ColorParseError {
 impl fmt::Display for ColorParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Length(n) => write!(f, "expected 3, 4, 6 or 8 hex digits, found {n}"),
-            Self::Digit(c) => write!(f, "{c:?} is not a hex digit"),
+            Self::Length(n) => write!(f, "expected 3, 4, 6 or 8 hex digits, got {n}"),
+            Self::Digit(c) => write!(f, "{c:?} isn't a hex digit"),
         }
     }
 }

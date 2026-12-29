@@ -327,7 +327,7 @@ fn what_a_layout_does_wrong_is_said_once() {
         step(&mut host, &mut world);
     }
     let said = host.take_output();
-    assert_eq!(said, "layouts/hud.layout.hor:19:32: There is no 'kes'\n");
+    assert_eq!(said, "layouts/hud.layout.hor:19:32: 'kes' not found\n");
     // With a mistake in the file the layout from before stays.
     project.write("layout\nstack hud { colour: 0xffffff }");
     step(&mut host, &mut world);
@@ -529,7 +529,7 @@ fn what_was_pressed_is_pressed_again_when_a_tick_is_played_again() {
     let (mut host, mut world) = project.boot();
     host.record_history(60);
     step(&mut host, &mut world);
-    let said = vec![Said { name: "play".into(), value: None }, Said { name: "volume".into(), value: Some(Value::Number(0.5)) }];
+    let said = vec![Said { name: "play".into(), value: None, index: None, is_secret: false }, Said { name: "volume".into(), value: Some(Value::Number(0.5)), index: None, is_secret: false }];
     host.step(&mut world, DT, &TickInput { said, ..Default::default() }).unwrap();
     for _ in 0..5 {
         step(&mut host, &mut world);

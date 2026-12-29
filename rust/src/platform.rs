@@ -37,15 +37,15 @@ pub enum RunError {
     Window(#[from] winit::error::OsError),
     #[error(transparent)]
     EventLoop(#[from] winit::error::EventLoopError),
-    #[error("display does not support presentation on this adapter")]
+    #[error("the display doesn't support presentation with this GPU")]
     UnsupportedDisplay,
-    #[error("WebGPU surface validation failure")]
+    #[error("WebGPU surface validation failed")]
     Validation,
     #[error("HTML canvas not found: {0}")]
     Canvas(String),
-    #[error("the graphics device was lost: {0}")]
+    #[error("the GPU device was lost: {0}")]
     DeviceLost(String),
-    #[error("stock player: {0}")]
+    #[error("player: {0}")]
     StockPlayer(String),
     /// Frames that were asked for in files can't be made, see [`GameEngine::render`].
     #[error("{0}")]
@@ -58,8 +58,12 @@ mod early;
 pub use early::prepare_graphics;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod render;
+#[cfg(all(feature = "tools", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+mod unseen;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use render::{RenderJob, Rendered};
+#[cfg(all(feature = "tools", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+pub use unseen::{Unseen, UnseenFrame, UnseenTimes, UnseenTrial};
 #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
 pub use early::prepare_3d;
 mod gpu_probe;
@@ -355,7 +359,7 @@ pub struct Presenter {
     color_report: crate::desktop::DisplayColorInfo,
     probe: Option<gpu_probe::Probe>,
     // The surface drops before the window it was created from.
-    instance: wgpu::Instance,
+    pub(crate) instance: wgpu::Instance,
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     configured: bool,
@@ -490,6 +494,11 @@ impl Presenter {
 
     /// What [`create_for_surface`](Self::create_for_surface) needs to find the device for its scenes.
     fn device_instance() -> wgpu::Instance {
+        // How long the steps of each start took, for the progress of the next one.
+        #[cfg(all(feature = "nanite", any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+        if let Ok(cache) = crate::desktop::PlatformPaths::cache("Horizon") {
+            crate::loading::progress::keep_in(cache.join("loading"));
+        }
         // One folder for all games and for Hex, because most of their shaders are the same.
         #[cfg(all(feature = "nanite", target_os = "windows"))]
         if let Ok(cache) = crate::desktop::PlatformPaths::cache("Horizon") {
@@ -556,7 +565,7 @@ impl Presenter {
                 #[cfg(not(target_arch = "wasm32"))]
                 let message = message + &crate::graphics::vulkan_refusals(&adapter);
                 let reason = format!("{reason:?}: {message}");
-                crate::core::log_warning!("The graphics device was lost, a new one is made. {reason}");
+                crate::core::log_warning!("Graphics device lost. Creating a new one. {reason}");
                 *slot = Some(reason);
                 drop(slot);
                 // A shared secondary may detect the loss while the primary
@@ -873,7 +882,7 @@ impl Presenter {
 
     fn command(&mut self, request: SurfaceCommand) -> Result<(), String> {
         let Some(window) = &self.window else {
-            return Err("the frames go into files and have no window".into());
+            return Err("no window in offline rendering".into());
         };
         match request {
             SurfaceCommand::Detach => {
@@ -1076,6 +1085,11 @@ impl Presenter {
             status.error = error;
             status.last_request = id;
         }
+        // An editor goes on without its viewport. A game would stay black.
+        #[cfg(feature = "nanite")]
+        if self.scene3d.is_none() && engine.frame().world3d.as_ref().is_some_and(|world| !world.rests()) {
+            self.gpu.can_draw_3d()?;
+        }
         let errors = self.errors.count();
         let result = self.present_capturing(engine.frame(), captures);
         // wgpu checks a submission before it gives back, so what this frame got wrong is known now.
@@ -1220,7 +1234,7 @@ impl Presenter {
                 Status::Lost => {
                     let why = crate::graphics::vulkan_refusals(&self.gpu.adapter);
                     if !why.is_empty() {
-                        crate::core::log_warning!("The window's picture was lost and is made anew.{why}");
+                        crate::core::log_warning!("Window surface lost. Creating a new one.{why}");
                     }
                     self.surface = None;
                     self.configured = false;
@@ -1310,7 +1324,7 @@ impl Presenter {
             && self
                 .probe
                 .as_ref()
-                .is_some_and(|p| !p.diagnostics_enabled())
+                .is_some_and(|p| !p.stays())
         {
             self.probe = None;
         }
@@ -1516,7 +1530,7 @@ impl StartWatch {
             self.noticed += 1;
             if StartupTrace::is_on() {
                 crate::core::log_info!(
-                    "[Startup] the window didn't answer for {} ms, {} ms after it opened.",
+                    "[Startup] The window didn't respond for {} ms, {} ms after it opened.",
                     busy.as_millis(),
                     at.as_millis()
                 );
@@ -1531,7 +1545,7 @@ impl StartWatch {
             return;
         }
         crate::core::log_info!(
-            "[Startup] the longest time the window didn't answer was {} ms, {} ms after it opened. {} were longer than {} ms.",
+            "[Startup] Longest time without a response: {} ms, {} ms after the window opened. {} periods exceeded {} ms.",
             self.longest.0.as_millis(),
             self.longest.1.as_millis(),
             self.noticed,
@@ -1575,6 +1589,8 @@ fn attributes(cfg: &WindowConfig) -> Result<WindowAttributes, RunError> {
                 CornerPreference::Round
             })
     };
+    #[cfg(target_os = "linux")]
+    let a = known_to_desktop(a);
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
@@ -1596,6 +1612,19 @@ fn attributes(cfg: &WindowConfig) -> Result<WindowAttributes, RunError> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     Ok(a)
+}
+
+/// Gives a window the name of the program as its application id, on Wayland and on X11. A desktop finds the icon in the
+/// `.desktop` file of the same name, and keeps the windows of a program together.
+#[cfg(target_os = "linux")]
+pub(crate) fn known_to_desktop(window: WindowAttributes) -> WindowAttributes {
+    use winit::platform::wayland::WindowAttributesExtWayland;
+
+    let program = std::env::current_exe().ok();
+    match program.as_deref().and_then(std::path::Path::file_name).and_then(std::ffi::OsStr::to_str) {
+        Some(name) => window.with_name(name, name),
+        None => window,
+    }
 }
 
 /// Text on the system clipboard. The browser's is asynchronous, so a paste there
@@ -2236,6 +2265,11 @@ impl Pacer {
     fn take_slept(&mut self) -> bool {
         std::mem::take(&mut self.slept)
     }
+    /// How long the frame at `last` asked to wait, in seconds, once that time is over.
+    fn waited(&self, last: Instant, now: Instant) -> Option<f32> {
+        let due = self.deadline.filter(|at| *at <= now)?;
+        Some(due.saturating_duration_since(last).as_secs_f32())
+    }
     pub(crate) fn begin_frame(&mut self) {
         self.deadline = None;
         self.retry_at = None;
@@ -2286,6 +2320,12 @@ impl Pacer {
             }
         }
         self.frames = self.frames.max(std::mem::take(&mut c.frames_requested));
+    }
+    /// Reads what a look asked for. No frame was drawn, so what was asked for before still stands.
+    fn end_look(&mut self, now: Instant, c: &mut SceneCommands) {
+        let frames = self.frames;
+        self.end_frame(now, c);
+        self.frames = self.frames.max(frames);
     }
     fn request_at(&mut self, at: Instant) {
         self.deadline = Some(self.deadline.map_or(at, |old| old.min(at)));
@@ -2680,9 +2720,16 @@ pub(crate) fn event_clock() -> f64 {
 /// The step a frame advances by, `raw` seconds after the last one. The first frame after a real
 /// idle sleep counts as one 60 Hz frame, so fades and entrances don't skip their start. While
 /// frames keep being asked for (an unfocused window gets ten a second) the step is real time.
-fn frame_elapsed(mode: RunMode, slept: bool, raw: f32) -> f32 {
+///
+/// `waited` is how long the last frame asked to wait, if that time is over. This frame is the one that was asked for, so all of
+/// the time has passed for it. Otherwise a caret that blinks after half a second would count a sixtieth of it, ask for the rest,
+/// and wake the window thirty times instead of once.
+fn frame_elapsed(mode: RunMode, slept: bool, waited: Option<f32>, raw: f32) -> f32 {
     if mode == RunMode::Game {
         raw
+    } else if let Some(waited) = waited {
+        // The computer may have slept in between.
+        raw.min(waited + 0.25)
     } else if slept && raw > 0.1 {
         1.0 / 60.0
     } else {
@@ -2690,13 +2737,47 @@ fn frame_elapsed(mode: RunMode, slept: bool, raw: f32) -> f32 {
     }
 }
 
+/// The looks of a window at rest, see [`GameEngine::look`].
+struct Looks {
+    every: Option<Duration>,
+    /// When the last one was, and how long the next one waits after a frame or a look.
+    last: Option<Instant>,
+    waits: Duration,
+}
+impl Looks {
+    /// A look may take a thousandth of the time until the next one, which is 0.1 % of one core.
+    const SHARE: u32 = 1000;
+    const LONGEST: Duration = Duration::from_secs(5);
+
+    /// `HORIZON_LOOKS=0` switches them off, for finding what wakes nobody.
+    fn new(config: &crate::EngineConfig) -> Self {
+        let off = std::env::var("HORIZON_LOOKS").is_ok_and(|value| value.trim() == "0");
+        let every = config.look_every.filter(|_| !off && config.mode == RunMode::Application);
+        Self { every, last: None, waits: every.unwrap_or_default() }
+    }
+    /// When the window looks next if it draws nothing before, after a frame at `drawn`.
+    fn next(&self, drawn: Option<Instant>) -> Option<Instant> {
+        self.every?;
+        // Before the first frame there is nothing to look at.
+        Some(drawn?.max(self.last.unwrap_or(drawn?)) + self.waits)
+    }
+    fn took(&mut self, now: Instant, time: Duration) {
+        self.last = Some(now);
+        self.waits = self.every.unwrap_or_default().max(time * Self::SHARE).min(Self::LONGEST);
+    }
+}
+
 struct Host<S> {
     engine: GameEngine,
+    looks: Looks,
     scene: Option<S>,
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
     next_device: NextDevice,
     last: Option<Instant>,
+    /// When a game that an editor asks last went on without being seen.
+    #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+    covered: Option<Instant>,
     error: Option<RunError>,
     occluded: bool,
     /// The system asked to close the window, and the scene is asked with the next paint.
@@ -2738,12 +2819,12 @@ struct Host<S> {
     rest: RestWatch,
     start: StartWatch,
 }
-impl GameEngine {
-    /// Own the host event loop. On the web this installs the event callbacks
-    /// and returns, allowing the browser to continue processing the page.
-    pub fn run<S: Scene>(mut self, scene: S) -> Result<(), RunError> {
+/// What the system tells the windows of a program. There is one for the whole program, and [`GameEngine::run`] makes it itself.
+pub struct Events(EventLoop<HostEvent>);
+
+impl Events {
+    pub fn new() -> Result<Self, RunError> {
         StartupTrace::begin();
-        StartupTrace::mark("window host");
         // What a driver answered when it failed is only said there. Somebody who has a logger of their own keeps it.
         let _ = crate::core::logging::install_log_facade(crate::core::logging::LevelFilter::Error);
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -2760,12 +2841,78 @@ impl GameEngine {
         }
         crate::mobile::prepare_event_loop(&mut builder)?;
         let loop_ = builder.build()?;
-        let wake = WakeHandle(loop_.create_proxy());
         #[cfg(target_os = "macos")]
         {
             let asked = loop_.create_proxy();
             horizon_macos::listen(move |what| drop(asked.send_event(HostEvent::Asked(what))));
         }
+        Ok(Self(loop_))
+    }
+}
+
+/// An engine with its window for a program that does something else with its thread as well. The window only moves while the
+/// program [`pump`](Self::pump)s.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub struct Opened<S: Scene>(Host<S>);
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+impl<S: Scene> Opened<S> {
+    /// Handles what has happened to the window, and waits for `most` at the longest if nothing has. Gives whether the window is
+    /// still there.
+    pub fn pump(&mut self, events: &mut Events, most: std::time::Duration) -> Result<bool, RunError> {
+        use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+        // So long that adding it to the clock would be too much.
+        let most = (most < std::time::Duration::from_secs(1 << 32)).then_some(most);
+        let status = events.0.pump_app_events(most, &mut self.0);
+        if let Some(error) = self.0.error.take() {
+            return Err(error);
+        }
+        Ok(matches!(status, PumpStatus::Continue))
+    }
+
+    pub fn engine(&mut self) -> &mut GameEngine {
+        &mut self.0.engine
+    }
+
+    /// Has the scene updated and drawn at the next chance, or wakes up a [`pump`](Self::pump) that waits.
+    pub fn redraw(&self) {
+        if let Some(wake) = self.0.engine.resources.get::<WakeHandle>() {
+            wake.wake();
+        }
+    }
+}
+
+impl GameEngine {
+    /// Own the host event loop. On the web this installs the event callbacks
+    /// and returns, allowing the browser to continue processing the page.
+    pub fn run<S: Scene>(self, scene: S) -> Result<(), RunError> {
+        let events = Events::new()?;
+        let host = self.host(&events, scene);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut host = host;
+            events.0.run_app(&mut host)?;
+            if let Some(error) = host.error {
+                return Err(error);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use winit::platform::web::EventLoopExtWebSys;
+            events.0.spawn_app(host);
+        }
+        Ok(())
+    }
+
+    /// [`run`](Self::run) for a program that keeps its thread. The window is there after the first [`Opened::pump`].
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    pub fn open<S: Scene>(self, events: &Events, scene: S) -> Opened<S> {
+        Opened(self.host(events, scene))
+    }
+
+    fn host<S: Scene>(mut self, events: &Events, scene: S) -> Host<S> {
+        StartupTrace::mark("window host");
+        let wake = WakeHandle(events.0.create_proxy());
         let secondary_queue = SecondaryWindowQueue::with_wake(wake.clone());
         // Editor links request a redraw directly. Scheduler wakes are scoped to resume.
         #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
@@ -2789,14 +2936,17 @@ impl GameEngine {
         if let Some(hook) = frame_log.hook() {
             self.diagnostics.frames.add_hook(hook);
         }
-        let host = Host {
+        Host {
             pacer: Pacer::new(self.config.mode),
+            looks: Looks::new(&self.config),
             engine: self,
             scene: Some(scene),
             window: None,
             presenter: None,
             next_device: NextDevice::from_env(),
             last: None,
+            #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+            covered: None,
             error: None,
             occluded: false,
             asks_to_close: false,
@@ -2827,21 +2977,7 @@ impl GameEngine {
             hidden_for_exit: false,
             rest: RestWatch::default(),
             start: StartWatch::default(),
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut host = host;
-            loop_.run_app(&mut host)?;
-            if let Some(error) = host.error {
-                return Err(error);
-            }
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            use winit::platform::web::EventLoopExtWebSys;
-            loop_.spawn_app(host);
-        }
-        Ok(())
     }
 }
 
@@ -2890,14 +3026,14 @@ impl<S: Scene> Host<S> {
             if self.next_device.accepts(card_of(&presenter.gpu)) {
                 return Ok(presenter);
             }
-            Err(RunError::DeviceLost("its card isn't back yet".into()))
+            Err(RunError::DeviceLost("the graphics device isn't available yet".into()))
         });
         match result {
             Ok(mut presenter) => {
                 StartupTrace::mark("graphics ready");
                 let tries = self.next_device.found();
                 if tries > 0 {
-                    crate::core::log_info!("The graphics device is back after {} tries.", tries + 1);
+                    crate::core::log_info!("Graphics device restored after {} attempts.", tries + 1);
                 }
                 presenter.set_diagnostics(Some(Arc::clone(&self.engine.diagnostics)));
                 if let Some(window) = self.window.clone() {
@@ -2956,7 +3092,7 @@ impl<S: Scene> Host<S> {
             // Without a scene to start the program was running already, and goes on as soon as there is a device.
             Err(error) if self.scene.is_none() => {
                 if self.next_device.tries == 0 {
-                    crate::core::log_warning!("There is no graphics device for now, asking again: {error}");
+                    crate::core::log_warning!("No graphics device available. Retrying: {error}");
                 }
                 self.next_device.failed(Instant::now());
             }
@@ -3073,7 +3209,7 @@ impl<S: Scene> Host<S> {
         self.last = None;
         if self.next_device.trial.failing > 0 {
             self.next_device.trial.failing -= 1;
-            self.ready(events, Err(RunError::DeviceLost("HORIZON_LOSE_DEVICE wants it so".into())));
+            self.ready(events, Err(RunError::DeviceLost("requested by HORIZON_LOSE_DEVICE".into())));
             return;
         }
         if let Some(window) = self.window.clone() {
@@ -3160,16 +3296,15 @@ impl<S: Scene> Host<S> {
         }
         let now = Instant::now();
         self.look_at_display(now);
-        let raw_elapsed = self
-            .last
-            .replace(now)
-            .map_or(0., |t| now.duration_since(t).as_secs_f32());
+        let last = self.last.replace(now);
+        let raw_elapsed = last.map_or(0., |t| now.duration_since(t).as_secs_f32());
         let slept = self.pacer.take_slept();
+        let waited = last.and_then(|last| self.pacer.waited(last, now));
         // A run that takes pictures at set times counts the time it slept too, or they never come due.
         let elapsed = if self.engine.capture_deadline().is_some() {
             raw_elapsed
         } else {
-            frame_elapsed(self.pacer.mode(), slept, raw_elapsed)
+            frame_elapsed(self.pacer.mode(), slept, waited, raw_elapsed)
         };
         self.rest.busy();
         let lap = Lap::start(&self.engine.loops);
@@ -3210,13 +3345,14 @@ impl<S: Scene> Host<S> {
         #[cfg(feature = "nanite")]
         p.tell_time(self.pacer.held_every(now).filter(|_| waits), raw_elapsed);
         if self.next_device.trial.is_due(event_clock()) {
-            crate::core::log_warning!("HORIZON_LOSE_DEVICE destroys the graphics device");
+            crate::core::log_warning!("Destroying the graphics device (HORIZON_LOSE_DEVICE)");
             p.gpu.device.destroy();
         }
         p.publish_color(&mut self.engine, &self.pacer);
         // A translucent backdrop clears to transparent, an opaque window to the scene's colour.
         self.engine.clear_override =
             Some(self.desktop.clear_color_for(self.engine.config.clear_color));
+        self.engine.slept_until_asked = waited.is_some() && self.pacer.mode() != RunMode::Game;
         self.engine.tick(elapsed);
         self.captures
             .append(&mut self.engine.scenes.commands.captures);
@@ -3284,6 +3420,81 @@ impl<S: Scene> Host<S> {
         } else if resized {
             self.resize();
         }
+    }
+    /// A window at rest looks whether something came that nobody woke it for. A frame is only drawn if there was.
+    fn look(&mut self, now: Instant) {
+        let elapsed = self.last.replace(now).map_or(0., |last| now.duration_since(last).as_secs_f32());
+        // The computer may have slept in between.
+        let elapsed = elapsed.min(Looks::LONGEST.as_secs_f32());
+        let counts = crate::ui::costs::is_on();
+        let (asks, askers) = if cfg!(debug_assertions) || counts {
+            crate::ui::costs::askers_of(|| self.engine.look(elapsed))
+        } else {
+            (self.engine.look(elapsed), Vec::new())
+        };
+        let took = now.elapsed();
+        self.looks.took(now, took);
+        if counts {
+            eprintln!("[ui looks] {:.3} ms, {}", took.as_secs_f64() * 1e3, if asks { "a frame follows" } else { "nothing came" });
+        }
+        if asks {
+            self.pacer.request_frame();
+            // Whoever is named here has to wake the window itself, or ask for a frame at its time.
+            let named: Vec<String> = askers.iter().filter(|asker| asker.soonest <= 0.).map(|asker| asker.place.to_string()).collect();
+            if !named.is_empty() {
+                crate::core::log_warning!("An idle window found pending work without being woken up. Frame requested by {}", named.join(", "));
+            }
+        }
+        let commands = &mut self.engine.scenes.commands;
+        let resized = self.window.as_ref().is_some_and(|window| apply_window_commands(window, commands, &mut self.clipboard));
+        self.pacer.end_look(now, commands);
+        self.engine.process_close_request();
+        if self.engine.exiting() {
+            self.pacer.request_frame();
+        }
+        if resized {
+            self.resize();
+        }
+    }
+    /// A game that an editor started goes on while its window is covered or minimized, without drawing. The editor lies in front
+    /// of it while somebody looks at variables or steps through a script, and its questions are read in the ticks. Says when the
+    /// next one is due. Any other game rests, and so does this one while the device is away.
+    #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+    fn go_on_covered(&mut self, events: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        const EVERY: Duration = Duration::from_micros(16_667);
+        let goes_on = self.hidden()
+            && !self.suspended
+            && !self.hidden_for_exit
+            && self.presenter.is_some()
+            && self.engine.resources.contains::<crate::engine::LocalBridge>();
+        if !goes_on {
+            self.covered = None;
+            return None;
+        }
+        if let Some(next) = self.covered.map(|last| last + EVERY).filter(|next| *next > now) {
+            return Some(next);
+        }
+        let elapsed = self.covered.replace(now).map_or(0., |last| now.duration_since(last).as_secs_f32());
+        self.engine.tick(elapsed);
+        self.captures.append(&mut self.engine.scenes.commands.captures);
+        // Whoever asked for a picture would wait until somebody uncovers the window.
+        Readbacks::refuse(std::mem::take(&mut self.captures), || {
+            crate::CaptureError::Readback("the window is covered or minimized".into())
+        });
+        let commands = &mut self.engine.scenes.commands;
+        let resized = self.window.as_ref().is_some_and(|window| apply_window_commands(window, commands, &mut self.clipboard));
+        self.pacer.end_look(now, commands);
+        self.engine.process_close_request();
+        if self.engine.exiting() {
+            self.hide_for_exit();
+            self.secondary.close_all();
+            events.exit();
+            return None;
+        }
+        if resized {
+            self.resize();
+        }
+        Some(now + EVERY)
     }
     /// Says what happened in the frame that is about to end, if anybody wants to know.
     fn note_frame(&mut self, elapsed: f32) {
@@ -3716,7 +3927,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             && let Some(turns) = self.rest.turn(Instant::now())
         {
             capture::log(&format!(
-                "[Engine] No rest, the event loop turned {turns} times in a second without a frame"
+                "[Engine] The event loop ran {turns} times in 1 s without a frame"
             ));
         }
         if !self.suspended
@@ -3813,7 +4024,19 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         let in_use = self.focused || self.secondary.has_keyboard() || test_level() == Some(WindowLevel::AlwaysOnTop);
         #[cfg(target_arch = "wasm32")]
         let in_use = self.focused;
-        let wake = self.pacer.schedule(now, in_use, self.hidden());
+        #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
+        {
+            due = due.into_iter().chain(self.go_on_covered(events, now)).min();
+        }
+        let mut wake = self.pacer.schedule(now, in_use, self.hidden());
+        let rests = matches!(wake, Wake::Idle | Wake::At(_)) && !self.hidden() && self.presenter.is_some();
+        if let Some(at) = self.looks.next(self.last).filter(|_| rests) {
+            if at <= now {
+                self.look(now);
+                wake = self.pacer.schedule(now, in_use, self.hidden());
+            }
+            due = due.into_iter().chain(self.looks.next(self.last)).min();
+        }
         match wake {
             Wake::Now | Wake::Poll
                 if self.pacer.mode() == RunMode::Game && !self.engine.config.window.visible =>
@@ -4029,7 +4252,7 @@ mod web {
                             wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
                         else {
                             web_sys::console::warn_1(
-                                &"Horizon could not read a dropped file".into(),
+                                &"Horizon can't read a dropped file".into(),
                             );
                             continue;
                         };
@@ -4882,7 +5105,7 @@ mod display_tests {
 }
 #[cfg(test)]
 mod event_clock_tests {
-    use super::{RunMode, event_clock, frame_elapsed};
+    use super::{Duration, Instant, Looks, Pacer, RunMode, SceneCommands, Wake, event_clock, frame_elapsed};
 
     #[test]
     fn event_timestamps_keep_idle_time_and_never_decrease() {
@@ -4901,10 +5124,60 @@ mod event_clock_tests {
     #[test]
     fn only_the_first_frame_after_a_sleep_is_shortened() {
         let mode = RunMode::Application;
-        assert_eq!(frame_elapsed(mode, true, 3.0), 1.0 / 60.0);
+        assert_eq!(frame_elapsed(mode, true, None, 3.0), 1.0 / 60.0);
         // Ten frames a second while frames are asked for is real time.
-        assert_eq!(frame_elapsed(mode, false, 0.1), 0.1);
-        assert_eq!(frame_elapsed(mode, false, 2.0), 0.25);
-        assert_eq!(frame_elapsed(RunMode::Game, false, 2.0), 2.0);
+        assert_eq!(frame_elapsed(mode, false, None, 0.1), 0.1);
+        assert_eq!(frame_elapsed(mode, false, None, 2.0), 0.25);
+        assert_eq!(frame_elapsed(RunMode::Game, false, None, 2.0), 2.0);
+    }
+
+    #[test]
+    fn a_frame_that_was_asked_for_after_a_time_counts_all_of_it() {
+        let mode = RunMode::Application;
+        assert_eq!(frame_elapsed(mode, true, Some(0.53), 0.54), 0.54);
+        // The computer slept for an hour in between.
+        assert_eq!(frame_elapsed(mode, true, Some(0.53), 3600.0), 0.78);
+    }
+
+    #[test]
+    fn a_window_at_rest_looks_less_often_when_a_look_takes_long() {
+        let config = crate::EngineConfig { look_every: Some(Duration::from_millis(500)), ..crate::EngineConfig::default() };
+        let began = Instant::now();
+        assert_eq!(Looks::new(&config).next(Some(began)), None, "a game draws all the time");
+        let mut looks = Looks::new(&config.application());
+        assert_eq!(looks.next(None), None, "nothing was drawn yet");
+        assert_eq!(looks.next(Some(began)), Some(began + Duration::from_millis(500)));
+        for (took, waits) in [(100, 500), (2_000, 2_000), (40_000, 5_000)] {
+            looks.took(began, Duration::from_micros(took));
+            assert_eq!(looks.next(Some(began)), Some(began + Duration::from_millis(waits)));
+        }
+        assert_eq!(Looks::new(&crate::EngineConfig::default().application()).next(Some(began)), None, "nobody wants it");
+    }
+
+    #[test]
+    fn a_caret_wakes_a_window_once_for_each_blink() {
+        const BLINK: f32 = 0.53;
+        let mut pacer = Pacer::new(RunMode::Application);
+        let (mut now, mut shown, mut blink, mut flips) = (Instant::now(), 0, 0.0, 0);
+        let mut last = now;
+        while flips < 4 {
+            let slept = pacer.take_slept();
+            let waited = pacer.waited(last, now);
+            blink += frame_elapsed(pacer.mode(), slept, waited, now.duration_since(last).as_secs_f32());
+            last = now;
+            pacer.begin_frame();
+            shown += 1;
+            if blink >= BLINK {
+                (blink, flips) = (0.0, flips + 1);
+            }
+            let mut commands = SceneCommands::default();
+            commands.request_redraw_after(Duration::from_secs_f32(BLINK - blink));
+            pacer.end_frame(now, &mut commands);
+            now = match pacer.schedule(now, true, false) {
+                Wake::At(at) => at + Duration::from_millis(1),
+                wake => panic!("a caret alone lets the window sleep, not {wake:?}"),
+            };
+        }
+        assert!(shown <= 6, "{shown} frames for 4 blinks");
     }
 }

@@ -264,7 +264,7 @@ fn a_profile_is_a_shell_by_its_id_or_its_command_line() {
     assert_eq!(ShellKind::Cmd, kind("Command Prompt", "cmd.exe", "cmd"));
     assert_eq!(
         ShellKind::Cmd,
-        kind("Mine", r"C:\Windows\System32\cmd.exe", "mine")
+        kind("Current", r"C:\Windows\System32\cmd.exe", "mine")
     );
     assert_eq!(
         ShellKind::Bash,
@@ -569,7 +569,7 @@ fn a_shell_without_its_script_has_no_marks_and_says_why() {
     let fish = profile("/usr/bin/fish", "fish");
     let cmd = profile("cmd.exe", "cmd");
     let nu = profile("nu", "nu");
-    let missing = Some("the shell integration scripts are missing");
+    let missing = Some("shell integration scripts not found");
 
     assert_eq!(
         Some("shell integration is disabled"),
@@ -580,7 +580,7 @@ fn a_shell_without_its_script_has_no_marks_and_says_why() {
         missing_marks_reason(&cmd, true, &scripts_in("/s", false, &nothing))
     );
     assert_eq!(
-        Some("this shell has no integration"),
+        Some("no shell integration for this shell"),
         missing_marks_reason(&nu, true, &scripts_in("/s", false, &everything))
     );
     for shell in [&pwsh, &bash, &zsh, &fish] {

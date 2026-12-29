@@ -151,7 +151,7 @@ fn read_index(mut input: impl Read, size: u64) -> io::Result<Vec<(String, Entry)
         }
         end = end.checked_add(entry.length).ok_or_else(|| invalid("entry overflows"))?;
         if end > size {
-            return Err(invalid("entry lies past the end"));
+            return Err(invalid("entry exceeds the end of the file"));
         }
     }
     if end != size {
@@ -180,7 +180,7 @@ fn expand(data: Vec<u8>) -> io::Result<Vec<u8>> {
 
 impl Pack {
     /// What the message about a pack that can't be used starts with.
-    pub const DAMAGED: &str = "the game's files are damaged or incomplete";
+    pub const DAMAGED: &str = "the game files are damaged or incomplete";
 
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         Self::open_leaving(path, |_| false)
@@ -553,7 +553,7 @@ mod tests {
         assert!(pack.read("cooked/one").is_err() && pack.unpack("cooked/one", &folder.join("unpacked")).is_err());
         assert!(Pack::open(&file).is_err() && Pack::from_bytes(&broken).is_err());
         let said = Pack::open(&file).unwrap_err().to_string();
-        assert_eq!(said, "the game's files are damaged or incomplete (checksum mismatch in cooked/one)");
+        assert_eq!(said, "the game files are damaged or incomplete (checksum mismatch in cooked/one)");
         for size in [4, 40, bytes.len() - 1] {
             fs::write(&file, &bytes[..size]).unwrap();
             assert!(Pack::open_leaving(&file, |_| true).is_err() && Pack::from_bytes(&bytes[..size]).is_err());
@@ -588,7 +588,7 @@ mod tests {
             (".git/hooks/check.hor".into(), "func bad() {}\n".into()),
             ("target/gen.hor".into(), "func gen() {}\n".into()),
             ("build/out.hor".into(), "func out() {}\n".into()),
-            ("settings.hor".into(), "#define dusk\n".into()),
+            ("scripts/Settings.hor".into(), "public var volume: int = 5;\n".into()),
             ("project.hor".into(), "project {}\n".into()),
             ("project.lock.hor".into(), "lock {}\n".into()),
             ("layouts/hud.layout.hor".into(), "func hud() {}\n".into()),
@@ -598,7 +598,7 @@ mod tests {
         ]);
         let scanned = ScriptProject::scan(&files);
         let paths: Vec<&str> = scanned.scripts.iter().map(|s| s.path.as_str()).collect();
-        assert_eq!(paths, vec!["Game.hor"]);
+        assert_eq!(paths, vec!["scripts/Settings.hor", "Game.hor"]);
         assert_eq!(scanned.prefabs.len(), 1);
     }
 
@@ -614,6 +614,6 @@ mod tests {
             }
         }
         let refused = super::super::GameplayHost::for_project(ScriptProject::scan(&Latin), None).err().unwrap();
-        assert!(refused.to_string().contains("scripts/Coin.hor: this is no UTF-8 text"), "{refused}");
+        assert!(refused.to_string().contains("scripts/Coin.hor: not UTF-8"), "{refused}");
     }
 }

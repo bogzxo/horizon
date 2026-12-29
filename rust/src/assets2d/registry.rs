@@ -82,7 +82,7 @@ impl<'a> SpawnContext<'a> {
 
     pub(crate) fn require_assets(&self, what: &str) -> Result<&'a SceneAssets, String> {
         self.assets.ok_or_else(|| {
-            format!("{what} needs the scene's assets (SceneAssets::install) to load from")
+            format!("{what} requires the assets of the scene (SceneAssets::install)")
         })
     }
 }
@@ -205,7 +205,7 @@ pub struct ComponentType<T: Component> {
 }
 
 fn too_small(above: impl std::fmt::Display) -> String {
-    format!("the number has to be greater than {above}. Leave the field out or write null, and the engine works it out")
+    format!("the number must be greater than {above}. Omit the field or use null for the automatic value")
 }
 
 impl<T: Component> ComponentType<T> {
@@ -354,7 +354,7 @@ impl<T: Component> ComponentType<T> {
     #[cfg(feature = "nanite")]
     pub(crate) fn give(&self, component: &mut T, name: &str, value: &Value) -> Result<(), String> {
         let property = self.properties.iter().find(|property| property.info.name == name);
-        property.ok_or_else(|| "there is no such field".to_owned())?.assign(component, value, None)
+        property.ok_or_else(|| "field not found".to_owned())?.assign(component, value, None)
     }
 
     /// The property that stands for several others and so is set before them, wherever in the
@@ -1396,7 +1396,7 @@ fn resolve<'a>(
 
 fn ambiguous(wanted: &str, names: &[String]) -> String {
     format!(
-        "component type '{wanted}' could be {}. Use the full name.",
+        "component type '{wanted}' is ambiguous: {}. Use the full name.",
         names.join(", ")
     )
 }
@@ -1830,14 +1830,14 @@ impl Registry {
     ) -> Result<(), String> {
         let index = self.component_index(type_name).map_err(
             |e| match e {
-                ResolveError::Unknown => format!("no component type '{type_name}' is registered"),
+                ResolveError::Unknown => format!("component type '{type_name}' not found"),
                 ResolveError::Ambiguous(names) => ambiguous(type_name, &names),
             },
         )?;
         let component = &self.components[index];
         let cid = world
             .entity(id)
-            .ok_or_else(|| "the entity is gone".to_owned())?
+            .ok_or_else(|| "the entity no longer exists".to_owned())?
             .component_ids()
             .filter(|cid| component.unchanged(world, id, *cid, Part::Whole, &[]).is_some())
             .nth(nth);
@@ -1918,7 +1918,7 @@ mod tests {
         world.add(id, Lamp::default()).unwrap();
         let mut set = |value| registry.set_property(&mut world, id, "Lamp", "open", &value);
         set(Value::Measure(0.1, Unit::Degrees)).unwrap();
-        assert!(set(Value::Number(60.0)).unwrap_err().contains("as 60deg"));
+        assert!(set(Value::Number(60.0)).unwrap_err().contains("the unit deg: 60deg"));
         assert!(set(Value::Measure(60.0, Unit::Seconds)).unwrap_err().contains("such as 90deg"));
         assert_eq!(world.get::<Lamp>(id).unwrap().turn.x, 0.1);
         let written = registry.read_component(&world, id, "Lamp").unwrap();

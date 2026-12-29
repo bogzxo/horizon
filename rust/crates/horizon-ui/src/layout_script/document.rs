@@ -14,6 +14,7 @@ use hidl_syntax::{Ast, NodeId, NodeKind as N, ParseOptions, Span, TokenKind as K
 use horizon_core::{Rect, Vec2};
 use horizon_hidl::Value;
 
+use super::fields::dressed;
 use crate::compositor::UiFit;
 
 /// Deepest nesting of parts, of includes and of an expression.
@@ -54,7 +55,7 @@ pub trait LayoutScope {
     /// A member of a [`Reading::Handle`]. The error says what is there instead.
     fn member(&self, of: usize, name: &str) -> Result<Reading, String> {
         let _ = of;
-        Err(format!("'{name}' is not there"))
+        Err(format!("'{name}' not found"))
     }
     /// The entities with a tag, `world.query(coin)`.
     fn query(&self, tag: &str) -> Option<Reading> {
@@ -67,7 +68,7 @@ pub trait LayoutScope {
     }
     /// The layout an `include` names, from the folder of the first one.
     fn file(&self, path: &str) -> Result<Arc<LayoutDocument>, String> {
-        Err(format!("'{path}' can't be read here"))
+        Err(format!("Can't read '{path}'"))
     }
     /// Whether there is no game to ask. What isn't known is then shown by its name and is no problem.
     fn stands_in(&self) -> bool {
@@ -231,12 +232,12 @@ impl LayoutDocument {
                 }
                 _ => {
                     let at = place(source, node.span.start);
-                    return Err(format!("{at}: Only styles, '@preview', '@design' and one part belong at the top of a layout"));
+                    return Err(format!("{at}: Only styles, '@preview', '@design' and one component are allowed at the top level of a layout"));
                 }
             }
         }
         let Some(root) = root else {
-            return Err(format!("{}: The layout has no part, such as 'stack page {{ }}'", place(source, source.len())));
+            return Err(format!("{}: The layout has no component, such as 'stack page {{ }}'", place(source, source.len())));
         };
         if let Some(mistake) = layouts::check(&ast).first() {
             return Err(format!("{}: {}", place(source, mistake.span.start), mistake.message));
@@ -248,7 +249,7 @@ impl LayoutDocument {
             let entries = match node.children.last() {
                 Some(&body) if name == "preview" => document.written(body, None),
                 Some(&body) if name == "design" => document.written(body, Some(layouts::design())),
-                _ => wrong(node.span, format!("A layout has no '@{name}', only '@preview' and '@design'")),
+                _ => wrong(node.span, format!("Unknown annotation '@{name}' in a layout. Use '@preview' or '@design'")),
             };
             let entries = entries.map_err(|stop| document.say(&stop))?;
             if name == "design" {
@@ -316,13 +317,13 @@ fn design(entries: &[(String, Reading)]) -> Result<Design, String> {
         _ => return Err(layouts::NO_DESIGN.into()),
     };
     if !size.is_finite() || size.min_element() <= 0.0 {
-        return Err("The screen a layout is made for is bigger than 0 both ways".into());
+        return Err("The width and height of the design size must be greater than 0".into());
     }
     let fit = match entry("fit") {
         None => UiFit::Contain,
         Some(Reading::Word(fit) | Reading::Text(fit)) if fit == "contain" => UiFit::Contain,
         Some(Reading::Word(fit) | Reading::Text(fit)) if fit == "stretch" => UiFit::Stretch,
-        Some(_) => return Err("'fit' is contain or stretch".into()),
+        Some(_) => return Err("'fit' must be contain or stretch".into()),
     };
     Ok(Design { size, fit })
 }
@@ -399,10 +400,10 @@ impl<'a> Eval<'a> {
         let node = &doc.ast.nodes[id];
         self.parts += 1;
         if depth > MAX_DEPTH || self.parts > MAX_PARTS {
-            return wrong(node.span, "The layout has too many parts");
+            return wrong(node.span, "The layout has too many components");
         }
         let (Some(&callee), Some(&body)) = (node.children.first(), node.children.last()) else {
-            return wrong(node.span, "Expected a part, such as 'label { }'");
+            return wrong(node.span, "Expected a component, such as 'label { }'");
         };
         let kind = self.text(callee);
         let known = layouts::find(kind).or_else(|error| wrong(self.span(callee), error))?;
@@ -417,14 +418,14 @@ impl<'a> Eval<'a> {
             return self.include(id, key, name, made);
         }
         let (properties, unknown, children) = (made.properties, made.unknown, made.children);
-        Ok(TreePart { key, kind: kind.to_owned(), name, properties, unknown, children, at })
+        Ok(dressed(TreePart { key, kind: kind.to_owned(), name, properties, unknown, children, at }))
     }
 
     /// The part another layout is, with what is written here on top of its own.
     fn include(&mut self, id: NodeId, key: String, name: Option<String>, made: Body) -> Out<TreePart> {
         let at = self.span(id);
         let Some((_, Value::String(file))) = made.properties.iter().find(|(key, _)| key == "file") else {
-            return wrong(at, "'include' needs its 'file'");
+            return wrong(at, "'include' requires a 'file'");
         };
         if self.files >= 16 {
             return wrong(at, format!("'{file}' includes itself"));
@@ -447,10 +448,10 @@ impl<'a> Eval<'a> {
     fn style(&mut self, id: NodeId, kind: &'static Part, made: &mut Body, depth: usize) -> Out<()> {
         let name = self.text(id);
         let Some(&body) = self.doc.styles.get(name) else {
-            return wrong(self.span(id), format!("There is no style '{name}'"));
+            return wrong(self.span(id), format!("Style '{name}' not found"));
         };
         if depth > MAX_DEPTH {
-            return wrong(self.span(id), format!("The style '{name}' contains itself"));
+            return wrong(self.span(id), format!("Style '{name}' includes itself"));
         }
         self.body(body, "", kind, made, depth + 1)
     }
@@ -478,7 +479,7 @@ impl<'a> Eval<'a> {
                 let name = self.name(id);
                 match self.knows(kind, name, node.span)?.ty {
                     "bool" => made.set(name, Some(Value::Bool(true))),
-                    _ => return wrong(node.span, format!("'{name}' needs a value, as in '{name}: ...'")),
+                    _ => return wrong(node.span, format!("'{name}' requires a value: '{name}: ...'")),
                 }
             }
             N::Construction => {
@@ -511,7 +512,7 @@ impl<'a> Eval<'a> {
             _ => match kind.primary() {
                 Some(property) => self.property(kind, property.name, node.span, id, made)?,
                 None => {
-                    let message = format!("Write the name of the property of '{}' in front", kind.name);
+                    let message = format!("Missing property name before '{}'", kind.name);
                     return wrong(node.span, message);
                 }
             },
@@ -525,7 +526,7 @@ impl<'a> Eval<'a> {
         let items = match self.eval(over, None) {
             Ok(Reading::List(items)) => items,
             Ok(Reading::Null) => vec![],
-            Ok(_) => return wrong(self.span(over), format!("'{}' is no list", self.text(over))),
+            Ok(_) => return wrong(self.span(over), format!("'{}' is not a list", self.text(over))),
             Err(stop) => return self.note(stop).map(|()| ()),
         };
         let mut names = self.doc.ast.tokens_in(self.span(pattern)).iter().filter(|token| token.kind == K::Word);
@@ -562,7 +563,7 @@ impl<'a> Eval<'a> {
     fn holds(&mut self, id: NodeId) -> Out<Option<bool>> {
         match self.eval(id, None) {
             Ok(Reading::Bool(holds)) => Ok(Some(holds)),
-            Ok(_) => wrong(self.span(id), format!("'{}' is neither true nor false", self.text(id))),
+            Ok(_) => wrong(self.span(id), format!("'{}' is not a boolean", self.text(id))),
             Err(stop) => self.note(stop).map(|()| None),
         }
     }
@@ -574,7 +575,7 @@ impl<'a> Eval<'a> {
     fn property(&mut self, kind: &'static Part, name: &str, at: Span, value: NodeId, made: &mut Body) -> Out<()> {
         let property = self.knows(kind, name, at)?;
         if self.doc.ast.nodes[value].kind == N::Construction {
-            return wrong(at, format!("'{name}' takes a value and no part"));
+            return wrong(at, format!("'{name}' expects a value, not a component"));
         }
         let read = self.eval(value, Some(property)).and_then(|read| self.written(read, property, value));
         match read {
@@ -611,22 +612,22 @@ impl<'a> Eval<'a> {
         if !property.words.is_empty() {
             return match &value {
                 Reading::Text(text) if property.words.contains(&text.as_str()) => {
-                    wrong(at, format!("Write {text} without the quotes"))
+                    wrong(at, format!("Remove the quotes around {text}"))
                 }
                 Reading::Word(word) => {
                     property.takes(word).or_else(|error| wrong(at, error))?;
                     Ok(Value::String(word.clone()))
                 }
-                _ => wrong(at, format!("'{name}' is one of {}", property.words.join(", "))),
+                _ => wrong(at, format!("'{name}' must be one of {}", property.words.join(", "))),
             };
         }
         if let (Reading::Word(word), false) = (&value, property.ty == "text") {
-            return wrong(at, format!("Nothing here is called '{word}'"));
+            return wrong(at, format!("'{word}' not found"));
         }
         if property.ty == "text" {
             return match format(&value) {
                 Some(text) => Ok(Value::String(text)),
-                None => wrong(at, format!("'{}' is no text", self.text(id))),
+                None => wrong(at, format!("'{}' is not text", self.text(id))),
             };
         }
         self.plain(value, at)
@@ -647,7 +648,7 @@ impl<'a> Eval<'a> {
             Reading::Object(entries) => Value::Object(
                 entries.into_iter().map(|(name, item)| Ok((name, self.plain(item, at)?))).collect::<Out<_>>()?,
             ),
-            Reading::Handle(_) => return wrong(at, "That is an entity, name one of its values"),
+            Reading::Handle(_) => return wrong(at, "Expected a value of the entity, not the entity"),
         })
     }
 
@@ -705,11 +706,11 @@ impl<'a> Eval<'a> {
                     return Ok(value);
                 }
                 if matches!(name, "scene" | "world") {
-                    return away(at, format!("There is no '{name}' here"));
+                    return away(at, format!("'{name}' not found"));
                 }
                 match property {
                     Some(_) => Ok(Reading::Word(name.to_owned())),
-                    None => wrong(at, format!("Nothing here is called '{name}'")),
+                    None => wrong(at, format!("'{name}' not found")),
                 }
             }
             N::Member => {
@@ -720,13 +721,13 @@ impl<'a> Eval<'a> {
             N::Index => match (self.eval(children[0], None)?, self.eval(children[1], None)?) {
                 (Reading::List(items), Reading::Int(index)) => {
                     let item = usize::try_from(index).ok().and_then(|index| items.get(index));
-                    item.cloned().map_or_else(|| away(at, format!("There is no item {index}")), Ok)
+                    item.cloned().map_or_else(|| away(at, format!("Index {index} is out of range")), Ok)
                 }
                 (Reading::Object(entries), Reading::Text(name)) => {
                     let entry = entries.into_iter().find(|(key, _)| *key == name);
-                    entry.map_or_else(|| away(at, format!("There is no '{name}'")), |(_, value)| Ok(value))
+                    entry.map_or_else(|| away(at, format!("'{name}' not found")), |(_, value)| Ok(value))
                 }
-                _ => wrong(at, format!("'{}' is no list", self.text(children[0]))),
+                _ => wrong(at, format!("'{}' is not a list", self.text(children[0]))),
             },
             N::Unary => match (operator, self.eval(children[0], None)?) {
                 ("!", Reading::Bool(value)) => Ok(Reading::Bool(!value)),
@@ -734,13 +735,13 @@ impl<'a> Eval<'a> {
                 ("-", Reading::F32(value)) => Ok(Reading::F32(-value)),
                 ("-", Reading::F64(value)) => Ok(Reading::F64(-value)),
                 ("-", Reading::Vector(lanes)) => Ok(Reading::Vector(lanes.iter().map(|lane| -lane).collect())),
-                _ => wrong(at, format!("'{operator}' doesn't go with '{}'", self.text(children[0]))),
+                _ => wrong(at, format!("Operator '{operator}' can't be applied to '{}'", self.text(children[0]))),
             },
             N::Conditional | N::If => match self.eval(children[0], None)? {
                 Reading::Bool(true) => self.arm(children[1], property),
                 Reading::Bool(false) if children.len() > 2 => self.arm(children[2], property),
-                Reading::Bool(false) => wrong(at, "An 'if' for a value needs its 'else'"),
-                _ => wrong(at, format!("'{}' is neither true nor false", self.text(children[0]))),
+                Reading::Bool(false) => wrong(at, "An 'if' expression requires an 'else'"),
+                _ => wrong(at, format!("'{}' is not a boolean", self.text(children[0]))),
             },
             N::CompareChain => {
                 let operators: Vec<_> = doc.ast.operators(id).collect();
@@ -767,7 +768,7 @@ impl<'a> Eval<'a> {
                     ("&&", Reading::Bool(false)) | ("||", Reading::Bool(true)) => Ok(left),
                     ("&&" | "||", Reading::Bool(_)) => match self.eval(children[1], None)? {
                         right @ Reading::Bool(_) => Ok(right),
-                        _ => wrong(at, format!("'{}' is neither true nor false", self.text(children[1]))),
+                        _ => wrong(at, format!("'{}' is not a boolean", self.text(children[1]))),
                     },
                     _ => {
                         let right = self.side(children[1], operator)?;
@@ -780,7 +781,7 @@ impl<'a> Eval<'a> {
                 for &child in children {
                     match number(&self.eval(child, None)?) {
                         Some(lane) => lanes.push(lane as f32),
-                        None => return wrong(self.span(child), format!("'{}' is no number", self.text(child))),
+                        None => return wrong(self.span(child), format!("'{}' is not a number", self.text(child))),
                     }
                 }
                 Ok(Reading::Vector(lanes))
@@ -788,7 +789,7 @@ impl<'a> Eval<'a> {
             N::List => Ok(Reading::List(children.iter().map(|&child| self.eval(child, property)).collect::<Out<_>>()?)),
             N::Object => Ok(Reading::Object(self.entries(*children.last().unwrap_or(&id), None)?)),
             N::Call => self.call(id),
-            _ => wrong(at, format!("A layout can't work out '{}'", self.text(id))),
+            _ => wrong(at, format!("'{}' isn't supported in a layout", self.text(id))),
         }
     }
 
@@ -809,7 +810,7 @@ impl<'a> Eval<'a> {
         let node = &self.doc.ast.nodes[id];
         match (node.kind, &node.children[..]) {
             (N::Block | N::Tail | N::Statement, &[only]) => self.arm(only, property),
-            (N::Block, _) => wrong(node.span, "A layout can't run code, give one value"),
+            (N::Block, _) => wrong(node.span, "A layout can't contain statements. Use a single expression"),
             _ => self.eval(id, property),
         }
     }
@@ -823,11 +824,11 @@ impl<'a> Eval<'a> {
             Reading::Text(text) if name == "length" => Ok(Reading::Int(text.chars().count() as i64)),
             Reading::Object(entries) => match entries.iter().find(|(key, _)| key == name) {
                 Some((_, value)) => Ok(value.clone()),
-                None => away(at, format!("There is no '{name}'")),
+                None => away(at, format!("'{name}' not found")),
             },
             Reading::Vector(lanes) if lane(lanes).is_some() => Ok(Reading::F32(lane(lanes).unwrap_or_default())),
-            Reading::Null => away(at, format!("There is no '{name}', what it is asked of is null")),
-            _ => wrong(at, format!("'{name}' is not a member of that")),
+            Reading::Null => away(at, format!("Can't read '{name}' of null")),
+            _ => wrong(at, format!("'{name}' isn't a member of this value")),
         }
     }
 
@@ -845,9 +846,9 @@ impl<'a> Eval<'a> {
             });
         }
         if callee == "world.query" {
-            let [tag] = arguments[..] else { return wrong(node.span, "'world.query' takes one tag") };
+            let [tag] = arguments[..] else { return wrong(node.span, "'world.query' expects one tag") };
             let tag = self.text(tag).trim_start_matches("tags.");
-            return self.scope.query(tag).map_or_else(|| away(node.span, "There is no 'world' here"), Ok);
+            return self.scope.query(tag).map_or_else(|| away(node.span, "'world' isn't available here"), Ok);
         }
         let mut read = vec![];
         for &argument in &arguments {
@@ -855,7 +856,7 @@ impl<'a> Eval<'a> {
         }
         let numbers: Option<Vec<f64>> = read.iter().map(number).collect();
         let Some(numbers) = numbers else {
-            return wrong(node.span, format!("'{callee}' takes numbers"));
+            return wrong(node.span, format!("'{callee}' expects numbers"));
         };
         let ints = read.iter().all(|value| matches!(value, Reading::Int(_)));
         let narrow = read.iter().any(|value| matches!(value, Reading::F32(_)));
@@ -882,7 +883,7 @@ impl<'a> Eval<'a> {
             ("clamp", &[x, low, high]) => result(x.clamp(low.min(high), low.max(high)), true),
             ("lerp", &[a, b, t]) => result(a + (b - a) * t, false),
             (name, _) if layouts::FUNCTIONS.contains(&name) => {
-                return wrong(node.span, format!("'{name}' takes another number of values"));
+                return wrong(node.span, format!("Wrong number of arguments for '{name}'"));
             }
             (name, _) => return wrong(node.span, layouts::no_function(name)),
         })
@@ -890,7 +891,7 @@ impl<'a> Eval<'a> {
 
     fn binary(&self, operator: &str, left: &Reading, right: &Reading, at: Span) -> Out<Reading> {
         use Reading::{Bool, F32, F64, Int, Text, Vector};
-        let misfit = || format!("'{operator}' doesn't go with these values");
+        let misfit = || format!("Operator '{operator}' can't be applied to these values");
         if let ("==" | "!=", false) = (operator, number(left).is_some() && number(right).is_some()) {
             // `state == attack` compares with the name of a case.
             let same = match (left, right) {
@@ -931,7 +932,7 @@ impl<'a> Eval<'a> {
         };
         let result = match (left, right) {
             (Text(a), Text(b)) if operator == "+" => Some(Text(format!("{a}{b}"))),
-            (Int(_), Int(0)) if matches!(operator, "/" | "%") => return away(at, "Divided by zero"),
+            (Int(_), Int(0)) if matches!(operator, "/" | "%") => return away(at, "Division by zero"),
             (Int(a), Int(b)) => match operator {
                 "+" => Some(Int(a.wrapping_add(*b))),
                 "-" => Some(Int(a.wrapping_sub(*b))),
@@ -985,7 +986,7 @@ impl<'a> Eval<'a> {
                     let raw = raw.replace("{{", "{").replace("}}", "}");
                     match hidl_syntax::unquote(&format!("\"{raw}\"")) {
                         Some(text) => out.push_str(&text),
-                        None => return wrong(token.span, "That is no text"),
+                        None => return wrong(token.span, "Expected text"),
                     }
                 }
                 K::HoleStart => {
@@ -996,7 +997,7 @@ impl<'a> Eval<'a> {
                     match self.eval(value, None) {
                         Ok(read) => match format(&read) {
                             Some(text) => out.push_str(&text),
-                            None => return wrong(node.span, format!("'{}' is no text", self.text(value))),
+                            None => return wrong(node.span, format!("'{}' is not text", self.text(value))),
                         },
                         Err(Stop::Away(..)) if self.scope.stands_in() => {
                             out.push_str(&self.stand_in(value));
@@ -1014,7 +1015,7 @@ impl<'a> Eval<'a> {
         let (at, text) = (self.span(id), self.text(id));
         let kind = self.doc.ast.tokens_in(at).iter().find(|token| !token.kind.is_trivia()).map(|token| token.kind);
         let digits = text.replace('_', "");
-        let bad = || format!("A layout has no use for '{text}'");
+        let bad = || format!("Unexpected '{text}' in a layout");
         let read = match kind {
             Some(K::Word) => match text {
                 "true" => Some(Reading::Bool(true)),
@@ -1032,7 +1033,7 @@ impl<'a> Eval<'a> {
                         Value::Vector(lanes) => Reading::Vector(lanes),
                         _ => Reading::Null,
                     }),
-                    (true, len) if len != 6 => return wrong(at, "A color has six digits, or eight to see through it"),
+                    (true, len) if len != 6 => return wrong(at, "A color must have 6 digits, or 8 with alpha"),
                     _ => i64::from_str_radix(&hex, 16).ok().map(Reading::Int),
                 }
             }

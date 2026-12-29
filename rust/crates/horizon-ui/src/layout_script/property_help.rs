@@ -14,876 +14,720 @@ use std::sync::OnceLock;
 const HELP: &[(&str, &str)] = &[
     (
         "name",
-        "what the component is called, which is the name of its variable in the code and what the program finds it by with layout.Get",
+        "Name of the component. The code uses it as the variable name and for layout.Get",
     ),
     (
         "kind",
-        "what sort of component it is, which can't be changed here, delete it and add another to change it",
+        "Type of the component. Read-only: to change it, delete the component and add another",
     ),
     (
         "pos",
-        "where it is, measured from its anchor in the parent, x to the right and y up",
+        "Position relative to the anchor in the parent. x points right, y points up",
     ),
-    (
-        "size",
-        "how big it is, 0 either way for as big as what is in it needs",
-    ),
+    ("size", "Width and height. 0 fits the content"),
     (
         "anchor",
-        "which point of the parent it hangs off, center, top_left, bottom and so on",
+        "Point of the parent that the component is attached to: center, top_left, bottom ...",
     ),
     (
         "pivot",
-        "which point of the component is put on the anchor, left alone it is the same point as the anchor",
+        "Point of the component that is placed on the anchor. Default: same as the anchor",
     ),
     (
         "fill",
-        "stretches it to the width, the height or both of what its parent has room for, whatever its size says",
+        "Fills the available width, height or both of the parent. Overrides size",
     ),
     (
         "padding",
-        "room kept free inside its edges before what is in it starts, one number for all four or left, top, right, bottom",
+        "Space between the edges and the content. One number for all sides, or left, top, right, bottom",
     ),
     (
         "scale",
-        "multiplies the size it works out for itself, for when it has no size of its own",
+        "Scale factor for the automatic size. Only used without an explicit size",
     ),
     (
         "visible",
-        "whether it is drawn at all, a hidden component takes no room either",
+        "Whether the component is drawn. A hidden component takes no space",
     ),
     (
         "enabled",
-        "whether it can be used, a disabled control is drawn greyed out and ignores the pointer and the pad",
+        "Whether the component accepts input. Disabled controls are dimmed",
     ),
-    (
-        "lift",
-        "how far the shadow under it reaches, in pixels, 0 for none, a card or a dialog lifted off what's behind it",
-    ),
+    ("lift", "Size of the drop shadow in pixels. 0: no shadow"),
     (
         "glass",
-        "a blur of whatever is behind it laid under it, how far it smears in pixels, 0 for none, its background goes see through over it",
+        "Background blur radius in pixels. 0: no blur. The background becomes translucent",
     ),
     (
         "z",
-        "above 0 it is drawn after everything else in the layout, the higher the more on top, and nothing it is inside of cuts it off (a badge over a card)",
+        "Draw order. Values above 0 are drawn on top of the layout and aren't clipped by the parent",
     ),
     (
         "layer",
-        "a name it shares with other parts of the layout so the program can show and hide them together, compositor.hidden_layers says which start out hidden",
+        "Layer name. The program shows and hides all components of a layer together. compositor.hidden_layers sets the layers hidden at start",
     ),
-    (
-        "tooltip",
-        "what comes up when the pointer rests on it, like this",
-    ),
+    ("tooltip", "Text of the tooltip"),
     (
         "intro",
-        "how it makes its entrance when the layout is shown, a fade, a pop or a slide, none for just being there",
+        "Entrance animation when the layout is shown: fade, pop, slide or none",
     ),
     (
         "intro_delay",
-        "how many seconds after the layout appears its entrance starts, add it up down a list for one after the other",
+        "Delay of the entrance animation in seconds. Increase it per item for a staggered list",
     ),
-    ("intro_time", "how many seconds its entrance takes"),
+    (
+        "intro_time",
+        "Duration of the entrance animation in seconds",
+    ),
     (
         "intro_offset",
-        "where a slide comes in from, measured from where it belongs, (-300, 0) is from the left",
+        "Start offset of a slide animation. (-300, 0) starts on the left",
     ),
     (
         "hover",
-        "what it does while the pointer is over it or anything in it, or a pad is on it, grow, shrink, lift, nudge, pulse or glow, none for nothing",
+        "Animation on hover or gamepad focus: grow, shrink, lift, nudge, pulse, glow or none",
     ),
     (
         "hover_amount",
-        "how much of the hover, 0 for what suits it, a fraction of its size for grow, shrink and pulse, units for lift and nudge, times the skin's hover color for glow",
+        "Strength of the hover animation. 0 uses the default. A fraction of the size for grow, shrink and pulse, units for lift and nudge, a factor of the hover color for glow",
     ),
     (
         "hover_time",
-        "how many seconds the hover takes to come on, and to go off again",
+        "Duration of the hover animation in seconds, for both directions",
     ),
     (
         "slide",
-        "which way it goes when it's put away (shown set to false), left, right, up or down, the room it takes going with it, none for at once",
+        "Direction in which the component slides out when shown is false: left, right, up, down or none. Its space collapses with it",
     ),
     (
         "slide_as_unit",
-        "whether its whole surface (shadow, glass and lining) slides with what's in it, cut off at its edge rather than fading, the way a drawer does",
+        "Whether surface, shadow and content slide as a unit and are clipped at the edge, like a drawer",
     ),
-    ("slide_time", "how many seconds sliding in or out takes"),
+    ("slide_time", "Duration of the slide animation in seconds"),
     (
         "shown",
-        "whether it's wanted on screen, set it and it slides in or out the way slide says, at once without one",
+        "Whether the component is on screen. A change plays the slide animation if one is set",
     ),
     (
         "intro_easing",
-        "how the entrance is timed, out_cubic, out_back and the rest of them, empty for what the entrance does by itself",
+        "Easing of the entrance animation, such as out_cubic or out_back. Empty uses the default of the animation",
     ),
     (
         "resize",
-        "which of its edges the pointer can drag to make it bigger or smaller, each gets a tab in its middle",
+        "Edges that can be dragged to resize the component",
     ),
-    ("min_size", "the smallest a drag on its edges can make it"),
-    (
-        "max_size",
-        "the biggest a drag on its edges can make it, 0 either way for no limit",
-    ),
-    (
-        "color",
-        "the color it is drawn in, the skin's own if it is left at nothing",
-    ),
+    ("min_size", "Minimum size when resized"),
+    ("max_size", "Maximum size when resized. 0: no limit"),
+    ("color", "Color. Default: color of the skin"),
     (
         "surface_role",
-        "the semantic surface token (canvas, panel, raised, card, overlay, field, control, tint) resolved dynamically from the live skin",
+        "Background color role: canvas, panel, raised, card, overlay, field, control or tint",
     ),
     (
         "ink_role",
-        "the semantic foreground ink token (default, muted, accent, success, warning, danger, info, on_accent) resolved from the live skin",
+        "Text color role: default, muted, accent, success, warning, danger, info or on_accent",
     ),
-    ("text", "text, text(\"what\", at, scale, color)"),
+    ("text", "Draws text: text(\"what\", at, scale, color)"),
     (
         "text_scale",
-        "how big its text is written, 0 for the skin's size, numbers mean sizes in Dead Revolver's font whatever the skin",
+        "Text size as a multiple of the size of the skin. 0 uses the size of the skin",
     ),
     (
         "style",
-        "which piece of the skin's art it wears, the ... button shows them all to pick one by eye. A style is the name less what its pieces end in (_hover, _on, _frame)",
+        "Skin sprite of the component. The ... button opens a list. The name excludes suffixes such as _hover, _on and _frame",
     ),
     (
         "align",
-        "where in its box the text sits, left, center, right, top_left and so on",
+        "Alignment of the text: left, center, right, top_left ...",
     ),
-    (
-        "bold",
-        "whether its line of text is written in bold, a heading's",
-    ),
+    ("bold", "Whether the text is bold"),
     (
         "dim",
-        "whether its text is in the dim color of the theme when it has no color of its own, a heading of a side bar or a caption",
+        "Whether the text uses the muted color of the theme. Ignored if color is set",
     ),
     (
         "max_tab_width",
-        "the most a tab is wide, a longer title cut short in the middle with dots, 0 for as wide as its title",
+        "Maximum tab width. Longer titles are shortened in the middle. 0: no limit",
     ),
     (
         "icon_color",
-        "the color of its icon, the skin's accent if it is left at nothing",
+        "Color of the icon. Default: accent color of the skin",
     ),
     (
         "window_buttons",
-        "whether it has the window's minimise, maximise and close at its right end",
+        "Whether the title bar has minimize, maximize and close buttons",
     ),
-    ("closable", "whether its title bar has an x that closes it"),
+    ("closable", "Whether the title bar has a close button"),
     (
         "resize_grip",
-        "whether it has a grip in its bottom right corner that drags it bigger and smaller",
+        "Whether the window has a resize grip in the bottom right corner",
     ),
-    ("movable", "whether its title bar drags it about"),
-    ("title_height", "how tall its title bar is"),
+    (
+        "movable",
+        "Whether the title bar can be dragged to move the window",
+    ),
+    ("title_height", "Height of the title bar"),
     (
         "pixel_sized",
-        "whether its height, title and buttons are in the window's pixels, so it doesn't grow when the UI is drawn bigger",
+        "Whether height, title and buttons use physical pixels and ignore the UI scale",
     ),
-    (
-        "title_bar.height",
-        "how tall the bar is when nothing in it is taller",
-    ),
+    ("title_bar.height", "Minimum height of the bar"),
     (
         "dock_workspace.header_height",
-        "how tall each docked or floating pane header and tab strip is",
+        "Height of the header and tab strip of a pane",
     ),
     (
         "dock_workspace.chrome",
-        "show dock chrome with true, hide with false, or choose auto, none, embedded, carded or flat",
+        "Style of the pane frames: true, false, auto, none, embedded, carded or flat",
     ),
     (
         "dock_workspace.chrome_style",
-        "named style of docked pane chrome: auto, none, embedded, carded or flat",
+        "Style of the pane frames: auto, none, embedded, carded or flat",
     ),
-    (
-        "splitter_size",
-        "how thick interactive splitters between docked panes are",
-    ),
+    ("splitter_size", "Thickness of the splitters between panes"),
     (
         "title_bar.title",
-        "what the bar says, the window's own title when it is left empty",
+        "Title of the bar. Empty uses the window title",
     ),
     (
         "title_bar.icon_file",
-        "an image in place of the icon, tinted with icon_color or the theme's accent",
+        "Image file for the icon, tinted with icon_color or the accent color",
     ),
-    ("window.title", "what its title bar says"),
-    (
-        "text_color",
-        "the color of the words on it, the skin's own if it is left at nothing",
-    ),
+    ("window.title", "Title of the title bar"),
+    ("text_color", "Text color. Default: color of the skin"),
     (
         "icon",
-        "one of the icons every skin has, VS Code's Codicons by name (save, folder, git-branch, play), in front of the words or on its own with none. $(name) does the same in any text",
+        "Codicon in front of the text, such as save, folder, git-branch or play. $(name) inserts an icon in any text",
     ),
     (
         "primary",
-        "whether it's the one to press, a dialog's default, filled with the accent where the skin has no art for a button",
+        "Whether this is the default button. Filled with the accent color",
     ),
     (
         "danger",
-        "whether what it does can't be taken back (Delete, Don't save), filled with the skin's error red where it has no art for a button, and a dialog never starts the keyboard on it",
+        "Whether the action is destructive (Delete, Don't Save). Filled with the error color. Never focused first in a dialog",
     ),
     (
         "tone",
-        "the semantic color role (neutral, accent, success, warning, danger, info), resolved through the skin's palette",
+        "Color role: neutral, accent, success, warning, danger or info",
     ),
     (
         "tinted",
-        "whether the button wears a soft tinted pill background and outline in its tone",
+        "Whether the button has a tinted background and an outline in its tone",
     ),
     (
         "background",
-        "a piece of the skin's art to draw behind it as a frame, the ... button shows them all",
+        "Skin sprite for the frame. The ... button opens a list",
     ),
     (
         "radius",
-        "how round the corners of the box behind it are, 0 for the skin's",
+        "Corner radius of the background. 0 uses the radius of the skin",
     ),
-    (
-        "outline",
-        "a thin line round it in this color, the edge of a card, nothing for none",
-    ),
+    ("outline", "Border color. Empty: no border"),
     (
         "inset",
-        "how far in from its edges its background is drawn, a card with a margin round it, what's in it laid out as ever",
+        "Distance between the edges and the background. Doesn't affect the content",
     ),
     (
         "include.file",
-        "the layout file to build in here, from the folder of this layout, its parts found by name as if they were written here",
+        "Layout file to include, relative to this layout. Its components are accessible by name",
     ),
     (
         "template",
-        "a layout file every item (or page of tabs) the program adds is made from, for what it only knows about when it runs (a row per save game)",
+        "Layout file used as a template for items or tab pages that the program adds",
     ),
     (
         "preview_count",
-        "how many items of the template are shown here to stand in for the real ones, the program never sees them",
+        "Number of placeholder items in the preview. The program doesn't see them",
     ),
     (
         "stagger",
-        "how many seconds later each child makes its entrance than the one before, so a list pops up a row at a time",
+        "Delay between the entrance animations of consecutive children in seconds",
     ),
     (
         "spacing",
-        "the gap between one child and the next, below 0 for the skin's own",
+        "Space between children. Negative: use the spacing of the skin",
     ),
     (
         "direction",
-        "which way the children go, vertical is down, horizontal is across",
+        "Direction of the children: vertical or horizontal",
     ),
     (
         "stretch",
-        "makes every child as wide as a vertical stack, or as tall as a horizontal one",
+        "Whether children fill the cross axis: the width of a vertical stack, the height of a horizontal one",
     ),
-    (
-        "columns",
-        "how many children go side by side before a new row starts",
-    ),
-    ("offset", "how far down it is scrolled"),
-    (
-        "wheel_step",
-        "how far one notch of the mouse wheel scrolls it",
-    ),
-    (
-        "bar_gap",
-        "the room between the scroll bar and what is in it",
-    ),
+    ("columns", "Number of children per row"),
+    ("offset", "Scroll offset from the top"),
+    ("wheel_step", "Scroll distance per mouse wheel step"),
+    ("bar_gap", "Space between the content and the scroll bar"),
     (
         "fade",
-        "how far in from its top and bottom what is in it fades out while there is more of it past that edge, 0 for a hard edge",
+        "Height of the fade at the top and bottom edge while more content follows. 0: no fade",
     ),
     (
         "space",
-        "how much room it takes up, both ways, the skin's spacing if it is left at 0",
+        "Size of the space in both directions. 0 uses the spacing of the skin",
     ),
-    ("thickness", "how thick the line is"),
+    ("thickness", "Thickness of the line"),
     (
         "divider.direction",
-        "which way the line runs, horizontal across or vertical up and down",
+        "Direction of the line: horizontal or vertical",
     ),
     (
         "divider.color",
-        "the color of the line, the skin's if it is left at nothing",
+        "Color of the line. Default: color of the skin",
     ),
-    ("title", "what the bar over it says"),
+    ("title", "Title of the header"),
     (
         "caption",
-        "smaller quieter words after the title of a title bar, cut short and then left out when there isn't room",
+        "Secondary text after the title. Shortened or hidden when space is limited",
     ),
     (
         "expanded",
-        "whether what is below the bar is showing, a click on the bar folds it away and back out",
+        "Whether the section is expanded. A click on the header toggles it",
     ),
     (
         "collapse_time",
-        "how many seconds it takes to fold away or out, 0 to snap",
+        "Duration of the expand animation in seconds. 0: no animation",
     ),
     (
         "collapsible.header_height",
-        "how tall the bar is, 0 for as tall as a line of text needs",
+        "Height of the header. 0 fits one line of text",
     ),
     (
         "collapsible.style",
-        "which piece of the skin's art the bar wears, with _hover on the end under the pointer, a flat bar if the skin has none",
+        "Skin sprite of the header, with the suffix _hover while hovered. Default: a flat header",
     ),
     (
         "title_color",
-        "the color of the title and the arrow, nothing for the skin's",
+        "Color of the title and the arrow. Default: color of the skin",
     ),
     (
         "on_toggled",
-        "the function the program has called when it is folded away or opened",
+        "Called when the section is expanded or collapsed",
     ),
     (
         "tabs",
-        "the names of the tabs, in order, one page for each, the children of the tabs being the pages",
+        "Tab titles in order. The children of the component are the pages",
     ),
-    ("tabs.selected", "which page is open, counted from 0"),
+    ("tabs.selected", "Index of the open page, starting at 0"),
     (
         "header_height",
-        "how tall the strip of tabs is, 0 for as tall as a line of text needs",
+        "Height of the tab strip. 0 fits one line of text",
     ),
     (
         "header_align",
-        "where the tabs sit across their strip, left, center or right, at the left unless it says",
+        "Alignment of the tabs: left (default), center or right",
     ),
-    (
-        "tab_padding",
-        "room inside each tab either side of its title, so the pill under the open one isn't tight round its words",
-    ),
+    ("tab_padding", "Horizontal padding inside each tab"),
     (
         "prev_hint",
-        "text at the left end of the strip, the button that goes to the tab before (LB)",
+        "Text at the left end of the tab strip, for the previous tab button (LB)",
     ),
     (
         "next_hint",
-        "text at the right end of the strip, the button that goes to the next tab (RB)",
+        "Text at the right end of the tab strip, for the next tab button (RB)",
     ),
     (
         "accent",
-        "the color of the open tab's name and the line under it, nothing for the skin's accent",
+        "Color of the active tab. Default: accent color of the skin",
     ),
-    ("label", "the words on it"),
-    (
-        "lbl_scale",
-        "how big the words on it are, 0 for the skin's size",
-    ),
-    (
-        "selected",
-        "draws it as the chosen one of a group, the way a pad sees which button it is on",
-    ),
-    (
-        "animated",
-        "whether it gives a little, a bump when it lights up and a squeeze when it is pressed",
-    ),
+    ("label", "Text of the button"),
+    ("lbl_scale", "Text size. 0 uses the size of the skin"),
+    ("selected", "Whether the button is selected"),
+    ("animated", "Whether the button animates on hover and press"),
     (
         "indicator",
-        "an edge that gets a line in the accent while it is selected, the bar down the left of an activity bar, \"left\"",
+        "Edges with an accent line while selected, for example \"left\"",
     ),
-    ("indent", "how far in a level of the tree is"),
-    (
-        "row_height",
-        "how tall a row is, 0 for as tall as a line of its text and a little",
-    ),
-    ("guides", "whether lines run down the levels of the tree"),
+    ("indent", "Indentation per tree level"),
+    ("row_height", "Row height. 0 fits one line of text"),
+    ("guides", "Whether the tree shows indent guides"),
     (
         "toggle_on_click",
-        "whether a click on a row that opens opens it, not only a click on its chevron",
+        "Whether a click anywhere on a row expands it, not only a click on the arrow",
     ),
     (
         "takes_keys",
-        "whether it takes the keyboard when it is clicked, its arrows walking the rows",
+        "Whether a click focuses the tree. Arrow keys then move the selection",
     ),
-    ("notifications.width", "how wide a card is"),
-    ("zoom", "how many units on screen a unit of the drawing is"),
+    ("notifications.width", "Width of a card"),
+    ("zoom", "Zoom: screen units per drawing unit"),
     (
         "pan",
-        "where the middle of the drawing is from the middle of the component, in units on screen",
+        "Pan: offset of the drawing center from the component center in screen units",
     ),
     (
         "navigable",
-        "whether the wheel zooms and the middle and right buttons pan by themselves",
+        "Whether the mouse wheel zooms and the middle and right buttons pan",
     ),
     (
         "on_pointer",
-        "called with what the pointer does in it, { kind, at, shift, control }, at in the drawing's units",
+        "Handler for pointer input: { kind, at, shift, control }. `at` is in drawing units",
     ),
     (
         "on_key",
-        "called with a key while it has the keyboard, by name (left, right, delete, space, a letter)",
+        "Handler for key presses while focused. Receives the key name: left, right, delete, space or a letter",
     ),
-    ("clear", "rubs out everything drawn, clear()"),
-    ("rect", "a filled box, rect(min, max, color)"),
+    ("clear", "Clears the drawing: clear()"),
+    ("rect", "Draws a filled rectangle: rect(min, max, color)"),
     (
         "frame",
-        "the edge of a box, frame(min, max, thickness, color)",
+        "Draws the outline of a rectangle: frame(min, max, thickness, color)",
     ),
-    ("line", "where a dashed line is drawn across, 0 for none"),
+    ("line", "Position of a dashed line. 0: no line"),
     (
         "sprite",
-        "a frame of a sprite into a box, sprite(art, \"animation\", frame, min, max, tint, mirrored)",
+        "Draws a sprite frame: sprite(art, \"animation\", frame, min, max, tint, mirrored)",
     ),
     (
         "fit",
-        "zooms and pans so a part of the drawing fills it, fit(min, max, margin)",
+        "Zooms and pans to fit an area: fit(min, max, margin)",
     ),
     (
         "fields",
-        "what the form has a row for, a list of { key, title, kind, choices, default, unset, help, group }",
+        "Fields of the form: a list of { key, title, kind, choices, default, unset, help, group }",
     ),
     (
         "values",
-        "what every field is set to, an object by key, a field it hasn't got unset",
+        "Values of the fields: an object with one entry per key. Missing keys are unset",
     ),
-    ("caption_width", "how wide the name of a field is"),
-    (
-        "row_width",
-        "how wide a row of it is, the name and what sets it",
-    ),
+    ("caption_width", "Width of the name column"),
+    ("row_width", "Width of a row, name and control included"),
     (
         "on_cleared",
-        "the function the program has called with the key of a field taken back out by its x",
+        "Called with the key when a field is reset with its x button",
     ),
     (
         "get",
-        "what a field is set to, get(\"key\"), null when it isn't",
+        "Returns the value of a field: get(\"key\"). null if unset",
     ),
-    (
-        "on_resize_end",
-        "called with its size once an edge has been let go of",
-    ),
-    (
-        "clip",
-        "whether what is in it is cut off at its edges rather than spilling over what's next to it",
-    ),
-    (
-        "view_size",
-        "how big it is in its own units at the zoom it is at",
-    ),
+    ("on_resize_end", "Called with the new size after a resize"),
+    ("clip", "Whether the content is clipped at the edges"),
+    ("view_size", "Size in drawing units at the current zoom"),
     (
         "freeze_first",
-        "whether the first column stays on the left as the rest scroll across",
+        "Whether the first column stays visible when scrolling horizontally",
     ),
     (
         "most_shown",
-        "the most cards up at once, the oldest goes when another comes",
+        "Maximum number of visible notifications. New ones replace the oldest",
     ),
-    (
-        "show",
-        "puts a card up, show(\"what it says\", \"an icon\")",
-    ),
-    ("state", "whether it is on"),
+    ("show", "Shows a notification: show(\"message\", \"icon\")"),
+    ("state", "Whether the control is on"),
     (
         "toggle.style",
-        "which pair of the skin's art its box wears, the name less the _on and _off its two pieces end in",
+        "Skin sprites of the box, without the suffixes _on and _off",
     ),
     (
         "textbox.style",
-        "which piece of the skin's art the box wears, the name less the _focused its typed-in piece ends in, textbox for the skin's own",
+        "Skin sprite of the box, without the suffix _focused. Default: textbox",
     ),
     (
         "number_box.style",
-        "which piece of the skin's art the text in the box wears, the name less the _focused its typed-in piece ends in, textbox for the skin's own",
+        "Skin sprite of the text area, without the suffix _focused. Default: textbox",
     ),
-    (
-        "options",
-        "what it can be set to, in the order it steps through them",
-    ),
-    ("value", "what it is set to"),
-    ("selector.value", "which of the options it shows"),
-    ("dropdown.value", "which of the options is picked"),
-    ("list.value", "the item that is picked"),
-    ("slider.value", "where the handle is, between min and max"),
-    ("number_box.value", "the number in it"),
-    ("meter.value", "how full it is, from 0 to 1"),
+    ("options", "Available options, in order"),
+    ("value", "Current value"),
+    ("selector.value", "Selected option"),
+    ("dropdown.value", "Selected option"),
+    ("list.value", "Selected item"),
+    ("slider.value", "Value between min and max"),
+    ("number_box.value", "Value of the number box"),
+    ("meter.value", "Fill level from 0 to 1"),
     (
         "max_rows",
-        "how many options the open list shows at once, the mouse wheel gets to the rest",
+        "Maximum number of options shown in the open list. The rest scrolls",
     ),
-    ("items", "the rows of the list"),
-    ("index", "which row is picked, counted from 0, -1 for none"),
+    ("items", "Rows of the list"),
     (
-        "rows",
-        "how many rows are in sight at once, the rest scroll",
+        "index",
+        "Index of the selected row, starting at 0. -1: none",
     ),
+    ("rows", "Number of visible rows. The rest scrolls"),
     (
         "list.style",
-        "a piece of the skin's art to draw behind the rows, nothing for the plain box of a field",
+        "Skin sprite behind the rows. Default: the background of a field",
     ),
-    ("min", "the value at the left end"),
-    ("max", "the value at the right end"),
-    (
-        "step",
-        "what the value goes up and down in, 0 for anything in between",
-    ),
+    ("min", "Value at the left end"),
+    ("max", "Value at the right end"),
+    ("step", "Step size. 0: continuous"),
     (
         "handle",
-        "which piece of the skin's art the handle wears, the bar under it goes by style",
+        "Skin sprite of the handle. `style` sets the track",
     ),
+    ("placeholder", "Placeholder text while empty"),
+    ("max_length", "Maximum number of characters"),
     (
-        "placeholder",
-        "the faint text shown while it is empty, to say what goes in it",
-    ),
-    (
-        "max_length",
-        "the most characters it takes, typing past it does nothing",
+        "secret",
+        "Whether the text is masked, as for a password. Masked text can't be copied and isn't recorded with the input",
     ),
     (
         "button",
-        "the words on a button inside the box at one end, nothing for no button",
+        "Text of a button inside the box. Empty: no button",
     ),
     (
         "button_side",
-        "which end of the box its button sits at, left or right",
+        "Side of the button inside the box: left or right",
     ),
-    ("button_width", "how wide the button in the box is"),
-    (
-        "drag_step",
-        "how much dragging across the box by a unit changes the number",
-    ),
+    ("button_width", "Width of the button inside the box"),
+    ("drag_step", "Change of the number per unit dragged"),
     (
         "allow_decimals",
-        "whether the box takes fractional numbers with a decimal point rather than rounding to whole numbers",
+        "Whether the box accepts decimals. Otherwise values are rounded",
     ),
     (
         "is_integer",
-        "whether the box only takes whole numbers, rounding anything else",
+        "Whether the box only accepts integers. Other values are rounded",
     ),
-    (
-        "show_alpha",
-        "whether it has a strip for how see-through the color is",
-    ),
+    ("show_alpha", "Whether the color picker has an alpha slider"),
     (
         "intensity",
-        "the HDR brightness multiplier applied to the color, from 1 for standard range up to 4",
+        "HDR intensity as a factor of the color, 1 (SDR) to 4",
     ),
     (
         "show_intensity",
-        "whether it shows the HDR intensity strip and gamut readout even for a standard range color",
+        "Whether HDR intensity and gamut are always shown, also for SDR colors",
     ),
-    ("progress", "how full it is, from 0 to 1"),
+    ("progress", "Fill level from 0 to 1"),
     (
         "ghost",
-        "how full the fill behind the fill is, 0 to 1, what a hit took off showing for a moment before it catches up. The program tweens it, the bar doesn't by itself",
+        "Level of the ghost fill behind the fill, from 0 to 1. Shows recent damage, for example. The program animates it",
     ),
-    ("ghost_color", "the color of the ghost behind the fill"),
+    ("ghost_color", "Color of the ghost fill"),
     (
         "fill_color",
-        "the color of the fill, nothing for the skin's art or accent",
+        "Color of the fill. Default: sprite or accent color of the skin",
     ),
-    (
-        "reverse",
-        "fills from the right instead of the left, for the bar of the player on the right",
-    ),
-    (
-        "segments",
-        "how many pieces the fill is cut into, 1 for one bar, 4 for a meter that is spent a quarter at a time",
-    ),
-    ("show_text", "writes the percentage on the bar"),
+    ("reverse", "Whether the bar fills from right to left"),
+    ("segments", "Number of segments. 1: one continuous bar"),
+    ("show_text", "Whether the percentage is shown on the bar"),
     (
         "progress_bar.style",
-        "which set of the skin's art the bar wears, the name less the _frame and _fill its pieces end in",
+        "Skin sprites of the bar, without the suffixes _frame and _fill",
     ),
     (
         "slider.style",
-        "which set of the skin's art the bar under the handle wears, the name less _frame and _fill",
+        "Skin sprites of the track, without the suffixes _frame and _fill",
     ),
-    ("unit", "written after the number, smaller (ms, fps, %)"),
+    (
+        "unit",
+        "Unit shown after the number in smaller text (ms, fps, %)",
+    ),
     (
         "graph.unit",
-        "what the values are counted in, written after the top of the graph in its corner",
+        "Unit of the values, shown at the top of the graph",
     ),
     (
         "unit_color",
-        "the color of the unit, the number's fainter if it is left at nothing",
+        "Color of the unit. Default: muted color of the number",
     ),
     (
         "unit_scale",
-        "how big the unit is written, 0 for the skin's size, which next to a big number is smaller than it",
+        "Text size of the unit. 0 uses the size of the skin",
     ),
     (
         "wrap_around",
-        "a component, or a list of them, that wrapped text runs round instead of over, a line cut short where one is in its way. An image of a file goes by the shape of what is drawn in it, anything else by its box",
+        "Component or list of components that wrapped text flows around. Images from files use their visible shape, others their bounds",
     ),
     (
         "markdown",
-        "reads the text as markdown, **bold**, *italic*, `code`, # headings, - lists, > quotes, --- rules and [links](somewhere). The [b], [i], [color:#ff8040] and [size:1.5] tags work whether it is on or not",
+        "Renders the text as Markdown: **bold**, *italic*, `code`, # headings, - lists, > quotes, --- rules and [links](https://example.com). The tags [b], [i], [color:#ff8040] and [size:1.5] always work",
     ),
     (
         "code_language",
-        "what a block of code in the markdown is colored as when its fence names no language, hidl or cs the way a fence would say it, nothing for code in one color",
+        "Default language for Markdown code blocks without one, such as hidl or cs. Empty: no highlighting",
     ),
-    (
-        "wrap",
-        "breaks text that is wider than the label into more lines instead of running off the edge",
-    ),
-    (
-        "region",
-        "which piece of the skin's art it shows, the ... button shows them all",
-    ),
+    ("wrap", "Whether long text wraps. Otherwise it overflows"),
+    ("region", "Skin sprite to show. The ... button opens a list"),
     (
         "file",
-        "a PNG to show instead of a piece of the skin, the path from the game's folder",
+        "Image file (PNG) to show instead of a skin sprite, relative to the game folder",
     ),
     (
         "tint",
-        "a color the image is multiplied by, white for as it is",
+        "Tint color, multiplied with the image. White: no change",
     ),
-    (
-        "track_color",
-        "the color of the part of the bar with nothing in it",
-    ),
+    ("track_color", "Color of the empty part of the bar"),
     (
         "whole",
-        "how much the whole bar stands for, 0 for everything in it added up",
+        "Value of the full bar. 0 uses the sum of the segments",
     ),
     (
         "marker",
-        "a line across the bar this far along, in what its pieces are measured in, below 0 for none",
+        "Position of the marker line, in units of the segments. Negative: no marker",
     ),
-    (
-        "ahead_opacity",
-        "how much of itself what is past the marker is drawn with, less to have it fill up as the marker goes",
-    ),
-    ("bars", "how many bars it has room for"),
+    ("ahead_opacity", "Opacity of the segments past the marker"),
+    ("bars", "Maximum number of bars"),
     (
         "bar_width",
-        "how wide a bar is with the gap after it, 0 for as wide as it takes to fill the graph",
+        "Width of a bar with its gap. 0 fills the width of the graph",
     ),
-    ("top", "the value the top of the graph stands for"),
+    ("top", "Value at the top of the graph"),
     (
         "budget",
-        "what a bar may come to before it changes color, 0 for bars that never do",
+        "Threshold above which a bar changes color. 0: no threshold",
     ),
     (
         "boxed",
-        "sits it in a box with a line halfway up, the way a graph on a card does",
+        "Whether the graph has a frame and a line at half height",
     ),
     (
         "peaks_only",
-        "draws only the worst of every bar, as one solid bar",
+        "Whether each bar only shows its maximum as a solid bar",
     ),
     (
         "read_only",
-        "whether the code can only be read, the caret and the selection still go about it",
+        "Whether the code is read-only. Caret and selection still work",
     ),
-    (
-        "highlight",
-        "whether the code is colored as HIDL, off for any other kind of text",
-    ),
+    ("highlight", "Whether the code has HIDL syntax highlighting"),
     (
         "check_syntax",
-        "whether the code is parsed a moment after every change and what the parser doesn't like is underlined",
+        "Whether the code is checked while typing and syntax errors are underlined",
     ),
     (
         "code_editor.color",
-        "what it is filled with behind the code, nothing for the skin's field color",
+        "Background color of the code. Default: field color of the skin",
     ),
-    ("line_numbers", "numbers the lines down the left"),
-    (
-        "on_pressed",
-        "the function the program has called when it is pressed",
-    ),
-    (
-        "on_changed",
-        "the function the program has called when what it is set to changes",
-    ),
-    (
-        "on_submitted",
-        "the function the program has called when enter is pressed in it",
-    ),
+    ("line_numbers", "Whether line numbers are shown"),
+    ("on_pressed", "Called on press"),
+    ("on_changed", "Called when the value changes"),
+    ("on_submitted", "Called on Enter"),
     (
         "on_activated",
-        "the function the program has called when a row is chosen with a double click or the pad's A",
+        "Called on double-click or the A button of the gamepad",
     ),
     (
         "on_button",
-        "the function the program has called when the button in the box is pressed",
+        "Called when the button inside the box is pressed",
     ),
-    (
-        "on_value_changed",
-        "the function the program has called when the number changes",
-    ),
-    (
-        "on_resize",
-        "the function the program has called when an edge is dragged",
-    ),
+    ("on_value_changed", "Called when the number changes"),
+    ("on_resize", "Called when an edge is dragged"),
     (
         "on_layout_changed",
-        "the function the program has called when panels are docked, resized, floated, or toggled",
+        "Called when a pane is docked, resized, floated or toggled",
     ),
     (
         "on_visibility_changed",
-        "the function the program has called when a pane becomes visible or hidden",
+        "Called when a pane is shown or hidden",
     ),
-    (
-        "on_active_changed",
-        "the function the program has called when the active pane changes",
-    ),
-    (
-        "spr_scale",
-        "the old name of scale, still read so old layouts load",
-    ),
-    (
-        "on_press",
-        "the old name of on_pressed, still read so old layouts load",
-    ),
+    ("on_active_changed", "Called when the active pane changes"),
+    ("spr_scale", "Deprecated name of scale"),
+    ("on_press", "Deprecated name of on_pressed"),
 ];
 
 /// The properties the Rust script layer takes that the C# table has no line for.
 const RUST_HELP: &[(&str, &str)] = &[
-    (
-        "parent",
-        "the component it is put into, nothing for the layout itself",
-    ),
-    ("label.text", "the words it shows"),
-    ("textbox.text", "what is in it at the start"),
-    ("readout.text", "the number it shows, as text"),
-    ("badge.text", "the letters or the number in it"),
-    ("code.text", "the code it shows"),
-    ("code_editor.text", "what is in it at the start"),
+    ("parent", "Parent component. Empty: the layout itself"),
+    ("label.text", "Text of the label"),
+    ("textbox.text", "Initial text"),
+    ("readout.text", "Displayed number as text"),
+    ("badge.text", "Text of the badge, letters or a number"),
+    ("code.text", "Code to show"),
+    ("code_editor.text", "Initial text"),
+    ("text_area.text", "Initial text"),
+    ("text_area.read_only", "Whether the text is read-only: it can be selected and copied"),
     (
         "preserve_focus",
-        "whether a press on it, or on anything inside it, leaves the keyboard with whatever has it now, for a toolbar over a text one is typing in",
+        "Whether a click on the component or its content keeps the current keyboard focus, for example for a toolbar above an editor",
     ),
     (
         "button.flat",
-        "draws it without a body or a border until the pointer is on it, chosen it gets a light tint of the accent",
+        "Whether the button has no background and border until hovered. Selected, it has an accent tint",
     ),
     (
         "button.suppress_selected_fill",
-        "leaves out the tint and the border a flat button gets while it is chosen, for a layout that marks the chosen one itself",
+        "Whether a selected flat button has no tint and border, for layouts with their own selection style",
     ),
     (
         "resizable",
-        "whether the pointer can drag its edges to make it bigger or smaller, the edges that can be dragged are the ones resize names",
+        "Whether the edges listed in `resize` can be dragged",
     ),
     (
         "grip_size",
-        "how thick the strip along an edge is that the pointer drags to resize it, in pixels",
+        "Thickness of the resize handle along an edge in pixels",
     ),
     (
         "grip_reach",
-        "how far outside its edge the pointer still finds the resize strip, in pixels",
+        "Distance outside the edge at which the resize handle still reacts, in pixels",
     ),
-    (
-        "on_click",
-        "what to run when it is pressed, the same as on_pressed",
-    ),
-    (
-        "on_clicked",
-        "what to run when it is pressed, the same as on_pressed",
-    ),
+    ("on_click", "Called on press. Same as on_pressed"),
+    ("on_clicked", "Called on press. Same as on_pressed"),
     (
         "on_change",
-        "what to run when its value or state changes, the same as on_changed",
+        "Called when the value or state changes. Same as on_changed",
     ),
     (
         "on_state_changed",
-        "what to run when its state changes, the same as on_changed",
+        "Called when the state changes. Same as on_changed",
     ),
     (
         "on_text_changed",
-        "what to run when the text in it changes, the same as on_changed",
+        "Called when the text changes. Same as on_changed",
     ),
-    (
-        "on_selected",
-        "what to run when one of its items is picked, with the item",
-    ),
+    ("on_selected", "Called with the item when one is selected"),
     (
         "on_select",
-        "what to run when one of its items is picked, with the item, the same as on_selected",
+        "Called with the item when one is selected. Same as on_selected",
     ),
     (
         "on_selection_changed",
-        "what to run when the selection moves to another item, the same as on_selected",
+        "Called when the selection changes. Same as on_selected",
     ),
     (
         "on_index_changed",
-        "what to run when the item it shows changes, the same as on_selected",
+        "Called when the displayed item changes. Same as on_selected",
     ),
-    (
-        "on_submit",
-        "what to run when enter is pressed in it, the same as on_submitted",
-    ),
-    (
-        "on_enter",
-        "what to run when enter is pressed in it, the same as on_submitted",
-    ),
+    ("on_submit", "Called on Enter. Same as on_submitted"),
+    ("on_enter", "Called on Enter. Same as on_submitted"),
     (
         "on_command",
-        "what to run when a command of its menu or bar is chosen, with the command",
+        "Called with the command when a menu or toolbar command is selected",
     ),
     (
         "on_header_pressed",
-        "what to run when the header of a column is pressed, with the column",
+        "Called with the column when a column header is pressed",
     ),
     (
         "on_tree_key",
-        "what to run when a key is pressed while a row of the tree has the focus, with the row and the key",
+        "Called with the row and key when a key is pressed in a focused row",
     ),
-    ("on_close", "what to run when its close button is pressed"),
-    (
-        "on_minimize",
-        "what to run when its minimise button is pressed",
-    ),
-    (
-        "on_maximize",
-        "what to run when its maximise button is pressed",
-    ),
-    (
-        "on_restore",
-        "what to run when its restore button is pressed",
-    ),
+    ("on_close", "Called when the close button is pressed"),
+    ("on_minimize", "Called when the minimize button is pressed"),
+    ("on_maximize", "Called when the maximize button is pressed"),
+    ("on_restore", "Called when the restore button is pressed"),
     (
         "selectable",
-        "whether the pointer can select its text and the keyboard copy it, a selectable label takes the keyboard when it is pressed",
+        "Whether the text can be selected and copied. A click focuses the label",
     ),
-    (
-        "segment_gap",
-        "how many pixels of gap there are between the segments of a bar that is cut into segments",
-    ),
+    ("segment_gap", "Gap between segments in pixels"),
     (
         "empty",
-        "whether it is left empty and shows nothing until somebody types a number, rather than always holding one",
+        "Whether the box can be empty. Otherwise it always has a number",
     ),
-    (
-        "precision",
-        "how many digits after the point its number is written with",
-    ),
-    ("dot", "whether a dot is drawn in front of what it says"),
-    (
-        "pulse",
-        "whether its dot swells and fades again and again to ask for a look",
-    ),
+    ("precision", "Number of decimal places"),
+    ("dot", "Whether a dot is shown before the text"),
+    ("pulse", "Whether the dot pulses to draw attention"),
     (
         "focus_line",
-        "whether a thin line of the accent runs along its top while it has the keyboard",
+        "Whether an accent line is shown at the top edge while focused",
     ),
     (
         "key_events",
-        "whether the keys pressed on the row that is picked are handed to the program as events, on_tree_key says what to run",
+        "Whether key presses in the selected row are sent to on_tree_key",
     ),
     (
         "document_modified",
-        "whether a dot of the accent after the title says the document has changes that are not saved",
+        "Whether a dot after the title marks unsaved changes",
     ),
     (
         "proxy_path",
-        "the path of the file the window stands for, its proxy icon is the file when it is dragged out of the bar",
+        "File path of the window. Its icon can be dragged out of the title bar as the file",
     ),
-    (
-        "proxy_icon",
-        "the icon the bar shows for the file the window stands for",
-    ),
+    ("proxy_icon", "Icon of the file in the title bar"),
     (
         "proxy_icon_color",
-        "the color of that icon, the theme's own if it is left at nothing",
+        "Color of the file icon. Default: color of the theme",
     ),
 ];
 
@@ -921,6 +765,7 @@ pub const KINDS: &[&str] = &[
     "window",
     "tree_view",
     "code_editor",
+    "text_area",
     "breadcrumbs",
     "drawing",
     "dock_workspace",
@@ -995,6 +840,11 @@ fn tables() -> &'static Tables {
 #[must_use]
 pub fn describe(kind: Option<&str>, name: &str) -> &'static str {
     let tables = tables();
+    match (kind, name) {
+        (Some(kind), "label") if super::fields::is_one(kind) => return super::fields::LABEL,
+        (Some(kind), "error") if super::fields::is_one(kind) => return super::fields::ERROR,
+        _ => {}
+    }
     kind.and_then(|kind| tables.by_kind.get(kind))
         .and_then(|by_name| by_name.get(name))
         .or_else(|| tables.by_name.get(name))
@@ -1042,6 +892,9 @@ pub fn kind_properties(kind: &str) -> Option<Vec<String>> {
     let source = format!("let probe = compositor.{kind}({{}});");
     let _ = super::ScriptedLayout::load(&mut ui, &source, "properties", Default::default());
     let mut keys = SEEN.replace(before).unwrap_or_default();
+    if super::fields::is_one(kind) {
+        keys.extend(["label".to_owned(), "error".to_owned()]);
+    }
     keys.sort();
     keys.dedup();
     Some(keys)

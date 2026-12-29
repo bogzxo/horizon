@@ -1,7 +1,8 @@
 use super::{GalleryScene, Rng};
+use crate::art::PACKS;
 use horizon::input::Phase;
 #[cfg(not(target_arch = "wasm32"))]
-use horizon::terminal::host::{PtyTerminalProcess, TerminalProcessConfig};
+use horizon::terminal::host::TerminalProcessConfig;
 #[cfg(target_arch = "wasm32")]
 use horizon::terminal::program::{LineHost, LineProgram, LineWriter};
 use horizon::ui::terminal_widget::TerminalWidget;
@@ -23,7 +24,7 @@ use horizon::{
     },
 };
 
-fn caption(f: &mut Frame, line: &str) {
+pub fn caption(f: &mut Frame, line: &str) {
     let _ = f
         .ui_canvas
         .text(&Font::ui(), line, vec2(26., 86.), 18., Color::WHITE);
@@ -467,21 +468,11 @@ impl GalleryScene for Town {
     }
 }
 
-pub(crate) const PACKS: [&str; 8] = [
-    "dead_revolver",
-    "dragon",
-    "flat",
-    "ink",
-    "kenney",
-    "retro_windows",
-    "scifi",
-    "adventure",
-];
 const DRIFTERS: [&str; 9] = [
     "heart",
     "star",
-    "heart_gem_blue",
-    "star_purple",
+    "heart_blue",
+    "star_blue",
     "click_star",
     "cursor_wait",
     "icon_sword",
@@ -587,13 +578,13 @@ impl Panel {
             self.ui
                 .get_mut::<ArtPicker>(self.art)
                 .unwrap()
-                .set_entries(Vec::new());
+                .set_cards(Vec::new());
             self.status = format!("Skin load failed: {e}");
         }
     }
     fn load_skin(&mut self) -> Result<(), String> {
         let pack = PACKS[self.pack];
-        let path = format!("Assets/uix/{pack}/skin.hor");
+        let path = crate::art::skin_path(pack);
         let base = SkinPack::load(&path, &crate::art::Art).map_err(|e| e.to_string())?;
         let mut themes: Vec<_> = base.theme_names().map(str::to_owned).collect();
         if let Some(default) = base.theme_name {
@@ -611,16 +602,14 @@ impl Panel {
         self.ui
             .get_mut::<ArtPicker>(self.art)
             .unwrap()
-            .set_entries(entries);
+            .set_cards(entries);
+        // A skin without art has nothing to preview.
+        self.ui.set_visible(self.art, count > 0);
         skin.apply(&mut self.ui);
         self.status = format!("{pack} / {theme}   {count} previews   S skin   T theme");
-        if self.drifters.is_empty() || self.pack == 0 {
-            let bg = if self.pack == 0 {
-                skin
-            } else {
-                Skin::load("Assets/uix/dead_revolver/skin.hor", &crate::art::Art)
-                    .map_err(|e| e.to_string())?
-            };
+        if self.drifters.is_empty() {
+            let bg = Skin::load(&crate::art::skin_path("blocks"), &crate::art::Art)
+                .map_err(|e| e.to_string())?;
             self.drifters = DRIFTERS
                 .iter()
                 .filter_map(|name| {
@@ -931,17 +920,11 @@ impl Shell {
             } else {
                 std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
             };
-            term.set_shell_command("", &command);
-            match PtyTerminalProcess::spawn(TerminalProcessConfig {
+            term.spawn_process(TerminalProcessConfig {
                 command: command.clone(),
                 ..Default::default()
-            }) {
-                Ok(p) => {
-                    term.attach_process(p);
-                    command
-                }
-                Err(e) => format!("{command}: {e}"),
-            }
+            });
+            command
         };
         let id = ui.add(term);
         ui.set_focus(Some(id));

@@ -1,13 +1,13 @@
 //! A transient, searchable list. IDs refer to original entries even after filtering.
 use horizon::layout::Style;
-use horizon::prelude::Vec2;
+use horizon::prelude::{Origin, Vec2};
 use horizon::text::TextPosition;
 use horizon::tooling::{Place, PositionEncodingKind};
 use horizon::ui::{
     Action, Ui, WidgetId,
     commands::Choice,
     editor::CodeEditor,
-    menus::CommandPalette,
+    palette::CommandPalette,
     tooling::{DocumentId, ToolingCodeAction, ToolingService, checked_position},
 };
 use std::collections::HashMap;
@@ -32,23 +32,21 @@ impl Picker {
             .map(|(i, (title, pick))| (Choice::new(format!("result-{i}"), title), pick))
             .unzip();
         let mut palette = CommandPalette::new(items);
-        palette.set_placeholder(title);
+        palette.set_hint(title);
         for (i, row) in rows.iter().enumerate() {
             if row.is_none() {
-                palette.set_choice_enabled(&format!("result-{i}"), false);
+                palette.set_item_enabled(&format!("result-{i}"), false);
             }
         }
-        let screen = ui.viewport();
-        let size = Vec2::new(
-            640f32.min(screen.width.max(1.)),
-            (68. + 28. * rows.len().clamp(1, 10) as f32).min(screen.height.max(1.)),
-        );
         let previous = ui.focused();
         let widget = ui.add(palette);
+        // As tall as its rows, so it hangs from its upper edge.
         ui.set_style(
             widget,
             Style {
-                size,
+                anchor: Origin::Top,
+                pivot: Some(Origin::Top),
+                position: Vec2::new(0.0, CommandPalette::TOP),
                 ..Default::default()
             },
         );
@@ -128,7 +126,7 @@ impl Picker {
             return None;
         }
         match action {
-            Action::Custom(tag) if tag == "close" || tag == "dismiss" => Some(Pick::Cancel),
+            Action::Custom(tag) if tag == "dismiss" => Some(Pick::Cancel),
             Action::Submitted(key) => {
                 let i = key.strip_prefix("result-")?.parse::<usize>().ok()?;
                 let pick = (*self.rows.get(i)?)?;

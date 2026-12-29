@@ -10,8 +10,8 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
 };
 use unicode_bidi::{BidiInfo, Level};
@@ -142,6 +142,24 @@ thread_local! {
         std::cell::RefCell::new(GrowCache::default());
     static MEASURE_CACHE: std::cell::RefCell<GrowCache<MeasureSlot>> =
         std::cell::RefCell::new(GrowCache::default());
+    static TEXT_WORK: std::cell::Cell<TextWork> = const { std::cell::Cell::new(TextWork { asked: 0, shaped: 0, rastered: 0 }) };
+}
+
+/// What this thread did for text since it began, see [`Font::text_work`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextWork {
+    /// How often a layout was asked for, also when it was there already.
+    pub asked: u64,
+    /// Layouts made anew, which is what costs time.
+    pub shaped: u64,
+    /// Glyphs whose image was made for the atlas.
+    pub rastered: u64,
+}
+
+fn count_text(add: impl FnOnce(&mut TextWork)) {
+    let mut work = TEXT_WORK.get();
+    add(&mut work);
+    TEXT_WORK.set(work);
 }
 
 fn measure_cache_key(font_uid: u64, px_bits: u32, text: &str) -> u64 {
@@ -167,6 +185,9 @@ pub enum TextSmoothing {
 }
 
 static TEXT_SMOOTHING: AtomicU32 = AtomicU32::new(0);
+/// The font of the interface in place of the one that is shipped, and whether there is one, which nearly nobody has.
+static OTHER_UI: RwLock<Option<Font>> = RwLock::new(None);
+static HAS_OTHER_UI: AtomicBool = AtomicBool::new(false);
 /// Set while the window presents to a translucent (acrylic/mica) surface: LCD text is two blended
 /// passes over the backdrop, which only reads right over opaque pixels, so it is off there.
 static TRANSLUCENT_SURFACE: AtomicU32 = AtomicU32::new(0);
@@ -186,6 +207,11 @@ fn system_lcd_order() -> u8 {
 #[cfg(not(target_os = "windows"))]
 fn system_lcd_order() -> u8 {
     0
+}
+
+/// Whether text on a display that isn't scaled is drawn with the subpixels.
+pub(crate) fn may_draw_subpixels() -> bool {
+    active_lcd_order(1.0) != 0
 }
 
 /// Returns `0` for grayscale, `1` for RGB ClearType, `2` for BGR ClearType.
@@ -980,7 +1006,7 @@ impl Font {
         Self::chain(vec![Arc::new(face)], FontFeatures::default()).exact()
     }
     fn from_file(bytes: FontBytes, index: u32) -> Result<Self, &'static str> {
-        let face = rustybuzz::Face::from_slice(&bytes, index).ok_or("font has no OpenType face")?;
+        let face = rustybuzz::Face::from_slice(&bytes, index).ok_or("the font has no OpenType face")?;
         let tables = face.tables();
         let color = tables.colr.is_some() || tables.cbdt.is_some() || tables.sbix.is_some();
         let raster = font_raster::FontRaster::new(&face)?;
@@ -1189,7 +1215,26 @@ impl Font {
     /// Inter with Codicons for icon code points and Hack for symbols Inter lacks.
     /// The OS colour emoji font (`seguiemj.ttf` / `NotoColorEmoji.ttf`) is attached lazily
     /// only when a non-PUA symbol/emoji (`>= 0x2000`) misses every loaded face.
+    ///
+    /// Another one that was chosen with [`Font::set_ui`] comes before Inter.
     pub fn ui() -> Self {
+        if HAS_OTHER_UI.load(Ordering::Acquire)
+            && let Some(font) = &*OTHER_UI.read().unwrap_or_else(PoisonError::into_inner)
+        {
+            return font.clone();
+        }
+        Self::shipped_ui()
+    }
+    /// Another font for all of the interface, `None` for the usual one. What it has no glyph for comes from the usual one. It
+    /// holds for the whole process and from the next [`Font::ui`] on, so a program that changes it while it runs gives its
+    /// interfaces their theme again.
+    pub fn set_ui(font: Option<&Font>) {
+        let font = font.map(|font| font.with_fallback(&Self::shipped_ui()));
+        let mut other = OTHER_UI.write().unwrap_or_else(PoisonError::into_inner);
+        HAS_OTHER_UI.store(font.is_some(), Ordering::Release);
+        *other = font;
+    }
+    fn shipped_ui() -> Self {
         static FONT: OnceLock<Font> = OnceLock::new();
         FONT.get_or_init(|| {
             let base = Self::inter()
@@ -1289,6 +1334,7 @@ impl Font {
     /// Layouts of recent calls are kept, so measuring and then drawing the same label
     /// shapes it once.
     pub fn layout_shared(&self, text: &str, px: f32, options: &TextOptions) -> Arc<TextLayout> {
+        count_text(|work| work.asked += 1);
         if *options == TextOptions::default()
             && text.len() <= LAYOUT_TLS_TEXT
             && px.is_finite()
@@ -1489,6 +1535,11 @@ impl Font {
     /// compare this to know when to bake again.
     pub fn atlas_generation() -> u64 {
         locked(atlas()).evictions
+    }
+    /// What this thread has done for text so far. The difference of two calls is what lies between them, and a UI
+    /// that doesn't change shapes and rasters nothing.
+    pub fn text_work() -> TextWork {
+        TEXT_WORK.get()
     }
     /// What the shared glyph atlas holds right now.
     pub fn atlas_stats() -> AtlasStats {
@@ -2087,6 +2138,7 @@ impl Font {
         options: &TextOptions,
         splits: &[Range<usize>],
     ) -> TextLayout {
+        count_text(|work| work.shaped += 1);
         let mut extra_faces: Option<Vec<Arc<Face>>> = None;
         #[cfg(not(target_arch = "wasm32"))]
         if self.0.lazy_emoji
@@ -2648,6 +2700,7 @@ impl Atlas {
         if let Some(known) = self.known(&key) {
             return known;
         }
+        count_text(|work| work.rastered += 1);
         let base_px = size as f32 / 4.;
         if let Some((w, h, offset, pixels)) = emoji::raster(face, index, base_px) {
             let Some((page, x, y)) = self.place(w, h, Filter::Linear) else {
@@ -2801,6 +2854,8 @@ impl Canvas {
             0
         };
         let mut subpixel_run = std::mem::take(&mut self.glyph_run);
+        // Letters of the pieces before this one in a row, which are not drawn yet.
+        let mut earlier = subpixel_run.len();
         // Cache the snapped physical baseline per line so every glyph on a line shares one scanline.
         let mut snapped_line: Option<(u32, f32, f32)> = None;
         let mut atlas = locked(atlas());
@@ -2828,6 +2883,7 @@ impl Canvas {
                 None => continue,
             };
             if field && !face.color {
+                self.finish_glyphs(&mut subpixel_run, &mut earlier);
                 // Large letters are exact in place and in size, there is no pixel grid to keep to.
                 use crate::distance_field::{FIELD_EM, SPREAD};
                 let k = px / FIELD_EM as f32;
@@ -2871,19 +2927,27 @@ impl Canvas {
                 ) - shift;
                 let dest = Rect::from_min_size(pos, slot.source.size() * factor);
                 if slot.color {
+                    self.finish_glyphs(&mut subpixel_run, &mut earlier);
                     self.sprite(&image, slot.source, dest, Color::rgba(1., 1., 1., color.a));
                 } else if slot.subpixel {
-                    subpixel_run.push((image, slot.source, dest));
+                    if self.glyph_row.and_then(|row| row.area).is_some_and(|area| area.intersects(dest)) {
+                        self.finish_glyphs(&mut subpixel_run, &mut earlier);
+                    }
+                    subpixel_run.push((image, slot.source, dest, color));
                 } else {
+                    self.finish_glyphs(&mut subpixel_run, &mut earlier);
                     self.glyph_sprite(&image, slot.source, dest, color);
                 }
             });
         }
         drop(atlas);
-        if !subpixel_run.is_empty() {
-            self.subpixel_glyph_batch(&subpixel_run, color);
+        if let Some(row) = &mut self.glyph_row {
+            let new = subpixel_run[earlier..].iter().map(|letter| letter.2);
+            row.area = row.area.into_iter().chain(new).reduce(|area, letter| area.union(letter));
+        } else {
+            self.subpixel_glyph_batch(&subpixel_run);
+            subpixel_run.clear();
         }
-        subpixel_run.clear();
         self.glyph_run = subpixel_run;
     }
     /// Fill the boxes of a selected byte range of a layout drawn at a position.

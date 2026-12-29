@@ -252,11 +252,11 @@ pub fn missing_marks_reason(
         ShellKind::Bash => "integration.bash",
         ShellKind::Zsh => "zsh/.zshrc",
         ShellKind::Fish => "integration.fish",
-        ShellKind::Cmd | ShellKind::Other => return Some("this shell has no integration"),
+        ShellKind::Cmd | ShellKind::Other => return Some("no shell integration for this shell"),
     };
     let missing = !scripts.has(script)
         || (kind == ShellKind::Zsh && !(scripts.has("zsh/.zshenv") && scripts.has("integration.zsh")));
-    missing.then_some("the shell integration scripts are missing")
+    missing.then_some("shell integration scripts not found")
 }
 
 /// A Windows path as Git Bash writes it, `C:\Users` to `/c/Users`.

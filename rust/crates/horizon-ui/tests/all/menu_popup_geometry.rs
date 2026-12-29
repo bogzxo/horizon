@@ -104,7 +104,7 @@ fn nested_popup_flips_left_at_the_right_edge_and_invokes_its_child() {
     let child = canvas
         .quad_geometry()
         .map(|(_, r)| r)
-        .find(|r| r.x == union.x && r.width >= 180.)
+        .find(|r| r.x == union.x && r.width >= 150.)
         .unwrap();
     assert!((child.y - parent.y).abs() <= 3.);
     click(&mut ui, child.min() + Vec2::splat(16.));

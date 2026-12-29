@@ -242,11 +242,11 @@ C# reference: `Horizon.UI/Skinning/UISkinTokens.cs` (`UISurfaceRole`, `ResolveSu
   name that is not one of them, a theme's roundness and row height, themes from the file and the folder with a base,
   a palette of four colours, every piece of art the components ask for in every theme, every sprite inside its picture
   with borders that fit, borrowing at the size the art was drawn for, the high resolution pack's own icons, sprite
-  text colours, a theme as a layer in the same place, the Sakura layers and the overlay layouts. Changed to make
+  text colours, a theme as a layer in the same place, a theme as a layer of every themed file and the overlay layouts. Changed to make
   them true: `SkinPack::theme_names_usual_first`.
   Residual differences: C# lists the themes of the skin file before those of its folder, which a map of themes does not
-  keep, so only the usual-first order is promised; the pixel comparison of two layers (`blue` against `red`, `sakura`
-  against `purple`) is not made, the layers are compared by name and place; a name under `syntax` that is not one of
+  keep, so only the usual-first order is promised; the pixels of two layers are compared in
+  `skin_pack_reference::the_layers_of_two_themes_render_distinct_pixel_data`; a name under `syntax` that is not one of
   code's colours is not refused (C# throws), it is left as it was because `SyntaxOverrides` is another owner's table.
 - **Recipe for a desktop sample** (`examples/acrylic_bank.rs` sets only a theme): load the flat skin with the sample's
   themes folder in front of the engine's, put it on the `Ui` before the layout is loaded:

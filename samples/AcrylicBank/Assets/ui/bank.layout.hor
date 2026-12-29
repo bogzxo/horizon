@@ -1,4 +1,4 @@
-// Meridian Private Bank layout — open directly in Hex's visual layout designer.
+// The window of Meridian Private Bank.
 layout
 group page {
     fill: both,
@@ -17,7 +17,7 @@ group page {
         fill: both,
         padding: (14, 46, 14, 36),
         spacing: 14,
-        // Left translucent navigation rail
+        // Navigation on the left
         stack sidebar {
             size: (220, 760),
             padding: 14,
@@ -26,7 +26,7 @@ group page {
             radius: 10,
             label brand_title { text: "MERIDIAN", bold, text_scale: 0.21 },
             label brand_sub { text: "Private Treasury", dim, text_scale: 0.13 },
-            divider nav_div { },
+            divider nav_div {},
             button nav_overview { label: "Overview", icon: "home", style: "button_flat", selected },
             button nav_accounts { label: "Accounts", icon: "credit-card", style: "button_flat" },
             button nav_vault { label: "Treasury Vault", icon: "lock", style: "button_flat" },
@@ -42,12 +42,12 @@ group page {
             button btn_mica { label: "Windows Mica", icon: "layers", style: "button_flat" },
             button btn_solid { label: "Solid Surface", icon: "stop", style: "button_flat" },
         },
-        // Main workspace column
+        // The page
         stack content {
             spacing: 14,
             stretch,
             fill: both,
-            // Top row: 4 KPI cards
+            // Four key figures
             stack kpi_row {
                 direction: horizontal,
                 spacing: 12,
@@ -59,8 +59,8 @@ group page {
                         spacing: 6,
                         stretch,
                         label balance_lbl { text: "Total Liquid Balance", dim, text_scale: 0.13 },
-                        readout balance_val { },
-                        badge balance_badge { },
+                        readout balance_val {},
+                        badge balance_badge {},
                     },
                 },
                 panel vault_card {
@@ -71,7 +71,7 @@ group page {
                         spacing: 8,
                         stretch,
                         label vault_lbl { text: "Treasury Reserve Goal", dim, text_scale: 0.13 },
-                        readout vault_val { },
+                        readout vault_val {},
                         progress_bar vault_prog { size: (230, 14), progress: 0.78 },
                     },
                 },
@@ -103,7 +103,7 @@ group page {
                     },
                 },
             },
-            // Lower split: Transactions ledger + Quick Transfer card
+            // Transactions, and a card for a quick transfer
             stack lower_row {
                 direction: horizontal,
                 spacing: 14,

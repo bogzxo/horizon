@@ -75,6 +75,9 @@ pub struct EngineConfig {
     pub physics_hz: u32,
     pub max_catch_up: usize,
     pub max_delta: f32,
+    /// How often the window of an application looks whether something came that nobody woke it for, while it draws nothing, see
+    /// [`GameEngine::look`]. It looks less often if a look takes long. `None`, the usual, trusts everybody to wake it.
+    pub look_every: Option<Duration>,
 }
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -85,6 +88,7 @@ impl Default for EngineConfig {
             physics_hz: 60,
             max_catch_up: 8,
             max_delta: 0.25,
+            look_every: None,
         }
     }
 }
@@ -819,10 +823,13 @@ impl SceneCommands {
     pub fn veto_close(&mut self) {
         self.close_veto = true;
     }
+    #[track_caller]
     pub fn request_redraw(&mut self) {
         self.request_redraw_after(Duration::ZERO)
     }
+    #[track_caller]
     pub fn request_redraw_after(&mut self, delay: Duration) {
+        crate::ui::costs::asked(delay.as_secs_f32());
         self.next_frame = Some(self.next_frame.map_or(delay, |d| d.min(delay)))
     }
     pub fn request_frame(&mut self) {
@@ -862,6 +869,20 @@ impl SceneCommands {
     }
     pub fn drag_window(&mut self) {
         self.drag_window = true;
+    }
+    /// Takes back the start of a move or of a resize by the pointer when the press for it was let go of in the same frame, or was
+    /// the first one of a double click. The system would hold on to a window that nobody holds, and the click that ends it is
+    /// lost to the control under the pointer.
+    fn forget_ended_drag(&mut self, input: &InputState) {
+        let left = input.button(crate::input::MouseButton::Left);
+        let is_press = |event: &&crate::input::Event| {
+            matches!(&event.event, crate::input::InputEvent::Pointer(p)
+                if p.phase == crate::input::Phase::Down && p.button == crate::input::MouseButton::Left)
+        };
+        if left.released && !left.down || input.events().iter().filter(is_press).count() > 1 {
+            self.drag_window = false;
+            self.begin_resize = None;
+        }
     }
     /// Whether the system moves the window by its own title bar, as it does to begin with. While it does it keeps the
     /// presses there to itself, so a program with controls in the bar says no while the pointer is on one. Only macOS
@@ -996,6 +1017,7 @@ impl SceneContext<'_> {
     pub fn exit(&mut self) {
         self.commands.exit()
     }
+    #[track_caller]
     pub fn request_redraw(&mut self) {
         self.commands.request_redraw()
     }
@@ -1178,6 +1200,14 @@ pub trait Scene: Any {
     fn interpolates(&self) -> bool {
         false
     }
+    /// Where the part of a layout over the scene is that has this name or says this, for somebody who plays from outside.
+    fn part_of_a_layout(&self, _viewport: Rect, _says: &str) -> Option<Rect> {
+        None
+    }
+    /// What can be clicked in the layouts over the scene, by name and by what it shows. None while no layout is there.
+    fn parts_to_click(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 struct Layer {
@@ -1340,14 +1370,21 @@ pub struct GameEngine {
     scale_factor: f32,
     interface_scale: f32,
     /// The window's size in physical pixels.
-    physical: [u32; 2],
+    pub(crate) physical: [u32; 2],
     frame: Frame,
     inactive: InputState,
     physics: FixedStepAccumulator,
     /// The next frame shows the same moment once more, see [`tick_still`](Self::tick_still).
     stands_still: bool,
+    /// The next frame ends a sleep of an application at the time it asked for, and all of that time has passed for it.
+    pub(crate) slept_until_asked: bool,
+    /// The next tick ends where drawing would begin, see [`look`](Self::look).
+    only_looks: bool,
     /// Whether the last frame was held because its 3D scene isn't whole yet.
     pub(crate) waited: bool,
+    /// The loading screen of a 3D scene that is whole now, and for how many more seconds it fades out over it.
+    #[cfg(feature = "nanite")]
+    loading_ends: Option<(Box<crate::loading::progress::Progress>, f32)>,
     /// Seconds of the game that were made behind the cover of a scene and that no frame has shown yet.
     ahead: f32,
     /// Whether the first step of a scene was made behind its cover, and that is still there. And for how many seconds that was so.
@@ -1453,6 +1490,10 @@ impl GameEngine {
             inactive,
             physics,
             stands_still: false,
+            #[cfg(feature = "nanite")]
+            loading_ends: None,
+            slept_until_asked: false,
+            only_looks: false,
             waited: false,
             ahead: 0.,
             unseen: false,
@@ -1500,7 +1541,7 @@ impl GameEngine {
                 }
                 self.script = Some(ScriptPlayer::new(script));
             }
-            Some(Err(error)) => eprintln!("[Input] the input script can't be read: {error}"),
+            Some(Err(error)) => eprintln!("[Input] Can't read the input script: {error}"),
             None => {}
         }
         self
@@ -1597,7 +1638,7 @@ impl GameEngine {
         {
             let path = options.film_sound.clone();
             if path.is_some() && options.frame_time.is_none() {
-                crate::core::log_warning!("HORIZON_FILM_SOUND needs HORIZON_FRAME_TIME, or nobody knows how long a picture is seen.");
+                crate::core::log_warning!("HORIZON_FILM_SOUND requires HORIZON_FRAME_TIME.");
             }
             self.film_sound = path.filter(|_| options.frame_time.is_some()).map(crate::film_sound::FilmSound::new);
         }
@@ -1634,6 +1675,14 @@ impl GameEngine {
     }
     pub fn viewport(&self) -> Rect {
         self.viewport
+    }
+    /// Where the part of a layout is that has this name or says this, in the scene on top.
+    pub fn part_of_a_layout(&self, says: &str) -> Option<Rect> {
+        self.scenes.layers.last()?.scene.part_of_a_layout(self.viewport, says)
+    }
+    /// What can be clicked in the layouts of the scene on top. None while it shows none.
+    pub fn parts_to_click(&self) -> Option<Vec<String>> {
+        self.scenes.layers.last()?.scene.parts_to_click()
     }
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
@@ -1764,6 +1813,17 @@ impl GameEngine {
     }
     pub fn frame(&self) -> &Frame {
         &self.frame
+    }
+    /// For a host that has no window and wants to sleep as one does: how long until the scene is to be drawn again, or `None`
+    /// if it waits for somebody to do something. It says so once.
+    pub fn take_next_frame(&mut self) -> Option<Duration> {
+        let commands = &mut self.scenes.commands;
+        let timed = commands.next_frame.take();
+        let frames = std::mem::take(&mut commands.frames_requested) > 0;
+        let smooth = std::mem::take(&mut commands.ui_smooth);
+        let paced = commands.pacing.take().is_some_and(|pacing| pacing != FramePacing::OnDemand);
+        let moves = crate::ui::motion::has_active_motion();
+        if frames || smooth || paced || moves || self.pumps_pending() { Some(Duration::ZERO) } else { timed }
     }
 
     pub(crate) fn clear_scale_sample(&mut self) {
@@ -2260,7 +2320,7 @@ impl GameEngine {
         self.sounds_told = (self.runtime, all);
         if let Some((most, name)) = sizes.first().filter(|_| is_other) {
             let mb = |bytes: usize| bytes as f64 / 1e6;
-            crate::core::log_info!("[Memory] {} decoded sounds take {:.1} MB, the largest is {name} with {:.1} MB.", sizes.len(), mb(all), mb(*most));
+            crate::core::log_info!("[Memory] {} decoded sounds use {:.1} MB. Largest: {name} with {:.1} MB.", sizes.len(), mb(all), mb(*most));
         }
     }
 
@@ -2298,6 +2358,25 @@ impl GameEngine {
         })
     }
 
+    /// The half of a frame that takes in what came and lets everything follow it. Nothing is drawn. Says whether something in it
+    /// wants a frame at once, which is then still to be drawn, so [`take_next_frame`](Self::take_next_frame) says it too.
+    ///
+    /// It is a net for a window at rest. A thread that has an answer has to wake the window, and one that forgets it would
+    /// otherwise not be heard before somebody moves the mouse.
+    pub fn look(&mut self, elapsed: f32) -> bool {
+        self.only_looks = true;
+        self.slept_until_asked = true;
+        self.tick(elapsed);
+        let commands = &self.scenes.commands;
+        commands.next_frame.is_some_and(|after| after.is_zero())
+            || commands.frames_requested > 0
+            || commands.ui_smooth
+            || commands.exit
+            || commands.presentation.is_some()
+            || commands.pacing.is_some_and(|pacing| pacing != FramePacing::OnDemand)
+            || !(commands.captures.is_empty() && commands.pending.is_empty() && commands.surface_requests.is_empty())
+    }
+
     /// A frame that shows the same moment as the last one. Nothing of the game runs, only what was loaded meanwhile comes in.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     pub(crate) fn tick_still(&mut self) -> &Frame {
@@ -2333,6 +2412,27 @@ impl GameEngine {
         Some(&self.scenes.layers[layer].scene3d)
     }
 
+    /// Lets the 3D scene that comes next in a frame be drawn until it is whole, if the renderer hasn't shown it yet. `false` for one
+    /// that it knows, or for a game without any.
+    #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+    pub(crate) fn awaits_first_3d(&mut self) -> bool {
+        let is_new = self.layer_in_3d().is_some_and(|layer| !self.scenes.layers[layer].scene3d.is_in_renderer());
+        if is_new {
+            self.resources.insert(crate::scene3d::StartWithRenderer3D::default());
+        }
+        is_new
+    }
+
+    /// Nobody sees the game from now on, so none of its scenes waits for its first frame.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    pub(crate) fn is_seen_no_more(&mut self) {
+        #[cfg(feature = "nanite")]
+        {
+            self.resources.remove::<crate::scene3d::StartWithRenderer3D>();
+            self.scenes.starts_with_3d = false;
+        }
+    }
+
     /// Doesn't hold the game any longer because its 3D scene lacks something.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
     pub(crate) fn show_as_it_is(&mut self) {
@@ -2360,7 +2460,9 @@ impl GameEngine {
         let real = if elapsed.is_finite() { elapsed.max(0.) } else { 0. };
         let elapsed = self.capture.options().frame_time.filter(|_| !self.stands_still).map_or(real, |fixed| fixed as f32);
         self.runtime += elapsed as f64;
-        let dt = elapsed.min(self.config.max_delta.max(0.));
+        // A window that slept until a time it asked for wakes to all of that time.
+        let most = if std::mem::take(&mut self.slept_until_asked) { f32::INFINITY } else { self.config.max_delta.max(0.) };
+        let dt = elapsed.min(most);
         let _gesture = haptics::Scope::enter(false);
         stages.time(FrameStage::Input, || self.drive_input(elapsed));
         self.haptics.activate(&self.input);
@@ -2538,6 +2640,11 @@ impl GameEngine {
             self.input = pressed;
         }
         drop(updating);
+        if std::mem::take(&mut self.only_looks) {
+            self.scenes.commands.forget_ended_drag(&self.input);
+            self.input.end_frame();
+            return &self.frame;
+        }
         let drawing = stages.stage(FrameStage::Draw);
         let mut frame = std::mem::take(&mut self.frame);
         frame.canvas.clear();
@@ -2611,26 +2718,14 @@ impl GameEngine {
         }
         #[cfg(feature = "nanite")]
         if waits {
-            // A picture that stands still for longer looks as if the game had crashed.
+            // A frame that stands still for longer looks as if the game had crashed.
             if self.held_for_3d() > Fade::MAX_STILL && self.scenes.fade.as_ref().is_some_and(|fade| fade.step == Step::Holding) {
                 self.scenes.fade = None;
             }
-            // A scene that still lacks something is drawn already, and nobody should see it so. A fade covers it itself.
-            if self.scenes.fade.is_none() {
-                frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
-            }
-            if self.waits_noticeably() {
-                let start = self.resources.get::<crate::scene3d::StartWithRenderer3D>();
-                let unknown = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
-                let progress = start.map_or(unknown, |start| start.progress());
-                crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
-                if let Some(text) = start.and_then(|start| start.says(crate::graphics::pipeline_store::compiled())) {
-                    let font = &self.resources.get_or_default::<crate::loading::screen::BarFont>().0;
-                    crate::loading::screen::draw_words(&mut frame.ui_canvas, frame.viewport, font, &text);
-                }
-            }
             self.scenes.commands.request_redraw_after(Duration::from_millis(16));
         }
+        #[cfg(feature = "nanite")]
+        self.draw_loading_3d(&mut frame, waits, real);
         self.after_draw(dt, waits);
         if let Some(after) = frame.wake_after {
             self.scenes
@@ -2678,6 +2773,7 @@ impl GameEngine {
                 film.end();
             }
         }
+        self.scenes.commands.forget_ended_drag(&self.input);
         self.input.end_frame();
         self.frame = frame;
         &self.frame
@@ -2701,9 +2797,11 @@ impl GameEngine {
                 layer.scene3d.cut();
             }
         }
+        let is_seen_from_outside = self.resources.contains::<crate::scene3d::LookFrom3D>();
         let layers = self.scenes.layers.iter_mut().enumerate().rev();
-        layers.filter(|(_, layer)| layer.below.draws())
-            .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i))
+        let own = layers.filter(|(_, layer)| layer.below.draws())
+            .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i));
+        own.or_else(|| is_seen_from_outside.then(|| self.scenes.layers.iter().rposition(|layer| layer.below.draws())).flatten())
     }
 
     /// The next scene waits for its picture as the first one did, unless the renderer has shown it already: as the one below a
@@ -2740,7 +2838,9 @@ impl GameEngine {
         };
         let scene = &mut self.scenes.layers[i].scene3d;
         let work = scene.work_to_load();
-        let (drawn, mut left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
+        let (drawn, mut left, whole, light) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole(), scene.lit());
+        let ((models, textures), compiled) = (left, crate::graphics::pipeline_store::compiled());
+        let title = &self.config.window.title;
         let ([pages, missing], works, lights) = (scene.pages(), scene.is_at_work(), scene.waits_for_light());
         let goes_without = scene.goes_without_pages();
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
@@ -2748,7 +2848,9 @@ impl GameEngine {
         left.0 += start.shapes.unwrap_or(0);
         start.forgives(if lights { elapsed } else { elapsed - elapsed.min(crate::scene3d::STANDS_STILL) });
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
-        start.has_left(work);
+        let (cooks, shapes, pages_of) = (start.cooks(), start.shapes.unwrap_or(0), [pages, missing]);
+        let progress = start.progress.get_or_insert_with(|| Box::new(crate::loading::progress::Progress::new(title, compiled)));
+        progress.next(crate::loading::progress::Seen { models, work, cooks, shapes, textures, compiled, drawn, pages: pages_of, light }, elapsed);
         if !waits && drawn && whole && start.begun.is_none() && !self.scenes.paused && !self.stands_still {
             start.begins();
             scene.looks_again();
@@ -2757,20 +2859,29 @@ impl GameEngine {
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
             let (held, (meshes, textures)) = (start.held, left);
-            let begun = start.begun.map_or(String::new(), |after| format!(" Its first step was made after {after:.1} s."));
+            let begun = start.begun.map_or(String::new(), |after| format!(" First tick after {after:.1} s."));
             if drawn && whole && goes_without {
                 crate::core::log_warning!(
-                    "The 3D scene was held for {held:.1} s and is shown without all of its geometry, because the rest can't come. The memory for geometry is full, or a file can't be read. The renderer lacks {missing} pages and holds {pages}.{begun}",
+                    "Showing the 3D scene after {held:.1} s with incomplete geometry. Geometry memory is full, or a file can't be read. Missing pages: {missing}, loaded: {pages}.{begun}",
                 );
             } else if drawn && whole {
-                crate::core::log_info!("[Startup] the 3D scene was held for {held:.1} s and is shown whole.{begun}");
+                crate::core::log_info!("[Startup] 3D scene fully loaded after {held:.1} s.{begun}");
             } else {
                 crate::core::log_warning!(
-                    "The 3D scene is shown although it isn't whole after {held:.1} s. The renderer {}, {meshes} meshes and {textures} textures are still being loaded, and it lacks {missing} pages of geometry and holds {pages}.{begun}",
-                    if drawn { "has drawn it" } else { "hasn't drawn it" },
+                    "Showing the 3D scene after {held:.1} s although loading isn't finished. The renderer {}. Still loading: {meshes} meshes, {textures} textures. Missing geometry pages: {missing}, loaded: {pages}.{begun}",
+                    if drawn { "has drawn a frame" } else { "hasn't drawn a frame" },
                 );
             }
-            self.resources.remove::<StartWithRenderer3D>();
+            let is_whole = drawn && whole;
+            let was_up = self.shows_loading_3d();
+            if let Some(progress) = self.resources.remove::<StartWithRenderer3D>().and_then(|start| start.progress) {
+                if is_whole {
+                    progress.ends();
+                }
+                // Each frame of a film counts, also the first ones.
+                let is_seen = was_up && self.scenes.fade.is_none() && self.capture.options().frame_time.is_none();
+                self.loading_ends = is_seen.then_some((progress, Self::LOADING_ENDS));
+            }
             self.scenes.starts_with_3d = true;
         }
         [waits, false]
@@ -2790,11 +2901,50 @@ impl GameEngine {
         }
     }
 
-    /// Going to another scene is mostly over before a bar would mean anything.
+    /// Seconds in which the loading screen fades out over the first whole frame.
     #[cfg(feature = "nanite")]
-    fn waits_noticeably(&self) -> bool {
+    const LOADING_ENDS: f32 = 0.15;
+
+    /// Whether the loading screen shows more than its ground. A wait that is over at once has none. The first one of a program counts
+    /// from its start, as somebody has looked at nothing since then.
+    #[cfg(feature = "nanite")]
+    fn shows_loading_3d(&self) -> bool {
         const NOTICED: f32 = 0.3;
-        self.scenes.fade.is_none() || self.held_for_3d() > NOTICED
+        const LATEST: Duration = Duration::from_millis(800);
+        let is_late = !self.scenes.starts_with_3d && crate::core::diagnostics::StartupTrace::age() > LATEST;
+        self.scenes.fade.is_none() && (is_late || self.held_for_3d() > NOTICED)
+    }
+
+    /// The loading screen of a 3D scene that isn't whole yet, over all that is drawn, and how it goes away. A fade to the scene covers it
+    /// itself.
+    #[cfg(feature = "nanite")]
+    fn draw_loading_3d(&mut self, frame: &mut Frame, waits: bool, elapsed: f32) {
+        use crate::loading::{LoadingExt, sunrise::Showing};
+        if !waits && self.loading_ends.is_none() {
+            return;
+        }
+        let screen = self.loading();
+        let name = &*self.config.window.title;
+        if waits {
+            self.loading_ends = None;
+            if self.scenes.fade.is_some() {
+                return;
+            }
+            let start = self.resources.get::<crate::scene3d::StartWithRenderer3D>();
+            let Some(progress) = start.and_then(|start| start.progress.as_ref()) else { return };
+            let (says, is_up) = (progress.says(), self.shows_loading_3d());
+            if !screen.draw_showing(frame, &Showing { name, says: &says, share: progress.share(), is_up, opacity: 1.0 }) {
+                frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
+            }
+        } else if let Some((progress, left)) = &mut self.loading_ends {
+            let (says, opacity) = (progress.says(), *left / Self::LOADING_ENDS);
+            screen.draw_showing(frame, &Showing { name, says: &says, share: progress.share(), is_up: true, opacity });
+            *left -= elapsed;
+            if *left <= 0.0 {
+                self.loading_ends = None;
+            }
+            self.scenes.commands.request_redraw();
+        }
     }
 
     /// For how many seconds the scene has waited for its first 3D picture.
@@ -2839,7 +2989,7 @@ impl GameEngine {
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,
             extent: [pixels(frame.viewport.width), pixels(frame.viewport.height)],
-            camera: None,
+            camera: self.resources.get::<crate::scene3d::LookFrom3D>().map(|look| look.0),
             settings,
             quality,
             by_hand: pipeline.by_hand,
@@ -2871,7 +3021,10 @@ impl GameEngine {
         // The collision shapes of a large level take seconds, which the window would stand still for.
         let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);
         let meshes = self.resources.get::<crate::scene3d::Meshes3D>();
-        let shapes = asked.zip(meshes).map(|(asked, meshes)| meshes.prepare_collisions(&layer.world, asked.is_none()));
+        let shapes = asked.zip(meshes).map(|(asked, meshes)| {
+            // What isn't cut by then wouldn't break in the first ticks.
+            meshes.prepare_collisions(&layer.world, asked.is_none()) + meshes.provide_pieces(&mut layer.world)
+        });
         if let Some(start) = self.resources.get_mut::<crate::scene3d::StartWithRenderer3D>() {
             start.shapes = shapes;
         }
@@ -2967,10 +3120,25 @@ impl GameEngine {
         done
     }
 
-    /// Whether a model in one of the scenes is still being read or cooked, as far as the last frame has asked for it.
+    /// Asks for every model in the scenes, also where no camera shows it, and for the pieces of what can break. Says whether any is
+    /// still being read or cooked. For whoever holds the game for as long: nothing collides with a model before that, and nothing breaks.
     #[cfg(feature = "nanite")]
-    pub fn is_loading_models(&self) -> bool {
-        self.scenes.layers.iter().any(|layer| layer.scene3d.is_loading_models())
+    pub fn loads_models(&mut self) -> bool {
+        let seen = self.layer_in_3d();
+        let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() else { return false };
+        let mut loads = false;
+        for (i, layer) in self.scenes.layers.iter_mut().enumerate() {
+            // A frame asks for the models of the scene that it shows, and of no other one.
+            if seen != Some(i) {
+                layer.scene3d.set_library(Some(meshes));
+                layer.scene3d.extract(&layer.world, 1.0, &[]);
+                if layer.scene3d.waits_for_heights() {
+                    meshes.provide_collisions(&mut layer.world);
+                }
+            }
+            loads |= meshes.provide_pieces(&mut layer.world) > 0 || layer.scene3d.is_loading_models();
+        }
+        loads
     }
 
     /// The entity a pick in the engine's own view hit, unless it is gone.
@@ -3147,6 +3315,42 @@ mod transition_tests {
     }
 
     #[test]
+    fn a_look_hears_a_thread_that_wakes_nobody_and_draws_nothing() {
+        struct Hears(std::sync::mpsc::Receiver<u32>, u32, u32);
+        impl Scene for Hears {
+            fn update(&mut self, ctx: &mut SceneContext<'_>, _: f32) {
+                if let Ok(answer) = self.0.try_recv() {
+                    self.1 = answer;
+                    ctx.commands.request_redraw();
+                } else {
+                    // A time of its own is nothing that was forgotten.
+                    ctx.commands.request_redraw_after(Duration::from_secs(1));
+                }
+            }
+            fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {
+                self.2 += 1;
+            }
+        }
+        fn heard(engine: &mut GameEngine) -> (u32, u32) {
+            engine.top_scene_mut::<Hears>().map(|scene| (scene.1, scene.2)).expect("the scene")
+        }
+        let (sender, answers) = std::sync::mpsc::channel();
+        let mut engine = GameEngine::new(EngineConfig::default().application());
+        engine.start(Hears(answers, 0, 0));
+        engine.tick(0.016);
+        let (_, drawn) = heard(&mut engine);
+        engine.take_next_frame();
+        assert!(!engine.look(0.5));
+        assert_eq!(engine.take_next_frame(), Some(Duration::from_secs(1)));
+        std::thread::spawn(move || sender.send(7)).join().expect("the thread").expect("somebody listens");
+        assert!(engine.look(0.5));
+        assert_eq!(engine.take_next_frame(), Some(Duration::ZERO));
+        assert_eq!(heard(&mut engine), (7, drawn), "heard, and not drawn yet");
+        engine.tick(0.016);
+        assert_eq!(heard(&mut engine), (7, drawn + 1));
+    }
+
+    #[test]
     fn an_interface_size_multiplies_the_display_scale() {
         use winit::{dpi::PhysicalPosition, event::DeviceId, event::WindowEvent};
         let mut engine = GameEngine::default();
@@ -3224,6 +3428,39 @@ mod transition_tests {
         assert_eq!(click(178., 62.), 2);
         assert_eq!(click(204., 84.), 2);
         assert_eq!(click(51., 21.), 2);
+    }
+    #[test]
+    fn a_window_is_only_moved_while_the_button_is_held() {
+        use crate::input::{InputEvent, MouseButton, Phase, Pointer};
+        use crate::layout::Style;
+        use crate::ui::{Ui, panels::TitleBar};
+        struct Bar(Ui);
+        impl Scene for Bar {
+            fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+                c.update_ui(&mut self.0, dt);
+                for (_, action) in self.0.drain_actions() {
+                    c.apply_ui_action(&action);
+                }
+            }
+        }
+        let moves_after = |phases: &[Phase]| {
+            let mut ui = Ui::new();
+            let bar = ui.add(TitleBar::new("A window"));
+            ui.set_style(bar, Style { anchor: crate::core::Origin::TopLeft, size: glam::Vec2::new(800., 32.), ..Default::default() });
+            let mut engine = GameEngine::default();
+            engine.resize([800, 600], 1.);
+            engine.start(Bar(ui));
+            engine.tick(0.016);
+            for phase in phases {
+                engine.push_input(InputEvent::Pointer(Pointer::mouse(*phase, glam::Vec2::new(400., 16.), MouseButton::Left)));
+            }
+            engine.tick(0.016);
+            engine.scenes.commands.drag_window
+        };
+        assert!(moves_after(&[Phase::Down]), "it is held");
+        assert!(!moves_after(&[Phase::Down, Phase::Up]), "let go of in the same frame");
+        assert!(!moves_after(&[Phase::Down, Phase::Up, Phase::Down]), "a double click changes its size");
+        assert!(!moves_after(&[Phase::Down, Phase::Up, Phase::Down, Phase::Up]), "a double click changes its size");
     }
     #[test]
     fn direct_ui_scales_pixel_titles_before_input_and_draw() {

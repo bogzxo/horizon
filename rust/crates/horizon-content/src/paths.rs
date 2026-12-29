@@ -46,7 +46,7 @@ pub fn normalize_relative(path: &str) -> Result<String> {
                 if out.pop().is_none() {
                     return Err(ContentError::invalid_path(
                         path,
-                        "A package path cannot leave its root.",
+                        "The path is outside the package.",
                     ));
                 }
             }

@@ -52,7 +52,7 @@ fn bitmap_pack(default_scale: f32) -> SkinPack {
     let skin = format!(
         r#"let skin = {{
     title: "BitmapTest",
-    font: {{ dir: "Assets/fonts/klaxon_mono/", file: "klaxon_mono.fnt" }},
+    font: {{ dir: "Assets/examples/fonts/blocks/", file: "blocks.fnt" }},
     text_scale: {default_scale}
 }};"#
     );

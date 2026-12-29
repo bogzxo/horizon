@@ -11,6 +11,8 @@ pub(super) struct Probe {
     latest: Option<f64>,
     // Tag the outstanding mapping, never the cached diagnostic value.
     adaptive_sample: bool,
+    /// A trial wants the time of every single frame and asks for it itself.
+    of_trial: bool,
 }
 struct Timer {
     queries: wgpu::QuerySet,
@@ -113,8 +115,25 @@ impl Probe {
             memory: None,
             latest: None,
             adaptive_sample: false,
+            of_trial: false,
         }
     }
+
+    /// One for a trial that waits for each frame and then reads its time with `frame_ms`.
+    pub fn of_trial(gpu: &GraphicsDevice) -> Self {
+        Self { of_trial: true, ..Self::new(gpu, false) }
+    }
+
+    /// The milliseconds of the frame that is done.
+    pub fn frame_ms(&mut self, gpu: &GraphicsDevice) -> Option<f64> {
+        self.timer.as_mut()?.read(gpu)
+    }
+
+    /// Whether it stays though the scale of the frame needs no times.
+    pub fn stays(&self) -> bool {
+        self.of_trial || self.diagnostics_enabled()
+    }
+
     pub fn diagnostics_enabled(&self) -> bool {
         self.report_at.is_some()
     }
@@ -203,6 +222,7 @@ mod tests {
             memory: None,
             latest: Some(45.),
             adaptive_sample: false,
+            of_trial: false,
         };
         assert!(!probe.diagnostics_enabled());
         assert_eq!(probe.adaptive_interval(None, false, true), None);

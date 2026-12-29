@@ -113,22 +113,22 @@ impl TerminalFeatureSettings {
             flag(
                 &self.keys.minimap,
                 "Minimap",
-                "Whether every terminal has its rows drawn small down its right, the code editor's minimap for what went off the top. The rows in sight are under a slider that's dragged to scroll, a click anywhere else goes there, and the prompts are marked by how their commands ended.",
+                "Whether terminals have a minimap of the scrollback. Drag the slider or click to scroll. Prompts are marked with the result of their command.",
             ),
             flag(
                 &self.keys.ligatures,
                 "Ligatures",
-                "Whether the font's programming ligatures are drawn as one shape, like -> and ==.",
+                "Draws character sequences such as -> and == as ligatures of the font.",
             ),
             flag(
                 &self.keys.split_ligatures,
-                "Cut the ligature under the cursor",
-                "Whether the ligature the cursor is in is drawn as its separate characters, so it can be edited.",
+                "Disable Ligatures at Cursor",
+                "Draws the ligature at the cursor as separate characters.",
             ),
             flag(
                 &self.keys.smart_blocks,
-                "Smart blocks",
-                "Whether a command's output can be folded to its prompt line, how long it took is shown, and a header stays on top while a long output is read.",
+                "Command Blocks",
+                "Makes the output of commands collapsible, shows durations and keeps the command visible while its output scrolls.",
             ),
         ]
     }

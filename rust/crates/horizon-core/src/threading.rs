@@ -23,9 +23,9 @@ pub enum ClockError {
 impl std::fmt::Display for ClockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::InvalidFrequency => "clock frequency must be positive",
-            Self::CaptureInProgress => "a capture is already in progress",
-            Self::NoCapture => "there is no capture to end",
+            Self::InvalidFrequency => "clock frequency must be greater than 0",
+            Self::CaptureInProgress => "a capture is already running",
+            Self::NoCapture => "no capture is running",
         })
     }
 }
@@ -1667,7 +1667,7 @@ pub struct Cancelled;
 
 impl std::fmt::Display for Cancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("work cancelled")
+        f.write_str("work canceled")
     }
 }
 

@@ -127,6 +127,8 @@ pub enum PlatformDialogOutcome {
     FilesWithData(Vec<PickedFileData>),
     Alert(bool),
     Cancelled,
+    /// The system has nothing that could show the dialog.
+    Unavailable,
 }
 
 /// Shared non-blocking completion slot written by native worker threads or async browser tasks.
@@ -235,6 +237,12 @@ pub trait PlatformDialogProvider: Send + Sync {
             wake_fn();
         }
         PendingDialogSlot::resolved(PlatformDialogOutcome::File(outcome))
+    }
+
+    /// Whether the window goes on being drawn while [`Self::open_file`] and the others wait for their answer. Windows and
+    /// macOS see to that themselves. Where nobody does, [`PlatformDialogs::begin_request`] shows the dialog beside the window.
+    fn keeps_window_alive(&self) -> bool {
+        true
     }
 
     /// Launches a confirmation alert into a non-blocking [`PendingDialogSlot`].
@@ -570,6 +578,25 @@ impl PlatformDialogs {
             return None;
         }
         Some(provider.spawn_request(req, wake))
+    }
+
+    /// Shows a file, folder or save dialog without ever stopping the window. On Windows and macOS it waits here, and the
+    /// answer is in the slot when this returns. On Linux it returns at once, the answer comes later, and `wake` is called
+    /// then. `None` if no provider is registered.
+    #[must_use]
+    pub fn begin_request(
+        req: &FileDialogRequest,
+        wake: Option<DialogWakeCallback>,
+    ) -> Option<PendingDialogSlot> {
+        let provider = Self::active_provider()?;
+        Some(if provider.keeps_window_alive() {
+            PendingDialogSlot::resolved(match execute_dialog_request(provider.as_ref(), req) {
+                UIFileDialogOutcome::Cancelled => PlatformDialogOutcome::Cancelled,
+                picked => PlatformDialogOutcome::File(picked),
+            })
+        } else {
+            provider.spawn_request(req, wake)
+        })
     }
 
     /// Starts a non-blocking alert dialog via the active provider (`None` if unregistered).

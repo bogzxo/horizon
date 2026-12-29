@@ -879,7 +879,7 @@ fn a_long_text_is_looked_through_over_several_frames() {
     };
     let known = |ed: &CodeEditor| {
         let cache = ed.cache.borrow();
-        (cache.syntax_folds.len(), cache.max_line_px)
+        (cache.folds.ranges.len(), cache.max_line_px)
     };
     asks(&mut ed);
     paint(&ed, bounds);
@@ -896,6 +896,10 @@ fn a_long_text_is_looked_through_over_several_frames() {
         paint(&ed, bounds);
     }
     let mut frames = 0;
+    let asks = |ed: &mut CodeEditor| {
+        ed.cache.borrow().folder.wait();
+        asks(ed)
+    };
     while asks(&mut ed) {
         paint(&ed, bounds);
         frames += 1;
@@ -904,8 +908,8 @@ fn a_long_text_is_looked_through_over_several_frames() {
     let whole = CodeEditor::new(ed.document().text());
     whole.ensure_syntax_folds();
     assert_eq!(
-        ed.cache.borrow().syntax_folds,
-        whole.cache.borrow().syntax_folds
+        ed.cache.borrow().folds.ranges,
+        whole.cache.borrow().folds.ranges
     );
     assert!(known(&ed).1 > width * 5.);
     assert!(ed.max_scroll(bounds, &font).x > 1_000.);
@@ -1003,6 +1007,29 @@ fn another_size_of_the_text_leaves_the_caret_where_it_is() {
         paint(&ed, view());
         assert_eq!(ed.scroll_pixels(), 3000.);
     }
+}
+
+#[test]
+fn rows_stand_as_far_apart_as_was_asked_for_and_the_caret_stays_where_it_is() {
+    let mut ed = CodeEditor::new("some words\n".repeat(300));
+    ed.document_mut().move_to(TextPosition::new(150, 4), false);
+    paint(&ed, view());
+    let font = ed.painted().expect("a painted editor").1;
+    let usual = ed.effective_line_height(&font);
+    assert_eq!(usual, (ed.font_size() * LINE_SPACING).round());
+    ed.set_scroll_pixels(142. * usual);
+    paint(&ed, view());
+    let before = caret_from_top(&ed);
+    for spacing in [1.8, 1.3, 2.4, LINE_SPACING] {
+        ed.set_line_spacing(spacing);
+        paint(&ed, view());
+        assert_eq!(ed.effective_line_height(&font), (ed.font_size() * spacing).round());
+        assert!((caret_from_top(&ed) - before).abs() < 1., "{spacing}");
+    }
+    ed.set_line_spacing(0.2);
+    assert!(ed.effective_line_height(&font) >= font.line_height(ed.font_size()), "no row is cut off");
+    ed.set_line_spacing(f32::NAN);
+    assert_eq!(ed.effective_line_height(&font), usual);
 }
 
 /// With word wrap every line is walked over, and lines this short are one row there too, so both have to say the same.

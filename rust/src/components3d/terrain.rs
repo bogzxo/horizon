@@ -240,6 +240,15 @@ impl TerrainHeights3D {
     }
 }
 
+/// The beds that the rivers of a scene dig when it runs, by the folder of the terrain they lie in, for who cooks its ground ahead.
+pub(crate) fn beds_in(world: &World) -> BTreeMap<AssetPath, Beds> {
+    let mut rivers = Rivers::default();
+    if !rivers.look(world) {
+        return BTreeMap::new();
+    }
+    rivers.sites(world).into_iter().map(|(path, site)| (path, Beds::of(&site.terrains, &site.rivers))).collect()
+}
+
 impl Rivers {
     /// Whether a bed may lie somewhere else than before.
     fn look(&mut self, world: &World) -> bool {

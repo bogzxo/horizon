@@ -21,7 +21,7 @@ mod place;
 mod thin;
 
 pub use body::{Body, Finger, Role, Side};
-pub use carry::{Carry, Way, carry_over};
+pub use carry::{Came, Carry, Way, carry_over, moved_bones};
 pub use mapping::{ByHand, Doubt, MappedBy, Mapping, MappingState, mirrored};
 pub use place::{hang_together, known_by_place};
 
@@ -35,19 +35,19 @@ const MOST_BYTES: usize = 1 << 30;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MotionError {
-    #[error("{name}: clips are read from .glb, .gltf, .fbx and .bvh")]
+    #[error("{name}: unsupported clip format. Supported: .glb, .gltf, .fbx and .bvh")]
     UnknownFormat { name: String },
     #[error("{name}: {message}")]
     Damaged { name: String, message: String },
-    #[error("{name}: there is no clip in it")]
+    #[error("{name}: contains no clips")]
     NoClips { name: String },
     #[error(transparent)]
     Import(#[from] ImportError),
     /// The figure isn't built like a person, or the names of its bones say nothing.
-    #[error("these bones are not known: {}", missing.iter().map(|role| role.says()).collect::<Vec<_>>().join(", "))]
+    #[error("missing bones: {}", missing.iter().map(|role| role.says()).collect::<Vec<_>>().join(", "))]
     Unknown { missing: Vec<Role> },
     /// All its parts are known, but it isn't built like a person.
-    #[error("it goes on four legs, and clips made for two don't fit it. Its own clips play as they are")]
+    #[error("clips for two-legged characters don't fit four-legged ones. Use the clips of the model")]
     FourLegs,
 }
 
@@ -96,7 +96,7 @@ pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles, by_hand: &ByHand)
     let format = MotionFormat::of(name).ok_or_else(|| MotionError::UnknownFormat { name: name.into() })?;
     let damaged = |message: String| MotionError::Damaged { name: name.into(), message };
     if bytes.len() > MOST_BYTES {
-        return Err(damaged("it is larger than a gigabyte".into()));
+        return Err(damaged("exceeds 1 GB".into()));
     }
     let mut motion = match format {
         MotionFormat::Gltf => gltf::read(name, bytes, files, by_hand)?,
@@ -104,15 +104,15 @@ pub fn read(name: &str, bytes: &[u8], files: &dyn ImportFiles, by_hand: &ByHand)
         #[cfg(not(target_arch = "wasm32"))]
         MotionFormat::Fbx => fbx::read(bytes).map_err(damaged)?,
         #[cfg(target_arch = "wasm32")]
-        MotionFormat::Fbx => return Err(damaged("a browser can't read .fbx".into())),
+        MotionFormat::Fbx => return Err(damaged(".fbx files aren't supported in the browser".into())),
     };
     let rig = &motion.rig;
     if rig.joints.len() > MOST_JOINTS {
-        return Err(damaged(format!("it has {} joints, and {MOST_JOINTS} are the most", rig.joints.len())));
+        return Err(damaged(format!("{} joints exceed the maximum of {MOST_JOINTS}", rig.joints.len())));
     }
     let finite = |joint: &Joint| joint.rest.matrix().is_finite();
     if !rig.is_sound() || !rig.joints.iter().all(finite) || motion.stance.len() != rig.joints.len() {
-        return Err(damaged("its joints or its keys don't fit together".into()));
+        return Err(damaged("joints and keys don't match".into()));
     }
     name_clips(name, &mut motion.rig.clips);
     Ok(motion)
@@ -163,7 +163,7 @@ impl Room {
         Self(MOST_KEYS)
     }
     fn take(&mut self, keys: usize) -> Result<(), String> {
-        self.0 = self.0.checked_sub(keys).ok_or("it has more keys than 30 million")?;
+        self.0 = self.0.checked_sub(keys).ok_or("more than 30 million keys")?;
         Ok(())
     }
 }

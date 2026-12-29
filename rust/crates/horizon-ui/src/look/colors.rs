@@ -2,21 +2,29 @@
 
 use horizon_core::Color;
 
-use super::{Density, Family, Rows, line, space};
+use super::{Density, Family, Ink, Rows, line, space};
+use crate::rich_text::syntax_color;
 use crate::theme::{
     READABLE_CONTRAST, Theme, Tone, composite, contrast_ratio, ensure_contrast, opaque_over_black,
     towards,
 };
 
-/// Black or white with a touch of the ground, whichever reads better on it.
+/// What a line or a mark needs against its ground, less than a text.
+const SEEN_CONTRAST: f32 = 3.0;
+
+/// White or black, whichever reads better on `fill`. Black has a touch of the fill in it where it still reads well then.
 #[must_use]
 pub fn ink_on(fill: Color) -> Color {
     let fill = opaque_over_black(fill);
-    let dark = towards(fill, Color::BLACK, 0.86);
-    if contrast_ratio(dark, fill) >= contrast_ratio(Color::WHITE, fill) {
-        dark
-    } else {
+    let on_fill = |ink: Color| contrast_ratio(ink, fill);
+    let soft = towards(fill, Color::BLACK, 0.86);
+    if on_fill(soft) >= on_fill(Color::WHITE).max(READABLE_CONTRAST) {
+        soft
+    } else if on_fill(Color::WHITE) >= READABLE_CONTRAST {
         Color::WHITE
+    } else {
+        // On a fill of middle brightness only one of the two pure ones reads.
+        Color::BLACK
     }
 }
 
@@ -191,6 +199,16 @@ impl Theme {
         }
     }
 
+    /// The color of something that a program names by what it is.
+    #[must_use]
+    pub fn ink_by(&self, ink: Ink) -> Color {
+        match ink {
+            Ink::Tone(tone) => self.ink_of(tone),
+            Ink::Code(kind) => syntax_color(self, kind),
+            Ink::Kind(family) => self.kind(family),
+        }
+    }
+
     /// The knob of a slider or of a switch.
     #[must_use]
     pub fn knob(&self) -> Color {
@@ -226,7 +244,9 @@ impl Theme {
         } else {
             0.7
         };
-        Color::from_hsva(hue, saturation, value, 1.0)
+        // They are lines and points, which have to be seen on the brightest ground of a light theme.
+        let color = Color::from_hsva(hue, saturation, value, 1.0);
+        ensure_contrast(color, self.surface.with_alpha(1.0), SEEN_CONTRAST)
     }
 
     /// The color of the icon of a kind, for a card without a thumbnail.

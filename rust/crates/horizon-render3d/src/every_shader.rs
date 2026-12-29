@@ -228,6 +228,18 @@ fn every_entry_point_belongs_to_a_pass() {
     assert!(there.is_empty(), "no pass has {there:?}");
 }
 
+/// Metal's compiler refuses a constant that is a struct with a `vec3` in it, as that needs a constructor there.
+#[test]
+fn no_constant_is_a_struct() {
+    for pass in every_pass() {
+        let module = naga::front::wgsl::parse_str(&pass.source()).unwrap();
+        for (_, constant) in module.constants.iter() {
+            let is_struct = matches!(module.types[constant.ty].inner, TypeInner::Struct { .. });
+            assert!(!is_struct, "{}: {:?} is a struct, a function can return it", pass.entry, constant.name);
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn every_shader_compiles_on_the_device() {

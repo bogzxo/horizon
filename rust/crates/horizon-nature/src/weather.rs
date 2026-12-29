@@ -143,7 +143,7 @@ pub struct NoWeather;
 
 impl std::fmt::Display for NoWeather {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the scene has no weather. Add the component Weather to one of its entities")
+        f.write_str("the scene has no weather. Add the component Weather to an entity")
     }
 }
 impl std::error::Error for NoWeather {}

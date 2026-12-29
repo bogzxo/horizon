@@ -66,25 +66,25 @@ fn a_rig_file_lies_beside_its_model() {
 #[test]
 fn a_wrong_rig_file_says_what_is_wrong() {
     for (text, wanted) in [
-        ("let bones = {};", "it has to be let rig = { … };"),
-        ("let rig = { bone: {} };", "rig has a field bone that nobody knows. There are skeleton_hash, bones, ragdoll"),
-        ("let rig = { bones: { tail: \"a\" } };", "bones: there is no humanoid bone tail"),
-        ("let rig = { bones: { head: 3 } };", "head is a text in quotes"),
-        ("let rig = { bones: { hips: \"a\", head: \"a\" } };", "bones: a is both hips and head"),
-        ("let rig = { ragdoll: { colliders: 3 } };", "ragdoll: colliders is not in braces"),
+        ("let bones = {};", "expected let rig = { … };"),
+        ("let rig = { bone: {} };", "rig: unknown field bone. Available: skeleton_hash, bones, ragdoll"),
+        ("let rig = { bones: { tail: \"a\" } };", "bones: unknown humanoid bone tail"),
+        ("let rig = { bones: { head: 3 } };", "head must be text in quotes"),
+        ("let rig = { bones: { hips: \"a\", head: \"a\" } };", "bones: a is assigned to both hips and head"),
+        ("let rig = { ragdoll: { colliders: 3 } };", "ragdoll: colliders must be in braces"),
         (
             "let rig = { ragdoll: { colliders: { head: { radius: -1 } } } };",
-            "colliders: head: radius is a number of metres above 0, such as radius: 0.21",
+            "colliders: head: radius must be a number of meters greater than 0, for example radius: 0.21",
         ),
         (
             "let rig = { ragdoll: { limits: { head: { swing: 40 } } } };",
-            "limits: head: swing is an angle with its unit, such as swing: 40deg",
+            "limits: head: swing must be an angle with a unit, for example swing: 40deg",
         ),
-        ("let rig = { ragdoll: { limits: { head: { swing: 400deg } } } };", "limits: head: swing goes from 1deg to 170deg"),
-        ("let rig = { ragdoll: { limits: { a: { min: 9deg, max: 9deg } } } };", "limits: a: min has to be less than max"),
+        ("let rig = { ragdoll: { limits: { head: { swing: 400deg } } } };", "limits: head: swing must be from 1deg to 170deg"),
+        ("let rig = { ragdoll: { limits: { a: { min: 9deg, max: 9deg } } } };", "limits: a: min must be less than max"),
         (
             "let rig = { ragdoll: { limits: { a: { min: 9deg, swing: 9deg } } } };",
-            "limits: a: a joint has either min and max or swing",
+            "limits: a: a joint has either min and max, or swing",
         ),
     ] {
         assert_eq!(RigFile::read(text).unwrap_err(), wanted, "{text}");
@@ -125,12 +125,12 @@ fn a_rig_file_says_what_the_model_has_nothing_for() {
     file.limits.insert("left_lower_leg".into(), LimitEdit { swing: Some(30.0), ..LimitEdit::default() });
     file.limits.insert("left_upper_leg".into(), LimitEdit { max: Some(30.0), ..LimitEdit::default() });
     let wanted = [
-        "bones: head is Skull, and the model has no bone of that name.",
-        "colliders: Ponytail01 has no collider of its own, it goes along with the bone above it.",
+        "bones: head is assigned to Skull, which doesn't exist in the model.",
+        "colliders: Ponytail01 has no collider. It moves with its parent bone.",
         "colliders: the model has no bone Tail.",
-        "limits: hips is where the ragdoll begins, so it has no joint.",
-        "limits: left_lower_leg is a hinge. It has min and max and no swing.",
-        "limits: left_upper_leg is a ball joint. It has swing and neither min nor max.",
+        "limits: hips is the root of the ragdoll and has no joint.",
+        "limits: left_lower_leg is a hinge. Use min and max, not swing.",
+        "limits: left_upper_leg is a ball joint. Use swing, not min and max.",
     ];
     assert_eq!(file.check(&rig, &Anatomy::with(&rig, &file)), wanted);
 }

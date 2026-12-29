@@ -21,6 +21,7 @@ hidl-aot = { path = "../../hidl/rust/crates/hidl-aot" }
 hidl-native = { path = "../../hidl/rust/crates/hidl-native" }
 hidl-std = { path = "../../hidl/rust/crates/hidl-std", default-features = false }
 hidl-debug = { path = "../../hidl/rust/crates/hidl-debug" }
+hidl-syntax = { path = "../../hidl/rust/crates/hidl-syntax" }
 horizon-physics2d = { path = "crates/horizon-physics2d" }
 horizon-input = { path = "crates/horizon-input" }
 horizon-audio = { path = "crates/horizon-audio" }
@@ -43,6 +44,7 @@ horizon-syntax = { path = "crates/horizon-syntax", default-features = false }
 horizon-atlas = { path = "crates/horizon-atlas" }
 horizon-lighting = { path = "crates/horizon-lighting" }
 horizon-tooling = { path = "crates/horizon-tooling" }
+horizon-agent = { path = "crates/horizon-agent" }
 horizon-scene = { path = "crates/horizon-scene" }
 horizon-nature = { path = "crates/horizon-nature" }
 horizon-bridge = { path = "crates/horizon-bridge" }
@@ -97,6 +99,10 @@ opt-level = 2
 [profile.dev.package.parry3d]
 opt-level = 2
 
+# What stands between them and the world. Four of its tests go through minutes of a game and took 21 to 38 s each. Its checks stay on.
+[profile.dev.package.horizon-physics3d]
+opt-level = 2
+
 # Three tests that cut blocks out of each other and into pieces ran for more than a minute on a busy PC. Their checks stay on.
 [profile.dev.package.horizon-blockout3d]
 opt-level = 2
@@ -149,15 +155,19 @@ license.workspace = true
 
 [features]
 allocation-counts = ["dep:allocation-counter"]
-default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
-scripting = ["gameplay", "assets", "dep:notify", "dep:horizon-tween", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug"]
+default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting", "network"]
+scripting = ["gameplay", "assets", "dep:notify", "dep:horizon-tween", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug", "dep:hidl-syntax"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
 audio = ["dep:horizon-audio", "horizon-audio/device", "horizon-audio/scene"]
 editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-hidl", "dep:horizon-syntax", "horizon-syntax/bundled-grammars", "dep:horizon-docking"]
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
+# Web sockets for games with `uses: [net]`. In a browser the page's own ones do the work.
+network = ["scripting", "hidl-std/links"]
 gamepad = ["horizon-input/hardware"]
+# The views of a tool, with fields, buttons and long lists. No game needs them, so nothing else turns them on.
+tool-controls = ["horizon-ui/tool-controls"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
 nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-walk", "dep:horizon-blockout3d", "dep:horizon-terrain", "dep:horizon-motion", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
 # Builds the window test of the 3D scene as a program, for macOS.
@@ -189,6 +199,7 @@ hidl-compiler = { workspace = true, optional = true }
 hidl-runtime = { workspace = true, optional = true }
 hidl-std = { workspace = true, optional = true }
 hidl-debug = { workspace = true, optional = true }
+hidl-syntax = { workspace = true, optional = true }
 horizon-physics2d = { workspace = true, optional = true }
 horizon-input.workspace = true
 horizon-audio = { workspace = true, optional = true }
@@ -228,6 +239,8 @@ hidl-native = { workspace = true, optional = true }
 # The tests run the character controller on the JIT too.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dev-dependencies]
 hidl-native = { workspace = true }
+# The other side of a web socket, in the tests.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 # The title bar of a window whose content runs under it. Both are there already through winit's neighbours.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -266,6 +279,10 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"],
 # Makes BC7 and BC5 textures, see src/assets3d/blocks.rs.
 intel_tex_2 = { version = "0.5", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Under Wayland the clipboard is asked for directly. Where the compositor doesn't let it, X11 is the way as before.
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
+
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dev-dependencies]
 # Reads what intel_tex_2 made, in a test.
 bcdec_rs = "0.2.1"
@@ -277,6 +294,10 @@ js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Blob", "DataTransfer", "Document", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "HtmlCanvasElement", "Window", "console"] }
+
+[build-dependencies]
+# The name and the version in the player for Windows. Without its reader of Cargo.toml, which nothing here needs.
+winresource = { version = "0.1.34", default-features = false }
 
 [[bin]]
 name = "horizon-player"

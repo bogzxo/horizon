@@ -113,7 +113,7 @@ impl Output {
         let end = self.bytes.windows(4).position(|w| w == b"\r\n\r\n");
         let Some(end) = end else {
             return match self.bytes.len() > 8192 {
-                true => Err(invalid("the headers of a debugger's message do not end")),
+                true => Err(invalid("unterminated header in a debugger message")),
                 false => Ok(None),
             };
         };
@@ -123,7 +123,7 @@ impl Output {
         let length = length.and_then(|(_, value)| value.trim().parse::<usize>().ok());
         let length = length
             .filter(|&n| n <= MOST_BYTES)
-            .ok_or_else(|| invalid("a debugger's message has no usable length"))?;
+            .ok_or_else(|| invalid("a debugger message has no valid length"))?;
         let body = end + 4;
         if self.bytes.len() < body + length {
             return Ok(None);

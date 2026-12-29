@@ -12,7 +12,7 @@ use horizon_ui::controls::{Label, ProgressBar};
 use horizon_ui::layout_script::{
     Design, LayoutDocument, LayoutScope, LayoutTree, LayoutView, Reading, UiLayout, is_layout_document, read,
 };
-use horizon_ui::{Ui, WidgetId};
+use horizon_ui::{Action, Ui, WidgetId};
 
 /// `scene.Hero.stats` with some numbers, and what has a tag.
 #[derive(Default)]
@@ -36,7 +36,7 @@ impl LayoutScope for Game {
             (0, "Hero" | "Ada") => Ok(Reading::Handle(1)),
             (1, "stats" | "purse") => Ok(Reading::Handle(2)),
             (2, name) => self.stats.borrow().get(name).cloned().ok_or(format!("'stats' has no '{name}'")),
-            _ => Err(format!("There is no '{name}'")),
+            _ => Err(format!("'{name}' not found")),
         }
     }
     fn query(&self, tag: &str) -> Option<Reading> {
@@ -111,13 +111,13 @@ fn a_layout_shows_the_values_of_the_game() {
     view.update(&mut ui, document(HUD).evaluate(&game).unwrap()).unwrap();
     assert_eq!((view.get("coins"), says(&ui, coins).as_str()), (Some(coins), "COINS 13"));
 
-    // Another part is there now, so the widgets are new ones.
+    // Another part is there now. The others keep their widgets, so whoever types in one goes on typing.
     game.stats.borrow_mut().insert("hp", Reading::Int(2));
     let tree = document(HUD).evaluate(&game).unwrap();
     assert_eq!(left(&tree), [true, false]);
     view.update(&mut ui, tree).unwrap();
     screen(&mut ui);
-    assert!(!ui.is_alive(coins) && view.get("fine").is_none());
+    assert!(ui.is_alive(coins) && view.get("coins") == Some(coins) && view.get("fine").is_none());
     assert_eq!(says(&ui, view.get("low").unwrap()), "Careful!");
 }
 
@@ -144,6 +144,19 @@ fn without_a_game_there_are_the_values_of_the_preview_and_names() {
     let mut ui = Ui::new();
     let layout = UiLayout::load(&mut ui, HUD, "hud.layout.hor").unwrap();
     assert_eq!(says(&ui, layout.get("coins").unwrap()), "COINS 7");
+}
+
+#[test]
+fn a_field_that_hides_its_text_says_so_with_it() {
+    let text = "layout\nstack form { textbox word { secret: true, on_changed: \"word\" }, textbox name { on_changed: \"name\" } }";
+    let mut ui = Ui::new();
+    let view = LayoutView::build(&mut ui, document(text).evaluate(&Game::default()).unwrap(), None).unwrap();
+    let is_secret = |name| {
+        let said = view.said(&ui, view.get(name).unwrap(), &Action::Changed);
+        assert_eq!(said.len(), 1, "{name}");
+        said[0].is_secret
+    };
+    assert_eq!((is_secret("word"), is_secret("name")), (true, false));
 }
 
 #[test]
@@ -183,25 +196,25 @@ fn numbers_are_what_they_are_in_a_script() {
 fn mistakes_are_named_with_their_place() {
     let game = Game::with(&[("hp", Reading::Int(5))]);
     for (part, says) in [
-        ("labl a { }", "2:1: A layout has no part 'labl'. Did you mean 'label'?"),
+        ("labl a { }", "2:1: Unknown layout element 'labl'. Did you mean 'label'?"),
         ("label a { txt: \"a\" }", "2:11: 'label' has no property 'txt'. Did you mean 'text'?"),
-        ("label a { anchor: \"top\" }", "2:19: Write top without the quotes"),
+        ("label a { anchor: \"top\" }", "2:19: Write top without quotes"),
         ("label a { anchor: topp }", "Did you mean 'top'?"),
-        ("label a { text: hello }", "2:17: Write a text in quotes, \"hello\""),
-        ("label a { color: (1, 1, 1) }", "2:18: 'color' is a color, written 0xRRGGBB, or 0xRRGGBBAA to see through it"),
-        ("label a { color: 0xfff }", "2:18: A color has six digits, or eight to see through it"),
+        ("label a { text: hello }", "2:17: Expected text in quotes: \"hello\""),
+        ("label a { color: (1, 1, 1) }", "2:18: 'color' must be a color, 0xRRGGBB, or 0xRRGGBBAA with opacity"),
+        ("label a { color: 0xfff }", "2:18: A color must have 6 digits, or 8 with alpha"),
         ("label a { parent: b }", "'label' has no property 'parent'"),
-        ("button a { on click => b() }", "A layout of a game shows and can't do anything yet"),
-        ("label a: big { }", "2:10: There is no style 'big'"),
-        ("label a { text: print(1) }", "A layout can't call 'print'"),
-        ("label a { text: \"a\"; bold }", "Entries are separated with ',' and not with ';'"),
+        ("button a { on click => b() }", "Event handlers aren't supported in game layouts"),
+        ("label a: big { }", "2:10: Unknown style 'big'"),
+        ("label a { text: print(1) }", "2:17: Unknown layout function 'print'"),
+        ("label a { text: \"a\"; bold }", "Entries are separated by ',', not ';'"),
         ("label a { } label b { }", ""),
     ] {
         let source = format!("layout\n{part}");
         let error = LayoutDocument::parse(&source).and_then(|layout| layout.evaluate(&game)).unwrap_err();
         assert!(error.contains(says), "{part}: {error}");
     }
-    assert!(LayoutDocument::parse("let a = compositor.stack({});").unwrap_err().contains("starts with 'layout'"));
+    assert!(LayoutDocument::parse("let a = compositor.stack({});").unwrap_err().contains("must start with 'layout'"));
     assert!(is_layout_document("/* a */ // b\n layout\n") && !is_layout_document("layouts"));
 }
 
@@ -211,6 +224,8 @@ fn the_example_of_the_specification_works() {
     let text = include_str!("../../../../../../hidl/docs/spec/v1/games.md");
     let chapter = text.split("## Layouts").nth(1).expect("the chapter");
     let example = chapter.split("```hor").nth(1).and_then(|block| block.split("```").next()).expect("the example");
+    // The line of the fence also says how the block is checked.
+    let (_, example) = example.split_once('\n').expect("the text below the fence");
     for (coins, says, bold) in [(4, "4 coins", None), (0, "0 coins", Some(horizon_hidl::Value::Bool(true)))] {
         let game = Game::with(&[("coins", Reading::Int(coins))]);
         let tree = document(example.trim_start()).evaluate(&game).unwrap();

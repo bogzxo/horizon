@@ -41,13 +41,13 @@ use crate::graphics::GraphicsDevice;
 
 #[derive(Debug, Error)]
 pub enum CaptureError {
-    #[error("the surface cannot be read back: {0}")]
+    #[error("can't read back the surface: {0}")]
     Unsupported(String),
     #[error("GPU readback failed: {0}")]
     Readback(String),
-    #[error("the picture could not be written to {path}: {message}")]
+    #[error("can't save the image to {path}: {message}")]
     Write { path: PathBuf, message: String },
-    #[error("pictures cannot be written to a file in a browser")]
+    #[error("images can't be saved to a file in the browser")]
     NoFiles,
 }
 
@@ -99,7 +99,7 @@ impl Sink {
             #[cfg(not(target_arch = "wasm32"))]
             Self::File(path) => match capture.save_png(&path) {
                 Ok(()) => log(&format!(
-                    "[Capture] Screenshot saved to {}.",
+                    "[Capture] Screenshot saved to {}",
                     path.display()
                 )),
                 Err(error) => log(&format!("[Capture] {error}")),
@@ -126,6 +126,20 @@ impl SceneCommands {
     ) {
         self.captures.push(Sink::Pixels(Box::new(done)));
         self.request_redraw();
+    }
+}
+
+/// For a program that draws the frames of its engine itself, without a window, as one that films does.
+impl crate::GameEngine {
+    /// Whether the scene asked for the pixels of a frame.
+    pub fn wants_capture(&self) -> bool {
+        !self.scenes.commands.captures.is_empty()
+    }
+    /// Hands the frame that was drawn to everything that asked for one.
+    pub fn deliver_capture(&mut self, frame: &Capture) {
+        for sink in std::mem::take(&mut self.scenes.commands.captures) {
+            sink.deliver(frame.clone());
+        }
     }
 }
 
@@ -482,7 +496,7 @@ impl Readbacks {
         let size = u64::from(aligned) * u64::from(height);
         if size > gpu.device.limits().max_buffer_size {
             return Self::refuse(sinks, || {
-                CaptureError::Unsupported(format!("{width}x{height} is more than a buffer holds"))
+                CaptureError::Unsupported(format!("{width}x{height} exceeds the maximum buffer size"))
             });
         }
         let staging = Arc::new(gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -677,7 +691,7 @@ impl LoopLog {
                 continue;
             }
             report.push_str(&format!(
-                "[Engine] {} at {:.0} a second, {:.2} ms a turn ({:.2} at worst)\n",
+                "[Engine] {}: {:.0} per second, {:.2} ms per step ({:.2} ms maximum)\n",
                 which.name(),
                 f64::from(t.turns) / seconds,
                 t.work.as_secs_f64() * 1000. / f64::from(t.turns),

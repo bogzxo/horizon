@@ -529,7 +529,7 @@ fn prepare_definition_atlas_inputs(
         let count = sprite.frame_count().max(1);
         // Each gets a picture of its own, also those that lie beside the source.
         if count > MOST_FRAMES {
-            return Err(Error::UnsupportedFeature(format!("{sprite_name} has {count} frames, and {MOST_FRAMES} are the most")));
+            return Err(Error::UnsupportedFeature(format!("{sprite_name} has {count} frames. The maximum is {MOST_FRAMES}")));
         }
         let w = sprite.width.max(1) as u32;
         let h = sprite.height.max(1) as u32;

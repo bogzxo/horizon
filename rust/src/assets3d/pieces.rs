@@ -58,8 +58,8 @@ impl PiecesOf {
     /// For the list of what is being cooked.
     pub(super) fn title(&self) -> String {
         match &self.of {
-            Whole::Model(path) => format!("the pieces of {}", path.as_str()),
-            Whole::Block(_) => "the pieces of a block".into(),
+            Whole::Model(path) => format!("pieces of {}", path.as_str()),
+            Whole::Block(_) => "pieces of a block".into(),
         }
     }
 }

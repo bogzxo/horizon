@@ -79,7 +79,7 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
         (sdf_voxels(mesh.sdf.size), mesh.sdf.distances.len(), "distance field"),
     ];
     if let Some((_, _, section)) = counts.into_iter().find(|(named, held, _)| named != held) {
-        return Err(refuse(damaged(section, "the numbers in the header are not those of the mesh")));
+        return Err(refuse(damaged(section, "the header doesn't match the mesh")));
     }
     // Whatever is written has to be readable. That is cheaper to find out now than in a player's hands.
     check(&mesh.header, &mesh.clusters, &mesh.bvh, &mesh.pages, &mesh.page_parents).map_err(refuse)?;
@@ -118,7 +118,7 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
     }
     push_text(&mut file, &mesh.source);
     if bones_of(mesh.header.flags) as usize != mesh.rig.as_ref().map_or(0, |rig| rig.bones.len()) {
-        return Err(refuse(damaged("bones", "the header names other bones than there are")));
+        return Err(refuse(damaged("bones", "the header refers to missing bones")));
     }
     if let Some(rig) = &mesh.rig {
         let mut bytes = bincode::serialize(rig.as_ref()).map_err(io::Error::other)?;
@@ -237,7 +237,7 @@ pub(crate) fn read_header(bytes: &[u8], file_bytes: u64) -> Result<HMeshHeader, 
         || start < (HEADER_BYTES + DIGEST_BYTES) as u64
         || !start.is_multiple_of(PAGE_ALIGNMENT)
     {
-        return Err(damaged(SECTION, "its sizes do not add up to the size of the file"));
+        return Err(damaged(SECTION, "the declared sizes don't match the file size"));
     }
     Ok(header)
 }
@@ -257,7 +257,7 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
     let pages: Vec<HMeshPage> = from.array(header.page_count, "page index")?;
     let page_parents = from.array(parent_count(&pages), "page index")?;
     if let Some(page) = pages.iter().enumerate().position(|(i, p)| p.offset != page_offset(&header, i as u32)) {
-        return Err(damaged("page index", format!("page {page} is not where it has to be")));
+        return Err(damaged("page index", format!("page {page} has a wrong position")));
     }
 
     from.start(header.collision_offset, "collision mesh")?;
@@ -266,7 +266,7 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
     let sdf = read_sdf(&mut from)?;
     from.start(header.strings_offset, "names")?;
     if header.material_slot_count > MAX_SLOTS {
-        return Err(damaged("names", format!("{} material slots, of at most {MAX_SLOTS}", header.material_slot_count)));
+        return Err(damaged("names", format!("{} material slots exceed the maximum of {MAX_SLOTS}", header.material_slot_count)));
     }
     let mut slots = Vec::with_capacity(header.material_slot_count as usize);
     for _ in 0..header.material_slot_count {
@@ -274,7 +274,7 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
             0 => RasterClass::Opaque,
             1 => RasterClass::Masked,
             2 => RasterClass::Outlined,
-            other => return Err(damaged("names", format!("no raster class {other}"))),
+            other => return Err(damaged("names", format!("unknown raster class {other}"))),
         };
         let texture_metres = f32::from_bits(from.word("names")?);
         if !(0.0..f32::INFINITY).contains(&texture_metres) {
@@ -290,10 +290,10 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
 
     let written = &from.bytes[..from.at];
     if from.take(DIGEST_BYTES, "names")? != blake3::hash(written).as_bytes() {
-        return Err(damaged("tables", "they do not match their hash"));
+        return Err(damaged("tables", "hash mismatch"));
     }
     if from.at.next_multiple_of(PAGE_ALIGNMENT as usize) != from.bytes.len() || from.rest().iter().any(|b| *b != 0) {
-        return Err(damaged("header", "there is something between the tables and the pages"));
+        return Err(damaged("header", "unexpected data between the tables and the pages"));
     }
     check(&header, &clusters, &bvh, &pages, &page_parents)?;
     Ok(Tables { header, clusters, bvh, pages, page_parents, collision, sdf, slots, source, rig })
@@ -319,7 +319,7 @@ fn read_collision(from: &mut Sections) -> Result<CollisionMesh, HMeshError> {
     const SECTION: &str = "collision mesh";
     let [positions, triangles, slots, colors]: [u32; 4] = from.one(SECTION)?;
     if ![0, triangles].contains(&slots) || ![0, positions].contains(&colors) {
-        return Err(damaged(SECTION, "its materials or colours don't fit its triangles"));
+        return Err(damaged(SECTION, "materials or colors don't match the triangles"));
     }
     let mesh = CollisionMesh {
         positions: from.array(positions, SECTION)?.into(),
@@ -328,10 +328,10 @@ fn read_collision(from: &mut Sections) -> Result<CollisionMesh, HMeshError> {
         colors: from.array(colors, SECTION)?.into(),
     };
     if !mesh.positions.iter().flatten().all(|v| v.is_finite()) {
-        return Err(damaged(SECTION, "a position is not a finite number"));
+        return Err(damaged(SECTION, "a position isn't finite"));
     }
     if mesh.indices.iter().flatten().any(|v| *v >= positions) {
-        return Err(damaged(SECTION, "a triangle uses a vertex that is not there"));
+        return Err(damaged(SECTION, "a triangle refers to a missing vertex"));
     }
     Ok(mesh)
 }
@@ -342,14 +342,14 @@ fn read_sdf(from: &mut Sections) -> Result<SdfVolume, HMeshError> {
     let [[x, y, z, voxel], [ox, oy, oz, range]] = head;
     let size = [x, y, z];
     if size.iter().any(|side| *side > MAX_SDF_SIDE) {
-        return Err(damaged(SECTION, format!("{size:?} voxels are too many")));
+        return Err(damaged(SECTION, format!("{size:?} voxels exceed the limit")));
     }
     let [voxel, range] = [voxel, range].map(f32::from_bits);
     let origin = [ox, oy, oz].map(f32::from_bits);
     let voxels = sdf_voxels(size);
     let usable = |v: f32| v.is_finite() && v > 0.0;
     if voxels > 0 && !(usable(voxel) && usable(range) && origin.iter().all(|v| v.is_finite())) {
-        return Err(damaged(SECTION, "its scale is not a usable number"));
+        return Err(damaged(SECTION, "invalid scale"));
     }
     Ok(SdfVolume { size, origin, voxel, range, distances: from.array(voxels as u32, SECTION)? })
 }
@@ -369,10 +369,10 @@ fn check(
         && header.grid_step.is_finite()
         && header.grid_step > 0.0;
     if !sane {
-        return Err(damaged("header", "its grid or bounds are not usable numbers"));
+        return Err(damaged("header", "invalid grid or bounds"));
     }
     if clusters.is_empty() || bvh.is_empty() || pages.is_empty() || clusters.len() >= MAX_CLUSTERS as usize {
-        return Err(damaged("header", "it has no clusters, or too many"));
+        return Err(damaged("header", "no clusters, or too many"));
     }
     check_pages(clusters.len(), pages, page_parents)?;
     check_clusters(clusters, pages, page_parents)?;
@@ -385,16 +385,16 @@ fn check_pages(clusters: usize, pages: &[HMeshPage], page_parents: &[u32]) -> Re
     let mut next_parent = 0;
     for (id, page) in pages.iter().enumerate() {
         if u64::from(page.first_cluster) != next_cluster {
-            return Err(damaged(SECTION, format!("the clusters of page {id} do not follow those before it")));
+            return Err(damaged(SECTION, format!("the clusters of page {id} aren't contiguous")));
         }
         next_cluster += u64::from(page.cluster_count);
         if page.bytes as usize > PAGE_BYTES || !page.bytes.is_multiple_of(4) {
-            return Err(damaged(SECTION, format!("page {id} holds {} bytes", page.bytes)));
+            return Err(damaged(SECTION, format!("page {id} has {} bytes", page.bytes)));
         }
         // Each entry belongs to one page. Shared ones would let a small file name very many.
         let own = parents_of(page);
         if own.start != next_parent {
-            return Err(damaged(SECTION, format!("the parents of page {id} do not follow those before it")));
+            return Err(damaged(SECTION, format!("the parents of page {id} aren't contiguous")));
         }
         next_parent = own.end;
         let parents = page_parents.get(own).filter(|parents| parents.is_sorted_by(|a, b| a < b));
@@ -402,12 +402,12 @@ fn check_pages(clusters: usize, pages: &[HMeshPage], page_parents: &[u32]) -> Re
         if parents.is_none_or(|parents| parents.iter().any(|p| *p as usize >= id)) {
             return Err(damaged(
                 SECTION,
-                format!("page {id} depends on pages that do not come before it, or are not in order"),
+                format!("page {id} depends on later or unordered pages"),
             ));
         }
     }
     if next_cluster != clusters as u64 {
-        return Err(damaged(SECTION, "its pages do not hold every cluster"));
+        return Err(damaged(SECTION, "some clusters aren't in any page"));
     }
     Ok(())
 }
@@ -419,7 +419,7 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
             let c = &clusters[id as usize];
             let wrong = |what: &str| Err(damaged("clusters", format!("cluster {id} {what}")));
             if c.page != page_id {
-                return wrong("is not in the page that lists it");
+                return wrong("isn't in the page that lists it");
             }
             let [vertices, triangles, ..] = c.counts;
             let colors = c.layout_bits & CLUSTER_COLORS != 0;
@@ -431,19 +431,19 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
                 || u32::from(triangles) > MAX_TRIANGLES
                 || c.layout_bits & (255 | CLUSTER_COLORS | CLUSTER_SWAYS | CLUSTER_BONES) != known
             {
-                return wrong("has a layout this version does not know");
+                return wrong("has an unknown layout");
             }
             let place_bits = c.layout_bits >> PLACE_SHIFT;
             if place_bits != 0 && c.layout_bits & CLUSTER_BRICKS != 0 || place_bits == 0 && c.layout_bits & CLUSTER_ONE_SLOT != 0 {
-                return wrong("has a layout this version does not know");
+                return wrong("has an unknown layout");
             }
             let bricks = usize::from(vertices) / 4;
             let whole = usize::from(vertices) == bricks * 4 && usize::from(triangles) == bricks * BRICK_TRIANGLES;
             if c.layout_bits & CLUSTER_BRICKS != 0 && !whole {
-                return wrong("has bricks that are not whole");
+                return wrong("has incomplete bricks");
             }
             if (u64::from(c.data_offset) + words_of(c) as u64) * 4 > u64::from(page.bytes) {
-                return wrong("runs past the end of its page");
+                return wrong("exceeds its page");
             }
             let spheres = [c.lod_sphere, c.parent_sphere];
             let sizes = [c.lod_sphere[3], c.parent_sphere[3], c.self_error, c.cull_radius];
@@ -451,14 +451,14 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
             // The order of the errors is what keeps the cut free of cracks. It also refuses NaN.
             let ordered = c.self_error < c.parent_error && c.parent_error <= ROOT_ERROR;
             if !finite || !ordered || !sizes.iter().chain(&c.half_extent).all(|v| *v >= 0.0) {
-                return wrong("has bounds or errors that are not usable numbers");
+                return wrong("has invalid bounds or errors");
             }
             // The streamer promises that a page never arrives before its parents, and it knows them from
             // this list only. A page that holds both sides of a group needs no entry.
             let listed = |child: &HMeshPage| page_parents[parents_of(child)].binary_search(&page_id).is_ok();
             if c.child_page != NONE && c.child_page != page_id && !pages.get(c.child_page as usize).is_some_and(listed)
             {
-                return wrong("is simplified from a page that does not depend on its own");
+                return wrong("is simplified from a page that its own page doesn't depend on");
             }
         }
     }
@@ -475,18 +475,18 @@ fn check_bvh(bvh: &[GpuBvhNode], clusters: usize) -> Result<(), HMeshError> {
             if !child.center.iter().chain(&child.lod_sphere).all(|v| v.is_finite())
                 || !sizes.clone().all(|v| *v >= 0.0 && v.is_finite())
             {
-                return wrong(id, "has bounds that are not usable numbers");
+                return wrong(id, "has invalid bounds");
             }
             if child.child & BVH_LEAF != 0 {
                 let last = (child.child & (MAX_CLUSTERS - 1)) + (child.child >> 26 & 31);
                 if last as usize >= clusters {
-                    return wrong(id, "names a cluster that is not there");
+                    return wrong(id, "refers to a missing cluster");
                 }
                 continue;
             }
             match parent.get_mut(child.child as usize) {
                 Some(parent) if *parent == NONE && child.child != 0 => *parent = id as u32,
-                _ => return wrong(id, "names a node that is not there or has a parent already"),
+                _ => return wrong(id, "refers to a missing node or a node with a parent"),
             }
         }
     }
@@ -497,7 +497,7 @@ fn check_bvh(bvh: &[GpuBvhNode], clusters: usize) -> Result<(), HMeshError> {
         while up != 0 {
             levels += 1;
             if parent[up] == NONE || levels > MAX_BVH_LEVELS {
-                return wrong(id, "is not within ten levels of the root");
+                return wrong(id, "is more than ten levels below the root");
             }
             up = parent[up] as usize;
         }
@@ -507,21 +507,21 @@ fn check_bvh(bvh: &[GpuBvhNode], clusters: usize) -> Result<(), HMeshError> {
 
 /// The indices inside a cluster. The header has been checked already.
 fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result<(), &'static str> {
-    let cluster = ClusterReader::new(words, header).ok_or("runs past the end of its page")?;
+    let cluster = ClusterReader::new(words, header).ok_or("exceeds its page")?;
     if !cluster.has_places() {
-        return Err("has a vertex that is off its mesh's grid");
+        return Err("has a vertex outside the grid of its mesh");
     }
     let bones = bones_of(header.layout_bits);
     let wrong = |vertex| cluster.influence(vertex).is_some_and(|i| i.bones.iter().any(|b| u32::from(*b) >= bones));
     if (0..cluster.vertex_count()).any(wrong) {
-        return Err("has a vertex with a bone that is not there");
+        return Err("has a vertex with a missing bone");
     }
     for triangle in (0..cluster.triangle_count()).map(|t| cluster.triangle(t)) {
         if triangle.vertices.iter().any(|v| usize::from(*v) >= cluster.vertex_count()) {
-            return Err("has a triangle with a vertex that is not there");
+            return Err("has a triangle with a missing vertex");
         }
         if u32::from(triangle.material_slot) >= slots {
-            return Err("has a triangle with a material slot that is not there");
+            return Err("has a triangle with a missing material slot");
         }
     }
     if header.layout_bits & CLUSTER_BRICKS != 0 {
@@ -530,7 +530,7 @@ fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result
         let is_there = |brick: &[u32; BRICK_WORDS]| (0..4).all(|at| brick[3] >> (16 + at * 4) & 15 < slots);
         let limit = |at: usize| u32::from(cluster.triangle(at * BRICK_TRIANGLES).material_slot) < 16;
         if (0..).zip(bricks.as_chunks::<BRICK_WORDS>().0).any(|(at, brick)| limit(at) && !is_there(brick)) {
-            return Err("has a brick with a material slot that is not there");
+            return Err("has a brick with a missing material slot");
         }
     }
     Ok(())
@@ -581,7 +581,7 @@ impl<'a> Sections<'a> {
         let gap = self.at.next_multiple_of(16) - self.at;
         let gap = self.take(gap, section)?;
         if self.at as u64 != offset || gap.iter().any(|b| *b != 0) {
-            return Err(damaged(section, "it does not start where the one before it ends"));
+            return Err(damaged(section, "isn't contiguous"));
         }
         Ok(())
     }
@@ -610,7 +610,7 @@ impl<'a> Sections<'a> {
     fn text(&mut self, section: &'static str) -> Result<String, HMeshError> {
         let length = self.word(section)? as usize;
         let bytes = self.take(length, section)?;
-        let text = std::str::from_utf8(bytes).map_err(|_| damaged(section, "a name is not UTF-8"))?;
+        let text = std::str::from_utf8(bytes).map_err(|_| damaged(section, "a name isn't UTF-8"))?;
         self.take(length.next_multiple_of(4) - length, section)?;
         Ok(text.into())
     }
@@ -726,7 +726,7 @@ pub(crate) mod tests {
         let mut old = bytes.clone();
         old[8..12].copy_from_slice(&1u32.to_le_bytes());
         let refused = NaniteMesh::read(&old).unwrap_err();
-        assert_eq!(refused.to_string(), "the file has version 1, this build reads version 3");
+        assert_eq!(refused.to_string(), "the file has version 1, but this build requires version 3");
         assert!(matches!(changed(200), Err(HMeshError::Damaged { section: "tables", .. })));
         assert!(matches!(changed(bytes.len() - 5), Err(HMeshError::PageHash { page: 3 })));
     }

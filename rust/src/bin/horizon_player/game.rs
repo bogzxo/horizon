@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use horizon::EngineConfig;
 #[cfg(feature = "scripting")]
+use crate::kept_inputs::Keeper;
+#[cfg(feature = "scripting")]
 use horizon::{SceneTransition, input::{Key, MouseButton}, layouts::SceneLayouts};
 use horizon::assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, project_layers};
 use horizon::content::{ContentSource, ContentStore};
@@ -80,14 +82,40 @@ pub struct Game {
     /// Who plays a game that nobody hears.
     #[cfg(feature = "scripting")]
     pub made_up: Option<MadeUp>,
+    /// Writes down what is pressed.
+    #[cfg(feature = "scripting")]
+    pub keeper: Option<Rc<RefCell<Keeper>>>,
     /// The entity that whoever plays begins at.
     #[cfg(feature = "scripting")]
     pub from: Option<String>,
+    /// Somebody may play from outside.
+    #[cfg(feature = "scripting")]
+    pub pushed: Option<Rc<RefCell<Pushed>>>,
 }
 
-/// Gives the input of each tick.
+/// What somebody presses who plays from outside, see `driver.rs`. It comes on top of the keys.
 #[cfg(feature = "scripting")]
-pub type MadeUp = Rc<RefCell<dyn FnMut() -> TickInput>>;
+#[derive(Default)]
+pub struct Pushed {
+    /// The actions that are held, how far, and whether that is new in this tick.
+    pub actions: Vec<(String, f32, bool)>,
+    /// How many ticks the game has made.
+    pub ticks: u64,
+}
+
+#[cfg(feature = "scripting")]
+impl Pushed {
+    fn press(&mut self, input: &mut TickInput) {
+        for (action, axis, is_new) in &mut self.actions {
+            input.actions.retain(|(name, ..)| name != action);
+            input.actions.push((action.clone(), *axis, *axis != 0.0, std::mem::take(is_new)));
+        }
+    }
+}
+
+/// Gives the input of the tick after so many others, or nothing where it leaves that to whoever plays.
+#[cfg(feature = "scripting")]
+pub type MadeUp = Rc<RefCell<dyn FnMut(u64) -> Option<TickInput>>>;
 
 /// What a game that runs tells about itself.
 pub struct Progress {
@@ -138,14 +166,19 @@ impl Game {
             #[cfg(feature = "scripting")]
             made_up: None,
             #[cfg(feature = "scripting")]
+            keeper: None,
+            #[cfg(feature = "scripting")]
             from: None,
+            #[cfg(feature = "scripting")]
+            pushed: None,
         })
     }
 
-    /// The scene for the engine. `hears` whether the scripts get what the player presses.
-    pub fn begin(self, hears: bool) -> (Scene2D<Player>, Progress) {
+    /// The scene for the engine. `hears` whether the scripts get what the player presses, and `is_seen` whether there is a window.
+    /// Without one the next scene is read at once, so that every run has the same ticks.
+    pub fn begin(self, hears: bool, is_seen: bool) -> (Scene2D<Player>, Progress) {
         #[cfg(not(feature = "scripting"))]
-        let _ = hears;
+        let _ = (hears, is_seen);
         let progress = Progress { result: Rc::new(RefCell::new(Ok(()))), ticks: Rc::new(Cell::new(0)), leave: Rc::default() };
         #[cfg(feature = "scripting")]
         let input_binder = hears.then(|| {
@@ -170,7 +203,11 @@ impl Game {
             #[cfg(feature = "scripting")]
             mid_tick: false,
             #[cfg(feature = "scripting")]
-            way: Way { name: self.name, config: self.config.clone(), hears, made_up: self.made_up, from: self.from, ..Way::default() },
+            pushed: self.pushed,
+            #[cfg(feature = "scripting")]
+            is_seen,
+            #[cfg(feature = "scripting")]
+            way: Way { name: self.name, config: self.config.clone(), hears: hears && is_seen, made_up: self.made_up, keeper: self.keeper, from: self.from, ..Way::default() },
             result: progress.result.clone(),
             leave: progress.leave.clone(),
             fixed_ticks: progress.ticks.clone(),
@@ -183,9 +220,59 @@ impl Game {
 #[cfg(all(feature = "scripting", not(target_arch = "wasm32")))]
 pub static LISTENER: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
 
+/// What the game said, for somebody who plays from outside.
+#[cfg(all(feature = "scripting", not(target_arch = "wasm32")))]
+#[derive(Default)]
+pub struct Heard {
+    /// Whether anybody may ask for it.
+    pub listens: bool,
+    /// The tick that the game is in.
+    tick: u64,
+    /// The newest lines, each with its tick and whether it was a complaint.
+    pub lines: std::collections::VecDeque<(u64, bool, String)>,
+    /// Older ones that had no room any more.
+    pub left_out: usize,
+}
+
+#[cfg(all(feature = "scripting", not(target_arch = "wasm32")))]
+static HEARD: std::sync::Mutex<Heard> =
+    std::sync::Mutex::new(Heard { listens: false, tick: 0, lines: std::collections::VecDeque::new(), left_out: 0 });
+
+#[cfg(all(feature = "scripting", not(target_arch = "wasm32")))]
+pub fn heard() -> std::sync::MutexGuard<'static, Heard> {
+    HEARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(all(feature = "scripting", not(target_arch = "wasm32")))]
+fn hear(is_complaint: bool, text: &str) {
+    /// Nobody reads more than that in one answer.
+    const MOST: usize = 2000;
+    let mut heard = heard();
+    if heard.listens {
+        let tick = heard.tick;
+        heard.lines.extend(text.lines().map(|line| (tick, is_complaint, line.to_owned())));
+        let over = heard.lines.len().saturating_sub(MOST);
+        heard.lines.drain(..over);
+        heard.left_out += over;
+    }
+}
+
+/// What is said from here on belongs to this tick.
+#[cfg(feature = "scripting")]
+fn hear_in(tick: u64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        heard().tick = tick;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = tick;
+}
+
 /// What a script printed, as it is.
 #[cfg(feature = "scripting")]
 fn say(text: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    hear(false, text);
     #[cfg(not(target_arch = "wasm32"))]
     if !LISTENER.get().is_some_and(|takes| takes(text)) {
         use std::io::Write;
@@ -203,6 +290,8 @@ fn say(text: &str) {
 
 /// Something went wrong.
 pub fn complain(text: &str) {
+    #[cfg(all(feature = "scripting", not(target_arch = "wasm32")))]
+    hear(true, text);
     #[cfg(not(target_arch = "wasm32"))]
     eprintln!("horizon-player: {text}");
     #[cfg(target_arch = "wasm32")]
@@ -227,6 +316,11 @@ pub struct Player {
     #[cfg(feature = "scripting")]
     mid_tick: bool,
     #[cfg(feature = "scripting")]
+    pushed: Option<Rc<RefCell<Pushed>>>,
+    /// Whether there is a window, which can hold the mouse.
+    #[cfg(feature = "scripting")]
+    is_seen: bool,
+    #[cfg(feature = "scripting")]
     way: Way,
     result: Rc<RefCell<Result<(), String>>>,
     leave: Rc<Cell<bool>>,
@@ -236,6 +330,10 @@ pub struct Player {
 impl Player {
     fn count_tick(&self) {
         self.fixed_ticks.set(self.fixed_ticks.get().saturating_add(1));
+        #[cfg(feature = "scripting")]
+        if let Some(pushed) = &self.pushed {
+            pushed.borrow_mut().ticks += 1;
+        }
     }
 }
 
@@ -243,6 +341,7 @@ impl Player {
 impl Player {
     /// What the scripts printed up to there comes first. After a fault no tick ends any more that would print it.
     fn fault(&self, host: &mut GameplayHost, fault: ScriptFault) {
+        hear_in(host.tick());
         say(&host.take_output());
         complain(&format!("script fault: {fault}"));
     }
@@ -277,6 +376,7 @@ impl Player {
     }
 
     fn tick_done(&mut self, host: &mut GameplayHost, ctx: &mut Scene2DContext<'_>) {
+        hear_in(host.tick());
         let printed = host.take_output();
         if !printed.is_empty() {
             say(&printed);
@@ -383,7 +483,7 @@ impl Scene2DApp for Player {
             SceneLayouts::be_deaf(ctx.world, binder.listens());
             let used = SceneLayouts::take_used(ctx.world);
             binder.leave_out(&used.keys, &used.buttons, &used.pads);
-            if self.has_mouse && !ctx.commands.has_pointer() {
+            if self.has_mouse && self.is_seen && !ctx.commands.has_pointer() {
                 binder.ignore_look();
                 // A browser locks the mouse only right after a click.
                 if ctx.input.button(MouseButton::Left).pressed {
@@ -393,7 +493,7 @@ impl Scene2DApp for Player {
                 binder.leave_out(&[Key::Escape], &[], &[]);
                 ctx.commands.grab_pointer(false);
             }
-            let is_held = self.has_mouse && ctx.commands.has_pointer();
+            let is_held = self.has_mouse && (ctx.commands.has_pointer() || !self.is_seen);
             binder.point_in((!is_held).then_some(ctx.viewport), ctx.input);
         }
         #[cfg(feature = "scripting")]
@@ -491,11 +591,20 @@ impl Scene2DApp for Player {
             if host.is_paused() || host.fault().is_some() {
                 return;
             }
-            let mut input = match &mut self.input_binder {
-                Some(binder) => binder.take_tick_input_for(ctx.input, dt),
-                None => self.way.made_up.as_ref().map_or_else(TickInput::default, |player| player.borrow_mut()()),
+            let tick = host.tick();
+            let made_up = self.way.made_up.as_ref().and_then(|player| player.borrow_mut()(tick));
+            let mut input = match (made_up, &mut self.input_binder) {
+                (Some(input), _) => input,
+                (None, Some(binder)) => binder.take_tick_input_for(ctx.input, dt),
+                (None, None) => TickInput::default(),
             };
-            input.said = said;
+            input.said.extend(said);
+            if let Some(pushed) = &self.pushed {
+                pushed.borrow_mut().press(&mut input);
+            }
+            if let Some(keeper) = &self.way.keeper {
+                keeper.borrow_mut().note(tick, &input);
+            }
             if let Err(fault) = host.begin_tick(ctx.world, &input) {
                 return self.fault(&mut host, fault);
             }
@@ -533,6 +642,25 @@ pub fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
     let source = String::from_utf8(files.read("project.hor").ok()?).ok()?;
     let module = hidl_compiler::Module { path: "project.hor", source: &source };
     hidl_compiler::packages::parse_manifest(module).ok()?.entry_scene.filter(|scene| !scene.is_empty())
+}
+
+/// Gives the engine the loading screen that `project.hor` asks for.
+#[cfg(feature = "scripting")]
+pub fn take_loading_screen(engine: &mut horizon::GameEngine, assets: &SceneAssets) {
+    use horizon::{core::Color, loading::LoadingExt};
+    let Ok(source) = assets.text("project.hor") else { return };
+    let module = hidl_compiler::Module { path: "project.hor", source: &source };
+    // What is wrong in it was said when the scripts were compiled.
+    let Ok(manifest) = hidl_compiler::packages::parse_manifest(module) else { return };
+    let wanted = manifest.loading;
+    if wanted.is_shown && wanted.image.is_none() && wanted.color.is_none() {
+        return;
+    }
+    engine.loading().with_assets(assets.assets().clone()).configure_screen(|screen| {
+        screen.enabled = wanted.is_shown;
+        screen.image = wanted.image;
+        screen.color = wanted.color.map(|[r, g, b]| Color::rgb8(r, g, b));
+    });
 }
 
 /// A scene that is read and not yet in a world.
@@ -586,6 +714,7 @@ struct Way {
     /// Whether somebody plays. Otherwise a scene is read at once, so that every run has the same ticks.
     hears: bool,
     made_up: Option<MadeUp>,
+    keeper: Option<Rc<RefCell<Keeper>>>,
     /// The entity that whoever plays begins at, until they are there.
     from: Option<String>,
     /// Whether there was a scene before this one.
@@ -664,7 +793,7 @@ impl Next {
         let opened = match self.coming {
             Coming::Read(opened) => opened,
             #[cfg(not(target_arch = "wasm32"))]
-            Coming::Reading(thread) => thread.join().unwrap_or_else(|_| Err("reading it went wrong".into())),
+            Coming::Reading(thread) => thread.join().unwrap_or_else(|_| Err("read error".into())),
         };
         (self.change, opened)
     }
@@ -731,6 +860,8 @@ impl Player {
             input_binder: self.input_binder.as_ref().map(InputBinder::anew),
             has_mouse,
             mid_tick: false,
+            pushed: self.pushed.clone(),
+            is_seen: self.is_seen,
             result: self.result.clone(),
             leave: self.leave.clone(),
             fixed_ticks: self.fixed_ticks.clone(),
@@ -739,6 +870,7 @@ impl Player {
                 config: opened.config,
                 hears: self.way.hears,
                 made_up: self.way.made_up.clone(),
+                keeper: self.way.keeper.clone(),
                 followed: true,
                 brought_mouse: has_mouse,
                 ..Way::default()

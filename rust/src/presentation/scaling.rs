@@ -13,16 +13,16 @@ pub use environment::{
 };
 /// Why CAS is used while an asynchronous custom upscaler shader is still validating (e.g. WebGPU on `wasm32`).
 pub const CUSTOM_VALIDATING: &str =
-    "custom upscaler is still validating, CAS does it instead";
+    "Validating the custom upscaler. Using CAS until then";
 /// Why bilinear is used while an asynchronous custom upscaler shader is validating and CAS exceeds its 4x area reach.
 pub const CUSTOM_VALIDATING_BEYOND_LIMIT: &str =
-    "custom upscaler is still validating, CAS does it instead; CAS exceeds 4x area limit; using bilinear fallback";
+    "Validating the custom upscaler. CAS exceeds the 4x area limit. Using bilinear";
 /// Why CAS is used when the registered custom upscaler shader failed GPU validation.
 pub const CUSTOM_COMPILE_FAILED: &str =
-    "custom upscaler shader failed validation, CAS does it instead";
+    "Validation of the custom upscaler shader failed. Using CAS";
 /// Why bilinear is used when the registered custom upscaler shader failed validation and CAS exceeds its 4x area reach.
 pub const CUSTOM_COMPILE_FAILED_BEYOND_LIMIT: &str =
-    "custom upscaler shader failed validation, CAS does it instead; CAS exceeds 4x area limit; using bilinear fallback";
+    "Validation of the custom upscaler shader failed. CAS exceeds the 4x area limit. Using bilinear";
 pub use stepper::{
     RenderScaleFrame, RenderScaleStep, RenderScaleStepper, resolve_available_plan,
 };
@@ -1060,9 +1060,9 @@ impl RenderScalePlan2D {
             } else {
                 effective_scaler = Some(FrameScalerMode::Linear);
                 fallback = Some(if settings.scaler_mode == Some(FrameScalerMode::Fsr1) {
-                    "FSR 1 exceeds 4x area limit; using bilinear fallback"
+                    "FSR 1 exceeds the 4x area limit. Using bilinear"
                 } else {
-                    "CAS exceeds 4x area limit; using bilinear fallback"
+                    "CAS exceeds the 4x area limit. Using bilinear"
                 });
             }
         }

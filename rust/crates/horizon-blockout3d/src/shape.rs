@@ -43,27 +43,27 @@ const SNAP: f64 = 0.0006;
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum ShapeError {
-    #[error("{what} is not a finite number")]
+    #[error("{what} isn't a finite number")]
     NotFinite { what: &'static str },
-    #[error("{what} is {value} m, and must be from {smallest} to {largest} m")]
+    #[error("{what} is {value} m, but must be between {smallest} and {largest} m")]
     Length { what: &'static str, value: f32, smallest: f32, largest: f32 },
-    #[error("{sides} sides, and a round block takes {} to {}", SIDES.start(), SIDES.end())]
+    #[error("{sides} sides, but a round block must have {} to {}", SIDES.start(), SIDES.end())]
     Sides { sides: u16 },
-    #[error("{steps} steps, and stairs take 1 to {MOST_STEPS}")]
+    #[error("{steps} steps, but stairs must have 1 to {MOST_STEPS}")]
     Steps { steps: u16 },
-    #[error("the angle is {angle}°, and curved stairs turn by 1° to {LARGEST_ANGLE}° either way")]
+    #[error("the angle is {angle}°, but curved stairs must turn 1° to {LARGEST_ANGLE}° in either direction")]
     Angle { angle: f32 },
-    #[error("walls of {thickness} m leave no room inside a block of {across} m")]
+    #[error("walls of {thickness} m are too thick for a block of {across} m")]
     Thickness { thickness: f32, across: f32 },
-    #[error("a base and a capital of {plates} m leave no shaft in a pillar of {height} m")]
+    #[error("a base and capital of {plates} m are too high for a pillar of {height} m")]
     Plates { plates: f32, height: f32 },
-    #[error("opening {index} is {width} × {height} m and reaches outside its wall of {wall_width} × {wall_height} m")]
+    #[error("opening {index} ({width} × {height} m) exceeds its wall ({wall_width} × {wall_height} m)")]
     OpeningOutside { index: usize, width: f32, height: f32, wall_width: f32, wall_height: f32 },
-    #[error("the openings leave nothing of the wall")]
+    #[error("the openings remove the entire wall")]
     NothingLeft,
-    #[error("two openings meet at a corner only, which leaves an edge without thickness")]
+    #[error("two openings only touch at a corner, which leaves an edge without thickness")]
     OpeningsTouch,
-    #[error("{count} openings, and a room takes at most {MOST_OPENINGS}")]
+    #[error("{count} openings, but a room can have at most {MOST_OPENINGS}")]
     TooManyOpenings { count: usize },
 }
 
@@ -71,14 +71,14 @@ pub enum ShapeError {
 /// its [`canonical_spec`] always get the same answer.
 pub fn check(spec: &BlockSpec) -> Result<(), ShapeError> {
     let (sizes, flat) = (spec.size.to_array(), matches!(spec.shape, BlockShape::CurvedStairs { .. }));
-    for (what, value) in ["the width", "the height", "the depth"].into_iter().zip(sizes).take(3 - flat as usize) {
+    for (what, value) in ["width", "height", "depth"].into_iter().zip(sizes).take(3 - flat as usize) {
         length(what, value, SMALLEST)?;
     }
     finite_parameters(&spec.shape)?;
     let rounded = canonical_spec(spec);
     let size = rounded.size;
     let inside = |thickness: f32, across: f32, walls: i32| {
-        length("the thickness", thickness, SMALLEST)?;
+        length("thickness", thickness, SMALLEST)?;
         if to_mm(across) - walls * to_mm(thickness) < to_mm(SMALLEST) {
             return Err(ShapeError::Thickness { thickness, across });
         }
@@ -91,16 +91,16 @@ pub fn check(spec: &BlockSpec) -> Result<(), ShapeError> {
         }
         BlockShape::LinearStairs { steps, .. } => {
             check_steps(*steps, size.y)?;
-            length("the depth of a step", size.z / *steps as f32, SMALLEST)
+            length("step depth", size.z / *steps as f32, SMALLEST)
         }
         BlockShape::CurvedStairs { steps, angle, inner_radius, .. } => {
             check_steps(*steps, size.y)?;
             if !(1.0..=LARGEST_ANGLE).contains(&angle.abs()) {
                 return Err(ShapeError::Angle { angle: *angle });
             }
-            length("the inner radius", *inner_radius, SMALLEST)?;
+            length("inner radius", *inner_radius, SMALLEST)?;
             let run = (angle.abs() / *steps as f32).to_radians() * inner_radius;
-            length("the depth of a step at the inner radius", run, SMALLEST / 10.0)
+            length("step depth at the inner radius", run, SMALLEST / 10.0)
         }
         BlockShape::Archway { thickness, sides } => {
             check_sides(*sides)?;
@@ -136,7 +136,7 @@ pub fn check(spec: &BlockSpec) -> Result<(), ShapeError> {
         }
         BlockShape::Pillar { sides, base, capital } => {
             check_sides(*sides)?;
-            for (what, value) in [("the base", *base), ("the capital", *capital)] {
+            for (what, value) in [("base", *base), ("capital", *capital)] {
                 if value != 0.0 {
                     length(what, value, SMALLEST)?;
                 }
@@ -153,22 +153,22 @@ fn finite_parameters(shape: &BlockShape) -> Result<(), ShapeError> {
     let finite = |what: &'static str, ok: bool| if ok { Ok(()) } else { Err(ShapeError::NotFinite { what }) };
     match shape {
         BlockShape::CurvedStairs { angle, inner_radius, .. } => {
-            finite("the angle", angle.is_finite())?;
-            finite("the inner radius", inner_radius.is_finite())
+            finite("angle", angle.is_finite())?;
+            finite("inner radius", inner_radius.is_finite())
         }
         BlockShape::Archway { thickness, .. } | BlockShape::Corridor { thickness } => {
-            finite("the thickness", thickness.is_finite())
+            finite("thickness", thickness.is_finite())
         }
         BlockShape::DoorwayWall { opening } | BlockShape::WindowWall { opening } => {
-            finite("an opening", opening.is_finite())
+            finite("opening", opening.is_finite())
         }
         BlockShape::HollowRoom { thickness, openings } => {
-            finite("the thickness", thickness.is_finite())?;
-            finite("an opening", openings.iter().all(|o| o.opening.is_finite()))
+            finite("thickness", thickness.is_finite())?;
+            finite("opening", openings.iter().all(|o| o.opening.is_finite()))
         }
         BlockShape::Pillar { base, capital, .. } => {
-            finite("the base", base.is_finite())?;
-            finite("the capital", capital.is_finite())
+            finite("base", base.is_finite())?;
+            finite("capital", capital.is_finite())
         }
         _ => Ok(()),
     }
@@ -192,13 +192,13 @@ fn check_steps(steps: u16, height: f32) -> Result<(), ShapeError> {
     if !(1..=MOST_STEPS).contains(&steps) {
         return Err(ShapeError::Steps { steps });
     }
-    length("the height of a step", height / steps as f32, SMALLEST)
+    length("step height", height / steps as f32, SMALLEST)
 }
 
 fn check_opening(index: usize, opening: Vec4, wall_width: f32, wall_height: f32) -> Result<(), ShapeError> {
     let [x, y, width, height] = opening.to_array().map(|v| to_mm(v) as i64);
-    length("the width of an opening", from_mm(width as i32), SMALLEST)?;
-    length("the height of an opening", from_mm(height as i32), SMALLEST)?;
+    length("opening width", from_mm(width as i32), SMALLEST)?;
+    length("opening height", from_mm(height as i32), SMALLEST)?;
     // One millimetre more is the rounding of an opening that ends exactly where its wall does.
     let (across, up) = (to_mm(wall_width) as i64, to_mm(wall_height) as i64);
     if 2 * x.abs() + width > across + 1 || y < 0 || y + height > up + 1 {
@@ -1368,26 +1368,26 @@ pub(crate) mod tests {
         let front = RoomSide::Front;
         let corners = [(front, [-0.5, 0.0, 1.0, 1.0]), (front, [0.5, 1.0, 1.0, 1.0])];
         for (shape, size, text) in [
-            (wall(0.0, 0.0, 3.0, 2.0), [2.0, 3.0, 0.2], "opening 0 is 3 × 2 m and reaches outside its wall of 2 × 3 m"),
-            (wall(0.8, 0.0, 1.0, 2.0), [2.0, 3.0, 0.2], "reaches outside"),
-            (wall(0.0, -0.1, 1.0, 2.0), [2.0, 3.0, 0.2], "reaches outside"),
-            (wall(0.0, 0.0, 2.0, 3.0), [2.0, 3.0, 0.2], "nothing of the wall"),
-            (wall(0.0, 0.0, 0.0, 2.0), [2.0, 3.0, 0.2], "the width of an opening is 0 m"),
-            (wall(0.0, f32::NAN, 1.0, 2.0), [2.0, 3.0, 0.2], "an opening is not a finite number"),
-            (room(1.0, &[]), [2.0, 3.0, 4.0], "walls of 1 m leave no room"),
-            (room(0.2, &corners), [3.0, 3.0, 3.0], "meet at a corner only"),
+            (wall(0.0, 0.0, 3.0, 2.0), [2.0, 3.0, 0.2], "opening 0 (3 × 2 m) exceeds its wall (2 × 3 m)"),
+            (wall(0.8, 0.0, 1.0, 2.0), [2.0, 3.0, 0.2], "exceeds its wall"),
+            (wall(0.0, -0.1, 1.0, 2.0), [2.0, 3.0, 0.2], "exceeds its wall"),
+            (wall(0.0, 0.0, 2.0, 3.0), [2.0, 3.0, 0.2], "remove the entire wall"),
+            (wall(0.0, 0.0, 0.0, 2.0), [2.0, 3.0, 0.2], "opening width is 0 m"),
+            (wall(0.0, f32::NAN, 1.0, 2.0), [2.0, 3.0, 0.2], "opening isn't a finite number"),
+            (room(1.0, &[]), [2.0, 3.0, 4.0], "walls of 1 m are too thick"),
+            (room(0.2, &corners), [3.0, 3.0, 3.0], "only touch at a corner"),
             (room(0.2, &[(front, [0.0, 0.0, 1.0, 1.0]); 33]), [3.0, 3.0, 3.0], "33 openings"),
-            (BlockShape::Corridor { thickness: 1.0 }, [2.0, 3.0, 4.0], "leave no room"),
-            (BlockShape::Archway { thickness: 0.5, sides: 8 }, [1.0, 3.0, 4.0], "leave no room"),
-            (BlockShape::Box, [0.0, 1.0, 1.0], "the width is 0 m"),
-            (BlockShape::Box, [1.0, -1.0, 1.0], "the height is -1 m"),
-            (BlockShape::Box, [1.0, 1.0, f32::INFINITY], "the depth is not a finite number"),
+            (BlockShape::Corridor { thickness: 1.0 }, [2.0, 3.0, 4.0], "too thick"),
+            (BlockShape::Archway { thickness: 0.5, sides: 8 }, [1.0, 3.0, 4.0], "too thick"),
+            (BlockShape::Box, [0.0, 1.0, 1.0], "width is 0 m"),
+            (BlockShape::Box, [1.0, -1.0, 1.0], "height is -1 m"),
+            (BlockShape::Box, [1.0, 1.0, f32::INFINITY], "depth isn't a finite number"),
             (BlockShape::Sphere { sides: 2 }, [1.0; 3], "2 sides"),
             (BlockShape::LinearStairs { steps: 0, open: false }, [1.0; 3], "0 steps"),
-            (BlockShape::LinearStairs { steps: 200, open: false }, [1.0; 3], "the height of a step"),
+            (BlockShape::LinearStairs { steps: 200, open: false }, [1.0; 3], "step height"),
             (BlockShape::CurvedStairs { steps: 3, angle: 360.0, inner_radius: 1.0, open: false }, [1.0; 3], "the angle is 360"),
-            (BlockShape::CurvedStairs { steps: 3, angle: 90.0, inner_radius: 0.0, open: false }, [1.0; 3], "the inner radius"),
-            (BlockShape::Pillar { sides: 8, base: 0.5, capital: 0.5 }, [1.0; 3], "leave no shaft"),
+            (BlockShape::CurvedStairs { steps: 3, angle: 90.0, inner_radius: 0.0, open: false }, [1.0; 3], "inner radius"),
+            (BlockShape::Pillar { sides: 8, base: 0.5, capital: 0.5 }, [1.0; 3], "too high"),
         ] {
             let spec = spec(shape, size);
             let message = check(&spec).expect_err(&format!("{spec:?}")).to_string();

@@ -137,33 +137,33 @@ impl Default for CookOptions {
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum CookError {
-    #[error("the mesh has no triangles left after snapping it to its grid")]
+    #[error("the mesh has no triangles left after quantization")]
     Empty,
     #[error(transparent)]
     Mesh(#[from] MeshError),
-    #[error("the mesh needs {what}, more than the format can hold")]
+    #[error("the mesh requires {what}, which exceeds the limit of the format")]
     TooLarge { what: String },
-    #[error("cooking was cancelled")]
+    #[error("cooking was canceled")]
     Cancelled,
-    #[error("cooking is not available in the browser; load a mesh that is cooked already")]
+    #[error("cooking isn't available in the browser. Load a cooked mesh")]
     NotBuilt,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum HMeshError {
-    #[error("this is not a .hmesh file")]
+    #[error("not an .hmesh file")]
     Magic,
-    #[error("the file has version {found}, this build reads version {HMESH_VERSION}")]
+    #[error("the file has version {found}, but this build requires version {HMESH_VERSION}")]
     Version { found: u32 },
-    #[error("the file ends in the middle of its {section}")]
+    #[error("the file ends inside of its {section}")]
     Truncated { section: &'static str },
-    #[error("the file's {section} is damaged: {message}")]
+    #[error("damaged {section}: {message}")]
     Damaged { section: &'static str, message: String },
-    #[error("page {page} does not match its hash")]
+    #[error("page {page} doesn't match its hash")]
     PageHash { page: u32 },
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("reading .hmesh files is not built yet")]
+    #[error(".hmesh files can't be read yet")]
     NotBuilt,
 }
 
@@ -382,7 +382,7 @@ pub struct Coarsest<'a> {
 impl PageSource for NaniteMesh {
     fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()> {
         if page as usize >= self.pages.len() || into.len() != PAGE_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("no page {page} of {PAGE_BYTES} bytes")));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("page {page} of {PAGE_BYTES} bytes not found")));
         }
         for (bytes, word) in into.as_chunks_mut::<4>().0.iter_mut().zip(self.page_words(page)) {
             *bytes = word.to_le_bytes();

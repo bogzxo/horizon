@@ -1,12 +1,14 @@
 pub mod renderer;
 
 mod applier;
+mod flat;
 mod metrics;
 pub mod palette;
 pub mod semantic;
 pub mod surfaces;
 
 pub use applier::Skin;
+pub use flat::FLAT;
 pub use metrics::SkinMetrics;
 pub use palette::Palette;
 pub use renderer::{ResolvedRegion, SkinRenderer, SkinSprite, SkinState, SkinnedSurface};
@@ -289,7 +291,7 @@ impl SkinPack {
     ) -> Result<Self, SkinLoadError> {
         let run = horizon_hidl::run_with_host_and_resolver(
             source,
-            |name, _args| Err(format!("a skin cannot call {name}")),
+            |name, _args| Err(format!("a skin can't call {name}")),
             |include| {
                 resolver
                     .read_text(&resolve_ref_path(path, include))
@@ -304,7 +306,7 @@ impl SkinPack {
             Ok(_) => match horizon_hidl::parse(source) {
                 Ok(value) => Self::from_value(value),
                 Err(error) => Err(SkinLoadError::new(format!(
-                    "{}: the script made no 'skin' ({error})",
+                    "{}: the script doesn't define 'skin' ({error})",
                     display_path(path)
                 ))),
             },
@@ -350,7 +352,7 @@ impl SkinPack {
             if let Some(base) = get_string(entries, "base") {
                 if !self.themes.contains_key(&base) {
                     return Err(SkinLoadError::new(format!(
-                        "the theme '{name}' is based on '{base}', which the skin hasn't got."
+                        "theme '{name}' is based on '{base}', which doesn't exist in the skin."
                     )));
                 }
             }
@@ -380,7 +382,7 @@ impl SkinPack {
         if !self.themes.contains_key(&wanted) && (theme.is_some() || !self.themes.is_empty()) {
             let names: Vec<&str> = self.theme_names().collect();
             return Err(SkinLoadError::new(format!(
-                "The skin has no theme called '{wanted}'. It has: {}.",
+                "The skin has no theme '{wanted}'. Available: {}.",
                 names.join(", ")
             )));
         }
@@ -390,7 +392,7 @@ impl SkinPack {
         while let Some(name) = at {
             if chain.contains(&name) {
                 return Err(SkinLoadError::new(format!(
-                    "the theme '{wanted}' is based on itself, round through {}.",
+                    "theme '{wanted}' is based on itself: {}.",
                     chain.join(", ")
                 )));
             }
@@ -405,7 +407,7 @@ impl SkinPack {
             if let (Some(base), Some(_)) = (&at, &entries) {
                 if !self.themes.contains_key(base) {
                     return Err(SkinLoadError::new(format!(
-                        "the theme '{name}' is based on '{base}', which the skin hasn't got."
+                        "theme '{name}' is based on '{base}', which doesn't exist in the skin."
                     )));
                 }
             }
@@ -488,12 +490,12 @@ impl SkinPack {
     ) -> Result<Self, SkinLoadError> {
         if depth > MAX_INHERITANCE {
             return Err(SkinLoadError::new(format!(
-                "skin inheritance depth exceeded for '{path}'"
+                "maximum inheritance depth of skins exceeded for '{path}'"
             )));
         }
         if !stack.insert(path.to_string()) {
             return Err(SkinLoadError::new(format!(
-                "skin inheritance cycle detected at '{path}'"
+                "circular skin inheritance at '{path}'"
             )));
         }
         let src = resolver
@@ -658,7 +660,7 @@ impl SkinPack {
         collect_aliases(entries, &mut self.aliases);
         if let Some(regions_val) = get(entries, "regions") {
             let Some(regions) = regions_val.as_object() else {
-                return Err(SkinLoadError::new("regions has to be an object."));
+                return Err(SkinLoadError::new("regions must be an object."));
             };
             for (name, value) in regions {
                 match parse_region(value) {
@@ -667,7 +669,7 @@ impl SkinPack {
                     }
                     None => {
                         return Err(SkinLoadError::new(format!(
-                            "region '{name}' must be the name of a sprite or an object with a sprite"
+                            "region '{name}' must be a sprite name or an object with a sprite"
                         )));
                     }
                 }
@@ -676,13 +678,13 @@ impl SkinPack {
         if let Some(themes_val) = get(entries, "themes") {
             let Some(themes) = themes_val.as_object() else {
                 return Err(SkinLoadError::new(
-                    "themes has to be an object, a theme under every name.",
+                    "themes must be an object with one entry per theme.",
                 ));
             };
             for (name, value) in themes {
                 let Some(said) = value.as_object() else {
                     return Err(SkinLoadError::new(format!(
-                        "theme '{name}' must be an object of what it does differently"
+                        "theme '{name}' must be an object of overrides"
                     )));
                 };
                 check_theme(name, said, &format!("themes.{name}"))?;
@@ -827,16 +829,16 @@ impl SkinPack {
             let name = file[..file.len() - ".hor".len()].to_owned();
             if self.themes.contains_key(&name) {
                 return Err(SkinLoadError::new(format!(
-                    "the theme '{name}' is both in the skin file and in {THEME_FOLDER}/{name}.hor, it can only be one of them."
+                    "theme '{name}' is defined in both the skin file and {THEME_FOLDER}/{name}.hor. Remove one of them."
                 )));
             }
             let theme_path = format!("{directory}/{file}");
             let source = resolver
                 .read_text(&theme_path)
-                .ok_or_else(|| SkinLoadError::new(format!("{theme_path} can't be read.")))?;
+                .ok_or_else(|| SkinLoadError::new(format!("can't read {theme_path}.")))?;
             let globals = horizon_hidl::run_with_host_and_resolver(
                 &source,
-                |name, _args| Err(format!("a theme cannot call {name}")),
+                |name, _args| Err(format!("a theme can't call {name}")),
                 |include| {
                     resolver
                         .read_text(&resolve_ref_path(&theme_path, include))
@@ -847,7 +849,7 @@ impl SkinPack {
             let Some((_, Value::Object(said))) = globals.iter().find(|(key, _)| key == "theme")
             else {
                 return Err(SkinLoadError::new(format!(
-                    "'{theme_path}' has to declare an object called 'theme'."
+                    "'{theme_path}' must declare an object named 'theme'."
                 )));
             };
             check_theme(&name, said, &format!("{THEME_FOLDER}/{file}"))?;
@@ -863,7 +865,7 @@ impl SkinPack {
         for (alias, target) in &self.aliases {
             if alias == target {
                 return Err(SkinLoadError::new(format!(
-                    "icon alias cycle: {alias} -> {target}"
+                    "circular icon alias: {alias} -> {target}"
                 )));
             }
             alias_targets.insert(target.clone());
@@ -917,7 +919,7 @@ impl SkinPack {
             while let Some(next) = self.aliases.get(&cur) {
                 if !seen.insert(cur.clone()) || seen.contains(next) && next == start {
                     return Err(SkinLoadError::new(format!(
-                        "icon alias cycle involving '{start}'"
+                        "circular icon alias with '{start}'"
                     )));
                 }
                 if !self.aliases.contains_key(next) {
@@ -1658,14 +1660,14 @@ const SKIN_ONLY_KEYS: &[&str] = &[
 fn check_theme(name: &str, entries: &[(String, Value)], place: &str) -> Result<(), SkinLoadError> {
     for (key, value) in entries {
         if matches!(key.as_str(), "title" | "art" | "base") && value.as_str().is_none() {
-            return Err(SkinLoadError::new(format!("{place}.{key} has to be text.")));
+            return Err(SkinLoadError::new(format!("{place}.{key} must be text.")));
         }
         if key == "base" && matches!(value, Value::String(base) if base == name) {
             return Err(SkinLoadError::new(format!("{place} is based on itself.")));
         }
         if SKIN_ONLY_KEYS.contains(&key.as_str()) {
             return Err(SkinLoadError::new(format!(
-                "{place}: '{key}' isn't something a theme has, a theme is colours and art, '{key}' belongs in the skin."
+                "{place}: '{key}' isn't a theme property. Themes contain only colors and sprites. Move '{key}' to the skin."
             )));
         }
     }

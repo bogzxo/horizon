@@ -724,7 +724,7 @@ impl TerminalProfile {
         if self.kind != ProfileKind::Shell {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "embedded profiles need a program",
+                "embedded profiles require a program",
             ));
         }
         // WSL distribution names are one argument even when the reported

@@ -1,45 +1,43 @@
 namespace Storm;
 
-/// The parts of a storm, in the order in which they come.
+/// The parts of a storm, in their order.
 enum Moment { calm, gusts, first_drops, full_rain, easing_off, sun }
 
-/// A storm that comes and goes. It only tells the weather of the engine where to go, and everything seen and heard follows
-/// from that.
+/// Takes the weather of the scene through a storm. Everything that is seen and heard follows from the weather.
 ///
-/// Each part has a length. The weather goes over into a part during the first `share` of it and then stays as it is. A
-/// length of 0 leaves the part out. The part it `begins` with is there at once, and the ones before it don't happen. What
-/// the rain has done until then comes from the scene: one whose `Environment3D` says `weather: { rain: 1 }` begins soaked and with
-/// full puddles.
+/// Each part has a length, and `0s` leaves it out. The weather changes into a part during the first `share` of it and then
+/// stays as it is. The part it `begins` with is there at once, and the ones before it are left out. How wet the ground is
+/// then comes from the scene: with `weather: { rain: 1 }` in its `Environment3D` it is soaked and the puddles are full.
 ///
-/// It is the same storm in every run that begins with its scene, gust by gust.
+/// The storm is the same in every run that begins with its scene, gust by gust.
 behaviour Storm(
     begins: Moment = Moment.calm,
-    /// Seconds of each part.
-    @range(0, 600) calm: float = 10,
-    @range(0, 600) gusts: float = 14,
-    @range(0, 600) first_drops: float = 10,
-    @range(0, 600) full_rain: float = 24,
-    @range(0, 600) easing_off: float = 14,
-    @range(0, 600) sun: float = 14,
-    /// How much of a part goes by until its weather is there.
-    @range(0, 1) share: float = 0.6,
+    /// How long each part takes.
+    calm: duration in 0s to 600s = 10s,
+    gusts: duration in 0s to 600s = 14s,
+    first_drops: duration in 0s to 600s = 10s,
+    full_rain: duration in 0s to 600s = 24s,
+    easing_off: duration in 0s to 600s = 14s,
+    sun: duration in 0s to 600s = 14s,
+    /// The share of a part in which the weather changes.
+    share: float in 0 to 1 = 0.6,
     /// The wind before the storm and at its height, where 1 is a gale.
-    @range(0, 1) breeze: float = 0.12,
-    @range(0, 1) gale: float = 0.85,
+    breeze: float in 0 to 1 = 0.12,
+    gale: float in 0 to 1 = 0.85,
     /// The heaviest rain, where 1 is a cloudburst.
-    @range(0, 1) downpour: float = 1,
-    /// How much lightning comes at its height, where 1 is a strike about every 5 seconds.
-    @range(0, 1) thunder: float = 0.7,
-    /// How thick the mist is that the rain leaves over the wet land, where nothing is seen beyond 40 metres at 1.
-    @range(0, 1) mist: float = 0.2,
-    /// Where the wind blows to, around the y axis, and by how much the storm turns it.
+    downpour: float in 0 to 1 = 1,
+    /// Lightning at the height of the storm, where 1 is a strike about every 5 seconds.
+    thunder: float in 0 to 1 = 0.7,
+    /// The mist that the rain leaves. At 1 nothing is visible beyond 40 meters.
+    mist: float in 0 to 1 = 0.2,
+    /// Where the wind blows to, around the y axis, and how far the storm turns it.
     direction: angle = 0deg,
     turns: angle = 30deg,
     /// Degrees Celsius before the storm and in the rain.
     warm: float = 21,
     cool: float = 14,
 ) {
-    /// The part that goes on, for a camera or a sound that goes along with it.
+    /// The current part, for a camera or a sound that follows the storm.
     var moment: Moment = Moment.calm;
     /// Whether the last part is over. The weather stays as it is then.
     var is_over: bool = false;
@@ -49,16 +47,16 @@ behaviour Storm(
         for moment in [Moment.calm, Moment.gusts, Moment.first_drops, Moment.full_rain, Moment.easing_off, Moment.sun] {
             if is_first && moment != this.begins { continue; }
             let length = this.length(moment);
-            if length <= 0 && !is_first { continue; }
+            if length <= 0s && !is_first { continue; }
             this.moment = moment;
-            this.go_to(moment, if is_first { 0 } else { length * this.share });
+            this.go_to(moment, is_first ? 0s : length * this.share);
             is_first = false;
-            await (length * 1s);
+            await length;
         }
         this.is_over = true;
     }
 
-    func length(moment: Moment): float => match moment {
+    func length(moment: Moment): duration => match moment {
         calm => this.calm,
         gusts => this.gusts,
         first_drops => this.first_drops,
@@ -67,20 +65,60 @@ behaviour Storm(
         sun => this.sun,
     };
 
-    func go_to(moment: Moment, time: float) {
+    func go_to(moment: Moment, time: duration) {
         let before = this.direction;
         let after = before + this.turns;
         match moment {
             calm => this.change(this.breeze, before, 0.4, 0, 0.15, this.warm, 0, 0, time),
             gusts => this.change(this.gale * 0.7, after, 1, 0, 0.8, this.warm - 2, 0, this.thunder * 0.2, time),
-            first_drops => this.change(this.gale * 0.8, after, 1, this.downpour * 0.15, 1, this.cool + 2, 0, this.thunder * 0.6, time),
-            full_rain => this.change(this.gale, after, 0.8, this.downpour, 1, this.cool, this.mist * 0.5, this.thunder, time),
-            easing_off => this.change(this.gale * 0.4, after, 0.7, this.downpour * 0.15, 0.7, this.cool + 1, this.mist, this.thunder * 0.2, time),
+            first_drops => this.change(
+                this.gale * 0.8,
+                after,
+                1,
+                this.downpour * 0.15,
+                1,
+                this.cool + 2,
+                0,
+                this.thunder * 0.6,
+                time
+            ),
+            full_rain => this.change(
+                this.gale,
+                after,
+                0.8,
+                this.downpour,
+                1,
+                this.cool,
+                this.mist * 0.5,
+                this.thunder,
+                time
+            ),
+            easing_off => this.change(
+                this.gale * 0.4,
+                after,
+                0.7,
+                this.downpour * 0.15,
+                0.7,
+                this.cool + 1,
+                this.mist,
+                this.thunder * 0.2,
+                time
+            ),
             sun => this.change(this.breeze * 1.5, after, 0.5, 0, 0.1, this.warm - 3, this.mist * 0.3, 0, time),
         }
     }
 
-    func change(wind: float, direction: angle, gusts: float, rain: float, clouds: float, temperature: float, fog: float, thunder: float, time: float) {
+    func change(
+        wind: float,
+        direction: angle,
+        gusts: float,
+        rain: float,
+        clouds: float,
+        temperature: float,
+        fog: float,
+        thunder: float,
+        time: duration
+    ) {
         weather.change(
             wind: wind,
             wind_direction: direction,
@@ -91,7 +129,7 @@ behaviour Storm(
             temperature: temperature,
             fog: fog,
             thunder: thunder,
-            time: time * 1s,
+            time: time,
         );
     }
 }

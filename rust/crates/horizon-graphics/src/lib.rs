@@ -10,6 +10,8 @@ pub use ui_hdr::UiHdr;
 mod canvas;
 mod caps3d;
 mod card;
+#[cfg(any(target_os = "linux", test))]
+pub mod cpu_vulkan;
 pub mod made;
 #[cfg(windows)]
 mod dxc;
@@ -44,20 +46,22 @@ pub use trusted::own_shader;
 pub use card::{Card, vulkan_refusals};
 pub use heap::Heap;
 pub use caps3d::{Caps3D, HardwareRaster, SoftwareRaster};
-pub use gpu_layer::{GpuLayer, GpuLayers};
+pub use gpu_layer::{GpuLayer, GpuLayers, OwnLayer};
 mod devicons;
 pub use devicons::{DEVICONS, devicon_char};
 mod device;
 mod font;
 pub use font::{
-    Affinity, AtlasStats, Caret, ClusterMetrics, Font, FontFeatures, GlyphCoverage, GlyphStyle,
+    Affinity, AtlasStats, Caret, ClusterMetrics, Font, FontFeatures, GlyphCoverage, GlyphStyle, TextWork,
     Hit, LineMetrics, PositionedGlyph, TextAlign, TextBuilder, TextDirection, TextLayout,
     TextOptions, TextSmoothing, TextWrap,
 };
 mod renderer;
 pub use canvas::{BlendMode, Canvas, SurfaceFactors};
 pub use renderer::{RenderStats, Renderer2D};
+mod icon_file;
 mod image;
+pub use icon_file::icon_frame;
 pub use device::{
     GraphicsDevice, GraphicsError, RenderTarget, TargetFormat, convert_rgb10a2_to_float32,
     convert_rgb10a2_to_rgba8, convert_rgba8_to_float32, convert_rgba16f_to_float32,

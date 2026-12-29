@@ -30,7 +30,8 @@ pub use horizon_layout::{Direction, Fill, Layout, Style};
 
 // ---- controls ---------------------------------------------------------------------------------------------------
 pub use crate::controls::{
-    Button, CheckBox, Label, NumericBox, ProgressBar, RadioButton, Slider, Spacer, TextBox, Toggle,
+    Breadcrumbs, Button, CheckBox, Label, NumericBox, ProgressBar, RadioButton, Slider, Spacer, TextBox, Toggle, Tool,
+    Toolbar,
 };
 pub use crate::controls::{NumericBox as NumberBox, Toggle as ToggleButton};
 
@@ -56,7 +57,8 @@ pub use crate::dialogs::{
     FileOutcome, OptionPicker, Scrim,
 };
 pub use crate::forms::{FormField, FormKind, FormPanel, FormValue};
-pub use crate::menus::{CommandPalette, ContextMenu, MenuBar};
+pub use crate::menus::{ContextMenu, MenuBar};
+pub use crate::palette::{CommandPalette, PaletteRow};
 pub use crate::settings::{SettingsEvent, SettingsPage, SettingsWindow, UiSetting};
 
 // ---- display ----------------------------------------------------------------------------------------------------
@@ -64,7 +66,6 @@ pub use crate::display::{
     Badge, Chip, Graph, Icon, Meter, Notice, Readout, SegmentBar, Sparkline, Spinner, SpinnerStyle, Viewport,
 };
 pub use crate::image_view::{ImageFit, ImageView};
-pub use crate::output_view::OutputView;
 pub use crate::rich_text::RichText;
 
 // ---- editors, trees, docking, terminal ----------------------------------------------------------------------------

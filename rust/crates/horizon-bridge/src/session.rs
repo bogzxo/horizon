@@ -15,7 +15,7 @@ use crate::input::InputEvent;
 use crate::protocol::{
     BridgeControlAction, BridgeMessage, BridgeMessageError, FRAME_HEADER_LEN, FrameReady, HelloAck,
     HelloMessage, MAX_FRAME_BYTES, Metrics, PROTOCOL_VERSION, ReloadResult, StateMessage,
-    decode_frame, encode_frame,
+    decode_frame, editor_word, encode_frame,
 };
 use crate::snapshot::ProfilerSnapshot;
 
@@ -369,7 +369,7 @@ impl fmt::Display for BridgeHostError {
             Self::QueueFull(name) => write!(f, "{name} queue is full"),
             Self::InvalidSize => write!(f, "invalid frame/viewport size"),
             Self::Disconnected => write!(f, "bridge disconnected"),
-            Self::Cancelled => write!(f, "bridge cancelled"),
+            Self::Cancelled => write!(f, "bridge canceled"),
         }
     }
 }
@@ -720,8 +720,11 @@ impl Bridge2DSession {
         self.link.send(message)?;
         Ok(())
     }
+    /// Says hello, with the word of the editor that started this program if `hello` has none.
     pub fn send_hello(&mut self, hello: &HelloMessage) -> Result<(), BridgeHostError> {
-        self.send(&BridgeMessage::Hello(hello.clone()))
+        let mut hello = hello.clone();
+        hello.word = hello.word.or_else(editor_word);
+        self.send(&BridgeMessage::Hello(hello))
     }
 
     /// Puts the session on a new link after the old one ended, and says hello again. What
@@ -978,7 +981,7 @@ impl Bridge2DSession {
                 {
                     Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "shared memory frames need files, which a browser does not have",
+                        "shared memory frames aren't available in a browser",
                     ))
                 }
             }
@@ -1246,7 +1249,7 @@ pub mod native {
         if !addr.ip().is_loopback() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "the bridge only connects to this computer",
+                "the bridge only accepts connections from this computer",
             ));
         }
         tcp_connection(TcpStream::connect(addr)?)

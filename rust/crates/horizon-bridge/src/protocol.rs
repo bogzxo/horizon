@@ -3,12 +3,21 @@ use serde_json::{Map, Value};
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use crate::drive::{Drive, Driven};
 use crate::input::InputEvent;
 
 pub const PROTOCOL_VERSION: i32 = 1;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 pub const FRAME_HEADER_LEN: usize = 4;
 pub const ENVIRONMENT_VARIABLE: &str = "HORIZON_EDITOR_BRIDGE";
+/// The variable with the word that a game says with its hello, by which the editor knows the program it has started.
+pub const WORD_VARIABLE: &str = "HORIZON_EDITOR_WORD";
+
+/// The word that the editor gave to this program.
+#[must_use]
+pub fn editor_word() -> Option<String> {
+    std::env::var(WORD_VARIABLE).ok().filter(|word| !word.is_empty())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +126,9 @@ pub struct HelloMessage {
     pub hdr: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub debugger: Option<String>,
+    /// What [`editor_word`] says. An editor listens to nobody who doesn't know it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -385,6 +397,12 @@ pub enum BridgeMessage {
     EntitySpawned {
         entity_id: u64,
     },
+    /// Somebody plays the game from outside, see [`drive`](crate::drive). Each has one [`Driven`](Self::Driven) as its answer.
+    Drive {
+        request_id: i64,
+        what: Drive,
+    },
+    Driven(Driven),
     Other(Value),
 }
 
@@ -663,6 +681,17 @@ impl BridgeMessage {
             "entity_spawned" => Self::EntitySpawned {
                 entity_id: read_field(value, "entityId")?,
             },
+            "drive" => Self::Drive {
+                request_id: read_field(value, "requestId")?,
+                what: read_field(value, "what")?,
+            },
+            "driven" => Self::Driven(Driven {
+                request_id: read_field(value, "requestId")?,
+                result: match get_str(obj, "error") {
+                    Some(why) => Err(why.to_owned()),
+                    None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
+                },
+            }),
             "hello" => Self::Hello(HelloMessage {
                 protocol_version: get_i32(obj, "protocolVersion").unwrap_or(PROTOCOL_VERSION),
                 pid: get_i32(obj, "pid").unwrap_or(0),
@@ -673,6 +702,7 @@ impl BridgeMessage {
                 external_memory_kind: get_str(obj, "externalMemoryKind").map(str::to_owned),
                 hdr: obj.get("hdr").and_then(Value::as_bool),
                 debugger: get_str(obj, "debugger").map(str::to_owned),
+                word: get_str(obj, "word").map(str::to_owned),
             }),
             "hello_ack" => Self::HelloAck(HelloAck {
                 protocol_version: get_i32(obj, "protocolVersion").unwrap_or(PROTOCOL_VERSION),
@@ -823,6 +853,11 @@ impl BridgeMessage {
             Self::ReparentEntity { entity_id, new_parent, keep_world } => serde_json::json!({"type": "reparent_entity", "entityId": entity_id, "newParent": new_parent, "keepWorld": keep_world}),
             Self::GetRuntimeChanges => serde_json::json!({"type": "get_runtime_changes"}),
             Self::Tiles { path, text } => serde_json::json!({"type": "tiles", "path": path, "text": text}),
+            Self::Drive { request_id, what } => serde_json::json!({"type": "drive", "requestId": request_id, "what": what}),
+            Self::Driven(Driven { request_id, result }) => match result {
+                Ok(result) => serde_json::json!({"type": "driven", "requestId": request_id, "result": result}),
+                Err(why) => serde_json::json!({"type": "driven", "requestId": request_id, "error": why}),
+            },
             Self::ScriptDrawings { on } => serde_json::json!({"type": "script_drawings", "on": on}),
             Self::RuntimeChanges { changes } => serde_json::json!({"type": "runtime_changes", "changes": changes}),
             Self::TimeTravel { op, args } => serde_json::json!({"type": "time_travel", "op": op, "args": args}),
@@ -847,6 +882,9 @@ impl BridgeMessage {
                 }
                 if let Some(v) = &m.debugger {
                     obj.insert("debugger".into(), Value::String(v.clone()));
+                }
+                if let Some(v) = &m.word {
+                    obj.insert("word".into(), Value::String(v.clone()));
                 }
                 o
             }
@@ -1096,6 +1134,8 @@ impl BridgeMessage {
             Self::Tiles { .. } => "tiles",
             Self::ScriptDrawings { .. } => "script_drawings",
             Self::RuntimeChanges { .. } => "runtime_changes",
+            Self::Drive { .. } => "drive",
+            Self::Driven(_) => "driven",
             Self::TimeTravel { .. } => "time_travel",
             Self::TimeTravelState { .. } => "time_travel_state",
             Self::EntitySpawned { .. } => "entity_spawned",

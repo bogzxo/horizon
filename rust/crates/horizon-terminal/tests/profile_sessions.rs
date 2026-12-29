@@ -699,7 +699,7 @@ mod hidl {
     fn a_session_is_written_and_read_back_the_same() {
         let session = a_session();
         let text = session.write();
-        assert!(text.starts_with("// The tabs that were open when the terminal last closed"));
+        assert!(text.starts_with("// Open tabs of the last terminal session."));
         assert!(text.contains("#define dusk\n"));
         assert!(text.contains("let session = "));
         let back = Session::read(&text).expect("reads");

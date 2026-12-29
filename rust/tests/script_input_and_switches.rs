@@ -391,10 +391,10 @@ entity Hero { rotation: 340deg, Light2D lamp { direction: -90deg, outer_angle: 3
 
     // A scene with a number alone.
     let old = SceneSpec::parse("scene 2d\nentity Hero { rotation: 90 }").unwrap_err().to_string();
-    assert!(old.contains("as 90deg"), "{old}");
+    assert!(old.contains("the unit deg: 90deg"), "{old}");
     let (_, _, report) = boot_with(SCRIPT, "scene 2d\nentity Hero { Light2D lamp { outer_angle: 45 } }");
-    assert!(format!("{report:?}").contains("as 45deg"), "{report:?}");
+    assert!(format!("{report:?}").contains("the unit deg: 45deg"), "{report:?}");
     let (mut host, mut world) = boot(SCRIPT, "scene 2d\nentity Hero { Light2D lamp {}, Probe probe { turn: 45 } }");
     let failed = host.step(&mut world, DT, &TickInput::default()).unwrap_err().to_string();
-    assert!(failed.contains("turn: this is an angle, so write 45deg"), "{failed}");
+    assert!(failed.contains("turn: this is an angle. Use 45deg"), "{failed}");
 }

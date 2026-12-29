@@ -1193,11 +1193,11 @@ fn require_returns_the_first_or_says_what_the_entity_has() {
     assert_eq!(w.require::<Health>(root).unwrap().0, 1);
     assert_eq!(w.require::<Health>(b).unwrap().0, 2);
     let error = w.require::<Health>(a).err().unwrap();
-    assert_eq!(error.to_string(), "'a' has no Health. It has: Shield");
+    assert_eq!(error.to_string(), "'a' has no Health. Available: Shield");
     let bare = w.spawn("bare");
     assert_eq!(
         w.require::<Health>(bare).err().unwrap().to_string(),
-        "'bare' has no Health. It has: none"
+        "'bare' has no Health. Available: none"
     );
     let gone = w.spawn("gone");
     w.destroy(gone);
@@ -1981,7 +1981,7 @@ fn context_lookup_excludes_self_and_reports_missing() {
     assert!(!self_seen);
     let msg = missing.unwrap();
     assert!(msg.contains("has no InitSelfProbe"));
-    assert!(msg.contains("It has: none"));
+    assert!(msg.contains("Available: none"));
 }
 
 #[test]
@@ -2003,7 +2003,7 @@ fn context_require_missing_dependency_reports_entity_components() {
     w.initialize_all();
     let msg = w.resources.get::<String>().unwrap().clone();
     assert!(msg.contains("'player' has no Dep"));
-    assert!(msg.contains("It has: none"));
+    assert!(msg.contains("Available: none"));
 }
 
 #[test]

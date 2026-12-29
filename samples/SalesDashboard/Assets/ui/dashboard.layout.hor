@@ -1,4 +1,4 @@
-// Northstar Revenue Ops layout — open directly in Hex's visual layout designer.
+// The window of Northstar Revenue Ops.
 layout
 group page {
     fill: both,
@@ -18,7 +18,7 @@ group page {
         spacing: 12,
         stretch,
         tab_strip tabs { fill: horizontal },
-        // Toolbar card
+        // Toolbar
         panel toolbar_card {
             padding: (12, 8),
             radius: 8,
@@ -46,7 +46,7 @@ group page {
                 toggle live_toggle { label: "Live Feed", state: false },
             },
         },
-        // Row 1: 4 Executive KPI Cards
+        // Four key figures
         stack kpi_row {
             direction: horizontal,
             spacing: 12,
@@ -58,8 +58,8 @@ group page {
                     spacing: 6,
                     stretch,
                     label arr_lbl { text: "Annual Recurring Revenue", dim, text_scale: 0.13 },
-                    readout arr_val { },
-                    badge arr_badge { },
+                    readout arr_val {},
+                    badge arr_badge {},
                 },
             },
             panel book_card {
@@ -70,7 +70,7 @@ group page {
                     spacing: 6,
                     stretch,
                     label book_lbl { text: "Q4 Bookings vs Quota", dim, text_scale: 0.13 },
-                    readout book_val { },
+                    readout book_val {},
                     progress_bar quota_prog { size: (310, 14), progress: 0.89 },
                 },
             },
@@ -82,7 +82,7 @@ group page {
                     spacing: 6,
                     stretch,
                     label win_lbl { text: "Qualified Win Rate", dim, text_scale: 0.13 },
-                    readout win_val { },
+                    readout win_val {},
                     meter win_meter { size: (310, 10) },
                 },
             },
@@ -94,12 +94,12 @@ group page {
                     spacing: 6,
                     stretch,
                     label cycle_lbl { text: "Average Sales Cycle", dim, text_scale: 0.13 },
-                    readout cycle_val { },
-                    badge cycle_badge { },
+                    readout cycle_val {},
+                    badge cycle_badge {},
                 },
             },
         },
-        // Row 2: Monthly Bookings Graph + Channel Mix
+        // Bookings per month, and the share of each channel
         stack mid_row {
             direction: horizontal,
             spacing: 12,
@@ -138,7 +138,7 @@ group page {
                 },
             },
         },
-        // Row 3: Active Pipeline Table
+        // The table of open deals
         panel pipeline_card {
             size: (1408, 360),
             padding: 14,

@@ -194,7 +194,7 @@ impl PageSource for StreamedMesh {
     fn read_page(&self, page: u32, into: &mut [u8]) -> io::Result<()> {
         let record = self.tables.pages.get(page as usize).filter(|_| into.len() == PAGE_BYTES);
         let Some(record) = record else {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("no page {page} of {} bytes", into.len())));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("page {page} of {} bytes not found", into.len())));
         };
         if let Ok(kept) = self.roots.binary_search_by_key(&page, |(page, _)| *page) {
             into.copy_from_slice(&self.roots[kept].1);

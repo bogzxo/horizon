@@ -44,10 +44,7 @@ impl BoundsStore {
 
     pub fn save(&self, bounds: &WindowBounds) -> Result<(), PlatformError> {
         if !bounds.is_valid() {
-            return Err(PlatformError::invalid(
-                "window bounds",
-                "the size is zero, nothing worth saving",
-            ));
+            return Err(PlatformError::invalid("window bounds", "the size is 0"));
         }
         PlatformStorage::write_string(&self.path()?, &encode_bounds(bounds))
     }
@@ -76,7 +73,8 @@ pub fn decode_bounds(text: &str) -> Result<WindowBounds, PlatformError> {
     let (mut x, mut y, mut width, mut height) = (None, None, None, None);
     let mut maximized = false;
     let mut scale = 1.0f32;
-    let bad = |key: &str| PlatformError::invalid("window bounds", format!("bad value for {key}"));
+    let bad =
+        |key: &str| PlatformError::invalid("window bounds", format!("invalid value for {key}"));
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -109,6 +107,6 @@ pub fn decode_bounds(text: &str) -> Result<WindowBounds, PlatformError> {
     if bounds.is_valid() {
         Ok(bounds)
     } else {
-        Err(PlatformError::invalid("window bounds", "the size is zero"))
+        Err(PlatformError::invalid("window bounds", "the size is 0"))
     }
 }

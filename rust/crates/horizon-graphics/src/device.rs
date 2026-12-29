@@ -18,7 +18,7 @@ pub enum GraphicsError {
     Adapter(#[from] wgpu::RequestAdapterError),
     #[error("WebGPU device unavailable: {0}")]
     Device(#[from] wgpu::RequestDeviceError),
-    #[error("invalid render size {width} x {height}, maximum dimension is {limit}")]
+    #[error("invalid render size {width} × {height}. The maximum is {limit}")]
     Size { width: u32, height: u32, limit: u32 },
     #[error("GPU readback failed: {0}")]
     Readback(String),
@@ -38,7 +38,7 @@ pub enum GraphicsError {
         texture_height: u32,
     },
     #[error(
-        "readback byte range offset {offset} length {length} is outside the {buffer_size}-byte source"
+        "readback of {length} bytes at offset {offset} exceeds the source ({buffer_size} bytes)"
     )]
     BufferRange {
         offset: u64,
@@ -47,6 +47,9 @@ pub enum GraphicsError {
     },
     #[error("readback source is not readable: {0}")]
     ReadbackSource(String),
+    /// DX12 has no shader compiler for 3D.
+    #[error("Can't draw 3D: {0}.")]
+    NoCompiler(String),
 }
 
 /// The tag of the line [`announce_adapter`] prints. `scripts/verify.ps1` matches it per test case.
@@ -74,7 +77,7 @@ fn log_3d(gpu: &GraphicsDevice, caps: Caps3D) {
     let info = gpu.adapter.get_info();
     let (hardware, software) = caps.raster();
     horizon_core::log_info!(
-        "3D on {} ({:?}): {hardware:?}, small clusters {software:?}",
+        "3D renderer on {} ({:?}): {hardware:?}, software rasterizer for small clusters: {software:?}",
         info.name,
         info.backend
     );
@@ -123,12 +126,16 @@ impl GraphicsDevice {
         self.canvas
             .get_or_init(|| crate::renderer::CanvasShared::new(&self.device))
     }
-    /// Compiles what a canvas on a target of this format needs for its first frame: the shader and the pipeline
-    /// that blends. For a thread beside the start of a program. A frame that needs the pipeline meanwhile waits
-    /// for it and doesn't compile it again.
+    /// Compiles what a canvas on a target of this format needs for its first frame: the shader, the pipeline
+    /// that blends, and the two for text where it is drawn with the subpixels of the display. For a thread beside
+    /// the start of a program. A frame that needs one of them meanwhile waits for it and doesn't compile it again.
     pub fn warm_canvas(&self, format: wgpu::TextureFormat) {
-        self.canvas_shared()
-            .pipeline(&self.device, format, false, crate::BlendMode::Alpha);
+        let warm = |mode| self.canvas_shared().pipeline(&self.device, format, false, mode);
+        warm(crate::BlendMode::Alpha);
+        if crate::font::may_draw_subpixels() {
+            warm(crate::BlendMode::SubpixelErase);
+            warm(crate::BlendMode::SubpixelInk);
+        }
     }
     /// To be called with every picture that was shown, so that what was compiled since is kept for the next start.
     pub fn picture_shown(&self) {
@@ -189,14 +196,29 @@ impl GraphicsDevice {
             }
             if dxc.is_none() {
                 horizon_core::log_info!(
-                    "no dxcompiler.dll beside the program or at HORIZON_DXC: on DX12, 3D runs \
-                     without mesh shaders and 64-bit atomics"
+                    "dxcompiler.dll not found next to the program or in HORIZON_DXC. On DX12, 3D runs without mesh shaders and 64-bit atomics"
                 );
             }
-            Self::windows_instance(dxc.as_deref(), Self::flags_3d())
+            Self::windows_instance_3d(dxc.as_deref())
         }
         #[cfg(not(target_os = "windows"))]
         Self::instance_3d_on(wgpu::Backends::all().with_env())
+    }
+    #[cfg(target_os = "windows")]
+    fn windows_instance_3d(dxc: Option<&std::path::Path>) -> wgpu::Instance {
+        crate::dxc::note(dxc.is_some());
+        Self::windows_instance(dxc, Self::flags_3d())
+    }
+    /// Whether this device can draw a scene in 3D in a time that anybody waits for. On DX12 that takes `dxcompiler.dll`. The compiler
+    /// that wgpu has without the file is at the shaders of a scene for minutes, and the frame stays empty meanwhile.
+    pub fn can_draw_3d(&self) -> Result<(), GraphicsError> {
+        #[cfg(target_os = "windows")]
+        if let Some(why) = crate::dxc::what_is_missing()
+            && self.adapter.get_info().backend == wgpu::Backend::Dx12
+        {
+            return Err(GraphicsError::NoCompiler(why));
+        }
+        Ok(())
     }
     /// `dxc` is a compiler library for DX12, or none to leave the choice to wgpu.
     #[cfg(target_os = "windows")]
@@ -238,7 +260,8 @@ impl GraphicsDevice {
             && no_dx12
         {
             // wgpu drops the whole backend when the library does not load.
-            horizon_core::log_warning!("DX12 did not start with {}, trying without it", path.display());
+            horizon_core::log_warning!("Can't start DX12 with {}. Retrying without it", path.display());
+            crate::dxc::note(false);
             return Self::windows_instance(None, flags);
         }
         // Fall back to Vulkan only if no DX12 adapter exists.

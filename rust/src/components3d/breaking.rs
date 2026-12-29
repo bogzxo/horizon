@@ -241,7 +241,7 @@ impl Made {
                 if matches!(&self.cooked, Some(Ok(cooked)) if cooked.is(rig)) {
                     return;
                 }
-                Cooked::of(rig).ok_or_else(|| "its cooked file is of another kind".to_owned())
+                Cooked::of(rig).ok_or_else(|| "invalid cooked file".to_owned())
             }
             Err(why) => Err(why),
         });
@@ -267,6 +267,11 @@ impl Pieces3D {
     /// Whether nothing in the world can break.
     pub(crate) fn is_empty(&self) -> bool {
         self.things.is_empty()
+    }
+
+    /// How many things aren't cut yet, as far as somebody has [looked](Self::wanted). Equal ones count once.
+    pub(crate) fn uncut(&self) -> usize {
+        self.made.iter().filter(|made| made.cooked.is_none()).count()
     }
 
     /// What an entity breaks into, once somebody has looked.

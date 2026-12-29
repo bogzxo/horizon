@@ -627,7 +627,7 @@ impl TerminalCommands {
             .map_or_else(|| key.to_owned(), str::to_owned);
         if !command.bind(&wanted) {
             let message = format!(
-                "{}: no key called {wanted}, they're written like Ctrl+Shift+K",
+                "{}: unknown key '{wanted}'. Example: Ctrl+Shift+K",
                 command.name
             );
             self.problem(message);
@@ -738,8 +738,8 @@ impl TerminalCommands {
             let (read, wrong) = Self::read_some_keys_text(text);
             if let Some(error) = wrong {
                 self.problem(match read.is_empty() {
-                    true => format!("{label} didn't read, {error}"),
-                    false => format!("{label}: {error}. Everything else in it counts"),
+                    true => format!("Can't read {label}: {error}"),
+                    false => format!("{label}: {error}. This entry was ignored"),
                 });
             }
             for (name, key) in read {
@@ -757,7 +757,7 @@ impl TerminalCommands {
             .collect();
         for (at, key) in wanted {
             if !self.commands[at].bind(&key) {
-                let message = format!("{last}: no key called {key} for {}", self.commands[at].name);
+                let message = format!("{last}: unknown key '{key}' for {}", self.commands[at].name);
                 self.problem(message);
             }
         }
@@ -782,12 +782,12 @@ impl TerminalCommands {
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Ok(text) => texts.push((label, Some(text))),
                     Err(_) => {
-                        unreadable.push(format!("{label} didn't read, it is not UTF-8 text"));
+                        unreadable.push(format!("Can't read {label}: not UTF-8"));
                         texts.push((label, None));
                     }
                 },
                 Err(error) => {
-                    unreadable.push(format!("{label} didn't read, {error}"));
+                    unreadable.push(format!("Can't read {label}: {error}"));
                     texts.push((label, None));
                 }
             }
@@ -830,7 +830,7 @@ impl TerminalCommands {
         let Some(Value::Object(keys)) =
             declared.into_iter().find(|(name, _)| name == "keys").map(|(_, value)| value)
         else {
-            let none = || KeysError("it has to declare an object called 'keys'".to_owned());
+            let none = || KeysError("the file must declare an object named 'keys'".to_owned());
             return (Vec::new(), Some(wrong.unwrap_or_else(none)));
         };
         let texts = keys.into_iter().filter_map(|(name, key)| match key {
@@ -848,7 +848,7 @@ impl TerminalCommands {
     #[cfg(not(feature = "hidl"))]
     pub fn read_keys_text(_text: &str) -> Result<Vec<(String, String)>, KeysError> {
         Err(KeysError(
-            "keys files are HIDL, and this build has no HIDL (the `hidl` feature)".to_owned(),
+            "key bindings are HIDL files, and this build has no HIDL support (feature `hidl`)".to_owned(),
         ))
     }
 
@@ -877,7 +877,7 @@ impl TerminalCommands {
         _about: &str,
     ) -> Result<String, KeysError> {
         Err(KeysError(
-            "keys files are HIDL, and this build has no HIDL (the `hidl` feature)".to_owned(),
+            "key bindings are HIDL files, and this build has no HIDL support (feature `hidl`)".to_owned(),
         ))
     }
 

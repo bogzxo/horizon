@@ -1686,7 +1686,10 @@ fn a_modal_dialog_keeps_press_release_and_wheel_from_what_is_behind_it_to_the_en
         Dialog::new(
             "Delete?",
             "This cannot be undone.",
-            vec![DialogChoice::new("Delete"), DialogChoice::new("Keep")],
+            vec![
+                DialogChoice::new("Delete"),
+                DialogChoice::new("Keep Changes"),
+            ],
         ),
         true,
     )));
@@ -1886,7 +1889,10 @@ fn a_theme_sets_the_text_of_a_dialog_and_its_hit_rects_follow_it_without_compoun
         Dialog::new(
             "Delete?",
             "This cannot be undone, and so it asks.",
-            vec![DialogChoice::new("Delete"), DialogChoice::new("Keep")],
+            vec![
+                DialogChoice::new("Delete"),
+                DialogChoice::new("Keep Changes"),
+            ],
         )
     };
     let geometry = |d: &Dialog| (d.card_rect(&font, SCREEN), d.button_rects(&font, SCREEN));
@@ -1986,9 +1992,11 @@ fn a_slider_dragged_past_either_end_stops_at_that_end() {
 fn escape_takes_back_what_a_drag_changed() {
     use horizon_ui::controls::{NumericBox, Slider};
     let mut rig = Rig::new(Slider::new(0.0, 100.0, 20.0), vec2(200.0, 24.0));
+    // The knob stays on the track at both ends, so its way is a little shorter than the slider.
     let along = |rig: &Rig, along: f32| {
         let bounds = rig.bounds();
-        vec2(bounds.x + bounds.width * along, bounds.center().y)
+        let x = horizon_ui::look::parts::slider_x(bounds, along);
+        vec2(x, bounds.center().y)
     };
     let value = |rig: &Rig| rig.ui.get::<Slider>(rig.id).expect("slider").value;
     rig.press(along(&rig, 0.5));

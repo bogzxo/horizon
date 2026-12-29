@@ -55,7 +55,7 @@ fn full(folder: &Path, what: &'static str) -> Result<PathBuf, PlatformError> {
     if folder.as_os_str().is_empty() || !folder.is_absolute() {
         return Err(PlatformError::invalid(
             what,
-            format!("{} isn't a full path", folder.display()),
+            format!("{} isn't an absolute path", folder.display()),
         ));
     }
     let mut out = PathBuf::new();
@@ -103,22 +103,22 @@ impl MobileStorage {
     fn made(root: &Path, name: &str) -> Result<PathBuf, PlatformError> {
         let bad = |why: &str| PlatformError::invalid("folder name", format!("'{name}' {why}"));
         if name.trim().is_empty() {
-            return Err(bad("is empty"));
+            return Err(bad("no messages"));
         }
         if name.contains('\0') || name.starts_with(['/', '\\']) || Path::new(name).has_root() {
-            return Err(bad("has to be relative to the app's own folder"));
+            return Err(bad("must be relative to the app folder"));
         }
         let mut folder = root.to_path_buf();
         let mut parts = 0;
         for part in name.split(['/', '\\']).filter(|p| !p.is_empty()) {
             if part == "." || part == ".." || part.trim().is_empty() {
-                return Err(bad("may not have an empty, '.' or '..' part"));
+                return Err(bad("can't contain an empty, '.' or '..' segment"));
             }
             folder.push(part);
             parts += 1;
         }
         if parts == 0 {
-            return Err(bad("has no name in it"));
+            return Err(bad("has no name"));
         }
         std::fs::create_dir_all(&folder)
             .map_err(|e| PlatformError::io("create folder", &folder, &e))?;
@@ -140,7 +140,7 @@ impl MobileStorage {
                 PlatformError::invalid(
                     "storage path",
                     format!(
-                        "'{}' isn't inside the app's storage folders",
+                        "'{}' isn't in the storage folders of the app",
                         path.display()
                     ),
                 )

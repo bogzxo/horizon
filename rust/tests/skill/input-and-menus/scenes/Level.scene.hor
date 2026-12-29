@@ -1,0 +1,4 @@
+scene 3d
+entity View { Camera3D camera {} }
+entity Pause: prefabs.pause {}
+entity Lift { Platform platform {} }

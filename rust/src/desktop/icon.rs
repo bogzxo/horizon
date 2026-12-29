@@ -6,6 +6,7 @@
 use super::clipboard::{RgbaImageData, decode_png};
 use super::error::PlatformError;
 use super::paths::PlatformPaths;
+use horizon_graphics::icon_frame;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -86,32 +87,12 @@ impl WindowIconSource {
             Self::Rgba(image) => image.clone(),
             Self::Ico(file) => decode(
                 icon_frame(file, pixels)
-                    .ok_or_else(|| PlatformError::invalid("window icon", "it isn't an icon file"))?,
+                    .ok_or_else(|| PlatformError::invalid("window icon", "not an icon file"))?,
             )?,
         };
         Icon::from_rgba(image.rgba, image.width, image.height)
             .map_err(|e| PlatformError::invalid("window icon", e.to_string()))
     }
-}
-
-/// The drawing in a Windows icon file for a width in pixels, the smallest that is at least as wide, else the widest. It is a
-/// PNG, unless the file is one of the old kind.
-#[must_use]
-pub fn icon_frame(ico: &[u8], pixels: u32) -> Option<&[u8]> {
-    let [0, 0, 1, 0, low, high] = *ico.first_chunk()? else {
-        return None;
-    };
-    let count = usize::from(u16::from_le_bytes([low, high]));
-    let entries = ico.get(6..)?.chunks_exact(16).take(count);
-    let (_, start, length) = entries
-        .map(|entry| {
-            let number = |at: usize| u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]]);
-            // One byte has no room for 256, which is written as 0.
-            let wide = if entry[0] == 0 { 256 } else { u32::from(entry[0]) };
-            (wide, number(12) as usize, number(8) as usize)
-        })
-        .min_by_key(|(wide, ..)| (*wide < pixels, wide.abs_diff(pixels)))?;
-    ico.get(start..start.checked_add(length)?)
 }
 
 fn decode(png: &[u8]) -> Result<RgbaImageData, PlatformError> {
@@ -129,17 +110,17 @@ fn resolve(path: &Path) -> PathBuf {
 /// icon from the app bundle (as C# does, which skips it there), Wayland from the app id.
 pub fn window_icon_support() -> Result<(), &'static str> {
     if cfg!(target_arch = "wasm32") {
-        Err("a browser tab's icon is the page's, not the window's")
+        Err("the icon of a browser tab is set by the page, not by the window")
     } else if cfg!(any(target_os = "android", target_os = "ios")) {
-        Err("a phone's icon is the app's")
+        Err("the icon on mobile is set by the app")
     } else if cfg!(target_os = "macos") {
-        Err("macOS takes the icon from the app bundle")
+        Err("macOS uses the icon of the app bundle")
     } else if cfg!(windows) {
         Ok(())
     } else if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         && std::env::var("WINIT_UNIX_BACKEND").map_or(true, |b| b != "x11")
     {
-        Err("Wayland compositors take the icon from the application id")
+        Err("Wayland compositors use the icon of the application ID")
     } else {
         Ok(())
     }
@@ -217,36 +198,13 @@ pub fn apply_to_window(window: &Window, source: Option<&WindowIconSource>) -> Wi
 mod tests {
     use super::*;
 
-    /// An icon file whose drawings are only their width, as text.
-    fn file(widths: &[u32]) -> Vec<u8> {
-        let mut file = vec![0, 0, 1, 0, widths.len() as u8, 0];
-        let mut drawings = Vec::new();
-        for wide in widths {
-            let drawing = wide.to_string();
-            let start = 6 + 16 * widths.len() + drawings.len();
-            file.extend([*wide as u8, *wide as u8, 0, 0, 1, 0, 32, 0]);
-            file.extend((drawing.len() as u32).to_le_bytes());
-            file.extend((start as u32).to_le_bytes());
-            drawings.extend(drawing.into_bytes());
-        }
-        file.extend(drawings);
-        file
-    }
-
     #[test]
-    fn a_window_takes_the_drawing_of_the_size_it_needs() {
-        let file = file(&[16, 256, 24, 32, 48]);
-        for (pixels, taken) in [(16, "16"), (20, "24"), (24, "24"), (36, "48"), (49, "256"), (600, "256"), (0, "16")] {
-            assert_eq!(icon_frame(&file, pixels), Some(taken.as_bytes()), "{pixels} px");
+    fn a_file_that_is_no_icon_is_no_icon_of_a_window() {
+        // One drawing of a pixel each way, which is no PNG.
+        let file = [&[0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 1, 0, 0, 0, 22, 0, 0, 0][..], b"1"].concat();
+        assert_eq!(icon_frame(&file, 32), Some(&b"1"[..]));
+        for file in [file, b"no icon".to_vec()] {
+            assert!(WindowIconSource::Ico(file.into()).load(32).is_err());
         }
-    }
-
-    #[test]
-    fn what_is_no_icon_file_or_ends_too_early_has_no_drawing() {
-        let whole = file(&[16, 32]);
-        for bytes in [&b""[..], b"\x89PNG\r\n\x1a\n", &whole[..6], &whole[..20], &whole[..whole.len() - 1]] {
-            assert_eq!(icon_frame(bytes, 32), None, "{} bytes", bytes.len());
-        }
-        assert!(WindowIconSource::Ico(whole.into()).load(32).is_err(), "the drawings aren't PNG files");
     }
 }

@@ -37,17 +37,17 @@ pub const fn map_handle(size: u32, kind: MapKind, layer: u32) -> u16 {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MapError {
-    #[error("texture {handle:#06x} has no valid handle: bit 15 has to be set, and there are 12 arrays")]
+    #[error("texture {handle:#06x}: invalid handle. Bit 15 must be set, and there are 12 arrays")]
     NotAHandle { handle: u16 },
-    #[error("texture {handle:#06x} belongs in an array of {expected} px and has {size} px")]
+    #[error("texture {handle:#06x} has {size} px, but its array requires {expected} px")]
     WrongSize { handle: u16, expected: u32, size: u32 },
-    #[error("texture {handle:#06x} lacks a level or has one of a wrong length")]
+    #[error("texture {handle:#06x}: missing mip level or wrong length")]
     WrongLevels { handle: u16 },
-    #[error("texture {handle:#06x} is in blocks, which this device can't read")]
+    #[error("texture {handle:#06x}: the GPU doesn't support block compression")]
     NoBlocks { handle: u16 },
-    #[error("texture {handle:#06x} is {format:?}, and the textures of its array are not")]
+    #[error("texture {handle:#06x} has the format {format:?}, but its array has another")]
     MixedFormats { handle: u16, format: TextureFormat3D },
-    #[error("texture {handle:#06x} is past the {layers} layers a texture array can have here")]
+    #[error("texture {handle:#06x} exceeds the limit of {layers} layers per texture array")]
     NoLayer { handle: u16, layers: u32 },
 }
 

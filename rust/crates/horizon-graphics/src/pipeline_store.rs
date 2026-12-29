@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Names a folder for this and goes before the one of the program. For tests, `shader_store` uses it too.
-const SETTING: &str = "HORIZON_SHADERS";
+pub(crate) const SETTING: &str = "HORIZON_SHADERS";
 const KIND: &str = "pipelines";
 /// Goes up when the file is put together in another way.
 const VERSION: &str = "wgpu 31.0.1, 1";
@@ -172,7 +172,7 @@ impl Kept {
         }
         if let Some(found) = &found {
             let (size, time) = (found.len() as f64 / 1e6, begun.elapsed().as_millis());
-            horizon_core::log_info!("{size:.1} MB of compiled pipelines read in {time} ms");
+            horizon_core::log_info!("Loaded {size:.1} MB of compiled pipelines in {time} ms");
         }
         let old = file.clone();
         _ = std::thread::Builder::new().name("Old pipelines".into()).spawn(move || old.tidy());
@@ -273,7 +273,7 @@ impl Kind {
     fn write(&self, data: &[u8]) {
         static NUMBER: AtomicU32 = AtomicU32::new(0);
         if data.len() > MOST {
-            horizon_core::log_info!("{} MB of compiled pipelines are too many, the next start begins anew", data.len() >> 20);
+            horizon_core::log_info!("The pipeline cache ({} MB) exceeds its limit. It is rebuilt on the next start", data.len() >> 20);
             _ = fs::remove_file(&self.path);
             return;
         }
@@ -286,7 +286,7 @@ impl Kind {
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         let new = self.path.with_extension(format!("{}-{number}.tmp", std::process::id()));
         match fs::write(&new, file).and_then(|()| fs::rename(&new, &self.path)) {
-            Ok(()) => horizon_core::log_info!("{:.1} MB of compiled pipelines kept", data.len() as f64 / 1e6),
+            Ok(()) => horizon_core::log_info!("Saved {:.1} MB of compiled pipelines", data.len() as f64 / 1e6),
             Err(_) => _ = fs::remove_file(new),
         }
     }

@@ -2888,7 +2888,7 @@ impl Widget for MultibufferEditor {
             return;
         }
         if self.buffer.row_count() == 0 {
-            let message = "No excerpts to display.";
+            let message = "No excerpts";
             let size = font.measure(message, m.px);
             ctx.canvas.text(
                 font,

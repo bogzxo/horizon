@@ -2,7 +2,7 @@
 //! a help overlay. The C# page has none; it is the keys of `SettingsPage.Keys.cs` and `SettingsPage.Nav.cs` written
 //! down, in English, not through `SettingsTexts` (a program that translates the page has its own strings for them).
 use super::model::SettingKind;
-use super::page::{Focus, SettingsPage};
+use super::page::{Chrome, Focus, SettingsPage};
 use super::said::localized;
 
 /// A key and what it does.
@@ -33,11 +33,11 @@ impl SettingsPage {
     pub fn keyboard_help(&self) -> Vec<KeyHelp> {
         let mut out = Vec::new();
         if self.capture_is_shortcut() {
-            out.push(help("chord.set", "A key chord", "Set the shortcut to it"));
+            out.push(help("chord.set", "Key combination", "Set the shortcut"));
             out.push(help(
                 "chord.cancel",
                 "Escape",
-                "Leave the shortcut as it was",
+                "Keep the current shortcut",
             ));
             return out;
         }
@@ -45,33 +45,33 @@ impl SettingsPage {
             out.push(help(
                 "dropdown.move",
                 "Up, Down, Home, End",
-                "Move along the choices",
+                "Move through the options",
             ));
-            out.push(help("dropdown.pick", "Enter", "Pick the choice"));
-            out.push(help("dropdown.close", "Escape, Tab", "Shut the list"));
+            out.push(help("dropdown.pick", "Enter", "Select the option"));
+            out.push(help("dropdown.close", "Esc, Tab", "Close the list"));
             return out;
         }
         if self.editor.is_some() {
-            out.push(help("editor.commit", "Enter", "Keep what is typed"));
+            out.push(help("editor.commit", "Enter", "Apply the value"));
             out.push(help(
                 "editor.cancel",
                 "Escape",
-                "Leave the setting as it was",
+                "Discard the change",
             ));
             out.push(help(
                 "editor.tab",
                 "Tab, Shift+Tab",
-                "Keep it and go to the next or the previous field or row",
+                "Apply and go to the next or previous field or row",
             ));
             out.push(help(
                 "editor.home_end",
                 "Home, End",
-                "Go to the ends of the line",
+                "Go to the start or end of the line",
             ));
             out.push(help(
                 "editor.up_down",
                 "Up, Down",
-                "Keep it and go to the row before or after",
+                "Apply and go to the previous or next row",
             ));
             return out;
         }
@@ -86,7 +86,7 @@ impl SettingsPage {
                 out.push(help(
                     "search.escape",
                     "Escape",
-                    "Empty the search, or close the page when it is empty",
+                    "Clear the search. If empty, close the page",
                 ));
                 out.push(help(
                     "search.menu",
@@ -95,83 +95,87 @@ impl SettingsPage {
                 ));
             }
             Focus::Nav(_) | Focus::Part(..) => {
-                out.push(help("nav.move", "Up, Down", "Move along the sections"));
-                out.push(help("nav.ends", "Home, End", "Go to the first or the last"));
+                out.push(help("nav.move", "Up, Down", "Move through the sections"));
+                out.push(help("nav.ends", "Home, End", "Go to the first or last section"));
                 out.push(help(
                     "nav.activate",
                     "Enter, Space",
-                    "Go to the section, or fold or open the part",
+                    "Go to the section, or expand or collapse the group",
                 ));
-                out.push(help("nav.fold", "Left, Right", "Fold or open the part"));
+                out.push(help("nav.fold", "Left, Right", "Expand or collapse the group"));
                 out.push(help(
                     "nav.tab",
                     "Tab, Shift+Tab",
-                    "Go to the settings or back to the search",
+                    "Go to the settings, or back to the search",
                 ));
                 out.push(help(
                     "nav.menu",
                     "Menu, Shift+F10",
-                    "Open the menu of the section or the part",
+                    "Open the context menu",
                 ));
             }
             Focus::Row(at) => {
                 if let Some(setting) = self.settings.get(*at) {
                     match setting.kind {
                         SettingKind::Flag => {
-                            out.push(help("row.flag.toggle", "Space, Enter", "Turn it on or off"));
-                            out.push(help("row.flag.set", "Left, Right", "Turn it off or on"));
+                            out.push(help("row.flag.toggle", "Space, Enter", "Turn the setting on or off"));
+                            out.push(help("row.flag.set", "Left, Right", "Turn the setting off or on"));
                         }
                         SettingKind::Choice | SettingKind::Cards => {
-                            out.push(help("row.choice.open", "Enter, Space", "Open the choices"));
+                            if self.segments(setting).is_some() {
+                                out.push(help("row.choice.next", "Enter, Space", "Next option"));
+                            } else {
+                                out.push(help("row.choice.open", "Enter, Space", "Open the list of options"));
+                            }
                             out.push(help(
                                 "row.choice.step",
                                 "Left, Right",
-                                "Step along the choices",
+                                "Previous or next option",
                             ));
                         }
                         SettingKind::Number | SettingKind::Whole => {
                             out.push(help(
                                 "row.number.step",
                                 "Left, Right",
-                                "Step the number (Shift for ten)",
+                                "Decrease or increase the number (by 10 with Shift)",
                             ));
                             out.push(help(
                                 "row.number.shift",
                                 "Shift+Up, Shift+Down",
-                                "Step the number",
+                                "Increase or decrease the number",
                             ));
-                            out.push(help("row.number.type", "Enter, a digit", "Type a number"));
+                            out.push(help("row.number.type", "Enter, a digit", "Enter a number"));
                         }
                         SettingKind::Shortcut => {
                             out.push(help(
                                 "row.shortcut.set",
                                 "Enter, Space",
-                                "Press the keys to set",
+                                "Record a shortcut",
                             ));
                         }
                         SettingKind::Text | SettingKind::Secret => {
-                            out.push(help("row.text.type", "Enter, a character", "Type into it"));
+                            out.push(help("row.text.type", "Enter, a character", "Edit the text"));
                         }
-                        _ => out.push(help("row.other.type", "Enter", "Start typing into it")),
+                        _ => out.push(help("row.other.type", "Enter", "Start editing")),
                     }
                     if self.modified.contains(&setting.key) {
-                        out.push(help("row.reset", "Delete", "Put it back to its default"));
+                        out.push(help("row.reset", "Delete", "Reset to default"));
                     }
                 }
                 out.push(help(
                     "row.move",
                     "Up, Down",
-                    "Go to the setting before or after",
+                    "Previous or next setting",
                 ));
                 out.push(help(
                     "row.section",
                     "Alt+Up, Alt+Down",
-                    "Go to the section before or after",
+                    "Previous or next section",
                 ));
                 out.push(help(
                     "row.ends",
                     "Home, End",
-                    "Go to the first or the last setting",
+                    "First or last setting",
                 ));
                 out.push(help(
                     "row.nav",
@@ -182,7 +186,7 @@ impl SettingsPage {
                 out.push(help(
                     "row.menu",
                     "Menu, Shift+F10",
-                    "Open the menu of the setting",
+                    "Open the context menu of the setting",
                 ));
             }
             Focus::Panel(at) => {
@@ -196,7 +200,7 @@ impl SettingsPage {
                 out.push(help(
                     "panel.move",
                     "Up, Down, Tab",
-                    "Go on to the next or the previous place",
+                    "Next or previous element",
                 ));
                 out.push(help(
                     "panel.nav",
@@ -204,8 +208,17 @@ impl SettingsPage {
                     "Go to the sections",
                 ));
             }
+            Focus::Around(Chrome::Scope(_)) => {
+                out.push(help("scope.choose", "Left, Right", "Select the scope of the settings"));
+                out.push(help("scope.tab", "Tab", "Go to the search"));
+            }
+            Focus::Around(here) => {
+                let along = if matches!(here, Chrome::Link(_)) { "Up, Down" } else { "Left, Right" };
+                out.push(help("around.move", along, "Previous or next scope"));
+                out.push(help("around.press", "Enter, Space", "Activate"));
+            }
             Focus::None => {
-                out.push(help("none.enter", "Tab, Down", "Go into the page"));
+                out.push(help("none.enter", "Tab, Down", "Go to the settings"));
             }
         }
         out.push(help(

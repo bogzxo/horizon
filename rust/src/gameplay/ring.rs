@@ -16,7 +16,7 @@ use std::{collections::VecDeque, rc::Rc, time::Duration};
 
 use hidl_runtime::{
     TaskId,
-    vm::{Checkpoint, LineCount},
+    vm::{Checkpoint, LineCount, Reach},
 };
 use horizon_hidl::Value;
 use horizon_scene::{EntityId, KeptWorld, Passes, World, shelf::Shelf};
@@ -293,11 +293,6 @@ impl Ring {
         let entry = &mut self.entries[at];
         (entry.all, entry.own) = (whole.bytes(None), whole.bytes(before.as_deref()));
         entry.whole = Some(Rc::new(whole));
-        if let Some(window) = self.window
-            && entry.given.dt > 0.0
-        {
-            self.capacity = ((window.as_secs_f64() / f64::from(entry.given.dt)).ceil() as usize).max(2);
-        }
         (self.played, self.cost, self.is_touched) = (Duration::ZERO, took, false);
         self.forget_old();
     }
@@ -312,6 +307,12 @@ impl Ring {
         if self.end.take().is_some() {
             // The ticks before this one may have been compared with that, and nobody has compared those that come now.
             self.uncheck_last();
+        }
+        // How long a tick is comes with the first one, and the next whole state may be a second away.
+        if let Some(window) = self.window
+            && entry.given.dt > 0.0
+        {
+            self.capacity = ((window.as_secs_f64() / f64::from(entry.given.dt)).ceil() as usize).max(2);
         }
         self.entries.push_back(entry);
     }
@@ -584,7 +585,7 @@ impl GameplayHost {
         let from = self.ring().exact_from;
         if tick < from && !self.is_quiet() {
             self.say(format!(
-                "a model was loaded while the game ran, and the ticks before {from} can't be played again without it. Of those only whole states can be shown, about one a second"
+                "a model was loaded while the game was running. Ticks before {from} can't be replayed exactly. Only full snapshots are available there, about one per second"
             ));
         }
     }
@@ -599,7 +600,7 @@ impl GameplayHost {
                 return Ok(());
             }
         }
-        Err(GameplayError::Snapshot(format!("nobody knows exactly what tick {tick} was, and this is tick {}", self.tick())))
+        Err(GameplayError::Snapshot(format!("tick {tick} can't be restored exactly. This is tick {}", self.tick())))
     }
 
     /// Goes to `tick`, by playing even if that is known to lead elsewhere. That is good enough to run a tick once more that
@@ -636,14 +637,14 @@ impl GameplayHost {
         let left = self.ring().end_at(tick).filter(|_| !self.ring().is_exact(tick)).map(|whole| (tick, whole.clone()));
         let last = || self.ring().last_whole(tick).and_then(|entry| Some((entry.tick, entry.whole.clone()?)));
         let Some((from, whole)) = left.or_else(last) else {
-            return Err(GameplayError::Snapshot(format!("nothing leads to tick {tick}")));
+            return Err(GameplayError::Snapshot(format!("tick {tick} can't be reached")));
         };
         if from == tick {
             self.ring_mut().asked = whole.sounds.clone();
             return self.restore_whole(world, &whole);
         }
         let ran = self.unheard(world, |host, world| {
-            host.play_ticks(world, tick, tick, &mut |_, _| ())?;
+            host.play_ticks(world, tick, tick, &mut |_, _, _| ())?;
             let asked = host.take_sounds();
             host.land(world)?;
             host.check_from(world, tick)?;
@@ -659,7 +660,7 @@ impl GameplayHost {
     pub(super) fn reachable(&self, tick: u64) -> Result<(), GameplayError> {
         match self.ring().range() {
             Some((first, last)) if (first..=last).contains(&tick) => Ok(()),
-            range => Err(GameplayError::Snapshot(format!("tick {tick} is not in the history {range:?}"))),
+            range => Err(GameplayError::Snapshot(format!("tick {tick} isn't in the history {range:?}"))),
         }
     }
 
@@ -670,9 +671,9 @@ impl GameplayHost {
         world: &mut World,
         from: u64,
         to: u64,
-        seen: &mut dyn FnMut(u64, &World),
+        seen: &mut dyn FnMut(&Self, u64, &World),
     ) -> Result<(), GameplayError> {
-        let missing = || GameplayError::Snapshot(format!("nothing leads to tick {from}"));
+        let missing = || GameplayError::Snapshot(format!("tick {from} can't be reached"));
         let first = self.ring().last_whole(from).ok_or_else(missing)?.tick;
         for tick in first..=to {
             if tick == first {
@@ -683,7 +684,7 @@ impl GameplayHost {
                 self.play_layer(world, tick)?;
             }
             if tick >= from {
-                seen(tick, world);
+                seen(self, tick, world);
             }
         }
         Ok(())
@@ -700,7 +701,7 @@ impl GameplayHost {
     }
 
     fn try_play_on(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
-        let missing = || GameplayError::Snapshot(format!("nothing leads to tick {tick}"));
+        let missing = || GameplayError::Snapshot(format!("tick {tick} can't be reached"));
         let entry = self.ring().get(tick).ok_or_else(missing)?;
         let (given, whole, is_new) = (entry.given.clone(), entry.whole.clone(), entry.is_new);
         let Some(whole) = whole else { return self.play_tick(world, &given) };
@@ -804,7 +805,7 @@ impl GameplayHost {
     pub(super) fn tell_difference(&mut self) {
         if let Some(tick) = self.ring().differs.filter(|_| !self.is_quiet()) {
             self.say(format!(
-                "tick {tick} was another one when it was played again, so nobody knows what the ticks before it really were. From now on only whole states can be shown, about one a second"
+                "replay of tick {tick} differs from the original. Earlier ticks can't be restored exactly. Only full snapshots are available, about one per second"
             ));
         }
     }
@@ -819,7 +820,10 @@ impl GameplayHost {
         // One that isn't in here goes on, however fast it is this time.
         let ends = given.ends.iter().map(|&(task, computed)| (task, (tick, computed))).collect();
         let before = self.vm_mut().set_task_ends(Some(ends));
+        // What the scripts send has been sent the first time.
+        let reach = self.vm_mut().set_reach(Reach::Machine);
         let ran = self.step(world, given.dt, &given.input);
+        self.vm_mut().set_reach(reach);
         self.vm_mut().set_task_ends(before);
         ran.map_err(|fault| GameplayError::Script(fault.to_string()))
     }
@@ -860,9 +864,9 @@ impl GameplayHost {
             self.lines_watched = Some(Instant::now());
         }
     }
-    /// Stops counting when nobody asked for a while.
+    /// Stops counting when nobody asked for a while. A debugger that counts too has its numbers from the same place.
     pub(super) fn forget_lines(&mut self) {
-        if self.lines_watched.is_some_and(|asked| asked.elapsed() > WATCH) {
+        if self.lines_watched.is_some_and(|asked| asked.elapsed() > WATCH) && !self.is_counted() {
             self.lines_watched = None;
             self.vm_mut().disable_counters();
         }
@@ -902,7 +906,7 @@ impl GameplayHost {
         let fault = self
             .fault()
             .cloned()
-            .ok_or_else(|| GameplayError::Reload("no script has faulted".into()))?;
+            .ok_or_else(|| GameplayError::Reload("no script error".into()))?;
         self.reloadable()?;
         let target = fault.tick.saturating_sub(1);
         self.reachable(target)?;

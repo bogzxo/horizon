@@ -2364,9 +2364,78 @@ fn a_part_that_was_read_elsewhere_counts_until_the_text_changes() {
         old_end_line: 300,
         new_end_line: 300,
     };
-    grammar.read_edit_fast(&lines, 2, edit);
+    grammar.read_edit_fast(&lines, 2, edit, usize::MAX);
     assert_eq!(grammar.take_part(part), None);
     assert_eq!(grammar.lexed_line_count(), 100);
+}
+
+/// A `/*` changes the colours of every line below it. Read a part at a time, with more edits in between, they end as those of
+/// the whole text.
+#[test]
+fn colours_read_a_part_at_a_time_end_as_those_of_the_whole_text() {
+    let texts = [
+        ("source.rust", ["fn a(b: u8) {", "    /* one", " two */ let b = \"c\";", "}", "", "let d = r#\"", "\"#;", "// e"]),
+        ("source.hidl", ["fn a(b) {", "    /* one", " two */ let b = \"c\";", "}", "", "let { d, e } = f(b);", "for g in d { a(g); }", "// h"]),
+    ];
+    let mut seed = 7_u64;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % below
+    };
+    for (scope, pieces) in texts {
+        let mut grammar = LanguageRegistry::new().textmate_for_scope(scope).expect(scope);
+        let mut whole = grammar.clone();
+        let mut lines: Vec<&str> = (0..200).map(|_| pieces[random(pieces.len())]).collect();
+        grammar.read_window(&lines, 0, lines.len());
+        let (mut left, mut compared) = (0, 0);
+        for step in 1..600 {
+            let start_line = random(lines.len());
+            let old_end_line = (start_line + random(3)).min(lines.len() - 1);
+            let new: Vec<_> = (0..1 + random(3)).map(|_| pieces[random(pieces.len())]).collect();
+            let edit = TextEdit { start_line, old_end_line, new_end_line: start_line + new.len() - 1 };
+            lines.splice(start_line..=old_end_line, new);
+            grammar.read_edit_fast(&lines, step, edit, start_line + random(20));
+            left += usize::from(grammar.first_behind().is_some());
+            if random(3) == 0 {
+                grammar.read_behind(&lines, 1 + random(10));
+            }
+            if random(4) != 0 {
+                continue;
+            }
+            while grammar.read_behind(&lines, 1 + random(30)).is_some() {}
+            whole.read_window(&lines, step, lines.len());
+            assert_eq!(grammar.lexed_line_count(), lines.len());
+            for line in 0..lines.len() {
+                assert_eq!(grammar.span_at(line), whole.span_at(line), "{scope}, line {line} after step {step}");
+            }
+            compared += 1;
+        }
+        assert!(left > 50 && compared > 50, "{scope} {left} {compared}");
+    }
+}
+
+#[test]
+fn a_key_that_opens_a_comment_reads_as_many_lines_in_a_text_of_any_length() {
+    for scope in ["source.rust", "source.hidl"] {
+        for count in [1_000, 20_000] {
+            let mut lines = vec!["let a = 1;"; count];
+            let mut grammar = LanguageRegistry::new().textmate_for_scope(scope).expect(scope);
+            grammar.read_window(&lines, 1, count);
+            let edit = TextEdit { start_line: 100, old_end_line: 100, new_end_line: 100 };
+            lines[100] = "let ab = 1;";
+            assert_eq!(grammar.read_edit_fast(&lines, 2, edit, 160), 1, "{scope}");
+            lines[100] = "/* let a = 1;";
+            assert_eq!(grammar.read_edit_fast(&lines, 3, edit, 160), 60, "{scope}");
+            assert_eq!(grammar.read_behind(&lines, 50), Some(160..210), "{scope}");
+            // Closed again, only what was read as a comment is read once more, and one line that says so.
+            lines[100] = "let a = 1;";
+            let mut read = grammar.read_edit_fast(&lines, 4, edit, 160);
+            while let Some(lines) = grammar.read_behind(&lines, 50) {
+                read += lines.len();
+            }
+            assert!(read <= 111, "{scope} {read}");
+        }
+    }
 }
 
 /// Characters of two, three and four bytes stand anywhere in a line, also right behind an operator, in the middle of a word and where a

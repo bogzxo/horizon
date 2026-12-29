@@ -9,7 +9,7 @@ const PLAYER: &str = "player";
 /// to one inside others, as in `Yard.StartNorth`. `Ok(false)` as long as nobody has the tag, since a script may still
 /// be about to spawn who plays.
 pub fn begin_from(world: &mut World, place: &str) -> Result<bool, String> {
-    let there = find(world, place).ok_or_else(|| format!("The scene has nothing called '{place}' to begin from."))?;
+    let there = find(world, place).ok_or_else(|| format!("Start entity '{place}' not found in the scene."))?;
     let Some(player) = world.find_by_tag(PLAYER) else { return Ok(false) };
     if player == there {
         return Ok(true);
@@ -34,7 +34,7 @@ pub fn begin_from(world: &mut World, place: &str) -> Result<bool, String> {
         at.is_some_and(|at| world.set_world_position(player, at))
     };
     if !moved {
-        return Err(format!("'{place}' is nowhere, or whoever plays is, so the game can't begin there."));
+        return Err(format!("Can't start at '{place}': it or the player has no position."));
     }
     // Nobody saw them on the way.
     world.snap(player);

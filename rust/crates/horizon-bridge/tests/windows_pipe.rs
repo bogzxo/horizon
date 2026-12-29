@@ -170,6 +170,7 @@ fn hello(scene: &str) -> HelloMessage {
         external_memory_kind: None,
         hdr: None,
         debugger: None,
+        word: None,
     }
 }
 

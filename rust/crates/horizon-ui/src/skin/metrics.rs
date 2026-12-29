@@ -56,16 +56,14 @@ pub struct SkinMetrics {
 fn number(key: &str, value: &Value) -> Result<f32, SkinLoadError> {
     match value {
         Value::Number(n) => Ok(*n as f32),
-        _ => Err(SkinLoadError::new(format!("{key} has to be a number."))),
+        _ => Err(SkinLoadError::new(format!("{key} must be a number."))),
     }
 }
 
 fn flag(key: &str, value: &Value) -> Result<bool, SkinLoadError> {
     match value {
         Value::Bool(b) => Ok(*b),
-        _ => Err(SkinLoadError::new(format!(
-            "{key} has to be true or false."
-        ))),
+        _ => Err(SkinLoadError::new(format!("{key} must be true or false."))),
     }
 }
 
@@ -73,7 +71,7 @@ fn flag(key: &str, value: &Value) -> Result<bool, SkinLoadError> {
 fn edges(key: &str, value: &Value) -> Result<Insets, SkinLoadError> {
     let shape = || {
         SkinLoadError::new(format!(
-            "{key} has to be a number, a vec(horizontal, vertical) or a vec(left, top, right, bottom)."
+            "{key} must be a number, a vec(horizontal, vertical) or a vec(left, top, right, bottom)."
         ))
     };
     let parts: Vec<f32> = match value {
@@ -117,13 +115,13 @@ pub const TERMINAL_NAMES: [&str; 16] = [
 fn palette(key: &str, value: &Value) -> Result<BTreeMap<String, Color>, SkinLoadError> {
     let Some(entries) = value.as_object() else {
         return Err(SkinLoadError::new(format!(
-            "{key} has to be an object of colours."
+            "{key} must be an object of colors."
         )));
     };
     let mut colors = BTreeMap::new();
     for (name, color) in entries {
         let color = parse_color(color).ok_or_else(|| {
-            SkinLoadError::new(format!("{key}.{name} has to be a colour, vec(r, g, b, a)."))
+            SkinLoadError::new(format!("{key}.{name} must be a color: vec(r, g, b, a)."))
         })?;
         colors.insert(name.clone(), color);
     }
@@ -139,7 +137,7 @@ impl SkinMetrics {
                 "row_height" => self.row_height = Some(number(key, value)?.max(0.0)),
                 "text_sizes" => {
                     let Some(sizes) = value.as_object() else {
-                        return Err(SkinLoadError::new("text_sizes has to be an object."));
+                        return Err(SkinLoadError::new("text_sizes must be an object."));
                     };
                     for (role, size) in sizes {
                         let scale = number(&format!("text_sizes.{role}"), size)?;
@@ -150,7 +148,7 @@ impl SkinMetrics {
                             "title" => self.title_scale = Some(scale),
                             other => {
                                 return Err(SkinLoadError::new(format!(
-                                    "'{other}' isn't a size of text, caption, body, heading or title."
+                                    "'{other}' isn't a text size. Use caption, body, heading or title."
                                 )));
                             }
                         }
@@ -174,7 +172,7 @@ impl SkinMetrics {
                 "spacing" => self.spacing = Some(number(key, value)?),
                 "density" => match value {
                     Value::String(name) => self.density = Some(name.clone()),
-                    _ => return Err(SkinLoadError::new("density has to be a name.")),
+                    _ => return Err(SkinLoadError::new("density must be a name.")),
                 },
                 "smooth" => self.smooth = Some(flag(key, value)?),
                 "syntax" => self.syntax.extend(palette(key, value)?),
@@ -188,7 +186,7 @@ impl SkinMetrics {
                         .find(|name| !TERMINAL_NAMES.contains(&name.as_str()))
                     {
                         return Err(SkinLoadError::new(format!(
-                            "'{name}' isn't one of a terminal's sixteen colours, they're {}.",
+                            "'{name}' isn't one of the 16 terminal colors: {}.",
                             TERMINAL_NAMES.join(", ")
                         )));
                     }
@@ -201,20 +199,20 @@ impl SkinMetrics {
                 }
                 "icon_sets" => {
                     let Some(sets) = value.as_object() else {
-                        return Err(SkinLoadError::new("icon_sets has to be an object."));
+                        return Err(SkinLoadError::new("icon_sets must be an object."));
                     };
                     let mut said = BTreeMap::new();
                     for (set, names) in sets {
                         let Some(renamed) = names.as_object() else {
                             return Err(SkinLoadError::new(format!(
-                                "icon_sets.{set} has to be an object."
+                                "icon_sets.{set} must be an object."
                             )));
                         };
                         let mut other = BTreeMap::new();
                         for (name, icon) in renamed {
                             let Value::String(icon) = icon else {
                                 return Err(SkinLoadError::new(format!(
-                                    "icon_sets.{set}.{name} has to be text."
+                                    "icon_sets.{set}.{name} must be text."
                                 )));
                             };
                             other.insert(name.clone(), icon.clone());

@@ -438,7 +438,7 @@ impl NavMeshes3D {
 fn problem(world: &World, id: EntityId, error: &WalkError) -> String {
     let name = world.entity(id).map_or("", |entity| entity.name.as_str());
     match error {
-        WalkError::TooMuch => format!("Part of the ground in the NavMesh3D of '{name}' has too much in it and has no ways: {error}. Give what lies there simpler colliders, or another `layer`."),
-        _ => format!("Nobody can walk in the NavMesh3D of '{name}': {error}."),
+        WalkError::TooMuch => format!("NavMesh3D of '{name}': a section is too complex and has no navigation: {error}. Use simpler colliders there or a different `layer`."),
+        _ => format!("The NavMesh3D of '{name}' has no walkable area: {error}."),
     }
 }

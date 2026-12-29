@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+mod behind;
 mod bundled;
 mod css_colors;
 pub mod guides;
@@ -18,22 +19,23 @@ pub mod scopes;
 pub mod semantic;
 pub mod textmate;
 mod textmate_regex;
+mod swatch_lines;
 mod tm_engine;
 mod unicode_props;
 mod unusual;
 
-pub use css_colors::{css_color_like, extract_css_swatches_lines};
+pub use css_colors::css_color_like;
 pub use guides::{
     BracketScope, IndentGuide, enclosing_bracket_scope, indent_guides, same_brackets_on_line,
 };
 pub use hidl::{
     HidlArt, HidlArtKind, HidlSwatch, TodoItem, TodoTag, extract_hidl_art, extract_hidl_art_lines,
-    extract_hidl_swatches, extract_hidl_swatches_lines, extract_shader_swatches,
-    extract_shader_swatches_lines, extract_todos, extract_todos_lines,
+    extract_hidl_swatches, extract_shader_swatches, extract_todos, extract_todos_lines,
 };
 pub use registry::{CodeLanguage, LanguageRegistry, PLAIN_TEXT, without_backup_suffix};
 pub use scopes::SyntaxScopes;
 pub use semantic::{KeptPiece, SemanticIndex, SemanticOverlay, SemanticSpan};
+pub use swatch_lines::{SwatchLines, SwatchNotation};
 pub use textmate::{
     CaptureRule, D_TMLANGUAGE_JSON, GrammarError, GrammarRule, HIDL_TMLANGUAGE_JSON, LineTokens,
     ReadPart, RuleStackState, TOML_TMLANGUAGE_JSON, TextMateGrammar, TextMateHighlighter,
@@ -1195,11 +1197,11 @@ fn def_for(lang: Language) -> LanguageDef {
 }
 
 fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || c == '$'
+    c.is_alphabetic() || c == '_' || c == '$'
 }
 
 fn is_ident_continue(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+    c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 fn is_line_start(line: &str, index: usize) -> bool {
@@ -2981,7 +2983,7 @@ impl Highlighter {
         fresh_end: usize,
     ) {
         if self.language == Language::Hidl {
-            let (start, end) = hidl_lex::window(lines, states, from, fresh_end);
+            let (start, end) = hidl_lex::window(lines, |line| states.get(line), from, fresh_end);
             hidl_lex::overlay(lines, start, end, rows);
         }
     }
@@ -3676,6 +3678,20 @@ mod tests {
         );
         let h = Highlighter::for_extension("wgsl").unwrap();
         assert_eq!(h.language().name(), "WGSL");
+    }
+
+    #[test]
+    fn a_name_with_letters_beyond_ascii_is_one_word() {
+        let line = "let größe = 数 + é1;";
+        for language in [Language::Rust, Language::CSharp, Language::JavaScript] {
+            let found = Highlighter::new(language).highlight(line);
+            for name in ["größe", "数", "é1"] {
+                let at = line.find(name).unwrap();
+                let whole = found.lines[0].iter().any(|span| (span.start, span.length) == (at, name.len()));
+                assert!(whole, "{language:?} {name}: {:?}", found.lines[0]);
+            }
+        }
+        assert_eq!(word_range_at(line, 5), Some((4, 11)));
     }
 
     #[test]

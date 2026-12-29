@@ -6,9 +6,10 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_tween::{UISpring, UISpringPreset};
 
+use crate::accessibility::{AccessNode, Role};
 use super::{BASE_TEXT_PX, ease_toward, icon_in, parse_origin, parse_tone, shown};
 use crate::look::{
-    Face, Icon, Joins, OFF, State, Variant, corner, height, icon, line, parts, space, text, width,
+    Face, Icon, Joins, OFF, State, Variant, corner, height, line, parts, space, text,
 };
 use crate::skin::SurfaceState;
 use crate::theme::{TextRole, Theme, Tone, towards};
@@ -19,8 +20,6 @@ use crate::{Action, Appearance, EventCtx, Paint, ResizeEdges, Ui, Widget, Widget
 pub enum Shape {
     #[default]
     Usual,
-    /// One of a bar of icons at the edge of a window. The one whose view is open has a line at that edge.
-    Rail,
     /// It opens something to type in and looks like it: the words at its left, the keys at its right.
     Field,
     /// A word in a line of others, with what holds behind it, such as "Problems 1".
@@ -184,7 +183,7 @@ impl Button {
             return Ok(());
         }
         let icon = Icon::named(name.split('~').next().unwrap_or(name));
-        self.icon = Some(icon.ok_or_else(|| format!("'{name}' is not an icon"))?);
+        self.icon = Some(icon.ok_or_else(|| format!("icon '{name}' not found"))?);
         Ok(())
     }
 
@@ -354,7 +353,7 @@ impl Button {
     /// unknown name leaves the button as it was and says so.
     pub fn set_align(&mut self, name: &str) -> Result<(), String> {
         self.align = parse_origin(name).ok_or_else(|| {
-            format!("align must be an origin name like center, left, top_left (got '{name}')")
+            format!("align must be an origin name such as center, left or top_left (got '{name}')")
         })?;
         Ok(())
     }
@@ -383,7 +382,7 @@ impl Button {
     pub fn set_tone_name(&mut self, name: &str) -> Result<(), String> {
         let known = "neutral, accent, success, warning, danger, info";
         self.tone = parse_tone(name)
-            .ok_or_else(|| format!("tone has to be one of: {known} (got '{name}')"))?;
+            .ok_or_else(|| format!("tone must be one of: {known} (got '{name}')"))?;
         Ok(())
     }
 
@@ -449,7 +448,7 @@ impl Button {
     pub fn set_indicator_name(&mut self, names: &str) -> Result<(), String> {
         let known = "none, left, right, top, bottom, horizontal, vertical, all";
         self.indicator = ResizeEdges::from_names(names)
-            .ok_or_else(|| format!("indicator has to be one of: {known} (got '{names}')"))?;
+            .ok_or_else(|| format!("indicator must be one of: {known} (got '{names}')"))?;
         Ok(())
     }
 
@@ -498,7 +497,7 @@ impl Button {
         }
     }
 
-    /// Puts what holds behind the word or on the icon of `button`. `true` when it says something else than before.
+    /// Puts what holds behind the word of `button`. `true` when it says something else than before.
     pub fn say(ui: &mut Ui, button: WidgetId, note: &str, tone: Tone) -> bool {
         let is_new = ui
             .get::<Self>(button)
@@ -527,6 +526,8 @@ impl Button {
             px: self.label_px(),
             icon_px: self.icon_size.map(|px| px.round().max(1.0)),
             icon_ink: self.icon_color,
+            swatch: None,
+            ink: None,
         }
     }
 
@@ -547,15 +548,14 @@ impl Button {
         match self.shape {
             Shape::Usual => {
                 let face = self.face(icon, &label);
-                let pad = self.padding();
-                let wide = face.width(&self.shown_variant().font(font)) + pad.left + pad.right;
-                if face.is_icon() {
-                    wide.max(self.height(font)).ceil()
-                } else {
-                    wide.ceil()
+                let wide = face.width(&self.shown_variant().font(font));
+                if face.is_icon() && self.padding.is_none() {
+                    // A square, unless the icon is larger than a button is high.
+                    return self.height(font).max((wide + space::TIGHT * 2.0).ceil());
                 }
+                let pad = self.padding();
+                (wide + pad.left + pad.right).ceil()
             }
-            Shape::Rail => width::RAIL,
             Shape::Field => {
                 let keys = if self.keys.is_empty() {
                     0.0
@@ -576,9 +576,6 @@ impl Button {
     }
 
     fn height(&self, font: &Font) -> f32 {
-        if self.shape == Shape::Rail {
-            return height::RAIL;
-        }
         let pad = self.padding();
         let line = font
             .line_height(self.label_px())
@@ -751,47 +748,6 @@ impl Button {
         }
     }
 
-    fn paint_rail(&self, ctx: &mut Paint<'_>, state: State) {
-        let (t, area) = (ctx.theme, ctx.bounds);
-        let ink = if self.selected || state != State::Rest {
-            t.ink()
-        } else {
-            t.quiet()
-        };
-        if let Some(sign) = self.icon {
-            parts::sign(ctx.canvas, area, sign, icon::RAIL, ink);
-        }
-        if self.selected {
-            let line = Rect::new(
-                area.x,
-                area.y + space::INNER,
-                line::MARK,
-                area.height - space::INNER * 2.0,
-            );
-            ctx.canvas
-                .rounded_rect(line, line.width * 0.5, t.accent.with_alpha(1.0));
-        }
-        if !self.note.is_empty() {
-            let high = height::BADGE - space::HAIR;
-            let wide = (ctx.font.measure(&self.note, text::SMALL).x + space::INNER).max(high);
-            let badge = Rect::new(
-                area.right() - wide - space::TIGHT,
-                area.y + space::TIGHT,
-                wide,
-                high,
-            );
-            ctx.canvas.rounded_rect(badge, high * 0.5, t.filled());
-            parts::word_in_middle(
-                ctx.canvas,
-                ctx.font,
-                badge.expand(space::TIGHT),
-                &self.note,
-                text::SMALL,
-                t.ink(),
-            );
-        }
-    }
-
     fn paint_field(&self, ctx: &mut Paint<'_>, state: State) {
         let (t, area) = (ctx.theme, ctx.bounds);
         let fill = if state == State::Rest {
@@ -857,7 +813,6 @@ impl Button {
         let state = self.state(ctx);
         match self.shape {
             Shape::Usual => self.paint_usual(ctx, state),
-            Shape::Rail => self.paint_rail(ctx, state),
             Shape::Field => self.paint_field(ctx, state),
             Shape::Word => self.paint_word(ctx, state),
         }
@@ -889,6 +844,15 @@ impl Button {
 }
 
 impl Widget for Button {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let node = AccessNode::new(Role::Button, shown(&self.label), bounds)
+            .with_value(&*self.note)
+            .with_keys(&*self.keys)
+            .selected(self.selected)
+            .disabled(!self.enabled);
+        Some(node.expanded(self.opens.then_some(self.selected)))
+    }
+
     fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<crate::Cursor> {
         Some(crate::Cursor::Pointer)
     }

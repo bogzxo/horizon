@@ -182,7 +182,7 @@ impl ArrangeOverlay {
             picture: None,
             picture_opacity: 0.7,
             veil: Color::rgba(0.0, 0.0, 0.0, 0.5),
-            hint: "Drag to move it, its handles size it, the wheel scales it. Alt frees its shape."
+            hint: "Drag to move, drag a handle to resize, scroll to scale. Hold Alt to change the aspect ratio."
                 .into(),
             lock_aspect_by_default: true,
             initial_rect: rect,

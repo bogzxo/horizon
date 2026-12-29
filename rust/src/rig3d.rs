@@ -121,7 +121,7 @@ pub fn skeleton_hash(model: &ImportedModel) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_beside(path: &str, files: &dyn ImportFiles) -> Result<RigFile, String> {
     match files.read(path) {
-        Ok(bytes) => RigFile::read(std::str::from_utf8(&bytes).map_err(|_| "it is no text".to_string())?),
+        Ok(bytes) => RigFile::read(std::str::from_utf8(&bytes).map_err(|_| "not a text file".to_string())?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RigFile::default()),
         Err(error) => Err(format!("it can't be read: {error}")),
     }
@@ -132,12 +132,12 @@ impl RigFile {
     /// A sentence that says what is wrong and where, for whoever wrote the file.
     pub fn read(text: &str) -> Result<Self, String> {
         if text.len() > MOST_BYTES {
-            return Err("it is larger than 1 MB".into());
+            return Err("exceeds 1 MB".into());
         }
         let declared = horizon_hidl::read_declarations(NAME, text).map_err(|e| format!("line {}: {}", e.line, e.message))?;
         let all = match &declared[..] {
             [(name, Value::Object(all))] if name == NAME => all,
-            _ => return Err(format!("it has to be let {NAME} = {{ … }};")),
+            _ => return Err(format!("expected let {NAME} = {{ … }};")),
         };
         only(all, &["skeleton_hash", "bones", "ragdoll"], NAME)?;
         let mut file = Self::default();
@@ -145,10 +145,10 @@ impl RigFile {
             file.skeleton_hash = text_of(hash, "skeleton_hash")?;
         }
         for (key, value) in part(all, "bones", NAME)? {
-            let role = Role::of_id(key).ok_or_else(|| format!("bones: there is no humanoid bone {key}"))?;
+            let role = Role::of_id(key).ok_or_else(|| format!("bones: unknown humanoid bone {key}"))?;
             let name = text_of(value, key)?;
             if let Some((other, _)) = file.bones.iter().find(|(_, other)| !name.is_empty() && **other == name) {
-                return Err(format!("bones: {name} is both {} and {key}", other.id()));
+                return Err(format!("bones: {name} is assigned to both {} and {key}", other.id()));
             }
             file.bones.insert(role, name);
         }
@@ -161,7 +161,7 @@ impl RigFile {
             let metres = |name: &str| match find(fields, name) {
                 None => Ok(None),
                 Some(Value::Number(size)) if *size > 0.0 && *size as f32 <= LARGEST => Ok(Some(*size as f32)),
-                Some(_) => Err(format!("{what}: {name} is a number of metres above 0, such as {name}: 0.21")),
+                Some(_) => Err(format!("{what}: {name} must be a number of meters greater than 0, for example {name}: 0.21")),
             };
             file.colliders.insert(key.clone(), ColliderEdit { radius: metres("radius")?, height: metres("height")? });
         }
@@ -172,15 +172,15 @@ impl RigFile {
             let angle = |name: &str, least: f32| match find(fields, name) {
                 None => Ok(None),
                 Some(Value::Measure(angle, Unit::Degrees)) if (least..=WIDEST).contains(&(*angle as f32)) => Ok(Some(*angle as f32)),
-                Some(Value::Measure(_, Unit::Degrees)) => Err(format!("{what}: {name} goes from {least}deg to {WIDEST}deg")),
-                Some(_) => Err(format!("{what}: {name} is an angle with its unit, such as {name}: 40deg")),
+                Some(Value::Measure(_, Unit::Degrees)) => Err(format!("{what}: {name} must be from {least}deg to {WIDEST}deg")),
+                Some(_) => Err(format!("{what}: {name} must be an angle with a unit, for example {name}: 40deg")),
             };
             let limit = LimitEdit { min: angle("min", -WIDEST)?, max: angle("max", -WIDEST)?, swing: angle("swing", 1.0)? };
             if limit.min.zip(limit.max).is_some_and(|(min, max)| min >= max) {
-                return Err(format!("{what}: min has to be less than max"));
+                return Err(format!("{what}: min must be less than max"));
             }
             if limit.swing.is_some() && (limit.min.is_some() || limit.max.is_some()) {
-                return Err(format!("{what}: a joint has either min and max or swing"));
+                return Err(format!("{what}: a joint has either min and max, or swing"));
             }
             file.limits.insert(key.clone(), limit);
         }
@@ -229,7 +229,7 @@ impl RigFile {
         let mut said = vec![];
         for (role, name) in self.bones.iter().filter(|(_, name)| !name.is_empty()) {
             if !rig.joints.iter().any(|joint| joint.name == *name) {
-                said.push(format!("bones: {} is {name}, and the model has no bone of that name.", role.id()));
+                said.push(format!("bones: {} is assigned to {name}, which doesn't exist in the model.", role.id()));
             }
         }
         let shapes = crate::components3d::ragdoll_shapes(rig, anatomy);
@@ -240,17 +240,17 @@ impl RigFile {
                 continue;
             };
             let Some(shape) = shapes.iter().find(|shape| shape.joint == joint) else {
-                said.push(format!("{what}: {key} has no collider of its own, it goes along with the bone above it."));
+                said.push(format!("{what}: {key} has no collider. It moves with its parent bone."));
                 continue;
             };
             let Some(limit) = self.limits.get(key).filter(|_| what == "limits") else { continue };
             match (shape.limit, limit.swing.is_some()) {
-                (None, _) => said.push(format!("limits: {key} is where the ragdoll begins, so it has no joint.")),
+                (None, _) => said.push(format!("limits: {key} is the root of the ragdoll and has no joint.")),
                 (Some(Bend3D::Hinge { .. }), true) => {
-                    said.push(format!("limits: {key} is a hinge. It has min and max and no swing."));
+                    said.push(format!("limits: {key} is a hinge. Use min and max, not swing."));
                 }
                 (Some(Bend3D::Ball { .. }), false) => {
-                    said.push(format!("limits: {key} is a ball joint. It has swing and neither min nor max."));
+                    said.push(format!("limits: {key} is a ball joint. Use swing, not min and max."));
                 }
                 _ => {}
             }
@@ -276,7 +276,7 @@ fn key_of(joint: u32, rig: &Rig, anatomy: &Anatomy) -> Option<String> {
 fn fields<'a>(value: &'a Value, what: &str) -> Result<&'a [(String, Value)], String> {
     match value {
         Value::Object(fields) => Ok(fields),
-        _ => Err(format!("{what} is not in braces")),
+        _ => Err(format!("{what} must be in braces")),
     }
 }
 
@@ -292,13 +292,13 @@ fn part<'a>(all: &'a [(String, Value)], name: &str, what: &str) -> Result<&'a [(
 fn text_of(value: &Value, what: &str) -> Result<String, String> {
     match value {
         Value::String(text) => Ok(text.clone()),
-        _ => Err(format!("{what} is a text in quotes")),
+        _ => Err(format!("{what} must be text in quotes")),
     }
 }
 
 fn only(fields: &[(String, Value)], known: &[&str], what: &str) -> Result<(), String> {
     match fields.iter().find(|(key, _)| !known.contains(&key.as_str())) {
-        Some((key, _)) => Err(format!("{what} has a field {key} that nobody knows. There are {}", known.join(", "))),
+        Some((key, _)) => Err(format!("{what}: unknown field {key}. Available: {}", known.join(", "))),
         None => Ok(()),
     }
 }

@@ -1,5 +1,5 @@
-//! Every skin under `Horizon/Assets/uix`, read off the disk the way the engine reads it and without a window (C#
-//! `UISkinPackTests`): whether its files say what they have to, whether its sheet has (or falls back on) every piece of
+//! The skin the engine ships and the small test skins with art, read off the disk the way the engine reads them and
+//! without a window (C# `UISkinPackTests`): whether its files say what they have to, whether its sheet has (or falls back on) every piece of
 //! art the components ask for in every theme, and whether every sprite it names lies inside of the picture it is cut out
 //! of. A skin somebody adds is tested the day its folder is there. What `sonnet_scripted_properties.rs` and the sheet
 //! tests of `horizon-atlas` already say is not said again here: a theme refused for naming a field of the skin, a theme
@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use horizon_atlas::{AsepriteFile, SpriteSheetDefinition};
 use horizon_core::Color;
-use horizon_ui::skin::{AssetResolver, FsResolver, Palette, SkinPack};
+use horizon_ui::pickers::SkinPicker;
+use horizon_ui::skin::{AssetResolver, FsResolver, Palette, Skin, SkinPack, SkinState};
 use horizon_ui::theme::Theme;
 
 /// What the components and the layouts ask a skin with art for by name.
@@ -45,9 +46,9 @@ const WANTED: &[&str] = &[
     "star_flat",
     "round_check",
     "round_cross",
-    "xbox_a",
-    "xbox_dpad",
-    "ps_cross",
+    "pad_a",
+    "pad_dpad",
+    "pad_cross",
     "key_w",
     "key_space",
     "mouse_left",
@@ -56,17 +57,32 @@ const WANTED: &[&str] = &[
     "icon_shield",
 ];
 
-fn root() -> PathBuf {
+/// The skins the engine ships.
+fn shipped() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Horizon/Assets/uix")
 }
 
-fn folder(skin: &str) -> PathBuf {
-    root().join(skin)
+/// The small skins with art that only the tests and the gallery use.
+fn drawn() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Horizon.Testing/Assets/examples/skins")
 }
 
-/// Every folder that is a skin, by its name.
-fn names() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(root())
+/// The folder a skin is in, next to the ones it can inherit from.
+fn root(skin: &str) -> PathBuf {
+    if shipped().join(skin).is_dir() {
+        shipped()
+    } else {
+        drawn()
+    }
+}
+
+fn folder(skin: &str) -> PathBuf {
+    root(skin).join(skin)
+}
+
+/// Every folder in `root` that is a skin, by its name.
+fn skins_in(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root)
         .expect("the skins are in the repository")
         .filter_map(Result::ok)
         .filter(|entry| entry.path().join("skin.hor").is_file())
@@ -76,10 +92,20 @@ fn names() -> Vec<String> {
     names
 }
 
+fn names() -> Vec<String> {
+    let mut names = skins_in(&shipped());
+    names.extend(skins_in(&drawn()));
+    names
+}
+
 fn load(skin: &str, theme: Option<&str>) -> SkinPack {
     // The folder of all the skins is the resolver's root: a skin inherits from the one next to it.
-    SkinPack::load_themed(&format!("{skin}/skin.hor"), &FsResolver::new(root()), theme)
-        .unwrap_or_else(|error| panic!("{skin} {theme:?}: {error:?}"))
+    SkinPack::load_themed(
+        &format!("{skin}/skin.hor"),
+        &FsResolver::new(root(skin)),
+        theme,
+    )
+    .unwrap_or_else(|error| panic!("{skin} {theme:?}: {error:?}"))
 }
 
 fn sheet(skin: &str) -> Option<SpriteSheetDefinition> {
@@ -131,19 +157,11 @@ fn files(entries: &[(&'static str, &'static str)]) -> Files {
 }
 
 #[test]
-fn there_are_the_skins_that_were_asked_for() {
-    let skins = names();
-    for wanted in [
-        "dead_revolver",
-        "flat",
-        "retro_windows",
-        "kenney",
-        "adventure",
-        "dragon",
-        "scifi",
-    ] {
-        assert!(skins.iter().any(|skin| skin == wanted), "{wanted}");
-    }
+fn the_engine_ships_the_flat_skin_and_no_art() {
+    assert_eq!(skins_in(&shipped()), ["flat"]);
+    assert!(sheet("flat").is_none());
+    // The ones the tests are about, a test that goes through all skins would pass without any.
+    assert_eq!(skins_in(&drawn()), ["blocks", "glass", "patches"]);
 }
 
 #[test]
@@ -168,19 +186,16 @@ fn a_skin_says_what_it_is_called_and_which_theme_is_its_usual_one() {
 }
 
 #[test]
-fn a_skin_has_its_credits_next_to_it() {
-    for skin in names() {
-        // The two the engine always had are its own. Whatever was got from somebody says who and under what.
-        if matches!(skin.as_str(), "dead_revolver" | "flat") {
-            continue;
-        }
-        let credits = folder(&skin).join("README.txt");
-        assert!(
-            credits.is_file(),
-            "{skin} has art somebody made and no README.txt saying who"
-        );
-        let text = std::fs::read_to_string(credits).unwrap();
-        assert!(text.contains("http"), "{skin}'s README.txt names no source");
+fn a_skin_with_art_has_its_credits_next_to_it() {
+    for skin in names().iter().filter(|skin| sheet(skin).is_some()) {
+        // Whoever made it and under what licence, in its folder or in the one of all the skins.
+        let credits = [folder(skin), root(skin)]
+            .map(|folder| folder.join("README.txt"))
+            .into_iter()
+            .find_map(|file| std::fs::read_to_string(file).ok())
+            .unwrap_or_else(|| panic!("{skin} has art and no README.txt saying who made it"));
+        assert!(credits.contains(skin.as_str()), "{skin}");
+        assert!(credits.contains("licence"), "{skin}");
     }
 }
 
@@ -219,6 +234,15 @@ fn the_flat_skin_has_its_themes_in_files_the_usual_one_first() {
             "visual_studio"
         ]
     );
+    // The picker offers the same ones without being told.
+    let picker = SkinPicker::default();
+    let offered = picker.selected_skin().expect("a skin to pick");
+    assert_eq!(
+        (offered.name.as_str(), offered.title.as_str()),
+        ("flat", "Flat")
+    );
+    assert_eq!(offered.themes, pack.theme_names_usual_first());
+    assert_eq!(picker.selected_theme(), pack.theme_name.as_deref());
     // Every one has a file in the folder, and all of them can be put on.
     for theme in pack.theme_names() {
         assert!(
@@ -301,7 +325,11 @@ fn themes_come_from_the_file_and_the_folder_and_a_base_is_known() {
         Some("lost"),
     )
     .unwrap_err();
-    assert!(lost.message.contains("hasn't got"), "{}", lost.message);
+    assert!(
+        lost.message.contains("doesn't exist in the"),
+        "{}",
+        lost.message
+    );
 }
 
 #[test]
@@ -379,7 +407,7 @@ fn image_of(skin: &str, image: &str) -> PathBuf {
     if direct.is_file() {
         return direct;
     }
-    root().join(image)
+    root(skin).join(image)
 }
 
 /// How big a picture is, for the two kinds the skins are cut out of.
@@ -438,33 +466,34 @@ fn every_sprite_of_a_skin_lies_inside_of_its_picture_with_borders_that_fit() {
 
 #[test]
 fn a_pack_borrows_what_it_hasnt_got_at_the_size_that_art_was_drawn_for() {
-    for skin in ["retro_windows", "kenney", "adventure", "dragon"] {
+    // What each of them hasn't got: a button of a gamepad, and a coin.
+    for (skin, lent) in [("patches", "pad_a"), ("glass", "coin")] {
         let sheet = sheet(skin).unwrap();
         // Its own button is its own picture, drawn at whatever the skin draws its art at.
         let own = sheet.resolve("button", None).expect("a button");
         assert!(own.image_path.contains(skin), "{skin}: {}", own.image_path);
         assert_eq!(own.scale, 0.0, "{skin}");
-        // A gamepad button it never had is Dead Revolver's, at the three times its size that was made for.
-        let borrowed = sheet.resolve("xbox_a", None).expect("a gamepad button");
+        // What it never had is Blocks', at the three times its size that was made for.
+        let borrowed = sheet.resolve(lent, None).expect(lent);
         assert!(
-            borrowed.image_path.contains("dead_revolver"),
+            borrowed.image_path.contains("blocks"),
             "{skin}: {}",
             borrowed.image_path
         );
         assert_eq!(borrowed.scale, 3.0, "{skin}");
         // And only the sprites are borrowed, the themes of that pack are not this one's.
-        assert!(!sheet.themes.contains_key("purple"), "{skin}");
+        assert!(!sheet.themes.contains_key("yellow"), "{skin}");
     }
 }
 
 #[test]
 fn the_high_resolution_pack_brings_icons_of_its_own() {
-    let sheet = sheet("scifi").unwrap();
-    // Pixel art blown up next to art this smooth looked like trash, so none of what a text draws is borrowed.
+    let sheet = sheet("glass").unwrap();
+    // Pixel art blown up next to art this smooth looks broken, so none of what a text draws is borrowed.
     for name in [
-        "xbox_a",
-        "xbox_dpad",
-        "ps_cross",
+        "pad_a",
+        "pad_dpad",
+        "pad_cross",
         "key_w",
         "key_space",
         "mouse_left",
@@ -480,20 +509,20 @@ fn the_high_resolution_pack_brings_icons_of_its_own() {
             .resolve(name, None)
             .unwrap_or_else(|| panic!("{name}"));
         assert!(
-            sprite.image_path.contains("scifi"),
+            sprite.image_path.contains("glass"),
             "{name}: {}",
             sprite.image_path
         );
         assert_eq!(sprite.scale, 0.0, "{name}");
     }
-    let skin = std::fs::read_to_string(folder("scifi").join("skin.hor")).unwrap();
+    let skin = std::fs::read_to_string(folder("glass").join("skin.hor")).unwrap();
     assert!(skin.contains("smooth: true"));
 }
 
 #[test]
 fn a_sprite_says_what_to_write_on_it_in_when_its_face_is_not_the_colour_of_the_rest() {
-    let sheet = sheet("kenney").unwrap();
-    // The solid buttons are written on in white, the white panel in whatever the skin writes in.
+    let sheet = sheet("blocks").unwrap();
+    // The solid buttons are written on in white, the panel in whatever the skin writes in.
     let button = sheet.resolve("button", Some("blue")).expect("a button");
     assert_eq!(button.text_color.map(|colour| colour[3]), Some(1.0));
     assert_eq!(button.text_color.map(|colour| colour[0]), Some(1.0));
@@ -506,7 +535,7 @@ fn a_sprite_says_what_to_write_on_it_in_when_its_face_is_not_the_colour_of_the_r
 
 #[test]
 fn a_theme_is_a_layer_and_a_sprite_is_in_the_same_place_on_every_one() {
-    let sheet = sheet("kenney").unwrap();
+    let sheet = sheet("blocks").unwrap();
     let blue = sheet.resolve("button", Some("blue")).expect("blue");
     let red = sheet.resolve("button", Some("red")).expect("red");
     assert_eq!(blue.layer.as_deref(), Some("blue"));
@@ -518,42 +547,46 @@ fn a_theme_is_a_layer_and_a_sprite_is_in_the_same_place_on_every_one() {
 }
 
 #[test]
-fn the_sakura_theme_is_a_layer_of_every_themed_file_of_dead_revolver() {
-    let folder = folder("dead_revolver");
-    for file in [
-        "buttons",
-        "panels",
-        "form_elements",
-        "value_bars",
-        "cursors",
-    ] {
+fn a_theme_is_a_layer_of_every_themed_file_of_a_skin() {
+    let folder = folder("blocks");
+    for file in ["buttons", "panels", "form"] {
         let document = AsepriteFile::open(folder.join(format!("{file}.aseprite")))
             .unwrap_or_else(|error| panic!("{file}: {error:?}"));
         assert!(
             document
                 .layers()
                 .iter()
-                .any(|layer| layer.child_level == 0 && layer.name == "sakura"),
-            "{file} has no layer called sakura"
+                .any(|layer| layer.child_level == 0 && layer.name == "red"),
+            "{file} has no layer called red"
         );
     }
-    // The same button in pink, and not the purple it was made out of.
-    let sheet = sheet("dead_revolver").unwrap();
-    let pink = sheet.resolve("button", Some("sakura")).expect("pink");
-    let purple = sheet.resolve("button", Some("purple")).expect("purple");
-    assert_eq!(pink.layer.as_deref(), Some("sakura"));
-    assert_ne!(pink.layer, purple.layer);
+    // The same button in red, and not the blue the skin comes up in.
+    let sheet = sheet("blocks").unwrap();
+    let red = sheet.resolve("button", Some("red")).expect("red");
+    let blue = sheet.resolve("button", Some("blue")).expect("blue");
+    assert_eq!(red.layer.as_deref(), Some("red"));
+    assert_ne!(red.layer, blue.layer);
+    assert!(load("blocks", None).theme_names().any(|name| name == "red"));
+}
+
+#[test]
+fn a_theme_without_art_of_its_own_is_drawn_in_the_art_it_names() {
+    let pack = load("patches", Some("night"));
+    assert_eq!(art_of(&pack, "night"), "moss");
+    assert!(!sheet("patches").unwrap().themes.contains_key("night"));
+    let skin = Skin::load_themed("patches/skin.hor", &FsResolver::new(drawn()), Some("night"))
+        .unwrap_or_else(|error| panic!("{error:?}"));
     assert!(
-        load("dead_revolver", None)
-            .theme_names()
-            .any(|name| name == "sakura")
+        skin.renderer()
+            .resolve("button", SkinState::Normal)
+            .is_some()
     );
 }
 
 #[test]
 fn the_overlay_and_the_editor_have_their_layouts() {
     // The performance overlay is put together out of these, a build that leaves them behind has no overlay.
-    let diagnostics = folder("diagnostics");
+    let diagnostics = shipped().join("diagnostics");
     for layout in [
         "performance_card.layout.hor",
         "performance_pill.layout.hor",

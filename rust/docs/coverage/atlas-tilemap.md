@@ -18,7 +18,7 @@ for it. The only measurements are the `cargo check` results below. There are no 
 | Content decoding and retention | `Horizon.Tests/Content/ContentDecodeTests.cs`, `ContentRetentionTests.cs` |
 | Image range and coalesced runs | `Horizon.Tests/Rendering/Pass2Rendering2DTests.cs` |
 | Smear | `Horizon.Tests/Core/Pass12HidlTileMapPhysicsTests.cs` (`SmearVertical`) |
-| Real sheets | `Horizon/Assets/uix/{dead_revolver,adventure}/sprites.hor` |
+| Real sheets | `Horizon.Testing/Assets/examples/skins/{blocks,patches,glass}/sprites.hor` |
 
 ## Rust paths
 
@@ -50,7 +50,7 @@ Tilemap (`crates/horizon-tilemap`):
 - Linked and paged sprites: `PagedSpriteSheet` and `AtlasPage` placement order match; placements
   now come back in input order.
 - State and layer inheritance: changed to the C# rule (see below). Real sheets checked against
-  `dead_revolver` (layers, `fallback: "blue"`, four states one 208 px block apart) and `adventure`
+  `blocks` (layers, `fallback: "blue"`, four states one 128 px block apart) and `patches`
   (`inherit` with `scale: 3`).
 - TSX and object templates, rotation, UV flips, animated tile and collider alignment, solid merge:
   read against the C#. Flip order (diagonal, horizontal, vertical), `merge_solid`, `build_colliders*`,

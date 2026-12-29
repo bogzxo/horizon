@@ -1,5 +1,5 @@
 // The atlas's side of the art, where every prop is in props.png, in pixels from its top left. See
-// Assets/uix/dead_revolver/sprites.hor in the engine for one that explains every option
+// skins/blocks/sprites.hor next to this folder for one that explains every option
 let props = {
     file: "props.png",
     sprites: {

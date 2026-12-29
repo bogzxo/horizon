@@ -104,22 +104,22 @@ pub struct Pieces {
 /// Why something can't be cut. The words are for whoever made the model.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum PiecesError {
-    #[error("the model has holes or faces that cross, so nobody can say what is inside of it. Close it, or break a block instead")]
+    #[error("the model has holes or intersecting faces, so its inside is undefined. Close it, or break a block instead")]
     Open,
     /// For whoever reads the models.
-    #[error("the model is cooked already, and only the one that it was made from can be cut into pieces")]
+    #[error("the model is cooked. Use its source model to break it into pieces")]
     Cooked,
-    #[error("the model has bones, and what bends can't be cut into pieces")]
+    #[error("models with bones can't be broken into pieces")]
     Bones,
-    #[error("the model has {0} triangles, and only one with up to {MOST_TRIANGLES} can be cut into pieces")]
+    #[error("the model has {0} triangles, the limit for breaking is {MOST_TRIANGLES}")]
     TooFine(usize),
     #[error("the model has no volume at this size")]
     Flat,
-    #[error("the model has {0} materials, and with those of the cracks there would be more than 256")]
+    #[error("the model has {0} materials. With the materials of the cracks it exceeds the limit of 256")]
     TooManySlots(usize),
-    #[error("the model could not be cut: its pieces would have {0} % of its volume")]
+    #[error("can't break the model: the pieces have {0} % of its volume")]
     Volume(i32),
-    #[error("the model could not be cut: one of its pieces would not be closed")]
+    #[error("can't break the model: one of the pieces isn't closed")]
     Torn,
 }
 

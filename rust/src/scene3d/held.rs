@@ -40,12 +40,12 @@ impl fmt::Display for Listed {
             let (private, card) = (all.virtual_mem as u64, if cfg!(windows) { self.card.reserved } else { 0 });
             writeln!(
                 f,
-                "Main memory: {:.0} MB private without the card's, {:.0} MB of all pages in use at the moment",
+                "Main memory: {:.0} MB private without GPU memory, {:.0} MB working set",
                 mb(private.saturating_sub(card)),
                 mb(all.physical_mem as u64)
             )?;
             if let Some(heap) = crate::graphics::Heap::now() {
-                writeln!(f, "{:>8.1} MB in the heap, {:.1} with what is free in it", mb(heap.used), mb(heap.taken))?;
+                writeln!(f, "{:>8.1} MB heap, {:.1} including free blocks", mb(heap.used), mb(heap.taken))?;
             }
         }
         let mut kinds: Held = vec![];
@@ -73,6 +73,6 @@ mod tests {
         let text = Listed { kinds, card: CardMemory::default() }.to_string();
         let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what} is missing in {text}"));
         assert!(at("6.5 MB tables") < at("5.0 MB worlds"));
-        assert!(at("5.0 MB worlds") < at("Card memory"));
+        assert!(at("5.0 MB worlds") < at("GPU memory:"));
     }
 }

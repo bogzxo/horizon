@@ -42,6 +42,7 @@ mod limbs;
 mod locomotion;
 mod look;
 mod made;
+mod measures;
 mod particles;
 mod plant_field;
 mod plant_kind;
@@ -67,6 +68,7 @@ pub use environment::{
 pub use day::{DayPhase, sun_height};
 pub use preset::{EnvironmentPreset3D, between, eased};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
+pub(crate) use beds::Beds;
 pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, Look3D, Pieces3D};
 pub(crate) use camera::{active_camera, jumps};
@@ -79,6 +81,7 @@ pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D
 pub use look::LookFiles3D;
 pub(crate) use look::{LookFile, LookKind, answer_the_storm, gloom, look_files};
 pub use made::made_of;
+pub use measures::field_measure;
 pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
 pub use plant_field::{PlantField3D, PlantGround3D, PlantPaint, Plants3D};
@@ -93,7 +96,7 @@ pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 pub use terrain::TerrainHeights3D;
-pub(crate) use terrain::TerrainLook;
+pub(crate) use terrain::{TerrainLook, beds_in};
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
 pub(crate) use volume::{VolumeNow, with_volumes};
 #[cfg(feature = "scripting")]

@@ -312,7 +312,7 @@ impl Extractor3D {
             let staying = kinds.iter().filter(|(_, kind, _)| !kind.scales_with_quality).map(|(_, kind, sown)| (*kind, *sown));
             if let Some((kind, sown)) = staying.max_by_key(many) {
                 crate::core::log_warning!(
-                    "There are {} plants of {} that never thin out, and with the others of that sort that is more than there is room for. Those farther away than {:.0} m aren't drawn. A larger `spacing`, or for few plants a smaller `share` with a higher `density`, keeps all of them.",
+                    "{} plants of {} are never thinned out and exceed the plant limit together with others of this type. Plants farther than {:.0} m aren't rendered. Increase `spacing`, or for sparse plants reduce `share` and increase `density`.",
                     sown.places.len(),
                     kind.asset.as_str(),
                     room.reach(kind, 0.0)

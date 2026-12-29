@@ -95,7 +95,7 @@ class NavMeshAgentView3D { public:
     }
     func follow(path: dynamic, repeat: dynamic = false): dynamic {
         let task = all();
-        navigation_wanted = new { does: "follow", entity: this._entity, path: if path == null { null } else { path._entity }, repeat: repeat, task: task, before: navigation_wanted };
+        navigation_wanted = new { does: "follow", entity: this._entity, path: path == null ? null : path._entity, repeat: repeat, task: task, before: navigation_wanted };
         return task;
     }
     func stop() {
@@ -141,8 +141,8 @@ class AnimatorView3D { public:
     func animation_event(name: text): dynamic => wait_for_animation_event(this._entity, name);
     // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
     func play(clip: text, fade: dynamic = null, sync: dynamic = null) {
-        if (this.playing != true) this.playing = true;
-        if (this.clip == clip) return;
+        if this.playing != true { this.playing = true; }
+        if this.clip == clip { return; }
         this.clip = clip;
         this.time = 0.0 as f32;
         this.blend = "";
@@ -249,7 +249,7 @@ class Pipeline3DView { public:
     var debug_view: dynamic = "lit";
     var _preset: dynamic = null;
     func set_preset(name: text): bool {
-        if (name != "performance" && name != "balanced" && name != "quality" && name != "cinematic") return false;
+        if name != "performance" && name != "balanced" && name != "quality" && name != "cinematic" { return false; }
         this._preset = name;
         true
     }
@@ -279,7 +279,7 @@ class WeatherView3D { public:
         let task = all();
         let had = new { wind: this.wind, wind_direction: this.wind_direction, gusts: this.gusts, rain: this.rain, snow: this.snow, clouds: this.clouds, temperature: this.temperature, fog: this.fog, thunder: this.thunder, dry_time: this.dry_time };
         this._asked = new { wind: wind, wind_direction: wind_direction, gusts: gusts, rain: rain, snow: snow, clouds: clouds, temperature: temperature, fog: fog, thunder: thunder, time: time, had: had, task: task, before: this._asked };
-        if (time == null) {
+        if time == null {
             // It is there at once, so who reads it finds it.
             this.wind = wind ?? this.wind;
             this.wind_direction = wind_direction ?? this.wind_direction;

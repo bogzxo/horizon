@@ -84,15 +84,17 @@ pub(in crate::gameplay) struct Sounds {
     ready: bool,
 }
 
+/// Whether a text of a script names a file that can be played.
+fn is_sound(text: &str) -> bool {
+    let end = text.rsplit_once('.').map(|(_, end)| end);
+    end.is_some_and(|end| ["ogg", "wav"].iter().any(|known| end.eq_ignore_ascii_case(known)))
+}
+
 /// The files that the scripts can play by name.
 pub(in crate::gameplay) fn files(sources: &[ScriptSource], program: &Program) -> Vec<String> {
     if !sources.iter().any(|source| mentions(&source.text, "play_sound", '(')) {
         return vec![];
     }
-    let is_sound = |text: &str| {
-        let end = text.rsplit_once('.').map(|(_, end)| end);
-        end.is_some_and(|end| ["ogg", "wav", "mp3", "flac"].iter().any(|known| end.eq_ignore_ascii_case(known)))
-    };
     let mut files: Vec<String> = vec![];
     for inst in program.mir().functions.values().flat_map(|function| function.insts.values()) {
         if let Op::Str(text) = &inst.op
@@ -219,7 +221,7 @@ impl GameplayHost {
         }
         asked.into_iter().rev().for_each(|one| self.sounds.ask(one));
         if let Some(file) = nowhere {
-            self.say(format!("play_sound {file}: the place it is to be heard from is not a number"));
+            self.say(format!("play_sound {file}: the position isn't finite"));
         }
         Ok(())
     }
@@ -371,5 +373,14 @@ impl GameplayHost {
                 source.play(mixer, at.unwrap_or_default().truncate(), ears);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_what_can_be_played_is_a_sound() {
+        let sounds = ["shot.ogg", "sounds/Rain.WAV", "theme.mp3", "theme.flac", "ogg"].map(super::is_sound);
+        assert_eq!(sounds, [true, true, false, false, false]);
     }
 }

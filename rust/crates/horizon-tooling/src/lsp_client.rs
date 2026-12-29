@@ -602,7 +602,7 @@ impl LanguageClient {
             let why = self
                 .failure
                 .clone()
-                .unwrap_or_else(|| "the server stopped".to_owned());
+                .unwrap_or_else(|| "the language server exited".to_owned());
             self.replies.push(Reply {
                 id,
                 answer: Answer::Failed(RequestError::Stopped(why)),
@@ -674,7 +674,7 @@ impl LanguageClient {
                 id,
                 answer: Answer::Failed(RequestError::Remote(RemoteError {
                     code: METHOD_NOT_FOUND,
-                    message: format!("the language server does not do {}", asked.method),
+                    message: format!("the language server doesn't support {}", asked.method),
                     data: None,
                 })),
             });
@@ -1561,7 +1561,7 @@ impl LanguageClient {
         } else {
             self.fail(reason.unwrap_or("the server closed the connection"));
         }
-        self.finish_pending("the server stopped");
+        self.finish_pending("the language server exited");
     }
 
     fn fail(&mut self, why: &str) {
@@ -1672,7 +1672,7 @@ impl LanguageClient {
         }
         let answer = match (&pending.kind, error) {
             (RequestKind::Initialize, Some(error)) => {
-                self.fail(&format!("initialize failed, {}", error.message));
+                self.fail(&format!("initialization failed: {}", error.message));
                 return;
             }
             (RequestKind::Initialize, None) => {
@@ -1687,7 +1687,7 @@ impl LanguageClient {
                 self.state = ClientState::Stopped;
                 self.session.abandon_waiting();
                 self.deferred.clear();
-                self.finish_pending("the server stopped");
+                self.finish_pending("the language server exited");
                 Answer::ShutDown
             }
             (kind, Some(error)) if kind.propagates_errors() => {

@@ -22,7 +22,7 @@ impl BridgeEndpoint {
         }
         if let Some(rest) = strip_prefix_ignore_case(endpoint, "unix:") {
             if rest.is_empty() {
-                return Err("unix socket endpoint is missing path".to_owned());
+                return Err("the unix socket endpoint has no path".to_owned());
             }
             return Ok(Self::UnixSocket(PathBuf::from(rest)));
         }

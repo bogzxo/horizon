@@ -32,7 +32,7 @@ fn affine(m: &ufbx::Matrix) -> Affine3A {
 /// What went wrong, in the words of the library. Its longer text can end within a letter, and asking for it would panic.
 fn said(error: &ufbx::Error) -> String {
     let text: &str = &error.description;
-    if text.is_empty() { "it is damaged".into() } else { format!("it can't be read as .fbx: {text}") }
+    if text.is_empty() { "the file is damaged".into() } else { format!("it can't be read as .fbx: {text}") }
 }
 
 fn limits() -> ufbx::AllocatorOpts {
@@ -59,13 +59,13 @@ pub fn read(bytes: &[u8]) -> Result<Motion, String> {
     };
     let scene = ufbx::load_memory(bytes, options).map_err(|error| said(&error))?;
     if scene.nodes.len() > MOST_JOINTS {
-        return Err(format!("it has {} joints, and {MOST_JOINTS} are the most", scene.nodes.len()));
+        return Err(format!("{} joints exceed the maximum of {MOST_JOINTS}", scene.nodes.len()));
     }
     let mut joints: Vec<Joint> = Vec::with_capacity(scene.nodes.len());
     for (at, node) in (&scene.nodes).into_iter().enumerate() {
         let parent = node.parent.as_ref().map(|parent| parent.element.typed_id);
         if parent.is_some_and(|parent| parent as usize >= at) {
-            return Err("its joints are not in order".into());
+            return Err("the joints aren't in order".into());
         }
         let name: &str = &node.element.name;
         // A name in front of a colon only says from which file a joint was taken.
@@ -75,7 +75,7 @@ pub fn read(bytes: &[u8]) -> Result<Motion, String> {
         joints.push(Joint { name: if name.is_empty() { format!("Joint {at}") } else { name.into() }, parent, rest });
     }
     if joints.iter().any(|joint| !joint.rest.matrix().is_finite()) {
-        return Err("a joint has a place that is not finite".into());
+        return Err("the position of a joint isn't finite".into());
     }
     let stance = by_pose(&scene, &joints);
     let (mut clips, mut warnings, mut room) = (vec![], vec![], Room::new());
@@ -112,7 +112,7 @@ pub fn read(bytes: &[u8]) -> Result<Motion, String> {
         }
         // Many files have an empty one from the program that wrote them.
         if tracks.is_empty() {
-            warnings.push(format!("The clip {name} moves nothing and is left out."));
+            warnings.push(format!("Clip {name} has no animation and was skipped."));
             continue;
         }
         clips.push(Clip { name: name.into(), seconds: seconds_of(&tracks), tracks });

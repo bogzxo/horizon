@@ -721,13 +721,13 @@ entity Fountain {
 #[test]
 fn a_wrong_layer_is_reported_with_its_entity_and_field() {
     for (wrong, message) in [
-        ("mask: [0]", "there is no layer 0"),
-        ("mask: [1, 33]", "there is no layer 33"),
-        ("mask: [1.5]", "there is no layer 1.5"),
-        ("mask: [actors]", "no layer names yet"),
-        ("mask: [all]", "no layer names yet"),
-        ("mask: actors", "no layer names yet"),
-        ("mask: -1", "no set of 32 layers"),
+        ("mask: [0]", "layer 0 doesn't exist"),
+        ("mask: [1, 33]", "layer 33 doesn't exist"),
+        ("mask: [1.5]", "layer 1.5 doesn't exist"),
+        ("mask: [actors]", "no layer names"),
+        ("mask: [all]", "no layer names"),
+        ("mask: actors", "no layer names"),
+        ("mask: -1", "isn't a valid layer mask"),
     ] {
         let (world, report) = load(&format!("scene 3d entity Crate {{ Collider3D hull {{ {wrong} }} }}"));
         let [(entity, field, found)] = &report.failures[..] else { panic!("{wrong}: {report:?}") };
@@ -1091,7 +1091,7 @@ fn a_cut_that_fails_keeps_the_last_collider_and_names_the_part() {
     let problems = edit(&mut world, Vec3::ZERO);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
-        problems[0].starts_with("The block 'Wall' keeps the collider it had: Door: the width is 0"),
+        problems[0].starts_with("The block 'Wall' keeps the collider it had: Door: width is 0"),
         "{problems:?}"
     );
     assert_eq!(into_wall(&world, 0.0, -1.0), None);

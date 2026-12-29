@@ -225,7 +225,7 @@ fn a_game_begins_from_a_marker() {
     let said = play(&["--from", "Yard.North"]);
     assert!(said.contains("at 120 5"), "{said}");
     let said = play(&["--from", "Yard.South"]);
-    assert!(said.contains("at 1 2") && said.contains("nothing called 'Yard.South'"), "{said}");
+    assert!(said.contains("at 1 2") && said.contains("'Yard.South' not found"), "{said}");
     let _ = fs::remove_dir_all(root);
 }
 
@@ -394,9 +394,9 @@ fn saved_files_come_into_a_game_that_runs() {
 
     // A mistake changes nothing, and is told with its line.
     save("scripts/Counter.hor", &script(2, "println(word(this.ticks));"));
-    game.says("Not reloaded, scripts did not compile:");
+    game.says("Not reloaded: script compilation failed:");
     assert!(game.says("scripts/Counter.hor:10").contains("word"));
-    game.says("The game goes on with the scripts it has");
+    game.says("The game continues with the previous scripts");
 
     // A new file makes it right, and what the game has reached stays.
     save("scripts/Words.hor", "namespace Watched;\n\nfunc word(ticks: int): text {\n    return ticks > 1 ? \"kept\" : \"lost\";\n}\n");
@@ -416,9 +416,9 @@ fn saved_files_come_into_a_game_that_runs() {
 
     // What the game can't take is said too.
     save("scenes/watch.scene.hor", "scene 2d\nentity One { Counter counter {} }\nentity Two {}\n");
-    game.says("scenes/watch.scene.hor is shown when the game goes to this scene again");
+    game.says("Changes in scenes/watch.scene.hor take effect the next time the scene is loaded");
     save("project.hor", &project.replace("0.1.0", "0.2.0"));
-    game.says("project.hor counts from the next start");
+    game.says("Changes in project.hor take effect after a restart");
 
     save("scripts/Counter.hor", &script(6, "quit();"));
     game.says("ran ");

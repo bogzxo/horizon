@@ -7,11 +7,10 @@ use std::sync::Arc;
 use glam::Vec2;
 use horizon_core::{Color, Insets, Origin, Rect};
 use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, MouseButton, Phase};
 
 use crate::skin::{SkinRenderer, SkinState};
 use crate::theme::{Theme, Tone};
-use crate::{Action, EventCtx, Paint, Widget};
+use crate::{EventCtx, Paint, Widget};
 
 /// The colour of text in the theme a script picks by name (`ink_role`, `dim`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +38,7 @@ impl Ink {
             "warning" => Ok(Self::Warning),
             "info" => Ok(Self::Info),
             other => Err(format!(
-                "'{other}' is not an ink role (default, muted, accent, success, warning, danger, info, on_accent)."
+                "'{other}' isn't an ink role (default, muted, accent, success, warning, danger, info, on_accent)."
             )),
         }
     }
@@ -137,6 +136,10 @@ impl<W: crate::Widget> Styled<W> {
 }
 
 impl<W: Widget> Widget for Styled<W> {
+    fn access_node(&self, bounds: horizon_core::Rect) -> Option<crate::accessibility::AccessNode> {
+        self.inner.access_node(bounds)
+    }
+
     fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
         self.inner.measure(font, available)
     }
@@ -156,7 +159,7 @@ impl<W: Widget> Widget for Styled<W> {
     fn window_panel_mut(&mut self) -> Option<&mut crate::panels::WindowPanel> {
         self.inner.window_panel_mut()
     }
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+    fn event(&mut self, ctx: &mut EventCtx, event: &horizon_input::Event) {
         self.inner.event(ctx, event)
     }
     fn shortcut(&mut self, ctx: &mut crate::EventCtx, event: &horizon_input::Event) {
@@ -170,6 +173,18 @@ impl<W: Widget> Widget for Styled<W> {
     }
     fn accepts_scroll(&self) -> bool {
         self.inner.accepts_scroll()
+    }
+    fn accepts_scroll_in(&self, bounds: Rect) -> bool {
+        self.inner.accepts_scroll_in(bounds)
+    }
+    fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
+        self.inner.can_autoscroll_at(bounds, point)
+    }
+    fn autoscroll_at(&mut self, bounds: Rect, anchor: Vec2, delta_px: Vec2) -> bool {
+        self.inner.autoscroll_at(bounds, anchor, delta_px)
+    }
+    fn scroll_area_hovered(&mut self, is_over: bool) -> bool {
+        self.inner.scroll_area_hovered(is_over)
     }
     fn tooltip(&self) -> Option<&str> {
         self.inner.tooltip()
@@ -326,257 +341,3 @@ impl Widget for RegionImage {
     }
 }
 
-/// The path to where one is, as a row of parts a click goes back to (C# `Breadcrumbs`). The last part is the
-/// brightest; when the parts do not fit the ones at the front are given up for an ellipsis. A click on a part says
-/// [`Action::Selected`] with its index.
-pub struct Breadcrumbs {
-    parts: Vec<String>,
-    /// How large the text is as a multiple of the default, 0 for the default.
-    pub text_scale: f32,
-    hover: Option<usize>,
-    pressed: Option<usize>,
-}
-
-/// One thing drawn in the row: a part of the path (`index` is `Some`) or the ellipsis that stands for the ones that
-/// do not fit.
-struct Piece {
-    index: Option<usize>,
-    text: String,
-    /// Where it starts, from the left of the row, and how wide it is, padding included.
-    x: f32,
-    width: f32,
-}
-
-impl Breadcrumbs {
-    const BASE_PX: f32 = 14.0;
-    const PAD: f32 = 4.0;
-    const ELLIPSIS: &'static str = "...";
-
-    pub fn new() -> Self {
-        Self {
-            parts: Vec::new(),
-            text_scale: 0.0,
-            hover: None,
-            pressed: None,
-        }
-    }
-
-    pub fn with_parts(parts: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        let mut crumbs = Self::new();
-        crumbs.set(parts);
-        crumbs
-    }
-
-    /// Replaces the path.
-    pub fn set(&mut self, parts: impl IntoIterator<Item = impl Into<String>>) {
-        self.parts = parts.into_iter().map(Into::into).collect();
-        self.hover = None;
-        self.pressed = None;
-    }
-
-    pub fn parts(&self) -> &[String] {
-        &self.parts
-    }
-
-    fn px(&self) -> f32 {
-        Self::BASE_PX
-            * if self.text_scale > 0.0 {
-                self.text_scale
-            } else {
-                1.0
-            }
-    }
-
-    fn arrow(&self, font: &Font) -> f32 {
-        (font.line_height(self.px()) * 0.7).round()
-    }
-
-    /// What is drawn, from the left, for a row `width` wide: all the parts when they fit, the last ones after an
-    /// ellipsis when not. The last part is always there, cut short if it has to be.
-    fn pieces(&self, font: &Font, width: f32) -> Vec<Piece> {
-        let px = self.px();
-        let arrow = self.arrow(font);
-        let wide = |text: &str| font.measure(text, px).x + Self::PAD * 2.0;
-        let widths: Vec<f32> = self.parts.iter().map(|part| wide(part)).collect();
-        let ellipsis = wide(Self::ELLIPSIS);
-        let mut first = 0;
-        loop {
-            let shown: f32 = widths[first..].iter().sum::<f32>()
-                + arrow * (widths.len() - first).saturating_sub(1) as f32
-                + if first > 0 { ellipsis + arrow } else { 0.0 };
-            if shown <= width || first + 1 >= widths.len() {
-                break;
-            }
-            first += 1;
-        }
-        let mut pieces = Vec::new();
-        let mut x = 0.0;
-        if first > 0 {
-            pieces.push(Piece {
-                index: None,
-                text: Self::ELLIPSIS.to_owned(),
-                x,
-                width: ellipsis,
-            });
-            x += ellipsis + arrow;
-        }
-        for index in first..self.parts.len() {
-            pieces.push(Piece {
-                index: Some(index),
-                text: self.parts[index].clone(),
-                x,
-                width: widths[index],
-            });
-            x += widths[index] + arrow;
-        }
-        pieces
-    }
-
-    fn piece_rect(&self, bounds: Rect, piece: &Piece) -> Rect {
-        let right = (bounds.x + piece.x + piece.width).min(bounds.right());
-        let left = (bounds.x + piece.x).min(right);
-        Rect::new(left, bounds.y, right - left, bounds.height)
-    }
-
-    fn part_at(&self, font: &Font, bounds: Rect, at: Vec2) -> Option<usize> {
-        self.pieces(font, bounds.width)
-            .iter()
-            .find(|piece| piece.index.is_some() && self.piece_rect(bounds, piece).contains(at))
-            .and_then(|piece| piece.index)
-    }
-}
-
-impl Default for Breadcrumbs {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Widget for Breadcrumbs {
-    fn measure(&self, font: &Font, _available: Vec2) -> Vec2 {
-        let px = self.px();
-        let arrow = self.arrow(font);
-        let width: f32 = self
-            .parts
-            .iter()
-            .map(|part| font.measure(part, px).x + Self::PAD * 2.0)
-            .sum::<f32>()
-            + arrow * self.parts.len().saturating_sub(1) as f32;
-        Vec2::new(width.ceil(), (font.line_height(px) + Self::PAD).ceil())
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        if ctx.bounds.is_empty() || self.parts.is_empty() {
-            return;
-        }
-        let px = self.px();
-        let line = ctx.font.line_height(px);
-        let arrow = self.arrow(ctx.font);
-        let pieces = self.pieces(ctx.font, ctx.bounds.width);
-        let last = self.parts.len() - 1;
-        let cy = ctx.bounds.center().y;
-        let ink = |color: Color| {
-            if ctx.enabled {
-                color
-            } else {
-                color.with_alpha(color.a * 0.5)
-            }
-        };
-        ctx.canvas.clipped(ctx.bounds, |canvas| {
-            for (at, piece) in pieces.iter().enumerate() {
-                let rect = self.piece_rect(ctx.bounds, piece);
-                let hovered = ctx.enabled
-                    && ctx.hovered
-                    && piece.index.is_some()
-                    && piece.index == self.hover;
-                let color = if hovered {
-                    ctx.theme.accent
-                } else if piece.index == Some(last) {
-                    ctx.theme.ink()
-                } else {
-                    ctx.theme.quiet()
-                };
-                if hovered {
-                    canvas.rounded_rect(rect, 4.0, ink(ctx.theme.accent.with_alpha(0.16)));
-                }
-                let shown = crate::rich_text::trim_text(
-                    ctx.font,
-                    &piece.text,
-                    px,
-                    (rect.width - Self::PAD * 2.0).max(0.0),
-                    crate::rich_text::TextTrimming::End,
-                );
-                canvas.text(
-                    ctx.font,
-                    &shown,
-                    Vec2::new(rect.x + Self::PAD, cy - line * 0.5),
-                    px,
-                    ink(color),
-                );
-                if hovered {
-                    // Said by a line as well as by the colour, for those who can't tell the colours apart.
-                    let y = cy + line * 0.5;
-                    canvas.line(
-                        Vec2::new(rect.x + Self::PAD, y),
-                        Vec2::new(rect.right() - Self::PAD, y),
-                        1.0,
-                        ink(color),
-                    );
-                }
-                if at + 1 < pieces.len() {
-                    let x = rect.right() + arrow * 0.35;
-                    let half = arrow * 0.25;
-                    let tip = Vec2::new(x + half, cy);
-                    let thickness = 1.5;
-                    let color = ink(ctx.theme.quiet());
-                    canvas.line(Vec2::new(x, cy - half), tip, thickness, color);
-                    canvas.line(Vec2::new(x, cy + half), tip, thickness, color);
-                }
-            }
-        });
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if !ctx.enabled {
-            return;
-        }
-        let InputEvent::Pointer(pointer) = &event.event else {
-            return;
-        };
-        let over = self.part_at(&ctx.font, ctx.bounds, pointer.position);
-        match pointer.phase {
-            Phase::Move => {
-                if self.hover != over {
-                    self.hover = over;
-                    ctx.redraw();
-                }
-            }
-            Phase::Down if pointer.button == MouseButton::Left => {
-                if let Some(index) = over {
-                    self.pressed = Some(index);
-                    self.hover = over;
-                    ctx.capture();
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            Phase::Up if pointer.button == MouseButton::Left => {
-                if let Some(index) = self.pressed.take() {
-                    ctx.release();
-                    ctx.consume();
-                    if over == Some(index) {
-                        ctx.emit(Action::Selected(index));
-                    }
-                    ctx.redraw();
-                }
-            }
-            Phase::Cancel => {
-                self.pressed = None;
-                self.hover = None;
-                ctx.release();
-                ctx.redraw();
-            }
-            _ => {}
-        }
-    }
-}

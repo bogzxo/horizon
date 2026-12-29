@@ -217,7 +217,7 @@ pub fn registry(textures: &Rc<Textures>) -> Registry {
 
     let for_sprites = Rc::clone(textures);
     registry.component(
-        "Picture",
+        "Texture",
         move |world, id, props| {
             let texture = for_sprites.get(required(props, "image")?)?;
             let cell = pair(props, "cell", texture.size());

@@ -93,6 +93,50 @@ fn a_body_that_takes_all_the_room_stays_under_the_header() {
 }
 
 #[test]
+fn contents_with_a_head_of_their_own_fill_the_card_and_are_moved_by_it() {
+    let mut ui = Ui::new();
+    let mut windows = WindowStack::new();
+    let window = ui.add(
+        FloatingWindow::new("Settings")
+            .with_size(WindowSize::Medium)
+            .with_fixed_height(500.0)
+            .with_own_head()
+            .with_resizable(vec2(300.0, 200.0)),
+    );
+    let fill = Style {
+        anchor: Origin::TopLeft,
+        pivot: Some(Origin::TopLeft),
+        fill: Fill::Both,
+        ..Style::default()
+    };
+    ui.set_style(window, fill);
+    let body = ui.add_child(window, Greedy);
+    ui.set_style(body, fill);
+    windows.open(&mut ui, window);
+    settle(&mut ui, &mut windows);
+    let card = |ui: &Ui| ui.get::<FloatingWindow>(window).unwrap().card(SCREEN);
+    let was = card(&ui);
+    assert_eq!(ui.bounds(body), Some(was));
+
+    // The window has no cross there, so a press on that place is for the contents.
+    frame(&mut ui, &click(vec2(was.right() - 24.0, was.y + 22.0)));
+    settle(&mut ui, &mut windows);
+    assert_eq!(windows.top(&ui), Some(window));
+
+    let (from, to) = (was.min() + vec2(200.0, 20.0), was.min() + vec2(240.0, 50.0));
+    let at = |phase, place| [InputEvent::Pointer(Pointer::mouse(phase, place, MouseButton::Left))];
+    frame(&mut ui, &at(Phase::Down, from));
+    frame(&mut ui, &at(Phase::Move, to));
+    frame(&mut ui, &at(Phase::Up, to));
+    settle(&mut ui, &mut windows);
+    assert_eq!(card(&ui), was.translate(vec2(40.0, 30.0)));
+
+    frame(&mut ui, &[key(Key::Escape)]);
+    settle(&mut ui, &mut windows);
+    assert_eq!(windows.top(&ui), None);
+}
+
+#[test]
 fn a_window_is_centred_fits_its_contents_and_traps_the_keyboard() {
     let mut ui = Ui::new();
     let mut windows = WindowStack::new();
@@ -140,7 +184,7 @@ fn escape_clears_a_search_first_then_closes_only_the_top_window() {
     let mut windows = WindowStack::new();
     let below = ui.add(FloatingWindow::new("Settings"));
     let above = ui.add(FloatingWindow::new("Extensions"));
-    let search = ui.add_child(above, TextBox::new("").with_clear_on_escape(true));
+    let search = ui.add_child(above, TextBox::search("Search"));
     windows.open(&mut ui, below);
     windows.open(&mut ui, above);
     settle(&mut ui, &mut windows);
@@ -283,7 +327,7 @@ fn a_room_opens_between_two_lines_takes_the_keys_and_folds_away_on_escape() {
 
 #[test]
 fn alt_drag_on_a_number_is_one_undo_step_within_its_range() {
-    let text = "@range(0, 360) let jump = 340;\n";
+    let text = "let jump: int in 0 to 360 = 340;\n";
     let (mut ui, id) = editor_ui(text);
     let bounds = ui.bounds(id).unwrap();
 
@@ -334,7 +378,7 @@ fn alt_drag_on_a_number_is_one_undo_step_within_its_range() {
             .document()
             .text()
             .contains("= 360;"),
-        "stopped by @range"
+        "stopped by its range"
     );
     drag(&mut ui, Phase::Up, start + vec2(400.0, 0.0));
     let editor = ui.get_mut::<CodeEditor>(id).unwrap();

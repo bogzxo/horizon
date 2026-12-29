@@ -82,7 +82,7 @@ impl fmt::Display for JsonRpcError {
         match self {
             Self::Io(e) => write!(f, "I/O error: {e}"),
             Self::Json(e) => write!(f, "JSON error: {e}"),
-            Self::Closed => f.write_str("the other side has gone"),
+            Self::Closed => f.write_str("the connection was closed"),
             Self::Remote(e) => write!(f, "{e}"),
             Self::Protocol(e) => f.write_str(e),
         }

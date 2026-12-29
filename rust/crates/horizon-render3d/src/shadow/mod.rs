@@ -637,10 +637,7 @@ fn what_waits(state: &[u32], slots: &[[u32; 4]], known: &str) -> String {
     let stale = wanted().filter(|(_, slot)| slot[3] & 1 != 0).count();
     let rough = wanted().filter(|(at, _)| is_rough(*at)).count();
     let mut line = format!(
-        "The shadows did not come to rest in {} frames, so nobody waits for them any longer. In frame {clock} {} pages were \
-         wanted and {} new ones asked for, {} of {} places were taken, {} pages drawn, {stale} waited, {rough} came from rough \
-         geometry. Lamps {:.2} levels coarser, page budget {}, full lists {:#x}, unrest {}, {known}. Slot, page, state and the \
-         frame it was asked for, of the first that waited or were rough:",
+        "Shadows didn't converge within {} frames. Rendering continues. Frame {clock}: {} pages requested, {} new, {} of {} slots used, {} pages rendered, {stale} pending, {rough} from coarse geometry. Local lights {:.2} levels coarser, page budget {}, full lists {:#x}, unrest {}, {known}. First pending or coarse pages (slot, page, state, frame of the request):",
         still::LONGEST,
         wanted().count(),
         requests,
@@ -905,7 +902,7 @@ impl Shadow {
         let places = kit.pool.slot_count() as usize;
         let settings = &ctx.view.settings;
         let known = format!(
-            "{} views, {} pages of geometry missing, lamps {}, at most {} pages and {} work a frame",
+            "{} views, {} missing geometry pages, local lights {}, limit per frame: {} pages, {} work units",
             self.scratch.shadows.view_count,
             missing,
             if self.locals.is_late() { "late" } else { "in place" },

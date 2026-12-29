@@ -1,77 +1,56 @@
-# Horizon 2D for Rust
+# Horizon
 
-A Rust port of the Horizon 2D engine and Horizon.UI. It targets native desktop and the browser from one code base, drawing through WebGPU (`wgpu`) with WGSL shaders. The C# projects in the parent directory (`Horizon/`, `Horizon.UI/`, `samples/`) are the reference for behavior.
-
-Status: work in progress. Several crates are still being filled in and the workspace does not yet check clean (see [PORTING.md](PORTING.md#known-compile-state)). Nothing here claims test or feature parity with the C# engine.
+2D and 3D Rust game engine with the retained Horizon UI library, rendering through WebGPU (`wgpu`) and WGSL shaders on desktop and web. Games are scripted in [HIDL](https://github.com/bogzxo/hidl) and edited in [Hex](https://github.com/bogzxo/hex). The C# projects in the parent directory (`Horizon/`, `Horizon.UI/`, `samples/`) are the legacy implementation.
 
 ## Layout
 
-| Path | What it is |
+| Path | Contents |
 | --- | --- |
-| `src/` | The `horizon` crate: `GameEngine`, `Scene`, frame loop, window/surface host, re-exports of every crate below |
-| `crates/horizon-*` | One crate per area (core types, input, graphics, scene, UI, layout, ...). Map in [PORTING.md](PORTING.md) |
-| `examples/` | `web_canvas`, `hello_desktop_app`, `hello_game`, `surface_probe` |
-| `web/` | Browser entry page and Wasm packaging scripts |
-| `scripts/verify.ps1` | Repeatable check/format/Wasm runner |
+| `src/` | Root `horizon` crate: engine, frame loop, windowing, scenes, scripting, and sub-crate re-exports |
+| `src/bin/` | Players: `horizon-player` for desktop games and headless rendering, `horizon-page` for browser games |
+| `crates/horizon-*` | Modular engine crates (`horizon-render3d`, `horizon-physics3d`, `horizon-ui`, `horizon-audio`, `horizon-terrain`, and others) |
+| `examples/` | Engine, UI, and 3D renderer examples |
+| `web/` | Browser host page and WebGPU packaging scripts ([web/README.md](web/README.md)) |
+| `mobile/` | Device verification harnesses for Android and iOS |
+| `scripts/verify.ps1` | Repeatable check, test, format, and Wasm build runner |
 
-## Toolchain
+## Requirements
 
-You need a stable Rust toolchain (edition 2024) and the Wasm target for browser builds:
-
-```sh
-rustup target add wasm32-unknown-unknown
-```
-
-### Windows when `cargo` is not on `PATH`
-
-Rustup installs to `%USERPROFILE%\.cargo\bin`. If a fresh shell cannot find `cargo`, add it for the session:
-
-```powershell
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-cargo --version
-```
-
-Git Bash:
+- Stable Rust toolchain supporting Edition 2024.
+- A sibling checkout of the HIDL repository at `../../hidl/rust`:
 
 ```sh
-export PATH="$USERPROFILE/.cargo/bin:$PATH"
+git clone https://github.com/bogzxo/horizon
+git clone https://github.com/bogzxo/hidl
+cd horizon/rust
 ```
 
-`web/build.ps1` and `scripts/verify.ps1` do this themselves (they also honor `CARGO_HOME`).
+- For browser builds: `rustup target add wasm32-unknown-unknown`.
 
-## Commands
-
-Run from `horizon/rust`.
+## Examples
 
 ```sh
-# Native
-cargo check --workspace --lib --keep-going --message-format short
-cargo build --release
 cargo run --example hello_game
 cargo run --example hello_desktop_app
-cargo run --no-default-features --example web_canvas
-
-# WebGPU on Wasm
-cargo check --workspace --lib --keep-going --target wasm32-unknown-unknown --message-format short
-cargo check -p horizon-core --lib --target wasm32-unknown-unknown
-
-# Format
-cargo fmt --all -- --check
-rustfmt --edition 2024 path/to/file.rs
+cargo run --release --features nanite --example show3d -- PROJECT OUTPUT_FOLDER
 ```
 
-Browser package (output goes to git-ignored `target/web/`, needs a WebGPU-capable browser):
+- Default features: `gameplay`, `assets`, `tools`, `audio`, `editor`, `effects`, `gamepad`, `scripting`, and `network`.
+- The 3D renderer (`nanite`) is opt-in and disabled by default.
+- On Windows, a release build needs `dxcompiler.dll` to draw 3D. Set `HORIZON_DXC` to its folder, or copy the file next to the program (`target/release/examples` for an example):
 
 ```powershell
-.\web\build.ps1                      # web_canvas
-.\web\build.ps1 hello_desktop_app
-.\web\build.ps1 -All                 # web_canvas, hello_desktop_app, hello_game
-.\web\build.ps1 -InstallTools        # installs the wasm32 target and a matching wasm-bindgen-cli
+$env:HORIZON_DXC = "crates/horizon-graphics/vendor/dxc/x64"
 ```
 
-POSIX: `./web/build.sh [example] [--all] [--install-tools]`. Details are in [web/README.md](web/README.md). `scripts/verify.ps1` wraps the check, format and Wasm steps; see its header for switches.
+- Package browser examples to `target/web/` (requires a WebGPU-capable browser) with `web/build.ps1` on Windows or `web/build.sh` on POSIX:
 
-## A first scene
+```sh
+./web/build.sh hello_game
+./web/build.sh --all
+```
+
+## First Scene
 
 ```rust
 use horizon::prelude::*;
@@ -86,7 +65,7 @@ impl Scene for Hello {
     }
 
     fn draw(&mut self, _ctx: &mut SceneContext<'_>, frame: &mut Frame) {
-        // Frame derefs to the world Canvas. Coordinates are logical pixels, +Y down.
+        // Coordinates are logical pixels, +Y points down.
         frame.fill_rect(Rect::new(40., 40., 200., 80.), Color::rgb8(80, 160, 255));
         frame.circle(vec2(300., 80.), 30., Color::WHITE);
     }
@@ -97,33 +76,35 @@ fn main() -> Result<(), horizon::RunError> {
 }
 ```
 
-`EngineConfig::new(title, w, h)` is a continuously redrawing game loop. Append `.application()` for an event-driven app that only redraws on input, animation or a requested timer. On the web, set `config.window.canvas_id = Some("horizon-canvas".into())` to render into an existing canvas (see `examples/web_canvas.rs`).
+- `EngineConfig::new(title, width, height)` redraws continuously for games, while `.application()` redraws on demand for input, animations, and timers.
 
 ## UI
 
 ```rust
 use horizon::ui::{Action, Ui, controls::{Button, Label}};
 
-// in the scene
 let mut ui = Ui::new();
 let label = ui.add(Label::new("Score: 0"));
 let button = ui.add(Button::new("Reset"));
-ui.set_name(button, "reset");
 
-// update
+// In `update`
 ctx.update_ui(&mut ui, dt);
 let actions: Vec<_> = ui.drain_actions().collect();
 for (source, action) in actions {
-    if source == button && matches!(action, Action::Pressed) { /* ... */ }
+    if source == button && action == Action::Pressed { /* ... */ }
 }
 
-// draw
+// In `draw`
 frame.draw_ui(&mut ui);
 ```
 
-Placement is a `horizon::layout::Style` set with `ui.set_style(id, style)`. A HIDL layout file loads with `ui.load_layout(source)`. Full widget and layout mapping is in [PORTING.md](PORTING.md).
+- `ui.set_style(id, style)` positions a widget using `horizon::layout::Style`.
+- `ui.load_layout(source)` loads a layout written in HIDL.
 
-## More
+## Documentation
 
-- [PORTING.md](PORTING.md): C# to Rust API map and what is still partial
-- [CONTRIBUTING.md](CONTRIBUTING.md): conventions for changing this workspace
+- [Guide to HIDL](https://github.com/bogzxo/hidl/tree/master/docs/guide), including 2D and 3D game tutorials
+- [Contributing](CONTRIBUTING.md)
+- [Changes](../CHANGELOG.md)
+
+Licensed under the [MIT License](../LICENSE).

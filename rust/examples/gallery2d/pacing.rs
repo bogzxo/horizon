@@ -3,7 +3,7 @@
 //! Compares `update`-driven (`heart` at `y = +120`) and `fixed_update`-driven
 //! (`star` at `y = -120`) runners, screen-space UI follower tracking (`world_to_screen`
 //! + `FOLLOWER_LIFT`), linear UI marker ping-pong, and RMS frame-step jitter probing
-//! on the real C# `dead_revolver` `hearts.aseprite` and `stars.aseprite` artwork.
+//! on the heart and the star of the Blocks test skin.
 
 use super::Rng;
 use horizon::FramePacing;
@@ -14,10 +14,8 @@ use horizon_graphics::Filter;
 #[cfg(feature = "assets")]
 use horizon_atlas::{AsepriteFile, gpu_image_from_rgba};
 
-const HEARTS_ASE: &[u8] =
-    include_bytes!("../../../Horizon/Assets/uix/dead_revolver/hearts.aseprite");
-const STARS_ASE: &[u8] = include_bytes!("../../../Horizon/Assets/uix/dead_revolver/stars.aseprite");
-const SPRITES_HOR: &str = include_str!("../../../Horizon/Assets/uix/dead_revolver/sprites.hor");
+const ICONS_ASE: &[u8] =
+    include_bytes!("../../../Horizon.Testing/Assets/examples/skins/blocks/icons.aseprite");
 
 const DESIGN_SIZE: Vec2 = Vec2::new(1600.0, 900.0);
 const SPEED: f32 = 360.0;
@@ -67,7 +65,6 @@ pub struct PacingScene {
 
 impl PacingScene {
     pub fn new(seed: u64, extra_sprites: Option<usize>) -> Self {
-        let _hor_len = SPRITES_HOR.len();
         let (heart_img, star_img, heart_src, star_src) = load_sprites();
         let mut rng = Rng::new(seed ^ 0x9AC1_4601);
 
@@ -393,32 +390,18 @@ fn draw_world_sprite(
 
 #[cfg(feature = "assets")]
 fn load_sprites() -> (Image, Image, Rect, Rect) {
-    let hearts_ase = AsepriteFile::parse(HEARTS_ASE.to_vec()).expect("hearts.aseprite parse");
-    let heart_rgba = hearts_ase.render_frame(0).expect("hearts frame 0");
-    let heart_img = gpu_image_from_rgba(&heart_rgba, Filter::Nearest).expect("heart gpu upload");
-    // In C# `sprites.hor`: `heart: { x: 16, y: 0 }` with cell `16x16`.
-    let heart_src = Rect::new(
-        16.0_f32.min((heart_img.width().saturating_sub(16)) as f32),
-        0.0,
-        16.0_f32.min(heart_img.width() as f32),
-        16.0_f32.min(heart_img.height() as f32),
-    );
-
-    let stars_ase = AsepriteFile::parse(STARS_ASE.to_vec()).expect("stars.aseprite parse");
-    let star_rgba = stars_ase.render_frame(0).expect("stars frame 0");
-    let star_img = gpu_image_from_rgba(&star_rgba, Filter::Nearest).expect("star gpu upload");
-    let star_src = Rect::new(
-        0.0,
-        0.0,
-        18.0_f32.min(star_img.width() as f32),
-        15.0_f32.min(star_img.height() as f32),
-    );
-    (heart_img, star_img, heart_src, star_src)
+    let icons = AsepriteFile::parse(ICONS_ASE.to_vec()).expect("icons.aseprite parse");
+    let pixels = icons.render_frame(0).expect("icons frame 0");
+    let image = gpu_image_from_rgba(&pixels, Filter::Nearest).expect("icons gpu upload");
+    // `heart` and `star_flat` in the skin's `sprites.hor`, cells 0 and 8 of sixteen by sixteen.
+    let heart = Rect::new(0.0, 0.0, 16.0, 16.0);
+    let star = Rect::new(128.0, 0.0, 16.0, 16.0);
+    (image.clone(), image, heart, star)
 }
 
 #[cfg(not(feature = "assets"))]
 fn load_sprites() -> (Image, Image, Rect, Rect) {
-    let _unused = (HEARTS_ASE.len(), STARS_ASE.len());
+    let _unused = ICONS_ASE.len();
     // Clean procedural RGBA sprites matching 16x16 heart and 18x15 star when `assets` feature is off.
     let mut heart = vec![0u8; 16 * 16 * 4];
     for y in 2..14 {

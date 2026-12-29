@@ -77,9 +77,9 @@ impl std::fmt::Display for HierarchyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::MissingEntity => "entity is no longer alive",
-            Self::Cycle => "reparenting would create a cycle",
+            Self::Cycle => "the new parent is a descendant of the entity",
             Self::Duplicate => "an entity is named twice",
-            Self::NotAChild => "the entity is not a child of that parent",
+            Self::NotAChild => "the entity isn't a child of this parent",
         })
     }
 }
@@ -106,7 +106,7 @@ impl std::fmt::Display for MissingComponent {
                 wanted,
                 has,
             } => {
-                write!(f, "'{entity}' has no {wanted}. It has: ")?;
+                write!(f, "'{entity}' has no {wanted}. Available: ")?;
                 if has.is_empty() {
                     f.write_str("none")
                 } else {

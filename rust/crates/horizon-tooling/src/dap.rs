@@ -110,7 +110,7 @@ impl fmt::Display for DapError {
         match self {
             Self::Io(e) => write!(f, "I/O error: {e}"),
             Self::Json(e) => write!(f, "JSON error: {e}"),
-            Self::Closed => f.write_str("the debugger has gone"),
+            Self::Closed => f.write_str("the debugger exited"),
             Self::Failed(e) => write!(f, "{e}"),
             Self::Protocol(e) => f.write_str(e),
         }
@@ -337,7 +337,7 @@ mod native {
                         } else {
                             let _ = tx.send(Err(DapError::Failed(DapFailure {
                                 command,
-                                message: msg.message.unwrap_or_else(|| "it didn't go".into()),
+                                message: msg.message.unwrap_or_else(|| "failed".into()),
                             })));
                         }
                     }
@@ -360,7 +360,7 @@ mod native {
                     msg.command.unwrap_or_default(),
                     false,
                     None,
-                    Some("not done here".into()),
+                    Some("not supported".into()),
                 );
                 if !closed.load(Ordering::SeqCst) {
                     if let Ok(mut w) = writer.lock() {

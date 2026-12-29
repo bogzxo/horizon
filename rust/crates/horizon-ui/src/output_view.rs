@@ -327,7 +327,7 @@ impl OutputView {
 
     fn place(&self, bounds: Rect) -> Drawn {
         let font = Font::mono();
-        let cell = CellMetrics::of(&font, self.font_size);
+        let cell = CellMetrics::of(&font, self.font_size, 1.0);
         let room = bounds.inset(self.padding);
         let columns = columns_in(room.width, &cell);
         Drawn {
@@ -938,7 +938,7 @@ mod tests {
     }
 
     fn high(view: &OutputView, width: f32) -> usize {
-        let cell = CellMetrics::of(&Font::mono(), view.font_size);
+        let cell = CellMetrics::of(&Font::mono(), view.font_size, 1.0);
         (view.measure(&Font::ui(), Vec2::new(width, 0.0)).y / cell.size.y).round() as usize
     }
 
@@ -950,7 +950,7 @@ mod tests {
 
     /// In a letter of a row, nearer to its left side.
     fn cell(row: usize, column: usize) -> Vec2 {
-        let size = CellMetrics::of(&Font::mono(), text::SIDE).size;
+        let size = CellMetrics::of(&Font::mono(), text::SIDE, 1.0).size;
         Vec2::new(column as f32 + 0.3, row as f32 + 0.5) * size
     }
 

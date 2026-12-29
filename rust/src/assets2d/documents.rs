@@ -96,12 +96,12 @@ impl Transform3DSpec {
                 "position" => &mut spec.position,
                 "rotation" => &mut spec.rotation,
                 "scale" => &mut spec.scale,
-                "size" => return Err("a 3D entity has no 'size'. A block or a collider has one".into()),
+                "size" => return Err("a 3D entity has no 'size'. Set it on the block or collider".into()),
                 _ => return Err(format!("a 3D entity has no '{name}'")),
             };
             let numbers = read_vec3(value).map_err(|error| format!("'{name}': {error}"))?;
             if !numbers.is_finite() {
-                return Err(format!("'{name}' is not finite"));
+                return Err(format!("'{name}' isn't finite"));
             }
             *field = Some(numbers);
         }
@@ -284,7 +284,7 @@ fn text(object: &[(String, Value)], key: &str) -> String {
 
 /// The names in a list, each once.
 fn names(object: &[(String, Value)], key: &str) -> Result<Vec<String>, String> {
-    let wrong = || format!("entity '{}': {key} are names of the project in a list, such as [player, night]", text(object, "name"));
+    let wrong = || format!("entity '{}': {key} must be a list of names from the project, such as [player, night]", text(object, "name"));
     let mut names = vec![];
     match field(object, key) {
         None => {}
@@ -339,7 +339,7 @@ fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> 
             "inherit_parent" => read_bool(value).map(|v| spec.inherit_parent = Some(v)),
             "origin" => read_text(value).and_then(|text| {
                 let known = ORIGINS.iter().find(|(name, _)| *name == text);
-                spec.origin = Some(known.ok_or_else(|| format!("there is no '{text}'"))?.1);
+                spec.origin = Some(known.ok_or_else(|| format!("'{text}' not found"))?.1);
                 Ok(())
             }),
             _ => return Err(format!("a 2D entity has no '{name}'")),
@@ -366,10 +366,10 @@ impl EntitySpec {
             return Err("an entity must be an object".to_owned());
         };
         if depth > MAX_DEPTH {
-            return Err(format!("entities nest deeper than {MAX_DEPTH} levels"));
+            return Err(format!("entities are nested deeper than {MAX_DEPTH} levels"));
         }
         if *budget == 0 {
-            return Err(format!("a document holds at most {MAX_ENTITIES} entities"));
+            return Err(format!("a document can have at most {MAX_ENTITIES} entities"));
         }
         *budget -= 1;
         let (layer, layer_name) = match field(object, "layer") {
@@ -377,7 +377,7 @@ impl EntitySpec {
             None | Some(Value::Number(_)) => (number(object, "layer", 0.0).round() as i32, None),
             Some(_) => {
                 let name = text(object, "name");
-                return Err(format!("entity '{name}': a layer is one of the project's names or a number"));
+                return Err(format!("entity '{name}': a layer must be a layer name of the project or a number"));
             }
         };
         let mut spec = Self {

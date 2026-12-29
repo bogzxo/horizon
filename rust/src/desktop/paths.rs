@@ -76,7 +76,7 @@ impl PathRoots {
             home.map(Path::to_path_buf)
                 .ok_or(PlatformError::Unsupported {
                     feature: "platform paths",
-                    reason: "the user's home folder is unknown",
+                    reason: "home folder unknown",
                 })
         };
         match os {
@@ -123,7 +123,7 @@ impl PathRoots {
             }
             HostOs::Web => Err(PlatformError::Unsupported {
                 feature: "platform paths",
-                reason: "a browser has no folders, use PlatformStorage",
+                reason: "a browser has no file system. Use PlatformStorage",
             }),
         }
     }
@@ -175,7 +175,7 @@ impl PlatformPaths {
     pub fn home() -> Result<PathBuf, PlatformError> {
         home_dir().ok_or(PlatformError::Unsupported {
             feature: "platform paths",
-            reason: "the user's home folder is unknown",
+            reason: "home folder unknown",
         })
     }
 
@@ -346,7 +346,7 @@ fn program_dir() -> Result<PathBuf, PlatformError> {
         .clone()
         .ok_or(PlatformError::Unsupported {
             feature: "program folder",
-            reason: "the program's location is unknown here",
+            reason: "the program location is unknown on this platform",
         })
 }
 

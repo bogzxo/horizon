@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en" data-site="horizon">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Horizon: a game engine for 2D and 3D</title>
+<meta name="description" content="Horizon is a game engine for 2D and 3D that comes with the Hex editor. Meshlets with level of detail, weather, water, ragdolls, and tests that play your game. MIT license.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fffdfa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12100e" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://bogzxo.github.io/horizon/">
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Horizon: a game engine for 2D and 3D">
+<meta property="og:description" content="Horizon is a game engine for 2D and 3D that comes with the Hex editor. Meshlets with level of detail, weather, water, ragdolls, and tests that play your game. MIT license.">
+<meta property="og:url" content="https://bogzxo.github.io/horizon/">
+<meta property="og:image" content="https://bogzxo.github.io/horizon/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Horizon. A game engine without the launcher.">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><nav aria-label="Main">
+<ul class="family" role="list"><li><a href="https://bogzxo.github.io/hex/">Hex</a></li><li><a href="https://bogzxo.github.io/horizon/" aria-current="page"><img src="mark.svg" width="24" height="24" alt="">Horizon</a></li><li><a href="https://bogzxo.github.io/hidl/">HIDL</a></li></ul>
+<ul role="list"><li><a href="https://github.com/bogzxo/horizon">GitHub</a></li><li><a href="#download">Download</a></li></ul>
+</nav></header>
+<main id="main">
+<div class="hero">
+<h1>Build a game without a <em>fucking 40 GB launcher.</em></h1>
+<div class="pitch">
+<div>
+<p class="lede">Horizon is an engine for 2D and 3D that comes inside one editor. No launcher, no store, no launcher for the store. Your game is a folder of text files, and it’s yours.</p>
+<p class="go"><a class="button" href="https://bogzxo.github.io/hex/#download">Get Horizon with Hex</a><a href="https://github.com/bogzxo/horizon">Read the source</a></p>
+<p class="fine">For Windows and Linux on x64 and macOS on Apple silicon. MIT license.</p>
+</div>
+<div class="sky"><svg class="sun" viewBox="0 0 400 200" width="400" height="200" aria-hidden="true" focusable="false"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd159"/><stop offset=".55" stop-color="#ff8a3c"/><stop offset="1" stop-color="#d9432f"/></linearGradient><clipPath id="c"><path d="M0 0h400v72H0zM0 78h400v27H0zM0 113h400v22H0zM0 145h400v17H0zM0 174h400v26H0z"/></clipPath></defs><circle cx="200" cy="200" r="200" fill="url(#s)" clip-path="url(#c)"/></svg></div>
+</div>
+<figure class="shore">
+<picture><source media="(max-width: 44rem)" srcset="media/lead-phone.avif" width="840" height="840"><img src="media/lead.avif" srcset="media/lead-960.avif 960w, media/lead.avif 1920w" sizes="100vw" width="1920" height="1080" alt="A woman in a leather jacket walks along a cobbled street in Paris, past a parked scooter and a café menu, in low sunlight with long shadows." fetchpriority="high"></picture>
+<figcaption>A frame from the running engine. Street: Amazon Lumberyard Bistro, CC BY 4.0. Character: Microsoft Rocketbox, MIT, changed.</figcaption>
+</figure>
+<svg class="water" viewBox="0 0 400 62" width="400" height="62" aria-hidden="true" focusable="false"><path d="M20 0h360v14H20zM70 22h260v10H70zM120 41h160v7H120zM162 56h76v4h-76z" fill="#ff9d42"/></svg>
+</div>
+
+<section id="numbers">
+<header><h2>It fits in a frame.</h2><p>At 60 frames per second you get 16.7 ms for everything. The whole bar is that budget, the colored part is the engine. The rest is for your game.</p></header>
+<div class="body">
+<div class="scroll" tabindex="0" role="region" aria-labelledby="times">
+<table class="stack">
+<caption id="times">Time from frame to frame. NVIDIA GeForce RTX 3060, 1920×1080, preset Balanced, DirectX 12. Release 17, measured on 27 December 2026.</caption>
+<thead><tr><th scope="col">Scene</th><th scope="col">Average</th><th scope="col">99 % of frames under</th></tr></thead>
+<tbody>
+<tr><th scope="row">Meadow in the wind<span class="bar" style="--ms:7.2"></span></th><td data-label="Average">7.2 ms</td><td data-label="99 % under">8.8 ms</td></tr>
+<tr><th scope="row">Bistro, street in the evening<span class="bar" style="--ms:10.6"></span></th><td data-label="Average">10.6 ms</td><td data-label="99 % under">11.1 ms</td></tr>
+<tr><th scope="row">Wood in the wind<span class="bar" style="--ms:11"></span></th><td data-label="Average">11.0 ms</td><td data-label="99 % under">13.3 ms</td></tr>
+<tr><th scope="row">Bistro, restaurant in the evening<span class="bar" style="--ms:11.6"></span></th><td data-label="Average">11.6 ms</td><td data-label="99 % under">12.2 ms</td></tr>
+</tbody>
+</table>
+</div>
+<p>An engine that only shows its best scene is hiding the others. The restaurant is the slowest of these four on average, and it stays in the table.</p>
+</div>
+</section>
+
+<section>
+<header><h2>You place a lamp. That’s the whole job.</h2><p>The engine picks shadows, textures, plants and reflections to fit the graphics card. You can overrule it.</p></header>
+<div class="body">
+<dl class="rows">
+<div><dt>Geometry</dt><dd>Models are split into meshlets, small clusters of triangles, and each cluster picks its own level of detail. You import the model once. Nobody has to spend a week making worse and worse copies of a chair.</dd></div>
+<div><dt>Light</dt><dd>Sun and lamps in physical units, with soft shadows, reflections and indirect light from light probes. Auto exposure, so a room isn’t a black hole next to a sunny street.</dd></div>
+<div><dt>Sky and weather</dt><dd>Time of day, clouds, fog, rain and storms. The wind that moves the clouds also bends the grass.</dd></div>
+<div><dt>Terrain and water</dt><dd>Sculpt hills, paint plants, lay rivers and lakes. Rigid bodies float or sink by their weight.</dd></div>
+<div><dt>Physics</dt><dd>Bodies, joints, contacts and explosions, in 2D and in 3D. Objects can break, and they do it where you hit them.</dd></div>
+<div><dt>Characters</dt><dd>Characters that walk, with pathfinding and foot placement on uneven ground and stairs. When it goes wrong, they fall as ragdolls and not as statues.</dd></div>
+<div><dt>Sound and particles</dt><dd>Positional audio, footsteps that match the surface, smoke, sparks and rain.</dd></div>
+</dl>
+</div>
+</section>
+
+<section id="games">
+<header><h2>The test plays the game so you don’t have to.</h2><p>Again. And again. To see whether the coin still works.</p></header>
+<div class="body">
+<p>This is a whole behaviour and its test. The test starts the scene without a window, walks forward for a second and looks at what the hero has.</p>
+<figure class="code"><figcaption id="coin"><code>scripts/Coin.hor</code></figcaption>
+<pre role="region" aria-labelledby="coin" tabindex="0"><code><b>namespace</b> <u>Coins</u>;
+
+<i>/// Counts for the player who touches it.</i>
+<b>behaviour</b> <u>Coin</u>(worth: <u>int</u> <b>in</b> 1 <b>to</b> 100 = 1) <b>for</b> prefabs.coin {
+    <b>func</b> on_contact(contact) {
+        <b>if</b> !contact.began || !(player <b>in</b> contact.<b>entity</b>.tags) { <b>return</b>; }
+        contact.<b>entity</b>.hero.coins += <b>this</b>.worth;
+        <b>destroy</b>(<b>me</b>);
+    }
+}
+
+@scene(scenes.<u>Main</u>)
+<b>test</b> <q>"the hero walks into a coin"</q> {
+    input.press(move_y);
+    <b>await</b> 1s;
+    <b>assert</b> <b>scene</b>.<u>Hero</u>.hero.coins == 1;
+    <b>assert</b> world.query(coin).length == 1;
+}</code></pre>
+<pre class="out" tabindex="0" aria-label="Output"><code><b>ok</b> scripts/Coin.hor: the hero walks into a coin (scenes.Main)
+1 passed</code></pre></figure>
+<h3>A cutscene is a function.</h3>
+<p>It reads from top to bottom, because that’s how a scene goes. No timeline, no graph, no state machine with an arrow back to itself. The player can skip it, and everything still ends up where the scene leaves it.</p>
+<figure class="code"><figcaption id="arrival">From <code>scripts/Arrival.hor</code></figcaption>
+<pre role="region" aria-labelledby="arrival" tabindex="0"><code><b>behaviour</b> <u>Arrival</u> <b>for</b> prefabs.arrival {
+    <b>func</b> on_contact(contact) {
+        <b>once</b> contact.began &amp;&amp; player <b>in</b> contact.<b>entity</b>.tags {
+            cutscene.play(<b>this</b>.show_place(), skip: jump, letterbox: <b>true</b>);
+        }
+    }
+
+    <b>async</b> <b>func</b> show_place() {
+        <b>await</b> <b>me</b>.<u>Eye</u>.camera.show(fade: 800ms, ease: in_out_sine);
+        <b>await</b> all(
+            tween(<b>me</b>.<u>Eye</u>.position, <b>to</b>: <b>me</b>.<u>Eye</u>.position + <u>vec3</u>(0, 0, -2), time: 3s, ease: in_out_quad),
+            <b>this</b>.lift_hero(),
+        );
+        <b>await</b> 500ms;
+    }
+
+    <b>async</b> <b>func</b> lift_hero() {
+        <b>await</b> 1s;
+        <b>scene</b>.<u>Hero</u>.body.velocity = <u>vec3</u>(0, 5, 0);
+    }
+}</code></pre></figure>
+</div>
+</section>
+
+<section>
+<header><h2>Moving</h2><p>Three films from the running engine. They load when you press play and not a second earlier.</p></header>
+<div class="body">
+<figure><video controls muted playsinline preload="none" loading="lazy" width="1280" height="720" poster="media/breaking.avif" aria-label="A crate, a wooden platform and a stone wall break in a street"><source src="media/breaking.mp4" type="video/mp4"></video><figcaption>A crate, a platform and a wall break where they are hit. Street: Amazon Lumberyard Bistro, CC BY 4.0, modified. 28 seconds, 4.9 MB, loaded when you press play.</figcaption></figure>
+</div>
+<div class="pair wide">
+<figure><video controls muted playsinline preload="none" loading="lazy" width="1280" height="720" poster="media/waterfall.avif" aria-label="A waterfall between rocks and trees"><source src="media/waterfall.mp4" type="video/mp4"></video><figcaption>A river goes over an edge. Trees, rocks and plants from Poly Haven and ambientCG, CC0. 14 seconds, 6.8 MB, loaded when you press play.</figcaption></figure>
+<figure><video controls muted playsinline preload="none" loading="lazy" width="1280" height="720" poster="media/flow.avif" aria-label="Arrows and lines show air flowing around a sphere"><source src="media/flow.mp4" type="video/mp4"></video><figcaption>A textbook formula for ideal flow around a sphere, drawn by the engine. It’s a formula and not a wind tunnel. 28 seconds, 2.4 MB, loaded when you press play.</figcaption></figure>
+</div>
+</section>
+
+<section id="skills">
+<header><h2>Teach your agent the engine.</h2></header>
+<div class="body">
+<p>Coding agents have read the internet, and the internet doesn’t know Horizon. The skill <code>horizon-games</code> gives them the components, the rules and examples that are checked and run with this version. It comes with Hex. For an agent elsewhere, unpack it into its folder for skills.</p>
+<p class="go"><a class="button" href="horizon-games-skill.zip" download>Download horizon-games</a><a href="https://bogzxo.github.io/hidl/#skills">The skill for the language</a></p>
+</div>
+</section>
+
+<section>
+<header><h2>Works with</h2></header>
+<div class="body">
+<dl class="rows family-rows">
+<div><dt>Hex</dt><dd>The editor brings the engine along and has a workspace for scenes, terrain, weather and animation. <a href="https://bogzxo.github.io/hex/">See Hex</a></dd></div>
+<div><dt>HIDL</dt><dd>Scenes, prefabs, scripts and menus are all written in one language, and one check covers them all. <a href="https://bogzxo.github.io/hidl/">See the language</a></dd></div>
+</dl>
+</div>
+<figure class="wide">
+<picture><source media="(prefers-color-scheme: dark)" srcset="media/river-dark-960.avif 960w, media/river-dark.avif 1920w" sizes="100vw" width="1920" height="1080"><img src="media/river-light.avif" srcset="media/river-light-960.avif 960w, media/river-light.avif 1920w" sizes="100vw" width="1920" height="1080" alt="The Engine workspace of Hex with a waterfall between rocks, grass and trees: scene tree on the left, viewport in the middle, inspector on the right, assets below." loading="lazy" decoding="async"></picture>
+<figcaption>The Engine workspace of Hex with the river of the waterfall film, here with other trees and stones. Trees and plants from Poly Haven, CC0.</figcaption>
+</figure>
+</section>
+
+<section>
+<header><h2>What it doesn’t do</h2></header>
+<div class="body">
+<ul class="plain">
+<li>A project is either 2D or 3D. It can’t have scenes of both.</li>
+<li>The very first start of a large scene takes a while: 14 to 16 seconds for the two Bistro scenes on the PC above, because the graphics card has to compile its shaders. The second start took 3 to 5 seconds.</li>
+<li>Walls that are too thin let daylight through. So does our apartment.</li>
+<li>Games made with the old C# version of Horizon don’t open in the Engine workspace.</li>
+<li>There is no asset store. There is a folder called <code>assets</code>.</li>
+</ul>
+</div>
+</section>
+
+<section id="download">
+<header><h2>Download</h2></header>
+<div class="body">
+<p class="go"><a class="button" href="https://bogzxo.github.io/hex/#download">Get Horizon with Hex</a><a href="https://github.com/bogzxo/horizon">Source code</a></p>
+<p>The engine is part of Hex for Windows, macOS and Linux. Choose New Project, pick a 3D game and press <kbd>F5</kbd>. Your finished game can be published for Windows, macOS, Linux or a browser.</p>
+</div>
+</section>
+
+<section id="credits">
+<header><h2>Credits</h2><p>People who gave their work away so that others can build on it.</p></header>
+<div class="body">
+<dl class="rows">
+<div><dt>Street</dt><dd>Amazon Lumberyard Bistro, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, from the Open Research Content Archive.</dd></div>
+<div><dt>Character</dt><dd>Microsoft Rocketbox, MIT, Copyright (c) 2020 Microsoft, changed. Body proportions fitted with the base mesh of MakeHuman and data from ANSUR II. Walking clips from Mesh2Motion, CC0.</dd></div>
+<div><dt>Nature</dt><dd>Poly Haven, CC0: Rob Tuytel, Rico Cilliers, James Ray Cock, Jenelle van Heerden, Kless Gyzen and Amal Kumar. ambientCG, CC0.</dd></div>
+<div><dt>Upscaling and sharpening</dt><dd>FSR 1 and CAS by AMD, MIT. GSR 1 by Qualcomm, BSD 3-Clause.</dd></div>
+<div><dt>Engine</dt><dd>MIT license. That covers our code, art and fonts have licenses of their own. The full list is in <a href="https://github.com/bogzxo/horizon/blob/master/THIRD_PARTY.md">THIRD_PARTY.md</a>.</dd></div>
+</dl>
+</div>
+</section>
+</main>
+<footer class="bottom"><svg class="water" viewBox="0 0 400 62" width="400" height="62" aria-hidden="true" focusable="false"><path d="M20 0h360v14H20zM70 22h260v10H70zM120 41h160v7H120zM162 56h76v4h-76z" fill="#ff9d42"/></svg>
+<nav aria-label="Footer"><ul role="list">
+<li><a href="https://bogzxo.github.io/hex/">Hex</a></li><li><a href="https://bogzxo.github.io/horizon/">Horizon</a></li><li><a href="https://bogzxo.github.io/hidl/">HIDL</a></li>
+<li><a href="https://github.com/bogzxo/horizon">Source on GitHub</a></li><li><a href="https://github.com/bogzxo/horizon/blob/master/LICENSE">MIT license</a></li><li><a href="https://github.com/bogzxo/horizon/issues">Report a bug</a></li>
+</ul></nav>
+<p>This page weighs 30 KB before images. No JavaScript, no cookies, no tracker, no banner asking about any of it.</p>
+<p>Thank you for the shove, <a href="https://motherfuckingwebsite.com">motherfuckingwebsite.com</a> and <a href="https://modernmotherfuckingwebsite.dreamstation.systems">modernmotherfuckingwebsite</a>.</p>
+</footer>
+</body>
+</html>

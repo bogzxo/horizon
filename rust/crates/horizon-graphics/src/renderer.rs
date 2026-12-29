@@ -448,7 +448,7 @@ impl CanvasShared {
             );
             if StartupTrace::is_on() {
                 let what = if mesh { "mesh" } else { "canvas" };
-                StartupTrace::mark(&format!("{what} pipeline {mode:?} for {format:?} made"));
+                StartupTrace::mark(&format!("Compiled {what} pipeline {mode:?} for {format:?}"));
             }
             made
         })
