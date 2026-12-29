@@ -103,7 +103,14 @@ pub fn run() -> Outcome<()> {
             for (asset, place) in &parts {
                 let (scale, rotation, position) = (whole * *place).to_scale_rotation_translation();
                 let id = spawn(&mut world, asset.as_str(), Transform3D { position, rotation, scale });
-                world.add(id, Mesh3D { asset: asset.clone(), cast_shadows: !model.backdrop, ..Default::default() });
+                world.add(
+                    id,
+                    Mesh3D {
+                        asset: asset.clone(),
+                        cast_shadows: if model.backdrop { CastShadows3D::Off } else { CastShadows3D::On },
+                        ..Default::default()
+                    },
+                );
             }
         }
     }

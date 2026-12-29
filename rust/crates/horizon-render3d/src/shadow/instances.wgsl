@@ -13,7 +13,7 @@ fn cs_shadow_instances(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_i
     if at < count {
         let pair = orders[O_GROUPS + at];
         instance = (pair & ((1u << GROUP_SHIFT) - 1u)) * GROUP + local;
-        if instance < shadows.instance_count && (instances[instance].flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW)) == INSTANCE_VISIBLE {
+        if instance < shadows.instance_count && casts_shadow(instances[instance].flags) {
             look_through(pair >> GROUP_SHIFT, instance);
             mover = select(0u, MOVER, moves[instance] != 0u);
             if judge_instance(instance) == SEEN { place = atomicAdd(&wanted[SEEN], 1u); }

@@ -27,7 +27,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
     each!(
         Mesh3D {
             asset: AssetPath::new("assets/models/arch.glb"),
-            cast_shadows: false,
+            cast_shadows: CastShadows3D::Only,
             visible: false,
             lod_bias: -1.5,
             tint: color(0.1),

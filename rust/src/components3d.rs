@@ -104,12 +104,24 @@ pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
 pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 
+/// How a [`Mesh3D`] participates in shadow maps and cameras.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CastShadows3D {
+    /// Drawn in cameras, reflections, and light probes, and casts shadows.
+    #[default]
+    On,
+    /// Drawn without casting shadows.
+    Off,
+    /// Casts shadows without being drawn in cameras, reflections, or light probes.
+    Only,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mesh3D {
     /// The model. `street.glb#Lamp` takes one part of a file.
     pub asset: AssetPath,
-    /// Whether it throws shadows.
-    pub cast_shadows: bool,
+    /// Whether it casts shadows (`on`, `off`, or `only`).
+    pub cast_shadows: CastShadows3D,
     /// Whether it is drawn. Its collider stays either way.
     pub visible: bool,
     /// How coarse it may be drawn, in powers of two: 1 allows twice the error, -1 half of it.
@@ -133,7 +145,7 @@ impl Default for Mesh3D {
     fn default() -> Self {
         Self {
             asset: AssetPath::default(),
-            cast_shadows: true,
+            cast_shadows: CastShadows3D::On,
             visible: true,
             lod_bias: 0.0,
             tint: Color::WHITE,

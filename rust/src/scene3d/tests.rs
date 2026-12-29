@@ -584,6 +584,32 @@ fn what_is_hidden_or_off_is_not_drawn() {
 }
 
 #[test]
+fn shadow_only_and_hidden_flags_stay_consistent() {
+    let mut stage = Stage::new();
+    let id = stage.mesh(Vec3::new(0.0, 1.0, 0.0));
+    let flags = |stage: &mut Stage| instance(&stage.frame(), id).1.flags;
+
+    // Shadow-only casts shadows without being drawn in cameras, reflections, or probes.
+    {
+        let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
+        (mesh.visible, mesh.cast_shadows) = (true, CastShadows3D::Only);
+    }
+    let f = flags(&mut stage);
+    assert_eq!(f & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW), INSTANCE_SHADOW_ONLY);
+    assert!(instance_casts_shadow(f));
+    assert_eq!(f & INSTANCE_VISIBLE, 0);
+
+    // Hidden meshes always clear both bits, whatever `cast_shadows` is set to.
+    for cast_shadows in [CastShadows3D::Off, CastShadows3D::On, CastShadows3D::Only] {
+        let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
+        (mesh.visible, mesh.cast_shadows) = (false, cast_shadows);
+        let f = flags(&mut stage);
+        assert_eq!(f & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW), 0, "hidden ({cast_shadows:?})");
+        assert!(!instance_casts_shadow(f), "hidden ({cast_shadows:?})");
+    }
+}
+
+#[test]
 fn an_instance_carries_what_its_component_says() {
     let mut stage = Stage::new();
     let id = stage.mesh(Vec3::new(1.0, 2.0, 3.0));
@@ -591,7 +617,7 @@ fn an_instance_carries_what_its_component_says() {
         let pose = stage.world.entity_mut(id).unwrap().transform3d_mut().unwrap();
         (pose.scale, pose.rotation) = (Vec3::new(-2.0, 1.0, 3.0), Quat::from_rotation_y(0.5));
         let mesh = stage.world.get_mut::<Mesh3D>(id).unwrap();
-        (mesh.cast_shadows, mesh.lod_bias, mesh.tint) = (false, -1.0, Color::rgb8(255, 0, 0));
+        (mesh.cast_shadows, mesh.lod_bias, mesh.tint) = (CastShadows3D::Off, -1.0, Color::rgb8(255, 0, 0));
     }
     let (_, now) = instance(&stage.frame(), id);
     assert_eq!(now.flags, INSTANCE_VISIBLE | INSTANCE_MIRRORED | INSTANCE_NO_SHADOW);

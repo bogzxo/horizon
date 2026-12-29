@@ -266,12 +266,23 @@ pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 pub const REQUEST_AHEAD: u32 = 1 << 31;
 
 /// `GpuInstance::flags`.
+///
+/// The pair `(INSTANCE_VISIBLE, INSTANCE_NO_SHADOW)` encodes four draw/shadow states:
+/// `(0, 0)` hidden, `(1, 0)` drawn and casts shadows, `(1, 1)` drawn without shadows,
+/// and `(0, 1)` (`INSTANCE_SHADOW_ONLY`) casts shadows without being drawn in cameras,
+/// reflections, or light probes. Hidden instances must always clear both bits.
 pub const INSTANCE_VISIBLE: u32 = 1;
 pub const INSTANCE_MIRRORED: u32 = 2;
 pub const INSTANCE_NO_CONE: u32 = 4;
 pub const INSTANCE_FORCE_MASKED: u32 = 8;
-/// It is drawn and throws no shadow.
+/// With [`INSTANCE_VISIBLE`]: drawn and throws no shadow. Without [`INSTANCE_VISIBLE`]: [`INSTANCE_SHADOW_ONLY`].
 pub const INSTANCE_NO_SHADOW: u32 = 16;
+/// Casts shadows without being drawn in cameras, reflections, or light probes. Must not be combined with [`INSTANCE_VISIBLE`].
+pub const INSTANCE_SHADOW_ONLY: u32 = 16;
+/// Whether an instance with `flags` casts shadows: `(VISIBLE != 0) != (NO_SHADOW != 0)`.
+pub const fn instance_casts_shadow(flags: u32) -> bool {
+    ((flags & INSTANCE_VISIBLE) != 0) != ((flags & INSTANCE_NO_SHADOW) != 0)
+}
 /// Its masked clusters have no holes and show both sides of every triangle, so the compute rasteriser may draw them.
 pub const INSTANCE_NO_HOLES: u32 = 32;
 /// It has a material of the class [`CLASS_GLASS`]. Clusters with glass have to be masked, by their mesh or by

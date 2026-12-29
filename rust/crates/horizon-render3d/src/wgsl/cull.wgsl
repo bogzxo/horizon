@@ -275,7 +275,7 @@ fn steps_aside(instance: u32) -> bool {
 const SEEN = 0u; const LATER = 1u;
 
 fn judge_instance(instance: u32) -> u32 {
-    if (instances[instance].flags & INSTANCE_VISIBLE) == 0u { return DROP; }
+    if !wants_instance(instances[instance].flags) { return DROP; }
     let mesh = instances[instance].mesh;
     // A mesh that isn't registered yet has an empty record, whose nodes would be those of another mesh.
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return DROP; }

@@ -13,7 +13,7 @@ use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, DirectionalLight3D, Exposure3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
@@ -1717,7 +1717,7 @@ impl Extractor3D {
         }
         let mut now = GpuInstance::zeroed();
         if let (Some(mesh), Some(run), true) = (slot.mesh, slot.materials, shown) {
-            let cast_shadows = slot.shape.model().is_none_or(|mesh| mesh.cast_shadows);
+            let cast_shadows = slot.shape.model().map_or(CastShadows3D::On, |mesh| mesh.cast_shadows);
             let (tint, finer, coarser) = slot.look;
             let matrix = Affine3 {
                 matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale),
@@ -1732,14 +1732,16 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE | coarser | drawn_as(slot.raster, slot.glass, &matrix);
+            let visibility = match cast_shadows {
+                CastShadows3D::On => INSTANCE_VISIBLE,
+                CastShadows3D::Off => INSTANCE_VISIBLE | INSTANCE_NO_SHADOW,
+                CastShadows3D::Only => INSTANCE_SHADOW_ONLY,
+            };
+            now.flags = visibility | coarser | drawn_as(slot.raster, slot.glass, &matrix);
             now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
-            if !cast_shadows {
-                now.flags |= INSTANCE_NO_SHADOW;
-            }
             // What was on the screen last, not where the last tick had it. An instance that wasn't on it, or
             // that had another mesh, has not moved.
-            let was = old.flags & INSTANCE_VISIBLE != 0 && old.mesh == now.mesh && !walk.fresh;
+            let was = old.flags & (INSTANCE_VISIBLE | INSTANCE_SHADOW_ONLY) != 0 && old.mesh == now.mesh && !walk.fresh;
             if slot.sways && !slot.glass {
                 // It keeps its phase when it moves, or it would jump to another moment of its swaying.
                 let phase = if was { old.flags >> INSTANCE_PHASE_SHIFT & 63 } else { phase(t.into()) };

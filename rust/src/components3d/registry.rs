@@ -218,8 +218,9 @@ pub fn register(registry: &mut Registry) {
 fn nanite_mesh() -> ComponentType<Mesh3D> {
     let mesh = component::<Mesh3D>("Rendering", "Mesh3D", "Rendering");
     let mesh = texts!(mesh; Asset: asset = AssetPath::new);
+    let mesh = choice!(mesh, cast_shadows: CastShadows3D { "on" = On, "off" = Off, "only" = Only });
     let mesh = choice!(mesh, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
-    fields!(mesh; bool: cast_shadows, visible; float: lod_bias, sway; color: tint;)
+    fields!(mesh; bool: visible; float: lod_bias, sway; color: tint;)
 }
 
 fn water() -> ComponentType<Water3D> {

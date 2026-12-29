@@ -81,7 +81,12 @@ impl Default for PlantKind3D {
 impl PlantKind3D {
     /// How each of them is drawn.
     pub(crate) fn mesh(&self) -> Mesh3D {
-        Mesh3D { asset: self.asset.clone(), cast_shadows: self.cast_shadows, wind: self.wind, ..Default::default() }
+        Mesh3D {
+            asset: self.asset.clone(),
+            cast_shadows: if self.cast_shadows { CastShadows3D::On } else { CastShadows3D::Off },
+            wind: self.wind,
+            ..Default::default()
+        }
     }
 
     /// Metres after which one with this `need` isn't drawn any more. The last ones to come with a higher quality go first.

@@ -12,7 +12,7 @@ fn caster(index: u32) -> Caster {
     if index >= shadows.instance_count { return nothing; }
     let flags = instances[index].flags & (INSTANCE_VISIBLE | INSTANCE_FORCE_MASKED | INSTANCE_NO_HOLES | INSTANCE_NO_SHADOW);
     let mesh = instances[index].mesh;
-    if (flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW)) != INSTANCE_VISIBLE { return nothing; }
+    if !casts_shadow(flags) { return nothing; }
     if mesh >= arrayLength(&meshes) || meshes[mesh].cluster_count == 0u { return nothing; }
     let world = instances[index].world;
     // A new plant asks for its pages here too, and its shadow is there when it is.

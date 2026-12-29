@@ -1100,7 +1100,7 @@ entity Statue {
   scale: (1.2, 1.2, 1.2),
   Mesh3D mesh {
     asset: "assets/models/guardian.glb",
-    cast_shadows: true,
+    cast_shadows: on,
     lod_bias: 0,
   },
   Material3D bronze {

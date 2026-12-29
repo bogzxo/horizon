@@ -50,6 +50,8 @@ pub struct Stage {
     probes: bool,
     /// For each instance, the light it belongs to.
     only_in: Vec<Option<String>>,
+    /// For each instance, whether it carries `INSTANCE_NO_SHADOW` when shown.
+    no_shadow: Vec<bool>,
     frame: u32,
     /// Frames since the camera jumped.
     still: u32,
@@ -245,6 +247,7 @@ impl Stage {
             });
         }
         let mut only_in = vec![];
+        let mut no_shadow = vec![];
         for (number, Part { cooked: mesh, places: inside, model, .. }) in parts.iter().enumerate() {
             let model = &show.models[*model];
             let base = world.instance_materials.len() as u32;
@@ -266,6 +269,7 @@ impl Stage {
             let places = if model.places.is_empty() { &[Place::ORIGIN][..] } else { &model.places };
             for place in places.iter().flat_map(|outer| inside.iter().map(|inner| outer.transform() * *inner)) {
                 only_in.push(model.light.clone());
+                no_shadow.push(model.backdrop);
                 let own = &world.materials[world.materials.len() - mesh.materials.len()..];
                 let mut now = instance_of(&ready, own, wind, place);
                 if before {
@@ -314,6 +318,7 @@ impl Stage {
             names: parts.into_iter().map(|part| part.name).collect(),
             texture_bytes,
             only_in,
+            no_shadow,
             world,
             device,
         })
@@ -352,9 +357,10 @@ impl Stage {
         let fill = self.surround(&view, light);
         // The camera stands still from here on, wherever it was before.
         self.world.views = vec![View3D { cut: true, previous: view.camera, ..view }];
-        for (instance, only_in) in self.world.instances.iter_mut().zip(&self.only_in) {
+        for ((instance, only_in), &backdrop) in self.world.instances.iter_mut().zip(&self.only_in).zip(&self.no_shadow) {
             let there = only_in.as_ref().is_none_or(|name| *name == light.name);
-            instance.flags = instance.flags & !INSTANCE_VISIBLE | if there { INSTANCE_VISIBLE } else { 0 };
+            let bits = if there { INSTANCE_VISIBLE | if backdrop { INSTANCE_NO_SHADOW } else { 0 } } else { 0 };
+            instance.flags = instance.flags & !(INSTANCE_VISIBLE | INSTANCE_NO_SHADOW) | bits;
         }
         // As if frames had been left out, so that every instance is looked at again.
         self.world.epoch += 2;
@@ -403,9 +409,10 @@ impl Stage {
         let probes = (std::mem::take(&mut self.world.light_probes), std::mem::take(&mut self.world.probes));
         let grass = std::mem::take(&mut self.world.grass);
         self.world.views = vec![view];
-        for instance in &mut self.world.instances {
+        for (instance, &backdrop) in self.world.instances.iter_mut().zip(&self.no_shadow) {
             let there = is_there(instance);
-            instance.flags = instance.flags & !INSTANCE_VISIBLE | if there { INSTANCE_VISIBLE } else { 0 };
+            let bits = if there { INSTANCE_VISIBLE | if backdrop { INSTANCE_NO_SHADOW } else { 0 } } else { 0 };
+            instance.flags = instance.flags & !(INSTANCE_VISIBLE | INSTANCE_NO_SHADOW) | bits;
         }
         self.world.epoch += 2;
         (self.still, self.jitter) = (0, Vec2::ZERO);
