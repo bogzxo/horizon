@@ -21,6 +21,7 @@ mod tests;
 pub use plants::{Biome, CrownProfile, Habitat, Member, PlantGroup, Shrub};
 
 pub(super) const CELL: f32 = 128.0;
+const _: () = assert!(CELL == crate::render3d::water::RIVER_CELL);
 const MARGIN: f32 = 32.0;
 
 /// Optional world resource. Mesh names refer to the scene's static mesh templates.
