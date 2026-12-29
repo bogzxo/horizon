@@ -53,6 +53,11 @@ const WAVE_TABLES: usize = 8;
 const MOST_RINGS: usize = 512;
 /// Squares of a ring each way, and the side of the smallest in metres.
 const SQUARES: f32 = 64.0;
+/// `STREAKS_LONG` and `STREAKS_AROUND` in land.wgsl.
+const STREAKS_LONG: [f64; 2] = [61.0, 23.0];
+const STREAKS_AROUND: f64 = 256.0;
+/// How fast the streaks go, as a share of the speed of the wind.
+const STREAKS_CARRIED: f64 = 0.8;
 const SIDE: f32 = 0.25;
 const NO_WAVES: u32 = u32::MAX;
 const IS_DISC: u32 = 1;
@@ -162,7 +167,7 @@ struct GpuWaters {
     rings_eye: [f32; 2],
     has_rivers: u32,
     clock: f32,
-    pad: [u32; 2],
+    streaks: [f32; 2],
 }
 
 /// `Ring` in draw.wgsl.
@@ -1090,6 +1095,8 @@ pub struct Lakes {
     rings: Rings,
     /// The seconds of the last two frames.
     seconds: [f64; 2],
+    /// Metres that the wind has taken the streaks on lakes so far. The sum and not speed by time, so they don't leap when the wind changes.
+    blown: f64,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1207,6 +1214,8 @@ impl Lakes {
             self.tables.begin();
             self.stats = WaterStats::default();
             self.seconds = [self.seconds[1], ctx.world.seconds];
+            let passed = (self.seconds[1] - self.seconds[0]).clamp(0.0, 0.25);
+            self.blown += STREAKS_CARRIED * f64::from(ctx.world.wind.speed().length()) * passed;
         }
         if ctx.world.waters.is_empty() {
             self.views[ctx.view_index] = None;
@@ -1271,6 +1280,7 @@ impl Lakes {
             rings_eye: seen.eye,
             has_rivers: u32::from(shown.iter().any(|water| water.river.is_some())),
             clock: river::clock(ctx.world.seconds),
+            streaks: STREAKS_LONG.map(|metres| (self.blown / metres).rem_euclid(STREAKS_AROUND) as f32),
             ..Zeroable::zeroed()
         };
         let mut parameters = vec![GpuWater::zeroed(); shown.len()];

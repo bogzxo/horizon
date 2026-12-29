@@ -4,8 +4,13 @@ What a game or a program has to change when it takes a new version of the engine
 
 ## Next release
 
+### What a game or a program has to change
+
+- **New lakes and rivers look like the water of the generated landscape.** Without values of their own `Water3D` and `River3D` have `visibility: 1.25` and `color: (0.063, 0.103, 0.089, 1)`, where they had 5 and 3 meters and a light turquoise. A scene that wants the clear turquoise water back writes `color: (0.19, 0.44, 0.41, 1)` and its `visibility`.
+
 ### New
 
+- **Rivers in every scene show their current.** Bands of ripples travel down a `River3D` as fast as its water, slower at the banks and around bends, where only rivers of the generated landscape had them. The edges of sunlight and of reflections on water are smoother in every scene as well.
 - **Large 3D scenes are loaded in cells.** A scene wider than 1,024 m loads the cells of 128 m around the camera, and each cell further away is one merged mesh. Whatever moves, runs a script or is named by one stays loaded. `loading: always` and `loading: near` on an entity decide it by hand, and a `Streaming3D` sets the distance. `await world.load_around(place)` loads a place before something goes there.
 - **A scene can contain other scenes.** `Area3D area { scene: "scenes/Harbor.scene.hor" }` on an entity at the root of a scene puts the entities of that file below it. The file still opens and plays alone.
 - **Models can be cooked before a scene shows them.** `CookService::cook_ahead` takes a list, such as the one of `scene3d::wanted_ahead`, and works on it with at most half of the cores. A scene that needs a model goes first. The colliders of models with more than 2,048 triangles are kept beside the cooked model, so they are computed once.

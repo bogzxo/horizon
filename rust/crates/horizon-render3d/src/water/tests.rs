@@ -850,6 +850,46 @@ fn a_river_flows_and_is_white_where_it_is_steep() {
     });
 }
 
+/// The ripples count to 1024 and begin anew, after 27 minutes. The bands of the current went on from another place then.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_river_does_not_jump_when_its_clock_begins_anew() {
+    Rig::each(module_path!(), "a_river_does_not_jump_when_its_clock_begins_anew", |rig| {
+        for high in [11.0, 25.0, 60.0] {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, high, 0.5 * high), Vec3::ZERO), 0.1, 3.0);
+            let mut water = stream(-60.0, 120, 2.0, |_| -0.01);
+            water.river = water.river.map(|river| river.iter().map(|cut| Stretch { half: 20.0, ..*cut }).collect());
+            water.size.z = 40.0;
+            stage.world.waters.push(water);
+            stage.settle(&rig);
+            let mut at = |seconds: f64| {
+                stage.world.seconds = seconds;
+                stage.frame = 63;
+                stage.shoot(&rig).hdr
+            };
+            let mut step = |seconds: f64| {
+                let [before, after] = [at(seconds - 0.01), at(seconds + 0.01)];
+                before.iter().zip(&after).map(|(a, b)| (*a - *b).abs().max_element()).sum::<f32>() / before.len() as f32
+            };
+            // Just before and after, nearly the same ripples go on by themselves.
+            let [before, anew, after] = [1638.3, 1638.4, 1638.5].map(&mut step);
+            let usual = before.max(after);
+            println!("{}: from {high} m steps of {before:.5}, {anew:.5} and {after:.5} around the new beginning", rig.name);
+            assert!(usual > 0.0, "{}: it stands still", rig.name);
+            assert!(anew < 1.5 * usual, "{}: the river jumps, {anew} and not {usual}", rig.name);
+        }
+    });
+}
+
+/// The two sizes of streaks on lakes go round on rings of cells, which are as long in the shader as here.
+#[test]
+fn streaks_on_lakes_go_round_in_whole_cells() {
+    let shader = include_str!("land.wgsl");
+    let [one, two] = super::STREAKS_LONG;
+    assert!(shader.contains(&format!("const STREAKS_LONG = vec2<f32>({one:.1}, {two:.1});")));
+    assert!(shader.contains(&format!("const STREAKS_AROUND = {:.1};", super::STREAKS_AROUND)));
+}
+
 /// The wilder a river is the more of it is white. The sum of the usual one is printed, so that shaders in `HORIZON_TRIAL_SHADERS` can be
 /// compared with those of the program.
 #[test]

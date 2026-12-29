@@ -44,8 +44,9 @@ impl Default for Water3D {
             size: Vec3::new(10.0, 2.0, 10.0),
             shape: WaterShape3D::Box,
             waves: 1.0,
-            visibility: 5.0,
-            color: Color::rgba(0.19, 0.44, 0.41, 1.0),
+            // The water of the valleys, which is dark by itself and gets its color from the sky and the ground.
+            visibility: 1.25,
+            color: Color::rgba(0.063, 0.103, 0.089, 1.0),
             foam: 1.0,
         }
     }

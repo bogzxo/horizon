@@ -43,8 +43,9 @@ impl Default for River3D {
             speed: 1.0,
             turbulence: 1.0,
             rise: 0.0,
-            visibility: 3.0,
-            color: Color::rgba(0.19, 0.44, 0.41, 1.0),
+            // The water of the valleys, which is dark by itself and gets its color from the sky and the ground.
+            visibility: 1.25,
+            color: Color::rgba(0.063, 0.103, 0.089, 1.0),
             foam: 1.0,
             carves_terrain: true,
             bank_width: 2.0,

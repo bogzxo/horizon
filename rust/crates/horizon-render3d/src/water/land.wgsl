@@ -99,6 +99,10 @@ fn reflected_land(p: vec3<f32>, way: vec3<f32>, spread: f32) -> vec4<f32> {
     return mix(sky, vec4<f32>(land, 0.0), best * through * (1.0 - sky_share));
 }
 
+/// Metres that a cell of the two sizes of streaks is long, and the cells after which they begin anew. The same numbers are in mod.rs.
+const STREAKS_LONG = vec2<f32>(61.0, 23.0);
+const STREAKS_AROUND = 256.0;
+
 // The short waves travel with the wind above the lake. A bank or trees
 // upwind shelter a patch of water in proportion to the angle they hide.
 fn lake_ripples(p: vec3<f32>) -> f32 {
@@ -117,8 +121,9 @@ fn lake_ripples(p: vec3<f32>) -> f32 {
     // A gust darkens the water in streaks that lie along it and run before it, with calm water left between them.
     let place = view.camera_pos.xz + p.xz;
     let steady = vec2<f32>(way_at(0u, 0, false)) / 1023.0;
-    let ahead = dot(place, steady) - 0.8 * view.wind.about.z * waters.clock;
+    let ahead = dot(place, steady);
     let aside = dot(place, vec2<f32>(-steady.y, steady.x));
-    let streak = river_field(vec2<f32>(ahead / 61.0, aside / 17.0)) + 0.55 * river_field(vec2<f32>(ahead / 23.0, aside / 6.3) + 5.1);
+    let streak = river_ring(vec2<f32>(ahead / STREAKS_LONG.x - waters.streaks.x, aside / 17.0), STREAKS_AROUND)
+        + 0.55 * river_ring(vec2<f32>(ahead / STREAKS_LONG.y - waters.streaks.y, aside / 6.3) + 5.1, STREAKS_AROUND);
     return mix(0.35, 0.16 + 0.78 * strength * exp(0.8 * streak), smoothstep(0.0, 3.0, view.wind.about.z)) * (1.0 - 0.76 * lee);
 }

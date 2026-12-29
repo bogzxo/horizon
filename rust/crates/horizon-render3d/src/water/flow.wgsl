@@ -25,6 +25,26 @@ fn river_field(at: vec2<f32>) -> f32 {
     return mix(rows.x, rows.y, t.y);
 }
 
+/// The same field on a ring of `around` cells along x, so a pattern that goes on along x for good comes back to where it began without a
+/// seam. A shift of x by `around` changes nothing.
+fn river_ring(at: vec2<f32>, around: f32) -> f32 {
+    let x = at.x - around * floor(at.x / around);
+    // Rounding can make it the whole ring.
+    let along = select(x, 0.0, x >= around);
+    let left = u32(along);
+    let right = select(left + 1u, 0u, left + 1u >= u32(around));
+    let row = bitcast<u32>(i32(floor(at.y))) * 0x85ebca77u;
+    let columns = vec2<u32>(left, right) * 0x9e3779b1u;
+    var h = vec4<u32>(columns, columns) + vec4<u32>(row, row, row + 0x85ebca77u, row + 0x85ebca77u);
+    h = (h ^ (h >> vec4<u32>(16u))) * 0x7feb352du;
+    h = (h ^ (h >> vec4<u32>(15u))) * 0x846ca68bu;
+    let corners = vec4<f32>(h >> vec4<u32>(8u)) * (2.0 / 16777216.0) - 1.0;
+    let f = vec2<f32>(along - f32(left), fract(at.y));
+    let t = f * f * (3.0 - 2.0 * f);
+    let rows = mix(corners.xz, corners.yw, t.x);
+    return mix(rows.x, rows.y, t.y);
+}
+
 /// What the current does to the surface at a place: how it leans along and across the channel, how much of the short waves is there,
 /// how rough it is below them, where water breaks, and how much air it has taken in.
 struct Current { lean: vec2<f32>, gain: f32, rough: f32, breaks: f32, air: f32 }
@@ -32,13 +52,21 @@ struct Current { lean: vec2<f32>, gain: f32, rough: f32, breaks: f32, air: f32 }
 /// Seconds after which what the lanes have pulled apart begins anew, and metres of the pattern that go by in a second.
 const SHEARS = 12.8;
 const CARRIED = 2.2;
+/// Metres that the pattern has gone when `turns` in river.rs begins anew, after 1024 times `PERIOD`. Each size of the bands has a whole
+/// number of cells in them, so none of them jumps then.
+const AROUND = 1024.0 * PERIOD * CARRIED;
+const LANES_AROUND = 77.0;
+const BROAD_AROUND = 43.0;
+const BUSY_AROUND = 28.0;
+const MIDDLE_AROUND = 124.0;
+const SMALL_AROUND = 396.0;
 
 /// Three sizes of bands that lie along the flow, and how busy the water is around there. The pattern hangs on the second at which the
 /// water of a place began its way, so it goes along with it for good, gets longer where the river is fast and shorter where it is slow.
 /// Only by how much a lane is faster or slower than the middle depends on `age`, which goes back again and again.
 fn bands_at(r: Reach, path: f32, lane: f32, broad: f32) -> vec2<f32> {
-    let middle = river_field(vec2<f32>(path / 29.0 - lane / 23.0, lane / 5.3 + 0.8 * broad) + 20.5);
-    let small = river_field(vec2<f32>(path / 9.1 + lane / 11.0, lane / 2.6 + 0.7 * middle) + 45.5);
+    let middle = river_ring(vec2<f32>(path * (MIDDLE_AROUND / AROUND) - lane / 23.0, lane / 5.3 + 0.8 * broad) + 20.5, MIDDLE_AROUND);
+    let small = river_ring(vec2<f32>(path * (SMALL_AROUND / AROUND) + lane / 11.0, lane / 2.6 + 0.7 * middle) + 45.5, SMALL_AROUND);
     return vec2<f32>(middle, small);
 }
 
@@ -57,7 +85,8 @@ fn boil_at(r: Reach, phase: f32, wide: f32) -> vec3<f32> {
     h = h ^ (h >> vec2<u32>(16u));
     let chance = vec4<f32>(vec4<u32>(h.x & 65535u, h.x >> 16u, h.y & 65535u, h.y >> 16u)) / 65536.0;
     if chance.w > 0.62 { return vec3<f32>(0.0); }
-    let age = fract(phase * 1.7 + chance.z);
+    // The phase goes up to 128, which makes whole turns of this.
+    let age = fract(phase * 1.703125 + chance.z);
     let away = (fract(at) - 0.5 - (chance.xy - 0.5) * 0.36) * cell;
     let far = length(away);
     let reach = (1.4 + 2.4 * chance.x) * (0.25 + 0.75 * sqrt(age));
@@ -104,9 +133,9 @@ fn current_at(w: Water, r: Reach, wide: f32) -> Current {
     // What the lanes pull apart is little beside the broad shapes, so these are looked up once for both.
     let path = CARRIED * (r.since - seconds);
     let pulled = CARRIED * SHEARS * (1.0 - lane_share(r));
-    let lane = r.aside + 6.5 * river_field(vec2<f32>(path / 47.0, r.aside / 19.0) + 13.19);
-    var bands = vec4<f32>(river_field(vec2<f32>(path / 83.0 + lane / 71.0, lane / 12.7) + 41.73), 0.0, 0.0,
-        river_field(vec2<f32>(path / 131.0, r.aside / 27.0) + 61.13));
+    let lane = r.aside + 6.5 * river_ring(vec2<f32>(path * (LANES_AROUND / AROUND), r.aside / 19.0) + 13.19, LANES_AROUND);
+    var bands = vec4<f32>(river_ring(vec2<f32>(path * (BROAD_AROUND / AROUND) + lane / 71.0, lane / 12.7) + 41.73, BROAD_AROUND), 0.0, 0.0,
+        river_ring(vec2<f32>(path * (BUSY_AROUND / AROUND), r.aside / 27.0) + 61.13, BUSY_AROUND));
     if wide < 4.0 {
         let one = bands_at(r, path + pulled * (fract(phase) - 0.5), lane, bands.x);
         let two = bands_at(r, path + pulled * (fract(phase + 0.5) - 0.5), lane, bands.x);
