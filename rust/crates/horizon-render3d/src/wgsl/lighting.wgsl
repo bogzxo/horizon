@@ -437,6 +437,14 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
         // Keep the direct beam in proportion to the gap that is open.
         sum *= mix(0.43, 1.0, p.crown);
     }
+    if TRIAL_WOOD_LIGHT != 0u && (view.flags & VIEW_LANDSCAPE_SKY) != 0u &&
+        inputs.capture == 0u && any(p.through > vec3<f32>(0.0)) {
+        // A thin leaf lit from behind has a narrow peak towards the sun.
+        // Apply it only to the direct beam, before adding local lamps.
+        let rim = smoothstep(0.54, 0.96, dot(-p.to_eye, to_sun));
+        let near = 1.0 - smoothstep(16.0, 40.0, length(p.position));
+        sum *= 1.0 + 0.70 * rim * near;
+    }
     let words = (froxel.light_count + 31u) / 32u;
     if DAY_VIEW || words == 0u || is_left_out(LEFT_LAMPS) { return sum; }
     let first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
@@ -561,7 +569,9 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
         let shelter = max(stand, 1.0 - p.crown);
         let in_wood = TRIAL_WOOD_LIGHT != 0u && inputs.capture == 0u &&
             (inputs.gi < GI_PROBES || textureDimensions(indirect_map).x == 1u);
-        let bounced = select(0.28, 0.44, in_wood) * (sqrt(p.occlusion) - p.occlusion);
+        // The soil already receives transmitted daylight in through_crown.
+        let bounce = select(0.44, 0.36, stand > 0.0);
+        let bounced = select(0.28, bounce, in_wood) * (sqrt(p.occlusion) - p.occlusion);
         diffuse_open += bounced * shelter;
     }
     let open = p.occlusion * (1.0 - closed.a);
@@ -705,7 +715,8 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             let canopy = near * (1.0 - smoothstep(0.0, 0.30, p.occlusion)) * (1.0 - side);
             // Stand visibility has already attenuated the irradiance.
             // Retain diffuse return from the ground and adjacent crowns.
-            let lost = select(2.0 / 3.0, 0.36, TRIAL_WOOD_LIGHT != 0u && (view.flags & VIEW_LANDSCAPE_SKY) != 0u);
+            let wooded = TRIAL_WOOD_LIGHT != 0u && (view.flags & VIEW_LANDSCAPE_SKY) != 0u;
+            let lost = select(2.0 / 3.0, select(0.36, 0.48, stand > 0.0), wooded);
             around = mix(around, vec3<f32>(dot(around, LUMA)), 0.13 * canopy) * (1.0 - lost * canopy);
         }
     }
@@ -718,7 +729,8 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     // A distant clump includes leaves lit from behind even if its mean
     // normal faces away. Thin upper branches let more of that light through.
     let crown = kind == 0u && (packed & 128u) != 0u;
-    if TRIAL_BRANCH_LIGHT != 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u &&
+    let wood = TRIAL_WOOD_LIGHT != 0u;
+    if (wood || TRIAL_BRANCH_LIGHT != 0.0) && (view.flags & VIEW_LANDSCAPE_SKY) != 0u &&
         (crown || kind == CLASS_FOLIAGE) && inputs.capture == 0u {
         let sun = -environment.sun_direction;
         // Fade into the forward lobe only as the view turns toward the
@@ -732,9 +744,18 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         // Near, individually resolved leaves transmit the direct beam
         // in leaf_sun. A crown normal represents several layers even close up.
         let distance_weight = smoothstep(16.0, 40.0, length(p.position));
-        let backlit = TRIAL_WOOD_LIGHT != 0u && crown;
-        let reach = select(distance_weight, 0.45 + 0.55 * distance_weight, backlit);
-        let share = forward * daylight * reach * select(upper * thin, (0.3 + 0.7 * upper) * sqrt(thin), backlit);
+        let old_share = forward * daylight * distance_weight * upper * thin;
+        var share = old_share;
+        if wood {
+            // Resolved leaves keep their direct light. Shaded ones get a
+            // small return from the illuminated back of the leaf cluster.
+            // The crown surface stores the openness of the whole clump,
+            // so even a closed texel may contain sunlit outer leaf tips.
+            let layers = select(p.occlusion, p.crown, crown);
+            let shell = mix(0.16, 1.0, sqrt(layers)) * mix(0.38, 1.0, upper);
+            let reach = select(distance_weight, 0.35 + 0.65 * distance_weight, crown);
+            share = max(old_share, forward * daylight * reach * shell);
+        }
         if share > 0.0 {
             // The diffuse field supplies the scattered part even beside a
             // shadow. Only the unblocked solar beam can light a bright rim.
@@ -742,9 +763,18 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
                 open = distant_sun(sun_open(seen), p.position, view.camera_pos, p.crown, sun.y);
             }
-            let beam = sky_light.sun * open * cloud_light_at(pixel, p.position, sun);
+            let sunlight = sky_light.sun * cloud_light_at(pixel, p.position, sun);
+            let beam = sunlight * open;
             let leaf = min(0.42 * p.lit.diffuse, vec3<f32>(0.095));
-            light += share * vec3<f32>(1.24, 1.05, 0.58) * (0.96 * around + beam * leaf / PI);
+            var scatter = 0.96 * around + beam * leaf / PI;
+            if wood {
+                // The canopy and distant bricks stand for multiple layers.
+                // Scattered light can reach them from the lit side even
+                // where the visible side lies in the crown's shadow.
+                let diffuse = sunlight * max(sun.y, 0.0);
+                scatter += diffuse * leaf * (0.32 / PI) * distance_weight;
+            }
+            light += share * vec3<f32>(1.24, 1.05, 0.58) * scatter;
         }
     }
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), kept);

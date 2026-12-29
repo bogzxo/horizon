@@ -270,6 +270,7 @@ fn amount_at(distance: f32) -> f32 {
     return mix(field.tip.w, min(field.amount, 1.0), smoothstep(field.full, select(2.0, 4.0, field.amount > 1.0) * field.full, distance));
 }
 const TRIAL_GRASS_PIXELS = 1u;
+const TRIAL_WOOD_LIGHT = 0u;
 // Keep the same roots as the field thins. The bundle count uses the
 // nearest possible foot, so this factor must never increase with range.
 fn resolved_roots(distance: f32) -> f32 {
@@ -292,6 +293,15 @@ fn cover(here: Ground, distance: f32) -> f32 {
     let area = select(1.0, 2.8, field.patches.w > 0.0);
     return area * here.density * here.tall * field.blades * field.made.y * more * field.blade_width * field.blade_height * 0.75;
 }
+
+// A blade sees the same sky gaps as the soil, plus the diffuse light
+// returned by the leaves between it and the sky. Apply the blade's own
+// occlusion afterwards, so that its tip stays brighter than its root.
+fn blade_sky(stand: f32) -> f32 {
+    let sky = stand_sky(stand);
+    if TRIAL_WOOD_LIGHT == 0u || field.patches.w == 0.0 || (view.flags & VIEW_LANDSCAPE_SKY) == 0u { return sky; }
+    return mix(sky, sqrt(sky), 0.44 * stand);
+}
 /// What a square metre of blade takes of what goes straight through it: of the sun, of the sky, and of what the eye sees.
 const TAKEN = vec3<f32>(0.5, 1.2, 0.5);
 /// How the light falls off in grass: `x + y * exp(-..)` for the sun, and the same with `z` and `w` for the sky.
@@ -301,7 +311,7 @@ const TAKEN = vec3<f32>(0.5, 1.2, 0.5);
 /// light of what the eye sees is 1 on average, and only spread anew: the tips have more of it than the ground and the depth less.
 /// How much of the depth is seen depends on how steep one looks into it. `depth` is the blade over a square metre in all, `steep`
 /// the cosine to the normal of the ground, and `soft` is 1 where there is no more shade to be seen.
-fn shade_in(depth: f32, steep: f32, soft: f32, stand: f32) -> vec4<f32> {
+fn shade_in(depth: f32, steep: f32, soft: f32, sky: f32) -> vec4<f32> {
     let seen = TAKEN.z / max(steep, 0.05);
     let lost = vec2<f32>(TAKEN.x * field.slant, TAKEN.y);
     let bottom = exp(-(seen + lost) * depth);
@@ -309,7 +319,7 @@ fn shade_in(depth: f32, steep: f32, soft: f32, stand: f32) -> vec4<f32> {
     // Under a low sun the tips would be white otherwise.
     let strong = min(vec2<f32>(1.0 - soft), 0.8 * mean / max(1.0 - mean, vec2<f32>(1.0e-3)));
     let by = strong / mean;
-    return vec4<f32>(1.0 - strong.x, by.x, vec2<f32>(1.0 - strong.y, by.y) * stand_sky(stand));
+    return vec4<f32>(1.0 - strong.x, by.x, vec2<f32>(1.0 - strong.y, by.y) * sky);
 }
 /// The light under so much blade. `x` darkens the colour, which is for sun and sky, `y` is the share of the sky on top of that,
 /// and `z` is what is left of the sun's mirror image. Under a low sun `x` stays above that, or nothing would be left for the sky.
@@ -510,7 +520,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let earth = earth_at(foot + view.camera_pos, pixel_at(distance) / max(steep, 0.05), ground_here.density);
     var colors = rained_on(hued(colors_on(earth, EVEN), root), earth.gives, foot + view.camera_pos, ground_here.normal);
     if streamed { colors.bare *= stand_mean(ground_here.density); }
-    it.shade = shade_in(it.cover, steep, max(softened(distance), far), ground_here.stand);
+    it.shade = shade_in(it.cover, steep, max(softened(distance), far), blade_sky(ground_here.stand));
     if is_leaf {
         let leaf = leaf_of(root, a, b, it.tall);
         it.kind = leaf.kind;
@@ -787,7 +797,7 @@ fn tuft_corner(vertex: u32, tier: u32) -> Blade {
     // dark gaps as the relief of the surface behind the last clump.
     let color = colors.bare * (0.88 + 0.19 * b.z);
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, 1.0, 0.0, motion,
-        0.74 * color, 1.06 * color, vec4<f32>(1.0, 0.0, stand_sky(here.stand), 0.0), vec2<f32>(0.0));
+        0.74 * color, 1.06 * color, vec4<f32>(1.0, 0.0, blade_sky(here.stand), 0.0), vec2<f32>(0.0));
 }
 
 /// A corner of a blade that is worked out for it alone.
@@ -1004,7 +1014,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     if PART == 1u {
         if there_is <= 0.5 { discard; }
         // The alpha of the colour is how much of a metal it is.
-        let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance), here.stand));
+        let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance), stand_sky(here.stand)));
         return Lies(vec4<f32>(0.0), made_of(light, distance));
     }
     // The strands have their shade already. What is seen of the ground between them gets it here.
@@ -1021,7 +1031,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     if there_is <= 0.0 { return Lies(vec4<f32>(0.0, 0.0, 0.0, whole), vec4<f32>(0.0)); }
     let bright = 0.55 + 0.8 * lying;
     let gone = settled(distance);
-    let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance), here.stand));
+    let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance), stand_sky(here.stand)));
     let colors = rained_on(hued(colors_on(earth, 1.0 / DRY), place), earth.gives, p + view.camera_pos, here.normal);
     var color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
     if meadow > 0.0 && gone > 0.0 {
@@ -1080,7 +1090,14 @@ fn fs_grass(in: Blade) -> Written {
     let away = away_from(in.position);
     var clear = mix(mix(0.6, 1.0, in.settled), mix(0.6, 0.4, smoothstep(8.0, 30.0, away)), field.eye.w);
     if field.patches.w > 0.0 { clear *= 0.42; }
-    out.params = vec4<f32>(film(mix(0.6, 0.9, in.settled)), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * clear * mirrors_at(away)));
+    var through = THROUGH * (1.0 - in.settled);
+    if TRIAL_WOOD_LIGHT != 0u && field.patches.w > 0.0 && (view.flags & VIEW_LANDSCAPE_SKY) != 0u {
+        // Transmit some of the diffuse light on the reverse side even
+        // where many stems share a pixel under the trees.
+        let sheltered = 1.0 - smoothstep(0.06, 0.30, light.y);
+        through = mix(through, mix(0.44, 0.72, in.up), sheltered);
+    }
+    out.params = vec4<f32>(film(mix(0.6, 0.9, in.settled)), light.y, through, leaf_with(light.z * light.z * clear * mirrors_at(away)));
     out.emissive = vec4<f32>(0.0);
     let before = in.position + in.blown + view.camera_pos - view.prev_camera_pos;
     out.motion = pack2x16float(motion_from(vec4<f32>(before, 1.0), vec4<f32>(in.position, 1.0)));
