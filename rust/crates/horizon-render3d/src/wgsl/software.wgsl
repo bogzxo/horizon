@@ -13,6 +13,7 @@ const WIDE_BOX = 4;
 struct SoftwareParams { bin: u32, second_pass: u32, phase: u32, epoch: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> raster: SoftwareParams;
+const TRIAL_GROVE_COMPACT = 0u;
 const TRIAL_BRICK_READS = 1.0;
 @group(1) @binding(5) var<storage, read> raster_list: array<u32>;
 fn packed_start() -> u32 { return arrayLength(&raster_list) - VISIBLE_CAP - 4u; }
@@ -125,7 +126,21 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     let second = raster.second_pass == 1u;
     let offset = group.y * 128u + group.x;
     var visible = NONE;
-    if second && (view.flags & VIEW_BRICK_PACK) != 0u {
+    if TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u {
+        let head = packed_start();
+        let triangles = listed_cluster(head);
+        if offset >= triangles {
+            let index = (offset - triangles) * 16u + (local >> 3u);
+            if index >= listed_cluster(head + 1u) { return; }
+            let code = listed_cluster(head - 16u * VISIBLE_CAP + index);
+            if (code & (1u << ((local >> 2u) & 1u))) == 0u { return; }
+            let at = code >> 6u;
+            let lane = (((code >> 2u) & 15u) << 3u) | (local & 7u);
+            draw_bricks(at, visible_clusters[at], lane);
+            return;
+        }
+        visible = listed_cluster(head + 4u + offset);
+    } else if second && (view.flags & VIEW_BRICK_PACK) != 0u {
         let head = packed_start();
         if offset >= listed_cluster(head + 3u) { return; }
         visible = listed_cluster(head + 4u + offset);

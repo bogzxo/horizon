@@ -104,6 +104,7 @@ struct ScreenBox { lo: vec2<f32>, hi: vec2<f32>, nearest: f32, crosses_near: boo
 // An orthographic sun and a perspective grove check share one bit.
 const VIEW_SUN_STRIPS = VIEW_GROVE_CHECK;
 const TRIAL_GROVE_SHELTER = 1u;
+const TRIAL_GROVE_HALF = 0u;
 const TRIAL_LEAF_BOUNDS = 0.0;
 const TRIAL_CULL_CORNERS = 0u;
 fn project_box(box: WorldBox, view_proj: mat4x4<f32>) -> ScreenBox {
@@ -334,6 +335,7 @@ const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 // The diagnostic is compiled out of ordinary views. At the end of the
 // skip list, reserve one reason per queued cluster and eight words per
 // submitted cluster. Zero in the queue means the parent was deferred.
+const TRIAL_GROVE_COMPACT = 0u;
 const TRIAL_GROVE_AUDIT = 0u;
 const TRIAL_GROVE_LATE = 0u;
 const AUDIT_QUEUE = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * CLUSTER_CAP;
@@ -591,6 +593,23 @@ fn ask_for_itself(c: GpuClusterHeader, instance: u32) {
 
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`. One that only `comes` asks for
 /// what it needs and isn't seen before that is there.
+// The check must replay every deferred half, including siblings in a
+// partially submitted cluster. Keep replay data away from the draw bins.
+var<private> grove_keep: u32 = 0xffffffffu;
+
+fn deferred_halves(instance: u32, cluster: u32, skipped: u32) {
+    if (view.flags & (VIEW_GROVE_CHECK | VIEW_ORTHO)) != VIEW_GROVE_CHECK { return; }
+    let slot = atomicAdd(&counters[C_GROVE_SKIPPED], 1u);
+    if slot >= CLUSTER_CAP { return; }
+    let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * slot;
+    raster_list[offset] = instance;
+    raster_list[offset + 1u] = cluster;
+    if TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u {
+        let masks = arrayLength(&raster_list) - 17u * VISIBLE_CAP - 4u - CLUSTER_CAP;
+        raster_list[masks + slot] = skipped;
+    }
+}
+
 fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) -> u32 {
     if BOTH_SIDES && instances[instance].pose != 0u { return DROP; }
     let world = instances[instance].world;
@@ -674,7 +693,9 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
         && (instances[instance].user & 8192u) != 0u
         && ((view.flags & VIEW_GROVE_FIRST) == 0u || (instances[instance].user & 0x3000u) == 0x2000u)
         && (flags & (INSTANCE_PART | INSTANCE_WHOLE)) == 0u;
-    if history && (!later || TRIAL_GROVE_LATE != 0u || auditing()) {
+    let compact = TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u;
+    let may_skip = !later || TRIAL_GROVE_LATE != 0u || compact;
+    if history && (may_skip || auditing()) {
         // A parent deferred as a unit never visited this test in pass one.
         // The second pass has current depth but no right to defer again.
         var why = 8u;
@@ -682,15 +703,8 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
             why = grove_reason(instance, cluster, box, screen);
         }
         if auditing() { audit_reason = why; }
-        if why == 0u && (!later || TRIAL_GROVE_LATE != 0u) {
-            if (view.flags & (VIEW_GROVE_CHECK | VIEW_ORTHO)) == VIEW_GROVE_CHECK {
-                let slot = atomicAdd(&counters[C_GROVE_SKIPPED], 1u);
-                if slot < CLUSTER_CAP {
-                    let offset = BRICK_RECORDS + 8u * VISIBLE_CAP + 2u * slot;
-                    raster_list[offset] = instance;
-                    raster_list[offset + 1u] = cluster;
-                }
-            }
+        if why == 0u && may_skip {
+            deferred_halves(instance, cluster, 0xffffffffu);
             return DROP;
         }
         if !later {
@@ -704,21 +718,34 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     return select(bin, CLUSTER_LATER, was_occluded(instance, prior.center, prior.extent));
 }
 
-// Cold records outlive a skipped draw for at most three frames. A
+// Cold records expire after a refresh interval without a draw. A
 // different cluster, cut, placement, or moving/fading instance must draw.
 fn grove_reason(instance: u32, cluster: u32, box: WorldBox, screen: ScreenBox) -> u32 {
     let model = instances[instance];
+    let compact = TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u;
+    let edge = select(32.0, 1.0, compact);
     if (model.user & 0x3000u) != 0x2000u || (model.user >> 16u) != 0u || model.pose != 0u
         || any(model.world[0] != model.prev_world[0]) || any(model.world[1] != model.prev_world[1])
         || any(model.world[2] != model.prev_world[2]) || screen.crosses_near
-        || any(screen.lo < vec2<f32>(32.0)) || any(screen.hi > view.viewport.xy - 32.0) { return 1u; }
+        || any(screen.lo < vec2<f32>(edge)) || any(screen.hi > view.viewport.xy - edge) { return 1u; }
     let closest = max(abs(box.center) - box.extent, vec3<f32>(0.0));
     if dot(closest, closest) <= 6400.0 { return 2u; }
     let key = brick_key(GpuVisibleCluster(instance, cluster), model);
-    let period_mask = select(1u, 3u, (view.flags & VIEW_GROVE_FOUR) != 0u);
-    if ((view.frame + key.x) & period_mask) == 0u { return 3u; }
     let age = raster_list[key.x + VISIBLE_CAP * 4u];
-    if (age & 0xffff0000u) != key.y || (age & 3u) < 2u { return 4u; }
+    let extended = TRIAL_GROVE_COMPACT == 8u;
+    let losses = age & select(3u, 15u, extended);
+    let absent = select((age >> 2u) & 3u, (age >> 4u) & 7u, extended);
+    var winners = 0u;
+    if compact {
+        let record = raster_list[key.x];
+        if (record & 0xffff0000u) == key.y { winners = record & 0xffffu; }
+    }
+    if winners == 0u {
+        var period_mask = select(1u, 3u, (view.flags & VIEW_GROVE_FOUR) != 0u);
+        if extended && losses >= 8u { period_mask = 7u; }
+        if ((view.frame + key.x) & period_mask) == 0u { return 3u; }
+        if (age & 0xffff0000u) != key.y || losses < 2u { return 4u; }
+    }
 
     // Test translation at this cluster's depth, removing subpixel jitter.
     // Charge one step for every frame since the last actual test.
@@ -727,17 +754,32 @@ fn grove_reason(instance: u32, cluster: u32, box: WorldBox, screen: ScreenBox) -
     if prior.crosses_near { return 5u; }
     let now = steady(screen, view.jitter.xy);
     let shift = max(abs(now.lo - prior.lo), abs(now.hi - prior.hi));
-    let travel_px = shift * f32(1u + ((age >> 2u) & 3u));
+    let travel_px = shift * f32(1u + absent);
+    if compact && (any(now.lo < travel_px + 1.0) || any(now.hi > view.viewport.xy - travel_px - 1.0)) { return 1u; }
     if max(travel_px.x, travel_px.y) > 2.0 { return 6u; }
 
-    if TRIAL_GROVE_SHELTER == 0u { return 0u; }
+    if TRIAL_GROVE_SHELTER == 0u && winners == 0u { return 0u; }
     // Two losses alone are weak evidence through moving leaves. Require
     // the full prior pyramid to cover the swept rectangle, including an
     // extra pixel around the silhouette for the next jitter sample.
     let nearest = max(prior.nearest, now.nearest);
     let ray = length(was.center) * nearest / view.near;
     let limit = nearest / (1.0 + 20.0 * nearest / (view.near * max(ray, 1.0)));
-    return select(7u, 0u, occluded(ScreenBox(min(prior.lo, now.lo) - 1.0, max(prior.hi, now.hi) + 1.0, limit, false)));
+    if !occluded(ScreenBox(min(prior.lo, now.lo) - 1.0, max(prior.hi, now.hi) + 1.0, limit, false)) {
+        // A second guard for the experiment without full shelter:
+        // a loss may wait a single frame, but never two in a row.
+        if TRIAL_GROVE_HALF != 0u && compact && winners == 0u && absent == 0u && ((view.frame + key.x) & 1u) != 0u {
+            return 0u;
+        }
+        return 7u;
+    }
+    if winners != 0u {
+        // Keep every winner. Rotate through the other bricks in four
+        // frames even when clusters with eight losses refresh less often.
+        grove_keep = spread_halves(winners | (0x1111u << ((view.frame + key.x) & 3u)));
+        return 10u;
+    }
+    return 0u;
 }
 
 // A camera cut or new placement invalidates the old brick mask. Only
@@ -752,7 +794,11 @@ fn retry_mask(item: GpuVisibleCluster) -> u32 {
     let record = raster_list[key.x];
     if (record & 0xffff0000u) != key.y { return 0xffffffffu; }
     let phase = (view.frame + key.x) & 3u;
-    var keep = (record & 65535u) | (0x1111u << phase);
+    return spread_halves((record & 65535u) | (0x1111u << phase));
+}
+
+fn spread_halves(bits: u32) -> u32 {
+    var keep = bits;
     // Each remembered bit keeps both halves of its brick.
     keep = (keep | (keep << 8u)) & 0x00ff00ffu;
     keep = (keep | (keep << 4u)) & 0x0f0f0f0fu;
@@ -849,6 +895,11 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     raster_list[kind * VISIBLE_CAP + at] = visible;
     if auditing() && of_cubes { audit_item(item, visible, id.x); }
     if of_cubes && (view.flags & (VIEW_BRICK_RETRY | VIEW_ORTHO)) == VIEW_BRICK_RETRY {
-        raster_list[BRICK_MASKS + visible] = retry_mask(GpuVisibleCluster(item.instance, item.index));
+        if TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u {
+            raster_list[BRICK_MASKS + visible] = grove_keep;
+            if grove_keep != 0xffffffffu { deferred_halves(item.instance, item.index, ~grove_keep); }
+        } else {
+            raster_list[BRICK_MASKS + visible] = retry_mask(GpuVisibleCluster(item.instance, item.index));
+        }
     }
 }

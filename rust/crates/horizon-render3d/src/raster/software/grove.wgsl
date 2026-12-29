@@ -47,6 +47,10 @@ fn cs_grove_check(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     let item = GpuVisibleCluster(listed_cluster(at), listed_cluster(at + 1u));
     if item.cluster == NONE { return; }
     if local == 0u && raster.phase == 0u { atomicAdd(&check[1], 1u); }
+    if TRIAL_GROVE_COMPACT != 0u && (view.flags & VIEW_BRICK_PACK) != 0u {
+        let masks = arrayLength(&raster_list) - 17u * VISIBLE_CAP - 4u - CLUSTER_CAP;
+        if (listed_cluster(masks + slot) & (1u << (local >> 2u))) == 0u { return; }
+    }
     let whole = (view.flags & VIEW_BRICK_EARLY) != 0u;
     if (view.flags & (VIEW_BRICK_EARLY | VIEW_BRICK_DEPTH)) != 0u
         && hidden_cells(item, local >> select(2u, 3u, whole)) { return; }

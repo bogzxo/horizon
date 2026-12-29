@@ -28,6 +28,43 @@ fn occupied_brick_lists_are_plain_reads_even_when_packed() {
     assert_eq!(mask::PASS.groups[1][5], storage_mut(5, C));
 }
 
+// Mirror the dispatch allocator at the row boundaries and verify that
+// partial clusters keep their exact halves and original pixel addresses.
+#[test]
+fn occupied_brick_dispatch_keeps_partial_groups_and_halves() {
+    for (row, largest) in [(128u32, 1), (2048, 16)] {
+        for first in 0..=2 * row {
+            for count in 1..=largest {
+                let extra = u32::from((first + row - 1) / row < (first + count + row - 1) / row);
+                assert_eq!(first.div_ceil(row) + extra, (first + count).div_ceil(row));
+            }
+        }
+    }
+    for visible in [0, 1, VISIBLE_CAP - 1] {
+        for keep in [0u32, 1, 2, 3, 1 << 31, 0x9c30_0041, u32::MAX] {
+            let live = (keep | (keep >> 1)) & 0x5555_5555;
+            let mut seen = 0;
+            let mut next = 0;
+            for local in (0..32).step_by(2) {
+                let bit = 1u32 << local;
+                if live & bit == 0 { continue; }
+                assert_eq!((live & (bit - 1)).count_ones(), next);
+                next += 1;
+                let code = (visible << 6) | (local << 1) | ((keep >> local) & 3);
+                assert_eq!(code >> 6, visible);
+                for lane in 0..8 {
+                    if code & (1 << (lane >> 2)) != 0 {
+                        let recovered = (((code >> 2) & 15) << 3) | lane;
+                        assert_eq!(recovered, local * 4 + lane);
+                        seen |= 1u32 << (recovered >> 2);
+                    }
+                }
+            }
+            assert_eq!(seen, keep);
+        }
+    }
+}
+
 // Check the bit reductions of hidden_cells against the actual occupied
 // coordinates, including bricks with either half empty and boundary bits.
 #[test]

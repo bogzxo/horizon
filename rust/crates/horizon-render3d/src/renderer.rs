@@ -419,7 +419,8 @@ impl Render3D {
         }
         // Allocate the retry table only for its trial. A cut starts with
         // fresh evidence even when the frame clock also starts over.
-        let pack = crate::trial::BRICK_PACK.on() && crate::trial::GROVE_FIRST.on() && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on());
+        let compact = crate::trial::GROVE_COMPACT.on();
+        let pack = (compact || crate::trial::BRICK_PACK.on()) && crate::trial::GROVE_FIRST.on() && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on());
         let period = if crate::trial::GROVE_FIRST.on() { crate::trial::GROVE_PERIOD.get() as u32 } else { 0 };
         let retry = world.views.len() == 1 && world.views[0].settings.vegetation.is_some()
             && world.views[0].settings.occlusion_culling && !world.views[0].freeze_culling
@@ -431,7 +432,15 @@ impl Render3D {
                 bytes += u64::from(CLUSTER_CAP) * 8;
                 if crate::trial::GROVE_AUDIT.on() { bytes += audit::EXTRA; }
             }
-            if pack { bytes += 16 + u64::from(VISIBLE_CAP) * 4; }
+            if pack {
+                bytes += 16 + u64::from(VISIBLE_CAP) * 4;
+                if compact {
+                    // Sixteen brick IDs per visible cluster. The optional replay
+                    // also needs the skipped halves of partially drawn clusters.
+                    bytes += u64::from(VISIBLE_CAP) * 16 * 4;
+                    if period >= 2 && crate::trial::GROVE_CHECK.on() { bytes += u64::from(CLUSTER_CAP) * 4; }
+                }
+            }
             if scene.raster_list.size() < bytes {
                 scene.raster_list = storage_buffer(&self.gpu, "raster list with brick history", bytes);
                 scene.changed();
@@ -569,7 +578,10 @@ impl Render3D {
                     uniform.weather.reserved[3] = preset_leaf_scale(focal, tier.brick_px, uniform.glow[1]);
                 }
             }
-            if retry && pack { uniform.flags |= VIEW_BRICK_PACK; }
+            if retry && pack {
+                uniform.flags |= VIEW_BRICK_PACK;
+                if compact { uniform.flags |= VIEW_BRICK_RETRY; }
+            }
             if retry && uniform.flags & VIEW_GROVE_FIRST != 0 {
                 if period >= 2 && crate::raster::software::checking(world) {
                     uniform.flags |= VIEW_GROVE_CHECK;

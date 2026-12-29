@@ -432,7 +432,9 @@ impl Software {
         }
         let depth = pass == Occlusion::Second && ctx.view.settings.vegetation.is_some()
             && ctx.view.settings.occlusion_culling && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on());
-        let pack = depth && crate::trial::BRICK_PACK.on() && crate::trial::GROVE_FIRST.on()
+        let compact = crate::trial::GROVE_COMPACT.on() && ctx.view.settings.vegetation.is_some()
+            && ctx.view.settings.occlusion_culling && (crate::trial::BRICK_DEPTH.on() || crate::trial::BRICK_EARLY.on());
+        let pack = (compact || (depth && crate::trial::BRICK_PACK.on())) && crate::trial::GROVE_FIRST.on()
             && ctx.world.views.len() == 1 && !ctx.view.freeze_culling && !ctx.targets.capture;
         if forget && let Some(pipeline) = &variant.secondary {
             let compute = ctx.encoder.compute("software forget");
@@ -443,7 +445,7 @@ impl Software {
             compute.set_pipeline(pipeline);
             compute.dispatch_workgroups(pixels.size[0].div_ceil(8), pixels.size[1].div_ceil(8), 1);
         }
-        if depth {
+        if depth || pack {
             let mask = variant.mask.as_ref().unwrap();
             if pack { ctx.encoder.clear_buffer(&mask.counters, 0, None); }
             let compute = ctx.encoder.compute("brick depth");
@@ -456,9 +458,13 @@ impl Software {
             if pack {
                 let header = ctx.scene.raster_list.size() - u64::from(horizon_nanite::gpu::VISIBLE_CAP) * 4 - 16;
                 ctx.encoder.copy_buffer_to_buffer(&mask.counters, 0, &ctx.scene.frame_args, args, 12);
-                ctx.encoder.copy_buffer_to_buffer(&mask.counters, 12, &ctx.scene.raster_list, header + 12, 4);
+                if compact {
+                    ctx.encoder.copy_buffer_to_buffer(&mask.counters, 12, &ctx.scene.raster_list, header, 8);
+                } else {
+                    ctx.encoder.copy_buffer_to_buffer(&mask.counters, 12, &ctx.scene.raster_list, header + 12, 4);
+                }
             }
-            ctx.part("software 2: brick depth");
+            ctx.part(if depth { "software 2: brick depth" } else { "software 1: compact" });
         }
         let compute = ctx.encoder.compute("software draw");
         compute.set_bind_group(1, geometry, &[]);
@@ -469,7 +475,7 @@ impl Software {
             compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, phase)]);
             compute.dispatch_workgroups_indirect(&ctx.scene.frame_args, offset_of!(GpuFrameArgs, software) as u64);
         }
-        if depth { ctx.part("software 2: draw"); }
+        if depth || pack { ctx.part(if depth { "software 2: draw" } else { "software 1: draw" }); }
     }
 }
 

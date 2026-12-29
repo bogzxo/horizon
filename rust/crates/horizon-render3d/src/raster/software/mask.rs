@@ -28,7 +28,7 @@ impl Mask {
             compilation_options: Default::default(),
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
-        let counters = crate::resources::storage_buffer(gpu, "packed dispatch and count", 16);
+        let counters = crate::resources::storage_buffer(gpu, "packed dispatch and counts", 20);
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("packed dispatch and count"),
             layout: &layouts[2],

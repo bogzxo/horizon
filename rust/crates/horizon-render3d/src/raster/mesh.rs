@@ -26,7 +26,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::IndirectMeshTasks,
         max_storage: 7,
         shader: SHADER,
-        groups: &[VIEW, &geometry_bindings(M, T)],
+        groups: &[VIEW, &geometry_bindings(M.union(T), T)],
     },
     PassDesc {
         entry: "ts_visibility",
@@ -34,7 +34,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::IndirectMeshTasks,
         max_storage: 7,
         shader: SHADER,
-        groups: &[VIEW, &geometry_bindings(M, T), MASKED_MATERIALS, MASKED_MAPS],
+        groups: &[VIEW, &geometry_bindings(M.union(T), T), MASKED_MATERIALS, MASKED_MAPS],
     },
 ];
 
@@ -115,6 +115,27 @@ mod tests {
                     assert!(backs.covered() > 1_000, "it drops something");
                 }
             }
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a GPU with mesh shaders"]
+    fn masked_pairs_keep_both_clusters_and_the_odd_tail() {
+        Rig::each(module_path!(), "masked_pairs_keep_both_clusters_and_the_odd_tail", |mut rig| {
+            assert!(rig.gpu.device.limits().max_mesh_output_vertices >= 128);
+            let view = View3D { extent: [1279, 717], ..Default::default() };
+            let mut random = Random(37);
+            let mut scene = Scene::crowd(16_385, 0.03..0.6, &mut random);
+            scene.gather(BIN_MASKED);
+            scene.first[BIN_MASKED as usize] = 8_193;
+            let mut loaded = rig.load(&scene);
+            let single = rig.draw(&mut loaded, &view, HardwareRaster::MeshShaders);
+            assert!(single.ids.iter().any(|id| id[0] != 0));
+            crate::trial::LEAF_PAIRS.set(1.0);
+            rig.change_mesh_shader(None, |_| Default::default());
+            let paired = rig.draw(&mut loaded, &view, HardwareRaster::MeshShaders);
+            crate::trial::LEAF_PAIRS.set(0.0);
+            assert_eq!(single.difference(&paired), 0, "{}", rig.name);
         });
     }
 

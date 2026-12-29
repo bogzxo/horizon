@@ -22,7 +22,7 @@ fn cs_known(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // The age table follows the tagged masks. Two successive draws without
-// a winning pixel qualify a cluster. Expire history after three absences
+// a winning pixel qualify a cluster. Usually expire after three absences
 // even when a previously visible cell is removed from the world.
 @compute @workgroup_size(64)
 fn cs_grove_age(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -32,7 +32,17 @@ fn cs_grove_age(@builtin(global_invocation_id) id: vec3<u32>) {
     let tag = record & 0xffff0000u;
     let old = atomicLoad(&bins[prior]);
     var age = 0u;
-    if record == 0u {
+    if TRIAL_GROVE_COMPACT == 8u {
+        // Low nibble counts actual losing draws. Only after eight of
+        // them may a slot survive seven absent frames instead of three.
+        let losses = old & 15u;
+        if record == 0u {
+            let limit = select(3u, 7u, losses >= 8u);
+            if losses >= 2u && ((old >> 4u) & 7u) < limit { age = old + 16u; }
+        } else if record == tag {
+            age = tag | select(1u, min(losses + 1u, 8u), (old & 0xffff0000u) == tag);
+        }
+    } else if record == 0u {
         if (old & 3u) == 2u && (old & 12u) < 12u { age = old + 4u; }
     } else if record == tag {
         age = tag | select(1u, 2u, (old & 0xffff0000u) == tag);
@@ -40,6 +50,7 @@ fn cs_grove_age(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicStore(&bins[prior], age);
 }
 
+const TRIAL_GROVE_COMPACT = 0u;
 const TRIAL_WINNER_QUADS = 0u;
 
 @compute @workgroup_size(8, 8)

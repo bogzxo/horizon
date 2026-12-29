@@ -166,6 +166,10 @@ pub static TIGHT_SWAY: Switch = Switch::new(
     "tight_sway", "Bound moving clusters by the current gust and the range of their vertex weights.",
     [0.0, 1.0, 1.0], 1.0, "",
 );
+pub static LEAF_PAIRS: Switch = Switch::new(
+    "leaf_pairs", "Pair adjacent masked mesh clusters when they fit one 124-triangle output.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_LEAF_PAIRS",
+);
 pub static LEAF_ERROR: Switch = Switch::new(
     "leaf_error", "Override the preset masked leaf error beyond 15–30 metres. Zero uses the foliage preset.",
     [0.0, 3.0, 0.5], 0.0, "",
@@ -189,6 +193,14 @@ pub static BRICK_PACK: Switch = Switch::new(
 pub static GROVE_PERIOD: Switch = Switch::new(
     "grove_period", "Frames between tests of distant grove clusters after two losses. Use zero, two or four.",
     [0.0, 4.0, 2.0], 4.0, "",
+);
+pub static GROVE_COMPACT: Switch = Switch::new(
+    "grove_compact", "Dispatch only surviving bricks. Four refreshes siblings in four frames, eight extends repeated losses to eight.",
+    [0.0, 8.0, 4.0], 0.0, "TRIAL_GROVE_COMPACT",
+);
+pub static GROVE_HALF: Switch = Switch::new(
+    "grove_half", "In compact mode test unsheltered distant losses every other frame. Winners keep the full guard.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_GROVE_HALF",
 );
 pub static GROVE_SHELTER: Switch = Switch::new(
     "grove_shelter", "Require recent cover within twenty metres before deferring a distant grove cluster.",
@@ -1485,10 +1497,10 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 219] = [
+pub static ALL: [&Switch; 222] = [
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
-    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
+    &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_PAIRS, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
     &GLOW_KEPT, &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &LEAF_LAMPS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
     &MATTE_LIGHT, &FAR_LAYERS,
