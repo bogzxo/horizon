@@ -12,6 +12,17 @@
 //
 // Things that moved a short time ago are "movers". A page they touch has its still part in a second, smaller atlas,
 // "under" the movers. So when they move on, it is copied from there and only the movers are drawn again.
+const TRIAL_CASTER_FADE = 0u;
+
+// The two sides of a cell exchange must agree on the phase even when
+// one is a grove and the other consists of individual trees. Leave
+// terrain, rocks and authored instance data alone.
+fn caster_phase(flags: u32, user: u32) -> u32 {
+    if TRIAL_CASTER_FADE == 0u || (user & 0xffff8800u) != 0x53540000u ||
+        (user & 0x3000u) == 0u || (flags & (INSTANCE_PART | INSTANCE_WHOLE)) != 0u { return 0u; }
+    return user & 0x10eu;
+}
+
 struct PageView {                     // 112 bytes
     view_proj: mat4x4<f32>,           // relative to `origin` -> clip
     origin: vec3<f32>, lod_scale: f32,                       // in world space

@@ -2194,6 +2194,45 @@ fn plants_on_show_keep_their_places() {
     });
 }
 
+/// Age is the only change here. Reusing a page drawn at the previous
+/// threshold would hold coverage steady until the old cell disappeared.
+#[test]
+#[ignore = "needs a GPU"]
+fn streamed_casters_exchange_depth_at_each_age() {
+    use crate::trial::CASTER_FADE;
+    each("streamed_casters_exchange_depth_at_each_age", |name, gpu| {
+        CASTER_FADE.set(1.0);
+        let mut models = meshes();
+        models.push(plant::tree());
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        let mut tree = instance(models.len() as u32 - 1, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+        tree.flags |= crate::wind::tests::swaying(9, 0) | INSTANCE_FORCE_MASKED;
+        tree.user = 0x5354_1103;
+        world.instances.push(tree);
+        world.wind = crate::wind::Wind { direction: glam::Vec2::X, strength: 1.0, ..Default::default() };
+        let mut rig = Rig::with_bounds(name, gpu.clone(), &models, world, true);
+        rig.draw();
+        CASTER_FADE.set(CASTER_FADE.usual);
+        let coverage = |rig: &Rig| {
+            rig.depth_pages(true).iter().map(|page| page.texels.iter().filter(|&&z| z > 0.0).count()).sum::<usize>()
+        };
+        (0..40).for_each(|_| rig.draw());
+        let mut last = coverage(&rig);
+        assert!(last > 0);
+        for age in 2..=5 {
+            rig.world.instances[1].user = 0x5354_1101 | (age << 1);
+            rig.world.moved.push(1..2);
+            rig.draw();
+            assert!(rig.drawn() > 0, "{name} missed age {age}");
+            (0..8).for_each(|_| rig.draw());
+            let now = coverage(&rig);
+            assert!(now > last, "{name} age {age} covered {now} after {last}");
+            last = now;
+        }
+    });
+}
+
 /// Finishing the mask fade changes the caster key without moving the
 /// tree. Its shadow still needs a wind field on the refreshed pages.
 #[test]

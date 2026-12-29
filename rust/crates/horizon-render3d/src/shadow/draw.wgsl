@@ -19,6 +19,7 @@ struct MaskedPageOut {
     @location(0) @interpolate(flat, first) corner: vec2<u32>,
     @location(1) @interpolate(flat, first) material: u32,            // place in `instance_materials`
     @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat, first) phase: u32,
 }
 
 /// Texels of the atlas, or of the one under the movers.
@@ -137,12 +138,17 @@ fn whole(pulled: Pulled, corner: u32) -> PageOut {
     let world = to_world(instances[pulled.item.instance].world, placed(pulled.item.cluster, pulled.data, pulled.corners[corner], pulled.item.instance));
     return PageOut(into_atlas(window, world), window.corner);
 }
+fn page_phase(index: u32) -> u32 {
+    let flags = instances[index].flags;
+    let phase = caster_phase(flags, instances[index].user);
+    return phase | select(0u, 512u, phase != 0u && (flags & INSTANCE_NO_HOLES) != 0u);
+}
 fn whole_masked(pulled: Pulled, corner: u32) -> MaskedPageOut {
-    if pulled.data == NONE { return MaskedPageOut(OUTSIDE, vec2<u32>(0u), 0u, vec2<f32>(0.0)); }
+    if pulled.data == NONE { return MaskedPageOut(OUTSIDE, vec2<u32>(0u), 0u, vec2<f32>(0.0), 0u); }
     let window = window_of(pulled);
     let which = pulled.corners[corner];
     let world = to_world(instances[pulled.item.instance].world, placed(pulled.item.cluster, pulled.data, which, pulled.item.instance));
-    return MaskedPageOut(into_atlas(window, world), window.corner, pulled.material, uv_of(pulled.item.cluster, pulled.data, which));
+    return MaskedPageOut(into_atlas(window, world), window.corner, pulled.material, uv_of(pulled.item.cluster, pulled.data, which), page_phase(pulled.item.instance));
 }
 
 @vertex
@@ -239,10 +245,10 @@ fn vs_page_cut(@builtin(vertex_index) vertex: u32) -> PageOut {
 @vertex
 fn vs_page_cut_masked(@builtin(vertex_index) vertex: u32) -> MaskedPageOut {
     let pulled = pull_listed(vertex / 15u);
-    if pulled.data == NONE { return MaskedPageOut(OUTSIDE, vec2<u32>(0u), 0u, vec2<f32>(0.0)); }
+    if pulled.data == NONE { return MaskedPageOut(OUTSIDE, vec2<u32>(0u), 0u, vec2<f32>(0.0), 0u); }
     let window = window_of(pulled);
     let corner = cut_triangle(corners_of(pulled, window, true), window, vertex % 15u);
-    return MaskedPageOut(corner.clip, window.corner, pulled.material, corner.uv);
+    return MaskedPageOut(corner.clip, window.corner, pulled.material, corner.uv, page_phase(pulled.item.instance));
 }
 
 @fragment
@@ -252,7 +258,16 @@ fn fs_page(in: PageOut) {
 @fragment
 fn fs_page_masked(in: MaskedPageOut, @builtin(front_facing) front: bool) {
     let cut = is_cut_out(in.material, front, in.uv, dpdx(in.uv), dpdy(in.uv));
-    if cut || any(vec2<u32>(in.clip.xy) / PAGE != in.corner) { discard; }
+    let pixel = vec2<u32>(in.clip.xy);
+    if (cut && (in.phase & 512u) == 0u) || any(pixel / PAGE != in.corner) { discard; }
+    if TRIAL_CASTER_FADE != 0u && in.phase != 0u {
+        // Use the texel within the page. A slot move or a separate wind
+        // atlas must give the same decision, including at every depth.
+        let local = vec2<f32>(pixel % vec2<u32>(PAGE));
+        let rank = fract(52.9829189 * fract(dot(local, vec2<f32>(0.06711056, 0.00583715))));
+        let age = f32((in.phase >> 1u) & 7u);
+        if (rank * 6.0 < age) != ((in.phase & 256u) != 0u) { discard; }
+    }
 }
 
 /// Texels a triangle may reach out of its page and still be drawn whole.
