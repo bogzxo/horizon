@@ -58,12 +58,15 @@ struct Whole {
     density: f32,
     /// How much of it there is. What is more than 1 goes on straight from the tip.
     length: f32,
+    /// It is tied back or hangs from the knot, so that its bones hold it.
+    is_held: bool,
 }
 fn whole(strand: u32) -> Whole {
     let at = hair.strand_words + strand * 2u;
     let word = groom[at];
     let region = hair.regions[min(word >> 16u & 7u, 4u)];
-    return Whole(word & 0xffffu, bitcast<f32>(groom[at + 1u]), region.x, select(region.y, region.z, (word >> 19u & 1u) != 0u));
+    let is_tied = (word >> 19u & 1u) != 0u;
+    return Whole(word & 0xffffu, bitcast<f32>(groom[at + 1u]), region.x, select(region.y, region.z, is_tied), is_tied || (word >> 16u & 7u) == 4u);
 }
 fn guide_place(guide: u32, point: u32) -> vec3<f32> {
     let at = hair.guide_words + (guide * hair.points + point) * 2u;
@@ -115,6 +118,25 @@ fn styled(strand: u32, own: Whole, along: f32, p: vec3<f32>, way: vec3<f32>, nor
         let far = hair.frizz * (0.25 + 1.5 * own_share * own_share) * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.03, 0.06, apart));
         off += (side * wander(s * 40.0, strand * 61u) + up * abs(wander(s * 40.0, strand * 61u + 31u))) * far;
     }
+    return off;
+}
+
+/// How far the wind moves a point of a strand, in the axes of the world. `s` is its way from the root in meters and `out` the direction
+/// out of the hair. Hair that its bones hold only flutters here, because the wind moves the bones.
+fn blown(own: Whole, s: f32, out: vec3<f32>, before: bool) -> vec3<f32> {
+    let foot = vec2<f32>(instances[hair.instance].world[0].w, instances[hair.instance].world[2].w);
+    let gust = gust_at(foot, false, before);
+    let phase = u32(hashed(own.guide) * 64.0);
+    let swings = vec3<f32>(wind_at(phase, gust.x, false, before)) / 2047.0;
+    let across = f32(wind_at(phase + 16u, gust.x, false, before).y) / 2047.0;
+    let way = vec2<f32>(way_at(0u, gust.y, before)) / 1023.0;
+    let far = select(0.45 * vec3<f32>(1.0, 0.5, 0.25), vec3<f32>(0.0, 0.06, 0.05), own.is_held) * min(s, 0.3) * smoothstep(0.01, 0.2, s);
+    let along = dot(swings, far);
+    let aside = across * far.y;
+    var off = vec3<f32>(along * way.x - aside * way.y, 0.0, along * way.y + aside * way.x);
+    // Nothing is blown into the head, and a strand that is blown aside doesn't get longer.
+    off -= out * min(dot(off, out), 0.0);
+    off.y += 0.5 * dot(off, off) / max(s, 0.02);
     return off;
 }
 
@@ -175,9 +197,9 @@ fn cs_hair(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
             now = mix(now, held(then, p, false), r);
             before = mix(before, held(then, p, true), r);
         }
-        let place = from_eye(instances[hair.instance].world, now, view.camera_pos);
+        var place = from_eye(instances[hair.instance].world, now, view.camera_pos);
         // Both from the same eye, so that hair that stands still has moved by exactly nothing.
-        came = from_eye(instances[hair.instance].prev_world, before, view.camera_pos) - place;
+        var was = from_eye(instances[hair.instance].prev_world, before, view.camera_pos);
         next = u32(r > 0.5);
         let nearest = first + k + next;
         let normal = rest_normal(nearest);
@@ -186,6 +208,12 @@ fn cs_hair(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
         let turned = vec3<f32>(dot(instances[bone].world[0].xyz, normal), dot(instances[bone].world[1].xyz, normal), dot(instances[bone].world[2].xyz, normal));
         let world = instances[hair.instance].world;
         out = normalize(vec3<f32>(dot(world[0].xyz, turned), dot(world[1].xyz, turned), dot(world[2].xyz, turned)) + vec3<f32>(0.0, 1.0e-9, 0.0));
+        if view.wind.about.z > 0.0 {
+            let s = own.long * along / f32(hair.points - 1u);
+            place += blown(own, s, out, false);
+            was += blown(own, s, out, true);
+        }
+        came = was - place;
         strand[step] = place;
     }
     workgroupBarrier();

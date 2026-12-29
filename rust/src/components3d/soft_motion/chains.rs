@@ -225,7 +225,7 @@ impl Swings {
         let turned = turn_of(&own);
         // Seen from the model, all goes the other way.
         let gets = (moves.push * -1.0).clamp_length_max(HARDEST);
-        let air = (-moves.velocity * AIR).clamp_length_max(HARDEST);
+        let air = ((moves.wind - moves.velocity) * AIR).clamp_length_max(HARDEST);
         for (number, link) in chains.links.iter().enumerate() {
             let joint = link.joint as usize;
             let Some(parent) = rig.joints[joint].parent.map(|parent| places[parent as usize]) else { continue };

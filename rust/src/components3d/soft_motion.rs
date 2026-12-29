@@ -9,7 +9,7 @@ use std::any::TypeId;
 use glam::{Affine3A, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::nature::turns;
+use crate::nature::{WeatherNow, turns};
 use crate::physics3d::{CharacterBody3D, CharacterState3D, Physics3D, place};
 use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
 use crate::scene::{Component, Context, EntityId, World};
@@ -252,6 +252,8 @@ struct Moves {
     /// Metres that a unit of the model is long.
     size: f32,
     velocity: Vec3,
+    /// How fast the air goes where it stands.
+    wind: Vec3,
     speed: f32,
     /// How much faster it gets in a second, spread over a moment.
     push: Vec3,
@@ -395,6 +397,7 @@ fn settle(
     if !(matrix.is_finite() && size > 1.0e-4) {
         return;
     }
+    let wind = world.resources.get::<WeatherNow>().map_or(Vec3::ZERO, |now| now.wind_at(matrix.translation.into()));
     let Some(animator) = world.get_mut::<Animator3D>(id) else { return };
     let seed = id.index() as u32;
     let mut soft = animator.soft_mut().take().filter(|soft| soft.is_of(&plan, &rig)).unwrap_or_else(|| Box::new(Softness::new(&plan, &rig, seed)));
@@ -411,6 +414,7 @@ fn settle(
         seed,
         size,
         velocity: track.velocity,
+        wind,
         speed: track.velocity.with_y(0.0).length(),
         push: track.push[0],
         turned,

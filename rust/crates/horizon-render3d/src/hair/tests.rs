@@ -10,6 +10,7 @@ use super::*;
 use crate::GiMode;
 use crate::light::tests::{NOON_LUX, Shot, Stage, gi_view, looking, sun_from};
 use crate::raster::hardware::rig::{Random, Rig};
+use crate::wind::Wind;
 
 /// Strands that stand on a ball with a radius of 10 cm, 8 cm long.
 fn ball(strands: u32, points: u32) -> Groom {
@@ -329,6 +330,27 @@ fn hair_stays_whole_at_both_ends_of_every_value() {
             assert_eq!(bald.0, 0, "{name}");
         }
         assert_eq!(look(plain.clone()), (whole, reach, middle), "back to where it was");
+    });
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hair_goes_with_the_wind() {
+    Rig::each(module_path!(), "hair_goes_with_the_wind", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        // The middle of all pixels with hair, and how many there are.
+        let mut look = |strength: f32, time: f64| {
+            stage.world.wind = Wind { direction: glam::Vec2::X, strength, time, ..Wind::default() };
+            let shot = stage.shoot(&rig);
+            let there: Vec<_> = (0..shot.depth.len()).filter(|pixel| class(&shot, *pixel) == 7 && shot.depth[*pixel] > 0.0).collect();
+            assert!(there.iter().all(|pixel| shot.hdr[*pixel].is_finite()));
+            (there.iter().map(|pixel| (pixel % 320) as f32).sum::<f32>() / there.len() as f32, there.len(), shot.depth)
+        };
+        let (calm, all, still) = look(0.0, 1.0);
+        assert!(look(0.0, 9.0).2 == still, "without wind it stands still at any time");
+        let (storm, left, _) = look(1.0, 9.0);
+        println!("{}: from {calm} to {storm}, {all} and {left} pixels", rig.name);
+        assert!((storm - calm).abs() > 1.0 && left * 10 > all * 8 && left * 10 < all * 14, "{calm} {storm} {all} {left}");
     });
 }
 
