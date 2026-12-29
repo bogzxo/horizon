@@ -3129,13 +3129,14 @@ fn a_lamp_that_moves_is_looked_for_where_it_shines() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn first_person_player_casts_a_shadow() {
     crate::raster::hardware::rig::Rig::each(module_path!(), "first_person_player_casts_a_shadow", |rig| {
+        let rig = &rig;
         let mut body = with_raster::column();
         for p in &mut body.positions {
             let fold = 1.0 + 0.04 * (40.0 * p.z.atan2(p.x)).sin() * (40.0 * p.y).sin();
             (p.x, p.z) = (p.x * fold, p.z * fold);
         }
         let cooked_body = cook(&body);
-        assert!(cooked_body.pages().len() > 1, "figure mesh must have multiple streaming pages");
+        assert!(cooked_body.pages.len() > 1, "figure mesh must have multiple streaming pages");
         let bones = cooked_body.rig.clone().expect("rigged figure");
         let turn = Quat::from_rotation_z(0.35);
         let bone_records = with_raster::records(&bones, &with_raster::bent(&bones, turn, 1.0), 1);
@@ -3308,6 +3309,7 @@ fn first_person_player_casts_a_shadow() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn hidden_instances_never_cast_shadows() {
     crate::raster::hardware::rig::Rig::each(module_path!(), "hidden_instances_never_cast_shadows", |rig| {
+        let rig = &rig;
         let cube = primitives::cuboid(Vec3::ONE);
         let matte = GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], roughness: 1.0, metallic: 0.0, ..Default::default() };
         let run_case = |caster_flags: u32| {
