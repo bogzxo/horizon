@@ -252,6 +252,17 @@ fn softened(distance: f32) -> f32 { return max(0.6 * smoothstep(3.0, 30.0, dista
 /// `follows` is how much a meadow becomes the ground from afar. One whose colour somebody has chosen stays as it is on any ground.
 fn follows(earth: Earth) -> f32 { return earth.gives * clamp((1.0 - field.own.y) / 0.7, 0.0, 1.0); }
 struct Colors { low: vec3<f32>, high: vec3<f32>, bare: vec3<f32> }
+const TRIAL_FOREST_FLOOR = 0u;
+
+// Retain variations from the soil and the blade, but a short living
+// shoot under trees is green even when the bed beneath it is dry litter.
+fn wood_blade(color: vec3<f32>, stand: f32) -> vec3<f32> {
+    if TRIAL_FOREST_FLOOR == 0u || field.patches.w <= 0.0 { return color; }
+    let shade = smoothstep(0.12, 0.52, stand);
+    let value = dot(color, vec3<f32>(0.21, 0.72, 0.07));
+    return mix(color, value * vec3<f32>(0.55, 0.95, 0.32), shade);
+}
+
 fn colors_on(earth: Earth, even: vec3<f32>) -> Colors {
     let own = mix(vec2<f32>(1.0), field.own, earth.gives);
     let low = mix(earth.color * even, field.root, own.x);
@@ -519,7 +530,12 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     let far = settles_on_ground(distance, steep);
     let earth = earth_at(foot + view.camera_pos, pixel_at(distance) / max(steep, 0.05), ground_here.density);
     var colors = rained_on(hued(colors_on(earth, EVEN), root), earth.gives, foot + view.camera_pos, ground_here.normal);
-    if streamed { colors.bare *= stand_mean(ground_here.density); }
+    if streamed {
+        colors.bare *= stand_mean(ground_here.density);
+        colors.low = wood_blade(colors.low, ground_here.stand);
+        colors.high = wood_blade(colors.high, ground_here.stand);
+        colors.bare = wood_blade(colors.bare, ground_here.stand);
+    }
     it.shade = shade_in(it.cover, steep, max(softened(distance), far), blade_sky(ground_here.stand));
     if is_leaf {
         let leaf = leaf_of(root, a, b, it.tall);
@@ -573,6 +589,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
         it.wide = min(it.wide, limit) * sqrt(alive);
         it.wide *= projected_width(distance, steep);
         if is_short { it.wide *= 0.85; }
+        if TRIAL_FOREST_FLOOR != 0u { it.wide *= 1.0 - 0.22 * smoothstep(0.18, 0.72, ground_here.stand); }
     }
     // A gust goes over the meadow. Each clump sways by itself in it.
     let phase = u32(clump.z * 64.0) + u32(b.x * 10.0);
@@ -580,7 +597,10 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     it.blown_before = tip_in_wind(root, phase, it.high, true);
     // Some clumps, some patches of a few metres and here and there a blade are yellower.
     let patches = 0.5 + 0.5 * sin(root.x * 0.9 + 2.0 * sin(root.y * 0.6));
-    let dry = min(0.45 * clump.y + 0.35 * patches + select(0.0, 0.6, b.z > 0.94), 1.0);
+    var dry = min(0.45 * clump.y + 0.35 * patches + select(0.0, 0.6, b.z > 0.94), 1.0);
+    if streamed && TRIAL_FOREST_FLOOR != 0u {
+        dry *= 1.0 - smoothstep(0.09, 0.45, ground_here.stand);
+    }
     let look = mix(vec3<f32>(1.0), DRY, dry) * (0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5));
     it.low = mix(colors.low * look, colors.bare, far);
     it.light = mix(colors.high * look, colors.bare, far);
@@ -798,7 +818,7 @@ fn tuft_corner(vertex: u32, tier: u32) -> Blade {
     let colors = rained_on(Colors(tint, tint, tint), 1.0, foot + view.camera_pos, here.normal);
     // The exposed tips match the lit grass. The roots sit in the same
     // dark gaps as the relief of the surface behind the last clump.
-    let color = colors.bare * (0.88 + 0.19 * b.z);
+    let color = wood_blade(colors.bare, here.stand) * (0.88 + 0.19 * b.z);
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, 1.0, 0.0, motion,
         0.74 * color, 1.06 * color, vec4<f32>(1.0, 0.0, blade_sky(here.stand), 0.0), vec2<f32>(0.0));
 }
@@ -1041,6 +1061,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
         let depth = deep(here);
         color *= mix(vec3<f32>(1.0), depth * (0.88 + 0.24 * tufts(place, pixel / sqrt(max(steep, 0.05)))), meadow * gone);
     }
+    color = wood_blade(color, here.stand);
     let mixed_in = vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole);
     if PART == 2u && there_is > 0.5 { return Lies(mixed_in, made_of(light, distance)); }
     return Lies(mixed_in, vec4<f32>(0.0));

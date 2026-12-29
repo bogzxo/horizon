@@ -4,6 +4,8 @@ use std::sync::OnceLock;
 
 #[path = "stand.rs"]
 mod stand;
+#[path = "floor.rs"]
+mod floor;
 use stand::Forest;
 
 /// Bounds and linear reflectance of the leafy part of a source model.
@@ -512,6 +514,10 @@ impl CellSource for Terrain {
     }
 
     fn load(&self, key: Node, detail: Detail) -> Cell {
+        self.load_with_understory(key, detail, 1.0)
+    }
+
+    fn load_with_understory(&self, key: Node, detail: Detail, fraction: f32) -> Cell {
         let b = &self.biome;
         let (trees, bushes) = self.population(key);
         let mut cell = Cell { trees, bushes, ..Cell::default() };
@@ -544,6 +550,9 @@ impl CellSource for Terrain {
         let detail = if key.level == 0 && key.x == 0 && key.z == 0 { self.comparison.unwrap_or(detail) } else { detail };
         if detail != Detail::Canopy {
             self.grow(key, detail, &mut cell);
+            if world.land.forest_floor && detail == Detail::Trees {
+                self.woodland(&tile, fraction, &mut cell.plants);
+            }
             if !b.cover.cliffs.is_empty() {
                 tile.add_cliffs(&b.cover.cliffs, world, cover_count, &mut cell.plants, |lo, hi| self.cliff_roots(lo, hi));
             }

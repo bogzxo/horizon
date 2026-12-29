@@ -115,7 +115,16 @@ fn material(p: Vec2, site: Site, world: &World, talus: f32) -> [u8; 4] {
         0.0
     };
     let mat = litter * (0.042 + 0.17 * moss) * (1.0 - smooth(0.38, 0.71, site.slope.length()));
-    let rooted = (growth * (1.0 - litter)).max(mat);
+    // Small islands of shade grass survive where the meadow ends. Keep
+    // the same coordinates at all grid spacings, including tile joins.
+    let shade = if world.land.forest_floor && site.trees > 0.17 {
+        let patch = noise(p, 5.5, seed ^ 0xa602) * 0.62 + noise(p, 15.0, seed ^ 0xa603) * 0.38;
+        smooth(0.17, 0.63, site.trees) * smooth(0.29, 0.72, patch)
+            * (0.29 + 0.31 * site.wetness + 0.16 * site.understory) * (1.0 - smooth(0.38, 0.71, site.slope.length()))
+    } else {
+        0.0
+    };
+    let rooted = (growth * (1.0 - litter)).max(mat).max(shade);
     let density = rooted * (1.0 - rock) * (1.0 - smooth(0.28, 0.8, soil)) * smooth(0.0, 0.56, site.bank);
     let leaves = litter * (1.0 - 0.72 * moss);
     // A film of earth carried down the cliff records the wet streak in
@@ -221,6 +230,11 @@ impl Tile {
                     let height = (part.at(z, x) - field.low) / field.range;
                     let i = z * n + x;
                     let cut = 0.35 * (1.0 - site.understory) + 0.43 * (1.0 - growth);
+                    let cut = if world.land.forest_floor {
+                        cut + (0.48 - cut * 0.7) * smooth(0.18, 0.75, site.trees)
+                    } else {
+                        cut
+                    };
                     samples[i] = GrassField::shorter(GrassField::sample(height, growth), cut);
                     if x + 1 < n && z + 1 < n && part.is_rising(z, x) {
                         samples[n * n + i / 32] |= 1 << (i % 32);

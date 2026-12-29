@@ -130,6 +130,10 @@ pub static CROWN_GAPS: Switch = Switch::new(
     "crown_gaps", "Keep separate tree crowns in the distant surface when loading a world.",
     [0.0, 1.0, 1.0], 1.0, "",
 );
+pub static FOREST_FLOOR: Switch = Switch::new(
+    "forest_floor", "Grow clumps of understory in gaps between seeded crowns and shade grass under trees.",
+    [0.0, 1.0, 1.0], 0.0, "TRIAL_FOREST_FLOOR",
+);
 pub static CANOPY_LEAF: Switch = Switch::new(
     "canopy_leaf", "Average the exposed leaves of streamed canopy patches when loading a world.",
     [0.0, 1.0, 1.0], 0.0, "",
@@ -1587,8 +1591,8 @@ pub static CROWN_NORMALS: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 238] = [
-    &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &CANOPY_LEAF,
+pub static ALL: [&Switch; 239] = [
+    &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &CROWN_ORDER, &FADE_TRIANGLES, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
     &BRICK_GUARD, &FAR_CROWN, &SUN_FLAT, &GROVE_SHELTER, &GROVE_LATE, &GROVE_AUDIT, &GROVE_CHECK, &FOREST_CUT, &FOREST_FAR, &FOREST_PRESSURE, &NEAR_PRESSURE, &PLANT_SHADOW_M, &SWAY_EDGES,
