@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 // Long faces are present in the near and distant cells alike. A tier
 // changes the threshold for small fragments, never the size of a scan.
-pub(super) const CLIFF_REACH: f32 = 80.0;
+pub(super) const CLIFF_REACH: f32 = 40.0;
 
 #[derive(Clone, Copy)]
 struct Band {
@@ -21,8 +21,8 @@ struct Band {
     longest: f32,
 }
 
-const WALL: Band = Band { seed: 0x8271, spacing: 28.0, shortest: 40.0, longest: CLIFF_REACH };
-const BROKEN: Band = Band { seed: 0xc510, spacing: 22.0, shortest: 13.0, longest: 25.0 };
+const WALL: Band = Band { seed: 0x8271, spacing: 17.0, shortest: 20.0, longest: CLIFF_REACH };
+const APRON: Band = Band { seed: 0xc510, spacing: 22.0, shortest: 4.0, longest: 12.0 };
 
 /// Simplified collision triangles in the template's frame. The longer
 /// side of the face spans one unit. Its embedding plane lies at z = 0.
@@ -37,6 +37,7 @@ pub struct Cliff {
     /// Rounded debris belongs on the apron below a wall.
     talus: bool,
     extent: Vec3,
+    sink: f32,
 }
 
 #[derive(Deserialize)]
@@ -53,9 +54,13 @@ struct Mesh {
 impl From<Mesh> for Cliff {
     fn from(mesh: Mesh) -> Self {
         let extent = mesh.positions.iter().chain(&mesh.rim).fold(Vec3::ZERO, |r, v| r.max(v.abs()));
+        // Embed at least the rear third of the measured relief. Also
+        // keep the contact plane behind the terrain on very flat scans.
+        let (lo, hi) = mesh.positions.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v.z), hi.max(v.z)));
+        let sink = if mesh.rim.is_empty() { 0.0 } else { ((2.0 * lo + hi) / 3.0).max(0.004) };
         Self {
             template: mesh.template, positions: mesh.positions.into(), indices: mesh.indices.into(),
-            rim: mesh.rim.into(), talus: mesh.talus, extent,
+            rim: mesh.rim.into(), talus: mesh.talus, extent, sink,
         }
     }
 }
@@ -143,9 +148,9 @@ impl Face<'_> {
 }
 
 impl Tile {
-    fn gather<'a>(&self, scans: &[&'a Cliff], debris: &[&'a Cliff], world: &World, band: Band, faces: &mut Vec<Face<'a>>) {
+    fn gather<'a>(&self, scans: &[&'a Cliff], world: &World, band: Band, faces: &mut Vec<Face<'a>>) {
         let lo = self.key.min();
-        let large = band.shortest > BROKEN.longest;
+        let toe = scans[0].talus;
         // A group can start outside the cell. Include the offset of either
         // shoulder, the projected footprint and a grass sample's border.
         let reach = 1.6 * band.longest + 8.0;
@@ -160,45 +165,28 @@ impl Tile {
                     continue;
                 }
                 let site = world.sample(anchor);
-                let toe = !large && !debris.is_empty() && apron(anchor, site, world);
-                if !toe && (scans.is_empty() || !exposed(site)) {
+                let suitable = if toe { apron(anchor, site, world) } else { exposed(site) };
+                if !suitable {
                     continue;
                 }
-                let choices = if toe { debris } else { scans };
-                let [main, other] = beds(anchor, world.seed, choices.len());
-                let weathering = noise(anchor, 76.0, world.seed ^ 0x2019);
-                let strength = smooth(1.19, 1.64, site.slope.length());
-                if rand(2) >= 0.49 + 0.35 * strength + 0.22 * weathering - 0.20 * site.scree {
-                    continue;
-                }
+                let [main, other] = beds(anchor, world.seed, scans.len());
                 let basis = frame(site.slope);
-                let width = if toe { 4.0 + 8.0 * rand(3) } else { band.shortest + (band.longest - band.shortest) * rand(3) };
-                // The steepest faces expose the core alone. On less abrupt
-                // walls more of the neighbouring beds survives erosion.
-                let sheer = smooth(1.72, 2.25, site.slope.length());
-                // Adjacent shoulders share the same bed. Keep the central
-                // member as the smaller fragments disappear in the distance.
+                let width = if toe {
+                    band.shortest + (band.longest - band.shortest) * rand(3)
+                } else {
+                    // A broad central face with two overlapping flanks.
+                    // Thin chips would read as loose stones at a distance.
+                    band.longest * (0.75 + 0.25 * rand(3))
+                };
                 let shoulders = if toe { 0u32 } else { 2 };
                 for j in 0..=shoulders {
                     let pick = |i: u32| rand(10 + j * 6 + i);
-                    let scale = if j == 0 {
-                        width
-                    } else if large {
-                        if pick(4) < sheer {
-                            continue;
-                        }
-                        band.shortest + (width - band.shortest) * pick(0)
-                    } else {
-                        4.0 + (width * 0.81 - 4.0) * pick(0)
-                    };
-                    if !self.detail.undergrowth() && scale < 13.0 {
-                        continue;
-                    }
+                    let scale = if j == 0 { width } else { band.shortest + (width - band.shortest) * pick(0) };
                     let p = if j == 0 {
                         anchor
                     } else {
-                        let along = (0.49 + 0.14 * pick(1)) * if j == 1 { -1.0 } else { 1.0 };
-                        anchor + (basis.x_axis * along + basis.y_axis * (0.20 * pick(2) - 0.10)).xz() * width
+                        let along = (0.38 + 0.11 * pick(1)) * if j == 1 { -1.0 } else { 1.0 };
+                        anchor + (basis.x_axis * along + basis.y_axis * (0.14 * pick(2) - 0.07)).xz() * width
                     };
                     if self.key.distance(p) > scale + 8.0 {
                         continue;
@@ -207,11 +195,11 @@ impl Tile {
                     if !toe && !exposed(here) {
                         continue;
                     }
-                    let scan = choices[if pick(3) < 0.72 { main } else { other }];
+                    let scan = scans[if j == 0 || pick(3) < 0.52 { main } else { other }];
                     // Fit the exposed strata across the span of the slab.
                     // A one-metre gradient can follow a narrow ledge instead.
                     let mut slope = here.slope;
-                    if large {
+                    if !toe {
                         let radius = scale * 0.18;
                         let diff = |axis: Vec2| (world.height(p + axis * radius) - world.height(p - axis * radius)) / (2.0 * radius);
                         let broad = Vec2::new(diff(Vec2::X), diff(Vec2::Y));
@@ -228,20 +216,14 @@ impl Tile {
                     let half = Vec2::new(projection(along), projection(along.perp()));
                     // At the bank, clearance is across the bed. The length
                     // of a slab running along the water need not fit inland.
-                    let clearance = if large { half.y + 3.0 } else { half.length() + 1.0 };
+                    let clearance = if !toe { half.y + 3.0 } else { half.length() + 1.0 };
                     if here.bank <= clearance || self.key.distance(p) > half.length() + 8.0 {
                         continue;
                     }
                     // Set a sheer face a little deeper along the normal.
                     // Drop it vertically so its centre stays in its own cell.
-                    let down = if toe {
-                        scale * 0.045
-                    } else if large {
-                        let normal = axes.z_axis.y / scale;
-                        (0.004 + 0.006 * smooth(1.72, 2.25, here.slope.length())) * scale / normal
-                    } else {
-                        0.0
-                    };
+                    let inset = if toe { 0.045 } else { 0.003 * smooth(1.72, 2.25, here.slope.length()) };
+                    let down = scale * (scan.sink + inset) / (axes.z_axis.y / scale);
                     faces.push(Face { scan, foot: Foot { p, along, half }, axes, down });
                 }
             }
@@ -262,17 +244,18 @@ impl Tile {
         let mut faces = Vec::new();
         let (debris, walls): (Vec<_>, Vec<_>) = scans.iter().partition(|scan| scan.talus);
         if !walls.is_empty() {
-            self.gather(&walls, &debris, world, WALL, &mut faces);
+            self.gather(&walls, world, WALL, &mut faces);
         }
-        self.gather(&walls, &debris, world, BROKEN, &mut faces);
+        if self.detail.undergrowth() && !debris.is_empty() {
+            self.gather(&debris, world, APRON, &mut faces);
+        }
         if faces.is_empty() {
             return;
         }
-        // Leave the cores exposed. Smaller fragments overlap the shoulders
-        // and feet or stand alone where a whole slab cannot fit.
-        let walls: Vec<_> = faces.iter().filter(|f| f.axes.x_axis.length() > BROKEN.longest).map(|f| f.foot).collect();
+        // Small fragments settle on the apron outside the solid bed.
+        let walls: Vec<_> = faces.iter().filter(|f| !f.scan.talus).map(|f| f.foot).collect();
         faces.retain(|face| {
-            face.axes.x_axis.length() > BROKEN.longest || !walls.iter().any(|wall| wall.inside(face.foot.p))
+            !face.scan.talus || !walls.iter().any(|wall| wall.inside(face.foot.p))
         });
         // Preserve exact populations and locations, even when a mixed
         // crown is represented by a single group or by the canopy.

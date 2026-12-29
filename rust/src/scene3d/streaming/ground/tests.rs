@@ -266,12 +266,14 @@ fn rock_scan_has_one_transform_for_drawing_roots_queries_and_collision() {
     // slabs remain in place while the tree detail changes around them.
     let slabs = |items: &[Placement]| {
         items.iter()
-            .filter(|item| item.transform.matrix3.x_axis.length() > 39.9)
+            .filter(|item| item.transform.matrix3.x_axis.length() > 19.9)
             .map(|item| (item.transform.translation.xz(), item.transform.matrix3))
             .collect::<Vec<_>>()
     };
     let walls = slabs(&plants);
     assert!(!walls.is_empty());
+    assert_eq!(walls.len(), plants.len());
+    assert!(walls.iter().all(|(_, m)| m.x_axis.length() <= 40.001));
     for detail in [Detail::Groups, Detail::Crowns(0)] {
         let mut next = Tile::new(key, detail, 0, &world);
         let mut items = Vec::new();

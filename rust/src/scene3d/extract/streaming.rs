@@ -33,8 +33,14 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         .terrain
         .into_iter()
         .chain(cell.plants)
-        .map(|p| {
+        .enumerate()
+        .map(|(i, p)| {
             let (template, n) = templates[p.template];
+            // A cliff also has an independently loaded albedo, normal
+            // and roughness. Rebind it when its material run moves.
+            if template.user & (OUTCROP | VEGETATION_RING) == OUTCROP {
+                ground.push((i, p.template));
+            }
             triangles += n;
             instance(template, p)
         })
@@ -633,7 +639,8 @@ impl Extractor3D {
                         template.user |= COVER_STONE;
                     }
                 }
-                for index in config.source.cliff_templates() {
+                let cliffs = config.source.cliff_templates();
+                for &index in &cliffs {
                     if let Some((template, _)) = models.get_mut(index) {
                         template.user |= OUTCROP;
                     }
@@ -644,6 +651,7 @@ impl Extractor3D {
                     .iter()
                     .copied()
                     .filter(|&at| self.slots[at].as_ref().is_some_and(|slot| slot.ground.is_some()))
+                    .chain(cliffs.iter().filter_map(|&index| templates.get(index).copied()))
                     .map(|at| (at, self.instances[at].material_base))
                     .collect();
                 r.templates = templates;
@@ -777,10 +785,13 @@ mod tests {
         let world = crate::scene3d::streaming::World::new(12, 4831);
         let river = Arc::new(Water::default());
         let tile = Arc::new(Tile::new(key, Detail::Trees, 0, &world));
-        let cell = Cell { tile: Some(tile), waters: vec![river.clone()], ..Example.load(key, Detail::Trees) };
-        let mut prepared = prepare(cell, &[(renderer.instances[template], 100)]);
+        let mut cell = Cell { tile: Some(tile), waters: vec![river.clone()], ..Example.load(key, Detail::Trees) };
+        cell.plants[1].template = 1;
+        let mut cliff = renderer.instances[template];
+        cliff.user |= OUTCROP;
+        r.templates.push(template);
+        let mut prepared = prepare(cell, &[(renderer.instances[template], 100), (cliff, 100)]);
         prepared.instances[0].user |= COVER_STONE;
-        prepared.instances[1].user |= OUTCROP;
         let pages = prepared.meshes[0].page_data.len() * 4;
         let groups = prepared.instances.len().div_ceil(64);
         r.pending.push_back(Change { remove: vec![key], add: vec![(key, Detail::Trees, prepared)] });
@@ -806,6 +817,7 @@ mod tests {
         renderer.instances[template].material_base = 51;
         r.refresh_ground(&mut renderer);
         assert_eq!(renderer.instances[slot].material_base, 51);
+        assert_eq!(renderer.instances[r.cells[&key].slot(1)].material_base, 51);
         assert_eq!((visible(&renderer), r.grass().count(), r.waters().count(), r.mesh_bytes), (196, 1, 1, pages));
         for _ in 0..5 {
             r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));

@@ -500,8 +500,13 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
             // A solid scan and its host wall cut through the same beds.
             // Keep the scan's grain and part of the local mineral colour.
             let pixel = sqrt(length(cross(s.position_dx, s.position_dy)));
-            let host = bed_color(s.position + view.camera_pos, s.normal.y, pixel);
-            g.color = mix(g.color, mineral * host, 0.60);
+            // The local +Z of the scan is the wall normal. A flat spot
+            // on a vertical wall cannot support a patch of turf.
+            let plane = normalize(vec3<f32>(world[0].z, world[1].z, world[2].z));
+            let shelter = smoothstep(0.7661, 0.86, plane.y);
+            let host = bed_color(s.position + view.camera_pos, s.normal.y * shelter, pixel);
+            let bare = vec3<f32>(g.color.r, min(g.color.g, max(g.color.r, g.color.b)), g.color.b);
+            g.color = mix(mix(bare, g.color, shelter), mineral * host, 0.60);
         } else {
             g.color = mix(g.color, vec3<f32>(mineral), stone);
         }
