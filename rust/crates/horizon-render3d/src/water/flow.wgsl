@@ -25,55 +25,126 @@ fn river_field(at: vec2<f32>) -> f32 {
     return mix(rows.x, rows.y, t.y);
 }
 
-// Velocity peaks towards the outer bank and approaches zero at both
-// edges. Only the upstream turn feeds the returning water on the inside.
-fn lane_speed(r: Reach) -> f32 {
-    let side = sign(r.aside) * r.bank;
-    let turn = clamp(1.6 * r.bend + 0.6 * r.wake, -1.0, 1.0);
-    return r.speed * (1.0 + 0.26 * abs(turn) - side * turn);
+/// What the current does to the surface at a place: how it leans along and across the channel, how much of the short waves is there,
+/// how rough it is below them, where water breaks, and how much air it has taken in.
+struct Current { lean: vec2<f32>, gain: f32, rough: f32, breaks: f32, air: f32 }
+
+/// Seconds after which what the lanes have pulled apart begins anew, and metres of the pattern that go by in a second.
+const SHEARS = 12.8;
+const CARRIED = 2.2;
+
+/// Three sizes of bands that lie along the flow, and how busy the water is around there. The pattern hangs on the second at which the
+/// water of a place began its way, so it goes along with it for good, gets longer where the river is fast and shorter where it is slow.
+/// Only by how much a lane is faster or slower than the middle depends on `age`, which goes back again and again.
+fn bands_at(r: Reach, path: f32, lane: f32, broad: f32) -> vec2<f32> {
+    let middle = river_field(vec2<f32>(path / 29.0 - lane / 23.0, lane / 5.3 + 0.8 * broad) + 20.5);
+    let small = river_field(vec2<f32>(path / 9.1 + lane / 11.0, lane / 2.6 + 0.7 * middle) + 45.5);
+    return vec2<f32>(middle, small);
 }
 
-// Advect for 25.6 seconds at a time so the velocity gradient can stretch
-// the streaks without winding them up forever. Give each new field a
-// different origin. Both layers are continuous across the river clock.
-fn carried_field(r: Reach, lane: f32, phase: f32) -> vec2<f32> {
-    let age = fract(phase) - 0.5;
-    let path = r.gone - 25.6 * age * r.speed;
-    let seed = floor(phase) % 64.0;
-    let origin = vec2<f32>(41.7, 13.1) * seed;
-    // Each lobe is about ten times longer than it is wide. Nothing
-    // thresholds these samples: they are weights, not foam contours.
-    let broad = river_field(vec2<f32>(path / 98.0, lane * 0.10) + origin);
-    let fine = river_field(vec2<f32>(path / 46.0, lane * 0.22 + 0.28 * broad) + origin.yx + 0.31);
-    return vec2<f32>(broad, fine);
+/// How fast the lane of a place is, as a share of the speed in the middle.
+fn lane_share(r: Reach) -> f32 { return r.share; }
+
+/// Water that wells up from the bed: a smooth disc that grows while it drifts, with a rim where it slides under the water around it.
+/// The slope along and across, and how much of the disc is there.
+fn boil_at(r: Reach, phase: f32, wide: f32) -> vec3<f32> {
+    let path = r.gone - 12.8 * (fract(phase) - 0.5) * r.speed;
+    let cell = vec2<f32>(19.0, 13.0);
+    let at = vec2<f32>(path, r.aside) / cell + vec2<f32>(5.3, 0.41) * (floor(phase) % 64.0);
+    var h = bitcast<vec2<u32>>(vec2<i32>(floor(at)));
+    h = (h.xy * 0x9e3779b1u) ^ (h.yx * 0x85ebca77u) ^ vec2<u32>(0x51u, 0x3c6ef372u);
+    h = (h ^ (h >> vec2<u32>(15u))) * 0x846ca68bu;
+    h = h ^ (h >> vec2<u32>(16u));
+    let chance = vec4<f32>(vec4<u32>(h.x & 65535u, h.x >> 16u, h.y & 65535u, h.y >> 16u)) / 65536.0;
+    if chance.w > 0.62 { return vec3<f32>(0.0); }
+    let age = fract(phase * 1.7 + chance.z);
+    let away = (fract(at) - 0.5 - (chance.xy - 0.5) * 0.36) * cell;
+    let far = length(away);
+    let reach = (1.4 + 2.4 * chance.x) * (0.25 + 0.75 * sqrt(age));
+    let edge = far / reach;
+    let lasts = smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.55, 1.0, age));
+    let rim = exp(-18.0 * (edge - 1.0) * (edge - 1.0)) * (1.0 - smoothstep(0.3, 1.2, wide));
+    return vec3<f32>(away / max(far, 0.05) * (rim * 0.10), 1.0 - smoothstep(0.25, 1.05, edge)) * lasts;
 }
 
-// Change the direction and variance of the ripples across a stream.
-// Current by itself never produces white water.
-fn current_at(w: Water, r: Reach, wide: f32) -> vec4<f32> {
+/// Waves that stand still where the water runs down fast. In water of speed v the one that stands has a length of 2 pi v^2 / g. The bed
+/// decides where, so they come in trains behind the same stones all the time. The slope along and across, and how close to a crest.
+fn standing_at(r: Reach, wild: f32, wide: f32) -> vec4<f32> {
+    let length_m = clamp(0.6405 * r.speed * r.speed, 1.3, 9.0);
+    let train = smoothstep(-0.05, 0.55, river_field(vec2<f32>(r.gone / 17.0, r.aside / 6.1) + 2.3));
+    let bent = 1.5 * river_field(vec2<f32>(r.gone / 17.0, r.aside / 8.3) + 11.7);
+    var by = vec2<f32>(0.0);
+    var crest = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        // Fixed lengths, as one that follows the speed would tear its own phase. Those near to the right one stand out.
+        let metres = array<f32, 3>(1.9, 3.7, 6.9)[i];
+        let ratio = log2(metres / length_m);
+        let fits = exp(-1.1 * ratio * ratio) * (1.0 - smoothstep(0.05, 0.18, wide / metres));
+        let side = array<f32, 3>(0.46, -0.31, 0.17)[i];
+        let turn = 6.2831853 / metres * (r.gone + side * r.aside) + bent * (1.0 + 0.4 * f32(i));
+        let s = sin(turn);
+        let slope = cos(turn) * (0.72 + 0.45 * s) * fits;
+        by += vec2<f32>(slope, slope * side);
+        crest += s * fits;
+    }
+    let strong = wild * train;
+    return vec4<f32>(by * (0.34 * strong), smoothstep(0.30, 1.10, crest) * strong, strong);
+}
+
+/// Bands of rough and smooth water carry the current for the eye, and slopes a few metres wide. Foam needs a cause: a drop, the outer
+/// bank of a bend or a narrow place.
+fn current_at(w: Water, r: Reach, wide: f32) -> Current {
     let half_width = max(abs(r.aside) + r.rest, 0.1);
-    let side = r.aside / half_width;
-    let phase = (w.drifts.y + w.drifts.x) / 16.0;
-    let wake = clamp(2.8 * r.wake, -1.0, 1.0);
-    let lee = max(0.0, side * wake);
-    let meander = river_field(vec2<f32>(r.gone / 87.0, side * 1.8));
-    let drift = r.gone * 0.11 + meander - phase * 6.283185;
-    let roll = sin(drift + 3.0 * side);
-    // Angle and lateral scale vary smoothly through bends. Keep the
-    // address in metres on open water, compress it through a narrow cut.
-    let span = mix(7.0, 28.0, smoothstep(5.0, 38.0, half_width));
-    let lane = span * (side - 0.22 * wake * side * side) + 1.7 * meander + 1.9 * lee * roll;
-    let weight = smoothstep(0.0, 1.0, abs(2.0 * fract(phase) - 1.0));
-    let field = mix(carried_field(r, lane, phase), carried_field(r, lane, phase + 0.5), weight);
-    let small = field.y * (1.0 - smoothstep(0.025, 0.10, wide / half_width));
-    // Follow the fast side of a bend. A wider section carries the
-    // same discharge with less shear. The shallows at either edge rest.
-    let moving = smoothstep(0.05, 2.65, abs(r.speed)) * (1.0 - smoothstep(0.4, 0.84, r.bank));
-    let current = moving * mix(1.0, 0.66, smoothstep(28.0, 56.0, half_width));
-    let tongue = smoothstep(-0.62, 0.74, field.x + 0.42 * small);
-    let tilt = vec2<f32>(0.006 * small, 0.032 * field.x + 0.016 * small + 0.012 * lee * roll);
-    let ripples = 0.12 + current * (0.23 + 0.97 * tongue);
-    return vec4<f32>(tilt * current, ripples, current * tongue);
+    let phase = (w.drifts.y + w.drifts.x) / 8.0;
+    let part = abs(2.0 * fract(phase) - 1.0);
+    let weight = smoothstep(0.0, 1.0, part);
+    // Both are the same pattern, one with its lanes pulled apart for longer than the other. In the middle nothing is seen of the change,
+    // and towards the banks the two have less and less in common, so their mean gets flatter there.
+    let seconds = (w.drifts.y + w.drifts.x) * PERIOD;
+    // What the lanes pull apart is little beside the broad shapes, so these are looked up once for both.
+    let path = CARRIED * (r.since - seconds);
+    let pulled = CARRIED * SHEARS * (1.0 - lane_share(r));
+    let lane = r.aside + 6.5 * river_field(vec2<f32>(path / 47.0, r.aside / 19.0) + 13.19);
+    var bands = vec4<f32>(river_field(vec2<f32>(path / 83.0 + lane / 71.0, lane / 12.7) + 41.73), 0.0, 0.0,
+        river_field(vec2<f32>(path / 131.0, r.aside / 27.0) + 61.13));
+    if wide < 4.0 {
+        let one = bands_at(r, path + pulled * (fract(phase) - 0.5), lane, bands.x);
+        let two = bands_at(r, path + pulled * (fract(phase + 0.5) - 0.5), lane, bands.x);
+        let apart = 0.5 * abs(pulled) / vec2<f32>(29.0, 9.1);
+        let both = mix(one, two, weight) * inverseSqrt(1.0 - 2.0 * weight * (1.0 - weight) * (1.0 - exp(-3.0 * apart * apart)));
+        bands.y = both.x * (1.0 - smoothstep(1.2, 4.0, wide));
+        bands.z = both.y * (1.0 - smoothstep(0.6, 2.0, wide));
+    }
+    let fast = abs(r.speed);
+    let wild = min(w.turbulence, 2.5);
+    let left = r.air;
+    let energy = max(smoothstep(0.05, 2.4, fast * (0.45 + 0.7 * wild)), 0.8 * left);
+    let shore = smoothstep(0.0, 0.30, 1.0 - r.bank);
+    let busy = 0.35 + 0.65 * smoothstep(-0.45, 0.35, bands.w);
+    let band = (0.95 * bands.x + 0.62 * bands.y + 0.40 * bands.z) * busy;
+    let steep = smoothstep(0.05, 0.20, -r.slope * wild) * energy * shore;
+    var stands = vec4<f32>(0.0);
+    if steep > 0.0 { stands = standing_at(r, steep, wide); }
+    var boil = vec3<f32>(0.0);
+    if wide < 1.2 { boil = boil_at(r, phase + select(0.0, 0.5, weight > 0.5), wide) * (smoothstep(0.1, 0.5, abs(2.0 * weight - 1.0)) * energy * shore); }
+    var c: Current;
+    c.lean = vec2<f32>(0.020 * bands.y + 0.026 * bands.z, 0.050 * bands.x + 0.046 * bands.y + 0.030 * bands.z) * (energy * shore * busy)
+        + stands.xy + boil.xy;
+    let moving = energy * (0.25 + 0.75 * shore);
+    c.gain = (0.24 + 0.62 * moving) * exp(1.75 * band * moving) * (1.0 - 0.45 * boil.z) + 0.35 * steep;
+    // Close by the ripples themselves are seen, and only from afar what they do together.
+    c.rough = (0.010 * moving * smoothstep(-0.15, 0.75, band) * (1.0 - boil.z) + 0.012 * steep) * smoothstep(0.06, 0.7, wide);
+    let narrow = 1.0 - smoothstep(12.0, 26.0, half_width);
+    // Torn by the bands of this moment, so it comes and goes while it drifts. Several crests beside each other break as one patch, and a
+    // single small one doesn't at all.
+    let patches = smoothstep(0.30, 1.05, 0.9 * bands.y + 0.5 * bands.z + 0.35 * bands.w);
+    let causes = stands.w * (0.55 + 0.6 * stands.z) + max(r.foam, 0.20 * energy * narrow * shore);
+    c.breaks = clamp(causes * patches, 0.0, 1.0) * smoothstep(0.35, 1.0, w.turbulence);
+    // Bubbles below the surface make it lighter, soft at the edges and long after the foam above them is gone.
+    // Between the bands the water keeps its deep colour, and the farther it has come the fewer of them are left.
+    let clouds = smoothstep(0.14, 1.10, band + 0.35 * bands.x + 0.45 * (left - 0.55));
+    c.air = clamp((0.62 * left + 0.5 * r.white) * shore * clouds + 0.45 * c.breaks, 0.0, 1.0);
+    return c;
 }
 
 fn table_at(w: Water, place: vec2<f32>, metres: f32, wide: f32) -> vec4<f32> {

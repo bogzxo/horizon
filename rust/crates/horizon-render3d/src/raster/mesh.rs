@@ -15,6 +15,8 @@ const M: ShaderStages = ShaderStages::MESH;
 const VIEW: &[BindGroupLayoutEntry] = &[
     uniform::<GpuView>(0, M.union(ShaderStages::FRAGMENT)),
     uniform_offset::<GpuRasterParams>(1, T.union(M)),
+    texture_load(2, M),
+    storage_mut(3, M),
 ];
 const SHADER: &[&str] = &[ENABLE_MESH_SHADER, COMMON, TYPES, GEOMETRY, GUSTS, WIND, DETAIL, RASTER, RESOLVE, MESH];
 
@@ -74,7 +76,22 @@ mod tests {
     use crate::raster::hardware::rig::*;
     use crate::{Camera, HardwareRaster, Projection3D, View3D};
 
-    const CULLED: &str = ".cull = invisible(v);";
+    const CULLED: &str = " = invisible(v);";
+
+    #[test]
+    fn leaf_retry_mask_has_one_bit_per_triangle_and_four_writers_per_cluster() {
+        // One word per group of eight lanes, written after the barrier.
+        // The last four lanes have only three triangles in a full cluster.
+        let mut words = [0u32; 4];
+        for index in 0..124usize {
+            let lane = index % 32;
+            let word = &mut words[lane / 8];
+            let bit = 1 << ((lane % 8) * 4 + index / 32);
+            assert_eq!(*word & bit, 0);
+            *word |= bit;
+        }
+        assert_eq!(words, [u32::MAX, u32::MAX, u32::MAX, 0x7777_ffff]);
+    }
 
     /// Drops no triangle in the shader first, and then draws nothing but the triangles that it drops.
     #[test]
@@ -99,10 +116,10 @@ mod tests {
                         rig.draw(&mut loaded, view, HardwareRaster::MeshShaders)
                     };
                     let culled = draw(None, one_sided);
-                    let whole = draw(Some((CULLED, ".cull = false;")), one_sided);
-                    let dropped = draw(Some((CULLED, ".cull = !invisible(v);")), one_sided);
+                    let whole = draw(Some((CULLED, " = false;")), one_sided);
+                    let dropped = draw(Some((CULLED, " = !invisible(v);")), one_sided);
                     // Without the hardware's own face culling, the backs that the shader drops can be seen.
-                    let backs = draw(Some((CULLED, ".cull = !invisible(v);")), |_| Default::default());
+                    let backs = draw(Some((CULLED, " = !invisible(v);")), |_| Default::default());
                     let differ = culled.difference(&whole);
                     println!(
                         "{} {count} clusters, {} px covered: {differ} differ, {} px in dropped triangles, {} px in backs",

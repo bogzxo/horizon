@@ -26,6 +26,7 @@ pub struct Land {
     pub(super) crown_gaps: bool,
     pub(super) canopy_leaf: bool,
     pub(super) forest_floor: bool,
+    pub(super) low_bushes: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -83,6 +84,7 @@ impl Land {
             crown_gaps: crate::render3d::trial::CROWN_GAPS.on(),
             canopy_leaf: crate::render3d::trial::CANOPY_LEAF.on(),
             forest_floor: crate::render3d::trial::FOREST_FLOOR.on(),
+            low_bushes: crate::render3d::trial::FOREST_FLOOR.get() >= 2.0,
         }
     }
 

@@ -2620,6 +2620,7 @@ dependencies = [
  "horizon-graphics",
  "horizon-nanite",
  "horizon-nature",
+ "horizon-scene",
  "pollster 1.0.3",
  "rustfft",
  "serde_json",
