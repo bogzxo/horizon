@@ -10,7 +10,7 @@ use horizon_hidl::{HidlObject, Value};
 use horizon_scene::{EntityId, Spatial, Transform2D, Transform3D, World};
 
 use super::documents::{
-    ComponentSpec, EntityLayer, EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SceneSpec,
+    ComponentSpec, EntityLayer, EntityLoading, EntitySpec, Loading, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SceneSpec,
     Transform3DSpec, TransformSpec,
 };
 use super::props::{angle_value, number_value, vec2_value, vec3_value};
@@ -170,6 +170,7 @@ impl EntitySpec {
             },
             transform3d: entity.transform3d().map(Transform3DSpec::capture),
             nowhere: matches!(entity.spatial(), Spatial::None),
+            loading: world.get::<EntityLoading>(id).map_or(Loading::Auto, |kept| kept.0),
             properties: Vec::new(),
             components,
             children,
@@ -197,6 +198,9 @@ impl EntitySpec {
         }
         if self.nowhere {
             object = object.add("spatial", "none");
+        }
+        if self.loading != Loading::Auto {
+            object = object.add("loading", self.loading.name());
         }
         if !self.properties.is_empty() {
             object = object.add("properties", Value::Object(self.properties.clone()));
@@ -231,6 +235,7 @@ fn own_components(world: &World, id: EntityId) -> usize {
         return 0;
     };
     let count = entity.components::<EntityLayer>().count()
+        + entity.components::<EntityLoading>().count()
         + entity.components::<SpriteSource>().count()
         + entity.components::<FontSource>().count()
         + entity.components::<super::ComponentNames>().count();

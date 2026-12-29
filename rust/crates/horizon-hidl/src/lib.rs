@@ -115,6 +115,7 @@ mod source_map;
 mod stack;
 mod suggest;
 mod syntax;
+pub mod uses;
 mod value;
 mod writer;
 

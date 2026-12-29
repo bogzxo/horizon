@@ -29,6 +29,8 @@ use horizon::{
 
 #[path = "gameplay3d_runtime/breaking.rs"]
 mod breaking;
+#[path = "gameplay3d_runtime/cells.rs"]
+mod cells;
 #[path = "gameplay3d_runtime/cutscenes.rs"]
 mod cutscenes;
 

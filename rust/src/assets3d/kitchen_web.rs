@@ -21,6 +21,7 @@ use super::{
 use crate::components3d::{GroundPaint, LookFile, LookKind};
 use crate::content::fetch::{Part, fetch_part};
 use crate::core::log_warning;
+use crate::physics3d::ShapeStore;
 use crate::render3d::gi::nearest_light;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::page::{ByteRange, StreamedMesh};
@@ -147,6 +148,11 @@ impl Kitchen {
     }
 
     pub fn changed(&self, _: &AssetPath) {}
+
+    /// A page has nowhere to keep them.
+    pub fn shapes(self: &Arc<Self>) -> Option<Arc<dyn ShapeStore>> {
+        None
+    }
 
     pub fn light(&self) -> Option<Arc<dyn LightStore>> {
         (!self.light.all.is_empty()).then(|| Arc::new(LightOfPage(self.light.clone())) as Arc<dyn LightStore>)

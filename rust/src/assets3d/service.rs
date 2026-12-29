@@ -22,12 +22,12 @@ use crate::components3d::{
 };
 use crate::components3d::{ClipEvent3D, provide_events, shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
-use crate::physics3d::{ShapeKey, SharedData};
+use crate::physics3d::{ShapeKey, ShapeStore, SharedData};
 use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::rig3d::RigFile;
-use crate::render3d::nanite::{BrickOptions, CollisionMesh, CookOptions, Jobs};
+use crate::render3d::nanite::{BrickOptions, CollisionMesh, CookOptions, Jobs, PlantSway};
 use crate::render3d::trial::KEEP_SCENE;
 use crate::scene::World;
 use crate::terrain::Heights;
@@ -73,11 +73,61 @@ pub struct CookService {
     pieces: HashMap<usize, (Weak<PiecesOf>, CookTicket)>,
     queue: Arc<Queue>,
     kitchen: Arc<Kitchen>,
+    /// Keeps the shapes of large colliders. `None` in a browser.
+    shapes: Option<Arc<dyn ShapeStore>>,
+    ahead: Ahead,
+    /// The most threads of a [hurry](Self::hurry).
+    #[cfg(not(target_arch = "wasm32"))]
+    most: usize,
     /// The workers it was given.
     #[cfg(not(target_arch = "wasm32"))]
     workers: usize,
     hurries: AtomicBool,
 }
+
+/// Something that is cooked before anybody asks for it, see [`CookService::cook_ahead`].
+#[derive(Clone, Debug)]
+pub enum CookAhead {
+    Mesh {
+        source: MeshSource,
+        plant: Option<PlantSway>,
+        /// The scales at which something collides with it, `true` for its hull.
+        colliders: Vec<(Vec3, bool)>,
+    },
+    Texture(TextureSource, TextureKind),
+}
+
+impl CookAhead {
+    fn key(&self) -> String {
+        match self {
+            Self::Mesh { source, plant, colliders } => format!("{source:?} {plant:?} {colliders:?}"),
+            Self::Texture(source, kind) => format!("{source:?} {kind:?}"),
+        }
+    }
+}
+
+/// How far [`CookService::cook_ahead`] is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AheadLeft {
+    pub left: usize,
+    /// How many there were since the last time that nothing was left.
+    pub all: usize,
+}
+
+#[derive(Default)]
+struct Ahead {
+    /// The next one is at the end.
+    waiting: Vec<CookAhead>,
+    running: Vec<(CookTicket, CookAhead)>,
+    /// What has ended, and the files it was made of.
+    done: HashMap<String, (CookAhead, Vec<String>)>,
+    /// Shapes of colliders that are still made.
+    shapes: Arc<AtomicUsize>,
+    all: usize,
+}
+
+/// So many of them have a ticket at the same time.
+const RUNNING_AHEAD: usize = 16;
 
 /// What a model collides with.
 struct Collision {
@@ -118,8 +168,9 @@ impl Drop for Making {
 }
 
 impl Solid {
-    fn shape(&self, mesh: &CollisionMesh) -> &(ShapeKey, SharedData) {
-        self.shape.get_or_init(|| shape_of_mesh(mesh))
+    /// Small ones are made faster than they are read.
+    fn shape(&self, mesh: &CollisionMesh, store: &Option<Arc<dyn ShapeStore>>) -> &(ShapeKey, SharedData) {
+        self.shape.get_or_init(|| shape_of_mesh(mesh, store.clone().filter(|_| mesh.indices.len() > SMALL)))
     }
 }
 
@@ -183,8 +234,20 @@ impl CookService {
             look_tickets: BTreeMap::new(),
             pieces: HashMap::new(),
             queue: Arc::new(Queue::new(work)),
+            shapes: kitchen.shapes(),
+            ahead: Ahead::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            most: MOST_WORKERS,
             kitchen,
         }
+    }
+
+    /// Never takes more threads than it was given, not in a [hurry](Self::hurry) either. For an editor, beside which somebody
+    /// works on something else.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn never_more(mut self) -> Self {
+        self.most = self.workers;
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -200,7 +263,7 @@ impl CookService {
         // In a browser nothing works at the same time as something else.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let all = || std::thread::available_parallelism().map_or(0, |count| count.get().min(MOST_WORKERS));
+            let all = || std::thread::available_parallelism().map_or(0, |count| count.get().min(self.most));
             self.queue.work.set_most_at_once(if on { self.workers.max(all()) } else { self.workers });
             self.queue.start_next();
             if on {
@@ -235,7 +298,7 @@ impl CookService {
     pub fn request(&mut self, source: MeshSource, options: CookOptions) -> CookTicket {
         self.tickets += 1;
         let options = as_tried(&source, options);
-        self.start(self.tickets, source, options, Keep::Final);
+        self.start(self.tickets, source, options, Keep::Final, SOON);
         CookTicket(self.tickets)
     }
 
@@ -273,7 +336,7 @@ impl CookService {
         // The new request comes first, so that what both need is not made twice.
         let old = self.meshes.tickets.remove(&ticket.0);
         self.models.remove(&ticket.0);
-        self.start(ticket.0, source, options, keep);
+        self.start(ticket.0, source, options, keep, SOON);
         if let Some(holder) = self.meshes.tickets.get_mut(&ticket.0) {
             holder.before = before;
         }
@@ -283,7 +346,7 @@ impl CookService {
         true
     }
 
-    fn start(&mut self, ticket: u64, source: MeshSource, options: CookOptions, keep: Keep) {
+    fn start(&mut self, ticket: u64, source: MeshSource, options: CookOptions, keep: Keep, rank: u32) {
         let key = request_key(&source, &options, keep);
         let title = match &source {
             MeshSource::File(path) => path.as_str().to_owned(),
@@ -292,13 +355,16 @@ impl CookService {
             MeshSource::Pieces(pieces) => pieces.title(),
             MeshSource::Terrain(_) => "terrain section".into(),
         };
-        self.collected = None;
         let source_file = match &source {
             MeshSource::File(asset) => Some(asset.clone()),
             _ => None,
         };
-        if let Some(asset) = &source_file {
-            self.models.insert(ticket, asset.clone());
+        // Nothing collides with what is only cooked ahead.
+        if rank != AHEAD {
+            self.collected = None;
+            if let Some(asset) = &source_file {
+                self.models.insert(ticket, asset.clone());
+            }
         }
         let kitchen = self.kitchen.clone();
         let run = move |live: &Arc<Live>, queue: &Arc<Queue>| {
@@ -309,12 +375,16 @@ impl CookService {
             _ => None,
         };
         let whole = source_file.is_some() && shelf.is_none();
-        self.meshes.request(ticket, key, title, Order { run: Arc::new(run), shelf, whole }, &self.queue);
+        self.meshes.request(ticket, key, title, Order { run: Arc::new(run), shelf, whole }, rank, &self.queue);
     }
 
     /// The same for a texture that a material names itself, rather than one that came with a model.
     /// Ask [`texture_state`](Self::texture_state) how it is going.
     pub fn request_texture(&mut self, source: TextureSource, kind: TextureKind) -> CookTicket {
+        self.start_texture(source, kind, SOON)
+    }
+
+    fn start_texture(&mut self, source: TextureSource, kind: TextureKind, rank: u32) -> CookTicket {
         let kitchen = self.kitchen.clone();
         let (key, title) = (format!("{source:?} {kind:?}"), source.title());
         let run = move |live: &Arc<Live>, _: &Arc<Queue>| kitchen.texture(&source, kind, live);
@@ -324,8 +394,118 @@ impl CookService {
             key,
             title,
             Order { run: Arc::new(run), shelf: None, whole: false },
+            rank,
             &self.queue,
         )
+    }
+
+    /// Cooks all of this while nobody asks for anything else, the first ones first, and lets nobody have it. Whoever asks for
+    /// one of them finds it in the cache. It takes the place of what is left of an earlier list. What has been cooked ahead
+    /// already is only cooked again after one of its files has [changed](Self::changed).
+    ///
+    /// It only goes on while [`tend_ahead`](Self::tend_ahead) is called.
+    pub fn cook_ahead(&mut self, list: impl IntoIterator<Item = CookAhead>) {
+        let running: Vec<_> = self.ahead.running.iter().map(|(_, one)| one.key()).collect();
+        let mut known = std::collections::HashSet::new();
+        let before = self.ahead.waiting.len();
+        self.ahead.waiting = list
+            .into_iter()
+            .filter(|one| {
+                let key = one.key();
+                !self.ahead.done.contains_key(&key) && !running.contains(&key) && known.insert(key)
+            })
+            .collect();
+        self.ahead.waiting.reverse();
+        self.ahead.all = (self.ahead.all + self.ahead.waiting.len()).saturating_sub(before);
+        self.tend_ahead();
+    }
+
+    /// Goes on with what is [cooked ahead](Self::cook_ahead), and says how much of it is left. Costs next to nothing, so call it
+    /// in every frame or a few times a second.
+    pub fn tend_ahead(&mut self) -> AheadLeft {
+        for at in (0..self.ahead.running.len()).rev() {
+            let (ticket, one) = &self.ahead.running[at];
+            let ticket = *ticket;
+            // Those that failed are told to whoever asks for them.
+            let (files, collision) = match one {
+                CookAhead::Mesh { colliders, .. } => match self.meshes.update(ticket) {
+                    Some(CookState::Waiting | CookState::Cooking { .. }) => continue,
+                    Some(CookState::Ready(cooked)) if !colliders.is_empty() => (self.meshes.files(ticket), Some(cooked.collision)),
+                    _ => (self.meshes.files(ticket), None),
+                },
+                CookAhead::Texture(..) => match self.textures.update(ticket) {
+                    Some(CookState::Waiting | CookState::Cooking { .. }) => continue,
+                    _ => (self.textures.files(ticket), None),
+                },
+            };
+            let (_, one) = self.ahead.running.swap_remove(at);
+            if let (Some(mesh), CookAhead::Mesh { source, colliders, .. }) = (collision, &one) {
+                self.keep_shapes(source, mesh, colliders.clone());
+            }
+            // Nobody has asked for it, so it doesn't stay in memory.
+            self.meshes.drop_ticket(ticket);
+            self.textures.drop_ticket(ticket);
+            self.ahead.done.insert(one.key(), (one, files));
+        }
+        while self.ahead.running.len() < RUNNING_AHEAD
+            && let Some(one) = self.ahead.waiting.pop()
+        {
+            let ticket = match &one {
+                CookAhead::Mesh { source, plant, .. } => {
+                    self.tickets += 1;
+                    let options = as_tried(source, CookOptions { plant: *plant, ..CookOptions::default() });
+                    self.start(self.tickets, source.clone(), options, Keep::Final, AHEAD);
+                    CookTicket(self.tickets)
+                }
+                CookAhead::Texture(source, kind) => self.start_texture(source.clone(), *kind, AHEAD),
+            };
+            self.ahead.running.push((ticket, one));
+        }
+        let left = self.ahead.waiting.len() + self.ahead.running.len() + self.ahead.shapes.load(Ordering::Acquire);
+        if left == 0 {
+            self.ahead.all = 0;
+        }
+        AheadLeft { left, all: self.ahead.all.max(left) }
+    }
+
+    /// Has the shapes of a large model made and kept on the disk.
+    fn keep_shapes(&self, source: &MeshSource, mesh: Arc<CollisionMesh>, sizes: Vec<(Vec3, bool)>) {
+        let Some(store) = self.shapes.clone().filter(|_| mesh.indices.len() > SMALL) else { return };
+        /// Counts also when the worker panics or never gets to it.
+        struct Counted(Arc<AtomicUsize>);
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Release);
+            }
+        }
+        self.ahead.shapes.fetch_add(1, Ordering::Relaxed);
+        let counted = Counted(self.ahead.shapes.clone());
+        let title = match source {
+            MeshSource::File(path) => format!("Collision of {}", path.as_str()),
+            _ => "Collision of a block".into(),
+        };
+        let make = move |_: WorkContext| {
+            shape_of_mesh(&mesh, Some(store)).1.keep(&sizes);
+            drop(counted);
+            Ok(())
+        };
+        self.queue.work.start(job_key(), title, make, None, false);
+    }
+
+    /// Lets the models that wait be cooked in the order of their distance. `distance` says how far a model is from whoever
+    /// looks at the scene, and `None` for one that isn't in it. Those keep their place in front. Call it now and then while the
+    /// camera moves.
+    pub fn nearest_first(&self, distance: &dyn Fn(&AssetPath) -> Option<f32>) {
+        let mut ranks = HashMap::<*const Live, u32>::new();
+        for (ticket, path) in &self.models {
+            let Some((_, entry)) = self.meshes.find(CookTicket(*ticket)) else { continue };
+            if !matches!(entry.job.state(), CookState::Waiting) {
+                continue;
+            }
+            let rank = distance(path).map_or(SOON, rank_at);
+            let nearest = ranks.entry(Arc::as_ptr(&entry.job.live)).and_modify(|known| *known = rank.min(*known)).or_insert(rank);
+            entry.job.live.rank.store(*nearest, Ordering::Relaxed);
+        }
     }
 
     /// `None` for a ticket this service never gave out, or that was released. A mesh that is being cooked again
@@ -389,6 +569,10 @@ impl CookService {
             self.heights.changed(folder, &self.queue);
         }
         self.looks.changed(path, &self.queue);
+        let is_of = |files: &[String]| files.iter().any(|file| is_under(file, path.as_str()));
+        let again: Vec<_> = self.ahead.done.extract_if(|_, (_, files)| is_of(files)).map(|(_, (one, _))| one).collect();
+        self.ahead.all += again.len();
+        self.ahead.waiting.extend(again);
     }
 
     /// Reads the masks of the ground in `world`, so that [`Terrain3D::under`](crate::components3d::Terrain3D::under) knows
@@ -405,7 +589,7 @@ impl CookService {
                     let order = Order { run: Arc::new(run), shelf: None, whole: false };
                     self.tickets += 1;
                     let (key, title) = (path.as_str().to_owned(), path.as_str().to_owned());
-                    let ticket = self.masks.request(self.tickets, key, title, order, &self.queue);
+                    let ticket = self.masks.request(self.tickets, key, title, order, SOON, &self.queue);
                     self.mask_tickets.insert(path.clone(), ticket);
                     ticket
                 }
@@ -436,7 +620,7 @@ impl CookService {
                     let order = Order { run: Arc::new(run), shelf: None, whole: false };
                     self.tickets += 1;
                     let (key, title) = (folder.as_str().to_owned(), folder.as_str().to_owned());
-                    let ticket = self.heights.request(self.tickets, key, title, order, &self.queue);
+                    let ticket = self.heights.request(self.tickets, key, title, order, SOON, &self.queue);
                     self.height_tickets.insert(folder.clone(), ticket);
                     ticket
                 }
@@ -465,7 +649,7 @@ impl CookService {
                     let run = move |live: &Arc<Live>, _: &Arc<Queue>| kitchen.look(&from, kind, live);
                     let order = Order { run: Arc::new(run), shelf: None, whole: false };
                     self.tickets += 1;
-                    let ticket = self.looks.request(self.tickets, format!("{key:?}"), title, order, &self.queue);
+                    let ticket = self.looks.request(self.tickets, format!("{key:?}"), title, order, SOON, &self.queue);
                     self.look_tickets.insert(key.clone(), ticket);
                     ticket
                 }
@@ -542,10 +726,11 @@ impl CookService {
         self.provide_looks(world);
         self.provide_pieces(world);
         self.collect();
+        let store = &self.shapes;
         for (asset, collision) in &mut self.collisions {
             let shape = |world: &World| world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.get(asset));
             if collision.shape.is_none() || shape(world) != collision.shape {
-                let (key, solid) = collision.solid.shape(&collision.mesh);
+                let (key, solid) = collision.solid.shape(&collision.mesh, store);
                 provide_shape(world, asset, &collision.mesh, *key, solid.clone());
                 collision.shape = shape(world);
             }
@@ -577,9 +762,9 @@ impl CookService {
             sizes.retain(|size| !asked.as_ref().is_some_and(|asked| asked.contains(size)));
             if asked.is_none() || !sizes.is_empty() {
                 asked.get_or_insert_default().extend(&sizes);
-                let (mesh, making) = (mesh.clone(), Making::new(solid));
+                let (mesh, making, store) = (mesh.clone(), Making::new(solid), self.shapes.clone());
                 let make = move |_: WorkContext| {
-                    making.0.shape(&mesh).1.work_out(&sizes);
+                    making.0.shape(&mesh, &store).1.work_out(&sizes);
                     drop(making);
                     Ok(())
                 };
@@ -694,6 +879,8 @@ fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String
 #[derive(Default)]
 pub(super) struct Live {
     cancelled: AtomicBool,
+    /// Those with the lowest one are begun first. [`SOON`] unless somebody says something else.
+    rank: AtomicU32,
     /// The bits of an `f32`.
     progress: AtomicU32,
     /// Every file the job has looked at, also those that are missing.
@@ -755,11 +942,23 @@ pub(super) fn is_under(file: &str, path: &str) -> bool {
             && matches!(file.get(path.len()), None | Some(b'/'))
 }
 
+/// What somebody asked for without saying where it is.
+const SOON: u32 = 0;
+/// What nobody has asked for yet.
+const AHEAD: u32 = u32::MAX;
+
+/// Positive floats are in the same order as their bits.
+fn rank_at(distance: f32) -> u32 {
+    distance.clamp(0.0, f32::MAX).to_bits()
+}
+
 struct Job<T> {
     live: Arc<Live>,
     state: Mutex<CookState<T>>,
     ended: AtomicBool,
     whole: bool,
+    /// Whether nobody had asked for it when it began.
+    ahead: Arc<AtomicBool>,
     /// Keeps the model open that this is a part of. Gone when the job has ended.
     shelf: Mutex<Option<ShelfUse>>,
 }
@@ -835,13 +1034,19 @@ impl<T> Default for Desk<T> {
 }
 
 impl<T: Clone + Send + 'static> Desk<T> {
-    fn request(&mut self, ticket: u64, key: String, title: String, order: Order<T>, queue: &Arc<Queue>) -> CookTicket {
+    fn request(&mut self, ticket: u64, key: String, title: String, order: Order<T>, rank: u32, queue: &Arc<Queue>) -> CookTicket {
         self.clear();
         match self.entries.get_mut(&key) {
-            Some(entry) if entry.job.is_cancelled() => entry.job = start(&entry.title, &entry.order, queue),
-            Some(entry) => entry.left = None,
+            Some(entry) if entry.job.is_cancelled() => entry.job = start(&entry.title, &entry.order, rank, queue),
+            Some(entry) => {
+                entry.left = None;
+                if entry.job.live.rank.fetch_min(rank, Ordering::Relaxed) > rank {
+                    // It may have waited for the places of those that are cooked ahead.
+                    queue.start_next();
+                }
+            }
             None => {
-                let job = start(&title, &order, queue);
+                let job = start(&title, &order, rank, queue);
                 self.entries.insert(key.clone(), Entry { title, order, kept: None, job, left: None });
             }
         }
@@ -913,6 +1118,18 @@ impl<T: Clone + Send + 'static> Desk<T> {
         self.forget(&holder.key);
     }
 
+    /// The files that the newest job of a ticket has looked at.
+    fn files(&self, ticket: CookTicket) -> Vec<String> {
+        self.find(ticket).map_or_else(Vec::new, |(_, entry)| locked(&entry.job.live.files).clone())
+    }
+
+    /// The same as [`release`](Self::release) for what nobody will ask for soon.
+    fn drop_ticket(&mut self, ticket: CookTicket) {
+        if let Some(holder) = self.tickets.remove(&ticket.0) {
+            self.forget(&holder.key);
+        }
+    }
+
     /// Lets go of what nobody has asked for in a while.
     fn clear(&mut self) {
         while let Some((since, key)) = self.left.pop_front_if(|(since, _)| since.elapsed() > LEFT_FOR) {
@@ -943,7 +1160,8 @@ impl<T: Clone + Send + 'static> Desk<T> {
                 entry.kept = Some(ready);
             }
             let files = locked(&entry.job.live.files).clone();
-            entry.job = start(&entry.title, &entry.order, queue);
+            let rank = entry.job.live.rank.load(Ordering::Relaxed);
+            entry.job = start(&entry.title, &entry.order, rank, queue);
             // The new job may be cancelled or fail before it has looked at all of them.
             files.iter().for_each(|file| entry.job.live.uses(file));
         }
@@ -992,12 +1210,22 @@ struct Line {
     running: usize,
     /// Those of them that are whole models.
     whole: usize,
+    /// Those of them that nobody had asked for when they began.
+    ahead: usize,
     /// Those that wait for another one and aren't in `running` meanwhile.
     aside: usize,
     /// Those of them whose waiting is over and that want a place again. They go before all that haven't begun.
     back: usize,
-    /// In the order of the requests, and whether each is a whole model.
-    waiting: VecDeque<(bool, Launch)>,
+    /// In the order of the requests.
+    waiting: Vec<Waits>,
+}
+
+struct Waits {
+    whole: bool,
+    live: Arc<Live>,
+    /// See [`Job::ahead`].
+    ahead: Arc<AtomicBool>,
+    launch: Launch,
 }
 
 type Launch = Box<dyn FnOnce() + Send>;
@@ -1014,6 +1242,11 @@ impl Queue {
             return DOWNLOADS;
         }
         (self.work.most_at_once() - 1).max(1)
+    }
+
+    /// How many cooks may run of what nobody has asked for yet. The others are for whoever comes in the meantime.
+    fn workers_ahead(&self) -> usize {
+        (self.workers() / 2).max(1)
     }
 
     /// Threads one cook may use now. A scene is hundreds of small meshes and a few large ones, so each has one while
@@ -1069,11 +1302,19 @@ impl Queue {
                 if free <= jobs.back {
                     return;
                 }
-                let full = jobs.whole >= MOST_WHOLE;
-                let Some(next) = jobs.waiting.iter().position(|(whole, _)| !(*whole && full)) else { return };
-                let Some((whole, launch)) = jobs.waiting.remove(next) else { return };
+                let most_ahead = self.workers_ahead();
+                let may = |rank: u32, whole: bool| {
+                    let ahead = rank == AHEAD;
+                    !(whole && jobs.whole + usize::from(ahead) >= MOST_WHOLE) && !(ahead && jobs.ahead >= most_ahead)
+                };
+                let ranks = jobs.waiting.iter().enumerate().map(|(at, waits)| (waits.live.rank.load(Ordering::Relaxed), at));
+                // Of the same rank the first one.
+                let Some((rank, next)) = ranks.filter(|(rank, at)| may(*rank, jobs.waiting[*at].whole)).min() else { return };
+                let Waits { whole, ahead, launch, .. } = jobs.waiting.remove(next);
+                ahead.store(rank == AHEAD, Ordering::Relaxed);
                 jobs.running += 1;
                 jobs.whole += usize::from(whole);
+                jobs.ahead += usize::from(rank == AHEAD);
                 launch
             };
             launch();
@@ -1097,6 +1338,7 @@ impl Queue {
             let mut jobs = locked(&self.jobs);
             jobs.running -= 1;
             jobs.whole -= usize::from(job.whole);
+            jobs.ahead -= usize::from(job.ahead.load(Ordering::Relaxed));
         }
         self.start_next();
     }
@@ -1117,9 +1359,10 @@ fn job_key() -> String {
     format!("cook-{}", JOBS.fetch_add(1, Ordering::Relaxed))
 }
 
-fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Queue>) -> Arc<Job<T>> {
+fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, rank: u32, queue: &Arc<Queue>) -> Arc<Job<T>> {
     let job = Arc::new(Job {
-        live: Arc::<Live>::default(),
+        live: Arc::new(Live { rank: AtomicU32::new(rank), ..Live::default() }),
+        ahead: Arc::default(),
         state: Mutex::new(CookState::Waiting),
         ended: AtomicBool::new(false),
         whole: order.whole,
@@ -1144,7 +1387,8 @@ fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Q
             queue.work.pump();
         });
     };
-    locked(&queue.jobs).waiting.push_back((order.whole, Box::new(launch)));
+    let waits = Waits { whole: order.whole, live: job.live.clone(), ahead: job.ahead.clone(), launch: Box::new(launch) };
+    locked(&queue.jobs).waiting.push(waits);
     queue.start_next();
     job
 }
@@ -1213,9 +1457,15 @@ impl Lanes {
         }
     }
 
+    /// Threads this cook may use now.
+    fn most(queue: &Queue, live: &Live) -> usize {
+        let lanes = queue.lanes();
+        if live.rank.load(Ordering::Relaxed) == AHEAD { lanes.min(queue.workers_ahead()) } else { lanes }
+    }
+
     /// Calls `lane` on as many threads as this cook may have now, the caller's among them.
     fn spread(&self, count: usize, lane: impl Fn(usize) + Send + Sync + 'static) {
-        match self.queue.lanes().min(count) {
+        match Self::most(&self.queue, &self.live).min(count) {
             0 => {}
             1 => lane(0),
             lanes => self.queue.work.run(lanes, Arc::new(lane)),
@@ -1247,10 +1497,10 @@ impl Lanes {
             }
             // Other cooks may end while this one goes on. Then all lanes stop, to go on as twice as many. The same if there
             // are fewer workers than lanes by now.
-            let lanes = self.queue.lanes().min(left);
-            let (queue, next, job) = (self.queue.clone(), next.clone(), job.clone());
+            let lanes = Self::most(&self.queue, &self.live).min(left);
+            let (queue, live, next, job) = (self.queue.clone(), self.live.clone(), next.clone(), job.clone());
             self.spread(lanes, move |_| {
-                while lanes <= queue.workers() && (queue.lanes() < lanes * 2 || left < lanes * 2) {
+                while lanes <= queue.workers() && (Self::most(&queue, &live) < lanes * 2 || left < lanes * 2) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     if index >= count {
                         return;
@@ -1352,8 +1602,8 @@ mod tests {
             live.report(0.2);
             Ok((live.progress() * 10.0) as u32)
         });
-        let first = desk.request(1, "a".into(), "a".into(), Order { run: panics, shelf: None, whole: false }, &queue);
-        let second = desk.request(2, "b".into(), "b".into(), Order { run: works, shelf: None, whole: false }, &queue);
+        let first = desk.request(1, "a".into(), "a".into(), Order { run: panics, shelf: None, whole: false }, SOON, &queue);
+        let second = desk.request(2, "b".into(), "b".into(), Order { run: works, shelf: None, whole: false }, SOON, &queue);
         let start = std::time::Instant::now();
         while !matches!(desk.state(second), Some(CookState::Ready(5))) {
             assert!(start.elapsed().as_secs() < 60, "the second cook never ran");
@@ -1381,7 +1631,7 @@ mod tests {
         });
         let order = |whole| Order { run: run.clone(), shelf: None, whole };
         for ticket in 0..8 {
-            desk.request(ticket, ticket.to_string(), "a".into(), order(ticket < 4), &queue);
+            desk.request(ticket, ticket.to_string(), "a".into(), order(ticket < 4), SOON, &queue);
         }
         let line = || {
             let line = locked(&queue.jobs);
@@ -1396,6 +1646,130 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(queue.lanes(), 4, "the last one has all of them");
+    }
+
+    /// Until `line` says so, for at most a minute.
+    fn wait_until(mut is_so: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !is_so() {
+            assert!(start.elapsed() < Duration::from_secs(60), "it never came to that");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_nearest_is_cooked_first_and_what_nobody_asked_for_last() {
+        // One place for all cooks.
+        let queue = Arc::new(Queue::new(WorkScheduler::new(2)));
+        let mut desk = Desk::<u32>::default();
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let (gate, order) = (Arc::new(Mutex::new(gate)), Arc::new(Mutex::new(vec![])));
+        let run = |name: u32| -> Order<u32> {
+            let (gate, order) = (gate.clone(), order.clone());
+            let run = move |_: &Arc<Live>, _: &Arc<Queue>| {
+                _ = locked(&gate).recv();
+                locked(&order).push(name);
+                Ok(name)
+            };
+            Order { run: Arc::new(run), shelf: None, whole: false }
+        };
+        let ranks = [SOON, AHEAD, rank_at(90.0), AHEAD, rank_at(7.5), rank_at(1000.0), SOON];
+        for (at, rank) in (0..).zip(ranks) {
+            desk.request(u64::from(at), at.to_string(), "a".into(), run(at), rank, &queue);
+        }
+        // Somebody asks for one of those after all.
+        desk.request(9, "3".into(), "a".into(), run(3), rank_at(50.0), &queue);
+        drop(open);
+        wait_until(|| locked(&order).len() == ranks.len());
+        assert_eq!(*locked(&order), [0, 6, 4, 3, 2, 5, 1]);
+    }
+
+    #[test]
+    fn what_nobody_asked_for_leaves_places_free() {
+        let queue = Arc::new(Queue::new(WorkScheduler::new(5)));
+        let mut desk = Desk::<u32>::default();
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let run: Run<u32> = Arc::new(move |_, _| {
+            _ = locked(&gate).recv();
+            Ok(0)
+        });
+        let order = |whole| Order { run: run.clone(), shelf: None, whole };
+        let running = || {
+            let line = locked(&queue.jobs);
+            (line.running, line.ahead, line.whole)
+        };
+        for ticket in 0..6 {
+            desk.request(ticket, ticket.to_string(), "a".into(), order(ticket < 3), AHEAD, &queue);
+        }
+        assert_eq!(running(), (2, 2, 1), "two of four places, and one whole model");
+        desk.request(7, "7".into(), "a".into(), order(true), SOON, &queue);
+        assert_eq!(running(), (3, 2, 2));
+        // It has waited for a place of those until somebody asked for it.
+        desk.request(8, "5".into(), "a".into(), order(false), SOON, &queue);
+        assert_eq!(running(), (4, 2, 2));
+        drop(open);
+        wait_until(|| running() == (0, 0, 0));
+    }
+
+    /// A model of so many triangles, in a project of its own whose cache nobody shares.
+    fn project(name: &str, rows: u32) -> (PathBuf, impl Fn() -> CookService) {
+        let root = std::env::temp_dir().join(format!("horizon-ahead-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        let mut model = String::new();
+        for (x, z) in (0..=rows).flat_map(|z| (0..=rows).map(move |x| (x, z))) {
+            model += &format!("v {x} {} {z}\n", (x * 7 + z * 3) % 5);
+        }
+        for (x, z) in (0..rows).flat_map(|z| (0..rows).map(move |x| (x, z))) {
+            let at = z * (rows + 1) + x + 1;
+            model += &format!("f {} {} {} {}\n", at, at + rows + 1, at + rows + 2, at + 1);
+        }
+        std::fs::write(root.join("models/hill.obj"), model).unwrap();
+        let of = root.clone();
+        (root, move || CookService::with_kitchen(Kitchen::with_shared(of.clone(), None), WorkScheduler::new(4)))
+    }
+
+    #[test]
+    fn what_was_cooked_ahead_is_there_with_its_colliders_when_somebody_asks() {
+        let (root, service) = project("colliders", 40);
+        let hill = MeshSource::File(AssetPath::new("models/hill.obj"));
+        let colliders = vec![(Vec3::ONE, false), (Vec3::splat(2.0), false), (Vec3::ONE, true)];
+        let list = [CookAhead::Mesh { source: hill.clone(), plant: None, colliders }];
+        let mut first = service();
+        first.cook_ahead(list.clone());
+        assert_eq!(first.tend_ahead(), AheadLeft { left: 1, all: 1 });
+        wait_until(|| first.tend_ahead().left == 0);
+        assert_eq!(first.stats().meshes_cooked, 1);
+        assert!(first.meshes.entries.is_empty(), "nothing of it stays in memory");
+        let kept = || {
+            let files = std::fs::read_dir(root.join(crate::assets3d::CACHE_DIRECTORY)).unwrap().flatten();
+            files.filter(|file| file.path().extension().is_some_and(|kind| kind == "shape")).count()
+        };
+        assert_eq!(kept(), 2, "one mesh for both sizes, and a hull");
+        // The same list again is nothing to do, until the file changes.
+        first.cook_ahead(list.clone());
+        assert_eq!(first.tend_ahead().left, 0);
+        let text = std::fs::read_to_string(root.join("models/hill.obj")).unwrap();
+        std::fs::write(root.join("models/hill.obj"), text.replacen("v 0 0 0", "v 0 1 0", 1)).unwrap();
+        first.changed(&AssetPath::new("models/hill.obj"));
+        assert_eq!(first.tend_ahead().left, 1);
+        wait_until(|| first.tend_ahead().left == 0);
+        assert_eq!((first.stats().meshes_cooked, kept()), (2, 4));
+        // The next start.
+        let mut next = service();
+        let ticket = next.request(hill, CookOptions::default());
+        wait_until(|| matches!(next.state(ticket), Some(CookState::Ready(_))));
+        assert_eq!((next.stats().meshes_cooked, next.stats().hits), (0, 1));
+        drop((first, next));
+        _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_editor_never_takes_more_threads_than_it_was_given() {
+        let work = WorkScheduler::new(2);
+        let service = CookService::new(std::env::temp_dir().join("horizon-limited"), work.clone()).never_more();
+        service.hurry(true);
+        assert_eq!(work.most_at_once(), 2);
     }
 
     #[test]
@@ -1460,10 +1834,10 @@ mod tests {
             Ok(1)
         });
         let order = |run: Run<u32>| Order { run, shelf: None, whole: false };
-        desk.request(1, "maker".into(), "a".into(), order(maker), &queue);
+        desk.request(1, "maker".into(), "a".into(), order(maker), SOON, &queue);
         held.recv_timeout(Duration::from_secs(60)).unwrap();
-        let second = desk.request(2, "user".into(), "b".into(), order(user), &queue);
-        desk.request(3, "third".into(), "c".into(), order(third), &queue);
+        let second = desk.request(2, "user".into(), "b".into(), order(user), SOON, &queue);
+        desk.request(3, "third".into(), "c".into(), order(third), SOON, &queue);
         let start = std::time::Instant::now();
         while !matches!(desk.state(second), Some(CookState::Ready(5))) {
             assert!(start.elapsed().as_secs() < 60, "the one that waits never went on");
@@ -1524,9 +1898,9 @@ mod tests {
             Ok(1)
         });
         let order = |run: &Run<u32>| Order { run: run.clone(), shelf: None, whole: false };
-        desk.request(1, "maker".into(), "maker".into(), order(&maker), &queue);
+        desk.request(1, "maker".into(), "maker".into(), order(&maker), SOON, &queue);
         held.recv_timeout(limit).unwrap();
-        let mut ask = |entity, name: &str, run| desk.request(entity, name.into(), name.into(), order(run), &queue);
+        let mut ask = |entity, name: &str, run| desk.request(entity, name.into(), name.into(), order(run), SOON, &queue);
         let users = [ask(2, "a", &user), ask(3, "b", &user), ask(4, "c", &user)];
         let others = [ask(5, "d", &other), ask(6, "e", &other)];
         let start = std::time::Instant::now();

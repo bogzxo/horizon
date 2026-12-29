@@ -20,7 +20,7 @@ use super::{
 };
 use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
 use crate::blockout3d::{self, ColliderPiece};
-use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece, SharedData, pose::world_pose};
+use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece, ShapeStore, SharedData, pose::world_pose};
 use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, EntityId, SeenChanges, Transform3D, World};
 
@@ -83,7 +83,7 @@ impl MeshShapes3D {
 /// Lets every `Collider3D` with `shape: mesh` or `convex` beside a `Mesh3D` of `asset` collide, from the
 /// next tick on. Call it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh) {
-    let (key, shape) = shape_of_mesh(mesh);
+    let (key, shape) = shape_of_mesh(mesh, None);
     provide_shape(world, asset, mesh, key, shape);
 }
 
@@ -106,8 +106,8 @@ pub(crate) fn wanted_of_meshes(world: &World) -> HashMap<AssetPath, Vec<(Vec3, b
     wanted
 }
 
-/// What a model collides with, by the hash of all its triangles.
-pub(crate) fn shape_of_mesh(mesh: &CollisionMesh) -> (ShapeKey, SharedData) {
+/// What a model collides with, by the hash of all its triangles. `store` keeps the shapes that are made of them.
+pub(crate) fn shape_of_mesh(mesh: &CollisionMesh, store: Option<Arc<dyn ShapeStore>>) -> (ShapeKey, SharedData) {
     let mut hash = Hasher::new();
     hash.update(b"horizon collision mesh");
     hash.update(&(mesh.positions.len() as u64).to_le_bytes());
@@ -115,7 +115,11 @@ pub(crate) fn shape_of_mesh(mesh: &CollisionMesh) -> (ShapeKey, SharedData) {
     hash.update(bytemuck::cast_slice(&mesh.positions));
     hash.update(bytemuck::cast_slice(&mesh.indices));
     let key = ShapeKey(hash.finalize().into());
-    (key, SharedData::new(ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() }))
+    let data = ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() };
+    (key, match store {
+        Some(store) => SharedData::kept(key, data, store),
+        None => SharedData::new(data),
+    })
 }
 
 /// [`provide_collision`] with what [`shape_of_mesh`] has made of `mesh`.

@@ -76,6 +76,11 @@ impl Extractor3D {
         look: TerrainLook,
         (matrix, shown): (Affine3, bool),
     ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let look = match crate::scene3d::streaming::authored::section(walk.world, component.owner) {
+            Some(area) => TerrainLook { area, ..look },
+            None => look,
+        };
         let _slow = SlowRender::scope("a terrain", "bring up to date");
         // In no list as long as it is worked on, because its pieces are made with the help of all others.
         let known = self.terrains.all.remove(&component);

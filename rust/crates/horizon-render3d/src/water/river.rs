@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 use horizon_nature::Stretch;
 
 use super::Water;
@@ -152,11 +152,71 @@ pub fn away(river: &[Stretch], eye: Vec3) -> f32 {
     river.iter().map(|cut| (cut.middle.distance(eye) - cut.half).max(0.0)).fold(f32::MAX, f32::min)
 }
 
+/// A section owns the strips starting in one cell, including the one
+/// reaching into the next. Both share the original cut at the join.
+pub(super) struct Section {
+    first: u32,
+    end: u32,
+    min: Vec3,
+    max: Vec3,
+}
+
+fn sections(cuts: &[Stretch]) -> Vec<Section> {
+    let cell = |cut: &Stretch| (cut.middle.xz() / super::RIVER_CELL).floor();
+    let mut out = Vec::new();
+    let mut first = 0;
+    while first + 1 < cuts.len() {
+        let mut end = first + 1;
+        while end + 1 < cuts.len() && cell(&cuts[end]) == cell(&cuts[first]) {
+            end += 1;
+        }
+        let mut min = cuts[first].middle;
+        let mut max = min;
+        for cut in &cuts[first..=end] {
+            // Includes the wet bank in shore.wgsl (0.9 m beside, 0.45 above).
+            let pad = Vec3::new(cut.half + 1., 0.5, cut.half + 1.);
+            min = min.min(cut.middle - pad);
+            max = max.max(cut.middle + pad);
+        }
+        out.push(Section { first: first as u32, end: end as u32, min, max });
+        first = end;
+    }
+    out
+}
+
+/// Merge visible neighbours into a single draw. Preserve the vertex offset
+/// so flow time, foam, picking and wet banks all index the full path.
+pub(super) fn draws(
+    out: &mut Vec<(u32, u32, u32)>, number: u32, sections: &[Section], eye: Vec3, planes: &[Vec4; 5], depth: f32,
+) {
+    for section in sections {
+        let min = section.min - Vec3::Y * depth;
+        let centre = (min + section.max) * 0.5 - eye;
+        let half = (section.max - min) * 0.5;
+        if planes.iter().any(|p| p.truncate().dot(centre) + p.truncate().abs().dot(half) + p.w < 0.) {
+            continue;
+        }
+        if let Some((owner, _, end)) = out.last_mut()
+            && *owner == number && *end == section.first
+        {
+            *end = section.end;
+        } else {
+            out.push((number, section.first, section.end));
+        }
+    }
+}
+
+struct Held {
+    cuts: Arc<[Stretch]>,
+    first: u32,
+    sections: Vec<Section>,
+}
+
 /// The buffer with the cuts of all rivers of a world.
 pub struct Rivers {
     pub buffer: wgpu::Buffer,
     /// Those in it, and the number of the first cut of each.
-    held: Vec<(Arc<[Stretch]>, u32)>,
+    held: Vec<Held>,
     /// Another number whenever `buffer` is another one. 0 as long as there was no river, and views need no map of them.
     pub version: u64,
 }
@@ -169,7 +229,7 @@ impl Rivers {
     /// Brings the buffer up to date. It has the rivers of the whole world, as all views of a frame read it.
     pub fn take(&mut self, gpu: &Gpu, waters: &[Water]) {
         let rivers = || waters.iter().filter_map(|water| Some((water.river.as_ref()?, water.position))).filter(|(river, _)| river.len() > 1);
-        if rivers().count() == self.held.len() && rivers().zip(&self.held).all(|((new, _), (old, _))| Arc::ptr_eq(new, old)) {
+        if rivers().count() == self.held.len() && rivers().zip(&self.held).all(|((new, _), old)| Arc::ptr_eq(new, &old.cuts)) {
             return;
         }
         self.held.clear();
@@ -178,7 +238,7 @@ impl Rivers {
             if cuts.len() + river.len() > MOST {
                 break;
             }
-            self.held.push((river.clone(), cuts.len() as u32));
+            self.held.push(Held { cuts: river.clone(), first: cuts.len() as u32, sections: sections(river) });
             cuts.extend(cuts_of(river, position));
         }
         if cuts.is_empty() {
@@ -194,8 +254,8 @@ impl Rivers {
     }
 
     /// The number of the first cut of a river. `None` for one that has no room.
-    pub fn first(&self, river: &Arc<[Stretch]>) -> Option<u32> {
-        self.held.iter().find(|(held, _)| Arc::ptr_eq(held, river)).map(|(_, first)| *first)
+    pub(super) fn first(&self, river: &Arc<[Stretch]>) -> Option<(u32, &[Section])> {
+        self.held.iter().find(|held| Arc::ptr_eq(&held.cuts, river)).map(|held| (held.first, held.sections.as_slice()))
     }
 }
 
@@ -231,6 +291,24 @@ mod tests {
         let reverse: Vec<_> = cuts_of(&sparse, Vec3::ZERO).collect();
         assert!((reverse[5].bend - cuts[10].bend).abs() < 0.001);
         assert!((reverse[3].wake - cuts[10].bend).abs() < 0.001 && reverse[7].wake.abs() < 0.001);
+    }
+
+    #[test]
+    fn river_sections_keep_the_absolute_cut_numbers() {
+        let mut path = river(513, [1., 1.], |_| 0.);
+        for cut in &mut path {
+            cut.middle.x -= 256.;
+        }
+        let parts = sections(&path);
+        assert_eq!(parts.len(), 4);
+        let mut visible = vec![];
+        let mut planes = [Vec4::ZERO; 5];
+        draws(&mut visible, 5, &parts, Vec3::ZERO, &planes, 1.);
+        assert_eq!(visible, [(5, 0, 512)]);
+        visible.clear();
+        planes[0] = Vec4::new(1., 0., 0., -4.);
+        draws(&mut visible, 5, &parts, Vec3::ZERO, &planes, 1.);
+        assert_eq!(visible, [(5, 256, 512)]);
     }
 
     #[test]

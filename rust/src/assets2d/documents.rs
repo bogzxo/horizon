@@ -34,6 +34,39 @@ impl Component for EntityLayer {
     }
 }
 
+/// When an entity of a large 3D scene is in memory, `loading` in a document. Scenes of up to 1 km are always loaded whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Loading {
+    /// The engine decides: what only stands there is loaded near the camera, all else always.
+    #[default]
+    Auto,
+    Always,
+    /// With the cell it is in, unless something needs it everywhere.
+    Near,
+}
+
+impl Loading {
+    pub const NAMES: [(&str, Self); 3] = [("auto", Self::Auto), ("always", Self::Always), ("near", Self::Near)];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize].0
+    }
+
+    pub fn of_name(name: &str) -> Option<Self> {
+        Self::NAMES.iter().find(|(known, _)| *known == name).map(|(_, loading)| *loading)
+    }
+}
+
+/// Keeps the [`Loading`] of an entity that has another one than `auto`, so that a captured scene has it again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntityLoading(pub Loading);
+
+impl Component for EntityLoading {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
 /// A parsed `transform_2d` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransformSpec {
@@ -222,6 +255,8 @@ pub struct EntitySpec {
     pub transform3d: Option<Transform3DSpec>,
     /// It is nowhere, as `spatial: none` says.
     pub nowhere: bool,
+    /// Only in 3D.
+    pub loading: Loading,
     /// Fields that an entity doesn't have. Spawning reports them.
     pub properties: Vec<(String, Value)>,
     pub components: Vec<ComponentSpec>,
@@ -380,8 +415,15 @@ impl EntitySpec {
                 return Err(format!("entity '{name}': a layer must be a layer name of the project or a number"));
             }
         };
+        let loading = match field(object, "loading") {
+            None => Loading::Auto,
+            Some(value) => value.as_str().and_then(Loading::of_name).ok_or_else(|| {
+                format!("entity '{}': loading must be auto, always or near", text(object, "name"))
+            })?,
+        };
         let mut spec = Self {
             name: text(object, "name"),
+            loading,
             tags: names(object, "tags")?,
             layer,
             layer_name,
@@ -432,6 +474,21 @@ impl EntitySpec {
 }
 
 impl SceneSpec {
+    /// The layouts that its entities show, by the paths that stand in it.
+    pub fn layouts(&self) -> Vec<String> {
+        fn of(entity: &EntitySpec, shown: &mut Vec<String>) {
+            let fields = entity.components.iter().flat_map(|component| &component.properties);
+            shown.extend(fields.filter_map(|(_, value)| match value {
+                Value::String(text) if text.ends_with(".layout.hor") => Some(text.to_string()),
+                _ => None,
+            }));
+            entity.children.iter().for_each(|child| of(child, shown));
+        }
+        let mut shown = Vec::new();
+        self.entities.iter().for_each(|entity| of(entity, &mut shown));
+        shown
+    }
+
     /// Whether the scene is a `scene 3d`.
     pub fn is_3d(&self) -> bool {
         self.scene_type == SCENE_3D || self.entities.iter().any(EntitySpec::has_3d)
@@ -727,6 +784,11 @@ fn spawn(
     }
     if spec.nowhere {
         world.set_spatial(id, Spatial::None);
+    }
+    match world.get_mut::<EntityLoading>(id) {
+        Some(kept) => kept.0 = spec.loading,
+        None if spec.loading != Loading::Auto => _ = world.add(id, EntityLoading(spec.loading)),
+        None => {}
     }
     report.unknown_properties.extend(spec.properties.iter().map(|(key, _)| format!("{}: {key}", spec.name)));
     if !created {

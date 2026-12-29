@@ -83,3 +83,4 @@ What an entity can have, with the page of its fields. A component of your own is
 | `PlantField3D` | Grass inside its box, plus the plants of every `PlantKind3D` on the same entity. Grows on static colliders. |
 | `PlantKind3D` | Plants or stones that grow in the `PlantField3D` of the same entity, for example ferns, flowers or bushes. An entity can have several, each with its own model. They have no collisions. |
 | `ParticleEmitter3D` | Emits particles, for example smoke, sparks, dust or rain. |
+| `Streaming3D` | How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough. |

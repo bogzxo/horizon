@@ -637,7 +637,7 @@ impl Assets2D {
         output
     }
 
-    /// The document in `text`, and the files of the prefabs in it.
+    /// The document in `text`, and the files of the prefabs and areas in it.
     fn expand_v2<T>(
         &self,
         found: &FoundContent,
@@ -652,11 +652,12 @@ impl Assets2D {
         let mut dependencies = Vec::new();
         let mut load = |owner: &str, name: &str| {
             let found = self.find_prefab(owner, name)?;
-            let text = self.read_text(&found).map_err(|error| format!("its prefab can't be read: {error}"))?;
+            let kind = if name.ends_with(".scene.hor") { "scene" } else { "prefab" };
+            let text = self.read_text(&found).map_err(|error| format!("its {kind} can't be read: {error}"))?;
             // Also of a broken one it has to be known when it is another one.
             dependencies.push(found.path.clone());
             let doc = super::DocumentV2::parse(&text);
-            let doc = doc.map_err(|error| format!("can't read prefab '{}': {error}", found.path))?;
+            let doc = doc.map_err(|error| format!("can't read {kind} '{}': {error}", found.path))?;
             Ok((found.path, doc))
         };
         let output = super::DocumentV2::parse(text)

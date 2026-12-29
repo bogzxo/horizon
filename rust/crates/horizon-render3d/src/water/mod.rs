@@ -10,6 +10,8 @@
 
 mod rings;
 mod river;
+/// Side in metres of a streamed cell and its stretches of river.
+pub const RIVER_CELL: f32 = 128.;
 pub use river::ACROSS as RIVER_ACROSS;
 mod swell;
 mod table;
@@ -1241,7 +1243,7 @@ impl Lakes {
         for (number, water) in shown.iter().enumerate() {
             if let Some(river) = &water.river {
                 let first = kit.rivers.first(river);
-                parameters[number] = gpu_river(water, river, camera.position, kit.ripples, first.unwrap_or(0), [ctx.world.seconds, passed]);
+                parameters[number] = gpu_river(water, river, camera.position, kit.ripples, first.map_or(0, |v| v.0), [ctx.world.seconds, passed]);
                 let nearest = |p: Vec3| {
                     shown
                         .iter()
@@ -1260,8 +1262,8 @@ impl Lakes {
                 if first.is_none() {
                     self.stats.omitted += 1;
                 }
-                if first.is_some() {
-                    streams.push((number as u32, river.len() as u32 - 1));
+                if let Some((_, sections)) = first {
+                    river::draws(&mut streams, number as u32, sections, camera.position, &planes, parameters[number].depth);
                 }
                 continue;
             }
@@ -1347,8 +1349,8 @@ impl Lakes {
             });
             pass.set_pipeline(&kit.river);
             pass.set_bind_group(0, &state.river, &[]);
-            for &(number, pieces) in &streams {
-                pass.draw(0..pieces * ACROSS * 6, number..number + 1);
+            for &(number, first, end) in &streams {
+                pass.draw(first * ACROSS * 6..end * ACROSS * 6, number..number + 1);
             }
         }
         if !streams.is_empty() {
@@ -1364,8 +1366,8 @@ impl Lakes {
             });
             pass.set_pipeline(&kit.shore);
             pass.set_bind_group(0, &state.shore, &[]);
-            for (number, pieces) in streams {
-                pass.draw(0..pieces * BOX, number..number + 1);
+            for (number, first, end) in streams {
+                pass.draw(first * BOX..end * BOX, number..number + 1);
             }
         }
         if let Some(around) = &state.around {

@@ -51,6 +51,7 @@ mod registry;
 mod shapes;
 mod snapshot;
 mod steps;
+mod streaming;
 mod terrain;
 mod volume;
 #[cfg(test)]
@@ -95,6 +96,7 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
+pub use streaming::{Area3D, Streaming3D};
 pub use terrain::TerrainHeights3D;
 pub(crate) use terrain::{TerrainLook, beds_in};
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
@@ -940,7 +942,8 @@ macro_rules! placed {
 }
 placed!(
     Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
-    LightProbeVolume3D, EnvironmentVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, EnvironmentVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
+    Streaming3D, Area3D
 );
 
 impl Component for PlantField3D {

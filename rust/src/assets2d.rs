@@ -72,7 +72,7 @@ pub(crate) use documents::set_pose;
 pub use documents_v2::parse_fields;
 pub use catalog::{CatalogError, GameSceneCatalog, GameSceneEntry};
 pub use documents::{
-    ComponentSpec, EntityLayer, EntitySpec, PrefabOverrides, PrefabSpec, SceneSpec, SpawnReport,
+    ComponentSpec, EntityLayer, EntityLoading, EntitySpec, Loading, PrefabOverrides, PrefabSpec, SceneSpec, SpawnReport,
     Transform3DSpec, TransformSpec,
 };
 pub use error::{AssetError, AssetKind};

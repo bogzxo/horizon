@@ -2592,8 +2592,22 @@ impl GameEngine {
             {
                 for layer in self.scenes.layers.iter_mut().filter(|layer| layer.below.updates()) {
                     meshes.provide_collisions(&mut layer.world);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    crate::scene3d::streaming::authored::provide(&mut layer.world, meshes);
                 }
             }
+            // Terrain height files arrive asynchronously. Keep drawing and
+            // pumping the file queue, but never advance a body over a hole.
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            let steps = if steps > 0 && self.resources.get::<crate::scene3d::Meshes3D>().is_some()
+                && self.scenes.layers.iter().any(|layer| layer.below.updates()
+                    && crate::scene3d::streaming::authored::waiting_for_ground(&layer.world))
+            {
+                self.last_steps = 0;
+                0
+            } else {
+                steps
+            };
             'steps: for turn in 0..steps {
                 if let Some(until) = until
                     && turn > 0
@@ -3040,8 +3054,20 @@ impl GameEngine {
         let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);
         let meshes = self.resources.get::<crate::scene3d::Meshes3D>();
         let shapes = asked.zip(meshes).map(|(asked, meshes)| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let remaining = {
+                use crate::scene3d::streaming::authored;
+                let remaining = authored::remaining(&layer.world);
+                if remaining > 0 {
+                    meshes.provide_collisions(&mut layer.world);
+                    authored::provide(&mut layer.world, meshes);
+                }
+                remaining
+            };
+            #[cfg(target_arch = "wasm32")]
+            let remaining = 0;
             // What isn't cut by then wouldn't break in the first ticks.
-            meshes.prepare_collisions(&layer.world, asked.is_none()) + meshes.provide_pieces(&mut layer.world)
+            remaining + meshes.prepare_collisions(&layer.world, asked.is_none()) + meshes.provide_pieces(&mut layer.world)
         });
         if let Some(start) = self.resources.get_mut::<crate::scene3d::StartWithRenderer3D>() {
             start.shapes = shapes;

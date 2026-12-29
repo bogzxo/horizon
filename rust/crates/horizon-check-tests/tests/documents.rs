@@ -180,7 +180,7 @@ fn the_check_tells_every_value_that_a_component_of_the_2d_engine_refuses() {
 
 #[test]
 fn the_check_tells_every_value_that_a_component_of_the_3d_engine_refuses() {
-    let keys = ["position", "rotation", "scale", "tags", "layer", "enabled", "spatial", "locked"];
+    let keys = ["position", "rotation", "scale", "tags", "layer", "enabled", "spatial", "locked", "loading"];
     let mut project = Project::new(&[COIN_3D]);
     is_fine(only_the_game_refuses(&mut project, "scene 3d", &of_the_engine(&[&D3], &keys)));
 }
