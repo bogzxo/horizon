@@ -291,7 +291,7 @@ fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -> Opti
         match name.as_str() {
             "Mesh3D" | "Material3D" | "PrototypeBlock3D" | "Collider3D" | "BlockCollider3D"
             | "OmniLight3D" | "SpotLight3D" | "ReflectionProbe3D" | "LightProbeVolume3D"
-            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Streaming3D" => {}
+            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Scatter3D" | "Streaming3D" => {}
             "AudioSource3D"
                 if !e.nowhere && matches!(field(c, "spatialize"), Some(Value::Bool(true))) => {}
             "Water3D"

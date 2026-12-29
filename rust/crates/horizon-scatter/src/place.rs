@@ -361,9 +361,13 @@ impl<'a> Field<'a> {
     }
 }
 
-fn is_drawn(discs: &[Vec3], at: Vec2) -> bool {
+pub(crate) fn is_drawn(discs: &[Vec3], at: Vec2) -> bool {
     // The last one that somebody drew there counts.
     discs.iter().rfind(|disc| disc.truncate().distance_squared(at) <= disc.z * disc.z).is_some_and(|disc| disc.z > 0.0)
+}
+
+pub(crate) fn size_of(shape: &Shape) -> f32 {
+    Field::new(shape).size()
 }
 
 /// Which thing each of the items is, so that a few of them have each in its share too.
@@ -687,8 +691,8 @@ mod tests {
             let at = flat(rock.at);
             assert!(at.length() >= 4.0 && (at.length() <= 10.0 || at.distance(Vec2::new(12.0, 0.0)) <= 10.0), "{at}");
         }
-        // Two discs that overlap, without the hole.
-        assert!((420.0..450.0).contains(&answer.area), "{}", answer.area);
+        // Two discs of 314 m² that share 89 m², without the hole of 50 m².
+        assert!((answer.area - 488.6).abs() < 5.0, "{}", answer.area);
         let nothing = scatter(&Shape::Area { discs: vec![], height: 0.0 }, &[rock(0.2, 1.0)], &Recipe::default(), &[], &even);
         assert_eq!((nothing.placed.len(), nothing.area), (0, 0.0));
     }

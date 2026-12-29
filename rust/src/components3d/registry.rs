@@ -177,6 +177,7 @@ pub fn register(registry: &mut Registry) {
         .register(water())
         .register(path())
         .register(river())
+        .register(scatter())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -240,6 +241,26 @@ fn path() -> ComponentType<Path3D> {
 fn river() -> ComponentType<River3D> {
     let river = component::<River3D>("World", "River3D", "World");
     fields!(river; float: depth, speed, turbulence, rise, visibility, foam, bank_width; color: color; bool: carves_terrain;)
+}
+
+fn scatter() -> ComponentType<Scatter3D> {
+    let text = |text: &String| Value::String(text.clone());
+    let read = |value: &Value| read_text(value).map(str::to_owned);
+    let scatter = component::<Scatter3D>("World", "Scatter3D", "World");
+    let scatter = list(scatter, "models", |c| &mut c.models, |c| &c.models, text, read);
+    let scatter = list(scatter, "weights", |c| &mut c.weights, |c| &c.weights, |weight| number_value(*weight), read_float);
+    let scatter = list(scatter, "area", |c| &mut c.area, |c| &c.area, |disc| vec3_value(*disc), read_vec3);
+    let scatter = list(scatter, "avoid", |c| &mut c.avoid, |c| &c.avoid, text, read);
+    let scatter = choice!(scatter, shape: ScatterShape3D { "area" = Area, "along" = Along, "around" = Around });
+    let scatter = choice!(scatter, side: ScatterSide3D { "both" = Both, "left" = Left, "right" = Right });
+    let scatter = choice!(scatter, collision: ScatterCollision3D { "auto" = Auto, "none" = None, "all" = All });
+    let scatter = fields!(scatter;
+        bool: from_edge;
+        float: min_distance, max_distance, spacing, clumping, scale, scale_spread, follow_slope, ground_offset, max_water_depth;
+        angle: random_rotation, random_tilt, slope_limit;
+    );
+    let scatter = scatter.uint("count", |c| c.count, |c, v| c.count = v).uint("seed", |c| c.seed, |c, v| c.seed = v);
+    texts!(scatter; Text: target = str::to_owned, placed = str::to_owned)
 }
 
 /// A list of values that are read and written one by one.

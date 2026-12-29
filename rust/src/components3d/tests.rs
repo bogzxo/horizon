@@ -181,6 +181,32 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             slope_weight: 0.5,
             layer: 5,
         },
+        Scatter3D {
+            models: vec!["assets/models/rock.glb".into(), "prefabs/Log.prefab.hor".into()],
+            weights: vec![0.75, 0.25],
+            shape: ScatterShape3D::Along,
+            target: "Valley/Brook".into(),
+            area: vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, -0.5)],
+            side: ScatterSide3D::Left,
+            from_edge: false,
+            min_distance: -0.5,
+            max_distance: 7.0,
+            count: 33,
+            spacing: 0.5,
+            clumping: 0.25,
+            scale: 1.5,
+            scale_spread: 0.5,
+            random_rotation: 90.0,
+            random_tilt: 12.0,
+            follow_slope: 0.5,
+            slope_limit: 25.0,
+            ground_offset: -0.25,
+            max_water_depth: 0.75,
+            avoid: vec!["Road".into()],
+            collision: ScatterCollision3D::All,
+            seed: 99,
+            placed: "0123abcd".into(),
+        },
         PlantKind3D {
             asset: AssetPath::new("assets/plants/fern.glb"),
             density: 0.25,
@@ -450,7 +476,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Area3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, Scatter3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Area3D);
     }
     out
 }

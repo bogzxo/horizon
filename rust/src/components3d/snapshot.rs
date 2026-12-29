@@ -42,6 +42,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "environment-volume-3d": EnvironmentVolume3D,
         "plant-field-3d": PlantField3D,
         "plant-kind-3d": PlantKind3D,
+        "scatter-3d": Scatter3D,
         "particle-emitter-3d": ParticleEmitter3D,
         "camera-3d": Camera3D,
         "spring-arm-3d": SpringArm3D,

@@ -48,6 +48,7 @@ mod plant_field;
 mod plant_kind;
 mod ragdoll;
 mod registry;
+mod scatter;
 mod shapes;
 mod snapshot;
 mod steps;
@@ -91,6 +92,7 @@ pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
 pub(crate) use ragdoll::tests::rig as somebody_for_tests;
 pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Ragdolls3D, ragdoll_shapes};
 pub(crate) use registry::register;
+pub use scatter::{KNEE, Scatter3D, ScatterCollision3D, ScatterShape3D, ScatterSide3D};
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
