@@ -281,6 +281,18 @@ const MEASURES: &[(&str, &[Measure])] = &[
         ],
     ),
     (
+        "Road3D",
+        &[slider("shoulder", 0.0, 10.0, Unit::METRES), slider("slope_limit", 1.0, 45.0, Unit::DEGREES)],
+    ),
+    (
+        "Fence3D",
+        &[
+            slider("edge_distance", 0.0, 5.0, Unit::METRES),
+            slider("spacing", 0.0, 30.0, Unit::METRES),
+            slider("ground_offset", -1.0, 1.0, Unit::CENTIMETRES),
+        ],
+    ),
+    (
         "River3D",
         &[
             slider("depth", 0.1, 5.0, Unit::METRES),

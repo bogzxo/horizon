@@ -1,0 +1,226 @@
+//! Roads along a path: they shape the ground below them and paint it. The files of the terrain know nothing of them, as with the
+//! beds of rivers, so a road that moves or goes leaves the old ground behind.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+
+use super::{GroundFrame, GroundPart3D, place};
+use crate::nature::{Cut, Line};
+use crate::scene::{Component, Context};
+
+/// Metres along a road over which bumps of the ground are smoothed out, as a multiple of its width.
+const SMOOTHS: f32 = 1.5;
+/// Metres beside a road over which its paint ends, at most.
+const FADES: f32 = 0.8;
+/// Metres before water at which a road goes back to the ground as it is.
+const SHORE: f32 = 2.0;
+
+/// A road along the [`Path3D`](crate::nature::Path3D) of the same entity, as wide as that.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Road3D {
+    /// Metres on each side between the road and the ground as it was.
+    pub shoulder: f32,
+    /// The name of the `TerrainLayer3D` that the road is painted with. Empty for a road that isn't painted.
+    pub terrain_layer: String,
+    /// Whether terrains are levelled below it.
+    pub shapes_terrain: bool,
+    /// Whether it is as high as the ground, smoothed out. Otherwise it is as high as the points of its path, for a dam or a cutting.
+    pub follows_terrain: bool,
+    /// How steep it is at most, in degrees.
+    pub slope_limit: f32,
+}
+
+impl Default for Road3D {
+    fn default() -> Self {
+        Self { shoulder: 1.5, terrain_layer: String::new(), shapes_terrain: true, follows_terrain: true, slope_limit: 10.0 }
+    }
+}
+
+impl Component for Road3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+    }
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
+/// A road at rest, as far as the ground goes by it. Everything is in metres of the world.
+#[derive(Clone, Debug)]
+pub(super) struct Grader {
+    pub line: Arc<Line>,
+    pub road: Road3D,
+    /// The surface of the water over or under each of the cuts.
+    pub waters: Vec<Option<f32>>,
+}
+
+impl PartialEq for Grader {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.road, &self.waters) == (&other.road, &other.waters) && (Arc::ptr_eq(&self.line, &other.line) || self.line == other.line)
+    }
+}
+
+impl Grader {
+    /// The cuts of the road as high as it lies, and how much of it there is at each: 1 on land and 0 in water. `ground` gives the height of
+    /// the ground as somebody has sculpted it.
+    pub fn laid(&self, ground: impl Fn(Vec3) -> Option<f32>) -> (Vec<Cut>, Vec<f32>) {
+        let mut cuts = self.line.cuts().to_vec();
+        let heights: Vec<f32> = cuts.iter().map(|cut| ground(cut.at).unwrap_or(cut.at.y)).collect();
+        let is_wet = |number: usize| self.waters.get(number).copied().flatten().is_some_and(|level| level > heights[number]);
+        let wet: Vec<f32> = (0..cuts.len()).filter(|number| is_wet(*number)).map(|number| cuts[number].gone).collect();
+        let dry = |gone: f32| {
+            // The nearest place in water before and behind.
+            let next = wet.partition_point(|wet| *wet < gone);
+            let near = wet[next.saturating_sub(1)..(next + 1).min(wet.len())].iter().map(|wet| (wet - gone).abs()).fold(f32::MAX, f32::min);
+            (near / SHORE).min(1.0)
+        };
+        let shares = cuts.iter().map(|cut| if wet.is_empty() { 1.0 } else { dry(cut.gone) }).collect();
+        if self.road.follows_terrain {
+            let gone: Vec<f32> = cuts.iter().map(|cut| cut.gone).collect();
+            let widest = cuts.iter().map(|cut| cut.half).fold(0.0, f32::max) * 2.0;
+            let steep = self.road.slope_limit.clamp(0.1, 80.0).to_radians().tan();
+            for (cut, height) in cuts.iter_mut().zip(profile(&gone, &heights, widest * SMOOTHS, steep)) {
+                cut.at.y = height;
+            }
+        }
+        (cuts, shares)
+    }
+
+    /// How much of the road there is so far from its middle, seen from above, where it is `half` wide on each side.
+    pub fn share(&self, away: f32, half: f32) -> f32 {
+        fading((away - half) / self.road.shoulder.max(1.0e-3))
+    }
+}
+
+/// A road over the mask of a terrain.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Strip {
+    pub frame: GroundFrame,
+    /// Metres that the mask covers.
+    pub size: Vec2,
+    pub layer: GroundPart3D,
+    /// Metres over which it ends at its sides.
+    pub fades: f32,
+    /// The middle of the road in metres of the mask, half its width and how much of it there is.
+    pub spots: Vec<(Vec2, f32, f32)>,
+}
+
+/// A pixel of a mask that lies under a road.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Covered {
+    pub pixel: u32,
+    pub layer: GroundPart3D,
+    pub share: f32,
+}
+
+impl Strip {
+    pub fn new(road: &Grader, layer: GroundPart3D, frame: GroundFrame, size: Vec2, ground: impl Fn(Vec3) -> Option<f32>) -> Self {
+        let (cuts, shares) = road.laid(ground);
+        let spots = cuts.iter().zip(shares).map(|(cut, share)| (frame.place(cut.at), cut.half, share)).collect();
+        Self { frame, size, layer, fades: road.road.shoulder.clamp(0.1, FADES), spots }
+    }
+
+    /// What they cover of a mask with so many pixels, in the order of its pixels. The later ones lie over the others.
+    pub fn cover(strips: &[Self], pixels: [u32; 2]) -> Vec<Covered> {
+        let side = Vec2::new(pixels[0] as f32, pixels[1] as f32);
+        let mut all = Vec::new();
+        for strip in strips.iter().filter(|_| pixels[0] > 0 && pixels[1] > 0) {
+            // Where the pixel is nearest to the middle: how far that is, squared, and how much of the road is there.
+            let mut near: HashMap<u32, (f32, f32)> = HashMap::new();
+            let metres = strip.size / side;
+            for pair in strip.spots.windows(2) {
+                let ((from, wide, much), (to, wide_then, much_then)) = (pair[0], pair[1]);
+                let reach = wide.max(wide_then) + strip.fades;
+                let pixel = |at: Vec2| (at / strip.size + 0.5) * side;
+                let (low, high) = (pixel(from.min(to) - reach), pixel(from.max(to) + reach));
+                if !(low.is_finite() && high.is_finite()) {
+                    continue;
+                }
+                let way = to - from;
+                for y in low.y.max(0.0) as u32..(high.y.ceil().max(0.0) as u32).min(pixels[1]) {
+                    for x in low.x.max(0.0) as u32..(high.x.ceil().max(0.0) as u32).min(pixels[0]) {
+                        let at = (Vec2::new(x as f32, y as f32) + 0.5) * metres - strip.size * 0.5;
+                        let part = ((at - from).dot(way) / way.length_squared().max(1.0e-9)).clamp(0.0, 1.0);
+                        let squared = at.distance_squared(from + way * part);
+                        if squared > reach * reach {
+                            continue;
+                        }
+                        let one = near.entry(y * pixels[0] + x).or_insert((f32::INFINITY, 0.0));
+                        if squared < one.0 {
+                            let edge = (squared.sqrt() - (wide + (wide_then - wide) * part)) / strip.fades;
+                            *one = (squared, (much + (much_then - much) * part) * fading(edge));
+                        }
+                    }
+                }
+            }
+            let layer = strip.layer;
+            all.extend(near.into_iter().filter(|(_, (_, share))| *share > 0.0).map(|(pixel, (_, share))| Covered { pixel, layer, share }));
+        }
+        // Whoever comes later stays behind the earlier ones of the same pixel.
+        all.sort_by_key(|one| one.pixel);
+        all
+    }
+}
+
+/// From 1 to 0 over a way from 0 to 1, without a corner at its ends.
+fn fading(part: f32) -> f32 {
+    let part = part.clamp(0.0, 1.0);
+    1.0 - part * part * (3.0 - 2.0 * part)
+}
+
+/// Heights along a way without the bumps of the ground, and nowhere steeper than `steep`, in metres up for one along.
+fn profile(gone: &[f32], heights: &[f32], smooths: f32, steep: f32) -> Vec<f32> {
+    let count = heights.len();
+    let mut smooth = heights.to_vec();
+    // Three times the mean over a stretch is as good as a bell.
+    for _ in 0..3 {
+        let mut sums = vec![0.0_f64; count + 1];
+        for (number, height) in smooth.iter().enumerate() {
+            sums[number + 1] = sums[number] + f64::from(*height);
+        }
+        smooth = (0..count)
+            .map(|number| {
+                // As far to one side as to the other, so that the ends stay where they are.
+                let reach = smooths.min(gone[number] - gone[0]).min(gone[count - 1] - gone[number]) + 1.0e-3;
+                let from = gone.partition_point(|at| *at < gone[number] - reach);
+                let to = gone.partition_point(|at| *at <= gone[number] + reach).max(from + 1);
+                ((sums[to] - sums[from]) / (to - from) as f64) as f32
+            })
+            .collect();
+    }
+    // The highest way below the ground that isn't too steep, and the lowest above it. Halfway between them as much is cut as filled.
+    let limited = |sign: f32| {
+        let mut way: Vec<f32> = smooth.iter().map(|height| height * sign).collect();
+        for number in 1..count {
+            way[number] = way[number].min(way[number - 1] + steep * (gone[number] - gone[number - 1]));
+        }
+        for number in (1..count).rev() {
+            way[number - 1] = way[number - 1].min(way[number] + steep * (gone[number] - gone[number - 1]));
+        }
+        way
+    };
+    limited(1.0).into_iter().zip(limited(-1.0)).map(|(below, above)| (below - above) * 0.5).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_road_has_no_bumps_and_is_never_too_steep() {
+        let gone: Vec<f32> = (0..=100).map(|metre| metre as f32).collect();
+        let bumpy: Vec<f32> = gone.iter().map(|at| (at * 2.0).sin() * 0.3).collect();
+        let smooth = profile(&gone, &bumpy, 6.0, 0.2);
+        assert!(smooth[10..90].iter().all(|height| height.abs() < 0.06), "{smooth:?}");
+        assert_eq!((smooth[0], smooth[100]), (bumpy[0], bumpy[100]), "it ends on the ground");
+
+        let cliff: Vec<f32> = gone.iter().map(|at| if *at < 50.0 { 0.0 } else { 10.0 }).collect();
+        let road = profile(&gone, &cliff, 6.0, 0.2);
+        assert!(road.windows(2).all(|pair| (pair[1] - pair[0]).abs() <= 0.2 + 1.0e-4), "{road:?}");
+        assert!(road[50] > 4.0 && road[50] < 6.0, "as much is cut as filled, {}", road[50]);
+        assert!((road[0] - 0.0).abs() < 1.0e-3 && (road[100] - 10.0).abs() < 1.0e-3);
+    }
+}

@@ -458,6 +458,16 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             carves_terrain: false,
             bank_width: 3.5,
         },
+        Road3D { shoulder: 2.5, terrain_layer: "gravel".into(), shapes_terrain: false, follows_terrain: false, slope_limit: 12.0 },
+        Fence3D {
+            model: AssetPath::new("models/fence.glb"),
+            side: FenceSide3D::Both,
+            edge_distance: 0.8,
+            spacing: 4.0,
+            ground_offset: -0.1,
+            follow_slope: false,
+            collision: false,
+        },
     );
 }
 
@@ -476,7 +486,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, Scatter3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Area3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, Water3D, Path3D, River3D, Road3D, Fence3D, Scatter3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Area3D);
     }
     out
 }

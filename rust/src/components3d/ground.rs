@@ -5,12 +5,13 @@
 //! one layer. A picture says where they lie, see [`Terrain3D::mask`]. [`GroundPaint`] is that picture while an editor
 //! paints it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use glam::{Affine3, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
+use super::roads::{Covered, Strip};
 use super::{AssetPath, MeshShapes3D, Mesh3D};
 use crate::assets2d::ComponentNames;
 use crate::assets3d::TextureSource;
@@ -75,6 +76,8 @@ pub enum GroundPart3D {
     Green,
     Blue,
 }
+
+const PARTS: [GroundPart3D; 4] = [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
 
 /// One layer of the `Terrain3D` beside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -403,8 +406,6 @@ impl Terrain3D {
     pub fn under(world: &World, entity: EntityId, place: Vec3) -> Option<GroundUnder> {
         let shares = Self::shares(world, entity, place)?;
         let layers = Self::layer_ids(world, entity)?;
-        const PARTS: [GroundPart3D; 4] =
-            [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
         let there = (0..4).filter(|at| *at == 0 || layers[*at].is_some());
         let most = there.max_by(|a, b| shares[*a].total_cmp(&shares[*b]))?;
         Some(GroundUnder { part: PARTS[most], layer: layers[most], weight: shares[most] })
@@ -506,6 +507,15 @@ impl Terrain3D {
         #[cfg(target_arch = "wasm32")]
         let lies = authored()?;
         let layers = Self::layer_ids(world, entity)?;
+        let names = Self::layer_names(world, entity, &layers)?;
+        let made_of = layers.map(|layer| {
+            layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or(SurfaceType::Auto, |layer| layer.surface)
+        });
+        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), steep: Self::steep(world, &layers), names, made_of })
+    }
+
+    /// The names that the layers have in their document, empty where a layer has none or isn't there.
+    fn layer_names(world: &World, entity: EntityId, layers: &[Option<ComponentId>; 4]) -> Option<[String; 4]> {
         // The names stand in the order of the components.
         let named = world.get::<ComponentNames>(entity);
         let is_layer = |ty: &str| ty.rsplit('.').next() == Some("TerrainLayer3D");
@@ -520,10 +530,15 @@ impl Terrain3D {
                 names[at].clone_from(name);
             }
         }
-        let made_of = layers.map(|layer| {
-            layer.and_then(|layer| world.component::<TerrainLayer3D>(layer)).map_or(SurfaceType::Auto, |layer| layer.surface)
-        });
-        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), steep: Self::steep(world, &layers), names, made_of })
+        Some(names)
+    }
+
+    /// Where the layer with this name lies. `None` if there is no such layer.
+    pub(super) fn part_named(world: &World, entity: EntityId, name: &str) -> Option<GroundPart3D> {
+        let layers = Self::layer_ids(world, entity)?;
+        let names = Self::layer_names(world, entity, &layers)?;
+        let at = (0..4).find(|at| layers[*at].is_some() && names[*at] == name)?;
+        Some(PARTS[at])
     }
 
     /// The components of [`layers`](Self::layers).
@@ -681,6 +696,19 @@ impl GroundPaint {
         Some(all.unwrap_or(PixelRect { x0: 0, y0: 0, x1: 0, y1: 0 }))
     }
 
+    /// Paints what lies under a road, as far as it is in `rect`.
+    fn cover(&mut self, all: &[Covered], rect: PixelRect) {
+        let wide = self.size[0];
+        // They are in the order of the pixels, so the rows outside cost nothing.
+        let from = all.partition_point(|one| one.pixel < rect.y0 * wide);
+        for one in all[from..].iter().take_while(|one| one.pixel < rect.y1 * wide) {
+            if (rect.x0..rect.x1).contains(&(one.pixel % wide)) {
+                let pixel = &mut self.pixels[one.pixel as usize];
+                *pixel = painted(*pixel, one.layer, 1.0, one.share);
+            }
+        }
+    }
+
     fn inside(&self, rect: PixelRect) -> PixelRect {
         let (x1, y1) = (rect.x1.min(self.size[0]), rect.y1.min(self.size[1]));
         PixelRect { x0: rect.x0.min(x1), y0: rect.y0.min(y1), x1, y1 }
@@ -736,6 +764,32 @@ pub struct GroundMasks3D {
     looked: SeenChanges,
     /// Goes up with every stroke in any of them.
     version: u64,
+    /// The masks that roads are painted over. What somebody has painted by hand stays as it is below them.
+    roads: BTreeMap<AssetPath, Below>,
+}
+
+/// A mask with roads over it, as it is without them.
+#[derive(Default)]
+struct Below {
+    strips: Vec<Strip>,
+    /// What an editor paints. Without it the mask is that of the file.
+    hand: Option<GroundPaint>,
+    /// The file that is shown with the roads now, or was when the editor let go of its own.
+    file: Option<Arc<GroundPaint>>,
+    /// What the roads cover of a mask with so many pixels.
+    covered: ([u32; 2], Vec<Covered>),
+}
+
+impl Below {
+    /// The pixels that they cover, as a rectangle.
+    fn reach(&self) -> Option<PixelRect> {
+        let wide = self.covered.0[0].max(1);
+        let each = self.covered.1.iter().map(|one| {
+            let (x, y) = (one.pixel % wide, one.pixel / wide);
+            PixelRect { x0: x, y0: y, x1: x + 1, y1: y + 1 }
+        });
+        each.reduce(PixelRect::union)
+    }
 }
 
 struct Painted {
@@ -754,17 +808,41 @@ impl GroundMasks3D {
     /// Shows this mask in place of the file at `path`, which needn't be there yet. `changed` is what is different since
     /// the last call for this path, and with `None` it is all of it.
     pub fn paint(&mut self, path: &AssetPath, paint: &GroundPaint, changed: Option<PixelRect>) {
+        if let Some(below) = self.roads.get_mut(path) {
+            match below.hand.as_mut().filter(|hand| hand.size == paint.size).zip(changed) {
+                Some((hand, changed)) => {
+                    let changed = paint.inside(changed);
+                    hand.metres = paint.metres;
+                    hand.put(changed, &paint.copy(changed));
+                }
+                None => below.hand = Some(paint.clone()),
+            }
+        }
+        self.show(path, paint, changed);
+    }
+
+    /// Shows a mask with the roads over it.
+    fn show(&mut self, path: &AssetPath, paint: &GroundPaint, changed: Option<PixelRect>) {
         self.version += 1;
+        let covered = self.roads.get_mut(path).map_or(&[][..], |below| {
+            if below.covered.0 != paint.size {
+                below.covered = (paint.size, Strip::cover(&below.strips, paint.size));
+            }
+            &below.covered.1[..]
+        });
         let known = self.masks.get_mut(path).filter(|mask| mask.paint.size == paint.size);
         let Some((mask, changed)) = known.zip(changed) else {
             let changes = VecDeque::new();
-            let new = Painted { paint: paint.clone(), version: self.version, complete: self.version, changes };
+            let mut paint = paint.clone();
+            paint.cover(covered, PixelRect { x0: 0, y0: 0, x1: paint.size[0], y1: paint.size[1] });
+            let new = Painted { paint, version: self.version, complete: self.version, changes };
             self.masks.insert(path.clone(), new);
             return;
         };
         let changed = paint.inside(changed);
         mask.paint.metres = paint.metres;
         mask.paint.put(changed, &paint.copy(changed));
+        mask.paint.cover(covered, changed);
         mask.version = self.version;
         if mask.changes.len() == CHANGES
             && let Some((version, _)) = mask.changes.pop_front()
@@ -776,17 +854,88 @@ impl GroundMasks3D {
 
     /// Goes back to the file, once it is ready. Call it after the file is written, and until then the painted one stays.
     pub fn let_go(&mut self, path: &AssetPath) {
-        self.masks.remove(path);
+        let Some(below) = self.roads.get_mut(path) else {
+            self.masks.remove(path);
+            return;
+        };
+        if below.hand.take().is_some() {
+            below.file = self.files.get(path).cloned().flatten();
+        }
     }
 
-    /// The mask of a path that is painted now.
+    /// The mask of a path that is painted now, as somebody has painted it, without the roads.
     pub fn painted(&self, path: &AssetPath) -> Option<&GroundPaint> {
-        self.masks.get(path).map(|mask| &mask.paint)
+        match self.roads.get(path) {
+            Some(below) => below.hand.as_ref(),
+            None => self.masks.get(path).map(|mask| &mask.paint),
+        }
     }
 
-    /// The mask of a path, painted or from its file. `None` until it is read.
+    /// The mask of a path as everybody sees it, painted or from its file and with the roads. `None` until it is read.
     pub fn get(&self, path: &AssetPath) -> Option<&GroundPaint> {
-        self.painted(path).or_else(|| self.files.get(path)?.as_deref())
+        self.masks.get(path).map(|mask| &mask.paint).or_else(|| self.files.get(path)?.as_deref())
+    }
+
+    /// Paints these roads over the masks of their paths, and takes back all others. Returns whether anything is new.
+    pub(super) fn lay_roads(&mut self, mut roads: BTreeMap<AssetPath, Vec<Strip>>) -> bool {
+        let paths: Vec<AssetPath> = self.roads.keys().chain(roads.keys()).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        let mut is_new = false;
+        for path in paths {
+            let strips = roads.remove(&path).unwrap_or_default();
+            let known = self.roads.get(&path);
+            if known.is_some_and(|below| below.strips == strips) {
+                continue;
+            }
+            is_new = true;
+            let mut below = self.roads.remove(&path).unwrap_or_else(|| Below {
+                hand: self.masks.get(&path).map(|mask| mask.paint.clone()),
+                ..Below::default()
+            });
+            let before = below.reach();
+            if below.hand.is_none() && !Self::same(&below.file, &self.files.get(&path).cloned().flatten()) {
+                below.file = self.files.get(&path).cloned().flatten();
+            }
+            below.strips = strips;
+            let size = below.hand.as_ref().or(below.file.as_deref()).map_or([0; 2], |paint| paint.size);
+            below.covered = (size, Strip::cover(&below.strips, size));
+            let changed = before.into_iter().chain(below.reach()).reduce(PixelRect::union);
+            let paint = below.hand.clone().map(Arc::new).or_else(|| below.file.clone());
+            if below.strips.is_empty() {
+                if below.hand.is_none() {
+                    self.masks.remove(&path);
+                    continue;
+                }
+            } else {
+                self.roads.insert(path.clone(), below);
+            }
+            if let Some(paint) = paint {
+                let is_shown = self.masks.contains_key(&path);
+                self.show(&path, &paint, changed.filter(|_| is_shown));
+            }
+        }
+        is_new
+    }
+
+    fn same(a: &Option<Arc<GroundPaint>>, b: &Option<Arc<GroundPaint>>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+
+    /// Lays the roads over files that were read since the last call.
+    pub(crate) fn follow_files(&mut self) {
+        let news: Vec<(AssetPath, Arc<GroundPaint>)> = self.roads.iter().filter(|(_, below)| below.hand.is_none()).filter_map(|(path, below)| {
+            let file = self.files.get(path)?.as_ref()?;
+            let is_known = below.file.as_ref().is_some_and(|known| Arc::ptr_eq(known, file));
+            (!is_known).then(|| (path.clone(), file.clone()))
+        }).collect();
+        for (path, file) in news {
+            if let Some(below) = self.roads.get_mut(&path) {
+                below.file = Some(file.clone());
+            }
+            self.show(&path, &file, None);
+        }
     }
 
     fn version_of(&self, path: &AssetPath) -> MaskVersion {

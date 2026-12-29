@@ -177,6 +177,8 @@ pub fn register(registry: &mut Registry) {
         .register(water())
         .register(path())
         .register(river())
+        .register(road())
+        .register(fence())
         .register(scatter())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
@@ -241,6 +243,19 @@ fn path() -> ComponentType<Path3D> {
 fn river() -> ComponentType<River3D> {
     let river = component::<River3D>("World", "River3D", "World");
     fields!(river; float: depth, speed, turbulence, rise, visibility, foam, bank_width; color: color; bool: carves_terrain;)
+}
+
+fn road() -> ComponentType<Road3D> {
+    let road = component::<Road3D>("World", "Road3D", "World");
+    let road = fields!(road; float: shoulder; bool: shapes_terrain, follows_terrain; angle: slope_limit;);
+    texts!(road; Text: terrain_layer = str::to_owned)
+}
+
+fn fence() -> ComponentType<Fence3D> {
+    let fence = component::<Fence3D>("World", "Fence3D", "World");
+    let fence = choice!(fence, side: FenceSide3D { "center" = Center, "left" = Left, "right" = Right, "both" = Both });
+    let fence = fields!(fence; float: edge_distance, spacing, ground_offset; bool: follow_slope, collision;);
+    texts!(fence; Asset: model = AssetPath::new)
 }
 
 fn scatter() -> ComponentType<Scatter3D> {

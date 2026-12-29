@@ -20,7 +20,7 @@ use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
     GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
 };
-use crate::components3d::{ClipEvent3D, provide_events, shape_of_mesh, wanted_of_meshes};
+use crate::components3d::{ClipEvent3D, lay_fences, provide_events, shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{ShapeKey, ShapeStore, SharedData};
 use crate::render3d::LightStore;
@@ -601,6 +601,9 @@ impl CookService {
                 is_new = true;
             }
         }
+        if is_new {
+            masks.follow_files();
+        }
         world.resources.insert(masks);
         if is_new {
             world.note_given();
@@ -630,6 +633,7 @@ impl CookService {
             }
         }
         is_new |= heights.dig(world);
+        heights.paint_roads(world);
         *world.resources.get_or_default() = heights;
         if is_new {
             world.note_given();
@@ -739,6 +743,9 @@ impl CookService {
                 provide_rig_with(world, asset, collision.rig.as_ref(), collision.rig_file.as_deref());
                 provide_events(world, asset, &collision.events);
             }
+        }
+        if lay_fences(world) {
+            world.note_given();
         }
     }
 
