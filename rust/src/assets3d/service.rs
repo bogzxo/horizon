@@ -651,7 +651,7 @@ impl CookService {
     /// Reads the tables of colours and the masks for the lens that `world` names, also after a file has changed.
     fn provide_looks(&mut self, world: &mut World) {
         let mut files = std::mem::take(world.resources.get_or_default::<LookFiles3D>());
-        let (mut is_new, mut grooms_to_come) = (false, 0);
+        let (mut is_new, mut grooms_to_come, mut read_grooms) = (false, 0, vec![]);
         for (key, file) in files.wanted(world) {
             let ticket = match self.look_tickets.get(key) {
                 Some(ticket) => *ticket,
@@ -666,7 +666,15 @@ impl CookService {
                     ticket
                 }
             };
-            match self.looks.state(ticket) {
+            let state = self.looks.state(ticket);
+            match &state {
+                Some(CookState::Ready(_)) if key.0 == LookKind::Groom => read_grooms.push((key.1.clone(), None)),
+                Some(CookState::Failed(why)) if key.0 == LookKind::Groom && !matches!(why, CookFailure::Cancelled) => {
+                    read_grooms.push((key.1.clone(), Some(why.to_string())));
+                }
+                _ => {}
+            }
+            match state {
                 Some(CookState::Ready(read)) if file.as_ref().is_none_or(|file| !file.is(&read)) => {
                     *file = Some(read);
                     is_new = true;
@@ -676,6 +684,9 @@ impl CookService {
             }
         }
         files.grooms_to_come = grooms_to_come;
+        for (path, fault) in read_grooms {
+            files.note_groom(&path, fault);
+        }
         world.resources.insert(files);
         if is_new {
             world.note_given();

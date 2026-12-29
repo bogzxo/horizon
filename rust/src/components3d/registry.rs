@@ -589,7 +589,12 @@ fn fog_volume() -> ComponentType<FogVolume3D> {
 fn hair() -> ComponentType<Hair3D> {
     let hair = component::<Hair3D>("Rendering", "Hair3D", "Rendering");
     let hair = texts!(hair; Asset: groom = AssetPath::new);
-    fields!(hair; color: color, tip_color; float: thickness, density, gloss;)
+    let hair = fields!(hair; color: color, tip_color; float: gloss, density, length, thickness, tip_thickness, clumping, wave, wave_length, frizz;);
+    let hair = group!(hair, fringe; float: density, length;);
+    let hair = group!(hair, crown; float: density, length;);
+    let hair = group!(hair, sides; float: density, length;);
+    let hair = group!(hair, nape; float: density, length;);
+    group!(hair, tail; float: density, length;)
 }
 
 fn camera() -> ComponentType<Camera3D> {

@@ -108,7 +108,7 @@ entity Body {
 | Ragdoll fall and recovery | `Ragdoll3D` beside `Animator3D` |
 | Foot IK on stairs/slopes without `Locomotion3D` | `FootPlacement3D` beside `Animator3D` |
 | More or less secondary motion (on by default: lean, landing, breathing, soft tissue, hair) | `SoftMotion3D` beside `Animator3D` |
-| Strands of hair | `Hair3D` with a `.groom` file beside `Mesh3D` and `Animator3D` |
+| Strands of hair | `Hair3D` with a `.groom` file beside `Mesh3D` and `Animator3D`. `density`, `length`, `clumping`, `wave`, `frizz` for the whole head, `density` and `length` for `fringe`, `crown`, `sides`, `nape`, `tail` |
 | Held item or hat on a bone | Child entity with `BoneAttachment3D` |
 
 ```hor file=prefabs/guard.prefab.hor

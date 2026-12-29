@@ -52,6 +52,28 @@ pub enum GroomError {
     Wrong(String),
 }
 
+/// The parts of a head whose hair is set apart from the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum HairRegion {
+    /// Hair that falls beside or over the face, and the short hairs above the forehead.
+    Fringe,
+    Crown,
+    Sides,
+    Nape,
+    /// What hangs from the bones of a ponytail or a braid.
+    Tail,
+}
+
+impl HairRegion {
+    pub const ALL: [Self; 5] = [Self::Fringe, Self::Crown, Self::Sides, Self::Nape, Self::Tail];
+}
+
+/// Hairs shorter than so many meters don't fall anywhere.
+const SHORT: f32 = 0.03;
+/// Hair whose tip is as near to where the ponytail begins, in meters, is tied into it.
+const TIED: f32 = 0.05;
+
 /// Strands of hair. See the head of this module for what each number means.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Groom {
@@ -91,11 +113,61 @@ impl Groom {
         (self.pairs[usize::from(weight & 15)], f32::from(weight >> 4) / 4095.0)
     }
 
-    /// As the shader reads them, three words for each point.
-    pub(crate) fn words(&self) -> Vec<[u32; 3]> {
+    /// Meters from the root to the tip of a strand.
+    pub fn length(&self, strand: usize) -> f32 {
+        let long = self.points as usize;
+        (strand * long + 1..(strand + 1) * long).map(|point| self.place(point).distance(self.place(point - 1))).sum()
+    }
+
+    /// Where each strand grows, and whether it ends where a ponytail begins. It goes by the place of the root among all roots, the
+    /// bones, and where the tip hangs. A figure looks along -Z.
+    pub fn regions(&self) -> Vec<(HairRegion, bool)> {
+        let long = self.points as usize;
+        let ends: Vec<_> = (0..self.guides.len()).map(|strand| (self.place(strand * long), self.place((strand + 1) * long - 1))).collect();
+        let low = ends.iter().fold(Vec3::INFINITY, |low, (root, _)| low.min(*root));
+        let high = ends.iter().fold(Vec3::NEG_INFINITY, |high, (root, _)| high.max(*root));
+        let size = (high - low).max(Vec3::splat(1.0e-6));
+        let is_tail = |strand: usize| {
+            let (pair, share) = self.bones_of((strand + 1) * long - 1);
+            pair[usize::from(share > 0.5)] != self.pairs[0][0]
+        };
+        let tails: Vec<_> = (0..ends.len()).filter(|strand| is_tail(*strand)).map(|strand| ends[strand].0).collect();
+        let knot = (!tails.is_empty()).then(|| tails.iter().sum::<Vec3>() / tails.len() as f32);
+        let region = |strand: usize| {
+            if is_tail(strand) {
+                return (HairRegion::Tail, false);
+            }
+            let (root, tip) = ends[strand];
+            // The border between two regions isn't a line.
+            let blur = ((strand as u32).wrapping_mul(0x9e37_79b9) >> 16) as f32 / 65_536.0 * 0.08 - 0.04;
+            let at = (root - low) / size + Vec3::splat(blur);
+            let is_short = tip.distance(root) < SHORT;
+            let in_front = |p: Vec3| (p.z - low.z) / size.z < 0.5;
+            let falls = tip.y < root.y - SHORT && (strand * long..(strand + 1) * long).all(|point| in_front(self.place(point)));
+            let region = if at.z < 0.35 && if is_short { at.y > 0.6 } else { falls } {
+                HairRegion::Fringe
+            } else if at.y < 0.4 && at.z > 0.45 {
+                HairRegion::Nape
+            } else if (at.x - 0.5).abs() > 0.3 && at.y < 0.8 {
+                HairRegion::Sides
+            } else {
+                HairRegion::Crown
+            };
+            (region, region != HairRegion::Fringe && knot.is_some_and(|knot| knot.distance(tip) < TIED))
+        };
+        (0..ends.len()).map(region).collect()
+    }
+
+    /// As the shader reads them: three words for each point, then two for each strand and two for each point of a guide.
+    pub(crate) fn words(&self) -> Vec<u32> {
         let two = |low: u16, high: u16| u32::from(low) | u32::from(high) << 16;
         let points = self.places.iter().zip(&self.weights).zip(&self.normals).zip(self.openness.iter().zip(&self.widths));
-        points.map(|((([x, y, z], weight), [u, v]), (open, width))| [two(*x, *y), two(*z, *weight), u32::from_le_bytes([*u, *v, *open, *width])]).collect()
+        let points = points.flat_map(|((([x, y, z], weight), [u, v]), (open, width))| [two(*x, *y), two(*z, *weight), u32::from_le_bytes([*u, *v, *open, *width])]);
+        let strands = self.regions().into_iter().zip(&self.guides).enumerate().flat_map(|(strand, ((region, is_tied), guide))| {
+            [two(*guide, region as u16 | u16::from(is_tied) << 3), self.length(strand).to_bits()]
+        });
+        let guides = self.guide_places.iter().flat_map(|[x, y, z]| [two(*x, *y), u32::from(*z)]);
+        points.chain(strands).chain(guides).collect()
     }
 
     pub fn read(bytes: &[u8]) -> Result<Self, GroomError> {
@@ -248,6 +320,21 @@ impl<'a> Head<'a> {
     }
 }
 
+/// How the hair of a region differs from the rest of the head, as shares of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HairPart {
+    /// From 0 to 2.
+    pub density: f32,
+    /// From 0.1 to 1.5.
+    pub length: f32,
+}
+
+impl Default for HairPart {
+    fn default() -> Self {
+        Self { density: 1.0, length: 1.0 }
+    }
+}
+
 /// The hair of one figure in a [`RenderWorld3D`](crate::RenderWorld3D).
 #[derive(Clone, Debug)]
 pub struct Hair {
@@ -262,8 +349,22 @@ pub struct Hair {
     pub tip: [f32; 3],
     /// Meters across a strand near its root.
     pub thickness: f32,
-    /// The share of the strands in the file that there are.
+    /// Meters across a strand at its tip.
+    pub tip_thickness: f32,
+    /// The share of the strands in the file that there are. Above 1, up to 2, they are wider.
     pub density: f32,
+    /// The share of their length, from 0.1 to 1.5. Hair that ends in a ponytail keeps its own.
+    pub length: f32,
+    /// How far strands come together toward the tip, from 0 to 1.
+    pub clumping: f32,
+    /// How far waves go to the side, from 0 to 1.
+    pub wave: f32,
+    /// Meters from one wave to the next.
+    pub wave_length: f32,
+    /// How far strands stand off by themselves, from 0 to 1.
+    pub frizz: f32,
+    /// In the order of [`HairRegion::ALL`].
+    pub regions: [HairPart; 5],
     /// From 0 for dull hair to 1 for hair with sharp highlights.
     pub gloss: f32,
 }

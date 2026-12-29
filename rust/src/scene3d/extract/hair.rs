@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::components3d::Hair3D;
-use crate::render3d::hair::{Groom, Hair};
+use crate::components3d::HairRegion3D;
+use crate::render3d::hair::{Groom, Hair, HairPart};
 
 /// The slot of the cards, and one more, has six bits in the flags.
 const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
@@ -13,18 +14,20 @@ const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
 const MOST_FITS: usize = 32;
 
 /// How a groom sits on a mesh.
-struct Fit {
+pub(super) struct Fit {
     mesh: (MeshHandle, u32),
     groom: Arc<Groom>,
     /// The flags of the instance, and for each bone of the groom that of the mesh. `None` if the mesh has none of them.
     is: Option<(u32, Vec<u32>)>,
+    /// One sentence about what doesn't fit.
+    pub fault: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Hairs {
     /// The components that are switched on.
     pub listed: Vec<ComponentId>,
-    fits: Vec<Fit>,
+    pub fits: Vec<Fit>,
     /// Instances whose flags name a slot.
     dressed: Vec<u32>,
     pub out: Vec<Hair>,
@@ -33,7 +36,8 @@ pub(super) struct Hairs {
 }
 
 impl Fit {
-    fn new(mesh: (MeshHandle, u32), ready: &ReadyMesh3D, groom: &Arc<Groom>) -> Self {
+    /// `path` and `name` are those of the file and of the figure.
+    fn new(mesh: (MeshHandle, u32), ready: &ReadyMesh3D, groom: &Arc<Groom>, path: &str, name: &str) -> Self {
         let find = |rig: &crate::render3d::nanite::mesh3d::rig::Rig| {
             let number = |name: &String| rig.bones.iter().position(|bone| rig.joints.get(bone.joint as usize).is_some_and(|joint| joint.name == *name));
             let bones: Vec<_> = groom.bones.iter().map(number).collect();
@@ -44,11 +48,25 @@ impl Fit {
         let bones = ready.mesh.rig().and_then(|rig| find(rig));
         let slot = ready.slots.iter().position(|name| *name == groom.slot).filter(|slot| *slot < 63);
         let flags = slot.map_or(0, |slot| (slot as u32 + 1) << INSTANCE_STRANDS_SHIFT);
-        Self { mesh, groom: groom.clone(), is: bones.map(|bones| (flags, bones)) }
+        let fault = if bones.is_none() {
+            Some(format!("The hair cards of {name} are drawn, because its model has no bone `{}` for the strands of {path}", groom.bones[0]))
+        } else if slot.is_none() {
+            Some(format!("The strands of {path} are drawn together with the own hair of {name}, because its model has no material `{}`", groom.slot))
+        } else {
+            None
+        };
+        Self { mesh, groom: groom.clone(), is: bones.map(|bones| (flags, bones)), fault }
     }
 }
 
 impl Extractor3D {
+    /// What is wrong with the strands of hair in `world`, one sentence for each file that can't be read and each model that it doesn't
+    /// fit. The figures keep their hair cards.
+    pub fn hair_faults(&self, world: &World) -> Vec<String> {
+        let lost = world.resources.get::<LookFiles3D>().into_iter().flat_map(|files| files.lost_grooms.values());
+        lost.chain(self.hairs.fits.iter().filter_map(|fit| fit.fault.as_ref())).cloned().collect()
+    }
+
     /// Has the hair of this frame ready. It comes after all instances and their bones are where they belong.
     pub(super) fn dress_hair(&mut self, world: &World) {
         let mut hairs = std::mem::take(&mut self.hairs);
@@ -76,7 +94,12 @@ impl Extractor3D {
                 if hairs.fits.len() >= MOST_FITS {
                     hairs.fits.clear();
                 }
-                hairs.fits.push(Fit::new(key, ready, &groom));
+                let name = world.entity(id.owner).map_or("", |entity| &entity.name);
+                let fit = Fit::new(key, ready, &groom, hair.groom.as_str(), name);
+                if let Some(fault) = &fit.fault {
+                    crate::core::log_warning!("{fault}.");
+                }
+                hairs.fits.push(fit);
                 hairs.fits.len() - 1
             });
             let Some((flags, bones)) = &hairs.fits[known].is else { continue };
@@ -92,8 +115,15 @@ impl Extractor3D {
                 bones: bones.clone(),
                 root: rgb(hair.color, 1.0),
                 tip: rgb(hair.tip_color, 1.0),
-                thickness: hair.thickness.max(0.0) * 0.001,
+                thickness: hair.thickness * 0.001,
+                tip_thickness: hair.tip_thickness * 0.001,
                 density: hair.density,
+                length: hair.length,
+                clumping: hair.clumping,
+                wave: hair.wave,
+                wave_length: hair.wave_length,
+                frizz: hair.frizz,
+                regions: [hair.fringe, hair.crown, hair.sides, hair.nape, hair.tail].map(|HairRegion3D { density, length }| HairPart { density, length }),
                 gloss: hair.gloss,
             });
         }

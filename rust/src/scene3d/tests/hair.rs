@@ -1,7 +1,7 @@
 //! Strands of hair in place of the cards of a figure.
 
 use super::*;
-use crate::components3d::{Hair3D, LookFile, LookFiles3D};
+use crate::components3d::{Hair3D, HairRegion3D, LookFile, LookFiles3D};
 use crate::render3d::hair::Groom;
 
 const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
@@ -91,8 +91,60 @@ fn strands_for_another_model_are_left_out() {
     give(&mut stage, &groom("left", &["Head"]));
     let now = stage.frame();
     assert!(now.hair.is_empty() && instance(&now, id).1.flags & CARDS == 0, "it has no such bone");
+    let faults = |stage: &Stage| stage.extractor.hair_faults(&stage.world);
+    let [fault] = &faults(&stage)[..] else { panic!("{:?}", faults(&stage)) };
+    assert!(fault.contains("no bone `Head` for the strands of a.groom"), "{fault}");
     // Without the cards there is nothing to leave out, and the strands are drawn beside the model.
     give(&mut stage, &groom("no such slot", &["hand"]));
     let now = stage.frame();
     assert_eq!((now.hair.len(), instance(&now, id).1.flags & CARDS), (1, 0));
+    assert!(faults(&stage)[1].contains("no material `no such slot`"), "{:?}", faults(&stage));
+}
+
+#[test]
+fn a_groom_that_cannot_be_read_leaves_the_cards_and_says_why() {
+    let mut stage = bones::stage(2);
+    let id = bones::animated(&mut stage, Vec3::Y);
+    let path = AssetPath::new("a.groom");
+    stage.world.add(id, Hair3D { groom: path.clone(), ..Default::default() });
+    let file = groom("left", &["hand"]).write();
+    let why = LookFile::read(&file[..file.len() - 9], crate::components3d::LookKind::Groom).unwrap_err();
+    let mut files = LookFiles3D::default();
+    assert_eq!(files.wanted(&stage.world).count(), 1);
+    files.note_groom(&path, Some(format!("{}: {why}", path.as_str())));
+    let said = files.lost_grooms[&path].clone();
+    assert!(said.ends_with("can't be read: a.groom: the .groom file ends too early") && !said.contains(". "), "{said}");
+    stage.world.resources.insert(files);
+    let now = stage.frame();
+    assert!(now.hair.is_empty() && instance(&now, id).1.flags & CARDS == 0);
+    assert_eq!(stage.extractor.hair_faults(&stage.world), [said]);
+    // Repaired while the scene is open.
+    let mut files = std::mem::take(stage.world.resources.get_mut::<LookFiles3D>().unwrap());
+    files.note_groom(&path, None);
+    assert!(files.lost_grooms.is_empty());
+    give(&mut stage, &groom("left", &["hand"]));
+    assert_eq!(stage.frame().hair.len(), 1);
+}
+
+#[test]
+fn two_figures_have_the_same_groom_and_their_own_values() {
+    let mut stage = bones::stage(2);
+    let (one, other) = (bones::animated(&mut stage, Vec3::Y), bones::animated(&mut stage, Vec3::X));
+    let hair = Hair3D { groom: AssetPath::new("a.groom"), ..Default::default() };
+    stage.world.add(one, hair.clone());
+    stage.world.add(other, Hair3D { length: 0.5, fringe: HairRegion3D { density: 1.5, length: 0.4 }, ..hair });
+    give(&mut stage, &groom("right", &["hand"]));
+    let now = stage.frame();
+    let [first, second] = [one, other].map(|id| now.hair.iter().find(|hair| hair.instance == instance(&now, id).0 as u32).unwrap());
+    assert!(Arc::ptr_eq(&first.groom, &second.groom), "it is uploaded once");
+    assert_eq!((first.length, first.regions[0].density, second.length), (1.0, 1.0, 0.5));
+    assert_eq!((second.regions[0].density, second.regions[0].length, second.regions[1].length), (1.5, 0.4, 1.0));
+    // A change while the scene runs is there in the next frame, and nothing is read again for it.
+    let before = first.groom.clone();
+    let mut changed = stage.world.get_mut::<Hair3D>(one).unwrap();
+    (changed.wave, changed.tail.length) = (0.7, 0.2);
+    drop(changed);
+    let now = stage.frame();
+    let first = now.hair.iter().find(|hair| hair.wave == 0.7).unwrap();
+    assert!(Arc::ptr_eq(&first.groom, &before) && first.regions[4].length == 0.2);
 }
