@@ -142,31 +142,13 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     }
     let measured = TRIAL_BRICK_COVER != 0u && crown && !timber;
     let seed = bitcast<u32>(world[0].w) ^ (bitcast<u32>(world[2].w) * 0x85ebca6bu);
-    // Eight adjacent cells share a lower bound on clip.w. When every
-    // occupied octant is a subpixel leaf without displacement, reject
-    // samples by their projected area before computing a screen position.
-    let min_w = first.w + min(3.0 * step_x.w, 0.0) + min(step_y.w, 0.0);
-    let tiny = TRIAL_BRICK_ROWS != 0u && measured && all(reaches < vec2<f32>(half_cell)) && half_cell < 0.549 * min_w;
     var remaining = cells;
     while remaining != 0u {
         let bit = firstTrailingBit(remaining);
         remaining &= remaining - 1u;
         cell_id = (visible << 10u) | (local << 3u) | bit;
-        let radius = select(reaches.x, reaches.y, (bit & 2u) != 0u);
-        if tiny {
-            if COUNT_BRICK_TESTS { tested_pixels++; }
-            let point = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
-            let radius_px = (1.0 / CELL_GROWTH) * (radius / point.w);
-            if leaf_sample(packed, layer * 8u + bit, seed) >= 4.0 * radius_px * radius_px { continue; }
-            if point.z <= 0.0 || point.z >= point.w { continue; }
-            let center_px = (point.xy / point.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
-            if all(center_px >= vec2<f32>(0.0)) && all(center_px < view.viewport.xy) {
-                let pixel = vec2<u32>(center_px);
-                if all_pixels || takes(own, vec2<i32>(pixel)) { plot(pixel, bitcast<u32>(point.z / point.w), payload); }
-            }
-            continue;
-        }
         var clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
+        let radius = select(reaches.x, reaches.y, (bit & 2u) != 0u);
         if crown && radius < half_cell && half_cell > 0.55 * clip.w {
             let amount = smoothstep(0.55, 1.15, half_cell / max(clip.w, 1.0e-6));
             let offset = crown_offset(packed, layer * 8u + bit) * ((1.0 - radius / half_cell) * amount);

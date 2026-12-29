@@ -61,8 +61,6 @@ struct Path {
     pipelines: [wgpu::RenderPipeline; 2],
     /// Geometry and materials, with the generation of the scene they were made for.
     scene: Option<(u64, [wgpu::BindGroup; 2])>,
-    /// Four words per visible cluster only for the two-pass masked mesh trial.
-    later: Option<wgpu::Buffer>,
     /// With the generation of the maps.
     maps: Option<(u64, wgpu::BindGroup)>,
     /// By view, with the generation of the view.
@@ -103,11 +101,7 @@ impl Path {
             let layout = desc.pipeline_layout(&gpu.device, &layouts[..desc.groups.len()]);
             pipeline(gpu, desc, &layout, &module, state(bin))
         });
-        let later = (passes[0].kind == crate::pass::PassKind::IndirectMeshTasks).then(|| {
-            let slots = if crate::trial::LEAF_RETRY.on() { horizon_nanite::gpu::VISIBLE_CAP } else { 1 };
-            crate::resources::storage_buffer(gpu, "deferred masked triangles", u64::from(slots) * 16)
-        });
-        Self { layouts, pipelines, later, scene: None, maps: None, views: vec![] }
+        Self { layouts, pipelines, scene: None, maps: None, views: vec![] }
     }
 
     /// Makes the bind groups again whose buffers were replaced, and lets go of those of closed views.
@@ -155,18 +149,13 @@ impl Path {
                 offset: 0,
                 size: wgpu::BufferSize::new(size_of::<GpuRasterParams>() as u64),
             };
-            let mut entries = vec![
-                wgpu::BindGroupEntry { binding: 0, resource: targets.uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(one) },
-            ];
-            if let Some(later) = &self.later {
-                entries.push(wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&targets.hzb.view) });
-                entries.push(wgpu::BindGroupEntry { binding: 3, resource: later.as_entire_binding() });
-            }
             let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("visibility view"),
                 layout: &self.layouts[0],
-                entries: &entries,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: targets.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(one) },
+                ],
             });
             *view = Some((targets.generation(), group));
         }
@@ -188,13 +177,10 @@ impl Hardware {
     pub fn new(gpu: &Gpu) -> Self {
         let size = size_of::<GpuRasterParams>();
         let stride = size.next_multiple_of(gpu.device.limits().min_uniform_buffer_offset_alignment as usize);
-        let mut bytes = vec![0; stride * 6];
+        let mut bytes = vec![0; stride * 4];
         for (slot, bytes) in bytes.chunks_exact_mut(stride).enumerate() {
             let slot = slot as u32;
-            let params = match slot {
-                4 | 5 => GpuRasterParams { bin: BIN_MASKED, second_pass: 0, phase: slot - 3, pad: 0 },
-                _ => GpuRasterParams { bin: slot % 2, second_pass: slot / 2, phase: 0, pad: 0 },
-            };
+            let params = GpuRasterParams { bin: slot % 2, second_pass: slot / 2, phase: 0, pad: 0 };
             bytes[..size].copy_from_slice(bytemuck::bytes_of(&params));
         }
         let params = uniform_buffer(gpu, "raster parameters", bytes.len() as u64);
@@ -248,9 +234,6 @@ impl Hardware {
         };
 
         let first = pass == Occlusion::First;
-        let retry = crate::trial::LEAF_RETRY.on() && path.later.as_ref().is_some_and(|m| m.size() > 16)
-            && ctx.view.settings.occlusion_culling
-            && ctx.view.settings.vegetation.is_some() && !ctx.targets.capture && !ctx.view.freeze_culling;
         let draw = |ctx: &mut FrameContext<'_>, half: bool| {
             let mut render = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("visibility"),
@@ -284,19 +267,12 @@ impl Hardware {
                     render.set_bind_group(2, materials, &[]);
                     render.set_bind_group(3, maps, &[]);
                 }
-                let slot = if retry && first && bin == BIN_MASKED { 4 } else { pass as u32 * 2 + bin };
-                render.set_bind_group(0, view, &[slot * self.stride]);
+                render.set_bind_group(0, view, &[(pass as u32 * 2 + bin) * self.stride]);
                 let at = draw_offset(pass, bin);
                 match ctx.hardware {
                     HardwareRaster::MeshShaders => render.draw_mesh_tasks_indirect(&ctx.scene.frame_args, at),
                     HardwareRaster::VertexPulling => render.draw_indirect(&ctx.scene.frame_args, at),
                 }
-            }
-            if retry && !first {
-                // The masked pipeline is still bound. Revisit the original
-                // list and only the triangles it set aside, with current depth.
-                render.set_bind_group(0, view, &[5 * self.stride]);
-                render.draw_mesh_tasks_indirect(&ctx.scene.frame_args, draw_offset(Occlusion::First, BIN_MASKED));
             }
         };
         // Replay exactly the same indirect lists, including their order and wind.

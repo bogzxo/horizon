@@ -123,90 +123,30 @@ struct MaskedOutput {
 }
 var<workgroup> masked_output: MaskedOutput;
 
-// The first masked draw predicts occlusion in screen space. A triangle
-// skipped there is retested against this frame's pyramid before discard.
-// There are at most 124 triangles per visible cluster, four per lane.
-const TRIAL_LEAF_RETRY = 0u;
-@group(0) @binding(2) var leaf_depth: texture_2d<f32>;
-@group(0) @binding(3) var<storage, read_write> leaf_later: array<u32>;
-var<workgroup> leaf_z: array<f32, 64>;
-var<workgroup> leaf_bits: array<u32, 32>;
-
-fn leaf_hidden(v: vec3<u32>) -> bool {
-    let a = snapped[v.x]; let b = snapped[v.y]; let c = snapped[v.z];
-    if (a.z | b.z | c.z) != 0 { return false; }
-    // Include the same extra subpixel as invisible. Never narrow an
-    // empty or partially clipped box into an unrelated edge texel.
-    let low = (min(a.xy, min(b.xy, c.xy)) + 126) >> vec2<u32>(8u);
-    let high = (max(a.xy, max(b.xy, c.xy)) - 127) >> vec2<u32>(8u);
-    if any(low < vec2<i32>(0)) || any(high >= vec2<i32>(view.viewport.xy)) || any(low > high) { return false; }
-    let size = vec2<u32>(high - low);
-    let mip = firstLeadingBit(max(max(size.x, size.y), 1u));
-    if mip >= view.hzb_mips { return false; }
-    let p = low >> vec2<u32>(mip + 1u);
-    let q = high >> vec2<u32>(mip + 1u);
-    let level = i32(mip);
-    let far = min(
-        min(textureLoad(leaf_depth, p, level).x, textureLoad(leaf_depth, vec2<i32>(q.x, p.y), level).x),
-        min(textureLoad(leaf_depth, vec2<i32>(p.x, q.y), level).x, textureLoad(leaf_depth, q, level).x));
-    let near = max(leaf_z[v.x], max(leaf_z[v.y], leaf_z[v.z]));
-    return near * 1.000004 < far;
-}
-
 @mesh(masked_output) @payload(payload) @workgroup_size(32)
 fn ms_masked(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {
     let local = id.x;
     let visible = handed_over(group.x);
     let item = visible_clusters[visible];
     let data = cluster_data(item.cluster);
-    let check = TRIAL_LEAF_RETRY != 0u && raster.phase != 0u;
-    let recover = check && raster.phase == 2u;
-    var prior = vec4<u32>(0u);
-    if recover {
-        let word = visible * 4u;
-        prior = vec4<u32>(leaf_later[word], leaf_later[word+1u], leaf_later[word+2u], leaf_later[word+3u]);
-    }
-    let draw = !recover || any(prior != vec4<u32>(0u));
-    let vertices = select(0u, vertex_count(item.cluster), draw);
-    let triangles = select(0u, triangle_count(item.cluster), draw);
+    let vertices = vertex_count(item.cluster);
+    let triangles = triangle_count(item.cluster);
     if local == 0u { masked_output.vertex_count = vertices; masked_output.triangle_count = triangles; }
     for (var index = local; index < vertices; index += 32u) {
-        let clip = put_vertex(item, data, index);
-        masked_output.vertices[index].clip = clip;
-        if check { leaf_z[index] = clip.z / clip.w; }
+        masked_output.vertices[index].clip = put_vertex(item, data, index);
         masked_output.vertices[index].uv = uv_of(item.cluster, data, index);
     }
     workgroupBarrier();
     let mirrored = (instances[item.instance].flags & INSTANCE_MIRRORED) != 0u;
     let materials_from = instances[item.instance].material_base;
     let left = bitcast<u32>(left_to_bricks(item.cluster, item.instance));
-    var later = 0u;
-    let shift = (local & 7u) << 2u;
     for (var index = local; index < triangles; index += 32u) {
         let t = triangle(item.cluster, data, index);
         var v = t.vertices;
         if mirrored { v = v.xzy; }
         masked_output.triangles[index].indices = v;
-        let bit = 1u << (shift + (index >> 5u));
-        var culled = invisible(v);
-        if check && !culled {
-            culled = recover && (prior[local >> 3u] & bit) == 0u;
-            if !culled && leaf_hidden(v) {
-                later |= bit;
-                culled = true;
-            }
-        }
-        masked_output.triangles[index].cull = culled;
+        masked_output.triangles[index].cull = invisible(v);
         masked_output.triangles[index].ids = vec4<u32>(visible + 1u, index, materials_from + t.material_slot, left);
-    }
-    if TRIAL_LEAF_RETRY != 0u && raster.phase == 1u {
-        leaf_bits[local] = later;
-        workgroupBarrier();
-        if local < 4u {
-            let i = local * 8u;
-            leaf_later[visible * 4u + local] = leaf_bits[i] | leaf_bits[i+1u] | leaf_bits[i+2u] | leaf_bits[i+3u]
-                | leaf_bits[i+4u] | leaf_bits[i+5u] | leaf_bits[i+6u] | leaf_bits[i+7u];
-        }
     }
 }
 
