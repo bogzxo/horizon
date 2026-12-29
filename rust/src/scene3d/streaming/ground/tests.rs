@@ -219,6 +219,55 @@ fn collision_and_ground_queries_follow_the_published_cell() {
 }
 
 #[test]
+fn exposed_shelf_has_the_same_sunlit_top_for_rendering_queries_and_physics() {
+    let mut world = World::new(12, 4831);
+    world.land.ledges = false;
+    let key = Node { x: -40, z: 2, level: 0 };
+    world.land.faces = false;
+    let bare = Tile::new(key, Detail::Trees, 0, &world);
+    let old = bare.mesh();
+    world.land.faces = true;
+    let tile = Arc::new(Tile::new(key, Detail::Trees, 0, &world));
+    let mesh = tile.mesh();
+    mesh.validate().unwrap();
+    assert_ne!(bare.shape, tile.shape);
+    assert_eq!(bare.part, tile.part);
+    assert_eq!(bare.habitat(), tile.habitat());
+    assert_eq!(&mesh.positions[..old.positions.len()], &old.positions);
+    let extra = &mesh.indices[old.indices.len()..];
+    assert!(!extra.is_empty() && extra.len() <= 384 * 54);
+    for (i, p) in mesh.positions.iter().enumerate().skip(old.positions.len()) {
+        let q = p.xz() - key.min();
+        assert!(q.min_element() > 0.0 && q.max_element() < CELL);
+        assert!(mesh.normals[i].is_normalized());
+        assert_eq!(mesh.colors.as_ref().unwrap()[i], [0, 0, 255, 0]);
+    }
+    let top = extra.iter().find_map(|face| {
+        let [a, b, c] = face.map(|v| mesh.positions[v as usize]);
+        let normal = (b - a).cross(c - a);
+        let center = (a + b + c) / 3.0;
+        let (base, _) = tile.part.surface_at(center.xz())?;
+        let (y, _) = tile.surface_at(center.xz())?;
+        (normal.y > 0.35 && center.y > base + 0.25 && (center.y - y).abs() < 0.002).then_some(center)
+    }).expect("a broad, upward-facing ledge above the cliff");
+
+    let mut scene = crate::scene::World::new();
+    let owner = scene.spawn("Ground");
+    scene.add(owner, Terrain3D { vertex_colors: true, ..Default::default() });
+    scene.add(owner, TerrainLayer3D::default());
+    let active = ActiveGround::default();
+    scene.resources.insert(Streaming3D { active: active.clone(), names: vec![], source: Arc::new(Empty) });
+    scene.fixed_update(1.0 / 60.0);
+    active.replace(&[], std::iter::once((owner, tile)));
+    scene.fixed_update(1.0 / 60.0);
+    let physics = scene.resources.get::<Physics3D>().unwrap();
+    let hit = physics.raycast(top + 12.0 * Vec3::Y, Vec3::NEG_Y, 24.0, Filter::default()).unwrap();
+    assert_eq!(hit.entity, owner);
+    assert!((hit.point.y - active.surface(top.xz()).unwrap().0).abs() < 0.003);
+    assert_eq!(active.shares(hit.point), Some([0.0, 0.0, 0.0, 1.0]));
+}
+
+#[test]
 fn streamed_mesh_and_grass_follow_the_same_grid_and_diagonals() {
     let source = World::new(12, 4831);
     let key = Node { x: -2, z: -3, level: 0 };

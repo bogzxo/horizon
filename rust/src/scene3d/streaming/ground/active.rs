@@ -89,11 +89,15 @@ impl ActiveGround {
     }
 
     pub fn surface(&self, p: Vec2) -> Option<(f32, Vec2)> {
-        self.tile(p)?.part.surface_at(p)
+        self.tile(p)?.surface_at(p)
     }
 
     pub(crate) fn shares(&self, place: Vec3) -> Option<[f32; 4]> {
         let p = Vec2::new(place.x, place.z);
-        self.tile(p)?.shares(p)
+        let tile = self.tile(p)?;
+        if tile.on_shelf(place) {
+            return Some([0.0, 0.0, 0.0, 1.0]);
+        }
+        tile.shares(p)
     }
 }

@@ -1,5 +1,5 @@
 use super::super::{Detail, Node, Site, World, plants::noise};
-use super::smooth;
+use super::{shelves::Shelves, smooth};
 use crate::physics3d::ShapeKey;
 use crate::render3d::{
     grass::GrassField,
@@ -18,6 +18,7 @@ pub struct Tile {
     pub part: Part,
     pub grass: Option<GrassField>,
     pub shape: ShapeKey,
+    pub(super) shelves: Option<Box<Shelves>>,
     paint: Vec<[u8; 4]>,
     habitat: Vec<Vec2>,
     normals: Vec<Vec3>,
@@ -30,6 +31,7 @@ impl PartialEq for Tile {
             && self.template == other.template
             && self.detail == other.detail
             && self.part == other.part
+            && self.shelves == other.shelves
             && self.paint == other.paint
             && self.habitat == other.habitat
             && self.normals == other.normals
@@ -173,7 +175,6 @@ impl Tile {
         hash.update(b"streamed height field");
         hash.update(&part.cell().to_le_bytes());
         hash.update(bytemuck::cast_slice(part.numbers()));
-        let shape = ShapeKey(hash.finalize().into());
         let n = part.area().size().x as usize;
         let mut paint = Vec::with_capacity(n * n);
         let mut habitat = Vec::with_capacity(17 * 17);
@@ -268,7 +269,13 @@ impl Tile {
             field.samples = samples.into();
             field.under = paint.iter().map(dominant).collect();
         }
-        Self { template, detail, key, part, grass, shape, paint, habitat, normals, bank_height }
+        let shelves = if world.land.faces && detail.undergrowth() {
+            Shelves::form(&part, &paint, &bank_height, world.seed, detail, &mut hash)
+        } else {
+            None
+        };
+        let shape = ShapeKey(hash.finalize().into());
+        Self { template, detail, key, part, grass, shape, shelves, paint, habitat, normals, bank_height }
     }
 
     pub(super) fn near_water(&self) -> bool {
@@ -290,6 +297,10 @@ impl Tile {
             let (x, z) = (at.x as usize, at.y as usize);
             *normal = self.normals[z * n + x];
             colors.push(self.paint[z * n + x]);
+        }
+        if let Some(shelves) = &self.shelves {
+            shelves.append(&mut mesh);
+            colors.resize(mesh.positions.len(), [0, 0, 255, 0]);
         }
         mesh.colors = Some(colors);
         mesh

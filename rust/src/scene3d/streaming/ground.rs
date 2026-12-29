@@ -2,6 +2,7 @@
 mod active;
 mod cover;
 mod mesh;
+mod shelves;
 #[cfg(test)]
 mod tests;
 mod tile;
