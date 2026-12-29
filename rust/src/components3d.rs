@@ -38,6 +38,7 @@ mod preset;
 mod environment;
 mod ground;
 mod help;
+mod landscape;
 mod limbs;
 mod locomotion;
 mod look;
@@ -97,6 +98,7 @@ pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 pub use streaming::{Area3D, Streaming3D};
+pub use landscape::{CoverKind3D, GroundCover3D, Landscape3D, StandHabitat3D, TreeStand3D};
 pub use terrain::TerrainHeights3D;
 pub(crate) use terrain::{TerrainLook, beds_in};
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
@@ -985,7 +987,7 @@ macro_rules! placed {
 placed!(
     Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
     LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
-    Streaming3D, Area3D
+    Streaming3D, Area3D, Landscape3D, TreeStand3D, GroundCover3D
 );
 
 impl Component for PlantField3D {

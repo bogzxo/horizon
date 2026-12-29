@@ -60,6 +60,9 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "nav-mesh-agent-3d": NavMeshAgent3D,
         "streaming-3d": Streaming3D,
         "area-3d": Area3D,
+        "landscape-3d": Landscape3D,
+        "tree-stand-3d": TreeStand3D,
+        "ground-cover-3d": GroundCover3D,
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();

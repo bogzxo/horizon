@@ -11,6 +11,7 @@ pub mod authored;
 mod canopy;
 mod drainage;
 pub mod ground;
+pub mod landscape;
 mod plants;
 pub(crate) mod visibility;
 mod water;

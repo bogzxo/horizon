@@ -213,6 +213,9 @@ pub fn register(registry: &mut Registry) {
         .register(fog_volume())
         .register(fields!(component::<Streaming3D>("Rendering", "Streaming3D", "Rendering"); float: distance;))
         .register(texts!(component::<Area3D>("Rendering", "Area3D", "Rendering"); Asset: scene = AssetPath::new))
+        .register(landscape())
+        .register(tree_stand())
+        .register(ground_cover())
         .register(fields!(component::<AudioListener3D>("Audio", "AudioListener3D", "Audio"); bool: active;))
         .register(footsteps())
         .register(step_sound());
@@ -355,6 +358,26 @@ fn plant_field() -> ComponentType<PlantField3D> {
         "any" = Any, "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
     });
     texts!(field; Text: painted = str::to_owned)
+}
+
+fn landscape() -> ComponentType<Landscape3D> {
+    let landscape = texts!(component::<Landscape3D>("Rendering", "Landscape3D", "Rendering"); Asset: biome = AssetPath::new, edits = AssetPath::new);
+    fields!(landscape; uint: seed; float: size, tree_density, bush_density;)
+}
+
+fn tree_stand() -> ComponentType<TreeStand3D> {
+    choice!(component::<TreeStand3D>("Rendering", "TreeStand3D", "Rendering"), habitat: StandHabitat3D {
+        "mixed" = Mixed, "bank" = Bank, "edge" = Edge, "snag" = Snag,
+    })
+}
+
+fn ground_cover() -> ComponentType<GroundCover3D> {
+    let cover = choice!(component::<GroundCover3D>("Rendering", "GroundCover3D", "Rendering"), kind: CoverKind3D {
+        "grass" = Grass, "flower" = Flower, "fern" = Fern, "small_fern" = SmallFern, "scrub" = Scrub, "bush" = Bush,
+        "sapling" = Sapling, "roots" = Roots, "debris" = Debris, "branch" = Branch, "deadwood" = Deadwood, "rock" = Rock,
+        "gravel" = Gravel, "reed" = Reed, "cattail" = Cattail, "sedge" = Sedge,
+    });
+    fields!(cover; float: moisture;)
 }
 
 fn plant_kind() -> ComponentType<PlantKind3D> {

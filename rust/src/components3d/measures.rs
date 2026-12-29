@@ -19,6 +19,7 @@ const CANDELA: Unit = Unit::new("cd");
 const EV: Unit = Unit::new("EV");
 const KELVIN: Unit = Unit::new("K");
 const CELSIUS: Unit = Unit::new("\u{b0}C");
+const A_HECTARE: Unit = Unit::new("/ha");
 const A_SQUARE_METRE: Unit = Unit::new("/m\u{b2}");
 
 /// A field with its unit, and how far its slider goes. Whoever types can go further.
@@ -269,6 +270,15 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("draw_distance", 10.0, 500.0, Unit::METRES),
         ],
     ),
+    (
+        "Landscape3D",
+        &[
+            slider("size", 256.0, 16_384.0, Unit::METRES),
+            slider("tree_density", 0.0, 1_000.0, A_HECTARE),
+            slider("bush_density", 0.0, 500.0, A_HECTARE),
+        ],
+    ),
+    ("GroundCover3D", &[share("moisture")]),
     ("Path3D", &[slider("width", 0.2, 30.0, Unit::METRES)]),
     (
         "River3D",
