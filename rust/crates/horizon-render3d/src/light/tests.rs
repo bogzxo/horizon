@@ -1305,9 +1305,10 @@ fn nobody_sees_that_a_shader_of_the_shadows_comes_later() {
             crate::trial::set("").unwrap();
             let made = [usual[0].1, later[0].1, later[1].1];
             assert!(made[0] > 1 && made[1] == 0 && made[2] > 1, "{}: {name} made {made:?}", rig.name);
-            let off = [0, 1].map(|at| others(&usual[at].0, &later[at].0));
-            println!("{}: {name}: {off:?} other pixels of {} before and after the change", rig.name, usual[0].0.len());
-            assert_eq!(off, [0; 2], "{}: {name}", rig.name);
+            println!("{}: {name}: before and after the change of {} pixels", rig.name, usual[0].0.len());
+            for (when, at) in [("before", 0), ("after", 1)] {
+                assert!(same_but_for_one(&usual[at].0, &later[at].0), "{}: {name}, other pixels {when} the change", rig.name);
+            }
         }
     });
 }
