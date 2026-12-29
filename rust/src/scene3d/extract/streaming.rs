@@ -20,7 +20,8 @@ use outcrops::{Outcrop, RangeView};
 struct Prepared {
     heights: Vec<(f32, u32)>,
     tile: Option<Arc<Tile>>,
-    ground: Vec<(usize, usize)>,
+    /// The template of each instance.
+    models: Vec<u16>,
     outcrops: Vec<Outcrop>,
     meshes: Vec<Arc<NaniteMesh>>,
     waters: Vec<Arc<Water>>,
@@ -35,7 +36,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
     let heights = crate::scene3d::streaming::visibility::heights(&cell);
     let mut triangles = 0;
     let mut outcrops = Vec::new();
-    let mut ground: Vec<_> = cell.terrain.iter().enumerate().map(|(i, p)| (i, p.template)).collect();
+    let mut models: Vec<_> = cell.terrain.iter().chain(&cell.plants).map(|p| p.template as u16).collect();
     let mut instances: Vec<_> = cell
         .terrain
         .into_iter()
@@ -43,10 +44,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         .enumerate()
         .map(|(i, p)| {
             let (template, n) = templates[p.template];
-            // A cliff also has an independently loaded albedo, normal
-            // and roughness. Rebind it when its material run moves.
             if template.user & (OUTCROP | VEGETATION_RING) == OUTCROP {
-                ground.push((i, p.template));
                 outcrops.push(Outcrop::new(i, p.transform));
             }
             triangles += n;
@@ -58,7 +56,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
         let mesh = tile.cook().expect("valid finite streamed terrain");
         triangles += mesh.header.source_triangles;
         let place = Placement { template: tile.template, transform: Affine3::IDENTITY, tint: u32::MAX };
-        ground.push((instances.len(), tile.template));
+        models.push(tile.template as u16);
         let mut terrain = instance(templates[tile.template].0, place);
         terrain.user |= STREAMED_TERRAIN;
         instances.push(terrain);
@@ -66,6 +64,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
     }
     if let Some((place, mesh)) = cell.proxy {
         triangles += mesh.header.source_triangles;
+        models.push(place.template as u16);
         let mut proxy = instance(templates[place.template].0, place);
         // Positions in this mesh are already in world space. Its vertices
         // sample the gust map directly, unlike a mesh rooted at one foot.
@@ -76,7 +75,7 @@ fn prepare(cell: Cell, templates: &[(GpuInstance, u64)]) -> Prepared {
     Prepared {
         heights,
         tile: cell.tile,
-        ground,
+        models,
         outcrops,
         meshes,
         waters: cell.waters,
@@ -97,7 +96,8 @@ struct Upload {
 struct Loaded {
     heights: Vec<(f32, u32)>,
     tile: Option<Arc<Tile>>,
-    ground: Vec<(usize, usize)>,
+    /// The template of each instance.
+    models: Vec<u16>,
     outcrops: Vec<Outcrop>,
     meshes: Vec<MeshHandle>,
     waters: Vec<Arc<Water>>,
@@ -150,13 +150,13 @@ impl Loaded {
         if self.groups.is_empty() { self.slots[i] as usize } else { self.groups[i / 64] as usize + i % 64 }
     }
 
-    // Ground layers arrive independently of the worker. A replacement material
-    // run frees the old one, so never publish its stale index from the snapshot.
-    fn refresh_ground(&self, renderer: &mut Extractor3D, templates: &[usize]) {
-        for &(i, template) in &self.ground {
+    /// Gives each instance the material run that its template has now, `runs`. A texture that arrives moves the run of its model,
+    /// and another model gets the place of the old one, so nothing may keep what it had when the cell was prepared.
+    fn follow_runs(&self, renderer: &mut Extractor3D, runs: &[u32]) {
+        for (i, &template) in self.models.iter().enumerate() {
             let slot = self.slot(i);
             let mut instance = renderer.instances[slot];
-            let base = renderer.instances[templates[template]].material_base;
+            let base = runs[usize::from(template)];
             if instance.material_base != base {
                 instance.material_base = base;
                 renderer.write(slot, instance);
@@ -249,7 +249,8 @@ pub(super) struct Resident {
     current: Option<Upload>,
     world: u64,
     templates: Vec<usize>,
-    ground_runs: Vec<(usize, u32)>,
+    /// Where the material run of each template was last.
+    runs: Vec<u32>,
     has_outcrops: bool,
     litter: litter::Patch,
     cells: HashMap<Node, Loaded>,
@@ -309,7 +310,7 @@ impl Resident {
             current: None,
             world: config.source.count(),
             templates: vec![],
-            ground_runs: vec![],
+            runs: vec![],
             has_outcrops: false,
             litter: litter::Patch::default(),
             cells: HashMap::new(),
@@ -359,16 +360,19 @@ impl Resident {
         missing
     }
 
-    fn refresh_ground(&mut self, renderer: &mut Extractor3D) {
-        let mut changed = false;
-        for (at, previous) in &mut self.ground_runs {
-            let base = renderer.instances[*at].material_base;
-            changed |= *previous != base;
-            *previous = base;
+    fn follow_runs(&mut self, renderer: &mut Extractor3D) {
+        self.runs.resize(self.templates.len(), 0);
+        let mut moved = false;
+        for (run, &at) in self.runs.iter_mut().zip(&self.templates) {
+            let now = &renderer.instances[at];
+            // A model that is read again has no materials for some frames. Until then the last ones are kept.
+            if now.flags != 0 && *run != now.material_base {
+                (*run, moved) = (now.material_base, true);
+            }
         }
-        if changed {
+        if moved {
             for entry in self.cells.values().chain(self.fading.iter().flat_map(|fade| &fade.outgoing)) {
-                entry.refresh_ground(renderer, &self.templates);
+                entry.follow_runs(renderer, &self.runs);
             }
         }
     }
@@ -448,6 +452,7 @@ impl Resident {
     }
 
     fn upload_until(&mut self, renderer: &mut Extractor3D, stagger: bool, mut within_budget: impl FnMut() -> bool) {
+        self.follow_runs(renderer);
         'upload: while within_budget() {
             if self.current.is_none() {
                 if self.pending.is_empty() {
@@ -486,7 +491,7 @@ impl Resident {
                         Loaded {
                             heights: std::mem::take(&mut cell.heights),
                             tile: cell.tile.take(),
-                            ground: std::mem::take(&mut cell.ground),
+                            models: std::mem::take(&mut cell.models),
                             outcrops: std::mem::take(&mut cell.outcrops),
                             meshes,
                             waters: std::mem::take(&mut cell.waters),
@@ -586,7 +591,7 @@ impl Resident {
                         self.sun_ground.get_or_insert_with(Arc::default).write_surface(origin, width, &heights);
                     }
                 }
-                entry.refresh_ground(renderer, &self.templates);
+                entry.follow_runs(renderer, &self.runs);
                 if blend {
                     if age > 0 {
                         entry.fade(renderer, 1, true);
@@ -830,13 +835,6 @@ impl Extractor3D {
                 r.crowns = crown_table(config, &models);
                 r.loader =
                     Some(Loader::for_ground(config.source.clone(), config.active.clone(), move |cell| prepare(cell, &models)));
-                r.ground_runs = templates
-                    .iter()
-                    .copied()
-                    .filter(|&at| self.slots[at].as_ref().is_some_and(|slot| slot.ground.is_some()))
-                    .chain(cliffs.iter().filter_map(|&index| templates.get(index).copied()))
-                    .map(|at| (at, self.instances[at].material_base))
-                    .collect();
                 r.templates = templates;
             }
         }
@@ -848,7 +846,6 @@ impl Extractor3D {
                     sight.high = p + Vec3::splat(10.0);
                 }
             }
-            r.refresh_ground(self);
             let amount = views.first().map_or(1.0, |request| {
                 quality_of(request, look).and_then(Quality3D::settings).map_or(request.settings.foliage, |s| s.foliage)
             });
@@ -886,9 +883,9 @@ impl Extractor3D {
         if let Some(log) = &mut r.log {
             let table = &self.materials;
             let albedos = r
-                .ground_runs
+                .templates
                 .iter()
-                .filter_map(|&(at, _)| self.slots[at].as_ref()?.materials)
+                .filter_map(|&at| self.slots[at].as_ref().filter(|slot| slot.ground.is_some())?.materials)
                 .flat_map(|run| (0..4).filter_map(move |part| table.earth(run, part)))
                 .map(|id| table.materials[id as usize].base_color_map)
                 .filter(|&handle| handle != 0)
@@ -1007,11 +1004,13 @@ mod tests {
         assert_eq!(level(r.fading.front().unwrap().outgoing[0].slot(0), &renderer), 3);
         assert_eq!(renderer.instances[slot].material_base, 17);
         assert_ne!(renderer.instances[slot].user & STREAMED_TERRAIN, 0);
-        r.ground_runs.push((template, 17));
         renderer.instances[template].material_base = 51;
-        r.refresh_ground(&mut renderer);
+        r.follow_runs(&mut renderer);
         assert_eq!(renderer.instances[slot].material_base, 51);
-        assert_eq!(renderer.instances[r.cells[&key].slot(1)].material_base, 51);
+        // Plants too, those of the cell that goes included.
+        for slot in [r.cells[&key].slot(0), r.cells[&key].slot(1), r.fading.front().unwrap().outgoing[0].slot(0)] {
+            assert_eq!(renderer.instances[slot].material_base, 51);
+        }
         assert_eq!((visible(&renderer), r.grass().count(), r.waters().count(), r.mesh_bytes), (196, 1, 1, pages));
         for _ in 0..5 {
             r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));
