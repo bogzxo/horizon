@@ -2676,6 +2676,7 @@ dependencies = [
  "exr",
  "fastnoise-lite",
  "glam 0.34.3",
+ "image",
 ]
 
 [[package]]
