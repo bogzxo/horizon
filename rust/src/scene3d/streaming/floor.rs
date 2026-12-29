@@ -114,10 +114,14 @@ impl Terrain {
                 let fern_first = usize::from(cover.fern.or(cover.small_fern).is_some());
                 let woody = biome.bushes != 0 && shrub.is_some() && random(8) < (0.87 - 0.66 * shade);
                 let bushes = if woody { 2 + usize::from(random(9) < light) } else { 0 };
+                // Extend woody clumps after their normal members. Keep the
+                // original random sequence and stop at the same cell boundary.
+                let extra = if world.land.low_bushes { bushes as u32 } else { 0 };
                 let first = out.len();
-                for attempt in 0..count * 3 {
+                for attempt in 0..(count + extra) * 3 {
                     let i = out.len() - first;
-                    if i >= count as usize {
+                    let low_shrub = i >= count as usize;
+                    if i >= (count + extra) as usize || (!low_shrub && attempt >= count * 3) {
                         break;
                     }
                     let r = |salt: u32| random(16 + 8 * attempt + salt);
@@ -146,7 +150,7 @@ impl Terrain {
                     }
                     // The first spot carries a fern. Bushes prefer openings
                     // and have more room than the fronds between them.
-                    let bush = (fern_first..fern_first + bushes).contains(&i);
+                    let bush = low_shrub || (fern_first..fern_first + bushes).contains(&i);
                     if bush && (distance < 0.75 || open + here.understory < 0.32 * r(2)) {
                         continue;
                     }
@@ -158,7 +162,13 @@ impl Terrain {
                         continue;
                     }
                     let (model, scale) = if bush && let Some(kind) = shrub {
-                        let height = if i == fern_first { 0.96 + 0.54 * r(3) } else { 0.44 + 0.57 * r(3) };
+                        let height = if low_shrub {
+                            0.40 + 0.24 * r(3)
+                        } else if i == fern_first {
+                            0.96 + 0.54 * r(3)
+                        } else {
+                            0.44 + 0.57 * r(3)
+                        };
                         (Some(kind.template), height / kind.height)
                     } else if i == 1 && r(7) < 0.58 && cover.sapling.is_some() {
                         (cover.sapling, 0.57 + 0.47 * r(3))

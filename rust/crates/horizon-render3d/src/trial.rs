@@ -131,8 +131,8 @@ pub static CROWN_GAPS: Switch = Switch::new(
     [0.0, 1.0, 1.0], 1.0, "",
 );
 pub static FOREST_FLOOR: Switch = Switch::new(
-    "forest_floor", "Grow clumps of understory in gaps between seeded crowns and shade grass under trees.",
-    [0.0, 1.0, 1.0], 0.0, "TRIAL_FOREST_FLOOR",
+    "forest_floor", "Grow understory and shade grass under trees. Level 2 adds low bushes to woody clumps.",
+    [0.0, 2.0, 1.0], 0.0, "TRIAL_FOREST_FLOOR",
 );
 pub static CANOPY_LEAF: Switch = Switch::new(
     "canopy_leaf", "Average the exposed leaves of streamed canopy patches when loading a world.",
