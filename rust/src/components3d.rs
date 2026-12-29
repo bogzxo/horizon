@@ -52,6 +52,7 @@ mod fences;
 mod holes;
 mod roads;
 mod shores;
+mod survey;
 mod scatter;
 mod shapes;
 mod snapshot;
@@ -100,6 +101,7 @@ pub(crate) use fences::{FencePart3D, Fences, update as lay_fences};
 pub use holes::{HoleShape3D, TerrainHole3D};
 pub use roads::Road3D;
 pub use shores::{Depth3D, Near3D, Shore3D, Shores3D};
+pub use survey::{Spot3D, Survey3D};
 pub use scatter::{KNEE, Scatter3D, ScatterCollision3D, ScatterShape3D, ScatterSide3D};
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
@@ -756,6 +758,13 @@ pub struct LightProbeVolume3D {
 impl Default for LightProbeVolume3D {
     fn default() -> Self {
         Self { size: Vec3::new(10.0, 4.0, 10.0), spacing: 1.0, blend: 0.5, priority: 0 }
+    }
+}
+
+impl LightProbeVolume3D {
+    /// How many probes it has. Each of them takes memory, and time until it has its light.
+    pub fn count(&self) -> u64 {
+        crate::render3d::gi::probe_counts(self.size, self.spacing).iter().map(|count| u64::from(*count)).product()
     }
 }
 

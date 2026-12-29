@@ -29,6 +29,7 @@ pub use self::pace::FrameTime;
 use self::pace::Pace;
 pub use self::work::{draw_probes, save_now};
 use self::ease::{Behind, Easing};
+pub use self::grid::probe_counts;
 use self::grid::{GpuVolumes, Grid, Jumps};
 use self::shares::{Factors, Held, PARTS};
 use self::stood::Shape;
