@@ -400,6 +400,8 @@ pub const CLASS_GLASS: u32 = 4;
 pub const CLASS_FOLIAGE: u32 = 5;
 /// Several other materials with a mask, see `ground.wgsl` in horizon-render3d.
 pub const CLASS_GROUND: u32 = 6;
+/// Strands of hair. Only the pass that draws them writes it, no material has it.
+pub const CLASS_HAIR: u32 = 7;
 pub const CLASSES: u32 = 16;
 
 /// `GpuMaterial::flags`.

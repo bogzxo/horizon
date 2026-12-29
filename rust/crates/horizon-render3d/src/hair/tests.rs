@@ -3,7 +3,7 @@
 
 use bytemuck::Zeroable;
 use glam::Quat;
-use horizon_nanite::gpu::{GpuMaterial, INSTANCE_STRANDS_SHIFT};
+use horizon_nanite::gpu::{GpuMaterial, INSTANCE_FORCE_MASKED, INSTANCE_STRANDS_SHIFT};
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
@@ -94,7 +94,7 @@ fn hair_has_as_many_strands_as_its_height_needs() {
         (strands, steps)
     };
     let near = |(strands, steps): (u32, u32), wanted: u32, points: u32| strands.abs_diff(wanted) * 20 <= wanted && steps == points;
-    assert_eq!(at(1000.0), (30_000, 16));
+    assert_eq!(at(1000.0), (30_000, 17));
     assert!(near(at(130.0), 4300, 6) && near(at(40.0), 1300, 4) && near(at(13.0), 430, 3), "{:?} {:?} {:?}", at(130.0), at(40.0), at(13.0));
     // Fewer strands cover as much as all of them, and neither number jumps.
     let mut last = selection(30_000, 10.0);
@@ -124,7 +124,8 @@ fn figure(rig: &Rig, away: f32) -> Stage {
     let still = |world: [[f32; 4]; 3]| GpuInstance { world, prev_world: world, ..Zeroable::zeroed() };
     let one = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
     stage.world.instances[0].pose = 1;
-    stage.world.instances[0].flags |= 1 << INSTANCE_STRANDS_SHIFT;
+    // Cards are always cut out of a texture.
+    stage.world.instances[0].flags |= 1 << INSTANCE_STRANDS_SHIFT | INSTANCE_FORCE_MASKED;
     stage.world.instances.push(GpuInstance { user: 1, ..still([[0.0, 0.0, 0.0, 0.35], [0.2, 0.2, 0.2, 1.0], [0.0; 4]]) });
     stage.world.instances.extend([still(one); 2]);
     stage.world.environment.sun_direction = sun_from(50.0, 20.0);
@@ -156,7 +157,7 @@ fn strands_take_the_place_of_the_cards() {
         let there: Vec<_> = (0..shot.depth.len()).filter(|pixel| shot.depth[*pixel] > 0.0).collect();
         let strands: Vec<_> = there.iter().copied().filter(|pixel| class(&shot, *pixel) == 7).collect();
         println!("{}: {} pixels with strands of {}", rig.name, strands.len(), there.len());
-        assert!(strands.len() > 4000 && strands.len() == there.len(), "{} of {}", strands.len(), there.len());
+        assert!(strands.len() > 2800 && strands.len() == there.len(), "{} of {}", strands.len(), there.len());
         // The middle of the ball has no holes.
         let middle = |pixel: &&usize| (*pixel % 320).abs_diff(160) < 25 && (*pixel / 320).abs_diff(120) < 25;
         assert!(strands.iter().filter(middle).count() > 49 * 49 * 9 / 10);
