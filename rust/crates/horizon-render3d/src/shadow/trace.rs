@@ -62,13 +62,34 @@ impl Trace {
         copy("clusters", &pool.visible_clusters);
         copy("pairs", &pool.pairs);
         copy("counters", &pool.counters);
+        copy("camera", &ctx.scene.counters);
         copy("requests", &ctx.scene.requests);
+        copy("table", &ctx.scene.shadow_table);
         copy("residency", &ctx.scene.page_table);
         if self.first {
             copy("instances", &ctx.scene.instances);
             copy("meshes", &ctx.scene.meshes);
             copy("headers", &ctx.scene.headers);
             self.first = false;
+        }
+        if std::env::var_os("HORIZON_SUN_DEPTH").is_some() && self.ticks.is_empty() {
+            let texture = pool.atlas.texture();
+            let row = texture.width() * 4;
+            let buffer = ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sun depth"),
+                size: u64::from(row) * u64::from(texture.height()),
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            ctx.encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo { aspect: wgpu::TextureAspect::DepthOnly, ..texture.as_image_copy() },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                },
+                texture.size(),
+            );
+            self.copies.push((self.folder.join(format!("{tick}_depth.bin")), buffer));
         }
         for (name, data) in [
             ("settings", bytemuck::bytes_of(&*scratch.shadows)),
