@@ -3,11 +3,11 @@
 //
 // cs_fog_light finds the light that the air sends to the camera at as many places as the volume has texels, one new place in each froxel a frame,
 // and mixes it with what the frames before found. cs_fog_sum adds it up away from the camera. fs_fog lays it over the
-// image. How much the fog hides is known exactly along any line, so the volume only says which light it has.
+// image. For uniform height fog the integral is analytical. With placed fog each slice stores its own extinction.
 struct FogRegion {
     centre: vec3<f32>, density: f32,
     turns: vec4<f32>,
-    inverse_size: vec3<f32>, sphere: u32,
+    inverse_size: vec3<f32>, flags: u32,
     color: vec3<f32>, edge: f32,
 }
 struct FogView {                      // 2736 bytes, uniform
@@ -56,6 +56,16 @@ fn fog_turned(cosine: f32) -> f32 {
     return fog_lobe(cosine, clamp(environment.fog_anisotropy, -0.95, 0.95));
 }
 
+// The nearest downhill escape sets how much cold air can collect here.
+// Use the low points around each vertex so the estimate is continuous at
+// a cell boundary. An unpublished neighbour is not a drain.
+fn cold_air(at: u32, y: f32) -> f32 {
+    let nearby = vec4<f32>(bitcast<f32>(shadow_table[at - 4u]), bitcast<f32>(shadow_table[at + 4u]),
+        bitcast<f32>(shadow_table[at - 768u]), bitcast<f32>(shadow_table[at + 768u]));
+    let drop = select(vec4<f32>(0.0), vec4<f32>(y) - nearby, nearby > vec4<f32>(-500000.0));
+    return 1.0 - smoothstep(6.0, 36.0, max(max(drop.x, drop.y), max(drop.z, drop.w)));
+}
+
 // The distant shadow grid keeps an unswept plane at its finest spacing.
 // Interpolate only populated cells. An absent neighbour must not open a valley.
 fn valley_density(p: vec3<f32>, sun: f32) -> f32 {
@@ -65,7 +75,7 @@ fn valley_density(p: vec3<f32>, sun: f32) -> f32 {
     let world = view.camera_pos + p;
     let delta = ((view.camera_pos.xz - centre) + p.xz) / 32.0;
     let edge = max(abs(delta.x), abs(delta.y));
-    if edge >= 94.0 { return 0.0; }
+    if edge >= 91.0 { return 0.0; }
     let grid = vec2<u32>(delta + 96.0);
     let at = base + shadow_table[base + 2u] + grid.y * 192u + grid.x;
     let f = fract(delta);
@@ -77,14 +87,20 @@ fn valley_density(p: vec3<f32>, sun: f32) -> f32 {
     let total = dot(w, vec4<f32>(1.0));
     if total < 0.01 { return 0.0; }
     let above = world.y - dot(h, w) / total;
-    if above > 100.0 { return 0.0; }
     let wet = clamp(max(view.weather.wetness, view.weather.rain), 0.0, 1.0);
-    let low = 1.0 - smoothstep(0.13, 0.70, -environment.sun_direction.y);
-    let room = 1.0 - smoothstep(82.0, 94.0, edge);
+    let depth = mix(24.0, 40.0, wet);
+    if above >= depth { return 0.0; }
+    let elevation = -environment.sun_direction.y;
+    let low = (1.0 - smoothstep(0.13, 0.70, elevation)) * smoothstep(-0.10, 0.08, elevation);
+    if wet + low <= 0.0 { return 0.0; }
+    let pool = dot(w, vec4<f32>(cold_air(at, h.x), cold_air(at + 1u, h.y),
+        cold_air(at + 192u, h.z), cold_air(at + 193u, h.w)));
+    let room = 1.0 - smoothstep(80.0, 91.0, edge);
     let moving = (world.xz - view.clouds.from_wind * view.wind.about.z * view.weather.seconds * 0.25) / 80.0;
     let drift = 0.6 + 0.8 * cloud_noise(moving, 3u).x;
-    let layer = exp(-max(above, 0.0) / mix(12.0, 24.0, wet));
-    return total * room * layer * drift * (0.00049 * low + 0.0012 * wet) * (1.0 - 0.45 * sun * (1.0 - low));
+    let layer = 1.0 - smoothstep(0.0, depth, above);
+    let sheltered = mix(pool, total, 0.25 * wet);
+    return sheltered * room * layer * drift * (0.0016 * low + 0.0012 * wet) * (1.0 - 0.45 * sun * (1.0 - low));
 }
 
 // RGB is scattering per metre and alpha extinction per metre. Boxes and
@@ -92,8 +108,10 @@ fn valley_density(p: vec3<f32>, sun: f32) -> f32 {
 fn medium_at(p: vec3<f32>, xy: vec2<f32>, sun: f32) -> vec4<f32> {
     let above = max(view.camera_pos.y + p.y - environment.fog_height, 0.0);
     let uniform_density = environment.fog_density * exp(-max(environment.fog_falloff, 0.0) * above);
-    let mist = valley_density(p, sun);
-    var result = vec4<f32>(uniform_density * environment.fog_color + mist * vec3<f32>(0.83, 0.92, 1.0), uniform_density + mist);
+    // Water, low ground and the ambient weather describe the same air.
+    // Keep its densest estimate. Independent plumes still add scattering.
+    var mist = valley_density(p, sun);
+    var result = vec4<f32>(uniform_density * environment.fog_color, uniform_density);
     let tile = min(vec2<u32>(xy * vec2<f32>(16.0, 9.0)), vec2<u32>(15u, 8u));
     var bits = fog.tiles[tile.y * 4u + (tile.x >> 2u)][tile.x & 3u];
     while bits != 0u {
@@ -102,11 +120,15 @@ fn medium_at(p: vec3<f32>, xy: vec2<f32>, sun: f32) -> vec4<f32> {
         let d = p - v.centre;
         let t = 2.0 * cross(v.turns.xyz, d);
         let q = abs((d + v.turns.w * t + cross(v.turns.xyz, t)) * v.inverse_size);
-        let r = select(max(q.x, max(q.y, q.z)), length(q), v.sphere != 0u);
+        let r = select(max(q.x, max(q.y, q.z)), length(q), (v.flags & 1u) != 0u);
         let amount = v.density * smoothstep(0.0, v.edge, 1.0 - r);
-        result += vec4<f32>(v.color, 1.0) * amount;
+        if (v.flags & 2u) != 0u {
+            mist = max(mist, amount);
+        } else {
+            result += vec4<f32>(v.color, 1.0) * amount;
+        }
     }
-    return result;
+    return result + vec4<f32>(0.83, 0.92, 1.0, 1.0) * max(mist - uniform_density, 0.0);
 }
 
 /// The light that full fog at a point would send to the camera.

@@ -94,6 +94,42 @@ fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
     });
 }
 
+/// Crossing a sphere through its centre gives the same optical depth as
+/// crossing a box of the same width. The unlit corners tell the shapes apart.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn local_fog_obeys_shape_and_extinction_without_background_fog() {
+    Rig::each(module_path!(), "local_fog_obeys_shape_and_extinction_without_background_fog", |rig| {
+        use crate::{FogShape3D, FogVolume3D, trial::PLACED_FOG};
+        let before = PLACED_FOG.get();
+        PLACED_FOG.set(1.0);
+        let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
+        let env = GpuEnvironment { ambient: [1.0; 3], ..Default::default() };
+        let mut count = Vec::new();
+        for shape in [FogShape3D::Box, FogShape3D::Sphere] {
+            let mut stage = black(&rig, looking(Vec3::ZERO, Vec3::NEG_Z), &[wall], env);
+            stage.world.fog_volumes.push(FogVolume3D {
+                shape, position: Vec3::new(0.0, 0.0, -9.0), size: Vec3::splat(4.0),
+                density: 0.18, edge_fade: 0.25, color: Vec3::new(0.25, 0.5, 1.0),
+                ..Default::default()
+            });
+            run(&rig, &mut stage, 80);
+            let shot = stage.shoot(&rig);
+            let centre = shot.hdr[90 * 320 + 160];
+            let pixels = shot.hdr.iter().filter(|p| p.z > 0.05).count();
+            println!("{} {shape:?} centre {centre:?} pixels {pixels}", rig.name);
+            // The mean weight within each soft edge is half.
+            let expected = 1.0 - (-0.18_f32 * 3.5).exp();
+            assert!((centre.z - expected).abs() < 0.07);
+            assert!((centre.x * 4.0 - centre.z).abs() < 0.01 && (centre.y * 2.0 - centre.z).abs() < 0.01);
+            assert!(shot.hdr[0].z < 0.001);
+            count.push(pixels);
+        }
+        PLACED_FOG.set(before);
+        assert!(count[0] > count[1] && count[1] > 100);
+    });
+}
+
 /// A dense, neutral medium in front of a bright amber lamp. Test the HDR
 /// response before display mapping so its shoulder cannot hide a clipped red channel.
 #[test]
