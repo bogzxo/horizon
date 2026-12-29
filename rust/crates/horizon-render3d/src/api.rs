@@ -16,7 +16,7 @@ use crate::look::{Lens3D, Look3D};
 use crate::material::textures::level_layout;
 use crate::particles::Emitter;
 use crate::tracks::Ground;
-use crate::water::{Splash, Water};
+use crate::water::{Patch, Water};
 use crate::weather::Weather3D;
 use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
@@ -99,8 +99,8 @@ pub struct RenderWorld3D {
     pub waters: Vec<Water>,
     /// The level has lakes or rivers even when their cells have yet to arrive.
     pub streams_water: bool,
-    /// What has come into them since the last world.
-    pub splashes: Vec<Splash>,
+    /// The waves that something has made on them.
+    pub ripples: Vec<Patch>,
     /// What presses on grass and snow.
     pub ground: Ground,
     /// The seconds that the world has run. What goes on by itself on the card goes by them.
@@ -151,7 +151,7 @@ impl RenderWorld3D {
         self.bursts = false;
         self.waters.clear();
         self.streams_water = false;
-        self.splashes.clear();
+        self.ripples.clear();
         self.ground.clear();
         self.seconds = 0.0;
         self.meshes.clear();

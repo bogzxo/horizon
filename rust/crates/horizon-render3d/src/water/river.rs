@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
-use horizon_nature::Stretch;
+use horizon_nature::{LANES, Stretch, across_at, between_lanes};
 
 use super::Water;
 use crate::resources::{Gpu, storage_buffer};
@@ -39,9 +39,12 @@ pub struct GpuCut {
     white: f32,
     shown: f32,
     since: f32,
-    bend: f32,
-    wake: f32,
     pad: f32,
+    /// `slope` and `speed` as a mean over this cut and two on each side.
+    even: [f32; 2],
+    /// For each lane, a byte each: how fast it is along the river as a share of twice `speed`, how fast to the right as a share of
+    /// it, how much foam lies on it and how much air is in it.
+    lanes: [u32; LANES],
 }
 
 /// How much of the water is white where it goes down so steeply, or so fast by itself. A meadow has brooks that go down 2 cm on a
@@ -59,11 +62,10 @@ fn breaks(cut: &Stretch) -> f32 {
 }
 
 /// Turn over one channel width, sampled in metres so adding more sections
-/// doesn't change the strength of the bend. The wake follows the same
-/// turn one width downstream, including for a river with reversed flow.
-fn turns_at(river: &[Stretch], cut: &Stretch) -> (f32, f32) {
+/// doesn't change the strength of the bend.
+fn turn_at(river: &[Stretch], cut: &Stretch) -> f32 {
     if river.len() < 2 {
-        return (0.0, 0.0);
+        return 0.0;
     }
     let heading = |at: f32| {
         let next = river.partition_point(|c| c.gone < at).clamp(1, river.len() - 1);
@@ -75,9 +77,67 @@ fn turns_at(river: &[Stretch], cut: &Stretch) -> (f32, f32) {
     let ahead = half.copysign(cut.speed);
     let before = heading(cut.gone - ahead);
     let after = heading(cut.gone + ahead);
-    let upstream = heading(cut.gone - 3.0 * ahead);
-    let sign = 1.0_f32.copysign(cut.speed);
-    (sign * before.perp_dot(after), sign * upstream.perp_dot(before))
+    before.perp_dot(after) * 1.0_f32.copysign(cut.speed)
+}
+
+/// From afar a pixel shows some cuts at once, which would be seen as steps without this. A fall beside a cut counts no more than the
+/// steepest slope that still flows.
+fn evened(river: &[Stretch], number: usize) -> [f32; 2] {
+    let shares = [1.0, 4.0, 6.0, 4.0, 1.0].map(|share: f32| share / 16.0);
+    (-2..=2).zip(shares).fold([0.0; 2], |[slope, speed], (aside, share)| {
+        let cut = &river[number.saturating_add_signed(aside).min(river.len() - 1)];
+        [slope + share * cut.slope.clamp(-0.35, 0.35), speed + share * cut.runs()]
+    })
+}
+
+/// Seconds after which a third of the foam is left, and of the bubbles in the water below it. In a wide river, which is deeper, they
+/// take longer to come up, by so much for each metre from its middle to a bank.
+const FOAM_LASTS: f32 = 1.6;
+const AIR_LASTS: f32 = 4.0;
+const AIR_DEEP: f32 = 1.5;
+
+fn smooth(value: f32, from: f32, to: f32) -> f32 {
+    let part = ((value - from) / (to - from)).clamp(0.0, 1.0);
+    part * part * (3.0 - 2.0 * part)
+}
+
+/// The foam on each lane of each cut and the air in its water. Both come from a cause: a drop, water that a bend throws against its
+/// outer bank, or a fast lane that rubs on a slow one. From there they go along with their lane until they are gone.
+fn carried(river: &[Stretch]) -> Vec<[[f32; 2]; LANES]> {
+    let mut found = vec![[[0.0_f32; 2]; LANES]; river.len()];
+    let backwards = river.iter().map(|cut| cut.speed).sum::<f32>() < 0.0;
+    let mut before: Option<usize> = None;
+    for step in 0..river.len() {
+        let number = if backwards { river.len() - 1 - step } else { step };
+        let cut = &river[number];
+        let (drops, turn, runs) = (breaks(cut), turn_at(river, cut), cut.runs().abs());
+        let wide = 2.0 * cut.half / LANES as f32;
+        found[number] = std::array::from_fn(|lane| {
+            let share = |lane: usize| cut.lanes[lane][0];
+            let (across, fast) = (across_at(lane), share(lane).abs() * runs);
+            if share(lane) == 0.0 {
+                return [0.0; 2];
+            }
+            // The right one turns to the right for whoever goes with the water, so the outer bank is the left one.
+            let outer = smooth(-across.signum() * turn, 0.15, 0.7) * smooth(across.abs() / cut.wet.max(0.05), 0.45, 0.85);
+            let throws = 0.55 * outer * smooth(fast * cut.turbulence, 0.5, 2.2);
+            let rubs = (share((lane + 1).min(LANES - 1)) - share(lane.saturating_sub(1))).abs() * runs / (2.0 * wide);
+            let rubs = 0.4 * smooth(rubs * cut.turbulence, 0.7, 2.6) * smooth(runs, 0.6, 2.0);
+            let rapid = smooth(-cut.slope * cut.turbulence, 0.05, 0.20) * smooth(fast * cut.turbulence, 0.3, 1.8);
+            let whole = (drops * smooth(share(lane).abs(), 0.1, 0.6)).max(throws).max(rubs);
+            let [mut foam, mut air] = [whole, (0.9 * rapid).max(whole)];
+            if let Some(last) = before {
+                let long = (cut.gone - river[last].gone).abs();
+                let seconds = long / fast.max(0.2);
+                let from = between_lanes(&found[last], across * cut.half / river[last].half.max(1.0e-3));
+                foam = foam.max(from[0] * (-seconds / FOAM_LASTS).exp());
+                air = air.max(from[1] * (-seconds / (AIR_LASTS + AIR_DEEP * cut.half)).exp());
+            }
+            [foam * cut.own, air * cut.own]
+        });
+        before = Some(number);
+    }
+    found
 }
 
 /// What the shaders know of each cut. Foam goes with the water, so there is some behind each steep piece.
@@ -90,14 +150,14 @@ pub fn cuts_of(river: &[Stretch], position: Vec3) -> impl Iterator<Item = GpuCut
     };
     let (first, last) = (river.first(), river.last());
     let (mut white, mut gone, mut since, mut before) = (0.0_f32, 0.0, 0.0, None);
-    river.iter().map(move |cut| {
+    let carried = carried(river);
+    river.iter().zip(carried).enumerate().map(move |(number, (cut, foams))| {
         let runs = cut.runs();
-        let carried = white * (-(cut.gone - gone) / (0.6 + 1.1 * runs.abs())).exp();
+        let left = white * (-(cut.gone - gone) / (0.6 + 1.1 * runs.abs())).exp();
         // Against its way for one that flows back to where it begins.
         let mean = (runs + before.replace(runs).unwrap_or(runs)) * 0.5;
         since += (cut.gone - gone) / mean.abs().max(SLOWEST) * if mean < 0.0 { -1.0 } else { 1.0 };
-        (white, gone) = (breaks(cut).max(carried), cut.gone);
-        let (bend, wake) = turns_at(river, cut);
+        (white, gone) = (breaks(cut).max(left), cut.gone);
         GpuCut {
             middle: (cut.middle - position).into(),
             half: cut.half.max(1.0e-3),
@@ -109,9 +169,14 @@ pub fn cuts_of(river: &[Stretch], position: Vec3) -> impl Iterator<Item = GpuCut
             white,
             shown: end(first, cut.gone).min(end(last, length - cut.gone)),
             since,
-            bend,
-            wake,
             pad: 0.0,
+            even: evened(river, number),
+            lanes: std::array::from_fn(|lane| {
+                let ([along, aside], [foam, air]) = (cut.lanes[lane], foams[lane]);
+                let signed = |share: f32| (share.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8;
+                let whole = |share: f32| (share.clamp(0.0, 1.0) * 255.0).round() as u8;
+                u32::from_le_bytes([signed(along * 0.5), signed(aside), whole(foam), whole(air)])
+            }),
         }
     })
 }
@@ -270,27 +335,35 @@ mod tests {
             level += slope(number);
             let own = if number == 0 { own[0] } else if number + 1 == cuts { own[1] } else { 1.0 };
             let middle = Vec3::new(number as f32, level, 0.0);
-            Stretch { middle, half: 2.0, along: Vec2::X, speed: 1.0, slope: slope(number), gone: number as f32, own, fallen: 0.0, turbulence: 1.0 }
+            Stretch { middle, half: 2.0, along: Vec2::X, speed: 1.0, slope: slope(number), gone: number as f32, own, fallen: 0.0, turbulence: 1.0, wet: 1.0, ..Default::default() }
         };
-        (0..cuts).map(cut).collect()
+        let mut river: Vec<_> = (0..cuts).map(cut).collect();
+        horizon_nature::share_out(&mut river);
+        river
     }
 
     #[test]
-    fn current_follows_bends_in_metres_and_leaves_a_wake_downstream() {
+    fn a_bend_is_as_strong_with_fewer_cuts_and_with_the_flow_turned_round() {
         let mut bed = river(21, [1.0; 2], |_| 0.0);
         for c in &mut bed {
             c.along = Vec2::from_angle((c.gone - 10.0).clamp(-2.0, 2.0) * 0.2);
         }
-        let cuts: Vec<_> = cuts_of(&bed, Vec3::ZERO).collect();
-        assert!(cuts[10].bend > 0.7 && cuts[10].wake.abs() < 0.001);
-        assert!((cuts[14].wake - cuts[10].bend).abs() < 0.001 && cuts[14].bend.abs() < 0.001);
+        let turn = turn_at(&bed, &bed[10]);
+        assert!(turn > 0.7 && turn_at(&bed, &bed[14]).abs() < 0.001);
         let mut sparse: Vec<_> = bed.into_iter().step_by(2).collect();
         for c in &mut sparse {
             c.speed = -1.0;
         }
-        let reverse: Vec<_> = cuts_of(&sparse, Vec3::ZERO).collect();
-        assert!((reverse[5].bend - cuts[10].bend).abs() < 0.001);
-        assert!((reverse[3].wake - cuts[10].bend).abs() < 0.001 && reverse[7].wake.abs() < 0.001);
+        assert!((turn_at(&sparse, &sparse[5]).abs() - turn).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_step_of_the_ground_is_spread_over_some_cuts_from_afar() {
+        let bed = river(21, [1.0; 2], |number| if number < 10 { 0.0 } else { -0.16 });
+        let even: Vec<_> = cuts_of(&bed, Vec3::ZERO).map(|cut| cut.even[0]).collect();
+        for (number, slope) in [(0, 0.0), (7, 0.0), (9, -0.05), (10, -0.11), (20, -0.16)] {
+            assert!((even[number] - slope).abs() < 1.0e-6, "cut {number} has {}", even[number]);
+        }
     }
 
     #[test]

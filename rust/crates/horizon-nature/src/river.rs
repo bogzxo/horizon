@@ -7,6 +7,7 @@ use horizon_core::Color;
 use horizon_scene::{Component, Context};
 use serde::{Deserialize, Serialize};
 
+use crate::flow::{Lanes, Section, between_lanes, lanes};
 use crate::path::{Cut, Line, Path3D};
 use crate::water::{ask, place};
 
@@ -102,6 +103,8 @@ pub struct Course {
     listed: Vec<u32>,
     /// For each cut the metres that the water has fallen and that are still in its speed.
     fallen: Vec<f32>,
+    /// For each cut how fast the water is from bank to bank.
+    lanes: Vec<Lanes>,
 }
 
 /// Two are the same if they were laid the same.
@@ -140,6 +143,8 @@ pub struct Spot {
     pub gone: f32,
     /// Metres that the water has fallen and that are still in its speed.
     pub fallen: f32,
+    /// How fast the water is here along the river and to its right, as shares of its speed in the middle of an even stretch.
+    pub runs: [f32; 2],
 }
 
 impl Course {
@@ -166,7 +171,9 @@ impl Course {
         }
         let [across, rows] = count(cell);
         let fallen = fallen(line.cuts());
-        let mut course = Self { line, low, high, cell, across, starts: vec![0; across * rows + 1], listed: vec![], fallen };
+        let sections: Vec<_> = cuts.iter().map(|cut| Section { gone: cut.gone, half: cut.half, wet: 1.0, along: cut.along }).collect();
+        let lanes = lanes(&sections);
+        let mut course = Self { line, low, high, cell, across, starts: vec![0; across * rows + 1], listed: vec![], fallen, lanes };
         let squares = |course: &Self, piece: usize| {
             let (from, to) = (around(&course.cuts()[piece]), around(&course.cuts()[piece + 1]));
             let ([left, near], [right, far]) = (course.square(from.0.min(to.0)), course.square(from.1.max(to.1)));
@@ -238,10 +245,13 @@ impl Course {
         if across > 1.0 {
             return None;
         }
+        let across = across * along.perp_dot(away).signum();
+        let [before, after] = [0, 1].map(|next| between_lanes(&self.lanes[piece + next], across));
         Some(Spot {
             level: at.y,
             along: Vec3::new(along.x, self.slope(piece), along.y),
-            across: across * along.perp_dot(away).signum(),
+            across,
+            runs: [0, 1].map(|axis| before[axis] + (after[axis] - before[axis]) * part),
             share: self.share(half),
             gone: from.gone + (to.gone - from.gone) * part,
             fallen: self.fallen[piece] + (self.fallen[piece + 1] - self.fallen[piece]) * part,
@@ -253,7 +263,7 @@ impl Course {
         self.cuts().iter().enumerate().map(|(number, cut)| {
             let slope = self.slope(number.min(self.cuts().len() - 2));
             let along = Vec3::new(cut.along.x, slope, cut.along.y);
-            Spot { level: cut.at.y, along, across: 0.0, share: self.share(cut.half), gone: cut.gone, fallen: self.fallen[number] }
+            Spot { level: cut.at.y, along, across: 0.0, share: self.share(cut.half), gone: cut.gone, fallen: self.fallen[number], runs: [1.0, 0.0] }
         })
     }
 
@@ -319,6 +329,18 @@ pub struct Stretch {
     pub fallen: f32,
     /// How wild it is, from 0 over 1 for a usual brook to [`WILDEST`].
     pub turbulence: f32,
+    /// The share of `half` that is under water. The rest lies below the ground beside it.
+    pub wet: f32,
+    /// How fast the water is from bank to bank, as shares of `speed`.
+    pub lanes: Lanes,
+}
+
+/// Shares out the water of a river that was laid cut by cut.
+pub fn share_out(river: &mut [Stretch]) {
+    let sections: Vec<_> = river.iter().map(|cut| Section { gone: cut.gone, half: cut.half, wet: cut.wet, along: cut.along }).collect();
+    for (cut, lanes) in river.iter_mut().zip(lanes(&sections)) {
+        cut.lanes = lanes;
+    }
 }
 
 impl Stretch {
@@ -426,18 +448,21 @@ impl River {
     /// The height of its surface there now, and the metres a second in which it flows, both in the world.
     pub fn flows(&self, spot: &Spot) -> (f32, Vec3) {
         let level = spot.level + self.risen * self.before_mouths(spot.gone, SINKS);
-        // As much water goes through each cut. In the middle it is fastest, and at the bank it stands.
-        let even = self.speed / spot.share;
+        // As much water goes through each cut. One that rain has filled is faster, as less of its water touches the ground.
+        let fuller = libm::cbrtf(1.0 + self.risen / self.depth);
+        let even = self.speed / spot.share * fuller * fuller;
         // What it has fallen makes it faster along its surface, as it does a stone.
         let fast = if even > 0.0 { (even * even + 2.0 * PULL * spot.fallen).sqrt() } else { even };
-        let speed = fast / Vec2::new(1.0, spot.along.y).length() * (1.0 - spot.across * spot.across) * self.before_mouths(spot.gone, RESTS);
-        let mut flow = spot.along * speed;
+        let speed = fast / Vec2::new(1.0, spot.along.y).length() * self.before_mouths(spot.gone, RESTS);
+        let aside = Vec3::new(-spot.along.z, 0.0, spot.along.x);
+        let mut flow = (spot.along * spot.runs[0] + aside * spot.runs[1]) * speed;
+        let speed = speed * spot.runs[0];
         // Water wilder than usual goes from side to side on its way. The places where it turns stay where they are, as behind stones, so
         // every machine has the same without telling the others.
         let sways = SWAYS * (self.turbulence - 1.0).max(0.0) * speed;
         if sways != 0.0 {
             let turn = (spot.gone * 1.7 + 2.0 * (spot.gone * 0.43).sin()).sin();
-            flow += Vec3::new(-spot.along.z, 0.0, spot.along.x) * sways * turn;
+            flow += aside * sways * turn;
         }
         (level, flow)
     }
@@ -459,6 +484,8 @@ impl River {
                 own: self.before_mouths(cut.gone, RESTS),
                 fallen: spot.fallen,
                 turbulence: self.turbulence,
+                wet: 1.0,
+                lanes: self.course.lanes[number],
             }
         })
     }
@@ -580,9 +607,16 @@ mod tests {
         let stretches: Vec<_> = river.stretches().collect();
         assert_eq!(stretches.len(), river.course.cuts().len());
         for one in &stretches[1..stretches.len() - 1] {
-            let (level, flow) = river.flows(&river.course.at(one.middle).unwrap());
-            let speed = Vec2::new(flow.x, flow.z).length();
-            assert!((level - one.middle.y).abs() < 1.0e-2 && (speed - one.speed).abs() < 2.0e-2, "{one:?}: {level}, {speed}");
+            for across in [-0.5, 0.0, 0.5] {
+                let right = one.along.perp();
+                let place = one.middle + Vec3::new(right.x, 0.0, right.y) * (one.half * across);
+                let (level, flow) = river.flows(&river.course.at(place).unwrap());
+                let drawn = between_lanes(&one.lanes, across).map(|share| share * one.speed);
+                let flow = Vec2::new(flow.x, flow.z);
+                let carries = Vec2::new(flow.dot(one.along), flow.dot(right));
+                assert!((level - one.middle.y).abs() < 1.0e-2, "{one:?}: {level}");
+                assert!(carries.distance(drawn.into()) < 3.0e-2, "{one:?} at {across}: {carries} and {drawn:?}");
+            }
             assert!((-0.2..=0.0).contains(&one.slope) && one.own == 1.0, "{one:?}");
         }
     }

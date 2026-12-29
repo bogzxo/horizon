@@ -21,9 +21,9 @@ fn a_dry_bend_follows_the_sloping_cross_sections() {
     let b = Stretch { middle: Vec3::new(42.0, 10.0, 3.0), along: Vec2::from_angle(0.28), half: 31.0, ..a };
     for i in 0..=RIVER_ACROSS {
         let bank = 2.0 * i as f32 / RIVER_ACROSS as f32 - 1.0;
-        let point = |c: Stretch| c.middle.xz() + c.along.perp() * (bank * c.half);
-        let p = point(a).lerp(point(b), 0.75);
-        assert!((strip_height(a, b, p).unwrap() - 11.25).abs() < 0.001);
+        let point = |c: &Stretch| c.middle.xz() + c.along.perp() * (bank * c.half);
+        let p = point(&a).lerp(point(&b), 0.75);
+        assert!((strip_height(&a, &b, p).unwrap() - 11.25).abs() < 0.001);
     }
     let lip = Bank { distance: 12.0, level: 11.25, depth: 4.0, deposit: 1.0, ripple: 0.0 };
     assert!(lip.carve(-100.0) > lip.level);
@@ -63,8 +63,8 @@ fn survey_all_shores() {
                     }
                     let w = &network.water[id];
                     if let Some(cuts) = &w.river {
-                        let a = cuts[k];
-                        let b = cuts[k + 1];
+                        let a = &cuts[k];
+                        let b = &cuts[k + 1];
                         let h = Vec2::splat(a.half.max(b.half));
                         if p.cmpge(a.middle.xz().min(b.middle.xz()) - h).all()
                             && p.cmple(a.middle.xz().max(b.middle.xz()) + h).all()
