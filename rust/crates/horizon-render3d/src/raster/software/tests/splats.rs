@@ -55,7 +55,7 @@ fn occupied_brick_splats_keep_every_id_and_depth() {
     }
     let lists = Lists::hardware(scene).pick(|_, _| true);
     assert!(lists.first > 0 && lists.first < lists.software.len() as u32);
-    Bench::each("occupied_brick_splats_keep_every_id_and_depth", |mut bench| {
+    Bench::each("splats::occupied_brick_splats_keep_every_id_and_depth", |mut bench| {
         bench.compact = Some(crate::cull::Cull::new(&bench.rig.gpu));
         let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
         let keep = vec![u32::MAX; lists.scene.visible.len()];
