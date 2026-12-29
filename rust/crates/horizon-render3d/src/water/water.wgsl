@@ -486,7 +486,7 @@ fn mirrored_by(n_v: f32, index: f32) -> f32 {
 /// `open` is what comes from the sun where nothing stands in its way.
 struct OnWater { from_sun: vec3<f32>, from_above: vec3<f32>, open: vec3<f32> }
 
-const TRIAL_WATER_EDGES = 0u;
+const TRIAL_WATER_EDGES = 1u;
 
 // A neighbour of the receiver in the resident shadow level. Keep the
 // sample on the water plane, including where it crosses a page edge.
