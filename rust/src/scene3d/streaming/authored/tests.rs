@@ -123,29 +123,12 @@ fn changing_one_gate_replaces_only_its_branch() {
         new[&other].ground.as_ref().unwrap()
     ));
     for key in branch {
-        assert!(
-            new[&key]
-                .ground
-                .as_ref()
-                .unwrap()
-                .collision
-                .positions
-                .is_empty()
-        );
-        assert!(
-            new[&key]
-                .ground
-                .as_ref()
-                .unwrap()
-                .collision
-                .indices
-                .is_empty()
-        );
-        assert!(!Arc::ptr_eq(
-            old[&key].ground.as_ref().unwrap(),
-            new[&key].ground.as_ref().unwrap()
-        ));
-        assert!(old[&key].page_data != new[&key].page_data);
+        let before = old[&key].ground.as_ref().unwrap();
+        let after = new[&key].ground.as_ref().unwrap();
+        assert!(after.collision.positions.is_empty());
+        assert!(after.collision.indices.is_empty());
+        assert!(!Arc::ptr_eq(before, after));
+        assert!(before.page_data != after.page_data);
     }
 }
 
