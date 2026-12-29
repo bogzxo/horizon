@@ -65,6 +65,8 @@ const MODELS_FOR_ONE: [Duration; 2] = [Duration::from_secs(20), Duration::from_s
 const LIGHT_FOR_ONE: [Duration; 2] = [Duration::from_millis(400), Duration::from_secs(30)];
 #[cfg(feature = "nanite")]
 const SHADOWS_FOR_ONE: Duration = Duration::from_secs(3);
+/// Whoever waits for a frame hears this often what it still lacks.
+const SAYS_AGAIN: Duration = Duration::from_secs(10);
 /// Faces of light probes in a frame that nobody sees. There are more from frame to frame as long as one takes less than the first of
 /// these times, and fewer when it takes longer than the second, so that other programs get their turn on the graphics card.
 const FACES: std::ops::RangeInclusive<u32> = 24..=384;
@@ -260,6 +262,27 @@ impl Film<'_> {
         }
     }
 
+    /// A line in the log every [`SAYS_AGAIN`] while a frame waits, or nobody could tell a slow disk from a program that hangs.
+    fn says_what_lacks(&mut self, lack: &Lack, began: Instant, said: &mut Instant) {
+        if said.elapsed() < SAYS_AGAIN {
+            return;
+        }
+        *said = Instant::now();
+        let mut parts = vec![lack.says()];
+        #[cfg(feature = "nanite")]
+        if let Some(scene) = self.engine.seen_3d() {
+            let ((meshes, textures), [pages, _]) = (scene.left_to_load(), scene.pages());
+            parts.push(format!("{meshes} meshes and {textures} textures not loaded, {pages} geometry pages loaded"));
+            if !scene.is_whole() {
+                parts.push(format!("the renderer waits for {}", scene.waiting_for()));
+            }
+        }
+        if lack.works {
+            parts.push("a worker is busy with a model".into());
+        }
+        log_info!("[Render] Waiting for {:.0} s. Missing: {}.", began.elapsed().as_secs_f32(), parts.join("; "));
+    }
+
     /// Draws the same moment again until it lacks nothing.
     pub fn settle(&mut self, until: Until) -> Result<(), RunError> {
         #[cfg(feature = "nanite")]
@@ -282,7 +305,9 @@ impl Film<'_> {
         self.present(&mut vec![])?;
         let (began, mut shaders, mut draws) = (Instant::now(), compiled(), 1);
         let (mut least, mut only_shadows): (Option<(Lack, Instant)>, Option<Instant>) = (None, None);
+        let mut said = began;
         while let Some(lack) = self.lacks(Until::Whole) {
+            self.says_what_lacks(&lack, began, &mut said);
             let (best, since) = least.get_or_insert((lack, Instant::now()));
             if lack.order() < best.order() || compiled() != shaders {
                 (*best, *since, shaders) = (lack, Instant::now(), compiled());
@@ -360,11 +385,13 @@ impl Film<'_> {
     fn settle_with(&mut self, until: Until, mut capture: impl FnMut() -> Vec<Sink>) -> Result<(), RunError> {
         let mut least: Option<(Lack, Instant)> = None;
         let (began, mut draws, mut faces) = (Instant::now(), 0, *FACES.start());
+        let mut said = began;
         if until == Until::Whole {
             // What it lacks is only known once it was drawn.
             self.present(&mut vec![])?;
         }
         while let Some(lack) = self.lacks(until) {
+            self.says_what_lacks(&lack, began, &mut said);
             let (best, since) = least.get_or_insert((lack, Instant::now()));
             if lack.order() < best.order() {
                 (*best, *since) = (lack, Instant::now());
