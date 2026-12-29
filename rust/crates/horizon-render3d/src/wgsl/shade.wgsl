@@ -369,6 +369,8 @@ fn material_count(pixel: vec2<u32>, kind: u32, record: vec4<u32>) {
 // Keep the normal and material class so a plain material still takes
 // the usual visibility, shadow and G-buffer paths in the timing run.
 const LIGHTNESS = vec3<f32>(0.2126, 0.7152, 0.0722);
+/// How bright cards of hair are in a view that draws strands up to them, against the same color without strands.
+const HAIR_CARDS = 0.68;
 /// The mean color of a map, which its last mip is.
 fn mean_of(handle: u32) -> vec3<f32> {
     return sample_map(COLOR_MAP, handle, vec2<f32>(0.5), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec4<f32>(1.0)).rgb;
@@ -456,6 +458,8 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
         let albedo = sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
         g.color = material.base_color.rgb * s.color.rgb * albedo;
         if (material.flags & MATERIAL_DYED) != 0u { g.color = dyed(material, s.instance, g.color); }
+        // Where cards take over from the strands they are as dark, because strands shade each other.
+        if view.clouds.strands > 0.0 && ((instances[s.instance].flags >> INSTANCE_STRANDS_SHIFT) & 63u) == s.material_slot + 1u { g.color *= HAIR_CARDS; }
         if TRIAL_FAR_CROWN != 0u { filtered_leaf = vec4<f32>(material.base_color.rgb * albedo, filtered_leaf.w); }
         g.emissive = emitted(material, m, s);
         if kind != UNLIT {
