@@ -13,7 +13,7 @@ use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, DirectionalLight3D, Exposure3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
@@ -317,6 +317,7 @@ pub struct Extractor3D {
     light_ids: Vec<u64>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
+    fogs: Vec<crate::render3d::FogVolume3D>,
     /// Places with a preset of the environment of their own.
     volumes: Vec<VolumeNow>,
     /// The fields of grass that are switched on, and where they are.
@@ -696,6 +697,7 @@ impl Extractor3D {
         self.light_ids.clear();
         self.probes.clear();
         self.light_probes.clear();
+        self.fogs.clear();
         self.volumes.clear();
         self.grass.clear();
         self.flows.listed.clear();
@@ -807,6 +809,7 @@ impl Extractor3D {
         if let Some((inside, _)) = &inside {
             environment = with_fog_of(&environment_of(inside), environment);
         }
+        let shafts = inside.as_ref().map(|(inside, _)| inside).or(look).map(|look| look.fog.shafts);
         let wind = self.wind_of_frame(world, interpolation, cut);
         let weather = self.weather_of_frame(world, camera);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
@@ -849,6 +852,8 @@ impl Extractor3D {
             out.light_ids.extend_from_slice(&self.light_ids);
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
+            out.fog_volumes.extend_from_slice(&self.fogs);
+            out.fog_shafts = shafts;
             out.emitters.extend_from_slice(&self.flows.out);
             out.waters.extend_from_slice(&self.waters.out);
             #[cfg(not(target_arch = "wasm32"))]
@@ -1394,6 +1399,23 @@ impl Extractor3D {
                     blend,
                     priority: volume.priority,
                 });
+            } else if kind == TypeId::of::<FogVolume3D>() {
+                let (Some(fog), (true, Some(matrix))) = (walk.world.component::<FogVolume3D>(info.id), place()) else {
+                    continue;
+                };
+                let (scale, rotation, position) = matrix.to_scale_rotation_translation();
+                self.fogs.push(crate::render3d::FogVolume3D {
+                    shape: match fog.shape {
+                        FogShape3D::Box => crate::render3d::FogShape3D::Box,
+                        FogShape3D::Sphere => crate::render3d::FogShape3D::Sphere,
+                    },
+                    position,
+                    rotation: rotation.normalize(),
+                    size: (fog.size * scale).abs(),
+                    density: fog.density,
+                    color: rgb(fog.color, 1.0).into(),
+                    edge_fade: fog.edge_fade,
+                });
             } else if kind == TypeId::of::<EnvironmentVolume3D>() && walk.world.hierarchy_enabled(id) {
                 let presets = walk.world.resources.get::<EnvironmentPresets3D>();
                 let volume = walk.world.component::<EnvironmentVolume3D>(info.id);
@@ -1727,7 +1749,7 @@ impl Extractor3D {
         }
         let mut now = GpuInstance::zeroed();
         if let (Some(mesh), Some(run), true) = (slot.mesh, slot.materials, shown) {
-            let cast_shadows = slot.shape.model().is_none_or(|mesh| mesh.cast_shadows);
+            let cast_shadows = slot.shape.model().map_or(CastShadows3D::On, |mesh| mesh.cast_shadows);
             let (tint, finer, coarser) = slot.look;
             let matrix = Affine3 {
                 matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale),
@@ -1742,14 +1764,16 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE | coarser | drawn_as(slot.raster, slot.glass, &matrix);
+            let visibility = match cast_shadows {
+                CastShadows3D::On => INSTANCE_VISIBLE,
+                CastShadows3D::Off => INSTANCE_VISIBLE | INSTANCE_NO_SHADOW,
+                CastShadows3D::Only => INSTANCE_SHADOW_ONLY,
+            };
+            now.flags = visibility | coarser | drawn_as(slot.raster, slot.glass, &matrix);
             now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
-            if !cast_shadows {
-                now.flags |= INSTANCE_NO_SHADOW;
-            }
             // What was on the screen last, not where the last tick had it. An instance that wasn't on it, or
             // that had another mesh, has not moved.
-            let was = old.flags & INSTANCE_VISIBLE != 0 && old.mesh == now.mesh && !walk.fresh;
+            let was = old.flags & (INSTANCE_VISIBLE | INSTANCE_SHADOW_ONLY) != 0 && old.mesh == now.mesh && !walk.fresh;
             if slot.sways && !slot.glass {
                 // It keeps its phase when it moves, or it would jump to another moment of its swaying.
                 let phase = if was { old.flags >> INSTANCE_PHASE_SHIFT & 63 } else { phase(t.into()) };

@@ -36,6 +36,8 @@ pub enum Form {
     Area(Vec<Vec3>),
     /// Where its middle is, and half of its size there.
     Box { place: Affine3A, half: Vec3 },
+    /// A ball, pulled to half of its size along each side of `place`.
+    Ellipsoid { place: Affine3A, half: Vec3 },
     /// The two ends that are `radius` inside of it.
     Capsule { ends: [Vec3; 2], radius: f32 },
     /// From a joint to where the bone ends.
@@ -105,6 +107,10 @@ impl Shape {
                 };
                 FACES.iter().any(is_on).then(|| (0.0, sight.depth(place.translation.into())))
             }
+            Form::Ellipsoid { place, half } => {
+                contour(sight, place, *half, points)?;
+                is_inside(points, point).then(|| (0.0, sight.depth(place.translation.into())))
+            }
             Form::Capsule { ends, radius } => {
                 outline(sight, *ends, *radius, points)?;
                 is_inside(points, point).then(|| (0.0, middle(ends) - radius))
@@ -162,6 +168,25 @@ impl Shape {
                     {
                         canvas.line(a, b, width, ink);
                     }
+                }
+            }
+            Form::Ellipsoid { place, half } => {
+                if contour(sight, place, *half, points).is_some() {
+                    if let Some(ink) = self.fill {
+                        canvas.fill_convex_polygon(points, ink);
+                    }
+                    if let Some((width, ink)) = self.line {
+                        canvas.stroke_polyline(points, width, ink, true);
+                    }
+                }
+                let Some((_, ink)) = self.line else { return };
+                // A ring around each side says how it is turned, and is still there for whoever stands in it.
+                for (one, other) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
+                    let ring: [Vec3; ROUND] = std::array::from_fn(|step| {
+                        let (sin, cos) = (step as f32 * TAU / ROUND as f32).sin_cos();
+                        place.transform_point3((one * cos + other * sin) * *half)
+                    });
+                    stroke(canvas, sight, &ring, true, line::THIN, ink.with_alpha(ink.a * 0.45), points);
                 }
             }
             Form::Capsule { ends, radius } => {
@@ -361,6 +386,37 @@ fn figure(sight: &impl Sight, foot: Vec3, tall: f32, points: &mut Vec<Vec2>) -> 
     Some((at(HEAD[0], 0.0), long * HEAD[1]))
 }
 
+/// The outline of an ellipsoid in the window, which has no dents: that of points all over it. `None` where a part of it is behind the camera.
+fn contour(sight: &impl Sight, place: &Affine3A, half: Vec3, points: &mut Vec<Vec2>) -> Option<()> {
+    let mut all = [Vec2::ZERO; ROUND * ROUND / 2];
+    for (at, point) in all.iter_mut().enumerate() {
+        let (sin, cos) = ((at % ROUND) as f32 * TAU / ROUND as f32).sin_cos();
+        let (out, up) = (((at / ROUND) as f32 + 0.5) * TAU / ROUND as f32).sin_cos();
+        *point = sight.on_screen(place.transform_point3(Vec3::new(out * cos, up, out * sin) * half))?;
+    }
+    all.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.clear();
+    // Along one side from the left to the right and back along the other, leaving out each point that lies inside.
+    let mut go = |from: usize, point: Vec2| {
+        while let [.., a, b] = points[from..]
+            && (b - a).perp_dot(point - b) <= 0.0
+        {
+            points.pop();
+        }
+        points.push(point);
+        points.len() - 1
+    };
+    let mut last = 0;
+    for point in all {
+        last = go(0, point);
+    }
+    for point in all.into_iter().rev().skip(1) {
+        go(last, point);
+    }
+    points.pop();
+    (points.len() > 2).then_some(())
+}
+
 /// The outline of a capsule in the window, which has no dents: the circles around both ends, and the lines that touch them.
 fn outline(sight: &impl Sight, ends: [Vec3; 2], radius: f32, points: &mut Vec<Vec2>) -> Option<()> {
     let circle = |end: Vec3| Some((sight.on_screen(end)?, radius / sight.per_pixel(end)));
@@ -454,6 +510,22 @@ mod tests {
         assert!(under(0.2, 0.74).is_empty());
         assert_eq!(under(1.5, 0.0), [2]);
         assert!(under(1.0, 0.0).is_empty());
+    }
+
+    #[test]
+    fn an_ellipsoid_is_hit_inside_of_its_outline_however_it_is_turned() {
+        let turn = Affine3A::from_quat(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+        let egg = |place| Shape::new(Form::Ellipsoid { place, half: Vec3::new(1.0, 0.25, 0.5) }).of(1).filled(Color::WHITE);
+        let under = |place, x: f32, y: f32| [egg(place)].into_iter().collect::<Shapes>().under(&SIGHT, SIGHT.point(Vec2::new(x, y)));
+        assert_eq!(under(Affine3A::IDENTITY, 0.95, 0.0), [1]);
+        assert!(under(Affine3A::IDENTITY, 0.8, 0.2).is_empty(), "a corner of its box");
+        assert_eq!(under(turn, 0.0, 0.95), [1]);
+        assert!(under(turn, 0.95, 0.0).is_empty());
+        // Around whoever looks it has no outline, only its rings.
+        let mut points = vec![];
+        assert!(contour(&Behind, &Affine3A::IDENTITY, Vec3::ONE, &mut points).is_none());
+        assert!(contour(&Behind, &Affine3A::from_translation(Vec3::NEG_Z * 3.0), Vec3::ONE, &mut points).is_some());
+        assert!((24..=ROUND + 8).contains(&points.len()), "{}", points.len());
     }
 
     #[test]

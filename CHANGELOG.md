@@ -10,6 +10,8 @@ What a game or a program has to change when it takes a new version of the engine
 - **A scene can contain other scenes.** `Area3D area { scene: "scenes/Harbor.scene.hor" }` on an entity at the root of a scene puts the entities of that file below it. The file still opens and plays alone.
 - **Models can be cooked before a scene shows them.** `CookService::cook_ahead` takes a list, such as the one of `scene3d::wanted_ahead`, and works on it with at most half of the cores. A scene that needs a model goes first. The colliders of models with more than 2,048 triangles are kept beside the cooked model, so they are computed once.
 - **`Metrics::cells` says how much of a large scene is loaded,** with the memory and the time it takes.
+- **A mesh can cast a shadow without being drawn.** `Mesh3D::cast_shadows` is a `CastShadows3D` in place of a `bool`: `On`, `Off` or `Only`. With `Only`, cameras, reflections and light probes leave it out, as the body of a first-person player needs it. An instance of the renderer that is hidden has to clear `INSTANCE_NO_SHADOW` along with `INSTANCE_VISIBLE`.
+- **Fog in one place.** `FogVolume3D` is a box or a sphere of fog that the sun, lamps and shadows light like the fog of the scene. `fog.shafts` of the `Environment3D` sets the strength of light shafts, from 0 to 2.
 - **`horizon_ui::region_map::RegionMap`** shows land in regions from above, such as the cells of a scene, and says which region was pressed and which rectangle was drawn. It is behind the feature `tool-controls`.
 
 ## Release 18

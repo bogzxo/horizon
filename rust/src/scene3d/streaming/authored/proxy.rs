@@ -497,7 +497,10 @@ impl Surface {
                     let grass = [46, 68, 23, 255];
                     self.ground(m, area, &h, material.map_or(grass, |c| color(c, grass)));
                 }
-                "Mesh3D" if !matches!(field(c, "visible"), Some(Value::Bool(false))) => {
+                "Mesh3D"
+                    if !matches!(field(c, "visible"), Some(Value::Bool(false)))
+                        && field(c, "cast_shadows").and_then(Value::as_str) != Some("only") =>
+                {
                     if let Some(outline) = models.get(c) {
                         let base = self.mesh.positions.len() as u32;
                         for &(p, n, rgb) in &outline.vertices {

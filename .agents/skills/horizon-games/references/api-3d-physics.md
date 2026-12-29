@@ -8,7 +8,7 @@ A mesh from a `.glb`, `.gltf` or `.obj` file.
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
 | `asset` | asset | `""` | The mesh file. |
-| `cast_shadows` | bool | `true` | Whether it casts shadows. |
+| `cast_shadows` | on, off, only | `on` | Whether it casts shadows. `only` casts shadows without drawing the mesh in cameras, reflections, or light probes. |
 | `visible` | bool | `true` | Whether it is visible. |
 | `lod_bias` | float | `0` | LOD bias in powers of two. 1 allows twice the error, -1 half of it. |
 | `tint` | color | `0xffffff` | Color multiplied with its materials. |

@@ -210,6 +210,7 @@ pub fn register(registry: &mut Registry) {
             |c, v| c.layer = v,
         ))
         .register(audio_source())
+        .register(fog_volume())
         .register(fields!(component::<Streaming3D>("Rendering", "Streaming3D", "Rendering"); float: distance;))
         .register(texts!(component::<Area3D>("Rendering", "Area3D", "Rendering"); Asset: scene = AssetPath::new))
         .register(fields!(component::<AudioListener3D>("Audio", "AudioListener3D", "Audio"); bool: active;))
@@ -220,8 +221,9 @@ pub fn register(registry: &mut Registry) {
 fn nanite_mesh() -> ComponentType<Mesh3D> {
     let mesh = component::<Mesh3D>("Rendering", "Mesh3D", "Rendering");
     let mesh = texts!(mesh; Asset: asset = AssetPath::new);
+    let mesh = choice!(mesh, cast_shadows: CastShadows3D { "on" = On, "off" = Off, "only" = Only });
     let mesh = choice!(mesh, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
-    fields!(mesh; bool: cast_shadows, visible; float: lod_bias, sway; color: tint;)
+    fields!(mesh; bool: visible; float: lod_bias, sway; color: tint;)
 }
 
 fn water() -> ComponentType<Water3D> {
@@ -409,7 +411,7 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
     let world = group!(world, sky; color: color; float: intensity; color: sun_color; float: sun_intensity;);
     let world = choice!(world, gi.mode: Gi3D { "auto" = Auto, "off" = Off, "sky" = Sky, "probes" = Probes });
     let world = group!(world, gi; float: intensity; color: ambient_color; float: ambient_intensity;);
-    let world = group!(world, fog; float: density, height, falloff, anisotropy; color: color;);
+    let world = group!(world, fog; float: density, height, falloff, anisotropy, shafts; color: color;);
     let world = choice!(world, exposure.mode: Exposure3D { "auto" = Auto, "manual" = Manual });
     let world = group!(world, exposure; float: ev100, bias, speed_up, speed_down, histogram_clip;);
     let world = group!(world, bloom; float: intensity, threshold;);
@@ -468,6 +470,12 @@ fn probe() -> ComponentType<ReflectionProbe3D> {
     let probe = component::<ReflectionProbe3D>("Rendering", "ReflectionProbe3D", "Lighting");
     let probe = choice!(probe, refresh: ProbeRefresh3D { "once" = Once, "always" = Always });
     fields!(probe; vec3: size; float: blend; int: priority;)
+}
+
+fn fog_volume() -> ComponentType<FogVolume3D> {
+    let fog = component::<FogVolume3D>("Rendering", "FogVolume3D", "Rendering");
+    let fog = choice!(fog, shape: FogShape3D { "box" = Box, "sphere" = Sphere });
+    fields!(fog; vec3: size; float: density, edge_fade; color: color;)
 }
 
 fn camera() -> ComponentType<Camera3D> {

@@ -3121,3 +3121,224 @@ fn a_lamp_that_moves_is_looked_for_where_it_shines() {
     let [first, count] = groups(&[(ahead(-5.0, 20.0), 1.0), (ahead(5.0, 20.0), 1.0)]);
     assert!(first[0] < 48 && first[0] + count[0] > 72, "both of two lamps");
 }
+
+/// A first-person player mesh set to `INSTANCE_SHADOW_ONLY` from the start never appears in the
+/// camera, reflections, or light probes, streams its fine detail through the shadow pass alone,
+/// and casts the same shadow on the floor as the drawn mesh on both DX12 and Vulkan.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn first_person_player_casts_a_shadow() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "first_person_player_casts_a_shadow", |rig| {
+        let rig = &rig;
+        let mut body = with_raster::column();
+        for p in &mut body.positions {
+            let fold = 1.0 + 0.04 * (40.0 * p.z.atan2(p.x)).sin() * (40.0 * p.y).sin();
+            (p.x, p.z) = (p.x * fold, p.z * fold);
+        }
+        let cooked_body = cook(&body);
+        assert!(cooked_body.pages.len() > 1, "figure mesh must have multiple streaming pages");
+        let bones = cooked_body.rig.clone().expect("rigged figure");
+        let turn = Quat::from_rotation_z(0.35);
+        let bone_records = with_raster::records(&bones, &with_raster::bent(&bones, turn, 1.0), 1);
+
+        let floor_mesh = primitives::cuboid(Vec3::ONE);
+        let matte = GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], roughness: 1.0, metallic: 0.0, ..Default::default() };
+        let mirror = GpuMaterial { base_color: [0.95, 0.95, 0.95, 1.0], roughness: 0.04, metallic: 1.0, ..Default::default() };
+        let red_glow = GpuMaterial {
+            base_color: [1.0, 0.0, 0.0, 1.0],
+            emissive: [200.0, 0.0, 0.0],
+            roughness: 1.0,
+            metallic: 0.0,
+            ..Default::default()
+        };
+        let sun_dir = Vec3::new(0.45, -0.65, -0.61).normalize();
+        let size = [640, 360];
+        let pool = [4096, 4096];
+
+        let build = |eye: Vec3, to: Vec3, figure_flags: u32, with_figure: bool| {
+            let mut view = looking(eye, to, size, pool);
+            view.settings.gtao = false;
+            view.settings.reflections = false;
+            view.settings.gi = GiMode::Off;
+            let mut stage = Stage::new(rig, view);
+            let block = stage.cook(&floor_mesh);
+            let fig_handle = stage.world.meshes.len() as u32;
+            stage.world.meshes.push((crate::MeshHandle(fig_handle), Arc::new(cooked_body.clone())));
+            // Large floor at y = 0.
+            stage.place(block, Vec3::new(0.0, -0.25, 0.0), Quat::IDENTITY, Vec3::new(30.0, 0.5, 30.0), matte);
+            let fig_index = stage.world.instances.len();
+            if with_figure {
+                let slot = stage.world.materials.len() as u32;
+                stage.world.materials.push(red_glow);
+                stage.world.instance_materials.push(slot);
+                let (world, max_scale) = crate::view::instance_rows(Vec3::new(0.0, 0.9, 0.0), Quat::IDENTITY, Vec3::splat(0.45));
+                stage.world.instances.push(GpuInstance {
+                    world,
+                    prev_world: world,
+                    mesh: fig_handle,
+                    material_base: slot,
+                    flags: figure_flags,
+                    max_scale,
+                    pose: (fig_index + 1) as u32,
+                    ..bytemuck::Zeroable::zeroed()
+                });
+                stage.world.instances.extend_from_slice(&bone_records);
+            }
+            stage.world.environment = GpuEnvironment {
+                sun_direction: sun_dir.into(),
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [1000.0; 3],
+                ambient: [0.0; 3],
+                sky_intensity: 0.0,
+                gi_intensity: 0.0,
+                gi_mode: GiMode::Off as u32,
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            (stage, fig_index as u32, block)
+        };
+
+        let figure_pixels = |stage: &Stage, fig_index: u32| -> usize {
+            let visible: Vec<GpuVisibleCluster> = stage.buffer(rig, &stage.scene.visible_clusters);
+            let ids: Vec<[u32; 2]> = rig.gpu.read_texture(&stage.targets.visibility.texture, 0);
+            ids.iter().filter(|id| id[0] != 0 && visible[id[0] as usize - 1].instance == fig_index).count()
+        };
+
+        // 1. Fresh start with `INSTANCE_SHADOW_ONLY`, viewed from the player's own eyes looking
+        // through their body toward the floor shadow ahead.
+        let (mut fp, fig_index, _) = build(Vec3::new(0.0, 1.55, 0.0), Vec3::new(0.75, 0.0, -1.05), INSTANCE_SHADOW_ONLY, true);
+        fp.settle(rig);
+        let fp_shot = fp.shoot(rig);
+        assert_eq!(figure_pixels(&fp, fig_index), 0, "{}: shadow-only figure appeared in eye view", rig.name);
+        let fp_dark = fp_shot.hdr.iter().filter(|c| c.max_element() < 1.0).count();
+        let fp_lit = fp_shot.hdr.iter().filter(|c| c.max_element() > 50.0).count();
+        assert!(fp_dark > 500 && fp_lit > 500, "{}: expected floor shadow from eye view (dark={fp_dark}, lit={fp_lit})", rig.name);
+
+        // 2. Compare the floor shadow of the fresh shadow-only figure against the drawn figure
+        // from a camera that sees the floor shadow without seeing the figure itself.
+        let cam_pos = Vec3::new(0.63, 0.84, -0.66);
+        let cam_to = Vec3::new(0.53, 0.0, -1.31);
+        let (mut so_stage, so_fig, _) = build(cam_pos, cam_to, INSTANCE_SHADOW_ONLY, true);
+        so_stage.settle(rig);
+        let so_shot = so_stage.shoot(rig);
+        assert_eq!(figure_pixels(&so_stage, so_fig), 0, "{}: shadow-only figure visible in floor camera", rig.name);
+
+        let (mut drawn_stage, drawn_fig, _) = build(cam_pos, cam_to, INSTANCE_VISIBLE, true);
+        drawn_stage.settle(rig);
+        let drawn_shot = drawn_stage.shoot(rig);
+        assert_eq!(figure_pixels(&drawn_stage, drawn_fig), 0, "{}: floor camera should not see the drawn figure", rig.name);
+
+        let (mut dark, mut lit, mut mismatches) = (0usize, 0usize, 0usize);
+        for (a, b) in so_shot.hdr.iter().zip(&drawn_shot.hdr) {
+            let (la, lb) = (a.max_element(), b.max_element());
+            if la < 1.0 && lb < 1.0 {
+                dark += 1;
+            } else if la > 50.0 && lb > 50.0 {
+                lit += 1;
+            } else if (la - lb).abs() > 20.0 {
+                mismatches += 1;
+            }
+        }
+        println!("{}: floor shadow comparison dark={dark} lit={lit} mismatches={mismatches}", rig.name);
+        assert!(dark > 1_000 && lit > 1_000, "{}: dark={dark} lit={lit}", rig.name);
+        assert!(mismatches <= 5, "{}: shadow-only floor shadow differed from drawn ({mismatches} pixels)", rig.name);
+
+        // 3. Verify shadow-only meshes (both posed and static) do not appear in reflections or light probes.
+        let probe_scene = |figure_flags: u32, with_figure: bool, eye: Vec3| {
+            let (mut stage, _, block) = build(eye, Vec3::new(0.0, 1.0, -2.5), figure_flags, with_figure);
+            // Enclose with walls and a mirror wall at z = -2.5 facing +Z.
+            stage.place(block, Vec3::new(0.0, 1.5, -2.5), Quat::IDENTITY, Vec3::new(6.0, 3.0, 0.2), mirror);
+            stage.place(block, Vec3::new(0.0, 3.1, 0.0), Quat::IDENTITY, Vec3::new(6.0, 0.2, 6.0), matte);
+            stage.place(block, Vec3::new(-3.0, 1.5, 0.0), Quat::IDENTITY, Vec3::new(0.2, 3.0, 6.0), matte);
+            stage.place(block, Vec3::new(3.0, 1.5, 0.0), Quat::IDENTITY, Vec3::new(0.2, 3.0, 6.0), matte);
+            stage.place(block, Vec3::new(0.0, 1.5, 3.0), Quat::IDENTITY, Vec3::new(6.0, 3.0, 0.2), matte);
+            if with_figure {
+                // Also add a static (pose == 0) bright red shadow-only prop beside the figure.
+                let mut prop = stage.world.instances.len();
+                stage.place(block, Vec3::new(0.9, 1.0, -0.3), Quat::IDENTITY, Vec3::splat(0.5), red_glow);
+                stage.world.instances[prop].flags = figure_flags;
+                let _ = &mut prop;
+            }
+            // No sun or ambient: only the red emissive meshes could illuminate probes or show in the mirror.
+            stage.world.environment = GpuEnvironment {
+                sun_direction: sun_dir.into(),
+                sun_color: [0.0; 3],
+                ambient: [0.0; 3],
+                sky_intensity: 0.0,
+                gi_intensity: 1.0,
+                gi_mode: GiMode::Probes as u32,
+                flags: 0,
+                ..Default::default()
+            };
+            stage.world.views[0].settings.gi = GiMode::Probes;
+            stage.world.views[0].settings.reflections = true;
+            stage.world.light_probes.push(crate::gi::tests::volume(Vec3::new(-2.8, 0.1, -2.3), Vec3::new(2.8, 2.8, 2.8)));
+            stage.world.probes.push(crate::ReflectionProbe {
+                entity: 9,
+                position: Vec3::new(0.0, 1.5, 0.0),
+                rotation: Quat::IDENTITY,
+                half_extent: Vec3::new(3.0, 1.6, 3.0),
+                blend: 0.1,
+                priority: 0,
+                always: false,
+            });
+            stage.settle(rig);
+            crate::gi::tests::bake(rig, &mut stage);
+            crate::gi::tests::run(rig, &mut stage, 40);
+            stage.shoot(rig).hdr.iter().map(|c| c.x).fold(0.0f32, f32::max)
+        };
+        let eye = Vec3::new(0.0, 1.55, 0.0);
+        let red_shadow_only = probe_scene(INSTANCE_SHADOW_ONLY, true, eye);
+        let red_empty = probe_scene(0, false, eye);
+        let red_drawn = probe_scene(INSTANCE_VISIBLE, true, Vec3::new(0.0, 1.2, 1.8));
+        println!("{}: mirror/probe max red shadow_only={red_shadow_only:.4} empty={red_empty:.4} drawn={red_drawn:.4}", rig.name);
+        assert!(red_drawn > 1.0, "{}: drawn emissive figure should appear in mirror/probes ({red_drawn})", rig.name);
+        assert!(
+            (red_shadow_only - red_empty).abs() < 1e-2,
+            "{}: shadow-only leaked into reflections or light probes (shadow_only={red_shadow_only}, empty={red_empty})",
+            rig.name
+        );
+    });
+}
+
+/// Hidden instances (with flags (0, 0)) never cast shadows, whether their original component had
+/// `cast_shadows` false or true, while `INSTANCE_SHADOW_ONLY` casts a shadow and
+/// `INSTANCE_VISIBLE | INSTANCE_NO_SHADOW` does not.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn hidden_instances_never_cast_shadows() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "hidden_instances_never_cast_shadows", |rig| {
+        let rig = &rig;
+        let cube = primitives::cuboid(Vec3::ONE);
+        let matte = GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], roughness: 1.0, metallic: 0.0, ..Default::default() };
+        let run_case = |caster_flags: u32| {
+            let mut view = looking(Vec3::new(0.0, 5.0, 4.0), Vec3::new(0.0, 0.0, 0.0), [320, 180], [2048, 2048]);
+            view.settings.gtao = false;
+            view.settings.reflections = false;
+            view.settings.gi = GiMode::Off;
+            let mut stage = Stage::new(rig, view);
+            let block = stage.cook(&cube);
+            // Beyond the edges of the view, as the background is black like a shadow.
+            stage.place(block, Vec3::new(0.0, -0.25, 0.0), Quat::IDENTITY, Vec3::new(60.0, 0.5, 60.0), matte);
+            let caster = stage.world.instances.len();
+            stage.place(block, Vec3::new(0.0, 3.0, 0.0), Quat::IDENTITY, Vec3::new(3.0, 0.5, 3.0), matte);
+            stage.world.instances[caster].flags = caster_flags;
+            stage.world.environment = GpuEnvironment {
+                sun_direction: Vec3::new(0.0, -1.0, -0.05).normalize().into(),
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [1000.0; 3],
+                ambient: [0.0; 3],
+                sky_intensity: 0.0,
+                gi_intensity: 0.0,
+                gi_mode: GiMode::Off as u32,
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            stage.settle(rig);
+            stage.shoot(rig).hdr.iter().filter(|c| c.max_element() < 1.0).count()
+        };
+        assert_eq!(run_case(0), 0, "{}: hidden (0, 0) must cast no shadow", rig.name);
+        assert_eq!(run_case(INSTANCE_VISIBLE | INSTANCE_NO_SHADOW), 0, "{}: no-shadow must cast no shadow", rig.name);
+        assert!(run_case(INSTANCE_SHADOW_ONLY) > 1_000, "{}: shadow-only must cast a shadow", rig.name);
+    });
+}

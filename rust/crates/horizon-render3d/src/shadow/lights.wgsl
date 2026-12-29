@@ -9,6 +9,7 @@ var<private> looking_through: u32;
 var<private> from_eye: bool;
 fn cut_origin() -> vec3<f32> { return select(view.camera_pos, shadows.eye_scale.xyz, from_eye); }
 fn fixed_cut() -> bool { return !from_eye && (view.flags & VIEW_ORTHO) != 0u; }
+fn wants_instance(flags: u32) -> bool { return casts_shadow(flags); }
 // The instance pass has no hierarchy binding. It keeps the mesh bound.
 fn instance_room(instance: u32, mesh: GpuMesh, before: bool) -> Room {
     return room_of(instance, mesh.bounds_center, mesh.half_extent, mesh.flags);

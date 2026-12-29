@@ -294,7 +294,7 @@ fn mesh(random: &mut Random) -> Mesh3D {
     let asset = AssetPath::new(["sheet.glb", "tree.glb", "missing.glb", ""][random.below(4).min(random.below(4))]);
     Mesh3D {
         asset,
-        cast_shadows: random.once_in(2),
+        cast_shadows: [CastShadows3D::On, CastShadows3D::Off, CastShadows3D::Only][random.below(3)],
         lod_bias: random.below(3) as f32 - 1.0,
         ..Default::default()
     }

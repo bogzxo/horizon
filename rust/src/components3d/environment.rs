@@ -51,6 +51,8 @@ pub struct EnvironmentFog3D {
     pub anisotropy: f32,
     /// Color of the fog itself. Lights shine in it with their own.
     pub color: Color,
+    /// Strength of the light shafts of the sun, from 0 for none to 2. 1 is what the density of the air gives in nature.
+    pub shafts: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,7 +170,7 @@ impl Default for EnvironmentGi3D {
 
 impl Default for EnvironmentFog3D {
     fn default() -> Self {
-        Self { density: 0.0, height: 0.0, falloff: 0.1, anisotropy: 0.3, color: Color::WHITE }
+        Self { density: 0.0, height: 0.0, falloff: 0.1, anisotropy: 0.3, color: Color::WHITE, shafts: 1.0 }
     }
 }
 
@@ -290,7 +292,10 @@ impl Environment3D {
         look.sky.intensity = day.sky;
         look.gi.mode = Gi3D::Sky;
         look.gi.intensity = day.indirect;
-        if matches!(look.quality, Quality3D::Quality | Quality3D::Cinematic) && look.fog == EnvironmentFog3D::default() {
+        // The strength of the shafts alone says nothing about how thick the air is.
+        let shafts = look.fog.shafts;
+        let has_own_fog = look.fog != EnvironmentFog3D { shafts, ..Default::default() };
+        if matches!(look.quality, Quality3D::Quality | Quality3D::Cinematic) && !has_own_fog {
             // The planet atmosphere covers long paths. A shallow layer of
             // damp air in the valleys also sees shadows from trees and clouds.
             look.fog = EnvironmentFog3D {
@@ -299,6 +304,7 @@ impl Environment3D {
                 falloff: 1.0 / 175.0,
                 anisotropy: 0.58,
                 color: Color { r: 0.87, g: 0.93, b: 1.0, a: 1.0 },
+                shafts,
             };
         }
         if let Some(light) = sun.and_then(|sun| world.get_mut::<DirectionalLight3D>(sun))
@@ -335,6 +341,7 @@ fn streamed_daylight_is_shared_by_the_presets_and_preserves_authored_weather() {
         assert_eq!((look.quality, look.gi.mode, look.sky.intensity), (quality, Gi3D::Sky, 0.74));
         assert_eq!(look.fog.density, 0.000005);
         assert_eq!(look.fog.falloff, 1.0 / 175.0);
+        assert_eq!(look.fog.shafts, 1.0);
         assert_eq!(world.get::<DirectionalLight3D>(id).unwrap().illuminance, 80_000.0);
         let expected = if quality == Quality3D::Cinematic { 0.7 } else { crate::render3d::Settings3D::STREAMED_DAY.clouds };
         assert_eq!(world.get::<Weather>(id).unwrap().clouds, expected);
@@ -375,6 +382,14 @@ fn streamed_daylight_keeps_custom_fog_and_the_lower_presets() {
         Environment3D::streamed_daylight(&mut world);
         assert_eq!(world.get::<Environment3D>(id).unwrap().fog, fog);
     }
+    // Shafts alone leave the density to the landscape.
+    let mut world = crate::scene::World::new();
+    let id = world.spawn("Sky");
+    let fog = EnvironmentFog3D { shafts: 1.6, ..Default::default() };
+    world.add(id, Environment3D { quality: Quality3D::Quality, fog, ..Default::default() });
+    Environment3D::streamed_daylight(&mut world);
+    let fog = world.get::<Environment3D>(id).unwrap().fog;
+    assert_eq!((fog.density, fog.shafts), (0.000005, 1.6));
 }
 
 impl Component for Environment3D {

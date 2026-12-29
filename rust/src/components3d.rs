@@ -106,12 +106,24 @@ pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
 pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 
+/// How a [`Mesh3D`] participates in shadow maps and cameras.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CastShadows3D {
+    /// Drawn in cameras, reflections, and light probes, and casts shadows.
+    #[default]
+    On,
+    /// Drawn without casting shadows.
+    Off,
+    /// Casts shadows without being drawn in cameras, reflections, or light probes.
+    Only,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mesh3D {
     /// The model. `street.glb#Lamp` takes one part of a file.
     pub asset: AssetPath,
-    /// Whether it throws shadows.
-    pub cast_shadows: bool,
+    /// Whether it casts shadows (`on`, `off`, or `only`).
+    pub cast_shadows: CastShadows3D,
     /// Whether it is drawn. Its collider stays either way.
     pub visible: bool,
     /// How coarse it may be drawn, in powers of two: 1 allows twice the error, -1 half of it.
@@ -135,7 +147,7 @@ impl Default for Mesh3D {
     fn default() -> Self {
         Self {
             asset: AssetPath::default(),
-            cast_shadows: true,
+            cast_shadows: CastShadows3D::On,
             visible: true,
             lod_bias: 0.0,
             tint: Color::WHITE,
@@ -729,6 +741,37 @@ impl Default for ReflectionProbe3D {
     }
 }
 
+/// The outline of a [`FogVolume3D`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FogShape3D {
+    #[default]
+    Box,
+    /// Fills `size`, so three different sizes give an ellipsoid.
+    Sphere,
+}
+
+/// Fog in one place, such as mist over a pond or dust in a beam of light. It adds to the fog of the scene, and the sun, lamps and
+/// shadows light it in the same way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FogVolume3D {
+    /// Whether it fills a box, or a sphere that touches the sides of that box.
+    pub shape: FogShape3D,
+    /// Metres. The space around the entity that it fills. It turns and grows with the entity.
+    pub size: Vec3,
+    /// How thick the fog is, as `fog.density` of the environment. 0 for none.
+    pub density: f32,
+    /// Color of the fog itself. Lights shine in it with their own.
+    pub color: Color,
+    /// The part of the way from the edge to the middle over which it thins out, from 0 for a hard edge to 1.
+    pub edge_fade: f32,
+}
+
+impl Default for FogVolume3D {
+    fn default() -> Self {
+        Self { shape: FogShape3D::Box, size: Vec3::new(10.0, 4.0, 10.0), density: 0.1, color: Color::WHITE, edge_fade: 0.25 }
+    }
+}
+
 /// Light that comes back from walls, floors and ceilings in a room or a street. A grid of probes keeps how much light arrives
 /// everywhere in the box, so the sky no longer lights what is under a roof.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -942,7 +985,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
-    LightProbeVolume3D, EnvironmentVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
+    LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
     Streaming3D, Area3D
 );
 

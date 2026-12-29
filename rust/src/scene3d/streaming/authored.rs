@@ -219,6 +219,7 @@ fn size(c: &ComponentSpec) -> Vec3 {
         }
         "Terrain3D" => Vec3::splat(20.0),
         "PlantField3D" => Vec3::splat(10.0),
+        "FogVolume3D" => Vec3::new(10., 4., 10.),
         _ => Vec3::splat(2. * number(c, "radius", 0.5)),
     }
 }
@@ -291,7 +292,8 @@ fn keep(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -> Opti
         match name.as_str() {
             "Mesh3D" | "Material3D" | "PrototypeBlock3D" | "Collider3D" | "BlockCollider3D"
             | "OmniLight3D" | "SpotLight3D" | "ReflectionProbe3D" | "LightProbeVolume3D"
-            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Streaming3D" => {}
+            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Streaming3D"
+            | "FogVolume3D" => {}
             "AudioSource3D"
                 if !e.nowhere && matches!(field(c, "spatialize"), Some(Value::Bool(true))) => {}
             "Water3D"

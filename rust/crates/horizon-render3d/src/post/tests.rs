@@ -1578,7 +1578,9 @@ fn what_stood_still_leaves_no_outline() {
         for (at, (memory, there)) in [(false, true), (true, true), (true, false)].into_iter().enumerate() {
             stage.world.views[0].settings.taa_memory = memory;
             if !there {
-                stage.world.instances[thing..thing + 2].iter_mut().for_each(|i| i.flags &= !INSTANCE_VISIBLE);
+                stage.world.instances[thing..thing + 2]
+                    .iter_mut()
+                    .for_each(|i| i.flags &= !(INSTANCE_VISIBLE | INSTANCE_NO_SHADOW));
                 stage.world.epoch += 1;
             }
             let mut ends = vec![(f32::MAX, 0.0f32); was.len()];
