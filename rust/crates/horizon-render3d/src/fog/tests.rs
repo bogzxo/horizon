@@ -94,6 +94,42 @@ fn turn_under_a_crown_keeps_the_sun_gap_in_place() {
     });
 }
 
+/// A dense, neutral medium in front of a bright amber lamp. Test the HDR
+/// response before display mapping so its shoulder cannot hide a clipped red channel.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn dense_fog_keeps_a_bright_lamps_color_and_gradient() {
+    Rig::each(module_path!(), "dense_fog_keeps_a_bright_lamps_color_and_gradient", |rig| {
+        use crate::trial::PLACED_FOG;
+        let before = PLACED_FOG.get();
+        PLACED_FOG.set(1.0);
+        let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
+        let env = GpuEnvironment {
+            fog_color: [1.0; 3], fog_density: 0.12, fog_height: 100.0, ..Default::default()
+        };
+        let mut stage = black(&rig, looking(Vec3::ZERO, Vec3::NEG_Z), &[wall], env);
+        let rgb = Vec3::new(1.0, 0.5, 0.25);
+        stage.world.lights = vec![lamp(Vec3::new(0.0, 0.0, -8.0), rgb * 160_000.0, 12.0)];
+        run(&rig, &mut stage, 80);
+        let shot = stage.shoot(&rig);
+        PLACED_FOG.set(before);
+        let peak = shot.hdr.iter().map(|p| p.x).fold(0.0_f32, f32::max);
+        let mut changes = 0;
+        let mut previous = -1.0;
+        for x in 160..260 {
+            let value = shot.hdr[90 * 320 + x];
+            assert!(value.is_finite() && value.min_element() >= 0.0);
+            if value.x > 0.1 {
+                assert!((value / value.x - rgb).abs().max_element() < 0.012);
+            }
+            if value.x != previous { changes += 1; }
+            previous = value.x;
+        }
+        println!("{} lamp peak {peak}, {changes} distinct steps in 100 pixels", rig.name);
+        assert!(peak > 100.0 && peak < 60_000.0 && changes > 90);
+    });
+}
+
 /// Every pixel against the sum over 300 steps along the line of sight, with the camera above the thick fog and inside of it.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
