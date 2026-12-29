@@ -150,7 +150,7 @@ impl Stage {
         write(&self.scene.instances, bytemuck::cast_slice(&world.instances));
         write(&self.scene.instance_materials, bytemuck::cast_slice(&world.instance_materials));
         write(&self.scene.materials, bytemuck::cast_slice(&world.materials));
-        write(&self.scene.environment, bytemuck::bytes_of(&world.shares.on(&world.environment)));
+        write(&self.scene.environment, bytemuck::bytes_of(&crate::fog::seen_environment(world)));
         crate::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         crate::probe::draw_boxes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.scene.lights, bytemuck::cast_slice(&lights));

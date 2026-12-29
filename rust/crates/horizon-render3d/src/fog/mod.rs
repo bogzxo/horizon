@@ -31,6 +31,17 @@ use crate::trial::FOG_BEHIND;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
+/// Bits 0 through 3 select the sky and sun, and the packed sky colour starts at bit 8.
+/// Without regional fog the exact height integral is available at every surface.
+pub(crate) fn seen_environment(world: &RenderWorld3D) -> GpuEnvironment {
+    const FOG_REGIONS: u32 = 16;
+    let mut seen = world.shares.on(&world.environment);
+    if places::has_regions(world) {
+        seen.flags |= FOG_REGIONS;
+    }
+    seen
+}
+
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
 const DEEP: TextureViewDimension = TextureViewDimension::D3;

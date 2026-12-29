@@ -40,8 +40,11 @@ fn moisture(world: &RenderWorld3D) -> f32 {
 }
 
 pub(super) fn needed(world: &RenderWorld3D) -> bool {
-    world.environment.fog_density > 0.0
-        || world.fog_volumes.iter().any(|v| v.density > 0.0)
+    world.environment.fog_density > 0.0 || has_regions(world)
+}
+
+pub(super) fn has_regions(world: &RenderWorld3D) -> bool {
+    world.fog_volumes.iter().any(|v| v.density > 0.0)
         || world.emitters.iter().any(|e| e.look == Look::Smoke && !e.follows && e.born > 0.0)
         || world.waters.iter().any(|w| w.river.is_some())
         || (crate::trial::AUTO_MIST.on() && ((!world.waters.is_empty() && moisture(world) > 0.0) || hollows(world)))
