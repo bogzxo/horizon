@@ -96,6 +96,11 @@ pub fn wanted(world: &World) -> Option<&Landscape3D> {
     })
 }
 
+/// Whether a landscape was started, which may still be loading.
+pub fn is_started(world: &World) -> bool {
+    world.resources.contains::<Live>()
+}
+
 /// Whether [`start`] put this entity into the world. It is far below the ground and nobody should see it.
 pub fn is_template(world: &World, id: EntityId) -> bool {
     world.resources.get::<Live>().is_some_and(|live| live.templates.contains(&id))
@@ -263,7 +268,7 @@ pub fn waits(world: &World) -> bool {
 }
 
 /// How many models are still to come, and one more until the crowns are measured.
-pub(crate) fn remaining(world: &World) -> usize {
+pub fn remaining(world: &World) -> usize {
     world.resources.get::<Live>().map_or(0, |live| match &live.step {
         Step::New(plan) => plan.landscape.templates.len(),
         Step::Loading(_, requests) => requests.waiting.len() + 1,

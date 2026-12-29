@@ -1754,6 +1754,9 @@ pub fn streamed_canopy(enabled: bool) {
 /// Tells whether the scene that starts now has a landscape in cells. One that comes later has its own answer, so the switches
 /// go back to what is usual without one. Those that were set to something else in between stay.
 pub fn landscape(on: bool) {
+    if LANDSCAPE.load(Relaxed) == on {
+        return;
+    }
     let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
     let usual = || wanted(&given, ON_DX12.load(Relaxed)).unwrap_or_else(|_| ALL.map(Switch::get).to_vec());
     let before = usual();

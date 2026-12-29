@@ -270,7 +270,7 @@ impl Environment3D {
         let mut sky = None;
         let mut sun = None;
         let mut weather = false;
-        for (id, entity) in world.iter() {
+        for (id, entity) in world.iter().filter(|(id, _)| world.hierarchy_enabled(*id)) {
             if sky.is_none() && entity.get::<Self>().is_some() {
                 sky = Some(id);
             }
