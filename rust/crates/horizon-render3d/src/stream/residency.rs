@@ -372,6 +372,10 @@ impl<B> Residency<B> {
     pub fn is_resident(&self, page: u32) -> bool {
         matches!(self.state(page), State::Resident { .. })
     }
+    pub(super) fn last_eviction(&self, page: u32) -> Option<u32> {
+        self.page(page)?.thrown_out
+    }
+
     /// It will never come.
     pub fn is_broken(&self, page: u32) -> bool {
         self.page(page).is_some_and(|p| p.broken)

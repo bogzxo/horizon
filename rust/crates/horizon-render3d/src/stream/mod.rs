@@ -224,6 +224,8 @@ pub struct Stream {
     levels: u32,
     /// Counts the meshes that came to be drawn.
     loaded: u32,
+    /// Optional reporting from the existing readback, with no extra GPU synchronization.
+    trace_pages_from: Option<u32>,
     /// The last frame that was encoded.
     frame: u32,
 }
@@ -231,6 +233,7 @@ pub struct Stream {
 impl Stream {
     pub fn new(_gpu: &Gpu) -> Self {
         Self {
+            trace_pages_from: std::env::var("HORIZON_TRACE_PAGES_FROM").ok().and_then(|s| s.parse().ok()),
             meshes: vec![],
             entries: HashMap::new(),
             coming: vec![],
@@ -685,6 +688,20 @@ impl Stream {
             (stats.pages_missing, stats.shadow_geometry_missing) = missing_by_pass(
                 &report.requests[..asked], report.counters[C_CAMERA_REQUESTS as usize], |page| residency.is_resident(page),
             );
+            if stats.pages_missing > stats.shadow_geometry_missing && self.trace_pages_from.is_some_and(|start| self.frame >= start) {
+                let camera = asked.min(report.counters[C_CAMERA_REQUESTS as usize] as usize);
+                for &[page, _] in &report.requests[..camera] {
+                    if page >= REQUEST_AHEAD || residency.is_resident(page) {
+                        continue;
+                    }
+                    if let Some(mesh) = self.meshes.iter().flatten().find(|m| m.pages.contains(&page)) {
+                        let local = page - mesh.pages.start;
+                        let level = mesh.asset.pages()[local as usize].lod_level;
+                        eprintln!("Camera miss frame {} mesh {} page {local} level {level} last eviction {:?}",
+                            self.frame, mesh.handle, residency.last_eviction(page));
+                    }
+                }
+            }
         });
         for new in coming.iter_mut().filter(|new| new.seen.is_some() && !new.is_good && has_stamps && has_all) {
             let numbers = numbers(new.id);
