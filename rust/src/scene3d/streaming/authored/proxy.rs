@@ -30,7 +30,14 @@ pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> He
 }
 
 #[derive(Default, Clone)]
-pub struct Proxies(HashMap<Key, Arc<NaniteMesh>>);
+pub struct Proxies(HashMap<Key, Option<Arc<NaniteMesh>>>);
+
+impl Proxies {
+    /// Entries with no geometry are tombstones for older versions of that cell.
+    pub fn take(&mut self, newer: Self) {
+        self.0.extend(newer.0);
+    }
+}
 
 pub fn cook_proxies(scene: &SceneSpec, plan: &Plan) -> Proxies {
     cook_with_heights(scene, plan, None)
@@ -41,11 +48,58 @@ pub fn cook_with_heights(
     plan: &Plan,
     files: Option<&TerrainHeights3D>,
 ) -> Proxies {
+    cook_with_models(scene, plan, files, &HashMap::new())
+}
+
+pub fn cook_with_models(
+    scene: &SceneSpec,
+    plan: &Plan,
+    files: Option<&TerrainHeights3D>,
+    assets: &HashMap<String, crate::scene3d::ReadyMesh3D>,
+) -> Proxies {
+    cook_cells_with_models(
+        scene,
+        plan,
+        &plan.entries.keys().copied().collect::<Vec<_>>(),
+        files,
+        &|| true,
+        assets,
+    )
+}
+
+pub fn cook_cells(
+    scene: &SceneSpec,
+    plan: &Plan,
+    keys: &[Key],
+    files: Option<&TerrainHeights3D>,
+    go_on: &dyn Fn() -> bool,
+) -> Proxies {
+    cook_cells_with_models(scene, plan, keys, files, go_on, &HashMap::new())
+}
+
+pub fn cook_cells_with_models(
+    scene: &SceneSpec,
+    plan: &Plan,
+    keys: &[Key],
+    files: Option<&TerrainHeights3D>,
+    go_on: &dyn Fn() -> bool,
+    assets: &HashMap<String, crate::scene3d::ReadyMesh3D>,
+) -> Proxies {
+    let mut models = models::Models::default();
+    for (path, asset) in assets {
+        models.add(path.clone(), asset.clone());
+    }
     let heights = heights(scene, files);
     Proxies(
-        plan.entries
-            .iter()
-            .filter_map(|(&key, entries)| Some((key, merge(scene, entries, &heights)?)))
+        keys.iter()
+            .take_while(|_| go_on())
+            .map(|&key| {
+                let mesh = plan
+                    .entries
+                    .get(&key)
+                    .and_then(|entries| merge(scene, entries, &heights, &models));
+                (key, mesh)
+            })
             .collect(),
     )
 }
@@ -89,7 +143,7 @@ pub fn show_proxies(world: &mut World, proxies: &Proxies, keys: &[Key]) {
         display.set(key, None);
     }
     for key in wanted {
-        display.set(key, proxies.0.get(&key).cloned());
+        display.set(key, proxies.0.get(&key).cloned().flatten());
     }
 }
 
@@ -169,6 +223,7 @@ impl Surface {
         parent: Affine3,
         section: Option<Area>,
         files: &HeightsByPath,
+        models: &models::Models,
     ) {
         if !e.enabled || e.nowhere {
             return;
@@ -194,6 +249,17 @@ impl Surface {
                     let grass = [46, 68, 23, 255];
                     self.ground(m, area, &h, material.map_or(grass, |c| color(c, grass)));
                 }
+                "Mesh3D" if !matches!(field(c, "visible"), Some(Value::Bool(false))) => {
+                    if let Some(outline) = models.get(c) {
+                        let base = self.mesh.positions.len() as u32;
+                        for &(p, n, rgb) in &outline.vertices {
+                            self.vertex(m, p, n, material.map_or(rgb, |c| color(c, rgb)));
+                        }
+                        self.mesh
+                            .indices
+                            .extend(outline.triangles.iter().map(|face| face.map(|i| i + base)));
+                    }
+                }
                 "PrototypeBlock3D" => {
                     let stone = [108, 103, 93, 255];
                     self.block(m, size(c), material.map_or(stone, |c| color(c, stone)));
@@ -202,7 +268,7 @@ impl Surface {
             }
         }
         for child in &e.children {
-            self.add(child, m, None, files);
+            self.add(child, m, None, files, models);
         }
     }
 }
@@ -211,6 +277,7 @@ pub(super) fn merge(
     scene: &SceneSpec,
     entries: &[Entry],
     heights: &HeightsByPath,
+    models: &models::Models,
 ) -> Option<Arc<NaniteMesh>> {
     let mut surface = Surface {
         mesh: TriMesh {
@@ -225,6 +292,7 @@ pub(super) fn merge(
             Affine3::IDENTITY,
             entry.section,
             heights,
+            models,
         );
     }
     let mut mesh = surface.mesh;

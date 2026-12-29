@@ -2592,6 +2592,8 @@ impl GameEngine {
             {
                 for layer in self.scenes.layers.iter_mut().filter(|layer| layer.below.updates()) {
                     meshes.provide_collisions(&mut layer.world);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    crate::scene3d::streaming::authored::provide(&mut layer.world, meshes);
                 }
             }
             'steps: for turn in 0..steps {

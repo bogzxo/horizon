@@ -14,16 +14,20 @@ pub use super::Node as Key;
 pub use crate::assets2d::Loading;
 pub use crate::hidl::uses::{ScriptUses, Spot};
 
+mod models;
 mod proxy;
 mod runtime;
 #[cfg(test)]
 mod tests;
 pub(crate) use proxy::Display;
-pub use proxy::{Proxies, cook_proxies, cook_with_heights, show_proxies};
+pub use proxy::{
+    Proxies, cook_cells, cook_cells_with_models, cook_proxies, cook_with_heights, cook_with_models,
+    show_proxies,
+};
 pub use runtime::{
     CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, ready, stats, update,
 };
-pub(crate) use runtime::{Folders, Runtime, Sections, section};
+pub(crate) use runtime::{Folders, Runtime, Sections, provide, section};
 
 #[derive(Clone, Debug)]
 pub enum Why {

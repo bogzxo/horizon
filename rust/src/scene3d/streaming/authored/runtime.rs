@@ -57,6 +57,7 @@ struct Source {
     bounds: BTreeMap<Key, Bounds>,
     distance: f32,
     heights: HeightsByPath,
+    models: models::Models,
     pinned: RwLock<HashSet<Key>>,
 }
 
@@ -98,7 +99,7 @@ impl CellSource for Source {
         let entries = &self.entries[&key];
         if detail == Detail::Trees {
             cell.authored = Some(batch(&self.scene, entries));
-        } else if let Some(mesh) = proxy::merge(&self.scene, entries, &self.heights) {
+        } else if let Some(mesh) = proxy::merge(&self.scene, entries, &self.heights, &self.models) {
             cell.proxy = Some((
                 super::super::Placement {
                     template: 0,
@@ -142,6 +143,7 @@ struct Loaded {
 pub(crate) struct Runtime {
     source: Arc<Source>,
     loader: Option<Loader<Cell>>,
+    requests_3d: Option<models::Requests>,
     pending: VecDeque<super::super::Change<Cell>>,
     loaded: HashMap<Key, Loaded>,
     cameras: Vec<EntityId>,
@@ -224,6 +226,7 @@ pub fn apply(
         pinned: RwLock::default(),
         distance: p.distance,
         heights: HeightsByPath::default(),
+        models: models::Models::default(),
         bounds: p
             .cells
             .iter()
@@ -254,6 +257,7 @@ pub fn apply(
         players,
         bounds: p.bounds,
         loader: None,
+        requests_3d: None,
         loaded: HashMap::new(),
         pending: VecDeque::new(),
         last: None,
@@ -284,6 +288,19 @@ pub fn apply(
     }
     world.resources.insert(live);
     report
+}
+
+pub(crate) fn provide(world: &mut World, library: &crate::scene3d::Meshes3D) {
+    if let Some(live) = world.resources.get_mut::<Runtime>()
+        && live.loader.is_none()
+        && live.requests_3d.is_none()
+    {
+        live.requests_3d = Some(models::Requests::new(
+            &live.source.scene,
+            &live.source.entries,
+            library,
+        ));
+    }
 }
 
 impl Runtime {
@@ -390,6 +407,14 @@ impl Runtime {
                 return;
             }
             let source = Arc::get_mut(&mut self.source).expect("source before starting the worker");
+            if self
+                .requests_3d
+                .as_mut()
+                .is_some_and(|pending| !pending.poll(&mut source.models))
+            {
+                return;
+            }
+            self.requests_3d = None;
             source.heights = proxy::heights(&source.scene, heights);
             self.loader = Some(Loader::start(self.source.clone(), |cell| cell));
         }
