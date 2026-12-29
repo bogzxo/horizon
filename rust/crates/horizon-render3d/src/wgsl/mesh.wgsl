@@ -145,7 +145,7 @@ fn ms_masked(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
         var v = t.vertices;
         if mirrored { v = v.xzy; }
         masked_output.triangles[index].indices = v;
-        masked_output.triangles[index].cull = invisible(v);
+        masked_output.triangles[index].cull = invisible(v) || is_strands(item.instance, t.material_slot);
         masked_output.triangles[index].ids = vec4<u32>(visible + 1u, index, materials_from + t.material_slot, left);
     }
 }

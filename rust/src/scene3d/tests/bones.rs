@@ -20,7 +20,7 @@ pub(super) fn rig(bones: usize) -> Rig {
 }
 
 /// A stage whose only model has so many bones.
-fn stage(bones: usize) -> Stage {
+pub(super) fn stage(bones: usize) -> Stage {
     let stage = Stage::new();
     change_model(&stage, bones);
     stage
@@ -34,13 +34,13 @@ fn change_model(stage: &Stage, bones: usize) {
     shelf.files.insert(edition, ready(Arc::new(mesh)));
 }
 
-fn animated(stage: &mut Stage, at: Vec3) -> EntityId {
+pub(super) fn animated(stage: &mut Stage, at: Vec3) -> EntityId {
     let id = stage.mesh(at);
     stage.world.add(id, Animator3D::new("reach"));
     id
 }
 
-fn tick(stage: &mut Stage, seconds: f32) {
+pub(super) fn tick(stage: &mut Stage, seconds: f32) {
     stage.world.fixed_update(seconds);
 }
 

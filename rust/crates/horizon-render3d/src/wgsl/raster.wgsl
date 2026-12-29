@@ -59,6 +59,7 @@ fn vs_masked(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
     let item = visible_clusters[drawn.visible];
     let data = cluster_data(item.cluster);
     let slot = triangle(item.cluster, data, drawn.triangle).material_slot;
+    if is_strands(item.instance, slot) { return MaskedOut(vec4<f32>(2.0, 2.0, 0.0, 1.0), 0u, 0u, 0u, vec2<f32>(0.0), 0.0); }
     return MaskedOut(drawn.clip, drawn.visible + 1u, drawn.triangle, instances[item.instance].material_base + slot,
         uv_of(item.cluster, data, drawn.vertex), left_to_bricks(item.cluster, item.instance));
 }

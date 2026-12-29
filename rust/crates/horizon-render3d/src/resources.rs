@@ -421,6 +421,10 @@ pub struct ViewResources {
     pub part: Option<usize>,
     /// Where the faces of a cube get their data from, see [`FrameContext::write`](crate::frame::FrameContext::write).
     pub belt: Option<wgpu::util::StagingBelt>,
+    /// Metres up to which this view draws strands in place of hair cards, 0 for cards everywhere, and the pixels in which this frame has
+    /// some: left, top, width and height.
+    pub strands: f32,
+    pub hair: Option<[u32; 4]>,
     /// While the steps are timed, what they consist of.
     pub(crate) parts: Option<crate::parts::Parts>,
 }
@@ -481,6 +485,8 @@ impl ViewResources {
             environment: None,
             part: None,
             belt: None,
+            strands: 0.0,
+            hair: None,
             parts: None,
         }
     }

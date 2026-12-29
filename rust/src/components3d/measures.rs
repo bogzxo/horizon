@@ -8,6 +8,7 @@ const GALE: f64 = 17.0;
 
 /// The focal length of a camera. The scene has it in millimetres too.
 const FOCAL: Unit = Unit::new("mm");
+const MILLIMETRES: Unit = Unit::new("mm");
 const DEGREES_A_SECOND: Unit = Unit::new("\u{b0}/s");
 const RADIANS_A_SECOND: Unit = Unit::new("rad/s");
 const A_SECOND: Unit = Unit::new("/s");
@@ -213,6 +214,14 @@ const MEASURES: &[(&str, &[Measure])] = &[
             only("size", Unit::METRES),
             slider("density", 0.0, 0.5, Unit::NONE),
             share("edge_fade"),
+        ],
+    ),
+    (
+        "Hair3D",
+        &[
+            slider("thickness", 0.04, 0.4, MILLIMETRES),
+            share("density"),
+            share("gloss"),
         ],
     ),
     (

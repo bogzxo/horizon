@@ -35,7 +35,10 @@ pub struct GpuClouds {
     /// Metres above the ground, and cells in a metre.
     pub height: f32, pub per_metre: f32,
     /// Where the wind brings them from, along x and z.
-    pub from_wind: [f32; 2], pub pad: [f32; 2],
+    pub from_wind: [f32; 2],
+    /// Metres up to which this view draws strands in place of hair cards, see [`INSTANCE_STRANDS_SHIFT`]. 0 for cards everywhere. It isn't
+    /// about clouds, and stands here because a view has room for it.
+    pub strands: f32, pub pad: f32,
 }
 /// Weather and per-view streaming controls.
 #[repr(C)] #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -298,6 +301,9 @@ pub const INSTANCE_WHOLE: u32 = 128;
 /// `horizon-render3d`.
 pub const INSTANCE_SWAYS: u32 = 512;
 pub const INSTANCE_PHASE_SHIFT: u32 = 10;
+/// Six bits of an instance with a pose, which never sways: the material slot of its hair cards and one more, or 0 without strands
+/// that can take their place.
+pub const INSTANCE_STRANDS_SHIFT: u32 = 10;
 pub const INSTANCE_TURN_SHIFT: u32 = 16;
 /// It has leaves, whose error doesn't grow with the distance.
 pub const INSTANCE_LEAVES: u32 = 1 << 22;

@@ -651,6 +651,7 @@ impl Quality3D {
         settings.gtao &= own.gtao;
         settings.taa &= own.taa;
         settings.bloom &= own.bloom;
+        settings.hair &= own.hair;
     }
 
     /// How finely meshes are drawn, and what they may take on the card.
@@ -783,6 +784,38 @@ pub struct FogVolume3D {
 impl Default for FogVolume3D {
     fn default() -> Self {
         Self { shape: FogShape3D::Box, size: Vec3::new(10.0, 4.0, 10.0), density: 0.1, color: Color::WHITE, edge_fade: 0.25 }
+    }
+}
+
+/// Strands of hair on the head of a figure, beside its `Mesh3D` and `Animator3D`. They take the place of the hair cards of the model
+/// with the qualities `cinematic`, `quality` and `balanced`, up to about 30 m from the camera. The cards still throw the shadow, and
+/// they are the hair everywhere else.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hair3D {
+    /// A `.groom` file, which was made for the model. It names the bones that the strands follow and the material of the cards.
+    pub groom: AssetPath,
+    /// Color at the roots.
+    pub color: Color,
+    /// Color at the tips.
+    pub tip_color: Color,
+    /// Millimeters across a strand.
+    pub thickness: f32,
+    /// The share of the strands in the file, from 0 to 1.
+    pub density: f32,
+    /// From 0 for dull hair to 1 for hair with narrow, bright highlights.
+    pub gloss: f32,
+}
+
+impl Default for Hair3D {
+    fn default() -> Self {
+        Self {
+            groom: AssetPath::default(),
+            color: Color::rgb8(60, 46, 37),
+            tip_color: Color::rgb8(84, 64, 50),
+            thickness: 0.12,
+            density: 1.0,
+            gloss: 0.5,
+        }
     }
 }
 
@@ -1006,7 +1039,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
-    LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
+    LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
     Streaming3D, Area3D, Landscape3D, TreeStand3D, GroundCover3D
 );
 

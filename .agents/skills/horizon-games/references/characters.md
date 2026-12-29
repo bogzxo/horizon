@@ -107,6 +107,7 @@ entity Body {
 | Pathfinding around obstacles | `NavMeshAgent3D` beside `CharacterBody3D`, plus `NavMesh3D` in the scene |
 | Ragdoll fall and recovery | `Ragdoll3D` beside `Animator3D` |
 | Foot IK on stairs/slopes without `Locomotion3D` | `FootPlacement3D` beside `Animator3D` |
+| Strands of hair | `Hair3D` with a `.groom` file beside `Mesh3D` and `Animator3D` |
 | Held item or hat on a bone | Child entity with `BoneAttachment3D` |
 
 ```hor file=prefabs/guard.prefab.hor

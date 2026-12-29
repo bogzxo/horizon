@@ -10,7 +10,7 @@ use crate::inputs::Input;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, LightShares, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
-use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream, tracks, water};
+use crate::{cull, debug, fog, gi, glass, grass, hair, light, material, particles, post, probe, raster, shadow, sky, stream, tracks, water};
 
 /// The two occlusion passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -56,6 +56,8 @@ pub enum Step {
     Motion,
     /// Over what the steps before it have left, as grass is in no visibility buffer.
     Grass,
+    /// Strands of hair, straight into the G-buffer too.
+    Hair,
     Gtao,
     Gi,
     Reflections,
@@ -117,6 +119,7 @@ pub const FRAME: &[Step] = &[
     Shade,
     Motion,
     Grass,
+    Hair,
     Gtao,
     Gi,
     Reflections,
@@ -169,6 +172,7 @@ impl Step {
             Shade => "shade",
             Motion => "motion",
             Grass => "grass",
+            Hair => "hair",
             Gtao => "gtao",
             Gi => "gi",
             Reflections => "reflections",
@@ -269,6 +273,7 @@ pub struct Passes {
     pub water: Box<water::Lakes>,
     pub glass: glass::Glass,
     pub grass: grass::Grass,
+    pub strands: hair::Strands,
     pub tracks: Box<tracks::Tracks>,
     pub particles: particles::Particles,
     pub debug: debug::Debug,
@@ -276,8 +281,8 @@ pub struct Passes {
     prints: [u64; RENEWED.len()],
 }
 /// The passes that take new shaders while the program runs, in the order in which [`Passes::renew`] knows them.
-const RENEWED: [&[crate::pass::PassDesc]; 8] =
-    [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES, glass::PASSES, material::PASSES, water::PASSES, grass::WET_PASSES];
+const RENEWED: [&[crate::pass::PassDesc]; 9] =
+    [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES, glass::PASSES, material::PASSES, water::PASSES, grass::WET_PASSES, hair::PASSES];
 
 impl Passes {
     /// The GPU refused the last frame, so the shadows that belong to it aren't there. The faces of light probes are drawn with
@@ -309,6 +314,7 @@ impl Passes {
             water: Box::new(water::Lakes::new(gpu)),
             glass: glass::Glass::new(gpu),
             grass: grass::Grass::new(gpu),
+            strands: Default::default(),
             tracks: Default::default(),
             particles: particles::Particles::new(gpu),
             debug: debug::Debug::new(gpu),
@@ -346,7 +352,7 @@ impl Passes {
         let (glass, water) = (&mut self.glass, &mut self.water);
         let clear = || join(|| glass.make(gpu, world, all), || water.make(gpu, world, all));
         let four = || join(clear, || self.probe.make(gpu, world, view, all));
-        let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
+        let five = || join(|| self.fog.make(gpu, &sampler, world, all), || join(|| self.grass.make(gpu, world, all), || self.strands.make(gpu, world)));
         let ground = || join(|| self.tracks.make(gpu, world, all), || self.material.make(gpu, world));
         let six = || join(|| self.particles.make(gpu, &sampler, world, all), ground);
         let seven = || join(|| cull.make_captures(gpu, captures), || self.post.make(gpu, world, view));
@@ -382,6 +388,9 @@ impl Passes {
         if now[7] != was[7] {
             self.grass.renew();
         }
+        if now[8] != was[8] {
+            self.strands = Default::default();
+        }
     }
 
     /// Changes with the shaders of the passes that [`renew`](Self::renew) doesn't know.
@@ -403,6 +412,7 @@ impl Passes {
             || self.probe.is_making()
             || self.fog.is_making()
             || self.grass.is_making()
+            || self.strands.is_making()
             || self.tracks.is_making()
             || self.particles.is_making()
             || self.post.is_making()
@@ -444,6 +454,7 @@ impl Passes {
             Shade => self.material.shade(ctx),
             Motion => self.material.motion(ctx),
             Grass => self.grass.record(ctx),
+            Hair => self.strands.record(ctx),
             Gtao => {
                 self.debug.surfaces(ctx);
                 self.post.gtao(ctx);
@@ -540,6 +551,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         water::PASSES,
         glass::PASSES,
         grass::PASSES,
+        hair::PASSES,
         tracks::PASSES,
         particles::PASSES,
         debug::PASSES,
@@ -581,6 +593,7 @@ mod tests {
             // Whatever keeps a print reads this frame's.
             [StreamUpload, Tracks, Classify, Shade, Grass],
             [Grass, Gtao, Gi, Reflections, Lighting],
+            [Motion, Grass, Hair, Gtao, Gi],
             [Fog, Water, Glass, Particles, Taa],
             [Gi, Lighting, Sky, Fog, Water],
             [Lighting, Unlit, Fog, Glass, Exposure],

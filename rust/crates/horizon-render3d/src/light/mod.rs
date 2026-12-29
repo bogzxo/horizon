@@ -444,6 +444,9 @@ const PLAIN: &[(&str, f64)] = &[("PLAIN", 1.0)];
 // asks the expensive lamp or probe paths. It still uses both sides of leaves.
 const DAY: &[(&str, f64)] = &[("DAY_VIEW", 1.0), ("LEAVE_OUT", 12.0)];
 
+/// Lights the pixels of strands of hair, which the others leave out.
+const HAIR: &[(&str, f64)] = &[("HAIR", 1.0)];
+
 /// What reads shadows.
 struct Shadowed {
     lit: wgpu::RenderPipeline,
@@ -522,6 +525,8 @@ pub struct Light {
     /// See [`PLAIN`].
     plain: wgpu::RenderPipeline,
     daylight: Late<wgpu::RenderPipeline>,
+    /// See [`HAIR`].
+    hair: Late<wgpu::RenderPipeline>,
     still: Shadowed,
     /// The same with the shadows of plants that sway.
     swaying: Late<Shadowed>,
@@ -578,6 +583,7 @@ impl Light {
             plain,
             still,
             daylight: Late::default(),
+            hair: Late::default(),
             swaying: Late::default(),
             tried: None,
             apart: Apart::default(),
@@ -602,14 +608,21 @@ impl Light {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
         (self.apart.window, self.apart.any) = (true, always);
-        let Self { atmosphere, swaying, daylight, layouts, .. } = self;
+        let Self { atmosphere, swaying, daylight, hair, layouts, .. } = self;
         daylight.prepare(crate::trial::DAY_DRAW.get() == 2.0, || lit(gpu, layouts, DAY));
         let plants = || swaying.prepare(always || sways, || Shadowed::new(gpu, layouts, WITH_PLANTS));
-        join(plants, || atmosphere.make(gpu));
+        let strands = || hair.prepare(!world.hair.is_empty(), || lit(gpu, layouts, HAIR));
+        join(plants, || join(strands, || atmosphere.make(gpu)));
+    }
+
+    /// Whether strands of hair can be lit. If not, what they need is made beside the picture.
+    pub fn lights_hair(&mut self, gpu: &Gpu) -> bool {
+        let layouts = self.layouts.clone();
+        self.hair.get(gpu, move |gpu| lit(gpu, &layouts, HAIR)).is_some()
     }
 
     pub fn is_making(&self) -> bool {
-        self.swaying.is_making() || self.daylight.is_making()
+        self.swaying.is_making() || self.daylight.is_making() || self.hair.is_making()
     }
 
     fn view_group(&self, ctx: &FrameContext<'_>) -> ViewGroup {
@@ -859,6 +872,12 @@ impl Light {
         for pipeline in split.then_some(plain).into_iter().chain([daylight.unwrap_or(&shadowed.lit)]) {
             pass.set_pipeline(pipeline);
             pass.draw(0..3, 0..1);
+        }
+        if let (Some([x, y, wide, high]), Some(hair)) = (ctx.targets.hair, self.hair.made()) {
+            pass.set_scissor_rect(x, y, wide, high);
+            pass.set_pipeline(hair);
+            pass.draw(0..3, 0..1);
+            pass.set_scissor_rect(0, 0, width, height);
         }
         if asks && sorts {
             self.sorting.keep_light(ctx);

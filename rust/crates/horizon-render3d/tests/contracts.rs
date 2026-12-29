@@ -61,7 +61,7 @@ fn gpu_layouts_match_wgsl() {
         jitter, hzb_size, hzb_mips, flags, frame, instance_count, page_capacity, sw_max_px,
         detail, wind, wind_before, glow, weather, clouds,
     });
-    same_layout!(m, GpuClouds { gone, cover, heavy, gain, thin, height, per_metre, from_wind, pad });
+    same_layout!(m, GpuClouds { gone, cover, heavy, gain, thin, height, per_metre, from_wind, strands, pad });
     same_layout!(m, GpuWind { about, phases, gusts });
     same_layout!(m, GpuWeather {
         rain, snow, wetness, puddles, snow_depth, seconds, leaf_error, page_stamp, cover_at, cover_scale, cover_reach, reserved,

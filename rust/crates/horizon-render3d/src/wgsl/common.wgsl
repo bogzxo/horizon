@@ -4,7 +4,7 @@ struct GpuWind {                      // 6160 bytes, see gusts.wgsl
 }
 struct GpuClouds {                    // 48 bytes, see clouds.wgsl
     gone: vec2<f32>, cover: f32, heavy: f32, gain: f32, thin: f32, height: f32, per_metre: f32,
-    from_wind: vec2<f32>, pad: vec2<f32>,
+    from_wind: vec2<f32>, strands: f32, pad: f32,   // strands: metres, see `is_strands` in wind.wgsl
 }
 struct GpuWeather {                   // 64 bytes, weather and streaming controls
     rain: f32, snow: f32, wetness: f32, puddles: f32,
@@ -85,7 +85,9 @@ const INSTANCE_NO_SHADOW = 16u; const INSTANCE_SHADOW_ONLY = 16u; const INSTANCE
 fn casts_shadow(flags: u32) -> bool { return ((flags & INSTANCE_VISIBLE) != 0u) != ((flags & INSTANCE_NO_SHADOW) != 0u); }
 const INSTANCE_PART = 64u; const INSTANCE_WHOLE = 128u; const INSTANCE_GLASS = 256u;
 const INSTANCE_LEAVES = 4194304u; const INSTANCE_SWAYS = 512u; const INSTANCE_SLOW = 8388608u;
-const INSTANCE_PHASE_SHIFT = 10u; const INSTANCE_TURN_SHIFT = 16u;
+const INSTANCE_PHASE_SHIFT = 10u; const INSTANCE_TURN_SHIFT = 16u; const INSTANCE_STRANDS_SHIFT = 10u;
+/// The class of hair in the G-buffer, see hair.wgsl. The others are in shade.wgsl.
+const CLASS_HAIR = 7u;
 const CLUSTER_SWAYS = 1024u; const SWAY_SHIFT = 16u; const ROOM_SHIFT = 21u;            // of layout_bits and of the flags of a mesh
 const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u; const CLUSTER_FADES = 8192u; const CLUSTER_NEAR_FADES = 32768u;      // of layout_bits
 const CLUSTER_BONES = 4096u;          // of layout_bits and of the flags of a mesh

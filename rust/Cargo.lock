@@ -2615,6 +2615,7 @@ name = "horizon-render3d"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "flate2",
  "glam 0.34.3",
  "half",
  "horizon-core",

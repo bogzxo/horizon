@@ -33,8 +33,10 @@ fn fs_normals(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_roughness_metallic(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
     if is_sky(pixel) { return NOTHING_THERE; }
-    let metallic = textureLoad(gb_color, pixel, 0).a;             // its square root, see shade.wgsl
-    return vec4<f32>(0.0, textureLoad(gb_params, pixel, 0).x, metallic * metallic, 1.0);
+    let params = textureLoad(gb_params, pixel, 0);
+    // Its square root, see shade.wgsl. Hair has a part of its tangent there.
+    let metallic = select(textureLoad(gb_color, pixel, 0).a, 0.0, (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
+    return vec4<f32>(0.0, params.x, metallic * metallic, 1.0);
 }
 
 /// Goes into `gb_color` before anything is lit: every surface is of the same grey, and none is metal.

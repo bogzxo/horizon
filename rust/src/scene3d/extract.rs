@@ -13,7 +13,7 @@ use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D, Hair3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
@@ -55,6 +55,7 @@ mod crops;
 mod streaming;
 mod falls;
 mod flash;
+mod hair;
 mod particles;
 mod places;
 mod plants;
@@ -329,6 +330,7 @@ pub struct Extractor3D {
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
     fogs: Vec<crate::render3d::FogVolume3D>,
+    hairs: hair::Hairs,
     /// Places with a preset of the environment of their own.
     volumes: Vec<VolumeNow>,
     /// The fields of grass that are switched on, and where they are.
@@ -458,7 +460,7 @@ impl Extractor3D {
     pub fn is_loading(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if self.cells.as_ref().is_some_and(|r| r.loading()) { return true; }
-        self.is_loading_models() || self.textures.is_loading()
+        self.is_loading_models() || self.textures.is_loading() || self.hairs.is_loading
     }
 
     /// Whether a model or the heights of a terrain are still on their way. Nothing collides with one before it is there.
@@ -717,6 +719,7 @@ impl Extractor3D {
         self.probes.clear();
         self.light_probes.clear();
         self.fogs.clear();
+        self.hairs.listed.clear();
         self.volumes.clear();
         self.grass.clear();
         self.flows.listed.clear();
@@ -855,6 +858,7 @@ impl Extractor3D {
         let grass = grass || self.cells.as_ref().is_some_and(|cells| cells.has_grass());
         self.tracks.look(world, sky.as_ref(), grass, crate::render3d::trial::TRACKS.on());
 
+        self.dress_hair(world);
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
             ranges(&self.dirty, gap, moved);
@@ -872,6 +876,7 @@ impl Extractor3D {
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
             out.fog_volumes.extend_from_slice(&self.fogs);
+            out.hair.extend_from_slice(&self.hairs.out);
             out.fog_shafts = shafts;
             out.emitters.extend_from_slice(&self.flows.out);
             out.waters.extend_from_slice(&self.waters.out);
@@ -1440,6 +1445,8 @@ impl Extractor3D {
                     color: rgb(fog.color, 1.0).into(),
                     edge_fade: fog.edge_fade,
                 });
+            } else if kind == TypeId::of::<Hair3D>() && walk.world.hierarchy_enabled(id) {
+                self.hairs.listed.push(info.id);
             } else if kind == TypeId::of::<EnvironmentVolume3D>() && walk.world.hierarchy_enabled(id) {
                 let presets = walk.world.resources.get::<EnvironmentPresets3D>();
                 let volume = walk.world.component::<EnvironmentVolume3D>(info.id);

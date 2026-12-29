@@ -5,7 +5,7 @@ use std::fmt;
 
 /// The owners, with words that the labels of their buffers and textures start with. The first that fits counts.
 /// A label that is on no list shows up under "other" with its name.
-const OWNERS: [(&str, &[&str]); 12] = [
+const OWNERS: [(&str, &[&str]); 13] = [
     ("textures", &["sRGB maps", "linear maps", "normal maps", "no maps", "maps that"]),
     ("geometry", &["geometry heap", "stream", "meshes", "cluster headers", "BVH nodes", "page table", "page requests"]),
     (
@@ -26,6 +26,7 @@ const OWNERS: [(&str, &[&str]); 12] = [
     ),
     ("light probes", &["light of the probes", "light probe", "reflection", "cube face", "places of the probes", "what the probes see", "gather", "answers"]),
     ("sky and fog", &["sky", "fog", "froxel", "atmosphere", "BRDF"]),
+    ("hair", &["hair", "groom", "strands of hair in their pose"]),
     ("grass", &["grass", "land with grass", "colours under grass", "bundles of grass", "ground under grass", "corners of grass", "what grass stands on", "tracks on the ground"]),
     ("particles", &["particles", "puffs of smoke"]),
     ("glass", &["glass", "pane", "no glass", "behind the glass", "around the glass", "nearest pane"]),

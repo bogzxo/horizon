@@ -130,6 +130,8 @@ pub struct RenderWorld3D {
     /// Directional in-scattering. None uses the physical strength of one.
     pub fog_shafts: Option<f32>,
     pub grass: Vec<GrassField>,
+    /// Strands that figures have in place of their hair cards.
+    pub hair: Vec<crate::hair::Hair>,
     /// Height samples from the same published cells as the meshes.
     pub sun_ground: Option<Arc<crate::shadow::SunGround>>,
     pub crowns: Option<Arc<crate::material::CrownTable>>,
@@ -188,6 +190,7 @@ impl RenderWorld3D {
         self.fog_volumes.clear();
         self.fog_shafts = None;
         self.grass.clear();
+        self.hair.clear();
         self.sun_ground = None;
         self.crowns = None;
         self.emitters.clear();
@@ -518,6 +521,8 @@ pub struct Settings3D {
     /// many can be had. Every plant has a rank, so those of a smaller amount are a part of those of a larger one, at the same
     /// places. Fewer blades are wider.
     pub foliage: f32,
+    /// Figures with strands of hair show them. Without it they keep their hair cards, which cost less.
+    pub hair: bool,
     /// Places across, down and away from the camera at which the light in the fog is worked out.
     pub fog_size: [u32; 3],
 }
@@ -562,6 +567,7 @@ impl Default for Settings3D {
             lens: Lens3D::default(),
             light_probe_faces: 6,
             foliage: 1.0,
+            hair: true,
             fog_size: [160, 90, 64],
         }
     }
@@ -614,6 +620,7 @@ impl Settings3D {
             // Without light probes nothing else puts any shade into the crown of a tree or under a table.
             gtao: true,
             foliage: 0.35,
+            hair: false,
             fog_size: [96, 54, 48],
             geometry_heap_bytes: 128 << 20,
             texture_budget_bytes: 256 << 20,
@@ -658,6 +665,7 @@ impl Settings3D {
             geometry_heap_bytes: self.geometry_heap_bytes.min(128 << 20),
             texture_budget_bytes: self.texture_budget_bytes.min(384 << 20),
             shadow_pool: [width.min(4096), height.min(4096)],
+            hair: false,
             ..self
         }
     }

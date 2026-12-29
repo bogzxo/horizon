@@ -106,6 +106,20 @@ Turns the model into a ragdoll that falls, starting with the pose and speed of t
 | `face_up` | bool | | Only to read. Whether it lies on its back, to select the clip for getting up. |
 | `apply_impulse(impulse: vec3, at?: vec3)` |  | | Applies an impulse at a world position, for example of a shot, or at its center. Parts near that position are affected most. Only has an effect while the ragdoll is active. |
 
+## `Hair3D`
+
+Hair as strands on the head of a figure, on the entity with its `Mesh3D` and `Animator3D`. Replaces the hair cards of the model up to about 30 m from the camera. With the quality `performance` and in browsers, the hair cards are drawn.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `groom` | asset | `""` | The `.groom` file made for the model, for example `models/figure.groom`. It names the bones that the strands follow. |
+| `color` | color | `0x3c2e25` | Color at the roots. |
+| `tip_color` | color | `0x544032` | Color at the tips. |
+| `thickness` | float | `0.12` | Thickness of a strand in millimeters. |
+| `density` | float | `1` | Fraction of the strands in the file that are drawn, from 0 to 1. |
+| `gloss` | float | `0.5` | Gloss, from 0 (dull) to 1 (narrow, bright highlights). |
+
 ## `BoneAttachment3D`
 
 Attaches its entity to a bone of the model on a parent entity, for example a hat to the head.

@@ -282,7 +282,8 @@ fn cs_tile_bits(
         let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
         let at = view.inv_view_proj * vec4<f32>(ndc, seen, 1.0);
         let place = (pixel.x & 3u) | ((pixel.y & 3u) << 2u);
-        mine = asking_at(at.xyz / at.w, normal_at(pixel), is_leaf(pixel), place);
+        let normal = normal_at(pixel);
+        mine = asking_at(asks_from(pixel, at.xyz / at.w, normal), normal, is_leaf(pixel), place);
     }
     places[index] = vec4<f32>(mine.position, select(select(0.0, 1.0, is_there), 2.0, mine.leaf));
     normals[index] = mine.normal;
