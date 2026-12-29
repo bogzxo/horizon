@@ -305,6 +305,9 @@ struct Shadows {
     stale: [[u32; 4]; 3],
     ranges: [[[u32; 2]; 2]; MOVED_RANGES / 2],
     lights: [MarkLight; SHADOW_LIGHTS],
+    // Near rock faces share the camera cut even on a coarse sun page.
+    eye_scale: [f32; 4],
+    eye_limits: [f32; 4],
 }
 /// The streamed sun takes its limits from the two controls. A cut needs all levels immediately.
 fn page_limits(preset: [u32; 2], caps: [u32; 2], streamed: bool, whole: bool) -> ([u32; 2], bool) {
@@ -1224,6 +1227,9 @@ impl Shadow {
         // What the sampler has to know of the camera.
         let (pixel, flat) = pixel_size(camera, ctx.targets.size[1]);
         let geometry = pixel * ctx.view.settings.threshold_px;
+        let scale = crate::view::lod_scale(camera, ctx.targets.size[1], ctx.view.settings.threshold_px);
+        shadows.eye_scale = camera.position.extend(scale).to_array();
+        shadows.eye_limits = [camera.near, crate::view::falloff(ctx.view.settings.lod_distance), if flat { 0.0 } else { 100.0 }, 0.0];
         // The filter of a shadow is a few pixels wide. In a cube face that is more than a wall, and the sun would come in.
         let pixel = if ctx.targets.capture { pixel / crate::capture::finer_shadows(ctx.targets.size[0]) } else { pixel };
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());

@@ -499,6 +499,9 @@ impl CellSource for Terrain {
     fn rock_templates(&self) -> &[usize] {
         &self.biome.cover.rocks
     }
+    fn cliff_templates(&self) -> Vec<usize> {
+        self.biome.cover.cliffs.iter().map(|face| face.template).collect()
+    }
     fn plant_groups(&self) -> &[PlantGroup] {
         &self.biome.groups
     }

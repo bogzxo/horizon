@@ -6,6 +6,9 @@
 // the second occlusion pass, whose answers are final, and what hides a thing is that it touches no page.
 var<private> view: GpuView;
 var<private> looking_through: u32;
+var<private> from_eye: bool;
+fn cut_origin() -> vec3<f32> { return select(view.camera_pos, shadows.eye_scale.xyz, from_eye); }
+fn fixed_cut() -> bool { return !from_eye && (view.flags & VIEW_ORTHO) != 0u; }
 // The instance pass has no hierarchy binding. It keeps the mesh bound.
 fn instance_room(instance: u32, mesh: GpuMesh, before: bool) -> Room {
     return room_of(instance, mesh.bounds_center, mesh.half_extent, mesh.flags);
@@ -46,6 +49,14 @@ fn look_through(aim: u32, instance: u32) {
     view.camera_pos = page_views[which].origin;
     view.near = near;
     view.lod_scale = lod_scale_of(aim, instances[instance].flags, instances[instance].user);
+    // Only the error metric changes. Projection and page coverage still
+    // use the sun matrix and its origin, including on orthographic views.
+    from_eye = eye_cut(aim, instances[instance]);
+    view.detail.x = select(0.0, shadows.eye_limits.y, from_eye);
+    if from_eye {
+        view.near = shadows.eye_limits.x;
+        view.lod_scale = shadows.eye_scale.w;
+    }
     // Everything the sun meets on its way counts, so it has no near plane.
     view.planes = array<vec4<f32>, 5>(rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1],
         select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(rows[3].xyz, -near), local));

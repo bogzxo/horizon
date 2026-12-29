@@ -110,6 +110,10 @@ const STREAMED_TERRAIN: u32 = 1 << 11;
 const VEGETATION_SHIFT: u32 = 12;
 const CANOPY_SURFACE: u32 = 1 << 14;
 const OUTCROP: u32 = 1 << 15;
+const VEGETATION_RING: u32 = 3 << VEGETATION_SHIFT;
+// Stones belong to the cover ring. Solid scans keep ring zero so both
+// the sun and the camera can distinguish them during and after a fade.
+const COVER_STONE: u32 = OUTCROP | (1 << VEGETATION_SHIFT);
 const KEEP_ON_FADE: u32 = 1 | BAKED_AO | STREAMED_TERRAIN | CANOPY_SURFACE | OUTCROP | (3 << VEGETATION_SHIFT);
 
 impl Loaded {
@@ -137,9 +141,10 @@ impl Loaded {
             let mut instance = renderer.instances[at];
             if incoming {
                 instance.flags |= INSTANCE_VISIBLE;
-                if instance.user & STREAMED_TERRAIN == 0 {
+                let cliff = instance.user & (OUTCROP | VEGETATION_RING) == OUTCROP;
+                if instance.user & STREAMED_TERRAIN == 0 && !cliff {
                     let ring = if self.surface_trees > 0 && i + 1 == self.count && self.meshes.len() > 1 { 2 } else { self.kind.ring() };
-                    instance.user |= (1 + ring as u32) << VEGETATION_SHIFT;
+                    instance.user = (instance.user & !VEGETATION_RING) | ((1 + ring as u32) << VEGETATION_SHIFT);
                 }
             }
             let masked = if instance.user & 0xffff0000 == 0x53540000 {
@@ -625,6 +630,11 @@ impl Extractor3D {
                 }
                 for &index in config.source.rock_templates() {
                     if let Some((template, _)) = models.get_mut(index) {
+                        template.user |= COVER_STONE;
+                    }
+                }
+                for index in config.source.cliff_templates() {
+                    if let Some((template, _)) = models.get_mut(index) {
                         template.user |= OUTCROP;
                     }
                 }
@@ -769,7 +779,8 @@ mod tests {
         let tile = Arc::new(Tile::new(key, Detail::Trees, 0, &world));
         let cell = Cell { tile: Some(tile), waters: vec![river.clone()], ..Example.load(key, Detail::Trees) };
         let mut prepared = prepare(cell, &[(renderer.instances[template], 100)]);
-        prepared.instances[0].user |= OUTCROP;
+        prepared.instances[0].user |= COVER_STONE;
+        prepared.instances[1].user |= OUTCROP;
         let pages = prepared.meshes[0].page_data.len() * 4;
         let groups = prepared.instances.len().div_ceil(64);
         r.pending.push_back(Change { remove: vec![key], add: vec![(key, Detail::Trees, prepared)] });
@@ -785,6 +796,7 @@ mod tests {
         let slot = r.cells[&key].slot(193);
         let level = |i: usize, renderer: &Extractor3D| (renderer.instances[i].user >> VEGETATION_SHIFT) & 3;
         assert_eq!(level(slot, &renderer), 0);
+        assert_eq!(level(r.cells[&key].slot(1), &renderer), 0);
         assert_eq!(level(r.cells[&key].slot(0), &renderer), 1);
         assert_ne!(renderer.instances[r.cells[&key].slot(0)].user & OUTCROP, 0);
         assert_eq!(level(r.fading.front().unwrap().outgoing[0].slot(0), &renderer), 3);
@@ -799,6 +811,8 @@ mod tests {
             r.advance(&mut renderer, Instant::now() + Duration::from_secs(1));
         }
         assert_eq!(visible(&renderer), 194);
+        assert_eq!(level(r.cells[&key].slot(1), &renderer), 0);
+        assert_ne!(renderer.instances[r.cells[&key].slot(1)].user & OUTCROP, 0);
         assert_eq!(level(r.cells[&key].slot(0), &renderer), 1);
         assert_ne!(renderer.instances[r.cells[&key].slot(0)].user & OUTCROP, 0);
         assert_ne!(renderer.instances[slot].user & STREAMED_TERRAIN, 0);
