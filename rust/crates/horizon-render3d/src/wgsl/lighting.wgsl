@@ -711,10 +711,12 @@ const HAIR_GTAO = 0.35;
 /// How far the scales of a strand lean its highlight to the root, in radians, and by how much that differs between strands.
 const HAIR_SHIFT = 0.035;
 const HAIR_UNEVEN = 0.16;
+/// Up to this height of a pixel, in meters, the strands in it are told apart.
+const HAIR_ALONE = 0.0006;
 /// How much of what is around it a head of hair mirrors, of what a smooth surface would.
 const HAIR_MIRRORS = 0.45;
 /// The parts of the light: from the surface, through the strand, back out of it, and what many strands scatter together.
-const HAIR_LOBES = vec4<f32>(2.2, 0.6, 1.0, 1.0);
+const HAIR_LOBES = vec4<f32>(1.8, 0.6, 1.0, 1.0);
 
 fn hair_lobe(width: f32, angle: f32) -> f32 { return exp(-0.5 * angle * angle / (width * width)) / (2.5066283 * width); }
 fn hair_fresnel(cosine: f32) -> f32 {
@@ -723,7 +725,7 @@ fn hair_fresnel(cosine: f32) -> f32 {
     let square = away * away;
     return 0.0465 + 0.9535 * square * square * away;
 }
-struct HairPoint { tangent: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, color: vec3<f32>, roughness: f32, uneven: f32, tint: vec3<f32>, layers: vec3<f32> }
+struct HairPoint { tangent: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, color: vec3<f32>, roughness: f32, uneven: f32, glint: f32, tint: vec3<f32>, layers: vec3<f32> }
 
 /// What a strand lets through, for hair that has this color as a whole. The light has gone through many strands before it comes back
 /// out, so one alone is much lighter than all of them.
@@ -770,9 +772,12 @@ fn hair_answer(h: HairPoint, l: vec3<f32>, spread: f32, inside: f32) -> vec3<f32
     let edge = 1.0 - clamp(dot(h.normal, h.to_eye), 0.0, 1.0);
     let behind = mix(1.0, edge * edge * edge, clamp(-1.5 * dot(l, h.to_eye), 0.0, 1.0));
 
+    // Where the head turns away from the light the shadow ends in steps, so the lobes fade out before.
+    let facing = smoothstep(0.0, 0.35, dot(h.normal, l));
+
     let wrapped = clamp((dot(h.normal, l) + 0.4) / 1.4, 0.0, 1.0);
     let many = hair_many(h.color) * wrapped * wrapped / PI;
-    return ((HAIR_LOBES.x * hair_glint(h.uneven) * first + HAIR_LOBES.y * second) * behind + HAIR_LOBES.z * third + HAIR_LOBES.w * many) * pow(vec3<f32>(max(inside, 1.0e-3)), h.layers);
+    return ((HAIR_LOBES.x * h.glint * first + HAIR_LOBES.y * second) * behind * facing + HAIR_LOBES.z * third * facing + HAIR_LOBES.w * many) * pow(vec3<f32>(max(inside, 1.0e-3)), h.layers);
 }
 
 fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
@@ -795,11 +800,15 @@ fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
     p.occlusion = sqrt(params.y);
     p.crown = 1.0;
     let color = max(roots.rgb * roots.rgb, vec3<f32>(1.0e-4));
-    let h = HairPoint(normalize(tangent), lighting_normal(pixel), p.to_eye, color, params.x, f32(packed >> 4u) / 15.0, hair_strand(color), hair_layers(color));
+    // A pixel from further away has many strands, and one of them says nothing about the others. It would sparkle in motion.
+    let beside = view.inv_view_proj * vec4<f32>((place + vec2<f32>(0.0, view.viewport.w)) * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), z, 1.0);
+    let alone = clamp(HAIR_ALONE / max(distance(beside.xyz / beside.w, p.position), 1.0e-6), 0.0, 1.0);
+    let own = f32(packed >> 4u) / 15.0;
+    let h = HairPoint(normalize(tangent), lighting_normal(pixel), p.to_eye, color, params.x, mix(0.5, own, alone), mix(1.0, hair_glint(own), alone), hair_strand(color), hair_layers(color));
     let n_v = clamp(dot(h.normal, p.to_eye), 0.25, 1.0);
     let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
     p.lit = lit_of(h.normal, p.to_eye, h.color, 0.0, p.roughness, 0.0, 0.0, table, vec2<f32>(1.0, 0.0));
-    p.lit.reflected *= HAIR_MIRRORS * hair_glint(h.uneven);
+    p.lit.reflected *= HAIR_MIRRORS * h.glint;
     p.tangent = h.tangent;
     // From all around, too, more light comes out of the depth of lighter hair.
     p.lit.diffuse = max(h.color - p.lit.reflected, 0.3 * h.color) * pow(vec3<f32>(max(p.occlusion, 0.02)), h.layers - 1.0);
