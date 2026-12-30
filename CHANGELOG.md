@@ -7,11 +7,12 @@ What a game or a program has to change when it takes a new version of the engine
 ### What a game or a program has to change
 
 - **Passes and hooks of the 2D pipeline are `Send`,** because the renderer can have a thread of its own: `PostPass2D`, `BeforeResolveHook`, `ParticleRenderHook2D` and what `add_graphics_effect` takes. State they share with the game goes into an `Arc` in place of an `Rc`.
+- **Characters have secondary motion by default.** Every `Mesh3D` with an `Animator3D` and a known skeleton moves a little beyond its clips. A `SoftMotion3D` with `amount: 0` turns it off.
 - **New lakes and rivers look like the water of the generated landscape.** Without values of their own `Water3D` and `River3D` have `visibility: 1.25` and `color: (0.063, 0.103, 0.089, 1)`, where they had 5 and 3 meters and a light turquoise. A scene that wants the clear turquoise water back writes `color: (0.19, 0.44, 0.41, 1)` and its `visibility`.
 
 ### New
 
-- **A game can simulate the next frame while the last one is rendered.** `EngineConfig::simulate_ahead`, or `simulate_ahead: true` in `project.hor`, moves the renderer of a game on Windows and Linux to a thread of its own. A frame then takes as long as the longer of the two parts, and what the player does shows up to one frame later. `SceneCommands::set_simulate_ahead` switches it off and on while the game runs. On macOS the renderer has its own thread already, and the setting decides whether the simulation waits for it. The default is `false`, and nothing changes for a game without it.
+- **A game can simulate the next frame while the last one is rendered.** `EngineConfig::simulate_ahead`, or `simulate_ahead: true` in `project.hor`, moves the renderer of a game on Windows and Linux to a thread of its own. This can raise the frame rate of games limited by the CPU, as a frame then takes as long as the longer of the two parts. What the player does shows up to one frame later. `SceneCommands::set_simulate_ahead` switches it off and on while the game runs. On macOS the renderer has its own thread already, and the setting decides whether the simulation waits for it. The default is `false`, and nothing changes for a game without it.
 - **Rivers in every scene show their current.** Bands of ripples travel down a `River3D` as fast as its water, slower at the banks and around bends, where only rivers of the generated landscape had them. The edges of sunlight and of reflections on water are smoother in every scene as well.
 - **Large 3D scenes are loaded in cells.** A scene wider than 1,024 m loads the cells of 128 m around the camera, and each cell further away is one merged mesh. Whatever moves, runs a script or is named by one stays loaded. `loading: always` and `loading: near` on an entity decide it by hand, and a `Streaming3D` sets the distance. `await world.load_around(place)` loads a place before something goes there.
 - **A scene can contain other scenes.** `Area3D area { scene: "scenes/Harbor.scene.hor" }` on an entity at the root of a scene puts the entities of that file below it. The file still opens and plays alone.
@@ -27,6 +28,8 @@ What a game or a program has to change when it takes a new version of the engine
 - **`mesh3d::export::glb`** writes a mesh with its materials, images and joints as a GLB file.
 - **A mesh can cast a shadow without being drawn.** `Mesh3D::cast_shadows` is a `CastShadows3D` in place of a `bool`: `On`, `Off` or `Only`. With `Only`, cameras, reflections and light probes leave it out, as the body of a first-person player needs it. An instance of the renderer that is hidden has to clear `INSTANCE_NO_SHADOW` along with `INSTANCE_VISIBLE`.
 - **Figures have strands of hair.** `Hair3D hair { groom: "models/figure.groom" }` beside the `Mesh3D` and `Animator3D` of a figure draws up to 30,000 strands in place of its hair cards, with the qualities `cinematic`, `quality` and `balanced` and up to about 30 m from the camera. The strands follow the bones of the head and the ponytail. `color`, `tip_color`, `gloss`, `density`, `length`, `thickness`, `tip_thickness`, `clumping`, `wave`, `wave_length`, `frizz`, `root_darkness` and `variation` set how they look, and `fringe`, `crown`, `sides`, `nape` and `tail` have a `density` and a `length` of their own. All of them can change while the game runs. `color` is the color of the finished hair in white light. The hair cards and the hair painted on the scalp take it too. Strands move with the wind of the scene. `render3d::hair::Groom` reads and writes `.groom` files. `performance` and browsers keep the cards.
+- **Characters have secondary motion.** They lean into starts and stops, bend their knees on landing and breathe, and soft tissue, hair and skirts move along. `SoftMotion3D` sets how much, for the whole figure and for each part.
+- **Games on macOS:** the pointer is locked for a camera that follows the mouse, the audio system is started, and a game can use full screen, minimize, maximize and gamepads with rumble.
 - **Fog in one place.** `FogVolume3D` is a box or a sphere of fog that the sun, lamps and shadows light like the fog of the scene. `fog.shafts` of the `Environment3D` sets the strength of light shafts, from 0 to 2.
 - **A landscape from a seed.** `Landscape3D` generates hills, rivers, forest and meadows and loads them in cells around the camera. Its biome is a prefab with a `TreeStand3D` for each group of trees, a `GroundCover3D` for each plant or stone, and one `Terrain3D` with its layers.
 - **`horizon_ui::region_map::RegionMap`** shows land in regions from above, such as the cells of a scene, and says which region was pressed and which rectangle was drawn. It is behind the feature `tool-controls`.
@@ -36,6 +39,11 @@ What a game or a program has to change when it takes a new version of the engine
 - `LaunchOptions` can hold `request`, so a session can attach to a program instead of starting it.
 - `LanguageServer::has_loaded` says whether a server such as the Eclipse JDT Language Server has read its projects.
 - `TerminalTabs::set_on_line` and `ProblemReader::set_on_line` give a program each line that is written in a terminal.
+
+### Fixed
+
+- **Textures and models get their full detail while the camera stands still.** Before, some stayed blurred or coarse until the camera moved.
+- **A model that breaks stays whole on screen until its chunks can be drawn.** Before, it could be missing for a moment.
 
 ## Release 18
 
