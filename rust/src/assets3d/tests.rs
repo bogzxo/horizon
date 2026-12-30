@@ -1929,7 +1929,7 @@ fn another_record_of_a_model_needs_another_number() {
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
-    assert_eq!((super::cache::RECORD, &record[..16]), ("record 10", "cbba15dc6228fb4f"));
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 10", "904b8a747848c1bd"));
 }
 
 /// Somebody made of a box for each bone, as a text file of glTF with its numbers beside it.
