@@ -11,10 +11,14 @@ pub(crate) const INNER: u8 = 1;
 pub(crate) const FLOOR: u8 = 2;
 pub(crate) const ROOF: u8 = 3;
 
-/// Allow a few steps of the input precision without reaching across welded vertices.
-pub(crate) fn coordinate_precision(largest: f32) -> f64 {
+pub(crate) fn input_precision(largest: f32) -> f32 {
     let scale = largest.max(1.0);
-    f64::from((3.0 * (scale.next_up() - scale)).min(0.000025))
+    3.0 * (scale.next_up() - scale)
+}
+
+/// Allow for the input precision without reaching across welded vertices.
+pub(crate) fn coordinate_precision(largest: f32) -> f64 {
+    f64::from(input_precision(largest).min(0.000025))
 }
 
 pub(crate) fn building_mesh() -> TriMesh {

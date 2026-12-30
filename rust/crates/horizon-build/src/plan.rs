@@ -183,7 +183,7 @@ impl FloorPlan {
         }
         // Coordinates that differ by the uncertainty of the input are on the
         // same line. Keep them together when the Boolean kernel snaps its grid.
-        let precision = mesh::coordinate_precision(scale) as f32;
+        let precision = mesh::input_precision(scale).min(CLEARANCE * 0.5);
         for dimension in 0..2 {
             points.sort_unstable_by(|a, b| a[dimension].total_cmp(&b[dimension]));
             let mut line = f32::NEG_INFINITY;
@@ -810,7 +810,7 @@ mod tests {
     }
 
     fn slanted_plans() -> impl Iterator<Item = (&'static str, Vec2, FloorPlan, Option<RoofFault>)> {
-        [Vec2::ZERO, Vec2::splat(60.0)].into_iter().flat_map(|offset| {
+        [Vec2::ZERO, Vec2::splat(60.0), Vec2::splat(2_000.0)].into_iter().flat_map(|offset| {
             let turned = [("17-degree L plan", 17.0_f32), ("45-degree L plan", 45.0)]
                 .into_iter().map(move |(name, degrees)| {
                     let mut plan = plan();
@@ -845,10 +845,15 @@ mod tests {
                 wall: 4, along: 3.2, size: Vec2::new(1.15, 2.0), sill: 0.0, floor: 0,
             });
 
+            let mut slanted_first = chamfered.clone();
+            slanted_first.outline.rotate_left(2);
+            slanted_first.openings[0].wall = 0;
+
             turned.chain([
                 ("chamfered exterior", offset, chamfered, Some(RoofFault::Angles)),
+                ("slanted first wall", offset, slanted_first, Some(RoofFault::Angles)),
                 ("30-degree partition", offset, partition, None),
-            ])
+            ].into_iter().filter(move |_| offset.x < 2_000.0))
         })
     }
 
