@@ -179,12 +179,12 @@ fn moving_or_copying_a_landscape_keeps_its_folder_listing_current() {
     edits.apply(Stroke(tiles)).unwrap();
     assert_eq!(edits.save().unwrap().len(), 129);
     edits.0.state.write().unwrap().trim();
-    assert!(edits.0.state.read().unwrap().is_cold([0, 0]));
+    assert!(edits.0.state.read().unwrap().is_cold(&[0, 0]));
 
     std::fs::rename(root.join("changes"), root.join("moved")).unwrap();
     let moved = edits.after_move("moved");
     assert!(!moved.refresh().unwrap().changed);
-    assert!(moved.0.state.read().unwrap().is_cold([0, 0]));
+    assert!(moved.0.state.read().unwrap().is_cold(&[0, 0]));
 
     let copy = moved.fork("copy", &root.join("Copy.scene.hor")).unwrap();
     assert_eq!(copy.save().unwrap().len(), 129);
