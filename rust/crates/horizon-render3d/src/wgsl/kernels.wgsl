@@ -20,13 +20,13 @@ struct More {
     relief_depth: f32, layer_reach: f32, coverage: f32,
     detail_normal: f32, detail_roughness: f32, detail_tiles: vec2<f32>, threads: vec2<f32>, fuzz: f32, fuzz_tint: f32,
     height_map: u32, detail_normal_map: u32, detail_roughness_map: u32, layer_mask: u32,
-    skin_depth: f32, oil: f32, weave: u32, angle: f32, stretch: f32, through: f32, uneven: f32, wear: f32,
+    skin_depth: f32, oil: f32, weave: u32, angle: f32, stretch: f32, through: f32, uneven: f32, wear: f32, growth: u32,
 }
 fn more_of(material: GpuMaterial) -> More {
     let e = materials[u32(material.reserved.y)];
     return More(e.base_color.x, e.base_color.y, e.base_color.z, u32(e.base_color.w), e.emissive.x, e.emissive.y, e.emissive.z,
         e.metallic, e.roughness, vec2<f32>(e.normal_scale, e.occlusion), vec2<f32>(e.clearcoat, e.clearcoat_roughness), e.uv_scale.x, e.uv_scale.y,
-        e.base_color_map, e.normal_map, e.orm_map, e.emissive_map, e.opacity, e.ior, e.grid_major, e.grid_major_m, e.grid_minor_m, e.reserved.x, e.reserved.y, e.reserved.z);
+        e.base_color_map, e.normal_map, e.orm_map, e.emissive_map, e.opacity, e.ior, e.grid_major, e.grid_major_m, e.grid_minor_m, e.reserved.x, e.reserved.y, e.reserved.z, e.grid_minor);
 }
 fn response_of(material: GpuMaterial) -> u32 {
     let list = material.shader_class & 15u;
@@ -408,11 +408,15 @@ fn kernel(group: vec3<u32>, local: vec2<u32>) {
     if HAS_LAYER && made.more.wear >= 0.0 { made = worn(made, m, place.at, found.hit); }
     var skin_seen = 0.0;
     var top = found.material;
-    if HAS_LAYER && made.more.layer >= 0.0 {
+    if HAS_LAYER && (made.more.layer >= 0.0 || made.more.growth != 0u) {
         let more = made.more;
-        let lies = layer_share(more, m, place.at, found.hit, made.g.normal, place.height);
+        var number = 0u;
+        var lies = 0.0;
+        if more.layer >= 0.0 {
+            number = u32(more.layer);
+            lies = layer_share(more, m, place.at, found.hit, made.g.normal, place.height);
+        }
         if lies > 0.0 {
-            let number = u32(more.layer);
             let material = materials[number];
             var over = plain_surface(material, mapping_of(material, s), s);
             var covers = 1.0;

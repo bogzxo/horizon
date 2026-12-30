@@ -445,6 +445,14 @@ pub const fn kernel_of(relief: bool, detail: bool, layer: bool) -> u32 {
         (true, _, true) => KERNEL_ALL,
     }
 }
+/// The kernel that reads a layer beside what `kernel` reads.
+pub const fn with_layer(kernel: u32) -> u32 {
+    match kernel {
+        KERNEL_LAYER => KERNEL_LAYER,
+        KERNEL_DETAIL | KERNEL_DETAIL_LAYER => KERNEL_DETAIL_LAYER,
+        _ => KERNEL_ALL,
+    }
+}
 
 /// What a material with a kernel has beside its [`GpuMaterial`]. It is one more entry of the same list, whose place
 /// [`GpuMaterial::with_more`] keeps, so most materials stay as small as they are. The words where a list of materials is
@@ -471,7 +479,9 @@ pub struct GpuMaterialMore {
     /// How deep light goes into skin, in meters, and how much oil lies on it, from 0 to 1.
     pub skin_depth: f32, pub oil: f32,
     /// One of the `WEAVE_` numbers.
-    pub weave: u32, pub spare: u32,
+    pub weave: u32,
+    /// What grows on the object, a number that `growth.wgsl` knows, or 0. It needs a kernel with a layer.
+    pub growth: u32,
     /// Of a grain or of threads: radians from the direction of u, and how much longer the highlight gets across it, from 0 to 1.
     pub angle: f32, pub stretch: f32,
     /// How much light comes through thin skin.
@@ -725,7 +735,7 @@ mod tests {
 
     #[test]
     fn more_of_a_material_looks_like_a_material_without_holes() {
-        let more = GpuMaterialMore { layer: 3.0, relief_depth: 0.04, weave: WEAVE_TWILL, reserved: 1.0, ..Default::default() };
+        let more = GpuMaterialMore { layer: 3.0, relief_depth: 0.04, weave: WEAVE_TWILL, growth: 5, reserved: 1.0, ..Default::default() };
         let entry = GpuMaterial::from(more);
         assert_eq!((entry.shader_class, entry.flags, entry.alpha_cutoff), (CLASS_STANDARD, 0, 0.0));
         assert_eq!(GpuMaterialMore::from(entry), more);
