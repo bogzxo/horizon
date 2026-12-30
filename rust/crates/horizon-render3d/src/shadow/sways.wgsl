@@ -38,6 +38,7 @@ fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
         if keep && atomicLoad(&state[S_SWAY_SHORT]) + 1u >= shadows.frame && shadows.frame - slots[owner].used > SWAY_HOLD {
             keep = false;
             pages[page - 1u] = 0u;
+            trace_page(TRACE_WIND_POOL, page - 1u);
             slots[owner].state |= SLOT_STALE | SLOT_FRESH;
         }
         if keep { return; }

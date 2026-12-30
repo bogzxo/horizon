@@ -103,3 +103,83 @@ impl Trace {
         }
     }
 }
+
+/// Records one main-camera sample on each of 300 consecutive frames after warm-up.
+/// HORIZON_SHADOW_PAGE_TRACE must name an existing empty directory.
+pub(super) struct PageTrace {
+    folder: PathBuf,
+    previous: Option<(PathBuf, wgpu::Buffer)>,
+    next: u32,
+    active: bool,
+}
+
+impl PageTrace {
+    const FRAMES: u32 = 300;
+    const WORDS: u64 = super::MASK_WORDS as u64;
+    const REASONS: u64 = 12;
+    const SLOTS: u64 = super::MOST_SLOTS as u64;
+    const STATE: u64 = 7;
+    const ORDER_START: u64 = 2 * Self::SLOTS;
+
+    pub(super) fn from_env() -> Option<Self> {
+        let folder = PathBuf::from(std::env::var_os("HORIZON_SHADOW_PAGE_TRACE")?);
+        Some(Self { folder, previous: None, next: 0, active: false })
+    }
+
+    pub(super) fn extra_mask_words() -> u64 {
+        if std::env::var_os("HORIZON_SHADOW_PAGE_TRACE").is_some() { Self::REASONS * Self::WORDS } else { 0 }
+    }
+
+    pub(super) fn begin(&mut self, ctx: &FrameContext<'_>) {
+        if let Some((path, buffer)) = self.previous.take() {
+            let read = buffer.clone();
+            buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+                use std::io::Write;
+                if result.is_ok()
+                    && let Ok(bytes) = read.get_mapped_range(..)
+                    && std::fs::File::create_new(&path).and_then(|mut file| file.write_all(&bytes)).is_ok()
+                {
+                    return;
+                }
+                log_warning!("Could not save shadow page trace {:?}", path);
+            });
+        }
+        self.active = ctx.view_index == 0 && ctx.world.seconds >= 15.0 && self.next < Self::FRAMES;
+    }
+
+    pub(super) fn recording(&self) -> bool {
+        self.active
+    }
+
+    pub(super) fn record(&mut self, ctx: &mut FrameContext<'_>, pool: Option<&Pool>) {
+        if !std::mem::take(&mut self.active) {
+            return;
+        }
+        let path = self.folder.join(format!("{:03}.pages", self.next));
+        self.next += 1;
+        let Some(pool) = pool else {
+            // The renderer skipped the whole shadow atlas this frame.
+            if let Err(error) = std::fs::File::create_new(&path) {
+                log_warning!("Could not save resting shadow page trace {:?}: {}", path, error);
+            }
+            return;
+        };
+        let slots = u64::from(pool.slot_count());
+        let masks_start = u64::from(super::MASK_WORDS * 9 + super::STRIP_WORDS);
+        let buffer = ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow page trace"),
+            size: (Self::STATE + 5 * Self::SLOTS + Self::REASONS * Self::WORDS) * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        for (source, from, to, words) in [
+            (&pool.state, 0, 0, Self::STATE),
+            (&pool.orders, Self::ORDER_START, Self::STATE, slots),
+            (&pool.slots, 0, Self::STATE + Self::SLOTS, 4 * slots),
+            (&pool.masks, masks_start, Self::STATE + 5 * Self::SLOTS, Self::REASONS * Self::WORDS),
+        ] {
+            ctx.encoder.copy_buffer_to_buffer(source, from * 4, &buffer, to * 4, words * 4);
+        }
+        self.previous = Some((path, buffer));
+    }
+}

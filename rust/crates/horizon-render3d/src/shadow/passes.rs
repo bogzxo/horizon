@@ -121,7 +121,7 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_plan", 1, PAGES, &[PLAIN, &[], &[], &[STATE]]),
     compute("cs_list_pages", 3, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, ORDERS]]),
     compute("cs_list_slots", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
-    compute("cs_assign", 4, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
+    compute("cs_assign", 5, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),
     compute("cs_under", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
     compute("cs_rank", 4, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, TABLE]]),
     compute("cs_collect", 5, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),

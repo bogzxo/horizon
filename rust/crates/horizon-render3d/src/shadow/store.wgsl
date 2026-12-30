@@ -11,7 +11,7 @@ fn bucket_in(state: u32) -> u32 { return (state >> 8u) & 255u; }
 fn priority_in(slot: Slot) -> u32 { return slot.priority & 255u; }
 fn under_in(slot: Slot) -> u32 { return (slot.priority >> 8u) & 0xfffu; }
 const NOT_UNDER = 0xfff000ffu;
-struct CasterBox { center: vec3<f32>, kind: u32, extent: vec3<f32>, pad1: u32 }
+struct CasterBox { center: vec3<f32>, kind: u32, extent: vec3<f32>, reason: u32 }
 const BOX_STILL = 1u;                 // of something in the still part of pages that came or left
 const BOX_MOVER = 2u;                 // where a mover is or was
 const BOX_SETTLED = 4u;               // of a mover that belongs to the still part from now on
@@ -23,7 +23,7 @@ const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
 
 @group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 13312>;
-@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 25976>;
+@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
@@ -113,6 +113,27 @@ const M_RETRY = 25964u;
 const M_DRAWN = 17280u;               // these three are `draw_mask`
 const M_STILL = 20160u;
 const M_UNDER = 23040u;
+
+// Native page trace. The extra masks exist only when recording was requested.
+const TRACE_BASE = 25976u;
+const TRACE_RIGID = 0u;
+const TRACE_BONE = 1u;
+const TRACE_PLANT = 2u;
+const TRACE_DEBRIS = 3u;
+const TRACE_LIGHT = 4u;
+const TRACE_EVICTED = 5u;
+const TRACE_ASSIGNED = 6u;
+const TRACE_LEVEL = 7u;
+const TRACE_ROUGH = 8u;
+const TRACE_RETRY = 9u;
+const TRACE_GROUP = 10u;
+const TRACE_WIND_POOL = 11u;
+
+fn trace_page(reason: u32, page: u32) {
+    if (shadows.flags & FLAG_TRACE) != 0u {
+        atomicOr(&masks[TRACE_BASE + reason * MASK + page / 32u], 1u << (page % 32u));
+    }
+}
 
 // Between collection and the next eviction pass the bucket is unused.
 const REPLACES = 256u;                // the slot still has a complete shadow

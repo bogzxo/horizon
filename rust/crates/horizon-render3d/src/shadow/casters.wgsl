@@ -77,8 +77,15 @@ fn cs_casters(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     // The counter goes on past the end, and then the boxes of groups take the place of these.
     var place = atomicAdd(&state[S_BOXES], count);
     if place + count > BOX_CAP { return; }
-    if before.key != 0u { boxes[place] = CasterBox(before.center, was, before.extent, 0u); place++; }
-    if now.key != 0u { boxes[place] = CasterBox(now.center, is, now.extent, 0u); }
+    var reason = TRACE_RIGID;
+    if (shadows.flags & FLAG_TRACE) != 0u && index < shadows.instance_count {
+        let instance = instances[index];
+        if (instance.flags & INSTANCE_SWAYS) != 0u { reason = TRACE_PLANT; }
+        if instance.pose != 0u { reason = TRACE_BONE; }
+        if (instance.user & 0x80000000u) != 0u { reason = TRACE_DEBRIS; }
+    }
+    if before.key != 0u { boxes[place] = CasterBox(before.center, was, before.extent, reason); place++; }
+    if now.key != 0u { boxes[place] = CasterBox(now.center, is, now.extent, reason); }
 }
 
 var<workgroup> box_count: u32;
@@ -106,6 +113,9 @@ fn cs_touch(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             let bits = row_bits(aim, row, found.lo.x, found.hi.x);
             if (box.kind & BOX_STILL) != 0u { atomicOr(&masks[M_TOUCHED + bits.x], bits.y); }
             if (box.kind & BOX_MOVER) != 0u { atomicOr(&masks[M_STIRRED + bits.x], bits.y); }
+            if (shadows.flags & FLAG_TRACE) != 0u && (box.kind & (BOX_STILL | BOX_MOVER)) != 0u {
+                atomicOr(&masks[TRACE_BASE + box.reason * MASK + bits.x], bits.y);
+            }
             if (box.kind & BOX_SETTLED) != 0u { atomicOr(&masks[M_SETTLED + bits.x], bits.y); }
         }
     }

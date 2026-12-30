@@ -122,6 +122,7 @@ fn field_reach(bits: u32, weights: u32, code: u32) -> f32 {
 }
 /// From this bit of `flags` on: for how many frames a page keeps its place after a pixel wanted it.
 const HOLD_SHIFT = 8u;
+const FLAG_TRACE = 1u << 31u;
 const PAGE = 128u;
 const LEVELS = 10u; const LEVEL_PAGES = 1024u; const CAMERA_PAGES = 11264u;
 /// The view of the spare table, and how many views come before those of lamps.

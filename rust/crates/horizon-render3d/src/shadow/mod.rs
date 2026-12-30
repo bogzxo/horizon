@@ -328,6 +328,8 @@ const FLAG_LEAVES_HIDDEN: u32 = 64;
 const FLAG_FINER: u32 = 32;
 const FLAG_STRIPS: u32 = 128;
 const HOLD_SHIFT: u32 = 8;
+#[cfg(not(target_arch = "wasm32"))]
+const FLAG_TRACE: u32 = 1 << 31;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
 const HOLD: [u32; 2] = [1, 8];
 
@@ -431,7 +433,12 @@ impl Pool {
             under_size,
             under: depth("shadow atlas under the movers", under_size),
             state: words("shadow state", STATE_WORDS),
-            masks: words("shadow page masks", u64::from(MASK_WORDS * 9 + STRIP_WORDS)),
+            masks: words("shadow page masks", u64::from(MASK_WORDS * 9 + STRIP_WORDS) + {
+                #[cfg(not(target_arch = "wasm32"))]
+                { trace::PageTrace::extra_mask_words() }
+                #[cfg(target_arch = "wasm32")]
+                { 0 }
+            }),
             slots: words("shadow slots", u64::from(2 * MOST_SLOTS + MOST_UNDER + 1) * 4),
             orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER + MOST_PLANTS)),
             pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS + SHORT_PAIRS + INSIDE_PAIRS)),
@@ -524,6 +531,8 @@ struct Kit {
 pub struct Shadow {
     #[cfg(not(target_arch = "wasm32"))]
     trace: Option<trace::Trace>,
+    #[cfg(not(target_arch = "wasm32"))]
+    page_trace: Option<trace::PageTrace>,
     /// Exercise a frame with no discretionary draws. Zero in a scene means unlimited.
     #[cfg(test)]
     no_spare_draws: bool,
@@ -825,6 +834,8 @@ impl Shadow {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             trace: trace::Trace::from_env(),
+            #[cfg(not(target_arch = "wasm32"))]
+            page_trace: trace::PageTrace::from_env(),
             #[cfg(test)]
             no_spare_draws: false,
             #[cfg(test)]
@@ -958,6 +969,10 @@ impl Shadow {
             if let Some(trace) = &mut self.trace {
                 self.finer |= trace.begin(ctx);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(trace) = &mut self.page_trace {
+                trace.begin(ctx);
+            }
             self.resting = self.rests(ctx, everything || arrived || self.finer);
             if !self.resting {
                 self.coarsest = if everything || self.finer { coarser } else { self.coarsest.max(coarser) };
@@ -980,6 +995,10 @@ impl Shadow {
         ctx.scene.shadow_news.tell(ctx.frame, self.resting, everything);
         ctx.scene.shadow_news.counters = self.kit.as_ref().filter(|_| !self.resting).map(|kit| kit.pool.counters.clone());
         if self.resting {
+            #[cfg(not(target_arch = "wasm32"))]
+            if first && let Some(trace) = &mut self.page_trace {
+                trace.record(ctx, None);
+            }
             self.rest(ctx);
             return;
         }
@@ -988,6 +1007,10 @@ impl Shadow {
         #[cfg(not(target_arch = "wasm32"))]
         if first && let (Some(trace), Some(kit)) = (&mut self.trace, &self.kit) {
             trace.record(ctx, &kit.pool, &self.scratch);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if first && let Some(trace) = &mut self.page_trace {
+            trace.record(ctx, self.kit.as_ref().map(|kit| &kit.pool));
         }
         #[cfg(test)]
         if let Some((set, taken)) = &mut self.times {
@@ -1318,6 +1341,10 @@ impl Shadow {
         (shadows.camera, shadows.view_count) = (ctx.view_index as u32, used as u32);
         let hold = HOLD[usize::from(ctx.view.previous == *camera)];
         (shadows.light_count, shadows.flags) = (lights as u32, u32::from(sun) * FLAG_SUN | hold << HOLD_SHIFT);
+        #[cfg(not(target_arch = "wasm32"))]
+        if first && self.page_trace.as_ref().is_some_and(trace::PageTrace::recording) {
+            shadows.flags |= FLAG_TRACE;
+        }
         shadows.flags |= u32::from(self.new_moves) * FLAG_NEW_MOVE | u32::from(movers) * FLAG_MOVERS;
         shadows.under = kit.pool.under_size;
         shadows.plants = kit.pool.plants;
