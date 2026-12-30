@@ -45,6 +45,24 @@ pub(super) fn rig() -> Arc<Rig> {
     Arc::new(rig)
 }
 
+fn put_figure(world: &mut World, rig: &Arc<Rig>, clip: &str) -> EntityId {
+    let figure = world.spawn("Figure");
+    world.set_spatial(figure, Spatial::D3(Transform3D::default()));
+    let asset = AssetPath::new("hero.glb");
+    world.add(figure, Mesh3D { asset: asset.clone(), ..Default::default() });
+    world.add(figure, Animator3D::new(clip));
+    provide_rig(world, &asset, Some(rig));
+    figure
+}
+
+fn is_plain(world: &World, figure: EntityId, rig: &Rig) -> bool {
+    let animator = world.get::<Animator3D>(figure).unwrap();
+    let (mut clips, mut posed) = (Poses::default(), Poses::default());
+    animator.clips(rig, 1.0, &mut clips);
+    animator.pose(rig, 1.0, &mut posed);
+    clips.pose == posed.pose
+}
+
 /// Somebody whom the tests push around, without physics. They look along -Z.
 pub(super) struct Stage {
     pub world: World,
@@ -59,12 +77,7 @@ impl Stage {
 
     pub fn of(rig: Arc<Rig>, clip: &str) -> Self {
         let mut world = World::new();
-        let figure = world.spawn("Figure");
-        world.set_spatial(figure, Spatial::D3(Transform3D::default()));
-        let asset = AssetPath::new("hero.glb");
-        world.add(figure, Mesh3D { asset: asset.clone(), ..Default::default() });
-        world.add(figure, Animator3D::new(clip));
-        provide_rig(&mut world, &asset, Some(&rig));
+        let figure = put_figure(&mut world, &rig, clip);
         Self { world, figure, rig }
     }
 
@@ -190,6 +203,88 @@ fn the_graphics_switch_fades_to_the_clips_and_releases_the_solver() {
     assert!(stage.animator().soft().is_none());
     assert_eq!(stage.places(0.5)[hair], plain);
     assert!(!stage.world.resources.contains::<SoftMotions3D>());
+}
+
+#[test]
+fn a_scene_without_scripts_starts_in_the_configured_pose() {
+    use crate::{EngineConfig, Frame, GameEngine, Scene, SceneContext};
+
+    struct Figure(Arc<Rig>);
+    impl Scene for Figure {
+        fn initialize(&mut self, ctx: &mut SceneContext<'_>) {
+            put_figure(ctx.world, &self.0, "Stand");
+        }
+        fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+    }
+
+    let rig = rig();
+    for enabled in [false, true] {
+        let mut engine = GameEngine::new(EngineConfig { soft_motion: enabled, ..Default::default() });
+        engine.resize([320, 240], 1.0);
+        engine.start(Figure(rig.clone()));
+        for _ in 0..8 {
+            engine.tick(TICK);
+            let world = engine.scenes.world().unwrap();
+            let figure = world.find("Figure").unwrap();
+            if !enabled {
+                assert!(world.get::<Animator3D>(figure).unwrap().soft().is_none());
+                assert!(is_plain(world, figure, &rig));
+            }
+        }
+        let world = engine.scenes.world().unwrap();
+        let figure = world.find("Figure").unwrap();
+        assert_eq!(is_plain(world, figure, &rig), !enabled);
+    }
+}
+
+#[cfg(feature = "scripting")]
+#[test]
+fn the_script_changes_the_animation_pose_in_both_directions() {
+    use crate::assets2d::{Assets2D, SceneAssets};
+    use crate::content::{ContentStore, MemorySource};
+    use crate::gameplay::{GameplayHost, ScriptProject, ScriptSource, TickInput};
+
+    let path = "scenes/Main.scene.hor";
+    let source = MemorySource::from_embedded(&[(path, b"scene 3d\nentity Switch { Probe probe {} }")]).unwrap();
+    let store = Assets2D::new(Arc::new(ContentStore::new(Arc::new(source))));
+    let assets = SceneAssets::new(&store, path);
+    let script = ScriptSource::new("scripts/Probe.hor", r#"behaviour Probe {
+        var tick: int = 0;
+        on fixed_tick(dt) {
+            this.tick += 1;
+            if this.tick == 4 { pipeline3d.soft_motion = true; }
+            if this.tick == 32 { pipeline3d.soft_motion = false; }
+        }
+    }"#);
+    let project = ScriptProject {
+        scripts: vec![script],
+        is_3d: true,
+        manifest: r#"project { name: "Settings", soft_motion: false }"#.into(),
+        ..Default::default()
+    };
+    let mut host = GameplayHost::for_project(project, Some(assets.clone())).unwrap();
+    let mut stage = Stage::new("Stand");
+    let spec = assets.scene_spec(path).unwrap();
+    assert!(spec.apply_with(&mut stage.world, host.registry(), Some(&assets)).is_clean());
+
+    for _ in 0..3 {
+        host.step(&mut stage.world, TICK, &TickInput::default()).unwrap();
+        assert!(is_plain(&stage.world, stage.figure, &stage.rig));
+        assert!(stage.animator().soft().is_none());
+    }
+    for _ in 3..31 {
+        host.step(&mut stage.world, TICK, &TickInput::default()).unwrap();
+    }
+    assert!(!is_plain(&stage.world, stage.figure, &stage.rig));
+
+    host.step(&mut stage.world, TICK, &TickInput::default()).unwrap();
+    assert!(!SoftBodyMotion3D::is_enabled(&stage.world.resources));
+    assert!(!is_plain(&stage.world, stage.figure, &stage.rig));
+    for _ in 0..15 {
+        host.step(&mut stage.world, TICK, &TickInput::default()).unwrap();
+    }
+    assert!(is_plain(&stage.world, stage.figure, &stage.rig));
+    assert!(stage.animator().soft().is_none());
 }
 
 #[test]

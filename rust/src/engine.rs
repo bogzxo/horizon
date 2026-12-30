@@ -85,6 +85,8 @@ pub struct EngineConfig {
     ///
     /// It has no effect in an application, a browser, on a phone, in films and while a debugger holds the game.
     pub simulate_ahead: bool,
+    /// The initial soft-motion setting of 3D figures in each new scene.
+    pub soft_motion: bool,
 }
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -98,6 +100,7 @@ impl Default for EngineConfig {
             max_delta: 0.25,
             look_every: None,
             simulate_ahead: false,
+            soft_motion: true,
         }
     }
 }
@@ -2010,6 +2013,8 @@ impl GameEngine {
     fn new_layer(&self, scene: Box<dyn Scene>) -> Layer {
         #[allow(unused_mut)]
         let mut layer = Layer::new(scene);
+        #[cfg(feature = "nanite")]
+        crate::components3d::SoftBodyMotion3D::set_enabled(&mut layer.world, self.config.soft_motion);
         #[cfg(feature = "assets")]
         if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
             crate::assets2d::SceneAssets::install(&mut layer.world, assets, layer.scene.name());

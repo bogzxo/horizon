@@ -64,10 +64,10 @@ pub struct Pipeline3D {
 }
 
 impl GameplayHost {
-    pub(super) fn apply_soft_body_motion(&self, world: &mut World) {
+    pub(super) fn apply_soft_motion(&self, world: &mut World) {
         let Some(view) = self.pipeline3d_view() else { return };
         let Ok(fields) = self.vm().heap().object(view) else { return };
-        if let Some(Value::Bool(enabled)) = fields.get("soft_body_motion") {
+        if let Some(Value::Bool(enabled)) = fields.get("soft_motion") {
             crate::components3d::SoftBodyMotion3D::set_enabled(world, *enabled);
         }
     }

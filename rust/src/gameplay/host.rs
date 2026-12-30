@@ -1116,7 +1116,7 @@ impl Rules {
         let may_connect = manifest.uses.iter().flatten().any(|name| name == "net");
         // One that names no namespace is played as scripts without a project are.
         let namespace = Some(manifest.namespace).filter(|namespace| !namespace.is_empty());
-        Ok(Self { is_3d, may_connect, starts_without_soft_motion: !manifest.soft_body_motion, typing, namespace, target, scenes })
+        Ok(Self { is_3d, may_connect, starts_without_soft_motion: !manifest.soft_motion, typing, namespace, target, scenes })
     }
 }
 
@@ -1283,7 +1283,7 @@ pub(super) fn transform_sources(
 ) -> Result<Vec<(String, String)>, GameplayError> {
     let prelude = prelude(rules.is_3d);
     let mut engine = if rules.is_3d && rules.starts_without_soft_motion {
-        prelude.replace("var soft_body_motion: bool = true;", "var soft_body_motion: bool = false;")
+        prelude.replace("var soft_motion: bool = true;", "var soft_motion: bool = false;")
     } else {
         prelude.to_owned()
     };
@@ -2066,7 +2066,7 @@ impl GameplayHost {
     fn carry_out(&mut self, world: &mut World) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
-            self.apply_soft_body_motion(world);
+            self.apply_soft_motion(world);
             let done = self.carry_out_weather(world);
             self.trap(done, "weather", None)?;
             let done = self.carry_out_blends(world);

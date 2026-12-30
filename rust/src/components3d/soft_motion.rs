@@ -184,7 +184,6 @@ impl SoftBodyMotion3D {
         resources.get::<Self>().is_none_or(|switch| switch.enabled)
     }
 
-    #[cfg(any(feature = "scripting", test))]
     pub(crate) fn set_enabled(world: &mut World, enabled: bool) {
         if enabled == Self::is_enabled(&world.resources) {
             return;

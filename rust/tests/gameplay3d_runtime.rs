@@ -531,15 +531,15 @@ fn the_game_reads_and_changes_character_soft_motion() {
         var initial: bool = false;
         var changed: bool = false;
         on ready {
-            this.initial = pipeline3d.soft_body_motion;
-            pipeline3d.soft_body_motion = !this.initial;
+            this.initial = pipeline3d.soft_motion;
+            pipeline3d.soft_motion = !this.initial;
         }
-        on fixed_tick(dt) { this.changed = pipeline3d.soft_body_motion; }
+        on fixed_tick(dt) { this.changed = pipeline3d.soft_motion; }
     }"#;
     for expected in [true, false] {
         let mut files = Files::scene(script, "entity Probe { Probe probe {} }");
         if !expected {
-            let manifest = format!("{}, soft_body_motion: false }}", MANIFEST.trim_end_matches('}').trim_end());
+            let manifest = format!("{}, soft_motion: false }}", MANIFEST.trim_end_matches('}').trim_end());
             files.0.insert("project.hor".into(), manifest.into_bytes());
         }
         let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
