@@ -92,11 +92,13 @@ pub(crate) fn build(
     };
     let pitch = spec.pitch.to_radians().tan();
     let margin = spec.overhang + overlap;
+    // Stagger overlapping bottoms for the union without lowering any into openings.
+    let stagger = EPS.min(overlap * 0.5 / MAX_SECTIONS as f32);
     let mut sections = rects.into_iter().enumerate().map(|(index, (low, high))| {
         let roof = Section {
             low: low - Vec2::splat(margin),
             high: high + Vec2::splat(margin),
-            base: base - index as f32 * EPS,
+            base: base + index as f32 * stagger,
             eave,
             pitch,
         };
