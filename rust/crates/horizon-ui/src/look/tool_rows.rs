@@ -4,7 +4,7 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 
 use super::parts::{self, Face, Variant};
-use super::{State, height, space, text};
+use super::{Icon, State, height, space, text};
 use crate::{Paint, Theme};
 
 /// Draws one row within the visible part of its scrollable body.
@@ -23,6 +23,11 @@ pub fn section(ctx: &mut Paint<'_>, row: Rect, name: &str) {
         let label = Rect::new(row.x, row.y + space::INNER, row.width, height::BADGE);
         parts::word(ctx.canvas, ctx.font, label, name, text::SMALL, ctx.theme.quiet());
     }
+}
+
+/// Draws the button for the actions of one item in a list.
+pub fn more_button(ctx: &mut Paint<'_>, area: Rect, state: State) {
+    parts::button(ctx.canvas, ctx.font, ctx.theme, area, Face::icon(Icon::MORE), Variant::Ghost, state);
 }
 
 /// Draws a number with a slider and returns the slider and field hit areas.
