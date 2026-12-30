@@ -636,7 +636,7 @@ mod short_list_tests {
             let Some(Hosted::List(list)) = parts.new[1].hosted.first() else { panic!("a list") };
             assert_eq!(short.whole.height, list.height_with(3));
             assert_eq!(main.whole.bottom() + space::GAP, short.whole.y);
-            assert_eq!(short.whole.bottom(), bounds.bottom());
+            assert_eq!(short.whole.bottom(), bounds.bottom() - space::INNER);
         }
     }
 }
