@@ -1,11 +1,8 @@
 //! All that lies over a viewport at a moment, as one description that draws itself and says what the pointer is on.
 
-use std::cell::RefCell;
-use std::sync::Arc;
-
 use glam::{Quat, Vec2, Vec3};
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font, Vertex2D};
+use horizon_graphics::Font;
 
 use super::{Handle, Handles, Shapes, Sight, Signs, frame, note, note_beside, spot};
 use crate::accessibility::{AccessNode, Role};
@@ -117,51 +114,12 @@ pub enum OnScene<Id> {
 /// Text attached to a point in the scene.
 #[derive(Clone, Debug)]
 pub struct SceneLabel {
+    /// The anchor in world coordinates.
     pub at: Vec3,
+    /// The displacement from the projected anchor, in logical pixels.
     pub offset: Vec2,
+    /// What appears at the anchor.
     pub text: String,
-}
-
-/// A surface overlay such as a navigation mesh, projected and drawn in batches.
-#[derive(Clone, Debug)]
-pub struct SceneSurface {
-    pub triangles: Arc<[[Vec3; 3]]>,
-    pub ink: Color,
-    pub limit: usize,
-}
-
-#[derive(Clone, Debug, Default)]
-struct SurfaceVertices {
-    vertices: Vec<Vertex2D>,
-    indices: Vec<u32>,
-}
-
-impl SurfaceVertices {
-    fn face<const N: usize>(&mut self, points: [Vec2; N], ink: Color, indices: &[u32]) {
-        let base = self.vertices.len() as u32;
-        self.vertices.extend(points.map(|point| Vertex2D::colored(point, ink)));
-        self.indices.extend(indices.iter().map(|index| base + index));
-    }
-
-    fn paint(&mut self, canvas: &mut Canvas, surface: &SceneSurface, sight: &impl Sight, area: Rect) {
-        self.vertices.clear();
-        self.indices.clear();
-        let fill = surface.ink.with_alpha(surface.ink.a * 0.33);
-        let edge = surface.ink.with_alpha(surface.ink.a * 0.82);
-        let visible = surface.triangles.iter().filter_map(|triangle| {
-            let [Some(a), Some(b), Some(c)] = triangle.map(|at| sight.on_screen(at)) else { return None };
-            let bounds = Rect::from_corners(a.min(b).min(c), a.max(b).max(c));
-            bounds.intersects(area).then_some([a, b, c])
-        });
-        for [a, b, c] in visible.take(surface.limit) {
-            self.face([a, b, c], fill, &[0, 1, 2]);
-            for (from, to) in [(a, b), (b, c), (c, a)] {
-                let side = (to - from).perp().normalize_or_zero() * 0.55;
-                self.face([from - side, from + side, to + side, to - side], edge, &[0, 1, 2, 0, 2, 3]);
-            }
-        }
-        canvas.fill_triangles(&self.vertices, &self.indices, Color::WHITE);
-    }
 }
 
 /// What lies over the scene of a viewport.
@@ -182,7 +140,6 @@ pub struct SceneOverlay<Id> {
     /// Some words, and the point of the window that they stand beside.
     pub note: Option<(Vec2, String)>,
     pub labels: Vec<SceneLabel>,
-    pub surface: Option<SceneSurface>,
     pub plates: Vec<Plate>,
     pub notices: Vec<Notice>,
     /// How whoever looks is turned, for the axes in the corner.
@@ -190,7 +147,6 @@ pub struct SceneOverlay<Id> {
     area: Rect,
     axes_at: Option<Rect>,
     places: Vec<Option<Rect>>,
-    surface_vertices: RefCell<SurfaceVertices>,
 }
 
 impl<Id> Default for SceneOverlay<Id> {
@@ -204,14 +160,12 @@ impl<Id> Default for SceneOverlay<Id> {
             frame: None,
             note: None,
             labels: Vec::new(),
-            surface: None,
             plates: Vec::new(),
             notices: Vec::new(),
             axes: None,
             area: Rect::ZERO,
             axes_at: None,
             places: Vec::new(),
-            surface_vertices: RefCell::default(),
         }
     }
 }
@@ -223,7 +177,6 @@ impl<Id: Copy + PartialEq> SceneOverlay<Id> {
         self.signs.clear();
         self.handles.clear();
         self.labels.clear();
-        self.surface = None;
         self.plates.clear();
         self.notices.clear();
         (self.held, self.spot, self.frame, self.note, self.axes) = (None, None, None, None, None);
@@ -307,9 +260,6 @@ impl<Id: Copy + PartialEq> SceneOverlay<Id> {
         let (theme, font, area) = (ctx.theme, ctx.font, self.area);
         let on = pointer.and_then(|point| self.at(point));
         ctx.canvas.clipped(area, |canvas| {
-            if let Some(surface) = &self.surface {
-                self.surface_vertices.borrow_mut().paint(canvas, surface, sight, area);
-            }
             self.shapes.paint(canvas, sight);
             self.signs.paint(canvas, font, pointer);
             let under = match on {
@@ -453,8 +403,7 @@ mod tests {
         assert_eq!(overlay.places.iter().flatten().count(), 0, "{:?}", overlay.places);
     }
 
-    /// How many calls a frame of it makes.
-    fn calls(overlay: &SceneOverlay<u8>, pointer: Option<Vec2>) -> usize {
+    fn drawn(overlay: &SceneOverlay<u8>, pointer: Option<Vec2>) -> Canvas {
         let (font, theme, mut canvas) = (Font::ui(), Theme::default(), Canvas::new());
         let sight = crate::overlay::FlatSight { origin: AREA.min(), zoom: 1.0, is_up: false };
         let mut ctx = Paint {
@@ -470,7 +419,26 @@ mod tests {
             enabled: true,
         };
         overlay.paint(&mut ctx, &sight, pointer);
-        canvas.len()
+        canvas
+    }
+
+    /// How many calls a frame of it makes.
+    fn calls(overlay: &SceneOverlay<u8>, pointer: Option<Vec2>) -> usize {
+        drawn(overlay, pointer).len()
+    }
+
+    #[test]
+    fn a_label_uses_the_projected_anchor_and_is_absent_outside_the_view() {
+        let mut overlay = SceneOverlay { area: AREA, ..SceneOverlay::<u8>::default() };
+        let bare = drawn(&overlay, None);
+        let at = Vec3::new(200.0, 100.0, 0.0);
+        let offset = Vec2::new(3.0, -10.0);
+        overlay.labels.push(SceneLabel { at, offset, text: "2.5 m".into() });
+        let (font, theme, mut expected) = (Font::ui(), Theme::default(), bare.clone());
+        note(&mut expected, &font, &theme, AREA.min() + at.truncate() + offset, "2.5 m", AREA);
+        assert!(drawn(&overlay, None).draws_the_same(&expected));
+        overlay.labels[0].at.x = -1.0;
+        assert!(drawn(&overlay, None).draws_the_same(&bare));
     }
 
     #[test]

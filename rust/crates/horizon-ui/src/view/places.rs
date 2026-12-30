@@ -599,6 +599,39 @@ fn column_of_lines(parts: &[Part], ground: Ground, bounds: Rect, keyboard: Optio
     all
 }
 
+#[cfg(test)]
+mod short_list_tests {
+    use super::*;
+    use crate::lists::{LineSource, ListLine};
+    use crate::view::{Parts, Rows};
+
+    struct Count(usize);
+
+    impl LineSource for Count {
+        fn count(&self) -> usize { self.0 }
+        fn line(&self, at: usize) -> ListLine {
+            ListLine { name: format!("Row {at}"), ..ListLine::default() }
+        }
+    }
+
+    #[test]
+    fn a_short_list_reserves_its_rows_and_leaves_the_rest_to_the_main_list() {
+        let font = Font::mono();
+        let bounds = Rect::new(0.0, 0.0, 250.0, 450.0);
+        for count in [1, 3, 15] {
+            let mut parts = Parts { old: vec![], new: vec![], theme: None, scale: None, code: &font, goes_round: false, ground: Ground::Panel };
+            parts.list("main", Rows::new(Rc::new(Count(25))));
+            parts.list("sets", Rows::new(Rc::new(Count(count))).at_most(3));
+            let heights = places(&parts.new, Ground::Panel, bounds, None);
+            let [main, short] = heights.as_slice() else { panic!("two lists") };
+            let Some(Hosted::List(list)) = parts.new[1].hosted.first() else { panic!("a list") };
+            assert_eq!(short.whole.height, list.height_with(3));
+            assert_eq!(main.whole.bottom(), short.whole.y);
+            assert_eq!(short.whole.bottom(), bounds.bottom());
+        }
+    }
+}
+
 /// Words in the lines they were broken into.
 fn write(canvas: &mut Canvas, said: &str, lines: &[Range<usize>], corner: Vec2, ink: Color) {
     for (at, range) in lines.iter().enumerate() {
@@ -625,10 +658,12 @@ impl<M: ViewModel> View<M> {
     /// over something else.
     pub fn height_with(&self, wide: f32, most: usize) -> f32 {
         let places = places(&self.parts, self.ground, Rect::new(0.0, 0.0, wide, 0.0), self.spot());
-        let lists = self.parts.iter().flat_map(|part| &part.hosted);
-        let lines = lists.map(|hosted| match hosted {
-            Hosted::List(list) => list.height_with(most),
-            _ => 0.0,
+        let lines = self.parts.iter().map(|part| {
+            let rows = match part.kind { Kind::ShortList(limit) => most.min(limit), _ => most };
+            part.hosted.iter().map(|hosted| match hosted {
+                Hosted::List(list) => list.height_with(rows),
+                _ => 0.0,
+            }).sum::<f32>()
         });
         places.last().map_or(0.0, |last| last.whole.bottom()) + lines.sum::<f32>() + space::INNER
     }

@@ -408,6 +408,7 @@ pub struct SceneRenderer3D {
     outstanding: Outstanding,
     /// What the last picture was to have ready.
     soon: Vec<Soon>,
+    debug_drawings: u64,
     drawn: Stopwatch,
 }
 
@@ -853,6 +854,7 @@ impl SceneRenderer3D {
             patience: None,
             outstanding: Outstanding::default(),
             soon: vec![],
+            debug_drawings: 0,
             drawn: Stopwatch::start(),
         }
     }
@@ -938,6 +940,7 @@ impl SceneRenderer3D {
             self.patience = None;
         }
         let still = |view: &View3D| !view.cut && view.camera == view.previous;
+        let debug_draw_changed = std::mem::replace(&mut self.debug_drawings, frame.debug_draw.revision()) != frame.debug_draw.revision();
         let changed = !frame.meshes.is_empty()
             || !frame.textures.is_empty()
             || !frame.moved.is_empty() && !frame.only_marks
@@ -947,6 +950,7 @@ impl SceneRenderer3D {
             || self.shine.changes(frame)
             // Nothing looks another way, but there is something to read.
             || self.soon != frame.soon
+            || debug_draw_changed
             // What sways is somewhere else at every moment.
             || self.wind.replace(frame.wind).is_some_and(|before| before != frame.wind && (before.blows() || frame.wind.blows()));
         let look = |view: &View3D| (view.extent, view.settings.clone(), view.debug, [view.freeze_culling, view.count_culling]);

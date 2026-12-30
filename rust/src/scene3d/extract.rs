@@ -935,6 +935,9 @@ impl Extractor3D {
         let _slow = SlowRender::scope("3D scene", "write down the frame");
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
+            if let Some(drawings) = world.resources.get::<crate::render3d::DebugDraw3D>() {
+                out.debug_draw.clone_from(drawings);
+            }
             out.lights.extend_from_slice(&self.lights);
             out.light_ids.extend_from_slice(&self.light_ids);
             out.probes.extend_from_slice(&self.probes);
