@@ -52,6 +52,8 @@ fn allowed(view: &View3D, soon: &Soon) -> f32 {
 pub(super) struct Ahead {
     /// Who has all it needs.
     pub ready: Vec<u64>,
+    /// Who can't be drawn at all, because not even its coarsest level is there.
+    pub absent: Vec<u64>,
     /// How many pages were asked for or kept.
     pub pages: u32,
     /// By virtual page, the last turn that counted it. Equal things share their pages.
@@ -66,6 +68,7 @@ impl Stream {
     pub(super) fn look_ahead(&mut self, scene: &SceneResources, world: &RenderWorld3D) {
         let Self { ahead_of_view: ahead, residency: Some(residency), meshes, entries, wanted, frame, pages, .. } = self else { return };
         ahead.ready.clear();
+        ahead.absent.clear();
         ahead.pages = 0;
         if world.soon.is_empty() {
             return;
@@ -75,7 +78,12 @@ impl Stream {
         let most = scene.most_heap_pages / SHARE;
         for (soon, coarser) in [COARSER, 1.0].into_iter().flat_map(|coarser| world.soon.iter().map(move |soon| (soon, coarser))) {
             let shown = entries.get(&soon.mesh.0).and_then(|entry| entry.shown);
-            let Some(mesh) = shown.and_then(|id| meshes[id as usize].as_ref()) else { continue };
+            let Some(mesh) = shown.and_then(|id| meshes[id as usize].as_ref()) else {
+                if coarser == COARSER {
+                    ahead.absent.push(soon.id);
+                }
+                continue;
+            };
             let allowed = world.views.iter().map(|view| allowed(view, soon)).fold(f32::INFINITY, f32::min);
             let mut is_ready = true;
             for (page, error) in mesh.pages.clone().zip(&mesh.errors).filter(|(_, error)| **error > allowed * coarser) {
@@ -103,5 +111,10 @@ impl Stream {
     /// Who of [`RenderWorld3D::soon`] can be drawn without holes from the next frame on.
     pub fn ready(&self) -> &[u64] {
         &self.ahead_of_view.ready
+    }
+
+    /// Who of them can't be drawn at all yet.
+    pub fn absent(&self) -> &[u64] {
+        &self.ahead_of_view.absent
     }
 }

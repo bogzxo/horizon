@@ -63,6 +63,8 @@ pub(super) struct Link {
     held: Mutex<Held>,
     /// Who of [`RenderWorld3D::soon`] can be drawn without holes. `None` until a renderer has said so.
     ready: Mutex<Option<Vec<u64>>>,
+    /// Those of which it can't draw anything yet.
+    absent: Mutex<Vec<u64>>,
 }
 
 /// Textures of the scene before that are still on the card.
@@ -95,6 +97,17 @@ impl Link {
         let ready = ready.get_or_insert_default();
         ready.clear();
         ready.extend_from_slice(ids);
+    }
+
+    /// Whether the renderer has nothing at all to draw for this one.
+    pub fn lacks(&self, id: u64) -> bool {
+        self.absent.lock().unwrap_or_else(PoisonError::into_inner).contains(&id)
+    }
+
+    pub fn is_absent(&self, ids: &[u64]) {
+        let mut absent = self.absent.lock().unwrap_or_else(PoisonError::into_inner);
+        absent.clear();
+        absent.extend_from_slice(ids);
     }
 
     /// Calls `held` only if somebody asked since the last time.
@@ -974,6 +987,7 @@ impl SceneRenderer3D {
             self.layers.clear();
             self.render.prepare(frame);
             frame.link.is_ready(self.render.ready());
+            frame.link.is_absent(self.render.absent());
             self.soon.clone_from(&frame.soon);
             self.render.keep_light(frame.light.clone());
             self.pass_on_picks(&frame.link);
