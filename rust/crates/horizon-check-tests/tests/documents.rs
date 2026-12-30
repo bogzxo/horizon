@@ -186,6 +186,16 @@ fn the_check_tells_every_value_that_a_component_of_the_3d_engine_refuses() {
 }
 
 #[test]
+fn the_check_reports_an_unknown_audio_area_reverb_field() {
+    let scene = "scene 3d\nentity Room { AudioArea3D area { reverb: { a: 1 } } }\n";
+    let project = Project::new(&[(MAIN, scene)]);
+    let told = project.told(MAIN);
+    assert!(told.iter().any(|(line, message)| *line == 1 && message.contains("AudioArea3D.reverb has no field 'a'")), "{told:?}");
+    let refused = project.refused();
+    assert!(refused.iter().any(|(_, why)| why.contains("AudioArea3D.reverb.a")), "{refused:?}");
+}
+
+#[test]
 fn the_check_tells_every_value_that_a_script_refuses() {
     let types = [
         ("int", "0"),
