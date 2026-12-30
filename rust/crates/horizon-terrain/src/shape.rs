@@ -115,12 +115,13 @@ impl Heights {
         let mut heights = Vec::new();
         self.read(touched, &mut heights);
         let mut washed = heights.clone();
-        erode(&mut washed, size, cell, amount, seed);
-        for (number, (height, new)) in heights.iter_mut().zip(washed).enumerate() {
+        erode(&mut washed, size, cell, amount, seed, &|number| {
             let corner = touched.min + glam::IVec2::new(number as i32 % size.x, number as i32 / size.x);
-            let weight = reach.weight(nearest(line, corner.as_vec2() * cell).0);
-            if weight > 0.0 && new.is_finite() && new != *height {
-                *height = round(*height + (new - *height) * weight);
+            reach.weight(nearest(line, corner.as_vec2() * cell).0)
+        });
+        for (height, new) in heights.iter_mut().zip(washed) {
+            if new.is_finite() && new != *height {
+                *height = round(new);
             }
         }
         self.write(touched, &heights);

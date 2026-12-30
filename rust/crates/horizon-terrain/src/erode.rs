@@ -22,7 +22,6 @@ const MOST: usize = 400_000;
 const FINE: usize = 300_000;
 /// How far a newly formed peak or hollow may stand out from all its neighbouring corners, in cells.
 const CORNER_ALLOWANCE: f32 = 0.08;
-const LIMITS: usize = 2;
 
 /// Numbers that look random and are the same on every system.
 struct Dice(u64);
@@ -129,12 +128,13 @@ impl Land<'_> {
 }
 
 /// Lets it rain on heights in metres, `size` corners along x and z. `amount` goes from 0 to 1. The same `seed` gives the same land.
-pub(crate) fn erode(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64) {
+/// `weight` says how much of the change each corner gets, and one with 0 stays as it is.
+pub(crate) fn erode(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64, weight: &dyn Fn(usize) -> f32) {
     if size.x < 4 || size.y < 4 || heights.len() != (size.x * size.y) as usize {
         return;
     }
     if heights.len() > FINE {
-        return erode_coarse(heights, size, cell, amount, seed);
+        return erode_coarse(heights, size, cell, amount, seed, weight);
     }
     let (mut dice, within) = (Dice(seed), (size - 2).as_vec2());
     // A small brush has less than one drop in a frame, so the dice say whether there is one.
@@ -148,12 +148,13 @@ pub(crate) fn erode(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, se
         let place = Vec2::new(dice.next(), dice.next()) * within;
         land.drop(place);
     }
-    apply_pass(heights, size, cell, |corner, height| (washed[corner] - height / cell) * cell);
+    apply_pass(heights, size, cell, weight, |corner, height| (washed[corner] - height / cell) * cell);
 }
 
 /// Spreads sediment displacement, then limits isolated peaks and hollows caused by the rain. A channel whose
 /// neighbouring corners washed out together can keep its depth. The original terrain's peaks and hollows are allowed.
-fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn(usize, f32) -> f32) {
+/// The weight comes before the limit, because a change that fades out over a slope makes new peaks.
+fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, weight: &dyn Fn(usize) -> f32, displacement: impl Fn(usize, f32) -> f32) {
     let width = size.x as usize;
     let length = heights.len();
     let beside = |index: usize| {
@@ -164,10 +165,10 @@ fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn
         let bottom = if index + width < length { index + width } else { index };
         [left, right, top, bottom]
     };
-    let mut changes: Vec<_> = heights.iter().enumerate().map(|(index, &height)| displacement(index, height)).collect();
-    let mut washed: Vec<_> = heights.iter().enumerate().map(|(index, height)| {
+    let changes: Vec<_> = heights.iter().enumerate().map(|(index, &height)| displacement(index, height)).collect();
+    let washed: Vec<_> = heights.iter().enumerate().map(|(index, height)| {
         let around: f32 = beside(index).into_iter().map(|other| changes[other]).sum();
-        height + (changes[index] * 4.0 + around) * 0.125
+        height + (changes[index] * 4.0 + around) * 0.125 * weight(index)
     }).collect();
     let allowance = cell * CORNER_ALLOWANCE;
     let bounds = |corners: &[f32], neighbors: [usize; 4], index: usize| {
@@ -178,29 +179,26 @@ fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn
         let (low, high) = bounds(heights, beside(index), index);
         ((low - height).max(allowance), (height - high).max(allowance))
     }).collect();
-    // The neighbours of a corner are limited too, so what is left after the first time is measured against where they went.
-    for _ in 0..LIMITS {
-        for (index, &(hollow, peak)) in room.iter().enumerate() {
+    for (index, &(hollow, peak)) in room.iter().enumerate() {
+        if weight(index) > 0.0 {
             let (low, high) = bounds(&washed, beside(index), index);
-            changes[index] = washed[index].clamp(low - hollow, high + peak);
+            heights[index] = washed[index].clamp(low - hollow, high + peak);
         }
-        washed.copy_from_slice(&changes);
     }
-    heights.copy_from_slice(&washed);
 }
 
-fn erode_coarse(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64) {
+fn erode_coarse(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64, weight: &dyn Fn(usize) -> f32) {
     let half = (size + 1) / 2;
     let corner = |x: i32, y: i32| heights[(y * size.x + x) as usize];
     let before: Vec<f32> = (0..half.y).flat_map(|y| (0..half.x).map(move |x| (x, y))).map(|(x, y)| corner(x * 2, y * 2)).collect();
     let mut washed = before.clone();
-    erode(&mut washed, half, cell * 2.0, amount, seed);
+    erode(&mut washed, half, cell * 2.0, amount, seed, &|_| 1.0);
     // What is finer than that stays, and only the difference goes over it.
     let by = |x: i32, y: i32| {
         let number = (y.min(half.y - 1) * half.x + x.min(half.x - 1)) as usize;
         washed[number] - before[number]
     };
-    apply_pass(heights, size, cell, |number, _| {
+    apply_pass(heights, size, cell, weight, |number, _| {
         let (x, y) = (number as i32 % size.x, number as i32 / size.x);
         let (left, top) = (x / 2, y / 2);
         let (right, bottom) = (left + x % 2, top + y % 2);

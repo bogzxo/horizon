@@ -2,7 +2,7 @@
 //! as a quick one.
 
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
-use glam::Vec2;
+use glam::{IVec2, Vec2};
 
 use crate::erode::erode;
 use crate::shape::terrace;
@@ -239,7 +239,11 @@ impl Stroke {
         if tool == Tool::Erode {
             self.rain += 1;
             self.smooth.clone_from(&self.around);
-            erode(&mut self.smooth, seen.size(), cell, strength * seconds, self.rain);
+            let (wide, falloff) = (seen.size().x, self.brush.falloff);
+            erode(&mut self.smooth, seen.size(), cell, strength * seconds, self.rain, &|number| {
+                let corner = seen.min + IVec2::new(number as i32 % wide, number as i32 / wide);
+                falloff.weight((corner.as_vec2() - middle).length() / reach)
+            });
         }
         if tool == Tool::Terrace {
             // By the ground before the stroke, or the steps would wander while the brush rests.
@@ -266,7 +270,7 @@ impl Stroke {
                     Tool::Smooth => height + (self.smooth[here] - height) * share(weight),
                     Tool::Flatten => height + (self.level - height) * share(weight),
                     Tool::Terrace => height + (terrace(self.smooth[here], step) - height) * share(weight),
-                    Tool::Erode => height + (self.smooth[here] - height) * weight,
+                    Tool::Erode => self.smooth[here],
                     Tool::Noise => {
                         let place = Vec2::new(x as f32, (area.min.y + row) as f32) * cell * side;
                         height + self.noise.get_noise_2d(place.x, place.y) * rise * 0.5 * weight
