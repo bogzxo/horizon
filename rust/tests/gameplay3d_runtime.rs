@@ -284,7 +284,7 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                 } else {
                     let _ = writeln!(out, "  if ({on}.{name} == null) missing = missing + \"{shape}.{name} \";");
                 }
-                if member.writable && shape != "WearEffect3D" {
+                if member.writable {
                     let _ = writeln!(out, "  {{ let value = {on}.{name}; {on}.{name} = value; }}");
                     for value in member.values {
                         let _ = writeln!(out, "  {on}.{name} = {value};");
