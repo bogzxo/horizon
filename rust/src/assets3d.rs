@@ -61,6 +61,7 @@ mod shipped;
 mod spent;
 mod texture;
 mod texture_set;
+mod wear;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub mod thumbnails;
 
@@ -81,6 +82,7 @@ pub use shipped::ship;
 pub(crate) use texture::{Lost, size_for};
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
+pub use wear::{WearKind, WearLook, WearPart, WearPlace, WearRecipe};
 
 /// Where a project can have cooked files of its own, relative to its root.
 pub const CACHE_DIRECTORY: &str = ".hex/cache/nanite";

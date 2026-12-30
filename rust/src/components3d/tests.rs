@@ -111,9 +111,10 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             skin: MaterialSkin3D { depth: 0.002, oil: 0.35 },
             brushed: MaterialBrushed3D { angle: 45.0, strength: 0.5 },
             weather: MaterialWeather3D { soaks: Some(0.0) },
+            wear: MaterialWear3D { amount: 0.4, tile_size: 0.8, effects: vec![WearEffect3D { amount: Some(0.3), ..Default::default() }] },
             surface: SurfaceType::Glass,
-            // All 52 of them are set.
-            says: (1 << 52) - 1,
+            // All 55 of them are set.
+            says: (1 << 55) - 1,
         },
         Terrain3D {
             slot: "earth".into(),
@@ -233,7 +234,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             tail: HairRegion3D { density: 1.1, length: 1.3 },
         },
         Outfit3D { hide_covered: false },
-        Garment3D { garment: AssetPath::new("clothes/jacket.garment.hor"), tint: color(0.4), denier: 40.0 },
+        Garment3D { garment: AssetPath::new("clothes/jacket.garment.hor"), tint: color(0.4), denier: 40.0, wear: 0.5 },
         FootPlacement3D {
             left: "ankle_l".into(),
             right: "ankle_r".into(),

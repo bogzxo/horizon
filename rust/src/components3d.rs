@@ -64,6 +64,7 @@ mod scatter;
 mod shapes;
 mod snapshot;
 mod soft_motion;
+mod wear;
 mod steps;
 mod streaming;
 mod terrain;
@@ -99,7 +100,7 @@ pub use look::LookFiles3D;
 pub(crate) use look::{LookFile, LookKind, answer_the_storm, gloom, look_files};
 pub use made::made_of;
 pub use material::{
-    Displacement3D, LayerFrom3D, Material3D, MaterialBrushed3D, MaterialCoat3D, MaterialDetail3D, MaterialDisplacement3D, MaterialEmission3D,
+    Displacement3D, LayerFrom3D, Material3D, MaterialField3D, MaterialBrushed3D, MaterialCoat3D, MaterialDetail3D, MaterialDisplacement3D, MaterialEmission3D,
     MaterialFabric3D, MaterialGlass3D, MaterialLayer3D, MaterialMaps3D, MaterialSheer3D, MaterialSkin3D, MaterialWeather3D, Materials3D, Weave3D,
 };
 pub use measures::field_measure;
@@ -132,6 +133,7 @@ pub(crate) use soft_motion::{SOFTENED, soften};
 pub use soft_motion::{MotionTrial3D, SoftBuild3D, SoftMotion3D, SoftMotions3D, SoftRegion3D, TrialPart3D};
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 pub use streaming::{Area3D, Streaming3D};
+pub use wear::{MOST_EFFECTS, MaterialWear3D, WearEffect3D, WearPreset3D};
 pub use landscape::{CoverKind3D, GroundCover3D, Landscape3D, StandHabitat3D, TreeStand3D};
 pub use terrain::TerrainHeights3D;
 pub(crate) use terrain::{Site, TerrainLook, sites_in};

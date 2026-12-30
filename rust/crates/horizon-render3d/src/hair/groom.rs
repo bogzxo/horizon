@@ -237,7 +237,7 @@ impl Groom {
             ("partings", partings, 0, MOST_PARTINGS as u32),
             ("points of partings", parting_points, 0, MOST_PARTING_POINTS as u32),
             ("rings", rings, 0, MOST_RINGS as u32),
-            ("points with a new normal", shaded, if shaded == 0 { 0 } else { strands * points }, strands * points),
+            ("points with a new normal", shaded, if shaded == 0 { 0 } else { strands.saturating_mul(points) }, strands.saturating_mul(points)),
         ] {
             if !(from..=to).contains(&count) {
                 return Err(GroomError::Wrong(format!("{count} {name}, and {from} to {to} are possible")));

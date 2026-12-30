@@ -3,6 +3,8 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+use crate::assets2d::PropertyInfo;
+use crate::assets2d::PropertyKind::{self, Angle, Asset, Bool, Choice, Float, Int};
 use crate::assets2d::props::{color_value, describe, number_value, read_bool, read_choice, read_color, read_float, read_text, read_uint};
 use crate::assets3d::{AssetPath, WearKind, WearLook, WearPlace, WearRecipe};
 use crate::hidl::Value;
@@ -113,6 +115,23 @@ const PLACES: [(&str, WearPlace); 6] = [
     ("paint", WearPlace::Paint),
 ];
 
+const fn names<T: Copy, const N: usize>(cases: &[(&'static str, T); N]) -> [&'static str; N] {
+    let (mut all, mut at) = ([""; N], 0);
+    while at < N {
+        all[at] = cases[at].0;
+        at += 1;
+    }
+    all
+}
+
+const KIND_NAMES: [&str; 9] = names(&KINDS);
+const PRESET_NAMES: [&str; 3] = names(&PRESETS);
+const PLACE_NAMES: [&str; 6] = names(&PLACES);
+
+const fn field(name: &'static str, kind: PropertyKind) -> PropertyInfo {
+    PropertyInfo { name, kind }
+}
+
 fn case<T: Copy, const N: usize>(value: &Value, cases: &[(&str, T); N]) -> Result<T, String> {
     read_choice(value, &cases.map(|(name, _)| name)).map(|at| cases[at].1)
 }
@@ -136,6 +155,26 @@ fn below(surface: SurfaceType) -> (Vec3, f32, f32) {
 }
 
 impl WearEffect3D {
+    /// The fields that an entry of `wear.effects` takes in a document, for editors and agents.
+    pub const FIELDS: [PropertyInfo; 16] = [
+        field("effect", Choice(&KIND_NAMES)),
+        field("preset", Choice(&PRESET_NAMES)),
+        field("enabled", Bool),
+        field("place", Choice(&PLACE_NAMES)),
+        field("amount", Float),
+        field("size", Float),
+        field("length", Float),
+        field("direction", Angle),
+        field("spread", Float),
+        field("depth", Float),
+        field("color", PropertyKind::Color),
+        field("roughness", Float),
+        field("metallic", Float),
+        field("opacity", Float),
+        field("seed", Int),
+        field("mask", Asset),
+    ];
+
     pub fn of(effect: WearKind, preset: WearPreset3D) -> Self {
         Self { effect, preset, ..Self::default() }
     }
@@ -193,18 +232,21 @@ impl WearEffect3D {
             },
             WearKind::PeelingPaint => WearLook { amount: by(0.08, 0.22, 0.5), size: 0.07, depth: 0.00025, ..bare },
         };
-        let share = |own: Option<f32>, usual: f32| own.unwrap_or(usual).clamp(0.0, 1.0);
+        let share = |own: Option<f32>, usual: f32| own.filter(|own| own.is_finite()).unwrap_or(usual).clamp(0.0, 1.0);
         let meters = |own: Option<f32>, usual: f32| own.filter(|own| own.is_finite()).unwrap_or(usual).clamp(0.0001, 100.0);
         WearLook {
             place: self.place.unwrap_or(usual.place),
             amount: share(self.amount, usual.amount),
             size: meters(self.size, usual.size),
             length: meters(self.length, usual.length),
-            direction: self.direction.map_or(usual.direction, f32::to_radians),
+            direction: self.direction.filter(|direction| direction.is_finite()).map_or(usual.direction, f32::to_radians),
             spread: share(self.spread, usual.spread),
             depth: self.depth.filter(|depth| depth.is_finite()).unwrap_or(usual.depth).clamp(0.0, 0.1),
             // Colors in documents and scripts are sRGB, and those of the renderer are linear.
-            color: self.color.map_or(usual.color, |color| { let linear = color.linear(); [linear.r, linear.g, linear.b] }),
+            color: self.color.map(|color| {
+                let linear = color.linear();
+                [linear.r, linear.g, linear.b]
+            }).filter(|color| color.iter().all(|channel| channel.is_finite())).unwrap_or(usual.color),
             roughness: share(self.roughness, usual.roughness),
             metallic: share(self.metallic, usual.metallic),
             opacity: share(self.opacity, usual.opacity),
@@ -220,6 +262,11 @@ impl WearEffect3D {
         for (field, value) in fields {
             let read = |to: &mut Option<f32>| read_float(value).map(|number| *to = Some(number));
             let given = match field.as_str() {
+                "place" | "amount" | "size" | "length" | "direction" | "spread" | "depth" | "color" | "roughness" | "metallic" | "opacity"
+                    if matches!(value, Value::Null) =>
+                {
+                    Ok(())
+                }
                 "effect" => case(value, &KINDS).map(|kind| own.effect = kind),
                 "preset" => case(value, &PRESETS).map(|preset| own.preset = preset),
                 "enabled" => read_bool(value).map(|on| own.enabled = on),
@@ -307,6 +354,30 @@ mod tests {
         assert!(wrong(&[("size", Value::Bool(true))]).starts_with("`size`"));
         assert!(wrong(&[("colour", Value::Null)]).contains("no such field"));
         assert!(WearEffect3D::read(&Value::Number(1.0)).unwrap_err().contains("must be a block"));
+    }
+
+    #[test]
+    fn null_uses_the_preset_for_optional_fields() {
+        let optional = ["place", "amount", "size", "length", "direction", "spread", "depth", "color", "roughness", "metallic", "opacity"];
+        let fields = optional.into_iter().map(|field| (field.to_owned(), Value::Null)).collect();
+        assert_eq!(WearEffect3D::read(&Value::Object(fields)).unwrap(), WearEffect3D::default());
+        let required = Value::Object(vec![("enabled".to_owned(), Value::Null)]);
+        assert!(WearEffect3D::read(&required).is_err());
+    }
+
+    #[test]
+    fn every_field_of_the_table_is_read() {
+        for field in WearEffect3D::FIELDS {
+            let value = match field.kind {
+                Choice(names) => Value::String(names[0].into()),
+                Bool => Value::Bool(false),
+                PropertyKind::Color => color_value(Color::rgba(1.0, 0.0, 0.0, 1.0)),
+                Asset => Value::String("masks/sleeve.png".into()),
+                Angle => crate::assets2d::props::angle_value(30.0),
+                _ => Value::Number(1.0),
+            };
+            WearEffect3D::read(&Value::Object(vec![(field.name.to_owned(), value)])).unwrap();
+        }
     }
 
     #[test]

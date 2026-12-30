@@ -81,6 +81,21 @@ fn the_bones_of_a_garment_go_where_those_of_its_figure_go() {
 }
 
 #[test]
+fn a_pick_says_which_garment_it_hit() {
+    let (mut stage, id) = stage();
+    let glove = put_on(&mut stage, id, "glove");
+    let frame = stage.frame();
+    let is_seen = |one: &GpuInstance| one.flags & INSTANCE_VISIBLE != 0 && one.entity == id.index() as u32;
+    let seen: Vec<_> = frame.instances.iter().enumerate().filter(|(_, one)| is_seen(one)).map(|(at, _)| at as u32).collect();
+    let hit = |entity: u32| seen.iter().map(|instance| Pick3D { entity, instance: *instance, position: Vec3::ZERO, normal: Vec3::Y }).collect::<Vec<_>>();
+    let mut garments: Vec<_> = hit(id.index() as u32).iter().map(|pick| (stage.extractor.entity_at(pick), stage.extractor.garment_at(pick))).collect();
+    garments.sort_by_key(|(_, garment)| garment.is_some());
+    assert_eq!(garments, [(Some(id), None), (Some(id), Some(glove))], "the body and what it wears");
+    // Another entity has the place by now.
+    assert!(hit(id.index() as u32 + 1).iter().all(|pick| stage.extractor.garment_at(pick).is_none()));
+}
+
+#[test]
 fn what_is_taken_off_is_not_drawn_and_what_is_below_is() {
     let (mut stage, id) = stage();
     let glove = put_on(&mut stage, id, "glove");

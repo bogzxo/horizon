@@ -147,6 +147,8 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("brushed.angle", -90.0, 90.0, Unit::DEGREES),
             share("brushed.strength"),
             share("weather.soaks"),
+            share("wear.amount"),
+            slider("wear.tile_size", 0.1, 2.0, Unit::METRES),
         ],
     ),
     (
@@ -290,7 +292,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
         "Hair3D",
         hair!("fringe", "crown", "sides", "nape", "tail"),
     ),
-    ("Garment3D", &[slider("denier", 0.0, 120.0, Unit::NONE)]),
+    ("Garment3D", &[slider("denier", 0.0, 120.0, Unit::NONE), share("wear")]),
     (
         "Terrain3D",
         &[
