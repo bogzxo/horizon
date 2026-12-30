@@ -739,13 +739,15 @@ mod tests {
     }
 
     #[test]
-    fn a_two_storey_plan_with_openings_and_a_roof_cooks_within_three_tenths() {
+    fn a_three_storey_plan_with_openings_and_a_roof_cooks_within_three_tenths() {
         let mut plan = plan();
+        plan.floors = 3;
         plan.roof.style = RoofStyle::Gable;
         plan.openings.extend([
             Opening { wall: 0, along: 2.0, size: Vec2::new(1.0, 2.0), sill: 0.0, floor: 0 },
             Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 0 },
             Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 1 },
+            Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 2 },
         ]);
         let mut timings = [0.0_f64; 5];
         for timing in &mut timings {
@@ -757,7 +759,7 @@ mod tests {
         }
         timings.sort_by(f64::total_cmp);
         let middle_ms = timings[timings.len() / 2];
-        eprintln!("Two-storey L-shaped plan in {middle_ms:.2} ms (median)");
+        eprintln!("Three-storey L-shaped plan in {middle_ms:.2} ms (median)");
         assert!(middle_ms < 300.0);
     }
 
