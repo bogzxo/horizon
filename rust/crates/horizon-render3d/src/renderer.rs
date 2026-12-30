@@ -2956,5 +2956,77 @@ mod tests {
             rig.draw();
             assert!(rig.picture() == lined);
         }
+
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn the_outline_follows_a_crate_at_its_contact_with_the_floor() {
+            let mut rig = Rig::new(2);
+            rig.world.meshes[0].1 = Arc::new(crate::cull::tests::shapes::cube());
+            let floor = [[8.0, 0.0, 0.0, 0.0], [0.0, 0.2, 0.0, -0.1], [0.0, 0.0, 8.0, 0.0]];
+            let front = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 0.0]];
+            for (instance, (world, max_scale)) in rig.world.instances.iter_mut().zip([(floor, 8.0), (front, 1.0)]) {
+                (instance.world, instance.prev_world, instance.max_scale) = (world, world, max_scale);
+            }
+            rig.world.views[0].settings.taa = false;
+            rig.world.views[0].settings.auto_exposure = false;
+
+            let mark = |rig: &mut Rig, selected: usize| {
+                rig.world.epoch += 1;
+                (rig.world.moved, rig.world.only_marks) = (vec![0..2], true);
+                for (at, instance) in rig.world.instances.iter_mut().enumerate() {
+                    instance.user = if at == selected { crate::debug::MARKED } else { 0 };
+                }
+                rig.world.views[0].outline = Some([1.0, 0.0, 0.0]);
+                rig.touch_up();
+                rig.picture()
+            };
+
+            for (name, eye) in [("from near the floor", Vec3::new(0.0, 2.0, 10.0)), ("from above", Vec3::new(0.0, 8.0, 3.0))] {
+                let camera = Camera {
+                    position: eye,
+                    rotation: glam::Mat4::look_at_rh(eye, Vec3::Y * 0.5, Vec3::Y).inverse().to_scale_rotation_translation().1,
+                    ..Default::default()
+                };
+                rig.world.views[0].camera = camera;
+                rig.world.views[0].previous = camera;
+                rig.world.views[0].outline = None;
+                (rig.world.moved, rig.world.only_marks) = (vec![0..2], false);
+                for instance in &mut rig.world.instances {
+                    instance.user = 0;
+                }
+                for _ in 0..12 {
+                    rig.world.epoch += 1;
+                    rig.draw();
+                }
+                let plain = rig.picture();
+                let [width, height] = rig.world.views[0].extent;
+                let projection = crate::view::view_projection(&camera, width as f32 / height as f32, glam::Vec2::ZERO);
+                let pixel = |point: Vec3| {
+                    let clip = projection * (point - eye).extend(1.0);
+                    let at = (clip.truncate().truncate() / clip.w) * glam::Vec2::new(0.5, -0.5) + glam::Vec2::splat(0.5);
+                    (at * glam::Vec2::new(width as f32, height as f32)).floor().as_ivec2()
+                };
+                let is_lined = |picture: &[u8], x: i32, y: i32| {
+                    let i = (y as usize * width as usize + x as usize) * 4;
+                    picture[i..i + 4] != plain[i..i + 4]
+                };
+                let foot = pixel(Vec3::new(0.0, 0.0, 0.5));
+                let crate_lined = mark(&mut rig, 1);
+                for (edge, point) in [
+                    ("left", Vec3::new(-0.5, 0.5, 0.5)),
+                    ("right", Vec3::new(0.5, 0.5, 0.5)),
+                    ("top", Vec3::new(0.0, 1.0, -0.5)),
+                    ("foot", Vec3::new(0.0, 0.0, 0.5)),
+                ] {
+                    let p = pixel(point);
+                    assert!((p.y - 2..=p.y + 3).any(|y| (p.x - 3..=p.x + 3).any(|x| is_lined(&crate_lined, x, y))),
+                        "the {edge} of the crate needs a line {name}");
+                }
+                let floor_lined = mark(&mut rig, 0);
+                assert_ne!(floor_lined, plain, "the floor still has an outline {name}");
+                assert!((foot.y - 4..foot.y).all(|y| (foot.x - 3..=foot.x + 3).all(|x| !is_lined(&floor_lined, x, y))),
+                    "the floor outline must keep off the visible face of the crate {name}");
+            }
+        }
     }
 }

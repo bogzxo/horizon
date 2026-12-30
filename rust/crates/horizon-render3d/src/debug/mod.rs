@@ -33,7 +33,7 @@ const V: ShaderStages = ShaderStages::VERTEX;
 const C: ShaderStages = ShaderStages::COMPUTE;
 
 const GROUPS: &[&[wgpu::BindGroupLayoutEntry]] = &[
-    &[pass::uniform::<GpuView>(0, F), pass::texture_uint(1, F)],
+    &[pass::uniform::<GpuView>(0, F), pass::texture_uint(1, F), pass::texture_depth(2, F)],
     &[pass::storage(0, F), pass::storage(1, F), pass::storage(2, F), pass::storage(3, F), pass::storage(4, F)],
 ];
 
@@ -221,6 +221,7 @@ impl Over {
             entries: &[
                 entry(0, ctx.targets.uniform.as_entire_binding()),
                 entry(1, wgpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
+                entry(2, wgpu::BindingResource::TextureView(&ctx.targets.depth.view)),
             ],
         });
         let geometry = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
