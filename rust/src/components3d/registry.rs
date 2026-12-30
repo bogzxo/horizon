@@ -162,6 +162,7 @@ pub fn register(registry: &mut Registry) {
     registry
         .register(nanite_mesh())
         .register(animator())
+        .register(shape_weights())
         .register(attachment())
         .register(feet())
         .register(soft_motion())
@@ -411,6 +412,22 @@ fn animator() -> ComponentType<Animator3D> {
     let animator = texts!(animator; Text: clip = str::to_owned).bool("loop", |c| c.looping, |c, v| c.looping = v);
     let animator = texts!(fields!(animator; float: speed; bool: playing;); Text: blend = str::to_owned);
     fields!(animator; float: blend_weight; bool: root_motion;)
+}
+
+fn shape_weights() -> ComponentType<ShapeOverrides3D> {
+    let component = component::<ShapeOverrides3D>("Rendering", "ShapeWeights3D", "Rendering");
+    let write = |(name, weight): &(String, f32)| Value::Array(vec![Value::String(name.clone()), number_value(*weight)]);
+    let read = |value: &Value| {
+        let Value::Array(pair) = value else { return Err("expected a pair of shape name and weight".into()) };
+        let [name, weight] = pair.as_slice() else { return Err("expected a pair of shape name and weight".into()) };
+        let name = read_text(name)?;
+        let weight = read_float(weight)?;
+        if name.trim().is_empty() || !weight.is_finite() {
+            return Err("a shape weight needs a name and a finite number".into());
+        }
+        Ok((name.into(), weight))
+    };
+    list(component, "weights", |c| &mut c.weights, |c| &c.weights, write, read)
 }
 
 fn feet() -> ComponentType<FootPlacement3D> {

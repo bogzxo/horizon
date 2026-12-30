@@ -294,7 +294,7 @@ pub struct Poses {
 /// Named instance overrides. Only entities with explicitly set shape weights need this component.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ShapeOverrides3D {
-    weights: Vec<(String, f32)>,
+    pub(super) weights: Vec<(String, f32)>,
 }
 
 impl ShapeOverrides3D {
@@ -315,6 +315,15 @@ impl ShapeOverrides3D {
 
     pub fn is_empty(&self) -> bool {
         self.weights.is_empty()
+    }
+
+    pub(crate) fn apply(&self, rig: &Rig, weights: &mut [f32]) {
+        for (name, weight) in &self.weights {
+            // A different model can be assigned after the override was entered.
+            if let Ok(index) = rig.shape_key(name) {
+                weights[index] = *weight;
+            }
+        }
     }
 }
 
@@ -781,11 +790,8 @@ impl Animator3D {
                 }
             }
         }
-        for (name, weight) in overrides.into_iter().flat_map(|overrides| &overrides.weights) {
-            // An asset can be changed after the override was written. Apply it only where the name still exists.
-            if let Ok(index) = rig.shape_key(name) {
-                weights[index] = *weight;
-            }
+        if let Some(overrides) = overrides {
+            overrides.apply(rig, weights);
         }
     }
 

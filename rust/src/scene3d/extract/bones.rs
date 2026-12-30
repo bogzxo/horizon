@@ -62,7 +62,7 @@ enum Mover<'w> {
     /// The figure that wears it. Its bones have been found already.
     Figure(&'w [Affine3A]),
     /// The model stands at the base vertices, with any authored default shape weights.
-    Rest,
+    Rest(Option<&'w ShapeOverrides3D>),
 }
 
 impl Mover<'_> {
@@ -71,7 +71,7 @@ impl Mover<'_> {
             Self::Animator(animator, _) => animator.is_moving(),
             Self::Breaks(breaks, _) => breaks.is_moving(),
             // The next frame comes by for the figure.
-            Self::Figure(_) | Self::Rest => false,
+            Self::Figure(_) | Self::Rest(_) => false,
         }
     }
 }
@@ -96,13 +96,16 @@ impl Places {
                 self.places.clear();
                 self.places.extend_from_slice(bones);
             }
-            Mover::Rest => {
+            Mover::Rest(_) => {
                 self.places.clear();
                 self.places.resize(rig.bones.len(), Affine3A::IDENTITY);
             }
         }
         if !matches!(mover, Mover::Animator(..)) {
             rig.sample_shapes(None, 0.0, &mut self.shapes.weights);
+            if let Mover::Rest(Some(overrides)) = mover {
+                overrides.apply(rig, &mut self.shapes.weights);
+            }
         }
         self.room = room_of(rig, &self.places);
         self.stretch = if self.places.is_empty() {
@@ -198,7 +201,8 @@ impl Extractor3D {
                 let rig = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1?.mesh.rig().cloned());
                 if let (Some((_, animator)), Some(rig), Some(run)) = (animator, rig, &mut slot.run) {
                     run.ahead = Some((self.walks, asked.len()));
-                    let overrides = entity.and_then(|entity| component::<ShapeOverrides3D>(walk.world, entity)).map(|(_, value)| value);
+                    let overrides = (!rig.morphs.is_empty()).then(|| entity.and_then(|entity| component::<ShapeOverrides3D>(walk.world, entity)))
+                        .flatten().map(|(_, value)| value);
                     asked.push((Mover::Animator(animator, overrides), rig));
                 }
             }
@@ -234,12 +238,12 @@ impl Extractor3D {
         });
         let found = match slot.shape {
             Shape::Mesh(_) => {
-                let animated = component::<Animator3D>(walk.world, entity).map(|(_, animator)| {
-                    let overrides = component::<ShapeOverrides3D>(walk.world, entity).map(|(_, value)| value);
-                    Mover::Animator(animator, overrides)
-                });
+                let overrides = rig.as_ref().filter(|rig| !rig.morphs.is_empty())
+                    .and_then(|_| component::<ShapeOverrides3D>(walk.world, entity)).map(|(_, value)| value);
+                let animated = component::<Animator3D>(walk.world, entity).map(|(_, animator)| Mover::Animator(animator, overrides));
                 animated.or_else(|| {
-                    rig.as_ref().filter(|rig| rig.morphs.iter().any(|shape| shape.weight != 0.0)).map(|_| Mover::Rest)
+                    rig.as_ref().filter(|rig| overrides.is_some() || rig.morphs.iter().any(|shape| shape.weight != 0.0))
+                        .map(|_| Mover::Rest(overrides))
                 })
             }
             Shape::Pieces(_) => {
@@ -286,7 +290,7 @@ impl Extractor3D {
             self.bones.taken += usize::from(made.is_some());
         }
         let Places { places, room, stretch, shapes: shape_pose, .. } = &mut posed;
-        let rest = matches!(mover, Mover::Rest);
+        let rest = matches!(mover, Mover::Rest(_));
         if bones == 0 || rest {
             *room = rest_box.unwrap_or_default();
         }
