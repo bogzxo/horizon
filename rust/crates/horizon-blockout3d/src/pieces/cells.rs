@@ -124,6 +124,26 @@ impl Faces {
         self.indices[triangle].map(|corner| self.places[corner as usize])
     }
 
+    /// Tests a point against the nearest oriented crossing of a closed mesh.
+    pub(super) fn contains(&self, point: DVec3) -> bool {
+        let direction = DVec3::new(1.0, 0.173_628, 0.386_24);
+        let (mut nearest, mut inside) = (f64::INFINITY, false);
+        for (number, (low, high)) in self.boxes.iter().enumerate() {
+            if !passes(point, direction, *low, *high, nearest) {
+                continue;
+            }
+            let first = number * TOGETHER;
+            for triangle in first..(first + TOGETHER).min(self.indices.len()) {
+                let [a, b, c] = self.corners(triangle);
+                if let Some(distance) = hit(point, direction, [a, b, c]).filter(|distance| *distance < nearest) {
+                    nearest = distance;
+                    inside = (b - a).cross(c - a).dot(direction) > 0.0;
+                }
+            }
+        }
+        inside
+    }
+
     /// A place in the model, by four numbers from 0 to 1.
     fn place(&self, [along, mut u, mut v, depth]: [f64; 4]) -> DVec3 {
         let along = along * self.areas.last().copied().unwrap_or(0.0);

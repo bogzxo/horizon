@@ -3,7 +3,7 @@
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::assets3d::{Cut, CutsOf};
-use crate::blockout3d::pieces::RegionShape;
+use crate::blockout3d::pieces::{DEFAULT_SUPPORT_WIDTH, RegionShape};
 
 /// Takes a part out of the model or block beside it. Whoever builds the scene cuts it once and stores what is left in a file, so
 /// this component does nothing in the game. An entity has one for each part, and all of them go into the same file.
@@ -26,6 +26,9 @@ pub struct Cut3D {
     pub thickness: f32,
     pub removed: CutRemoved3D,
     /// About how many pieces of rubble.
+    /// Minimum width in metres for support at the break. Zero still detaches disconnected pieces.
+    #[serde(default = "default_support_width")]
+    pub support_width: f32,
     pub chunks: u32,
     pub seed: u32,
     /// The model from before the cuts. It only counts while the mesh beside it shows `baked`. Whoever sets another model there has a
@@ -56,6 +59,7 @@ impl Default for Cut3D {
             thickness: 0.2,
             removed: CutRemoved3D::Vanish,
             chunks: 24,
+            support_width: DEFAULT_SUPPORT_WIDTH,
             seed: 0,
             model: AssetPath::default(),
             baked: AssetPath::default(),
@@ -65,6 +69,10 @@ impl Default for Cut3D {
 
 impl Component for Cut3D {
     fn stays_as_it_is(&self) -> bool {
+fn default_support_width() -> f32 {
+    DEFAULT_SUPPORT_WIDTH
+}
+
         true
     }
 }
@@ -86,6 +94,7 @@ impl Cut3D {
             jaggedness: self.jaggedness,
             seed: self.seed,
             removed: if self.removed == CutRemoved3D::Rubble { Removed::Rubble { pieces } } else { Removed::Vanish },
+            support_width: Some(if self.support_width.is_finite() { self.support_width.max(0.0) } else { DEFAULT_SUPPORT_WIDTH }),
             ..Region::default()
         };
         Cut { region, interior: self.interior.clone() }

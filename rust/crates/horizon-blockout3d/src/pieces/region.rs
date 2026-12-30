@@ -1,5 +1,6 @@
 //! Takes a part out of a model: a corner of a wall, a hole, the top of a column. Only what lies in a region is worked out. Every
-//! triangle that no region reaches stays as it is to the last bit, with its corners, texture and material.
+//! triangle that no region reaches stays as it is to the last bit, with its corners, texture and material, unless the cut
+//! removes its support.
 //!
 //! A model consists of shells, such as a wall, a frame and a pane. Each is cut by itself, so one that can't be cut doesn't keep the
 //! others from it. Shells that aren't closed are closed for the calculation, and of what closes them only that is kept which can be
@@ -13,7 +14,7 @@ use horizon_mesh3d::{MaterialSlot, TriMesh};
 
 use super::repair::{self, Corner, Face, NEW};
 use super::rough::noise;
-use super::{Cutting, INTERIOR, Pattern, Piece, PiecesError, Run, cut_closed, each, serial, volume};
+use super::{Cutting, INTERIOR, Pattern, Piece, PiecesError, Run, cut_closed, each, serial, support, volume};
 use crate::csg::{Carving, CsgError, GRID, snapped};
 
 /// Corners of a region's surface along the shorter half of it, and the most and the least metres between two of them.
@@ -26,7 +27,10 @@ const JAGGED: f64 = 0.35;
 /// Where a surface can't be cut, one with other bumps often can.
 const TRIES: u32 = 3;
 /// Cubic metres that a part needs to become rubble.
-const LEAST: f32 = 1e-6;
+pub(super) const LEAST: f32 = 1e-6;
+
+/// Minimum width of a connection left by an authored cut, in metres.
+pub const DEFAULT_SUPPORT_WIDTH: f32 = 0.25;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RegionShape {
@@ -66,6 +70,10 @@ pub struct Region {
     pub removed: Removed,
     /// Name of the material slot that the faces of the break get.
     pub slot: String,
+    /// Drop newly unsupported remnants. This is the minimum neck width at the cut in metres. A wider connection can still
+    /// give way if it carries too much of the remnant. Zero checks separation alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_width: Option<f32>,
 }
 
 impl Default for Region {
@@ -80,6 +88,7 @@ impl Default for Region {
             seed: 0,
             removed: Removed::Vanish,
             slot: INTERIOR.into(),
+            support_width: None,
         }
     }
 }
@@ -130,9 +139,17 @@ pub fn carve(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, scale: Vec
     let (groups, bodies) = (Arc::new(groups), Arc::new(bodies));
     let how = (repair.map(|thick| if thick.is_finite() { thick.max(1e-3) } else { 0.02 }), slots.len(), mesh.colors.is_some());
     let wants: Vec<bool> = regions.iter().map(|region| region.removed != Removed::Vanish).collect();
+    let support_widths: Vec<Option<f32>> = regions
+        .iter()
+        .map(|region| match region.removed {
+            Removed::Moved(_) => None,
+            _ => region.support_width.filter(|width| width.is_finite()).map(|width| width.clamp(0.0, 10.0)),
+        })
+        .collect();
+    let floor = mesh.positions.iter().map(|point| point.y * scale.y).fold(f32::INFINITY, f32::min);
     let done = each(run, groups.len(), {
         let (groups, bodies) = (groups.clone(), bodies.clone());
-        move |at| groups[at].carve(&bodies, &wants, how)
+        move |at| groups[at].carve(&bodies, &wants, &support_widths, floor, how)
     })?;
 
     let mut keeps = vec![true; mesh.indices.len()];
@@ -203,7 +220,7 @@ pub fn carve(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, scale: Vec
     Ok(Carved { rest: rest.mesh, rubble, taken, whole })
 }
 
-fn bounds(points: impl Iterator<Item = Vec3>) -> [Vec3; 2] {
+pub(super) fn bounds(points: impl Iterator<Item = Vec3>) -> [Vec3; 2] {
     points.fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], p| [low.min(p), high.max(p)])
 }
 
@@ -485,7 +502,9 @@ struct Done {
 
 impl Group {
     /// `None` if nothing changes.
-    fn carve(&self, bodies: &[Body], wants: &[bool], (thick, slots, colors): (Option<f32>, usize, bool)) -> Result<Option<Done>, PiecesError> {
+    fn carve(
+        &self, bodies: &[Body], wants: &[bool], support_widths: &[Option<f32>], floor: f32, (thick, slots, colors): (Option<f32>, usize, bool),
+    ) -> Result<Option<Done>, PiecesError> {
         let mut places = self.places.clone();
         let mut faces: Vec<Face> = Vec::new();
         for (number, shell) in self.shells.iter().enumerate() {
@@ -521,8 +540,13 @@ impl Group {
         let whole = volume(mesh.positions.iter().map(|p| p.as_dvec3()), &mesh.indices).0;
         let mut last = PiecesError::Tangled;
         for go in 0..TRIES as usize {
-            match Self::take(&mesh, &numbers, &near, wants, go, whole) {
-                Ok(cut) => return Ok(self.read(cut, &faces, &places, &numbers)),
+            match Self::take(&mesh, &numbers, &near, wants, support_widths, go, whole) {
+                Ok((mut cut, supports)) => {
+                    if !supports.is_empty() {
+                        cut.drop_unsupported(&mesh, &supports, floor, wants);
+                    }
+                    return Ok(self.read(cut, &faces, &places, &numbers));
+                }
                 Err(CsgError::Open { .. }) => return Err(PiecesError::Tangled),
                 Err(CsgError::Flat { .. }) => return Err(PiecesError::Flat),
                 Err(_) => last = PiecesError::Torn,
@@ -531,17 +555,23 @@ impl Group {
         Err(last)
     }
 
-    fn take(mesh: &TriMesh, numbers: &[u32], near: &[&Body], wants: &[bool], go: usize, whole: f64) -> Result<Cut, CsgError> {
+    fn take<'a>(
+        mesh: &TriMesh, numbers: &[u32], near: &[&'a Body], wants: &[bool], support_widths: &[Option<f32>], go: usize, whole: f64,
+    ) -> Result<(Cut, Vec<(&'a Body, f32)>), CsgError> {
         let mut carving = Carving::new(mesh, numbers)?;
-        let (mut inside, mut taken, mut before) = (Vec::new(), vec![0.0; wants.len()], whole);
-        for body in near {
+        let (mut inside, mut taken, mut supports, mut before) = (Vec::new(), vec![0.0; wants.len()], Vec::new(), whole);
+        for &body in near {
             let part = carving.take(&body.tries[go], wants[body.region])?;
             inside.extend(part.map(|part| (body.region, part)));
             let left = carving.finish()?.map_or(0.0, |(mesh, _)| volume(mesh.positions.iter().map(|p| p.as_dvec3()), &mesh.indices).0);
-            taken[body.region] += (before - left) as f32;
+            let removed = (before - left) as f32;
+            if let Some(width) = support_widths[body.region].filter(|_| removed > LEAST) {
+                supports.push((body, width));
+            }
+            taken[body.region] += removed;
             before = left;
         }
-        Ok(Cut { left: carving.finish()?, inside, taken })
+        Ok((Cut { left: carving.finish()?, inside, taken }, supports))
     }
 
     /// Finds out what is still as it was. Each triangle that is left knows which one it was a part of.
@@ -596,6 +626,57 @@ struct Cut {
     left: Option<(TriMesh, Vec<u32>)>,
     inside: Vec<(usize, TriMesh)>,
     taken: Vec<f32>,
+}
+
+impl Cut {
+    fn drop_unsupported(&mut self, original: &TriMesh, bodies: &[(&Body, f32)], floor: f32, wants: &[bool]) {
+        let Some((left, numbers)) = &mut self.left else { return };
+        let mut dropped = Dropped { taken: &mut self.taken, inside: &mut self.inside, wants };
+        dropped.detach(left, numbers, bodies, floor);
+        let mut changed = false;
+        for (body, width) in bodies {
+            let cap = &body.tries[0];
+            let look = &cap.slots[usize::from(cap.triangle_slots[0])];
+            let neck = support::necks(original, left, body.low, body.high, *width).into_iter().take(12)
+                .find_map(|neck| support::part_at_neck(left, numbers, look, &neck, floor))
+                .map(|(rest, loose, amount)| (rest, vec![loose], amount));
+            let Some((rest, loose, amount)) = neck.or_else(|| {
+                support::cut_exposed(original, left, numbers, [body.low, body.high], look, *width, floor)
+            }) else { continue };
+            (*left, *numbers) = rest;
+            dropped.taken[body.region] += amount;
+            if dropped.wants[body.region] {
+                dropped.inside.extend(loose.into_iter().map(|piece| (body.region, piece)));
+            }
+            changed = true;
+        }
+        if changed {
+            dropped.detach(left, numbers, bodies, floor);
+        }
+    }
+}
+
+struct Dropped<'a> {
+    taken: &'a mut [f32],
+    inside: &'a mut Vec<(usize, TriMesh)>,
+    wants: &'a [bool],
+}
+
+impl Dropped<'_> {
+    fn detach(&mut self, mesh: &mut TriMesh, numbers: &mut Vec<u32>, bodies: &[(&Body, f32)], floor: f32) {
+        let Some((kept, loose)) = support::detached(mesh, floor) else { return };
+        for shell in loose {
+            let region = bodies.iter().map(|(body, _)| (body.region, shell.distance_to(body.low, body.high)))
+                .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map_or(bodies[0].0.region, |closest| closest.0);
+            let (triangles, volume) = shell.into_part();
+            self.taken[region] += volume;
+            if self.wants[region] {
+                self.inside.push((region, super::part_of(mesh, triangles.into_iter())));
+            }
+        }
+        *mesh = super::part_of(mesh, kept.iter().copied());
+        *numbers = kept.into_iter().map(|triangle| numbers[triangle as usize]).collect();
+    }
 }
 
 /// A mesh as faces to add to another.
