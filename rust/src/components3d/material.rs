@@ -658,7 +658,7 @@ mod tests {
     fn the_value_and_origin_of_a_material_use_the_same_file_read() {
         let path = "materials/stone.material.hor";
         let calls = std::cell::Cell::new(0);
-        let file = |_| {
+        let file = |_: &str| {
             let attempt = calls.replace(calls.get() + 1);
             if attempt == 0 { Ok("material Stone { roughness: 0.2 }".into()) } else { Err("file changed".into()) }
         };
