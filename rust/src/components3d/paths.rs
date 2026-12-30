@@ -1061,6 +1061,16 @@ mod tests {
                     usize::from(!missing),
                     "radius {radius}, curb missing {missing}"
                 );
+                if missing {
+                    let island: Vec<_> = data.roads.values()
+                        .flat_map(|road| road.patches.iter().flatten())
+                        .filter_map(|shape| shape.contours.get(1)).flatten().collect();
+                    let survives = data.roads.values().filter(|road| road.curbs.iter().any(|curb| {
+                        curb.points.first() != curb.points.last() && curb.points.iter()
+                            .any(|point| island.iter().any(|boundary| point.distance(**boundary) < 0.15))
+                    })).count();
+                    assert_eq!(survives, 2, "both remaining roads keep their island curbs");
+                }
             }
         }
     }
