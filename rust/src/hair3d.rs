@@ -32,6 +32,22 @@ pub enum HairTool {
     Grow,
 }
 
+impl HairTool {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Comb => "Comb",
+            Self::Smooth => "Smooth",
+            Self::Cut => "Cut",
+            Self::Grow => "Grow",
+        }
+    }
+}
+
+struct EditStep {
+    name: String,
+    stroke: Stroke,
+}
+
 /// The hair of one groom file, and what was changed since it was opened.
 pub struct HairEdit {
     /// As in the file, without a style.
@@ -43,9 +59,9 @@ pub struct HairEdit {
     style: Arc<HairStyle>,
     saved: Arc<HairStyle>,
     /// The hair before the stroke that is being made.
-    held: Option<Arc<HairStyle>>,
-    undo: Vec<Stroke>,
-    redo: Vec<Stroke>,
+    held: Option<(Arc<HairStyle>, String)>,
+    undo: Vec<EditStep>,
+    redo: Vec<EditStep>,
     /// What a thread calculates, and whether the hair has changed again since it began.
     shades: Option<(Receiver<Option<HairShade>>, bool)>,
 }
@@ -166,7 +182,7 @@ impl HairEdit {
         {
             return false;
         }
-        self.held.get_or_insert_with(|| self.style.clone());
+        self.begin_named_stroke("Edit region");
         let mut changed = false;
         let style = Arc::make_mut(&mut self.style);
         for (_, mark) in self.regions.iter().zip(&mut style.marks).filter(|(which, _)| **which == region) {
@@ -185,10 +201,15 @@ impl HairEdit {
         changed
     }
 
+    /// Names the stroke when it begins. Its name and the changes are kept together in Undo.
+    pub fn begin_named_stroke(&mut self, name: impl Into<String>) {
+        self.held.get_or_insert_with(|| (self.style.clone(), name.into()));
+    }
+
     /// Moves a brush from one place to another. All moves until [`end_stroke`](Self::end_stroke) are one step of Undo. Says whether
     /// anything has changed.
     pub fn stroke(&mut self, tool: HairTool, brush: &Brush, from: Vec3, to: Vec3) -> bool {
-        let held = self.held.get_or_insert_with(|| self.style.clone()).clone();
+        let held = self.held.get_or_insert_with(|| (self.style.clone(), tool.name().into())).0.clone();
         // The first move copies the hair, which `held` and the scene still have.
         let style = Arc::make_mut(&mut self.style);
         let is_changed = match tool {
@@ -205,19 +226,19 @@ impl HairEdit {
 
     /// Ends the stroke. The normals of the changed hair and the light that arrives there follow with [`poll`](Self::poll).
     pub fn end_stroke(&mut self) {
-        let Some(before) = self.held.take() else { return };
+        let Some((before, name)) = self.held.take() else { return };
         let Some(stroke) = Stroke::new(&before, &self.style) else { return };
         if self.undo.len() >= MOST_UNDO {
             self.undo.remove(0);
         }
-        self.undo.push(stroke);
+        self.undo.push(EditStep { name, stroke });
         self.redo.clear();
         self.shade();
     }
 
     /// Takes back the stroke that is being made, as Escape does.
     pub fn cancel_stroke(&mut self) {
-        if let Some(before) = self.held.take() {
+        if let Some((before, _)) = self.held.take() {
             self.style = before;
         }
     }
@@ -230,22 +251,44 @@ impl HairEdit {
         !self.redo.is_empty()
     }
 
+    /// The names in chronological order. Step zero is the state before the first entry.
+    pub fn history_names(&self) -> impl Iterator<Item = &str> {
+        self.undo.iter().chain(self.redo.iter().rev()).map(|step| step.name.as_str())
+    }
+
+    pub fn history_position(&self) -> usize {
+        self.undo.len()
+    }
+
+    pub fn go_to_history(&mut self, step: usize) -> bool {
+        self.end_stroke();
+        let step = step.min(self.undo.len() + self.redo.len());
+        let before = self.history_position();
+        for _ in 0..before.abs_diff(step) {
+            self.turn_step(step > before);
+        }
+        if step != before {
+            self.shade();
+        }
+        step != before
+    }
+
     pub fn undo(&mut self) -> bool {
         self.end_stroke();
-        let Some(mut stroke) = self.undo.pop() else { return false };
-        stroke.swap(Arc::make_mut(&mut self.style));
-        self.redo.push(stroke);
-        self.shade();
-        true
+        self.go_to_history(self.undo.len().saturating_sub(1))
     }
 
     pub fn redo(&mut self) -> bool {
         self.end_stroke();
-        let Some(mut stroke) = self.redo.pop() else { return false };
-        stroke.swap(Arc::make_mut(&mut self.style));
-        self.undo.push(stroke);
-        self.shade();
-        true
+        self.go_to_history(self.undo.len() + 1)
+    }
+
+    fn turn_step(&mut self, redo: bool) {
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        if let Some(mut step) = from.pop() {
+            step.stroke.swap(Arc::make_mut(&mut self.style));
+            to.push(step);
+        }
     }
 
     /// Whether the file has other hair than this.
@@ -290,7 +333,7 @@ impl HairEdit {
         }
         let Some(shade) = shade.map(Arc::new) else { return false };
         // A stroke that began in between is taken back to this one.
-        for style in self.held.iter_mut().chain([&mut self.style]) {
+        for style in self.held.iter_mut().map(|(style, _)| style).chain([&mut self.style]) {
             Arc::make_mut(style).shade = Some(shade.clone());
         }
         true
@@ -355,6 +398,32 @@ mod tests {
             let error = HairEdit::open(root, "model.glb", path).err().unwrap();
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    #[test]
+    fn choosing_an_entry_restores_that_stroke_and_new_edits_replace_redo() {
+        let mut edit = edit();
+        let first = edit.file();
+        let brush = Brush { radius: 0.05, ..Brush::default() };
+        let at = Vec3::new(0.0, 0.12, 0.0);
+        assert!(edit.stroke(HairTool::Comb, &brush, at, at + Vec3::Z * 0.012));
+        edit.end_stroke();
+        let middle = edit.file();
+        edit.begin_named_stroke("Grow the front");
+        assert!(edit.stroke(HairTool::Grow, &brush, at, at + Vec3::X * 0.008));
+        let last = edit.file();
+        assert_eq!(edit.history_names().collect::<Vec<_>>(), ["Comb", "Grow the front"]);
+        assert_eq!(edit.history_position(), 2);
+        assert!(edit.go_to_history(0));
+        assert_eq!(edit.file(), first);
+        assert!(edit.go_to_history(2));
+        assert_eq!(edit.file(), last);
+        assert!(edit.go_to_history(1));
+        assert_eq!(edit.file(), middle);
+        assert!(edit.stroke(HairTool::Cut, &brush, at, at));
+        edit.end_stroke();
+        assert_eq!(edit.history_names().collect::<Vec<_>>(), ["Comb", "Cut"]);
+        assert!(!edit.can_redo());
     }
 
     #[test]
