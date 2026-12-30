@@ -52,6 +52,8 @@ mod plant_kind;
 mod ragdoll;
 mod registry;
 mod path_meshes;
+pub(crate) mod sections;
+mod paths;
 mod holes;
 mod tubes;
 mod floor_plan;
@@ -114,7 +116,8 @@ pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
 pub(crate) use ragdoll::tests::rig as somebody_for_tests;
 pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Ragdolls3D, ragdoll_shapes};
 pub(crate) use registry::register;
-pub use path_meshes::{PathMesh3D, PathMeshFit3D, PathSide3D, show_path_meshes};
+pub use path_meshes::{PathMesh3D, PathMeshFit3D, PathSide3D, show_path_meshes, tight_path_meshes};
+pub use paths::{has_path_geometry, limit_path_sections, path_issues, road_junctions, show_path_geometry};
 pub(crate) use path_meshes::{PathPart3D, PathMeshes, update as lay_path_meshes};
 pub use holes::{HoleShape3D, TerrainHole3D};
 pub use tubes::Tube3D;
@@ -127,7 +130,7 @@ pub use survey::{Spot3D, Survey3D};
 pub use scatter::{KNEE, Scatter3D, ScatterCollision3D, ScatterShape3D, ScatterSide3D};
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
-pub(crate) use shapes::{GrowthMaterials, provide_shape, shape_of_mesh, wanted_of_meshes};
+pub(crate) use shapes::{GrowthMaterials, forget_unused, provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use soft_motion::{SOFTENED, soften};

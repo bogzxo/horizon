@@ -1,0 +1,19 @@
+[package]
+name = "horizon-paths"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+horizon-mesh3d.workspace = true
+horizon-nature.workspace = true
+thiserror = "2"
+earcut.workspace = true
+i_overlay.workspace = true
+rstar = "0.13.1"
+
+[lints]
+workspace = true

@@ -296,6 +296,14 @@ pub(super) struct Grounds(Vec<(Heights, TerrainLook, Affine3, Affine3)>);
 
 impl Grounds {
     pub fn of(world: &World) -> Self {
+        Self::with_beds(world, true)
+    }
+
+    pub fn sculpted(world: &World) -> Self {
+        Self::with_beds(world, false)
+    }
+
+    fn with_beds(world: &World, include_beds: bool) -> Self {
         let Some(heights) = world.resources.get::<TerrainHeights3D>() else { return Self(vec![]) };
         let mut all: Vec<(Heights, TerrainLook, Affine3, Affine3)> = vec![];
         for (id, _) in world.query::<Terrain3D>().filter(|(id, _)| world.hierarchy_enabled(*id)) {
@@ -303,7 +311,12 @@ impl Grounds {
             let back = place.inverse();
             // The parts of a terrain that is loaded in pieces have the same heights.
             let is_known = all.iter().any(|(_, known, at, _)| *known == look && *at == place);
-            if let Some(there) = heights.get(&look.path).filter(|_| back.is_finite() && !is_known) {
+            let there = if include_beds {
+                heights.get(&look.path)
+            } else {
+                heights.all.get(&look.path).filter(|known| known.is_there).map(|known| &known.base)
+            };
+            if let Some(there) = there.filter(|_| back.is_finite() && !is_known) {
                 all.push((there.clone().with_cell(look.cell), look, place, back));
             }
         }
@@ -449,8 +462,7 @@ impl Rivers {
         let grader = |id: &EntityId| {
             let road = world.entity(*id)?.enabled_components::<Road3D>().next()?.clone();
             let line = Path3D::line(world, *id).filter(|_| world.hierarchy_enabled(*id))?;
-            let waters = line.cuts().iter().map(|cut| waters.surface(cut.at)).collect();
-            Some(Grader { line, road, waters })
+            Some(Grader::new(line, road, &waters))
         };
         self.roads.iter().filter_map(grader).collect()
     }

@@ -3209,7 +3209,7 @@ impl GameEngine {
             self.under_water[0] = crate::sound3d::sunk(layer.world.resources.get(), ears.1.translation.into());
         }
         // They are read before the first tick too, or a game that is held until all is there would wait for ever.
-        if layer.scene3d.waits_for_heights()
+        if (layer.scene3d.waits_for_heights() || starts && crate::components3d::has_path_geometry(&layer.world))
             && let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
         {
             meshes.provide_collisions(&mut layer.world);

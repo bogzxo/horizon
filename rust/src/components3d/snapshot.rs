@@ -54,6 +54,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "terrain-hole-3d": TerrainHole3D,
         "path-mesh-3d": PathMesh3D,
         "path-part-3d": PathPart3D,
+        "made-section-3d": super::sections::MadeSection3D,
         "tube-3d": Tube3D,
         "floor-plan-3d": FloorPlan3D,
         "opening-3d": Opening3D,
@@ -118,6 +119,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
     codecs.host_resource::<super::PathMeshes>();
+    codecs.host_resource::<super::paths::PathGeometry>();
+    codecs.host_resource::<super::paths::PathCells>();
     codecs.host_resource::<super::TerrainHeights3D>();
     codecs.host_resource::<super::LookFiles3D>();
     codecs.host_resource::<super::EnvironmentPresets3D>();

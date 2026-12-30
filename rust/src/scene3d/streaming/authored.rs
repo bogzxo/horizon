@@ -34,7 +34,7 @@ pub use runtime::{
     stats, update,
 };
 pub(crate) use runtime::visible_sections;
-pub(crate) use runtime::{Folders, Runtime, Sections, VisibleSections, provide, remaining, section, waiting_for_ground};
+pub(crate) use runtime::{Folders, Runtime, Sections, VisibleSections, path_cells_cover, path_cells_version, provide, remaining, section, waiting_for_ground};
 
 #[derive(Clone, Debug)]
 pub enum Why {
@@ -255,6 +255,19 @@ fn extent(entity: &EntitySpec, parent: Affine3) -> Bounds {
     let mut b = Bounds::point(m.translation.xz());
     for c in &entity.components {
         b.include(Bounds::transformed(m, size(c)));
+        if c.type_name == "Path3D"
+            && let Some(Value::Array(points)) = field(c, "points")
+        {
+            let radius = number(c, "width", 4.0) * 0.5 * m.matrix3.x_axis.length();
+            for point in points {
+                if let Value::Vector(lanes) = point
+                    && let &[x, y, z] = lanes.as_slice()
+                {
+                    let point = m.transform_point3(Vec3::new(x, y, z)).xz();
+                    b.include(Bounds { min: point - radius, max: point + radius });
+                }
+            }
+        }
     }
     for child in &entity.children {
         b.include(extent(child, m));
