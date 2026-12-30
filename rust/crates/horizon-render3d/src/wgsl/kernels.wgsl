@@ -20,13 +20,13 @@ struct More {
     relief_depth: f32, layer_reach: f32, coverage: f32,
     detail_normal: f32, detail_roughness: f32, detail_tiles: vec2<f32>, threads: vec2<f32>, fuzz: f32, fuzz_tint: f32,
     height_map: u32, detail_normal_map: u32, detail_roughness_map: u32, layer_mask: u32,
-    skin_depth: f32, oil: f32, weave: u32, angle: f32, stretch: f32, through: f32,
+    skin_depth: f32, oil: f32, weave: u32, angle: f32, stretch: f32, through: f32, uneven: f32,
 }
 fn more_of(material: GpuMaterial) -> More {
     let e = materials[u32(material.reserved.y)];
     return More(e.base_color.x, e.base_color.y, e.base_color.z, u32(e.base_color.w), e.emissive.x, e.emissive.y, e.emissive.z,
         e.metallic, e.roughness, vec2<f32>(e.normal_scale, e.occlusion), vec2<f32>(e.clearcoat, e.clearcoat_roughness), e.uv_scale.x, e.uv_scale.y,
-        e.base_color_map, e.normal_map, e.orm_map, e.emissive_map, e.opacity, e.ior, e.grid_major, e.grid_major_m, e.grid_minor_m, e.reserved.x);
+        e.base_color_map, e.normal_map, e.orm_map, e.emissive_map, e.opacity, e.ior, e.grid_major, e.grid_major_m, e.grid_minor_m, e.reserved.x, e.reserved.y);
 }
 fn response_of(material: GpuMaterial) -> u32 {
     let list = material.shader_class & 15u;
@@ -159,6 +159,28 @@ fn weave_at(kind: u32, at: vec2<f32>) -> Weave {
     let lean = select(vec2<f32>(across, along), vec2<f32>(along, across), along_u);
     return Weave(0.6 * lean, 1.0 - 0.45 * across * across - 0.2 * along * along, along_u, 1.0);
 }
+/// Threads along and across a lighter or darker stretch of yarn. The large ones are what is left of them from afar.
+const YARN_NEAR = vec2<f32>(24.0, 1.0);
+const YARN_FAR = vec2<f32>(60.0, 7.0);
+fn yarn_hash(cell: vec2<i32>) -> f32 {
+    var h = bitcast<u32>(cell.x) * 0x9e3779b1u ^ bitcast<u32>(cell.y) * 0x85ebca77u;
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777215.0;
+}
+/// How much lighter it is than the mean, from -1 to 1, and 0 where a pixel sees several stretches at once.
+fn yarn_of(at: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, size: vec2<f32>) -> f32 {
+    let seen = 1.0 - smoothstep(0.35, 0.9, max(length(dx / size), length(dy / size)));
+    if seen <= 0.0 { return 0.0; }
+    let place = at / size;
+    let whole = floor(place);
+    let cell = vec2<i32>(whole);
+    let f = place - whole;
+    let s = f * f * (3.0 - 2.0 * f);
+    let low = mix(yarn_hash(cell), yarn_hash(cell + vec2<i32>(1, 0)), s.x);
+    let high = mix(yarn_hash(cell + vec2<i32>(0, 1)), yarn_hash(cell + vec2<i32>(1, 1)), s.x);
+    return (2.0 * mix(low, high, s.y) - 1.0) * seen;
+}
 /// Threads for each pixel between which a weave fades into its mean.
 const THREADS_SEEN = vec2<f32>(0.2, 0.55);
 /// What its bumps add to the roughness once nobody can tell the threads apart, as the variance of their normals.
@@ -223,6 +245,10 @@ fn refined(plain: Made, m: Mapping, at: Surface) -> Made {
             made.g.color *= mix(1.0, 0.5 + 0.5 * weave.open, seen);
             // The highlight of a thread that lies across goes the other way.
             if weave.along_u && seen > 0.5 { made.along = cross(made.g.normal, made.along); }
+        }
+        if more.uneven > 0.0 {
+            let at = plane.uv * more.threads;
+            made.g.color *= 1.0 + more.uneven * (0.25 * yarn_of(at, dx, dy, YARN_NEAR) + 0.45 * yarn_of(at, dx, dy, YARN_FAR));
         }
         made.g.roughness = min(sqrt(sqrt(pow(made.g.roughness, 4.0) + (1.0 - seen) * 2.0 * THREADS_ROUGH)), 1.0);
     }

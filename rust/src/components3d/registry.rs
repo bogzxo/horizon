@@ -427,7 +427,7 @@ pub(super) fn material() -> ComponentType<Material3D> {
     let material = choice!(material, fabric.weave: Weave3D {
         "none" = None, "plain" = Plain, "twill" = Twill, "satin" = Satin, "knit" = Knit, "rib" = Rib, "net" = Net,
     });
-    let material = group!(material, fabric; float: thread, fuzz, fuzz_tint;);
+    let material = group!(material, fabric; float: thread, uneven, fuzz, fuzz_tint;);
     let material = group!(material, sheer; float: denier, coverage;);
     let material = group!(material, skin; float: depth, oil;);
     let material = group!(material, brushed; angle: angle; float: strength;);
