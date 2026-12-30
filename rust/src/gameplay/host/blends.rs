@@ -214,11 +214,6 @@ impl GameplayHost {
         })
     }
 
-    /// Supplies the look files used before the player's first frame.
-    pub fn prepare_scene_materials(&self, world: &mut World) -> Vec<String> {
-        self.prepare_scene_looks(world)
-    }
-
     pub(super) fn ensure_looks(&mut self, world: &mut World) {
         let (ready, changed) = world.resources.get::<SceneLooks>().map_or((false, false), |scene| (scene.ready, scene.changed));
         if changed {

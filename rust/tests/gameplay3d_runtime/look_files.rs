@@ -76,7 +76,7 @@ fn scripted_looks_are_read_once_and_one_saved_file_is_read_on_the_next_tick() {
         engine.tick(0.0);
         let world = engine.scenes.world_mut().unwrap();
         *world = filled(&host, &scope, filename);
-        assert!(host.prepare_scene_materials(world).is_empty());
+        assert!(host.prepare_scene_looks(world).is_empty());
         source.reads.lock().unwrap().sort_unstable();
         assert_eq!(*source.reads.lock().unwrap(), [BASE, PAINT]);
         host.record_history(12);
@@ -214,11 +214,59 @@ fn the_first_tick_does_not_repeat_a_material_problem_already_reported_at_start()
     engine.tick(0.0);
     let world = engine.scenes.world_mut().unwrap();
     *world = filled(&host, &scope, filename);
-    let problems = host.prepare_scene_materials(world);
+    let problems = host.prepare_scene_looks(world);
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains(PAINT));
     engine.file_changed(PAINT);
     let world = engine.scenes.world_mut().unwrap();
     host.step(world, DT, &TickInput::default()).unwrap();
     assert!(!host.take_output().contains(&problems[0]));
+}
+
+
+#[test]
+fn bad_garments_and_volume_presets_are_reported_once_at_scene_start() {
+    const FILENAME: &str = "scenes/Main.scene.hor";
+    const BAD_COAT: &str = "models/broken.garment.hor";
+    const LOST_COAT: &str = "models/missing.garment.hor";
+    const BAD_PRESET: &str = "environments/broken.environment.hor";
+    const LOST_PRESET: &str = "environments/missing.environment.hor";
+    let fixture = Files::new(&[
+        (FILENAME, r#"scene 3d
+entity Figure {
+    Garment3D good { garment: "models/coat.garment.hor" },
+    Garment3D broken { garment: "models/broken.garment.hor" },
+    Garment3D missing { garment: "models/missing.garment.hor" },
+    Probe probe {},
+}
+entity Room {
+    Collider3D shape { shape: box, size: (10, 10, 10) },
+    EnvironmentVolume3D good { preset: "environments/dusk.environment.hor" },
+    EnvironmentVolume3D broken { preset: "environments/broken.environment.hor" },
+    EnvironmentVolume3D missing { preset: "environments/missing.environment.hor" },
+}"#),
+        ("scripts/Probe.hor", "behaviour Probe {}"),
+        (COAT, r#"let garment = { slot: "outer", model: "models/coat.glb" };"#),
+        (BAD_COAT, "let garment = { slot: };"),
+        (DUSK, "environment Dusk { fog: { density: 0.1 } }"),
+        (BAD_PRESET, "environment Broken { fog: }"),
+    ]);
+    let scope = fixture.assets(FILENAME);
+    let mut host = on_the_vm(fixture.project(), Some(scope.clone()));
+    let mut world = filled(&host, &scope, FILENAME);
+    let problems = host.prepare_scene_looks(&mut world);
+    let bad_paths = [BAD_COAT, LOST_COAT, BAD_PRESET, LOST_PRESET];
+    assert_eq!(problems.len(), bad_paths.len(), "{problems:?}");
+    for path in bad_paths {
+        assert_eq!(problems.iter().filter(|problem| problem.contains(path)).count(), 1, "{path}: {problems:?}");
+    }
+    assert!(world.resources.get::<Garments3D>().unwrap().get(&AssetPath::new(COAT)).is_some());
+    assert!(world.resources.get::<EnvironmentPresets3D>().unwrap().get(&AssetPath::new(DUSK)).is_some());
+    assert!(host.prepare_scene_looks(&mut world).is_empty());
+
+    host.step(&mut world, DT, &TickInput::default()).unwrap();
+    let output = host.take_output();
+    for path in bad_paths {
+        assert!(!output.contains(path), "{path} was reported again: {output}");
+    }
 }
