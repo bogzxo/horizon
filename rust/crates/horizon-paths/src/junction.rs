@@ -5,6 +5,7 @@ use horizon_mesh3d::{MaterialSlot, TriMesh};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::overlay::FloatOverlay;
 
+mod round;
 mod scan;
 pub use scan::crossings;
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,9 @@ pub struct JunctionShape {
     pub contours: Vec<Vec<Vec3>>,
     /// Cross-sections where the ordinary road strips connect to this patch.
     pub openings: Vec<[Vec3; 2]>,
+    /// Tangent points for each contour. A sharp corner has two equal points.
+    #[serde(skip)]
+    pub corners: Vec<Vec<[Vec3; 2]>>,
 }
 
 fn middle(edge: RoadEdge) -> Vec3 {
@@ -96,7 +100,9 @@ impl JunctionPlan {
         for (own, other) in [(a, b), (b, a)] {
             let road = &roads[own.road];
             let length = road.last()?.distance;
-            let reach = (other.half_width / angle.sin() + radius + 0.05).min(32.0);
+            let crossing = (other.half_width + own.half_width * angle.cos()) / angle.sin();
+            let tangent = radius / (angle * 0.5).tan();
+            let reach = (crossing + tangent + 0.05).min(32.0);
             let (low, high) = (own.distance - reach, own.distance + reach);
             ranges.push((own.road, low.max(0.0)..high.min(length)));
             if closed(road) {
@@ -166,6 +172,8 @@ impl JunctionPlan {
                 }
             }
         }
+        let mut heights = edges.iter().flatten().flat_map(|edge| [edge.left.y, edge.right.y]);
+        let level = heights.next().filter(|level| heights.all(|height| height == *level));
         let grade = |at: Vec2| {
             // Restore the exact seam vertices after the Boolean operation.
             if let Some(&point) = openings
@@ -174,6 +182,9 @@ impl JunctionPlan {
                 .find(|point| point.xz().distance_squared(at) < 1e-6)
             {
                 return point;
+            }
+            if let Some(level) = level {
+                return Vec3::new(at.x, level, at.y);
             }
             let height = edges
                 .iter()
@@ -192,21 +203,17 @@ impl JunctionPlan {
         let shapes = union
             .into_iter()
             .map(|shape| {
-                let contours = shape
-                    .into_iter()
-                    .map(|contour| {
-                        let points: Vec<_> = contour
-                            .into_iter()
-                            .map(|p| Vec2::from_array(p) + self.at)
-                            .collect();
-                        fillet(&points, self.radius, &openings)
-                            .into_iter()
-                            .map(grade)
-                            .collect()
-                    })
-                    .collect();
+                let points = |contour: Vec<[f32; 2]>| contour.into_iter()
+                    .map(|p| Vec2::from_array(p) + self.at).collect::<Vec<_>>();
+                let mut shape = shape.into_iter().map(points).peekable();
+                let winding = shape.peek().map_or(1.0, |outer| round::winding(outer));
+                let (contours, corners) = shape.map(|points| {
+                    let (points, ends) = round::fillet(&points, self.radius, &openings, winding);
+                    (points.into_iter().map(grade).collect(), ends.into_iter().map(|ends| ends.map(grade)).collect())
+                }).unzip();
                 JunctionShape {
                     contours,
+                    corners,
                     openings: openings.clone(),
                 }
             })
@@ -301,38 +308,6 @@ pub fn junction(
         return None;
     };
     Some(([a.clone(), b.clone()], plan.shapes(roads)?))
-}
-
-fn fillet(points: &[Vec2], radius: f32, openings: &[[Vec3; 2]]) -> Vec<Vec2> {
-    if radius <= 0.0 || points.len() < 3 {
-        return points.to_vec();
-    }
-    let area: f32 = points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| a.perp_dot(*b))
-        .sum();
-    let mut result = Vec::new();
-    for (index, &point) in points.iter().enumerate() {
-        let into = point - points[(index + points.len() - 1) % points.len()];
-        let out = points[(index + 1) % points.len()] - point;
-        let mouth = openings
-            .iter()
-            .flatten()
-            .any(|p| p.xz().distance_squared(point) < 1e-6);
-        if into.perp_dot(out) * area >= -1e-6 || mouth {
-            result.push(point);
-            continue;
-        }
-        let reach = radius.min(0.45 * into.length().min(out.length()));
-        let start = point - into.normalize() * reach;
-        let end = point + out.normalize() * reach;
-        for sample in 0..=4 {
-            let t = sample as f32 / 4.0;
-            result.push(start.lerp(point, t).lerp(point.lerp(end, t), t));
-        }
-    }
-    result
 }
 
 impl JunctionShape {
@@ -456,7 +431,7 @@ mod tests {
         mesh.validate().unwrap();
         for [a, b] in &shapes[0].openings {
             assert!(mesh.positions.contains(a) && mesh.positions.contains(b));
-            assert_eq!(a.y, SURFACE_RISE);
+            assert!((a.y - SURFACE_RISE).abs() < 1e-6);
             assert!(
                 mesh.positions
                     .iter()
@@ -464,6 +439,34 @@ mod tests {
                     .all(|p| p.y == a.y)
             );
         }
+    }
+
+    #[test]
+    fn a_sampled_45_degree_crossing_has_four_metre_corners() {
+        let roads = [Vec2::X, Vec2::from_angle(45.0_f32.to_radians())].map(|along| {
+            let cuts: Vec<_> = (-200..=200).map(|station| {
+                let distance = station as f32 * 0.2;
+                let at = along * distance;
+                Cut { at: Vec3::new(at.x, 0.0, at.y), along, half: 2.0, gone: distance + 40.0 }
+            }).collect();
+            road_edges(&cuts).unwrap()
+        });
+        let crossing = crossings(&roads).into_iter().find(|crossing| crossing.at.length() < 0.001).unwrap();
+        let (_, shapes) = junction(&crossing, &roads, 4.0).unwrap();
+        let shape = &shapes[0];
+        assert_eq!(shape.corners[0].len(), 4);
+        let contour = &shape.contours[0];
+        for [start, end] in &shape.corners[0] {
+            let first = contour.iter().position(|point| point.distance(*start) < 0.002).unwrap();
+            let last = contour.iter().position(|point| point.distance(*end) < 0.002).unwrap();
+            let steps = (last + contour.len() - first) % contour.len();
+            assert!(steps >= 4);
+            let u = (contour[(first + steps / 2) % contour.len()] - *start).xz();
+            let v = (*end - *start).xz();
+            let radius = u.length() * v.length() * (u - v).length() / (2.0 * u.perp_dot(v).abs());
+            assert!((radius - 4.0).abs() < 0.2, "the measured radius was {radius} m");
+        }
+        junction_mesh(&shapes, 1.0).unwrap().validate().unwrap();
     }
 
     #[test]
@@ -477,6 +480,33 @@ mod tests {
         assert_eq!(shapes.len(), 1);
         assert_eq!(shapes[0].openings.len(), 3);
         junction_mesh(&shapes, 1.0).unwrap().validate().unwrap();
+    }
+
+    #[test]
+    fn a_triangle_has_a_rounded_island_with_two_or_four_metre_corners() {
+        let p = [Vec3::ZERO, Vec3::X * 13.5, Vec3::new(6.75, 0.0, 11.691_343)];
+        let roads: Vec<_> = (0..3)
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % 3]);
+                let along = (b - a).normalize();
+                edges(a - along * 16.0, b + along * 16.0, 2.0)
+            })
+            .collect();
+        for radius in [2.0, 4.0] {
+            let plans = junction_plans(&crossings(&roads), &roads, &[radius; 3]);
+            let [plan] = plans.as_slice() else {
+                panic!("{plans:?}")
+            };
+            let shapes = plan.shapes(&roads).unwrap();
+            assert_eq!(shapes[0].contours.len(), 2);
+            assert_eq!(shapes[0].corners[1].len(), 3);
+            assert!(
+                shapes[0].corners[1]
+                    .iter()
+                    .all(|[a, b]| a.distance(*b) > 1.0)
+            );
+            junction_mesh(&shapes, 1.0).unwrap().validate().unwrap();
+        }
     }
 
     #[test]

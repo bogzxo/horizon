@@ -1,7 +1,7 @@
 //! The culler against a CPU reference. What needs a device is `#[ignore]`d and wants `HORIZON_GPU_TEST=1`.
 //! `HORIZON_DXC` can name a `dxcompiler.dll`, and then DX12 is tested with both of its compilers.
 
-mod rig;
+pub(crate) mod rig;
 pub(crate) mod shapes;
 mod with_parts;
 pub(crate) mod with_raster;

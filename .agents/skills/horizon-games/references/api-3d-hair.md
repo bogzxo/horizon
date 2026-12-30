@@ -46,6 +46,7 @@ A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figur
 | `garment` | asset | `""` | The garment, for example `clothes/jacket.garment.hor`. The file names the model, the slot and the material. |
 | `tint` | color | `0xffffff` | Color multiplied with that of the fabric. |
 | `denier` | float | `0` | Density of a sheer fabric, from 5 to 100. 0 uses the value of the material. |
+| `wear` | float | `1` | How worn the garment is, from 0 (new) to 1. Multiplied with `wear.amount` of the material. |
 
 ## `Outfit3D`
 

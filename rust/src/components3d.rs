@@ -29,6 +29,7 @@ use crate::scene::{Component, Context, EntityId, World};
 mod anatomy;
 mod animator;
 mod attachment;
+mod audio_area;
 mod beds;
 mod breaking;
 mod camera;
@@ -79,6 +80,7 @@ mod outfit;
 mod nav_mesh_agent;
 
 pub use anatomy::Anatomy;
+pub use audio_area::{AudioArea3D, AudioAreaReverb3D, AudioAreaShape3D, AudioReverbPreset3D};
 pub use animator::{
     AnimationEnds3D, AnimationEvents3D, Animator3D, ClipEvent3D, Poses, Rigs3D, preview_rig, provide_events, provide_rig, provide_rig_with,
 };
@@ -1024,7 +1026,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
-    LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, Garment3D, Outfit3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
+    LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, Garment3D, Outfit3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioArea3D, AudioListener3D,
     Streaming3D, Area3D, Landscape3D, TreeStand3D, GroundCover3D
 );
 

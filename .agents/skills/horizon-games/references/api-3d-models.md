@@ -75,6 +75,7 @@ Replaces a material of the mesh on the same entity.
 | `skin` | [a group](#material3dskin) | | Subsurface scattering and oil of skin. |
 | `brushed` | [a group](#material3dbrushed) | | Stretched highlights of brushed metal. |
 | `weather` | [a group](#material3dweather) | | Behavior in rain. |
+| `wear` | [a group](#material3dwear) | | Scratches, rust, cracks and other wear. |
 
 ### `Material3D.maps`
 
@@ -159,6 +160,7 @@ Threads and fuzz of cloth.
 | --- | --- | --- | --- |
 | `weave` | none, plain, twill, satin, knit, rib, net | `none` | Weave pattern. |
 | `thread` | float | `0.0005` | Distance between two threads in meters. |
+| `uneven` | float | `0` | Lighter and darker stretches of yarn, from 0 to 1. Needs a `weave`. |
 | `fuzz` | float | `0` | Amount of fuzz, which is visible at the silhouette, from 0 to 1. |
 | `fuzz_tint` | float | `0` | 0 for fuzz in the color of the fabric, 1 for white fuzz. |
 
@@ -196,3 +198,13 @@ Behavior in rain.
 | | Type | Without it | |
 | --- | --- | --- | --- |
 | `soaks` | float? | `null` | Water absorption, from 0 for steel to 1 for wool. By default, depends on `surface`. |
+
+### `Material3D.wear`
+
+Scratches, rust, cracks and other wear.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `amount` | float | `1` | How worn the material is, from 0 (new) to 1. Doesn't rebuild any texture when a script changes it. |
+| `tile_size` | float | `0.5` | Size of one repeat of the wear textures in meters. |
+| `effects` | list<WearEffect3D> | `[]` | The effects, bottom first. All of them cost as much as one. |
