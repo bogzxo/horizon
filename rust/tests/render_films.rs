@@ -67,7 +67,7 @@ impl Frame {
 }
 
 /// Runs the player and reads what it wrote. The folder of the game data belongs to one start after the other.
-fn film(root: &Path, name: &str, backend: &str) -> Vec<Frame> {
+fn film(root: &Path, name: &str, backend: &str, scene: &str, frames: usize) -> Vec<Frame> {
     let folder = root.join(name);
     let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
         .env("WGPU_BACKEND", backend)
@@ -75,17 +75,18 @@ fn film(root: &Path, name: &str, backend: &str) -> Vec<Frame> {
         .env("HORIZON_AUDIO", "off")
         .arg("--project")
         .arg(root.join("project"))
+        .args(["--scene", scene])
         .arg("--render")
         .arg(&folder)
-        .args(["--size", &format!("{}x{}", SIZE[0], SIZE[1]), "--fps", "30", "--frames", &FRAMES.to_string()])
+        .args(["--size", &format!("{}x{}", SIZE[0], SIZE[1]), "--fps", "30", "--frames", &frames.to_string()])
         .output()
         .unwrap();
     let said = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{backend}: {said}");
     assert!(!said.contains("not at full detail") && !said.contains("Rendering continues without"), "{backend}: {said}");
     let written = fs::read_dir(&folder).unwrap().filter(|file| file.as_ref().unwrap().path().extension().is_some_and(|end| end == "png"));
-    assert_eq!(written.count(), FRAMES, "{backend}: {said}");
-    (0..FRAMES).map(|number| Frame::read(&folder.join(format!("frame_{number:05}.png")))).collect()
+    assert_eq!(written.count(), frames, "{backend}: {said}");
+    (0..frames).map(|number| Frame::read(&folder.join(format!("frame_{number:05}.png")))).collect()
 }
 
 #[test]
@@ -102,7 +103,7 @@ fn a_film_without_a_window_has_every_frame_whole() {
             fs::write(file, text).unwrap();
         }
         // The first has nothing yet, no light and no pipelines. The second finds all of it.
-        let [first, second] = ["first", "second"].map(|name| film(&root, name, backend));
+        let [first, second] = ["first", "second"].map(|name| film(&root, name, backend, "scenes/Room.scene.hor", FRAMES));
 
         let bar: Vec<(f32, usize)> = first.iter().map(Frame::bar).collect();
         // The first frame shows the scene as it begins, and its clock starts with the second.
@@ -121,5 +122,83 @@ fn a_film_without_a_window_has_every_frame_whole() {
         if kept.is_none() {
             fs::remove_dir_all(&root).unwrap();
         }
+    }
+}
+
+const HOUSE: &str = r#"
+entity Sun { rotation: (-55, 160, 0), DirectionalLight3D light {} }
+entity House {
+    Path3D outline { points: [(-3, 0, -2.5), (3, 0, -2.5), (3, 0, 2.5), (-3, 0, 2.5)], closed: true, corners: sharp },
+    FloorPlan3D plan { floors: 2, height: 2.8, roof: gable, roof_pitch: 35deg,
+        outer_material: "materials/outside.material.hor", inner_material: "materials/inside.material.hor",
+        floor_material: "materials/boards.material.hor", roof_material: "materials/roof.material.hor" },
+    entity FrontWindow { Opening3D opening { wall: 2, along: 3, size: (1.8, 1.4), sill: 0.9, floor: 1, model: "models/frame.obj" } }
+}
+"#;
+
+fn window_frame() -> String {
+    use std::fmt::Write;
+    let mut obj = String::from("mtllib frame.mtl\no Frame\nusemtl Trim\n");
+    let bars = [(-0.5, -0.35, 0.0, 1.0), (0.35, 0.5, 0.0, 1.0),
+        (-0.35, 0.35, 0.0, 0.15), (-0.35, 0.35, 0.85, 1.0)];
+    for (bar, (left, right, bottom, top)) in bars.into_iter().enumerate() {
+        for z in [-0.1, 0.1] {
+            for (x, y) in [(left, bottom), (right, bottom), (right, top), (left, top)] {
+                writeln!(obj, "v {x} {y} {z}").unwrap();
+            }
+        }
+        for face in [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [3, 7, 6, 2], [0, 4, 7, 3], [1, 2, 6, 5]] {
+            let [a, b, c, d] = face.map(|i| i + 8 * bar + 1);
+            writeln!(obj, "f {a} {b} {c} {d}").unwrap();
+        }
+    }
+    obj
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_floor_plan_draws_its_materials_on_each_surface() {
+    assert_eq!(env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
+    let backend = env::var("HORIZON_RASTER_TEST_BACKEND").unwrap_or_else(|_| "dx12".into());
+    let root = env::var_os("HORIZON_PICTURES").map(PathBuf::from).unwrap_or_else(env::temp_dir)
+        .join(format!("horizon-building-materials-{}", std::process::id()));
+    let write = |file: &str, text: &str| {
+        let file = root.join("project").join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write("project.hor", "project { name: \"Film\", namespace: Film, version: 0.1.0, entry: Film.Main.main, entry_scene: \"scenes/Outside.scene.hor\", typing: checked }\n");
+    write("scripts/Main.hor", "namespace Film.Main;\nfunc main(): int => 0;\n");
+    write("models/frame.obj", &window_frame());
+    write("models/frame.mtl", "newmtl Trim\nKd 0.8 0.02 0.8\n");
+    for (name, color) in [("outside", "df2a12"), ("inside", "22e04a"), ("boards", "183eea"), ("roof", "e6d910")] {
+        write(&format!("materials/{name}.material.hor"), &format!("material Finish {{ base_color: 0x{color}, unlit: true }}"));
+    }
+    let outside = "entity Eye { position: (6.0, 6.6, 10.5), rotation: (-18, 30, 0), Camera3D camera { fov: 52deg } }";
+    let inside = "entity Eye { position: (0, 1.4, 1.5), Camera3D camera { fov: 76deg } }";
+    write("scenes/Outside.scene.hor", &format!("scene 3d\n{outside}\n{HOUSE}"));
+    write("scenes/Inside.scene.hor", &format!("scene 3d\n{inside}\n{HOUSE}"));
+    let render = |name: &str| film(&root, name, &backend, &format!("scenes/{name}.scene.hor"), 1).remove(0).0;
+    let outside = render("Outside");
+    let inside = render("Inside");
+    let count = |pixels: &[[u8; 4]], test: fn(u16, u16, u16) -> bool| {
+        pixels.iter().filter(|&&[r, g, b, _]| test(r.into(), g.into(), b.into())).count()
+    };
+    let red = |r, g, b| r > 80 && r > 2 * g && r > 2 * b;
+    let green = |r, g, b| g > 80 && g > 2 * r && g > 2 * b;
+    let blue = |r, g, b| b > 80 && b > 2 * r && b > 2 * g;
+    let yellow = |r, g, b| r > 80 && g > 80 && r > 2 * b && g > 2 * b;
+    let purple = |r, g, b| r > 45 && b > 45 && r > 2 * g && b > 2 * g;
+    let middle = inside.len() / 2;
+    for (surface, pixels) in [
+        ("exterior walls", count(&outside, red)), ("interior walls", count(&inside, green)),
+        ("floor", count(&inside[middle..], blue)), ("ceiling", count(&inside[..middle], blue)),
+        ("roof", count(&outside, yellow)), ("opening frame", count(&outside, purple)),
+    ] {
+        eprintln!("{surface}: {pixels} pixels in its own material");
+        assert!(pixels > 70, "{surface} did not draw its own material");
+    }
+    if env::var_os("HORIZON_PICTURES").is_none() {
+        fs::remove_dir_all(root).unwrap();
     }
 }
