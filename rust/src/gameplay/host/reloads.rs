@@ -38,12 +38,13 @@ pub(super) struct Made {
     pub prefabs: Vec<(String, String)>,
     /// The presets for the environment.
     pub environments: Vec<(String, String)>,
+    pub materials: Vec<(String, String)>,
 }
 
 impl Order {
     pub fn make(mut self) -> Result<Made, GameplayError> {
         let documents = self.assets.as_ref().map(|assets| crate::gameplay::project::documents_in(assets.store()));
-        let Documents { scenes, prefabs, environments } = documents.unwrap_or_default();
+        let Documents { scenes, prefabs, environments, materials } = documents.unwrap_or_default();
         add_named(&mut self.rules.scenes, scenes);
         let sources = std::mem::take(&mut self.sources);
         let (prepared, sources, without_older) = match self.prepare(&sources) {
@@ -56,7 +57,7 @@ impl Order {
             }
         };
         let noted = timed("note", || Noted::of(&sources, prepared.program(), self.rules.is_3d));
-        Ok(Made { prepared, sources, noted, without_older, scenes: self.rules.scenes, prefabs, environments })
+        Ok(Made { prepared, sources, noted, without_older, scenes: self.rules.scenes, prefabs, environments, materials })
     }
 
     fn prepare(&self, sources: &[ScriptSource]) -> Result<Prepared, GameplayError> {

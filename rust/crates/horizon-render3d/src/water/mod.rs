@@ -36,7 +36,7 @@ use crate::frame::FrameContext;
 use crate::glass::{ON_TILES, TILE, TILES, TILES_HEAD, brdf_table, make_texture, part, whole};
 use crate::inputs::Input;
 use crate::late::Late;
-use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs};
+use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs, RESPONSES};
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
@@ -227,7 +227,7 @@ const LIGHT_PASS: PassDesc = PassDesc {
     kind: PassKind::IndirectCompute,
     max_storage: 7,
     shader: &[
-        COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES,
+        COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, RESPONSES, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES,
         WAVES, RIVER, COVER, DROPS, FLOW, GUSTS, LAND, WATER,
     ],
     groups: &[

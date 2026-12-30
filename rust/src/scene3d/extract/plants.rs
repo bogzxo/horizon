@@ -161,7 +161,7 @@ impl Extractor3D {
                     let metres = 0.0;
                     // A material without a name is for the first slot of the whole, which no part can know.
                     if let Some(from) = overrides.iter().rfind(|m| !m.slot.is_empty() && m.slot == name) {
-                        textured(from, own(i).map(|own| (own, &*ready.textures)), metres, &mut self.textures, &mut self.used)
+                        textured(from, own(i).map(|own| (own, &*ready.textures)), None, metres, &mut self.textures, &mut self.used)
                     } else if let Some(from) = own(i) {
                         imported(from, &ready.textures, metres, &mut self.textures, &mut self.used)
                     } else {

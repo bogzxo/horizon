@@ -24,12 +24,13 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         &["RenderPipeline2D", "Light2D", "ParticleEmitter2D", "AudioSource2D", "AudioListener2D"],
     ),
     ("api-3d-scripts", "3D: settings, entities and names in a script", &["3D: scenes and prefabs", "3D: names in a script"]),
+    ("api-3d-models", "3D: models and materials", &["Mesh3D", "PrototypeBlock3D", "Material3D"]),
     (
         "api-3d-physics",
-        "3D: models, bodies and sound",
+        "3D: bodies and sound",
         &[
-            "Mesh3D", "PrototypeBlock3D", "Material3D", "Collider3D", "RigidBody3D", "CharacterBody3D", "Joint3D", "Breakable3D",
-            "AudioSource3D", "Footsteps3D", "FootstepSound3D", "AudioListener3D",
+            "Collider3D", "RigidBody3D", "CharacterBody3D", "Joint3D", "Breakable3D", "AudioSource3D", "Footsteps3D", "FootstepSound3D",
+            "AudioListener3D",
         ],
     ),
     (

@@ -40,7 +40,7 @@ fn ball(strands: u32, points: u32) -> Groom {
             groom.openness.push((along * 255.0) as u8);
             groom.widths.push(255);
         }
-        groom.guides.push((strand % 3) as u16);
+        groom.follows.push(Follows { guides: [(strand % 3) as u16; 3], to: 255, ..Follows::default() });
     }
     groom.guide_places = groom.places[..3 * points as usize].to_vec();
     groom
@@ -55,12 +55,93 @@ fn a_groom_comes_back_as_it_was() {
     let first = groom.place(0);
     assert!((first.length() - 0.1).abs() < 1e-4, "{first}");
     let words = groom.words();
-    // Three for each point, two for each strand and two for each point of the three guides.
-    assert_eq!((words.len(), words[0] & 0xffff), (24_000 + 1000 + 96, u32::from(groom.places[0][0])));
-    let strand = &words[24_000 + 2 * 7..][..2];
+    // Three for each point, four for each strand and two for each point of the three guides.
+    assert_eq!((words.len(), words[0] & 0xffff), (24_000 + 2000 + 96, u32::from(groom.places[0][0])));
+    let strand = &words[24_000 + 4 * 7..][..4];
     assert_eq!(strand[0] & 0xffff, 7 % 3);
     assert!((f32::from_bits(strand[1]) - groom.length(7)).abs() < 1e-6 && (0.06..0.12).contains(&groom.length(7)));
-    assert_eq!(words[25_000] & 0xffff, u32::from(groom.guide_places[0][0]));
+    assert_eq!(strand[2..], [0x3c00_3c00, 0], "all of its length, as dense as in the file, and nothing more");
+    assert_eq!(words[26_000] & 0xffff, u32::from(groom.guide_places[0][0]));
+}
+
+/// Changes of every kind.
+fn changed(groom: &Groom) -> HairStyle {
+    let mut style = HairStyle::new(groom);
+    let long = groom.points as usize;
+    style.places[long + 1..2 * long].iter_mut().for_each(|place| *place += Vec3::new(0.01, 0.0, 0.1 / 3.0));
+    style.marks[0] = GuideMark { length: 0.25, density: 9, clump: 1, wave: 2, frizz: 3, side: -1, away: [4, 5], away_share: 6, ring: 1, ring_at: 200 };
+    style.marks[2].side = 1;
+    style.partings = vec![Parting { points: vec![Vec3::Y * 0.1, Vec3::X * 0.1, Vec3::Z], reach: 0.06 }, Parting::default()];
+    style.rings = vec![HairRing { middle: Vec3::Z * 0.1, axis: Vec3::Z, radius: 0.012 }];
+    style
+}
+
+#[test]
+fn a_style_comes_back_as_it_was() {
+    let plain = ball(60, 16);
+    let mut groom = plain.clone();
+    groom.style = Some(Arc::new(changed(&groom)));
+    let file = groom.write();
+    let back = Groom::read(&file).unwrap();
+    assert_eq!(back, groom);
+    assert_eq!(back.write(), file, "not the same file, byte for byte");
+    // One in which nothing is changed is none.
+    let same = Groom { style: Some(Arc::new(HairStyle::new(&plain))), ..plain.clone() };
+    assert_eq!(same.write(), plain.write());
+
+    let why = |change: &dyn Fn(&mut HairStyle)| {
+        let mut style = changed(&plain);
+        change(&mut style);
+        Groom::read(&Groom { style: Some(Arc::new(style)), ..plain.clone() }.write()).unwrap_err().to_string()
+    };
+    assert!(why(&|style| style.marks[1].length = f32::NAN).contains("a length"));
+    assert!(why(&|style| style.marks[1].length = 9.0).contains("a length"));
+    assert!(why(&|style| style.marks[1].side = 3).contains("a side"));
+    assert!(why(&|style| style.marks[1].ring = 2).contains("a ring"));
+    assert!(why(&|style| style.places[20] = Vec3::INFINITY).contains("nowhere near"));
+    assert!(why(&|style| style.places[20].x = f32::NAN).contains("nowhere near"));
+    assert!(why(&|style| style.partings[0].reach = -1.0).contains("a parting"));
+    assert!(why(&|style| style.rings[0].radius = f32::NAN).contains("a ring"));
+    assert!(why(&|style| style.rings = vec![HairRing::default(); 9]).contains("9 rings"));
+    // What a file says about its changes is read or refused, and none of it is trusted.
+    for at in 28..48 {
+        for value in [1, 7, 255] {
+            let mut file = file.clone();
+            file[at] = value;
+            let _ = Groom::read(&file);
+        }
+    }
+}
+
+#[test]
+fn guides_that_stay_turn_nothing_and_others_turn_by_the_least() {
+    let groom = ball(60, 16);
+    let mut style = HairStyle::new(&groom);
+    assert!(style.fits(&groom) && !style.fits(&ball(60, 8)));
+    assert!(style.turns(&groom).iter().all(|turn| (turn.rotation, turn.shift) == (Quat::IDENTITY, Vec3::ZERO)));
+    assert_eq!(Extent::of(&groom, Some(&style)), Extent::of(&groom, None));
+    // The second guide is turned around its root as a whole.
+    let by = Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0).normalize(), 1.2);
+    let root = style.places[16];
+    style.places[16..32].iter_mut().for_each(|place| *place = root + by * (*place - root));
+    let turns = style.turns(&groom);
+    for (at, turn) in turns.iter().enumerate() {
+        let is_moved = (16..32).contains(&at);
+        assert_eq!(turn.rotation != Quat::IDENTITY, is_moved, "{at}");
+        // It points where it should, and is no more than the turn that brought it there.
+        let ends = |places: &dyn Fn(usize) -> Vec3| (places((at + 1).min(at / 16 * 16 + 15)) - places(at.saturating_sub(1).max(at / 16 * 16))).normalize();
+        assert!((turn.rotation * ends(&|at| groom.guide_place(at))).distance(ends(&|at| style.places[at])) < 1e-4);
+        assert!(turn.rotation.angle_between(Quat::IDENTITY) < 1.21, "{at}");
+        assert!((groom.guide_place(at) + turn.shift).distance(style.places[at]) < 1e-6);
+    }
+    // A guide that is folded onto one point has no direction, and nothing breaks.
+    style.places[32..48].fill(Vec3::ZERO);
+    assert!(style.turns(&groom).iter().all(|turn| turn.rotation.is_finite() && turn.rotation.is_normalized()));
+    style.places[1] = Vec3::new(3.0, 0.0, -3.0);
+    style.marks[1].length = 1.5;
+    style.marks[2].frizz = 1;
+    let extent = Extent::of(&groom, Some(&style));
+    assert!(extent.high.x > 3.0 && extent.low.z < -3.0 && extent.low.y <= -0.2 && extent.longest == 1.5 && extent.is_curled, "{extent:?}");
 }
 
 /// A head that looks along -Z, with a strand from each of `ends`, given as root and tip.
@@ -79,8 +160,9 @@ fn head(ends: &[(Vec3, Vec3)], tail_from: usize) -> Groom {
         normals: vec![[128, 128]; ends.len() * 2],
         openness: vec![255; ends.len() * 2],
         widths: vec![255; ends.len() * 2],
-        guides: vec![0; ends.len()],
+        follows: vec![Follows::default(); ends.len()],
         guide_places: vec![[0; 3]; 2],
+        style: None,
     }
 }
 
@@ -120,7 +202,7 @@ fn a_broken_groom_is_refused() {
         file[at] = value;
         file
     };
-    assert!(why(&changed(7, 2)).contains("version 2"));
+    assert!(why(&changed(7, 1)).contains("version 1"));
     assert!(why(&changed(11, 200)).contains("strands"));
     assert!(why(&changed(12, 1)).contains("1 points on a strand"));
     // One strand less than there are.
@@ -140,8 +222,13 @@ fn a_broken_groom_is_refused() {
     lost.pairs[1] = [0, 7];
     assert!(why(&lost.write()).contains("a bone that isn't there"));
     lost = ball(4, 4);
-    lost.guides[2] = 3;
-    assert!(why(&lost.write()).contains("guide"));
+    lost.follows[2].guides[1] = 3;
+    assert!(why(&lost.write()).contains("a guide that isn't there"));
+    for wrong in [Follows { shares: [200, 100], ..Follows::default() }, Follows { from: 9, to: 8, ..Follows::default() }] {
+        lost = ball(4, 4);
+        lost.follows[2] = wrong;
+        assert!(why(&lost.write()).contains("by more than all, or backward"));
+    }
 }
 
 #[test]
@@ -175,6 +262,7 @@ const SIZE: [u32; 2] = [320, 240];
 fn usual() -> Hair {
     Hair {
         groom: Arc::default(),
+        style: None,
         instance: 0,
         bones: vec![],
         root: [0.1; 3],
@@ -343,6 +431,107 @@ fn strands_take_the_place_of_the_cards() {
         stage.world.views[0].camera = looking(Vec3::new(0.0, 0.0, far), Vec3::ZERO);
         stage.shoot(&rig);
         assert!(is_cards(&stage.shoot(&rig)), "at {far} m");
+    });
+}
+
+/// The ball with a guide 5 mm beside each strand. Every strand also follows the two guides after its own.
+fn beside_guides(strands: u32, points: u32) -> Groom {
+    let mut groom = ball(strands, points);
+    let long = points as usize;
+    let all = (0..groom.places.len()).map(|point| {
+        let root = groom.place(point / long * long);
+        let beside = groom.place(point) + root.cross(Vec3::new(0.3, 0.9, 0.1)).normalize() * 0.005;
+        ((beside - groom.low) / (groom.high - groom.low) * 65535.0).round().to_array().map(|value| value as u16)
+    });
+    groom.guide_places = all.collect();
+    for (strand, follows) in groom.follows.iter_mut().enumerate() {
+        *follows = Follows { guides: [0, 1, 2].map(|more| ((strand + more) % strands as usize) as u16), shares: [40, 20], from: 0, to: 255 };
+    }
+    groom
+}
+
+/// The strands of a groom in a style, calculated here and not by the shader. The box is as high as in the file, because the number of
+/// strands goes by that.
+fn followed(groom: &Groom, style: &HairStyle) -> Groom {
+    let long = groom.points as usize;
+    let (turns, extent) = (style.turns(groom), Extent::of(groom, Some(style)));
+    let (low, high) = (extent.low.with_y(groom.low.y), extent.high.with_y(groom.high.y));
+    let mut out = Groom { low, high, ..groom.clone() };
+    for (strand, follows) in groom.follows.iter().enumerate() {
+        let [second, third] = follows.shares.map(|share| f32::from(share) / 255.0);
+        let gone = |at: usize, p: Vec3| {
+            let each = follows.guides.into_iter().zip([1.0 - second - third, second, third]).map(|(guide, share)| {
+                let point = usize::from(guide) * long + at;
+                let then = groom.guide_place(point);
+                (turns[point].rotation * (p - then) + then + turns[point].shift - p) * share
+            });
+            each.sum::<Vec3>()
+        };
+        let root = gone(0, groom.place(strand * long));
+        for at in 0..long {
+            let p = groom.place(strand * long + at);
+            let part = (at as f32 / (long - 1) as f32 / 0.4).min(1.0);
+            let place = p + gone(at, p) - root * (1.0 - part * part * (3.0 - 2.0 * part));
+            out.places[strand * long + at] = ((place - low) / (high - low) * 65535.0).round().to_array().map(|value| value as u16);
+        }
+    }
+    out
+}
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn strands_follow_their_guides() {
+    Rig::each(module_path!(), "strands_follow_their_guides", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        stage.world.views[0].settings.taa = false;
+        let groom = Arc::new(beside_guides(6000, 8));
+        let mut look = |groom: Arc<Groom>, style: Option<HairStyle>| {
+            (stage.world.hair[0].groom, stage.world.hair[0].style) = (groom, style.map(Arc::new));
+            let shot = stage.shoot(&rig);
+            let is_hair: Vec<_> = (0..shot.depth.len()).map(|pixel| class(&shot, pixel) == 7 && shot.depth[pixel] > 0.0).collect();
+            assert!(is_hair.iter().zip(&shot.hdr).all(|(is_hair, light)| !is_hair || light.is_finite()));
+            let there: Vec<_> = (0..is_hair.len()).filter(|pixel| is_hair[*pixel]).collect();
+            let far = there.iter().map(|pixel| (*pixel as f32 % 320.0 - 160.0).hypot((*pixel / 320) as f32 - 120.0)).fold(0.0, f32::max);
+            (shot.color, shot.depth, is_hair, there.len(), far)
+        };
+        let plain = look(groom.clone(), None);
+        // A style that changes nothing goes through the pass, and every pixel is as it was.
+        let same = look(groom.clone(), Some(HairStyle::new(&groom)));
+        assert!((&same.0, &same.1) == (&plain.0, &plain.1), "hair that nobody has changed is another one");
+
+        // All guides are twisted around the ball, more toward their tips.
+        let mut twisted = HairStyle::new(&groom);
+        for (at, place) in twisted.places.iter_mut().enumerate() {
+            *place = Quat::from_rotation_y((at % 8) as f32 * 0.12) * *place;
+        }
+        let ours = look(Arc::new(followed(&groom, &twisted)), None);
+        let theirs = look(groom.clone(), Some(twisted.clone()));
+        let count = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        println!("{}: {} pixels, {} others than calculated, {} others than before", rig.name, theirs.3, count(&ours.2, &theirs.2), count(&plain.2, &theirs.2));
+        // Places are rounded once more in the box of the style, which moves the edge of some strands to the next pixel.
+        assert!(count(&ours.2, &theirs.2) * 50 < theirs.3, "{} of {}", count(&ours.2, &theirs.2), theirs.3);
+        assert!(count(&plain.2, &theirs.2) * 10 > theirs.3, "nothing has moved");
+
+        // Each change after another one starts from the file.
+        let mut half = HairStyle::new(&groom);
+        half.marks.iter_mut().for_each(|mark| mark.length = 0.3);
+        let cut = look(groom.clone(), Some(half));
+        let mut bald = HairStyle::new(&groom);
+        bald.marks.iter_mut().for_each(|mark| mark.density = 0);
+        let mut gone = HairStyle::new(&groom);
+        gone.marks.iter_mut().for_each(|mark| mark.length = 0.0);
+        println!("{}: reaches {:.0} pixels, cut {:.0}", rig.name, plain.4, cut.4);
+        assert!(cut.4 < plain.4 * 0.85 && cut.3 > 500, "{} {}", cut.4, plain.4);
+        assert_eq!((look(groom.clone(), Some(bald)).3, look(groom.clone(), Some(gone)).3), (0, 0));
+        let mut wavy = HairStyle::new(&groom);
+        wavy.marks.iter_mut().for_each(|mark| (mark.wave, mark.frizz, mark.clump) = (255, 255, 255));
+        let wavy = look(groom.clone(), Some(wavy));
+        assert!(count(&wavy.2, &plain.2) * 20 > plain.3 && wavy.4 < plain.4 * 1.25, "{} {}", wavy.4, plain.4);
+        // One that was made for another groom changes nothing.
+        let other = look(groom.clone(), Some(HairStyle::new(&ball(10, 8))));
+        assert!((other.0, other.1) == (plain.0, plain.1));
+        let back = look(groom.clone(), Some(twisted));
+        assert!((back.0, back.1) == (theirs.0, theirs.1), "a style that comes back is another one");
     });
 }
 

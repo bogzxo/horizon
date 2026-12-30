@@ -293,7 +293,7 @@ entity Wall {
 entity Ball {
     position: (-1.3, 1, 0),
     Mesh3D mesh { asset: "models/ball.obj" },
-    Material3D look { base_color_map: "models/tiles.png", normal_map: "models/bumps.png", roughness: 0.35 },
+    Material3D look { maps: { base_color: "models/tiles.png", normal: "models/bumps.png" }, roughness: 0.35 },
 }
 entity Step { position: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (1.6, 0.5, 1.2) } }
 "#;

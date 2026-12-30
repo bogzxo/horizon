@@ -15,7 +15,7 @@ use bytemuck::cast;
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
 use crate::assets3d::{AssetPath, CookId, Lost, TextureFile};
-use crate::components3d::{GroundPart3D, Terrain3D, TerrainLayer3D, Material3D};
+use crate::components3d::{GroundPart3D, LayerFrom3D, Material3D, Materials3D, Terrain3D, TerrainLayer3D, Weave3D};
 use crate::core::Color;
 use crate::nature::SurfaceType;
 use crate::render3d::material::PrototypePreset;
@@ -38,11 +38,23 @@ pub(super) struct Dressed {
     pictures: [Option<CookId>; 4],
     /// Of ground, whose own entry holds their places.
     layers: Option<Box<[Option<Dressed>; 4]>>,
+    /// What a kernel reads beside the material.
+    more: Option<Box<More>>,
+}
+
+/// An entry of its own for a [`GpuMaterialMore`], which is as large as a material and has its maps in the same places.
+struct More {
+    kernel: u32,
+    response: u32,
+    entry: GpuMaterialMore,
+    pictures: [Option<CookId>; 4],
+    /// The material on top.
+    layer: Option<Dressed>,
 }
 
 impl From<GpuMaterial> for Dressed {
     fn from(material: GpuMaterial) -> Self {
-        Self { material, pictures: [None; 4], layers: None }
+        Self { material, pictures: [None; 4], layers: None, more: None }
     }
 }
 
@@ -78,6 +90,8 @@ pub(super) struct MaterialTable {
     users: Vec<u32>,
     /// What each place is found by.
     keys: Vec<Key>,
+    /// The places whose numbers are in the entry of each place, which it keeps for as long as it is there.
+    holds: Vec<Vec<u32>>,
     places: HashMap<Key, u32>,
     free_places: Vec<u32>,
     runs: Vec<Run>,
@@ -103,6 +117,7 @@ impl Default for MaterialTable {
             followed: None,
             users: vec![],
             keys: vec![],
+            holds: vec![],
             places: HashMap::new(),
             free_places: vec![],
             runs: vec![],
@@ -247,11 +262,26 @@ impl MaterialTable {
     }
 
     fn place(&mut self, mut dressed: Dressed) -> u32 {
-        let layers = dressed.layers.take().map(|layers| layers.map(|layer| layer.map(|layer| self.place(layer))));
-        if let Some(layers) = layers {
+        let mut holds = vec![];
+        if let Some(layers) = dressed.layers.take() {
+            let layers = layers.map(|layer| layer.map(|layer| self.place(layer)));
             // A float has whole numbers up to 16 million.
             dressed.material.reserved = layers.map(|place| place.map_or(-1.0, |place| place as f32));
+            holds.extend(layers.into_iter().flatten());
         }
+        if let Some(more) = dressed.more.take() {
+            let More { kernel, response, mut entry, pictures, layer } = *more;
+            let layer = layer.map(|layer| self.place(layer));
+            entry.layer = layer.map_or(-1.0, |place| place as f32);
+            let place = self.hold(Dressed { pictures, ..GpuMaterial::from(entry).into() }, layer.into_iter().collect());
+            dressed.material = dressed.material.with_more(kernel, response, place);
+            holds.push(place);
+        }
+        self.hold(dressed, holds)
+    }
+
+    /// A place for an entry that has the numbers of the places in `holds`.
+    fn hold(&mut self, dressed: Dressed, holds: Vec<u32>) -> u32 {
         let (key, material) = (dressed.key(), dressed.material);
         if let Some(place) = self.places.get(&key) {
             let place = *place;
@@ -262,8 +292,8 @@ impl MaterialTable {
                 *here = material;
                 self.versions[1] = new_version();
             }
-            // The entry holds its layers already.
-            layers.into_iter().flatten().flatten().for_each(|layer| self.give_back(layer));
+            // The entry holds them already.
+            holds.into_iter().for_each(|held| self.give_back(held));
             return place;
         }
         self.versions[1] = new_version();
@@ -272,12 +302,14 @@ impl MaterialTable {
                 self.materials[place as usize] = material;
                 self.keys[place as usize] = key;
                 self.users[place as usize] = 1;
+                self.holds[place as usize] = holds;
                 place
             }
             None => {
                 self.materials.push(material);
                 self.keys.push(key);
                 self.users.push(1);
+                self.holds.push(holds);
                 self.materials.len() as u32 - 1
             }
         };
@@ -291,10 +323,7 @@ impl MaterialTable {
         if *users == 0 {
             self.places.remove(&self.keys[place as usize]);
             self.free_places.push(place);
-            let material = self.materials[place as usize];
-            if material.shader_class == CLASS_GROUND {
-                material.reserved.into_iter().filter(|layer| *layer >= 0.0).for_each(|layer| self.give_back(layer as u32));
-            }
+            std::mem::take(&mut self.holds[place as usize]).into_iter().for_each(|held| self.give_back(held));
         }
     }
 }
@@ -314,40 +343,142 @@ fn with_maps(
     uses.extend(maps.iter().flatten().map(|texture| Used { texture: *texture, metres }));
     let [base_color, normal, orm, emissive] = maps.map(|map| map.map_or(0, |map| textures.handle(map)));
     (to.base_color_map, to.normal_map, to.orm_map, to.emissive_map) = (base_color, normal, orm, emissive);
-    Dressed { material: to, pictures: maps.map(|map| textures.shown(map?)), layers: None }
+    Dressed { pictures: maps.map(|map| textures.shown(map?)), ..to.into() }
 }
 
 /// The material that a model came with on a slot, and the pictures that its maps count in.
 pub(super) type FromModel<'a> = Option<(&'a ImportedMaterial, &'a [TextureFile])>;
 
-/// A component's material and its textures. `model` is what it stands in for.
-pub(super) fn textured(from: &Material3D, model: FromModel, metres: f32, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
+/// A component's material and its textures. `model` is what it stands in for, `files` has the material of its layer, and `metres` is what
+/// one repeat of its texture coordinates covers.
+pub(super) fn textured(
+    from: &Material3D,
+    model: FromModel,
+    files: Option<&Materials3D>,
+    metres: f32,
+    textures: &mut TextureTable,
+    uses: &mut Vec<Used>,
+) -> Dressed {
     let model = model.filter(|_| from.model_maps);
     let file = |own: &AssetPath, map: fn(&ImportedMaterial) -> Option<usize>| {
         let (material, files) = model.filter(|_| own.is_empty())?;
         files.get(map(material)?)
     };
     // The surface of a normal map alone has no metal and no roughness, so the model's own comes first.
-    let surface = file(&from.orm_map, |model| model.orm_map);
+    let maps = &from.maps;
+    let own_surface = [&maps.orm, &maps.occlusion, &maps.roughness, &maps.metallic].into_iter().find(|path| !path.is_empty());
+    let surface = file(own_surface.unwrap_or(&maps.orm), |model| model.orm_map);
+    let own_normal = if maps.normal.is_empty() { &maps.height } else { &maps.normal };
     let maps = [
-        match file(&from.base_color_map, |model| model.base_color_map) {
+        match file(&maps.base_color, |model| model.base_color_map) {
             Some(file) => textures.file(file),
-            None => textures.named(&from.base_color_map, from.base_color_kind()),
+            None => textures.named(&maps.base_color, from.base_color_kind()),
         },
-        match file(&from.normal_map, |model| model.normal_map) {
+        match file(own_normal, |model| model.normal_map) {
             Some(file) => textures.file(file),
-            None => textures.named(&from.normal_map, Normal),
+            None => from.normal_source().and_then(|source| textures.source(source, Normal)),
         },
         match surface {
             Some(file) => textures.file(file),
             None => from.surface_map().and_then(|source| textures.source(source, Data)),
         },
-        match file(&from.emissive_map, |model| model.emissive_map) {
+        match file(&maps.emissive, |model| model.emissive_map) {
             Some(file) => textures.file(file),
-            None => textures.named(&from.emissive_map, Colors),
+            None => textures.named(&maps.emissive, Colors),
         },
     ];
-    with_maps(material(from), maps, metres, textures, uses)
+    let mut material = material(from);
+    let repeat = if from.tile_size > 0.0 { from.tile_size } else { metres / from.uv_scale.abs().min_element().max(1e-3) };
+    material.normal_scale = from.slope(repeat);
+    let mut dressed = with_maps(material, maps, metres, textures, uses);
+    dressed.more = more(from, material.list(), files, metres, textures, uses).map(Box::new);
+    dressed
+}
+
+/// How much longer the highlight gets across the threads. Only those that lie flat over several others do that.
+fn stretch(weave: Weave3D) -> f32 {
+    match weave {
+        Weave3D::Satin => 0.7,
+        Weave3D::Twill => 0.3,
+        _ => 0.0,
+    }
+}
+
+/// What a kernel has to know of a material whose own class is `class`. `None` if the shader of its class does.
+fn more(from: &Material3D, class: u32, files: Option<&Materials3D>, metres: f32, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Option<More> {
+    if ![CLASS_STANDARD, CLASS_CLEARCOAT].contains(&class) {
+        return None;
+    }
+    let Material3D { displacement, detail, layer, fabric, sheer, skin, brushed, .. } = from;
+    let response = match () {
+        () if skin.depth > 0.0 => CLASS_SKIN,
+        () if from.is_fabric() => CLASS_FABRIC,
+        () if brushed.strength > 0.0 => CLASS_BRUSHED,
+        () => class,
+    };
+    let on_top = files.and_then(|files| files.get(&layer.material)).filter(|_| layer.amount > 0.0);
+    let has_detail = detail.strength > 0.0 && !(detail.normal.is_empty() && detail.roughness.is_empty());
+    let (relief, fine) = (from.has_relief(), has_detail || fabric.weave != Weave3D::None);
+    if response == class && !relief && !fine && on_top.is_none() {
+        return None;
+    }
+    // From three sides the plane of a map is in meters already.
+    let wide = if from.tile_size > 0.0 || !metres.is_finite() { 1.0 } else { metres };
+    let repeat = if from.tile_size > 0.0 { from.tile_size } else { wide / from.uv_scale.abs().min_element().max(1e-3) };
+    let mut map = |path: &AssetPath, kind, metres: f32, needed: bool| {
+        // Whoever asks for a texture has to give it back.
+        let texture = if needed { textures.named(path, kind)? } else { return None };
+        uses.push(Used { texture, metres });
+        Some(texture)
+    };
+    let maps = [
+        map(&from.maps.height, Data, repeat, relief),
+        map(&detail.normal, Normal, detail.tile_size, has_detail),
+        map(&detail.roughness, Data, detail.tile_size, has_detail),
+        map(&layer.mask, Data, repeat, on_top.is_some()),
+    ];
+    let [height_map, detail_normal_map, detail_roughness_map, layer_mask] = maps.map(|map| map.map_or(0, |map| textures.handle(map)));
+    let entry = GpuMaterialMore {
+        layer_amount: layer.amount,
+        layer_sharpness: layer.sharpness,
+        layer_from: layer.from as u32 as f32,
+        layer_reach: match layer.from {
+            _ if layer.reach > 0.0 => layer.reach,
+            LayerFrom3D::Edges => 0.02,
+            _ => 0.5,
+        },
+        relief_depth: if relief { displacement.depth } else { 0.0 },
+        coverage: sheer.covers(),
+        detail_normal: detail.strength,
+        detail_roughness: detail.strength,
+        detail_tiles: [wide / detail.tile_size.max(1e-4); 2],
+        threads: [wide / fabric.thread.max(1e-5); 2],
+        fuzz: fabric.fuzz,
+        fuzz_tint: fabric.fuzz_tint,
+        height_map,
+        detail_normal_map,
+        detail_roughness_map,
+        layer_mask,
+        skin_depth: skin.depth,
+        oil: skin.oil,
+        weave: fabric.weave as u32,
+        angle: brushed.angle.to_radians(),
+        stretch: if response == CLASS_BRUSHED { brushed.strength } else { stretch(fabric.weave) },
+        through: from.translucency.clamp(0.0, 1.0),
+        ..Default::default()
+    };
+    // The layer has no layer of its own, so nothing goes round in a circle.
+    let on_top = on_top.map(|over| soaking(made(textured(over, None, None, metres, textures, uses), Some(over.surface)), over));
+    let pictures = maps.map(|map| textures.shown(map?));
+    Some(More { kernel: kernel_of(relief, fine, on_top.is_some()), response, entry, pictures, layer: on_top })
+}
+
+/// A surface whose material itself says how much water it takes in.
+pub(super) fn soaking(mut from: Dressed, of: &Material3D) -> Dressed {
+    if let Some(soaks) = of.weather.soaks {
+        from.material = from.material.soaking(soaks);
+    }
+    from
 }
 
 /// Ground with its layers and their textures.
@@ -483,8 +614,8 @@ pub(super) fn raster_flags<'a>(
 pub(super) fn keeps_holes(from: Option<&Material3D>, model: Option<&ImportedMaterial>) -> bool {
     let same = |from: &Material3D, model: &ImportedMaterial| {
         from.model_maps
-            && from.base_color_map.is_empty()
-            && !from.triplanar
+            && from.maps.base_color.is_empty()
+            && from.tile_size <= 0.0
             && (from.alpha_cutout, from.uv_scale) == (model.alpha_cutout, model.uv_scale)
             && (from.base_color.w - model.base_color.w).abs() < 1.0 / 500.0
     };
@@ -547,23 +678,25 @@ fn class(unlit: bool, opacity: f32, clearcoat: f32, translucency: f32) -> u32 {
 fn material(from: &Material3D) -> GpuMaterial {
     let flag = |on: bool, bit: u32| if on { bit } else { 0 };
     let base_color = glam::Vec4::from(Color::from(from.base_color).linear());
-    let emissive = glam::Vec4::from(Color::from(from.emissive.extend(1.0)).linear()).truncate();
-    let translucency = from.translucency.clamp(0.0, 1.0);
+    let emissive = glam::Vec4::from(Color::from(from.emission.color.extend(1.0)).linear()).truncate();
+    // Cloth and skin have a light of their own, and their translucency goes there.
+    let translucency = if from.is_fabric() || from.skin.depth > 0.0 { 0.0 } else { from.translucency.clamp(0.0, 1.0) };
+    let is_tiled = from.tile_size > 0.0;
     GpuMaterial {
         base_color: base_color.into(),
-        emissive: (emissive * from.emissive_strength).into(),
+        emissive: (emissive * from.emission.strength).into(),
         alpha_cutoff: from.alpha_cutout,
         metallic: from.metallic,
         roughness: from.roughness,
         normal_scale: from.normal_strength,
         occlusion: from.occlusion,
-        clearcoat: from.clearcoat,
-        clearcoat_roughness: from.clearcoat_roughness,
-        uv_scale: from.uv_scale.into(),
-        shader_class: class(from.unlit, from.opacity, from.clearcoat, translucency),
-        flags: flag(from.triplanar, MATERIAL_TRIPLANAR) | flag(from.two_sided, MATERIAL_TWO_SIDED) | flag(from.unlit, MATERIAL_SHOWN),
-        opacity: from.opacity,
-        ior: from.ior,
+        clearcoat: from.coat.strength,
+        clearcoat_roughness: from.coat.roughness,
+        uv_scale: if is_tiled { [1.0 / from.tile_size; 2] } else { from.uv_scale.into() },
+        shader_class: class(from.unlit, from.glass.opacity, from.coat.strength, translucency),
+        flags: flag(is_tiled, MATERIAL_TRIPLANAR) | flag(from.two_sided, MATERIAL_TWO_SIDED) | flag(from.unlit, MATERIAL_SHOWN),
+        opacity: from.glass.opacity,
+        ior: from.glass.ior,
         reserved: [translucency, 0.0, 0.0, 0.0],
         ..Default::default()
     }
@@ -584,6 +717,7 @@ pub(crate) fn block_look(name: &str) -> ([f32; 4], f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components3d::{MaterialCoat3D, MaterialEmission3D, MaterialFabric3D, MaterialGlass3D, MaterialMaps3D};
 
     fn colored(red: f32) -> GpuMaterial {
         GpuMaterial { base_color: [red, 0.0, 0.0, 1.0], ..Default::default() }
@@ -597,7 +731,7 @@ mod tests {
         assert!(keeps_holes(None, Some(&model)) && keeps(&own));
         assert!(!keeps(&Material3D { model_maps: false, ..own.clone() }));
         assert!(!keeps(&Material3D { alpha_cutout: 0.3, ..own.clone() }));
-        assert!(!keeps(&Material3D { base_color_map: AssetPath::new("other.png"), ..own.clone() }));
+        assert!(!keeps(&Material3D { maps: MaterialMaps3D { base_color: AssetPath::new("other.png"), ..Default::default() }, ..own.clone() }));
         assert!(!keeps_holes(Some(&own), None));
         // As the file of a scene has it, 186 of 255.
         let thin = ImportedMaterial { base_color: glam::Vec4::new(1.0, 1.0, 1.0, 0.73), ..model.clone() };
@@ -653,6 +787,7 @@ mod tests {
             material: GpuMaterial { base_color_map: handle, ..colored(red) },
             pictures: [(picture > 0).then_some(CookId([picture; 32])), None, None, None],
             layers: None,
+            more: None,
         };
         let bare = table.acquire([with(0, 0, 0.5)].into_iter());
         let mut run = table.acquire([with(1, 1, 0.5)].into_iter());
@@ -679,7 +814,7 @@ mod tests {
         let mut table = MaterialTable::default();
         let ground = |red: f32, handle: u32| {
             let grass = GpuMaterial { orm_map: handle, ..colored(red) };
-            let grass = Dressed { material: grass, pictures: [None, None, Some(CookId([3; 32])), None], layers: None };
+            let grass = Dressed { material: grass, pictures: [None, None, Some(CookId([3; 32])), None], layers: None, more: None };
             Dressed {
                 layers: Some(Box::new([Some(colored(0.1).into()), None, Some(grass), None])),
                 ..GpuMaterial { shader_class: CLASS_GROUND, ..Default::default() }.into()
@@ -708,19 +843,73 @@ mod tests {
     }
 
     #[test]
+    fn a_kernel_holds_its_numbers_and_its_layer_and_gives_them_back() {
+        let mut table = MaterialTable::default();
+        let mud = colored(0.2);
+        let with = |fuzz: f32, mud: GpuMaterial, handle: u32| {
+            let entry = GpuMaterialMore { fuzz, height_map: handle, ..Default::default() };
+            let pictures = [Some(CookId([7; 32])), None, None, None];
+            let more = More { kernel: KERNEL_LAYER, response: CLASS_FABRIC, entry, pictures, layer: Some(mud.into()) };
+            Dressed { more: Some(Box::new(more)), ..colored(0.5).into() }
+        };
+        let entry = |table: &MaterialTable, run| table.materials[table.instance_materials[table.base(run) as usize] as usize];
+        let more = |table: &MaterialTable, run| GpuMaterialMore::from(table.materials[entry(table, run).more().unwrap() as usize]);
+        let a = table.acquire([with(0.5, mud, 1)].into_iter());
+        assert_eq!((entry(&table, a).list(), entry(&table, a).response()), (KERNEL_LAYER, CLASS_FABRIC));
+        assert_eq!((more(&table, a).fuzz, table.materials[more(&table, a).layer as usize]), (0.5, mud));
+        // The same again takes nothing, and a height map in another size is written where it was.
+        let b = table.acquire([with(0.5, mud, 2)].into_iter());
+        assert_eq!((a, table.materials.len(), more(&table, a).height_map), (b, 3, 2));
+        let c = table.acquire([with(0.7, mud, 2)].into_iter());
+        assert_ne!(a, c, "another fuzz is another material");
+        assert_eq!(table.materials.len(), 5, "and both have the same layer");
+        table.release(a);
+        table.release(b);
+        assert_eq!(table.materials[more(&table, c).layer as usize], mud);
+        table.release(c);
+        assert!(table.places.is_empty() && table.users.iter().all(|users| *users == 0));
+    }
+
+    #[test]
+    fn only_what_needs_a_kernel_has_one() {
+        let kernel = |from: Material3D, files: Option<&Materials3D>| {
+            let dressed = textured(&from, None, files, 2.0, &mut TextureTable::default(), &mut vec![]);
+            dressed.more.map(|more| (more.kernel, more.response, more.entry))
+        };
+        let plain = Material3D { roughness: 0.3, tile_size: 1.0, ..Default::default() };
+        assert!(kernel(plain.clone(), None).is_none());
+        let knit = Material3D { fabric: MaterialFabric3D { weave: Weave3D::Knit, thread: 0.004, ..Default::default() }, translucency: 0.5, ..Default::default() };
+        let (list, response, more) = kernel(knit.clone(), None).unwrap();
+        assert_eq!((list, response, more.weave), (KERNEL_DETAIL, CLASS_FABRIC, WEAVE_KNIT));
+        assert!((more.threads[0] - 500.0).abs() < 0.1, "the texture is two meters wide");
+        let velvet = Material3D { fabric: MaterialFabric3D { fuzz: 1.0, ..Default::default() }, ..Default::default() };
+        assert_eq!(kernel(velvet, None).map(|(_, response, more)| (response, more.fuzz)), Some((CLASS_FABRIC, 1.0)));
+        // A layer counts once its file is there, and what is glass stays glass.
+        let snow = AssetPath::new("materials/snow.material.hor");
+        let mut roof = plain;
+        roof.layer.material = snow.clone();
+        assert!(kernel(roof.clone(), None).is_none());
+        let (files, _) = Materials3D::new([(snow, crate::components3d::FieldSet3D::default())]);
+        assert_eq!(kernel(roof.clone(), Some(&files)).map(|(list, response, _)| (list, response)), Some((KERNEL_LAYER, CLASS_STANDARD)));
+        roof.glass.opacity = 0.5;
+        assert!(kernel(roof, Some(&files)).is_none());
+    }
+
+    #[test]
     fn a_material_keeps_what_its_component_says() {
-        let gpu = material(&Material3D { emissive: glam::Vec3::ONE, emissive_strength: 3.0, ..Default::default() });
+        let gpu = material(&Material3D { emission: MaterialEmission3D { color: glam::Vec3::ONE, strength: 3.0 }, ..Default::default() });
         assert_eq!((gpu.emissive, gpu.shader_class, gpu.roughness), ([3.0; 3], CLASS_STANDARD, 0.6));
         let grey = glam::Vec4::new(0.5, 0.5, 0.5, 0.5);
-        let gpu = material(&Material3D { base_color: grey, emissive: grey.truncate(), emissive_strength: 2.0, ..Default::default() });
+        let gpu = material(&Material3D { base_color: grey, emission: MaterialEmission3D { color: grey.truncate(), strength: 2.0 }, ..Default::default() });
         assert!((gpu.base_color[0] - 0.21404).abs() < 1e-4 && gpu.base_color[3] == 0.5);
         assert!((gpu.emissive[0] - 0.42808).abs() < 1e-4, "the strength comes after the conversion");
         let class = |from: Material3D| material(&from).shader_class;
-        assert_eq!(class(Material3D { unlit: true, opacity: 0.5, ..Default::default() }), CLASS_UNLIT);
+        let (pane, varnish) = (MaterialGlass3D { opacity: 0.5, ..Default::default() }, MaterialCoat3D { strength: 1.0, ..Default::default() });
+        assert_eq!(class(Material3D { unlit: true, glass: pane, ..Default::default() }), CLASS_UNLIT);
         let shown = |unlit: bool| material(&Material3D { unlit, ..Default::default() }).flags & MATERIAL_SHOWN != 0;
         assert_eq!([true, false].map(shown), [true, false], "at any exposure");
-        assert_eq!(class(Material3D { opacity: 0.5, ..Default::default() }), CLASS_GLASS);
-        assert_eq!(class(Material3D { clearcoat: 1.0, ..Default::default() }), CLASS_CLEARCOAT);
+        assert_eq!(class(Material3D { glass: pane, ..Default::default() }), CLASS_GLASS);
+        assert_eq!(class(Material3D { coat: varnish, ..Default::default() }), CLASS_CLEARCOAT);
         assert_eq!(class(Material3D { translucency: 0.5, ..Default::default() }), CLASS_FOLIAGE);
         let mut table = MaterialTable::default();
         let plain = table.acquire([material(&Material3D::default())].into_iter());

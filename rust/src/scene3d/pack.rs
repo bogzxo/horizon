@@ -19,11 +19,11 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Breakable3D, EnvironmentPreset3D, Fence3D, LookFile, LookKind, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
+    Breakable3D, FieldSet3D, Fence3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
-use crate::hidl::{Value, documents::read_preset};
+use crate::hidl::{Value, documents::{PresetKind, read_preset}};
 use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
@@ -59,6 +59,8 @@ pub(super) struct Wanted {
     sites: BTreeMap<AssetPath, Vec<Site>>,
     /// Tables of colours and masks for the lens.
     looks: BTreeSet<(LookKind, AssetPath)>,
+    /// The material files, for the materials that name one.
+    materials: Materials3D,
     /// What the light of the scenes' light probes is kept under.
     light: Vec<[Vec<u8>; 2]>,
 }
@@ -75,6 +77,16 @@ impl Wanted {
         if !self.textures.contains(&wanted) {
             self.textures.push(wanted);
         }
+    }
+
+    /// What the material files of the project read. A script may give any of them to anything.
+    fn read_materials(&mut self, root: &Path, documents: &[String], problems: &mut Vec<String>) {
+        let (files, wrong) = Materials3D::load(documents, |path| std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string()));
+        problems.extend(wrong);
+        for material in files.all() {
+            material.sources().into_iter().for_each(|(source, kind)| self.want_source(source, kind));
+        }
+        self.materials = files;
     }
 
     /// `path` is that of the document.
@@ -108,15 +120,8 @@ impl Wanted {
                 self.want(&breaks.interior, TextureKind::Color);
             }
             for material in entity.components::<Material3D>() {
-                let maps = [
-                    (&material.base_color_map, material.base_color_kind()),
-                    (&material.normal_map, TextureKind::Normal),
-                    (&material.emissive_map, TextureKind::Color),
-                ];
-                maps.into_iter().for_each(|(path, kind)| self.want(path, kind));
-                if let Some(source) = material.surface_map() {
-                    self.want_source(source, TextureKind::Data);
-                }
+                let sources = Materials3D::resolved(Some(&self.materials), material).sources();
+                sources.into_iter().for_each(|(source, kind)| self.want_source(source, kind));
             }
             for emitter in entity.components::<ParticleEmitter3D>() {
                 self.want(&emitter.asset, TextureKind::Color);
@@ -287,8 +292,8 @@ pub fn cook_game(
                     }
                     game.replaced.insert(path.as_str().to_owned());
                 }
-                if let TextureSource::Heights { orm, height, .. } = &source {
-                    let used = [orm, height].into_iter().filter(|path| !path.is_empty());
+                if matches!(source, TextureSource::Heights { .. } | TextureSource::Orm { .. } | TextureSource::Slopes(_)) {
+                    let used = source.files().into_iter().filter(|path| !path.is_empty());
                     game.replaced.extend(used.map(|path| path.as_str().to_owned()));
                 }
             }
@@ -434,9 +439,9 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
     for path in documents.iter().filter(|path| path.ends_with(".environment.hor")) {
         // One that builds on another has the table of that one too, which is a document of its own here.
         let read = std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string());
-        match read.and_then(|text| read_preset(&text).map_err(|why| why.to_string())) {
+        match read.and_then(|text| read_preset(PresetKind::Environment, &text).map_err(|why| why.to_string())) {
             Ok(preset) => {
-                if let Some(Value::String(table)) = EnvironmentPreset3D::new(&preset.fields).get("grading.lut")
+                if let Some(Value::String(table)) = FieldSet3D::new(&preset.fields).get("grading.lut")
                     && !table.is_empty()
                 {
                     wanted.looks.insert((LookKind::Table, AssetPath::new(table)));
@@ -445,6 +450,7 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
             Err(why) => problems.push(format!("{path}: {why}")),
         }
     }
+    wanted.read_materials(root, documents, problems);
     each_document(root, documents, |path, world| match world {
         Ok(world) => {
             wanted.read(path, &world);
@@ -479,7 +485,7 @@ entity Hall {
   entity Chair {
     enabled: false,
     Mesh3D mesh { asset: "models/chair.obj" },
-    Material3D wood { base_color_map: "models/wood.png" }
+    Material3D wood { maps: { base_color: "models/wood.png" } }
   },
   entity Bush { Mesh3D mesh { asset: "models/chair.obj", wind: bush, sway: 1.5 } },
   entity Lamp { position: (1, 2, 1), OmniLight3D light { range: 5 } },
@@ -601,7 +607,7 @@ entity Hall {
         let warm = AssetPath::new("looks/warm.cube");
         world.add(yard, Environment3D { grading: EnvironmentGrading3D { lut: warm.clone(), ..Default::default() }, ..Default::default() });
         let cold = AssetPath::new("looks/cold.cube");
-        let cellar = EnvironmentPreset3D { fields: vec![("grading.lut".into(), Value::String(cold.as_str().into()))] };
+        let cellar = FieldSet3D { fields: vec![("grading.lut".into(), Value::String(cold.as_str().into()))] };
         world.resources.insert(EnvironmentPresets3D::new([(AssetPath::new("environments/cellar.environment.hor"), cellar)]));
         let started = std::time::Instant::now();
         let under = loop {

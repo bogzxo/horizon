@@ -420,7 +420,7 @@ fn sun_reaches(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: 
 fn is_leaf(pixel: vec2<u32>) -> bool {
     let params = textureLoad(gb_params, pixel, 0);
     let kind = u32(params.a * 255.0 + 0.5) & 15u;
-    return (kind == 5u && params.z > 0.0) || kind == CLASS_HAIR;
+    return ((kind == 5u || kind == CLASS_SKIN) && params.z > 0.0) || kind == CLASS_HAIR;
 }
 fn is_hair(pixel: vec2<u32>) -> bool { return (u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR; }
 

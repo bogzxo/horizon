@@ -1117,6 +1117,63 @@ mod tests {
         }
     }
 
+    /// Pieces that lie side by side are all there at every level, down to the roots, and none of them is much smaller there.
+    #[test]
+    fn a_mesh_of_pieces_never_loses_one() {
+        const ACROSS: usize = 8;
+        let mut source = TriMesh::default();
+        source.slots = vec![Default::default()];
+        let mut random = Random(3);
+        for number in 0..ACROSS * ACROSS {
+            let radius = 0.1 + 0.35 * random.unit();
+            let ball = horizon_mesh3d::primitives::sphere(radius, 20);
+            let at = Vec3::new((number % ACROSS) as f32, 0.0, (number / ACROSS) as f32);
+            let first = source.positions.len() as u32;
+            source.positions.extend(ball.positions.iter().map(|place| *place + at));
+            source.normals.extend(&ball.normals);
+            source.uvs.extend(&ball.uvs);
+            source.indices.extend(ball.indices.iter().map(|face| face.map(|v| v + first)));
+            source.triangle_slots.extend(ball.indices.iter().map(|_| 0));
+        }
+        let cook = |whole_shells| {
+            cook(&source, &CookOptions { whole_shells, ..CookOptions::default() }, &WorkScheduler::new(4)).unwrap()
+        };
+        // How much of each piece there is in a cut.
+        let bulks = |mesh: &NaniteMesh, cut: &[u32]| {
+            let mut bulks = [0.0; ACROSS * ACROSS];
+            for id in cut {
+                let cluster = ClusterReader::new(mesh.cluster_words(*id), &mesh.clusters[*id as usize]).unwrap();
+                for triangle in (0..cluster.triangle_count()).map(|t| cluster.triangle(t)) {
+                    let corners = triangle.vertices.map(|v| cluster.position(v.into()));
+                    let near = ((corners[0] + corners[1] + corners[2]) / 3.0).round();
+                    let [a, b, c] = corners.map(|corner| corner - near);
+                    bulks[near.z as usize * ACROSS + near.x as usize] += a.dot(b.cross(c)) / 6.0;
+                }
+            }
+            bulks
+        };
+        let roots = |mesh: &NaniteMesh| {
+            let ids = 0..mesh.clusters.len() as u32;
+            ids.filter(|c| mesh.clusters[*c as usize].parent_error == ROOT_ERROR).collect::<Vec<_>>()
+        };
+        let [before, now] = [false, true].map(cook);
+        check_tables("pieces", &now);
+        crate::format::check_tables(&now).unwrap();
+        assert!(cook(true) == now, "two cooks differ");
+        let gone = bulks(&before, &roots(&before)).iter().filter(|bulk| **bulk <= 0.0).count();
+        assert!(gone > 0, "nothing gets lost without it either, so this says nothing");
+        let whole = bulks(&now, &now.cut_ortho(f32::MAX, &|_| true));
+        let cuts = (0..12).map(|step| now.cut_ortho(1.0 / (0.0005 * f64::from(step).exp2() as f32), &|_| true));
+        for cut in cuts.chain([roots(&now)]) {
+            let least = bulks(&now, &cut).iter().zip(&whole).map(|(bulk, whole)| bulk / whole).fold(f32::INFINITY, f32::min);
+            println!("{} clusters, the smallest piece is {least} of what it was", cut.len());
+            assert!(least > 0.4);
+        }
+        let count: u32 = roots(&now).iter().map(|c| u32::from(now.clusters[*c as usize].counts[1])).sum();
+        println!("{gone} pieces were gone, now the roots have {count} triangles");
+        assert!(count as usize <= ACROSS * ACROSS * 48, "{count} triangles are always there");
+    }
+
     /// A loading screen shows it, and one that stands still for a minute looks like a crash.
     #[test]
     fn a_cook_says_how_far_it_is_in_small_steps() {

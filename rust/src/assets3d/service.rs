@@ -881,6 +881,7 @@ fn as_tried(source: &MeshSource, options: CookOptions) -> CookOptions {
     CookOptions {
         packed: options.packed || PACKED_MESHES.on(),
         bricks: bricks_of(source, options.plant, options.bricks),
+        whole_shells: options.whole_shells || matches!(source, MeshSource::Pieces(_)),
         plant_sky: options.plant_sky || (matches!(source, MeshSource::File(_)) && PLANT_SKY.on()),
         mixed_bricks,
         cut_leaves,
@@ -892,8 +893,8 @@ fn as_tried(source: &MeshSource, options: CookOptions) -> CookOptions {
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only, plant_sky } = options;
-    let tried = (packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, finest_only, plant_sky);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, whole_shells, finest_only, plant_sky } = options;
+    let tried = (packed, mixed_bricks, bricks, cut_leaves, last_bricks, last_triangles, whole_shells, finest_only, plant_sky);
     let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, tried);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),

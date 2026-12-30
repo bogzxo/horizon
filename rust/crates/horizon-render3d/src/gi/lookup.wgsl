@@ -151,9 +151,9 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     // where it mirrors, as lighting asks the sky for it. With the light on its own side it would look like painted clay. The
     // rougher it is the more it sends on from the sides as well, which a probe doesn't have in the mirrored direction. The
     // light on its own side in its place comes close to GGX for each roughness from 0.4 on.
-    // Hair has a part of its tangent there.
+    // Hair, fabric and skin have something else there.
     let kind = u32(params.a * 255.0 + 0.5) & 15u;
-    let metal = select(textureLoad(gb_color, pixel, 0).a, 0.0, kind == CLASS_HAIR);
+    let metal = select(textureLoad(gb_color, pixel, 0).a, 0.0, kind == CLASS_HAIR || kind == CLASS_FABRIC || kind == CLASS_SKIN);
     let leaf = kind == CLASS_FOLIAGE;
     var light = vec4<f32>(0.0);
     // The surface itself, what metal mirrors, and the other side of a leaf. All three ask from one place in this shader, because

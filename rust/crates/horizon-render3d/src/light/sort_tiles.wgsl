@@ -169,7 +169,7 @@ fn cs_sort_tiles(@builtin(global_invocation_id) id: vec3<u32>) {
         all.normal_lo = min(all.normal_lo, vec3<f32>(least(normals.x, is_there, 1.0), least(normals.y, is_there, 1.0), least(normals.z, is_there, 1.0)));
         all.normal_hi = max(all.normal_hi, vec3<f32>(most(normals.x, is_there, -1.0), most(normals.y, is_there, -1.0), most(normals.z, is_there, -1.0)));
         let class_of = vec4<u32>(textureGather(3, gb_params, nearest, place) * 255.0 + 0.5) & vec4<u32>(15u);
-        let leaves = is_there & (class_of == vec4<u32>(5u));
+        let leaves = is_there & ((class_of == vec4<u32>(5u)) | (class_of == vec4<u32>(CLASS_SKIN)));
         // As in `is_leaf`, light goes through hair from every side.
         leaf = leaf || any(is_there & (class_of == vec4<u32>(CLASS_HAIR)));
         if any(leaves) { leaf = leaf || any(leaves & (textureGather(2, gb_params, nearest, place) > vec4<f32>(0.0))); }

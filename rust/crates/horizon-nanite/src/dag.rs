@@ -6,7 +6,7 @@
 //! That is what makes a cut change over from the one to the other in all of them at once.
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -56,6 +56,12 @@ const MIDDLES: u32 = 3;
 /// With `CookOptions::last_triangles`, the last cluster of a mesh is halved for as long as it has more triangles than this.
 /// Eight to sixteen are left, about as many as a box has.
 const LAST: usize = 16;
+/// With [`CookOptions::whole_shells`] no shell has fewer triangles than this, unless it came with fewer.
+const LEAST: usize = 8;
+/// The part of a shell that has to be left from one level to the next, and of the shell as it came.
+const BULK: [f64; 2] = [0.7, 0.5];
+/// A shell is tiny if it is this small beside the largest one.
+const TINY: f64 = 0.02;
 /// The farthest place can lie between those that were measured. With 40,000 random places on each of the
 /// test meshes the distance was at most 1.09 times the measured one.
 const SAFETY: f64 = 1.1;
@@ -181,6 +187,7 @@ pub(crate) fn build(
     let surface = Arc::new(surface);
     let triangles = faces.len();
     let corners = |surface: &Surface, face: &Face| face.map(|v| Vec3::from(surface.places[v as usize]));
+    let shells = options.whole_shells.then(|| Arc::new(Shells::new(&surface, &faces)));
     let order = faces.iter().map(|f| middle(corners(&surface, f))).zip(0..).collect();
     let pieces = Arc::new(Pieces::new(order, PIECE, jobs)?);
     enum Start {
@@ -240,7 +247,7 @@ pub(crate) fn build(
         own.into_iter().map(leaf).collect::<Vec<_>>()
     })?;
     let channels = Arc::new(channels(&surface));
-    let mut input = Input { surface, source: Arc::new(source), channels, kept };
+    let mut input = Input { shells, surface, source: Arc::new(source), channels, kept };
     let mut dag = Dag { nodes: vec![], groups: vec![], roots: vec![] };
     for ((made, middles), samples) in leaves.into_iter().flatten().zip(&mut samples) {
         samples.reserve_exact(middles.len());
@@ -347,7 +354,7 @@ impl Dag {
         let attributes = 1.0 / (1u32 << (round / HALVE_WEIGHTS).min(30)) as f32;
         let leafy: Vec<bool> = work.iter().map(|w| w.leafy && w.whole.is_some()).collect();
         drop(surface);
-        let work = Arc::new(Round { work, locks, attributes, last: pool.len() == 1 });
+        let work = Arc::new(Round { work, locks, attributes, last: pool.len() == 1, shells: input.shells.clone() });
 
         let halved = (0..groups.len()).map(|g| (g, Way::Half));
         let thinned = leafy.iter().enumerate().filter(|(_, leafy)| **leafy).map(|(g, _)| (g, Way::Thin));
@@ -480,6 +487,8 @@ struct Round {
     attributes: f32,
     /// There is only one cluster left.
     last: bool,
+    /// Only with [`CookOptions::whole_shells`].
+    shells: Option<Arc<Shells>>,
 }
 
 /// The share of a round until its groups have fewer triangles. Measuring what became of them takes the rest.
@@ -487,6 +496,8 @@ const SIMPLIFIED: f32 = 0.4;
 
 /// What stays the same over all rounds, but for the vertices that are added to the surface.
 struct Input {
+    /// See [`Round::shells`].
+    shells: Option<Arc<Shells>>,
     surface: Arc<Surface>,
     source: Arc<Source>,
     channels: Arc<Vec<f32>>,
@@ -613,6 +624,10 @@ fn fewer(
     let target = faces.len() / 2;
     let leafy = surface.leaves.is_some() && faces.iter().any(|f| surface.is_leaf(f));
     let most = (faces.len() as f64 * STUCK) as usize;
+    if let Some(shells) = round.shells.as_ref().filter(|_| !leafy) {
+        let (left, edges) = fewer_in_each(surface, channels, round, shells, faces, banned, lists);
+        return (left.len() <= most).then_some(Fewer { faces: left, moved: vec![], edges });
+    }
     let (left, edges) = match way {
         Way::Thin => (faces.clone(), vec![]),
         Way::Half => {
@@ -633,6 +648,101 @@ fn fewer(
         return None;
     }
     (!left.is_empty() && left.len() <= most).then_some(Fewer { faces: left, moved, edges })
+}
+
+/// Halves every shell of a group by itself, and leaves one as it is if there would be too little of it. Only tiny ones may go.
+fn fewer_in_each(
+    surface: &Surface,
+    channels: &[f32],
+    round: &Round,
+    whole: &Shells,
+    faces: &[Face],
+    banned: &Banned,
+    lists: &mut EdgeLists,
+) -> (Vec<Face>, Vec<u64>) {
+    let mut shells: BTreeMap<u32, Vec<Face>> = BTreeMap::new();
+    for face in faces {
+        let shell = surface.shell(face);
+        let is_tiny = surface.shell_sizes[shell as usize] < whole.largest * TINY;
+        shells.entry(if is_tiny { NONE } else { shell }).or_default().push(*face);
+    }
+    let (mut left, mut edges) = (vec![], vec![]);
+    for (shell, faces) in shells {
+        let target = (faces.len() / 2).max(LEAST);
+        let rules = Rules { locks: &round.locks, banned, target, most: usize::MAX, attributes: round.attributes };
+        let less = (faces.len() > LEAST).then(|| simplify(surface, channels, &faces, rules, lists)).flatten();
+        let Some((mut less, new)) = less else {
+            left.extend(faces);
+            continue;
+        };
+        if shell == NONE {
+            less = drop_shells(surface, less, &round.locks, target);
+        } else {
+            let [before, after] = [&faces, &less].map(|faces| {
+                let mut bulk = Bulk::default();
+                faces.iter().for_each(|face| bulk.add(surface, face));
+                bulk
+            });
+            // What has a part in another group isn't closed here, so that says nothing about all of it.
+            let is_enough = match before.is_closed() {
+                true => after.volume >= (before.volume * BULK[0]).max(whole.volumes[shell as usize] * BULK[1]),
+                false => after.area >= before.area * BULK[0],
+            };
+            if !is_enough {
+                left.extend(faces);
+                continue;
+            }
+        }
+        left.extend(less);
+        edges.extend(new);
+    }
+    (left, edges)
+}
+
+/// All shells as they came.
+struct Shells {
+    /// By shell, as in [`Bulk`]. 0 for an open one.
+    volumes: Vec<f64>,
+    /// The diagonal of the largest one, in grid steps.
+    largest: f64,
+}
+
+impl Shells {
+    fn new(surface: &Surface, faces: &[Face]) -> Self {
+        let mut own = vec![Bulk::default(); surface.shells.len()];
+        let mut largest: f64 = 0.0;
+        for face in faces {
+            let shell = surface.shell(face) as usize;
+            own[shell].add(surface, face);
+            largest = largest.max(surface.shell_sizes[shell]);
+        }
+        Self { volumes: own.iter().map(|bulk| if bulk.is_closed() { bulk.volume } else { 0.0 }).collect(), largest }
+    }
+}
+
+/// How much there is of a shell, in grid steps and twice or six times too much.
+#[derive(Clone, Copy, Default)]
+struct Bulk {
+    start: Option<DVec3>,
+    area: f64,
+    sum: DVec3,
+    volume: f64,
+}
+
+impl Bulk {
+    fn add(&mut self, surface: &Surface, face: &Face) {
+        let start = *self.start.get_or_insert_with(|| surface.at(face[0]));
+        let [a, b, c] = face.map(|v| surface.at(v) - start);
+        let normal = (b - a).cross(c - a);
+        self.area += normal.length();
+        self.sum += normal;
+        self.volume += a.dot(normal);
+    }
+
+    /// The directions of a closed one cancel each other out. One that is inside out doesn't count.
+    fn is_closed(&self) -> bool {
+        self.volume > 0.0 && self.sum.length() < self.area * 1.0e-6
+    }
 }
 
 /// What a group became.

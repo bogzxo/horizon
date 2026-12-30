@@ -9,7 +9,7 @@ use glam::Vec2;
 use super::*;
 use crate::assets3d::{PiecesOf, Whole};
 use crate::blockout3d::pieces::INTERIOR;
-use crate::components3d::{Breakable3D, Pieces3D, Puff};
+use crate::components3d::{Breakable3D, MaterialMaps3D, Pieces3D, Puff};
 use crate::nature::{RisesFrom, WeatherNow, Waters};
 use crate::physics3d::{ALL_LAYERS, Physics3D};
 use crate::render3d::Soon;
@@ -34,7 +34,7 @@ impl InPieces {
     /// The material of the cracks if nobody has chosen another one.
     pub fn picture(&self, slot: &str) -> Option<Material3D> {
         let has = slot == INTERIOR && !self.interior.is_empty();
-        has.then(|| Material3D { base_color_map: self.interior.clone(), roughness: 0.95, ..Default::default() })
+        has.then(|| Material3D { maps: MaterialMaps3D { base_color: self.interior.clone(), ..Default::default() }, roughness: 0.95, ..Default::default() })
     }
 }
 

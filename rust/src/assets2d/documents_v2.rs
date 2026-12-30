@@ -1165,7 +1165,7 @@ entity Statue {
     base_color: 0xb08050,
     metallic: 1,
     roughness: 0.35,
-    normal_map: "assets/textures/bronze_n.png",
+    maps: { normal: "assets/textures/bronze_n.png" },
   },
   Collider3D hull { shape: mesh },
 }

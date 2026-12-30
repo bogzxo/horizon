@@ -69,6 +69,10 @@ The prefabs of the project, by name.
 
 The environment presets of the project, by name, for `environment.blend_to`.
 
+### `materials`
+
+The material files of the project, by name, for `Material3D.material`.
+
 ### `scenes`
 
 The scenes of the project, by name, for `change_scene`.

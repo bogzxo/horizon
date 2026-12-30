@@ -1647,6 +1647,13 @@ pub static HAIR_WIDTH: Switch = Switch::new(
     1.0,
     "",
 );
+pub static HAIR_SOLID: Switch = Switch::new(
+    "hair_solid",
+    "The least share of its pixels that a strand of hair covers. Where strands are thinner, some of them end and the others cover this much, so that thin tips are lines and not dots. 0 lets each cover what it does",
+    [0.0, 1.0, 0.05],
+    0.0,
+    "TRIAL_HAIR_SOLID",
+);
 pub static CROWN_NORMALS: Switch = Switch::new(
     "crown_normals",
     "Streamed trees. Shade leaves as part of their own crown, including trees in grouped meshes",
@@ -1655,8 +1662,52 @@ pub static CROWN_NORMALS: Switch = Switch::new(
     "TRIAL_CROWN_NORMALS",
 );
 
+pub static KERNELS: Switch = Switch::new(
+    "kernels",
+    "Relief, detail maps, weaves and layers of materials. 0 draws the material alone",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
+pub static RELIEF_STEPS: Switch = Switch::new(
+    "relief_steps",
+    "Samples of a height map along the view ray at a grazing angle. Seen straight on, half as many",
+    [4.0, 64.0, 4.0],
+    16.0,
+    "TRIAL_RELIEF_STEPS",
+);
+pub static RESPONSES: Switch = Switch::new(
+    "responses",
+    "Light fabric, skin and brushed metal with their own response. 0 lights them as a standard surface",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
+pub static MICRO_SHADOW: Switch = Switch::new(
+    "micro_shadow",
+    "Strength of the shadows of the sun and of lamps in small gaps, from the occlusion map",
+    [0.0, 1.0, 0.05],
+    0.0,
+    "TRIAL_MICRO_SHADOW",
+);
+pub static SMOOTH_GLOSS: Switch = Switch::new(
+    "smooth_gloss",
+    "Specular antialiasing from the normals of neighboring pixels",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SMOOTH_GLOSS",
+);
+pub static ROUGH_DIFFUSE: Switch = Switch::new(
+    "rough_diffuse",
+    "Energy-preserving Oren-Nayar diffuse (EON) in place of Lambert for direct light",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_ROUGH_DIFFUSE",
+);
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 247] = [
+pub static ALL: [&Switch; 254] = [
+    &KERNELS, &RELIEF_STEPS, &RESPONSES, &MICRO_SHADOW, &SMOOTH_GLOSS, &ROUGH_DIFFUSE,
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,
@@ -1675,7 +1726,7 @@ pub static ALL: [&Switch; 247] = [
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
     &ROCK_LEDGES, &ROCK_DETAIL, &LITTER_MAPS, &SHORE_MIX,
     &GRASS_PIXELS,
-    &HAIR, &HAIR_AMOUNT, &HAIR_WIDTH,
+    &HAIR, &HAIR_AMOUNT, &HAIR_WIDTH, &HAIR_SOLID,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &CELL_PARTS, &CELL_BUDGET,

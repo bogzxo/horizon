@@ -34,8 +34,9 @@ fn fs_roughness_metallic(@builtin(position) at: vec4<f32>) -> @location(0) vec4<
     let pixel = vec2<u32>(at.xy);
     if is_sky(pixel) { return NOTHING_THERE; }
     let params = textureLoad(gb_params, pixel, 0);
-    // Its square root, see shade.wgsl. Hair has a part of its tangent there.
-    let metallic = select(textureLoad(gb_color, pixel, 0).a, 0.0, (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_HAIR);
+    // Its square root, see shade.wgsl. Hair, fabric and skin have something else there.
+    let kind = u32(params.a * 255.0 + 0.5) & 15u;
+    let metallic = select(textureLoad(gb_color, pixel, 0).a, 0.0, kind == CLASS_HAIR || kind == CLASS_FABRIC || kind == CLASS_SKIN);
     return vec4<f32>(0.0, params.x, metallic * metallic, 1.0);
 }
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use glam::{Affine3, Vec2, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
 
-use super::{AssetPath, Environment3D, EnvironmentPreset3D, LookFiles3D, between, eased, registry};
+use super::{AssetPath, Environment3D, FieldSet3D, LookFiles3D, between, eased, registry};
 use crate::assets2d::ComponentType;
 use crate::hidl::Value;
 use crate::physics3d::{Collider3D, ColliderShape3D};
@@ -57,15 +57,15 @@ impl EnvironmentVolume3D {
 /// game, and Hex in its viewport.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EnvironmentPresets3D {
-    all: BTreeMap<AssetPath, Arc<EnvironmentPreset3D>>,
+    all: BTreeMap<AssetPath, Arc<FieldSet3D>>,
     /// The tables for the colors that they name.
     tables: Vec<AssetPath>,
 }
 
 impl EnvironmentPresets3D {
-    pub fn new(presets: impl IntoIterator<Item = (AssetPath, EnvironmentPreset3D)>) -> Self {
+    pub fn new(presets: impl IntoIterator<Item = (AssetPath, FieldSet3D)>) -> Self {
         let all: BTreeMap<_, _> = presets.into_iter().map(|(path, preset)| (path, Arc::new(preset))).collect();
-        let table = |preset: &Arc<EnvironmentPreset3D>| match preset.get("grading.lut") {
+        let table = |preset: &Arc<FieldSet3D>| match preset.get("grading.lut") {
             Some(Value::String(path)) if !path.is_empty() => Some(AssetPath::new(path)),
             _ => None,
         };
@@ -73,7 +73,7 @@ impl EnvironmentPresets3D {
         Self { tables: tables.into_iter().collect(), all }
     }
 
-    pub fn get(&self, path: &AssetPath) -> Option<&Arc<EnvironmentPreset3D>> {
+    pub fn get(&self, path: &AssetPath) -> Option<&Arc<FieldSet3D>> {
         self.all.get(path)
     }
 
@@ -84,7 +84,7 @@ impl EnvironmentPresets3D {
 
 /// What is wrong with the values of a preset, as far as they count in a volume.
 #[cfg(any(test, feature = "scripting"))]
-pub(crate) fn wrong_value(preset: &EnvironmentPreset3D) -> Option<String> {
+pub(crate) fn wrong_value(preset: &FieldSet3D) -> Option<String> {
     let mut trial = Environment3D::default();
     FIELDS.with(|fields| {
         let own = preset.fields.iter().filter(|(name, _)| EnvironmentVolume3D::can_set(name));
@@ -94,7 +94,7 @@ pub(crate) fn wrong_value(preset: &EnvironmentPreset3D) -> Option<String> {
 
 /// A volume of this frame.
 pub(crate) struct VolumeNow {
-    preset: Arc<EnvironmentPreset3D>,
+    preset: Arc<FieldSet3D>,
     blend: f32,
     priority: i32,
     intensity: f32,
@@ -205,8 +205,8 @@ mod tests {
     use super::*;
     use crate::components3d::ToneMap3D;
 
-    fn preset(fields: &[(&str, Value)]) -> EnvironmentPreset3D {
-        EnvironmentPreset3D { fields: fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect() }
+    fn preset(fields: &[(&str, Value)]) -> FieldSet3D {
+        FieldSet3D { fields: fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect() }
     }
 
     fn volume(fields: &[(&str, f64)], at: Vec3, size: Vec3, priority: i32) -> VolumeNow {

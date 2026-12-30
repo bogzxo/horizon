@@ -14,7 +14,7 @@ use crate::raster::hardware::{depth_state, rig::Rig};
 use crate::resources::Gpu;
 
 /// The values that programs give the numbers in shaders which aren't yes or no.
-const NUMBERS: [(&str, &[f64]); 3] = [("DETAIL", &[0.0, 1.0]), ("PART", &[0.0, 1.0, 2.0]), ("SIDE", &[0.0, 1.0])];
+const NUMBERS: [(&str, &[f64]); 4] = [("KERNEL_LIST", &[9.0, 14.0]), ("DETAIL", &[0.0, 1.0]), ("PART", &[0.0, 1.0, 2.0]), ("SIDE", &[0.0, 1.0])];
 
 /// One pipeline to be made.
 struct Job {

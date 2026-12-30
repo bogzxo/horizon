@@ -116,7 +116,7 @@ impl LookFiles3D {
             }
             Some(fault) if self.lost_grooms.get(path) == Some(&fault) => {}
             Some(fault) => {
-                crate::core::log_warning!("{fault}.");
+                crate::core::log_error!("{fault}.");
                 self.lost_grooms.insert(path.clone(), fault);
             }
         }

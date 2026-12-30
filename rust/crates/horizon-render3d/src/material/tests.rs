@@ -14,6 +14,8 @@ use crate::raster::hardware::rig::*;
 use crate::raster::vertex;
 use crate::{Camera, CookedTexture, HardwareRaster, Projection3D, TextureFormat3D, View3D, Weather3D};
 
+mod kernels;
+
 /// The images a frame leaves, with the G-buffer decoded.
 struct Shaded {
     size: [u32; 2],
