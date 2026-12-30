@@ -1340,6 +1340,9 @@ impl Extractor3D {
                     drawn = true;
                 }
             } else if kind == TypeId::of::<PrototypeBlock3D>() {
+                if crate::components3d::cut_replaces_block(entity) {
+                    continue;
+                }
                 let (Some(block), (shown, Some(matrix))) = (walk.world.component::<PrototypeBlock3D>(info.id), place())
                 else {
                     continue;
@@ -1389,7 +1392,7 @@ impl Extractor3D {
         let is_group = !entity.children().is_empty();
         let passed = is_group.then(|| {
             let (shown, matrix) = place();
-            Passed { matrix, shown, block: first(walk.world, entity).is_some() }
+            Passed { matrix, shown, block: first(walk.world, entity).is_some() && !crate::components3d::cut_replaces_block(entity) }
         });
         if self.visits.pass_on(id.index(), passed) && !walk.all {
             entity.children().iter().for_each(|child| self.visits.now(*child));
@@ -1407,7 +1410,8 @@ impl Extractor3D {
 
     /// Whether the mesh of a parent, or of one above it, may have to do with this child, or had in the last frame.
     fn is_in_block_of(&self, world: &World, entity: &Entity, parent: EntityId) -> bool {
-        let Some((_, block)) = world.entity(parent).and_then(|entity| first(world, entity)) else { return false };
+        let Some(parent_entity) = world.entity(parent) else { return false };
+        let Some((_, block)) = first(world, parent_entity) else { return false };
         let acts = |block: &PrototypeBlock3D| block.csg != BlockCsg3D::None;
         let is_cut = || {
             let mut at = self.heads.get(parent.index()).copied().unwrap_or(NONE);
@@ -1419,7 +1423,7 @@ impl Extractor3D {
             }
             false
         };
-        acts(block) || first(world, entity).is_some_and(|(_, block)| acts(block)) || is_cut()
+        acts(block) || crate::components3d::cut_replaces_block(parent_entity) || first(world, entity).is_some_and(|(_, block)| acts(block)) || is_cut()
     }
 
     /// Lists what an entity has of lights, sounds and the like. That is done anew in every frame, in the order of the

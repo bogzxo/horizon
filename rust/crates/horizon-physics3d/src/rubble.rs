@@ -24,6 +24,13 @@ const FRICTION: f32 = 0.7;
 const BOUNCE: f32 = 0.05;
 /// Kilograms in a cubic metre. All have the same, so it only matters that it isn't extreme.
 const DENSITY: f32 = 2_000.0;
+/// Metres to take off a cut piece's collider, and the most of its radius that can be lost.
+const CUT_SKIN: f32 = 0.02;
+const MAX_INSET: f32 = 0.2;
+/// Metres a second out through the exposed face of the cut.
+const RELEASE_SPEED: f32 = 1.0;
+/// Give that face time to move before an inner piece begins to fall.
+const RELEASE_INSIDE: u32 = 6;
 
 /// Triangles that don't move, in the world.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -73,7 +80,21 @@ impl Ground3D {
 /// Lets pieces fall onto `grounds` until they lie still, and gives the way that each has gone in the world. `pieces` are in a space
 /// that `place` brings into the world, and all start where they are. `None` for a piece that has fallen past everything or has no
 /// volume. Equal input gives equal places. `goes_on` is asked before each step, and pieces stay where they are when it says no.
-pub fn settle(pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, mut goes_on: impl FnMut() -> bool) -> Vec<Option<Affine3A>> {
+pub fn settle(pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, goes_on: impl FnMut() -> bool) -> Vec<Option<Affine3A>> {
+    settle_with(pieces, place, grounds, gravity, None, goes_on)
+}
+
+/// Releases pieces from a local cut. `outward` gives a unit direction of the open face in the world for each piece, or zero for
+/// a piece with no exposed face. The colliders have a little clearance at the cut. The meshes keep their original shapes.
+pub fn settle_cut(
+    pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, outward: &[Vec3], goes_on: impl FnMut() -> bool,
+) -> Vec<Option<Affine3A>> {
+    settle_with(pieces, place, grounds, gravity, Some(outward), goes_on)
+}
+
+fn settle_with(
+    pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, outward: Option<&[Vec3]>, mut goes_on: impl FnMut() -> bool,
+) -> Vec<Option<Affine3A>> {
     let mut sim = Sim::default();
     sim.params.dt = STEP;
     sim.params.normalized_max_corrective_velocity = APART;
@@ -91,32 +112,54 @@ pub fn settle(pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gra
     }
 
     let mirrored = place.matrix3.determinant() < 0.0;
-    let bodies: Vec<Option<(RigidBodyHandle, Vec3)>> = pieces
+    let bodies: Vec<Option<(RigidBodyHandle, Vec3, bool)>> = pieces
         .iter()
-        .map(|piece| {
+        .enumerate()
+        .map(|(number, piece)| {
             // Around its middle, or a piece far from the middle of the world would turn less exactly.
             let middle = place.transform_point3(piece.middle);
-            let points: Vec<_> = piece.points.iter().map(|p| vector(place.transform_point3(*p) - middle)).collect();
             let sides: Vec<_> = piece.triangles.iter().map(|[a, b, c]| if mirrored { [*a, *c, *b] } else { [*a, *b, *c] }).collect();
             if !middle.is_finite() || piece.points.len() < 4 {
                 return None;
             }
+            let local = || piece.points.iter().map(|p| place.transform_point3(*p) - middle);
+            let inset = if outward.is_some() {
+                let radius = local().map(Vec3::length).fold(0.0, f32::max);
+                1.0 - (CUT_SKIN / radius.max(1e-6)).min(MAX_INSET)
+            } else {
+                1.0
+            };
+            let points: Vec<_> = local().map(|point| vector(point * inset)).collect();
             let hull = ConvexPolyhedron::from_convex_mesh(points.clone(), &sides).or_else(|| ConvexPolyhedron::from_convex_hull(&points))?;
-            let body = sim.bodies.insert(RigidBodyBuilder::dynamic().translation(vector(middle)).ccd_enabled(true));
+            let direction = outward.and_then(|ways| ways.get(number)).copied().filter(|direction| direction.is_normalized());
+            let delayed = outward.is_some() && direction.is_none();
+            let velocity = direction.unwrap_or(Vec3::ZERO) * RELEASE_SPEED;
+            let body = sim.bodies.insert(
+                RigidBodyBuilder::dynamic().translation(vector(middle)).linvel(vector(velocity)).ccd_enabled(true).enabled(!delayed),
+            );
             let collider = ColliderBuilder::new(SharedShape::new(hull))
                 .density(DENSITY)
                 .friction(FRICTION)
                 .friction_combine_rule(CoefficientCombineRule::GeometricMean)
                 .restitution(BOUNCE);
             sim.colliders.insert_with_parent(collider, body, &mut sim.bodies);
-            Some((body, middle))
+            Some((body, middle, delayed))
         })
         .collect();
 
     let mut calm = 0.0;
-    for _ in 0..(LONGEST / STEP) as u32 {
+    let mut inside_released = false;
+    for step in 0..(LONGEST / STEP) as u32 {
         if calm >= CALM || !goes_on() {
             break;
+        }
+        if step == RELEASE_INSIDE {
+            for (handle, _, delayed) in bodies.iter().flatten() {
+                if *delayed {
+                    sim.bodies[*handle].set_enabled(true);
+                }
+            }
+            inside_released = true;
         }
         rapier(|| {
             sim.pipeline.step(
@@ -136,7 +179,7 @@ pub fn settle(pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gra
             );
         });
         let mut fastest = 0.0f32;
-        for (handle, _) in bodies.iter().flatten() {
+        for (handle, _, _) in bodies.iter().flatten() {
             let Some(body) = sim.bodies.get_mut(*handle).filter(|body| body.is_enabled()) else { continue };
             if vec3(body.translation()).y < lowest - DEEP || lowest == f32::INFINITY {
                 body.set_enabled(false);
@@ -147,7 +190,10 @@ pub fn settle(pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gra
         calm = if fastest < SLOW { calm + STEP } else { 0.0 };
     }
 
-    let way = |(handle, middle): (RigidBodyHandle, Vec3)| {
+    let way = |(handle, middle, delayed): (RigidBodyHandle, Vec3, bool)| {
+        if delayed && !inside_released {
+            return Some(Affine3A::IDENTITY);
+        }
         let body = sim.bodies.get(handle).filter(|body| body.is_enabled())?;
         let (to, turn): (Vec3, Quat) = (vec3(body.translation()), quat(*body.rotation()));
         let way = Affine3A::from_rotation_translation(turn, to) * Affine3A::from_translation(-middle);

@@ -4,13 +4,14 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const SOURCES: [&str; 37] = [
+const SOURCES: [&str; 38] = [
     include_str!("wear.rs"),
     include_str!("../components3d.rs"),
     include_str!("material.rs"),
     include_str!("outfit.rs"),
     include_str!("environment.rs"),
     include_str!("breaking.rs"),
+    include_str!("breaking/cut.rs"),
     include_str!("plant_field.rs"),
     include_str!("plant_kind.rs"),
     include_str!("ground.rs"),
