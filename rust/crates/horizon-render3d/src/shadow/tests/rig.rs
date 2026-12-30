@@ -151,7 +151,11 @@ pub struct Rig {
     pub gpu: Gpu,
     pub scene: SceneResources,
     pub world: RenderWorld3D,
+    /// Recorded after the views of the world, all of them in one place of a camera, as the faces of a probe are.
+    pub faces: Vec<crate::View3D>,
     pub shadow: Shadow,
+    /// Every frame begins with lamps asked for pages this many levels coarser, whatever the frames before it came to.
+    pub lamps_coarser: Option<f32>,
     cull: Cull,
     raster: Hardware,
     targets: Vec<ViewResources>,
@@ -193,7 +197,7 @@ impl Rig {
             meshes: meshes.len() as u32,
             headers: total(|m| m.clusters.len() + m.rig.as_ref().map_or(0, |rig| rooms::headers_of(&rig.rooms))),
             // The last one is for meshes that aren't there.
-            bvh_nodes: total(|m| m.bvh.len()) + 1 + if packed { total(|m| m.bvh.len() + 1) } else { 0 },
+            bvh_nodes: total(|m| m.bvh.len() + 1) + 1 + if packed { total(|m| m.bvh.len() + 1) } else { 0 },
             heap_pages: total(|m| m.pages.len()),
             virtual_pages: total(|m| m.pages.len()),
             instance_materials: 8,
@@ -210,8 +214,11 @@ impl Rig {
             if moving {
                 crate::stream::plant_bounds(mesh, headers.to_mut(), &mut nodes);
             }
+            let parts = crate::stream::parts::of(mesh.header.flags, &mesh.clusters);
+            nodes.extend(parts);
             let mut record = gpu_mesh(&mesh.header, clusters.len() as u32, nodes.len() as u32);
             if moving { record.flags |= 1 << 15; }
+            if parts.is_some() { record.flags |= crate::stream::parts::PRESENT; }
             records.push(record);
             let of_all = |c: &GpuClusterHeader| GpuClusterHeader {
                 page: c.page + pages,
@@ -240,7 +247,9 @@ impl Rig {
             name,
             scene,
             world,
+            faces: vec![],
             shadow: Shadow::new(&gpu),
+            lamps_coarser: None,
             cull: Cull::new(&gpu),
             raster: Hardware::new(&gpu),
             targets: vec![],
@@ -325,13 +334,17 @@ impl Rig {
     pub fn draw(&mut self) {
         self.frame += 1;
         self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
+        if let (Some(levels), Some(kit)) = (self.lamps_coarser, &self.shadow.kit) {
+            self.gpu.queue.write_buffer(&kit.pool.state, S_COARSER * 4, bytemuck::bytes_of(&levels));
+        }
         if !self.world.light_ids.is_empty() {
             self.scene.lamps.follow(&self.world);
         }
         self.gpu.queue.write_buffer(&self.scene.lights, 0, bytemuck::cast_slice(self.scene.lamps.now(&self.world)));
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.targets.truncate(self.world.views.len());
-        for (index, view) in self.world.views.iter().enumerate() {
+        let own = self.world.views.len();
+        self.targets.truncate(own + self.faces.len());
+        for (index, view) in self.world.views.iter().chain(&self.faces).enumerate() {
             let size = view::render_size(view);
             if self.targets.get(index).is_none_or(|t| t.size != size) {
                 self.generations += 1 << 32;
@@ -358,7 +371,7 @@ impl Rig {
                 targets,
                 world: &self.world,
                 view,
-                view_index: index,
+                view_index: index.min(own),
                 frame: self.frame,
                 bvh_levels: self.levels,
                 hardware: HardwareRaster::VertexPulling,
@@ -670,11 +683,15 @@ impl Rig {
 
     /// What `shadow.wgsl` says about each point: one read, and the filter. The last camera asks.
     pub fn ask(&self, receivers: &[Receiver]) -> Vec<[f32; 2]> {
+        self.ask_wide(receivers, 0.0)
+    }
+    /// The same with lamps of this radius.
+    pub fn ask_wide(&self, receivers: &[Receiver], source_radius: f32) -> Vec<[f32; 2]> {
         let camera = self.world.views.last().unwrap().camera.position;
         let words = |r: &Receiver| {
             let [px, py, pz] = (r.position - camera).to_array().map(f32::to_bits);
             let [nx, ny, nz] = r.normal.to_array().map(f32::to_bits);
-            [px, py, pz, r.light, nx, ny, nz, 0]
+            [px, py, pz, r.light, nx, ny, nz, source_radius.to_bits()]
         };
         let input: Vec<[u32; 8]> = receivers.iter().map(words).collect();
         let questions = storage_buffer(&self.gpu, "receivers", size_of_val(&input[..]) as u64);

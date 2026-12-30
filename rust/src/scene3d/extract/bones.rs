@@ -9,9 +9,11 @@ use glam::Affine3A;
 use super::worn::Worn;
 use super::*;
 use crate::components3d::{Animator3D, Breakable3D, Poses};
-use crate::render3d::nanite::mesh3d::rig::Rig;
-use crate::render3d::trial::POSES_AT_ONCE;
+use crate::render3d::nanite::mesh3d::rig::{Bone, Rig};
+use crate::render3d::trial::{CASTER_SHADOW_REST, POSES_AT_ONCE};
 
+/// Metres that count as a move for shadows at all, as in casters.wgsl.
+const REST_FINEST: f32 = 5.0e-5;
 /// Fewer figures are posed sooner than other threads wake up.
 const FEW: usize = 24;
 /// What a thread takes at a time.
@@ -25,6 +27,8 @@ pub(super) struct Run {
     pub room: (Vec3, Vec3),
     /// Where [`Bones::ahead`] has its pose, and the walk it was made for.
     ahead: Option<(u32, usize)>,
+    /// Where the bones were when [`Bones::number`] last counted, with [`CASTER_SHADOW_REST`].
+    counted: Vec<Affine3A>,
 }
 
 /// Where the bones of a figure are.
@@ -96,6 +100,9 @@ pub(super) struct Bones {
     /// How many of them were of use.
     #[cfg(test)]
     taken: usize,
+    /// In place of the switch, for tests that run beside each other.
+    #[cfg(test)]
+    rests: Option<bool>,
 }
 
 /// What became of the pose of an instance in a frame.
@@ -184,7 +191,8 @@ impl Extractor3D {
         }
         let is_new = old.is_none();
         let made = old.as_ref().and_then(|run| run.ahead).filter(|(walk, _)| *walk == self.walks);
-        let start = old.map_or_else(|| self.run(bones), |run| run.start);
+        let (start, mut counted) = old.map_or_else(|| (self.run(bones), Vec::new()), |run| (run.start, run.counted));
+        let owner = self.slots[at].as_ref().map(|slot| slot.component.owner);
 
         let is_of_rig = |made: &Places| made.rig.as_ref().is_some_and(|with| Arc::ptr_eq(with, &rig));
         let made = made.map(|(_, number)| number).filter(|number| self.bones.ahead.get(*number).is_some_and(is_of_rig));
@@ -219,21 +227,43 @@ impl Extractor3D {
         }
         let old = self.instances[start as usize];
         let about = worn.row();
-        changed |= about != old.world[2];
-        if changed {
+        let is_other = is_new || about != old.world[2];
+        changed |= is_other;
+        // Someone who only breathes moves by hundredths of a millimetre in a frame, and hardly any shadow shows that. So the head says how
+        // far a vertex may have moved since the number before, and casters.wgsl adds that up for each size of texel.
+        let (mut counts, mut went) = (changed, self.instances[start as usize].max_scale);
+        let rests = CASTER_SHADOW_REST.on();
+        #[cfg(test)]
+        let rests = self.bones.rests.unwrap_or(rests);
+        if rests && changed {
+            let scale = owner.and_then(|owner| walk.matrix(owner)).map_or(1.0, |matrix| largest_scale(&matrix));
+            let now = if is_other || counted.len() != places.len() { f32::INFINITY } else { farthest(&rig, &counted, places) * scale };
+            // Nobody rests with an absurd number.
+            counts = now.is_nan() || now > REST_FINEST;
+            if counts {
+                went = if now.is_finite() { now } else { 1.0e30 };
+                counted.clear();
+                counted.extend_from_slice(places);
+            }
+        }
+        if counts {
             self.bones.number = self.bones.number.wrapping_add(1);
         }
         let (middle, half) = ((room.0 + room.1) * 0.5, (room.1 - room.0) * 0.5);
         let mut now = GpuInstance {
             world: [middle.extend(half.length()).into(), half.extend(*stretch).into(), about],
-            entity: if changed { self.bones.number } else { old.entity },
+            entity: if counts { self.bones.number } else { old.entity },
+            // All poses count together, so the number before this one is another pose's as a rule. Nothing draws a head, so the place of
+            // its materials is free to say which number this pose had, and that the distance counts from there.
+            material_base: if counts { old.entity } else { old.material_base },
+            max_scale: went,
             user: bones.max(1) - 1,
             ..GpuInstance::zeroed()
         };
         now.prev_world = before(&old, &now);
         self.write(start as usize, now);
         if let Some(slot) = &mut self.slots[at] {
-            slot.run = Some(Run { start, bones, room: *room, ahead: None });
+            slot.run = Some(Run { start, bones, room: *room, ahead: None, counted });
         }
         posed.rig = None;
         *self.bones.places_of(made) = posed;
@@ -257,6 +287,12 @@ impl Extractor3D {
         self.instances.resize(end, GpuInstance::zeroed());
         self.dirty.resize(end.div_ceil(64), 0);
         start as u32
+    }
+
+    /// Whether small moves of a pose count for shadows only once they add up, whatever the switch says.
+    #[cfg(test)]
+    pub(in crate::scene3d) fn let_poses_rest(&mut self, rests: bool) {
+        self.bones.rests = Some(rests);
     }
 
     /// How many poses were made ahead and used, or nothing where the computer has too few cores for it.
@@ -292,6 +328,27 @@ fn room_of(rig: &Rig, places: &[Affine3A]) -> (Vec3, Vec3) {
     let more = (high - low).max_element() * 1e-4;
     let room = (low - more, high + more);
     if room.0.is_finite() && room.1.is_finite() { room } else { (Vec3::ZERO, Vec3::ZERO) }
+}
+
+/// The farthest that a vertex may have moved, in the space of the mesh. None moves farther than the corners of the boxes of its bones.
+fn farthest(rig: &Rig, before: &[Affine3A], now: &[Affine3A]) -> f32 {
+    let has_vertices = |bone: &Bone| bone.low.cmple(bone.high).all();
+    let mut most = 0.0;
+    for (bone, (before, now)) in rig.bones.iter().zip(before.iter().zip(now)).filter(|(bone, _)| has_vertices(bone)) {
+        let (middle, half) = ((bone.low + bone.high) * 0.5, (bone.high - bone.low) * 0.5);
+        let by = (now.transform_point3(middle) - before.transform_point3(middle)).abs();
+        let turned = now.matrix3 - before.matrix3;
+        let more = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;
+        let way = (by + Vec3::from(more)).length();
+        // `max` would leave out a number that is none.
+        if way.is_nan() || way > most {
+            most = way;
+        }
+        if most.is_nan() {
+            break;
+        }
+    }
+    most
 }
 
 fn rows(place: &Affine3A) -> [[f32; 4]; 3] {

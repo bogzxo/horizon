@@ -160,6 +160,13 @@ impl Places {
         placed.chain(lights.iter().take(plain).copied())
     }
 
+    /// Who the lamp in a place is: its id in the world, or its number there if the world has no ids.
+    pub fn id(&self, world: &RenderWorld3D, place: usize) -> Option<u64> {
+        let at = if self.is_told { *self.order.get(place)? as usize } else { place };
+        let named = world.light_ids.len() == world.lights.len();
+        if named { world.light_ids.get(at).copied() } else { (at < world.lights.len()).then_some(at as u64) }
+    }
+
     /// Goes up when a place has another lamp.
     pub fn changes(&self) -> u32 {
         self.changes

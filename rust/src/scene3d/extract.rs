@@ -2008,6 +2008,9 @@ impl Extractor3D {
             };
             now.flags = visibility | coarser | drawn_as(slot.raster, slot.glass, &matrix);
             now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
+            if matches!(slot.shape, Shape::Pieces(_)) {
+                now.user |= crate::render3d::nanite::gpu::INSTANCE_DEBRIS;
+            }
             // What was on the screen last, not where the last tick had it. An instance that wasn't on it, or
             // that had another mesh, has not moved.
             let was = old.flags & (INSTANCE_VISIBLE | INSTANCE_SHADOW_ONLY) != 0 && old.mesh == now.mesh && !walk.fresh;

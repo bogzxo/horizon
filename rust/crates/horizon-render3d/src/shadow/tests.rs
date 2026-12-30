@@ -91,12 +91,12 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{closed_room, in_view, near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, VIRTUAL_PAGES, near_groups};
+use super::{BOX_CAP, CAMERA_PAGES, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, S_COARSER, VIRTUAL_PAGES, near_groups};
 use crate::cull::tests::with_raster;
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::wind::Sways;
-use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart};
+use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart, View3D};
 
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
@@ -725,6 +725,34 @@ fn a_full_list_leaves_lamps_their_shadows() {
     });
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_redraw_limit_keeps_the_previous_lamp_pages() {
+    each("a_redraw_limit_keeps_the_previous_lamp_pages", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.environment.flags &= !SUN_SHADOWS;
+        world.lights = lamps();
+        world.views[0].cut = false;
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.draw();
+        rig.shadow.redraw_limit = 4;
+        let movers: Vec<_> = (1..63).collect();
+        let mut kept = 0;
+        let mut drawn = 0;
+        for frame in 0..12 {
+            let before = read(&rig.gpu, &rig.scene.shadow_table, 0, VIRTUAL_PAGES.into());
+            shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+            rig.draw();
+            let [missing, stale] = lamp_pages_that_lack(&rig, &before);
+            assert!(missing == 0 && rig.drawn() <= 4, "{name}: {missing} missing, {} drawn at frame {frame}", rig.drawn());
+            kept = kept.max(stale);
+            drawn += rig.drawn();
+        }
+        assert!(kept > 0 && drawn > 0, "{name}: {kept} kept, {drawn} drawn");
+    });
+}
+
 /// An old shadow doesn't stay for long. Whatever has moved while the list was full, a thing or the lamp itself, every page is right a few
 /// frames after it has come to rest.
 #[test]
@@ -732,7 +760,7 @@ fn a_full_list_leaves_lamps_their_shadows() {
 fn an_old_shadow_goes_soon_after_a_full_list() {
     each("an_old_shadow_goes_soon_after_a_full_list", |name, gpu| {
         /// Frames.
-        const SOON: usize = 16;
+        const SOON: usize = 8;
         for what in ["things", "a lamp"] {
             let mut rig = lamps_with_little_room(name, &gpu, 3);
             let movers: Vec<_> = (1..63).collect();
@@ -775,7 +803,10 @@ fn an_old_shadow_goes_soon_after_a_full_list() {
 #[test]
 #[ignore = "needs a GPU"]
 fn work_over_the_limit_waits() {
+    use crate::trial::CASTER_SHADOW_REST;
     each("work_over_the_limit_waits", |name, gpu| {
+        // A mover may leave its shadow a part of a texel off, and here all pages have to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         // The second one is less than an even part, so only there the hurry has something to do.
         for limit in [150, 40] {
             let start = || Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
@@ -813,6 +844,7 @@ fn work_over_the_limit_waits() {
             );
             same_as_beside(&rig, &mut other, "after waiting");
         }
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
     });
 }
 
@@ -821,14 +853,17 @@ fn work_over_the_limit_waits() {
 #[test]
 #[ignore = "needs a GPU"]
 fn what_moves_may_go_a_little_over_the_limit() {
+    use crate::trial::CASTER_SHADOW_REST;
     each("what_moves_may_go_a_little_over_the_limit", |name, gpu| {
+        // A mover may leave its shadow a part of a texel off, and here all pages have to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         let start = || Rig::new(name, gpu.clone(), &meshes(), RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) });
         let (mut rig, mut other) = (start(), start());
         rig.world.views[0].cut = false;
         let settings = &mut rig.world.views[0].settings;
         (settings.shadow_page_limit, settings.shadow_work_limit) = (0, 0);
         let movers: Vec<_> = (1..63).collect();
-        let mut step = |rig: &mut Rig| {
+        let step = |rig: &mut Rig| {
             shift(rig, &movers, Vec3::new(0.01, 0.0, 0.005));
             rig.draw();
         };
@@ -842,6 +877,7 @@ fn what_moves_may_go_a_little_over_the_limit() {
                 same_as_beside(&rig, &mut other, &format!("frame {frame}"));
             }
         }
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
     });
 }
 
@@ -1154,7 +1190,10 @@ fn pages_of_box(rig: &Rig, instance: &GpuInstance, margin: f32, loose: bool) -> 
 #[test]
 #[ignore = "needs a GPU"]
 fn moved_box_dirties_only_its_pages() {
+    use crate::trial::CASTER_SHADOW_REST;
     each("moved_box_dirties_only_its_pages", |name, gpu| {
+        // A mover may leave its shadow a part of a texel off, and here all pages have to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         let mut world = yard([1280, 720], POOL);
         world.lights = lamps();
         let mut rig = Rig::new(name, gpu, &meshes(), world);
@@ -1203,6 +1242,7 @@ fn moved_box_dirties_only_its_pages() {
         rig.world.moved = vec![12..13, 62..64];
         rig.draw();
         same_as_drawn_from_nothing(&mut rig, "hidden, without a shadow, and new");
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
     });
 }
 
@@ -1234,7 +1274,10 @@ fn same_as_beside(rig: &Rig, other: &mut Rig, what: &str) {
 #[test]
 #[ignore = "needs a GPU"]
 fn movers_are_drawn_over_what_is_still() {
+    use crate::trial::CASTER_SHADOW_REST;
     each("movers_are_drawn_over_what_is_still", |name, gpu| {
+        // A mover that stops may leave its shadow a part of a texel off, and here all pages have to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         let start = || {
             let mut world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
             world.lights.push(GpuLight { shadow: 0, ..lamps()[0] });
@@ -1288,6 +1331,199 @@ fn movers_are_drawn_over_what_is_still() {
         shift(&mut rig, &[3], Vec3::new(0.02, 0.0, 0.0));
         rig.draw();
         same_as_beside(&rig, &mut other, "and there again");
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
+    });
+}
+
+/// A string of lights across a street has air in most of the box around it. While it swings only the pages near the string itself are
+/// drawn, and all pages hold what they should.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_cable_that_swings_leaves_the_pages_below_the_air_alone() {
+    use crate::trial::{CASTER_PARTS, CASTER_SHADOW_REST};
+    each("a_cable_that_swings_leaves_the_pages_below_the_air_alone", |name, gpu| {
+        // A far level of the sun would keep a string that is off by less than a quarter of a texel, which nobody sees, and here all pages have
+        // to be the same.
+        CASTER_SHADOW_REST.set(0.0);
+        let mut cable = horizon_nanite::mesh3d::primitives::sphere(1.0, 96);
+        for p in &mut cable.positions {
+            let along = p.y;
+            *p = Vec3::new(5.0 * along + 0.05 * p.x, along * along, 4.0 * along + 0.05 * p.z);
+        }
+        horizon_nanite::mesh3d::weld::fill_normals(&mut cable);
+        let mut meshes = meshes();
+        let number = meshes.len() as u32;
+        meshes.push(cook(&cable));
+        assert!(crate::stream::parts::of(meshes[number as usize].header.flags, &meshes[number as usize].clusters).is_some());
+        let play = |parts: f32| {
+            CASTER_PARTS.set(parts);
+            let start = || {
+                let mut world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
+                world.instances.push(instance(number, Vec3::new(0.0, 3.0, 0.0), Quat::IDENTITY, Vec3::ONE));
+                Rig::new(name, gpu.clone(), &meshes, world)
+            };
+            let (mut rig, mut other) = (start(), start());
+            let at = rig.world.instances.len() as u32 - 1;
+            (0..3).for_each(|_| rig.draw());
+            let mut drawn = 0;
+            for step in 0..12u32 {
+                shift(&mut rig, &[at], Vec3::new(0.03, 0.0, -0.03) * if step % 6 < 3 { 1.0 } else { -1.0 });
+                rig.draw();
+                drawn += rig.drawn();
+                if [0, 1, 5, 11].contains(&step) {
+                    same_as_beside(&rig, &mut other, &format!("parts {parts}, step {step}"));
+                }
+            }
+            drawn
+        };
+        let found = [play(0.0), play(1.0)];
+        CASTER_PARTS.set(CASTER_PARTS.usual);
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
+        println!("{name}: pages drawn in 12 frames with one box and with parts, {found:?}");
+        assert!(found[1] > 0 && found[1] * 2 < found[0], "{name}: {found:?}");
+    });
+}
+
+/// With more pages in the way of movers than a frame draws, each waits for its turn. What is still in it is kept for so long, or every
+/// turn would draw that again.
+#[test]
+#[ignore = "needs a GPU"]
+fn pages_that_wait_for_their_turn_keep_what_is_still() {
+    use crate::trial::UNDER_WAITS;
+    each("pages_that_wait_for_their_turn_keep_what_is_still", |name, gpu| {
+        let play = |waits: f32| {
+            UNDER_WAITS.set(waits);
+            let world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
+            let usual = world.views[0].settings.shadow_work_limit;
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            rig.draw();
+            rig.world.views[0].cut = false;
+            (0..super::OPENS_IN + 200).for_each(|_| rig.draw());
+            let movers: Vec<_> = (1..60).collect();
+            let mut ways = [0; 4];
+            for round in 0..6u32 {
+                let way = Vec3::new(0.02, 0.0, 0.01) * if round % 2 == 0 { 1.0 } else { -1.0 };
+                // All pages in their way get a place under them.
+                rig.world.views[0].settings.shadow_work_limit = usual;
+                for _ in 0..3 {
+                    shift(&mut rig, &movers, way);
+                    rig.draw();
+                }
+                // Now one page a frame, and nothing moves again before all had their turn. While things move, pages that were drawn get in line
+                // again, and the order of the GPU's threads would decide how long the others wait. After 45 frames the movers would come to rest.
+                rig.world.views[0].settings.shadow_work_limit = 1;
+                shift(&mut rig, &movers, way);
+                for frame in 0..40 {
+                    rig.draw();
+                    assert_eq!(rig.drawn(), 1, "{name}: round {round}, frame {frame}, too few pages wait or too many are drawn");
+                    ways = std::array::from_fn(|i| ways[i] + rig.ways()[i]);
+                }
+            }
+            ways
+        };
+        let found = [play(0.0), play(1.0)];
+        UNDER_WAITS.set(UNDER_WAITS.usual);
+        println!("{name}: pages drawn whole, over, built and filled, without and with waiting, {found:?}");
+        let still = |ways: [u32; 4]| ways[0] + ways[2];
+        assert!(still(found[1]) * 4 < still(found[0]), "{name}: {found:?}");
+        assert!(found[1][1] > found[0][1], "{name}: {found:?}");
+    });
+}
+
+/// What `Balanced` and `Performance` have fits a card with 4 GB, so it takes no more there. Half of an atlas is the most.
+#[test]
+fn only_a_large_atlas_has_more_room_under_movers() {
+    use crate::Settings3D;
+    let places = |settings: Settings3D| {
+        let [columns, rows] = super::under_pages(settings.shadow_pool.map(|texels| texels / PAGE_TEXELS), super::MOST_UNDER);
+        columns * rows
+    };
+    assert_eq!([Settings3D::low(), Settings3D::balanced(), Settings3D::high()].map(places), [128, 512, 1024]);
+    assert_eq!(super::under_pages([64, 64], super::MOST_UNDER), [64, 32]);
+    assert_eq!(super::under_pages([1, 1], super::MOST_UNDER), [1, 1]);
+}
+
+/// Movers in the way of more pages than there once were places under them. All of them keep what is still, and the shadows are the same.
+#[test]
+#[ignore = "needs a GPU"]
+fn as_many_pages_keep_what_is_still_as_movers_are_in_the_way_of() {
+    use crate::trial::{CASTER_SHADOW_REST, UNDER_PLACES};
+    each("as_many_pages_keep_what_is_still_as_movers_are_in_the_way_of", |name, gpu| {
+        // So that both have every last move in all pages.
+        CASTER_SHADOW_REST.set(0.0);
+        let start = || {
+            let mut world = yard([1920, 1080], [8192, 4096]);
+            world.lights = (0..4).map(|i| omni(Vec3::new(i as f32 * 4.0 - 6.0, 4.0, 3.0 - i as f32 * 2.0), 14.0, Vec3::new(3.0, 1.2, 0.4))).collect();
+            let mut random = Random(23);
+            world.instances.extend((0..400).map(|_| {
+                let place = Vec3::new(random.between(-9.0, 9.0), random.between(0.3, 3.0), random.between(-12.0, 6.0));
+                instance(BOX, place, random.rotation(), Vec3::splat(0.2))
+            }));
+            Rig::new(name, gpu.clone(), &meshes(), world)
+        };
+        let found = [512.0, UNDER_PLACES.usual].map(|places| {
+            UNDER_PLACES.set(places);
+            let mut rig = start();
+            rig.draw();
+            let first = rig.world.instances.len() as u32 - 400;
+            let movers: Vec<_> = (first..first + 400).collect();
+            for _ in 0..4 {
+                shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+                rig.draw();
+            }
+            let ways = rig.ways();
+            same_as_beside(&rig, &mut start(), "four hundred movers");
+            ways
+        });
+        UNDER_PLACES.set(UNDER_PLACES.usual);
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
+        println!("{name}: pages drawn whole, over, built and filled with 512 places and with as many as usual, {found:?}");
+        assert!(found[1][1] > 512 && found[1][0] * 4 < found[0][0], "{name}: {found:?}");
+    });
+}
+
+/// Things that tremble where they stand don't have their shadows drawn again, and one that creeps does as soon as all of its way
+/// together would show.
+#[test]
+#[ignore = "needs a GPU"]
+fn what_only_trembles_throws_the_shadow_it_had() {
+    use crate::trial::CASTER_SHADOW_REST;
+    each("what_only_trembles_throws_the_shadow_it_had", |name, gpu| {
+        let play = |rest: f32, way: &dyn Fn(u32) -> f32| {
+            CASTER_SHADOW_REST.set(rest);
+            let world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            (0..3).for_each(|_| rig.draw());
+            let pages: Vec<_> = (0..40)
+                .map(|step| {
+                    shift(&mut rig, &[3, 13, 61], Vec3::X * way(step));
+                    rig.draw();
+                    rig.drawn()
+                })
+                .collect();
+            // Where the shadow is now it differs from the right one by less than a texel.
+            check_receivers(&rig, None, |at| 4.0 * sun_texel(&rig.world, at), 3_000, "sun after the moves");
+            (pages.iter().filter(|drawn| **drawn > 0).count(), pages.iter().sum::<u32>())
+        };
+        // So long that a shadow which stayed where it was would be many texels off.
+        CASTER_SHADOW_REST.set(0.25);
+        let mut rig = Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
+        rig.world.views[0].cut = false;
+        (0..super::OPENS_IN + 40).for_each(|_| rig.draw());
+        for _ in 0..400 {
+            shift(&mut rig, &[3, 13, 61], Vec3::X * 0.0002);
+            rig.draw();
+        }
+        check_receivers(&rig, None, |at| 3.0 * sun_texel(&rig.world, at), 5_000, "sun after a long creep");
+        // Hundredths of a millimetre to and fro, then a tenth of one on and on, and ten centimetres.
+        let tremble = |step: u32| if step % 2 == 0 { 0.00002 } else { -0.00002 };
+        let creep = |_: u32| 0.0001;
+        let found = [play(0.0, &tremble), play(0.25, &tremble), play(0.0, &creep), play(0.25, &creep), play(0.25, &|_| 0.1)];
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
+        println!("{name}: of 40 frames so many drew pages, and how many pages, {found:?}");
+        assert!(found[0].0 >= 39 && found[1].0 == 0, "{name}: {found:?}");
+        assert!(found[3].1 > 0 && found[3].1 * 3 < found[2].1, "{name}: {found:?}");
+        assert_eq!(found[4].0, 40, "{name}: {found:?}");
     });
 }
 
@@ -1296,7 +1532,10 @@ fn movers_are_drawn_over_what_is_still() {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_hundred_movers_come_to_rest_at_once() {
+    use crate::trial::CASTER_SHADOW_REST;
     each("a_hundred_movers_come_to_rest_at_once", |name, gpu| {
+        // Far levels of the sun would keep a shadow that is off by less than a quarter of a texel, and here all pages have to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         let start = || {
             let mut world = yard([1280, 720], POOL);
             world.lights = vec![GpuLight { shadow: 0, ..lamps()[0] }];
@@ -1329,6 +1568,7 @@ fn a_hundred_movers_come_to_rest_at_once() {
             println!("{name}: step {step} of one of them, {:?}, {} pairs", rig.ways(), rig.pairs());
             same_as_beside(&rig, &mut other, &format!("step {step} of one of them"));
         }
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
     });
 }
 
@@ -1438,6 +1678,49 @@ fn a_figure_throws_the_shadows_of_its_own_frame() {
                 assert!(work <= 4_000, "{name}, {what}, frame {frame}: {work}");
             }
         }
+    });
+}
+
+/// Someone who stands and breathes keeps the shadow it has, also when the poses of others count in between. A pose that came from a number
+/// nobody saw here may have gone any way, and is drawn.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_figure_that_only_breathes_keeps_its_shadow() {
+    use crate::trial::CASTER_SHADOW_REST;
+    each("a_figure_that_only_breathes_keeps_its_shadow", |name, gpu| {
+        let mut meshes = meshes();
+        let figure = meshes.len() as u32;
+        meshes.push(cook(&with_raster::column()));
+        let bones = meshes[figure as usize].rig.clone().unwrap();
+        CASTER_SHADOW_REST.set(0.25);
+        // `went` is what the head says, and `missed` how many of its numbers the head leaves out.
+        let play = |went: f32, missed: u32| {
+            let mut world = yard([1280, 720], POOL);
+            world.instances.truncate(1);
+            world.views[0] = looking(Vec3::new(0.0, 2.4, 3.6), Vec3::new(0.0, 1.9, 0.0), [1280, 720], POOL);
+            world.instances.push(GpuInstance { pose: 2, ..instance(figure, Vec3::Y * 2.1, Quat::IDENTITY, Vec3::ONE) });
+            world.instances.extend(with_raster::records(&bones, &with_raster::bent(&bones, Quat::IDENTITY, 1.0), 5));
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+            (0..3).for_each(|_| rig.draw());
+            rig.world.views[0].cut = false;
+            (0..super::OPENS_IN + 60).for_each(|_| rig.draw());
+            let mut drew = 0;
+            for frame in 1..=20u32 {
+                let turn = Quat::from_rotation_z(frame as f32 * went * 0.1);
+                let mut heads = with_raster::records(&bones, &with_raster::bent(&bones, turn, 1.0), 5 + frame * 5);
+                heads[0].max_scale = went;
+                heads[0].material_base = frame * 5 - missed;
+                rig.world.instances[2..].copy_from_slice(&heads);
+                rig.world.moved.push(1..2);
+                rig.draw();
+                drew += u32::from(rig.drawn() > 0);
+            }
+            drew
+        };
+        let found = [play(0.000002, 0), play(0.000002, 1), play(0.05, 0)];
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
+        println!("{name}: of 20 breaths so many drew pages, known, unknown and large, {found:?}");
+        assert_eq!(found, [0, 20, 20], "{name}");
     });
 }
 
@@ -2139,10 +2422,44 @@ fn nothing_waits_for_geometry_nobody_asks_for() {
     });
 }
 
+/// The numbers and bits that the passes keep in `state` each have words of their own, with the largest atlas too. Whoever adds some says here
+/// how many.
+#[test]
+fn the_words_of_the_state_do_not_overlap() {
+    use super::{MOST_SLOTS, STATE_WORDS, VIEW_WORDS};
+    let sizes: &[(u32, &[&str])] = &[
+        (1, &["S_BUDGET", "S_OVERFLOW", "S_BOXES", "S_DRAWN", "S_BUSY", "S_REQUESTS", "S_USED", "S_COARSER", "S_UNREST", "S_GROUPS", "S_REBASE", "S_JOINED", "S_CALM", "S_HURRY", "S_SEEN", "S_LOST_VIEWS", "S_FIT", "S_ISOLATE", "S_SETTLED", "S_UNDER_FREE", "S_UNDER_TAKEN", "S_UNDER_SHORT", "S_SHORT", "S_SWAY_FREE", "S_SWAY_TAKEN", "S_SWAY_PAIRS", "S_SWAY_SHORT", "S_INSIDE", "S_SHORT_INSIDE", "S_PLANT_CUT", "S_PLANT_WANT", "S_PLANT_HELD"]),
+        (4, &["S_PAIRS", "S_TRIANGLES", "S_UNDER_PAIRS", "S_UNDER_TRIANGLES"]),
+        (VIEW_WORDS as u32, &["S_LATE", "S_SHOWN"]),
+        (16, &["S_KIND_WORK", "S_KIND_PAGES"]),
+        (24, &["S_ASK_COUNT", "S_ASK_NEXT"]),
+        (32, &["S_SLOT_COUNT", "S_SLOT_NEXT", "S_RANK_COUNT", "S_RANK_NEXT", "S_RANK_WORK", "S_RANK_WORK_NEXT"]),
+        (33, &["S_AIM_BITS"]),
+        (MOST_SLOTS / 32, &["S_ROUGH", "S_MIXED", "S_SWAYS", "S_UPRIGHT", "S_PLANTED"]),
+        (MOST_SLOTS, &["S_RETRY"]),
+        (2 * MOST_SLOTS, &["S_WORK"]),
+        (1024, &["S_PLANT_KEYS"]),
+    ];
+    let mut ranges = vec![];
+    for told in include_str!("store.wgsl").split("const S_").skip(1) {
+        let (name, rest) = told.split_once(" = ").expect("a constant without a value");
+        let at: u32 = rest.split_once("u;").and_then(|(at, _)| at.parse().ok()).expect("not a number");
+        let name = format!("S_{name}");
+        let (words, _) = sizes.iter().find(|(_, names)| names.contains(&name.as_str())).unwrap_or_else(|| panic!("how many words has {name}?"));
+        ranges.push((at, at + words, name));
+    }
+    ranges.sort();
+    for pair in ranges.windows(2) {
+        assert!(pair[0].1 <= pair[1].0, "{pair:?}");
+    }
+    assert_eq!(ranges.last().map(|last| u64::from(last.1)), Some(STATE_WORDS), "{:?}", ranges.last());
+    assert!(include_str!("store.wgsl").contains(&format!("state: array<atomic<u32>, {STATE_WORDS}>;")));
+}
+
 /// The place of the plants of each slot that has one, of those whose pages were wanted in the last frame. Nobody else has it, and those who read a shadow find it there.
 fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
     // As in store.wgsl.
-    const SWAY_OF: u64 = 4608;
+    const SWAY_OF: u64 = 6144;
     const SWAY_TABLE: u64 = 117_761;
     let pool = rig.pool();
     let [first, plants] = [pool.slot_count(), pool.plants];
@@ -2164,6 +2481,124 @@ fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
         }
     }
     places
+}
+
+/// With too few places it is always the same pages that get one, the large and near ones, whatever the camera has seen before. When
+/// whoever comes first gets them it depends on the way there.
+#[test]
+#[ignore = "needs a GPU"]
+fn plants_get_their_places_in_a_fixed_order() {
+    places_in_a_fixed_order("plants_get_their_places_in_a_fixed_order", [1280, 720]);
+}
+
+/// The same where the pixels of a level reach the edge of its window, so that the window has a say in which pages are wanted at all.
+#[test]
+#[ignore = "needs a GPU"]
+fn plants_get_their_places_in_a_fixed_order_in_a_large_picture() {
+    places_in_a_fixed_order("plants_get_their_places_in_a_fixed_order_in_a_large_picture", [2560, 1440]);
+}
+
+/// Three ways to one place have to end with the same pages of plants. The atlas is tight here, and then all lamps are asked for coarser pages
+/// until what is wanted lies between two marks. Where between them that ends depends on the frames before, and coarser lamps want other pages,
+/// among which any order would choose others. So the first way finds its own resolution for the lamps, and the other two begin each frame with it.
+///
+/// This doesn't promise that two ways to one place always look the same. While the atlas is tight, their lamps may end with slightly different
+/// resolutions. That is left as it is, because putting it right after the camera has stopped would be a step that can be seen.
+fn places_in_a_fixed_order(test: &str, size: [u32; 2]) {
+    use crate::trial::PLANT_ORDER;
+    each(test, |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let wood = || {
+            let mut world = yard(size, [2048, 2048]);
+            world.lights = lamps();
+            let mut random = Random(5);
+            for at in 0..60 {
+                let foot = Vec3::new(random.between(-16.0, 16.0), 0.0, random.between(-18.0, 9.0));
+                let mut tree = instance(meshes.len() as u32 - 1, foot, Quat::from_rotation_y(random.between(0.0, 6.0)), Vec3::ONE);
+                tree.flags |= crate::wind::tests::swaying(at, 0);
+                world.instances.push(tree);
+            }
+            world
+        };
+        let there = wood().views[0].camera;
+        let found = [0.0, 1.0].map(|order| {
+            PLANT_ORDER.set(order);
+            let mut coarser = None;
+            let ways = [vec![], vec![Vec3::new(6.0, 0.0, -9.0)], vec![Vec3::new(-7.0, 1.0, -4.0), Vec3::new(3.0, 0.0, 2.0)]].map(|before| {
+                let mut rig = Rig::new(name, gpu.clone(), &meshes, wood());
+                rig.lamps_coarser = coarser;
+                for away in before {
+                    rig.world.views[0].camera.position = there.position + away;
+                    (0..40).for_each(|_| rig.draw());
+                }
+                rig.world.views[0].camera = there;
+                let frames = frames_to_rest(&mut rig, 600);
+                assert!(frames < 600, "{name}: no rest");
+                let ended = f32::from_bits(rig.state()[S_COARSER as usize]);
+                assert_eq!(ended, *coarser.get_or_insert(ended), "{name}: the lamps have another resolution");
+                let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+                let mut pages: Vec<u32> = plant_places(&rig).iter().map(|(slot, _)| slots[*slot as usize][0]).collect();
+                pages.sort_unstable();
+                println!("{name}: order {order}, {} of {} places in use after {frames} frames, lamps {ended} levels coarser", pages.len(), rig.pool().plants);
+                pages
+            });
+            PLANT_ORDER.set(PLANT_ORDER.usual);
+            ways
+        });
+        let others = |ways: &[Vec<u32>; 3]| ways[1..].iter().map(|way| way.iter().filter(|page| !ways[0].contains(page)).count()).sum::<usize>();
+        println!("{name}: {} pages are others when whoever comes first gets a place, {} in the fixed order", others(&found[0]), others(&found[1]));
+        // The lists themselves, so that a way with fewer pages than the first is caught as well.
+        assert_eq!(found[1][1], found[1][0], "{name}: the second way");
+        assert_eq!(found[1][2], found[1][0], "{name}: the third way");
+        assert!(others(&found[0]) > 0, "{name}: this scene says nothing about the order");
+        assert!(found[1][0].len() > 20, "{name}: {} places", found[1][0].len());
+    });
+}
+
+/// Pages that nobody draws any more have the shadows of plants where the wind of this very frame has them, for the sun and for lamps,
+/// as if they had been drawn in it.
+#[test]
+#[ignore = "needs a GPU"]
+fn pages_at_rest_have_the_wind_of_the_frame() {
+    each("pages_at_rest_have_the_wind_of_the_frame", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let breeze = |time: f64| crate::wind::Wind { direction: glam::Vec2::new(0.8, -0.6), strength: 0.7, time, ..Default::default() };
+        let wood = |time: f64| {
+            let mut world = small_wood(meshes.len() as u32 - 1);
+            world.views[0].settings.shadow_pool = POOL;
+            world.wind = breeze(time);
+            world
+        };
+        let world = wood(3.0);
+        let points: Vec<Receiver> = [None, Some(0), Some(1)]
+            .into_iter()
+            .flat_map(|light| Rays::new(&world).receivers(&world, light, |_| 0.05, 5_000, &mut Random(9)))
+            .map(|(point, _)| point)
+            .collect();
+        let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+        assert!(frames_to_rest(&mut rig, 200) < 200, "{name}: no rest");
+        let before = rig.ask(&points);
+        // Now and then the passes look again, so the first frame without them counts.
+        let mut time = 3.0;
+        let rested = (0..20).any(|_| {
+            time += 0.7;
+            rig.world.wind = breeze(time);
+            let clock = rig.shadow.clock;
+            rig.draw();
+            rig.shadow.clock == clock
+        });
+        assert!(rested, "{name}: the pages never rest in the wind");
+        let after = rig.ask(&points);
+        let mut fresh = Rig::new(name, gpu, &meshes, wood(time));
+        assert!(frames_to_rest(&mut fresh, 200) < 200, "{name}: no rest");
+        let right = fresh.ask(&points);
+        let others = |found: &[[f32; 2]]| found.iter().zip(&right).filter(|(a, b)| (a[0] > 0.5) != (b[0] > 0.5)).count();
+        println!("{name}: of {} points {} have other light than in pages drawn in this wind, and {} had it before", points.len(), others(&after), others(&before));
+        assert!(others(&before) > points.len() / 100, "{name}: this wind moves nothing");
+        assert!(others(&after) * 20 < others(&before), "{name}: the shadows lag behind the wind");
+    });
 }
 
 /// The large faces of a fir stay lit while a storm bends it under a low sun.
@@ -2278,6 +2713,173 @@ fn plants_share_the_places_there_are() {
         let left = plant_places(&rig);
         println!("{name}: {} places are left without the wood", left.len());
         assert!(left.is_empty(), "{name}: {left:?}");
+    });
+}
+
+/// Sixty trees in the yard with its lamps, and an atlas with far too few places for them. There is no wind, so a plant throws the same
+/// shadow with a place and without one.
+fn small_wood(tree: u32) -> RenderWorld3D {
+    let mut world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], [2048, 2048]) };
+    let mut random = Random(5);
+    for at in 0..60 {
+        let foot = Vec3::new(random.between(-16.0, 16.0), 0.0, random.between(-18.0, 9.0));
+        let mut tree = instance(tree, foot, Quat::from_rotation_y(random.between(0.0, 6.0)), Vec3::ONE);
+        tree.flags |= crate::wind::tests::swaying(at, 0);
+        world.instances.push(tree);
+    }
+    world.wind.strength = 0.0;
+    world
+}
+
+/// Two cameras draw their pages in the same frame. What the first one has put into the fields of its plants is still there when the second one
+/// is through, or its shadows would stand upright until something else has them drawn again.
+#[test]
+#[ignore = "needs a GPU"]
+fn each_camera_keeps_the_wind_in_its_pages() {
+    each("each_camera_keeps_the_wind_in_its_pages", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let pool = [4096, 4096];
+        let filled = |others: usize| {
+            let mut world = small_wood(meshes.len() as u32 - 1);
+            world.views[0].settings.shadow_pool = pool;
+            let other = looking(Vec3::new(-16.0, 5.0, -6.0), Vec3::ZERO, [1280, 720], pool);
+            world.views.extend(std::iter::repeat_n(other, others));
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+            assert!(frames_to_rest(&mut rig, 200) < 200, "{name}: no rest");
+            let [first, plants] = [rig.pool().slot_count(), rig.pool().plants].map(|count| count as usize);
+            let words = (super::FIELD * super::CELL_WORDS) as usize;
+            let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, (first + plants) as u64);
+            let fields: Vec<u32> = read(&rig.gpu, &rig.pool().fields, 0, (plants * words) as u64);
+            let mut found = std::collections::BTreeMap::new();
+            for (place, field) in slots[first..].iter().zip(fields.chunks_exact(words)).filter(|(place, _)| place[0] != 0) {
+                let page = slots[place[0] as usize - 1][0];
+                found.insert(page, field.chunks_exact(super::CELL_WORDS as usize).any(|cell| cell[0] & 0xfffff != 0));
+            }
+            found
+        };
+        let [alone, beside] = [filled(0), filled(1)];
+        let both: Vec<_> = alone.iter().filter(|(_, sways)| **sways).filter_map(|(page, _)| beside.get(page)).collect();
+        let empty = both.iter().filter(|sways| !***sways).count();
+        println!("{name}: {} pages with plants, {} of them also beside another camera, {empty} of these without their wind", alone.len(), both.len());
+        assert!(both.len() > 20, "{name}: {}", both.len());
+        assert_eq!(empty, 0, "{name}");
+    });
+}
+
+/// The faces of a probe are recorded one after the other in the place of one camera. What one of them has put into the fields of its plants is
+/// still there after the next one. And once nobody records them any more, the lamps don't wait for them to come to rest.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_faces_of_a_probe_keep_the_wind_of_each_other() {
+    each("the_faces_of_a_probe_keep_the_wind_of_each_other", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let pool = [4096, 4096];
+        let eye = Vec3::new(0.0, 5.0, -4.0);
+        let sides = [Vec3::X, Vec3::NEG_X, Vec3::Z].map(|to| looking(eye, eye + to * 8.0 - Vec3::Y * 4.0, [512, 512], pool));
+        let filled = |faces: &[View3D]| {
+            let mut world = small_wood(meshes.len() as u32 - 1);
+            world.views[0].settings.shadow_pool = pool;
+            world.light_probes.push(crate::gi::tests::volume(Vec3::splat(-1.0), Vec3::ONE));
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+            rig.faces = faces.to_vec();
+            assert!(frames_to_rest(&mut rig, 200) < 200, "{name}: no rest");
+            let [first, plants] = [rig.pool().slot_count(), rig.pool().plants].map(|count| count as usize);
+            let words = (super::FIELD * super::CELL_WORDS) as usize;
+            let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, (first + plants) as u64);
+            let fields: Vec<u32> = read(&rig.gpu, &rig.pool().fields, 0, (plants * words) as u64);
+            let of_faces = CAMERA_PAGES..2 * CAMERA_PAGES;
+            let mut found = std::collections::BTreeMap::new();
+            for (place, field) in slots[first..].iter().zip(fields.chunks_exact(words)).filter(|(place, _)| place[0] != 0) {
+                let page = slots[place[0] as usize - 1][0];
+                if page != 0 && of_faces.contains(&(page - 1)) {
+                    found.insert(page, field.chunks_exact(super::CELL_WORDS as usize).any(|cell| cell[0] & 0xfffff != 0));
+                }
+            }
+            (found, rig)
+        };
+        let ((alone, _), (beside, mut rig)) = (filled(&sides[..1]), filled(&sides));
+        let both: Vec<_> = alone.iter().filter(|(_, sways)| **sways).filter_map(|(page, _)| beside.get(page)).collect();
+        let empty = both.iter().filter(|sways| !***sways).count();
+        println!("{name}: {} pages with plants, {} of them also with more faces, {empty} of these without their wind", alone.len(), both.len());
+        assert!(both.len() > 10, "{name}: {}", both.len());
+        assert_eq!(empty, 0, "{name}");
+
+        // They come to an end soon after they went elsewhere, so they never stood there.
+        rig.faces.iter_mut().for_each(|face| face.camera.position.x += 0.5);
+        let draw = |rig: &mut Rig| {
+            shift(rig, &[1], Vec3::new(0.004, 0.0, 0.0));
+            rig.draw();
+        };
+        draw(&mut rig);
+        rig.faces.clear();
+        (0..3).for_each(|_| draw(&mut rig));
+        assert!(rig.shadow.stands, "{name}: the lamps wait for faces that nobody draws");
+    });
+}
+
+/// Two cameras share too few places for plants. Each of them knows only its own pages of the sun, and still they agree on who gets one, or one
+/// would take what the other gives and the pages never rest.
+#[test]
+#[ignore = "needs a GPU"]
+fn two_cameras_agree_on_the_places_for_plants() {
+    each("two_cameras_agree_on_the_places_for_plants", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let mut world = small_wood(meshes.len() as u32 - 1);
+        world.views.push(looking(Vec3::new(-16.0, 5.0, -6.0), Vec3::ZERO, [1280, 720], [2048, 2048]));
+        let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+        let frames = frames_to_rest(&mut rig, 400);
+        let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+        let pages: Vec<u32> = plant_places(&rig).iter().map(|(slot, _)| slots[*slot as usize][0] - 1).collect();
+        let of = [0, 1].map(|camera| pages.iter().filter(|page| **page < LOCAL_PAGES && **page / CAMERA_PAGES == camera).count());
+        println!("{name}: at rest after {frames} frames, {} of {} places in use, {of:?} of them for the sun of each camera", pages.len(), rig.pool().plants);
+        assert!(frames < 400, "{name}: no rest");
+        assert!(pages.len() * 2 > rig.pool().plants as usize && of.iter().all(|count| *count > 0), "{name}: {of:?} of {}", pages.len());
+    });
+}
+
+/// In an atlas with too few places for plants, things move among trees without one. Only the first time all that is still in such a page
+/// is drawn again. After that it is kept under the movers with its plants, and each page is what it would be if all were drawn at once.
+#[test]
+#[ignore = "needs a GPU"]
+fn plants_without_a_place_are_kept_under_movers() {
+    use crate::trial::UPRIGHT_PLANTS;
+    each("plants_without_a_place_are_kept_under_movers", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let play = |keeps: f32| {
+            UPRIGHT_PLANTS.set(keeps);
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, small_wood(meshes.len() as u32 - 1));
+            assert!(frames_to_rest(&mut rig, 400) < 400, "{name}: no rest with few places");
+            let mut built = 0;
+            // Which pages find no place is another matter in each run, so enough things move that some of them are always in the way.
+            let movers: Vec<_> = (1..13).chain([13, 61]).collect();
+            for step in 0..24 {
+                shift(&mut rig, &movers, Vec3::new(0.004, 0.001, -0.003));
+                rig.draw();
+                if step >= 8 {
+                    built += rig.ways()[2];
+                }
+            }
+            let state = rig.state();
+            println!("{name}: kept {keeps}, {built} pages were built in 16 frames, too few places in frame {}", state[771]);
+            assert!(state[771] > 0, "{name}: there were enough places");
+            (rig, built)
+        };
+        let (_, before) = play(0.0);
+        let (mut rig, now) = play(1.0);
+        assert!(before > 30 && now * 10 < before, "{name}: {now} of {before}");
+        let points = Rays::new(&rig.world).receivers(&rig.world, None, |_| 0.05, 4_000, &mut Random(6));
+        let points: Vec<Receiver> = points.into_iter().map(|(point, _)| point).collect();
+        let kept = rig.ask(&points);
+        rig.start_again();
+        assert!(frames_to_rest(&mut rig, 400) < 400, "{name}: no rest after a new start");
+        let other = rig.ask(&points).iter().zip(&kept).filter(|(a, b)| (a[0] > 0.5) != (b[0] > 0.5)).count();
+        println!("{name}: {other} of {} points have other light when all is drawn anew", points.len());
+        assert!(other * 200 < points.len(), "{name}: {other} of {}", points.len());
+        UPRIGHT_PLANTS.set(UPRIGHT_PLANTS.usual);
     });
 }
 
@@ -2400,52 +3002,6 @@ fn streamed_tree_keeps_wind_after_its_mask_fades() {
         assert!(rig.state()[770] > 0, "{name}: no wind pairs after fade");
         (0..60).for_each(|_| rig.draw());
         assert!(has_tree(&rig), "{name}: wind depth lost after settling");
-    });
-}
-
-/// The displacement field can lose pages containing nothing but spare
-/// room for the wind. Every texel with plant depth has to survive.
-#[test]
-#[ignore = "needs a GPU"]
-fn caster_bounds_keep_the_depth_of_wind_pages() {
-    use crate::trial::SUN_SWAY_BOUNDS;
-    each("caster_bounds_keep_the_depth_of_wind_pages", |name, gpu| {
-        let mut models = meshes();
-        models.push(plant::tree());
-        let draw = |tight: f32| {
-            SUN_SWAY_BOUNDS.set(tight);
-            let mut world = yard([1280, 720], POOL);
-            world.instances.truncate(1);
-            for i in 0..9 {
-                let position = Vec3::new((i % 3) as f32 * 3.5 - 3.5, 0.0, (i / 3) as f32 * 3.5 - 2.0);
-                let turn = Quat::from_rotation_y(i as f32 * 0.47);
-                let mut tree = instance(models.len() as u32 - 1, position, turn, Vec3::ONE);
-                tree.flags |= crate::wind::tests::swaying(i, 0);
-                world.instances.push(tree);
-            }
-            world.wind = crate::wind::Wind { direction: glam::Vec2::X, strength: 1.0, ..Default::default() };
-            let mut rig = Rig::with_bounds(name, gpu.clone(), &models, world, true);
-            (0..40).for_each(|_| rig.draw());
-            rig.start_again();
-            rig.draw();
-            assert!(rig.drawn() > 0);
-            let mut pages = rig.depth_pages(true);
-            pages.retain(|page| page.texels.iter().any(|&z| z > 0.0));
-            assert!(!pages.is_empty(), "{name}: missing wind depth");
-            (pages, rig.state()[770])
-        };
-        let (before, full) = draw(0.0);
-        let (after, tight) = draw(1.0);
-        let (projected, pairs) = draw(2.0);
-        SUN_SWAY_BOUNDS.set(SUN_SWAY_BOUNDS.usual);
-        println!("{name}: {} pages with plant depth, {full} pairs to {tight}", after.len());
-        assert_eq!(before.len(), after.len());
-        assert!(same_but_for_rounding(&after, &before));
-        assert!(tight <= full);
-        println!("{name}: {} projected pages with {pairs} pairs", projected.len());
-        assert_eq!(before.len(), projected.len());
-        assert!(same_but_for_rounding(&projected, &before));
-        assert!(pairs <= tight);
     });
 }
 

@@ -9,7 +9,7 @@ use crate::core::diagnostics::{FrameHook, FrameReport, FrameStage};
 use crate::graphics::made::{self, Made};
 use crate::graphics::pipeline_store::compiled;
 #[cfg(feature = "nanite")]
-use crate::render3d::{Culled3D, CullingCounts, ShadowCulling};
+use crate::render3d::{Culled3D, CullingCounts, LightCount, ShadowCulling};
 
 /// What the host knows of a frame besides its times.
 #[derive(Clone, Copy, Debug, Default)]
@@ -58,6 +58,8 @@ pub(crate) struct FrameLog {
     parts: Option<Timings>,
     #[cfg(feature = "nanite")]
     culling: Vec<(usize, Culled3D, f32)>,
+    #[cfg(feature = "nanite")]
+    light_counts: Vec<LightCount>,
 }
 
 #[derive(Default)]
@@ -82,6 +84,8 @@ impl FrameLog {
             passes: vec![],
             #[cfg(feature = "nanite")]
             culling: vec![],
+            #[cfg(feature = "nanite")]
+            light_counts: vec![],
         }
     }
 
@@ -136,6 +140,15 @@ impl FrameLog {
         }
     }
 
+    /// Keeps the last numbers of `light_counts`, which are there only while that switch is on.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn note_light(&mut self, counts: &[LightCount]) {
+        if self.path.is_some() && !counts.is_empty() {
+            self.light_counts.clear();
+            self.light_counts.extend_from_slice(counts);
+        }
+    }
+
     /// Writes the table. Called when the window goes, because a program may end without coming back from its loop.
     pub(crate) fn write(&mut self) {
         let Some(path) = self.path.take() else { return };
@@ -151,6 +164,10 @@ impl FrameLog {
                 Ok(()) => crate::core::log_info!("Culling statistics written to {}", path.display()),
                 Err(why) => crate::core::log_warning!("Can't write culling statistics to {}: {why}", path.display()),
             }
+        }
+        #[cfg(feature = "nanite")]
+        for LightCount { name, mean, nearly_all, most } in self.light_counts.drain(..) {
+            crate::core::log_info!("Light of a pixel, {name}: {mean:.2} in the mean, 95 % up to {nearly_all}, {most} at most");
         }
         let passes = std::mem::take(&mut self.passes);
         if passes.is_empty() {

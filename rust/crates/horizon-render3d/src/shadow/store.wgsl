@@ -11,19 +11,23 @@ fn bucket_in(state: u32) -> u32 { return (state >> 8u) & 255u; }
 fn priority_in(slot: Slot) -> u32 { return slot.priority & 255u; }
 fn under_in(slot: Slot) -> u32 { return (slot.priority >> 8u) & 0xfffu; }
 const NOT_UNDER = 0xfff000ffu;
-struct CasterBox { center: vec3<f32>, kind: u32, extent: vec3<f32>, pad1: u32 }
+struct CasterBox { center: vec3<f32>, kind: u32, extent: vec3<f32>, reason: u32 }
 const BOX_STILL = 1u;                 // of something in the still part of pages that came or left
 const BOX_MOVER = 2u;                 // where a mover is or was
 const BOX_SETTLED = 4u;               // of a mover that belongs to the still part from now on
+const BOX_PART = 8u;                  // around a part of a mesh, as its finest level is
+const BOX_STEPS = 16u;                // from this bit on which steps of casters.wgsl the move has filled
 struct Group {
     lo: vec3<f32>, changed: atomic<u32>,          // bit 0 for any change, and from bit 1 on the kinds of box
     hi: vec3<f32>, full: u32,                     // GROUP_ bits, 0 without a caster
 }
 const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
-struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
+/// Both keys 0: throws no shadow. `world` is where it stood when it last counted as moved, `number` that of its pose then, and `owed` has a
+/// byte for each step of casters.wgsl.
+struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32, world: mat3x4<f32>, owed: vec4<u32>, number: u32 }
 
-@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 13312>;
-@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 25976>;
+@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 14593>;
+@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
@@ -85,11 +89,23 @@ const S_SWAY_SHORT = 771u;            // the last frame with hardly any place le
 const S_INSIDE = 772u;                // pairs whose cluster stays inside the page
 const S_SHORT_INSIDE = 773u;          // those of them with few triangles, from the end of SHORT_PAIRS on
 const S_SWAYS = 776u;                 // a bit for each slot with plants that are drawn in this frame
+const S_UPRIGHT = 14465u;             // a bit for each slot whose plants found no place, which lasts until its page is another or new
+/// 1 keeps plants that found no place with what is still under the movers, `upright_plants` in trial.rs.
+const TRIAL_UPRIGHT_PLANTS = 1u;
+/// Whether the plants of a slot stand upright among what is still. They are drawn like everything else there.
+fn is_upright(slot: u32) -> bool {
+    return TRIAL_UPRIGHT_PLANTS != 0u && ((atomicLoad(&state[S_UPRIGHT + slot / 32u]) >> (slot % 32u)) & 1u) != 0u;
+}
 /// Two words for each slot: the work of what is still + 1, 0 when it isn't known, and that of the movers.
 const S_WORK = 1024u;
 // High bit for a dropped pair, low bits for coarser caster selection on an isolated retry.
 const S_RETRY = 9216u;
 const LOST_PAIR = 0x80000000u;
+/// The first key of `plant_key` that gets no place, how many pages below it have none, and how many places are held.
+const S_PLANT_CUT = 774u; const S_PLANT_WANT = 775u; const S_PLANT_HELD = 14464u;
+const S_PLANTED = 13312u;             // a bit for each slot whose page has plants, with a place or without
+const S_PLANT_KEYS = 13440u;          // + key, how many of these pages there are
+const PLANT_KEYS = 1024u;
 fn lost_pair(slot: u32) { atomicOr(&state[S_RETRY + slot], LOST_PAIR); }
 /// Work is counted in pairs of a cluster and a page. A page costs this many by itself, and a pair that reaches far more.
 const WORK_PAGE = 4u; const WORK_FAR = 3u;
@@ -114,6 +130,27 @@ const M_DRAWN = 17280u;               // these three are `draw_mask`
 const M_STILL = 20160u;
 const M_UNDER = 23040u;
 
+// Native page trace. The extra masks exist only when recording was requested.
+const TRACE_BASE = 25976u;
+const TRACE_RIGID = 0u;
+const TRACE_BONE = 1u;
+const TRACE_PLANT = 2u;
+const TRACE_DEBRIS = 3u;
+const TRACE_LIGHT = 4u;
+const TRACE_EVICTED = 5u;
+const TRACE_ASSIGNED = 6u;
+const TRACE_LEVEL = 7u;
+const TRACE_ROUGH = 8u;
+const TRACE_RETRY = 9u;
+const TRACE_GROUP = 10u;
+const TRACE_WIND_POOL = 11u;
+
+fn trace_page(reason: u32, page: u32) {
+    if (shadows.flags & FLAG_TRACE) != 0u {
+        atomicOr(&masks[TRACE_BASE + reason * MASK + page / 32u], 1u << (page % 32u));
+    }
+}
+
 // Between collection and the next eviction pass the bucket is unused.
 const REPLACES = 256u;                // the slot still has a complete shadow
 const SLOT_STALE = 1u;                // has to be drawn before anything reads it
@@ -128,10 +165,11 @@ const MOST_SLOTS = 4096u;
 /// Behind the slots of the atlas come those under the movers: `used`, and in `priority` the slot it is for + 1.
 const UNDER_SLOTS = 4096u;
 /// Behind those, for each slot of the atlas its place for plants + 1 in `page`, and in `used` what `page` of the slot was
-/// then. The places themselves are at the end of the atlas, from `shadows.slots` on. There `page` is the slot it is
-/// for + 1, and `used` the frame in which the plants were drawn.
-const SWAY_OF = 4608u;
-const SWAY_COUNT = 8704u;             // in its `page` how many pairs have plants
+/// then, and in `priority` its key in the order of the plants, for cameras that don't have the page. The places themselves are at the
+/// end of the atlas, from `shadows.slots` on. There `page` is the slot it is for + 1, and `used` the frame in which the plants were
+/// drawn. Nobody uses the other words of either.
+const SWAY_OF = 6144u;
+const SWAY_COUNT = 10240u;            // in its `page` how many pairs have plants
 // How a page is drawn, from bit 12 on of its entry at O_DRAWN.
 const DRAW_WHOLE = 0u;                // all of it into the atlas
 const DRAW_OVER = 1u;                 // what is still is copied from under the movers
@@ -159,7 +197,7 @@ fn out_of_range(view: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
 const TRIAL_SUN_PAIR_BUDGET = 0u;
 // A separate, explicit work limit retains its original units.
 fn paired_budget() -> bool {
-    return TRIAL_SUN_PAIR_BUDGET != 0u && shadows.fixed_budget != 0u &&
+    return TRIAL_SUN_PAIR_BUDGET != 0u && (shadows.fixed_budget == 1u || shadows.fixed_budget == 2u) &&
         shadows.page_limit != 0u && shadows.work_limit > 524288u;
 }
 // New pages inherit their level's mean cost. Leave room for a run
@@ -171,7 +209,7 @@ fn page_budget() -> u32 { return min(atomicLoad(&state[S_BUDGET]), shadows.page_
 const GROUP = 64u; const GROUP_SHIFT = 14u;
 const O_GROUPS = 13323u; const GROUP_CAP = 262144u;
 const O_FREE = 275467u;               // places under the movers
-const O_SWAY_FREE = 275979u;          // places for plants
+const O_SWAY_FREE = 277515u;          // places for plants
 
 // Four lists of (visible cluster, slot): opaque, masked, then both for clusters that reach far out of the page. What
 // is drawn under the movers has bit 31 and fills each list from its end.

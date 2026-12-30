@@ -137,17 +137,24 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
         center = around[0];
         extent = around[1];
     }
-    let foot = footprint(aim, to_world(world, center), to_world_extent(world, extent) + more);
+    let middle = to_world(world, center);
+    let half = to_world_extent(world, extent) + more;
+    let debris_cutoff = shadows.eye_limits.w;
+    // Keep the same bit as GpuInstance::user in horizon_nanite::gpu. Only posed pieces use it here.
+    if debris_cutoff != 0.0 && pose != 0u && (instances[instance].user & 0x80000000u) != 0u {
+        let radius = length(half);
+        let nearest = max(distance(middle, shadows.eye_scale.xyz) - radius, shadows.eye_limits.x);
+        let cutoff = abs(debris_cutoff) * select(1.0, nearest, debris_cutoff > 0.0);
+        if 2.0 * radius < cutoff { return; }
+    }
+    let foot = footprint(aim, middle, half);
     let flags = instances[instance].flags;
     // What moves by itself is drawn over the page as it stands, plants too.
     let sways = !moves && pose == 0u && wind_in_page(aim) && (flags & INSTANCE_SWAYS) != 0u && (c.layout_bits & CLUSTER_SWAYS) != 0u;
-    if !sways && (shadows.flags & FLAG_LEAVES_HIDDEN) != 0u && is_hidden(aim, to_world(world, center), to_world_extent(world, extent) + more) { return; }
+    if !sways && (shadows.flags & FLAG_LEAVES_HIDDEN) != 0u && is_hidden(aim, middle, half) { return; }
     var wide = foot;
     if sways {
-        var reach = sway_room_of(c.layout_bits);
-        if TRIAL_SUN_SWAY_BOUNDS != 0u && aim < SUN_VIEWS && (instances[instance].user & 0x7000u) != 0x7000u {
-            reach = projected_reach(aim, instances[instance], field_reach(c.layout_bits, c.group, c.counts >> 24u));
-        }
+        let reach = sway_room_of(c.layout_bits);
         wide = footprint(aim, to_world(world, center), to_world_extent(world, extent + reach) + more);
     }
     var found = all_of(aim);
@@ -170,9 +177,12 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
             for (var column = found.lo.x; column <= found.hi.x; column++) {
                 let page = page_at(aim, vec2<u32>(column, row));
                 if !is_drawn(wants, page) { continue; }
+                let upright = sways && is_upright(pages[page] - 1u);
                 if sways {
-                    if round == 1u { put_sway(next_sway, at, page); }
-                    next_sway++;
+                    if !upright {
+                        if round == 1u { put_sway(next_sway, at, page); }
+                        next_sway++;
+                    }
                     // Only the wind brings it into this page.
                     if !own.any || column < own.lo.x || column > own.hi.x || row < own.lo.y || row > own.hi.y {
                         if round == 1u && paired_budget() {
@@ -183,7 +193,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
                     }
                 }
                 let bin = bin_of(foot, vec2<u32>(column, row), masked);
-                let under = !moves && !sways && is_drawn(DRAWN_UNDER, page);
+                let under = !moves && (!sways || upright) && is_drawn(DRAWN_UNDER, page);
                 if bin == BIN_OPAQUE && !under {
                     let inside = TRIAL_INSIDE_PAIRS != 0u && is_inside(item.cluster, foot, vec2<u32>(column, row));
                     let alone = select(0u, ALONE_SHORT, is_short) + select(0u, ALONE_INSIDE, inside);

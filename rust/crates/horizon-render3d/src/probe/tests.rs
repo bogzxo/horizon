@@ -81,6 +81,43 @@ fn a_dull_floor_has_no_sharp_mirror_images() {
     });
 }
 
+/// Above the mirror image of a post the rays of a dull floor find nothing but the sky, so its upper end was a line. It fades out over some
+/// pixels, and the floor doesn't mirror less of the post for it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_mirror_image_on_a_dull_floor_ends_softly() {
+    Rig::each(module_path!(), "a_mirror_image_on_a_dull_floor_ends_softly", |rig| {
+        let [sharp, soft, wet, wet_soft] = [("soft_reflections=0", 0.3), ("soft_reflections=1", 0.3), ("soft_reflections=0", 0.2), ("soft_reflections=1", 0.2)].map(|(way, dull)| {
+            crate::trial::set(way).unwrap();
+            let camera = looking(Vec3::new(0.0, 1.5, 6.0), Vec3::new(0.0, 0.5, 0.0));
+            let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+            let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, cut: false, settings, ..Default::default() });
+            stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ..Zeroable::zeroed() };
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let red = GpuMaterial { base_color: [0.8, 0.0, 0.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            let floor = GpuMaterial { base_color: [1.0; 4], metallic: 1.0, roughness: dull, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -0.1, 0.0), Quat::IDENTITY, Vec3::new(20.0, 0.2, 12.0), floor);
+            stage.place(cube, Vec3::new(0.0, 0.5, 0.0), Quat::IDENTITY, Vec3::new(0.5, 1.0, 0.5), red);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            // Down over the floor through the middle of the post, from its foot to far past the end of its mirror image.
+            let matrix = crate::view::view_projection(&camera, 1.6, glam::Vec2::ZERO);
+            let row = |y: f32| {
+                let clip = matrix * (Vec3::new(0.0, y, 0.25) - camera.position).extend(1.0);
+                ((1.0 - clip.y / clip.w) * 200.0) as usize
+            };
+            let column: Vec<f32> = (row(-0.1)..row(-1.4)).map(|y| shot.hdr[y * 640 + 320].x).collect();
+            let step = column.windows(2).map(|pair| (pair[0] - pair[1]).abs()).fold(0.0, f32::max);
+            [step, column.iter().sum::<f32>()]
+        });
+        crate::trial::set("").unwrap();
+        println!("{}: from one pixel to the next at most {} with sharp edges and {} with soft ones, of all light {} and {}", rig.name, sharp[0], soft[0], sharp[1], soft[1]);
+        assert!(soft[0] < 0.6 * sharp[0], "the edge is still a line");
+        assert_eq!(wet, wet_soft, "what is as smooth as wet stone mirrors something else");
+        assert!((soft[1] / sharp[1] - 1.0).abs() < 0.05, "the floor mirrors another amount of light");
+    });
+}
+
 /// A red post that stood in front of a green wall has gone to the other side. The last frame still shows it where the wall
 /// can be seen now, and the floor must not mirror red there. It mirrors the rest of the wall, and the post in its new place.
 #[test]

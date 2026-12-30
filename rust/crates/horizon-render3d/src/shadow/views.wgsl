@@ -55,7 +55,7 @@ struct Shadows {
     gust_cells: f32,                  // how many 64ths of a cell of the gusts a metre has
     near_at: vec2<u32>,               // the first group of cs_mark_near
     moving_coarser: f32,              // levels that lamps on their way are drawn coarser
-    fixed_budget: u32,                // 0 ordinary, 1 streamed with a cap, 2 streamed without a cap
+    fixed_budget: u32,                // 0 ordinary, 1 streamed with a cap, 2 streamed without a cap, 3 strict cap
     later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,
@@ -64,7 +64,8 @@ struct Shadows {
     ranges: array<vec4<u32>, 128>,    // instances that may have changed: two of (first, how many come before)
     lights: array<MarkLight, 256>,
     eye_scale: vec4<f32>,             // camera position and pixels per allowed metre at unit depth
-    eye_limits: vec4<f32>,            // near plane, falloff and reach of the camera cut
+    eye_limits: vec4<f32>,            // near plane, falloff, reach of the camera cut, debris cutoff (negative for orthographic)
+    plant_keys: array<vec4<u32>, 34>, // 16 bits for each view, see `plant_key`. The smaller it is, the sooner its plants get a place
 }
 @group(0) @binding(0) var<uniform> page_views: array<PageView, 267>;
 @group(0) @binding(1) var<uniform> shadows: Shadows;
@@ -92,36 +93,9 @@ const FLAG_LEAVES_HIDDEN = 64u;
 const SWAY_REACH = 1.25;
 fn sway_room_of(layout_bits: u32) -> f32 { return exp2(f32((layout_bits >> ROOM_SHIFT) & 31u) - 16.0) * SWAY_REACH; }
 
-// Sun pages hold upright geometry. Only their displacement field reaches
-// beyond that box. It uses the two weights in sways.wgsl, never leaf flutter.
-// Bound every gust for the lifetime of the page, including a turn of the wind.
-const TRIAL_SUN_SWAY_BOUNDS = 0u;
-// A gust moves a point within a sphere. Adding its radius on all three
-// axes and rotating the box twice inflates it. Use the least local pad
-// that still covers the sphere on both orthographic axes of the sun.
-fn projected_reach(aim: u32, tree: GpuInstance, reach: f32) -> f32 {
-    if TRIAL_SUN_SWAY_BOUNDS < 2u { return reach; }
-    let m = page_views[aim].view_proj;
-    let x = abs(vec3<f32>(m[0].x, m[1].x, m[2].x));
-    let y = abs(vec3<f32>(m[0].y, m[1].y, m[2].y));
-    let span = to_world_extent(tree.world, vec3<f32>(1.0));
-    let radius = reach * tree.max_scale;
-    let need = max(length(x) / max(dot(x, span), 1.0e-20), length(y) / max(dot(y, span), 1.0e-20));
-    return min(reach, radius * need * 1.0001);
-}
-
-fn field_reach(bits: u32, weights: u32, code: u32) -> f32 {
-    let full = sway_room_of(bits);
-    if code == 0u { return full; }
-    let stem = f32((weights >> 7u) & 127u);
-    let branch = f32((weights >> 14u) & 127u);
-    // Each transverse component is at most half the branch swing.
-    // sqrt(1 + 0.5² + 0.5²) < 1.225. The grid code rounds upwards.
-    let weight = (stem + 1.225 * branch) / 127.0;
-    return min(full, full * f32(code) * weight / (128.0 * SWAY_REACH));
-}
 /// From this bit of `flags` on: for how many frames a page keeps its place after a pixel wanted it.
 const HOLD_SHIFT = 8u;
+const FLAG_TRACE = 1u << 31u;
 const PAGE = 128u;
 const LEVELS = 10u; const LEVEL_PAGES = 1024u; const CAMERA_PAGES = 11264u;
 /// The view of the spare table, and how many views come before those of lamps.

@@ -119,10 +119,11 @@ fn pull_page(pair: u32, index: u32) -> Pulled {
     let aim = aim_in(item.instance);
     let moves = (item.instance & MOVER) != 0u;
     item.instance &= (1u << VIEW_SHIFT) - 1u;
-    let sways = !moves && wind_in_page(aim) && (instances[item.instance].flags & INSTANCE_SWAYS) != 0u
-        && (headers[item.cluster].layout_bits & CLUSTER_SWAYS) != 0u;
     let slot = (pair & ~PAIR_UNDER) >> PAIR_SLOT;
+    // Plants are only drawn under the movers when they have no place of their own.
     let under = (pair & PAIR_UNDER) != 0u;
+    let sways = !under && !moves && wind_in_page(aim) && (instances[item.instance].flags & INSTANCE_SWAYS) != 0u
+        && (headers[item.cluster].layout_bits & CLUSTER_SWAYS) != 0u;
     if (page_slots_drawn[slot].state & SLOT_DRAWN) == 0u || index >= triangle_count(item.cluster) { return Pulled(item, NONE, vec3<u32>(0u), slot, 0u, under, sways); }
     let data = cluster_data(item.cluster);
     let t = triangle(item.cluster, data, index);
