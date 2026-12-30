@@ -110,16 +110,6 @@ pub fn road_junctions(world: &World, id: EntityId) -> &[EntityId] {
         .map_or(&[], Vec::as_slice)
 }
 
-pub fn shallow_road_junction(world: &World, id: EntityId) -> bool {
-    world.resources.get::<PathGeometry>().is_some_and(|state| {
-        state
-            .junctions
-            .faults
-            .get(&id)
-            .is_some_and(|list| list.iter().any(|fault| fault == SHALLOW))
-    })
-}
-
 /// Problems that stopped or limited the geometry of this path.
 pub fn path_issues(world: &World, id: EntityId) -> &[String] {
     world
@@ -924,6 +914,45 @@ mod tests {
         assert_eq!(world.children_of(id).unwrap(), ids);
         assert_eq!(world.get::<MadeSection3D>(ids[0]).unwrap().recipe, first);
         assert_ne!(world.get::<MadeSection3D>(*ids.last().unwrap()).unwrap().recipe, last);
+    }
+
+    #[test]
+    fn dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads() {
+        let mut world = World::new();
+        let terrain = world.spawn("Village terrain");
+        let height_file = AssetPath::new("terrain/village");
+        let ground = super::super::Terrain3D { size: Vec2::splat(128.0), cell: 1.0, heights: height_file.clone(), ..Default::default() };
+        let area = ground.area().unwrap();
+        world.add(terrain, ground);
+        let mut heights = crate::terrain::Heights::new(1.0);
+        heights.write(area, &vec![2.0; area.count()]);
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&height_file, &heights, None);
+        let mut roads = Vec::new();
+        for along in [Vec3::X, Vec3::Z] {
+            for offset in [-40.0, -20.0, 0.0, 20.0, 40.0] {
+                let across = (Vec3::new(1.0, 0.0, 1.0) - along) * offset;
+                let id = world.spawn("Village road");
+                world.set_spatial(id, Spatial::D3(Transform3D::default()));
+                world.add(id, Path3D { points: vec![across - along * 50.0, across + along * 50.0], ..Default::default() });
+                world.add(id, Road3D { surface: AssetPath::new("asphalt.material.hor"), ..Default::default() });
+                roads.push(id);
+            }
+        }
+        let dragged = roads[0];
+        assert!(show_path_geometry(&mut world));
+        assert_eq!(road_junctions(&world, dragged).len(), 5);
+        let mut timings = [0.0_f64; 7];
+        for (step, timing) in timings.iter_mut().enumerate() {
+            world.get_mut::<Path3D>(dragged).unwrap().points[1].z += 0.2 + step as f32 * 0.01;
+            let began = std::time::Instant::now();
+            assert!(show_path_geometry(&mut world));
+            *timing = began.elapsed().as_secs_f64() * 1000.0;
+        }
+        timings.sort_by(f64::total_cmp);
+        let middle_ms = timings[timings.len() / 2];
+        eprintln!("Ten crossing roads totalling 1 km on terrain in {middle_ms:.2} ms per edit (median)");
+        assert!(middle_ms < 8.0, "geometry must leave half a 60 Hz frame for the rest of the editor");
+        assert_eq!(road_junctions(&world, dragged).len(), 5);
     }
 
     #[test]

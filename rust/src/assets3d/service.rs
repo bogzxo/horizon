@@ -545,6 +545,18 @@ impl CookService {
         self.meshes.update(ticket)
     }
 
+    /// Requests all enabled path sections, including ones without collision. Returns whether any still need cooking.
+    pub fn prepare_path_cooks(&mut self, world: &World) -> bool {
+        let mut waiting = false;
+        for (_, section) in world.query::<MadeSection3D>().filter(|(id, section)| {
+            section.family == SectionFamily::Path && world.hierarchy_enabled(*id)
+        }) {
+            let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+            waiting |= matches!(self.update(ticket), Some(CookState::Waiting | CookState::Cooking { .. }));
+        }
+        waiting
+    }
+
     /// Why sections of this path could not be cooked. Does not start a new cook.
     pub fn path_cook_issues(&self, world: &World, path: EntityId) -> Vec<String> {
         let mut faults = Vec::new();
