@@ -110,24 +110,35 @@ fn a_film_and_a_game_begin_with_the_strands_of_their_figures() {
 fn a_figure_that_comes_later_has_its_groom_before_the_next_moment() {
     let project = Project::new();
     std::fs::write(project.0.join("figure.groom"), hair::groom("hair", &["Head"]).write()).unwrap();
+    let worker = WorkScheduler::new(1);
     let mut engine = GameEngine::new(EngineConfig::default());
-    engine.resources.insert(project.library());
+    engine.resources.insert(Meshes3D::new(CookService::new(&project.0, Arc::clone(&worker)).never_more()));
     engine.resize([800, 600], 1.0);
     engine.start(Yard);
     engine.tick(1.0 / 60.0);
     assert_eq!(engine.seen_3d().unwrap().grooms_to_load(), 0);
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    worker.start("hold-groom", "Hold the groom reader", move |_| {
+        let _ = entered.send(());
+        let _ = held.recv();
+        Ok(())
+    }, None, false);
+    ready.recv_timeout(Duration::from_secs(10)).expect("waiting for the groom reader to be held");
     let world = engine.scenes.world_mut().unwrap();
     let figure = place(world, Vec3::ZERO);
     let path = AssetPath::new("figure.groom");
     world.add(figure, Mesh3D { asset: AssetPath::new("floor.obj"), ..Default::default() });
     world.add(figure, Hair3D { groom: path.clone(), ..Default::default() });
     let is_there = |engine: &GameEngine| engine.scenes.world().unwrap().resources.get::<LookFiles3D>().is_some_and(|files| files.groom(&path).is_some());
-    engine.tick(1.0 / 60.0);
-    // Either it was read at once, or the film knows that it isn't.
+    engine.tick_still();
+    assert!(!is_there(&engine), "the groom reader is still held");
+    assert_eq!(engine.seen_3d().unwrap().grooms_to_load(), 1, "the film must wait for the groom");
+    drop(release);
     until("the groom", || {
+        engine.tick_still();
         let to_load = engine.seen_3d().unwrap().grooms_to_load();
         assert_eq!(to_load == 0, is_there(&engine), "{to_load} grooms are still to come");
-        engine.tick_still();
         to_load == 0
     });
 }
