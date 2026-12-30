@@ -436,6 +436,8 @@ pub struct CardBadge {
     pub says: String,
     /// What a press on it does. Without it a press is one on the card.
     pub tip: String,
+    /// What its color says, such as the amber of a file with a problem. `Neutral` is the ink of the names.
+    pub tone: Tone,
 }
 
 /// Cards that are only made when they are drawn, for as many as there are.
@@ -476,6 +478,53 @@ pub struct Card {
     pub covers: bool,
     /// What stands there without an image.
     pub sign: CardSign,
+}
+
+/// A card that goes with the pointer to a place in a scene or a picture, where it can be let go.
+#[derive(Clone, Debug, Default)]
+pub struct CarriedCard {
+    pub name: String,
+    pub says: String,
+    pub image: Option<Image>,
+    /// What comes of it when it is let go there. Each stands in a line of its own.
+    pub does: Vec<String>,
+}
+
+impl CarriedCard {
+    /// The card with the pointer `at` a point of it. While that is over the `view`, the `target` in it has a line of dashes around it
+    /// and says below what comes of it.
+    pub fn paint(&self, ctx: &mut Paint<'_>, at: Vec2, (view, target): (Rect, Rect)) {
+        let (canvas, font, t) = (&mut *ctx.canvas, ctx.font, ctx.theme);
+        if view.contains(at) {
+            let target = target.expand(space::GAP).intersection(view.expand(-space::INNER)).unwrap_or(view);
+            canvas.fill_rect(target, t.accent.with_alpha(0.1));
+            parts::dashed_rect(canvas, target, t.accent);
+            self.paint_words(canvas, (font, t), Vec2::new(target.center().x, target.bottom() - space::GAP));
+        }
+        let corner = at - Vec2::new(card::WIDTH * 0.7, card::PICTURE * 0.6);
+        let place = Rect::from_min_size(corner.round(), Vec2::new(card::WIDTH, card::PICTURE + card::WORDS));
+        parts::plate(canvas, t, place.expand(space::NEAR));
+        let picture = CardFace { name: &self.name, says: &self.says, ..CardFace::default() }.paint(canvas, font, t, place);
+        if let Some(image) = &self.image {
+            parts::image_in(canvas, picture.expand(-space::TIGHT), image);
+        }
+    }
+
+    /// What comes of it, on a ground of its own that ends at this point. The first line is the main one.
+    fn paint_words(&self, canvas: &mut Canvas, (font, t): (&Font, &Theme), below: Vec2) {
+        let high = font.line_height(text::SMALL).ceil();
+        let wide = self.does.iter().map(|says| font.measure(says, text::SMALL).x).fold(0.0, f32::max).ceil();
+        if wide <= 0.0 {
+            return;
+        }
+        let size = Vec2::new(wide, high * self.does.len() as f32) + Vec2::new(space::GAP, space::NEAR) * 2.0;
+        let area = Rect::from_min_size((below - Vec2::new(size.x * 0.5, size.y)).round(), size);
+        parts::popup(canvas, t, area);
+        for (at, says) in self.does.iter().enumerate() {
+            let line = Rect::new(area.x, area.y + space::NEAR + high * at as f32, area.width, high);
+            parts::word_in_middle(canvas, font, line, says, text::SMALL, if at == 0 { t.ink() } else { t.quiet() });
+        }
+    }
 }
 
 impl Card {
@@ -549,7 +598,16 @@ impl Card {
 
     #[must_use]
     pub fn with_badge(mut self, says: impl Into<String>, tip: impl Into<String>) -> Self {
-        self.badge = Some(CardBadge { says: says.into(), tip: tip.into() });
+        self.badge = Some(CardBadge { says: says.into(), tip: tip.into(), tone: Tone::Neutral });
+        self
+    }
+
+    /// The color of its badge, if it has one.
+    #[must_use]
+    pub fn with_badge_tone(mut self, tone: Tone) -> Self {
+        if let Some(badge) = &mut self.badge {
+            badge.tone = tone;
+        }
         self
     }
 
@@ -879,7 +937,8 @@ impl CardGrid {
         let badge = |canvas: &mut Canvas, area: Rect, end: f32| {
             if let Some(badge) = &card.badge {
                 let its = badge_place(font, &badge.says, area, end, is_list);
-                parts::badge(canvas, font, t, its.right(), its.y, &badge.says);
+                let ink = if badge.tone == Tone::Neutral { t.ink() } else { t.ink_of(badge.tone) };
+                parts::badge_in(canvas, font, t, its.right(), its.y, (&badge.says, ink));
             }
         };
         if is_list {
@@ -1343,6 +1402,14 @@ mod tests {
         let narrow = Rect::new(0.0, 0.0, 200.0, 120.0);
         assert!(poster.words(&font, narrow)[0].width < 40.0);
         assert!(poster.button(&font, narrow).x > 0.0);
+    }
+
+    #[test]
+    fn a_badge_has_the_tone_that_its_card_gives_it() {
+        let tone = |card: Card| card.badge.map(|badge| badge.tone);
+        assert_eq!(tone(Card::new("coat").with_badge("Worn", "")), Some(Tone::Neutral));
+        assert_eq!(tone(Card::new("coat").with_badge("Can't read", "").with_badge_tone(Tone::Danger)), Some(Tone::Danger));
+        assert_eq!(tone(Card::new("coat").with_badge_tone(Tone::Danger)), None);
     }
 
     #[test]

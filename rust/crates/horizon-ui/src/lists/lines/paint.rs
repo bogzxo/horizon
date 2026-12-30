@@ -214,8 +214,15 @@ impl LineList {
         if line.has_room() {
             x += icon::ARROW + space::NEAR;
         }
-        let area = Rect::new(x, row.y, icon::USUAL, row.height);
-        if let Some(image) = &line.picture {
+        let mut area = Rect::new(x, row.y, icon::USUAL, row.height);
+        if line.is_pictured {
+            let side = line.picture_side(place);
+            area = Rect::new(x, (place.center().y - side * 0.5).round(), side, side);
+            canvas.rounded_rect(area, t.radius(corner::FIELD), t.card());
+            if let Some(image) = &line.picture {
+                canvas.with_opacity(strength, |canvas| parts::image_in(canvas, area.expand(-line::MARK), image));
+            }
+        } else if let Some(image) = &line.picture {
             let side = Rect::from_center_size(area.center(), Vec2::splat(icon::USUAL));
             parts::see_through(canvas, t, side);
             canvas.with_opacity(strength, |canvas| parts::image_in(canvas, side, image));
