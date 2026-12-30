@@ -72,7 +72,7 @@ pub mod weather;
 pub mod wind;
 
 pub use api::*;
-pub use debug_draw::{DebugDraw3D, DebugDrawing3D, DebugGeometry3D, DebugOcclusion3D, DebugVertex3D};
+pub use debug_draw::{DebugDraw3D, DebugDrawing3D, DebugGeometry3D, DebugOcclusion3D, DebugVertex3D, PreparedDebugGeometry3D};
 pub use gi::FrameTime;
 pub use look::{ColorTable, DirtMask, Lens3D, Look3D, Mask, TableError, TableShare, mix_kelvin};
 pub use weather::Weather3D;

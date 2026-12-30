@@ -50,7 +50,16 @@ impl DebugGeometry3D {
     pub fn line(&mut self, vertices: [DebugVertex3D; 2]) {
         self.lines.extend(vertices);
     }
+
+    /// Packs the vertices for upload. It needs no graphics device and can run on a worker.
+    pub fn prepare(self, occlusion: DebugOcclusion3D) -> PreparedDebugGeometry3D {
+        PreparedDebugGeometry3D(Arc::new(Geometry::from(self, occlusion)))
+    }
 }
+
+/// An upload-ready drawing that can be passed between threads without copying the vertices.
+#[derive(Clone)]
+pub struct PreparedDebugGeometry3D(Arc<Geometry>);
 
 /// The handle of a drawing kept in a [`DebugDraw3D`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,8 +108,13 @@ pub struct DebugDraw3D {
 
 impl DebugDraw3D {
     pub fn keep(&mut self, geometry: DebugGeometry3D, occlusion: DebugOcclusion3D) -> DebugDrawing3D {
+        self.keep_prepared(geometry.prepare(occlusion))
+    }
+
+    /// Registers geometry previously packed by [`DebugGeometry3D::prepare`].
+    pub fn keep_prepared(&mut self, geometry: PreparedDebugGeometry3D) -> DebugDrawing3D {
         let handle = DebugDrawing3D(next());
-        self.kept.push((handle, Arc::new(Geometry::from(geometry, occlusion))));
+        self.kept.push((handle, geometry.0));
         self.revision = handle.0;
         handle
     }
@@ -108,7 +122,7 @@ impl DebugDraw3D {
     /// Replaces the contents of `handle`, uploading them when next rendered.
     pub fn replace(&mut self, handle: DebugDrawing3D, geometry: DebugGeometry3D, occlusion: DebugOcclusion3D) -> bool {
         let Some((_, current)) = self.kept.iter_mut().find(|(id, _)| *id == handle) else { return false };
-        *current = Arc::new(Geometry::from(geometry, occlusion));
+        *current = geometry.prepare(occlusion).0;
         self.revision = next();
         true
     }
