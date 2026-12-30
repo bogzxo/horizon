@@ -99,7 +99,8 @@ impl CommandPalette {
         parts::lifted(ctx.canvas, theme, card, radius, theme.popup(), Elevation::E3);
 
         let sign = Rect::new(card.x + EDGE, places.head.y, icon::USUAL, places.head.height);
-        parts::sign(ctx.canvas, sign, Icon::SEARCH, icon::USUAL, theme.quiet());
+        let shown = if self.field.is_secret() { Icon::KEY } else { Icon::SEARCH };
+        parts::sign(ctx.canvas, sign, shown, icon::USUAL, theme.quiet());
         self.field.paint(&mut Paint {
             canvas: &mut *ctx.canvas,
             bounds: places.field,

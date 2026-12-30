@@ -19,8 +19,10 @@ mod cards;
 mod cells;
 mod lines;
 mod pages;
+mod result;
 pub use cards::{Card, CardBadge, CardFace, CardGrid, CardLayout, CardSign, CardSource, Poster, cover, paint_cover};
 pub use cells::CellEdit;
+pub use result::{ResultPage, ResultView, StatusLine};
 use cells::Cells;
 pub(crate) use lines::Carried;
 pub use lines::{

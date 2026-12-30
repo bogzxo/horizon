@@ -14,6 +14,8 @@ pub(super) const WIDE: f32 = 224.0;
 const EDGE: f32 = space::EDGE;
 /// The height of a line of its small text.
 const LINE: f32 = text::SMALL * 1.4;
+/// The height of a fact.
+const FACT: f32 = text::SMALL * 1.8;
 
 /// What stands beside the rows of a [`CommandPalette`]. A program gives another one with every [`Action::Selected`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,6 +23,8 @@ pub struct PaletteSide {
     pub title: String,
     /// The quiet words below the title: what it belongs to.
     pub under: String,
+    /// Names with what belongs to each, one below the other.
+    pub facts: Vec<(String, String)>,
     /// What it is, in a sentence or two.
     pub says: String,
     pub steps_title: String,
@@ -42,6 +46,7 @@ pub(super) enum Part {
 pub(super) struct SidePlaces {
     title: Rect,
     under: Rect,
+    facts: Vec<Rect>,
     says: Vec<(String, Rect)>,
     steps_title: Rect,
     pub steps: Vec<Rect>,
@@ -61,6 +66,10 @@ impl PaletteSide {
         };
         let title = next(height::CHIP);
         let under = next(if self.under.is_empty() { 0.0 } else { LINE });
+        if !self.facts.is_empty() {
+            next(space::NEAR);
+        }
+        let facts = self.facts.iter().map(|_| next(FACT)).collect();
         let lines = if self.says.is_empty() {
             Vec::new()
         } else {
@@ -83,6 +92,7 @@ impl PaletteSide {
         SidePlaces {
             title,
             under,
+            facts,
             says,
             steps_title,
             steps,
@@ -191,7 +201,8 @@ impl CommandPalette {
         let buttons = side.buttons.iter().zip(&places.buttons);
         let buttons = buttons.map(|((_, name), place)| AccessNode::new(Role::Button, &**name, *place).describing(&*side.buttons_title));
         let parts: Vec<_> = steps.into_iter().chain(buttons).collect();
-        let says = [&*side.under, &*side.says].into_iter().filter(|said| !said.is_empty());
+        let facts = side.facts.iter().map(|(name, says)| format!("{name}: {says}"));
+        let says = std::iter::once(side.under.clone()).chain(facts).chain([side.says.clone()]).filter(|said| !said.is_empty());
         let says = says.collect::<Vec<_>>().join(". ");
         Some(AccessNode::new(Role::Group, &*side.title, area).describing(says).with_children(parts))
     }
@@ -204,6 +215,11 @@ impl CommandPalette {
         canvas.clipped(area, |canvas| {
             parts::word(canvas, font, places.title, &side.title, text::NAME, theme.ink());
             parts::word(canvas, font, places.under, &side.under, text::SMALL, theme.quiet());
+            for ((name, says), place) in side.facts.iter().zip(&places.facts) {
+                let end = parts::word(canvas, font, *place, name, text::SMALL, theme.quiet()) + space::GAP;
+                let rest = Rect::new(end, place.y, (place.right() - end).max(0.0), place.height);
+                parts::word_at_end(canvas, font, rest, says, text::SMALL, theme.ink());
+            }
             for (said, place) in &places.says {
                 parts::word(canvas, font, *place, said, text::SMALL, theme.ink());
             }
