@@ -49,6 +49,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | `Footsteps3D` | Footstep sounds for a `CharacterBody3D` or anything else that moves on the ground. With an `Animator3D` below it, steps follow the feet of the model, otherwise the distance moved. Add a `FootstepSound3D` for each surface type. |
 | `FootstepSound3D` | The sound of `Footsteps3D` for a surface type. Several for the same type alternate. |
 | `AudioListener3D` | The position from which sounds are heard. |
+| `AudioArea3D` | Plays a sound where the listener is inside an area. The sound and room reverb fade outside the area. |
 
 ## [3D: animation, figures and finding a way](api-3d-characters.md)
 

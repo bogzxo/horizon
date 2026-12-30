@@ -160,3 +160,29 @@ The position from which sounds are heard.
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
 | `active` | bool | `true` | Whether this is the active listener. |
+
+## `AudioArea3D`
+
+Plays a sound where the listener is inside an area. The sound and room reverb fade outside the area.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `shape` | box, sphere | `box` | Shape of the area. A sphere with different dimensions is an ellipsoid. |
+| `size` | vec3 | `(6, 6, 6)` | Full dimensions of the area in meters, before entity scale. |
+| `sound` | asset | `""` | Sound file for the area. May be empty for a reverb-only area. |
+| `volume` | float | `1` | Volume inside the area, from 0 to 2. |
+| `fade` | float | `1` | Meters outside the area over which the sound and reverb fade to silence. |
+| `loop` | bool | `true` | Repeat the sound while the listener is inside. |
+| `bus` | music, effects, interface | `effects` | The audio bus that controls the volume. |
+| `reverb` | [a group](#audioarea3dreverb) | | Reverb of the area. |
+
+### `AudioArea3D.reverb`
+
+Reverb of the area.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `preset` | off, room, hall, cave, valley | `off` | The decay used when the value below is zero. |
+| `wet` | float | `0.25` | Amount of reverb applied to sounds heard inside. |
+| `decay` | float | `0` | Seconds for the reverb to decay by 60 dB. Zero uses the preset. |
