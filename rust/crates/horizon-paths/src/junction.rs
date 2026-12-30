@@ -426,7 +426,7 @@ mod tests {
         mesh.validate().unwrap();
         for [a, b] in &shapes[0].openings {
             assert!(mesh.positions.contains(a) && mesh.positions.contains(b));
-            assert_eq!(a.y, SURFACE_RISE);
+            assert!((a.y - SURFACE_RISE).abs() < 1e-6);
             assert!(
                 mesh.positions
                     .iter()
