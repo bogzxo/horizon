@@ -268,7 +268,7 @@ impl HairEdit {
         let points = self.style.places.get(first..first + count)?;
         let index = ((pick.at * (count - 1) as f32) as usize).min(count - 2);
         let axis = (points[index + 1] - points[index]).try_normalize()?;
-        Some(HairRing { middle: pick.place, axis, radius: 0.032 })
+        Some(self.brushes.new_ring(&self.style, pick.place, axis))
     }
 
     /// A strand to anchor the tie to the visible pose.
@@ -313,12 +313,17 @@ impl HairEdit {
             let guide = usize::from(self.groom.follows[strand as usize].guides[0]);
             let length = style.marks[guide].length;
             let separate_side = matches!(region, Some(HairRegion::Fringe | HairRegion::Sides)) && root.x < 0.0;
-            [0.0, 0.27, 0.53, 0.8, 1.0].into_iter().filter_map(move |share| {
+            (0..=10).filter_map(move |step| {
+                let share = step as f32 / 10.0;
                 let along = share * length;
                 let place = self.guide_at_strand_in(style, strand, along)?.place;
                 Some(HairRegionPoint { strand: StrandAt { number: strand, along }, place, normal, separate_side })
             })
         }).collect()
+    }
+
+    pub fn shows_region_sample(&self, place: Vec3, towards: Vec3) -> bool {
+        !self.shading.head().hides(place, towards)
     }
 
     /// Builds a collision field from the fitted models worn in the preview, in figure rest space.
@@ -479,13 +484,25 @@ impl HairEdit {
     }
 
     pub fn stroke_with_reverse(&mut self, tool: HairTool, brush: &Brush, from: Vec3, to: Vec3, reverse: bool) -> bool {
+        self.stroke_in(tool, brush, from, to, reverse, None)
+    }
+
+    /// Cut from the viewport, through the guides along the view direction.
+    pub fn cut_through(&mut self, brush: &Brush, from: Vec3, to: Vec3, ahead: Vec3) -> bool {
+        self.stroke_in(HairTool::Cut, brush, from, to, false, Some(ahead))
+    }
+
+    fn stroke_in(&mut self, tool: HairTool, brush: &Brush, from: Vec3, to: Vec3, reverse: bool, ahead: Option<Vec3>) -> bool {
         let held = self.held.get_or_insert_with(|| (self.style.clone(), StrokeName::Named(tool.name().into()))).0.clone();
         // The first move copies the hair, which `held` and the scene still have.
         let style = Arc::make_mut(&mut self.style);
         let is_changed = match tool {
             HairTool::Comb => self.brushes.comb_from(style, Some(&held), brush, from, to),
             HairTool::Smooth => self.brushes.smooth_from(style, Some(&held), brush, from, to),
-            HairTool::Cut => self.brushes.cut(style, brush, from, to),
+            HairTool::Cut => match ahead {
+                Some(ahead) => self.brushes.cut_through(style, brush, from, to, ahead),
+                None => self.brushes.cut(style, brush, from, to),
+            },
             HairTool::Grow => self.brushes.resize(style, brush, from, to, !reverse),
             HairTool::Thicken => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, !reverse, &mut self.map_fractions),
             HairTool::ThinOut => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, reverse, &mut self.map_fractions),
@@ -732,6 +749,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_tie_starts_narrower_than_the_bundle_and_hair_widens_below_it() {
+        let mut edit = edit();
+        let ring = edit.ring_at_strand(StrandAt { number: 44, along: 0.52 }).unwrap();
+        let before = edit.style().clone();
+        assert!(edit.set_ring(0, ring));
+        let after = edit.style();
+        let count = edit.groom.points as usize;
+        let radial = |point: Vec3| {
+            let offset = point - ring.middle;
+            (offset - ring.axis * offset.dot(ring.axis)).length()
+        };
+        let tightened: Vec<_> = before.places.chunks_exact(count).zip(after.places.chunks_exact(count))
+            .zip(&after.marks).filter(|((old, new), mark)| mark.ring == 1 && old != new).collect();
+        assert!(!tightened.is_empty(), "a new tie left every guide untouched");
+        assert!(tightened.iter().any(|((old, new), mark)| {
+            let at = f32::from(mark.ring_at) / 255.0 * (count - 1) as f32;
+            let segment = (at as usize).min(count - 2);
+            let tied = new[segment].lerp(new[segment + 1], at - segment as f32);
+            radial(tied) <= ring.radius + 0.0005
+                && radial(old[count - 1]) > ring.radius
+                && radial(new[count - 1]) > radial(tied) + 0.001
+        }), "the hair does not spread below the tie");
+    }
+
+    #[test]
     fn tightening_a_hair_tie_keeps_every_bound_guide_and_undoes_together() {
         let mut edit = edit();
         let before = edit.style().clone();
@@ -815,6 +857,7 @@ mod tests {
         let head = crate::render3d::nanite::mesh3d::primitives::cuboid(Vec3::new(0.2, 0.08, 0.2));
         let faces: Vec<_> = head.indices.iter().map(|face| face.map(|at| head.positions[at as usize] + Vec3::Y * 0.01)).collect();
         let mut edit = HairEdit::new((*plain.groom).clone(), &faces);
+        assert!(edit.hints(HairHint::Skin, None).is_empty());
         let count = edit.groom.points as usize;
         let style = Arc::make_mut(&mut edit.style);
         style.places[count - 1].y = 0.043;
@@ -827,6 +870,38 @@ mod tests {
         assert_eq!(edit.style.places[count..], before.places[count..]);
         assert!(edit.undo());
         assert_eq!(edit.style.places, before.places);
+    }
+
+    #[test]
+    fn a_viewport_cut_crosses_every_depth_of_the_bundle() {
+        let mut edit = edit();
+        let blade = 0.106;
+        let brush = Brush { is_mirrored: false, radius: 0.008, uneven_ends: 0.2, ..Brush::default() };
+        let from = Vec3::new(-0.045, blade, -0.039);
+        let to = Vec3::new(0.02, blade, -0.039);
+        for at in 0u32..10 {
+            let end = from.lerp(to, at as f32 / 9.0);
+            let start = from.lerp(to, at.saturating_sub(1) as f32 / 9.0);
+            edit.cut_through(&brush, start, end, Vec3::Z);
+        }
+        let length = edit.groom.points as usize;
+        let mut cut = 0;
+        for (points, mark) in edit.style.places.chunks_exact(length).zip(&edit.style.marks) {
+            let x = points[0].x;
+            if x >= from.x && x <= to.x {
+                let at = mark.length * (length - 1) as f32;
+                let segment = (at as usize).min(length - 2);
+                let tip = points[segment].lerp(points[segment + 1], at - segment as f32);
+                assert!(tip.y <= blade + 0.0024 && tip.y > blade - 0.01, "{tip:?}");
+                assert_eq!(mark.uneven_ends, 51);
+                cut += 1;
+            } else if x > to.x + brush.radius || x < from.x - brush.radius {
+                assert_eq!(mark.length, 1.0);
+            }
+        }
+        assert!(cut >= 80, "{cut}");
+        edit.end_stroke();
+        assert!(edit.undo() && !edit.can_undo());
     }
 
     #[test]

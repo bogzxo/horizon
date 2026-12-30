@@ -23,6 +23,8 @@ const REACH: f32 = 0.012;
 const RATHER: f32 = 3.0;
 /// The most a parting may raise the hair above its old shape near the scalp, in meters.
 const PARTING_LIFT: f32 = 0.003;
+/// Distance from the picked strand within which a tie can gather the bundle.
+const TIE_REACH: f32 = 0.06;
 
 /// A ball that somebody moves over the hair.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,12 +111,22 @@ pub struct Brushes {
     head: Arc<HeadField>,
     /// Meters that each guide point has to stay away from the head.
     apart: Vec<f32>,
+    /// The deepest scalp contact per guide in the underlying groom.
+    skin_contacts: Vec<f32>,
 }
 
 impl Brushes {
     pub fn new(groom: Arc<Groom>, head: Arc<HeadField>) -> Self {
         let apart = (0..groom.guide_places.len()).map(|at| head.distance(groom.guide_place(at)).clamp(0.0, APART)).collect();
-        Self { groom, head, apart }
+        let mut places = vec![Vec3::ZERO; groom.points as usize];
+        let skin_contacts = (0..groom.guides() as usize).map(|guide| {
+            let count = places.len();
+            for (point, place) in places.iter_mut().enumerate() {
+                *place = groom.guide_place(guide * count + point);
+            }
+            guide_contact(&places, &GuideMark::default(), &head).map_or(0.0, |(_, _, depth)| depth)
+        }).collect();
+        Self { groom, head, apart, skin_contacts }
     }
 
     /// Moves the hair under the brush from one place to another. Says whether anything has changed.
@@ -167,21 +179,37 @@ impl Brushes {
 
     /// Cuts all hair that the brush goes through, there where it comes nearest to the middle of the brush.
     pub fn cut(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        self.cut_in(style, brush, from, to, Vec3::ZERO)
+    }
+
+    /// Cuts through the whole thickness of the hair inside a viewport stroke.
+    pub fn cut_through(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3, ahead: Vec3) -> bool {
+        let Some(ahead) = ahead.try_normalize() else { return false };
+        self.cut_in(style, brush, from, to, ahead)
+    }
+
+    fn cut_in(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3, ahead: Vec3) -> bool {
         let long = self.groom.points as usize;
         if !self.takes(style, from, to) || !brush.is_one() {
             return false;
         }
         let uneven = (255.0 * brush.uneven_ends.clamp(0.0, 1.0)).round() as u8;
         let mut is_changed = false;
-        for (points, mark) in style.places.chunks_exact(long).zip(&mut style.marks) {
-            for (from, to) in brush.sides(from, to) {
+        for (side, (from, to)) in brush.sides(from, to).enumerate() {
+            let ahead = if side == 0 { ahead } else { ahead.with_x(-ahead.x) };
+            let project = |place: Vec3| {
+                let relative = place - from;
+                relative - ahead * relative.dot(ahead)
+            };
+            let swept = project(to);
+            for (points, mark) in style.places.chunks_exact(long).zip(&mut style.marks) {
                 let mut best = (brush.radius, mark.length);
                 // Keep checking the original guide after a cut so repeat passes do not shorten it further.
                 let original = points.windows(2).enumerate()
                     .map(|(at, pair)| (pair[0], pair[1], at as f32 / (long - 1) as f32, 1.0 / (long - 1) as f32));
                 let extended = grown_tip(points, mark).map(|(tip, end)| (tip, end, 1.0, mark.length - 1.0));
                 for (first, last, at, share) in original.chain(extended) {
-                    let (on, _, away) = nearest(first, last, from, to);
+                    let (on, _, away) = nearest(project(first), project(last), Vec3::ZERO, swept);
                     if away < best.0 {
                         best = (away, at + on * share);
                     }
@@ -311,7 +339,7 @@ impl Brushes {
             let shift = if weight >= mirror { delta * weight } else { delta.with_x(-delta.x) * mirror };
             candidate.copy_from_slice(start);
             if shift.length_squared() >= 1.0e-12 {
-                self.move_handle(index, &mut candidate, point, shift);
+                self.move_handle(index, &mut candidate, point, shift, None);
             }
             if &*points != candidate.as_slice() {
                 points.copy_from_slice(&candidate);
@@ -321,7 +349,7 @@ impl Brushes {
         changed
     }
 
-    fn move_handle(&self, guide: usize, points: &mut [Vec3], at: usize, shift: Vec3) {
+    fn move_handle(&self, guide: usize, points: &mut [Vec3], at: usize, shift: Vec3, releases_after: Option<f32>) {
         let first = guide * points.len();
         let length = lengths(points);
         let apart = &self.apart[first..first + points.len()];
@@ -346,8 +374,14 @@ impl Brushes {
             }
         }
         let moved = points[at] - before;
+        let mut along = 0.0;
         for point in at + 1..points.len() {
-            let wanted = self.head.pushed(points[point] + moved, apart[point]);
+            along += length[point - 1];
+            let share = releases_after.map_or(1.0, |reach| {
+                let t = (along / reach).clamp(0.0, 1.0);
+                1.0 - t * t * (3.0 - 2.0 * t)
+            });
+            let wanted = self.head.pushed(points[point] + moved * share, apart[point]);
             let way = (wanted - points[point - 1]).normalize_or(Vec3::Y);
             points[point] = points[point - 1] + way * length[point - 1];
         }
@@ -518,6 +552,29 @@ impl Brushes {
         number < style.partings.len()
     }
 
+    /// Center a new tie across the nearby bundle and start with an opening narrower than the bundle.
+    pub fn new_ring(&self, style: &HairStyle, middle: Vec3, axis: Vec3) -> HairRing {
+        let probe = HairRing { middle, axis, radius: TIE_REACH };
+        let count = self.groom.points as usize;
+        let crossings: Vec<_> = style.places.chunks_exact(count).zip(&style.marks).filter_map(|(points, mark)| {
+            if mark.ring != 0 || mark.density == 0 || mark.length <= 0.0 {
+                return None;
+            }
+            let cross = ring_crossing(points, mark, probe)? * (count - 1) as f32;
+            let segment = (cross as usize).min(count - 2);
+            let (first, last) = (points[segment], points[segment + 1]);
+            ((last - first).normalize_or_zero().dot(axis).abs() >= 0.25)
+                .then(|| first.lerp(last, cross - segment as f32))
+        }).collect();
+        let center = if crossings.is_empty() {
+            middle
+        } else {
+            crossings.iter().copied().sum::<Vec3>() / crossings.len() as f32
+        };
+        let extent = crossings.iter().map(|place| place.distance(center)).fold(0.0, f32::max);
+        HairRing { middle: center, axis, radius: (extent * 0.5).clamp(0.008, 0.024) }
+    }
+
     /// Gather the guides beside a tie into its opening. A change must retain every guide already tied there.
     pub fn tie(&self, style: &mut HairStyle, before: &HairStyle, number: usize, mut ring: HairRing) -> bool {
         if !style.fits(&self.groom) || !before.fits(&self.groom) || number > before.rings.len() || number >= MOST_RINGS
@@ -547,14 +604,14 @@ impl Brushes {
                 continue;
             };
             let beside = points[at] - ring.middle;
-            if !tied && (beside.length() > 0.06 || (points[at + 1] - points[at - 1]).normalize_or_zero().dot(axis).abs() < 0.25) {
+            if !tied && (beside.length() > TIE_REACH || (points[at + 1] - points[at - 1]).normalize_or_zero().dot(axis).abs() < 0.25) {
                 continue;
             }
             let mut next = points.to_vec();
             let crossing = ring_crossing(points, mark, ring).or_else(|| {
                 let radial = beside - axis * beside.dot(axis);
                 let into = ring.middle + radial.clamp_length_max(ring.radius * 0.72);
-                self.move_handle(guide, &mut next, at, into - points[at]);
+                self.move_handle(guide, &mut next, at, into - points[at], Some(0.095));
                 let old = guide_contact(points, mark, &self.head).map_or(0.0, |(_, _, depth)| depth);
                 let contact = guide_contact(&next, mark, &self.head).map_or(0.0, |(_, _, depth)| depth);
                 if contact < old - 0.0005 {
@@ -593,35 +650,46 @@ impl Brushes {
 
     /// One contact per visible guide, in model space. Scalp roots lie on the skin by design.
     pub fn contacts(&self, style: &HairStyle, surface: Option<&HeadField>) -> Vec<(u32, f32, Vec3)> {
-        let surface = surface.unwrap_or(&self.head);
         let long = self.groom.points as usize;
         style.places.chunks_exact(long).zip(&style.marks).enumerate().filter_map(|(guide, (points, mark))| {
-            let (at, place, _) = guide_contact(points, mark, surface)?;
+            let (at, place, _) = self.worsened_contact(guide, points, mark, surface)?;
             Some((guide as u32, at, place))
         }).collect()
     }
 
+    fn worsened_contact(&self, guide: usize, points: &[Vec3], mark: &GuideMark, surface: Option<&HeadField>) -> Option<(f32, Vec3, f32)> {
+        let contact = guide_contact(points, mark, surface.unwrap_or(&self.head))?;
+        (surface.is_some() || contact.2 < self.skin_contacts[guide] - 0.0005).then_some(contact)
+    }
+
     /// Tries to bend just the intersecting guides out of the surface, retaining their roots and segment lengths.
     pub fn clear_contacts(&self, style: &mut HairStyle, surface: Option<&HeadField>) -> bool {
-        let surface = surface.unwrap_or(&self.head);
+        let against = surface.unwrap_or(&self.head);
         let long = self.groom.points as usize;
         let mut changed = false;
         let mut candidate = vec![Vec3::ZERO; long];
         for (guide, (points, mark)) in style.places.chunks_exact_mut(long).zip(&style.marks).enumerate() {
-            let Some((_, _, depth)) = guide_contact(points, mark, surface) else { continue };
+            let Some((_, _, depth)) = self.worsened_contact(guide, points, mark, surface) else { continue };
             candidate.copy_from_slice(points);
             let length = lengths(points);
             for _ in 0..ROUNDS {
-                if let Some((at, place, _)) = guide_contact(&candidate, mark, surface) {
-                    let nearest = (at * (long - 1) as f32).round() as usize;
-                    let move_by = surface.pushed(place, APART) - place;
+                if let Some((at, place, _)) = guide_contact(&candidate, mark, against) {
+                    let nearest = ((at * (long - 1) as f32).round() as usize).clamp(1, long - 1);
+                    let mut move_by = against.pushed(place, APART) - place;
+                    let out = move_by.normalize_or(Vec3::Y);
+                    let segment = (candidate[nearest] - candidate[nearest - 1]).normalize_or_zero();
+                    if segment.dot(out) < -0.98 {
+                        // A straight outward push can leave a segment pointing directly into the surface.
+                        let (side, _) = out.any_orthonormal_pair();
+                        move_by += side * length[nearest - 1] * 0.6;
+                    }
                     for (index, point) in candidate.iter_mut().enumerate().skip(1) {
                         let weight = 1.0 / (1 + nearest.abs_diff(index)) as f32;
                         *point += move_by * weight;
                     }
                 }
                 self.hold(guide, &mut candidate, &length);
-                if let Some(against) = (!std::ptr::eq(surface, &*self.head)).then_some(surface) {
+                if let Some(against) = surface {
                     for at in 1..long {
                         let wanted = against.pushed(candidate[at], APART);
                         let way = (wanted - candidate[at - 1]).normalize_or(Vec3::Y);
@@ -629,7 +697,7 @@ impl Brushes {
                     }
                 }
             }
-            let changed_depth = guide_contact(&candidate, mark, surface).map_or(0.0, |(_, _, depth)| depth);
+            let changed_depth = guide_contact(&candidate, mark, against).map_or(0.0, |(_, _, depth)| depth);
             let old_head = guide_contact(points, mark, &self.head).map_or(0.0, |(_, _, depth)| depth);
             let new_head = guide_contact(&candidate, mark, &self.head).map_or(0.0, |(_, _, depth)| depth);
             if changed_depth > depth + 0.0005 && new_head >= old_head.min(0.0) - 0.0005 {
@@ -987,7 +1055,16 @@ mod tests {
 
     #[test]
     fn a_cut_goes_through_all_hair_at_one_place() {
-        let (groom, head, brushes) = hairy();
+        let (groom, head, _) = hairy();
+        let mut groom = (*groom).clone();
+        // The general follow fixture assigns every strand two extra, randomly placed guides. A physical cut
+        // test needs local binding so a cut on one side cannot shorten strands attached on the opposite side.
+        for (strand, follow) in groom.follows.iter_mut().enumerate() {
+            follow.guides = [strand as u16; 3];
+            follow.shares = [0; 2];
+        }
+        let groom = Arc::new(groom);
+        let brushes = Brushes::new(groom.clone(), head.clone());
         let plain = HairStyle::new(&groom);
         let mut style = plain.clone();
         let brush = Brush { radius: 0.02, is_mirrored: false, ..Brush::default() };
@@ -1020,7 +1097,9 @@ mod tests {
         // The fixture supplies 17 points inside this sample.
         assert!(near.len() >= 16 && mean > 100.5, "{mean}");
         let far = (0..shade.openness.len()).filter(|at| groom.place(*at).x < -0.05);
-        assert!(far.clone().count() > 1000 && far.into_iter().all(|at| shade.openness[at] == 100 && shade.normals[at] == groom.normals[at]));
+        let changed = far.clone().filter(|&at| shade.openness[at] != 100 || shade.normals[at] != groom.normals[at]).count();
+        let far = far.count();
+        assert!(far > 1000 && changed == 0, "{changed} of {far} far samples changed");
         assert!(shading.shade(&HairStyle::default()).is_none());
     }
 }
