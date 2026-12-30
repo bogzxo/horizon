@@ -22,6 +22,7 @@ use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
 use crate::blockout3d::{self, ColliderPiece};
 use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece, ShapeStore, SharedData, pose::world_pose};
 use crate::render3d::nanite::CollisionMesh;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, EntityId, SeenChanges, Transform3D, World};
 
 /// Which shape each model collides with. A world keeps it when it goes back to a snapshot.
@@ -30,6 +31,8 @@ pub struct MeshShapes3D {
     meshes: BTreeMap<AssetPath, ShapeKey>,
     /// The triangles of each model, for what grows on them.
     triangles: BTreeMap<AssetPath, CollisionMesh>,
+    /// Material metadata used by growth alongside the collision triangles.
+    growth_materials: BTreeMap<AssetPath, GrowthMaterials>,
     /// Those whose vertices have colours, which a ground can ask for its layers.
     painted: BTreeMap<AssetPath, Arc<CollisionMesh>>,
     /// The lowest and the highest corner of each model.
@@ -49,6 +52,8 @@ pub struct MeshShapes3D {
     /// The shapes of blocks that are gone, those first that went first. Others may have the same.
     left: VecDeque<ShapeKey>,
 }
+
+pub(crate) type GrowthMaterials = (Arc<[String]>, Arc<[Option<ImportedMaterial>]>);
 
 /// So many destroyed entities are seen to together.
 const GONE: usize = 64;
@@ -77,6 +82,17 @@ impl MeshShapes3D {
 
     pub(super) fn mesh(&self, asset: &AssetPath) -> Option<&CollisionMesh> {
         self.triangles.get(asset)
+    }
+
+    pub(crate) fn give_growth_materials(&mut self, asset: &AssetPath, materials: &GrowthMaterials) {
+        let known = self.growth_materials.get(asset);
+        if known.is_none_or(|known| !Arc::ptr_eq(&known.0, &materials.0) || !Arc::ptr_eq(&known.1, &materials.1)) {
+            self.growth_materials.insert(asset.clone(), materials.clone());
+        }
+    }
+
+    pub(super) fn growth_materials(&self, asset: &AssetPath) -> Option<&GrowthMaterials> {
+        self.growth_materials.get(asset)
     }
 
     #[cfg(test)]

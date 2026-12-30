@@ -94,6 +94,7 @@ pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
 pub(crate) use ground::{GroundAsked, up_at};
 pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use growth::{Growth3D, GrowthFile3D, Growths3D, Shown3D, painted_parts};
+pub(crate) use growth::takes_growth;
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
 pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D, LocomotionState3D, Locomotions3D};
@@ -126,7 +127,7 @@ pub use survey::{Spot3D, Survey3D};
 pub use scatter::{KNEE, Scatter3D, ScatterCollision3D, ScatterShape3D, ScatterSide3D};
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
-pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
+pub(crate) use shapes::{GrowthMaterials, provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use soft_motion::{SOFTENED, soften};

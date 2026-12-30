@@ -13,7 +13,7 @@ use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, FieldSet3D, MaterialWear3D, registry};
-use crate::assets2d::ComponentType;
+use crate::assets2d::{ComponentType, SceneAssets, hor_files};
 use crate::assets3d::{TextureKind, TextureSource, WearPart};
 use crate::assets2d::PropertyKind;
 use crate::hidl::Value;
@@ -458,6 +458,11 @@ pub struct Materials3D {
 }
 
 impl Materials3D {
+    /// Reads the material files of an open scene's project, including projects without scripts.
+    pub fn for_scene(assets: &SceneAssets) -> (Self, Vec<String>) {
+        Self::load(&hor_files(assets.assets().store()), |path| assets.text(path).map_err(|why| why.to_string()))
+    }
+
     /// The materials, and a sentence on each field that is wrong. The other fields of such a file count.
     pub fn new(files: impl IntoIterator<Item = (AssetPath, FieldSet3D)>) -> (Self, Vec<String>) {
         static LAST: AtomicU64 = AtomicU64::new(0);

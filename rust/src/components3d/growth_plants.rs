@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use glam::{Affine3, IVec3, Vec3};
+use glam::{Affine3, IVec3, Quat, Vec3};
 
 use super::plant_kind::{Block, Placed, Sown};
 use super::{AssetPath, Growth3D, PlantKind3D};
@@ -49,6 +49,7 @@ pub(super) struct Plants {
     rows: Option<Coming>,
     coming: Option<(Wanted, Coming)>,
     matrix: Affine3,
+    light: Option<Vec3>,
     /// By the number of the plant in [`Growth3D::plants`].
     pub sown: Vec<Arc<Sown>>,
 }
@@ -59,7 +60,7 @@ impl Plants {
     }
 
     /// Whether any of them is another one now, or stands in another place. `cells` are there as soon as there is a cover.
-    pub fn follow(&mut self, look: &Growth3D, version: u64, cover: &Arc<Cover>, cells: &Arc<OnceLock<Cells>>, mesh: &CollisionMesh, up: Vec3, matrix: Affine3) -> bool {
+    pub fn follow(&mut self, look: &Growth3D, version: u64, cover: &Arc<Cover>, cells: &Arc<OnceLock<Cells>>, mesh: &CollisionMesh, up: Vec3, matrix: Affine3, light: Vec3) -> bool {
         if look.plants.is_empty() || !(look.plant_scale > 0.0) || !matrix.is_finite() {
             return self.clear();
         }
@@ -85,12 +86,18 @@ impl Plants {
             super::growth::on_another_thread(move || _ = to.set(cells.get().map_or_else(Vec::new, |cells| rows_of(&of, &cover, cells, &mesh))));
             self.coming = Some((wanted, rows));
         }
-        if !is_new && self.matrix == matrix {
+        let light = look.climbs.then_some(light);
+        let same_light = match (self.light, light) {
+            (Some(old), Some(now)) => old.dot(now) >= 0.996,
+            (None, None) => true,
+            _ => false,
+        };
+        if !is_new && self.matrix == matrix && same_light {
             return false;
         }
-        self.matrix = matrix;
+        (self.matrix, self.light) = (matrix, light);
         let Some(rows) = self.rows.as_ref().and_then(|rows| rows.get()) else { return false };
-        self.sown = rows.iter().map(|rows| Arc::new(rows.stand(matrix))).collect();
+        self.sown = rows.iter().map(|rows| Arc::new(rows.stand(matrix, light))).collect();
         true
     }
 
@@ -104,10 +111,18 @@ impl Plants {
 
 impl Rows {
     /// The same plants in the world.
-    fn stand(&self, matrix: Affine3) -> Sown {
+    fn stand(&self, matrix: Affine3, light: Option<Vec3>) -> Sown {
         let (_, turn, _) = matrix.to_scale_rotation_translation();
-        let places: Vec<Placed> =
-            self.places.iter().map(|placed| Placed { at: matrix.transform_point3(placed.at), rotation: turn * placed.rotation, ..*placed }).collect();
+        let places: Vec<Placed> = self.places.iter().map(|placed| {
+            let mut rotation = turn * placed.rotation;
+            if let Some(light) = light {
+                let normal = rotation * Vec3::Y;
+                let along = light - normal * light.dot(normal);
+                let tilted = (normal + along * 0.32).normalize();
+                rotation = Quat::from_rotation_arc(normal, tilted) * rotation;
+            }
+            Placed { at: matrix.transform_point3(placed.at), rotation, ..*placed }
+        }).collect();
         let blocks: Vec<Block> = self.blocks.iter().map(|(key, range)| Block::of(*key, range.start, &places[range.clone()])).collect();
         let low = blocks.iter().map(|block| block.low).reduce(Vec3::min).unwrap_or_default();
         let high = blocks.iter().map(|block| block.high).reduce(Vec3::max).unwrap_or_default();
@@ -250,7 +265,7 @@ mod tests {
         let cells = cells();
         let rows = rows_of(&wanted(false), &cover(&cells, 1.0), &cells, &wall());
         let matrix = Affine3::from_scale_rotation_translation(Vec3::ONE, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::X * 10.0);
-        let sown = rows[1].stand(matrix);
+        let sown = rows[1].stand(matrix, None);
         assert!(!sown.blocks.is_empty() && sown.blocks.windows(2).all(|two| two[0].key < two[1].key));
         assert_eq!(sown.blocks.last().unwrap().places.end, sown.places.len());
         for (there, here) in sown.places.iter().zip(&rows[1].places) {

@@ -504,6 +504,18 @@ impl Scene2DApp for Player {
         };
         #[cfg(not(all(feature = "nanite", not(target_arch = "wasm32"))))]
         let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
+        #[cfg(feature = "nanite")]
+        {
+            #[cfg(feature = "scripting")]
+            let standalone = host.is_none();
+            #[cfg(not(feature = "scripting"))]
+            let standalone = true;
+            if standalone && self.scene.is_3d() {
+                let (materials, problems) = horizon::components3d::Materials3D::for_scene(&self.assets);
+                materials.provide(ctx.world);
+                problems.iter().for_each(|problem| complain(problem));
+            }
+        }
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
         if self.scene.is_3d() && self.starts_landscape(ctx.world, registry) {
             horizon::components3d::Environment3D::streamed_scene_daylight(ctx.world, &self.scene);

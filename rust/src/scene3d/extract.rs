@@ -1873,6 +1873,7 @@ impl Extractor3D {
                     if let Some((color, is_painted)) = slot.dye.and_then(|dye| hair::dye_for(name, own, dye)) {
                         dressed = dyed(dressed, color, is_painted);
                     }
+                    let growth = if growth != 0 && crate::components3d::takes_growth(name, own, over) { growth } else { 0 };
                     grown(dry_until(dressed, dry), growth)
                 }));
                 slot.materials = Some(run);

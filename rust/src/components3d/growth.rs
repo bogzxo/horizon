@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use super::growth_plants::Plants;
 use super::plant_kind::Sown;
-use super::{AssetPath, LookFiles3D, Mesh3D, MeshShapes3D, RigidBody3D, place};
+use super::{AssetPath, DirectionalLight3D, LookFiles3D, Material3D, Materials3D, Mesh3D, MeshShapes3D, RigidBody3D, place};
 use crate::render3d::nanite::CollisionMesh;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::scene::{Component, ComponentId, Context, Entity, EntityId, Holders, World};
 use crate::surface::{Cells, Cover, Growth, Paint, Patch};
 
@@ -132,14 +133,21 @@ type Cut = Arc<OnceLock<Cells>>;
 
 struct Model {
     mesh: CollisionMesh,
-    /// By the bits of their size.
-    cells: Vec<(u32, Cut)>,
+    surfaces: Vec<Surface>,
+}
+
+struct Surface {
+    size: u32,
+    allowed: Vec<bool>,
+    cells: Cut,
+    triangles: Arc<[[u32; 3]]>,
 }
 
 /// What decides about a cover.
 #[derive(Clone)]
 struct Wanted {
     cells: Cut,
+    triangles: Arc<[[u32; 3]]>,
     /// Of a cell.
     size: f32,
     growth: Growth,
@@ -255,10 +263,15 @@ impl Growths3D {
         self.grown.values_mut().for_each(|grown| grown.seen = false);
         let mut changed = false;
         let mut holders = std::mem::take(&mut self.holders);
+        let light = world.query::<DirectionalLight3D>().find_map(|(id, sun)| {
+            (sun.illuminance > 0.0 && world.hierarchy_enabled(id))
+                .then(|| world.world_matrix(id)?.transform_vector3(Vec3::Z).try_normalize())
+                .flatten()
+        }).unwrap_or(Vec3::Y);
         for (id, entity) in holders.find(world) {
             let growths = entity.component_infos().filter(|info| info.enabled).filter_map(|info| Some((info.id, world.component::<Growth3D>(info.id)?)));
             for (component, look) in growths {
-                changed |= self.follow_one(world, id, entity, component, look);
+                changed |= self.follow_one(world, id, entity, component, look, light);
             }
         }
         self.holders = holders;
@@ -267,7 +280,7 @@ impl Growths3D {
         changed | (before != self.grown.len())
     }
 
-    fn follow_one(&mut self, world: &World, id: EntityId, entity: &Entity, component: ComponentId, look: &Growth3D) -> bool {
+    fn follow_one(&mut self, world: &World, id: EntityId, entity: &Entity, component: ComponentId, look: &Growth3D, light: Vec3) -> bool {
         let before = self.grown.get(&component).and_then(|grown| grown.of.as_ref().or(grown.coming.as_ref().map(|(of, _)| of))).cloned();
         let wanted = self.wanted(world, id, entity, look, before.as_ref());
         let grown = self.grown.entry(component).or_insert_with(|| Grown { painted: String::new(), shown: None, of: None, coming: None, plants: Plants::default(), seen: true });
@@ -297,8 +310,8 @@ impl Growths3D {
             grown.coming = Some((wanted.clone(), start(wanted, mesh.clone())));
         }
         if let (Some(of), Some(shown), Some(matrix)) = (&grown.of, &grown.shown, world.world_matrix(id)) {
-            let mesh = &self.models[&mesh_of(entity)].mesh;
-            changed |= grown.plants.follow(look, shown.version, &shown.cover, &of.cells, mesh, of.growth.up, matrix);
+            let mesh = CollisionMesh { indices: of.triangles.clone(), ..self.models[&mesh_of(entity)].mesh.clone() };
+            changed |= grown.plants.follow(look, shown.version, &shown.cover, &of.cells, &mesh, of.growth.up, matrix, light);
         }
         changed
     }
@@ -306,31 +319,37 @@ impl Growths3D {
     /// What a component asks for now. `None` without a model.
     fn wanted(&mut self, world: &World, id: EntityId, entity: &Entity, look: &Growth3D, before: Option<&Wanted>) -> Option<Wanted> {
         let asset = mesh_of(entity);
-        let mesh = world.resources.get::<MeshShapes3D>()?.mesh(&asset)?.clone();
+        let shapes = world.resources.get::<MeshShapes3D>()?;
+        let mesh = shapes.mesh(&asset)?.clone();
         let (scale, rotation, _) = world.world_matrix(id)?.to_scale_rotation_translation();
         let scale = scale.abs().element_product().cbrt();
         if !(scale > 1e-4 && scale.is_finite()) {
             return None;
         }
         let (size, paint) = self.paint_of(world, &look.painted).unwrap_or_else(|| {
-            let across = world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.bounds(&asset));
+            let across = shapes.bounds(&asset);
             let across = across.map_or(0.0, |[low, high]| (high - low).max_element() * scale);
             ((across / ACROSS).clamp(SMALLEST, CELL) / scale, self.nothing.clone())
         });
-        let model = self.models.entry(asset).or_insert_with(|| Model { mesh: mesh.clone(), cells: vec![] });
-        if !Arc::ptr_eq(&model.mesh.positions, &mesh.positions) {
-            *model = Model { mesh: mesh.clone(), cells: vec![] };
+        let allowed = allowed_slots(world, entity, shapes, &asset);
+        let model = self.models.entry(asset).or_insert_with(|| Model { mesh: mesh.clone(), surfaces: vec![] });
+        if !Arc::ptr_eq(&model.mesh.positions, &mesh.positions) || !Arc::ptr_eq(&model.mesh.indices, &mesh.indices) {
+            *model = Model { mesh: mesh.clone(), surfaces: vec![] };
         }
-        let cells = match model.cells.iter().find(|(bits, _)| *bits == size.to_bits()) {
-            Some((_, cells)) => cells.clone(),
+        let (cells, triangles) = match model.surfaces.iter().find(|surface| surface.size == size.to_bits() && surface.allowed == allowed) {
+            Some(surface) => (surface.cells.clone(), surface.triangles.clone()),
             None => {
                 // Those of another size are only there as long as something is shown with them.
-                model.cells.retain(|(_, cells)| Arc::strong_count(cells) > 1);
+                model.surfaces.retain(|surface| Arc::strong_count(&surface.cells) > 1);
                 let cells = Cut::default();
-                model.cells.push((size.to_bits(), cells.clone()));
-                cells
+                let triangles = growable_triangles(&mesh, &allowed);
+                model.surfaces.push(Surface { size: size.to_bits(), allowed, cells: cells.clone(), triangles: triangles.clone() });
+                (cells, triangles)
             }
         };
+        if triangles.is_empty() {
+            return None;
+        }
         let mut growth = look.growth(scale, rotation);
         if let Some(before) = before {
             let stays = growth.up.dot(before.growth.up) > TURNED && growth.damp.dot(before.growth.damp) > TURNED;
@@ -344,7 +363,7 @@ impl Growths3D {
             Some(before) => before.growth.foot,
             None => foot(&mesh),
         };
-        Some(Wanted { cells, size, growth, paint })
+        Some(Wanted { cells, triangles, size, growth, paint })
     }
 
     fn paint_of(&self, world: &World, painted: &str) -> Option<(f32, Arc<Paint>)> {
@@ -379,7 +398,43 @@ impl Growth3D {
 }
 
 fn mesh_of(entity: &Entity) -> AssetPath {
-    entity.components::<Mesh3D>().next().map(|mesh| mesh.asset.clone()).unwrap_or_default()
+    entity.enabled_components::<Mesh3D>().next().map(|mesh| mesh.asset.clone()).unwrap_or_default()
+}
+
+fn allowed_slots(world: &World, entity: &Entity, shapes: &MeshShapes3D, asset: &AssetPath) -> Vec<bool> {
+    let Some((names, imported)) = shapes.growth_materials(asset) else { return vec![] };
+    let files = world.resources.get::<Materials3D>();
+    names.iter().enumerate().map(|(slot, name)| {
+        let over = entity.enabled_components::<Material3D>().filter(|look| {
+            if look.slot.is_empty() { slot == 0 } else { look.slot == *name }
+        }).last().map(|look| Materials3D::resolved(files, look));
+        takes_growth(name, imported.get(slot).and_then(Option::as_ref), over.as_deref())
+    }).collect()
+}
+
+/// Keeps growth off doors and glass using the same material information for the layer and for plant placement.
+pub(crate) fn takes_growth(slot: &str, imported: Option<&ImportedMaterial>, over: Option<&Material3D>) -> bool {
+    let protected = |name: &str| name.split(|letter: char| !letter.is_ascii_alphanumeric()).any(|word| {
+        let word = word.to_ascii_lowercase();
+        ["glass", "door"].iter().any(|kind| word.starts_with(*kind) || word.ends_with(*kind))
+    });
+    if protected(slot) || imported.is_some_and(|material| protected(&material.name)) {
+        return false;
+    }
+    if let Some(from) = over {
+        return !from.unlit && from.glass.opacity >= 1.0 && from.translucency <= 0.0;
+    }
+    imported.is_none_or(|from| !from.unlit && from.opacity >= 1.0 && from.translucency <= 0.0)
+}
+
+fn growable_triangles(mesh: &CollisionMesh, allowed: &[bool]) -> Arc<[[u32; 3]]> {
+    if allowed.iter().all(|slot| *slot) {
+        return mesh.indices.clone();
+    }
+    mesh.indices.iter().enumerate().filter_map(|(index, triangle)| {
+        let slot = usize::from(mesh.slots.get(index).copied().unwrap_or(0));
+        allowed.get(slot).copied().unwrap_or(true).then_some(*triangle)
+    }).collect()
 }
 
 /// Lets another thread work out a cover, and the cells of its model if nobody has.
@@ -389,7 +444,7 @@ fn start(wanted: Wanted, mesh: CollisionMesh) -> Arc<OnceLock<Cover>> {
     let work = move || {
         let cells = wanted.cells.get_or_init(|| {
             let points: Vec<Vec3> = mesh.positions.iter().map(|at| Vec3::from(*at)).collect();
-            Cells::new(&points, &mesh.indices, wanted.size)
+            Cells::new(&points, &wanted.triangles, wanted.size)
         });
         _ = to.set(Cover::new(cells, &wanted.growth, &wanted.paint));
     };
@@ -415,6 +470,29 @@ mod tests {
     use glam::Affine3;
 
     use super::*;
+
+    #[test]
+    fn ivy_uses_the_wall_beside_glass_and_doors() {
+        let glass = ImportedMaterial { opacity: 0.15, ..Default::default() };
+        let leaves = ImportedMaterial { translucency: 0.25, ..Default::default() };
+        let clear_coat = Material3D { coat: super::super::MaterialCoat3D { strength: 0.8, ..Default::default() }, ..Default::default() };
+        let allowed = [
+            takes_growth("Wall", None, None),
+            takes_growth("Window", Some(&glass), None),
+            takes_growth("FrontDoor", None, None),
+            takes_growth("PlacedLeaves", Some(&leaves), None),
+            takes_growth("Painted wall", None, Some(&clear_coat)),
+        ];
+        assert_eq!(allowed, [true, false, false, false, true]);
+        let mesh = CollisionMesh {
+            indices: Arc::from([[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11], [12, 13, 14]]),
+            slots: Arc::from([0, 1, 2, 3, 4]),
+            ..Default::default()
+        };
+        assert_eq!(&*growable_triangles(&mesh, &allowed), &[[0, 1, 2], [12, 13, 14]]);
+        let encoded_glass = CollisionMesh { indices: Arc::from([[0, 1, 2]]), ..Default::default() };
+        assert!(growable_triangles(&encoded_glass, &[false]).is_empty());
+    }
     use crate::components3d::{LookKind, look_files, provide_collision};
     use crate::surface::Brush;
 
