@@ -64,6 +64,14 @@ pub struct Pipeline3D {
 }
 
 impl GameplayHost {
+    pub(super) fn apply_soft_body_motion(&self, world: &mut World) {
+        let Some(view) = self.pipeline3d_view() else { return };
+        let Ok(fields) = self.vm().heap().object(view) else { return };
+        if let Some(Value::Bool(enabled)) = fields.get("soft_body_motion") {
+            crate::components3d::SoftBodyMotion3D::set_enabled(world, *enabled);
+        }
+    }
+
     /// What `pipeline3d.debug_view` and `pipeline3d.set_preset` ask for right now. It goes back with the
     /// scripts when the game is rewound.
     pub fn pipeline3d(&self) -> Pipeline3D {

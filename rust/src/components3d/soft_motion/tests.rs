@@ -158,6 +158,41 @@ fn without_any_of_it_a_pose_is_that_of_the_clips() {
 }
 
 #[test]
+fn the_graphics_switch_fades_to_the_clips_and_releases_the_solver() {
+    let mut stage = Stage::new("Stand");
+    SoftBodyMotion3D::set_enabled(&mut stage.world, false);
+    stage.go_on(4);
+    assert!(stage.animator().soft().is_none());
+    assert!(!stage.world.resources.contains::<SoftMotions3D>());
+
+    SoftBodyMotion3D::set_enabled(&mut stage.world, true);
+    stage.go_on(1);
+    let strength = stage.animator().soft().unwrap().strength;
+    assert!(strength[0] > 0.0 && strength[0] < 1.0);
+    assert_eq!(strength[1], 0.0);
+    stage.go_on(30);
+    let hair = joint(&stage.rig, "Ponytail01");
+    let full = stage.places(1.0)[hair];
+    let mut clips = Poses::default();
+    stage.world.get::<Animator3D>(stage.figure).unwrap().clips(&stage.rig, 1.0, &mut clips);
+    let plain = stage.rig.joints_of(&clips.pose)[hair];
+    assert_ne!(full, plain);
+
+    SoftBodyMotion3D::set_enabled(&mut stage.world, false);
+    stage.go_on(1);
+    assert!(stage.places(0.0)[hair].abs_diff_eq(full, 1.0e-5));
+    let faded = stage.places(1.0)[hair];
+    assert_ne!(faded, full);
+    assert_ne!(faded, plain);
+    assert!(stage.animator().soft().unwrap().track.was.is_none());
+
+    stage.go_on(30);
+    assert!(stage.animator().soft().is_none());
+    assert_eq!(stage.places(0.5)[hair], plain);
+    assert!(!stage.world.resources.contains::<SoftMotions3D>());
+}
+
+#[test]
 fn feet_stay_while_somebody_breathes_and_shifts_their_weight() {
     let mut stage = Stage::new("Stand");
     let (mut hips, mut chest) = ([f32::MAX, f32::MIN], [f32::MAX, f32::MIN]);

@@ -1061,6 +1061,7 @@ pub(super) struct Rules {
     pub is_3d: bool,
     /// Whether the scripts may connect to servers, `uses: [net]` in `project.hor`.
     pub may_connect: bool,
+    starts_without_soft_motion: bool,
     /// The namespace of a script that names none. `None` without a `project.hor`, and then such a script is on
     /// its own.
     namespace: Option<String>,
@@ -1101,7 +1102,7 @@ impl Rules {
         let (is_3d, scenes) = (project.is_3d, project.scenes.clone());
         // Scripts without a project have the usual typing, as in the editor.
         if project.manifest.trim().is_empty() {
-            return Ok(Self { is_3d, may_connect: false, typing: TypingMode::default(), namespace: None, target, scenes });
+            return Ok(Self { is_3d, target, scenes, ..Self::default() });
         }
         let input = Module { path: "project.hor", source: &project.manifest };
         let manifest = hidl_compiler::packages::parse_manifest(input).map_err(|wrong| {
@@ -1115,7 +1116,7 @@ impl Rules {
         let may_connect = manifest.uses.iter().flatten().any(|name| name == "net");
         // One that names no namespace is played as scripts without a project are.
         let namespace = Some(manifest.namespace).filter(|namespace| !namespace.is_empty());
-        Ok(Self { is_3d, may_connect, typing, namespace, target, scenes })
+        Ok(Self { is_3d, may_connect, starts_without_soft_motion: !manifest.soft_body_motion, typing, namespace, target, scenes })
     }
 }
 
@@ -1280,7 +1281,13 @@ pub(super) fn transform_sources(
     sources: &[ScriptSource],
     rules: &Rules,
 ) -> Result<Vec<(String, String)>, GameplayError> {
-    let engine = prelude(rules.is_3d).to_owned() + &scenes_of(&rules.scenes);
+    let prelude = prelude(rules.is_3d);
+    let mut engine = if rules.is_3d && rules.starts_without_soft_motion {
+        prelude.replace("var soft_body_motion: bool = true;", "var soft_body_motion: bool = false;")
+    } else {
+        prelude.to_owned()
+    };
+    engine.push_str(&scenes_of(&rules.scenes));
     let mut texts = vec![(PRELUDE_PATH.to_owned(), engine)];
     let mut problems = Vec::new();
     let mut chosen: Vec<Cow<'_, str>> = Vec::with_capacity(sources.len());
@@ -2059,6 +2066,7 @@ impl GameplayHost {
     fn carry_out(&mut self, world: &mut World) -> Result<(), ScriptFault> {
         #[cfg(feature = "nanite")]
         {
+            self.apply_soft_body_motion(world);
             let done = self.carry_out_weather(world);
             self.trap(done, "weather", None)?;
             let done = self.carry_out_blends(world);

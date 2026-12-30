@@ -526,6 +526,31 @@ fn host_binds_every_schema_entry() {
 }
 
 #[test]
+fn the_game_reads_and_changes_character_soft_motion() {
+    let script = r#"behaviour Probe {
+        var initial: bool = false;
+        var changed: bool = false;
+        on ready {
+            this.initial = pipeline3d.soft_body_motion;
+            pipeline3d.soft_body_motion = !this.initial;
+        }
+        on fixed_tick(dt) { this.changed = pipeline3d.soft_body_motion; }
+    }"#;
+    for expected in [true, false] {
+        let mut files = Files::scene(script, "entity Probe { Probe probe {} }");
+        if !expected {
+            let manifest = format!("{}, soft_body_motion: false }}", MANIFEST.trim_end_matches('}').trim_end());
+            files.0.insert("project.hor".into(), manifest.into_bytes());
+        }
+        let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+        game.step();
+        game.step();
+        assert_eq!(game.field("Probe", "initial"), Value::Bool(expected));
+        assert_eq!(game.field("Probe", "changed"), Value::Bool(!expected));
+    }
+}
+
+#[test]
 fn a_whole_wear_amount_is_a_float_in_every_script_tier() {
     let files = Files::scene(
         r#"behaviour Probe {
