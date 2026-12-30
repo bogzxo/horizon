@@ -796,7 +796,7 @@ mod tests {
                 for (triangle, &slot) in mesh.indices.iter().zip(&mesh.triangle_slots) {
                     let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
                     if mesh.slots[slot as usize].name == "Outer" && a.y.max(b.y).max(c.y) > height + 0.4 {
-                        let on_end = |x| [a, b, c].iter().all(|p| (p.x - x).abs() < 0.001);
+                        let on_end = |x: f32| [a, b, c].iter().all(|p| (p.x - x).abs() < 0.001);
                         assert!(on_end(-0.1) || on_end(8.1), "gable wall off the wall plane: {a:?}, {b:?}, {c:?}");
                         gable_faces += 1;
                     }
