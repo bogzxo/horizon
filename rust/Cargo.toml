@@ -47,6 +47,7 @@ horizon-tooling = { path = "crates/horizon-tooling" }
 horizon-agent = { path = "crates/horizon-agent" }
 horizon-scene = { path = "crates/horizon-scene" }
 horizon-nature = { path = "crates/horizon-nature" }
+horizon-paths = { path = "crates/horizon-paths" }
 horizon-scatter = { path = "crates/horizon-scatter" }
 horizon-bridge = { path = "crates/horizon-bridge" }
 horizon-mesh3d = { path = "crates/horizon-mesh3d" }

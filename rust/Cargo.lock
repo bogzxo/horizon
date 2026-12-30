@@ -2608,6 +2608,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-paths"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "horizon-mesh3d",
+ "horizon-nature",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "horizon-physics2d"
 version = "0.1.0"
 dependencies = [
