@@ -5823,12 +5823,30 @@ fn convert_prop(
 ) -> Result<Value, Trap> {
     #[cfg(feature = "nanite")]
     if names.name == "wear.effects" && let Doc::Array(effects) = value {
-        let effects = effects.iter().map(crate::components3d::WearEffect3D::for_script).collect();
-        return to_vm(heap, &Doc::Array(effects), None);
+        return convert_wear_effects(heap, effects);
     }
     Ok(match (value, names.kind) {
         (Doc::Number(n), Some(PropertyKind::Float | PropertyKind::MaybeFloat)) => Value::F32(*n as f32),
         (Doc::Number(n), Some(PropertyKind::Int | PropertyKind::MaybeInt)) => Value::Int(n.round_ties_even() as i64),
         _ => to_vm(heap, value, None)?,
     })
+}
+
+/// The types of the fields inside the list are given by the HIDL shape.
+#[cfg(feature = "nanite")]
+fn convert_wear_effects(heap: &mut Heap, effects: &[Doc]) -> Result<Value, Trap> {
+    let shape = schema::D3.shapes.iter().find(|shape| shape.name == "WearEffect3D").expect("the wear effect shape is registered");
+    let effects = effects.iter().map(|effect| {
+        let Doc::Object(fields) = crate::components3d::WearEffect3D::for_script(effect) else {
+            return to_vm(heap, effect, None);
+        };
+        let object = heap.alloc_object()?;
+        for (name, field) in fields {
+            let ty = shape.members.iter().find(|member| member.name == name).map(|member| member.ty);
+            let value = to_vm(heap, &field, ty)?;
+            heap.set_field(object, &name, value)?;
+        }
+        Ok(Value::Object(object))
+    }).collect::<Result<Vec<_>, _>>()?;
+    heap.list_from(effects).map(Value::List)
 }
