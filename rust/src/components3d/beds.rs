@@ -9,7 +9,7 @@ use glam::{Affine3, IVec2, Vec2, Vec3};
 
 use super::TerrainLook;
 use super::holes::Opening;
-use super::roads::Grader;
+use super::roads::{Grader, laid_roads, road_network};
 use crate::nature::{Cut, Line, depths};
 use crate::terrain::{Area, BLOCK, Heights};
 
@@ -110,20 +110,21 @@ impl Beds {
     /// each of them shows the beds of all. `base` are the heights as somebody has sculpted them.
     pub(super) fn of(terrains: &[(TerrainLook, Affine3)], (rivers, roads, openings): (&[Digger], &[Grader], &[Opening]), base: &Heights) -> Self {
         let mut levelled: BTreeMap<(i32, i32), Vec<Corner>> = BTreeMap::new();
-        let shapes = |road: &&Grader| road.road.shapes_terrain;
+        let graders: Vec<_> = roads.iter().collect();
+        let network = road_network(&graders);
         for (look, place) in terrains.iter().filter(|_| roads.iter().any(|road| road.road.shapes_terrain)) {
             let back = place.inverse();
             if !back.is_finite() {
                 continue;
             }
-            let flat = back.matrix3.x_axis.length();
+            let (flat, up) = (back.matrix3.x_axis.length(), back.matrix3.y_axis.length());
             let base = &base.clone().with_cell(look.cell);
-            for road in roads.iter().filter(shapes) {
-                let (cuts, shares) = road.laid(|at| ground(base, look, (place, &back), at));
+            let laid = laid_roads(&graders, &network, |at| ground(base, look, (place, &back), at), false).profiles;
+            for (road, (cuts, shares)) in roads.iter().zip(laid).filter(|(road, _)| road.road.shapes_terrain) {
                 for (block, there) in near(look, back, flat, &Course { cuts: &cuts, deep: &shares, length: road.line.length(), banks: road.road.shoulder }) {
                     let corners = levelled.entry(block).or_insert_with(|| vec![Corner::LEFT_ALONE; CORNERS]);
                     for (corner, near) in corners.iter_mut().zip(there).filter(|(_, near)| near.squared.is_finite()) {
-                        let under = level(road, &near, flat);
+                        let under = level(road, &near, flat, up);
                         if under.goes_before(corner) {
                             *corner = under;
                         }
@@ -197,12 +198,14 @@ pub(super) fn ground(base: &Heights, look: &TerrainLook, (place, back): (&Affine
 }
 
 /// What a road does to a corner.
-fn level(road: &Grader, near: &Near, flat: f32) -> Corner {
+fn level(road: &Grader, near: &Near, flat: f32, up: f32) -> Corner {
     let away = near.squared.sqrt();
     let share = road.share(away / flat, near.half / flat) * near.deep;
     let shoulder = (away - near.half) / (road.road.shoulder * flat).max(1.0e-6);
     let part = if away < near.half { away / near.half } else { 1.0 + shoulder };
-    Corner { away: part, to: near.level, share, lift: f32::INFINITY }
+    // Leave clearance below a separate road surface. Terrain-only roads retain their grade.
+    let clearance = if road.road.surface.is_empty() { 0.0 } else { 0.05 * up };
+    Corner { away: part, to: near.level - clearance, share, lift: f32::INFINITY }
 }
 
 /// What digs along a line.
@@ -419,6 +422,19 @@ mod tests {
 
     fn earth(world: &World, mask: &AssetPath, x: f32, z: f32) -> f32 {
         world.resources.get::<GroundMasks3D>().unwrap().get(mask).unwrap().at(Vec2::new(x, z))[GroundPart3D::Green as usize]
+    }
+
+    #[test]
+    fn terrain_is_five_centimeters_below_the_grade_under_a_road_surface() {
+        let (painted, _, _) = with_a_road(Road3D::default());
+        let (surface, _, _) = with_a_road(Road3D {
+            surface: AssetPath::new("asphalt.material.hor"),
+            ..Road3D::default()
+        });
+        for x in [-20.0, 0.0, 20.0] {
+            assert!((ground(&painted, x, 0.0) - ground(&surface, x, 0.0) - 0.05).abs() < 0.001);
+            assert_eq!(ground(&painted, x, 6.0), ground(&surface, x, 6.0));
+        }
     }
 
     #[test]

@@ -119,6 +119,7 @@ pub struct Line {
     pub(crate) laid: Laid,
     cuts: Vec<Cut>,
     places: Arc<[Vec3]>,
+    control_cuts: Vec<usize>,
 }
 
 /// Two are the same if they were laid the same.
@@ -193,6 +194,7 @@ impl Line {
         let usual = (full * 0.25).clamp(0.25, 1.0);
         let is_sharp = laid.corners == PathCorners3D::Sharp;
         let mut cuts = vec![Cut { at: points[0].0, along: Vec2::ZERO, half: points[0].1, gone: 0.0 }];
+        let mut control_cuts = vec![0];
         for number in 0..ends {
             let ((from, wide), (to, next)) = (point(number), point(number + 1));
             // Beyond the ends of an open line it goes straight on.
@@ -216,6 +218,7 @@ impl Line {
                 let half = wide + (next - wide) * part * part * (3.0 - 2.0 * part);
                 cuts.push(Cut { at, along: Vec2::ZERO, half, gone });
             }
+            control_cuts.push(cuts.len() - 1);
         }
         let flat = |at: Vec3| Vec2::new(at.x, at.z);
         let (mut last, end) = (Vec2::ZERO, cuts.len() - 1);
@@ -241,7 +244,12 @@ impl Line {
             cuts.iter_mut().take_while(|cut| cut.along == Vec2::ZERO).for_each(|cut| cut.along = first);
         }
         let places = cuts.iter().map(|cut| cut.at).collect();
-        Some(Self { laid, cuts, places })
+        Some(Self { laid, cuts, places, control_cuts })
+    }
+
+    /// The cuts at authored points, including the closing cut of a closed path.
+    pub fn control_cuts(&self) -> impl ExactSizeIterator<Item = &Cut> + '_ {
+        self.control_cuts.iter().map(|&index| &self.cuts[index])
     }
 
     pub fn cuts(&self) -> &[Cut] {

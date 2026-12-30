@@ -862,6 +862,18 @@ mod tests {
         let (color, count) = mean(&draw(&red));
         // Three quarters of the square is the ball.
         assert!(color.x > color.y + 40.0 && (5500..8000).contains(&count), "{color} {count}");
+        // A solid unlit material keeps its document color through the lighting color space.
+        let dark = Material3D {
+            base_color: Vec4::new(42.0, 34.0, 30.0, 255.0) / 255.0,
+            unlit: true,
+            ..Default::default()
+        };
+        let dark = draw(&dark).rgba();
+        let center = &dark[(48 * 96 + 48) * 4..][..4];
+        for (&pixel, target) in center.iter().zip([42u8, 34, 30, 255]) {
+            assert!(pixel.abs_diff(target) <= 1, "{center:?}");
+        }
+
         let brightest = |look: &Material3D| draw(look).rgba().as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255).map(|pixel| pixel[1]).max().unwrap();
         // Something smooth mirrors the lamp, something rough doesn't.
         let smooth = Material3D { roughness: 0.1, ..red.clone() };

@@ -8,7 +8,7 @@ use super::tubes::{MOST_BESIDE, SIDES};
 use crate::assets2d::layers::{ALL, LayerUse};
 use crate::assets2d::props::{describe, number_value, read_float, read_text, read_vec3, read_vec4, vec3_value};
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
-use crate::blockout3d::pieces::Spread;
+use crate::blockout3d::pieces::{RegionShape, Spread};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
 use crate::nature::{SurfaceType, Path3D, PathCorners3D, River3D, Water3D, WaterShape3D, Weather};
@@ -168,6 +168,7 @@ pub fn register(registry: &mut Registry) {
         .register(ragdoll())
         .register(locomotion())
         .register(breakable())
+        .register(cut())
         .register(nav_mesh())
         .register(nav_mesh_agent())
         .register(block())
@@ -203,6 +204,7 @@ pub fn register(registry: &mut Registry) {
         .register(block_mesh())
         .register(kit_piece())
         .register(scatter())
+        .register(growth())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -236,6 +238,7 @@ pub fn register(registry: &mut Registry) {
             |c, v| c.layer = v,
         ))
         .register(audio_source())
+        .register(audio_area())
         .register(fog_volume())
         .register(hair())
         .register(garment())
@@ -357,6 +360,21 @@ fn scatter() -> ComponentType<Scatter3D> {
     );
     let scatter = scatter.uint("count", |c| c.count, |c, v| c.count = v).uint("seed", |c| c.seed, |c, v| c.seed = v);
     texts!(scatter; Text: target = str::to_owned, placed = str::to_owned)
+}
+
+fn growth() -> ComponentType<Growth3D> {
+    let text = |text: &String| Value::String(text.clone());
+    let read = |value: &Value| read_text(value).map(str::to_owned);
+    let growth = texts!(component::<Growth3D>("World", "Growth3D", "World"); Asset: material = AssetPath::new);
+    let growth = list(growth, "plants", |c| &mut c.plants, |c| &c.plants, text, read);
+    let growth = list(growth, "weights", |c| &mut c.weights, |c| &c.weights, |weight| number_value(*weight), read_float);
+    let growth = list(growth, "roots", |c| &mut c.roots, |c| &c.roots, |root| vec3_value(*root), read_vec3);
+    let growth = fields!(growth;
+        float: plant_density, plant_scale, amount, max_height, joints, top_faces, damp_side, patch_size, length, draw_distance;
+        bool: climbs;
+    );
+    let growth = growth.uint("seed", |c| c.seed, |c, v| c.seed = v);
+    texts!(growth; Text: painted = str::to_owned)
 }
 
 /// A list of values that are read and written one by one.
@@ -753,6 +771,14 @@ fn breakable() -> ComponentType<Breakable3D> {
     fields!(breakable; uint: chunks, seed; float: strength, thickness, lifetime; vec3: center; bool: repair;)
 }
 
+fn cut() -> ComponentType<Cut3D> {
+    let cut = texts!(component::<Cut3D>("Physics", "Cut3D", "Physics"); Asset: interior = AssetPath::new, model = AssetPath::new, baked = AssetPath::new);
+    let cut = choice!(cut, shape: RegionShape { "sphere" = Sphere, "box" = Box, "stroke" = Stroke });
+    let cut = choice!(cut, removed: CutRemoved3D { "vanish" = Vanish, "rubble" = Rubble });
+    let cut = list(cut, "points", |c| &mut c.points, |c| &c.points, |place| vec3_value(*place), read_vec3);
+    fields!(cut; uint: chunks, seed; float: jaggedness, thickness; vec3: center, size, rotation;)
+}
+
 fn nav_mesh() -> ComponentType<NavMesh3D> {
     let area = fields!(component::<NavMesh3D>("Physics", "NavMesh3D", "Physics");
         vec3: size;
@@ -817,4 +843,17 @@ fn audio_source() -> ComponentType<AudioSource3D> {
     let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
     let source = choice!(source, rolloff: AudioRolloff3D { "linear" = Linear, "logarithmic" = Logarithmic });
     fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, occlusion, reverb; angle: cone_angle; bool: spatialize, autoplay;)
+}
+
+fn audio_area() -> ComponentType<AudioArea3D> {
+    let area = component::<AudioArea3D>("Audio", "AudioArea3D", "Audio")
+        .asset("sound", |c: &AudioArea3D| c.sound.as_str(), |c, v| c.sound = AssetPath::new(v))
+        .bool("loop", |c| c.looping, |c, v| c.looping = v);
+    let area = choice!(area, shape: AudioAreaShape3D { "box" = Box, "sphere" = Sphere });
+    let area = choice!(area, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
+    let area = choice!(area, reverb.preset: AudioReverbPreset3D {
+        "off" = Off, "room" = Room, "hall" = Hall, "cave" = Cave, "valley" = Valley,
+    });
+    let area = fields!(area; vec3: size; float: volume, fade;);
+    group!(area, reverb; float: wet, decay;)
 }

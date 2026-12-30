@@ -565,6 +565,7 @@ impl Toolbar {
         let lower = (high - height::BUTTON) * 0.5;
         for (index, tool) in self.tools.iter().enumerate() {
             let wide = tool.width(font);
+            let wide = if tool.shape == ToolShape::Opens { wide.min((width - 2.0 * room).max(0.0)) } else { wide };
             let gap = match (x > room, tool.begins_group) {
                 (false, _) => 0.0,
                 (true, _) if tool.is_joined => line::THIN,

@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+tick-profile = ["rapier3d/profiler"]
+
 [dependencies]
 horizon-scene.workspace = true
 horizon-nature.workspace = true

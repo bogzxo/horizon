@@ -151,6 +151,38 @@ fn a_stiff_garment_goes_with_one_bone() {
 }
 
 #[test]
+fn a_garment_waits_for_the_anatomy_before_reporting_a_missing_role() {
+    use crate::components3d::{provide_rig, provide_rig_with};
+    use crate::rig3d::RigFile;
+
+    let (mut stage, id) = stage();
+    let file = GarmentFile::read(r#"let garment = { slot: "hat", model: "ring.glb", bone: "head" };"#).unwrap();
+    Garments3D::new([(path("hat"), file)]).provide(&mut stage.world);
+    let rig = Arc::new(bones::rig(2));
+    let asset = stage.world.get::<Mesh3D>(id).unwrap().asset.clone();
+    put_on(&mut stage, id, "hat");
+
+    assert_eq!(drawn(&stage.frame(), id).len(), 1);
+    assert!(stage.extractor.garment_faults().is_empty());
+
+    provide_rig(&mut stage.world, &asset, Some(&rig));
+    assert_eq!(drawn(&stage.frame(), id).len(), 1);
+    assert!(stage.extractor.garment_faults().iter().any(|fault| fault.contains("no bone `head`")));
+
+    let anatomy = RigFile::read(r#"let rig = { bones: { head: "hand" } };"#).unwrap();
+    provide_rig_with(&mut stage.world, &asset, Some(&rig), Some(&anatomy));
+    assert_eq!(drawn(&stage.frame(), id).len(), 2);
+    assert!(stage.extractor.garment_faults().is_empty());
+
+    stage.shelf.lock().unwrap().others.insert("unrigged.glb", model(&[]));
+    let unrigged = stage.mesh(Vec3::X);
+    stage.world.get_mut::<Mesh3D>(unrigged).unwrap().asset = AssetPath::new("unrigged.glb");
+    put_on(&mut stage, unrigged, "hat");
+    assert_eq!(drawn(&stage.frame(), unrigged).len(), 1);
+    assert!(stage.extractor.garment_faults().iter().any(|fault| fault.contains("its own model has no bones")));
+}
+
+#[test]
 fn a_figure_that_stands_still_is_dressed_when_the_files_come_later() {
     let (mut stage, _) = stage();
     let files = stage.world.resources.remove::<Garments3D>().unwrap();

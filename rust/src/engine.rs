@@ -74,6 +74,8 @@ pub struct EngineConfig {
     pub clear_color: Color,
     pub physics_hz: u32,
     pub max_catch_up: usize,
+    /// Share of the real frame interval available for fixed ticks. Zero disables the time limit.
+    pub fixed_update_budget_share: f32,
     pub max_delta: f32,
     /// How often the window of an application looks whether something came that nobody woke it for, while it draws nothing, see
     /// [`GameEngine::look`]. It looks less often if a look takes long. `None`, the usual, trusts everybody to wake it.
@@ -92,6 +94,7 @@ impl Default for EngineConfig {
             clear_color: Color::rgb8(20, 23, 29),
             physics_hz: 60,
             max_catch_up: 8,
+            fixed_update_budget_share: 0.5,
             max_delta: 0.25,
             look_every: None,
             simulate_ahead: false,
@@ -2710,7 +2713,12 @@ impl GameEngine {
             } else {
                 self.physics.advance(scaled as f64)
             };
-            self.last_steps = if is_ahead { 0 } else { steps };
+            let share = self.config.fixed_update_budget_share.clamp(0.0, 1.0);
+            let fixed_budget = if steps > 1 && !is_ahead && self.capture.options().frame_time.is_none() && share > 0.0 {
+                Duration::try_from_secs_f64(f64::from(real.min(self.config.max_delta)) * f64::from(share)).ok()
+            } else {
+                None
+            };
             let step = self.physics.step_seconds() as f32;
             // A catch-up tick must not replay a click or a text edit.
             let steady = (steps > 1).then(|| {
@@ -2744,6 +2752,7 @@ impl GameEngine {
                 steps
             };
             mark(0);
+            let deadline = fixed_budget.map(|budget| (web_time::Instant::now(), budget));
             'steps: for turn in 0..steps {
                 if let Some(until) = until
                     && turn > 0
@@ -2751,9 +2760,11 @@ impl GameEngine {
                 {
                     break;
                 }
-                if until.is_some() {
-                    self.last_steps = turn + 1;
+                if turn != 0 && deadline.is_some_and(|(started, budget)| started.elapsed() >= budget) {
+                    // Drop the remaining whole steps so they cannot create another catch-up frame.
+                    break;
                 }
+                self.last_steps = turn + 1;
                 // The last tick says whether there is more to run ahead to.
                 self.scenes.commands.ahead = None;
                 for i in 0..self.scenes.layers.len() {
@@ -3199,7 +3210,7 @@ impl GameEngine {
             self.under_water[0] = crate::sound3d::sunk(layer.world.resources.get(), ears.1.translation.into());
         }
         // They are read before the first tick too, or a game that is held until all is there would wait for ever.
-        if layer.scene3d.waits_for_heights()
+        if (layer.scene3d.waits_for_heights() || starts && crate::components3d::has_path_geometry(&layer.world))
             && let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
         {
             meshes.provide_collisions(&mut layer.world);
@@ -3237,9 +3248,11 @@ impl GameEngine {
             crate::components3d::Plants3D::find_ground(&mut layer.world);
         }
         // The next frame shows what has grown.
+        let covers = crate::components3d::Growths3D::grow(&mut layer.world)
+            || layer.world.resources.get::<crate::components3d::Growths3D>().is_some_and(|growths| growths.is_growing());
         let grows = crate::components3d::Plants3D::grow(&mut layer.world, layer.scene3d.grass())
             || layer.world.resources.get::<crate::components3d::Plants3D>().is_some_and(|grass| grass.is_growing());
-        if grows {
+        if covers || grows {
             layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::ZERO);
         }
@@ -3350,6 +3363,38 @@ impl GameEngine {
 #[cfg(test)]
 mod transition_tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn fixed_ticks_keep_up_and_drop_expensive_debt() {
+        struct Cheap;
+        impl Scene for Cheap {}
+        let mut cheap = GameEngine::default();
+        cheap.start(Cheap);
+        assert_eq!((0..10).map(|_| { cheap.tick(0.1); cheap.last_steps }).sum::<usize>(), 60);
+        let frame = 1.0 / 30.0;
+
+        struct Slow;
+        impl Scene for Slow {
+            fn fixed_update(&mut self, _: &mut SceneContext<'_>, _: f32) {
+                std::thread::sleep(Duration::from_millis(36));
+            }
+        }
+        let mut engine = GameEngine::default();
+        engine.start(Slow);
+        engine.tick(frame);
+        assert_eq!(engine.last_steps, 1);
+        engine.tick(0.0);
+        assert_eq!(engine.last_steps, 0);
+
+        let mut capture = GameEngine::default().with_capture(CaptureOptions { frame_time: Some(f64::from(frame)), ..Default::default() });
+        capture.start(Slow);
+        capture.tick(frame);
+        assert_eq!(capture.last_steps, 2, "a fixed-time capture counts ticks");
+        engine.scenes.step();
+        engine.tick(frame);
+        assert_eq!(engine.last_steps, 1, "time travel steps exactly one tick");
+    }
 
     /// The sounds of a scene go out while its picture goes, and take the time that the change takes.
     #[cfg(feature = "audio")]

@@ -4,7 +4,7 @@ use glam::{Quat, Vec2, Vec3};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, Image};
 
-use super::{Handle, Handles, Shapes, Sight, Signs, frame, note_beside, spot};
+use super::{Handle, Handles, Shapes, Sight, Signs, frame, note, note_beside, spot};
 use crate::accessibility::{AccessNode, Role};
 use crate::look::{Icon, control, corner, height, line, parts, space, text};
 use crate::view_axes::{self, ViewAxes};
@@ -111,6 +111,17 @@ pub enum OnScene<Id> {
     Handle(Id),
 }
 
+/// Text attached to a point in the scene.
+#[derive(Clone, Debug)]
+pub struct SceneLabel {
+    /// The anchor in world coordinates.
+    pub at: Vec3,
+    /// The displacement from the projected anchor, in logical pixels.
+    pub offset: Vec2,
+    /// What appears at the anchor.
+    pub text: String,
+}
+
 /// What lies over the scene of a viewport.
 ///
 /// A program fills it from what is chosen and from where it looks, and tells it with [`lay`](Self::lay) where the viewport is. It
@@ -128,6 +139,7 @@ pub struct SceneOverlay<Id> {
     pub frame: Option<Rect>,
     /// Some words, and the point of the window that they stand beside.
     pub note: Option<(Vec2, String)>,
+    pub labels: Vec<SceneLabel>,
     pub plates: Vec<Plate>,
     pub notices: Vec<Notice>,
     /// How whoever looks is turned, for the axes in the corner.
@@ -147,6 +159,7 @@ impl<Id> Default for SceneOverlay<Id> {
             spot: None,
             frame: None,
             note: None,
+            labels: Vec::new(),
             plates: Vec::new(),
             notices: Vec::new(),
             axes: None,
@@ -163,6 +176,7 @@ impl<Id: Copy + PartialEq> SceneOverlay<Id> {
         self.shapes.clear();
         self.signs.clear();
         self.handles.clear();
+        self.labels.clear();
         self.plates.clear();
         self.notices.clear();
         (self.held, self.spot, self.frame, self.note, self.axes) = (None, None, None, None, None);
@@ -272,6 +286,11 @@ impl<Id: Copy + PartialEq> SceneOverlay<Id> {
         }
         for notice in &self.notices {
             paint_notice(ctx, area, notice);
+        }
+        for label in &self.labels {
+            if let Some(at) = sight.on_screen(label.at).filter(|at| area.contains(*at)) {
+                note(ctx.canvas, font, theme, at + label.offset, &label.text, area);
+            }
         }
         if let Some((point, says)) = &self.note {
             note_beside(ctx.canvas, font, theme, *point, says, area.expand(-space::NEAR));
@@ -403,8 +422,7 @@ mod tests {
         assert_eq!(overlay.places.iter().flatten().count(), 0, "{:?}", overlay.places);
     }
 
-    /// How many calls a frame of it makes.
-    fn calls(overlay: &SceneOverlay<u8>, pointer: Option<Vec2>) -> usize {
+    fn drawn(overlay: &SceneOverlay<u8>, pointer: Option<Vec2>) -> Canvas {
         let (font, theme, mut canvas) = (Font::ui(), Theme::default(), Canvas::new());
         let sight = crate::overlay::FlatSight { origin: AREA.min(), zoom: 1.0, is_up: false };
         let mut ctx = Paint {
@@ -420,7 +438,26 @@ mod tests {
             enabled: true,
         };
         overlay.paint(&mut ctx, &sight, pointer);
-        canvas.len()
+        canvas
+    }
+
+    /// How many calls a frame of it makes.
+    fn calls(overlay: &SceneOverlay<u8>, pointer: Option<Vec2>) -> usize {
+        drawn(overlay, pointer).len()
+    }
+
+    #[test]
+    fn a_label_uses_the_projected_anchor_and_is_absent_outside_the_view() {
+        let mut overlay = SceneOverlay { area: AREA, ..SceneOverlay::<u8>::default() };
+        let bare = drawn(&overlay, None);
+        let at = Vec3::new(200.0, 100.0, 0.0);
+        let offset = Vec2::new(3.0, -10.0);
+        overlay.labels.push(SceneLabel { at, offset, text: "2.5 m".into() });
+        let (font, theme, mut expected) = (Font::ui(), Theme::default(), bare.clone());
+        note(&mut expected, &font, &theme, AREA.min() + at.truncate() + offset, "2.5 m", AREA);
+        assert!(drawn(&overlay, None).draws_the_same(&expected));
+        overlay.labels[0].at.x = -1.0;
+        assert!(drawn(&overlay, None).draws_the_same(&bare));
     }
 
     #[test]

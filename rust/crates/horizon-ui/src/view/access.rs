@@ -73,7 +73,7 @@ impl Hosted {
                 tip.name.clone_into(&mut said.name);
                 said.description = tip.rest();
             }
-            Kind::List { .. } | Kind::Cards if said.name.is_empty() => {
+            Kind::List { .. } | Kind::ShortList(_) | Kind::Cards if said.name.is_empty() => {
                 let name = if title.is_empty() { part.name } else { title };
                 name.clone_into(&mut said.name);
             }

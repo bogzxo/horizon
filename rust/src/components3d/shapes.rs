@@ -22,12 +22,17 @@ use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
 use crate::blockout3d::{self, ColliderPiece};
 use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece, ShapeStore, SharedData, pose::world_pose};
 use crate::render3d::nanite::CollisionMesh;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, EntityId, SeenChanges, Transform3D, World};
 
 /// Which shape each model collides with. A world keeps it when it goes back to a snapshot.
 #[derive(Default)]
 pub struct MeshShapes3D {
     meshes: BTreeMap<AssetPath, ShapeKey>,
+    /// The triangles of each model, for what grows on them.
+    triangles: BTreeMap<AssetPath, CollisionMesh>,
+    /// Material metadata used by growth alongside the collision triangles.
+    growth_materials: BTreeMap<AssetPath, GrowthMaterials>,
     /// Those whose vertices have colours, which a ground can ask for its layers.
     painted: BTreeMap<AssetPath, Arc<CollisionMesh>>,
     /// The lowest and the highest corner of each model.
@@ -47,6 +52,8 @@ pub struct MeshShapes3D {
     /// The shapes of blocks that are gone, those first that went first. Others may have the same.
     left: VecDeque<ShapeKey>,
 }
+
+pub(crate) type GrowthMaterials = (Arc<[String]>, Arc<[Option<ImportedMaterial>]>);
 
 /// So many destroyed entities are seen to together.
 const GONE: usize = 64;
@@ -71,6 +78,21 @@ impl MeshShapes3D {
     /// The box round a model, as its lowest and its highest corner. `None` as long as nobody has provided its collision mesh.
     pub fn bounds(&self, asset: &AssetPath) -> Option<[Vec3; 2]> {
         self.bounds.get(asset).copied()
+    }
+
+    pub(super) fn mesh(&self, asset: &AssetPath) -> Option<&CollisionMesh> {
+        self.triangles.get(asset)
+    }
+
+    pub(crate) fn give_growth_materials(&mut self, asset: &AssetPath, materials: &GrowthMaterials) {
+        let known = self.growth_materials.get(asset);
+        if known.is_none_or(|known| !Arc::ptr_eq(&known.0, &materials.0) || !Arc::ptr_eq(&known.1, &materials.1)) {
+            self.growth_materials.insert(asset.clone(), materials.clone());
+        }
+    }
+
+    pub(super) fn growth_materials(&self, asset: &AssetPath) -> Option<&GrowthMaterials> {
+        self.growth_materials.get(asset)
     }
 
     #[cfg(test)]
@@ -145,6 +167,7 @@ pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &Collisi
     if let Some([low, high]) = corners.map(|at| [at, at]).reduce(|[low, high], [at, _]| [low.min(at), high.max(at)]) {
         shapes.bounds.insert(asset.clone(), [low, high]);
     }
+    shapes.triangles.insert(asset.clone(), mesh.clone());
     if mesh.colors.is_empty() {
         shapes.painted.remove(asset);
     } else {
@@ -546,7 +569,7 @@ fn apply(world: &mut World, changes: Vec<Change>, missing: Vec<(EntityId, ShapeK
 }
 
 /// Dragging the size of a block makes a new shape at every step, and only the last one is of use.
-fn forget_unused(world: &mut World, old: &[ShapeKey]) {
+pub(crate) fn forget_unused(world: &mut World, old: &[ShapeKey]) {
     if old.is_empty() {
         return;
     }

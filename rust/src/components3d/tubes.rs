@@ -10,7 +10,7 @@ pub(super) const MOST_BESIDE: u32 = 32;
 /// The fewest and the most sides that a tube has.
 pub(super) const SIDES: [u32; 2] = [3, 32];
 
-/// Reserved for cables, ropes and pipes along the [`Path3D`](crate::nature::Path3D) of the same entity.
+/// Sweeps cables, ropes or pipes along the [`Path3D`](crate::nature::Path3D) of the same entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tube3D {
     /// Metres from its middle to its surface.

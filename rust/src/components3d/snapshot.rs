@@ -30,6 +30,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "locomotion-3d": Locomotion3D,
         "soft-motion-3d": SoftMotion3D,
         "breakable-3d": Breakable3D,
+        "cut-3d": Cut3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Terrain3D,
@@ -48,10 +49,12 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "plant-field-3d": PlantField3D,
         "plant-kind-3d": PlantKind3D,
         "scatter-3d": Scatter3D,
+        "growth-3d": Growth3D,
         "road-3d": Road3D,
         "terrain-hole-3d": TerrainHole3D,
         "path-mesh-3d": PathMesh3D,
         "path-part-3d": PathPart3D,
+        "made-section-3d": super::sections::MadeSection3D,
         "tube-3d": Tube3D,
         "floor-plan-3d": FloorPlan3D,
         "opening-3d": Opening3D,
@@ -67,6 +70,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "block-collider-3d": BlockCollider3D,
         "terrain-collider-3d": TerrainCollider3D,
         "audio-source-3d": AudioSource3D,
+        "audio-area-3d": AudioArea3D,
         "audio-listener-3d": AudioListener3D,
         "footsteps-3d": Footsteps3D,
         "step-sound-3d": FootstepSound3D,
@@ -116,6 +120,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
     codecs.host_resource::<super::PathMeshes>();
+    codecs.host_resource::<super::paths::PathGeometry>();
+    codecs.host_resource::<super::paths::PathCells>();
     codecs.host_resource::<super::TerrainHeights3D>();
     codecs.host_resource::<super::LookFiles3D>();
     codecs.host_resource::<super::EnvironmentPresets3D>();
@@ -127,6 +133,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Plants3D>();
+    codecs.host_resource::<super::Growths3D>();
     // The world on disk that a host streams from. The host put it there and it doesn't change.
     #[cfg(not(target_arch = "wasm32"))]
     {

@@ -521,6 +521,21 @@ pub(super) fn soaking(mut from: Dressed, of: &Material3D) -> Dressed {
     from
 }
 
+/// A surface on which something grows. `growth` is the number that `growth.wgsl` finds it by, and part of what the material is found by,
+/// so the same material without it stays as it is. Only what a kernel can show takes it: glass, leaves and light without shading
+/// stay bare.
+pub(super) fn grown(mut from: Dressed, growth: u32) -> Dressed {
+    let class = from.material.list();
+    if growth == 0 || ![CLASS_STANDARD, CLASS_CLEARCOAT].contains(&class) {
+        return from;
+    }
+    let bare = || More { kernel: KERNEL_LAYER, response: class, entry: GpuMaterialMore::default(), pictures: [None; 4], layer: None, wear: None };
+    let more = from.more.get_or_insert_with(|| Box::new(bare()));
+    more.kernel = with_layer(more.kernel);
+    more.entry.growth = growth;
+    from
+}
+
 /// Ground with its layers and their textures.
 pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
     let Terrain3D { mask, size, center, sharpness, .. } = &from.ground;
@@ -908,6 +923,29 @@ mod tests {
         assert_eq!(table.materials[more(&table, c).layer as usize], mud);
         table.release(c);
         assert!(table.places.is_empty() && table.users.iter().all(|users| *users == 0));
+    }
+
+    #[test]
+    fn growth_has_a_material_of_its_own_with_a_layer() {
+        let mut table = MaterialTable::default();
+        let on = |from: GpuMaterial, growth| grown(from.into(), growth);
+        let bare = table.acquire([on(colored(0.5), 0)].into_iter());
+        let mossy = table.acquire([on(colored(0.5), 3)].into_iter());
+        let other = table.acquire([on(colored(0.5), 4)].into_iter());
+        assert!(bare != mossy && mossy != other);
+        let entry = |run| table.materials[table.instance_materials[table.base(run) as usize] as usize];
+        assert_eq!(entry(bare), colored(0.5), "what nothing grows on has no kernel");
+        assert_eq!((entry(mossy).list(), entry(mossy).response()), (KERNEL_LAYER, CLASS_STANDARD));
+        let more = GpuMaterialMore::from(table.materials[entry(mossy).more().unwrap() as usize]);
+        assert_eq!((more.growth, more.layer), (3, -1.0));
+        // What a kernel reads already stays.
+        let knit = Material3D { fabric: MaterialFabric3D { weave: Weave3D::Knit, ..Default::default() }, ..Default::default() };
+        let look = |from: &Material3D| grown(textured(from, None, None, 1.0, &mut TextureTable::default(), &mut vec![]), 3).more;
+        let woven = look(&knit).unwrap();
+        assert_eq!((woven.kernel, woven.response, woven.entry.weave, woven.entry.growth), (KERNEL_DETAIL_LAYER, CLASS_FABRIC, WEAVE_KNIT, 3));
+        let mut glass = Material3D::default();
+        glass.glass.opacity = 0.5;
+        assert!(look(&glass).is_none());
     }
 
     #[test]

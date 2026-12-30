@@ -1179,7 +1179,7 @@ pub struct TextBox {
 impl std::fmt::Debug for TextBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextBox")
-            .field("text", &self.text)
+            .field("text", if self.secret { &"(secret)" } else { &self.text })
             .field("placeholder", &self.placeholder)
             .field("caret", &self.caret)
             .field("enabled", &self.enabled)

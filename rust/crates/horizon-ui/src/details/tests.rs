@@ -175,6 +175,23 @@ fn few_names_stand_beside_each_other_and_many_are_in_a_list() {
 }
 
 #[test]
+fn a_long_asset_choice_fits_its_details_row() {
+    let mut page = Page::new("material", "Material", "");
+    page.is_small = true;
+    let names = vec!["None".to_owned(), "leather_grain_roughness_from_the_original_scan.png".to_owned()];
+    page.blocks = vec![Block::Row(PageRow::new("map", "Roughness Map", Holds::Choice { names, chosen: 1 }))];
+    let mut rig = Rig::new(CARD);
+    rig.details.show(page);
+    rig.tick();
+
+    let field = rig.details.access_node(CARD).unwrap();
+    let combo = field.find(Role::ComboBox, "Roughness Map").unwrap();
+    assert!(combo.bounds.right() <= CARD.right());
+    rig.click(Vec2::new(combo.bounds.right() - 8.0, combo.bounds.center().y));
+    assert!(rig.details.has_menu(), "the arrow remains inside the clickable control");
+}
+
+#[test]
 fn a_color_is_picked_in_a_card_beside_its_row() {
     let mut rig = Rig::new(USUAL);
     let field = rig.details.access_node(USUAL).unwrap();
