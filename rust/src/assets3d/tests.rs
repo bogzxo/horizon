@@ -2046,7 +2046,9 @@ fn cached_models_with_old_body_zones_are_cooked_again() {
     write_somebody(&project, "art/figure");
     let source = || file("art/figure.gltf");
     let current = cook(&mut project.service(), source()).unwrap();
-    let mut old = NaniteMesh::read(&std::fs::read(&current.file).unwrap()).unwrap();
+    let (current_id, current_file) = (current.id, current.file.clone());
+    drop(current);
+    let mut old = NaniteMesh::read(&std::fs::read(&current_file).unwrap()).unwrap();
     let rig = Arc::make_mut(old.rig.as_mut().unwrap());
     assert!(!rig.zones.is_empty() && !rig.rooms.is_empty());
     rig.zones.clear();
@@ -2057,22 +2059,68 @@ fn cached_models_with_old_body_zones_are_cooked_again() {
     assert!(NaniteMesh::read(&bytes).unwrap().rig.unwrap().rooms.is_empty());
 
     let old_id = CookId([52; 32]);
-    let old_file = current.file.with_file_name(format!("{old_id}.hmesh"));
+    let old_file = current_file.with_file_name(format!("{old_id}.hmesh"));
     std::fs::write(old_file, bytes).unwrap();
-    std::fs::remove_file(&current.file).unwrap();
+    std::fs::remove_file(&current_file).unwrap();
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let json = super::key::opened(std::fs::read(&records[0]).unwrap()).unwrap();
     let mut record: serde_json::Value = serde_json::from_slice(&json).unwrap();
     record["mesh"] = serde_json::to_value(old_id).unwrap();
-    std::fs::write(&records[0], sealed(serde_json::to_vec(&record).unwrap())).unwrap();
+    std::fs::write(&records[0], super::cache::sealed(serde_json::to_vec(&record).unwrap())).unwrap();
 
     let mut service = project.service();
     let ready = cook(&mut service, source()).unwrap();
-    assert_eq!(ready.id, current.id);
+    assert_eq!(ready.id, current_id);
     let rig = ready.mesh.rig().unwrap();
     assert!(!rig.zones.is_empty() && !rig.rooms.is_empty());
     assert_eq!(service.stats().meshes_cooked, 1);
+}
+
+#[test]
+#[ignore = "measure with the local outfit fitting assets"]
+fn measure_the_fitting_outfit_and_cancel_a_second_pass() {
+    let root = PathBuf::from(std::env::var_os("HORIZON_COVERAGE_PROJECT").expect("local fitting project"));
+    let names = std::env::var("HORIZON_COVERAGE_LAYERS").expect("garment names from inner to outer");
+    let files: Vec<_> = names.split(',').map(|name| {
+        let path = format!("clothes/{name}.garment.hor");
+        let source = std::fs::read_to_string(root.join(&path)).unwrap();
+        (path, crate::components3d::GarmentFile::read(&source).unwrap())
+    }).collect();
+    let requests = || files.iter().map(|(_, outer)| CoverRequest {
+        garment: outer.model.clone(),
+        under: files.iter().filter(|(_, inner)| inner.slot.is_under(outer.slot)).map(|(_, inner)| inner.model.clone()).collect(),
+        opaque_fabric: true,
+    }).collect();
+    let body = AssetPath::new("models/body.glb");
+    let cooks = CookService::new(&root, WorkScheduler::new(0));
+    let progress = Arc::new(CoverProgress::default());
+    let now = Instant::now();
+    let found = cooks.outfit_coverage(&body, requests(), progress.clone())().unwrap();
+    println!("Checked {} outfit comparisons in {:.2?}", progress.completed(), now.elapsed());
+    for ((path, to_update), found) in files.iter().zip(found) {
+        let found = found.unwrap();
+        let mut garment = to_update.clone();
+        garment.set_covers(found.skin);
+        garment.covers_garments.extend(found.garments);
+        println!("COVERAGE {}", serde_json::json!({ "path": path, "text": garment.write().unwrap() }));
+    }
+
+    let progress = Arc::new(CoverProgress::default());
+    let work = cooks.outfit_coverage(&body, requests(), progress.clone());
+    std::thread::scope(|scope| {
+        let running = scope.spawn(work);
+        let start = Instant::now();
+        while !running.is_finished() && progress.completed() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(60), "outfit detection did not start");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!running.is_finished(), "choose a fitting outfit large enough to cancel");
+        let stop = Instant::now();
+        progress.cancel();
+        _ = running.join().unwrap();
+        println!("Coverage work ended {:.2?} after Cancel", stop.elapsed());
+    });
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

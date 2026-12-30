@@ -645,6 +645,13 @@ impl Kitchen {
         let read = |path: &AssetPath| meshes[path].as_ref().map_err(String::clone);
         let body = read(body)?;
         Ok(requests.par_iter().map(|one| {
+            if !one.opaque_fabric {
+                progress.advance(1 + one.under.len());
+                return Ok(GarmentCoverage {
+                    garments: one.under.iter().cloned().map(|path| (path, Default::default())).collect(),
+                    ..Default::default()
+                });
+            }
             let measure = || {
                 let clothes = read(&one.garment)?;
                 let under = one.under.iter().map(|path| Ok((path.clone(), read(path)?))).collect::<Result<Vec<_>, String>>()?;

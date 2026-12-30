@@ -3,7 +3,7 @@
 use glam::Affine3A;
 
 use super::*;
-use crate::components3d::{Garment3D, GarmentFile, Garments3D, Outfit3D};
+use crate::components3d::{FieldSet3D, Garment3D, GarmentFile, Garments3D, Materials3D, Outfit3D};
 use crate::render3d::nanite::mesh3d::rig::{BodyZones, Bone, Joint, Placement, Rig};
 
 /// A model with these joints, each below the one before it and a metre above it, and a bone for each.
@@ -38,7 +38,7 @@ fn stage() -> (Stage, EntityId) {
         ("ring", "neck", "bone: \"hand\""), ("box", "top", "bone: \"tail\""),
         ("one-piece", "under", ""), ("briefs", "under", ""),
         ("tights", "skin", "covers_garments: { \"briefs.glb\": [\"belly.1\"] }"),
-        ("pants", "legs", "covers: [\"thighs.left.1\", \"thighs.right.1\", \"buttocks.2\", \"buttocks.3\"], covers_garments: { \"tights.glb\": [\"calves.left.4\"] }"),
+        ("pants", "legs", "fabric: \"pants.material.hor\", covers: [\"thighs.left.1\", \"thighs.right.1\", \"buttocks.2\", \"buttocks.3\"], covers_garments: { \"tights.glb\": [\"calves.left.4\"] }"),
     ];
     Garments3D::new(all.map(file)).provide(&mut stage.world);
     let id = bones::animated(&mut stage, Vec3::ZERO);
@@ -177,6 +177,14 @@ fn pants_cover_the_skin_and_each_measured_layer_independently() {
     assert_eq!(headers(&mut stage), [skin, row(&["belly.1"], 1.0), row(&["calves.left.4"], 2.0), row(&[], 3.0)]);
     stage.world.set_enabled(pants, false);
     assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&["belly.1"], 1.0), row(&[], 2.0)]);
+    let material = AssetPath::new("pants.material.hor");
+    let fields = FieldSet3D::new(&[("alpha_cutout".into(), crate::hidl::Value::Number(0.50))]);
+    let (materials, problems) = Materials3D::new([(material, fields)]);
+    assert!(problems.is_empty());
+    stage.world.resources.insert(materials);
+    stage.world.set_enabled(pants, true);
+    headers(&mut stage);
+    assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&["belly.1"], 1.0), row(&[], 2.0), row(&[], 3.0)]);
 }
 
 #[test]

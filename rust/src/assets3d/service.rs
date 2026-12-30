@@ -78,6 +78,7 @@ impl CoverProgress {
 pub struct CoverRequest {
     pub garment: AssetPath,
     pub under: Vec<AssetPath>,
+    pub opaque_fabric: bool,
 }
 
 /// Cooks on the workers and never makes the caller wait.

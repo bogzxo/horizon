@@ -1,7 +1,7 @@
 //! What clothes say about a figure and about each other, for the header of its pose.
 
 use super::*;
-use crate::components3d::{GarmentLayer, Garments3D, Outfit3D, worn};
+use crate::components3d::{GarmentLayer, Garments3D, Materials3D, Outfit3D, worn};
 use crate::render3d::nanite::mesh3d::rig::BodyZones;
 use crate::render3d::trial::BODY_ZONES;
 
@@ -34,7 +34,11 @@ impl Extractor3D {
             _ => return Worn::default(),
         };
         let hides = component::<Outfit3D>(walk.world, entity).is_none_or(|(_, outfit)| outfit.hide_covered);
-        let over = worn(walk.world, entity).filter(|(_, _, file)| hides && file.slot.layer() > layer);
+        let materials = walk.world.resources.get::<Materials3D>();
+        let over = worn(walk.world, entity).filter(|(_, _, file)| {
+            hides && file.slot.layer() > layer
+                && materials.and_then(|all| all.get(&file.fabric)).is_none_or(|fabric| fabric.can_hide_underlayers())
+        });
         let hidden = over.filter(|(id, ..)| self.is_worn(*id)).fold(BodyZones::NONE, |all, (.., file)| {
             let covered = match model {
                 None => file.covers,

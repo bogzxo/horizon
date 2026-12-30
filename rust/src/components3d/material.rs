@@ -354,6 +354,11 @@ impl Material3D {
         Self { material, ..Self::default() }
     }
 
+    /// A garment with this material can hide the layers beneath its surface.
+    pub fn can_hide_underlayers(&self) -> bool {
+        self.alpha_cutout <= 0.0 && self.glass.opacity >= 1.0
+    }
+
     /// A material supplied by a model, with its texture slots and colors expressed as a scene material.
     pub fn from_model(from: &ImportedMaterial) -> Self {
         let shown = |linear: Vec4| Vec4::from(Color::from(linear.truncate().clamp(Vec3::ZERO, Vec3::ONE).extend(linear.w)).srgb());
