@@ -1,7 +1,7 @@
 // kernels.wgsl: surfaces that read more than one set of maps: relief, a detail map or a weave, and a layer on top. What a shader
 // reads and how the surface answers light are two separate things. The list of tiles says the first, and the response goes into the
 // G-buffer, where lighting.wgsl reads it. One entry point is compiled once for each combination in `KERNELS` of gpu.rs. Goes after
-// shade.wgsl and after dry.wgsl or wet.wgsl.
+// shade.wgsl, after dry.wgsl or wet.wgsl and after growth.wgsl.
 //
 // What the free bits of the G-buffer hold, beside what shade.wgsl says:
 //             metallic of gb_color                    clearcoat of gb_params          coat roughness, 4 bits
@@ -20,13 +20,13 @@ struct More {
     relief_depth: f32, layer_reach: f32, coverage: f32,
     detail_normal: f32, detail_roughness: f32, detail_tiles: vec2<f32>, threads: vec2<f32>, fuzz: f32, fuzz_tint: f32,
     height_map: u32, detail_normal_map: u32, detail_roughness_map: u32, layer_mask: u32,
-    skin_depth: f32, oil: f32, weave: u32, angle: f32, stretch: f32, through: f32, uneven: f32, wear: f32,
+    skin_depth: f32, oil: f32, weave: u32, angle: f32, stretch: f32, through: f32, uneven: f32, wear: f32, growth: u32,
 }
 fn more_of(material: GpuMaterial) -> More {
     let e = materials[u32(material.reserved.y)];
     return More(e.base_color.x, e.base_color.y, e.base_color.z, u32(e.base_color.w), e.emissive.x, e.emissive.y, e.emissive.z,
         e.metallic, e.roughness, vec2<f32>(e.normal_scale, e.occlusion), vec2<f32>(e.clearcoat, e.clearcoat_roughness), e.uv_scale.x, e.uv_scale.y,
-        e.base_color_map, e.normal_map, e.orm_map, e.emissive_map, e.opacity, e.ior, e.grid_major, e.grid_major_m, e.grid_minor_m, e.reserved.x, e.reserved.y, e.reserved.z);
+        e.base_color_map, e.normal_map, e.orm_map, e.emissive_map, e.opacity, e.ior, e.grid_major, e.grid_major_m, e.grid_minor_m, e.reserved.x, e.reserved.y, e.reserved.z, e.grid_minor);
 }
 fn response_of(material: GpuMaterial) -> u32 {
     let list = material.shader_class & 15u;
@@ -392,6 +392,11 @@ fn layer_share(more: More, m: Mapping, at: Surface, h: Hit, normal: vec3<f32>, h
     return smoothstep(begins - soft, begins + soft, value) * edge_of_it;
 }
 
+/// Where a pixel is on the resting model, in meters, before bones and wind. What grows there moves with it.
+fn resting_place(h: Hit) -> vec3<f32> {
+    return mat3x3<f32>(position(h.cluster, h.data, h.vertices.x), position(h.cluster, h.data, h.vertices.y), position(h.cluster, h.data, h.vertices.z)) * h.lambda.value;
+}
+
 fn kernel(group: vec3<u32>, local: vec2<u32>) {
     let found = find(group, local, KERNEL_LIST);
     if !found.there { return; }
@@ -408,11 +413,24 @@ fn kernel(group: vec3<u32>, local: vec2<u32>) {
     if HAS_LAYER && made.more.wear >= 0.0 { made = worn(made, m, place.at, found.hit); }
     var skin_seen = 0.0;
     var top = found.material;
-    if HAS_LAYER && made.more.layer >= 0.0 {
+    if HAS_LAYER && (made.more.layer >= 0.0 || made.more.growth != 0u) {
         let more = made.more;
-        let lies = layer_share(more, m, place.at, found.hit, made.g.normal, place.height);
+        var number = 0u;
+        var lies = 0.0;
+        if more.layer >= 0.0 {
+            number = u32(more.layer);
+            lies = layer_share(more, m, place.at, found.hit, made.g.normal, place.height);
+        }
+        if more.growth != 0u {
+            let wide = max(length(s.position_dx), length(s.position_dy)) / instances[found.hit.instance].max_scale;
+            let grown = growth_at(more.growth, resting_place(found.hit), place.height, wide);
+            // Its share is finished, height and soft edge included.
+            if grown.amount > lies {
+                number = grown.material;
+                lies = grown.amount;
+            }
+        }
         if lies > 0.0 {
-            let number = u32(more.layer);
             let material = materials[number];
             var over = plain_surface(material, mapping_of(material, s), s);
             var covers = 1.0;

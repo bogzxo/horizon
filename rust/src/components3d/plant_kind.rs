@@ -137,7 +137,7 @@ impl Block {
     pub(crate) const PARTS: usize = (MOST_AMOUNT / Self::PART) as usize;
 
     /// One with these plants, which come after `from` others.
-    fn of(key: u64, from: usize, plants: &[Placed]) -> Self {
+    pub(super) fn of(key: u64, from: usize, plants: &[Placed]) -> Self {
         let feet = || plants.iter().map(|placed| placed.at);
         let mut needs = [0u16; Block::PARTS];
         for placed in plants {

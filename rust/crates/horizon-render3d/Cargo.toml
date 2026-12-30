@@ -10,6 +10,7 @@ horizon-core.workspace = true
 horizon-graphics.workspace = true
 horizon-nanite.workspace = true
 horizon-nature.workspace = true
+horizon-surface.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 wgpu.workspace = true

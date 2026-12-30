@@ -203,6 +203,7 @@ pub fn register(registry: &mut Registry) {
         .register(block_mesh())
         .register(kit_piece())
         .register(scatter())
+        .register(growth())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -357,6 +358,21 @@ fn scatter() -> ComponentType<Scatter3D> {
     );
     let scatter = scatter.uint("count", |c| c.count, |c, v| c.count = v).uint("seed", |c| c.seed, |c, v| c.seed = v);
     texts!(scatter; Text: target = str::to_owned, placed = str::to_owned)
+}
+
+fn growth() -> ComponentType<Growth3D> {
+    let text = |text: &String| Value::String(text.clone());
+    let read = |value: &Value| read_text(value).map(str::to_owned);
+    let growth = texts!(component::<Growth3D>("World", "Growth3D", "World"); Asset: material = AssetPath::new);
+    let growth = list(growth, "plants", |c| &mut c.plants, |c| &c.plants, text, read);
+    let growth = list(growth, "weights", |c| &mut c.weights, |c| &c.weights, |weight| number_value(*weight), read_float);
+    let growth = list(growth, "roots", |c| &mut c.roots, |c| &c.roots, |root| vec3_value(*root), read_vec3);
+    let growth = fields!(growth;
+        float: plant_density, plant_scale, amount, max_height, joints, top_faces, damp_side, patch_size, length, draw_distance;
+        bool: climbs;
+    );
+    let growth = growth.uint("seed", |c| c.seed, |c, v| c.seed = v);
+    texts!(growth; Text: painted = str::to_owned)
 }
 
 /// A list of values that are read and written one by one.
