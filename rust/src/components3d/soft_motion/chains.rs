@@ -288,13 +288,14 @@ impl Swings {
     }
 
     /// Puts it into a pose, and says whether that changed anything.
-    pub fn bend(&self, alpha: f32, pose: &mut Pose) -> bool {
-        if self.is_new || self.share <= 0.0 {
+    pub fn bend(&self, alpha: f32, strength: f32, pose: &mut Pose) -> bool {
+        let share = self.share * strength;
+        if self.is_new || share <= 0.0 {
             return false;
         }
         for link in &self.links {
             if let Some(own) = pose.get_mut(link.joint as usize) {
-                own.rotation = own.rotation.slerp(link.turn[1].slerp(link.turn[0], alpha), self.share);
+                own.rotation = own.rotation.slerp(link.turn[1].slerp(link.turn[0], alpha), share);
             }
         }
         true

@@ -257,6 +257,7 @@ var environment = EnvironmentView3D();
 // How a frame is rendered.
 class Pipeline3DView { public:
     var soft_flashes: dynamic = false;
+    var soft_motion: bool = true;
     var debug_view: dynamic = "lit";
     var _preset: dynamic = null;
     func set_preset(name: text): bool {

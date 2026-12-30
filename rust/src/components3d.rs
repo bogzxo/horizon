@@ -139,6 +139,7 @@ pub(crate) use shapes::{GrowthMaterials, forget_unused, provide_shape, shape_of_
 pub use snapshot::register_snapshot_codecs;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use soft_motion::{SOFTENED, soften};
+pub(crate) use soft_motion::SoftBodyMotion3D;
 pub use soft_motion::{MotionTrial3D, SoftBuild3D, SoftMotion3D, SoftMotions3D, SoftRegion3D, TrialPart3D};
 pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 pub use streaming::{Area3D, Streaming3D};

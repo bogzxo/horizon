@@ -304,9 +304,9 @@ impl Shakes {
 
     /// Moves the bones of a mesh that stand for something soft. `places` are the joints in the pose, and `bones` what each bone does
     /// to the mesh. Those that aren't moved do the very same as the bone beside them.
-    pub fn bend(&self, rig: &Rig, alpha: f32, places: &[Affine3A], bones: &mut [Affine3A]) {
+    pub fn bend(&self, rig: &Rig, alpha: f32, strength: f32, places: &[Affine3A], bones: &mut [Affine3A]) {
         for (shake, region) in self.regions.iter().zip(&rig.soft.regions) {
-            let off = shake.shown[1].lerp(shake.shown[0], alpha);
+            let off = shake.shown[1].lerp(shake.shown[0], alpha) * strength;
             if off == Vec3::ZERO {
                 continue;
             }

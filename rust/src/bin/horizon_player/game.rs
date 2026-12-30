@@ -140,6 +140,7 @@ impl Game {
                 // What is wrong in it is said when the scripts are compiled.
                 if let Ok(manifest) = hidl_compiler::packages::parse_manifest(module) {
                     first.simulate_ahead = manifest.simulate_ahead;
+                    first.soft_motion = manifest.soft_motion;
                     first.window.fullscreen = manifest.fullscreen;
                     if let Some(share) = manifest.fixed_update_budget_share() {
                         first.fixed_update_budget_share = share;
@@ -1056,6 +1057,7 @@ entity Cellar {
 }
 "#;
         let source = MemorySource::from_embedded(&[
+            ("project.hor", b"project { name: \"Yard\", soft_motion: false }"),
             ("scenes/Yard.scene.hor", scene.as_bytes()),
             ("materials/Brick.material.hor", b"material Brick { roughness: 0.3 }"),
             ("clothes/Shirt.garment.hor", b"let garment = { slot: \"top\", model: \"models/shirt.glb\" };"),
@@ -1073,7 +1075,10 @@ entity Cellar {
             image: None,
         }).unwrap();
         #[cfg(feature = "scripting")]
-        assert!(game.scripts.is_none());
+        {
+            assert!(game.scripts.is_none());
+            assert!(!game.config.soft_motion);
+        }
         let (mut scene, progress) = game.begin(false, false);
         let mut world = World::new();
         scene.initialize(&mut SceneContext {

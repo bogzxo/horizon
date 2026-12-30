@@ -1033,8 +1033,12 @@ impl Component for Animator3D {
         if !self.limbs.is_empty() {
             limbs::ask(ctx, dt, false);
         }
-        let soft = ctx.get::<Mesh3D>().and_then(|mesh| ctx.resources.get::<Rigs3D>()?.soft(&mesh.asset));
-        if soft.is_some_and(|soft| !soft.is_empty()) {
+        if soft_motion::SoftBodyMotion3D::is_enabled(ctx.resources) {
+            let soft = ctx.get::<Mesh3D>().and_then(|mesh| ctx.resources.get::<Rigs3D>()?.soft(&mesh.asset));
+            if soft.is_some_and(|soft| !soft.is_empty()) {
+                soft_motion::ask(ctx);
+            }
+        } else if self.soft.is_some() {
             soft_motion::ask(ctx);
         }
     }

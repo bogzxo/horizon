@@ -448,7 +448,7 @@ impl Sways {
     }
 
     /// Puts it into a pose with the places of its joints. `moved` is room to be used again.
-    pub fn bend(&self, rig: &Rig, alpha: f32, (pose, places): (&mut Pose, &mut Vec<Affine3A>), moved: &mut Vec<bool>) {
+    pub fn bend(&self, rig: &Rig, alpha: f32, strength: f32, (pose, places): (&mut Pose, &mut Vec<Affine3A>), moved: &mut Vec<bool>) {
         let end = pose.len().min(places.len()).min(rig.joints.len());
         let joints = self.links.iter().map(|link| link.joint).chain([self.hips]).chain(self.legs.iter().map(Bends::end));
         if joints.into_iter().any(|joint| joint as usize >= end) {
@@ -457,7 +457,7 @@ impl Sways {
         let mut turns = [Quat::IDENTITY; MOST];
         let mut is_bent = false;
         for (number, link) in self.links.iter().enumerate().take(MOST) {
-            let turned = link.turned[1].lerp(link.turned[0], alpha);
+            let turned = link.turned[1].lerp(link.turned[0], alpha) * strength;
             let above = link.above.map_or(Quat::IDENTITY, |above| turns[usize::from(above)]);
             let joint = link.joint as usize;
             if turned.is_finite() {
@@ -472,7 +472,7 @@ impl Sways {
             pose[joint].rotation = (parent.inverse() * by * parent * pose[joint].rotation).normalize();
             is_bent = true;
         }
-        let shift = self.shift[1].lerp(self.shift[0], alpha);
+        let shift = self.shift[1].lerp(self.shift[0], alpha) * strength;
         let above = rig.joints[self.hips as usize].parent.map_or(Affine3A::IDENTITY, |parent| places[parent as usize]);
         let shifts = shift != Vec3::ZERO && shift.is_finite() && above.matrix3.determinant().abs() > 1.0e-12;
         let feet = self.legs.map(|leg| {

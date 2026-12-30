@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::nature::{WeatherNow, turns};
 use crate::physics3d::{CharacterBody3D, CharacterState3D, Physics3D, place};
 use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
-use crate::scene::{Component, Context, EntityId, World};
+use crate::scene::{Component, Context, EntityId, Resources, World};
 
 use super::outfit::held;
 use super::{Anatomy, Animator3D, BoneAttachment3D, Mesh3D, Poses, Rigs3D, attach_to_bone};
@@ -159,14 +159,45 @@ impl Default for SoftMotion3D {
 impl Component for SoftMotion3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
-        ask(ctx);
+        if SoftBodyMotion3D::is_enabled(ctx.resources) {
+            ask(ctx);
+        }
     }
     /// So that a change counts for a model that holds its pose, too.
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
-        ask(ctx);
+        if SoftBodyMotion3D::is_enabled(ctx.resources) {
+            ask(ctx);
+        }
     }
     fn stays_as_it_is(&self) -> bool {
         true
+    }
+}
+
+/// A game-wide switch. Without a resource, soft motion starts enabled at full strength.
+pub(crate) struct SoftBodyMotion3D {
+    enabled: bool,
+}
+
+impl SoftBodyMotion3D {
+    pub(super) fn is_enabled(resources: &Resources) -> bool {
+        resources.get::<Self>().is_none_or(|switch| switch.enabled)
+    }
+
+    pub(crate) fn set_enabled(world: &mut World, enabled: bool) {
+        if enabled == Self::is_enabled(&world.resources) {
+            return;
+        }
+        world.resources.insert(Self { enabled });
+        if !enabled {
+            // Retire poses even for characters whose animation callbacks are stopped.
+            let fading: Vec<_> = world.query::<Animator3D>()
+                .filter_map(|(id, animator)| animator.soft().is_some().then_some(id))
+                .collect();
+            if !fading.is_empty() {
+                world.resources.get_or_default::<SoftMotions3D>().asked = fading;
+            }
+        }
     }
 }
 
@@ -182,15 +213,25 @@ pub(super) fn ask(ctx: &mut Context<'_>) {
     ctx.resources.get_or_default::<SoftMotions3D>().asked.push(ctx.entity);
     // Behind Locomotion3D, and before whoever looks at the pose.
     ctx.commands.every_fixed::<SoftMotions3D>(turns::READERS - 25, |world, dt| {
-        let mut all = std::mem::take(world.resources.get_or_default::<SoftMotions3D>());
+        let Some(all) = world.resources.get_mut::<SoftMotions3D>() else { return };
+        if all.asked.is_empty() {
+            return;
+        }
+        let mut all = std::mem::take(all);
         all.asked.sort_unstable();
         all.asked.dedup();
-        for at in 0..all.asked.len() {
-            let id = all.asked[at];
-            let (asked, state) = (Asked::of(world, id), character_of(world, id));
-            settle(world, id, asked, state, dt, (&mut all.made, &mut all.aims));
+        if SoftBodyMotion3D::is_enabled(&world.resources) {
+            for id in all.asked.drain(..) {
+                let (asked, state) = (Asked::of(world, id), character_of(world, id));
+                settle(world, id, asked, state, dt, (&mut all.made, &mut all.aims));
+            }
+        } else {
+            all.asked.retain(|id| settle_out(world, *id, dt));
+            if all.asked.is_empty() {
+                world.resources.remove::<SoftMotions3D>();
+                return;
+            }
         }
-        all.asked.clear();
         *world.resources.get_or_default::<SoftMotions3D>() = all;
     });
 }
@@ -297,12 +338,41 @@ pub(super) struct Softness {
     body: Option<Sways>,
     chains: Swings,
     tissue: Shakes,
+    /// Presentation strength at this tick and the previous one.
+    #[serde(skip, default = "full_strength")]
+    strength: [f32; 2],
+    #[serde(skip)]
+    retiring: bool,
+}
+
+const FADE_SECONDS: f32 = 0.18;
+
+fn full_strength() -> [f32; 2] {
+    [1.0; 2]
 }
 
 impl Softness {
-    fn new(plan: &SoftPlan, rig: &Rig, seed: u32) -> Self {
+    fn new(plan: &SoftPlan, rig: &Rig, seed: u32, strength: f32) -> Self {
         let body = plan.body.as_ref().map(|body| Sways::new(body, seed));
-        Self { track: Track::default(), body, chains: Swings::new(&plan.chains), tissue: Shakes::new(&rig.soft) }
+        Self {
+            track: Track::default(),
+            body,
+            chains: Swings::new(&plan.chains),
+            tissue: Shakes::new(&rig.soft),
+            strength: [strength; 2],
+            retiring: false,
+        }
+    }
+
+    fn advance_strength(&mut self, target: f32, dt: f32) {
+        let now = self.strength[0];
+        let step = dt.max(0.0) / FADE_SECONDS;
+        self.strength = [now + (target - now).clamp(-step, step), now];
+    }
+
+    fn strength_at(&self, alpha: f32) -> f32 {
+        let [now, before] = self.strength;
+        before + (now - before) * alpha
     }
 
     fn is_of(&self, plan: &SoftPlan, rig: &Rig) -> bool {
@@ -314,7 +384,11 @@ impl Softness {
     }
 
     pub fn is_moving(&self) -> bool {
-        self.body.as_ref().is_some_and(Sways::is_moving) || self.chains.is_moving() || self.tissue.is_moving()
+        self.retiring
+            || self.strength[0] != self.strength[1]
+            || self.body.as_ref().is_some_and(Sways::is_moving)
+            || self.chains.is_moving()
+            || self.tissue.is_moving()
     }
 
     /// The pose is held. Whoever goes on later begins from here.
@@ -328,18 +402,18 @@ impl Softness {
     /// Puts the body into a pose of the clips with the places of its joints.
     pub fn bend(&self, rig: &Rig, alpha: f32, posed: (&mut Pose, &mut Vec<Affine3A>), moved: &mut Vec<bool>) {
         if let Some(body) = &self.body {
-            body.bend(rig, alpha, posed, moved);
+            body.bend(rig, alpha, self.strength_at(alpha), posed, moved);
         }
     }
 
     /// Puts what hangs on the body into the whole pose, and says whether that changed anything.
     pub fn hang(&self, alpha: f32, pose: &mut Pose) -> bool {
-        self.chains.bend(alpha, pose)
+        self.chains.bend(alpha, self.strength_at(alpha), pose)
     }
 
     /// Moves what is soft of the mesh, once it is known where each joint of the pose is and what each bone does.
     pub fn give_way(&self, rig: &Rig, alpha: f32, places: &[Affine3A], bones: &mut [Affine3A]) {
-        self.tissue.bend(rig, alpha, places, bones);
+        self.tissue.bend(rig, alpha, self.strength_at(alpha), places, bones);
     }
 }
 
@@ -377,6 +451,23 @@ impl Track {
     }
 }
 
+/// Advance the fade using the last solved offsets, without stepping any springs.
+fn settle_out(world: &mut World, id: EntityId, dt: f32) -> bool {
+    let Some(animator) = world.get_mut::<Animator3D>(id) else { return false };
+    let Some(soft) = animator.soft_mut() else { return false };
+    if !soft.retiring {
+        soft.hold();
+        soft.retiring = true;
+    }
+    soft.advance_strength(0.0, dt);
+    let fading = soft.strength != [0.0; 2];
+    if !fading {
+        *animator.soft_mut() = None;
+    }
+    attach(world, id);
+    fading
+}
+
 /// One tick of a model, after physics. `asked` is what [`Asked::of`] says, and `state` is that of the character it belongs to.
 fn settle(
     world: &mut World,
@@ -407,10 +498,14 @@ fn settle(
     if !(matrix.is_finite() && size > 1.0e-4) {
         return;
     }
+    let new_strength = if world.resources.contains::<SoftBodyMotion3D>() { 0.0 } else { 1.0 };
     let wind = world.resources.get::<WeatherNow>().map_or(Vec3::ZERO, |now| now.wind_at(matrix.translation.into()));
     let Some(animator) = world.get_mut::<Animator3D>(id) else { return };
     let seed = id.index() as u32;
-    let mut soft = animator.soft_mut().take().filter(|soft| soft.is_of(&plan, &rig)).unwrap_or_else(|| Box::new(Softness::new(&plan, &rig, seed)));
+    let mut soft = animator.soft_mut().take().filter(|soft| soft.is_of(&plan, &rig))
+        .unwrap_or_else(|| Box::new(Softness::new(&plan, &rig, seed, new_strength)));
+    soft.retiring = false;
+    soft.advance_strength(1.0, dt);
     let Some(lives) = goes_on else {
         soft.hold();
         *animator.soft_mut() = Some(soft);
@@ -458,8 +553,8 @@ fn settle(
     *animator.soft_mut() = Some(soft);
     if plan.is_soft || !plan.chains.is_empty() {
         // Where the head and the back are at the end of this tick. What they aim at is that of the tick before.
-        if let Some(soft) = animator.soft() {
-            soft.bend(&rig, 1.0, (&mut made.pose, &mut made.places), &mut Vec::new());
+        if let Some(body) = animator.soft().and_then(|soft| soft.body.as_ref()) {
+            body.bend(&rig, 1.0, 1.0, (&mut made.pose, &mut made.places), &mut Vec::new());
         }
         animator.acts(&rig, 1.0, made);
         if let Some(soft) = animator.soft_mut() {
