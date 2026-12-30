@@ -809,31 +809,56 @@ mod tests {
         assert!(polygons.faces.iter().any(|face| polygons.materials[face.material as usize] == "Roof"));
     }
 
-    fn turned_plans() -> impl Iterator<Item = (f32, Vec2, FloorPlan)> {
-        [17.0_f32, 45.0].into_iter().flat_map(|degrees| {
-            [Vec2::ZERO, Vec2::splat(60.0)].into_iter().map(move |offset| {
-                let mut plan = plan();
-                let turn = Vec2::from_angle(degrees.to_radians());
-                for point in plan.outline.iter_mut().chain(plan.inner_walls.iter_mut().flatten()) {
-                    *point = turn.rotate(*point) + offset;
-                }
-                plan.roof.style = RoofStyle::Gable;
-                plan.openings.extend([
-                    Opening { wall: 0, along: 2.0, size: Vec2::new(1.0, 2.0), sill: 0.0, floor: 0 },
-                    Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 0 },
-                    Opening { wall: 2, along: 1.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 1 },
-                ]);
-                (degrees, offset, plan)
-            })
+    fn slanted_plans() -> impl Iterator<Item = (&'static str, Vec2, FloorPlan, Option<RoofFault>)> {
+        [Vec2::ZERO, Vec2::splat(60.0)].into_iter().flat_map(|offset| {
+            let turned = [("17-degree L plan", 17.0_f32), ("45-degree L plan", 45.0)]
+                .into_iter().map(move |(name, degrees)| {
+                    let mut plan = plan();
+                    let turn = Vec2::from_angle(degrees.to_radians());
+                    for point in plan.outline.iter_mut().chain(plan.inner_walls.iter_mut().flatten()) {
+                        *point = turn.rotate(*point) + offset;
+                    }
+                    plan.roof.style = RoofStyle::Gable;
+                    plan.openings.extend([
+                        Opening { wall: 0, along: 2.0, size: Vec2::new(1.0, 2.0), sill: 0.0, floor: 0 },
+                        Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 0 },
+                        Opening { wall: 2, along: 1.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 1 },
+                    ]);
+                    (name, offset, plan, None)
+                });
+
+            let mut chamfered = plan();
+            chamfered.outline = [[0.0, 0.0], [8.0, 0.0], [8.0, 4.0], [6.0, 6.0], [0.0, 6.0]]
+                .map(|point| Vec2::from_array(point) + offset).to_vec();
+            chamfered.inner_walls.clear();
+            chamfered.roof.style = RoofStyle::Gable;
+            chamfered.openings.push(Opening {
+                wall: 2, along: 1.45, size: Vec2::new(1.2, 1.0), sill: 0.85, floor: 1,
+            });
+
+            let mut partition = plan();
+            partition.outline = [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]]
+                .map(|point| Vec2::from_array(point) + offset).to_vec();
+            partition.inner_walls = vec![[Vec2::new(2.0, 0.0) + offset, Vec2::new(8.0, 3.464) + offset]];
+            partition.roof.style = RoofStyle::Gable;
+            partition.openings.push(Opening {
+                wall: 4, along: 3.2, size: Vec2::new(1.15, 2.0), sill: 0.0, floor: 0,
+            });
+
+            turned.chain([
+                ("chamfered exterior", offset, chamfered, Some(RoofFault::Angles)),
+                ("30-degree partition", offset, partition, None),
+            ])
         })
     }
 
     #[test]
     fn slanted_walls_keep_their_openings_and_collision() {
-        for (degrees, offset, plan) in turned_plans() {
-            let built = plan.build().unwrap_or_else(|why| panic!("building at {degrees} degrees and {offset}: {why}"));
-            assert!(built.roof_fault.is_none(), "{degrees} degrees and {offset}: {:?}", built.roof_fault);
-            let solid = plan.solid().unwrap_or_else(|why| panic!("solid at {degrees} degrees and {offset}: {why}"));
+        for (name, offset, plan, roof_fault) in slanted_plans() {
+            let built = plan.build().unwrap_or_else(|why| panic!("building for {name} at {offset}: {why}"));
+            assert_eq!(built.roof_fault, roof_fault, "{name} at {offset}");
+            assert!(built.mesh.triangle_slots.contains(&ROOF), "{name} at {offset} has a roof");
+            let solid = plan.solid().unwrap_or_else(|why| panic!("solid for {name} at {offset}: {why}"));
             solid.validate().unwrap();
             let hits = |center: Vec3, normal: Vec3| {
                 let start = center - normal;
@@ -853,22 +878,22 @@ mod tests {
                 })
             };
             for opening in built.openings {
-                let placed = opening.unwrap_or_else(|why| panic!("opening at {degrees} degrees and {offset}: {why:?}"));
+                let placed = opening.unwrap_or_else(|why| panic!("opening for {name} at {offset}: {why:?}"));
                 let center = placed.position + Vec3::Y * (placed.size.y * 0.5);
                 let normal = placed.rotation * Vec3::Z * 0.3;
                 let beside = placed.rotation * Vec3::X * (placed.size.x * 0.5 + 0.12);
-                assert!(!hits(center, normal), "opening is blocked at {degrees} degrees and {offset}");
-                assert!(hits(center + beside, normal), "wall is missing at {degrees} degrees and {offset}");
+                assert!(!hits(center, normal), "opening is blocked for {name} at {offset}");
+                assert!(hits(center + beside, normal), "wall is missing for {name} at {offset}");
             }
         }
     }
 
     #[test]
     fn slanted_walls_become_editable_faces() {
-        for (degrees, offset, plan) in turned_plans() {
-            let solid = plan.solid().unwrap_or_else(|why| panic!("solid at {degrees} degrees and {offset}: {why}"));
+        for (name, offset, plan, _) in slanted_plans() {
+            let solid = plan.solid().unwrap_or_else(|why| panic!("solid for {name} at {offset}: {why}"));
             let polygons = crate::PolygonMesh::from_triangles(&solid).unwrap_or_else(|why| {
-                panic!("editable solid at {degrees} degrees and {offset}: {why}")
+                panic!("editable solid for {name} at {offset}: {why}")
             });
             polygons.validate().unwrap();
         }
