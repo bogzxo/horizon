@@ -127,6 +127,10 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
             bytes.extend(SOFT);
             bytes.extend(bincode::serialize(&rig.soft).map_err(io::Error::other)?);
         }
+        if !rig.zones.is_empty() {
+            bytes.extend(ZONES);
+            bytes.extend(bincode::serialize(&rig.zones).map_err(io::Error::other)?);
+        }
         if !rig.rooms.is_empty() {
             bytes.extend(ROOMS);
             bytes.extend((rig.rooms.len() as u32).to_le_bytes());
@@ -311,8 +315,10 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
 
 /// Stands in front of the soft parts of a body, behind its bones.
 const SOFT: &[u8] = b"soft body 1\0";
-/// Stands in front of the number of entries and the table of [`rooms`], behind the soft parts.
-const ROOMS: &[u8] = b"bone rooms 1";
+/// Stands in front of the zones of a body, behind its soft parts.
+const ZONES: &[u8] = b"body zones 1";
+/// Stands in front of the number of entries and the table of [`rooms`], behind the zones.
+const ROOMS: &[u8] = b"bone rooms 2";
 
 fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, HMeshError> {
     const SECTION: &str = "bones";
@@ -324,6 +330,10 @@ fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, 
     if let Some(mut soft) = bytes.strip_prefix(SOFT) {
         rig.soft = options.deserialize_from(&mut soft).map_err(|e| damaged(SECTION, e.to_string()))?;
         bytes = soft;
+    }
+    if let Some(mut zones) = bytes.strip_prefix(ZONES) {
+        rig.zones = options.deserialize_from(&mut zones).map_err(|e| damaged(SECTION, e.to_string()))?;
+        bytes = zones;
     }
     if let Some((count, rest)) = bytes.strip_prefix(ROOMS).and_then(|rest| rest.split_first_chunk::<4>()) {
         let size = (u32::from_le_bytes(*count) as usize).checked_mul(size_of::<[f32; 4]>());

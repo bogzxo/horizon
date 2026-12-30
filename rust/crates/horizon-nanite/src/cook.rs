@@ -37,7 +37,7 @@ mod native {
     use crate::payload::{
         PayloadTriangle, PayloadVertex, bone_layout, cluster_words, packed_layout, read_sway_word, vertex_layout, write_cluster,
     };
-    use horizon_mesh3d::rig::Rig;
+    use horizon_mesh3d::rig::{BodyZone, Rig};
     use crate::{CollisionMesh, CookError, CookOptions, CookedSlot, HMESH_MAGIC, HMESH_VERSION, Jobs, NaniteMesh, rooms, sdf};
 
     /// The hierarchy has 26 bits for a cluster's number.
@@ -106,10 +106,13 @@ mod native {
         let sdf = sdf::build(mesh, options.sdf_resolution, jobs);
         let layout = lay_out(&dag, words & 255, packed);
         let bvh = bvh::build(items(&surface, &dag, &layout))?;
-        let (clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | moves);
+        let (mut clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | moves);
         let bones = bones.map(|mut rig| {
             let order: Vec<u32> = layout.sets.iter().flat_map(|set| &set.nodes).copied().collect();
-            rig.rooms = rooms::measure(&surface, &dag, &order);
+            rig.rooms = rooms::measure(&rig, &surface, &dag, &order);
+            for (at, cluster) in clusters.iter_mut().enumerate() {
+                cluster.counts[3] = rooms::zones_of(&rig.rooms, at).single().map_or(MIXED_ZONES, BodyZone::number);
+            }
             Arc::new(rig)
         });
         jobs.reached(0.96);
@@ -345,7 +348,6 @@ mod native {
             let words = faces.iter().flatten().filter_map(|v| surface.sways.get(*v as usize));
             words.map(|w| read_sway_word(*w).strength()).max().unwrap_or(0)
         };
-        let last = |faces: &[Face]| if bits & CLUSTER_BONES == 0 { strength(faces) } else { MIXED_ZONES };
         let page_of = |node: u32| layout.sets[layout.set_of[node as usize] as usize].page;
         let mut clusters = Vec::with_capacity(dag.nodes.len());
         let mut pages: Vec<HMeshPage> = vec![];
@@ -373,7 +375,7 @@ mod native {
                         page,
                         child_page: n.from.map_or(NONE, |g| page_of(dag.groups[g as usize].children[0])),
                         data_offset: layout.offset[*node as usize],
-                        counts: [n.vertices as u8, n.faces.len() as u8, n.level, last(&n.faces)],
+                        counts: [n.vertices as u8, n.faces.len() as u8, n.level, strength(&n.faces)],
                         group: set_number,
                         layout_bits: bits | layout.packed[*node as usize] | if n.masked { CLUSTER_MASKED } else { 0 },
                     });

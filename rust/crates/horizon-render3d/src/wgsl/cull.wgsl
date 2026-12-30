@@ -144,6 +144,16 @@ fn whole_pose(instance: u32, before: bool) -> Room {
     if before { return Room(instances[pose].prev_world[0].xyz, instances[pose].prev_world[1].xyz); }
     return Room(instances[pose].world[0].xyz, instances[pose].world[1].xyz);
 }
+/// Whether clothes cover all of the body that a cluster shows. The third row of a pose says which zones are covered, in two halves of
+/// 24 bits, and so does the table for the cluster.
+fn is_covered(c: GpuClusterHeader, instance: u32) -> bool {
+    let pose = instances[instance].pose;
+    if pose == 0u || (c.layout_bits & (CLUSTER_BONES | CLUSTER_ROOMS)) != (CLUSTER_BONES | CLUSTER_ROOMS) { return false; }
+    let covered = vec2<u32>(instances[pose].world[2].xy);
+    if all(covered == vec2<u32>(0u)) { return false; }
+    let zones = vec2<u32>(room_entry(c.group + 1u).xy);
+    return any(zones != vec2<u32>(0u)) && all((zones & ~covered) == vec2<u32>(0u));
+}
 /// How near a group comes at least, as far as its bones tell. The box of a coarser group holds those of the finer ones it stands for
 /// with room to spare, so this never grows from a group to a coarser one.
 fn group_distance(instance: u32, c: GpuClusterHeader, which: u32) -> f32 {
@@ -769,7 +779,8 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     if !refined.y && c.child_page != NONE && travel() > 0.0 && !distant_plant(instance) { look_ahead(c, instance, world, scale, least.y); }
     use_page(c.page);
     if shares { use_page(c.child_page); }
-    if comes || is_tower { return DROP; }
+    // What is covered asks for its pages all the same. A coarser cluster can lie in other zones, and it stands in until they are there.
+    if comes || is_tower || is_covered(c, instance) { return DROP; }
 
     let flags = instances[instance].flags;
     let room = cluster_room(instance, c, false);

@@ -23,6 +23,7 @@ pub mod brick;
 pub mod bvh;
 pub mod cluster;
 pub mod cook;
+pub mod cover;
 pub mod dag;
 pub mod fixtures;
 pub mod format;
