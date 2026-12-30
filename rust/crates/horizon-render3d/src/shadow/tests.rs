@@ -732,7 +732,7 @@ fn a_full_list_leaves_lamps_their_shadows() {
 fn an_old_shadow_goes_soon_after_a_full_list() {
     each("an_old_shadow_goes_soon_after_a_full_list", |name, gpu| {
         /// Frames.
-        const SOON: usize = 16;
+        const SOON: usize = 8;
         for what in ["things", "a lamp"] {
             let mut rig = lamps_with_little_room(name, &gpu, 3);
             let movers: Vec<_> = (1..63).collect();
