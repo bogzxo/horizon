@@ -1,5 +1,5 @@
 //! Carry each road's side mesh through the junction only where that side meets another curb.
-use glam::{Vec3, Vec3Swizzles};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 use horizon_paths::{JunctionPlan, JunctionShape, RoadEdge, edge_at};
 
 use super::{PathMesh3D, RoadBuild};
@@ -61,8 +61,187 @@ pub(super) fn route(
             }
         }
     }
+    let mut add = |road: usize, run| plans[road].curbs.push(run);
+    let mut borders = None;
     for shape in shapes {
-        around(shape, &approaches, |road, run| plans[road].curbs.push(run));
+        around(shape, &approaches, &mut add);
+        if shape.contours.len() > 1 {
+            let borders = borders.get_or_insert_with(|| island_borders(junction, edges));
+            let sign = winding(&shape.contours[0]);
+            for (outline, ends) in shape.contours.iter().zip(&shape.corners).skip(1) {
+                island(outline, ends, sign, borders, meshes, &mut add);
+            }
+        }
+    }
+}
+
+fn winding(outline: &[Vec3]) -> f32 {
+    outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .map(|(a, b)| a.xz().perp_dot(b.xz()))
+        .sum::<f32>()
+        .signum()
+}
+
+struct Border {
+    road: usize,
+    side: f32,
+    from: Vec2,
+    to: Vec2,
+}
+
+impl Border {
+    fn distance(&self, point: Vec2) -> f32 {
+        let direction = self.to - self.from;
+        let t = ((point - self.from).dot(direction) / direction.length_squared().max(1e-8))
+            .clamp(0.0, 1.0);
+        point.distance_squared(self.from + direction * t)
+    }
+}
+
+fn island_borders(junction: &JunctionPlan, roads: &[Vec<RoadEdge>]) -> Vec<Border> {
+    let mut borders = Vec::new();
+    for (road, range) in &junction.ranges {
+        let edges = &roads[*road];
+        let from = edges.partition_point(|edge| edge.distance <= range.start);
+        let to = edges.partition_point(|edge| edge.distance < range.end);
+        let sections = std::iter::once(edge_at(edges, range.start))
+            .chain(edges[from..to].iter().copied())
+            .chain(std::iter::once(edge_at(edges, range.end)));
+        for (a, b) in sections.clone().zip(sections.skip(1)) {
+            borders.push(Border {
+                road: *road,
+                side: -1.0,
+                from: a.left.xz(),
+                to: b.left.xz(),
+            });
+            borders.push(Border {
+                road: *road,
+                side: 1.0,
+                from: a.right.xz(),
+                to: b.right.xz(),
+            });
+        }
+    }
+    borders
+}
+
+fn island(
+    outline: &[Vec3],
+    ends: &[[Vec3; 2]],
+    winding: f32,
+    borders: &[Border],
+    meshes: &[Vec<&PathMesh3D>],
+    add: &mut impl FnMut(usize, Run),
+) {
+    let len = outline.len();
+    let index = |point: Vec3| {
+        outline
+            .iter()
+            .position(|at| at.distance_squared(point) < JOIN * JOIN)
+    };
+    let mut arcs: Vec<_> = ends
+        .iter()
+        .filter_map(|&[a, b]| Some((index(a)?, index(b)?)))
+        .collect();
+    arcs.sort_unstable();
+    // A smooth island may have no marked corners. Its boundary still belongs to road sides.
+    if arcs.is_empty() {
+        arcs.extend((0..len).map(|index| (index, index)));
+    }
+    let arc_length = |from, to| (to + len - from) % len;
+    let normal = |index| {
+        let back = outline[(index + len - 1) % len];
+        let next = outline[(index + 1) % len];
+        Vec3::Y.cross(next - back).normalize_or_zero() * winding
+    };
+    let approach = |border: &Border, index: usize| Approach {
+        road: border.road,
+        side: border.side,
+        point: outline[index],
+        outward: normal(index),
+        meshes: &meshes[border.road],
+    };
+    let mut sides = Vec::new();
+    for (&(_, from), &(to, _)) in arcs.iter().zip(arcs.iter().cycle().skip(1)) {
+        let steps = arc_length(from, to);
+        // Use the middle of the longest edge between tangencies, clear of nearby intersecting strips.
+        let edge = (0..steps.max(1))
+            .map(|i| [outline[(from + i) % len], outline[(from + i + 1) % len]])
+            .max_by(|[a, b], [c, d]| a.distance_squared(*b).total_cmp(&c.distance_squared(*d)))
+            .unwrap();
+        let point = ((edge[0] + edge[1]) * 0.5).xz();
+        let Some(border) = borders
+            .iter()
+            .min_by(|a, b| a.distance(point).total_cmp(&b.distance(point)))
+        else {
+            return;
+        };
+        sides.push((from, to, border));
+    }
+    let Some(&(first, _, border)) = sides.first() else {
+        return;
+    };
+    let first_approach = approach(border, first);
+    let common: Vec<_> = first_approach
+        .on_side()
+        .filter(|(_, mesh)| {
+            sides.iter().all(|&(from, _, border)| {
+                approach(border, from)
+                    .on_side()
+                    .any(|(_, other)| same_mesh(mesh, other))
+            })
+        })
+        .collect();
+    // Keep a uniform curb in one closed span so bending shares the frame at the closing seam.
+    for (owner, mesh) in &common {
+        let points: Vec<_> = (0..=len + 2)
+            .map(|i| outline[(i + len - 1) % len])
+            .collect();
+        Corner {
+            outline: &points,
+            bends: &[],
+            winding,
+        }
+        .add(add, *owner, mesh, 1, len + 1, None);
+    }
+    let without_common =
+        |mesh: &PathMesh3D| !common.iter().any(|(_, other)| same_mesh(mesh, other));
+    for (i, &(from, to, side)) in sides.iter().enumerate() {
+        let count = arc_length(from, to);
+        let station = |i| outline[(i + from + len - 1) % len];
+        let points: Vec<_> = (0..=count + 2).map(station).collect();
+        let section = Corner {
+            outline: &points,
+            bends: &[],
+            winding,
+        };
+        let owner = approach(side, from);
+        for (_, mesh) in owner.on_side().filter(|(_, mesh)| without_common(mesh)) {
+            section.add(add, owner, mesh, 1, count + 1, None);
+        }
+        let (next_from, _, next_side) = sides[(i + 1) % sides.len()];
+        let arc_points: Vec<_> = (0..=arc_length(to, next_from))
+            .map(|j| outline[(to + j) % len])
+            .collect();
+        let next = approach(next_side, next_from);
+        let owner = approach(side, to);
+        let before: Vec<_> = owner
+            .on_side()
+            .filter(|(_, mesh)| without_common(mesh))
+            .collect();
+        let after: Vec<_> = next
+            .on_side()
+            .filter(|(_, mesh)| without_common(mesh))
+            .collect();
+        let corner = Corner {
+            outline: &arc_points,
+            bends: &[],
+            winding,
+        };
+        // The straight sections already reach the tangencies, so an unpaired curb stops there.
+        corner.join(before, after, add);
     }
 }
 
@@ -75,11 +254,7 @@ fn around(shape: &JunctionShape, approaches: &[Approach<'_>], mut add: impl FnMu
     else {
         return;
     };
-    let signed: f32 = outline
-        .iter()
-        .zip(outline.iter().cycle().skip(1))
-        .map(|(a, b)| a.xz().perp_dot(b.xz()))
-        .sum();
+    let sign = winding(outline);
     let at = |i: usize| outline[(first + i) % count];
     let approach = |point: Vec3| {
         approaches
@@ -98,8 +273,8 @@ fn around(shape: &JunctionShape, approaches: &[Approach<'_>], mut add: impl FnMu
                 let outline: Vec<_> = (start..=step).map(at).collect();
                 let corner = Corner {
                     outline: &outline,
-                    bends: &shape.corner_ends,
-                    winding: signed.signum(),
+                    bends: shape.corners.first().map_or(&[], Vec::as_slice),
+                    winding: sign,
                 };
                 corner.route(before, after, &mut add);
             }
@@ -121,8 +296,19 @@ impl Corner<'_> {
         after: Option<Approach<'_>>,
         add: &mut impl FnMut(usize, Run),
     ) {
-        let before = before.into_iter().flat_map(Approach::on_side);
-        let mut after: Vec<_> = after.into_iter().flat_map(Approach::on_side).collect();
+        self.join(
+            before.into_iter().flat_map(Approach::on_side),
+            after.into_iter().flat_map(Approach::on_side).collect(),
+            add,
+        );
+    }
+
+    fn join<'a>(
+        &self,
+        before: impl IntoIterator<Item = (Approach<'a>, &'a PathMesh3D)>,
+        mut after: Vec<(Approach<'a>, &'a PathMesh3D)>,
+        add: &mut impl FnMut(usize, Run),
+    ) {
         for (end, mesh) in before {
             if let Some(index) = after.iter().position(|(_, next)| same_mesh(mesh, next)) {
                 let (other, _) = after.remove(index);
@@ -246,7 +432,7 @@ mod tests {
         ];
         let shape = JunctionShape {
             openings: vec![[outline[0], outline[1]], [outline[5], outline[6]]],
-            corner_ends: vec![[outline[2], outline[4]]],
+            corners: vec![vec![[outline[2], outline[4]]]],
             contours: vec![outline.clone()],
         };
         let curb = PathMesh3D {

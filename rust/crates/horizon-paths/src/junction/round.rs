@@ -21,20 +21,25 @@ struct Arc {
     sweep: f32,
 }
 
+pub(super) fn winding(points: &[Vec2]) -> f32 {
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.perp_dot(*b))
+        .sum::<f32>()
+        .signum()
+}
+
 pub(super) fn fillet(
     points: &[Vec2],
     radius: f32,
     openings: &[[Vec3; 2]],
+    winding: f32,
 ) -> (Vec<Vec2>, Vec<[Vec2; 2]>) {
     if points.len() < 3 {
         return (points.to_vec(), Vec::new());
     }
     let count = points.len();
-    let area: f32 = points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| a.perp_dot(*b))
-        .sum();
     let turns: Vec<_> = (0..count)
         .map(|i| {
             let into = (points[i] - points[(i + count - 1) % count]).normalize_or_zero();
@@ -61,7 +66,7 @@ pub(super) fn fillet(
     let mut corner_ends = Vec::new();
     for i in 0..count {
         let turn = turns[i];
-        if mouths[i] || turn * area.signum() >= -CORNER {
+        if mouths[i] || turn * winding >= -CORNER {
             continue;
         }
         let arc = if radius > 0.0 {
@@ -235,7 +240,7 @@ mod tests {
                 [as_3d(points[200]), as_3d(points[202])],
             ];
             for radius in [2.0_f32, 4.0, 6.0] {
-                let (output, _) = fillet(&points, radius, &openings);
+                let (output, _) = fillet(&points, radius, &openings, winding(&points));
                 let distance = radius * (angle * 0.5).tan();
                 let start = corner - incoming * distance;
                 let end = corner + outgoing * distance;

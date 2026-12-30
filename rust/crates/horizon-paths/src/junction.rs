@@ -46,9 +46,9 @@ pub struct JunctionShape {
     pub contours: Vec<Vec<Vec3>>,
     /// Cross-sections where the ordinary road strips connect to this patch.
     pub openings: Vec<[Vec3; 2]>,
-    /// Tangent points on the exterior, in contour order. A sharp corner has two equal points.
+    /// Tangent points for each contour. A sharp corner has two equal points.
     #[serde(skip)]
-    pub corner_ends: Vec<[Vec3; 2]>,
+    pub corners: Vec<Vec<[Vec3; 2]>>,
 }
 
 fn middle(edge: RoadEdge) -> Vec3 {
@@ -198,25 +198,17 @@ impl JunctionPlan {
         let shapes = union
             .into_iter()
             .map(|shape| {
-                let mut corner_ends = Vec::new();
-                let contours = shape
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, contour)| {
-                        let points: Vec<_> = contour
-                            .into_iter()
-                            .map(|p| Vec2::from_array(p) + self.at)
-                            .collect();
-                        let (points, ends) = round::fillet(&points, self.radius, &openings);
-                        if index == 0 {
-                            corner_ends = ends.into_iter().map(|ends| ends.map(grade)).collect();
-                        }
-                        points.into_iter().map(grade).collect()
-                    })
-                    .collect();
+                let points = |contour: Vec<[f32; 2]>| contour.into_iter()
+                    .map(|p| Vec2::from_array(p) + self.at).collect::<Vec<_>>();
+                let mut shape = shape.into_iter().map(points).peekable();
+                let winding = shape.peek().map_or(1.0, |outer| round::winding(outer));
+                let (contours, corners) = shape.map(|points| {
+                    let (points, ends) = round::fillet(&points, self.radius, &openings, winding);
+                    (points.into_iter().map(grade).collect(), ends.into_iter().map(|ends| ends.map(grade)).collect())
+                }).unzip();
                 JunctionShape {
                     contours,
-                    corner_ends,
+                    corners,
                     openings: openings.clone(),
                 }
             })
@@ -457,9 +449,9 @@ mod tests {
         let crossing = crossings(&roads).into_iter().find(|crossing| crossing.at.length() < 0.001).unwrap();
         let (_, shapes) = junction(&crossing, &roads, 4.0).unwrap();
         let shape = &shapes[0];
-        assert_eq!(shape.corner_ends.len(), 4);
+        assert_eq!(shape.corners[0].len(), 4);
         let contour = &shape.contours[0];
-        for [start, end] in &shape.corner_ends {
+        for [start, end] in &shape.corners[0] {
             let first = contour.iter().position(|point| point.distance(*start) < 0.002).unwrap();
             let last = contour.iter().position(|point| point.distance(*end) < 0.002).unwrap();
             let steps = (last + contour.len() - first) % contour.len();
@@ -483,6 +475,33 @@ mod tests {
         assert_eq!(shapes.len(), 1);
         assert_eq!(shapes[0].openings.len(), 3);
         junction_mesh(&shapes, 1.0).unwrap().validate().unwrap();
+    }
+
+    #[test]
+    fn a_triangle_has_a_rounded_island_with_two_or_four_metre_corners() {
+        let p = [Vec3::ZERO, Vec3::X * 15.0, Vec3::new(7.5, 0.0, 12.990_381)];
+        let roads: Vec<_> = (0..3)
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % 3]);
+                let along = (b - a).normalize();
+                edges(a - along * 16.0, b + along * 16.0, 2.0)
+            })
+            .collect();
+        for radius in [2.0, 4.0] {
+            let plans = junction_plans(&crossings(&roads), &roads, &[radius; 3]);
+            let [plan] = plans.as_slice() else {
+                panic!("{plans:?}")
+            };
+            let shapes = plan.shapes(&roads).unwrap();
+            assert_eq!(shapes[0].contours.len(), 2);
+            assert_eq!(shapes[0].corners[1].len(), 3);
+            assert!(
+                shapes[0].corners[1]
+                    .iter()
+                    .all(|[a, b]| a.distance(*b) > 1.0)
+            );
+            junction_mesh(&shapes, 1.0).unwrap().validate().unwrap();
+        }
     }
 
     #[test]
