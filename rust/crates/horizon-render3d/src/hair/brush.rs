@@ -123,7 +123,7 @@ impl Brushes {
             let middle = side.0 + drag * (step as f32 + 0.5);
             let last = last_point(mark, points.len());
             let mut weight = 0.0f32;
-            for (at, (point, more)) in points.iter().zip(moves).enumerate().skip(1) {
+            for (at, (point, more)) in points.iter().zip(moves.iter_mut()).enumerate().skip(1) {
                 // Whatever hangs from the hair under the brush goes along with it.
                 if at <= last {
                     weight = weight.max(brush.weight(point.distance(middle)));

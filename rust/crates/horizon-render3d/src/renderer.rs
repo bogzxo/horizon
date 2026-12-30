@@ -122,7 +122,7 @@ pub struct Render3D {
     timing: Option<Timing>,
     painter: Option<Painter>,
     light: Option<Arc<dyn LightStore>>,
-    stats: Stats3D,
+    stats: Box<Stats3D>,
     /// Of the last frame, with its reach.
     wind: Box<Option<(GpuWind, f32)>>,
     held: HeldStill,
@@ -166,7 +166,7 @@ impl Render3D {
             timing: None,
             painter: None,
             light: None,
-            stats: Stats3D::default(),
+            stats: Box::default(),
             wind: Box::new(None),
             held: HeldStill::default(),
             before: None,
