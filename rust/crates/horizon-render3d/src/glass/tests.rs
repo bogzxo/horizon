@@ -280,6 +280,29 @@ fn a_pane_mirrors_no_sky_where_something_hides_the_view() {
     });
 }
 
+/// The same with a lamp in the way. What hides the view is only a guess for what is behind it, and a lamp is no better one than the
+/// sky: it would stand on the pane as a white bar.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_lamp_that_hides_the_view_draws_no_bar_on_a_pane() {
+    Rig::each(module_path!(), "a_lamp_that_hides_the_view_draws_no_bar_on_a_pane", |rig| {
+        let dark = GpuMaterial { base_color: [0.05, 0.05, 0.05, 1.0], roughness: 1.0, ..Default::default() };
+        let [open, hidden] = [false, true].map(|lamp| {
+            let (mut stage, cube) = stage(&rig, 2);
+            stage.world.views[0].settings = Settings3D { glass_layers: 2, taa: false, gtao: false, bloom: false, ..Default::default() };
+            put(&mut stage, cube, [-1.3, -3.0, -3.0], [-1.1, 3.0, 2.0], dark);
+            put(&mut stage, cube, [-1.02, -1.0, -2.0], [-1.0, 1.0, 2.0], glass([1.0; 3], 0.0));
+            if lamp {
+                put(&mut stage, cube, [0.3, -3.0, -1.05], [3.0, 3.0, -1.0], unlit([20.0; 3]));
+            }
+            stage.settle(&rig);
+            at(&stage.shoot(&rig), -0.223, 0.03)
+        });
+        println!("{}: a pane with the open sky {open:.3}, and with a lamp there {hidden:.3}", rig.name);
+        assert!(hidden.max_element() < 1.2 * open.max_element(), "{}: {hidden} instead of {open}", rig.name);
+    });
+}
+
 /// What glass is made of and the picture behind it lie where the colours and the reflections of everything opaque were. With more
 /// layers than those have it takes images of its own, and the picture is the same.
 #[test]
