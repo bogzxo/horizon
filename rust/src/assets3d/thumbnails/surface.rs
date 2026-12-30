@@ -329,7 +329,7 @@ impl Surface {
             light = light * (1.0 - gives) + gives * room(mirrored(spot.normal), lamps, look.coat.roughness);
         }
         light *= shade;
-        light += look.emission.color * look.emission.strength * map(&maps.emissive).map_or(Vec3::ONE, |read| light_of(read.truncate())) * (1.0 - worn);
+        light += look.emission.color * look.emission.strength * map(&maps.emissive).map_or(Vec3::ONE, |read| light_of(read.truncate()));
         // What is brighter than white gets there slowly.
         let light = light / (1.0 + 0.18 * light) * 1.1;
         Vec3::from(shown([light.x, light.y, light.z, 1.0])).extend(hides)

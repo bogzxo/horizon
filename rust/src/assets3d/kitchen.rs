@@ -765,7 +765,7 @@ impl Kitchen {
         let key = if kind == TextureKind::Holes { key.part(texture::COVERAGE) } else { key };
         let key = match source {
             TextureSource::Wear { recipe, part } => {
-                recipe.words().into_iter().fold(key.number(super::wear::VERSION).number(*part as u32), Key::number)
+                recipe.words().fold(key.number(super::wear::VERSION).number(*part as u32), Key::number)
             }
             _ => key,
         };

@@ -84,6 +84,7 @@ pub struct Material3D {
     #[serde(default)]
     pub weather: MaterialWeather3D,
     /// Scratches, cracks, rust and the like.
+    #[serde(default)]
     pub wear: MaterialWear3D,
     /// The fields that count beside a material file, a bit each in the order of the registry. A document and a script set them
     /// with the values.
@@ -491,8 +492,12 @@ impl Materials3D {
         let named = |name: &str| documents.iter().find(|path| is_named(path, name)).cloned();
         let (mut wrong, mut own) = (vec![], BTreeMap::new());
         let read = documents.iter().filter(|path| path.ends_with(END)).filter_map(|path| {
-            let read = FieldSet3D::load(PresetKind::Material, path, &file, named).map_err(|why| wrong.push(why)).ok()?;
-            let says = read_preset(PresetKind::Material, &file(path).ok()?).ok()?;
+            let text = file(path).map_err(|why| wrong.push(format!("{path}: {why}"))).ok()?;
+            let says = read_preset(PresetKind::Material, &text)
+                .map_err(|why| wrong.push(format!("{path}:{}:{}: {why}", why.line, why.column)))
+                .ok()?;
+            let snapshot = |asset: &str| if asset == path { Ok(text.clone()) } else { file(asset) };
+            let read = FieldSet3D::load(PresetKind::Material, path, snapshot, named).map_err(|why| wrong.push(why)).ok()?;
             let fields = FieldSet3D::new(&says.fields).fields.into_iter().map(|(name, _)| name).collect();
             let base = says.base.and_then(|base| named(&base)).map(|base| AssetPath::new(&base));
             own.insert(AssetPath::new(path), Own { base, fields });
@@ -647,6 +652,22 @@ mod tests {
         let covers = |denier: f32| MaterialSheer3D { denier, ..Default::default() }.covers();
         assert!(covers(15.0) < 0.3 && (0.5..0.6).contains(&covers(40.0)) && covers(100.0) > 0.85);
         assert_eq!(covers(0.0), 1.0);
+    }
+
+    #[test]
+    fn the_value_and_origin_of_a_material_use_the_same_file_read() {
+        let path = "materials/stone.material.hor";
+        let calls = std::cell::Cell::new(0);
+        let file = |_| {
+            let attempt = calls.replace(calls.get() + 1);
+            if attempt == 0 { Ok("material Stone { roughness: 0.2 }".into()) } else { Err("file changed".into()) }
+        };
+        let (files, wrong) = Materials3D::load(&[path.to_owned()], file);
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let material = AssetPath::new(path);
+        assert_eq!(files.get(&material).unwrap().roughness, 0.2);
+        assert!(files.fields(&material).iter().any(|field| field.name == "roughness" && field.is_set));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
