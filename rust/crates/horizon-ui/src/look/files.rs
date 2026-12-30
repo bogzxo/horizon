@@ -123,6 +123,10 @@ const KINDS: &[(&str, Kind)] = &[
         Kind::own(Icon::CLOUD, Family::Weather, "environment"),
     ),
     (
+        ".material.hor",
+        Kind::own(Icon::LAYERS, Family::Material, "material"),
+    ),
+    (
         ".prefab.hor",
         Kind::own(Icon::PREFAB, Family::Model, "prefab"),
     ),

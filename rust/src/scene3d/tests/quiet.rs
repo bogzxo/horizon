@@ -222,7 +222,7 @@ impl Twins {
                 let slot = ["", "left", "right"][random.below(3)].into();
                 let map = AssetPath::new(["", "bark.png"][random.below(2)]);
                 let roughness = random.below(3) as f32 * 0.5;
-                world.add(id, Material3D { slot, roughness, base_color_map: map, ..Default::default() });
+                world.add(id, Material3D { slot, roughness, maps: MaterialMaps3D { base_color: map, ..Default::default() }, ..Default::default() });
             }
             21 => {
                 if let Some(old) = world.get_mut::<Material3D>(id) {

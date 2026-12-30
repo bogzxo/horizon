@@ -199,7 +199,7 @@ fn textures_are_drawn_once_the_renderer_has_them_and_survive_a_lost_device() {
     assert_eq!(red(&renderer, own), (512, 200));
 
     // A component names another picture.
-    let paint = Material3D { base_color_map: AssetPath::new("other.png"), ..Default::default() };
+    let paint = Material3D { maps: MaterialMaps3D { base_color: AssetPath::new("other.png"), ..Default::default() }, ..Default::default() };
     let component = stage.world.add(floor, paint).unwrap();
     // It may get the place that the other one gave back.
     until("the named texture", || {
@@ -216,7 +216,7 @@ fn textures_are_drawn_once_the_renderer_has_them_and_survive_a_lost_device() {
     assert_eq!((map(&mut stage, &mut renderer), red(&renderer, other)), (other, (512, 90)));
 
     // One that isn't there is no texture, and nothing waits for it.
-    stage.world.get_mut::<Material3D>(floor).unwrap().base_color_map = AssetPath::new("missing.png");
+    stage.world.get_mut::<Material3D>(floor).unwrap().maps.base_color = AssetPath::new("missing.png");
     until("the missing texture", || map(&mut stage, &mut renderer) == 0 && !stage.extractor.is_loading());
     stage.world.remove(component);
     until("the model's own texture again", || map(&mut stage, &mut renderer) != 0);
@@ -299,7 +299,7 @@ fn a_texture_in_another_size_moves_nothing() {
     until("rest", || !look(&mut stage, &mut renderer).2);
     let paint = |red: f32, map: &str| Material3D {
         base_color: glam::Vec4::new(red, 1.0, 1.0, 1.0),
-        base_color_map: AssetPath::new(map),
+        maps: MaterialMaps3D { base_color: AssetPath::new(map), ..Default::default() },
         ..Default::default()
     };
     stage.world.add(floor, paint(1.0, "paint.png"));
@@ -308,7 +308,7 @@ fn a_texture_in_another_size_moves_nothing() {
     stage.world.get_mut::<Material3D>(floor).unwrap().base_color.x = 0.5;
     assert!(look(&mut stage, &mut renderer).2, "another colour");
     until("rest", || !look(&mut stage, &mut renderer).2);
-    stage.world.get_mut::<Material3D>(floor).unwrap().base_color_map = AssetPath::new("other.png");
+    stage.world.get_mut::<Material3D>(floor).unwrap().maps.base_color = AssetPath::new("other.png");
     until("another picture", || {
         let (_, size, moved) = look(&mut stage, &mut renderer);
         size == 512 && moved
@@ -476,7 +476,7 @@ fn textures_come_in_the_format_that_the_device_reads() {
     // The second floor has its picture from a component.
     let named = stage.mesh(Vec3::X * 20.0);
     stage.world.get_mut::<Mesh3D>(named).unwrap().asset = AssetPath::new("floor.obj");
-    stage.world.add(named, Material3D { base_color_map: AssetPath::new("other.png"), ..Default::default() });
+    stage.world.add(named, Material3D { maps: MaterialMaps3D { base_color: AssetPath::new("other.png"), ..Default::default() }, ..Default::default() });
 
     // Without a renderer nobody knows which format to load.
     let ready = |frame: &WorldFrame3D| frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE != 0);
@@ -525,7 +525,7 @@ fn the_next_scene_goes_on_with_what_is_on_the_card() {
         for (at, map) in maps.iter().enumerate() {
             let floor = stage.mesh(Vec3::X * 20.0 * at as f32);
             stage.world.get_mut::<Mesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
-            stage.world.add(floor, Material3D { base_color_map: AssetPath::new(*map), ..Default::default() });
+            stage.world.add(floor, Material3D { maps: MaterialMaps3D { base_color: AssetPath::new(*map), ..Default::default() }, ..Default::default() });
         }
         stage
     };

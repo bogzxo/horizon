@@ -983,7 +983,7 @@ fn a_view_in_a_volume_has_its_fog_and_its_colors() {
     assert_eq!(frame.environment.fog_density, 0.01, "one without a shape counts nowhere");
     let number = |name: &str, value| (name.to_owned(), crate::hidl::Value::Number(value));
     let fields = vec![number("fog.density", 0.3), number("exposure.bias", 1.5), number("bloom.intensity", 0.9), number("grading.saturation", 0.2)];
-    let presets = EnvironmentPresets3D::new([(AssetPath::new("cellar.environment.hor"), EnvironmentPreset3D { fields })]);
+    let presets = EnvironmentPresets3D::new([(AssetPath::new("cellar.environment.hor"), FieldSet3D { fields })]);
     stage.world.resources.insert(presets);
     stage.world.add(cellar, crate::physics3d::Collider3D { size: Vec3::splat(6.0), sensor: true, ..Default::default() });
     let seen = |stage: &mut Stage| {

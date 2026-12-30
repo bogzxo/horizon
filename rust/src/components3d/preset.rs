@@ -1,19 +1,20 @@
-//! Presets of the environment: some fields of an [`Environment3D`](super::Environment3D) with their values, which a scene can go
-//! over to. Fields have the names of the registry, `fog.density`, so one rule per kind of value is enough for all of them.
+//! Files with some fields of a component and their values: presets of an [`Environment3D`](super::Environment3D), which a scene can
+//! go over to, and materials for a [`Material3D`](super::Material3D). Fields have the names of the registry, `fog.density`, so one
+//! rule per kind of value is enough for all of them.
 
-use crate::hidl::{Value, documents::read_preset};
+use crate::hidl::{Value, documents::{PresetKind, read_preset}};
 use crate::render3d::mix_kelvin;
 
 /// So many presets can build on each other. More of them go round in a circle.
 const MOST_BASES: usize = 16;
 
-/// What a preset sets. All else stays as it is.
+/// What such a file sets. All else stays as it is.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct EnvironmentPreset3D {
+pub struct FieldSet3D {
     pub fields: Vec<(String, Value)>,
 }
 
-impl EnvironmentPreset3D {
+impl FieldSet3D {
     /// From the fields as a document has them, with an object for each group.
     pub fn new(fields: &[(String, Value)]) -> Self {
         let mut preset = Self::default();
@@ -28,26 +29,28 @@ impl EnvironmentPreset3D {
         preset
     }
 
-    /// Reads the preset in the file at `path` with all it builds on. `file` gives the text of a file, and `named` the path of
-    /// a preset by its name, `overcast` for `environments.overcast`.
+    /// Reads the file at `path` with all it builds on. `file` gives the text of a file, and `named` the path of another one of this
+    /// kind by its name, `overcast` for `environments.overcast`.
     pub fn load(
+        kind: PresetKind,
         path: &str,
         mut file: impl FnMut(&str) -> Result<String, String>,
         named: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, String> {
         let (mut all, mut path) = (Self::default(), path.to_owned());
         for _ in 0..MOST_BASES {
-            let read = read_preset(&file(&path)?).map_err(|wrong| format!("{path}:{}:{}: {wrong}", wrong.line, wrong.column))?;
+            let read = read_preset(kind, &file(&path)?).map_err(|wrong| format!("{path}:{}:{}: {wrong}", wrong.line, wrong.column))?;
             let own = Self::new(&read.fields);
-            let of_a_scene = |name: &&(String, Value)| !name.0.contains('.') && !matches!(&*name.0, "time_of_day" | "day_length");
+            let of_a_scene =
+                |name: &&(String, Value)| kind == PresetKind::Environment && !name.0.contains('.') && !matches!(&*name.0, "time_of_day" | "day_length");
             if let Some((field, _)) = own.fields.iter().find(of_a_scene) {
                 return Err(format!("{path}: presets have no field `{field}`. Set it on the `Environment3D` of a scene"));
             }
             all = all.on(&own);
             let Some(base) = read.base else { return Ok(all) };
-            path = named(&base).ok_or_else(|| format!("{path}: base preset `environments.{base}` not found"))?;
+            path = named(&base).ok_or_else(|| format!("{path}: `{}.{base}` not found", kind.list()))?;
         }
-        Err(format!("{path}: circular base presets"))
+        Err(format!("{path}: it builds on itself"))
     }
 
     /// The value of a field, if the preset has one.
@@ -124,9 +127,9 @@ mod tests {
     #[test]
     fn a_preset_that_builds_on_another_changes_only_what_it_says() {
         let fog = |density, height| Value::Object(vec![("density".into(), Value::Number(density)), ("height".into(), Value::Number(height))]);
-        let base = EnvironmentPreset3D::new(&[("fog".into(), fog(0.02, 4.0)), ("time_of_day".into(), Value::Number(7.0))]);
+        let base = FieldSet3D::new(&[("fog".into(), fog(0.02, 4.0)), ("time_of_day".into(), Value::Number(7.0))]);
         let one = [("fog".to_owned(), Value::Object(vec![("density".into(), Value::Number(0.2))]))];
-        let own = EnvironmentPreset3D::new(&one).on(&base);
+        let own = FieldSet3D::new(&one).on(&base);
         assert_eq!(own.get("fog.density"), Some(&Value::Number(0.2)));
         assert_eq!(own.get("fog.height"), Some(&Value::Number(4.0)));
         assert_eq!(own.get("time_of_day"), Some(&Value::Number(7.0)));
@@ -146,7 +149,7 @@ mod tests {
         let load = |name: &str| {
             let file = |path: &str| files.iter().find(|file| file.0 == path).map(|file| file.1.to_owned()).ok_or_else(|| format!("no {path}"));
             let named = |name: &str| Some(format!("a/{name}.environment.hor")).filter(|path| files.iter().any(|file| file.0 == path));
-            EnvironmentPreset3D::load(&format!("a/{name}.environment.hor"), file, named)
+            FieldSet3D::load(PresetKind::Environment, &format!("a/{name}.environment.hor"), file, named)
         };
         let storm = load("storm").unwrap();
         assert_eq!(storm.get("weather.rain"), Some(&Value::Number(0.9)));
@@ -154,7 +157,7 @@ mod tests {
         assert_eq!(storm.get("wind.direction"), Some(&Value::Measure(90.0, Unit::Degrees)));
         assert_eq!((storm.get("time_of_day"), storm.fields.len()), (Some(&Value::Number(15.0)), 4));
         let says = |name: &str| load(name).unwrap_err();
-        assert!(says("round").contains("circular"), "{}", says("round"));
+        assert!(says("round").contains("builds on itself"), "{}", says("round"));
         assert!(says("lost").contains("`environments.sun`"), "{}", says("lost"));
         assert!(says("wrong").starts_with("a/wrong.environment.hor:2:"), "{}", says("wrong"));
         assert!(says("scene").contains("`quality`"), "{}", says("scene"));

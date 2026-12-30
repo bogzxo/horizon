@@ -8,8 +8,9 @@
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
-use crate::components3d::{AssetPath, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, between, eased, wrong_value};
+use crate::components3d::{AssetPath, Environment3D, FieldSet3D, EnvironmentPresets3D, Materials3D, between, eased, wrong_value};
 use crate::gameplay::plane2d::seconds;
+use crate::hidl::documents::PresetKind;
 use crate::nature::{self, Change, ChangeState, WeatherNow};
 
 const TYPE: &str = "Horizon.Rendering.Environment3D";
@@ -74,7 +75,7 @@ fn number(value: &Doc) -> Option<f32> {
 
 impl GoingLut {
     /// From what the scene has now to what the preset says of it. None if that is the same table.
-    fn new(now: &Environment3D, preset: &EnvironmentPreset3D) -> Option<Self> {
+    fn new(now: &Environment3D, preset: &FieldSet3D) -> Option<Self> {
         let grading = &now.grading;
         let Some(Doc::String(to)) = preset.get("grading.lut") else { return None };
         if grading.lut.as_str() == to {
@@ -110,7 +111,7 @@ impl Blend {
 
     /// Sets the fields for a part of the way, `dt` seconds after the last ones.
     fn go(&mut self, registry: &Registry, world: &mut World, id: EntityId, share: f32, dt: f32) -> Result<(), String> {
-        let read = |world: &World| EnvironmentPreset3D::new(&registry.read_component(world, id, TYPE).unwrap_or_default());
+        let read = |world: &World| FieldSet3D::new(&registry.read_component(world, id, TYPE).unwrap_or_default());
         let now = read(world);
         let day = world.get::<Environment3D>(id).map_or(0.0, |own| f64::from(own.hours_in(dt)));
         self.fields.retain(|going| match (now.get(&going.name), &going.last) {
@@ -193,14 +194,14 @@ impl GameplayHost {
     }
 
     /// The preset in a file of the project, as the file is now.
-    fn preset(&self, path: &str) -> Result<EnvironmentPreset3D, String> {
+    fn preset(&self, path: &str) -> Result<FieldSet3D, String> {
         let files = &self.environments;
         if !files.iter().any(|file| file.1 == path) {
             return Err(format!("preset `{path}` not found. Presets are listed under `environments.`"));
         }
         let assets = self.assets.as_ref().ok_or("the game has no files")?;
         let named = |name: &str| files.iter().find(|file| file.0 == name).map(|file| file.1.clone());
-        let preset = EnvironmentPreset3D::load(path, |path| assets.text(path).map_err(|why| why.to_string()), named)?;
+        let preset = FieldSet3D::load(PresetKind::Environment, path, |path| assets.text(path).map_err(|why| why.to_string()), named)?;
         match preset.fields.iter().find(|(name, _)| !self.registry.component_knows(TYPE, name)) {
             Some((name, _)) => Err(format!("{path}: the environment has no field `{name}`")),
             None => Ok(preset),
@@ -227,6 +228,18 @@ impl GameplayHost {
         world.note_given();
     }
 
+    /// Gives the world the material files of the project, and says what is wrong in them.
+    pub(super) fn provide_materials(&mut self, world: &mut World) {
+        let Some(assets) = &self.assets else { return };
+        if self.materials.is_empty() && world.resources.get::<Materials3D>().is_none() {
+            return;
+        }
+        let paths: Vec<String> = self.materials.iter().map(|(_, path)| path.clone()).collect();
+        let (files, wrong) = Materials3D::load(&paths, |path| assets.text(path).map_err(|why| why.to_string()));
+        files.provide(world);
+        wrong.into_iter().for_each(|why| self.say(format!("Error in a material file. {why}")));
+    }
+
     fn begin_blend(&mut self, world: &mut World, request: Request) {
         // One that was cancelled in the tick in which it was asked for never begins.
         if self.vm.task_is_done(request.task) {
@@ -243,7 +256,7 @@ impl GameplayHost {
                 return;
             }
         };
-        let now = EnvironmentPreset3D::new(&self.registry.read_component(world, id, TYPE).unwrap_or_default());
+        let now = FieldSet3D::new(&self.registry.read_component(world, id, TYPE).unwrap_or_default());
         let lut = world.get::<Environment3D>(id).and_then(|own| GoingLut::new(own, &preset));
         let (mut change, mut has_weather, mut fields) = (Change::default(), false, Vec::new());
         for (name, to) in &preset.fields {
@@ -336,12 +349,12 @@ impl GameplayHost {
 mod tests {
     use super::*;
 
-    fn preset(fields: &[(&str, Doc)]) -> EnvironmentPreset3D {
-        EnvironmentPreset3D { fields: fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect() }
+    fn preset(fields: &[(&str, Doc)]) -> FieldSet3D {
+        FieldSet3D { fields: fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect() }
     }
 
-    fn going(registry: &Registry, world: &World, id: EntityId, to: &EnvironmentPreset3D) -> Blend {
-        let now = EnvironmentPreset3D::new(&registry.read_component(world, id, TYPE).unwrap());
+    fn going(registry: &Registry, world: &World, id: EntityId, to: &FieldSet3D) -> Blend {
+        let now = FieldSet3D::new(&registry.read_component(world, id, TYPE).unwrap());
         let lut = GoingLut::new(world.get(id).unwrap(), to);
         let fields = to.fields.iter().filter(|(name, _)| !name.starts_with("grading.lut"));
         let fields = fields.map(|(name, to)| {

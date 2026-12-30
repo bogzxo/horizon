@@ -350,6 +350,35 @@ impl<T: Component> ComponentType<T> {
         self.properties.iter().find(|property| property.info.name == name).map(|property| (property.get)(component))
     }
 
+    /// Notes for each property whether somebody has set it: a bit in the order in which they were added. Setting the value that is
+    /// there already counts too.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn noted(mut self, said: fn(&T) -> u64, note: fn(&mut T, u64)) -> Self
+    where
+        T: 'static,
+    {
+        assert!(self.properties.len() <= 64, "a bit for each property");
+        for (at, property) in self.properties.iter_mut().enumerate() {
+            let bit = 1 << at;
+            let set = std::mem::replace(&mut property.set, Box::new(|_, _| Ok(())));
+            property.set = Box::new(move |component, value| {
+                set(component, value)?;
+                note(component, said(component) | bit);
+                Ok(())
+            });
+        }
+        self
+    }
+
+    /// Copies the properties whose bits [`noted`](Self::noted) has set.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn copy_noted(&self, from: &T, to: &mut T, bits: u64) {
+        for (_, property) in self.properties.iter().enumerate().filter(|(at, _)| bits >> at & 1 != 0) {
+            // It takes what it gave itself.
+            let _ = (property.set)(to, &(property.get)(from));
+        }
+    }
+
     /// Sets that property. One that isn't there is an error, as a value of the wrong kind is.
     #[cfg(feature = "nanite")]
     pub(crate) fn give(&self, component: &mut T, name: &str, value: &Value) -> Result<(), String> {
