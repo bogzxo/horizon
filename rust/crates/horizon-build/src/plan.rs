@@ -1,4 +1,4 @@
-use glam::{Affine3A, Mat3, Quat, Vec2, Vec3};
+use glam::{Affine3A, DVec2, Mat3, Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon_blockout3d::{
     BlockShape, BlockSpec,
     csg::{self, CsgOperand, CsgOperation},
@@ -117,39 +117,85 @@ struct Layout {
     rooms: Shapes,
 }
 
+struct WallFrame {
+    origin: DVec2,
+    axis: DVec2,
+}
+
+impl WallFrame {
+    fn point(&self, p: Vec2) -> Vec2 {
+        (self.origin + self.axis.rotate(p.as_dvec2())).as_vec2()
+    }
+
+    fn position(&self, p: Vec3) -> Vec3 {
+        let at = self.point(p.xz());
+        Vec3::new(at.x, p.y, at.y)
+    }
+
+    fn mesh(&self, mesh: &mut TriMesh) {
+        for p in &mut mesh.positions {
+            *p = self.position(*p);
+        }
+        for normal in &mut mesh.normals {
+            let at = self.axis.rotate(normal.xz().as_dvec2()).as_vec2();
+            *normal = Vec3::new(at.x, normal.y, at.y);
+        }
+    }
+}
+
 impl FloorPlan {
     pub fn build(&self) -> Result<Building, PlanError> {
-        self.build_inner(false)
+        let (frame, local) = self.along_first_wall()?;
+        let mut building = local.build_inner(false)?;
+        frame.mesh(&mut building.mesh);
+        for room in &mut building.rooms {
+            for point in room.outline.iter_mut().chain(room.holes.iter_mut().flatten()) {
+                *point = frame.point(*point);
+            }
+        }
+        let turn = Quat::from_rotation_y(-(frame.axis.y.atan2(frame.axis.x) as f32));
+        for opening in building.openings.iter_mut().filter_map(|opening| opening.as_mut().ok()) {
+            opening.position = frame.position(opening.position);
+            opening.rotation = turn * opening.rotation;
+        }
+        Ok(building)
     }
 
     /// A unified solid for breaking a building into chunks or turning it into editable faces.
     pub fn solid(&self) -> Result<TriMesh, PlanError> {
+        let (frame, local) = self.along_first_wall()?;
+        let mut mesh = local.build_inner(true)?.mesh;
+        frame.mesh(&mut mesh);
+        Ok(mesh)
+    }
+
+    fn along_first_wall(&self) -> Result<(WallFrame, Self), PlanError> {
         let [first, second, ..] = self.outline.as_slice() else { return Err(PlanError::Outline) };
         let origin = first.as_dvec2();
         let axis = (second.as_dvec2() - origin).try_normalize().ok_or(PlanError::Outline)?;
-        let across = axis.perp();
-
-        // The Boolean kernel snaps vertices to its own grid. Join the house in the
-        // frame of its first wall so that snapping does not bend edges shared by
-        // the thresholds, walls and slabs of a turned plan.
+        let inverse = DVec2::new(axis.x, -axis.y);
         let mut local = self.clone();
-        for point in local.outline.iter_mut().chain(local.inner_walls.iter_mut().flatten())
-            .chain(local.stairwells.iter_mut().flat_map(|hole| &mut hole.corners))
-        {
-            let at = point.as_dvec2() - origin;
-            *point = glam::DVec2::new(at.dot(axis), at.dot(across)).as_vec2();
+        let mut points: Vec<_> = local.outline.iter_mut().chain(local.inner_walls.iter_mut().flatten())
+            .chain(local.stairwells.iter_mut().flat_map(|hole| &mut hole.corners)).collect();
+        let scale = points.iter().map(|p| p.abs().max_element()).fold(0.0, f32::max);
+        for point in &mut points {
+            **point = inverse.rotate(point.as_dvec2() - origin).as_vec2();
         }
-        let mut mesh = local.build_inner(true)?.mesh;
-        let place = |p: Vec3| axis * f64::from(p.x) + across * f64::from(p.z);
-        for position in &mut mesh.positions {
-            let at = (place(*position) + origin).as_vec2();
-            *position = Vec3::new(at.x, position.y, at.y);
+        // Coordinates that differ by the uncertainty of the input are on the
+        // same line. Keep them together when the Boolean kernel snaps its grid.
+        let precision = mesh::coordinate_precision(scale) as f32;
+        for dimension in 0..2 {
+            points.sort_unstable_by(|a, b| a[dimension].total_cmp(&b[dimension]));
+            let mut line = f32::NEG_INFINITY;
+            for point in &mut points {
+                if point[dimension] - line <= precision {
+                    point[dimension] = line;
+                } else {
+                    line = point[dimension];
+                }
+            }
         }
-        for normal in &mut mesh.normals {
-            let at = place(*normal).as_vec2();
-            *normal = Vec3::new(at.x, normal.y, at.y);
-        }
-        Ok(mesh)
+        Ok((WallFrame { origin, axis }, local))
     }
 
     fn build_inner(&self, join: bool) -> Result<Building, PlanError> {
