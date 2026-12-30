@@ -532,7 +532,7 @@ fn run_lost_device(backend: &str) {
     engine.resources.insert(Pipeline3D { settings: plain(), ..Default::default() });
     engine.resources.insert(crate::render3d::Stats3D::default());
 
-    let mut events = crate::Events::for_test().unwrap();
+    let mut events = crate::Events::new().unwrap();
     let mut opened = engine.open(&events, Gallery);
 
     let wait_settled = |opened: &mut crate::Opened<Gallery>, events: &mut crate::Events, device_not: Option<u64>| -> u64 {

@@ -126,6 +126,14 @@ impl Options {
     fn has_window(&self) -> bool {
         self.headless_ticks.is_none() && self.render.is_none() && !self.no_window
     }
+    /// Whether it runs a test of a scene.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn is_a_test(&self) -> bool {
+        #[cfg(feature = "scripting")]
+        return self.scene_test.is_some();
+        #[cfg(not(feature = "scripting"))]
+        false
+    }
     /// Whether its frames are drawn, in a window or into files.
     fn draws(&self) -> bool {
         self.headless_ticks.is_none() && !self.no_window
@@ -1681,6 +1689,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         })?;
         return Ok(());
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    if options.has_window() && !options.is_a_test() && horizon::game_threads() > 1 {
+        // An error doesn't go from one thread to another, its text does.
+        let ended = horizon::on_game_thread(move |thread| play(&options, thread).map_err(|error| error.to_string()))?;
+        return Ok(ended?);
+    }
     let Loaded {
         mut engine,
         game,
@@ -1802,6 +1816,16 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         engine.run(game)?;
         progress.result.borrow().clone()?;
     }
+    Ok(())
+}
+
+/// The game in its window, with the game, the window and the renderer on a thread each.
+#[cfg(any(windows, target_os = "linux"))]
+fn play(options: &Options, thread: horizon::GameThread) -> Result<(), Box<dyn std::error::Error>> {
+    // What is loaded beside the game has to stay until it ends.
+    let loaded = load(options)?;
+    thread.run(loaded.engine, loaded.game)?;
+    loaded.progress.result.borrow().clone()?;
     Ok(())
 }
 

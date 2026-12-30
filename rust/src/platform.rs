@@ -22,6 +22,7 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{DeviceEvent, DeviceId, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    monitor::MonitorHandle,
     window::{Fullscreen, Window, WindowAttributes, WindowId, WindowLevel},
 };
 #[cfg(not(target_os = "macos"))]
@@ -56,6 +57,10 @@ pub enum RunError {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod ahead;
+#[cfg(any(windows, target_os = "linux"))]
+mod apart;
+#[cfg(any(windows, target_os = "linux"))]
+pub use apart::{GameThread, game_threads, on_game_thread};
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod early;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -2664,10 +2669,94 @@ impl DeviceRecovery {
     }
 }
 
+/// How other threads reach a [`Host`].
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Clone)]
+enum HostProxy {
+    /// It runs in the event loop of its window.
+    Window(EventLoopProxy<HostEvent>),
+    /// It runs on a thread of its own.
+    Game(std::sync::mpsc::Sender<apart::Arrived>),
+}
+#[cfg(any(windows, target_os = "linux"))]
+impl HostProxy {
+    fn send_event(&self, event: HostEvent) -> Result<(), ()> {
+        match self {
+            Self::Window(proxy) => proxy.send_event(event).map_err(drop),
+            Self::Game(tell) => tell.send(apart::Arrived::Host(event)).map_err(drop),
+        }
+    }
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+type HostProxy = EventLoopProxy<HostEvent>;
+
+fn host_proxy(events: &Events) -> HostProxy {
+    let proxy = events.0.create_proxy();
+    #[cfg(any(windows, target_os = "linux"))]
+    let proxy = HostProxy::Window(proxy);
+    proxy
+}
+
+/// The event loop of a program, for code that runs in it or on a thread of its own, see [`on_game_thread`](crate::on_game_thread).
+#[derive(Clone, Copy)]
+pub struct WindowLoop<'a>(Reached<'a>);
+
+#[derive(Clone, Copy)]
+enum Reached<'a> {
+    Here(&'a ActiveEventLoop),
+    #[cfg(any(windows, target_os = "linux"))]
+    Apart(&'a apart::Line),
+}
+
+impl<'a> WindowLoop<'a> {
+    #[must_use]
+    pub fn here(events: &'a ActiveEventLoop) -> Self {
+        Self(Reached::Here(events))
+    }
+
+    /// Ends the loop, and with it the program's windows.
+    pub fn exit(&self) {
+        match self.0 {
+            Reached::Here(events) => events.exit(),
+            #[cfg(any(windows, target_os = "linux"))]
+            Reached::Apart(line) => line.exit(),
+        }
+    }
+
+    pub fn set_control_flow(&self, flow: ControlFlow) {
+        match self.0 {
+            Reached::Here(events) => events.set_control_flow(flow),
+            #[cfg(any(windows, target_os = "linux"))]
+            Reached::Apart(line) => line.set_control_flow(flow),
+        }
+    }
+
+    pub fn create_window(&self, attributes: WindowAttributes) -> Result<Window, winit::error::OsError> {
+        match self.0 {
+            Reached::Here(events) => events.create_window(attributes),
+            #[cfg(any(windows, target_os = "linux"))]
+            Reached::Apart(line) => line.ask(move |events| events.create_window(attributes)),
+        }
+    }
+
+    /// The monitors there are, and the primary one.
+    #[must_use]
+    pub fn monitors(&self) -> (Vec<MonitorHandle>, Option<MonitorHandle>) {
+        fn of(events: &ActiveEventLoop) -> (Vec<MonitorHandle>, Option<MonitorHandle>) {
+            (events.available_monitors().collect(), events.primary_monitor())
+        }
+        match self.0 {
+            Reached::Here(events) => of(events),
+            #[cfg(any(windows, target_os = "linux"))]
+            Reached::Apart(line) => line.ask(of),
+        }
+    }
+}
+
 /// An application can be asleep while an asset loads. Clone this resource to
 /// wake the event loop once the result is ready.
 #[derive(Clone)]
-pub struct WakeHandle(EventLoopProxy<HostEvent>);
+pub struct WakeHandle(HostProxy);
 impl WakeHandle {
     pub fn wake(&self) {
         let _ = self.0.send_event(HostEvent::Redraw);
@@ -2810,6 +2899,15 @@ fn gpu_line(stats: &Pipeline2DStats) -> String {
     format!("[Engine] GPU path {:?}, {} passes, target {w}x{h} for {shown_w}x{shown_h}", stats.path, stats.post_passes)
 }
 
+/// Seconds since the last tick, see [`Host::since_last`].
+struct SinceLast {
+    raw: f32,
+    /// Of an application that slept until a time it had asked for.
+    waited: Option<f32>,
+    /// What the game gets of it.
+    counts: f32,
+}
+
 struct Host<S> {
     engine: GameEngine,
     looks: Looks,
@@ -2817,6 +2915,9 @@ struct Host<S> {
     window: Option<Arc<Window>>,
     /// `None` too while it draws on a thread of its own, see [`ahead`].
     presenter: Option<Presenter>,
+    /// On a thread of its own, see [`apart`], and whether a frame was asked for there.
+    #[cfg(any(windows, target_os = "linux"))]
+    apart: Option<std::cell::Cell<bool>>,
     #[cfg(not(target_arch = "wasm32"))]
     ahead: ahead::Ahead,
     next_device: NextDevice,
@@ -2865,58 +2966,44 @@ struct Host<S> {
     rest: RestWatch,
     start: StartWatch,
 }
+fn event_loop<T: 'static>() -> Result<EventLoop<T>, RunError> {
+    StartupTrace::begin();
+    // What a driver answered when it failed is only said there. Somebody who has a logger of their own keeps it.
+    let _ = crate::core::logging::install_log_facade(crate::core::logging::LevelFilter::Error);
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    prepare_graphics();
+    event_clock();
+    let mut builder = EventLoop::<T>::with_user_event();
+    #[cfg(target_os = "macos")]
+    if test_level().is_some() {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        // A program comes to the front as it starts, whatever its windows ask for.
+        builder
+            .with_activate_ignoring_other_apps(false)
+            .with_activation_policy(ActivationPolicy::Accessory);
+    }
+    // The tests make one on a thread each.
+    #[cfg(all(test, windows))]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    crate::mobile::prepare_event_loop(&mut builder)?;
+    Ok(builder.build()?)
+}
+
 /// What the system tells the windows of a program. There is one for the whole program, and [`GameEngine::run`] makes it itself.
 pub struct Events(EventLoop<HostEvent>);
 
 impl Events {
     pub fn new() -> Result<Self, RunError> {
-        StartupTrace::begin();
-        // What a driver answered when it failed is only said there. Somebody who has a logger of their own keeps it.
-        let _ = crate::core::logging::install_log_facade(crate::core::logging::LevelFilter::Error);
-        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-        prepare_graphics();
-        event_clock();
-        let mut builder = EventLoop::<HostEvent>::with_user_event();
-        #[cfg(target_os = "macos")]
-        if test_level().is_some() {
-            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-            // A program comes to the front as it starts, whatever its windows ask for.
-            builder
-                .with_activate_ignoring_other_apps(false)
-                .with_activation_policy(ActivationPolicy::Accessory);
-        }
-        crate::mobile::prepare_event_loop(&mut builder)?;
-        let loop_ = builder.build()?;
+        let loop_ = event_loop::<HostEvent>()?;
         #[cfg(target_os = "macos")]
         {
             let asked = loop_.create_proxy();
             horizon_macos::listen(move |what| drop(asked.send_event(HostEvent::Asked(what))));
         }
         Ok(Self(loop_))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test() -> Result<Self, RunError> {
-        StartupTrace::begin();
-        let _ = crate::core::logging::install_log_facade(crate::core::logging::LevelFilter::Error);
-        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-        prepare_graphics();
-        event_clock();
-        let mut builder = EventLoop::<HostEvent>::with_user_event();
-        #[cfg(windows)]
-        {
-            use winit::platform::windows::EventLoopBuilderExtWindows;
-            builder.with_any_thread(true);
-        }
-        #[cfg(target_os = "macos")]
-        if test_level().is_some() {
-            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-            builder
-                .with_activate_ignoring_other_apps(false)
-                .with_activation_policy(ActivationPolicy::Accessory);
-        }
-        crate::mobile::prepare_event_loop(&mut builder)?;
-        Ok(Self(builder.build()?))
     }
 }
 
@@ -2991,7 +3078,7 @@ impl GameEngine {
     /// and returns, allowing the browser to continue processing the page.
     pub fn run<S: Scene>(self, scene: S) -> Result<(), RunError> {
         let events = Events::new()?;
-        let host = self.host(&events, scene);
+        let host = self.host(host_proxy(&events), scene);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut host = host;
@@ -3011,12 +3098,12 @@ impl GameEngine {
     /// [`run`](Self::run) for a program that keeps its thread. The window is there after the first [`Opened::pump`].
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub fn open<S: Scene>(self, events: &Events, scene: S) -> Opened<S> {
-        Opened(self.host(events, scene))
+        Opened(self.host(host_proxy(events), scene))
     }
 
-    fn host<S: Scene>(mut self, events: &Events, scene: S) -> Host<S> {
+    fn host<S: Scene>(mut self, proxy: HostProxy, scene: S) -> Host<S> {
         StartupTrace::mark("window host");
-        let wake = WakeHandle(events.0.create_proxy());
+        let wake = WakeHandle(proxy);
         let secondary_queue = SecondaryWindowQueue::with_wake(wake.clone());
         // Editor links request a redraw directly. Scheduler wakes are scoped to resume.
         #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
@@ -3048,6 +3135,8 @@ impl GameEngine {
             scene: Some(scene),
             window: None,
             presenter: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            apart: None,
             #[cfg(not(target_arch = "wasm32"))]
             ahead: Default::default(),
             next_device: NextDevice::from_env(),
@@ -3090,7 +3179,7 @@ impl GameEngine {
 
 impl<S: Scene> Host<S> {
     /// Closes the window unless the scene refuses.
-    fn close(&mut self, events: &ActiveEventLoop) {
+    fn close(&mut self, events: &WindowLoop<'_>) {
         if self.engine.close_requested() {
             self.hide_for_exit();
             self.secondary.close_all();
@@ -3119,7 +3208,7 @@ impl<S: Scene> Host<S> {
             self.secondary.hide_all();
         }
     }
-    fn fail(&mut self, event_loop: &ActiveEventLoop, error: RunError) {
+    fn fail(&mut self, event_loop: &WindowLoop<'_>, error: RunError) {
         crate::core::logging::logger().log_args(
             crate::core::logging::LogLevel::Error,
             "host",
@@ -3128,7 +3217,7 @@ impl<S: Scene> Host<S> {
         self.error = Some(error);
         event_loop.exit();
     }
-    fn ready(&mut self, event_loop: &ActiveEventLoop, result: Result<Presenter, RunError>) {
+    fn ready(&mut self, event_loop: &WindowLoop<'_>, result: Result<Presenter, RunError>) {
         let result = result.and_then(|presenter| {
             if self.next_device.accepts(card_of(&presenter.gpu)) {
                 return Ok(presenter);
@@ -3207,7 +3296,7 @@ impl<S: Scene> Host<S> {
         }
     }
     /// Opens, moves and closes the secondary windows as the queue has it.
-    fn drain_secondary_queue(&mut self, events: &ActiveEventLoop) {
+    fn drain_secondary_queue(&mut self, events: &WindowLoop<'_>) {
         // Another window may take the 3D renderer along.
         #[cfg(not(target_arch = "wasm32"))]
         if self.ahead.is_running() && self.secondary_queue.has_commands() {
@@ -3219,6 +3308,12 @@ impl<S: Scene> Host<S> {
         let _ = self.secondary.drain_queue(events, &self.secondary_queue);
     }
     fn redraw(&self) {
+        // Its loop draws once it has handled what is there. The window's thread isn't needed for that.
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(asked) = &self.apart {
+            asked.set(true);
+            return;
+        }
         if let Some(w) = &self.window {
             w.request_redraw()
         }
@@ -3286,7 +3381,7 @@ impl<S: Scene> Host<S> {
         }
     }
     /// Makes a presenter for `window`. On the web it arrives later as a `Ready` event.
-    fn create_presenter(&mut self, events: &ActiveEventLoop, window: Arc<Window>) {
+    fn create_presenter(&mut self, events: &WindowLoop<'_>, window: Arc<Window>) {
         let vsync = self.engine.config.window.vsync;
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -3323,7 +3418,7 @@ impl<S: Scene> Host<S> {
     }
     /// The device was lost. Its surface and pipeline went with it, the scenes and
     /// their worlds did not, so they carry on over a new presenter.
-    fn recover(&mut self, events: &ActiveEventLoop) {
+    fn recover(&mut self, events: &WindowLoop<'_>) {
         if let Some(lost) = self.presenter.take() {
             self.next_device.before = Some(card_of(&lost.gpu));
         }
@@ -3420,10 +3515,24 @@ impl<S: Scene> Host<S> {
             StartupTrace::finish("window shown");
         }
     }
-    fn draw(&mut self, event_loop: &ActiveEventLoop) {
+    /// The time since the last tick, for the one that starts `now`.
+    fn since_last(&mut self, now: Instant) -> SinceLast {
+        let last = self.last.replace(now);
+        let raw = last.map_or(0., |t| now.duration_since(t).as_secs_f32());
+        let slept = self.pacer.take_slept();
+        let waited = last.and_then(|last| self.pacer.waited(last, now));
+        // A run that takes pictures at set times counts the time it slept too, or they never come due.
+        let counts = if self.engine.capture_deadline().is_some() {
+            raw
+        } else {
+            frame_elapsed(self.pacer.mode(), slept, waited, raw)
+        };
+        SinceLast { raw, waited, counts }
+    }
+    fn draw(&mut self, event_loop: &WindowLoop<'_>) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.goes_ahead() {
+            if self.draws_apart() {
                 return self.draw_ahead(event_loop);
             }
             self.bring_back();
@@ -3438,16 +3547,7 @@ impl<S: Scene> Host<S> {
         }
         let now = Instant::now();
         self.look_at_display(now);
-        let last = self.last.replace(now);
-        let raw_elapsed = last.map_or(0., |t| now.duration_since(t).as_secs_f32());
-        let slept = self.pacer.take_slept();
-        let waited = last.and_then(|last| self.pacer.waited(last, now));
-        // A run that takes pictures at set times counts the time it slept too, or they never come due.
-        let elapsed = if self.engine.capture_deadline().is_some() {
-            raw_elapsed
-        } else {
-            frame_elapsed(self.pacer.mode(), slept, waited, raw_elapsed)
-        };
+        let SinceLast { raw: raw_elapsed, waited, counts: elapsed } = self.since_last(now);
         self.rest.busy();
         let lap = Lap::start(&self.engine.loops);
         self.pacer.begin_frame();
@@ -3592,7 +3692,7 @@ impl<S: Scene> Host<S> {
     /// of it while somebody looks at variables or steps through a script, and its questions are read in the ticks. Says when the
     /// next one is due. Any other game rests, and so does this one while the device is away.
     #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
-    fn go_on_covered(&mut self, events: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+    fn go_on_covered(&mut self, events: &WindowLoop<'_>, now: Instant) -> Option<Instant> {
         const EVERY: Duration = Duration::from_micros(16_667);
         let goes_on = self.hidden()
             && !self.suspended
@@ -3703,6 +3803,35 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.start.wakes(Instant::now());
     }
     fn resumed(&mut self, events: &ActiveEventLoop) {
+        Host::resumed(self, &WindowLoop::here(events));
+    }
+    fn memory_warning(&mut self, _: &ActiveEventLoop) {
+        self.mobile.on_memory_warning();
+        self.mobile.sync_snapshot_to_engine(&mut self.engine);
+    }
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        Host::suspended(self);
+    }
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        Host::exiting(self);
+    }
+    fn user_event(&mut self, events: &ActiveEventLoop, event: HostEvent) {
+        Host::user_event(self, &WindowLoop::here(events), event);
+    }
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        Host::device_event(self, event);
+    }
+    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        Host::window_event(self, &WindowLoop::here(events), id, event);
+    }
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        Host::about_to_wait(self, &WindowLoop::here(events));
+    }
+}
+
+/// What happens to a window, told by the event loop or by the window's thread.
+impl<S: Scene> Host<S> {
+    fn resumed(&mut self, events: &WindowLoop<'_>) {
         if self.window.is_some() {
             self.resize();
             self.redraw();
@@ -3787,11 +3916,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         }
         self.create_presenter(events, w);
     }
-    fn memory_warning(&mut self, _: &ActiveEventLoop) {
-        self.mobile.on_memory_warning();
-        self.mobile.sync_snapshot_to_engine(&mut self.engine);
-    }
-    fn suspended(&mut self, _: &ActiveEventLoop) {
+    fn suspended(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.engine.set_work_waker(None);
@@ -3821,7 +3946,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.suspended = true;
         self.sync_audio_pause();
     }
-    fn exiting(&mut self, _: &ActiveEventLoop) {
+    fn exiting(&mut self) {
         self.start.finish();
         self.hide_for_exit();
         // The surface goes before its window, and not while another thread draws on it.
@@ -3839,7 +3964,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.secondary_queue.shutdown_local();
         crate::sound::shutdown_host(&mut self.engine);
     }
-    fn user_event(&mut self, _events: &ActiveEventLoop, event: HostEvent) {
+    fn user_event(&mut self, _events: &WindowLoop<'_>, event: HostEvent) {
         #[cfg(target_arch = "wasm32")]
         if !event.accepts_canvas(self.canvas_epoch, self.suspended) {
             return;
@@ -3942,7 +4067,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             }
         }
     }
-    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+    fn device_event(&mut self, event: DeviceEvent) {
         // Raw motion is for a locked cursor, and belongs to the focused window only.
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && self.focused
@@ -3957,7 +4082,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             self.pacer.request_frame();
         }
     }
-    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, mut event: WindowEvent) {
+    fn window_event(&mut self, events: &WindowLoop<'_>, id: WindowId, mut event: WindowEvent) {
         if self.secondary.handle_window_event(events, id, &event) {
             return;
         }
@@ -4083,7 +4208,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.note_input();
         self.pacer.request_frame();
     }
-    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, events: &WindowLoop<'_>) {
         self.start.waits(Instant::now());
         if self.engine.loops.is_some()
             && let Some(turns) = self.rest.turn(Instant::now())
@@ -4194,12 +4319,12 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         }
         // Hidden, held by a debugger or about to end, it goes on as every other game does.
         #[cfg(not(target_arch = "wasm32"))]
-        if self.ahead.is_running() && !self.goes_ahead() {
+        if self.ahead.is_running() && !self.draws_apart() {
             self.bring_back();
         }
         // An event says when the rendering thread has time for the next frame.
         #[cfg(not(target_arch = "wasm32"))]
-        let is_busy = self.ahead.is_busy();
+        let is_busy = self.awaits_frame();
         #[cfg(target_arch = "wasm32")]
         let is_busy = false;
         let mut wake = if is_busy { Wake::Idle } else { self.pacer.schedule(now, in_use, self.hidden()) };

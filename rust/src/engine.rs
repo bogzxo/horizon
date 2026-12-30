@@ -1926,9 +1926,12 @@ impl GameEngine {
             // A debugger, or somebody who looks at the past, sees each frame before the next one is made.
             && !self.scenes.paused
             && !commands.rests
-            // Frames at set times show just that time.
-            && self.capture.options().frame_time.is_none()
-            && !self.capture.awaits_pictures()
+            && self.may_draw_apart()
+    }
+    /// Whether frames may be rendered on another thread. Frames at set times show just that time, and the host draws them itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn may_draw_apart(&self) -> bool {
+        self.capture.options().frame_time.is_none() && !self.capture.awaits_pictures()
     }
     /// Counts up when the game goes to another moment or another scene. Older frames have nothing to do with the newer ones then.
     #[cfg(not(target_arch = "wasm32"))]
