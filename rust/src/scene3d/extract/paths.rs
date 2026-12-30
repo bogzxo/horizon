@@ -14,15 +14,19 @@ pub(super) struct Made {
 
 impl Extractor3D {
     pub(super) fn made_slot(&mut self, id: ComponentId, section: &MadeSection3D) -> usize {
-        let at = self.slot(
+        self.made_slot_at(id, 0, &section.recipe, CALM)
+    }
+
+    pub(super) fn cut_draft_slot(&mut self, id: ComponentId, recipe: &Arc<MadeMesh>) -> usize {
+        self.made_slot_at(id, u32::MAX, recipe, 0)
+    }
+
+    fn made_slot_at(&mut self, id: ComponentId, number: u32, recipe: &Arc<MadeMesh>, rest: u32) -> usize {
+        let at = self.numbered_slot(
             id,
+            number,
             |shape| matches!(shape, Shape::Made(_)),
-            || {
-                Shape::Made(Made {
-                    recipe: section.recipe.clone(),
-                    calm: 0,
-                })
-            },
+            || Shape::Made(Made { recipe: recipe.clone(), calm: 0 }),
         );
         let Some(Slot {
             shape: Shape::Made(made),
@@ -33,12 +37,12 @@ impl Extractor3D {
             return at;
         };
         let mut waiting = false;
-        let source = || MeshSource::Made(section.recipe.clone());
-        if !Arc::ptr_eq(&made.recipe, &section.recipe) {
+        let source = || MeshSource::Made(recipe.clone());
+        if !Arc::ptr_eq(&made.recipe, recipe) {
             if self.meshes.recut(*mesh, source(), Keep::Passing) {
                 *made = Made {
-                    recipe: section.recipe.clone(),
-                    calm: CALM,
+                    recipe: recipe.clone(),
+                    calm: rest,
                 };
             } else {
                 waiting = true;

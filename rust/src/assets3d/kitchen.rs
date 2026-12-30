@@ -475,6 +475,24 @@ impl Kitchen {
             MeshSource::Terrain(part) => self.block(ground::mesh_of(part), options, keep, live, jobs, &mender),
             MeshSource::Made(recipe) => {
                 let mesh = match recipe.as_ref() {
+                    super::MadeMesh::CutDraft(of) => {
+                        let run = |count, work: Arc<dyn Fn(usize) + Send + Sync>| {
+                            let live = live.clone();
+                            jobs.each(count, move |at| {
+                                if !live.is_cancelled() {
+                                    work(at);
+                                }
+                            });
+                        };
+                        let (mesh, mut materials, images) = super::CutModel::with_run(self.root(), of, &run)?.into_draft();
+                        live.check()?;
+                        let textures = self.material_textures(materials.iter_mut().collect(), images, live, jobs)?;
+                        let mut cooked = self.passing(&mesh, options, live, jobs, &mender)?;
+                        cooked.materials = materials.into_iter().map(Some).collect::<Vec<_>>().into();
+                        cooked.textures = textures.into_iter().map(|texture| self.texture_file(texture, &mender)).collect();
+                        return Ok(cooked);
+                    }
+
                     super::MadeMesh::Building(_) | super::MadeMesh::Polygon { .. } | super::MadeMesh::BlockDraft(_) => {
                         let (mesh, warnings) = super::building::mesh(recipe, false, |path| {
                             let (_, _, bytes) = self.main_file(path, live)?;

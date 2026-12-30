@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bake::{Source, append, digest_of, failure, fragment, source_of, spread, used_images};
 use super::{AssetPath, Bake, BakeState, CookFailure, CookId, Whole};
-use crate::blockout3d::pieces::{Carved, INTERIOR, Region, carve_upright};
+use crate::blockout3d::pieces::{Carved, INTERIOR, Region, Run, carve_upright};
 use crate::physics3d::{Fragment3D, Ground3D, settle_cut};
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::export::{Export, extras_of, glb_with};
@@ -72,6 +72,10 @@ impl CutModel {
     /// Reads the model and cuts it. It works on many threads and still takes seconds for a large model, so nobody calls it who has
     /// to draw.
     pub fn new(root: &Path, of: &CutsOf) -> Result<Self, CookFailure> {
+        Self::with_run(root, of, &spread)
+    }
+
+    pub(super) fn with_run(root: &Path, of: &CutsOf, run: &Run<'_>) -> Result<Self, CookFailure> {
         let source = source_of(root, &of.of)?;
         let mut textures: Vec<&AssetPath> = vec![];
         let regions: Vec<Region> = of
@@ -85,7 +89,7 @@ impl CutModel {
                 Region { slot: slot_name(at), ..cut.region.clone() }
             })
             .collect();
-        let carved = carve_upright(&source.mesh, &regions, of.repair, of.scale, of.support_up, &spread)?;
+        let carved = carve_upright(&source.mesh, &regions, of.repair, of.scale, of.support_up, run)?;
 
         let mut images = source.images.clone();
         let mut looks = Vec::with_capacity(textures.len());
@@ -106,6 +110,11 @@ impl CutModel {
     /// What still stands, in the space of the model.
     pub fn rest(&self) -> &TriMesh {
         &self.carved.rest
+    }
+
+    /// The result a viewport can draw before the rubble settles. Its maps still refer to the imported images.
+    pub(super) fn into_draft(self) -> (TriMesh, Vec<ImportedMaterial>, Vec<ImportedImage>) {
+        (self.carved.rest, self.materials, self.images)
     }
 
     /// Cubic metres that each cut took. One with 0 has missed the model.

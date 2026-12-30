@@ -319,6 +319,7 @@ pub struct Extractor3D {
     instances: Vec<GpuInstance>,
     /// Most places are those of plants and bones, which have none, so a slot is only as large as a pointer there.
     slots: Vec<Option<Box<Slot>>>,
+    cut_draft: Option<(ComponentId, Arc<MadeMesh>)>,
     /// By place, as `slots` are.
     has: Vec<Has>,
     /// By place. `None` for one that shows no texture.
@@ -1318,7 +1319,7 @@ impl Extractor3D {
                     Shape::Mesh(mesh.clone())
                 });
                 let shown = shown && info.enabled && mesh.visible && !broken;
-                self.instance(walk, entity, at, matrix, shown);
+                self.instance_with_cut_draft(walk, entity, info.id, at, matrix, shown);
                 figure = figure.or(Some((mesh, matrix, shown)));
                 drawn = true;
             } else if kind == TypeId::of::<PlantKind3D>() {
@@ -1360,7 +1361,7 @@ impl Extractor3D {
                     }
                     Role::Part => continue,
                 };
-                self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
+                self.instance_with_cut_draft(walk, entity, info.id, at, matrix, shown && info.enabled && !broken);
                 drawn = true;
             } else if kind == TypeId::of::<crate::components3d::sections::MadeSection3D>() {
                 if let Some(section) = walk.world.component::<crate::components3d::sections::MadeSection3D>(info.id)
@@ -1605,6 +1606,37 @@ impl Extractor3D {
                 };
             }
         }
+    }
+
+    /// Supplies an editor-only cut mesh, without changing an entity or its collision shape.
+    pub fn set_cut_draft(&mut self, draft: Option<(ComponentId, Arc<MadeMesh>)>) {
+        let same = match (&self.cut_draft, &draft) {
+            (Some((old, a)), Some((new, b))) => old == new && Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let before = std::mem::replace(&mut self.cut_draft, draft);
+            for (id, _) in before.iter().chain(&self.cut_draft) {
+                self.visits.next_time(id.owner);
+            }
+        }
+    }
+
+    fn instance_with_cut_draft(&mut self, walk: &Walk, entity: &Entity, id: ComponentId, at: usize, matrix: Affine3, shown: bool) {
+        let mut shows_draft = false;
+        if let Some((_, recipe)) = self.cut_draft.as_ref().filter(|(piece, _)| *piece == id) {
+            let recipe = recipe.clone();
+            let draft = self.cut_draft_slot(id, &recipe);
+            self.instance(walk, entity, draft, matrix, shown);
+            if let Some(mesh) = self.slots[draft].as_ref().and_then(|slot| slot.mesh) {
+                shows_draft = self.meshes.get(mesh).1.is_some();
+                if self.meshes.waits_for(mesh) {
+                    self.visits.next_time(id.owner);
+                }
+            }
+        }
+        self.instance(walk, entity, at, matrix, shown && !shows_draft);
     }
 
     /// The slot of a block that others act on. Its mesh follows them one step after the other.
