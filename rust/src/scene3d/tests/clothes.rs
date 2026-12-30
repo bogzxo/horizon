@@ -3,8 +3,8 @@
 use glam::Affine3A;
 
 use super::*;
-use crate::components3d::{Garment3D, GarmentFile, Garments3D};
-use crate::render3d::nanite::mesh3d::rig::{Bone, Joint, Placement, Rig};
+use crate::components3d::{Garment3D, GarmentFile, Garments3D, Outfit3D};
+use crate::render3d::nanite::mesh3d::rig::{BodyZones, Bone, Joint, Placement, Rig};
 
 /// A model with these joints, each below the one before it and a metre above it, and a bone for each.
 fn model(joints: &[&str]) -> ReadyMesh3D {
@@ -22,6 +22,7 @@ fn stage() -> (Stage, EntityId) {
     let mut shelf = stage.shelf.lock().unwrap();
     shelf.others.insert("glove.glb", model(&["Ada:hand", "zip"]));
     shelf.others.insert("mitten.glb", model(&["hip", "hand"]));
+    shelf.others.insert("coat.glb", model(&["hip", "hand"]));
     shelf.others.insert("saddle.glb", model(&["back"]));
     shelf.others.insert("ring.glb", model(&[]));
     drop(shelf);
@@ -29,7 +30,7 @@ fn stage() -> (Stage, EntityId) {
         let text = format!("let garment = {{ slot: \"{slot}\", model: \"{name}.glb\", {more} }};");
         (path(name), GarmentFile::read(&text).unwrap())
     };
-    let all = [("glove", "hands", ""), ("mitten", "hands", ""), ("saddle", "outer", ""), ("ring", "neck", "bone: \"hand\""), ("box", "top", "bone: \"tail\"")];
+    let all = [("glove", "hands", ""), ("mitten", "hands", ""), ("saddle", "outer", ""), ("coat", "outer", "covers: [\"arms\"]"), ("ring", "neck", "bone: \"hand\""), ("box", "top", "bone: \"tail\"")];
     Garments3D::new(all.map(file)).provide(&mut stage.world);
     let id = bones::animated(&mut stage, Vec3::ZERO);
     (stage, id)
@@ -98,6 +99,28 @@ fn what_is_taken_off_is_not_drawn_and_what_is_below_is() {
     assert!(meshes(&mut stage).is_empty(), "the clothes go with the figure");
     stage.world.destroy(id);
     assert!(meshes(&mut stage).is_empty());
+}
+
+#[test]
+fn what_a_garment_covers_is_left_out_of_all_that_is_worn_below_it() {
+    let (mut stage, id) = stage();
+    put_on(&mut stage, id, "glove");
+    let coat = put_on(&mut stage, id, "coat");
+    let headers = |stage: &mut Stage| -> Vec<[f32; 3]> {
+        bones::tick(stage, 0.1);
+        let frame = stage.frame();
+        let mut rows: Vec<_> = drawn(&frame, id).iter().map(|one| frame.instances[one.pose as usize].world[2]).map(|[low, high, layer, _]| [low, high, layer]).collect();
+        rows.sort_by(|a, b| a[2].total_cmp(&b[2]));
+        rows
+    };
+    // Before the coat is drawn nothing may be missing.
+    assert!(headers(&mut stage)[0][..2] == [0.0; 2]);
+    let [low, high] = BodyZones::named("arms").unwrap().halves();
+    assert_eq!(headers(&mut stage), [[low, high, 0.0], [low, high, 3.0], [0.0, 0.0, 4.0]]);
+    stage.world.add(id, Outfit3D { hide_covered: false }).unwrap();
+    assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 4.0]]);
+    stage.world.set_enabled(coat, false);
+    assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]]);
 }
 
 #[test]
