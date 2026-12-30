@@ -108,7 +108,7 @@ fn gap(above: Option<&Block>, block: &Block) -> f32 {
         (Some(Section { .. } | Fold { .. } | Row(_)) | None, Row(_)) => 0.0,
         (Some(Fold { .. }), Fold { .. }) => 0.0,
         (_, Fold { .. }) => space::NEAR,
-        (_, Section { .. }) => space::STEP,
+        (_, Section { .. } | Block::Fields { .. }) => space::STEP,
         (Some(Words { .. }), Words { .. }) => space::NEAR,
         (Some(Row(_)), _) => space::EDGE,
         _ => space::GAP + space::HAIR,
@@ -313,6 +313,7 @@ impl Layer<'_> {
                 });
             }
             Block::Picture(picture) => self.picture(picture),
+            Block::Fields { title, columns, rows } => self.fields(title, *columns, rows),
             Block::Tools(tools) => self.tools(tools),
         }
     }
@@ -360,6 +361,47 @@ impl Layer<'_> {
         });
         self.y = area.bottom();
         self.rule();
+    }
+
+    fn fields(&mut self, title: &str, columns: [&str; 2], rows: &[(Tool, [PageRow; 2])]) {
+        let cell = (self.wide() * 0.25).min(width::NUMBER);
+        let left = self.right - (cell + space::GAP) * 2.0;
+        let column = |at: usize, y: f32| {
+            Rect::new(left + space::GAP + at as f32 * (cell + space::GAP), y, cell, height::BUTTON)
+        };
+        let heading = Rect::new(self.x, self.y, (left - self.x).max(1.0), height::BUTTON);
+        self.word(title, heading, (text::NAME, Letters::Bold, None));
+        self.says(Role::Heading, title, heading);
+        for (at, label) in columns.into_iter().enumerate() {
+            let mut area = column(at, self.y);
+            area.x += space::INNER;
+            area.width = (area.width - space::INNER).max(1.0);
+            self.word(label, area, (text::SIDE, Letters::Usual, Some(Tone::Neutral)));
+            self.says(Role::Label, label, area);
+        }
+        self.y = heading.bottom();
+        self.rule();
+        self.y += space::TIGHT;
+        for (tool, fields) in rows {
+            let tools = std::slice::from_ref(tool);
+            if tool.is_chosen {
+                let area = Rect::new(self.x - space::TIGHT, self.y, self.wide() + space::TIGHT * 2.0, height::BUTTON);
+                self.laid.items.push(Item::Card(area));
+            }
+            if let Some(at) = self.slot(&held::of_tools(tools)) {
+                let area = Rect::new(self.x, self.y, (left - self.x).max(1.0), height::BUTTON);
+                self.put(at, area, "", "");
+            }
+            for (at, field) in fields.iter().enumerate() {
+                let area = column(at, self.y);
+                if let Some(slot) = self.slot(&held::of_row(field)) {
+                    self.put(slot, area, &field.name, &field.help);
+                } else if let Holds::Value { says, .. } = &field.holds {
+                    self.word(says, area, (text::SIDE, Letters::Usual, Some(Tone::Neutral)));
+                }
+            }
+            self.y += height::BUTTON + space::TIGHT;
+        }
     }
 
     fn rule(&mut self) {
