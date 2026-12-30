@@ -210,7 +210,11 @@ fn rain_under_a_brush_goes_by_time_too_and_stays_under_it() {
         })
     };
     let (slow, quick) = (rained(20, 0.1), rained(480, 1.0 / 240.0));
+    eprintln!("Total absolute height change: {slow:.1} m at 10 FPS and {quick:.1} m at 240 FPS");
     assert!(slow > 1.0 && (slow / quick - 1.0).abs() < 0.35, "{slow} and {quick}");
+    let (at_30, at_144) = (rained(60, 1.0 / 30.0), rained(288, 1.0 / 144.0));
+    eprintln!("Total absolute height change: {at_30:.1} m at 30 FPS and {at_144:.1} m at 144 FPS");
+    assert!(at_30 > 1.0 && (at_30 / at_144 - 1.0).abs() < 0.35, "{at_30} at 30 FPS and {at_144} at 144 FPS");
 }
 
 #[test]

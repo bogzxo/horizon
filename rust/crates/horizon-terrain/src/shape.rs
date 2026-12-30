@@ -275,6 +275,7 @@ mod tests {
         assert!((is / was - 1.0).abs() < 0.02, "{was} and {is}");
         let round: Vec<f32> = (0..72).map(|number| Vec2::from_angle(number as f32 * 5.0_f32.to_radians()) * 30.0).map(|place| heights.height_at(place)).collect();
         let (low, high) = round.iter().fold((f32::MAX, f32::MIN), |(low, high), height| (low.min(*height), high.max(*height)));
+        eprintln!("Rain cut {:.3} m of relief around the hill and kept {:.2}% of the ground", high - low, 100.0 * is / was);
         assert!(high - low > 0.5, "it is still as round as before, {low} to {high}");
         heights.swap(&mut patch);
         assert_eq!(heights, hill());
