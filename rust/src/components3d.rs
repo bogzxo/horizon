@@ -98,7 +98,7 @@ pub(crate) use camera::{active_camera, jumps};
 pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
 pub(crate) use ground::{GroundAsked, up_at};
 pub use ground::{Terrain3D, GroundFrame, TerrainEditLayer3D, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, MAX_TERRAIN_EDIT_LAYERS, PixelRect};
-pub use growth::{Growth3D, GrowthFile3D, Growths3D, Shown3D, painted_parts};
+pub use growth::{Growth3D, GrowthFile3D, GrowthStatus, Growths3D, Shown3D, painted_parts};
 pub(crate) use growth::takes_growth;
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
