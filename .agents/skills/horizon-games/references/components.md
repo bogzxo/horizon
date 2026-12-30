@@ -45,6 +45,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | `CharacterBody3D` | A character that handles slopes, steps, platforms and walls. |
 | `Joint3D` | Connects the body to another one or to the world, in their current position. |
 | `Breakable3D` | Breaks the model or block of the same entity into chunks on a strong impact. The shape of the chunks depends on the surface type: lumps for stone and brick, splinters for wood, shards for glass, clay and ice. |
+| `Cut3D` | Removes a part of the model or block of the same entity, for example a corner of a wall. Hex applies the cut and stores the result in a file, so it has no cost in the game. An entity can have several. |
 | `AudioSource3D` | A sound with a position. |
 | `Footsteps3D` | Footstep sounds for a `CharacterBody3D` or anything else that moves on the ground. With an `Animator3D` below it, steps follow the feet of the model, otherwise the distance moved. Add a `FootstepSound3D` for each surface type. |
 | `FootstepSound3D` | The sound of `Footsteps3D` for a surface type. Several for the same type alternate. |
@@ -87,7 +88,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | `LightProbeVolume3D` | Bounced light for everything inside its box, including walls at its edge. |
 | `ReflectionProbe3D` | Reflections for everything inside its box. |
 
-## [3D: terrain, water, roads and large scenes](api-3d-world.md)
+## [3D: terrain, water, roads, buildings and large scenes](api-3d-world.md)
 
 | Component | |
 | --- | --- |
@@ -100,6 +101,10 @@ What an entity can have, with the page of its fields. A component of your own is
 | `Road3D` | A road along the `Path3D` of the same entity, as wide as the path. Levels and paints every `Terrain3D` below it. The sculpted and painted terrain itself isn't changed, so the ground follows the path and is as before without it. |
 | `PathMesh3D` | Places models along the `Path3D` of the same entity. Add several path meshes for curbs, walls or posts. |
 | `Tube3D` | Sweeps cables, ropes or pipes along the `Path3D` of the same entity. |
+| `FloorPlan3D` | Builds a house from the closed, sharp-cornered Path3D on the same entity. |
+| `Opening3D` | Cuts a door or window through a wall of the parent floor plan. |
+| `BlockMesh3D` | Draws an edited block from polygon faces stored in a shape file. |
+| `KitPiece3D` | Names the connections on a prefab so Hex can snap kit pieces together. |
 | `Streaming3D` | How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough. |
 | `Area3D` | A part of the scene in its own scene file, which can also be opened alone. The entities of the file are children of this entity. Only an entity at the root of the scene can have an area. |
 
