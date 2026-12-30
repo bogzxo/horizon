@@ -75,8 +75,8 @@ impl ElevationMap {
             .specific_channels()
             .required(channel.name.clone())
             .collect_pixels(
-                |found, _| ([found.x(), found.y()] == size).then(|| vec![0.0; size[0] * size[1]]),
-                |pixels, at, (height,): (f32,)| {
+                move |found, _| ([found.x(), found.y()] == size).then(|| vec![0.0; size[0] * size[1]]),
+                move |pixels, at, (height,): (f32,)| {
                     if let Some(values) = pixels {
                         values[at.y() * size[0] + at.x()] = height;
                     }
