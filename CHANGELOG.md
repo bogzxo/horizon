@@ -2,6 +2,11 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 5.1.1
+
+- Films wait until light probes and shader pipelines are ready, however long that takes, as long as they make progress.
+- Strand hair is there from the first frame of a film or game. Figures that enter a film later load their hair before the next frame. Before, a game could wait 10 seconds longer on the loading screen and then show hair cards.
+
 ## Release 5.1, 30 December 2026
 
 ### What a game or a program has to change
@@ -42,7 +47,6 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### Fixed
 
-- **Strand hair is ready for the first frame of a film or game.** Figures that enter a film later load their grooms before the next frame. This also fixes a 10-second loading delay that could leave a new game using hair cards.
 - **Textures and models get their full detail while the camera stands still.** Before, some stayed blurred or coarse until the camera moved.
 - **A model that breaks stays whole on screen until its chunks can be drawn.** Before, it could be missing for a moment.
 
