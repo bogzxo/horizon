@@ -14,6 +14,9 @@ use crate::nature::{self, Change, ChangeState, WeatherNow};
 
 const TYPE: &str = "Horizon.Rendering.Environment3D";
 
+/// The first fixed tick has supplied the rest of this world's project catalog.
+struct SceneLooksReady;
+
 /// A preset that the scene goes over to, and the task of who asked for it.
 #[derive(Clone)]
 pub(super) struct Blend {
@@ -202,14 +205,38 @@ impl GameplayHost {
         crate::scene3d::read_environment_preset(&self.registry, assets, files, path)
     }
 
-    /// Gives the world the look files of the project and reports any that could not be read.
+    /// Supplies the materials of the entities already visible during the player's first frame.
+    pub fn prepare_scene_materials(&self, world: &mut World) -> Vec<String> {
+        if world.resources.contains::<SceneLooksReady>() {
+            return vec![];
+        }
+        self.assets.as_ref().map_or_else(Vec::new, |assets| {
+            let catalog: Vec<_> = self.materials.iter().map(|(_, path)| path.clone()).collect();
+            crate::scene3d::provide_referenced_materials(world, assets, &catalog)
+        })
+    }
+
+    pub(super) fn ensure_looks(&mut self, world: &mut World) {
+        if !world.resources.contains::<SceneLooksReady>() {
+            self.give_looks(world, true);
+        }
+    }
+
+    /// Replaces the project's look files after a reload.
     pub(super) fn provide_looks(&mut self, world: &mut World) {
+        self.give_looks(world, false);
+    }
+
+    fn give_looks(&mut self, world: &mut World, reuse_materials: bool) {
         let materials: Vec<_> = self.materials.iter().map(|(_, path)| path.clone()).collect();
         let garments: Vec<_> = self.garments.iter().map(|(_, path)| path.clone()).collect();
         let problems = crate::scene3d::provide_project_looks(
-            world, &self.registry, self.assets.as_ref(), &self.environments, &materials, &garments,
+            world, &self.registry, self.assets.as_ref(), &self.environments, &materials, &garments, reuse_materials,
         );
         problems.into_iter().for_each(|problem| self.say(problem));
+        if self.assets.is_some() {
+            world.resources.insert(SceneLooksReady);
+        }
     }
 
     fn begin_blend(&mut self, world: &mut World, request: Request) {

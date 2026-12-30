@@ -3446,7 +3446,7 @@ impl GameplayHost {
             if self.named.space.weather {
                 weather::ensure_weather(world);
             }
-            self.provide_looks(world);
+            self.ensure_looks(world);
         }
     }
 

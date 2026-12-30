@@ -18,7 +18,46 @@ pub fn provide_scene_looks(world: &mut World, registry: &Registry, assets: &Scen
             garments.push(path);
         }
     }
-    provide_project_looks(world, registry, Some(assets), &environments, &materials, &garments)
+    provide_project_looks(world, registry, Some(assets), &environments, &materials, &garments, false)
+}
+
+/// Gives a scripted scene the materials its visible entities can use before the first fixed tick.
+#[cfg(feature = "scripting")]
+pub(crate) fn provide_referenced_materials(world: &mut World, assets: &SceneAssets, catalog: &[String]) -> Vec<String> {
+    use std::collections::BTreeSet;
+
+    use crate::components3d::{Growth3D, Material3D, Road3D, Tube3D, building_materials};
+
+    let cached = world.resources.get::<Materials3D>();
+    let mut paths = BTreeSet::new();
+    let mut want = |path: &AssetPath| {
+        if !path.is_empty() && cached.is_none_or(|files| !files.has_read(path)) {
+            paths.insert(path.as_str().to_owned());
+        }
+    };
+    for (_, entity) in world.iter() {
+        for material in entity.enabled_components::<Material3D>().cloned().chain(building_materials(entity)) {
+            want(&material.material);
+            want(&material.layer.material);
+        }
+        for road in entity.enabled_components::<Road3D>() {
+            want(&road.surface);
+            want(&road.junction_surface);
+        }
+        for tube in entity.enabled_components::<Tube3D>() {
+            want(&tube.material);
+        }
+        for growth in entity.enabled_components::<Growth3D>() {
+            want(&growth.material);
+        }
+    }
+    if paths.is_empty() {
+        return vec![];
+    }
+    let (files, wrong) = world.resources.remove::<Materials3D>().unwrap_or_default()
+        .load_more(catalog, paths, true, |path| assets.text(path).map_err(|why| why.to_string()));
+    files.provide(world);
+    wrong.into_iter().map(|why| format!("Error in a material file. {why}")).collect()
 }
 
 pub(crate) fn read_environment_preset(
@@ -35,6 +74,7 @@ pub(crate) fn read_environment_preset(
 /// The host supplies the paths that its script catalog knows. Both callers initialize the same world resources.
 pub(crate) fn provide_project_looks(
     world: &mut World, registry: &Registry, assets: Option<&SceneAssets>, environments: &[(String, String)], materials: &[String], garments: &[String],
+    reuse_materials: bool,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     if !environments.is_empty() || world.resources.get::<EnvironmentPresets3D>().is_some() {
@@ -59,7 +99,8 @@ pub(crate) fn provide_project_looks(
     if let Some(assets) = assets {
         let read = |path: &str| assets.text(path).map_err(|why| why.to_string());
         if !materials.is_empty() || world.resources.get::<Materials3D>().is_some() {
-            let (files, wrong) = Materials3D::load(materials, read);
+            let previous = if reuse_materials { world.resources.remove::<Materials3D>().unwrap_or_default() } else { Materials3D::default() };
+            let (files, wrong) = previous.load_more(materials, materials.iter().cloned().collect(), false, read);
             files.provide(world);
             problems.extend(wrong.into_iter().map(|why| format!("Error in a material file. {why}")));
         }

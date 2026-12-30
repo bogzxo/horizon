@@ -508,15 +508,16 @@ impl Scene2DApp for Player {
         #[cfg(not(all(feature = "nanite", not(target_arch = "wasm32"))))]
         let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
         #[cfg(feature = "nanite")]
-        {
+        if self.scene.is_3d() {
+            // The first scene frame can be drawn before the script host's first fixed update.
             #[cfg(feature = "scripting")]
-            let standalone = host.is_none();
+            let problems = match &host {
+                Some(host) => host.prepare_scene_materials(ctx.world),
+                None => horizon::scene3d::provide_scene_looks(ctx.world, registry, &self.assets),
+            };
             #[cfg(not(feature = "scripting"))]
-            let standalone = true;
-            if standalone && self.scene.is_3d() {
-                let problems = horizon::scene3d::provide_scene_looks(ctx.world, registry, &self.assets);
-                problems.iter().for_each(|problem| complain(problem));
-            }
+            let problems = horizon::scene3d::provide_scene_looks(ctx.world, registry, &self.assets);
+            problems.iter().for_each(|problem| complain(problem));
         }
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
         if self.scene.is_3d() && self.starts_landscape(ctx.world, registry) {
@@ -912,6 +913,12 @@ impl Player {
         #[cfg(not(feature = "scripting"))]
         let registry = &self.registry;
         horizon::scene3d::streaming::authored::update(ctx.world, registry, Some(&self.assets));
+        #[cfg(feature = "scripting")]
+        if let Some(host) = &host {
+            for problem in host.prepare_scene_materials(ctx.world) {
+                complain(&problem);
+            }
+        }
     }
 }
 
