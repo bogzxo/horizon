@@ -65,6 +65,7 @@ struct Shadows {
     lights: array<MarkLight, 256>,
     eye_scale: vec4<f32>,             // camera position and pixels per allowed metre at unit depth
     eye_limits: vec4<f32>,            // near plane, falloff, reach of the camera cut, debris cutoff (negative for orthographic)
+    plant_order: array<vec4<u32>, 17>, // a byte for each view, 0 to 31. The smaller it is, the sooner its plants get a place
 }
 @group(0) @binding(0) var<uniform> page_views: array<PageView, 267>;
 @group(0) @binding(1) var<uniform> shadows: Shadows;

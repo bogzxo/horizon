@@ -160,7 +160,12 @@ const MOVED_RANGES: usize = 256;
 const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
-const STATE_WORDS: u64 = 9216 + 4096; // one retry word per slot
+/// One retry word per slot, then the order of the plants.
+const STATE_WORDS: u64 = S_PLANT_KEYS.end;
+/// Pages with plants by their place in the order, and how many places are held.
+const S_PLANT_KEYS: std::ops::Range<u64> = 13_440..14_465;
+/// Steps of the order from the largest and nearest view to the smallest and farthest one, four of them for each doubling.
+const PLANT_STEPS: f32 = 32.0;
 const S_BOXES: u64 = 2;
 const S_DRAWN: u64 = 3;
 const S_OVERFLOW: u64 = 1;
@@ -311,6 +316,15 @@ struct Shadows {
     // Near rock faces share the camera cut even on a coarse sun page.
     eye_scale: [f32; 4],
     eye_limits: [f32; 4],
+    plant_order: [u8; 272],
+}
+const _: () = assert!(VIEWS <= 272);
+
+/// The step of a view in the order of the plants, for how far away it is in parts of its own size. One close to the border between two
+/// steps keeps the `last` one, or a head that breathes would have its pages drawn again and again.
+fn plant_step(far: f32, last: u8) -> u8 {
+    let step = (4.0 * far.max(1.0e-6).log2() + 0.5 * PLANT_STEPS).clamp(0.0, PLANT_STEPS - 0.01);
+    if (step - f32::from(last) - 0.5).abs() < 0.75 { last } else { step as u8 }
 }
 /// The streamed sun takes its limits from the two controls. A cut needs all levels immediately.
 fn page_limits(preset: [u32; 2], caps: [u32; 2], streamed: bool, whole: bool) -> ([u32; 2], bool) {
@@ -1270,6 +1284,8 @@ impl Shadow {
                     sway_capacity: 0,
                     plant_scale: plant_shadow_scale(view.texel, if ctx.view.settings.vegetation.is_some() { self.sun_crowns } else { 0 }),
                 };
+                // A pixel of the screen is about as wide as a texel of the level it asks, so the level says how far away it is.
+                shadows.plant_order[level] = plant_step(view.texel as f32 * 100.0, shadows.plant_order[level]);
                 stale[level / 32] &= !(1 << (level % 32));
                 stale[level / 32] |=
                     u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);
@@ -1333,6 +1349,8 @@ impl Shadow {
                     kind: if count == 1 { 1 } else { 2 },
                     light: number as u32,
                 };
+                let eye = camera.position.distance(view.position);
+                shadows.plant_order[place] = plant_step(eye / view.range, shadows.plant_order[place]);
                 // What moved in them is marked once.
                 if first {
                     use_view(shadows, place);
@@ -1470,7 +1488,7 @@ impl Shadow {
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
         encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, Some((S_CALM - S_SLOT_COUNT) * 4));
         let [counts, bits] = S_SWAY;
-        for words in [S_UNDER, S_SHORT, S_INSIDE, S_WORK_SUMS, counts, bits] {
+        for words in [S_UNDER, S_SHORT, S_INSIDE, S_WORK_SUMS, S_PLANT_KEYS, counts, bits] {
             encoder.clear_buffer(&pool.state, words.start * 4, Some((words.end - words.start) * 4));
         }
         encoder.clear_buffer(&pool.masks, 0, None);
@@ -1558,6 +1576,11 @@ impl Shadow {
         run.indirect(passes::TRIANGLES, None, 4);
         run.size(5);
         if pool.plants != 0 {
+            if crate::trial::PLANT_ORDER.on() {
+                run.run(passes::SWAY_RANK, slots);
+                run.run(passes::SWAY_CUT, [1, 1]);
+                run.run(passes::SWAY_WANT, slots);
+            }
             run.run(passes::SWAY_FREE, [pool.plants.div_ceil(64), 1]);
             run.run(passes::SWAY_GIVE, slots);
             run.run(passes::FIELD_CLEAR, [pool.plants, 1]);

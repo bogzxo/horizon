@@ -2424,6 +2424,56 @@ fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
     places
 }
 
+/// With too few places it is always the same pages that get one, the large and near ones, whatever the camera has seen before. When
+/// whoever comes first gets them it depends on the way there.
+#[test]
+#[ignore = "needs a GPU"]
+fn plants_get_their_places_in_a_fixed_order() {
+    use crate::trial::PLANT_ORDER;
+    each("plants_get_their_places_in_a_fixed_order", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let wood = || {
+            let mut world = yard([1280, 720], [2048, 2048]);
+            world.lights = lamps();
+            let mut random = Random(5);
+            for at in 0..60 {
+                let foot = Vec3::new(random.between(-16.0, 16.0), 0.0, random.between(-18.0, 9.0));
+                let mut tree = instance(meshes.len() as u32 - 1, foot, Quat::from_rotation_y(random.between(0.0, 6.0)), Vec3::ONE);
+                tree.flags |= crate::wind::tests::swaying(at, 0);
+                world.instances.push(tree);
+            }
+            world
+        };
+        let there = wood().views[0].camera;
+        let found = [0.0, 1.0].map(|order| {
+            PLANT_ORDER.set(order);
+            let ways = [vec![], vec![Vec3::new(6.0, 0.0, -9.0)], vec![Vec3::new(-7.0, 1.0, -4.0), Vec3::new(3.0, 0.0, 2.0)]].map(|before| {
+                let mut rig = Rig::new(name, gpu.clone(), &meshes, wood());
+                for away in before {
+                    rig.world.views[0].camera.position = there.position + away;
+                    (0..40).for_each(|_| rig.draw());
+                }
+                rig.world.views[0].camera = there;
+                let frames = frames_to_rest(&mut rig, 600);
+                assert!(frames < 600, "{name}: no rest");
+                let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+                let mut pages: Vec<u32> = plant_places(&rig).iter().map(|(slot, _)| slots[*slot as usize][0]).collect();
+                pages.sort_unstable();
+                println!("{name}: order {order}, {} of {} places in use after {frames} frames", pages.len(), rig.pool().plants);
+                pages
+            });
+            PLANT_ORDER.set(PLANT_ORDER.usual);
+            ways
+        });
+        let others = |ways: &[Vec<u32>; 3]| ways[1..].iter().map(|way| way.iter().filter(|page| !ways[0].contains(page)).count()).sum::<usize>();
+        println!("{name}: {} pages are others when whoever comes first gets a place, {} in the fixed order", others(&found[0]), others(&found[1]));
+        assert_eq!(others(&found[1]), 0, "{name}");
+        assert!(others(&found[0]) > 0, "{name}: this scene says nothing about the order");
+        assert!(found[1][0].len() > 20, "{name}: {} places", found[1][0].len());
+    });
+}
+
 /// The large faces of a fir stay lit while a storm bends it under a low sun.
 #[test]
 #[ignore = "needs a GPU"]

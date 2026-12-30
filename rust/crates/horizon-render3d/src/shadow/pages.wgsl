@@ -324,6 +324,7 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
     slots[at] = Slot((page & 0xfffffu) + 1u, shadows.frame, (page >> 20u) | (shadows.frame << 20u), SLOT_STALE | SLOT_FRESH);
     atomicStore(&state[S_RETRY + at], 0u);
     atomicAnd(&state[S_UPRIGHT + at / 32u], ~(1u << (at % 32u)));
+    atomicAnd(&state[S_PLANTED + at / 32u], ~(1u << (at % 32u)));
     atomicStore(&state[S_WORK + at * 2u], 0u);
     atomicStore(&state[S_WORK + at * 2u + 1u], 0u);
 }

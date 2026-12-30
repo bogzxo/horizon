@@ -26,7 +26,7 @@ const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 /// byte for each step of casters.wgsl.
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32, world: mat3x4<f32>, owed: vec4<u32>, number: u32 }
 
-@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 13312>;
+@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 14465>;
 @group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
@@ -101,6 +101,11 @@ const S_WORK = 1024u;
 // High bit for a dropped pair, low bits for coarser caster selection on an isolated retry.
 const S_RETRY = 9216u;
 const LOST_PAIR = 0x80000000u;
+/// The first key of `plant_key` that gets no place, how many pages below it have none, and how many places are held.
+const S_PLANT_CUT = 774u; const S_PLANT_WANT = 775u; const S_PLANT_HELD = 14464u;
+const S_PLANTED = 13312u;             // a bit for each slot whose page has plants, with a place or without
+const S_PLANT_KEYS = 13440u;          // + key, how many of these pages there are
+const PLANT_KEYS = 1024u;
 fn lost_pair(slot: u32) { atomicOr(&state[S_RETRY + slot], LOST_PAIR); }
 /// Work is counted in pairs of a cluster and a page. A page costs this many by itself, and a pair that reaches far more.
 const WORK_PAGE = 4u; const WORK_FAR = 3u;

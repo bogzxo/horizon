@@ -299,6 +299,13 @@ pub static LAMP_ASKS: Switch = Switch::new(
     0.0,
     "TRIAL_LAMP_ASKS",
 );
+pub static PLANT_ORDER: Switch = Switch::new(
+    "plant_order",
+    "Who gets the places for swaying plants when there are too few. 0 whoever comes first, 1 in a fixed order from large and near to small and far",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_PLANT_ORDER",
+);
 pub static BITS_APART: Switch = Switch::new(
     "bits_apart",
     "Shadows of the sun and of lamps. 0 one shader asks for both, 1 views with only one of them have a shader without the other, 2 they also have one each where a view has both. The first picture after a change comes late",
@@ -1783,7 +1790,7 @@ pub static ALL: &[&Switch] = &[
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
     &MATTE_LIGHT, &FAR_LAYERS,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_SWAY_BOUNDS, &SUN_PAIR_BUDGET, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
-    &UPRIGHT_PLANTS, &CASTER_SHADOW_REST, &CASTER_PARTS, &UNDER_WAITS, &UNDER_PLACES, &SHADOW_WORK_PART, &DEBRIS_SHADOW_PIXELS, &SHADOW_REDRAW_PAGES,
+    &UPRIGHT_PLANTS, &CASTER_SHADOW_REST, &CASTER_PARTS, &UNDER_WAITS, &UNDER_PLACES, &SHADOW_WORK_PART, &PLANT_ORDER, &DEBRIS_SHADOW_PIXELS, &SHADOW_REDRAW_PAGES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &SOFT_REFLECTIONS, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &PAIR_ROOM, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,

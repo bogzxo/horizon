@@ -23,6 +23,56 @@ const SWAY_SPARE = 8u;
 fn is_drawn_still(page: u32) -> bool { return ((atomicLoad(&masks[M_STILL + page / 32u]) >> (page % 32u)) & 1u) != 0u; }
 fn wants_place(slot: u32) -> bool { return ((atomicLoad(&state[S_SWAYS + slot / 32u]) >> (slot % 32u)) & 1u) != 0u; }
 
+/// 1 gives places to plants in a fixed order, 0 to whoever comes first, `plant_order` in trial.rs.
+const TRIAL_PLANT_ORDER = 1u;
+fn has_plants(slot: u32) -> bool { return ((atomicLoad(&state[S_PLANTED + slot / 32u]) >> (slot % 32u)) & 1u) != 0u; }
+/// Whether a page with plants is on show, or was some frames ago.
+fn is_planted(slot: u32) -> bool {
+    return slots[slot].page != 0u && has_plants(slot) && shadows.frame - slots[slot].used <= SWAY_HOLD;
+}
+/// Where a page stands in the order in which plants get places, from what is large and near on the screen to what is small and
+/// far away. It depends on the page and the camera alone, so two equal runs give the same places away. The pages of one view of a
+/// lamp stay together, or a part of its shadow would sway and the rest wouldn't. Those of the sun go outwards from the camera.
+fn plant_key(slot: u32) -> u32 {
+    let page = slots[slot].page - 1u;
+    let view = view_of(page);
+    let step = (shadows.plant_order[view / 16u][view / 4u % 4u] >> (view % 4u * 8u)) & 31u;
+    if view >= SUN_VIEWS { return step * 32u + ((view * 0x9e3779b1u) >> 27u); }
+    let out = vec2<f32>(place_of(view, page).xy) - 15.5;
+    return step * 32u + min(u32(length(out) * 1.45), 31u);
+}
+fn gets_place(slot: u32) -> bool { return TRIAL_PLANT_ORDER == 0u || plant_key(slot) < atomicLoad(&state[S_PLANT_CUT]); }
+/// Whether pages that should have a place find none.
+fn is_short() -> bool { return atomicLoad(&state[S_PLANT_WANT]) + atomicLoad(&state[S_PLANT_HELD]) > shadows.plants; }
+
+/// Counts the pages with plants by their place in the order.
+@compute @workgroup_size(64)
+fn cs_sway_rank(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x == 0u { atomicStore(&state[S_PLANT_WANT], 0u); }
+    if id.x >= shadows.slots || slots[id.x].page == 0u { return; }
+    let bit = 1u << (id.x % 32u);
+    if wants_place(id.x) { atomicOr(&state[S_PLANTED + id.x / 32u], bit); }
+    else if (slots[id.x].state & SLOT_DRAWN) != 0u && is_drawn_still(slots[id.x].page - 1u) { atomicAnd(&state[S_PLANTED + id.x / 32u], ~bit); }
+    if slots[SWAY_OF + id.x].page != 0u { atomicAdd(&state[S_PLANT_HELD], 1u); }
+    if is_planted(id.x) { atomicAdd(&state[S_PLANT_KEYS + plant_key(id.x)], 1u); }
+}
+/// Finds the keys whose pages all fit. One that doesn't fit as a whole gets no place at all, as nothing says who of it would.
+@compute @workgroup_size(1)
+fn cs_sway_cut() {
+    var sum = 0u;
+    var cut = 0u;
+    for (var key = 0u; key < PLANT_KEYS; key++) {
+        sum += atomicLoad(&state[S_PLANT_KEYS + key]);
+        if sum > shadows.plants { break; }
+        cut = key + 1u;
+    }
+    atomicStore(&state[S_PLANT_CUT], cut);
+}
+@compute @workgroup_size(64)
+fn cs_sway_want(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x < shadows.slots && slots[SWAY_OF + id.x].page == 0u && is_planted(id.x) && gets_place(id.x) { atomicAdd(&state[S_PLANT_WANT], 1u); }
+}
+
 /// Lists the places that are free: those whose page is gone or was drawn without plants. When hardly any were left, also
 /// those of pages that nobody has wanted for some frames.
 @compute @workgroup_size(64)
@@ -35,11 +85,19 @@ fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
         let mine = slots[SWAY_OF + owner].page == place + 1u;
         let replacing = page != 0u && (slots[owner].state & SLOT_DRAWN) != 0u && is_drawn_still(page - 1u);
         var keep = mine && page != 0u && slots[SWAY_OF + owner].used == page && (!replacing || wants_place(owner));
-        if keep && atomicLoad(&state[S_SWAY_SHORT]) + 1u >= shadows.frame && shadows.frame - slots[owner].used > SWAY_HOLD {
+        let short = atomicLoad(&state[S_SWAY_SHORT]) + 1u >= shadows.frame || (TRIAL_PLANT_ORDER != 0u && is_short());
+        if keep && short && shadows.frame - slots[owner].used > SWAY_HOLD {
             keep = false;
             pages[page - 1u] = 0u;
             trace_page(TRACE_WIND_POOL, page - 1u);
             slots[owner].state |= SLOT_STALE | SLOT_FRESH;
+        }
+        // Its turn is over. It goes on swaying until it is drawn once more, and from then on it stands upright. Without a need for
+        // its place that can wait, so that a camera on its way doesn't have pages drawn for nothing.
+        if keep && TRIAL_PLANT_ORDER != 0u && is_planted(owner) && !gets_place(owner) {
+            if (slots[owner].state & SLOT_DRAWN) != 0u { keep = !replacing; }
+            else if is_short() || shadows.frame % 64u == 0u { slots[owner].state |= SLOT_STALE | SLOT_FRESH; }
+            atomicStore(&state[S_CALM], 0u);
         }
         if keep { return; }
         if mine { slots[SWAY_OF + owner].page = 0u; pages[SWAY_TABLE + owner] = 0u; }
@@ -52,8 +110,22 @@ fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(64)
 fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x == 0u { slots[SWAY_COUNT].page = min(atomicLoad(&state[S_SWAY_PAIRS]), sway_capacity()); }
-    if id.x >= shadows.slots || !wants_place(id.x) || (slots[id.x].state & SLOT_DRAWN) == 0u { return; }
+    if id.x >= shadows.slots { return; }
+    if !wants_place(id.x) || (slots[id.x].state & SLOT_DRAWN) == 0u {
+        // Its plants stand upright, and there is a place for them by now.
+        if TRIAL_PLANT_ORDER != 0u && slots[SWAY_OF + id.x].page == 0u && is_planted(id.x) && gets_place(id.x) {
+            if !is_short() { slots[id.x].state |= SLOT_STALE | SLOT_FRESH; }
+            atomicStore(&state[S_CALM], 0u);
+        }
+        return;
+    }
     var place = slots[SWAY_OF + id.x].page;
+    if place == 0u && !gets_place(id.x) {
+        atomicOr(&state[S_UPRIGHT + id.x / 32u], 1u << (id.x % 32u));
+        atomicOr(&state[S_MIXED + id.x / 32u], 1u << (id.x % 32u));
+        slots[id.x].state &= ~SLOT_KEPT;
+        return;
+    }
     if place == 0u {
         let at = atomicAdd(&state[S_SWAY_TAKEN], 1u);
         let free = atomicLoad(&state[S_SWAY_FREE]);
