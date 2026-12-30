@@ -13,3 +13,5 @@ Add `Opening3D` to a child of the plan. `wall` counts from zero and follows the 
 `BlockMesh3D.mesh` points to a `.block.json` file of vertices, polygon faces and material slots. Hex writes the file when you edit a shape. `materials` applies material files in slot order. Collision follows the cooked triangles. An edited block or a plan can be used with `Breakable3D`.
 
 `KitPiece3D` goes on the root of a 3D prefab. `size` is the extent of the piece in meters. Its `sides` name connections for +X, -X, +Y, -Y, +Z and -Z. Matching names on facing sides snap together. Put the prefab origin at the base, centred along X and Z.
+
+> Use **Building Kit** in the 3D Create menu to choose a kit prefab. R turns it by a quarter turn. Drag in **Row** or **Area** mode to place several pieces at once. **Replace with Art** keeps a disabled block under its art so **Restore Blocks** can bring it back.
