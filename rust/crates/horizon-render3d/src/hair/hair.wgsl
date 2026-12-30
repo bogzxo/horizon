@@ -108,28 +108,28 @@ fn styled(strand: u32, own: Whole, along: f32, p: vec3<f32>, way: vec3<f32>, nor
     var off = vec3<f32>(0.0);
     let last = f32(hair.points - 1u);
     let share = min(along / last, 1.0);
-    let set = combed(strand);
-    if set.clump > 0.0 {
+    let style = combed(strand);
+    if style.clump > 0.0 {
         let k = min(u32(along), hair.points - 2u);
         let to = mix(guide_place(own.guide, k), guide_place(own.guide, k + 1u), min(along - f32(k), 1.0)) - p;
         // A short hair beside a long guide stays where it is.
-        off += to * set.clump * 0.85 * share * sqrt(share) * (1.0 - smoothstep(0.012, 0.03, length(to)));
+        off += to * style.clump * 0.85 * share * sqrt(share) * (1.0 - smoothstep(0.012, 0.03, length(to)));
     }
-    if set.wave <= 0.0 && set.frizz <= 0.0 { return off; }
+    if style.wave <= 0.0 && style.frizz <= 0.0 { return off; }
     let across = cross(way, normal);
     let side = across * inverseSqrt(max(dot(across, across), 1.0e-12));
     let up = cross(side, way);
     let s = own.long * along / last;
     let room = min(own.long * 10.0, 1.0);
-    if set.wave > 0.0 {
+    if style.wave > 0.0 {
         // The strands around a guide swing together. Fewer than three points on a wave can't show it.
         let turn = 6.2831853 * (s / hair.wave_length + hashed(own.guide)) + hashed(strand) - 0.5;
-        let far = set.wave * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.3, 0.6, apart / hair.wave_length));
+        let far = style.wave * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.3, 0.6, apart / hair.wave_length));
         off += (side * sin(turn) + up * (0.5 - 0.5 * cos(turn))) * far;
     }
-    if set.frizz > 0.0 {
+    if style.frizz > 0.0 {
         let own_share = hashed(strand + 77u);
-        let far = set.frizz * (0.25 + 1.5 * own_share * own_share) * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.03, 0.06, apart));
+        let far = style.frizz * (0.25 + 1.5 * own_share * own_share) * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.03, 0.06, apart));
         off += (side * wander(s * 40.0, strand * 61u) + up * abs(wander(s * 40.0, strand * 61u + 31u))) * far;
     }
     return off;
