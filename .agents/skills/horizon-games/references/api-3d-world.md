@@ -1,4 +1,4 @@
-# 3D: terrain, water, roads and large scenes
+# 3D: terrain, water, roads, buildings and large scenes
 
 ## `Terrain3D`
 
@@ -153,19 +153,74 @@ Sweeps cables, ropes or pipes along the `Path3D` of the same entity.
 | `material` | asset | `""` | Tube surface material. |
 | `collision` | bool | `true` | Generates a triangle collider. |
 
-## `FloorPlan3D` and `Opening3D`
+## Floor plans and openings
 
-A floor plan uses the `Path3D` of the same entity with `closed: true` and `corners: sharp`. Draw the outline in its local XZ plane. `inner_walls` is a list of `(x1, z1, x2, z2)` wall segments. `height` is the distance between floors and `thickness` is the wall thickness in metres.
+A floor plan uses the `Path3D` of the same entity with `closed: true` and `corners: sharp`. Draw the outline in its local XZ plane. `inner_walls` is a list of `(x1, z1, x2, z2)` wall segments. `height` is the distance between floors and `thickness` is the wall thickness in meters.
 
 Add `Opening3D` to a child of the plan. `wall` counts from zero and follows the outline before the inner walls. `along` is the distance from the start of that wall to the middle of the opening. `size` is width and height, `sill` is the height above the floor, and `floor: 0` means the ground floor. The optional `model` is fitted to the opening as fixed trim. The opening entity is placed in the wall whenever the plan updates. For a moving door, leave `model` empty and attach the door as your own child of the opening. An opening with a missing wall stays in the scene and shows a warning.
 
 `roof` can be `none`, `flat`, `gable` or `hip`. All roofs use `roof_overhang`. Gable and hip roofs also use `roof_pitch`. An outline that lacks right angles uses a flat roof. A stair block on a child opens the slab above when the stairs reach it. `outer_material`, `inner_material`, `floor_material` and `roof_material` name material files.
 
-## `BlockMesh3D` and `KitPiece3D`
+## Edited blocks and kit pieces
 
 `BlockMesh3D.mesh` points to a `.block.json` file of vertices, polygon faces and material slots. Hex writes the file when you edit a shape. `materials` applies material files in slot order. Collision follows the cooked triangles. An edited block or a plan can be used with `Breakable3D`.
 
-`KitPiece3D` goes on the root of a 3D prefab. `size` is the extent of the piece in metres. Its `sides` name connections for +X, -X, +Y, -Y, +Z and -Z. Matching names on facing sides snap together. Put the prefab origin at the base, centred along X and Z.
+`KitPiece3D` goes on the root of a 3D prefab. `size` is the extent of the piece in meters. Its `sides` name connections for +X, -X, +Y, -Y, +Z and -Z. Matching names on facing sides snap together. Put the prefab origin at the base, centred along X and Z.
+
+## `FloorPlan3D`
+
+Builds a house from the closed, sharp-cornered Path3D on the same entity.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `height` | float | `3` | Floor-to-floor height in meters. |
+| `thickness` | float | `0.25` | Wall thickness in meters. |
+| `floors` | int | `1` | Number of floors. |
+| `inner_walls` | list<vec4> | `[]` | Interior walls as pairs of XZ points in local coordinates. |
+| `roof` | none, flat, gable, hip | `flat` | Roof shape. Pitched roofs use a flat roof when the outline has non-right angles. |
+| `roof_pitch` | angle | `35deg` | Pitch of a gable or hip roof. |
+| `roof_overhang` | float | `0.4` | Overhang beyond the walls in meters. |
+| `outer_material` | asset | `""` | Exterior wall material. |
+| `inner_material` | asset | `""` | Interior wall material. |
+| `floor_material` | asset | `""` | Floor material. |
+| `roof_material` | asset | `""` | Roof material. |
+| `collision` | bool | `true` | Generates a triangle collider. |
+
+## `Opening3D`
+
+Cuts a door or window through a wall of the parent floor plan.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `wall` | int | `0` | Zero-based wall index. Outline walls precede interior walls. |
+| `along` | float | `1` | Distance from the wall start to the opening center in meters. |
+| `size` | vec2 | `(0.9, 2.1)` | Width and height of the opening in meters. |
+| `sill` | float | `0` | Height of the lower edge above the floor in meters. |
+| `floor` | int | `0` | Zero-based floor index. |
+| `model` | asset | `""` | Optional model placed in the opening. |
+
+## `BlockMesh3D`
+
+Draws an edited block from polygon faces stored in a shape file.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `mesh` | asset | `""` | Project-relative .block.json file containing polygon vertices, faces and material slots. |
+| `materials` | list<text> | `[]` | Material files in slot order. |
+| `collision` | bool | `true` | Generates a triangle collider. |
+
+## `KitPiece3D`
+
+Names the connections on a prefab so Hex can snap kit pieces together.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `size` | vec3 | `(2, 3, 0.25)` | Dimensions along local X, Y and Z in meters. |
+| `sides` | list<text> | `[]` | Connection names for +X, -X, +Y, -Y, +Z and -Z. |
 
 ## `Streaming3D`
 
