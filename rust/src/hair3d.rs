@@ -84,6 +84,11 @@ impl HairEdit {
         &self.style
     }
 
+    /// The style from the last successful read or save.
+    pub fn saved_style(&self) -> &Arc<HairStyle> {
+        &self.saved
+    }
+
     pub fn groom(&self) -> &Arc<Groom> {
         &self.groom
     }
