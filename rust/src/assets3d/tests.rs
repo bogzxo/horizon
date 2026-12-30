@@ -2089,7 +2089,7 @@ fn measure_the_fitting_outfit_and_cancel_a_second_pass() {
     }).collect();
     let requests = || files.iter().map(|(_, outer)| CoverRequest {
         garment: outer.model.clone(),
-        under: files.iter().filter(|(_, inner)| inner.slot.is_under(outer.slot)).map(|(_, inner)| inner.model.clone()).collect(),
+        under: files.iter().filter(|(_, inner)| inner.is_under(outer)).map(|(_, inner)| inner.model.clone()).collect(),
         opaque_fabric: true,
     }).collect();
     let body = AssetPath::new("models/body.glb");

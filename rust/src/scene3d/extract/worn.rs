@@ -1,7 +1,7 @@
 //! What clothes say about a figure and about each other, for the header of its pose.
 
 use super::*;
-use crate::components3d::{GarmentLayer, Garments3D, Materials3D, Outfit3D, worn};
+use crate::components3d::{Garments3D, Materials3D, Outfit3D, worn};
 use crate::render3d::nanite::mesh3d::rig::BodyZones;
 use crate::render3d::trial::BODY_ZONES;
 
@@ -10,14 +10,14 @@ use crate::render3d::trial::BODY_ZONES;
 pub(super) struct Worn {
     /// Covered by something further out. A cluster that shows nothing else isn't drawn.
     pub hidden: BodyZones,
-    pub layer: GarmentLayer,
+    pub layer: u8,
 }
 
 impl Worn {
     /// The third row of the header of a pose. The shaders read the zones in `is_covered`.
     pub fn row(self) -> [f32; 4] {
         let [low, middle, high] = if BODY_ZONES.on() { self.hidden.words() } else { [0.0; 3] };
-        [low, middle, f32::from(self.layer as u8), high]
+        [low, middle, f32::from(self.layer), high]
     }
 }
 
@@ -29,14 +29,14 @@ impl Extractor3D {
             return Worn::default();
         }
         let (layer, model) = match self.slots[at].as_ref().map(|slot| &slot.shape) {
-            Some(Shape::Mesh(_)) => (GarmentLayer::Body, None),
-            Some(Shape::Garment(garment)) => (garment.slot().layer(), Some(&garment.mesh.asset)),
+            Some(Shape::Mesh(_)) => (0, None),
+            Some(Shape::Garment(garment)) => (garment.layer(), Some(&garment.mesh.asset)),
             _ => return Worn::default(),
         };
         let hides = component::<Outfit3D>(walk.world, entity).is_none_or(|(_, outfit)| outfit.hide_covered);
         let materials = walk.world.resources.get::<Materials3D>();
         let over = worn(walk.world, entity).filter(|(_, _, file)| {
-            hides && file.slot.layer() > layer
+            hides && file.layer() > layer
                 && materials.and_then(|all| all.get(&file.fabric)).is_none_or(|fabric| fabric.can_hide_underlayers())
         });
         let hidden = over.filter(|(id, ..)| self.is_worn(*id)).fold(BodyZones::NONE, |all, (.., file)| {

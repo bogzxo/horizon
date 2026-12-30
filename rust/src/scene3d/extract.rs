@@ -1204,6 +1204,18 @@ impl Extractor3D {
         sum
     }
 
+    /// World-space bounds of a drawn garment in the last frame, once its model is ready.
+    pub fn garment_bounds(&self, id: ComponentId) -> Option<(Vec3, Vec3)> {
+        let mut at = *self.heads.get(id.owner.index())?;
+        while let Some(Some(slot)) = self.slots.get(at as usize) {
+            if slot.component == id && matches!(slot.shape, Shape::Garment(_)) {
+                return box_of(slot, &self.meshes);
+            }
+            at = slot.next;
+        }
+        None
+    }
+
     /// Tells every texture how many texels it needs for the pictures of these views. What is hidden or behind the camera
     /// counts too, so that nothing has to come when the camera turns, but what is before it is loaded first.
     fn look_at_textures(&mut self, views: &[ViewRequest3D], own: Option<Camera>, cut: bool) {
