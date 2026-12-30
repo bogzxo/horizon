@@ -253,9 +253,9 @@ impl Film<'_> {
             // Textures that only get sharper count too, or a film would show what loads slowly without its detail.
             let loading = (meshes + textures.max(scene.left_to_sharpen())) as u32;
             let (pages, share) = (stats.pages_missing, stats.light_probe_share);
-            let mut lack = Lack { held: waited, loading, pages, light: 0, share, shadows: false, works: scene.is_at_work() };
+            let mut lack = Lack { held: waited, loading, pages, light: 0, steps: 0, share, shadows: false, works: scene.is_at_work() };
             if until == Until::Whole {
-                (lack.light, lack.shadows) = (stats.light_probes_left, stats.shadows_waiting);
+                (lack.light, lack.steps, lack.shadows) = (stats.light_probes_left, stats.light_probe_steps, stats.shadows_waiting);
                 lack.held |= !scene.is_whole() || scene.is_sharpening();
             }
             (lack.held || lack.loading > 0 || lack.pages > 0 || lack.light > 0 || lack.shadows).then_some(lack)
@@ -353,7 +353,7 @@ impl Film<'_> {
         }
         self.engine.still_faces = Faces::Just(0);
         if let Some(share) = self.light().filter(|share| *share < 1.0) {
-            let lack = self.missing.get_or_insert(Lack { held: false, loading: 0, pages: 0, light: 0, share, shadows: false, works: false });
+            let lack = self.missing.get_or_insert(Lack { held: false, loading: 0, pages: 0, light: 0, steps: 0, share, shadows: false, works: false });
             (lack.light, lack.share) = (1, share);
         }
         log_debug!(
@@ -383,18 +383,17 @@ impl Film<'_> {
     }
 
     fn settle_with(&mut self, until: Until, mut capture: impl FnMut() -> Vec<Sink>) -> Result<(), RunError> {
-        let mut least: Option<(Lack, Instant)> = None;
+        let mut way = Way::default();
         let (began, mut draws, mut faces) = (Instant::now(), 0, *FACES.start());
-        let mut said = began;
+        let (mut said, mut since) = (began, began);
         if until == Until::Whole {
             // What it lacks is only known once it was drawn.
             self.present(&mut vec![])?;
         }
         while let Some(lack) = self.lacks(until) {
             self.says_what_lacks(&lack, began, &mut said);
-            let (best, since) = least.get_or_insert((lack, Instant::now()));
-            if lack.order() < best.order() {
-                (*best, *since) = (lack, Instant::now());
+            if way.goes_on(&lack) {
+                since = Instant::now();
             }
             let is_only_light = !lack.held && lack.loading == 0 && lack.pages == 0;
             let patience = match (until, lack) {
@@ -475,13 +474,37 @@ pub(super) struct Lack {
     loading: u32,
     /// Pages of geometry.
     pages: u32,
-    /// Light probes without their final light, and how far all of it is, from 0 to 1.
+    /// Light probes without their final light, how often they are still drawn at most, and how far all of their light is, from 0 to 1.
     light: u32,
+    steps: u32,
     share: f32,
     /// Shadows are still being drawn.
     shadows: bool,
     /// A worker is busy with a model.
     works: bool,
+}
+
+/// The least that a film has lacked so far, and the fewest steps its light still had.
+#[derive(Default)]
+struct Way {
+    least: Option<Lack>,
+    steps: Option<u32>,
+}
+
+impl Way {
+    /// Whether it got any further. The light counts by itself: before the renderer has drawn anything no probe is known, so less
+    /// than that is never missing again, and no probe is finished before the last round of all of them.
+    fn goes_on(&mut self, lack: &Lack) -> bool {
+        let is_less = self.least.is_none_or(|least| lack.order() < least.order());
+        let is_lighter = lack.steps > 0 && self.steps.is_none_or(|steps| lack.steps < steps);
+        if is_less {
+            self.least = Some(*lack);
+        }
+        if is_lighter {
+            self.steps = Some(lack.steps);
+        }
+        is_less || is_lighter
+    }
 }
 
 impl Lack {
@@ -610,6 +633,24 @@ mod tests {
         writers.frames.send((3, Err(CaptureError::Readback("the device is gone".into())))).unwrap();
         assert!(writers.finish().unwrap_err().to_string().contains("the device is gone"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A slow computer needs more than a minute for the light of a room. No probe is known at first, and then all of them are left
+    /// until the last round.
+    #[test]
+    fn a_film_waits_as_long_as_its_light_gets_further() {
+        let lack = |loading, light, steps| Lack { held: true, loading, pages: 0, light, steps, share: 0.0, shadows: light > 0, works: false };
+        let mut way = Way::default();
+        assert!(way.goes_on(&lack(2, 0, 0)));
+        assert!(way.goes_on(&lack(0, 0, 0)), "the models are there");
+        assert!(!way.goes_on(&lack(0, 0, 0)), "the shaders are still being made");
+        assert!(way.goes_on(&lack(0, 196, 3000)), "the light begins");
+        assert!(!way.goes_on(&lack(0, 196, 3000)), "nothing is drawn");
+        assert!(way.goes_on(&lack(0, 196, 2999)), "one more is drawn");
+        assert!(way.goes_on(&lack(0, 196, 40)));
+        assert!(!way.goes_on(&lack(0, 196, 900)), "the light begins again");
+        assert!(!way.goes_on(&lack(0, 196, 40)), "and is no further than before");
+        assert!(way.goes_on(&lack(0, 196, 39)));
     }
 
     #[test]
