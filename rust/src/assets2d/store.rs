@@ -773,13 +773,13 @@ mod includes {
 
     #[test]
     fn a_missing_prefab_is_a_dependency_and_can_be_restored_to_an_open_scene() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::create_dir(root.join("prefabs")).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let root = std::env::temp_dir().join(format!("horizon-missing-prefab-{}-{}", std::process::id(), now.as_nanos()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
         let scene = "Room.scene.hor";
         let lamp = "prefabs/lamp.prefab.hor";
         std::fs::write(root.join(scene), "scene 3d entity Light : prefabs.lamp {}").unwrap();
-        let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(DiskSource::with_root(root)))));
+        let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(DiskSource::with_root(&root)))));
         let (entities, without) = assets.entities_there_are(scene).unwrap();
         assert_eq!(without.len(), 1);
         assert!(entities[0].components.is_empty());
@@ -790,6 +790,10 @@ mod includes {
         let (entities, without) = assets.entities_there_are(scene).unwrap();
         assert!(without.is_empty());
         assert_eq!(entities[0].components[0].type_name, "OmniLight3D");
+        std::fs::remove_file(root.join(scene)).unwrap();
+        std::fs::remove_file(root.join(lamp)).unwrap();
+        std::fs::remove_dir(root.join("prefabs")).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 }
 
