@@ -380,7 +380,12 @@ impl CookService {
         }
         let kitchen = self.kitchen.clone();
         let run = move |live: &Arc<Live>, queue: &Arc<Queue>| {
-            kitchen.mesh(&source, &options, keep, live, &Lanes::new(queue.clone(), live.clone()))
+            let mut cooked = kitchen.mesh(&source, &options, keep, live, &Lanes::new(queue.clone(), live.clone()))?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let MeshSource::Pieces(pieces) = &source {
+                cooked.fragments = crate::components3d::CookedFragments::prepared(cooked.mesh.rig(), pieces.cutting.scale);
+            }
+            Ok(cooked)
         };
         let shelf = match &source_file {
             // A model is opened once for all of its parts. A prefab opens many.
@@ -725,7 +730,10 @@ impl CookService {
                 }
             };
             match self.state(ticket) {
-                Some(CookState::Ready(cooked)) => made.answer(Ok(cooked.mesh.rig())),
+                Some(CookState::Ready(cooked)) => match &cooked.fragments {
+                    Some(prepared) => made.answer_prepared(prepared),
+                    None => made.answer(Ok(cooked.mesh.rig())),
+                },
                 Some(CookState::Failed(why)) => made.answer(Err(why.to_string())),
                 _ => {}
             }

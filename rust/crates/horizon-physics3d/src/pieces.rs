@@ -11,6 +11,9 @@
 //!
 //! Everything goes by the numbers of the entities, pieces and bonds, and nothing here asks a camera or a clock.
 
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
 use glam::Vec3;
 use horizon_scene::EntityId;
 use rapier3d::dynamics::{CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyHandle};
@@ -24,7 +27,7 @@ use crate::character::MASS;
 use crate::convert::{quat, vec3, vector};
 use crate::floats::{Afloat, Part};
 use crate::scaled::{cast_shapes, distance};
-use crate::shapes::{Built, Fragment3D, Fragments3D, ShapeRegistry, SharedData};
+use crate::shapes::{Built, Fragment3D, Fragments3D, ShapeRegistry, SharedData, worker_hulls};
 use crate::solver::{Kind, Record, Sim, Source, State, rapier};
 use crate::{ALL_LAYERS, Physics3D, ShapeKey};
 
@@ -44,6 +47,12 @@ const HELD: f32 = 0.03;
 /// Loose bodies in the whole world, those that move and those that lie.
 const MOST_MOVING: usize = 256;
 const MOST_LYING: usize = 1024;
+const NEW_DEBRIS_PER_TICK: usize = 32;
+
+fn debris_budget() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("HORIZON_TRIAL_DEBRIS_BUDGET").is_some_and(|value| value == "1"))
+}
 /// Seconds in which one that has to go gets smaller until it is gone.
 const VANISHES: f32 = 1.5;
 /// Metres a second. An explosion or a blow makes nothing faster than this.
@@ -200,6 +209,9 @@ pub struct Breakable {
     /// By piece, whether it is anchored. Empty if none is.
     #[serde(skip)]
     anchored: Vec<bool>,
+    /// Groups whose broken bonds still need to become separate bodies. Rebuilt from the bonds on restore.
+    #[serde(skip)]
+    pending: BTreeSet<usize>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -222,6 +234,8 @@ struct Broken {
     fills: f32,
     /// Pieces that hold together. The first group is what is left of the thing itself, and goes where that goes.
     groups: Vec<Group>,
+    #[serde(skip)]
+    temporary_shapes: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -601,7 +615,7 @@ impl State {
 
     /// Finds the pieces of things that have none yet.
     pub fn learn_pieces(&mut self, shapes: &ShapeRegistry) {
-        let State { breakables, problems, .. } = self;
+        let State { breakables, problems, sim, .. } = self;
         for (id, thing) in breakables.iter_mut().filter(|(_, thing)| thing.known.is_none()) {
             let Some(shared) = shapes.shared(thing.setup.pieces) else { continue };
             thing.known = Some(shared.clone());
@@ -609,6 +623,16 @@ impl State {
             let least = sound.map(|fragments| fragments.bonds.iter().map(|bond| bond.area).fold(f32::INFINITY, f32::min));
             thing.anchored = sound.map_or(Vec::new(), |fragments| pieces_at(fragments, &thing.setup.anchored));
             thing.weakest = least.map_or(f32::INFINITY, |least| least * thing.setup.toughness * 0.5);
+            if worker_hulls() && let Some(broken) = &mut thing.broken {
+                broken.temporary_shapes = broken.colliders.iter().flatten().any(|handle| {
+                    sim.colliders.get(*handle).is_some_and(|collider| collider.shape().as_compound().is_some())
+                });
+            }
+            if debris_budget() && let Some(broken) = &thing.broken {
+                thing.pending.extend(broken.groups.iter().enumerate().filter_map(|(number, group)| {
+                    (group.vanishes.is_none() && !group.pieces.is_empty()).then_some(number)
+                }));
+            }
             if sound.is_none() {
                 let message = "The object can't break: its cooked pieces are damaged. Cook it again.".into();
                 problems.push(crate::Problem3D { entity: *id, message });
@@ -652,6 +676,7 @@ impl State {
     pub fn mend(&mut self, id: EntityId) {
         let Some(thing) = self.breakables.get_mut(&id) else { return };
         thing.torn.clear();
+        thing.pending.clear();
         thing.cracked.clear();
         thing.gives = 0.0;
         let Some(broken) = thing.broken.take() else { return };
@@ -679,13 +704,24 @@ impl State {
 
     /// Before a step: breaks what somebody has asked to break and what is about to be hit.
     pub fn break_things(&mut self, dt: f32, gravity: Vec3) {
+        self.break_things_with_limit(dt, gravity, debris_budget().then_some(NEW_DEBRIS_PER_TICK));
+    }
+
+    pub(crate) fn break_things_with_limit(&mut self, dt: f32, gravity: Vec3, limit: Option<usize>) {
+        self.debris_left = limit;
         self.breaks.clear();
         self.dust.clear();
         self.explosions.clear();
         if self.breakables.is_empty() && self.strikes.is_empty() {
             return;
         }
+        if worker_hulls() {
+            self.use_ready_hulls();
+        }
         self.follow_things();
+        if self.debris_left.is_some() {
+            self.release_pending();
+        }
         self.free_the_hit(dt);
         for strike in std::mem::take(&mut self.strikes) {
             match (strike.entity, strike.at, strike.impulse) {
@@ -719,6 +755,59 @@ impl State {
         }
         for id in late {
             self.give_way(id);
+        }
+        if self.debris_left.is_some() {
+            self.cap_debris_before_solver();
+        }
+    }
+
+    fn release_pending(&mut self) {
+        let pending: Vec<_> = self.breakables.iter().flat_map(|(id, thing)| thing.pending.iter().map(|group| (*id, *group))).collect();
+        for (id, group) in pending {
+            if self.debris_left == Some(0) {
+                break;
+            }
+            let Some(kind) = self.records.get(&id).map(|record| record.kind) else { continue };
+            let Some(mut thing) = self.breakables.get_mut(&id).map(std::mem::take) else { continue };
+            thing.pending.remove(&group);
+            if let Some(known) = thing.known.clone()
+                && let Some(fragments) = known.fragments()
+                && let Some(broken) = &thing.broken
+                && let Some(part) = broken.groups.get(group).filter(|part| part.vanishes.is_none())
+            {
+                let point = vec3(broken.pose(&self.sim.bodies, part).translation);
+                let size = part.half.length();
+                if let Some((_, chunks)) = self.together(|state| state.let_loose(id, &mut thing, kind, fragments, &known, group, &[]))
+                    && chunks > 0
+                {
+                    self.breaks.push(Break3D { entity: id, point, impulse: 0.0, chunks, size, by: None });
+                }
+            }
+            self.breakables.insert(id, thing);
+        }
+    }
+
+    fn use_ready_hulls(&mut self) {
+        let mut ready = Vec::new();
+        for (id, thing) in &mut self.breakables {
+            let (Some(broken), Some(known)) = (&mut thing.broken, &thing.known) else { continue };
+            if !broken.temporary_shapes { continue; }
+            let Some(shapes) = known.known_pieces(broken.scale) else { continue };
+            let boxes = broken.colliders.iter().zip(shapes.iter()).filter_map(|(handle, hull)| {
+                let handle = (*handle)?;
+                let collider = self.sim.colliders.get(handle)?;
+                collider.shape().as_compound()?;
+                Some((handle, hull.as_ref()?.clone()))
+            });
+            let carried = self.records.get(id).is_some_and(|record| record.carried);
+            ready.extend(boxes.map(|(handle, hull)| (handle, hull, carried)));
+            broken.temporary_shapes = false;
+        }
+        for (handle, hull, carried) in ready {
+            self.note_ground(handle, carried);
+            self.sim.colliders[handle].set_shape(hull);
+            self.sim.refresh(handle);
+            self.note_ground(handle, carried);
         }
     }
 
@@ -1317,7 +1406,9 @@ impl State {
             if group == 0 && kind == Kind::Static && thing.setup.span > 0.0 && thing.gives <= 0.0 {
                 thing.gives = GIVES;
             }
-            self.breaks.push(Break3D { entity: id, point: at, impulse, chunks: count, size, by });
+            if count > 0 {
+                self.breaks.push(Break3D { entity: id, point: at, impulse, chunks: count, size, by });
+            }
             Some((spent, loose))
         })();
         if let Some(back) = self.breakables.get_mut(&id) {
@@ -1348,7 +1439,9 @@ impl State {
             let middle = gone().map(|piece| piece.middle * piece.volume).sum::<Vec3>() / volume.max(f32::MIN_POSITIVE);
             let size = gone().map(|piece| ((piece.middle - middle) * scale).length()).fold(0.0, f32::max);
             let point = vec3(at.transform_point(vector(middle * scale)));
-            self.breaks.push(Break3D { entity: id, point, impulse: 0.0, chunks: count, size, by: None });
+            if count > 0 {
+                self.breaks.push(Break3D { entity: id, point, impulse: 0.0, chunks: count, size, by: None });
+            }
             Some(())
         })();
         thing.gives = if gives.is_some() { GIVES } else { 0.0 };
@@ -1392,6 +1485,8 @@ impl State {
             sizes.fold((0, -1.0), |most, this| if this.1 > most.1 { this } else { most }).0
         };
         let mut fresh = None;
+        let scale = thing.broken.as_ref().map_or(place.scale, |broken| broken.scale);
+        let (shapes, temporary_shapes) = known.impact_pieces(scale);
         if whole {
             let solid = record.colliders.iter().find_map(|collider| match &collider.source {
                 Source::Collider(c) if !c.sensor && collider.handle.is_some() => Some([c.layer, c.mask]),
@@ -1399,7 +1494,6 @@ impl State {
                 Source::Terrain(t) if collider.handle.is_some() => Some([t.layer, ALL_LAYERS]),
                 _ => None,
             });
-            let shapes = known.pieces(place.scale);
             let mut held = if kind == Kind::Static { self.held(id, &shapes, place.pose()) } else { vec![false; shapes.len()] };
             if kind == Kind::Static {
                 held.iter_mut().zip(&thing.anchored).for_each(|(held, anchored)| *held |= anchored);
@@ -1419,6 +1513,7 @@ impl State {
                 groups: vec![Group { body: own, pieces: every_piece(fragments), ..Default::default() }],
                 // Set below, where it is known how heavy it is.
                 fills: 1.0,
+                temporary_shapes,
             });
         }
         if let Some(broken) = &mut thing.broken {
@@ -1437,7 +1532,6 @@ impl State {
             return None;
         }
 
-        let shapes = known.pieces(broken.scale);
         let grown = fragments.growth(broken.scale);
         let whole_volume = volume(&every_piece(fragments)) * grown;
         let mass = self.records.get(&id).and_then(|record| record.rigid.as_ref()).filter(|_| kind == Kind::Dynamic);
@@ -1451,6 +1545,7 @@ impl State {
             self.hide(id);
         }
         let broken = thing.broken.as_mut()?;
+        broken.temporary_shapes |= temporary_shapes;
         let pose = broken.pose(&self.sim.bodies, &broken.groups[group]);
         let old = broken.groups[group].body;
         let before = old.and_then(|old| self.sim.bodies.get(old)).map(|body| {
@@ -1497,12 +1592,18 @@ impl State {
                 kept.extend(part);
                 continue;
             }
+            let bodiless = part.iter().all(|piece| shapes[usize::from(*piece)].is_none());
+            let flies = !bodiless && !matches!(part.as_slice(), [piece] if fragments.pieces[usize::from(*piece)].length * longer <= dust);
+            if flies && self.debris_left == Some(0) {
+                kept.extend(part);
+                thing.pending.insert(group);
+                continue;
+            }
             count += part.len() as u32;
             for piece in &part {
                 let old = broken.colliders[usize::from(*piece)].take();
                 self.remove_collider(id, old, carried);
             }
-            let bodiless = part.iter().all(|piece| shapes[usize::from(*piece)].is_none());
             if let [piece] = part[..]
                 && let length = fragments.pieces[usize::from(piece)].length * longer
                 && (length <= dust || bodiless)
@@ -1516,6 +1617,9 @@ impl State {
             if bodiless {
                 part.iter().for_each(|piece| broken.group[usize::from(*piece)] = GONE);
                 continue;
+            }
+            if let Some(left) = &mut self.debris_left {
+                *left -= 1;
             }
             let body = self.sim.bodies.insert(RigidBodyBuilder::dynamic().pose(pose).angular_damping(TURNS));
             for piece in &part {
@@ -1621,9 +1725,9 @@ impl State {
                     out.push((*id, number));
                     continue;
                 }
-                // Small ones that have been lying for long go first. Nobody asks where the camera looks.
-                let stays = body.mass() / (1.0 + group.calm);
-                kinds[usize::from(sleeps)].push((stays, *id, number));
+                if self.debris_left.is_none() {
+                    kinds[usize::from(sleeps)].push((debris_priority(body, group), *id, number));
+                }
             }
         }
         for (body, rest) in &changed {
@@ -1634,13 +1738,24 @@ impl State {
         if changed.iter().any(|(_, rest)| *rest != Rest::HeldBack) {
             self.hanging().into_iter().for_each(|piece| self.free_piece(piece));
         }
-        for (loose, most) in kinds.iter_mut().zip([MOST_MOVING, MOST_LYING]) {
-            if loose.len() > most {
-                loose.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-                out.extend(loose[..loose.len() - most].iter().map(|(_, id, number)| (*id, *number)));
+        out.extend(over_debris_budget(&mut kinds));
+        self.retire_debris(out);
+    }
+
+    fn cap_debris_before_solver(&mut self) {
+        let mut kinds: [Vec<(f32, EntityId, usize)>; 2] = Default::default();
+        for (id, thing) in &self.breakables {
+            let Some(broken) = &thing.broken else { continue };
+            for (number, group) in broken.groups.iter().enumerate().skip(1) {
+                let Some(body) = group.body.and_then(|handle| self.sim.bodies.get(handle)) else { continue };
+                kinds[usize::from(body.is_sleeping())].push((debris_priority(body, group), *id, number));
             }
         }
-        for (id, number) in out {
+        self.retire_debris(over_debris_budget(&mut kinds));
+    }
+
+    fn retire_debris(&mut self, groups: impl IntoIterator<Item = (EntityId, usize)>) {
+        for (id, number) in groups {
             let Some(broken) = self.breakables.get_mut(&id).and_then(|thing| thing.broken.as_mut()) else { continue };
             let pose = broken.pose(&self.sim.bodies, &broken.groups[number]);
             let group = &mut broken.groups[number];
@@ -1656,6 +1771,21 @@ impl State {
             }
         }
     }
+}
+
+/// Small pieces that have been at rest longer go first.
+fn debris_priority(body: &RigidBody, group: &Group) -> f32 {
+    body.mass() / (1.0 + group.calm)
+}
+
+fn over_debris_budget(kinds: &mut [Vec<(f32, EntityId, usize)>; 2]) -> impl Iterator<Item = (EntityId, usize)> + '_ {
+    kinds.iter_mut().zip([MOST_MOVING, MOST_LYING]).flat_map(|(loose, most)| {
+        let excess = loose.len().saturating_sub(most);
+        if excess > 0 {
+            loose.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        }
+        loose[..excess].iter().map(|(_, id, number)| (*id, *number))
+    })
 }
 
 fn every_piece(fragments: &Fragments3D) -> Vec<u16> {

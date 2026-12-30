@@ -141,6 +141,9 @@ impl Game {
                 if let Ok(manifest) = hidl_compiler::packages::parse_manifest(module) {
                     first.simulate_ahead = manifest.simulate_ahead;
                     first.window.fullscreen = manifest.fullscreen;
+                    if let Some(share) = manifest.fixed_update_budget_share() {
+                        first.fixed_update_budget_share = share;
+                    }
                 }
             }
         }
