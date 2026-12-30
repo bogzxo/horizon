@@ -13,7 +13,7 @@ use glam::Vec3;
 
 use crate::components3d::GarmentFile;
 use crate::render3d::StrandAt;
-use crate::render3d::hair::{Brush, Brushes, DENSE, Groom, GuideMap, HairRegion, HairShade, HairStyle, HeadField, LONGEST, Parting, Picked, Shading, Stroke};
+use crate::render3d::hair::{Brush, Brushes, DENSE, Groom, GuideMap, HairRegion, HairRing, HairShade, HairStyle, HeadField, LONGEST, Parting, Picked, Shading, Stroke};
 use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, import};
 use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
 
@@ -249,6 +249,33 @@ impl HairEdit {
         let before = &self.held.as_ref().unwrap().0;
         let points = points.into_iter().map(|point| self.brushes.keep_above_scalp(point)).collect();
         self.brushes.part(Arc::make_mut(&mut self.style), before, index, Parting { points, reach })
+    }
+
+    pub fn ring_at_strand(&self, at: StrandAt) -> Option<HairRing> {
+        let pick = self.guide_at_strand(at.number, at.along)?;
+        let count = self.groom.points as usize;
+        let first = pick.guide as usize * count;
+        let points = self.style.places.get(first..first + count)?;
+        let index = ((pick.at * (count - 1) as f32) as usize).min(count - 2);
+        let axis = (points[index + 1] - points[index]).try_normalize()?;
+        Some(HairRing { middle: pick.place, axis, radius: 0.032 })
+    }
+
+    /// A strand to anchor the tie to the visible pose.
+    pub fn ring_strand(&self, index: usize) -> Option<StrandAt> {
+        let label = u8::try_from(index + 1).ok()?;
+        self.style.marks.iter().enumerate().filter(|(_, mark)| mark.ring == label).find_map(|(guide, mark)| {
+            let number = self.representative[guide]?;
+            let follow = &self.groom.follows[number as usize];
+            let share = (f32::from(mark.ring_at) - f32::from(follow.from)) / f32::from((follow.to - follow.from).max(1));
+            Some(StrandAt { number, along: share.max(0.0) })
+        })
+    }
+
+    pub fn set_ring(&mut self, index: usize, ring: HairRing) -> bool {
+        self.begin_named_stroke("Hair Tie");
+        let before = &self.held.as_ref().unwrap().0;
+        self.brushes.tie(Arc::make_mut(&mut self.style), before, index, ring)
     }
 
     /// The region of a strand picked from the rendered hair.
@@ -582,6 +609,34 @@ mod tests {
         groom.guide_places = groom.places.clone();
         let [a, b, c, d] = [[-0.1, -0.1], [-0.1, 0.1], [0.1, 0.1], [0.1, -0.1]].map(|[x, z]| Vec3::new(x, 0.05, z));
         HairEdit::new(groom, &[[a, b, c], [a, c, d]])
+    }
+
+    #[test]
+    fn tightening_a_hair_tie_keeps_every_bound_guide_and_undoes_together() {
+        let mut edit = edit();
+        let before = edit.style().clone();
+        let mut ring = HairRing { middle: Vec3::new(0.01, 0.115, 0.01), axis: Vec3::Y, radius: 0.035 };
+        assert!(edit.set_ring(0, ring));
+        let bound = |style: &HairStyle| style.marks.iter().enumerate().filter(|(_, mark)| mark.ring == 1)
+            .map(|(guide, _)| guide).collect::<Vec<_>>();
+        let gathered = bound(edit.style());
+        assert!(gathered.len() > 1);
+        ring.radius = 0.028;
+        assert!(edit.set_ring(0, ring));
+        assert!(gathered.iter().all(|guide| edit.style().marks[*guide].ring == 1));
+        for guide in bound(edit.style()) {
+            let points = &edit.style().places[guide * 8..(guide + 1) * 8];
+            let within = points.windows(2).any(|pair| {
+                let share = (ring.middle.y - pair[0].y) / (pair[1].y - pair[0].y);
+                (0.0..=1.0).contains(&share) && pair[0].lerp(pair[1], share).distance(ring.middle) <= ring.radius + 0.00001
+            });
+            assert!(within, "guide {guide} misses the ring");
+        }
+        edit.end_stroke();
+        assert!(edit.undo() && !edit.can_undo() && edit.style().rings.is_empty());
+        assert_eq!(edit.style().marks, before.marks);
+        assert_eq!(edit.style().places, before.places);
+        assert!(edit.redo() && edit.style().rings == [ring]);
     }
 
     #[test]

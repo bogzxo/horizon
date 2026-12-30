@@ -10,7 +10,7 @@ use glam::{Quat, Vec3};
 
 use super::Groom;
 use super::field::{HeadField, each_part};
-use super::style::{GuideMark, HairShade, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, Parting};
+use super::style::{GuideMark, HairRing, HairShade, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
 
 /// Meters that guides keep from the head, because strands stand around them. One that is nearer in the file may stay as near.
 const APART: f32 = 0.003;
@@ -500,6 +500,71 @@ impl Brushes {
         number < style.partings.len()
     }
 
+    /// Gather the guides beside a tie into its opening. A change must retain every guide already tied there.
+    pub fn tie(&self, style: &mut HairStyle, before: &HairStyle, number: usize, mut ring: HairRing) -> bool {
+        if !style.fits(&self.groom) || !before.fits(&self.groom) || number > before.rings.len() || number >= MOST_RINGS
+            || !ring.middle.is_finite() || !ring.axis.is_finite() || !ring.radius.is_finite() || ring.radius <= 0.0
+        {
+            return false;
+        }
+        let Some(axis) = ring.axis.try_normalize() else { return false };
+        ring.axis = axis;
+        if style.rings.get(number) == Some(&ring) {
+            return false;
+        }
+        let label = (number + 1) as u8;
+        let count = self.groom.points as usize;
+        let mut gathered = vec![];
+        for (guide, (points, mark)) in before.places.chunks_exact(count).zip(&before.marks).enumerate() {
+            let tied = style.marks[guide].ring == label;
+            if !tied && (mark.ring != 0 || mark.density == 0 || mark.length <= 0.0) {
+                continue;
+            }
+            let last = last_point(mark, count).saturating_sub(1);
+            let nearest = (1..=last).min_by(|&a, &b| {
+                points[a].distance_squared(ring.middle).total_cmp(&points[b].distance_squared(ring.middle))
+            });
+            let Some(at) = nearest else {
+                if tied { return false; }
+                continue;
+            };
+            let beside = points[at] - ring.middle;
+            if !tied && (beside.length() > 0.06 || (points[at + 1] - points[at - 1]).normalize_or_zero().dot(axis).abs() < 0.25) {
+                continue;
+            }
+            let mut next = points.to_vec();
+            let crossing = ring_crossing(points, mark, ring).or_else(|| {
+                let radial = beside - axis * beside.dot(axis);
+                let into = ring.middle + radial.clamp_length_max(ring.radius * 0.72);
+                self.move_handle(guide, &mut next, at, into - points[at]);
+                let old = guide_contact(points, mark, &self.head).map_or(0.0, |(_, _, depth)| depth);
+                let contact = guide_contact(&next, mark, &self.head).map_or(0.0, |(_, _, depth)| depth);
+                if contact < old - 0.0005 {
+                    return None;
+                }
+                ring_crossing(&next, mark, ring)
+            });
+            if let Some(share) = crossing {
+                gathered.push((guide, next, (share * 255.0).round() as u8));
+            } else if tied {
+                return false;
+            }
+        }
+        if gathered.is_empty() {
+            return false;
+        }
+        for (guide, points, at) in gathered {
+            style.places[guide * count..(guide + 1) * count].copy_from_slice(&points);
+            (style.marks[guide].ring, style.marks[guide].ring_at) = (label, at);
+        }
+        if number == style.rings.len() {
+            style.rings.push(ring);
+        } else {
+            style.rings[number] = ring;
+        }
+        true
+    }
+
     pub fn keep_above_scalp(&self, place: Vec3) -> Vec3 {
         self.head.pushed(place, 0.0)
     }
@@ -569,6 +634,23 @@ impl Brushes {
             }
         }
     }
+}
+
+fn ring_crossing(points: &[Vec3], mark: &GuideMark, ring: HairRing) -> Option<f32> {
+    let last = (points.len() - 1) as f32;
+    let visible = mark.length * last;
+    points.windows(2).enumerate().take(visible.ceil() as usize).find_map(|(index, ends)| {
+        let reach = (visible - index as f32).clamp(0.0, 1.0);
+        let from = ends[0] - ring.middle;
+        let to = ends[1] - ring.middle;
+        let (left, right) = (from.dot(ring.axis), to.dot(ring.axis));
+        if (right - left).abs() < 1.0e-6 {
+            return None;
+        }
+        let crossing = left / (left - right);
+        ((0.0..=reach).contains(&crossing) && from.lerp(to, crossing).length_squared() <= ring.radius * ring.radius)
+            .then_some((index as f32 + crossing) / last)
+    })
 }
 
 fn part_at(root: Vec3, line: &Parting) -> Option<(Vec3, Vec3, f32)> {
@@ -693,6 +775,7 @@ pub struct Stroke {
     guides: Vec<(u32, GuideMark)>,
     places: Vec<Vec3>,
     partings: Option<Vec<Parting>>,
+    rings: Option<Vec<HairRing>>,
     shade: Option<Arc<HairShade>>,
 }
 
@@ -709,7 +792,9 @@ impl Stroke {
         let guides: Vec<_> = (0..count).filter(|guide| is_changed[*guide]).map(|guide| (guide as u32, before.marks[guide])).collect();
         let places = guides.iter().flat_map(|(guide, _)| &before.places[*guide as usize * long..][..long]).copied().collect();
         let partings = (before.partings != after.partings).then(|| before.partings.clone());
-        (!guides.is_empty() || partings.is_some()).then(|| Self { guides, places, partings, shade: before.shade.clone() })
+        let rings = (before.rings != after.rings).then(|| before.rings.clone());
+        (!guides.is_empty() || partings.is_some() || rings.is_some())
+            .then(|| Self { guides, places, partings, rings, shade: before.shade.clone() })
     }
 
     /// Exchanges what is in the stroke with what is in the style. The first time that takes the stroke back, and the next time it is there
@@ -725,6 +810,9 @@ impl Stroke {
         }
         if let Some(partings) = &mut self.partings {
             std::mem::swap(partings, &mut style.partings);
+        }
+        if let Some(rings) = &mut self.rings {
+            std::mem::swap(rings, &mut style.rings);
         }
         std::mem::swap(&mut style.shade, &mut self.shade);
     }
