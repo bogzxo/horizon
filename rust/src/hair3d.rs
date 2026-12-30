@@ -27,6 +27,8 @@ pub enum HairTool {
     Smooth,
     /// Cuts off what hangs beyond the brush.
     Cut,
+    /// Lengthens hair along its guide.
+    Grow,
 }
 
 /// The hair of one groom file, and what was changed since it was opened.
@@ -119,7 +121,7 @@ impl HairEdit {
         let points = self.groom.points as usize;
         let first = guide as usize * points;
         let places = self.style.places.get(first..first + points)?;
-        let share = (f32::from(own.from) + (f32::from(own.to) - f32::from(own.from)) * along.clamp(0.0, 1.0)) / 255.0;
+        let share = (f32::from(own.from) + (f32::from(own.to) - f32::from(own.from)) * along) / 255.0;
         let step = share * (points - 1) as f32;
         let at = (step as usize).min(points - 2);
         Some(Picked { guide, at: share, place: places[at].lerp(places[at + 1], step - at as f32) })
@@ -135,6 +137,7 @@ impl HairEdit {
             HairTool::Comb => self.brushes.comb(style, brush, from, to),
             HairTool::Smooth => self.brushes.smooth(style, brush, from, to),
             HairTool::Cut => self.brushes.cut(style, brush, from, to),
+            HairTool::Grow => self.brushes.grow(style, brush, from, to),
         };
         if !is_changed && *self.style == *held {
             self.style = held;
@@ -294,6 +297,27 @@ mod tests {
             let error = HairEdit::open(root, "model.glb", path).err().unwrap();
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    #[test]
+    fn growing_hair_is_one_undoable_stroke() {
+        let mut edit = edit();
+        let initial = edit.style().clone();
+        let initial_file = edit.file();
+        let brush = Brush { radius: 0.033, is_mirrored: false, ..Brush::default() };
+        let from = Vec3::new(0.0, 0.12, 0.0);
+        let to = from + Vec3::X * 0.015;
+        assert!(!edit.stroke(HairTool::Grow, &brush, from, from));
+        assert!(edit.stroke(HairTool::Grow, &brush, from, to));
+        assert!(edit.stroke(HairTool::Grow, &brush, to, to + Vec3::Z * 0.018));
+        edit.end_stroke();
+        let grown = edit.style().clone();
+        assert_eq!(initial.places, grown.places);
+        assert!(grown.marks.iter().any(|mark| (1.01..1.5).contains(&mark.length)));
+        assert!(grown.marks.iter().all(|mark| mark.length >= 1.0));
+        assert!(edit.undo() && !edit.can_undo());
+        assert_eq!(edit.file(), initial_file);
+        assert!(edit.redo() && edit.style().marks == grown.marks);
     }
 
     #[test]

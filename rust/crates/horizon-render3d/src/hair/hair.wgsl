@@ -351,7 +351,8 @@ fn left_out(pixel: vec2<f32>, chance: f32) -> f32 {
 @fragment
 fn fs_hair_pick(in: Ribbon) -> @location(0) vec2<u32> {
     if in.along.y < 1.0 && left_out(floor(in.clip.xy), in.chance) >= in.along.y { discard; }
-    let along = u32(round(clamp(in.in_file, 0.0, 1.0) * 65535.0));
+    // The groom's length can be up to four times the original.
+    let along = u32(round(clamp(in.in_file / 4.0, 0.0, 1.0) * 65535.0));
     return vec2<u32>(hair.instance, (along << 16u) | (in.number + 1u));
 }
 

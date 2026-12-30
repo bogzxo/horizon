@@ -140,7 +140,7 @@ impl Extractor3D {
         };
         let (a, b, at) = skin(first)?;
         let (c, d, after) = skin(first + 1)?;
-        let bones = blend(blend(a, b, at), blend(c, d, after), along - point as f32);
+        let bones = blend(blend(a, b, at), blend(c, d, after), (along - point as f32).min(1.0));
         Some(matrix(figure.world) * bones)
     }
 

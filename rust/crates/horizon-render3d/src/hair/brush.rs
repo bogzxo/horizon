@@ -10,7 +10,7 @@ use glam::Vec3;
 
 use super::Groom;
 use super::field::{HeadField, each_part};
-use super::style::{GuideMark, HairShade, HairStyle};
+use super::style::{GuideMark, HairShade, HairStyle, LONGEST};
 
 /// Meters that guides keep from the head, because strands stand around them. One that is nearer in the file may stay as near.
 const APART: f32 = 0.003;
@@ -151,6 +151,53 @@ impl Brushes {
         is_changed
     }
 
+    /// Adds length along the guide's existing course and then along its last segment.
+    pub fn grow(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        let travel = from.distance(to);
+        if !self.takes(style, from, to) || !brush.is_one() || travel == 0.0 || !travel.is_finite() {
+            return false;
+        }
+        let long = self.groom.points as usize;
+        let mut changed = false;
+        for (guide, (points, mark)) in style.places.chunks_exact(long).zip(&mut style.marks).enumerate() {
+            if mark.length >= LONGEST || mark.density == 0 {
+                continue;
+            }
+            let weight = weight_on_guide(points, mark, brush, from, to);
+            if weight == 0.0 {
+                continue;
+            }
+            let meters = self.pieces[guide * long..(guide + 1) * long].iter().sum::<f32>();
+            if meters <= 1.0e-5 {
+                continue;
+            }
+            let length = (mark.length + travel * weight / meters).min(LONGEST);
+            let length = self.growth_that_fits(points, mark.length, length);
+            changed |= length > mark.length;
+            mark.length = length;
+        }
+        changed
+    }
+
+    fn growth_that_fits(&self, points: &[Vec3], old: f32, wanted: f32) -> f32 {
+        if wanted <= 1.0 {
+            return wanted;
+        }
+        let tip = points[points.len() - 1];
+        let way = (tip - points[points.len() - 2]) * (points.len() - 1) as f32;
+        let start = old.max(1.0);
+        let steps = ((wanted - start) * way.length() / APART).ceil().clamp(1.0, MOST_STEPS as f32) as usize;
+        let mut last = start;
+        for at in 1..=steps {
+            let length = start + (wanted - start) * (at as f32 / steps as f32);
+            if self.head.distance(tip + way * (length - 1.0)) < 0.0 {
+                break;
+            }
+            last = length;
+        }
+        last.max(old)
+    }
+
     /// The hair that a ray meets first.
     pub fn pick(&self, style: &HairStyle, from: Vec3, way: Vec3) -> Option<Picked> {
         let long = self.groom.points as usize;
@@ -231,6 +278,27 @@ impl Brushes {
             }
         }
     }
+}
+
+/// The strongest part of a stroke that touches the visible portion of a guide.
+fn weight_on_guide(points: &[Vec3], mark: &GuideMark, brush: &Brush, from: Vec3, to: Vec3) -> f32 {
+    let high = points.len() - 1;
+    let shown = mark.length * high as f32;
+    let tip = points[high];
+    let extra = tip + (tip - points[high - 1]) * (shown - high as f32).max(0.0);
+    let distance = |from, to| {
+        let mut nearest_distance = nearest(points[0], points[0], from, to).2;
+        for (at, ends) in points.windows(2).enumerate().take(last_point(mark, points.len())) {
+            let end = ends[0].lerp(ends[1], (shown - at as f32).clamp(0.0, 1.0));
+            nearest_distance = nearest_distance.min(nearest(ends[0], end, from, to).2);
+        }
+        if extra != tip {
+            nearest_distance = nearest_distance.min(nearest(tip, extra, from, to).2);
+        }
+        nearest_distance
+    };
+    let nearest_distance = brush.sides(from, to).map(|(from, to)| distance(from, to)).fold(f32::INFINITY, f32::min);
+    brush.weight(nearest_distance)
 }
 
 fn steps(brush: &Brush, from: Vec3, to: Vec3) -> usize {
