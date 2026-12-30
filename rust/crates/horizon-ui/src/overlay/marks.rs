@@ -7,6 +7,7 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 
 use super::Sight;
+use crate::Paint;
 use crate::look::{corner, line, parts, space, text};
 use crate::theme::{Elevation, Theme};
 
@@ -26,7 +27,11 @@ pub fn frame(canvas: &mut Canvas, t: &Theme, area: Rect) {
 }
 
 /// Fills a region made of square screen cells and outlines its exposed edges within the view.
-pub fn paint_cells(canvas: &mut Canvas, view: Rect, cells: &BTreeSet<(i32, i32)>, size: f32, fill: Color, edge: Color) {
+pub fn paint_cells(ctx: &mut Paint<'_>, view: Rect, region: &BTreeSet<(i32, i32)>, size: f32, fill: Color, edge: Color) {
+    cells(ctx.canvas, view, region, size, fill, edge);
+}
+
+fn cells(canvas: &mut Canvas, view: Rect, cells: &BTreeSet<(i32, i32)>, size: f32, fill: Color, edge: Color) {
     const SIDES: [((i32, i32), Vec2, Vec2); 4] = [
         ((-1, 0), Vec2::ZERO, Vec2::Y),
         ((1, 0), Vec2::X, Vec2::ONE),
@@ -52,8 +57,8 @@ pub fn paint_cells(canvas: &mut Canvas, view: Rect, cells: &BTreeSet<(i32, i32)>
 fn touching_cells_share_an_unmarked_edge() {
     let mut drawn = Canvas::new();
     let view = Rect::new(0.0, 0.0, 20.0, 20.0);
-    let cells = BTreeSet::from([(0, 0), (1, 0)]);
-    paint_cells(&mut drawn, view, &cells, 6.0, Color::WHITE, Color::BLACK);
+    let region = BTreeSet::from([(0, 0), (1, 0)]);
+    cells(&mut drawn, view, &region, 6.0, Color::WHITE, Color::BLACK);
 
     let mut expected = Canvas::new();
     expected.clipped(view, |canvas| {
