@@ -19,8 +19,11 @@ pub(super) enum Role {
 pub(super) fn role(world: &World, entity: &Entity, id: ComponentId, block: &PrototypeBlock3D) -> Role {
     // Only the first block of an entity acts on others or has others act on it.
     let first = first(world, entity).is_some_and(|(first, _)| first == id);
-    let parent = || entity.parent().and_then(|id| first_of(world, id));
-    if block.csg == BlockCsg3D::Subtract || (first && block.csg != BlockCsg3D::None && parent().is_some()) {
+    let parent = || entity.parent().and_then(|id| world.entity(id)).is_some_and(|parent| {
+        first(world, parent).is_some()
+            || parent.enabled_components::<crate::components3d::BlockMesh3D>().any(|block| !block.mesh.is_empty())
+    });
+    if block.csg == BlockCsg3D::Subtract || (first && block.csg != BlockCsg3D::None && parent()) {
         Role::Part
     } else if first && parts(world, entity).next().is_some() {
         Role::Cut
@@ -48,10 +51,6 @@ pub(super) fn is_as_it_was(world: &World, entity: &Entity, block: &PrototypeBloc
 /// The block of an entity that acts on others or has others act on it.
 pub(super) fn first<'w>(world: &'w World, entity: &Entity) -> Option<(ComponentId, &'w PrototypeBlock3D)> {
     super::extract::component::<PrototypeBlock3D>(world, entity)
-}
-
-fn first_of(world: &World, id: crate::scene::EntityId) -> Option<ComponentId> {
-    first(world, world.entity(id)?).map(|(id, _)| id)
 }
 
 /// The children that act on the block of an entity, in document order.

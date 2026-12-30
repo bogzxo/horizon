@@ -1,0 +1,507 @@
+//! Authoring components as mesh recipes in the building's local space.
+
+use std::any::TypeId;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use glam::{Vec2, Vec3, Vec3Swizzles};
+use horizon_build::{FloorPlan, Opening, OpeningPlacement, Roof, RoofStyle, Stairwell};
+use serde::{Deserialize, Serialize};
+
+use crate::assets3d::{AssetPath, MadeMesh};
+use crate::blockout3d::BlockShape;
+use crate::scene::{Component, Entity, EntityId, SeenChanges, Spatial, Transform3D, World};
+
+use super::sections::{MadeSection3D, SectionFamily};
+use super::{
+    BlockMesh3D, Breakable3D, Collider3D, FloorPlan3D, Material3D, Mesh3D, MeshShapes3D, Opening3D,
+    Path3D, PathCorners3D, PrototypeBlock3D, RoofShape3D, forget_unused,
+};
+
+pub(crate) fn building_recipe(world: &World, id: EntityId) -> Option<(MadeMesh, bool)> {
+    let entity = world.entity(id)?;
+    if let Some(block) = entity
+        .enabled_components::<BlockMesh3D>()
+        .find(|block| !block.mesh.is_empty())
+    {
+        let parts = super::shapes::block_parts(world, entity, false);
+        return Some((
+            MadeMesh::Polygon {
+                file: block.mesh.clone(),
+                parts,
+            },
+            block.collision,
+        ));
+    }
+    let plan = entity.enabled_components::<FloorPlan3D>().next()?;
+    Some((MadeMesh::Building(floor_plan(world, id)?), plan.collision))
+}
+
+/// The active floor plan and the openings named by its child entities.
+pub fn floor_plan(world: &World, id: EntityId) -> Option<FloorPlan> {
+    let entity = world.entity(id)?;
+    let plan = entity.enabled_components::<FloorPlan3D>().next()?;
+    let path = entity.enabled_components::<Path3D>().next()?;
+    if !path.closed || path.corners != PathCorners3D::Sharp {
+        return None;
+    }
+    let outline = path.points.iter().map(|point| point.xz()).collect();
+    let inner_walls = plan
+        .inner_walls
+        .iter()
+        .map(|v| [Vec2::new(v.x, v.y), Vec2::new(v.z, v.w)])
+        .collect();
+    let roof = Roof {
+        style: match plan.roof {
+            RoofShape3D::None => RoofStyle::None,
+            RoofShape3D::Flat => RoofStyle::Flat,
+            RoofShape3D::Gable => RoofStyle::Gable,
+            RoofShape3D::Hip => RoofStyle::Hip,
+        },
+        pitch: plan.roof_pitch,
+        overhang: plan.roof_overhang,
+    };
+    Some(FloorPlan {
+        outline,
+        inner_walls,
+        height: plan.height,
+        thickness: plan.thickness,
+        floors: plan.floors,
+        openings: openings(world, id)
+            .map(|(_, opening)| opening_of(opening))
+            .collect(),
+        stairwells: stairs_in(world, id),
+        roof,
+    })
+}
+
+fn opening_of(opening: &Opening3D) -> Opening {
+    Opening {
+        wall: opening.wall,
+        along: opening.along,
+        size: opening.size,
+        sill: opening.sill,
+        floor: opening.floor,
+    }
+}
+
+fn openings(world: &World, id: EntityId) -> impl Iterator<Item = (EntityId, &Opening3D)> {
+    world
+        .children_of(id)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter_map(|child| {
+            let entity = world.entity(child)?;
+            let opening = entity.enabled_components::<Opening3D>().next()?;
+            world.hierarchy_enabled(child).then_some((child, opening))
+        })
+}
+
+/// Children whose openings cannot be placed on a wall of this plan.
+pub fn invalid_openings(world: &World, id: EntityId) -> Vec<(EntityId, String)> {
+    let plan = floor_plan(world, id);
+    openings(world, id)
+        .filter_map(|(id, opening)| {
+            let bad = plan
+                .as_ref()
+                .ok_or_else(|| "the parent needs a closed path with sharp corners".to_owned())
+                .and_then(|plan| {
+                    plan.place_opening(opening_of(opening))
+                        .map_err(|error| error.to_string())
+                });
+            bad.err().map(|message| (id, message))
+        })
+        .collect()
+}
+
+/// A stair block that reaches an upper floor removes its footprint from that floor's slab.
+pub fn stairs_in(world: &World, id: EntityId) -> Vec<Stairwell> {
+    let Some(plan) = world
+        .entity(id)
+        .and_then(|entity| entity.enabled_components::<FloorPlan3D>().next())
+    else {
+        return Vec::new();
+    };
+    if plan.height <= 0.0 || plan.floors < 2 {
+        return Vec::new();
+    }
+    world
+        .children_of(id)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|&child| {
+            let entity = world.entity(child)?;
+            let stair = entity.enabled_components::<PrototypeBlock3D>().next()?;
+            let spec = stair.spec();
+            if !matches!(
+                spec.shape,
+                BlockShape::LinearStairs { .. } | BlockShape::CurvedStairs { .. }
+            ) || !world.hierarchy_enabled(child)
+            {
+                return None;
+            }
+            let pose = entity.transform3d()?.matrix();
+            let half = spec.size.x * 0.5;
+            let (low, high) = match spec.shape {
+                BlockShape::LinearStairs { .. } => (
+                    Vec3::new(-half, 0.0, -spec.size.z),
+                    Vec3::new(half, spec.size.y, 0.0),
+                ),
+                _ => spec.mesh().bounds()?,
+            };
+            let height = pose.transform_point3(Vec3::Y * high.y).y;
+            let floor = (height / plan.height).round() as u32;
+            if floor == 0
+                || floor >= plan.floors
+                || (floor as f32 * plan.height - height).abs() > 0.2
+            {
+                return None;
+            }
+            let corners = [
+                (low.x, low.z),
+                (high.x, low.z),
+                (high.x, high.z),
+                (low.x, high.z),
+            ]
+            .map(|(x, z)| pose.transform_point3(Vec3::new(x, high.y, z)).xz());
+            Some(Stairwell { floor, corners })
+        })
+        .collect()
+}
+
+pub(crate) fn building_materials(entity: &Entity) -> impl Iterator<Item = Material3D> + '_ {
+    let mut materials = Vec::new();
+    let mut put = |slot: String, asset: AssetPath| {
+        if !asset.is_empty() {
+            materials.push(Material3D {
+                slot,
+                material: asset,
+                ..Material3D::default()
+            });
+        }
+    };
+    if let Some(block) = entity
+        .enabled_components::<BlockMesh3D>()
+        .find(|block| !block.mesh.is_empty())
+    {
+        for (index, asset) in block.materials.iter().enumerate() {
+            put(format!("Slot {index}"), AssetPath::new(asset));
+        }
+    } else if let Some(plan) = entity.enabled_components::<FloorPlan3D>().next() {
+        for (name, path) in [
+            ("Outer", &plan.outer_material),
+            ("Inner", &plan.inner_material),
+            ("Floor", &plan.floor_material),
+            ("Roof", &plan.roof_material),
+        ] {
+            put(name.into(), path.clone());
+        }
+    }
+    materials.into_iter()
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct BuildingPart3D;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct BuildingCollider3D;
+
+impl Component for BuildingCollider3D {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
+impl Component for BuildingPart3D {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+struct Buildings {
+    seen: SeenChanges,
+    owners: BTreeSet<EntityId>,
+    children: HashMap<usize, EntityId>,
+    waiting_models: BTreeSet<EntityId>,
+}
+
+/// Refresh mesh recipes and the positions of door and window models after authoring changes.
+pub fn show_buildings(world: &mut World) -> bool {
+    let mut state = std::mem::take(world.resources.get_or_default::<Buildings>());
+    let mut dirty = std::mem::take(&mut state.waiting_models);
+    match world.changes_since(&mut state.seen) {
+        Some(changes) => {
+            for slot in changes {
+                if let Some(&owner) = state.children.get(&slot) {
+                    dirty.insert(owner);
+                }
+                if let Some((id, entity)) = world.entity_in(slot) {
+                    if state.owners.contains(&id) || is_building(entity) {
+                        dirty.insert(id);
+                    }
+                    if let Some(parent) = world
+                        .parent_of(id)
+                        .flatten()
+                        .filter(|parent| state.owners.contains(parent))
+                    {
+                        dirty.insert(parent);
+                    }
+                }
+            }
+        }
+        None => {
+            dirty.extend(state.owners.iter().copied());
+            dirty.extend(
+                world
+                    .iter()
+                    .filter(|(_, entity)| is_building(entity))
+                    .map(|(id, _)| id),
+            );
+        }
+    }
+    let mut changed = false;
+    for id in dirty {
+        state.children.retain(|_, owner| *owner != id);
+        if world.entity(id).is_none_or(|entity| !is_building(entity)) {
+            state.owners.remove(&id);
+        } else {
+            state.owners.insert(id);
+            let mut nodes = world.children_of(id).unwrap_or_default().to_vec();
+            while let Some(child) = nodes.pop() {
+                state.children.insert(child.index(), id);
+                nodes.extend_from_slice(world.children_of(child).unwrap_or_default());
+            }
+        }
+        let recipe = building_recipe(world, id);
+        let collision = recipe.as_ref().is_some_and(|(_, collision)| *collision)
+            && !world
+                .get::<Breakable3D>(id)
+                .is_some_and(Breakable3D::is_broken);
+        let placed = match &recipe {
+            Some((MadeMesh::Building(plan), _)) => openings(world, id)
+                .filter_map(|(child, opening)| {
+                    let places = plan.place_opening(opening_of(opening)).ok()?;
+                    Some((child, places, opening.model.clone()))
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        changed |= refresh_recipe(world, id, recipe.map(|(recipe, _)| recipe), collision);
+        let children = world.children_of(id).unwrap_or_default().to_vec();
+        for child in children {
+            if let Some((_, placement, model)) =
+                placed.iter().find(|(opening, ..)| *opening == child)
+            {
+                let (moved, waiting) = place_model(world, child, *placement, model);
+                if waiting {
+                    state.waiting_models.insert(id);
+                }
+                changed |= moved;
+            } else if let Some(model) = placed_model(world, child) {
+                changed |= world.destroy(model);
+            }
+        }
+    }
+    world.resources.insert(state);
+    changed
+}
+
+fn is_building(entity: &Entity) -> bool {
+    entity.components::<FloorPlan3D>().next().is_some()
+        || entity.components::<BlockMesh3D>().next().is_some()
+}
+
+fn refresh_recipe(
+    world: &mut World,
+    id: EntityId,
+    recipe: Option<MadeMesh>,
+    collision: bool,
+) -> bool {
+    let old = world
+        .get::<MadeSection3D>(id)
+        .filter(|part| part.family == SectionFamily::Building);
+    let mut changed = false;
+    if let Some(recipe) = recipe {
+        if let Some(old) = old {
+            if old.recipe.as_ref() != &recipe || old.collision != collision {
+                let part = world.get_mut::<MadeSection3D>(id).unwrap();
+                if part.recipe.as_ref() != &recipe {
+                    part.recipe = Arc::new(recipe);
+                }
+                part.collision = collision;
+                part.life = Arc::new(());
+                changed = true;
+            }
+        } else {
+            world.add(
+                id,
+                MadeSection3D {
+                    family: SectionFamily::Building,
+                    recipe: Arc::new(recipe),
+                    collision,
+                    number: 0,
+                    life: Arc::new(()),
+                },
+            );
+            changed = true;
+        }
+    } else if old.is_some() {
+        if let Some(info) = world.entity(id).and_then(|entity| {
+            entity
+                .component_infos()
+                .find(|info| info.type_id == TypeId::of::<MadeSection3D>())
+        }) {
+            changed |= world.remove(info.id);
+        }
+    }
+    if !collision
+        && changed
+        && world.get::<BuildingCollider3D>(id).is_some()
+        && let Some(geometry) = world
+            .get::<Collider3D>(id)
+            .and_then(|collider| collider.geometry)
+        && let Some(info) = world.entity(id).and_then(|entity| {
+            entity
+                .component_infos()
+                .find(|info| info.type_id == TypeId::of::<Collider3D>())
+        })
+    {
+        changed |= world.remove(info.id);
+        let marker = world.entity(id).and_then(|entity| {
+            entity
+                .component_infos()
+                .find(|info| info.type_id == TypeId::of::<BuildingCollider3D>())
+        });
+        if let Some(marker) = marker {
+            changed |= world.remove(marker.id);
+        }
+        forget_unused(world, &[geometry]);
+    }
+    changed
+}
+
+fn placed_model(world: &World, child: EntityId) -> Option<EntityId> {
+    world
+        .children_of(child)?
+        .iter()
+        .copied()
+        .find(|&id| world.get::<BuildingPart3D>(id).is_some())
+}
+
+fn place_model(
+    world: &mut World,
+    owner: EntityId,
+    placement: OpeningPlacement,
+    asset: &AssetPath,
+) -> (bool, bool) {
+    let pose = Transform3D {
+        position: placement.position,
+        rotation: placement.rotation,
+        ..Transform3D::default()
+    };
+    let mut changed = false;
+    if world.entity(owner).and_then(Entity::transform3d) != Some(&pose) {
+        world.set_spatial(owner, Spatial::D3(pose));
+        world.snap(owner);
+        changed = true;
+    }
+    let old = placed_model(world, owner);
+    if asset.is_empty() {
+        return (
+            old.is_some_and(|model| world.destroy(model)) || changed,
+            false,
+        );
+    }
+    let bounds = world
+        .resources
+        .get::<MeshShapes3D>()
+        .and_then(|shapes| shapes.bounds(asset));
+    let pose = bounds.map_or_else(Transform3D::default, |[low, high]| {
+        let size = high - low;
+        let center = (high + low) * 0.5;
+        let scale = Vec3::new(
+            placement.size.x / size.x.max(0.001),
+            placement.size.y / size.y.max(0.001),
+            1.0,
+        );
+        Transform3D {
+            position: -Vec3::new(center.x, low.y, center.z) * scale,
+            scale,
+            ..Transform3D::default()
+        }
+    });
+    let model = if let Some(model) = old {
+        model
+    } else {
+        let Ok(model) = world.spawn_child(owner, "Opening Model") else {
+            return (changed, false);
+        };
+        world.add(model, BuildingPart3D);
+        world.add(
+            model,
+            Mesh3D {
+                asset: asset.clone(),
+                ..Mesh3D::default()
+            },
+        );
+        changed = true;
+        model
+    };
+    if world
+        .get::<Mesh3D>(model)
+        .is_some_and(|mesh| &mesh.asset != asset)
+    {
+        world.get_mut::<Mesh3D>(model).unwrap().asset = asset.clone();
+        changed = true;
+    }
+    if world.entity(model).and_then(Entity::transform3d) != Some(&pose) {
+        world.set_spatial(model, Spatial::D3(pose));
+        world.snap(model);
+        changed = true;
+    }
+    (changed, bounds.is_none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_opening_follows_a_wall_and_a_move_recooks_the_same_entity() {
+        let mut world = World::default();
+        let house = world.spawn("House");
+        world.add(house, FloorPlan3D::default());
+        world.add(
+            house,
+            Path3D {
+                points: vec![
+                    Vec3::ZERO,
+                    Vec3::X * 5.0,
+                    Vec3::new(5.0, 0.0, 6.0),
+                    Vec3::Z * 6.0,
+                ],
+                closed: true,
+                corners: PathCorners3D::Sharp,
+                ..Path3D::default()
+            },
+        );
+        let door = world.spawn_child(house, "Door").unwrap();
+        world.add(door, Opening3D::default());
+        assert!(show_buildings(&mut world));
+        let first = world.get::<MadeSection3D>(house).unwrap().recipe.clone();
+        let old = world.entity(door).unwrap().transform3d().unwrap().position;
+        assert!(!show_buildings(&mut world));
+        let outline = world.get_mut::<Path3D>(house).unwrap();
+        outline.points[0].z -= 1.0;
+        outline.points[1].z -= 1.0;
+        assert!(show_buildings(&mut world));
+        let changed = world.get::<MadeSection3D>(house).unwrap();
+        assert!(!Arc::ptr_eq(&first, &changed.recipe));
+        assert_eq!(
+            world.entity(door).unwrap().transform3d().unwrap().position,
+            old - Vec3::Z
+        );
+    }
+}

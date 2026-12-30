@@ -2243,6 +2243,7 @@ dependencies = [
  "horizon-atlas",
  "horizon-audio",
  "horizon-blockout3d",
+ "horizon-build",
  "horizon-bridge",
  "horizon-camera",
  "horizon-content",

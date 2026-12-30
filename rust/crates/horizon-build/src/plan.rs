@@ -93,6 +93,8 @@ pub enum PlanError {
     NoRoom,
     #[error("stairwell {0} must be inside a slab above the ground floor")]
     Stairwell(usize),
+    #[error(transparent)]
+    Solid(#[from] csg::CsgError),
 }
 
 pub struct Building {
@@ -111,9 +113,19 @@ struct Layout {
 
 impl FloorPlan {
     pub fn build(&self) -> Result<Building, PlanError> {
+        self.build_inner(false)
+    }
+
+    /// A unified solid for breaking a building into chunks or turning it into editable faces.
+    pub fn solid(&self) -> Result<TriMesh, PlanError> {
+        Ok(self.build_inner(true)?.mesh)
+    }
+
+    fn build_inner(&self, join: bool) -> Result<Building, PlanError> {
         let layout = self.layout()?;
         let room_list = room_list(&layout.rooms, self.floors);
         let mut mesh = mesh::building_mesh();
+        let mut pieces = Vec::new();
         let mut openings = self
             .openings
             .iter()
@@ -126,18 +138,11 @@ impl FloorPlan {
             .collect::<Vec<_>>();
         for floor in 0..self.floors {
             let bottom = floor as f32 * self.height;
-            let top = (floor + 1) as f32 * self.height;
+            let top = bottom + self.clear_height(floor);
             let mut walls = mesh::building_mesh();
-            mesh::extrude(
-                &mut walls,
-                &layout.walls,
-                bottom,
-                top - self.slab_depth(),
-                INNER,
-                |mid| {
-                    if inside(&outline, mid) { INNER } else { OUTER }
-                },
-            );
+            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, |mid| {
+                if inside(&outline, mid) { INNER } else { OUTER }
+            });
             let cutters = self
                 .openings
                 .iter()
@@ -163,16 +168,18 @@ impl FloorPlan {
                     }
                 }
             }
-            mesh::append(&mut mesh, walls);
+            pieces.push(walls);
             let slab = self.slab(&layout, floor)?;
+            let mut slab_mesh = mesh::building_mesh();
             mesh::extrude(
-                &mut mesh,
+                &mut slab_mesh,
                 &slab,
                 bottom - self.slab_depth(),
-                bottom,
+                bottom + if join { CLEARANCE } else { 0.0 },
                 FLOOR,
                 |_| FLOOR,
             );
+            pieces.push(slab_mesh);
         }
         let (roof, roof_fault) = roof::build(
             self.roof,
@@ -182,7 +189,24 @@ impl FloorPlan {
             self.slab_depth(),
             self.thickness * 0.6,
         );
-        mesh::append(&mut mesh, roof);
+        pieces.push(roof);
+        if join {
+            let mut parts = pieces.into_iter().filter(|mesh| !mesh.is_empty());
+            let base = parts.next().ok_or(PlanError::NoRoom)?;
+            let operands = parts
+                .map(|mesh| CsgOperand {
+                    name: "floor or roof".into(),
+                    operation: CsgOperation::Union,
+                    mesh,
+                    transform: Affine3A::IDENTITY,
+                })
+                .collect::<Vec<_>>();
+            mesh = csg::combine(&base, &operands)?;
+        } else {
+            for piece in pieces {
+                mesh::append(&mut mesh, piece);
+            }
+        }
         Ok(Building {
             mesh,
             rooms: room_list,
@@ -221,7 +245,7 @@ impl FloorPlan {
             || opening.sill < 0.0
             || past_start < -CLEARANCE
             || before_end < -CLEARANCE
-            || opening.sill + opening.size.y > self.height - self.slab_depth() + CLEARANCE
+            || opening.sill + opening.size.y > self.clear_height(opening.floor) + CLEARANCE
         {
             return Err(OpeningFault::Size);
         }
@@ -230,7 +254,7 @@ impl FloorPlan {
         let height = opening
             .size
             .y
-            .min(self.height - self.slab_depth() - opening.sill - CLEARANCE);
+            .min(self.clear_height(opening.floor) - opening.sill - CLEARANCE);
         if max - min < CLEARANCE || height < CLEARANCE {
             return Err(OpeningFault::Size);
         }
@@ -250,6 +274,14 @@ impl FloorPlan {
 
     pub fn slab_depth(&self) -> f32 {
         self.thickness.min(self.height * 0.2)
+    }
+
+    fn clear_height(&self, floor: u32) -> f32 {
+        if floor + 1 == self.floors && self.roof.style == crate::RoofStyle::None {
+            self.height
+        } else {
+            self.height - self.slab_depth()
+        }
     }
 
     fn cutter(&self, placement: OpeningPlacement) -> CsgOperand {

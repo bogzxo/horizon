@@ -462,10 +462,34 @@ impl Kitchen {
                 Whole::Model(path) if is_cooked(path.file()) => Err(PiecesError::Cooked.into()),
                 Whole::Model(path) => self.model(path, Some(pieces), options, live, jobs, &mender),
                 Whole::Block(tree) => self.broken_block(tree, pieces, options, live, jobs, &mender),
+                Whole::Made(recipe) => {
+                    let (mesh, _) = super::building::mesh(recipe, true, |path| {
+                        let (_, _, bytes) = self.main_file(path, live)?;
+                        Ok(bytes.to_vec())
+                    })?;
+                    let reader = self.reader(&pieces.baked, live)?;
+                    let broken = self.pieces_of(&mesh, pieces, &reader, live, jobs)?;
+                    self.block(broken, options, Keep::Final, live, jobs, &mender)
+                }
             },
             MeshSource::Terrain(part) => self.block(ground::mesh_of(part), options, keep, live, jobs, &mender),
             MeshSource::Made(recipe) => {
                 let mesh = match recipe.as_ref() {
+                    super::MadeMesh::Building(_) | super::MadeMesh::Polygon { .. } => {
+                        let (mesh, warnings) = super::building::mesh(recipe, false, |path| {
+                            let (_, _, bytes) = self.main_file(path, live)?;
+                            Ok(bytes.to_vec())
+                        })?;
+                        live.check()?;
+                        let mut cooked = self.block(mesh, options, keep, live, jobs, &mender)?;
+                        for warning in &warnings {
+                            if locked(&self.told).insert(warning.clone()) {
+                                crate::core::log_warning!("{warning}");
+                            }
+                        }
+                        cooked.warnings = warnings.into();
+                        return Ok(cooked);
+                    }
                     super::MadeMesh::Road { edges, surface_length } => horizon_paths::road_strip(edges, *surface_length),
                     super::MadeMesh::Tube { frames, tube } => horizon_paths::sweep(frames, *tube),
                     super::MadeMesh::Junction { shapes, surface_length } => horizon_paths::junction_mesh(shapes, *surface_length),

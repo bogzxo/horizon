@@ -53,6 +53,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "path-mesh-3d": PathMesh3D,
         "path-part-3d": PathPart3D,
         "made-section-3d": super::sections::MadeSection3D,
+        "building-part-3d": super::BuildingPart3D,
+        "building-collider-3d": super::BuildingCollider3D,
         "tube-3d": Tube3D,
         "floor-plan-3d": FloorPlan3D,
         "opening-3d": Opening3D,

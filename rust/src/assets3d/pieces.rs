@@ -26,6 +26,8 @@ pub enum Whole {
     Model(AssetPath),
     /// A block with everything that acts on it, in its real size.
     Block(BlockTree),
+    /// A cooked building or edited block.
+    Made(Arc<super::MadeMesh>),
 }
 
 /// The pieces of something. See [`MeshSource::Pieces`](super::MeshSource::Pieces).
@@ -47,6 +49,7 @@ impl PiecesOf {
             && match (&self.of, &other.of) {
                 (Whole::Model(a), Whole::Model(b)) => a == b,
                 (Whole::Block(a), Whole::Block(b)) => a.is_like(b),
+                (Whole::Made(a), Whole::Made(b)) => a == b,
                 _ => false,
             }
     }
@@ -62,6 +65,7 @@ impl PiecesOf {
         match &self.of {
             Whole::Model(path) => format!("pieces of {}", path.as_str()),
             Whole::Block(_) => "pieces of a block".into(),
+            Whole::Made(recipe) => format!("pieces of {}", recipe.title()),
         }
     }
 }

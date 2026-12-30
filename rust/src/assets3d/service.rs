@@ -552,7 +552,7 @@ impl CookService {
             MeshSource::Block(_) | MeshSource::Cut(_) | MeshSource::Terrain(_) | MeshSource::Made(_) => 1.0,
             MeshSource::Pieces(pieces) => match &pieces.of {
                 Whole::Model(path) => self.kitchen.effort(path),
-                Whole::Block(_) => 1.0,
+                Whole::Block(_) | Whole::Made(_) => 1.0,
             },
         }
     }
@@ -785,7 +785,7 @@ impl CookService {
                 provide_events(world, asset, &collision.events);
             }
         }
-        let generated = show_path_geometry(world);
+        let generated = show_path_geometry(world) | crate::components3d::show_buildings(world);
         let repeated = lay_path_meshes(world);
         if repeated || generated {
             world.note_given();
@@ -805,6 +805,10 @@ impl CookService {
     fn provide_made_collisions(&mut self, world: &mut World) {
         let mut ready = Vec::new();
         for (id, section) in world.query::<MadeSection3D>().filter(|(id, part)| part.collision && world.hierarchy_enabled(*id)) {
+            let building = section.family == crate::components3d::sections::SectionFamily::Building;
+            if building && world.get::<Collider3D>(id).is_some() && world.get::<crate::components3d::BuildingCollider3D>(id).is_none() {
+                continue;
+            }
             let address = Arc::as_ptr(&section.life) as usize;
             let ticket = self.made_collision(&section.life, &section.recipe).ticket;
             let Some(CookState::Ready(mesh)) = self.meshes.state(ticket) else { continue };
@@ -824,12 +828,12 @@ impl CookService {
             let old = collider.and_then(|collider| collider.geometry);
             let inserted = world.resources.get::<Physics3D>().is_some_and(|physics| physics.shapes().get(*key).is_some());
             if old != Some(*key) || !inserted {
-                ready.push((id, old, *key, shape.clone()));
+                ready.push((id, old, *key, shape.clone(), building));
             }
         }
 
         let mut retired = Vec::new();
-        for (id, old, key, shape) in ready {
+        for (id, old, key, shape, building) in ready {
             let shapes = world.resources.get_or_default::<Physics3D>().shapes_mut();
             if shapes.get(key).is_none() {
                 shapes.insert_shared(key, shape);
@@ -838,6 +842,9 @@ impl CookService {
                 collider.geometry = Some(key);
             } else {
                 world.add(id, Collider3D { shape: ColliderShape3D::Mesh, geometry: Some(key), ..Collider3D::default() });
+                if building && world.get::<crate::components3d::BuildingCollider3D>(id).is_none() {
+                    world.add(id, crate::components3d::BuildingCollider3D);
+                }
             }
             retired.extend(old.filter(|old| *old != key));
             world.note_given();

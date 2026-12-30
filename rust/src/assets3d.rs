@@ -28,6 +28,8 @@ use crate::terrain::Part;
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod blocks;
+#[cfg(not(target_arch = "wasm32"))]
+mod building;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub(crate) use blocks::pack_opaque_part;
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,6 +219,8 @@ pub enum MadeMesh {
         length: f32,
         triangle_budget: usize,
     },
+    Building(horizon_build::FloorPlan),
+    Polygon { file: AssetPath, parts: Vec<crate::blockout3d::csg::BlockPart> },
     Junction {
         shapes: Vec<horizon_paths::JunctionShape>,
         surface_length: f32,
@@ -230,6 +234,8 @@ impl MadeMesh {
             Self::Tube { .. } => "tube",
             Self::Bent { .. } => "bent path model",
             Self::Junction { .. } => "road junction",
+            Self::Building(_) => "floor plan",
+            Self::Polygon { .. } => "edited block",
         }
     }
 

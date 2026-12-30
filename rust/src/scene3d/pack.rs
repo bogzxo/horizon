@@ -121,6 +121,19 @@ impl Wanted {
                 };
                 self.blocks.extend(source.filter(|source| !self.blocks.contains(source)));
             }
+            if let Some((recipe, _)) = crate::components3d::building_recipe(world, id) {
+                let source = MeshSource::Made(Arc::new(recipe));
+                if !self.blocks.contains(&source) {
+                    self.blocks.push(source);
+                }
+            }
+            for material in crate::components3d::building_materials(entity) {
+                let sources = Materials3D::resolved(Some(&self.materials), &material).sources();
+                sources.into_iter().for_each(|(source, kind)| self.want_source(source, kind));
+            }
+            for opening in entity.components::<crate::components3d::Opening3D>().filter(|o| !o.model.is_empty()) {
+                self.models.insert((opening.model.clone(), None, false));
+            }
             let breaks = pieces_of(world, id).map(|pieces| MeshSource::Pieces(Arc::new(pieces)));
             self.blocks.extend(breaks.filter(|source| !self.blocks.contains(source)));
             for breaks in entity.components::<Breakable3D>() {

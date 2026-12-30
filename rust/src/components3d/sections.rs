@@ -14,6 +14,7 @@ use super::{Collider3D, Material3D};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum SectionFamily {
     Path,
+    Building,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
