@@ -20,6 +20,9 @@ use super::{
     Path3D, PathCorners3D, PrototypeBlock3D, RoofShape3D, forget_unused,
 };
 
+/// The block children created when a floor plan is converted to editable pieces.
+pub const FLOOR_PLAN_PART_TAG: &str = "floor_plan_part";
+
 pub(crate) fn building_recipe(world: &World, id: EntityId) -> Option<(MadeMesh, bool)> {
     let entity = world.entity(id)?;
     if let Some(block) = entity
@@ -128,13 +131,16 @@ pub fn invalid_plan(world: &World, id: EntityId) -> Option<&'static str> {
 /// A converted plan keeps its openings at their last authored walls.
 fn converted_plan(world: &World, id: EntityId) -> Option<FloorPlan> {
     let entity = world.entity(id)?;
-    if !entity
-        .enabled_components::<BlockMesh3D>()
-        .any(|block| !block.mesh.is_empty())
-    {
+    let plan = entity.components::<FloorPlan3D>().next()?;
+    let has_block = |entity: &Entity| {
+        entity.enabled_components::<BlockMesh3D>().any(|block| !block.mesh.is_empty())
+    };
+    let has_piece = world.children_of(id).unwrap_or_default().iter()
+        .filter_map(|&id| world.entity(id))
+        .any(|child| child.has_tag(FLOOR_PLAN_PART_TAG) && has_block(child));
+    if !has_block(entity) && !has_piece {
         return None;
     }
-    let plan = entity.components::<FloorPlan3D>().next()?;
     plan_geometry(world, id, entity, plan)
 }
 
@@ -470,11 +476,10 @@ pub fn show_buildings(world: &mut World) -> bool {
             && !world
                 .get::<Breakable3D>(id)
                 .is_some_and(Breakable3D::is_broken);
-        let original = match &recipe {
-            Some((MadeMesh::Polygon { .. } | MadeMesh::BlockDraft(_), _)) => {
-                converted_plan(world, id)
-            }
-            _ => None,
+        let original = if matches!(&recipe, Some((MadeMesh::Building(_), _))) {
+            None
+        } else {
+            converted_plan(world, id)
         };
         let plan = match &recipe {
             Some((MadeMesh::Building(plan), _)) => Some(plan),
@@ -744,40 +749,52 @@ mod tests {
 
     #[test]
     fn converting_a_plan_keeps_its_door_model_and_pose() {
-        let mut world = World::default();
-        let house = add_house(&mut world);
-        let door = world.spawn_child(house, "Door").unwrap();
-        world.add(
-            door,
-            Opening3D {
-                model: AssetPath::new("models/door.glb"),
-                ..Opening3D::default()
-            },
-        );
-        world.initialize_all();
-        show_buildings(&mut world);
-        let model = placed_model(&world, door).unwrap();
-        let pose = *world.entity(door).unwrap().transform3d().unwrap();
+        for split in [false, true] {
+            let mut world = World::default();
+            let house = add_house(&mut world);
+            let door = world.spawn_child(house, "Door").unwrap();
+            let handle = world.spawn_child(door, "Handle").unwrap();
+            world.add(
+                door,
+                Opening3D {
+                    model: AssetPath::new("models/door.glb"),
+                    ..Opening3D::default()
+                },
+            );
+            world.initialize_all();
+            show_buildings(&mut world);
+            let model = placed_model(&world, door).unwrap();
+            let pose = *world.entity(door).unwrap().transform3d().unwrap();
 
-        let floor_plan = world
-            .entity(house)
-            .unwrap()
-            .component_ids()
-            .find(|&part| world.component::<FloorPlan3D>(part).is_some())
-            .unwrap();
-        assert!(world.set_enabled(floor_plan, false));
-        world.add(
-            house,
-            BlockMesh3D {
-                mesh: AssetPath::new("house.block.json"),
-                ..BlockMesh3D::default()
-            },
-        );
-        world.initialize_all();
-        assert!(show_buildings(&mut world));
-        assert_eq!(world.children_of(door).unwrap(), &[model]);
-        assert_eq!(*world.entity(door).unwrap().transform3d().unwrap(), pose);
-        assert!(invalid_openings(&world, house).is_empty());
+            let floor_plan = world
+                .entity(house)
+                .unwrap()
+                .component_ids()
+                .find(|&part| world.component::<FloorPlan3D>(part).is_some())
+                .unwrap();
+            assert!(world.set_enabled(floor_plan, false));
+            let block = if split {
+                let piece = world.spawn_child(house, "Ground Floor").unwrap();
+                world.entity_mut(piece).unwrap().tags.push(FLOOR_PLAN_PART_TAG.into());
+                piece
+            } else {
+                house
+            };
+            world.add(
+                block,
+                BlockMesh3D {
+                    mesh: AssetPath::new("house.block.json"),
+                    ..BlockMesh3D::default()
+                },
+            );
+            world.initialize_all();
+            assert!(show_buildings(&mut world));
+            let children = world.children_of(door).unwrap();
+            assert_eq!(children.len(), 2);
+            assert!(children.contains(&handle) && children.contains(&model));
+            assert_eq!(*world.entity(door).unwrap().transform3d().unwrap(), pose);
+            assert!(invalid_openings(&world, house).is_empty());
+        }
     }
 
     #[test]
