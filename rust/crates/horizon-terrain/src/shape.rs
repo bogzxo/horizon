@@ -221,6 +221,40 @@ mod tests {
     }
 
     #[test]
+    fn rain_does_not_leave_single_corner_spikes_on_the_village_hill() {
+        // Replays the first world-tools grade on its 256 m terrain at half-metre spacing.
+        let ridge = [Vec3::new(-60.0, 0.0, -70.0), Vec3::new(40.0, 0.0, -80.0)];
+        let mut before = Heights::new(0.5);
+        before.shape(Shape::Raise(14.0), &ridge, Reach { full: 0.0, fade: 45.0 }, ALL).unwrap();
+        before.shape(Shape::Raise(-5.0), &[Vec3::new(70.0, 0.0, 50.0)], Reach { full: 0.0, fade: 28.0 }, ALL).unwrap();
+        let old = {
+            let mut heights = vec![];
+            before.read(ALL, &mut heights);
+            heights
+        };
+        let reach = Reach { full: 35.0, fade: 15.0 };
+        let width = ALL.size().x as usize;
+        for seed in [1, 17, 101] {
+            let mut heights = before.clone();
+            let mut patch = heights.shape(Shape::Erode(0.6, seed), &ridge, reach, ALL).unwrap();
+            let mut washed = vec![];
+            heights.read(ALL, &mut washed);
+            let changed = old.iter().zip(&washed).filter(|(old, new)| (*old - *new).abs() > 0.01).count();
+            let spike = |index: usize| {
+                let (low, high) = [index - 1, index + 1, index - width, index + width].into_iter()
+                    .map(|other| washed[other]).fold((f32::MAX, f32::MIN), |(low, high), height| (low.min(height), high.max(height)));
+                (washed[index] - high).max(low - washed[index]).max(0.0)
+            };
+            let highest = (1..width - 1).flat_map(|z| (1..width - 1).map(move |x| z * width + x)).map(spike).fold(0.0, f32::max);
+            eprintln!("Village hill, seed {seed}: {changed} corners changed by over 1 cm, largest isolated spike {highest:.3} m");
+            assert!(changed > 2048, "the hill still erodes");
+            assert!(highest < 0.09, "isolated spike of {highest:.3} m");
+            heights.swap(&mut patch);
+            assert_eq!(heights, before);
+        }
+    }
+
+    #[test]
     fn rain_cuts_valleys_and_keeps_the_ground_that_there_is() {
         let hill = || {
             let mut heights = Heights::new(1.0);

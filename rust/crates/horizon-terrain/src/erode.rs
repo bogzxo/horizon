@@ -20,6 +20,9 @@ const DROPS: f32 = 0.9;
 const MOST: usize = 400_000;
 /// Land with more corners than this is washed out with half as many along each side, which leaves wider valleys and takes no longer.
 const FINE: usize = 300_000;
+/// Rain moves part of the local height difference in a pass. The small allowance on level ground lets sediment settle there.
+const LOCAL_SHARE: f32 = 0.8;
+const LEVEL_ALLOWANCE: f32 = 0.04;
 
 /// Numbers that look random and are the same on every system.
 struct Dice(u64);
@@ -139,16 +142,40 @@ pub(crate) fn erode(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, se
     if drops == 0 {
         return;
     }
-    let before: Vec<f32> = heights.iter().map(|height| height / cell).collect();
-    let mut washed = before.clone();
+    let mut washed: Vec<f32> = heights.iter().map(|height| height / cell).collect();
     let mut land = Land { heights: &mut washed, size };
     for _ in 0..drops {
         let place = Vec2::new(dice.next(), dice.next()) * within;
         land.drop(place);
     }
-    // Where no drop came it stays exactly as it was.
-    for ((height, before), washed) in heights.iter_mut().zip(before).zip(washed) {
-        *height += (washed - before) * cell;
+    apply_pass(heights, size, cell, |corner, height| (washed[corner] - height / cell) * cell);
+}
+
+/// Limits the displacement against the slope of the ground before rain fell. Filtering the displacement keeps a
+/// deposition or a cut spread across its neighbours. The height itself is never blurred.
+fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn(usize, f32) -> f32) {
+    let width = size.x as usize;
+    let length = heights.len();
+    let beside = |index: usize| {
+        let x = index % width;
+        let left = if x > 0 { index - 1 } else { index };
+        let right = if x + 1 < width { index + 1 } else { index };
+        let top = index.checked_sub(width).unwrap_or(index);
+        let bottom = if index + width < length { index + width } else { index };
+        [left, right, top, bottom]
+    };
+    let changes: Vec<_> = heights.iter().enumerate().map(|(index, &height)| {
+        let delta = displacement(index, height);
+        if delta == 0.0 {
+            return 0.0;
+        }
+        let rise = beside(index).into_iter().map(|other| (heights[other] - height).abs()).fold(0.0, f32::max);
+        let limit = (rise * LOCAL_SHARE).max(cell * LEVEL_ALLOWANCE);
+        delta.clamp(-limit, limit)
+    }).collect();
+    for (index, height) in heights.iter_mut().enumerate() {
+        let around: f32 = beside(index).into_iter().map(|other| changes[other]).sum();
+        *height += (changes[index] * 4.0 + around) * 0.125;
     }
 }
 
@@ -163,10 +190,10 @@ fn erode_coarse(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: 
         let number = (y.min(half.y - 1) * half.x + x.min(half.x - 1)) as usize;
         washed[number] - before[number]
     };
-    for (number, height) in heights.iter_mut().enumerate() {
+    apply_pass(heights, size, cell, |number, _| {
         let (x, y) = (number as i32 % size.x, number as i32 / size.x);
         let (left, top) = (x / 2, y / 2);
         let (right, bottom) = (left + x % 2, top + y % 2);
-        *height += (by(left, top) + by(right, top) + by(left, bottom) + by(right, bottom)) * 0.25;
-    }
+        (by(left, top) + by(right, top) + by(left, bottom) + by(right, bottom)) * 0.25
+    });
 }
