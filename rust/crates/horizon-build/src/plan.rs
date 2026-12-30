@@ -829,7 +829,7 @@ mod tests {
                 ("chamfered exterior", offset, chamfered, Some(RoofFault::Angles)),
                 ("slanted first wall", offset, slanted_first, Some(RoofFault::Angles)),
                 ("30-degree partition", offset, partition, None),
-            ].into_iter().filter(move |_| offset.x < 2_000.0))
+            ])
         })
     }
 
