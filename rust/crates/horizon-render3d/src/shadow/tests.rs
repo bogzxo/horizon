@@ -2660,6 +2660,42 @@ fn small_wood(tree: u32) -> RenderWorld3D {
     world
 }
 
+/// Two cameras draw their pages in the same frame. What the first one has put into the fields of its plants is still there when the second one
+/// is through, or its shadows would stand upright until something else has them drawn again.
+#[test]
+#[ignore = "needs a GPU"]
+fn each_camera_keeps_the_wind_in_its_pages() {
+    each("each_camera_keeps_the_wind_in_its_pages", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let pool = [4096, 4096];
+        let filled = |others: usize| {
+            let mut world = small_wood(meshes.len() as u32 - 1);
+            world.views[0].settings.shadow_pool = pool;
+            let other = looking(Vec3::new(-16.0, 5.0, -6.0), Vec3::ZERO, [1280, 720], pool);
+            world.views.extend(std::iter::repeat_n(other, others));
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+            assert!(frames_to_rest(&mut rig, 200) < 200, "{name}: no rest");
+            let [first, plants] = [rig.pool().slot_count(), rig.pool().plants].map(|count| count as usize);
+            let words = (super::FIELD * super::CELL_WORDS) as usize;
+            let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, (first + plants) as u64);
+            let fields: Vec<u32> = read(&rig.gpu, &rig.pool().fields, 0, (plants * words) as u64);
+            let mut found = std::collections::BTreeMap::new();
+            for (place, field) in slots[first..].iter().zip(fields.chunks_exact(words)).filter(|(place, _)| place[0] != 0) {
+                let page = slots[place[0] as usize - 1][0];
+                found.insert(page, field.chunks_exact(super::CELL_WORDS as usize).any(|cell| cell[0] & 0xfffff != 0));
+            }
+            found
+        };
+        let [alone, beside] = [filled(0), filled(1)];
+        let both: Vec<_> = alone.iter().filter(|(_, sways)| **sways).filter_map(|(page, _)| beside.get(page)).collect();
+        let empty = both.iter().filter(|sways| !***sways).count();
+        println!("{name}: {} pages with plants, {} of them also beside another camera, {empty} of these without their wind", alone.len(), both.len());
+        assert!(both.len() > 20, "{name}: {}", both.len());
+        assert_eq!(empty, 0, "{name}");
+    });
+}
+
 /// Two cameras share too few places for plants. Each of them knows only its own pages of the sun, and still they agree on who gets one, or one
 /// would take what the other gives and the pages never rest.
 #[test]
