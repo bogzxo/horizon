@@ -124,7 +124,32 @@ impl FloorPlan {
 
     /// A unified solid for breaking a building into chunks or turning it into editable faces.
     pub fn solid(&self) -> Result<TriMesh, PlanError> {
-        Ok(self.build_inner(true)?.mesh)
+        let [first, second, ..] = self.outline.as_slice() else { return Err(PlanError::Outline) };
+        let origin = first.as_dvec2();
+        let axis = (second.as_dvec2() - origin).try_normalize().ok_or(PlanError::Outline)?;
+        let across = axis.perp();
+
+        // The Boolean kernel snaps vertices to its own grid. Join the house in the
+        // frame of its first wall so that snapping does not bend edges shared by
+        // the thresholds, walls and slabs of a turned plan.
+        let mut local = self.clone();
+        for point in local.outline.iter_mut().chain(local.inner_walls.iter_mut().flatten())
+            .chain(local.stairwells.iter_mut().flat_map(|hole| &mut hole.corners))
+        {
+            let at = point.as_dvec2() - origin;
+            *point = glam::DVec2::new(at.dot(axis), at.dot(across)).as_vec2();
+        }
+        let mut mesh = local.build_inner(true)?.mesh;
+        let place = |p: Vec3| axis * f64::from(p.x) + across * f64::from(p.z);
+        for position in &mut mesh.positions {
+            let at = (place(*position) + origin).as_vec2();
+            *position = Vec3::new(at.x, position.y, at.y);
+        }
+        for normal in &mut mesh.normals {
+            let at = place(*normal).as_vec2();
+            *normal = Vec3::new(at.x, normal.y, at.y);
+        }
+        Ok(mesh)
     }
 
     fn build_inner(&self, join: bool) -> Result<Building, PlanError> {
