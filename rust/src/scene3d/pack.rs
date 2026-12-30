@@ -296,7 +296,7 @@ pub fn cook_game(
                     }
                     game.replaced.insert(path.as_str().to_owned());
                 }
-                if matches!(source, TextureSource::Heights { .. } | TextureSource::Orm { .. } | TextureSource::Slopes(_)) {
+                if matches!(source, TextureSource::Heights { .. } | TextureSource::Orm { .. } | TextureSource::Slopes(_) | TextureSource::Wear { .. }) {
                     let used = source.files().into_iter().filter(|path| !path.is_empty());
                     game.replaced.extend(used.map(|path| path.as_str().to_owned()));
                 }

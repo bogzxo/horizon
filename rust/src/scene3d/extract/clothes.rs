@@ -47,13 +47,14 @@ impl Garment {
 
     /// The fabric in the color and the density of this garment.
     pub fn finish(&self, looks: &mut [Cow<Material3D>]) {
-        let (tint, denier) = (self.own.tint, self.own.denier);
-        for look in looks.iter_mut().filter(|_| tint != Color::WHITE || denier > 0.0) {
+        let (tint, denier, wear) = (self.own.tint, self.own.denier, self.own.wear);
+        for look in looks.iter_mut().filter(|_| tint != Color::WHITE || denier > 0.0 || wear != 1.0) {
             let look = look.to_mut();
             look.base_color *= Vec4::new(tint.r, tint.g, tint.b, tint.a);
             if denier > 0.0 {
                 look.sheer.denier = denier;
             }
+            look.wear.amount *= wear.clamp(0.0, 1.0);
         }
     }
 }
@@ -152,6 +153,14 @@ impl Extractor3D {
     /// What is wrong with the clothes in the world, one sentence for each garment that can't be worn.
     pub fn garment_faults(&self) -> Vec<String> {
         self.clothes.faults.values().cloned().collect()
+    }
+
+    /// The [`Garment3D`] that a [`pick`](Self::pick) hit, on the entity that [`entity_at`](Self::entity_at) says. `None` for the body
+    /// itself and for everything that nobody wears.
+    pub fn garment_at(&self, pick: &Pick3D) -> Option<ComponentId> {
+        let slot = self.trunk(pick.instance)?;
+        let is_there = slot.component.owner.index() as u32 == pick.entity && matches!(slot.shape, Shape::Garment(_));
+        is_there.then_some(slot.component)
     }
 
     /// The slot with the model of a figure, whose pose the garments and the hair of its entity go by.

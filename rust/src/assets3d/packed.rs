@@ -180,6 +180,11 @@ fn texture_key(source: &TextureSource, kind: TextureKind) -> String {
         TextureSource::Heights { orm, height, normal } => {
             format!("{kind:?} {}|{} on {}", orm.as_str(), height.as_str(), normal.as_str())
         }
+        TextureSource::Wear { recipe, part } => {
+            let words: String = recipe.words().map(|word| format!("{word:x}.")).collect();
+            let masks: String = recipe.masks().map(|mask| format!("|{}", mask.as_str())).collect();
+            format!("wear {part:?} {words}{masks}")
+        }
         // The files are the same, whatever they hold.
         TextureSource::Variants(source) => texture_key(source, kind),
     }

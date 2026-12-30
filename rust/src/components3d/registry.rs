@@ -482,6 +482,8 @@ pub(super) fn material() -> ComponentType<Material3D> {
     let material = group!(material, sheer; float: denier, coverage;);
     let material = group!(material, skin; float: depth, oil;);
     let material = group!(material, brushed; angle: angle; float: strength;);
+    let material = group!(material, wear; float: amount, tile_size;);
+    let material = list(material, "wear.effects", |c| &mut c.wear.effects, |c| &c.wear.effects, WearEffect3D::write, WearEffect3D::read);
     // 0 is a value here: steel takes in nothing.
     material
         .maybe_float("weather.soaks", -1.0, |c| c.weather.soaks, |c, v| c.weather.soaks = v)
@@ -693,7 +695,7 @@ fn hair() -> ComponentType<Hair3D> {
 
 fn garment() -> ComponentType<Garment3D> {
     let garment = texts!(component::<Garment3D>("Rendering", "Garment3D", "Rendering"); Asset: garment = AssetPath::new);
-    fields!(garment; color: tint; float: denier;)
+    fields!(garment; color: tint; float: denier, wear;)
 }
 
 fn camera() -> ComponentType<Camera3D> {

@@ -478,7 +478,40 @@ pub struct GpuMaterialMore {
     pub through: f32,
     /// How much lighter and darker the yarn of a weave gets, from 0 to 1.
     pub uneven: f32,
-    pub reserved: [f32; 2],
+    /// The entry of a [`GpuWear`], or less than 0.
+    pub wear: f32,
+    pub reserved: f32,
+}
+
+/// Scratches, rust and other wear of a material, one more entry of the same list. Its maps are three textures that all effects are put
+/// together into, see `assets3d/wear.rs` of the engine, and lie where those of a material do.
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuWear {
+    /// From 0 for new to 1.
+    pub amount: f32,
+    /// Meters: how round an edge may be that wears, and how far up from its foot an object is worn.
+    pub edge: f32, pub low: f32,
+    /// How rough the light gets by scratches that are smaller than a pixel, as the variance of their normals.
+    pub roughen: f32,
+    /// Repeats for a step of 1 in texture coordinates, or for a meter from three sides, and how much of a repeat the finest scratch takes.
+    pub tiles: [f32; 2], pub finest: f32, pub zero: f32,
+    pub spare: [f32; 8],
+    pub look_map: u32, pub order_map: u32, pub shape_map: u32,
+    /// Painted wear of one object. No mesh has the coordinates for it yet.
+    pub paint_map: u32,
+    pub zero_class: u32, pub zero_flags: u32,
+    pub reserved: [f32; 10],
+}
+
+impl From<GpuWear> for GpuMaterial {
+    fn from(wear: GpuWear) -> Self {
+        bytemuck::cast(wear)
+    }
+}
+impl From<GpuMaterial> for GpuWear {
+    fn from(entry: GpuMaterial) -> Self {
+        bytemuck::cast(entry)
+    }
 }
 
 pub const LAYER_ABOVE: u32 = 0;
@@ -497,7 +530,7 @@ pub const WEAVE_NET: u32 = 6;
 impl Default for GpuMaterialMore {
     /// Nothing that shows.
     fn default() -> Self {
-        Self { layer: -1.0, coverage: 1.0, detail_tiles: [1.0; 2], threads: [1.0; 2], ..Self::zeroed() }
+        Self { layer: -1.0, wear: -1.0, coverage: 1.0, detail_tiles: [1.0; 2], threads: [1.0; 2], ..Self::zeroed() }
     }
 }
 
@@ -692,7 +725,7 @@ mod tests {
 
     #[test]
     fn more_of_a_material_looks_like_a_material_without_holes() {
-        let more = GpuMaterialMore { layer: 3.0, relief_depth: 0.04, weave: WEAVE_TWILL, reserved: [1.0; 2], ..Default::default() };
+        let more = GpuMaterialMore { layer: 3.0, relief_depth: 0.04, weave: WEAVE_TWILL, reserved: 1.0, ..Default::default() };
         let entry = GpuMaterial::from(more);
         assert_eq!((entry.shader_class, entry.flags, entry.alpha_cutoff), (CLASS_STANDARD, 0, 0.0));
         assert_eq!(GpuMaterialMore::from(entry), more);
@@ -700,6 +733,10 @@ mod tests {
         let more = GpuMaterialMore { height_map: 1, detail_normal_map: 2, detail_roughness_map: 3, layer_mask: 4, ..Default::default() };
         let entry = GpuMaterial::from(more);
         assert_eq!([entry.base_color_map, entry.normal_map, entry.orm_map, entry.emissive_map], [1, 2, 3, 4]);
+        let wear = GpuWear { amount: 1.0, look_map: 1, order_map: 2, shape_map: 3, paint_map: 4, ..GpuWear::zeroed() };
+        let entry = GpuMaterial::from(wear);
+        assert_eq!([entry.base_color_map, entry.normal_map, entry.orm_map, entry.emissive_map], [1, 2, 3, 4]);
+        assert_eq!((entry.shader_class, entry.flags, entry.alpha_cutoff), (CLASS_STANDARD, 0, 0.0));
     }
 
     #[test]
