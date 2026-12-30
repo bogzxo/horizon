@@ -197,6 +197,7 @@ fn selecting_a_map_picture_opens_its_existing_file_choices() {
     page.blocks = vec![Block::PictureChoices(vec![PictureChoice {
         id: "map".into(),
         picture: PagePicture { name: "Color".into(), ..PagePicture::default() },
+        caption: "Color".into(),
         names: vec!["Inherited".into(), "None".into(), "leather.png".into()],
         chosen: 1,
     }])];

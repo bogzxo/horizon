@@ -205,6 +205,7 @@ pub enum Block {
 pub struct PictureChoice {
     pub id: String,
     pub picture: PagePicture,
+    pub caption: String,
     pub names: Vec<String>,
     pub chosen: usize,
 }

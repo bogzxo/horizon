@@ -517,6 +517,21 @@ mod tests {
     }
 
     #[test]
+    fn every_garment_field_can_be_changed_in_place() {
+        let original = r#"let garment = { slot: "top", model: "shirt.glb" };"#;
+        let garment = GarmentFile {
+            slot: GarmentSlot::Outer,
+            model: AssetPath::new("clothes/coat.glb"),
+            fabric: AssetPath::new("materials/leather.material.hor"),
+            bone: "Spine".to_owned(),
+            covers: BodyZones::named("arms").unwrap(),
+            support: Support3D { chest: 0.1, belly: 0.2, buttocks: 0.3, thighs: 0.4, calves: 0.5, arms: 0.6 },
+        };
+        let text = garment.write_edits(original).unwrap();
+        assert_eq!(GarmentFile::read(&text), Ok(garment), "{text}");
+    }
+
+    #[test]
     fn a_file_says_what_a_garment_is() {
         let jacket = file("outer", "fabric: \"materials/leather.material.hor\", support: { chest: 0.15, belly: 0.2 }, covers: [\"torso\", \"arms\"]");
         assert_eq!(jacket.covered(), ["torso", "arms"]);

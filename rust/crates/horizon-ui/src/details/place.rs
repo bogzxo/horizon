@@ -343,8 +343,9 @@ impl Layer<'_> {
 
     fn picture_choices(&mut self, pictures: &[PictureChoice]) {
         let gap = space::NEAR;
-        let columns = (((self.wide() + gap) / (48.0 + gap)).floor() as usize).max(1);
-        let side = ((self.wide() + gap) / columns as f32 - gap).min(56.0);
+        let [least, most] = crate::look::card::PICTURE_CHOICE;
+        let columns = (((self.wide() + gap) / (least + gap)).floor() as usize).max(1);
+        let side = ((self.wide() + gap) / columns as f32 - gap).min(most);
         let caption = Font::ui().line_height(text::SMALL).ceil();
         for row in pictures.chunks(columns) {
             for (column, choice) in row.iter().enumerate() {
@@ -356,7 +357,7 @@ impl Layer<'_> {
                     self.laid.items.push(Item::Image(image.clone(), picture.expand(-line::THIN)));
                 }
                 let caption = Rect::new(x, picture.bottom(), side, caption + gap);
-                let text = parts::fit(&Font::ui(), &choice.picture.name, text::SMALL, side);
+                let text = parts::fit(&Font::ui(), &choice.caption, text::SMALL, side);
                 let wide = Font::ui().measure(&text, text::SMALL).x;
                 let name = Rect::new(caption.center().x - wide * 0.5, caption.y, wide, caption.height);
                 self.word(&text, name, (text::SMALL, Letters::Usual, Some(Tone::Neutral)));
