@@ -12,7 +12,7 @@
 //! ```text
 //! 0               the lowest corner of the grid, and its step
 //! 1 + 2 * cluster lists: its own, that of `from`, that of `into`, each a place | length << 19, and the number of this entry
-//! 2 + 2 * cluster the zones of the body that it lies in, 24 bits and 24 more, and two numbers that nobody uses
+//! 2 + 2 * cluster the body zones it lies in, in three 24-bit words, followed by zero
 //!                 the lists: see `Room::packed`
 //! ```
 //!
@@ -23,7 +23,7 @@ use bytemuck::Zeroable;
 use glam::{Affine3A, Mat4, Vec3, Vec4};
 
 use crate::gpu::{CLUSTER_BONES, CLUSTER_ROOMS, GpuClusterHeader};
-use crate::mesh3d::rig::BodyZones;
+use crate::mesh3d::rig::{BodyRegion, BodyZone, BodyZones};
 
 /// The longest list. What goes with more bones is large, and the box of the whole is no worse.
 pub const MOST: usize = 24;
@@ -113,8 +113,37 @@ fn split(list: f32) -> (usize, usize) {
 
 /// The zones of a body that a cluster lies in.
 pub fn zones_of(table: &[[f32; 4]], cluster: usize) -> BodyZones {
-    let [low, high, ..] = table.get(2 + cluster * OF_A_CLUSTER).copied().unwrap_or_default();
-    BodyZones(low as u64 | (high as u64) << 24)
+    unpack_zones(table.get(2 + cluster * OF_A_CLUSTER).copied().unwrap_or_default())
+}
+
+fn unpack_zones([low, middle, high, _]: [f32; 4]) -> BodyZones {
+    BodyZones(low as u64 | (middle as u64) << 24 | (high as u64) << 48)
+}
+
+fn pack_zones(zones: BodyZones) -> [f32; 4] {
+    let [low, middle, high] = zones.words();
+    [low, middle, high, 0.0]
+}
+
+/// Old cooked meshes require the whole part to be covered where a band has since changed shape.
+pub(crate) fn expand_legacy_bands(table: &mut [[f32; 4]], clusters: usize) {
+    for entry in table.iter_mut().skip(2).step_by(OF_A_CLUSTER).take(clusters) {
+        let mut zones = unpack_zones(*entry);
+        for region in [BodyRegion::Hips, BodyRegion::Buttocks] {
+            if zones.has(BodyZone::new(region, true, 0)) {
+                zones = zones | BodyZones::of(region);
+            }
+        }
+        for region in [BodyRegion::Forearms, BodyRegion::Calves] {
+            for left in [true, false] {
+                let side = (0..region.bands()).fold(BodyZones::NONE, |all, band| all.with(BodyZone::new(region, left, band)));
+                if zones.0 & side.0 != 0 {
+                    zones = zones | side;
+                }
+            }
+        }
+        *entry = pack_zones(zones);
+    }
 }
 
 /// A list of a cluster. Empty if there is none.
@@ -183,7 +212,7 @@ mod native {
     use glam::DVec3;
     use horizon_mesh3d::rig::{BodyZones, Influence, Rig};
 
-    use super::{LAST, LENGTH_SHIFT, MOST, OF_A_CLUSTER, Room};
+    use super::{LAST, LENGTH_SHIFT, MOST, OF_A_CLUSTER, Room, pack_zones};
     use crate::cluster::{Face, Surface};
     use crate::dag::Dag;
 
@@ -233,8 +262,7 @@ mod native {
             let node = &dag.nodes[*node as usize];
             let of = |group: Option<u32>| group.map_or(0.0, |group| groups[group as usize]);
             table[at] = [own, of(node.from), of(node.into), at as f32];
-            let [low, high] = zones_of(rig, surface, &node.faces).halves();
-            table[at + 1] = [low, high, 0.0, 0.0];
+            table[at + 1] = pack_zones(zones_of(rig, surface, &node.faces));
         }
         table
     }
@@ -283,6 +311,17 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legacy_hip_cluster_needs_the_whole_hip_covered() {
+        let zone = BodyZones::named("buttocks.1").unwrap();
+        let mut table = [[0.0; 4], [0.0; 4], pack_zones(zone)];
+        expand_legacy_bands(&mut table, 1);
+        let cluster = zones_of(&table, 0);
+        assert_eq!(cluster, BodyZones::named("buttocks").unwrap());
+        assert!(!cluster.are_in(zone));
+        assert!(table[2][2] > 0.0);
+    }
 
     #[test]
     fn a_room_is_the_same_after_packing() {

@@ -69,6 +69,21 @@ impl GarmentSlot {
         self == other || takes(self, other) || takes(other, self)
     }
 
+    /// The order in which garments cover each other.
+    pub(crate) const fn layer(self) -> GarmentLayer {
+        match self {
+            Self::Under => GarmentLayer::Under,
+            Self::Skin => GarmentLayer::Skin,
+            Self::Outer | Self::Hat => GarmentLayer::Outer,
+            _ => GarmentLayer::Mid,
+        }
+    }
+
+    /// A garment can cover garments worn one or more layers below it.
+    pub fn is_under(self, other: Self) -> bool {
+        self.layer() < other.layer()
+    }
+
     /// The humanoid bone that a stiff garment goes with if its file names none.
     const fn bone(self) -> Option<&'static str> {
         match self {
@@ -80,11 +95,54 @@ impl GarmentSlot {
     }
 }
 
+/// Layer numbers are also used by the renderer. Skin includes tights and socks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum GarmentLayer {
+    #[default]
+    Body,
+    Under,
+    Skin,
+    Mid,
+    Outer,
+}
+
 /// The words for several parts of a body that a garment can cover, see [`BodyZones::named`]. The parts have words of their own.
 const PARTS: [&str; 3] = ["torso", "arms", "legs"];
 
 fn words_for_parts() -> impl Iterator<Item = &'static str> {
     PARTS.into_iter().chain(BodyRegion::ALL.map(BodyRegion::name))
+}
+
+fn read_cover_list(value: &Value, field: &str) -> Result<BodyZones, String> {
+    let Value::Array(parts) = value else { return Err(format!("{field} must be a list of body zones")) };
+    parts.iter().try_fold(BodyZones::NONE, |all, part| {
+        let part = text_of(part, field)?;
+        BodyZones::named(&part).map(|zones| all | zones).ok_or_else(|| format!("{field}: unknown part {part}"))
+    })
+}
+
+fn cover_names(mut left: BodyZones) -> Vec<String> {
+    let mut words: Vec<_> = words_for_parts().collect();
+    words.retain(|word| {
+        let zones = BodyZones::named(word).unwrap_or_default();
+        let is_whole = !zones.is_empty() && zones.are_in(left);
+        if is_whole {
+            left.0 &= !zones.0;
+        }
+        is_whole
+    });
+    words.into_iter().map(str::to_owned).chain(left.bands().map(|band| band.name())).collect()
+}
+
+fn cover_list(zones: BodyZones) -> Value {
+    Value::Array(cover_names(zones).into_iter().map(Value::String).collect())
+}
+
+/// The zones found by measuring one garment against the body and the clothes below it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GarmentCoverage {
+    pub skin: BodyZones,
+    pub garments: BTreeMap<AssetPath, BodyZones>,
 }
 
 /// How firmly a garment holds the soft parts of a body, from 0 to 1, as `cover` of [`SoftRegion3D`](super::SoftRegion3D) says it.
@@ -128,8 +186,10 @@ pub struct GarmentFile {
     pub fabric: AssetPath,
     /// What a model without bones goes with: a humanoid bone, or a bone of the figure by its name.
     pub bone: String,
-    /// The parts of the body that nobody sees any more, whichever way they look: `chest`, `upper_arms`, `legs` and so on.
+    /// The zones hidden on the body.
     pub covers: BodyZones,
+    /// The zones hidden on each measured garment model. An empty mask records a completed measurement.
+    pub covers_garments: BTreeMap<AssetPath, BodyZones>,
     pub support: Support3D,
 }
 
@@ -145,7 +205,7 @@ impl GarmentFile {
             [(name, Value::Object(all))] if name == NAME => all,
             _ => return Err(format!("expected let {NAME} = {{ … }};")),
         };
-        only(all, &["slot", "model", "fabric", "bone", "covers", "support"], NAME)?;
+        only(all, &["slot", "model", "fabric", "bone", "covers", "covers_garments", "support"], NAME)?;
         let text = |name: &str| find(all, name).map_or(Ok(String::new()), |value| text_of(value, name));
         let slot = text("slot")?;
         let slot = GarmentSlot::of_name(&slot).ok_or_else(|| {
@@ -156,15 +216,16 @@ impl GarmentFile {
         if model.is_empty() {
             return Err("model is missing, for example model: \"clothes/jacket.glb\"".into());
         }
-        let covers = match find(all, "covers") {
-            None => BodyZones::NONE,
-            Some(Value::Array(parts)) => parts.iter().try_fold(BodyZones::NONE, |all, part| {
-                let part = text_of(part, "covers")?;
-                let zones = BodyZones::named(&part);
-                let zones = zones.ok_or_else(|| format!("covers: unknown part {part}. Available: {}", words_for_parts().collect::<Vec<_>>().join(", ")))?;
-                Ok::<_, String>(all | zones)
-            })?,
-            Some(_) => return Err("covers must be a list, for example covers: [\"torso\", \"arms\"]".into()),
+        let covers = find(all, "covers").map_or(Ok(BodyZones::NONE), |value| read_cover_list(value, "covers"))?;
+        let covers_garments = match find(all, "covers_garments") {
+            None => BTreeMap::new(),
+            Some(value) => fields(value, "covers_garments")?.iter().map(|(model, value)| {
+                let model = AssetPath::new(model);
+                if model.is_empty() {
+                    return Err("covers_garments requires a model path for each entry".to_owned());
+                }
+                Ok((model, read_cover_list(value, "covers_garments")?))
+            }).collect::<Result<_, _>>()?,
         };
         let bone = Some(text("bone")?).filter(|bone| !bone.is_empty());
         Ok(Self {
@@ -173,27 +234,23 @@ impl GarmentFile {
             fabric: AssetPath::new(&text("fabric")?),
             bone: bone.unwrap_or_else(|| slot.bone().unwrap_or_default().to_owned()),
             covers,
+            covers_garments,
             support: find(all, "support").map_or(Ok(Support3D::default()), Support3D::read)?,
         })
     }
 
-    /// Takes over which zones it covers, as far as the words of the file can say it: whole parts of the body.
+    /// Takes over which body zones the garment covers.
     pub fn set_covers(&mut self, zones: BodyZones) {
-        self.covers = zones;
-        self.covers = self.covered().into_iter().filter_map(BodyZones::named).fold(BodyZones::NONE, |all, part| all | part);
+        self.covers = BodyZones(zones.0 & BodyZones::ALL.0);
     }
 
     /// The words for what it covers, as few as say it.
-    pub fn covered(&self) -> Vec<&'static str> {
-        let mut left = self.covers;
-        let mut words: Vec<_> = words_for_parts().collect();
-        words.retain(|word| {
-            let zones = BodyZones::named(word).unwrap_or_default();
-            let is_whole = !zones.is_empty() && zones.are_in(left);
-            left = BodyZones(left.0 & !if is_whole { zones.0 } else { 0 });
-            is_whole
-        });
-        words
+    pub fn covered(&self) -> Vec<String> {
+        cover_names(self.covers)
+    }
+
+    fn garment_cover_lists(&self) -> Value {
+        Value::Object(self.covers_garments.iter().map(|(model, &zones)| (model.as_str().to_owned(), cover_list(zones))).collect())
     }
 
     /// The text of the file. What is as it is without saying so is left out.
@@ -212,7 +269,10 @@ impl GarmentFile {
             all.push(("bone".to_owned(), text(&self.bone)));
         }
         if !self.covers.is_empty() {
-            all.push(("covers".to_owned(), Value::Array(self.covered().into_iter().map(text).collect())));
+            all.push(("covers".to_owned(), cover_list(self.covers)));
+        }
+        if !self.covers_garments.is_empty() {
+            all.push(("covers_garments".to_owned(), self.garment_cover_lists()));
         }
         let mut support = self.support;
         let held = Support3D::NAMES.into_iter().zip(support.shares()).filter(|(_, share)| **share > 0.0);
@@ -248,8 +308,10 @@ impl GarmentFile {
             set(&mut text, "bone", &quoted(&self.bone))?;
         }
         if self.covers != before.covers {
-            let parts = Value::Array(self.covered().into_iter().map(|part| Value::String(part.to_owned())).collect());
-            set(&mut text, "covers", &write_value(&parts))?;
+            set(&mut text, "covers", &write_value(&cover_list(self.covers)))?;
+        }
+        if self.covers_garments != before.covers_garments {
+            set(&mut text, "covers_garments", &write_value(&self.garment_cover_lists()))?;
         }
         let (mut before, mut now) = (before.support, self.support);
         for (name, (before, now)) in Support3D::NAMES.into_iter().zip(before.shares().into_iter().zip(now.shares())) {
@@ -525,6 +587,10 @@ mod tests {
             fabric: AssetPath::new("materials/leather.material.hor"),
             bone: "Spine".to_owned(),
             covers: BodyZones::named("arms").unwrap(),
+            covers_garments: BTreeMap::from([
+                (AssetPath::new("clothes/one-piece.glb"), BodyZones::NONE),
+                (AssetPath::new("clothes/tights.glb"), BodyZones::named("buttocks.4").unwrap()),
+            ]),
             support: Support3D { chest: 0.1, belly: 0.2, buttocks: 0.3, thighs: 0.4, calves: 0.5, arms: 0.6 },
         };
         let text = garment.write_edits(original).unwrap();
@@ -537,8 +603,9 @@ mod tests {
         assert_eq!(jacket.covered(), ["torso", "arms"]);
         let word = |name: &str| BodyZones::named(name).unwrap();
         let mut top = jacket.clone();
-        top.set_covers(word("belly") | word("arms") | BodyZones(word("chest").0 & word("chest").0.wrapping_neg()));
-        assert_eq!(top.covered(), ["arms", "belly"], "a part of the chest can't be said");
+        top.set_covers(word("belly") | word("arms") | word("chest.1") | word("buttocks.4") | BodyZones::OTHER);
+        assert_eq!(top.covered(), ["arms", "belly", "chest.1", "buttocks.4"]);
+        assert_eq!(GarmentFile::read(&top.write().unwrap()), Ok(top));
         assert_eq!(jacket.covers, word("chest") | word("belly") | word("upper_arms") | word("forearms"));
         assert_eq!((jacket.slot, jacket.model.as_str(), jacket.bone.as_str()), (GarmentSlot::Outer, "clothes/outer.glb", ""));
         assert_eq!(jacket.fabric.as_str(), "materials/leather.material.hor");

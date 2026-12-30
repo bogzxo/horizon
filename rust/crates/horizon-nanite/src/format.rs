@@ -32,7 +32,7 @@ use crate::gpu::{
 };
 use crate::gpu::{CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_ONE_SLOT, CLUSTER_SWAYS, PLACE_SHIFT};
 use crate::mesh3d::RasterClass;
-use crate::mesh3d::rig::Rig;
+use crate::mesh3d::rig::{BandLayout, BodyZone, BoneZones, Rig};
 use crate::page::is_root;
 use crate::payload::{BRICK_TRIANGLES, BRICK_WORDS, ClusterReader, bone_layout, bones_of, vertex_layout, words_of};
 use crate::{
@@ -316,7 +316,8 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
 /// Stands in front of the soft parts of a body, behind its bones.
 const SOFT: &[u8] = b"soft body 1\0";
 /// Stands in front of the zones of a body, behind its soft parts.
-const ZONES: &[u8] = b"body zones 1";
+const ZONES: &[u8] = b"body zones 2";
+const OLD_ZONES: &[u8] = b"body zones 1";
 /// Stands in front of the number of entries and the table of [`rooms`], behind the zones.
 const ROOMS: &[u8] = b"bone rooms 2";
 
@@ -331,8 +332,24 @@ fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, 
         rig.soft = options.deserialize_from(&mut soft).map_err(|e| damaged(SECTION, e.to_string()))?;
         bytes = soft;
     }
+    let legacy = bytes.starts_with(OLD_ZONES);
     if let Some(mut zones) = bytes.strip_prefix(ZONES) {
         rig.zones = options.deserialize_from(&mut zones).map_err(|e| damaged(SECTION, e.to_string()))?;
+        bytes = zones;
+    } else if let Some(mut zones) = bytes.strip_prefix(OLD_ZONES) {
+        #[derive(serde::Deserialize)]
+        struct OldBoneZones {
+            from: glam::Vec3,
+            way: glam::Vec3,
+            zones: Vec<BodyZone>,
+        }
+        let old: Vec<OldBoneZones> = options.deserialize_from(&mut zones).map_err(|e| damaged(SECTION, e.to_string()))?;
+        rig.zones = old.into_iter().map(|old| BoneZones {
+            from: old.from,
+            way: old.way,
+            zones: old.zones,
+            layout: BandLayout::LegacyEven,
+        }).collect();
         bytes = zones;
     }
     if let Some((count, rest)) = bytes.strip_prefix(ROOMS).and_then(|rest| rest.split_first_chunk::<4>()) {
@@ -346,6 +363,9 @@ fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, 
     from.take(length.next_multiple_of(4) - length, SECTION)?;
     if rig.bones.len() != bones as usize || !rig.is_sound() || !rooms::is_sound(&rig.rooms, clusters as usize, bones as usize) {
         return Err(damaged(SECTION, "they do not fit together"));
+    }
+    if legacy {
+        rooms::expand_legacy_bands(&mut rig.rooms, clusters as usize);
     }
     Ok(Arc::new(rig))
 }

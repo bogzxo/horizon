@@ -1,46 +1,23 @@
 //! What clothes say about a figure and about each other, for the header of its pose.
 
 use super::*;
-use crate::components3d::{GarmentSlot, Garments3D, Outfit3D, worn};
+use crate::components3d::{GarmentLayer, Garments3D, Outfit3D, worn};
 use crate::render3d::nanite::mesh3d::rig::BodyZones;
 use crate::render3d::trial::BODY_ZONES;
-
-/// How far out something is worn. The one further out is in front where two of them touch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Layer {
-    #[default]
-    Body,
-    Under,
-    /// Tights and socks.
-    Skin,
-    Mid,
-    Outer,
-}
-
-impl Layer {
-    const fn of(slot: GarmentSlot) -> Self {
-        match slot {
-            GarmentSlot::Under => Self::Under,
-            GarmentSlot::Skin => Self::Skin,
-            GarmentSlot::Outer | GarmentSlot::Hat => Self::Outer,
-            GarmentSlot::Neck | GarmentSlot::Top | GarmentSlot::Hands | GarmentSlot::Waist | GarmentSlot::Legs | GarmentSlot::Full | GarmentSlot::Shoes => Self::Mid,
-        }
-    }
-}
 
 /// The same for a figure and for a garment, which has the pose of the figure that wears it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Worn {
     /// Covered by something further out. A cluster that shows nothing else isn't drawn.
     pub hidden: BodyZones,
-    pub layer: Layer,
+    pub layer: GarmentLayer,
 }
 
 impl Worn {
     /// The third row of the header of a pose. The shaders read the zones in `is_covered`.
     pub fn row(self) -> [f32; 4] {
-        let [low, high] = if BODY_ZONES.on() { self.hidden.halves() } else { [0.0; 2] };
-        [low, high, f32::from(self.layer as u8), 0.0]
+        let [low, middle, high] = if BODY_ZONES.on() { self.hidden.words() } else { [0.0; 3] };
+        [low, middle, f32::from(self.layer as u8), high]
     }
 }
 
@@ -51,14 +28,20 @@ impl Extractor3D {
         if walk.world.resources.get::<Garments3D>().is_none() {
             return Worn::default();
         }
-        let layer = match self.slots[at].as_ref().map(|slot| &slot.shape) {
-            Some(Shape::Mesh(_)) => Layer::Body,
-            Some(Shape::Garment(garment)) => Layer::of(garment.slot()),
+        let (layer, model) = match self.slots[at].as_ref().map(|slot| &slot.shape) {
+            Some(Shape::Mesh(_)) => (GarmentLayer::Body, None),
+            Some(Shape::Garment(garment)) => (garment.slot().layer(), Some(&garment.mesh.asset)),
             _ => return Worn::default(),
         };
         let hides = component::<Outfit3D>(walk.world, entity).is_none_or(|(_, outfit)| outfit.hide_covered);
-        let over = worn(walk.world, entity).filter(|(_, _, file)| hides && Layer::of(file.slot) > layer);
-        let hidden = over.filter(|(id, ..)| self.is_worn(*id)).fold(BodyZones::NONE, |all, (.., file)| all | file.covers);
+        let over = worn(walk.world, entity).filter(|(_, _, file)| hides && file.slot.layer() > layer);
+        let hidden = over.filter(|(id, ..)| self.is_worn(*id)).fold(BodyZones::NONE, |all, (.., file)| {
+            let covered = match model {
+                None => file.covers,
+                Some(model) => file.covers_garments.get(model).copied().unwrap_or_default(),
+            };
+            all | covered
+        });
         Worn { hidden, layer }
     }
 

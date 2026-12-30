@@ -18,7 +18,8 @@ use super::spent;
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MadeMesh, MeshSource, PiecesOf, Whole};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
-    GroundMasks3D, GroundPaint, GrowthMaterials, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
+    GarmentCoverage, GroundMasks3D, GroundPaint, GrowthMaterials, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D,
+    TerrainHeights3D, provide_rig_with, provide_shape,
 };
 use crate::components3d::{ClipEvent3D, Collider3D, ColliderShape3D, forget_unused, lay_path_meshes, provide_events, shape_of_mesh, show_path_geometry, wanted_of_meshes};
 use crate::components3d::sections::{MadeSection3D, SectionFamily};
@@ -325,8 +326,15 @@ impl CookService {
     /// It takes seconds, so the work is what comes back, for a thread of whoever asks.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn covered_by(&self, body: &AssetPath, garment: &AssetPath) -> impl FnOnce() -> Result<BodyZones, String> + Send + use<> {
-        let (kitchen, body, garment) = (self.kitchen.clone(), body.clone(), garment.clone());
-        move || kitchen.covered_by(&body, &garment)
+        let work = self.covered_over(body, garment, &[]);
+        move || work().map(|found| found.skin)
+    }
+
+    /// Finds zones that the outer garment covers on the body and on the models worn under it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn covered_over(&self, body: &AssetPath, garment: &AssetPath, under: &[AssetPath]) -> impl FnOnce() -> Result<GarmentCoverage, String> + Send + use<> {
+        let (kitchen, body, garment, under) = (self.kitchen.clone(), body.clone(), garment.clone(), under.to_vec());
+        move || kitchen.covered_over(&body, &garment, &under)
     }
 
     /// Lets a ticket stand for something else, such as a block that is being dragged. Until that is ready, and for

@@ -28,7 +28,7 @@ use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, M
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::PiecesError;
 use crate::blockout3d::shape;
-use crate::components3d::{Anatomy, ClipEvent3D, GroundPaint, LookFile, LookKind, SOFTENED, soften};
+use crate::components3d::{Anatomy, ClipEvent3D, GarmentCoverage, GroundPaint, LookFile, LookKind, SOFTENED, soften};
 use crate::desktop::PlatformPaths;
 use crate::physics3d::ShapeStore;
 use crate::render3d::LightStore;
@@ -37,7 +37,7 @@ use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
     PackedMaterial,
 };
-use crate::render3d::nanite::mesh3d::rig::{BodyZones, MAX_BONES};
+use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
 use crate::rig3d::{self, RigFile};
 use crate::render3d::nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
 use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
@@ -604,10 +604,12 @@ impl Kitchen {
         Ok(mesh)
     }
 
-    /// See [`CookService::covered_by`](super::CookService::covered_by).
-    pub fn covered_by(&self, body: &AssetPath, garment: &AssetPath) -> Result<BodyZones, String> {
+    /// See [`CookService::covered_over`](super::CookService::covered_over).
+    pub fn covered_over(&self, body: &AssetPath, garment: &AssetPath, under: &[AssetPath]) -> Result<GarmentCoverage, String> {
         let read = |path| self.as_made(path).map_err(|failure| failure.to_string());
-        super::covers::covered(&read(body)?, &read(garment)?).map_err(|why| format!("{}: {why}", garment.as_str()))
+        let (body, clothes) = (read(body)?, read(garment)?);
+        let under = under.iter().map(|path| Ok((path.clone(), read(path)?))).collect::<Result<Vec<_>, String>>()?;
+        super::covers::covered(&body, &clothes, &under).map_err(|why| format!("{}: {why}", garment.as_str()))
     }
 
     /// See [`CookService::effort`](super::CookService::effort). What a game was published with is only read, and all of it is
@@ -895,7 +897,7 @@ impl Kitchen {
         // Only what has bones is made anew for soft parts.
         let recorded = recorded.filter(|(record, mesh)| {
             // The same goes for the boxes of its clusters that follow the bones.
-            mesh.rig().is_none_or(|rig| (record.softened == SOFTENED || cut.is_some()) && !rig.rooms.is_empty())
+            mesh.rig().is_none_or(|rig| (record.softened == SOFTENED || cut.is_some()) && !rig.rooms.is_empty() && !rig.has_legacy_zones())
         });
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);

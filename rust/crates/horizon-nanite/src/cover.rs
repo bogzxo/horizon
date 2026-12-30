@@ -11,15 +11,18 @@ use glam::Vec3;
 use horizon_mesh3d::rig::{BodyZone, BodyZones};
 use horizon_mesh3d::weld::weld_positions;
 use horizon_mesh3d::{RasterClass, TriMesh};
-use parry3d::math::Vector;
+use parry3d::bounding_volume::{Aabb, BoundingVolume};
+use parry3d::math::{Pose, Vector};
+use parry3d::partitioning::{Bvh, BvhBuildStrategy};
+use parry3d::query::details::distance_support_map_support_map;
 use parry3d::query::{Ray, RayCullingMode};
-use parry3d::shape::TriMesh as Shape;
+use parry3d::shape::{Segment, TriMesh as Shape, Triangle};
 
-use crate::near::Near;
-
-/// All of these are parts of the longest side of the body, which is about how tall somebody is. A hem is 2 cm away at least.
-const HEM: f32 = 0.012;
-/// How far off the body a ray starts, about 0.1 mm.
+/// The distance to an edge, in metres, that keeps a band visible.
+const HEM_CLEARANCE: f32 = 0.015;
+/// The spacing between samples as a fraction of the longest side of the mesh.
+const SAMPLE_SPACING: f32 = 0.012;
+/// The ray origin offset as a fraction of the longest side of the mesh.
 const OFF: f32 = 6e-5;
 /// Degrees off the normal, and how many rays go that way.
 const RAYS: [(f32, u8); 4] = [(0.0, 1), (40.0, 8), (65.0, 8), (80.0, 12)];
@@ -37,7 +40,7 @@ const MOST_PIECES: u32 = 8;
 /// at rest, and finds the inside of the cloth where the body is left out.
 pub struct Cover {
     cloth: Shape,
-    hems: Option<Near>,
+    hems: Hems,
 }
 
 impl Cover {
@@ -53,30 +56,39 @@ impl Cover {
             places.extend(mesh.positions.iter().map(|place| Vector::from(place.to_array())));
             faces.extend(own.iter().map(|face| face.map(|corner| corner + first)));
         }
-        Some(Self { cloth: Shape::new(places, faces).ok()?, hems: Near::new(&hems) })
+        Some(Self { cloth: Shape::new(places, faces).ok()?, hems: Hems::new(hems) })
     }
 
     /// The zones that needn't be drawn. `body` is at rest, as its bones are bound.
     pub fn zones(&self, body: &TriMesh) -> BodyZones {
         let zones = zones_of_faces(body);
-        let mut hidden = BodyZones(zones.iter().fold(0, |all, zones| all | zones.0) & BodyZones::ALL.0);
+        let present = BodyZones(zones.iter().fold(0, |all, zones| all | zones.0) & BodyZones::ALL.0);
+        let mut hidden = present;
         // A part that is drawn after all can hide others, and one that isn't drawn can't, so this goes on until nothing changes.
         while !hidden.is_empty() {
-            let seen = self.seen(body, &zones, hidden, true);
+            let seen = self.seen(body, &zones, hidden, true, false);
             if seen.is_empty() {
                 break;
             }
             hidden = BodyZones(hidden.0 & !seen.0);
+        }
+        // A triangle crossing into a visible band stays drawn and can close rays into its neighbours.
+        // Try discarded bands again with those triangles present. Retest the full mask each time.
+        for band in BodyZones(present.0 & !hidden.0).bands() {
+            let added = hidden.with(band);
+            if self.seen(body, &zones, added, true, true).is_empty() {
+                hidden = added;
+            }
         }
         hidden
     }
 
     /// Which of the hidden zones can be seen after all, for a body and clothes in some pose. `zones` are those of its faces at rest.
     pub fn zones_seen(&self, body: &TriMesh, zones: &[BodyZones], hidden: BodyZones) -> BodyZones {
-        self.seen(body, zones, hidden, false)
+        self.seen(body, zones, hidden, false, false)
     }
 
-    fn seen(&self, body: &TriMesh, zones: &[BodyZones], hidden: BodyZones, clear_of_hems: bool) -> BodyZones {
+    fn seen(&self, body: &TriMesh, zones: &[BodyZones], hidden: BodyZones, clear_of_hems: bool, stop_at_first: bool) -> BodyZones {
         let Some((low, high)) = body.bounds() else { return BodyZones::NONE };
         let size = (high - low).max_element();
         let is_left_out = |zones: &BodyZones| !zones.is_empty() && zones.are_in(hidden);
@@ -90,12 +102,12 @@ impl Cover {
             }
             let corners = face.map(|corner| body.positions[corner as usize]);
             let Some(normal) = normal_of(corners) else { continue };
-            let is_open = |place: Vec3| {
-                let hem = || self.hems.as_ref().is_some_and(|hems| hems.find(place, f32::MAX).away < f64::from(size * HEM));
-                clear_of_hems && hem() || self.is_seen(drawn.as_ref(), place + normal * (size * OFF), normal, size)
-            };
-            if places_on(corners, size * HEM).any(is_open) {
+            let is_open = |place: Vec3| self.is_seen(drawn.as_ref(), place + normal * (size * OFF), normal, size);
+            if clear_of_hems && self.hems.near(corners) || places_on(corners, size * SAMPLE_SPACING).any(is_open) {
                 seen = seen | *own;
+                if stop_at_first {
+                    break;
+                }
             }
         }
         seen
@@ -117,6 +129,32 @@ impl Cover {
             !ends(&self.cloth) && !drawn.is_some_and(ends)
         };
         ways.any(|way| is_open(way) && BESIDE.into_iter().all(|beside| is_open(way + beside)))
+    }
+}
+
+/// Open and folded edges. Check the whole triangle for clearance, including between ray samples.
+struct Hems {
+    segments: Vec<Segment>,
+    bounds: Bvh,
+}
+
+impl Hems {
+    fn new(segments: Vec<Segment>) -> Self {
+        let bounds = Bvh::from_iter(
+            BvhBuildStrategy::Binned,
+            segments.iter().enumerate().map(|(i, edge)| (i, Aabb::from_points([edge.a, edge.b]))),
+        );
+        Self { segments, bounds }
+    }
+
+    fn near(&self, corners: [Vec3; 3]) -> bool {
+        let corners = corners.map(|p| Vector::from(p.to_array()));
+        let bounds = Aabb::from_points(corners).loosened(HEM_CLEARANCE);
+        let [a, b, c] = corners;
+        let face = Triangle::new(a, b, c);
+        self.bounds.intersect_aabb(&bounds).any(|i| {
+            distance_support_map_support_map(&Pose::IDENTITY, &face, &self.segments[i as usize]) < HEM_CLEARANCE
+        })
     }
 }
 
@@ -142,8 +180,8 @@ fn places_on([a, b, c]: [Vec3; 3], apart: f32) -> impl Iterator<Item = Vec3> {
     std::iter::once((a + b + c) / 3.0).chain(grid.map(on))
 }
 
-/// The edges where some cloth ends or is turned in, as triangles without an area.
-fn hems_of(mesh: &TriMesh, faces: &[[u32; 3]]) -> Vec<[Vec3; 3]> {
+/// The edges where some cloth ends or is turned in.
+fn hems_of(mesh: &TriMesh, faces: &[[u32; 3]]) -> Vec<Segment> {
     let weld = weld_positions(mesh);
     let mut places = vec![Vec3::ZERO; weld.count as usize];
     for (place, welded) in mesh.positions.iter().zip(&weld.welded) {
@@ -161,7 +199,10 @@ fn hems_of(mesh: &TriMesh, faces: &[[u32; 3]]) -> Vec<[Vec3; 3]> {
     }
     let mut hems: Vec<(u32, u32)> = edges.into_iter().filter(|(_, (_, is_hem))| *is_hem).map(|(edge, _)| edge).collect();
     hems.sort_unstable();
-    hems.into_iter().map(|(a, b)| [a, b, b].map(|corner| places[corner as usize])).collect()
+    hems.into_iter().map(|(a, b)| {
+        let [a, b] = [a, b].map(|corner| Vector::from(places[corner as usize].to_array()));
+        Segment::new(a, b)
+    }).collect()
 }
 
 #[cfg(test)]
@@ -176,6 +217,18 @@ mod tests {
 
     const ARM: f32 = 0.05;
     const LONG: f32 = 0.6;
+
+    #[test]
+    fn every_point_on_a_hidden_face_clears_the_hem() {
+        let face = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let edge = |height| Hems::new(vec![Segment::new(
+            Vector::new(0.46, 0.46, height),
+            Vector::new(0.49, 0.47, height),
+        )]);
+        assert!(edge(0.0149).near(face));
+        assert!(!edge(0.0151).near(face));
+        assert!(!Hems::new(Vec::new()).near(face));
+    }
 
     /// A surface round the Y axis, from ring to ring as given: height and radius. The arm bends in the middle.
     fn turned(rings: &[(f32, f32)], sides: u32) -> TriMesh {
@@ -213,6 +266,7 @@ mod tests {
             from: Vec3::Y * from,
             way: Vec3::NEG_Y * LONG * 0.5,
             zones: (0..4).map(|band| BodyZone::new(region, true, band)).collect(),
+            ..Default::default()
         };
         Rig {
             joints: vec![joint("upper", None, LONG), joint("lower", Some(0), LONG * -0.5)],
