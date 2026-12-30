@@ -11,7 +11,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
 use glam::Vec3;
 
-use crate::render3d::hair::{Brush, Brushes, Groom, HairShade, HairStyle, HeadField, Picked, Shading, Stroke};
+use crate::render3d::StrandAt;
+use crate::render3d::hair::{Brush, Brushes, DENSE, Groom, HairRegion, HairShade, HairStyle, HeadField, LONGEST, Picked, Shading, Stroke};
 use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, import};
 use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
 
@@ -36,6 +37,8 @@ pub struct HairEdit {
     /// As in the file, without a style.
     groom: Arc<Groom>,
     brushes: Brushes,
+    regions: Vec<HairRegion>,
+    strand_regions: Vec<HairRegion>,
     shading: Arc<Shading>,
     style: Arc<HairStyle>,
     saved: Arc<HairStyle>,
@@ -90,7 +93,9 @@ impl HairEdit {
         let head = Arc::new(HeadField::new(&groom, head));
         let brushes = Brushes::new(groom.clone(), head.clone());
         let shading = Arc::new(Shading::new(groom.clone(), head));
-        Self { groom, brushes, shading, saved: style.clone(), style, held: None, undo: vec![], redo: vec![], shades: None }
+        let strand_regions: Vec<_> = groom.regions().into_iter().map(|(region, _)| region).collect();
+        let regions = groom.guide_regions(&strand_regions);
+        Self { groom, brushes, regions, strand_regions, shading, saved: style.clone(), style, held: None, undo: vec![], redo: vec![], shades: None }
     }
 
     /// The hair as it is now. It is another `Arc` after each change.
@@ -125,6 +130,59 @@ impl HairEdit {
         let step = share * (points - 1) as f32;
         let at = (step as usize).min(points - 2);
         Some(Picked { guide, at: share, place: places[at].lerp(places[at + 1], step - at as f32) })
+    }
+
+    /// The region of a strand picked from the rendered hair.
+    pub fn strand_region(&self, strand: u32) -> Option<HairRegion> {
+        self.strand_regions.get(strand as usize).copied()
+    }
+
+    /// A sample of the scalp roots used to draw the selected region in the viewport.
+    pub fn region_roots(&self, region: HairRegion) -> Vec<(StrandAt, Vec3)> {
+        let strands = self.strand_regions.iter().enumerate().filter(|(_, which)| **which == region);
+        let step = strands.clone().count().div_ceil(96).max(1);
+        strands.step_by(step).map(|(strand, _)| {
+            (StrandAt { number: strand as u32, along: 0.0 }, self.groom.place(strand * self.groom.points as usize))
+        }).collect()
+    }
+
+    /// Mean length and density of the guides in a region, as multiples of the original file.
+    pub fn region_amounts(&self, region: HairRegion) -> Option<(f32, f32)> {
+        let (sum, density, count) = self.regions.iter().zip(&self.style.marks)
+            .filter(|(which, _)| **which == region)
+            .fold((0.0, 0.0, 0), |(sum, density, count), (_, mark)| {
+                (sum + mark.length, density + f32::from(mark.density), count + 1)
+            });
+        (count > 0).then(|| (sum / count as f32, density / (count as f32 * f32::from(DENSE))))
+    }
+
+    /// Changes the region's guide lengths or densities together. Call `end_stroke` to make the adjustment one step of Undo.
+    pub fn set_region(&mut self, region: HairRegion, length: Option<f32>, density: Option<f32>) -> bool {
+        let Some((old_length, old_density)) = self.region_amounts(region) else { return false };
+        let length = length.filter(|value| value.is_finite()).map(|value| value.clamp(0.0, LONGEST));
+        let density = density.filter(|value| value.is_finite()).map(|value| value.clamp(0.0, f32::from(u8::MAX) / f32::from(DENSE)));
+        if length.is_none_or(|value| (value - old_length).abs() < 1.0e-6)
+            && density.is_none_or(|value| (value - old_density).abs() < 1.0e-6)
+        {
+            return false;
+        }
+        self.held.get_or_insert_with(|| self.style.clone());
+        let mut changed = false;
+        let style = Arc::make_mut(&mut self.style);
+        for (_, mark) in self.regions.iter().zip(&mut style.marks).filter(|(which, _)| **which == region) {
+            if let Some(length) = length {
+                let next = if old_length > 0.0 { (mark.length * length / old_length).min(LONGEST) } else { length };
+                changed |= next != mark.length;
+                mark.length = next;
+            }
+            if let Some(density) = density {
+                let next = if old_density > 0.0 { f32::from(mark.density) * density / old_density } else { density * f32::from(DENSE) };
+                let next = next.round().clamp(0.0, f32::from(u8::MAX)) as u8;
+                changed |= next != mark.density;
+                mark.density = next;
+            }
+        }
+        changed
     }
 
     /// Moves a brush from one place to another. All moves until [`end_stroke`](Self::end_stroke) are one step of Undo. Says whether
@@ -297,6 +355,27 @@ mod tests {
             let error = HairEdit::open(root, "model.glb", path).err().unwrap();
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    #[test]
+    fn region_adjustments_leave_its_neighbors_alone_and_undo_together() {
+        let mut edit = edit();
+        let one = edit.strand_region(0).unwrap();
+        let before = edit.style().clone();
+        let file = edit.file();
+        assert!(edit.set_region(one, Some(0.8), None));
+        assert!(edit.set_region(one, None, Some(0.5)));
+        edit.end_stroke();
+        for (region, (old, mark)) in edit.regions.iter().zip(before.marks.iter().zip(&edit.style().marks)) {
+            if *region == one {
+                assert!((mark.length - 0.8).abs() < 1.0e-5 && mark.density == DENSE / 2);
+            } else {
+                assert_eq!(mark, old);
+            }
+        }
+        assert_eq!(before.places, edit.style().places);
+        assert!(edit.undo() && !edit.can_undo());
+        assert_eq!(file, edit.file());
     }
 
     #[test]

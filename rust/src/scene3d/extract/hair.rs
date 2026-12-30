@@ -110,9 +110,17 @@ impl Extractor3D {
 
     /// The local transform of the strand's two skin weights at the pick. The editor uses its axes for a brush stroke.
     pub fn strand_pose(&self, hit: &Pick3D) -> Option<glam::Affine3A> {
-        let strand = hit.strand?;
-        let hair = self.hairs.out.iter().find(|hair| hair.instance == hit.instance)?;
-        let figure = self.instances.get(hit.instance as usize)?;
+        self.strand_pose_in(hit.instance, hit.strand?)
+    }
+
+    /// The same transform for an editor's overlay, without requiring a pointer pick.
+    pub fn strand_pose_of(&self, entity: EntityId, strand: crate::render3d::StrandAt) -> Option<glam::Affine3A> {
+        self.strand_pose_in(self.figure_of(entity)? as u32, strand)
+    }
+
+    fn strand_pose_in(&self, instance: u32, strand: crate::render3d::StrandAt) -> Option<glam::Affine3A> {
+        let hair = self.hairs.out.iter().find(|hair| hair.instance == instance)?;
+        let figure = self.instances.get(instance as usize)?;
         if figure.pose == 0 || strand.number >= hair.groom.strands() {
             return None;
         }

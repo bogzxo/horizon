@@ -202,6 +202,21 @@ impl Groom {
         (0..ends.len()).map(region).collect()
     }
 
+    /// Gives each guide the region that contributes most strongly to the strands around it.
+    pub fn guide_regions(&self, strands: &[HairRegion]) -> Vec<HairRegion> {
+        let mut votes = vec![[0u32; 5]; self.guides() as usize];
+        for (strand, &region) in self.follows.iter().zip(strands) {
+            let [second, third] = strand.shares.map(u32::from);
+            let shares = [255u32.saturating_sub(second + third), second, third];
+            for (guide, share) in strand.guides.into_iter().zip(shares) {
+                votes[usize::from(guide)][region as usize] += share;
+            }
+        }
+        votes.into_iter().map(|votes| {
+            HairRegion::ALL.into_iter().rev().filter(|region| votes[*region as usize] > 0).max_by_key(|region| votes[*region as usize]).unwrap_or(HairRegion::Crown)
+        }).collect()
+    }
+
     /// As the shader reads them: three words for each point, then four for each strand and two for each point of a guide. The last two
     /// of a strand are what its guides say, see `Combed` in hair.wgsl.
     pub(crate) fn words(&self) -> Vec<u32> {
