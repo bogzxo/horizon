@@ -132,17 +132,20 @@ impl Brushes {
         let mut is_changed = false;
         for (points, mark) in style.places.chunks_exact(long).zip(&mut style.marks) {
             for (from, to) in brush.sides(from, to) {
-                let mut best = (brush.radius, mark.length);
+                let mut best = (brush.radius, 1.0);
                 for (at, ends) in points.windows(2).enumerate() {
                     let (on, _, away) = nearest(ends[0], ends[1], from, to);
                     let share = (at as f32 + on) / (long - 1) as f32;
-                    // What is cut off already can't be cut again.
-                    if away < best.0 && share < mark.length {
+                    if away < best.0 {
                         best = (away, share);
                     }
                 }
-                is_changed |= best.1 < mark.length;
-                mark.length = best.1;
+                // Use the full strand to find the cut. Searching only
+                // the remaining hair would move the cut on every pass.
+                if best.1 < mark.length {
+                    mark.length = best.1;
+                    is_changed = true;
+                }
             }
         }
         is_changed
