@@ -86,7 +86,8 @@ pub(super) fn fillet(
             omit[index] = true;
             index = (index + 1) % count;
         }
-        arcs[arc.first_edge] = Some(arc);
+        let first = arc.first_edge;
+        arcs[first] = Some(arc);
     }
     let mut rounded = Vec::with_capacity(points.len());
     let mut push = |point: Vec2| {
