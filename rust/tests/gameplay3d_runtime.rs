@@ -545,21 +545,29 @@ fn a_whole_wear_amount_is_a_float_in_every_script_tier() {
 
 /// Write values for each float list and read those same properties from a script.
 fn float_lists(members: &[Member], on: &str, probe: &mut String) -> String {
-    let mut fields = Vec::new();
+    let mut fields = BTreeMap::new();
     for member in members {
         let field = member.name;
         if member.ty == "list<float>" {
-            fields.push(format!("{field}: [1, 2]"));
+            if let Some(source) = members.iter().find(|field| field.name == member.belongs_to) {
+                let values = match source.ty {
+                    "list<text>" => "[\"models/one.glb\", \"models/two.glb\"]",
+                    "list<vec3>" => "[(-1, 0, 0), (1, 0, 0)]",
+                    _ => source.default,
+                };
+                fields.entry(source.name).or_insert_with(|| values.to_owned());
+            }
+            fields.insert(field, "[1, 2]".to_owned());
             let read = format!("{on}.{field}[0]");
             let _ = writeln!(probe, "if (core.value.typeof({read}) != \"float\" || {read} / 2 != 0.5) this.missing += \"{on}.{field} \";");
         } else if member.is_group() {
             let nested = float_lists(member.members, &format!("{on}.{field}"), probe);
             if !nested.is_empty() {
-                fields.push(format!("{field}: {{ {nested} }}"));
+                fields.insert(field, format!("{{ {nested} }}"));
             }
         }
     }
-    fields.join(", ")
+    fields.into_iter().map(|(field, value)| format!("{field}: {value}")).collect::<Vec<_>>().join(", ")
 }
 
 #[test]

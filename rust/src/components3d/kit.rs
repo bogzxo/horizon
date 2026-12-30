@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::place;
 use crate::scene::{Component, Context};
 
-/// Reserved for named connections on the root entity of a kit prefab.
+/// Names the connections on the root entity of a kit prefab so Hex can snap pieces together.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KitPiece3D {
     /// Metres along x, y and z that it takes up.

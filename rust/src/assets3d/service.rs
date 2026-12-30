@@ -643,7 +643,7 @@ impl CookService {
             MeshSource::Block(_) | MeshSource::Cut(_) | MeshSource::Terrain(_) | MeshSource::Made(_) => 1.0,
             MeshSource::Pieces(pieces) => match &pieces.of {
                 Whole::Model(path) => self.kitchen.effort(path),
-                Whole::Block(_) => 1.0,
+                Whole::Block(_) | Whole::Made(_) => 1.0,
             },
         }
     }
@@ -880,12 +880,47 @@ impl CookService {
                 provide_events(world, asset, &collision.events);
             }
         }
-        let generated = show_path_geometry(world);
+        let generated = show_path_geometry(world) | crate::components3d::show_buildings(world);
         let repeated = lay_path_meshes(world);
         if repeated || generated {
             world.note_given();
         }
         self.provide_made_collisions(world);
+    }
+
+    fn cooked_building(&mut self, world: &World, id: crate::scene::EntityId) -> Option<CookedMesh> {
+        let section = world.entity(id)?.enabled_components::<MadeSection3D>()
+            .find(|section| section.family == SectionFamily::Building)?;
+        let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+        let CookState::Ready(mesh) = self.meshes.state(ticket)? else { return None };
+        Some(mesh)
+    }
+
+    /// The cooked triangles used by placement and measurement for an active building.
+    pub fn building_mesh(&mut self, world: &World, id: crate::scene::EntityId) -> Option<Arc<CollisionMesh>> {
+        Some(self.cooked_building(world, id)?.collision)
+    }
+
+    /// Bounds in the building's own space, stored in the cooked mesh header.
+    pub fn building_bounds(&mut self, world: &World, id: crate::scene::EntityId) -> Option<[Vec3; 2]> {
+        let mesh = self.cooked_building(world, id)?;
+        let header = mesh.mesh.header();
+        Some([Vec3::from(header.bounds_min), Vec3::from(header.bounds_max)])
+    }
+
+    /// Whether any visible building is still waiting for the triangles used by the editor tools.
+    pub fn building_meshes_pending(&mut self, world: &World) -> bool {
+        let mut pending = false;
+        for (id, entity) in world.iter() {
+            if !world.hierarchy_enabled(id) {
+                continue;
+            }
+            let Some(section) = entity.enabled_components::<MadeSection3D>()
+                .find(|section| section.family == SectionFamily::Building) else { continue };
+            let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+            pending |= matches!(self.meshes.state(ticket), Some(CookState::Waiting | CookState::Cooking { .. }));
+        }
+        pending
     }
 
     fn made_collision(&mut self, life: &Arc<()>, recipe: &Arc<MadeMesh>) -> &mut MadeCollision {
@@ -899,7 +934,8 @@ impl CookService {
 
     fn provide_made_collisions(&mut self, world: &mut World) {
         let mut ready = Vec::new();
-        for (id, section) in world.query::<MadeSection3D>().filter(|(id, part)| part.collision && world.hierarchy_enabled(*id)) {
+        for (id, section) in world.query::<MadeSection3D>().filter(|(id, section)| needs_made_collider(world, *id, section)) {
+            let building = section.family == SectionFamily::Building;
             let address = Arc::as_ptr(&section.life) as usize;
             let ticket = self.made_collision(&section.life, &section.recipe).ticket;
             let Some(CookState::Ready(mesh)) = self.meshes.state(ticket) else { continue };
@@ -935,12 +971,12 @@ impl CookService {
             let old = collider.and_then(|collider| collider.geometry);
             let inserted = world.resources.get::<Physics3D>().is_some_and(|physics| physics.shapes().get(*key).is_some());
             if old != Some(*key) || !inserted {
-                ready.push((id, old, *key, shape.clone()));
+                ready.push((id, old, *key, shape.clone(), building));
             }
         }
 
         let mut retired = Vec::new();
-        for (id, old, key, shape) in ready {
+        for (id, old, key, shape, building) in ready {
             let shapes = world.resources.get_or_default::<Physics3D>().shapes_mut();
             if shapes.get(key).is_none() {
                 shapes.insert_shared(key, shape);
@@ -949,6 +985,9 @@ impl CookService {
                 collider.geometry = Some(key);
             } else {
                 world.add(id, Collider3D { shape: ColliderShape3D::Mesh, geometry: Some(key), ..Collider3D::default() });
+                if building && world.get::<crate::components3d::BuildingCollider3D>(id).is_none() {
+                    world.add(id, crate::components3d::BuildingCollider3D);
+                }
             }
             retired.extend(old.filter(|old| *old != key));
             world.note_given();
@@ -974,18 +1013,16 @@ impl CookService {
     pub fn prepare_collisions(&mut self, world: &World, starts: bool) -> usize {
         self.collect();
         let mut busy = 0;
-        for (id, section) in world.query::<MadeSection3D>() {
-            if section.collision && world.hierarchy_enabled(id) {
-                let ticket = self.made_collision(&section.life, &section.recipe).ticket;
-                let waiting = match self.meshes.state(ticket) {
-                    Some(CookState::Waiting | CookState::Cooking { .. }) => true,
-                    Some(CookState::Ready(mesh)) if mesh.collision.indices.len() > SMALL => self.made
-                        .get(&(Arc::as_ptr(&section.life) as usize)).and_then(|part| part.geometry.as_ref())
-                        .is_none_or(|(id, solid)| *id != mesh.id || solid.shape.get().is_none() || solid.workers.load(Ordering::Acquire) > 0),
-                    _ => false,
-                };
-                busy += usize::from(waiting);
-            }
+        for (_, section) in world.query::<MadeSection3D>().filter(|(id, section)| needs_made_collider(world, *id, section)) {
+            let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+            let waiting = match self.meshes.state(ticket) {
+                Some(CookState::Waiting | CookState::Cooking { .. }) => true,
+                Some(CookState::Ready(mesh)) if mesh.collision.indices.len() > SMALL => self.made
+                    .get(&(Arc::as_ptr(&section.life) as usize)).and_then(|part| part.geometry.as_ref())
+                    .is_none_or(|(id, solid)| *id != mesh.id || solid.shape.get().is_none() || solid.workers.load(Ordering::Acquire) > 0),
+                _ => false,
+            };
+            busy += usize::from(waiting);
         }
         let large = |collision: &Collision| collision.mesh.indices.len() > SMALL;
         if !self.collisions.values().any(large) {
@@ -1044,6 +1081,18 @@ impl CookService {
             }
         }
     }
+}
+
+fn needs_made_collider(world: &World, id: EntityId, section: &MadeSection3D) -> bool {
+    if !section.collision || !world.hierarchy_enabled(id) {
+        return false;
+    }
+    if section.family != SectionFamily::Building {
+        return true;
+    }
+    let uses_authored_shape = world.get::<Collider3D>(id).is_some()
+        && world.get::<crate::components3d::BuildingCollider3D>(id).is_none();
+    !uses_authored_shape && !crate::components3d::previews_building(world, id)
 }
 
 /// HORIZON_BRICK_MODELS lists project paths and the gaps and millimetres to try on each.

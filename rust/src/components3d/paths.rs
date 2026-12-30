@@ -240,6 +240,7 @@ fn section_visible(world: &World, section: &MadeSection) -> bool {
                 .flat_map(|shape| &shape.contours)
                 .flatten()
                 .for_each(|&point| include(point, 0.0)),
+            _ => unreachable!("Only path geometry is stored here"),
         }
         [low, high]
     };
