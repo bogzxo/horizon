@@ -362,24 +362,56 @@ mod tests {
         assert!(!hidden.has(band(BodyRegion::Forearms, 1)) && hidden.has(band(BodyRegion::UpperArms, 1)), "{hidden:?}");
     }
 
-    /// What was found at rest holds while the arm bends. The sleeve is closed at the wrist and over the shoulder, because
-    /// whoever looks into a wide one sees further up in a bent arm than in a straight one.
-    #[test]
-    fn nothing_that_is_left_out_is_seen_in_32_poses() {
-        let tube = (1..=40).map(|i| (0.02 + 0.64 * i as f32 / 40.0, ARM + 0.006));
-        let rings: Vec<(f32, f32)> = std::iter::once((0.02, ARM - 0.002)).chain(tube).chain([(0.665, 1e-5)]).collect();
-        let (arm, sleeve) = (arm(), turned(&rings, 32));
-        let zones = zones_of_faces(&arm);
-        let hidden = Cover::of(&[&sleeve]).unwrap().zones(&arm);
-        assert!(hidden.0.count_ones() >= 5, "{hidden:?}");
-        for pose in 0..32 {
+    struct ArmCoverage {
+        arm: TriMesh,
+        sleeve: TriMesh,
+        zones: Vec<BodyZones>,
+        hidden: BodyZones,
+    }
+
+    /// The sleeve closes at the wrist and above the shoulder. All four pose tests use the same measurement at rest.
+    fn check_bent_arm(poses: std::ops::Range<u32>) {
+        static FIT: std::sync::OnceLock<ArmCoverage> = std::sync::OnceLock::new();
+        let started = std::time::Instant::now();
+        let ArmCoverage { arm, sleeve, zones, hidden } = FIT.get_or_init(|| {
+            let tube = (1..=40).map(|i| (0.02 + 0.64 * i as f32 / 40.0, ARM + 0.006));
+            let rings: Vec<(f32, f32)> = std::iter::once((0.02, ARM - 0.002)).chain(tube).chain([(0.665, 1e-5)]).collect();
+            let (arm, sleeve) = (arm(), turned(&rings, 32));
+            let zones = zones_of_faces(&arm);
+            let hidden = Cover::of(&[&sleeve]).unwrap().zones(&arm);
+            assert!(hidden.0.count_ones() >= 5, "{hidden:?}");
+            ArmCoverage { arm, sleeve, zones, hidden }
+        });
+        for pose in poses.clone() {
             let (turn, bend) = (pose as f32 * 2.4, pose as f32 / 31.0 * 1.6);
             let bend = Quat::from_axis_angle(Vec3::new(turn.cos(), 0.0, turn.sin()), bend);
-            let cover = Cover::of(&[&posed(&sleeve, bend)]).unwrap();
-            let seen = cover.zones_seen(&posed(&arm, bend), &zones, hidden);
+            let cover = Cover::of(&[&posed(sleeve, bend)]).unwrap();
+            let bent_arm = posed(arm, bend);
+            let seen = cover.zones_seen(&bent_arm, zones, *hidden);
             assert!(seen.is_empty(), "pose {pose}: {seen:?} of {hidden:?}");
-            let bare = cover.zones_seen(&posed(&arm, bend), &zones, BodyZones::ALL);
+            let bare = cover.zones_seen(&bent_arm, zones, BodyZones::ALL);
             assert!(!bare.is_empty(), "pose {pose}: the test sees nothing at all");
         }
+        println!("Coverage in poses {}?{} took {:.2?}", poses.start + 1, poses.end, started.elapsed());
+    }
+
+    #[test]
+    fn nothing_that_is_left_out_is_seen_in_poses_01_to_08() {
+        check_bent_arm(0..8);
+    }
+
+    #[test]
+    fn nothing_that_is_left_out_is_seen_in_poses_09_to_16() {
+        check_bent_arm(8..16);
+    }
+
+    #[test]
+    fn nothing_that_is_left_out_is_seen_in_poses_17_to_24() {
+        check_bent_arm(16..24);
+    }
+
+    #[test]
+    fn nothing_that_is_left_out_is_seen_in_poses_25_to_32() {
+        check_bent_arm(24..32);
     }
 }
