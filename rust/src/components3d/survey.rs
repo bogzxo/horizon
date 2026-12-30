@@ -36,7 +36,7 @@ impl Survey3D {
     pub fn of(world: &World, corners: Option<[Vec2; 2]>, step: f32) -> Option<Self> {
         let mut lands = Vec::new();
         for (id, terrain) in world.query::<Terrain3D>().filter(|(id, _)| world.hierarchy_enabled(*id)) {
-            let Some(((area, heights), place)) = terrain.area().zip(terrain.heights_in(world)).zip(world.world_matrix(id)) else { continue };
+            let Some(((area, heights), place)) = terrain.area().zip(Terrain3D::heights_of(world, id)).zip(world.world_matrix(id)) else { continue };
             let back = place.inverse();
             if back.is_finite() {
                 let edge = [area.min, area.max - 1].map(|corner| corner.as_vec2() * heights.cell());

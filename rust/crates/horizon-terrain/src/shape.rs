@@ -4,7 +4,7 @@
 use glam::{Vec2, Vec3};
 
 use crate::brush::round;
-use crate::erode::erode;
+use crate::erode::{erode_with_progress, thermal_with_progress};
 use crate::{Area, BLOCK, Brush, Falloff, Heights, Patch, Stroke, Tool};
 
 /// What happens to the land along a line.
@@ -20,6 +20,8 @@ pub enum Shape {
     Terrace(f32),
     /// Rain washes it out, a little at 0 and as after a long time at 1. The same number is the same rain.
     Erode(f32, u64),
+    /// Scree settles on slopes of `talus` degrees or less. `amount` is from 0 to 1.
+    Thermal { amount: f32, talus: f32 },
 }
 
 /// The part of a step that is level.
@@ -55,6 +57,11 @@ impl Heights {
     /// Shapes the land along a `line`, or around the one place in it, and gives what undoes it. Only corners in `within` are
     /// changed. `None` if nothing is another height.
     pub fn shape(&mut self, shape: Shape, line: &[Vec3], reach: Reach, within: Area) -> Option<Patch> {
+        self.shape_with_progress(shape, line, reach, within, &mut |_| true)
+    }
+
+    /// The same operation, with progress from 0 to 1 for erosion. Returning false cancels erosion before it writes.
+    pub fn shape_with_progress(&mut self, shape: Shape, line: &[Vec3], reach: Reach, within: Area, progress: &mut dyn FnMut(f32) -> bool) -> Option<Patch> {
         let numbers = [reach.full, reach.fade].into_iter().chain(line.iter().flat_map(|at| at.to_array()));
         if line.is_empty() || !numbers.into_iter().all(f32::is_finite) {
             return None;
@@ -64,7 +71,16 @@ impl Heights {
             return self.smooth(line, far, amount.clamp(0.0, 1.0), within);
         }
         if let Shape::Erode(amount, seed) = shape {
-            return self.wash_out(line, reach, (amount, seed), within);
+            if !amount.is_finite() { return None; }
+            return self.wash_out(line, reach, within, progress, |heights, size, cell, weight, progress| {
+                erode_with_progress(heights, size, cell, amount, seed, weight, progress)
+            });
+        }
+        if let Shape::Thermal { amount, talus } = shape {
+            if !amount.is_finite() { return None; }
+            return self.wash_out(line, reach, within, progress, |heights, size, cell, weight, progress| {
+                thermal_with_progress(heights, size, cell, talus, amount.clamp(0.0, 1.0) * PASSES, &mut Vec::new(), weight, progress)
+            });
         }
         if matches!(shape, Shape::Terrace(step) if !(step >= 0.01)) {
             return None;
@@ -103,27 +119,30 @@ impl Heights {
         self.patch(&before, touched)
     }
 
-    fn wash_out(&mut self, line: &[Vec3], reach: Reach, (amount, seed): (f32, u64), within: Area) -> Option<Patch> {
+    fn wash_out(&mut self, line: &[Vec3], reach: Reach, within: Area, progress: &mut dyn FnMut(f32) -> bool,
+        weather: impl FnOnce(&mut [f32], glam::IVec2, f32, &dyn Fn(usize) -> f32, &mut dyn FnMut(f32) -> bool) -> bool) -> Option<Patch> {
         let cell = self.cell();
         let far = (reach.full + reach.fade).max(1.5 * cell);
         let around = |at: &Vec3| Area::around(Vec2::new(at.x, at.z) / cell, far / cell);
         let touched = line.iter().map(around).fold(Area::EMPTY, |all, one| all.join(&one)).overlap(&within);
-        if touched.is_empty() || !amount.is_finite() {
+        if touched.is_empty() || !progress(0.0) {
             return None;
         }
         let (before, size) = (self.clone(), touched.size());
         let mut heights = Vec::new();
         self.read(touched, &mut heights);
         let mut washed = heights.clone();
-        erode(&mut washed, size, cell, amount, seed, &|number| {
+        let weight = |number: usize| {
             let corner = touched.min + glam::IVec2::new(number as i32 % size.x, number as i32 / size.x);
             reach.weight(nearest(line, corner.as_vec2() * cell).0)
-        });
+        };
+        if !weather(&mut washed, size, cell, &weight, &mut |at| progress(0.1 + at * 0.8)) { return None; }
         for (height, new) in heights.iter_mut().zip(washed) {
             if new.is_finite() && new != *height {
                 *height = round(new);
             }
         }
+        if !progress(1.0) { return None; }
         self.write(touched, &heights);
         self.tidy(touched);
         self.patch(&before, touched)

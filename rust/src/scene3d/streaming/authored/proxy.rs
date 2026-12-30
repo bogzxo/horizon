@@ -1,7 +1,7 @@
 //! Low resolution terrain and the outer surfaces of still scenery. The
 //! editor and the player share both the cooker and the list of visible keys.
 use super::*;
-use crate::components3d::{AssetPath, TerrainHeights3D};
+use crate::components3d::{AssetPath, MAX_TERRAIN_EDIT_LAYERS, TerrainHeights3D, TerrainStack};
 use crate::render3d::nanite::{
     self, CookOptions, NaniteMesh, SerialJobs,
     mesh3d::{MaterialSlot, TriMesh},
@@ -21,19 +21,46 @@ pub fn height_grids(
 pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> HeightsByPath {
     let mut result = HashMap::new();
     let Some(files) = files else { return result };
-    for c in groups(scene, |root| is_area(&scene.entities[root]))
-        .map(|group| group.entity(scene))
-        .flat_map(|e| &e.components)
-        .filter(|c| c.type_name == "Terrain3D")
-    {
-        if let Some(name) = field(c, "heights").and_then(Value::as_str)
-            && !result.contains_key(name)
-            && let Some(grid) = files.get(&AssetPath::new(name))
-        {
-            result.insert(name.to_string(), grid.clone());
+    for entity in groups(scene, |root| is_area(&scene.entities[root])).map(|group| group.entity(scene)) {
+        for terrain in entity.components.iter().filter(|c| c.type_name == "Terrain3D") {
+            let Some(path) = field(terrain, "heights").and_then(Value::as_str) else { continue };
+            let stack = terrain_stack(entity, path);
+            let key = stack.as_ref().map_or_else(|| AssetPath::new(path), TerrainStack::key);
+            if result.contains_key(key.as_str()) { continue; }
+            let grid = files.get(&key).cloned().or_else(|| {
+                stack?.compose(number(terrain, "cell", 0.5), |path| files.sculpted_grid(path))
+            });
+            if let Some(grid) = grid {
+                result.insert(key.as_str().to_owned(), grid);
+            }
         }
     }
     result
+}
+
+pub(super) fn terrain_stack(entity: &EntitySpec, path: &str) -> Option<TerrainStack> {
+    let layers: Vec<_> = entity.components.iter().filter(|c| c.type_name == "TerrainEditLayer3D")
+        .filter(|layer| !matches!(field(layer, "enabled"), Some(Value::Bool(false))))
+        .take(MAX_TERRAIN_EDIT_LAYERS).filter_map(|layer| {
+            let path = field(layer, "heights")?.as_str()?;
+            let strength = number(layer, "strength", 1.0);
+            (!path.is_empty() && strength.is_finite() && strength > 0.0).then(|| (AssetPath::new(path), strength.min(1.0)))
+        }).collect();
+    (!path.is_empty() && !layers.is_empty()).then(|| TerrainStack::new(AssetPath::new(path), layers))
+}
+
+/// Looks up an entity's terrain in a snapshot made by [`height_grids`].
+pub fn terrain_grid<'a>(entity: &EntitySpec, files: &'a HashMap<String, crate::terrain::Heights>) -> Option<&'a crate::terrain::Heights> {
+    let terrain = entity.components.iter().find(|c| c.type_name == "Terrain3D")?;
+    grid_for(entity, terrain, files)
+}
+
+fn grid_for<'a>(entity: &EntitySpec, terrain: &ComponentSpec, files: &'a HeightsByPath) -> Option<&'a crate::terrain::Heights> {
+    let path = field(terrain, "heights")?.as_str()?;
+    match terrain_stack(entity, path) {
+        Some(stack) => files.get(stack.key().as_str()),
+        None => files.get(path),
+    }
 }
 
 #[derive(Default, Clone)]
@@ -485,9 +512,7 @@ impl Surface {
                 "PlantField3D" => self.stand(e, m, c, models, ground),
                 "Terrain3D" => {
                     let cell = number(c, "cell", 0.5);
-                    let h = field(c, "heights")
-                        .and_then(Value::as_str)
-                        .and_then(|path| files.get(path))
+                    let h = grid_for(e, c, files)
                         .map_or_else(
                             || crate::terrain::Heights::new(cell),
                             |grid| grid.clone().with_cell(cell),
@@ -547,7 +572,7 @@ pub(super) fn merge_at(
             .components
             .iter()
             .find(|c| c.type_name == "Terrain3D")?;
-        let grid = heights.get(field(c, "heights")?.as_str()?)?;
+        let grid = grid_for(owner, c, heights)?;
         Some((
             entry.group.parent(scene) * matrix(owner),
             grid.clone().with_cell(number(c, "cell", 0.5)),

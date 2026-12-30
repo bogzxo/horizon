@@ -293,6 +293,35 @@ impl Heights {
         self.tiles.get(&(at.x, at.y))
     }
 
+    /// Rebuilds the sum of a base and its sparse height differences, only where the inputs changed.
+    pub fn blend_layers(&mut self, base: &Self, layers: &[(&Self, f32)], changed: Option<Area>) {
+        self.holes.clone_from(&base.holes);
+        let keys: BTreeSet<_> = match changed {
+            Some(area) => area.squares(TILE).map(|at| (at.x, at.y)).collect(),
+            None => self.tiles.keys().chain(base.tiles.keys())
+                .chain(layers.iter().flat_map(|(layer, _)| layer.tiles.keys())).copied().collect(),
+        };
+        for key in keys {
+            let start = base.tiles.get(&key);
+            let deltas: Vec<_> = layers.iter().filter_map(|(layer, strength)| Some((layer.tiles.get(&key)?, *strength))).collect();
+            if deltas.is_empty() {
+                if let Some(tile) = start {
+                    self.tiles.insert(key, tile.clone());
+                } else {
+                    self.tiles.remove(&key);
+                }
+                continue;
+            }
+            let mut heights = start.map_or_else(|| vec![0.0; TILE_CORNERS], |tile| tile.heights.clone());
+            for (delta, strength) in deltas {
+                for (height, delta) in heights.iter_mut().zip(delta.iter()) {
+                    *height += *delta * strength;
+                }
+            }
+            self.put_tile(IVec2::new(key.0, key.1), heights);
+        }
+    }
+
     /// Takes in the heights of a file. One without any height leaves no tile.
     pub fn put_tile(&mut self, at: IVec2, heights: Vec<f32>) {
         assert_eq!(heights.len(), TILE_CORNERS, "a whole tile");
@@ -304,7 +333,7 @@ impl Heights {
     }
 
     /// Forgets the tiles in `area` that have no height any more, so that they get no file.
-    pub(crate) fn tidy(&mut self, area: Area) {
+    pub fn tidy(&mut self, area: Area) {
         for tile in area.squares(TILE) {
             if self.tiles.get(&(tile.x, tile.y)).is_some_and(|heights| is_flat(heights)) {
                 self.tiles.remove(&(tile.x, tile.y));

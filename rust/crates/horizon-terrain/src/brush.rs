@@ -4,7 +4,7 @@
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
 use glam::{IVec2, Vec2};
 
-use crate::erode::erode;
+use crate::erode::{erode, thermal};
 use crate::shape::terrace;
 use crate::{Area, BLOCK, Heights, Patch};
 
@@ -24,6 +24,8 @@ pub enum Tool {
     Terrace,
     /// Lets it rain, which cuts valleys and fills the hollows below them.
     Erode,
+    /// Moves scree downhill where the slope is steeper than [`Brush::talus`].
+    Thermal,
 }
 
 impl Tool {
@@ -33,7 +35,7 @@ impl Tool {
             Self::Raise => Self::Lower,
             Self::Lower => Self::Raise,
             Self::Smooth => Self::Noise,
-            Self::Noise | Self::Terrace | Self::Erode => Self::Smooth,
+            Self::Noise | Self::Terrace | Self::Erode | Self::Thermal => Self::Smooth,
             Self::Flatten => Self::Flatten,
         }
     }
@@ -79,6 +81,8 @@ pub struct Brush {
     pub level: Option<f32>,
     /// Metres from one step of Terrace to the next.
     pub step: f32,
+    /// The angle where scree settles, in degrees.
+    pub talus: f32,
     /// Does the same on the other side of the middle of the terrain, along x and along z.
     pub mirror: [bool; 2],
 }
@@ -92,6 +96,7 @@ impl Default for Brush {
             falloff: Falloff::Soft,
             level: None,
             step: 2.0,
+            talus: 35.0,
             mirror: [false; 2],
         }
     }
@@ -116,6 +121,8 @@ pub struct Stroke {
     noise: FastNoiseLite,
     /// Another number for each time that it rains.
     rain: u64,
+    /// Distance to the next thermal dab. None puts the first dab at the start of the stroke.
+    thermal_left: Option<f64>,
     around: Vec<f32>,
     smooth: Vec<f32>,
     sums: Vec<f32>,
@@ -140,6 +147,7 @@ impl Stroke {
             touched: Area::EMPTY,
             noise,
             rain: (seed as u32 as u64) << 32,
+            thermal_left: None,
             around: Vec::new(),
             smooth: Vec::new(),
             sums: Vec::new(),
@@ -163,6 +171,9 @@ impl Stroke {
             return Area::EMPTY;
         }
         let radius = self.brush.radius.max(LEAST * heights.cell());
+        if self.brush.tool == Tool::Thermal {
+            return self.thermal_along(heights, place, radius);
+        }
         // Close enough together that a quick stroke is a valley and no row of holes.
         let steps = ((place - self.last).length() / (radius * 0.25)).ceil().clamp(1.0, 256.0);
         let mut changed = Area::EMPTY;
@@ -170,6 +181,26 @@ impl Stroke {
             let at = self.last.lerp(place, step as f32 / steps);
             changed = changed.join(&self.dab(heights, at, radius, seconds / steps));
         }
+        self.last = place;
+        self.touched = self.touched.join(&changed);
+        changed
+    }
+
+    fn thermal_along(&mut self, heights: &mut Heights, place: Vec2, radius: f32) -> Area {
+        let from = self.last.as_dvec2();
+        let to = place.as_dvec2();
+        let length = from.distance(to);
+        let step = f64::from(radius) * 0.25;
+        let mut next = self.thermal_left.unwrap_or(0.0).min(step);
+        let mut changed = Area::EMPTY;
+        while next <= length + 1e-7 {
+            let share = if length == 0.0 { 0.0 } else { (next / length).min(1.0) };
+            let at = from.lerp(to, share).as_vec2();
+            let at = Vec2::new(round(at.x), round(at.y));
+            changed = changed.join(&self.dab(heights, at, radius, 1.0 / 12.0));
+            next += step;
+        }
+        self.thermal_left = Some((next - length).max(1e-7));
         self.last = place;
         self.touched = self.touched.join(&changed);
         changed
@@ -236,14 +267,19 @@ impl Stroke {
         if blur > 0 {
             self.blur(seen, blur);
         }
+        let falloff = self.brush.falloff;
+        let weight_of = |number: usize| {
+            let corner = seen.min + IVec2::new(number as i32 % seen.size().x, number as i32 / seen.size().x);
+            falloff.weight((corner.as_vec2() - middle).length() / reach)
+        };
         if tool == Tool::Erode {
             self.rain += 1;
             self.smooth.clone_from(&self.around);
-            let (wide, falloff) = (seen.size().x, self.brush.falloff);
-            erode(&mut self.smooth, seen.size(), cell, strength * seconds, self.rain, &|number| {
-                let corner = seen.min + IVec2::new(number as i32 % wide, number as i32 / wide);
-                falloff.weight((corner.as_vec2() - middle).length() / reach)
-            });
+            erode(&mut self.smooth, seen.size(), cell, strength * seconds, self.rain, &weight_of);
+        }
+        if tool == Tool::Thermal {
+            self.smooth.clone_from(&self.around);
+            thermal(&mut self.smooth, seen.size(), cell, self.brush.talus, strength * seconds * 12.0, &mut self.sums, &weight_of);
         }
         if tool == Tool::Terrace {
             // By the ground before the stroke, or the steps would wander while the brush rests.
@@ -270,7 +306,7 @@ impl Stroke {
                     Tool::Smooth => height + (self.smooth[here] - height) * share(weight),
                     Tool::Flatten => height + (self.level - height) * share(weight),
                     Tool::Terrace => height + (terrace(self.smooth[here], step) - height) * share(weight),
-                    Tool::Erode => self.smooth[here],
+                    Tool::Erode | Tool::Thermal => self.smooth[here],
                     Tool::Noise => {
                         let place = Vec2::new(x as f32, (area.min.y + row) as f32) * cell * side;
                         height + self.noise.get_noise_2d(place.x, place.y) * rise * 0.5 * weight

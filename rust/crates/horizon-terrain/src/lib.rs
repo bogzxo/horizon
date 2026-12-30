@@ -2,6 +2,7 @@
 //! the files that it is kept in. It knows nothing of a scene, of physics or of a renderer.
 
 mod brush;
+mod elevation;
 mod erode;
 mod files;
 mod heights;
@@ -11,6 +12,7 @@ mod stamp;
 mod surface;
 
 pub use brush::{Brush, Falloff, Stroke, Tool};
+pub use elevation::{ElevationMap, HeightImport};
 pub use files::{FileError, read_tile, tile_name, tile_of_name, write_tile};
 pub use heights::{Area, BLOCK, Heights, Hit, PIECE, Patch, TILE, Tile, diagonal, on_cell};
 pub use maps::{HeightMap, MapError};

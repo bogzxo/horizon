@@ -45,6 +45,9 @@ pub struct Terrain3D {
     /// Metres from one height to the next. Smaller ones show more and cost more.
     #[serde(default = "usual_cell")]
     pub cell: f32,
+    /// Prevents the editor from sculpting the base. It can still work on another layer.
+    #[serde(default)]
+    pub base_locked: bool,
 }
 
 fn usual_cell() -> f32 {
@@ -62,9 +65,31 @@ impl Default for Terrain3D {
             vertex_colors: false,
             heights: AssetPath::default(),
             cell: usual_cell(),
+            base_locked: false,
         }
     }
 }
+
+/// Holds height differences for the sculpted `Terrain3D` on the same entity.
+/// A `TerrainLayer3D` holds a surface material.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerrainEditLayer3D {
+    /// Folder of height differences, in metres at the terrain's grid spacing.
+    pub heights: AssetPath,
+    /// From 0 for no change to 1 for the whole difference.
+    pub strength: f32,
+    /// Prevents the editor from sculpting this layer.
+    pub locked: bool,
+}
+
+impl Default for TerrainEditLayer3D {
+    fn default() -> Self {
+        Self { heights: AssetPath::default(), strength: 1.0, locked: false }
+    }
+}
+
+pub const MAX_TERRAIN_EDIT_LAYERS: usize = 8;
 
 /// Where a layer lies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

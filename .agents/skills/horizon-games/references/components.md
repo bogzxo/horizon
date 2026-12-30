@@ -93,6 +93,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | Component | |
 | --- | --- |
 | `Terrain3D` | Terrain with up to four materials, each a `TerrainLayer3D` on the same entity. Layers blend by height, so sand and grass fill the joints between stones first. Covers the mesh of the entity, or is a sculpted terrain of its own, see `heights`. |
+| `TerrainEditLayer3D` | A sparse height difference on the sculpted `Terrain3D` of the same entity. Up to eight layers are summed before rivers, roads and holes are applied. |
 | `TerrainLayer3D` | A layer of the `Terrain3D` on the same entity. An entity can have several. |
 | `TerrainHole3D` | Cuts an opening into every `Terrain3D` above and below it, for example for a cellar or a tunnel entrance. The terrain isn't rendered there and has no collisions. The sculpted terrain itself isn't changed. |
 | `Water3D` | A lake, pool or pond with waves created by the wind. The entity is at the center of its surface. |

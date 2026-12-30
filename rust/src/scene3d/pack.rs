@@ -21,7 +21,7 @@ use crate::assets3d::{
 use crate::components3d::{
     Breakable3D, FieldSet3D, Garments3D, Growth3D, LookFile, LookKind, Material3D, Materials3D, Mesh3D,
     ParticleEmitter3D, PathMesh3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainHeights3D,
-    TerrainLayer3D, TerrainLook, block_tree, has_path_geometry, look_files, pieces_of, show_path_geometry, sites_in,
+    TerrainEditLayer3D, TerrainLayer3D, TerrainLook, block_tree, has_path_geometry, look_files, pieces_of, show_path_geometry, sites_in,
 };
 use crate::content::{ContentStore, DiskSource};
 use crate::hidl::{Value, documents::{PresetKind, read_preset}};
@@ -56,6 +56,7 @@ pub(super) struct Wanted {
     masks: BTreeSet<AssetPath>,
     /// Ground that somebody has sculpted.
     terrains: Vec<TerrainLook>,
+    terrain_deltas: BTreeSet<AssetPath>,
     /// The rivers and roads of each scene that dig into it, by its folder.
     sites: BTreeMap<AssetPath, Vec<Site>>,
     /// Authoring worlds retained only when they need terrain to generate their mesh sections.
@@ -158,8 +159,11 @@ impl Wanted {
             for ground in entity.components::<Terrain3D>() {
                 self.want(&ground.mask, TextureKind::Data);
                 self.masks.insert(ground.mask.clone());
-                self.terrains.extend(ground.look().filter(|look| !self.terrains.contains(look)));
+                if !ground.heights.is_empty() { self.terrain_deltas.insert(ground.heights.clone()); }
+                self.terrains.extend(ground.look_for(entity).filter(|look| !self.terrains.contains(look)));
             }
+            self.terrain_deltas.extend(entity.components::<TerrainEditLayer3D>()
+                .filter(|layer| !layer.heights.is_empty()).map(|layer| layer.heights.clone()));
             for layer in entity.components::<TerrainLayer3D>() {
                 let maps = [
                     (layer.map(&layer.base_color_map), TextureKind::Color),
@@ -252,7 +256,7 @@ pub fn cook_game(
             Err(why) => game.problems.push(format!("{}: {why}", path.as_str())),
         }
     }
-    let (ground, bases) = pack_terrains(&root, wanted.terrains, &wanted.sites, &mut game, &mut index);
+    let (ground, bases) = pack_terrains(&root, wanted.terrains, wanted.terrain_deltas, &wanted.sites, &mut game, &mut index);
     for mut world in wanted.paths {
         let mut heights = TerrainHeights3D::default();
         for folder in heights.wanted(&world) {
@@ -370,23 +374,26 @@ pub fn cook_game(
 fn pack_terrains(
     root: &Path,
     terrains: Vec<TerrainLook>,
+    mut folders: BTreeSet<AssetPath>,
     sites: &BTreeMap<AssetPath, Vec<Site>>,
     game: &mut CookedGame,
     index: &mut PackedIndex,
 ) -> (Vec<MeshSource>, BTreeMap<AssetPath, Heights>) {
     let mut pieces = vec![];
     let mut bases = BTreeMap::new();
-    for look in terrains {
-        let mut heights = Heights::new(look.cell);
-        let files = std::fs::read_dir(root.join(look.path.as_str())).into_iter().flatten().flatten();
+    folders.extend(terrains.iter().filter(|look| look.stack.is_none()).map(|look| look.path.clone()));
+    folders.extend(terrains.iter().filter_map(|look| look.stack.as_ref()).flat_map(|stack| stack.paths().cloned()));
+    for path in folders {
+        let mut heights = Heights::default();
+        let files = std::fs::read_dir(root.join(path.as_str())).into_iter().flatten().flatten();
         let mut tiles = vec![];
         for (tile, file) in files.filter_map(|file| Some((tile_of_name(file.file_name().to_str()?)?, file.path()))) {
-            let name = format!("{}/{}", look.path.as_str(), tile_name(tile));
+            let name = format!("{}/{}", path.as_str(), tile_name(tile));
             match std::fs::read(&file).map_err(|why| why.to_string()).and_then(|bytes| read_tile(&bytes).map_err(|why| why.to_string())) {
                 Ok(read) => {
                     heights.put_tile(tile, read);
                     tiles.push(tile);
-                    game.files.insert(format!("{CACHE_DIRECTORY}/{}", crate::assets3d::shipped_tile(&look.path, tile)), file);
+                    game.files.insert(format!("{CACHE_DIRECTORY}/{}", crate::assets3d::shipped_tile(&path, tile)), file);
                     game.replaced.insert(name);
                 }
                 Err(why) => game.problems.push(format!("{name}: {why}")),
@@ -394,7 +401,15 @@ fn pack_terrains(
         }
         // In the same order wherever the disk had them, so that the same project is the same game.
         tiles.sort_unstable_by_key(|tile| tile.to_array());
-        index.add_terrain(&look.path, tiles);
+        index.add_terrain(&path, tiles);
+        bases.insert(path, heights);
+    }
+    for look in terrains {
+        let heights = match &look.stack {
+            Some(stack) => stack.compose(look.cell, |path| bases.get(path)),
+            None => bases.get(&look.path).map(|base| base.clone().with_cell(look.cell)),
+        };
+        let Some(heights) = heights else { continue };
         pieces.extend(look.pieces().map(|piece| MeshSource::Terrain(heights.part(Area::of_piece(piece)))));
         for site in sites.get(&look.path).into_iter().flatten() {
             let beds = site.beds(&heights);
@@ -407,7 +422,6 @@ fn pack_terrains(
                 }
             }
         }
-        bases.insert(look.path, heights);
     }
     (pieces, bases)
 }
@@ -765,7 +779,13 @@ entity Wall {
     }
 
     const VALE: &str = r#"scene 3d
-entity Land { rotation: (0, 20, 0), Terrain3D ground { heights: "terrain/Vale", size: (128, 128), cell: 0.5 } }
+entity Land {
+  rotation: (0, 20, 0),
+  Terrain3D ground { heights: "terrain/Vale", size: (128, 128), cell: 0.5 },
+  TerrainEditLayer3D rise { heights: "terrain/Rise", strength: 0.5 },
+  TerrainEditLayer3D off { heights: "terrain/Off", enabled: false },
+  TerrainEditLayer3D zero { heights: "terrain/Zero", strength: 0 }
+}
 entity Valley {
   position: (3, 0, -2), rotation: (0, 37, 4),
   entity Brook {
@@ -781,19 +801,26 @@ entity Valley {
     #[test]
     fn a_finished_game_has_the_ground_with_the_beds_of_its_rivers() {
         let project = Folder::new("vale");
-        for folder in ["scenes", "terrain", "terrain/Vale"] {
+        for folder in ["scenes", "terrain", "terrain/Vale", "terrain/Rise", "terrain/Off", "terrain/Zero"] {
             std::fs::create_dir(project.path().join(folder)).unwrap();
         }
         let hills: Vec<f32> = (0..TILE * TILE).map(|at| 2.0 + ((at % TILE) as f32 * 0.05).sin() * ((at / TILE) as f32 * 0.07).cos()).collect();
+        let rise = write_tile(&vec![4.0; (TILE * TILE) as usize]).unwrap();
         for tile in [IVec2::NEG_ONE, IVec2::new(0, -1), IVec2::new(-1, 0), IVec2::ZERO] {
             std::fs::write(project.path().join("terrain/Vale").join(tile_name(tile)), write_tile(&hills).unwrap()).unwrap();
+            std::fs::write(project.path().join("terrain/Rise").join(tile_name(tile)), &rise).unwrap();
         }
+        std::fs::write(project.path().join("terrain/Off").join(tile_name(IVec2::ZERO)), &rise).unwrap();
+        std::fs::write(project.path().join("terrain/Zero").join(tile_name(IVec2::ZERO)), &rise).unwrap();
         let documents = ["scenes/Dug.scene.hor", "scenes/Flat.scene.hor"].map(str::to_owned);
         for (path, carves) in documents.iter().zip(["", "carves_terrain: false"]) {
             std::fs::write(project.path().join(path), VALE.replace("CARVES", carves)).unwrap();
         }
         let game = cook_game(&documents, &mut CookService::new(project.path(), WorkScheduler::new(4)), &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
+        for path in ["terrain/Off", "terrain/Zero"] {
+            assert!(game.replaced.contains(&format!("{path}/{}", tile_name(IVec2::ZERO))));
+        }
 
         let player = Folder::new("walker");
         let (mut pack, mut places) = (vec![0; 8], vec![]);
@@ -815,12 +842,14 @@ entity Valley {
             let started = std::time::Instant::now();
             let heights = loop {
                 service.provide_collisions(&mut world);
-                if let Some(heights) = terrain.heights_in(&world) {
+                if let Some(heights) = Terrain3D::heights_of(&world, ground) {
                     break heights;
                 }
                 assert!(started.elapsed() < Duration::from_secs(20), "the heights of {path} aren't there");
                 std::thread::sleep(Duration::from_millis(2));
             };
+            let authored = Terrain3D::sculpted_of(&world, ground).unwrap();
+            assert_eq!(authored.height_at(glam::Vec2::ZERO), 4.0);
             // As another processor may work them out.
             let mut nearly = heights.clone();
             let (area, mut all) = (terrain.area().unwrap(), vec![]);
@@ -835,6 +864,23 @@ entity Valley {
                 }
                 assert_eq!(service.stats().meshes_cooked, 0, "a piece of {path} isn't in the game");
                 shown.push(pieces);
+            }
+            let layer = |path: &str| world.components_of(ground).find(|&id| {
+                world.component::<TerrainEditLayer3D>(id).is_some_and(|layer| layer.heights.as_str() == path)
+            }).unwrap();
+            let (off, zero) = (layer("terrain/Off"), layer("terrain/Zero"));
+            assert!(world.set_enabled(off, true));
+            world.component_mut::<TerrainEditLayer3D>(zero).unwrap().strength = 0.5;
+            let started = std::time::Instant::now();
+            loop {
+                world.fixed_update(1.0 / 60.0);
+                service.provide_collisions(&mut world);
+                if let Some(grid) = Terrain3D::sculpted_of(&world, ground) {
+                    assert_eq!(grid.height_at(glam::Vec2::ZERO), 10.0);
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "the enabled heights of {path} aren't there");
+                std::thread::sleep(Duration::from_millis(2));
             }
         });
         let [dug, _, flat, _] = &shown[..] else { panic!("{} times all pieces", shown.len()) };

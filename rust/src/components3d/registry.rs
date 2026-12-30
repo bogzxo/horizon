@@ -174,6 +174,7 @@ pub fn register(registry: &mut Registry) {
         .register(block())
         .register(material())
         .register(ground())
+        .register(ground_edits())
         .register(ground_layer())
         .register(fields!(component::<DirectionalLight3D>("Rendering", "DirectionalLight3D", "Lighting");
             color: color;
@@ -514,7 +515,12 @@ pub(super) fn material() -> ComponentType<Material3D> {
 
 fn ground() -> ComponentType<Terrain3D> {
     let ground = texts!(component::<Terrain3D>("Rendering", "Terrain3D", "Rendering"); Text: slot = str::to_owned);
-    fields!(texts!(ground; Asset: mask = AssetPath::new, heights = AssetPath::new); vec2: size, center; float: sharpness, cell; bool: vertex_colors;)
+    fields!(texts!(ground; Asset: mask = AssetPath::new, heights = AssetPath::new); vec2: size, center; float: sharpness, cell; bool: vertex_colors, base_locked;)
+}
+
+fn ground_edits() -> ComponentType<TerrainEditLayer3D> {
+    let layer = component::<TerrainEditLayer3D>("Rendering", "TerrainEditLayer3D", "Rendering");
+    fields!(texts!(layer; Asset: heights = AssetPath::new); float: strength; bool: locked;)
 }
 
 fn ground_layer() -> ComponentType<TerrainLayer3D> {

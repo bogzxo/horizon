@@ -27,7 +27,7 @@ mod profile;
 pub(in crate::scene3d::streaming) use profile::read as crown;
 pub use proxy::{
     Proxies, cook_cells, cook_cells_with_grids, cook_cells_with_models, cook_proxies,
-    cook_with_heights, cook_with_models, height_grids, show_proxies,
+    cook_with_heights, cook_with_models, height_grids, show_proxies, terrain_grid,
 };
 pub use runtime::{
     CellStatus, LoadId, Proxy, State, Stats, apply, cells, load_around, preparing, ready, show_sections,
@@ -337,7 +337,7 @@ fn keep_alone(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -
         match name.as_str() {
             "Mesh3D" | "Material3D" | "PrototypeBlock3D" | "Collider3D" | "BlockCollider3D"
             | "OmniLight3D" | "SpotLight3D" | "ReflectionProbe3D" | "LightProbeVolume3D"
-            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Scatter3D" | "Streaming3D"
+            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "TerrainEditLayer3D" | "Scatter3D" | "Streaming3D"
             | "FogVolume3D" | "Hair3D" | "Garment3D" => {}
             "AudioArea3D" if !e.nowhere => {}
             "AudioSource3D"
@@ -415,7 +415,7 @@ fn sections(e: &EntitySpec) -> Option<(Area, f32)> {
         || e.components.iter().any(|c| {
             !matches!(
                 c.type_name.as_str(),
-                "Terrain3D" | "TerrainLayer3D" | "Streaming3D"
+                "Terrain3D" | "TerrainLayer3D" | "TerrainEditLayer3D" | "Streaming3D"
             )
         })
         || field(t, "heights")

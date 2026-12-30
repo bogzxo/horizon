@@ -11,7 +11,7 @@ use glam::{Affine3, IVec2, Vec2, Vec3};
 use super::beds::{Beds, Digger, ground};
 use super::holes::{Opening, TerrainHole3D};
 use super::roads::{Grader, Road3D, Strip};
-use super::{AssetPath, GroundMasks3D, Terrain3D};
+use super::{AssetPath, GroundMasks3D, MAX_TERRAIN_EDIT_LAYERS, Terrain3D, TerrainEditLayer3D};
 use crate::nature::{Path3D, River3D, Water3D, Waters};
 use crate::physics3d::{Physics3D, ShapeData, ShapeKey, TerrainCollider3D};
 use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
@@ -27,6 +27,11 @@ const LEFT: usize = 512;
 #[derive(Default)]
 pub struct TerrainHeights3D {
     all: BTreeMap<AssetPath, Known>,
+    identity: Arc<()>,
+    prepared: Option<PreparedHeightLayer>,
+    layered_entities: BTreeMap<usize, TerrainLook>,
+    layered_seen: SeenChanges,
+    mixes: BTreeMap<AssetPath, Mix>,
     /// Up to where the changes of the world are read, for the files and for the colliders.
     looked: SeenChanges,
     seen: SeenChanges,
@@ -45,6 +50,41 @@ pub struct TerrainHeights3D {
     characters: crate::scene::Holders<crate::physics3d::CharacterBody3D>,
     #[cfg(not(target_arch = "wasm32"))]
     moving: crate::scene::Holders<crate::physics3d::RigidBody3D>,
+}
+
+/// The current files of a terrain, for preparing the sum of an imported layer on a worker.
+pub struct HeightLayerInputs {
+    identity: Arc<()>,
+    stack: TerrainStack,
+    sources: BTreeMap<AssetPath, (u64, Heights)>,
+}
+
+/// A sum that the terrain may take up when the matching layer is attached and its source files still agree.
+pub struct PreparedHeightLayer {
+    identity: Arc<()>,
+    path: AssetPath,
+    added: AssetPath,
+    stamps: BTreeMap<AssetPath, u64>,
+    sum: Heights,
+}
+
+impl HeightLayerInputs {
+    /// Adds an imported layer at full strength in the same order used by the renderer and the player.
+    pub fn prepare(self, added: AssetPath, delta: &Heights) -> Option<PreparedHeightLayer> {
+        let Self { identity, stack, sources } = self;
+        let layers = stack.layers.into_iter().chain([(added.clone(), 1.0)]).collect();
+        let stack = TerrainStack::new(stack.base, layers);
+        let sum = stack.compose(delta.cell(), |path| {
+            if *path == added { Some(delta) } else { sources.get(path).map(|(_, grid)| grid) }
+        })?;
+        let stamps = sources.into_iter().map(|(path, (stamp, _))| (path, stamp)).collect();
+        Some(PreparedHeightLayer { identity, path: stack.key(), added, stamps, sum })
+    }
+}
+
+struct Mix {
+    stack: Arc<TerrainStack>,
+    sources: Vec<(u64, u64)>,
 }
 
 /// The rivers and roads of a world, and where they dig.
@@ -148,6 +188,23 @@ impl Known {
 }
 
 impl TerrainHeights3D {
+    /// Offers a precomputed sum for the next refresh, after attaching the layer and supplying its heights.
+    pub fn offer_edit_layer(&mut self, mut layer: PreparedHeightLayer) {
+        if !Arc::ptr_eq(&self.identity, &layer.identity) { return; }
+        let Some(added) = self.all.get(&layer.added).filter(|known| known.is_there && known.by_hand) else { return };
+        layer.stamps.insert(layer.added.clone(), added.stamps[0]);
+        self.prepared = Some(layer);
+    }
+
+    /// Recomputes edited terrain after an authoring tool has supplied its grids.
+    pub fn refresh(world: &mut World) {
+        let Some(mut heights) = world.resources.get_mut::<Self>().map(std::mem::take) else { return };
+        let changed = heights.dig(world);
+        heights.paint_roads(world);
+        world.resources.insert(heights);
+        if changed { world.note_given(); }
+    }
+
     /// Shows these heights in place of the files in `path`, which needn't be there yet. `changed` is what is different since the
     /// last call for this path, and with `None` it is looked for. The heights share their tiles, so this costs next to nothing.
     pub fn sculpt(&mut self, path: &AssetPath, heights: &Heights, changed: Option<Area>) {
@@ -174,10 +231,14 @@ impl TerrainHeights3D {
         }
     }
 
-    /// The heights of a folder. `None` until its files are read. The size of their cells is that of the terrain that asks, see
-    /// [`Terrain3D::heights_in`].
+    /// The heights of a folder. `None` until its files are read.
     pub fn get(&self, path: &AssetPath) -> Option<&Heights> {
         self.all.get(path).filter(|known| known.is_there).map(|known| &known.heights)
+    }
+
+    /// Heights before rivers, roads and openings are laid over them.
+    pub fn sculpted_grid(&self, path: &AssetPath) -> Option<&Heights> {
+        self.all.get(path).filter(|known| known.is_there).map(|known| &known.base)
     }
 
     /// Whether the world has no terrain with heights.
@@ -205,8 +266,11 @@ impl TerrainHeights3D {
         }
         let mut look = |entity: &crate::scene::Entity| {
             for terrain in entity.components::<Terrain3D>().filter(|terrain| !terrain.heights.is_empty()) {
-                if !self.all.contains_key(&terrain.heights) {
-                    self.all.insert(terrain.heights.clone(), Known::default());
+                self.all.entry(terrain.heights.clone()).or_default();
+            }
+            for layer in entity.enabled_components::<TerrainEditLayer3D>().take(MAX_TERRAIN_EDIT_LAYERS) {
+                if !layer.heights.is_empty() {
+                    self.all.entry(layer.heights.clone()).or_default();
                 }
             }
         };
@@ -214,7 +278,7 @@ impl TerrainHeights3D {
             Some(changes) => changes.filter_map(|slot| world.entity_in(slot)).for_each(|(_, entity)| look(entity)),
             None => world.iter().for_each(|(_, entity)| look(entity)),
         }
-        self.all.keys().cloned().collect()
+        self.all.keys().filter(|path| !self.mixes.contains_key(*path)).cloned().collect()
     }
 
     /// Takes in what the files say. Returns whether that is new.
@@ -245,6 +309,7 @@ impl TerrainHeights3D {
     /// Lets the rivers of the world dig their beds. Until one of them or a terrain has changed this only looks through what
     /// has. Returns whether any heights are new.
     pub(crate) fn dig(&mut self, world: &World) -> bool {
+        let mut is_new = self.mix_layers(world);
         let digging = &mut self.rivers;
         // A road is as high as the ground, so it changes with that.
         let is_stale = |path: &AssetPath, site: &Site| !site.roads.is_empty() && self.all.get(path).is_some_and(|known| known.stamps[0] != known.stamps[1]);
@@ -252,14 +317,13 @@ impl TerrainHeights3D {
         let sites = if digging.look(world) {
             digging.sites(world)
         } else if stale.is_empty() {
-            return false;
+            return is_new;
         } else {
             digging.sites.clone()
         };
-        let mut is_new = false;
         for path in digging.sites.keys().chain(sites.keys()).collect::<BTreeSet<_>>() {
             let (old, new) = (digging.sites.get(path), sites.get(path));
-            if old == new && !stale.contains(path) {
+            if (old == new && !stale.contains(path)) || (new.is_none() && !self.all.contains_key(path)) {
                 continue;
             }
             let known = self.all.entry(path.clone()).or_default();
@@ -276,6 +340,74 @@ impl TerrainHeights3D {
         }
         digging.strips = Some(digging.paint(world, &sites, &self.all));
         digging.sites = sites;
+        is_new
+    }
+
+    fn mix_layers(&mut self, world: &World) -> bool {
+        let layer_at = |entity: &Entity| entity.enabled_components::<Terrain3D>().next()
+            .and_then(|terrain| terrain.look_for(entity)).filter(|look| look.stack.is_some());
+        let mut changed = false;
+        match world.changes_since(&mut self.layered_seen) {
+            Some(slots) => {
+                for slot in slots {
+                    let look = world.entity_in(slot).and_then(|(_, entity)| layer_at(entity));
+                    if self.layered_entities.get(&slot) != look.as_ref() {
+                        changed = true;
+                        if let Some(look) = look {
+                            self.layered_entities.insert(slot, look);
+                        } else {
+                            self.layered_entities.remove(&slot);
+                        }
+                    }
+                }
+            }
+            None => {
+                self.layered_entities = world.iter().filter_map(|(id, entity)| Some((id.index(), layer_at(entity)?))).collect();
+                changed = true;
+            }
+        }
+        let mut is_new = false;
+        if changed {
+            let paths: BTreeSet<_> = self.layered_entities.values().map(|look| &look.path).collect();
+            self.mixes.retain(|path, _| {
+                if paths.contains(path) { return true; }
+                is_new |= self.all.remove(path).is_some();
+                false
+            });
+            for look in self.layered_entities.values() {
+                self.mixes.entry(look.path.clone()).or_insert_with(|| Mix {
+                    stack: look.stack.as_ref().unwrap().clone(),
+                    sources: Vec::new(),
+                });
+            }
+        }
+        let mut prepared = self.prepared.take();
+        for (path, mix) in &mut self.mixes {
+            let sources: Option<Vec<_>> = mix.stack.paths().map(|path| self.all.get(path).filter(|known| known.is_there)).collect();
+            let Some(sources) = sources else { continue };
+            if mix.sources.len() == sources.len() && sources.iter().zip(&mix.sources).all(|(known, seen)| known.stamps[0] == seen.0) {
+                continue;
+            }
+            let changed = (mix.sources.len() == sources.len()).then(|| {
+                sources.iter().zip(&mix.sources).try_fold(Area::EMPTY, |area, (known, &(stamp, version))| {
+                    if known.stamps[0] == stamp { Some(area) }
+                    else { known.since(Some(version)).map(|latest| area.join(&latest)) }
+                })
+            }).flatten();
+            let layers: Vec<_> = sources[1..].iter().zip(&mix.stack.layers).map(|(known, (_, strength))| (&known.base, *strength)).collect();
+            let offered = prepared.take_if(|ready| &ready.path == path);
+            let mut sum;
+            if let Some(ready) = offered.filter(|ready| mix.stack.paths().zip(&sources).all(|(path, known)| ready.stamps.get(path) == Some(&known.stamps[0]))) {
+                sum = ready.sum;
+            } else {
+                sum = self.all.get(path).map(|known| known.base.clone()).unwrap_or_default();
+                sum.blend_layers(&sources[0].base, &layers, changed);
+            }
+            mix.sources = sources.iter().map(|known| (known.stamps[0], known.version)).collect();
+            self.version += 1;
+            self.all.entry(path.clone()).or_default().take(self.version, &sum, changed);
+            is_new = true;
+        }
         is_new
     }
 }
@@ -474,6 +606,44 @@ pub(crate) struct TerrainLook {
     pub path: AssetPath,
     pub cell: f32,
     pub area: Area,
+    pub stack: Option<Arc<TerrainStack>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TerrainStack {
+    pub base: AssetPath,
+    pub layers: Vec<(AssetPath, f32)>,
+}
+
+impl TerrainStack {
+    pub fn new(base: AssetPath, mut layers: Vec<(AssetPath, f32)>) -> Self {
+        layers.sort_unstable_by(|(left, a), (right, b)| left.cmp(right).then(a.total_cmp(b)));
+        Self { base, layers }
+    }
+
+    pub fn paths(&self) -> impl Iterator<Item = &AssetPath> {
+        std::iter::once(&self.base).chain(self.layers.iter().map(|(path, _)| path))
+    }
+
+    pub fn key(&self) -> AssetPath {
+        let mut digest = Hasher::new();
+        let mut add = |path: &AssetPath, strength: f32| {
+            digest.update(&(path.as_str().len() as u64).to_le_bytes());
+            digest.update(path.as_str().as_bytes());
+            digest.update(&strength.to_bits().to_le_bytes());
+        };
+        add(&self.base, 1.0);
+        for (path, strength) in &self.layers { add(path, *strength); }
+        AssetPath::new(&format!("\0terrain-mix/{}", digest.finalize().to_hex()))
+    }
+
+    pub fn compose<'a>(&self, cell: f32, get: impl Fn(&AssetPath) -> Option<&'a Heights>) -> Option<Heights> {
+        let base = get(&self.base)?;
+        let layers: Option<Vec<_>> = self.layers.iter().map(|(path, strength)| Some((get(path)?, *strength))).collect();
+        let mut sum = Heights::new(cell);
+        sum.blend_layers(base, &layers?, None);
+        Some(sum)
+    }
 }
 
 impl TerrainLook {
@@ -498,7 +668,52 @@ impl Terrain3D {
     pub(crate) fn look(&self) -> Option<TerrainLook> {
         let cell = Heights::new(self.cell).cell();
         let is_there = !self.heights.is_empty() && self.size.is_finite();
-        is_there.then(|| TerrainLook { path: self.heights.clone(), cell, area: Area::of_size(self.size.abs(), cell) })
+        is_there.then(|| TerrainLook { path: self.heights.clone(), cell, area: Area::of_size(self.size.abs(), cell), stack: None })
+    }
+
+    pub(crate) fn look_for(&self, entity: &Entity) -> Option<TerrainLook> {
+        let mut look = self.look()?;
+        let layers: Vec<_> = entity.enabled_components::<TerrainEditLayer3D>().take(MAX_TERRAIN_EDIT_LAYERS)
+            .filter(|layer| !layer.heights.is_empty() && layer.strength.is_finite() && layer.strength > 0.0)
+            .map(|layer| (layer.heights.clone(), layer.strength.min(1.0))).collect();
+        if !layers.is_empty() {
+            let stack = TerrainStack::new(self.heights.clone(), layers);
+            look.path = stack.key();
+            look.stack = Some(Arc::new(stack));
+        }
+        Some(look)
+    }
+
+    /// The composed heights for this entity, in the grid of its terrain.
+    pub fn heights_of(world: &World, id: EntityId) -> Option<Heights> {
+        let look = whole_terrain(world, id)?;
+        let grid = world.resources.get::<TerrainHeights3D>()?.get(&look.path)?;
+        Some(grid.clone().with_cell(look.cell))
+    }
+
+    /// Whether the height files for this entity's terrain are ready.
+    pub fn has_heights_of(world: &World, id: EntityId) -> bool {
+        whole_terrain(world, id).is_some_and(|look| world.resources.get::<TerrainHeights3D>()
+            .is_some_and(|heights| heights.get(&look.path).is_some()))
+    }
+
+    /// The composed heights before roads, rivers and openings, for sculpting.
+    pub fn sculpted_of(world: &World, id: EntityId) -> Option<Heights> {
+        let look = whole_terrain(world, id)?;
+        let grid = world.resources.get::<TerrainHeights3D>()?.sculpted_grid(&look.path)?;
+        Some(grid.clone().with_cell(look.cell))
+    }
+
+    /// Captures the file versions that would contribute to a new edit layer on this terrain.
+    pub fn edit_layer_inputs(world: &World, id: EntityId) -> Option<HeightLayerInputs> {
+        let look = whole_terrain(world, id)?;
+        let files = world.resources.get::<TerrainHeights3D>()?;
+        let stack = look.stack.map_or_else(|| TerrainStack::new(look.path, vec![]), |stack| (*stack).clone());
+        let sources = stack.paths().map(|path| {
+            let known = files.all.get(path).filter(|known| known.is_there)?;
+            Some((path.clone(), (known.stamps[0], known.base.clone())))
+        }).collect::<Option<_>>()?;
+        Some(HeightLayerInputs { identity: files.identity.clone(), stack, sources })
     }
 
     /// The corners that its heights have, `None` for one that only lies on the mesh beside it. It is made of whole pieces of 64
@@ -507,12 +722,6 @@ impl Terrain3D {
         self.look().map(|look| look.area)
     }
 
-    /// Its heights, with cells as large as it says. `None` for one that only lies on the mesh beside it, or until its files are
-    /// read.
-    pub fn heights_in(&self, world: &World) -> Option<Heights> {
-        let heights = world.resources.get::<TerrainHeights3D>()?.get(&self.heights)?;
-        Some(heights.clone().with_cell(self.cell))
-    }
 }
 
 /// The colliders of a terrain.
@@ -524,9 +733,8 @@ struct Body {
 
 /// The first terrain of an entity that is switched on, if it has heights.
 fn whole_terrain(world: &World, id: EntityId) -> Option<TerrainLook> {
-    let kind = TypeId::of::<Terrain3D>();
-    let info = world.entity(id)?.component_infos().find(|info| info.enabled && info.type_id == kind)?;
-    world.component::<Terrain3D>(info.id)?.look()
+    let entity = world.entity(id)?;
+    entity.enabled_components::<Terrain3D>().next()?.look_for(entity)
 }
 
 fn terrain_of(world: &World, id: EntityId) -> Option<TerrainLook> {
@@ -1026,5 +1234,128 @@ mod tests {
         world.resources.get_or_default::<TerrainHeights3D>();
         tick(&mut world);
         assert_eq!(colliders(&world, id), 0);
+    }
+
+    #[test]
+    fn an_edit_layer_changes_only_its_terrain_and_the_tiles_it_touches() {
+        let mut world = World::new();
+        let yard = world.spawn("Yard");
+        let second = world.spawn("Second yard");
+        world.add(yard, terrain());
+        world.add(second, terrain());
+        let layer_path = AssetPath::new("terrain/Crater");
+        let layer = world.add(yard, TerrainEditLayer3D { heights: layer_path.clone(), strength: 0.5, ..Default::default() }).unwrap();
+
+        let hit = Area::new(IVec2::ZERO, IVec2::ONE);
+        let other = IVec2::new(-1, -1);
+        let mut base = Heights::default();
+        base.write(hit, &[10.0]);
+        base.write(Area::new(other, other + 1), &[4.0]);
+        let mut delta = Heights::default();
+        delta.write(hit, &[-6.0]);
+        let mut files = TerrainHeights3D::default();
+        assert_eq!(files.wanted(&world), [layer_path.clone(), folder()]);
+        files.sculpt(&folder(), &base, None);
+        files.sculpt(&layer_path, &delta, None);
+        assert!(files.dig(&world));
+        let path = whole_terrain(&world, yard).unwrap().path;
+        let sum = files.get(&path).unwrap();
+        assert_eq!(sum.height_at(Vec2::ZERO), 7.0);
+        assert_eq!(files.get(&whole_terrain(&world, second).unwrap().path).unwrap().height_at(Vec2::ZERO), 10.0);
+        let version = files.version();
+        assert!(!files.dig(&world));
+        assert_eq!(files.version(), version);
+
+        delta.write(hit, &[-4.0]);
+        files.sculpt(&layer_path, &delta, Some(hit));
+        assert!(files.dig(&world));
+        let now = files.since(&path, Some(version)).unwrap();
+        assert_eq!(now.changed, Some(hit));
+        assert_eq!(now.heights.height_at(Vec2::ZERO), 8.0);
+        assert!(Arc::ptr_eq(now.heights.tile(other).unwrap(), base.tile(other).unwrap()));
+
+        world.set_enabled(layer, false);
+        files.dig(&world);
+        assert_eq!(whole_terrain(&world, yard).unwrap().path, folder());
+        assert!(files.get(&path).is_none());
+    }
+
+    #[test]
+    fn an_imported_height_layer_uses_the_prepared_grid_only_if_its_inputs_still_match() {
+        use crate::terrain::Area;
+
+        for changed in [false, true] {
+            let mut world = World::new();
+            let land = world.spawn("Land");
+            world.add(land, terrain());
+            let path = AssetPath::new("terrain/Imported");
+            let corner = Area::new(IVec2::ZERO, IVec2::ONE);
+            let (mut base, mut delta) = (Heights::default(), Heights::default());
+            base.write(corner, &[4.0]);
+            delta.write(corner, &[2.0]);
+            world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &base, None);
+            let inputs = Terrain3D::edit_layer_inputs(&world, land).unwrap();
+            let prepared = inputs.prepare(path.clone(), &delta).unwrap();
+            let prepared_tile = prepared.sum.tile(IVec2::ZERO).unwrap().clone();
+            world.add(land, TerrainEditLayer3D { heights: path.clone(), ..Default::default() });
+
+            let mut files = std::mem::take(world.resources.get_or_default::<TerrainHeights3D>());
+            files.sculpt(&path, &delta, None);
+            files.offer_edit_layer(prepared);
+            if changed {
+                base.write(corner, &[9.0]);
+                files.sculpt(&folder(), &base, Some(corner));
+            }
+            assert!(files.dig(&world));
+            let look = whole_terrain(&world, land).unwrap();
+            let composed = files.sculpted_grid(&look.path).unwrap();
+            assert_eq!(composed.at(IVec2::ZERO), if changed { 11.0 } else { 6.0 });
+            assert_eq!(Arc::ptr_eq(composed.tile(IVec2::ZERO).unwrap(), &prepared_tile), !changed);
+        }
+    }
+
+    #[test]
+    fn the_next_refresh_drops_an_imported_grid_that_has_no_attached_layer() {
+        let mut world = World::new();
+        let land = world.spawn("Land");
+        world.add(land, terrain());
+        let raw = Heights::default();
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &raw, None);
+        let path = AssetPath::new("terrain/Unattached");
+        let inputs = Terrain3D::edit_layer_inputs(&world, land).unwrap();
+        let prepared = inputs.prepare(path.clone(), &raw).unwrap();
+        let mut files = std::mem::take(world.resources.get_or_default::<TerrainHeights3D>());
+        files.sculpt(&path, &raw, None);
+        files.offer_edit_layer(prepared);
+        assert!(files.prepared.is_some());
+        files.dig(&world);
+        assert!(files.prepared.is_none());
+    }
+
+    #[test]
+    fn changing_layer_strength_rebuilds_the_dense_sum() {
+        use crate::terrain::TILE;
+
+        let mut world = World::new();
+        let land = world.spawn("Land");
+        world.add(land, Terrain3D { size: Vec2::splat(1024.0), ..terrain() });
+        let layers = [AssetPath::new("terrain/First"), AssetPath::new("terrain/Second")];
+        let ids = layers.each_ref().map(|heights| world.add(land, TerrainEditLayer3D { heights: heights.clone(), ..Default::default() }).unwrap());
+        let mut heights = Heights::default();
+        let tile = vec![1.0; (TILE * TILE) as usize];
+        for at in Area::new(IVec2::splat(-1024), IVec2::splat(1024)).squares(TILE) {
+            heights.put_tile(at, tile.clone());
+        }
+        let mut files = TerrainHeights3D::default();
+        for path in [folder(), layers[0].clone(), layers[1].clone()] {
+            files.sculpt(&path, &heights, None);
+        }
+        assert!(files.dig(&world));
+        world.component_mut::<TerrainEditLayer3D>(ids[0]).unwrap().strength = 0.5;
+        let start = std::time::Instant::now();
+        assert!(files.dig(&world));
+        eprintln!("2048 × 2048 terrain, two dense layers: strength change took {:?} in dig", start.elapsed());
+        let path = whole_terrain(&world, land).unwrap().path;
+        assert_eq!(files.get(&path).unwrap().height_at(Vec2::ZERO), 2.5);
     }
 }

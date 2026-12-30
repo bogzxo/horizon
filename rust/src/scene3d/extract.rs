@@ -1376,7 +1376,7 @@ impl Extractor3D {
                 }
             } else if kind == TypeId::of::<Terrain3D>() {
                 // Only the first counts, for physics and for its layers too.
-                if let Some(look) = walk.world.component::<Terrain3D>(info.id).filter(|_| info.enabled && !has_ground).and_then(Terrain3D::look)
+                if let Some(look) = walk.world.component::<Terrain3D>(info.id).filter(|_| info.enabled && !has_ground).and_then(|ground| ground.look_for(entity))
                     && let (shown, Some(matrix)) = place()
                 {
                     drawn |= self.terrain(walk, entity, info.id, look, (matrix, shown));
