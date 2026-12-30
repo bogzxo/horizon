@@ -81,6 +81,8 @@ pub struct HeadField {
 }
 
 impl HeadField {
+    pub(super) const DISTANCE_LIMIT: f32 = NEAR as f32 * CELL;
+
     /// From the triangles of the skin and of what is worn, on the figure at rest, whose fronts show outward. Those that are far from the
     /// hair don't count.
     pub fn new(groom: &Groom, triangles: &[[Vec3; 3]]) -> Self {
@@ -102,7 +104,7 @@ impl HeadField {
         }
         let solid = filled(&shell);
         let mut away = Grid::<f32> { low: shell.low, size: shell.size, all: vec![0.0; shell.all.len()] };
-        let far = NEAR as f32 * CELL;
+        let far = Self::DISTANCE_LIMIT;
         let find = Near::new(&near);
         let band = near_to(&shell);
         let (size, steps) = (away.size, away.steps());
@@ -130,7 +132,7 @@ impl HeadField {
         let at = (place - grid.low) / CELL - 0.5;
         let most = Vec3::from(grid.size.map(|size| size as f32 - 1.0));
         if !at.is_finite() || at.cmplt(Vec3::ZERO).any() || at.cmpge(most).any() {
-            return NEAR as f32 * CELL;
+            return Self::DISTANCE_LIMIT;
         }
         let whole = at.floor();
         let part = at - whole;

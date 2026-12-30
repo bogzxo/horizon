@@ -18,6 +18,8 @@ const ROUNDS: usize = 4;
 /// A brush takes steps of so much of its radius, so that it doesn't jump over hair.
 const STEP: f32 = 0.25;
 const MOST_STEPS: usize = 64;
+/// Allow rounding in the scalp distance and segment solver.
+const SMOOTH_SLOP: f32 = 0.00002;
 /// Meters from the pointer at which hair is still picked, and how much further away a guide may be for each meter that it is nearer to it.
 const REACH: f32 = 0.012;
 const RATHER: f32 = 3.0;
@@ -115,6 +117,12 @@ pub struct Brushes {
     skin_contacts: Vec<f32>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct SmoothHeight {
+    distance: f32,
+    lift: f32,
+}
+
 impl Brushes {
     pub fn new(groom: Arc<Groom>, head: Arc<HeadField>) -> Self {
         let apart = (0..groom.guide_places.len()).map(|at| head.distance(groom.guide_place(at)).clamp(0.0, APART)).collect();
@@ -137,7 +145,7 @@ impl Brushes {
     pub fn comb_from(&self, style: &mut HairStyle, before: Option<&HairStyle>, brush: &Brush, from: Vec3, to: Vec3) -> bool {
         let steps = steps(brush, from, to);
         let way = |(from, to): (Vec3, Vec3)| (to - from) / steps as f32;
-        self.bend(style, before, brush, [from, to], |step, side, mark, points, moves| {
+        self.bend(style, before, brush, [from, to], false, |step, side, mark, points, moves| {
             let drag = way(side);
             let middle = side.0 + drag * (step as f32 + 0.5);
             let last = last_point(mark, points.len());
@@ -166,7 +174,7 @@ impl Brushes {
 
     pub fn smooth_from(&self, style: &mut HairStyle, before: Option<&HairStyle>, brush: &Brush, from: Vec3, to: Vec3) -> bool {
         let steps = steps(brush, from, to);
-        self.bend(style, before, brush, [from, to], |step, (from, to), mark, points, moves| {
+        self.bend(style, before, brush, [from, to], true, |step, (from, to), mark, points, moves| {
             let middle = from.lerp(to, (step as f32 + 0.5) / steps as f32);
             let grown = grown_tip(points, mark).map_or(0.0, |(tip, end)| brush.weight(nearest(tip, end, middle, middle).2));
             let last = last_point(mark, points.len()).min(points.len() - 2);
@@ -435,6 +443,7 @@ impl Brushes {
         before: Option<&HairStyle>,
         brush: &Brush,
         [from, to]: [Vec3; 2],
+        smooth: bool,
         push: impl Fn(usize, (Vec3, Vec3), &GuideMark, &[Vec3], &mut [Vec3]) + Sync,
     ) -> bool {
         if !self.takes(style, from, to) || !brush.is_one() {
@@ -448,6 +457,7 @@ impl Brushes {
         let areas: Vec<_> = sides.clone().map(|(a, b)| (a.min(b) - pad, a.max(b) + pad)).collect();
         // Only nearby guides need brush steps. Keep the pointer path on this thread so every move need not start a job per core.
         let mut moves = vec![Vec3::ZERO; long];
+        let mut heights = smooth.then(|| vec![SmoothHeight::default(); long]);
         for (guide, points) in style.places.chunks_exact_mut(long).enumerate() {
             let mark = &marks[guide];
             let extent = points.iter().copied().chain(grown_tip(points, mark).map(|(_, end)| end));
@@ -455,7 +465,10 @@ impl Brushes {
             if !areas.iter().any(|(a, b)| low.cmple(*b).all() && high.cmpge(*a).all()) {
                 continue;
             }
+            let first = guide * long;
+            let start = before.and_then(|before| before.places.get(first..first + long));
             let mut length = None;
+            let mut limit = None;
             for step in 0..steps {
                 moves.fill(Vec3::ZERO);
                 sides.clone().for_each(|side| push(step, side, mark, points, &mut moves));
@@ -463,22 +476,81 @@ impl Brushes {
                     continue;
                 }
                 if brush.keeps_length && length.is_none() {
-                    let first = guide * long;
-                    let previous = before.and_then(|before| before.places.get(first..first + long));
-                    length = Some(lengths(previous.unwrap_or(points)));
+                    length = Some(lengths(start.unwrap_or(points)));
                 }
+                let smooth = heights.as_mut().map(|heights| {
+                    let (normal, top) = *limit.get_or_insert_with(|| self.smooth_limit(start.unwrap_or(points)));
+                    self.smooth_heights(points, &self.apart[first..first + long], normal, top, heights);
+                    (normal, heights.as_slice())
+                });
                 points.iter_mut().zip(&moves).for_each(|(point, more)| *point += *more);
                 if let Some(length) = &length {
-                    self.hold(guide, points, length);
+                    self.hold(guide, points, length, smooth);
                 } else {
                     for (point, place) in points.iter_mut().enumerate().skip(1) {
-                        *place = self.head.pushed(*place, self.apart[guide * long + point]);
+                        *place = self.fit_height(*place, self.apart[first + point], smooth.map(|(normal, heights)| (normal, heights[point])));
                     }
                 }
                 is_changed = true;
             }
         }
         is_changed
+    }
+
+    fn smooth_limit(&self, points: &[Vec3]) -> (Vec3, SmoothHeight) {
+        let normal = self.head.out(points[0]);
+        let distance = points.iter().map(|&place| self.head.distance(place)).fold(0.0, f32::max);
+        let lift = points.iter().map(|&place| place.dot(normal)).fold(f32::NEG_INFINITY, f32::max);
+        (normal, SmoothHeight { distance, lift })
+    }
+
+    fn smooth_heights(&self, points: &[Vec3], apart: &[f32], normal: Vec3, top: SmoothHeight, heights: &mut [SmoothHeight]) {
+        for (at, height) in heights.iter_mut().enumerate().skip(1) {
+            let adjacent = &points[at - 1..=(at + 1).min(points.len() - 1)];
+            let distance = adjacent.iter().map(|&place| self.head.distance(place)).fold(0.0, f32::max);
+            let lift = adjacent.iter().map(|&place| place.dot(normal)).fold(f32::NEG_INFINITY, f32::max);
+            *height = SmoothHeight { distance: top.distance.min(distance).max(apart[at]), lift: top.lift.min(lift) };
+        }
+    }
+
+    fn fit_height(&self, mut place: Vec3, least: f32, limit: Option<(Vec3, SmoothHeight)>) -> Vec3 {
+        if let Some((normal, limit)) = limit {
+            let mut away = self.head.distance(place);
+            if away >= HeadField::DISTANCE_LIMIT - SMOOTH_SLOP {
+                // The distance field saturates outside its band. Keep the lift there along the root normal.
+                let excess = place.dot(normal) - limit.lift;
+                if excess > 0.0 {
+                    place -= normal * excess;
+                    away = self.head.distance(place);
+                }
+            }
+            let excess = away - limit.distance;
+            if excess > SMOOTH_SLOP {
+                place -= self.head.out(place) * excess;
+            }
+        }
+        self.head.pushed(place, least)
+    }
+
+    /// Correct the small change in height that remains after restoring the segment length.
+    fn fit_smoothed_segment(&self, from: Vec3, mut way: Vec3, length: f32, least: f32, cap: (Vec3, SmoothHeight)) -> Vec3 {
+        if length == 0.0 {
+            return from;
+        }
+        for _ in 0..ROUNDS {
+            let place = from + way * length;
+            let correction = self.fit_height(place, least, Some(cap)) - place;
+            let distance = correction.length();
+            if distance <= SMOOTH_SLOP {
+                return place;
+            }
+            let axis = correction / distance;
+            let along = way.dot(axis);
+            let across = (way - axis * along).normalize_or(axis.any_orthonormal_vector());
+            let wanted = (along + distance / length).clamp(-1.0, 1.0);
+            way = axis * wanted + across * (1.0 - wanted * wanted).sqrt();
+        }
+        from + way * length
     }
 
     /// Move the guides away from a line on the scalp, with the roots pinned.
@@ -688,7 +760,7 @@ impl Brushes {
                         *point += move_by * weight;
                     }
                 }
-                self.hold(guide, &mut candidate, &length);
+                self.hold(guide, &mut candidate, &length, None);
                 if let Some(against) = surface {
                     for at in 1..long {
                         let wanted = against.pushed(candidate[at], APART);
@@ -709,14 +781,19 @@ impl Brushes {
     }
 
     /// Gives the pieces of a guide their lengths back, from the root on, and keeps it out of the head.
-    fn hold(&self, guide: usize, points: &mut [Vec3], length: &[f32]) {
+    fn hold(&self, guide: usize, points: &mut [Vec3], length: &[f32], smooth: Option<(Vec3, &[SmoothHeight])>) {
         let first = guide * points.len();
-        for _ in 0..ROUNDS {
+        for round in 0..ROUNDS {
             let mut way = Vec3::Y;
             for at in 1..points.len() {
-                let wanted = self.head.pushed(points[at], self.apart[first + at]);
+                let cap = smooth.map(|(normal, heights)| (normal, heights[at]));
+                let wanted = self.fit_height(points[at], self.apart[first + at], cap);
                 way = (wanted - points[at - 1]).normalize_or(way);
-                points[at] = points[at - 1] + way * length[at - 1];
+                points[at] = if let Some(cap) = cap.filter(|_| round + 1 == ROUNDS) {
+                    self.fit_smoothed_segment(points[at - 1], way, length[at - 1], self.apart[first + at], cap)
+                } else {
+                    points[at - 1] + way * length[at - 1]
+                };
             }
         }
     }
@@ -970,6 +1047,99 @@ mod tests {
             }
         }
         assert!(head.distance(Vec3::splat(9.0)) > 0.01 && head.distance(Vec3::splat(f32::NAN)) > 0.01);
+    }
+
+    #[test]
+    fn four_smooth_strokes_do_not_raise_hair_above_the_crown() {
+        let mut groom = beside_guides(2, 8);
+        groom.low = Vec3::splat(-0.14);
+        groom.high = Vec3::splat(0.14);
+        let ring = [0.0041, 0.0061, 0.0038, 0.0075, 0.0062, 0.0040, 0.0057, 0.0066];
+        let contact = [0.0002, 0.0031, -0.0012, 0.0068, 0.0046, 0.0050, 0.0056, 0.0070];
+        let guides = [(-1.0, ring), (1.0, contact)].into_iter().flat_map(|(side, profile)| {
+            profile.into_iter().enumerate().map(move |(at, lift)| {
+                let turn = 0.035_f32 + at as f32 * 0.050;
+                Vec3::new(side * turn.sin(), turn.cos(), 0.0) * (0.1 + lift)
+            })
+        });
+        groom.guide_places = guides.map(|place| {
+            let packed = (place - groom.low) / (groom.high - groom.low) * 65535.0;
+            packed.to_array().map(|value| value.round() as u16)
+        }).collect();
+        groom.places.clone_from(&groom.guide_places);
+        for (guide, follows) in groom.follows.iter_mut().enumerate() {
+            follows.guides = [guide as u16; 3];
+        }
+        let groom = Arc::new(groom);
+        let head = Arc::new(HeadField::new(&groom, &ball(0.1)));
+        let brushes = Brushes::new(groom.clone(), head.clone());
+        let mut style = HairStyle::new(&groom);
+        style.partings.push(Parting { points: vec![Vec3::new(0.0, 0.1, -0.024), Vec3::new(0.0, 0.1, 0.024)], reach: 0.05 });
+        let brush = Brush { radius: 0.04, is_mirrored: false, ..Brush::default() };
+        let start = style.clone();
+        assert!(head.distance(start.places[10]) < 0.0);
+        let roughness = |points: &[Vec3]| points.windows(3).map(|points| {
+            let a = (points[1] - points[0]).normalize();
+            let b = (points[2] - points[1]).normalize();
+            a.dot(b).clamp(-1.0, 1.0).acos()
+        }).sum::<f32>();
+        let mut better = [0, 0];
+        for _ in 0..4 {
+            let before = style.clone();
+            brushes.smooth_from(&mut style, Some(&before), &brush, Vec3::new(-0.024, 0.106, 0.0), Vec3::new(0.024, 0.106, 0.0));
+            for (at, (old, next)) in before.places.chunks_exact(8).zip(style.places.chunks_exact(8)).enumerate() {
+                better[at] += usize::from(roughness(next) < roughness(old));
+            }
+        }
+        assert!(better.into_iter().all(|count| count >= 3), "fewer than three strokes smoothed a guide: {better:?}");
+        let strands = super::super::style::follow(&groom, &style);
+        let before = super::super::style::follow(&groom, &start);
+        for (after, before) in strands.chunks_exact(8).zip(before.chunks_exact(8)) {
+            let highest = before.iter().map(|&point| head.distance(point)).fold(0.0, f32::max);
+            assert_eq!(after[0], before[0]);
+            for &point in &after[1..] {
+                let away = head.distance(point);
+                assert!(away >= -SMOOTH_SLOP && away <= highest + 4.0 * SMOOTH_SLOP, "{away} at {point}, highest was {highest}");
+            }
+            assert!(roughness(after) < roughness(before) * 0.5, "the guide still has most of its bends");
+        }
+        for (after, before) in style.places.chunks_exact(8).zip(start.places.chunks_exact(8)) {
+            assert!(lengths(after).into_iter().zip(lengths(before)).all(|(a, b)| (a - b).abs() < 1.0e-6));
+        }
+    }
+
+    #[test]
+    fn smooth_takes_out_a_sharp_kink_beside_the_head() {
+        let mut groom = beside_guides(1, 8);
+        groom.low = Vec3::splat(-0.14);
+        groom.high = Vec3::splat(0.14);
+        let points = [
+            [-0.030, 0.106, 0.000], [-0.025, 0.106, 0.000], [-0.020, 0.106, 0.000], [-0.015, 0.106, 0.000],
+            [-0.015, 0.106, 0.005], [-0.015, 0.106, 0.010], [-0.015, 0.106, 0.015], [-0.015, 0.106, 0.020],
+        ];
+        groom.guide_places = points.into_iter().map(Vec3::from).map(|place| {
+            let packed = (place - groom.low) / (groom.high - groom.low) * 65535.0;
+            packed.to_array().map(|value| value.round() as u16)
+        }).collect();
+        groom.places.clone_from(&groom.guide_places);
+        let groom = Arc::new(groom);
+        let head = Arc::new(HeadField::new(&groom, &ball(0.1)));
+        let brushes = Brushes::new(groom.clone(), head);
+        let mut style = HairStyle::new(&groom);
+        let largest_turn = |points: &[Vec3]| points.windows(3).map(|points| {
+            let a = (points[1] - points[0]).normalize();
+            let b = (points[2] - points[1]).normalize();
+            a.dot(b)
+        }).fold(1.0, f32::min);
+        assert!(largest_turn(&style.places).abs() < 0.01);
+        let brush = Brush { is_mirrored: false, ..Brush::default() };
+        for _ in 0..4 {
+            let before = largest_turn(&style.places);
+            brushes.smooth(&mut style, &brush, Vec3::new(-0.015, 0.106, 0.0), Vec3::new(-0.015, 0.106, 0.008));
+            assert!(largest_turn(&style.places) > before, "the sharpest bend did not ease");
+        }
+        let bend = largest_turn(&style.places);
+        assert!(bend > 0.25, "the sharpest bend still has cosine {bend}");
     }
 
     #[test]
