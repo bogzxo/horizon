@@ -182,7 +182,7 @@ mod native {
 
     /// The table of a mesh whose clusters are these nodes in this order.
     pub(crate) fn measure(surface: &Surface, dag: &Dag, order: &[u32]) -> Vec<[f32; 4]> {
-        let [low, high] = surface.room.map(|corner| surface.origin.as_dvec3() + corner.as_dvec3() * f64::from(surface.step));
+        let [low, high] = surface.room.map(|corner| surface.origin.as_dvec3() + corner * f64::from(surface.step));
         let size = (high - low).max_element().max(1e-6);
         // Far from the origin of the mesh an `f32` has no finer steps than these.
         let least = low.abs().max(high.abs()).max_element() * 1e-6;
