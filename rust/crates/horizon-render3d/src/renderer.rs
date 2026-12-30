@@ -2961,7 +2961,8 @@ mod tests {
         #[ignore = "needs a GPU"]
         fn the_outline_follows_a_crate_at_its_contact_with_the_floor() {
             let mut rig = Rig::new(2);
-            rig.world.meshes[0].1 = Arc::new(crate::cull::tests::shapes::cube());
+            let cube = horizon_nanite::mesh3d::primitives::cuboid(Vec3::ONE);
+            rig.world.meshes[0].1 = Arc::new(horizon_nanite::cook(&cube, &Default::default(), &horizon_nanite::SerialJobs).unwrap());
             let floor = [[8.0, 0.0, 0.0, 0.0], [0.0, 0.2, 0.0, -0.1], [0.0, 0.0, 8.0, 0.0]];
             let front = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 0.0]];
             for (instance, (world, max_scale)) in rig.world.instances.iter_mut().zip([(floor, 8.0), (front, 1.0)]) {
