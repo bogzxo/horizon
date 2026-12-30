@@ -36,8 +36,8 @@ struct GpuHair {                      // 256 bytes
 /// direction out of the hair in the upper half of the last one.
 const POSED_WORDS = 6u;
 const MOST_STEPS = 32u;
-/// The least share of its pixels that a strand covers, see `hair_solid` in trial.rs.
-const TRIAL_HAIR_SOLID = 0.0;
+/// The least share of its pixels that a strand tip covers, see `hair_solid` in trial.rs.
+const TRIAL_HAIR_SOLID = 0.35;
 
 fn fold(n: vec3<f32>) -> vec2<f32> {
     let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-9);
@@ -277,13 +277,15 @@ fn tone_of(strand: u32) -> f32 {
 /// The share of its pixels that a strand covers where it is thinner than them. A pixel that is hit in every tenth frame is a dot that
 /// comes and goes. So of ten strands that each cover a tenth, three cover a third and the others have ended, each at a place of its own.
 /// Together they cover the same.
-fn covers(share: f32, strand: u32) -> f32 {
-    if TRIAL_HAIR_SOLID <= 0.0 || share >= TRIAL_HAIR_SOLID { return share; }
-    let stay = share / max(TRIAL_HAIR_SOLID, 0.01);
+fn covers(share: f32, strand: u32, along: f32) -> f32 {
+    // Keep the fine roots as they were. Away from the scalp, favor fewer continuous tips at the same mean coverage.
+    let solid = TRIAL_HAIR_SOLID * smoothstep(0.18, 0.62, along);
+    if solid <= 0.0 || share >= solid { return share; }
+    let stay = share / max(solid, 0.01);
     // Those next to the border between the ones that end and the ones that stay are in between, so that none goes in one step as the
     // camera comes closer.
     let between = max(0.4 * min(stay, 1.0 - stay), 1.0e-4);
-    return TRIAL_HAIR_SOLID * clamp((stay - hashed(strand + 1313u)) / between + 0.5, 0.0, 1.0);
+    return solid * clamp((stay - hashed(strand + 1313u)) / between + 0.5, 0.0, 1.0);
 }
 
 @vertex
@@ -321,7 +323,7 @@ fn vs_hair(@builtin(vertex_index) vertex: u32, @builtin(instance_index) number: 
     out.normal = unfold(unpack4x8unorm(last >> 16u).xy * 2.0 - 1.0);
     out.tangent = tangent;
     out.came = vec3<f32>(unpack2x16float(posed_hair[at + 4u]), unpack2x16float(last).x);
-    out.along = vec3<f32>(along, covers(real / wide, number), kept.z);
+    out.along = vec3<f32>(along, covers(real / wide, number, along), kept.z);
     out.chance = chance_of(number);
     out.tone = tone_of(number);
     out.number = number;

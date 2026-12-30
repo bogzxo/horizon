@@ -1656,9 +1656,9 @@ pub static HAIR_WIDTH: Switch = Switch::new(
 );
 pub static HAIR_SOLID: Switch = Switch::new(
     "hair_solid",
-    "The least share of its pixels that a strand of hair covers. Where strands are thinner, some of them end and the others cover this much, so that thin tips are lines and not dots. 0 lets each cover what it does",
+    "The least pixel coverage of the thin hair tips that are kept. At 0, every tip covers its own width",
     [0.0, 1.0, 0.05],
-    0.0,
+    0.35,
     "TRIAL_HAIR_SOLID",
 );
 pub static CROWN_NORMALS: Switch = Switch::new(
