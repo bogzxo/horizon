@@ -93,34 +93,6 @@ const FLAG_LEAVES_HIDDEN = 64u;
 const SWAY_REACH = 1.25;
 fn sway_room_of(layout_bits: u32) -> f32 { return exp2(f32((layout_bits >> ROOM_SHIFT) & 31u) - 16.0) * SWAY_REACH; }
 
-// Sun pages hold upright geometry. Only their displacement field reaches
-// beyond that box. It uses the two weights in sways.wgsl, never leaf flutter.
-// Bound every gust for the lifetime of the page, including a turn of the wind.
-const TRIAL_SUN_SWAY_BOUNDS = 0u;
-// A gust moves a point within a sphere. Adding its radius on all three
-// axes and rotating the box twice inflates it. Use the least local pad
-// that still covers the sphere on both orthographic axes of the sun.
-fn projected_reach(aim: u32, tree: GpuInstance, reach: f32) -> f32 {
-    if TRIAL_SUN_SWAY_BOUNDS < 2u { return reach; }
-    let m = page_views[aim].view_proj;
-    let x = abs(vec3<f32>(m[0].x, m[1].x, m[2].x));
-    let y = abs(vec3<f32>(m[0].y, m[1].y, m[2].y));
-    let span = to_world_extent(tree.world, vec3<f32>(1.0));
-    let radius = reach * tree.max_scale;
-    let need = max(length(x) / max(dot(x, span), 1.0e-20), length(y) / max(dot(y, span), 1.0e-20));
-    return min(reach, radius * need * 1.0001);
-}
-
-fn field_reach(bits: u32, weights: u32, code: u32) -> f32 {
-    let full = sway_room_of(bits);
-    if code == 0u { return full; }
-    let stem = f32((weights >> 7u) & 127u);
-    let branch = f32((weights >> 14u) & 127u);
-    // Each transverse component is at most half the branch swing.
-    // sqrt(1 + 0.5² + 0.5²) < 1.225. The grid code rounds upwards.
-    let weight = (stem + 1.225 * branch) / 127.0;
-    return min(full, full * f32(code) * weight / (128.0 * SWAY_REACH));
-}
 /// From this bit of `flags` on: for how many frames a page keeps its place after a pixel wanted it.
 const HOLD_SHIFT = 8u;
 const FLAG_TRACE = 1u << 31u;

@@ -413,13 +413,6 @@ pub static SUN_STRIPS: Switch = Switch::new(
     1.0,
     "",
 );
-pub static SUN_SWAY_BOUNDS: Switch = Switch::new(
-    "sun_sway_bounds",
-    "Bound sun casters by the stem and branch weights of each subtree. 2 projects the reach onto the sun axes.",
-    [0.0, 2.0, 1.0],
-    0.0,
-    "TRIAL_SUN_SWAY_BOUNDS",
-);
 pub static SUN_PAIR_BUDGET: Switch = Switch::new(
     "sun_pair_budget",
     "Schedule streamed pages by predicted draw and wind pairs. An explicit sun_work limit takes precedence.",
@@ -1789,7 +1782,7 @@ pub static ALL: &[&Switch] = &[
     &DAY_DRAW,
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
     &MATTE_LIGHT, &FAR_LAYERS,
-    &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_SWAY_BOUNDS, &SUN_PAIR_BUDGET, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
+    &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAIR_BUDGET, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
     &UPRIGHT_PLANTS, &CASTER_SHADOW_REST, &CASTER_PARTS, &UNDER_WAITS, &UNDER_PLACES, &SHADOW_WORK_PART, &PLANT_ORDER, &DEBRIS_SHADOW_PIXELS, &SHADOW_REDRAW_PAGES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
