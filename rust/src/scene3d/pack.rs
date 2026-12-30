@@ -465,6 +465,11 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
     each_document(root, documents, |path, world| match world {
         Ok(world) => {
             wanted.read(path, &world);
+            for (id, _) in world.iter() {
+                if let Some(why) = crate::components3d::cut_problem(root, &world, id) {
+                    problems.push(format!("{path}: {why}"));
+                }
+            }
             if !is_prefab(path) {
                 wanted.light.extend(light_names(&Extractor3D::default().extract(&world, 1.0, &[]), &light));
             }
@@ -532,6 +537,24 @@ entity Hall {
         fn drop(&mut self) {
             _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn publishing_reports_a_cut_that_has_not_been_applied() {
+        let project = Folder::new("unapplied-cut");
+        let document = "Wall.scene.hor";
+        std::fs::write(project.path().join(document), r#"scene 3d
+entity Wall {
+    PrototypeBlock3D block { size: (4, 3, 0.3) },
+    Cut3D corner { center: (1.9, 1.4, 0) },
+}
+"#).unwrap();
+        let mut problems = Vec::new();
+        read_documents(project.path(), &[document.to_owned()], &mut problems);
+        assert_eq!(
+            problems,
+            ["Wall.scene.hor: the cuts of `Wall` aren't applied. Apply them, or remove the `Cut3D`"],
+        );
     }
 
     #[test]

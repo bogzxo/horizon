@@ -8,7 +8,7 @@ use super::tubes::{MOST_BESIDE, SIDES};
 use crate::assets2d::layers::{ALL, LayerUse};
 use crate::assets2d::props::{describe, number_value, read_float, read_text, read_vec3, read_vec4, vec3_value};
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
-use crate::blockout3d::pieces::Spread;
+use crate::blockout3d::pieces::{RegionShape, Spread};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
 use crate::nature::{SurfaceType, Path3D, PathCorners3D, River3D, Water3D, WaterShape3D, Weather};
@@ -168,6 +168,7 @@ pub fn register(registry: &mut Registry) {
         .register(ragdoll())
         .register(locomotion())
         .register(breakable())
+        .register(cut())
         .register(nav_mesh())
         .register(nav_mesh_agent())
         .register(block())
@@ -767,6 +768,14 @@ fn breakable() -> ComponentType<Breakable3D> {
     let breakable = choice!(breakable, pattern: Spread { "auto" = Auto, "even" = Even, "point" = Point, "grain" = Grain, "slabs" = Slabs });
     let breakable = list(breakable, "anchored", |c| &mut c.anchored, |c| &c.anchored, |place| vec3_value(*place), read_vec3);
     fields!(breakable; uint: chunks, seed; float: strength, thickness, lifetime; vec3: center; bool: repair;)
+}
+
+fn cut() -> ComponentType<Cut3D> {
+    let cut = texts!(component::<Cut3D>("Physics", "Cut3D", "Physics"); Asset: interior = AssetPath::new, model = AssetPath::new, baked = AssetPath::new);
+    let cut = choice!(cut, shape: RegionShape { "sphere" = Sphere, "box" = Box, "stroke" = Stroke });
+    let cut = choice!(cut, removed: CutRemoved3D { "vanish" = Vanish, "rubble" = Rubble });
+    let cut = list(cut, "points", |c| &mut c.points, |c| &c.points, |place| vec3_value(*place), read_vec3);
+    fields!(cut; uint: chunks, seed; float: jaggedness, thickness; vec3: center, size, rotation;)
 }
 
 fn nav_mesh() -> ComponentType<NavMesh3D> {

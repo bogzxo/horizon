@@ -36,6 +36,8 @@ pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
 #[cfg(not(target_arch = "wasm32"))]
+mod carve;
+#[cfg(not(target_arch = "wasm32"))]
 mod covers;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clips;
@@ -71,6 +73,8 @@ pub(crate) use key::{shipped_look, shipped_mask, shipped_tile};
 pub use flatten::flatten;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bake::{Bake, BakeState, bake_chunks, bake_rubble, bake_state};
+#[cfg(not(target_arch = "wasm32"))]
+pub use carve::{Cut, CutModel, CutsOf, cut_state, cuts_in};
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};

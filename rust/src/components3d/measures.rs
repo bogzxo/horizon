@@ -226,6 +226,14 @@ const MEASURES: &[(&str, &[Measure])] = &[
         ],
     ),
     (
+        "Cut3D",
+        &[
+            share("jaggedness"),
+            slider("thickness", 0.002, 1.0, Unit::METRES),
+            slider("chunks", 2.0, 256.0, Unit::NONE),
+        ],
+    ),
+    (
         "Breakable3D",
         &[
             slider("chunks", 2.0, 256.0, Unit::NONE),

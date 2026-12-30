@@ -1,0 +1,181 @@
+//! Parts that are taken out of a model before the game: a corner of a wall, a hole, the top of a column.
+
+use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::assets3d::{Cut, CutsOf};
+use crate::blockout3d::pieces::RegionShape;
+
+/// Takes a part out of the model or block beside it. Whoever builds the scene cuts it once and stores what is left in a file, so
+/// this component does nothing in the game. An entity has one for each part, and all of them go into the same file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cut3D {
+    pub shape: RegionShape,
+    /// In the space of the model.
+    pub center: Vec3,
+    /// Metres in the world. A stroke is as wide as `x`.
+    pub size: Vec3,
+    /// Pitch, yaw and roll in degrees.
+    pub rotation: Vec3,
+    /// Of a stroke, in the space of the model.
+    pub points: Vec<Vec3>,
+    /// From 0 for a smooth break to 1.
+    pub jaggedness: f32,
+    /// The texture on the faces of the break, one repeat to a metre.
+    pub interior: AssetPath,
+    /// Metres that a sheet without an inside gets where it breaks. The largest of an entity counts.
+    pub thickness: f32,
+    pub removed: CutRemoved3D,
+    /// About how many pieces of rubble.
+    pub chunks: u32,
+    pub seed: u32,
+    /// The model from before the cuts. It only counts while the mesh beside it shows `baked`. Whoever sets another model there has a
+    /// new one to cut.
+    pub model: AssetPath,
+    /// The file with what is left.
+    pub baked: AssetPath,
+}
+
+/// What becomes of the part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CutRemoved3D {
+    #[default]
+    Vanish,
+    Rubble,
+}
+
+impl Default for Cut3D {
+    fn default() -> Self {
+        Self {
+            shape: RegionShape::Sphere,
+            center: Vec3::ZERO,
+            size: Vec3::ONE,
+            rotation: Vec3::ZERO,
+            points: vec![],
+            jaggedness: 0.5,
+            interior: AssetPath::default(),
+            thickness: 0.2,
+            removed: CutRemoved3D::Vanish,
+            chunks: 24,
+            seed: 0,
+            model: AssetPath::default(),
+            baked: AssetPath::default(),
+        }
+    }
+}
+
+impl Component for Cut3D {
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Cut3D {
+    /// The same for the cutter.
+    pub fn cut(&self) -> Cut {
+        use crate::blockout3d::pieces::{Region, Removed};
+        let finite = |at: Vec3| if at.is_finite() { at } else { Vec3::ZERO };
+        let turn = finite(self.rotation).map(f32::to_radians);
+        let pieces = self.chunks.clamp(2, MOST_PIECES as u32);
+        let region = Region {
+            shape: self.shape,
+            center: finite(self.center),
+            size: finite(self.size),
+            rotation: Quat::from_euler(glam::EulerRot::YXZ, turn.y, turn.x, turn.z).normalize(),
+            points: self.points.iter().copied().filter(|p| p.is_finite()).collect(),
+            jaggedness: self.jaggedness,
+            seed: self.seed,
+            removed: if self.removed == CutRemoved3D::Rubble { Removed::Rubble { pieces } } else { Removed::Vanish },
+            ..Region::default()
+        };
+        Cut { region, interior: self.interior.clone() }
+    }
+}
+
+/// The model of an entity as it was before anything was taken from it. `shown` is what its mesh shows, and `kept` are the original
+/// and the bake as each of its components has them. `None` if nobody knows the original of a bake any more.
+pub fn model_before_cuts<'a>(shown: &'a AssetPath, mut kept: impl Iterator<Item = (&'a AssetPath, &'a AssetPath)>) -> Option<&'a AssetPath> {
+    let mut is_bake = false;
+    let known = kept.find_map(|(model, baked)| {
+        let of_this = !baked.is_empty() && baked == shown;
+        is_bake |= of_this;
+        (of_this && !model.is_empty() && model != baked).then_some(model)
+    });
+    known.or_else(|| (!is_bake).then_some(shown))
+}
+
+/// What the cuts of an entity take from what. It is always the model from before the first cut, however often somebody has cut
+/// since. `None` for an entity without any cut that is switched on, or with nothing to cut.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cuts_of(world: &World, id: EntityId) -> Option<CutsOf> {
+    let entity = world.entity(id)?;
+    let cuts: Vec<&Cut3D> = entity.enabled_components::<Cut3D>().collect();
+    let shown = entity.enabled_components::<Mesh3D>().map(|mesh| &mesh.asset).find(|asset| !asset.is_empty());
+    let all = || entity.components::<Cut3D>().map(|cut| (&cut.model, &cut.baked));
+    let of = match shown {
+        _ if cuts.is_empty() => return None,
+        Some(shown) => Whole::Model(model_before_cuts(shown, all())?.clone()),
+        None => Whole::Block(block_tree(world, id)?),
+    };
+    let thick = cuts.iter().map(|cut| cut.thickness).filter(|thick| thick.is_finite()).fold(0.001, f32::max);
+    // As for what breaks: the last digits are noise.
+    let scale = world_pose(world, id)?.scale.abs().map(|along| (along * 1e3).round().max(1.0) / 1e3);
+    Some(CutsOf { of, cuts: cuts.into_iter().map(Cut3D::cut).collect(), repair: Some(thick.min(10.0)), scale })
+}
+
+/// Why the model that an entity shows isn't what its cuts give, for whoever publishes the game. `None` if all is well. It reads the
+/// model and the bake.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cut_problem(root: &std::path::Path, world: &World, id: EntityId) -> Option<String> {
+    use crate::assets3d::{BakeState, cut_state};
+    let entity = world.entity(id)?;
+    let cut = entity.enabled_components::<Cut3D>().next()?;
+    let name = &entity.name;
+    let Some(cuts) = cuts_of(world, id) else {
+        return Some(format!("the cuts of `{name}` have no model to cut. Set its original model again"));
+    };
+    let shows = entity.enabled_components::<Mesh3D>().any(|mesh| !cut.baked.is_empty() && mesh.asset == cut.baked);
+    match if shows { cut_state(root, &cuts, &cut.baked) } else { BakeState::Missing } {
+        BakeState::UpToDate => None,
+        BakeState::Outdated => Some(format!("`{name}` or its cuts have changed since `{}` was baked. Apply the cuts again", cut.baked.as_str())),
+        BakeState::Missing => Some(format!("the cuts of `{name}` aren't applied. Apply them, or remove the `Cut3D`")),
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::blockout3d::pieces::Removed;
+    use crate::scene::{Spatial, Transform3D};
+
+    #[test]
+    fn a_second_cut_starts_from_the_first_model() {
+        let mut world = World::new();
+        let wall = world.spawn("Wall");
+        world.set_spatial(wall, Spatial::D3(Transform3D { scale: Vec3::splat(2.0), ..Default::default() }));
+        world.add(wall, Mesh3D { asset: AssetPath::new("models/wall.glb"), ..Default::default() });
+        assert_eq!(cuts_of(&world, wall), None);
+        world.add(wall, Cut3D { removed: CutRemoved3D::Rubble, chunks: 9, ..Default::default() });
+        let first = cuts_of(&world, wall).unwrap();
+        assert_eq!((&first.of, first.scale), (&Whole::Model(AssetPath::new("models/wall.glb")), Vec3::splat(2.0)));
+        assert_eq!(first.cuts[0].region.removed, Removed::Rubble { pieces: 9 });
+
+        // The tool has shown the baked file since.
+        world.get_mut::<Mesh3D>(wall).unwrap().asset = AssetPath::new("ruins/Street_Wall.glb");
+        assert_eq!(cuts_of(&world, wall).unwrap().of, Whole::Model(AssetPath::new("ruins/Street_Wall.glb")));
+        let cut = world.get_mut::<Cut3D>(wall).unwrap();
+        cut.baked = AssetPath::new("ruins/Street_Wall.glb");
+        assert_eq!(cuts_of(&world, wall), None, "a bake is no original");
+        world.get_mut::<Cut3D>(wall).unwrap().model = AssetPath::new("models/wall.glb");
+        assert_eq!(cuts_of(&world, wall), Some(first));
+        world.add(wall, Cut3D { center: Vec3::X, thickness: 0.4, ..Default::default() });
+        let both = cuts_of(&world, wall).unwrap();
+        assert_eq!((both.cuts.len(), both.repair), (2, Some(0.4)));
+        assert_eq!(both.of, Whole::Model(AssetPath::new("models/wall.glb")));
+
+        // Somebody has given it another model.
+        world.get_mut::<Mesh3D>(wall).unwrap().asset = AssetPath::new("models/tower.glb");
+        assert_eq!(cuts_of(&world, wall).unwrap().of, Whole::Model(AssetPath::new("models/tower.glb")));
+        assert!(cut_problem(&std::env::temp_dir(), &world, wall).unwrap().contains("aren't applied"));
+    }
+}

@@ -219,6 +219,64 @@ impl Stock {
     }
 }
 
+/// A closed mesh from which bodies are taken one after the other, and which knows of each triangle that is left where it is from.
+pub(crate) struct Carving {
+    /// `None` once nothing is left.
+    solid: Option<Solid>,
+    slots: Vec<MaterialSlot>,
+    colors: bool,
+    low: DVec3,
+    high: DVec3,
+}
+
+impl Carving {
+    /// `numbers` has one for each triangle, from 1 on. Triangles with different numbers never become one.
+    pub fn new(mesh: &TriMesh, numbers: &[u32]) -> Result<Self, CsgError> {
+        let mut slots = Vec::new();
+        let mut part = Part::new(mesh, &Affine3A::IDENTITY, false, &mut slots).map_err(|problem| problem("model"))?;
+        for (corners, number) in part.corners.as_chunks_mut::<3>().0.iter_mut().zip(numbers) {
+            corners.iter_mut().for_each(|corner| corner.0[10] = f64::from(*number));
+        }
+        let solid = part.solid().ok_or_else(|| CsgError::Open { operand: "model".into() })?;
+        Ok(Self { solid: Some(solid), slots, colors: part.colors, low: part.low, high: part.high })
+    }
+
+    /// Takes away what lies inside of `body`, and gives it back if somebody `wants` it. New faces have the number 0 and the slots
+    /// of `body`, which come after those of the mesh.
+    pub fn take(&mut self, body: &TriMesh, wants: bool) -> Result<Option<TriMesh>, CsgError> {
+        let Some(solid) = &self.solid else { return Ok(None) };
+        let solid_of = |inside_out: bool, slots: &mut Vec<MaterialSlot>| {
+            let part = Part::new(body, &Affine3A::IDENTITY, inside_out, slots).map_err(|problem| problem("region"))?;
+            let is_near = !(self.high.cmplt(part.low).any() || part.high.cmplt(self.low).any());
+            let solid = is_near.then(|| part.solid().ok_or_else(|| CsgError::NotClosed { operand: "region".into() }));
+            solid.transpose()
+        };
+        let mut slots = self.slots.clone();
+        let Some(outward) = solid_of(false, &mut slots)? else { return Ok(None) };
+        let Some(inward) = solid_of(true, &mut slots)? else { return Ok(None) };
+        let failed = || CsgError::NotClosed { operand: "region".into() };
+        let run = |other: &Solid, operation| match catch_unwind(AssertUnwindSafe(|| compute_boolean(solid, other, operation))) {
+            Ok(Ok(solid)) => Ok(Some(split_charts(solid))),
+            Ok(Err(message)) if message == "empty pos matrix" => Ok(None),
+            _ => Err(failed()),
+        };
+        let inside = match if wants { run(&outward, OpType::Intersect)? } else { None } {
+            Some(inside) => Some(finish(&inside, &slots, self.colors).ok_or_else(failed)?).filter(|mesh| !mesh.is_empty()),
+            None => None,
+        };
+        let rest = run(&inward, OpType::Subtract)?;
+        (self.solid, self.slots) = (rest, slots);
+        Ok(inside)
+    }
+
+    /// What is left, and the number of each of its triangles.
+    pub fn finish(&self) -> Result<Option<(TriMesh, Vec<u32>)>, CsgError> {
+        let Some(solid) = &self.solid else { return Ok(None) };
+        let numbered = finish_numbered(solid, &self.slots, self.colors);
+        numbered.map(Some).ok_or_else(|| CsgError::NotClosed { operand: "region".into() })
+    }
+}
+
 fn apply(solid: &Solid, step: &[(&CsgOperand, Part)]) -> Result<Solid, CsgError> {
     let operand = || step[0].0.name.clone();
     let mut all = Part::default();
@@ -236,10 +294,10 @@ fn apply(solid: &Solid, step: &[(&CsgOperand, Part)]) -> Result<Solid, CsgError>
     }
 }
 
-/// What a corner of a triangle has besides its place, in the order normal, UV, colour, slot. On a cut it is
-/// interpolated. The slot is the same at all corners of a triangle and so stays as it is.
+/// What a corner of a triangle has besides its place, in the order normal, UV, colour, slot, number. On a cut it is
+/// interpolated. The slot and the number are the same at all corners of a triangle and so stay as they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Corner([f64; 10]);
+struct Corner([f64; 11]);
 
 impl Add for Corner {
     type Output = Self;
@@ -317,7 +375,7 @@ impl Part {
                 let [r, g, b, a] = mesh.colors.as_ref().map_or([255; 4], |colors| colors[v]).map(f64::from);
                 let slot = slot_of.get(usize::from(*slot)).map_or(0.0, |slot| *slot as f64);
                 part.indices.push(v);
-                part.corners.push(Corner([x, y, z, u, w, r, g, b, a, slot]));
+                part.corners.push(Corner([x, y, z, u, w, r, g, b, a, slot, 0.0]));
             }
         }
         Ok(part)
@@ -401,6 +459,12 @@ fn is_one_chart(solid: &Solid, half: usize, pair: usize) -> bool {
 
 /// `None` if some edge doesn't have as many triangles on one side as on the other.
 fn finish(solid: &Solid, slots: &[MaterialSlot], colors: bool) -> Option<TriMesh> {
+    finish_numbered(solid, slots, colors).map(|(mesh, _)| mesh)
+}
+
+/// The same with the number of each triangle.
+fn finish_numbered(solid: &Solid, slots: &[MaterialSlot], colors: bool) -> Option<(TriMesh, Vec<u32>)> {
+    let mut numbers = Vec::new();
     let mut mesh = TriMesh { colors: colors.then(Vec::new), slots: slots.to_vec(), ..TriMesh::default() };
     let places: Vec<Vec3> = solid.ps.iter().map(|p| DVec3::new(p.x, p.y, p.z).as_vec3() + 0.0).collect();
     let mut vertices: HashMap<[u32; 9], u32> = HashMap::new();
@@ -419,7 +483,7 @@ fn finish(solid: &Solid, slots: &[MaterialSlot], colors: bool) -> Option<TriMesh
         let flat = (b - a).cross(c - a).normalize_or(Vec3::Y);
         let mut triangle = [0; 3];
         for ((index, place), Corner(values)) in triangle.iter_mut().zip(corner_places).zip(corners) {
-            let [x, y, z, u, v, color @ .., _] = *values;
+            let [x, y, z, u, v, color @ .., _, _] = *values;
             let normal = DVec3::new(x, y, z).as_vec3().try_normalize().unwrap_or(flat) + 0.0;
             let uv = Vec2::new(u as f32, v as f32) + 0.0;
             let color = color.map(|v| v.round().clamp(0.0, 255.0) as u8);
@@ -438,8 +502,9 @@ fn finish(solid: &Solid, slots: &[MaterialSlot], colors: bool) -> Option<TriMesh
         }
         mesh.indices.push(triangle);
         mesh.triangle_slots.push(corners[0].0[9].round() as u8);
+        numbers.push(corners[0].0[10].round() as u32);
     }
-    edges.values().all(|sides| *sides == 0).then_some(mesh)
+    edges.values().all(|sides| *sides == 0).then_some((mesh, numbers))
 }
 
 #[cfg(test)]

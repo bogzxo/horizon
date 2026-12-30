@@ -10,25 +10,30 @@ use super::PiecesError;
 use crate::csg::{GRID, snapped};
 
 /// Corners closer than this many to a metre become one.
-const WELD: f64 = 8192.0;
+pub(super) const WELD: f64 = 8192.0;
 /// A hole whose lid is larger than this share of the faces around it means that they are a sheet and not a body.
 const LID: f32 = 0.45;
 /// Of the faces, at most this share may be left out because nothing closes them.
 const LOST: f32 = 0.05;
 
+/// The triangle of a face that the model doesn't have.
+pub(super) const NEW: u32 = u32::MAX;
+
 /// A triangle by the places of its corners, and what it has there.
 #[derive(Clone, Copy)]
-struct Face {
-    places: [u32; 3],
-    corners: [Corner; 3],
-    slot: u8,
+pub(super) struct Face {
+    pub places: [u32; 3],
+    pub corners: [Corner; 3],
+    pub slot: u8,
+    /// Its number in the model, or [`NEW`].
+    pub from: u32,
 }
 
 #[derive(Clone, Copy, Default)]
-struct Corner {
-    normal: Vec3,
-    uv: Vec2,
-    color: [u8; 4],
+pub(super) struct Corner {
+    pub normal: Vec3,
+    pub uv: Vec2,
+    pub color: [u8; 4],
 }
 
 impl Face {
@@ -51,7 +56,7 @@ fn normal(places: &[Vec3], corners: [u32; 3]) -> Vec3 {
 
 /// The places of a mesh, and its triangles without those that are a line or there twice. Corners become one if they are closer
 /// than `step` to a metre, wherever they lie.
-fn weld(mesh: &TriMesh, step: f64) -> (Vec<Vec3>, Vec<Face>) {
+pub(super) fn weld(mesh: &TriMesh, step: f64) -> (Vec<Vec3>, Vec<Face>) {
     let mut cells: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
     let mut places: Vec<Vec3> = Vec::new();
     let near = 1.0 / step;
@@ -93,18 +98,18 @@ fn weld(mesh: &TriMesh, step: f64) -> (Vec<Vec3>, Vec<Face>) {
         let color = mesh.colors.as_ref().map_or([255; 4], |colors| colors[vertex]);
         Corner { normal: mesh.normals[vertex], uv: mesh.uvs[vertex], color }
     };
-    let faces = mesh.indices.iter().zip(&mesh.triangle_slots).filter_map(|(corners, slot)| {
+    let faces = (0u32..).zip(mesh.indices.iter().zip(&mesh.triangle_slots)).filter_map(|(from, (corners, slot))| {
         let places @ [a, b, c] = corners.map(|corner| at[corner as usize]);
         let mut key = places;
         key.sort_unstable();
-        (a != b && b != c && c != a && seen.insert(key)).then(|| Face { places, corners: corners.map(corner), slot: *slot })
+        (a != b && b != c && c != a && seen.insert(key)).then(|| Face { places, corners: corners.map(corner), slot: *slot, from })
     });
     let faces = faces.collect();
     (places, faces)
 }
 
 /// The edges that lack a face on the other side, each the way that one would go along it.
-fn open(faces: &[Face]) -> Vec<[u32; 2]> {
+pub(super) fn open(faces: &[Face]) -> Vec<[u32; 2]> {
     let mut edges: HashMap<[u32; 2], i32> = HashMap::new();
     for [a, b] in faces.iter().flat_map(Face::edges) {
         *edges.entry([a.min(b), a.max(b)]).or_default() += if a < b { 1 } else { -1 };
@@ -156,7 +161,7 @@ fn rings(edges: &[[u32; 2]]) -> Option<Vec<Vec<u32>>> {
 }
 
 /// Faces that hang together by edges which belong to two of them, so that a wall on a wall doesn't make one of both.
-fn shells(faces: Vec<Face>) -> Vec<Vec<Face>> {
+pub(super) fn shells(faces: Vec<Face>) -> Vec<Vec<Face>> {
     let mut beside: HashMap<[u32; 2], (u32, [u32; 2])> = HashMap::new();
     for (number, face) in (0u32..).zip(&faces) {
         for [a, b] in face.edges() {
@@ -203,7 +208,7 @@ fn lid(ring: &[u32], places: &mut Vec<Vec3>, at_edge: &HashMap<[u32; 2], (Corner
         .map(|edge| {
             let (at_a, at_b, slot) = known(edge);
             let flat = |corner| Corner { normal: up, ..corner };
-            Face { places: [edge[0], edge[1], middle], corners: [flat(at_a), flat(at_b), center], slot }
+            Face { places: [edge[0], edge[1], middle], corners: [flat(at_a), flat(at_b), center], slot, from: NEW }
         })
         .collect()
 }
@@ -227,6 +232,7 @@ fn back(shell: &[Face], edges: &[[u32; 2]], thick: f32, places: &mut Vec<Vec3>, 
         .map(|face| {
             let mut face = *face;
             face.places = face.places.map(|at| behind[&at]);
+            face.from = NEW;
             face.turn_over();
             face
         })
@@ -236,10 +242,76 @@ fn back(shell: &[Face], edges: &[[u32; 2]], thick: f32, places: &mut Vec<Vec3>, 
         let (c, d) = (behind[b], behind[a]);
         let normal = normal(places, [*a, *b, c]).normalize_or(Vec3::Y);
         let [a_, b_] = [at_a, at_b].map(|corner| Corner { normal, ..corner });
-        faces.push(Face { places: [*a, *b, c], corners: [a_, b_, b_], slot });
-        faces.push(Face { places: [*a, c, d], corners: [a_, b_, a_], slot });
+        faces.push(Face { places: [*a, *b, c], corners: [a_, b_, b_], slot, from: NEW });
+        faces.push(Face { places: [*a, c, d], corners: [a_, b_, a_], slot, from: NEW });
     }
     faces
+}
+
+/// Closes the holes at `edges` with lids. Where those would be too large it does nothing, because it is a sheet.
+fn with_lids(faces: &mut Vec<Face>, edges: &[[u32; 2]], places: &mut Vec<Vec3>) -> bool {
+    let area: f32 = faces.iter().map(|face| normal(places, face.places).length()).sum();
+    let (at_edge, before) = (at_edges(faces), places.len());
+    let lids = rings(edges).and_then(|rings| {
+        let mut lids = Vec::new();
+        for ring in rings {
+            let lid = lid(&ring, places, &at_edge);
+            let wide: f32 = lid.iter().map(|face| normal(places, face.places).length()).sum();
+            if wide > area * LID {
+                return None;
+            }
+            lids.extend(lid);
+        }
+        Some(lids)
+    });
+    match lids {
+        Some(lids) => faces.extend(lids),
+        None => {
+            places.truncate(before);
+            return false;
+        }
+    }
+    true
+}
+
+/// Gives a sheet its thickness.
+fn with_back(faces: &mut Vec<Face>, edges: &[[u32; 2]], thick: f32, places: &mut Vec<Vec3>) {
+    let more = back(faces, edges, thick, places, &at_edges(faces));
+    faces.extend(more);
+}
+
+/// What the faces have at both ends of each of their edges.
+fn at_edges(faces: &[Face]) -> HashMap<[u32; 2], (Corner, Corner, u8)> {
+    let ends = |face: &Face| {
+        let face = *face;
+        (0..3).map(move |number| (face.edges()[number], (face.corners[number], face.corners[(number + 1) % 3], face.slot)))
+    };
+    faces.iter().flat_map(ends).collect()
+}
+
+/// Six times the volume within some faces. It is negative if they face inward.
+pub(super) fn volume(faces: &[Face], places: &[Vec3]) -> f64 {
+    let Some(first) = faces.first().map(|face| places[face.places[0] as usize]) else { return 0.0 };
+    let corners = |face: &Face| face.places.map(|at| (places[at as usize] - first).as_dvec3());
+    faces.iter().map(corners).map(|[a, b, c]| a.dot(b.cross(c))).sum()
+}
+
+/// Closes a shell without turning it over: what is open and faces inward, as the walls of a room do, is a sheet and gets its
+/// thickness behind it. `None` if it can't be closed.
+pub(super) fn close(mut faces: Vec<Face>, thick: f32, places: &mut Vec<Vec3>) -> Option<Vec<Face>> {
+    /// A box a tenth of a millimetre wide would be more.
+    const LEAST: f64 = 6e-12;
+    let edges = open(&faces);
+    if edges.is_empty() && volume(&faces, places) > LEAST {
+        return Some(faces);
+    }
+    let (own, before) = (faces.len(), places.len());
+    if edges.is_empty() || !with_lids(&mut faces, &edges, places) || volume(&faces, places) <= LEAST {
+        faces.truncate(own);
+        places.truncate(before);
+        with_back(&mut faces, &edges, thick, places);
+    }
+    (open(&faces).is_empty() && volume(&faces, places) > LEAST).then_some(faces)
 }
 
 struct Shell {
@@ -284,41 +356,12 @@ pub fn repair(mesh: &TriMesh, thick: f32) -> Result<TriMesh, PiecesError> {
         let mut edges = open(&faces);
         let whole = edges.is_empty();
         if !whole {
-            let mut at_edge = HashMap::new();
-            for face in &faces {
-                for (number, edge) in face.edges().into_iter().enumerate() {
-                    at_edge.insert(edge, (face.corners[number], face.corners[(number + 1) % 3], face.slot));
-                }
-            }
-            let before = places.len();
-            let lids = rings(&edges).and_then(|rings| {
-                let mut lids = Vec::new();
-                for ring in rings {
-                    let lid = lid(&ring, &mut places, &at_edge);
-                    let wide: f32 = lid.iter().map(|face| normal(&places, face.places).length()).sum();
-                    if wide > area * LID {
-                        return None;
-                    }
-                    lids.extend(lid);
-                }
-                Some(lids)
-            });
-            match lids {
-                Some(lids) => faces.extend(lids),
-                None => {
-                    places.truncate(before);
-                    let more = back(&faces, &edges, thick, &mut places, &at_edge);
-                    faces.extend(more);
-                }
+            if !with_lids(&mut faces, &edges, &mut places) {
+                with_back(&mut faces, &edges, thick, &mut places);
             }
             edges = open(&faces);
         }
-        let first = places[faces[0].places[0] as usize];
-        let volume: f64 = faces
-            .iter()
-            .map(|face| face.places.map(|at| (places[at as usize] - first).as_dvec3()))
-            .map(|[a, b, c]| a.dot(b.cross(c)) / 6.0)
-            .sum();
+        let volume = volume(&faces, &places) / 6.0;
         // A box a tenth of a millimetre wide would be more.
         if !edges.is_empty() || !(volume.abs() > 1e-12) {
             lost += area;
