@@ -176,8 +176,8 @@ pub struct GarmentFile {
     pub fabric: AssetPath,
     /// What a model without bones goes with: a humanoid bone, or a bone of the figure by its name.
     pub bone: String,
-    /// The zones hidden on the body.
-    pub covers: BodyZones,
+    /// The zones hidden on the body. An empty mask records a completed measurement.
+    pub covers: Option<BodyZones>,
     /// The zones hidden on each measured garment model. An empty mask records a completed measurement.
     pub covers_garments: BTreeMap<AssetPath, BodyZones>,
     pub support: Support3D,
@@ -234,7 +234,7 @@ impl GarmentFile {
         if model.is_empty() {
             return Err("model is missing, for example model: \"clothes/jacket.glb\"".into());
         }
-        let covers = find(all, "covers").map_or(Ok(BodyZones::NONE), |value| read_cover_list(value, "covers"))?;
+        let covers = find(all, "covers").map(|value| read_cover_list(value, "covers")).transpose()?;
         let covers_garments = match find(all, "covers_garments") {
             None => BTreeMap::new(),
             Some(value) => fields(value, "covers_garments")?.iter().map(|(model, value)| {
@@ -260,12 +260,12 @@ impl GarmentFile {
 
     /// Takes over which body zones the garment covers.
     pub fn set_covers(&mut self, zones: BodyZones) {
-        self.covers = BodyZones(zones.0 & BodyZones::ALL.0);
+        self.covers = Some(BodyZones(zones.0 & BodyZones::ALL.0));
     }
 
     /// The words for what it covers, as few as say it.
     pub fn covered(&self) -> Vec<String> {
-        cover_names(self.covers)
+        cover_names(self.covers.unwrap_or_default())
     }
 
     fn garment_cover_lists(&self) -> Value {
@@ -293,8 +293,8 @@ impl GarmentFile {
         if !self.bone.is_empty() && self.slot.bone() != Some(self.bone.as_str()) {
             all.push(("bone".to_owned(), text(&self.bone)));
         }
-        if !self.covers.is_empty() {
-            all.push(("covers".to_owned(), cover_list(self.covers)));
+        if let Some(covers) = self.covers {
+            all.push(("covers".to_owned(), cover_list(covers)));
         }
         if !self.covers_garments.is_empty() {
             all.push(("covers_garments".to_owned(), self.garment_cover_lists()));
@@ -340,7 +340,11 @@ impl GarmentFile {
             set(&mut text, "bone", &quoted(&self.bone))?;
         }
         if self.covers != before.covers {
-            set(&mut text, "covers", &write_value(&cover_list(self.covers)))?;
+            if let Some(covers) = self.covers {
+                set(&mut text, "covers", &write_value(&cover_list(covers)))?;
+            } else {
+                text = clear_declared_field(NAME, &text, "covers").map_err(|error| error.to_string())?;
+            }
         }
         if self.covers_garments != before.covers_garments {
             set(&mut text, "covers_garments", &write_value(&self.garment_cover_lists()))?;
@@ -619,7 +623,7 @@ mod tests {
             model: AssetPath::new("clothes/coat.glb"),
             fabric: AssetPath::new("materials/leather.material.hor"),
             bone: "Spine".to_owned(),
-            covers: BodyZones::named("arms").unwrap(),
+            covers: BodyZones::named("arms"),
             covers_garments: BTreeMap::from([
                 (AssetPath::new("clothes/one-piece.glb"), BodyZones::NONE),
                 (AssetPath::new("clothes/tights.glb"), BodyZones::named("buttocks.4").unwrap()),
@@ -628,6 +632,18 @@ mod tests {
         };
         let text = garment.write_edits(original).unwrap();
         assert_eq!(GarmentFile::read(&text), Ok(garment), "{text}");
+    }
+
+    #[test]
+    fn measuring_no_skin_zones_is_distinct_from_an_unmeasured_garment() {
+        let unmeasured = file("shoes", "");
+        let mut measured = unmeasured.clone();
+        measured.set_covers(BodyZones::NONE);
+        let source = unmeasured.write().unwrap();
+        let written = measured.write_edits(&source).unwrap();
+        assert_eq!(GarmentFile::read(&written).unwrap().covers, Some(BodyZones::NONE));
+        assert_eq!(GarmentFile::read(&measured.write().unwrap()).unwrap(), measured);
+        assert_eq!(GarmentFile::read(&unmeasured.write_edits(&written).unwrap()).unwrap().covers, None);
     }
 
     #[test]
@@ -676,7 +692,7 @@ mod tests {
         top.set_covers(word("belly") | word("arms") | word("chest.1") | word("buttocks.4") | BodyZones::OTHER);
         assert_eq!(top.covered(), ["arms", "belly", "chest.1", "buttocks.4"]);
         assert_eq!(GarmentFile::read(&top.write().unwrap()), Ok(top));
-        assert_eq!(jacket.covers, word("chest") | word("belly") | word("upper_arms") | word("forearms"));
+        assert_eq!(jacket.covers, Some(word("chest") | word("belly") | word("upper_arms") | word("forearms")));
         assert_eq!((jacket.slot, jacket.model.as_str(), jacket.bone.as_str()), (GarmentSlot::Outer, "clothes/outer.glb", ""));
         assert_eq!(jacket.fabric.as_str(), "materials/leather.material.hor");
         assert_eq!(jacket.support, Support3D { chest: 0.15, belly: 0.2, ..Default::default() });

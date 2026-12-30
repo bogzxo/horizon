@@ -41,7 +41,7 @@ impl Extractor3D {
         });
         let hidden = over.filter(|(id, ..)| self.is_worn(*id)).fold(BodyZones::NONE, |all, (.., file)| {
             let covered = match model {
-                None => file.covers,
+                None => file.covers.unwrap_or_default(),
                 Some(model) => file.covers_garments.get(model).copied().unwrap_or_default(),
             };
             all | covered
