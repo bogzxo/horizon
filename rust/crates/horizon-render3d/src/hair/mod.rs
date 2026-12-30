@@ -7,9 +7,13 @@
 //! The cards of the figure stay in the scene. A view with strands doesn't draw them, see `is_strands` in wind.wgsl, but they still
 //! throw the shadow of the hair, and from [`reach`] on they are drawn again.
 //!
+//! Somebody can change the hair by moving its guides, see [`HairStyle`]. The strands go along with them in a pass that runs once for
+//! each change, so in a game hair with a style costs as much as hair without.
+//!
 //! How many strands there are goes by the height of the hair on the screen, so a view from afar costs next to nothing.
 
 mod groom;
+mod style;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -20,7 +24,9 @@ use glam::{Mat3, Vec3};
 use horizon_nanite::gpu::{GpuInstance, GpuView, INSTANCE_VISIBLE};
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
-pub use groom::{Groom, GroomError, Hair, HairPart, HairRegion, MOST_PAIRS};
+pub use groom::{Follows, Groom, GroomError, Hair, HairPart, HairRegion, MOST_PAIRS};
+pub use style::{DENSE, GuideMark, HairRing, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
+use style::Extent;
 
 use crate::api::{Camera, Projection3D, RenderWorld3D, Settings3D, View3D};
 use crate::at_once::join;
@@ -48,9 +54,18 @@ pub const PASSES: &[PassDesc] = &[
         groups: &[&[uniform::<GpuView>(0, C), uniform::<GpuHair>(1, C), storage(2, C), storage_mut(3, C)], &[storage(0, C)]],
     },
     PassDesc { entry: "vs_hair", also: &["fs_hair"], kind: PassKind::Draw, max_storage: 2, shader: SHADER, groups: &[GROUP] },
+    PassDesc {
+        entry: "cs_follow",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 4,
+        shader: &[COMMON, include_str!("follow.wgsl")],
+        groups: &[&[uniform::<GpuFollow>(0, C), storage(1, C), storage(2, C), storage(3, C), storage_mut(4, C)]],
+    },
 ];
 const POSE: usize = 0;
 const DRAW: usize = 1;
+const FOLLOW: usize = 2;
 
 /// Strands for each pixel of height that the hair has on the screen.
 const STRANDS_A_PIXEL: f32 = 33.0;
@@ -101,6 +116,21 @@ struct GpuHair {
     strand_words: u32,
     guide_words: u32,
     regions: [[f32; 4]; 5],
+}
+
+/// `GpuFollow` in follow.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+struct GpuFollow {
+    low: [f32; 3],
+    points: u32,
+    size: [f32; 3],
+    strand_words: u32,
+    new_low: [f32; 3],
+    guide_words: u32,
+    new_size: [f32; 3],
+    guides: u32,
+    unused: [u32; 4],
 }
 
 /// The number that code has set, within what makes sense, or `usual` for one that is none.
@@ -160,15 +190,14 @@ fn moved_by(instance: &GpuInstance, p: Vec3) -> Vec3 {
 }
 
 /// A figure with hair in view.
-struct Seen<'w> {
-    hair: &'w Hair,
+struct Seen {
     given: GpuHair,
     /// The pixels it lies on: left, top, width and height.
     on_screen: [u32; 4],
 }
 
 /// What a view sees of the hair of a figure, or `None` if that is nothing.
-fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 2], reach: f32, changes: bool) -> Option<Seen<'w>> {
+fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, camera: &Camera, size: [u32; 2], reach: f32, changes: bool) -> Option<Seen> {
     let figure = world.instances.get(hair.instance as usize)?;
     if figure.flags & INSTANCE_VISIBLE == 0 || figure.pose == 0 || (place_of(figure) - camera.position).length() >= reach {
         return None;
@@ -177,7 +206,7 @@ fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 
     let bone = |at: u8| hair.bones.get(usize::from(at)).copied().unwrap_or(0);
     // Around the middle of the hair, as the bone of most of it has it. What hangs from the others can be further away.
     let head = world.instances.get((figure.pose + 1 + bone(groom.pairs.first()?[0])) as usize)?;
-    let middle = moved_by(figure, moved_by(head, (groom.low + groom.high) * 0.5)) - camera.position;
+    let middle = moved_by(figure, moved_by(head, (extent.low + extent.high) * 0.5)) - camera.position;
     let length = within(hair.length, 0.1, 1.5, 1.0);
     let mut regions = hair.regions.map(|part| {
         let own = within(part.length, 0.1, 1.5, 1.0);
@@ -186,8 +215,12 @@ fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 
     });
     regions[0][3] = within(hair.root_darkness, 0.0, 1.0, 0.35);
     regions[1][3] = within(hair.variation, 0.0, 1.0, 0.3);
-    let longest = regions.iter().fold(1.0, |longest: f32, [_, loose, ..]| longest.max(*loose));
-    let radius = (groom.high - groom.low).length() * 0.65 * longest * figure.max_scale;
+    let wave_length = within(hair.wave_length, 0.02, 1.0, 0.08);
+    let widest = (wave_length * 0.22).min(WIDEST_WAVE);
+    regions[2][3] = widest;
+    regions[3][3] = WIDEST_FRIZZ;
+    let longest = extent.longest * regions.iter().fold(1.0, |longest: f32, [_, loose, ..]| longest.max(*loose));
+    let radius = (extent.high - extent.low).length() * 0.65 * longest * figure.max_scale;
     if crate::view::planes(camera, size).iter().any(|[x, y, z, w]| Vec3::new(*x, *y, *z).dot(middle) + w < -radius) {
         return None;
     }
@@ -228,18 +261,18 @@ fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 
         Projection3D::Perspective { .. } => middle.length().max(0.1) * pixel,
         Projection3D::Orthographic { .. } => pixel,
     };
+    // As high as in the file, so that no strands come and go while somebody combs.
     let tall = (groom.high.y - groom.low.y) * figure.max_scale;
     let picked = selection(all, tall / away * crate::trial::HAIR_AMOUNT.get());
     let width = |of: f32, usual: f32| within(of, 0.0, 0.002, usual) * density.max(1.0) * picked.thicker * figure.max_scale * crate::trial::HAIR_WIDTH.get();
     let (wave, frizz) = (within(hair.wave, 0.0, 1.0, 0.0), within(hair.frizz, 0.0, 1.0, 0.0));
-    let wave_length = within(hair.wave_length, 0.02, 1.0, 0.08);
     // Waves need more points than hair that is straight.
-    let steps = if wave > 0.0 || frizz > 0.0 { (picked.steps * 2).min(MOST_STEPS) } else { picked.steps };
+    let steps = if wave > 0.0 || frizz > 0.0 || extent.is_curled { (picked.steps * 2).min(MOST_STEPS) } else { picked.steps };
     let strand_words = groom.strands() * groom.points * 3;
     let given = GpuHair {
-        low: groom.low.into(),
+        low: extent.low.into(),
         points: groom.points,
-        size: (groom.high - groom.low).into(),
+        size: (extent.high - extent.low).into(),
         steps,
         root: hair.root,
         width: width(hair.thickness, 0.000_12),
@@ -253,14 +286,14 @@ fn seen<'w>(world: &RenderWorld3D, hair: &'w Hair, camera: &Camera, size: [u32; 
         tip_width: width(hair.tip_thickness, 0.000_05),
         clumping: within(hair.clumping, 0.0, 1.0, 0.0),
         frizz: frizz * WIDEST_FRIZZ,
-        wave: wave * (wave_length * 0.22).min(WIDEST_WAVE),
+        wave: wave * widest,
         wave_length,
         strand_words,
-        guide_words: strand_words + groom.strands() * 2,
+        guide_words: strand_words + groom.strands() * 4,
         regions,
         bones: std::array::from_fn(|at| groom.pairs.get(at).map_or(0, |[a, b]| bone(*a) | bone(*b) << 16)),
     };
-    Some(Seen { hair, given, on_screen })
+    Some(Seen { given, on_screen })
 }
 
 struct Kit {
@@ -314,18 +347,129 @@ impl Kit {
     }
 }
 
-/// A groom on the card.
+/// What moves strands along with their guides. It is only made for hair with a style.
+struct FollowKit {
+    layouts: Vec<wgpu::BindGroupLayout>,
+    follow: wgpu::ComputePipeline,
+}
+
+impl FollowKit {
+    fn new(gpu: &Gpu) -> Self {
+        let pass = &PASSES[FOLLOW];
+        let layouts = pass.bind_group_layouts(&gpu.device);
+        let follow = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(pass.entry),
+            layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+            module: &gpu.device.create_shader_module(pass.module()),
+            entry_point: Some(pass.entry),
+            compilation_options: Default::default(),
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+        });
+        Self { layouts, follow }
+    }
+}
+
+/// What of a groom only the pass needs that moves its strands.
+struct Follower {
+    given: wgpu::Buffer,
+    follows: wgpu::Buffer,
+    turns: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    /// The last frame in which something changed.
+    used: u32,
+}
+
+/// Three words for each strand: its guides, the shares of the last two, and where along them it begins and ends.
+fn follow_words(groom: &Groom) -> impl Iterator<Item = u32> + '_ {
+    groom.follows.iter().flat_map(|Follows { guides: [a, b, c], shares: [second, third], from, to }| {
+        [u32::from(*a) | u32::from(*b) << 16, u32::from(*c) | u32::from(*second) << 16 | u32::from(*third) << 24, u32::from_le_bytes([*from, *to, 0, 0])]
+    })
+}
+/// Two words for each guide: the share of its length, and the rest that a shader reads.
+fn mark_words(style: &HairStyle) -> impl Iterator<Item = u32> + '_ {
+    style.marks.iter().flat_map(|mark| [mark.length.to_bits(), u32::from_le_bytes([mark.density, mark.clump, mark.wave, mark.frizz])])
+}
+
+impl Follower {
+    fn new(gpu: &Gpu, kit: &FollowKit, groom: &Groom, words: &[u32], points: &wgpu::Buffer) -> Self {
+        let in_file = storage_buffer(gpu, "groom as in its file", size_of_val(words) as u64);
+        gpu.queue.write_buffer(&in_file, 0, bytemuck::cast_slice(words));
+        let own: Vec<u32> = follow_words(groom).collect();
+        let follows = storage_buffer(gpu, "hair: guides of strands", size_of_val(&own[..]) as u64 + u64::from(groom.guides()) * 8);
+        gpu.queue.write_buffer(&follows, 0, bytemuck::cast_slice(&own));
+        let turns = storage_buffer(gpu, "hair: turns of guides", groom.guide_places.len() as u64 * 32);
+        let given = buffer(gpu, "hair that follows", size_of::<GpuFollow>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let all = [&given, &in_file, &follows, &turns, points];
+        let all: Vec<_> = all.iter().enumerate().map(|(at, buffer)| (at as u32, buffer.as_entire_binding())).collect();
+        let group = bind(gpu, "strands that follow", &kit.layouts[0], &all);
+        Self { given, follows, turns, group, used: 0 }
+    }
+
+    /// Hands over where the guides are now. They are also written into `points`, where clumps are drawn to them.
+    fn write(&self, gpu: &Gpu, groom: &Groom, style: &HairStyle, extent: Extent, points: &wgpu::Buffer) {
+        let strand_words = groom.strands() * groom.points * 3;
+        let size = extent.high - extent.low;
+        let given = GpuFollow {
+            low: groom.low.into(),
+            points: groom.points,
+            size: (groom.high - groom.low).into(),
+            strand_words,
+            new_low: extent.low.into(),
+            guide_words: strand_words + groom.strands() * 4,
+            // A box may be flat.
+            new_size: size.max(Vec3::splat(1.0e-6)).into(),
+            guides: groom.guides(),
+            unused: [0; 4],
+        };
+        gpu.queue.write_buffer(&self.given, 0, bytemuck::bytes_of(&given));
+        let marks: Vec<u32> = mark_words(style).collect();
+        gpu.queue.write_buffer(&self.follows, u64::from(groom.strands()) * 12, bytemuck::cast_slice(&marks));
+        let turns: Vec<[f32; 8]> = style.turns(groom).iter().map(|turn| {
+            let ([x, y, z, w], [a, b, c]) = (turn.rotation.to_array(), turn.shift.to_array());
+            [x, y, z, w, a, b, c, 0.0]
+        }).collect();
+        gpu.queue.write_buffer(&self.turns, 0, bytemuck::cast_slice(&turns));
+        let in_box = |place: &Vec3| ((*place - extent.low) / Vec3::from(given.new_size)).clamp(Vec3::ZERO, Vec3::ONE) * 65535.0;
+        let guides: Vec<u32> = style.places.iter().flat_map(|place| {
+            let [x, y, z] = in_box(place).round().to_array().map(|value| value as u32);
+            [x | y << 16, z]
+        }).collect();
+        gpu.queue.write_buffer(points, u64::from(given.guide_words) * 4, bytemuck::cast_slice(&guides));
+    }
+}
+
+/// A groom on the card, with a style or as in its file.
 struct Uploaded {
+    /// Tells it from all others that there were.
+    number: u64,
     groom: Arc<Groom>,
+    style: Option<Arc<HairStyle>>,
     points: wgpu::Buffer,
+    /// It is given back some time after the last change, because the strands don't need it to be drawn.
+    follower: Option<Follower>,
     /// The last frame that drew it.
     used: u32,
 }
 
+fn is_same(a: Option<&Arc<HairStyle>>, b: Option<&Arc<HairStyle>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl Hair {
+    /// The style, if it was made for the groom.
+    fn own_style(&self) -> Option<&Arc<HairStyle>> {
+        self.style.as_ref().filter(|style| style.fits(&self.groom))
+    }
+}
+
 /// The hair of one figure in one view.
 struct Figure {
-    /// The generations of the scene and of the view, and the groom.
-    made_for: ([u64; 2], Arc<Groom>),
+    /// The generations of the scene and of the view, and the number of the groom.
+    made_for: [u64; 3],
     /// Points there is room for.
     room: u32,
     uniform: Input,
@@ -346,14 +490,19 @@ impl Figure {
             bind(gpu, "bones of the hair", &kit.layouts[POSE][1], &instances),
         ];
         let draw = bind(gpu, "strands to draw", &kit.layouts[DRAW][0], &with(4));
-        Self { made_for: ([ctx.scene.generation(), ctx.targets.generation()], groom.groom.clone()), room, uniform, pose, draw }
+        Self { made_for: [ctx.scene.generation(), ctx.targets.generation(), groom.number], room, uniform, pose, draw }
     }
 }
 
 #[derive(Default)]
 pub struct Strands {
     kit: Late<Kit>,
+    follow: Late<FollowKit>,
     grooms: Vec<Uploaded>,
+    /// How many grooms there have been.
+    uploads: u64,
+    /// What is known of the styles that were drawn, and the last frame that did.
+    extents: Vec<(Arc<HairStyle>, Extent, u32)>,
     /// For each view and each hair of the world.
     views: Vec<Vec<Option<Figure>>>,
 }
@@ -361,10 +510,61 @@ pub struct Strands {
 impl Strands {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
         self.kit.prepare(!world.hair.is_empty(), || Kit::new(gpu));
+        self.follow.prepare(has_style(world), || FollowKit::new(gpu));
     }
 
     pub fn is_making(&self) -> bool {
-        self.kit.is_making()
+        self.kit.is_making() || self.follow.is_making()
+    }
+
+    fn extent(&mut self, hair: &Hair, frame: u32) -> Extent {
+        let Some(style) = hair.own_style() else { return Extent::of(&hair.groom, None) };
+        if let Some((_, extent, used)) = self.extents.iter_mut().find(|(known, ..)| Arc::ptr_eq(known, style)) {
+            *used = frame;
+            return *extent;
+        }
+        let extent = Extent::of(&hair.groom, Some(style));
+        self.extents.push((style.clone(), extent, frame));
+        extent
+    }
+
+    /// The place in `grooms` of the hair in its style. Strands that have to go along with their guides do so in this frame, before
+    /// anything draws them.
+    fn uploaded(&mut self, ctx: &mut FrameContext<'_>, hair: &Hair, extent: Extent) -> Option<usize> {
+        let (gpu, frame, style) = (ctx.gpu, ctx.frame, hair.own_style());
+        let of_groom = |kept: &Uploaded| Arc::ptr_eq(&kept.groom, &hair.groom);
+        if let Some(at) = self.grooms.iter().position(|kept| of_groom(kept) && is_same(kept.style.as_ref(), style)) {
+            self.grooms[at].used = frame;
+            return Some(at);
+        }
+        let kit = if style.is_some() { Some(self.follow.made()?) } else { None };
+        // While somebody combs, each frame has a style of its own. It takes the place of the last one, if nothing in this frame draws that.
+        let at = self.grooms.iter().position(|kept| of_groom(kept) && kept.style.is_some() && style.is_some() && kept.used != frame);
+        let is_new = at.is_none();
+        let at = at.unwrap_or(self.grooms.len());
+        let words = if is_new || self.grooms[at].follower.is_none() { hair.groom.words() } else { vec![] };
+        if is_new {
+            let points = storage_buffer(gpu, "groom", size_of_val(&words[..]) as u64);
+            if style.is_none() {
+                gpu.queue.write_buffer(&points, 0, bytemuck::cast_slice(&words));
+            }
+            self.uploads += 1;
+            self.grooms.push(Uploaded { number: self.uploads, groom: hair.groom.clone(), style: None, points, follower: None, used: frame });
+        }
+        let kept = &mut self.grooms[at];
+        kept.used = frame;
+        if let (Some(kit), Some(style)) = (kit, style) {
+            let follower = kept.follower.get_or_insert_with(|| Follower::new(gpu, kit, &hair.groom, &words, &kept.points));
+            follower.used = frame;
+            follower.write(gpu, &hair.groom, style, extent, &kept.points);
+            kept.style = Some(style.clone());
+            let pass = ctx.encoder.compute("hair follows its guides");
+            pass.set_pipeline(&kit.follow);
+            pass.set_bind_group(0, &follower.group, &[]);
+            pass.dispatch_workgroups(hair.groom.strands(), 1, 1);
+            ctx.part("hair: guides");
+        }
+        Some(at)
     }
 
     /// Meters up to which this view shows strands in place of cards, 0 if it has none. `lights` says whether the lighting is ready for
@@ -374,8 +574,9 @@ impl Strands {
             return 0.0;
         }
         // Both begin to be made in the same frame.
-        let ready = [self.kit.get(gpu, Kit::new).is_some(), lights()];
-        if ready == [true; 2] { reach(&view.camera, crate::view::render_size(view)[1]) * BOTH } else { 0.0 }
+        let follows = !has_style(world) || self.follow.get(gpu, FollowKit::new).is_some();
+        let ready = [self.kit.get(gpu, Kit::new).is_some(), lights(), follows];
+        if ready == [true; 3] { reach(&view.camera, crate::view::render_size(view)[1]) * BOTH } else { 0.0 }
     }
 
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
@@ -383,36 +584,43 @@ impl Strands {
         if ctx.world.hair.is_empty() || ctx.targets.capture || ctx.targets.strands <= 0.0 {
             // What was there is given back when the figure or the setting goes.
             if ctx.world.hair.is_empty() && !self.grooms.is_empty() {
-                (self.grooms, self.views) = (vec![], vec![]);
+                (self.grooms, self.views, self.extents) = (vec![], vec![], vec![]);
             }
             return;
         }
-        let Some(kit) = self.kit.made() else { return };
-        let (camera, size) = (&ctx.view.camera, ctx.targets.size);
+        if self.kit.made().is_none() {
+            return;
+        }
+        let (world, camera, size, strands) = (ctx.world, &ctx.view.camera, ctx.targets.size, ctx.targets.strands);
         let changes = crate::view::is_jittered(ctx.view);
-        let all: Vec<_> = ctx.world.hair.iter().map(|hair| seen(ctx.world, hair, camera, size, ctx.targets.strands / BOTH, changes)).collect();
-        self.grooms.retain(|kept| ctx.frame.wrapping_sub(kept.used) < PATIENCE);
+        let frame = ctx.frame;
+        let is_fresh = |used: u32| frame.wrapping_sub(used) < PATIENCE;
+        self.grooms.retain(|kept| is_fresh(kept.used));
+        // While somebody combs there is another style in each frame.
+        self.extents.retain(|(.., used)| frame.wrapping_sub(*used) < 4);
+        for kept in &mut self.grooms {
+            kept.follower.take_if(|follower| !is_fresh(follower.used));
+        }
+        let mut all = Vec::with_capacity(world.hair.len());
+        for hair in &world.hair {
+            let extent = self.extent(hair, frame);
+            let seen = seen(world, hair, extent, camera, size, strands / BOTH, changes);
+            all.push(seen.and_then(|seen| Some((self.uploaded(ctx, hair, extent)?, seen))));
+        }
+        let Some(kit) = self.kit.made() else { return };
         self.views.resize_with(crate::capture::view_slots(ctx).max(self.views.len()), Vec::new);
         self.views[ctx.view_index].resize_with(all.len(), || None);
         let mut drawn = vec![];
         for (at, seen) in all.iter().enumerate() {
-            let Some(Seen { hair, given, on_screen }) = seen else { continue };
-            let kept = self.grooms.iter().position(|kept| Arc::ptr_eq(&kept.groom, &hair.groom)).unwrap_or_else(|| {
-                let words = hair.groom.words();
-                let points = storage_buffer(ctx.gpu, "groom", size_of_val(&words[..]) as u64);
-                ctx.gpu.queue.write_buffer(&points, 0, bytemuck::cast_slice(&words));
-                self.grooms.push(Uploaded { groom: hair.groom.clone(), points, used: 0 });
-                self.grooms.len() - 1
-            });
-            self.grooms[kept].used = ctx.frame;
+            let Some((kept, Seen { given, on_screen })) = seen else { continue };
             let points = given.strands * given.steps;
             let place = &mut self.views[ctx.view_index][at];
-            let made_for = [ctx.scene.generation(), ctx.targets.generation()];
+            let made_for = [ctx.scene.generation(), ctx.targets.generation(), self.grooms[*kept].number];
             let fits = |figure: &Figure| {
-                figure.made_for.0 == made_for && Arc::ptr_eq(&figure.made_for.1, &hair.groom) && (points..=points.saturating_mul(8).max(FEWEST_POINTS)).contains(&figure.room)
+                figure.made_for == made_for && (points..=points.saturating_mul(8).max(FEWEST_POINTS)).contains(&figure.room)
             };
             if !place.as_ref().is_some_and(fits) {
-                *place = Some(Figure::new(ctx, kit, &self.grooms[kept], points.next_power_of_two().max(FEWEST_POINTS)));
+                *place = Some(Figure::new(ctx, kit, &self.grooms[*kept], points.next_power_of_two().max(FEWEST_POINTS)));
             }
             if let Some(figure) = place {
                 figure.uniform.write(0, bytemuck::bytes_of(given));
@@ -460,6 +668,10 @@ impl Strands {
         drop(pass);
         ctx.part("hair: drawing");
     }
+}
+
+fn has_style(world: &RenderWorld3D) -> bool {
+    world.hair.iter().any(|hair| hair.own_style().is_some())
 }
 
 fn shows(settings: &Settings3D) -> bool {

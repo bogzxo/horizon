@@ -132,6 +132,7 @@ impl Extractor3D {
             self.write(at as usize, GpuInstance { flags: now.flags & !CARDS | flags, ..now });
             dressed.push(at);
             hairs.out.push(Hair {
+                style: groom.style.clone(),
                 groom,
                 instance: at,
                 bones: bones.clone(),

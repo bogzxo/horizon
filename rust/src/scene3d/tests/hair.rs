@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::components3d::{Hair3D, HairRegion3D, LookFile, LookFiles3D};
-use crate::render3d::hair::Groom;
+use crate::render3d::hair::{Follows, Groom};
 
 const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
 
@@ -18,7 +18,7 @@ fn groom(slot: &str, bones: &[&str]) -> Groom {
         normals: vec![[128, 255]; 2],
         openness: vec![255; 2],
         widths: vec![255; 2],
-        guides: vec![0],
+        follows: vec![Follows { to: 255, ..Follows::default() }],
         guide_places: vec![[0; 3], [65_535; 3]],
         ..Default::default()
     }

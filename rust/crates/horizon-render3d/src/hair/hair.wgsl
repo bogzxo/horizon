@@ -22,11 +22,12 @@ struct GpuHair {                      // 256 bytes
     strand_words: u32,                // where in `groom` the words of the strands begin, and those of the guides
     guide_words: u32,
     regions: array<vec4<f32>, 5>,     // density, length of loose hair, length of hair that is tied back. The last number of the first two is
-                                      // how much darker the roots are, and how much one strand differs from the next, both from 0 to 1
+                                      // how much darker the roots are, and how much one strand differs from the next, both from 0 to 1.
+                                      // That of the third and the fourth: meters of the widest wave and of the most frizz
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> hair: GpuHair;
-/// Three words for each point of a strand, two for each strand and two for each point of a guide, see `Groom::words`.
+/// Three words for each point of a strand, four for each strand and two for each point of a guide, see `Groom::words`.
 @group(0) @binding(2) var<storage, read> groom: array<u32>;
 @group(0) @binding(3) var<storage, read_write> posed_out: array<u32>;
 @group(0) @binding(4) var<storage, read> posed_hair: array<u32>;
@@ -63,11 +64,20 @@ struct Whole {
     is_held: bool,
 }
 fn whole(strand: u32) -> Whole {
-    let at = hair.strand_words + strand * 2u;
+    let at = hair.strand_words + strand * 4u;
     let word = groom[at];
+    let by_guides = unpack2x16float(groom[at + 2u]);
     let region = hair.regions[min((word >> 16u) & 7u, 4u)];
     let is_tied = ((word >> 19u) & 1u) != 0u;
-    return Whole(word & 0xffffu, bitcast<f32>(groom[at + 1u]), region.x, select(region.y, region.z, is_tied), is_tied || ((word >> 16u) & 7u) == 4u);
+    return Whole(word & 0xffffu, bitcast<f32>(groom[at + 1u]), region.x * by_guides.y, select(region.y, region.z, is_tied) * by_guides.x, is_tied || ((word >> 16u) & 7u) == 4u);
+}
+/// How far a strand is drawn to its guide, from 0 to 1, and how far waves and frizz go to the side, in meters: what the figure says
+/// and what is set for its guides.
+struct Combed { clump: f32, wave: f32, frizz: f32 }
+fn combed(strand: u32) -> Combed {
+    let more = unpack4x8unorm(groom[hair.strand_words + strand * 4u + 3u]);
+    let most = vec2<f32>(hair.regions[2].w, hair.regions[3].w);
+    return Combed(min(hair.clumping + more.x, 1.0), min(hair.wave + more.y * most.x, most.x), min(hair.frizz + more.z * most.y, most.y));
 }
 fn guide_place(guide: u32, point: u32) -> vec3<f32> {
     let at = hair.guide_words + (guide * hair.points + point) * 2u;
@@ -96,27 +106,28 @@ fn styled(strand: u32, own: Whole, along: f32, p: vec3<f32>, way: vec3<f32>, nor
     var off = vec3<f32>(0.0);
     let last = f32(hair.points - 1u);
     let share = min(along / last, 1.0);
-    if hair.clumping > 0.0 {
+    let set = combed(strand);
+    if set.clump > 0.0 {
         let k = min(u32(along), hair.points - 2u);
         let to = mix(guide_place(own.guide, k), guide_place(own.guide, k + 1u), min(along - f32(k), 1.0)) - p;
         // A short hair beside a long guide stays where it is.
-        off += to * hair.clumping * 0.85 * share * sqrt(share) * (1.0 - smoothstep(0.012, 0.03, length(to)));
+        off += to * set.clump * 0.85 * share * sqrt(share) * (1.0 - smoothstep(0.012, 0.03, length(to)));
     }
-    if hair.wave <= 0.0 && hair.frizz <= 0.0 { return off; }
+    if set.wave <= 0.0 && set.frizz <= 0.0 { return off; }
     let across = cross(way, normal);
     let side = across * inverseSqrt(max(dot(across, across), 1.0e-12));
     let up = cross(side, way);
     let s = own.long * along / last;
     let room = min(own.long * 10.0, 1.0);
-    if hair.wave > 0.0 {
+    if set.wave > 0.0 {
         // The strands around a guide swing together. Fewer than three points on a wave can't show it.
         let turn = 6.2831853 * (s / hair.wave_length + hashed(own.guide)) + hashed(strand) - 0.5;
-        let far = hair.wave * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.3, 0.6, apart / hair.wave_length));
+        let far = set.wave * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.3, 0.6, apart / hair.wave_length));
         off += (side * sin(turn) + up * (0.5 - 0.5 * cos(turn))) * far;
     }
-    if hair.frizz > 0.0 {
+    if set.frizz > 0.0 {
         let own_share = hashed(strand + 77u);
-        let far = hair.frizz * (0.25 + 1.5 * own_share * own_share) * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.03, 0.06, apart));
+        let far = set.frizz * (0.25 + 1.5 * own_share * own_share) * room * smoothstep(0.0, 0.05, s) * (1.0 - smoothstep(0.03, 0.06, apart));
         off += (side * wander(s * 40.0, strand * 61u) + up * abs(wander(s * 40.0, strand * 61u + 31u))) * far;
     }
     return off;
