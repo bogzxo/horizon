@@ -113,14 +113,7 @@ impl PolygonMesh {
         };
         mesh.merge_planes();
         mesh.compact();
-        if let Err(why) = mesh.validate() {
-            if !matches!(why, EditError::Intersection | EditError::Open)
-                || !mesh.split_joined_edges()
-                || mesh.validate().is_err()
-            {
-                return Err(why);
-            }
-        }
+        mesh.validate()?;
         Ok(mesh)
     }
 
@@ -346,58 +339,6 @@ impl PolygonMesh {
         }
         self.vertices = vertices;
     }
-
-    /// A cut may leave a short edge ending partway along another edge of the same surface.
-    /// Only vertices already connected to an endpoint are candidates. The normal topology
-    /// and contact tests still have to accept the result.
-    fn split_joined_edges(&mut self) -> bool {
-        let mut joined = vec![Vec::new(); self.vertices.len()];
-        for face in &self.faces {
-            for (&a, &b) in edges(&face.corners) {
-                joined[a as usize].push(b);
-                joined[b as usize].push(a);
-            }
-        }
-        for neighbours in &mut joined {
-            neighbours.sort_unstable();
-            neighbours.dedup();
-        }
-        let mut added = false;
-        let mut between = Vec::new();
-        for face in &mut self.faces {
-            let mut boundary = Vec::with_capacity(face.corners.len());
-            for (&a, &b) in edges(&face.corners) {
-                boundary.push(a);
-                let p = self.vertices[a as usize].as_dvec3();
-                let q = self.vertices[b as usize].as_dvec3();
-                let edge = q - p;
-                let length = edge.length();
-                let direction = edge / length;
-                for &i in joined[a as usize].iter().chain(&joined[b as usize]) {
-                    if face.corners.contains(&i) {
-                        continue;
-                    }
-                    let r = self.vertices[i as usize].as_dvec3();
-                    let scale = p.abs().max(q.abs()).max(r.abs()).max_element() as f32;
-                    let tolerance = coordinate_precision(scale);
-                    let distance = direction.dot(r - p);
-                    if distance > tolerance && distance < length - tolerance
-                        && direction.cross(r - p).length() <= tolerance
-                    {
-                        between.push((distance, i));
-                    }
-                }
-                between.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-                between.dedup_by_key(|entry| entry.1);
-                boundary.extend(between.drain(..).map(|(_, i)| i));
-            }
-            if boundary.len() > face.corners.len() {
-                face.corners = boundary;
-                added = true;
-            }
-        }
-        added
-    }
 }
 
 fn join_faces(a: &[u32], b: &[u32]) -> Option<Vec<u32>> {
@@ -605,20 +546,6 @@ mod tests {
         }
         .mesh();
         PolygonMesh::from_triangles(&cube).unwrap()
-    }
-
-    #[test]
-    fn a_known_corner_on_a_shared_edge_is_inserted_on_both_sides() {
-        let mut mesh = cube();
-        let [a, b, ..] = mesh.faces[0].corners.as_slice() else { panic!("the face has an edge") };
-        let (a, b) = (*a, *b);
-        let midpoint = mesh.vertices.len() as u32;
-        mesh.vertices.push(mesh.vertices[a as usize].lerp(mesh.vertices[b as usize], 0.5));
-        mesh.faces[0].corners.insert(1, midpoint);
-        assert_eq!(mesh.validate(), Err(super::EditError::Open));
-        assert!(mesh.split_joined_edges());
-        mesh.validate().unwrap();
-        assert!(mesh.faces.iter().filter(|face| face.corners.contains(&midpoint)).count() == 2);
     }
 
     #[test]
