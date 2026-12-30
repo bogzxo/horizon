@@ -11,6 +11,7 @@ use horizon_graphics::Image;
 
 mod drawn;
 mod store;
+mod surface;
 
 pub use drawn::{GREY, ThumbnailScene, shown, shrink};
 pub use store::ThumbnailStore;
