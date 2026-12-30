@@ -222,12 +222,15 @@ impl Growths3D {
         for grown in self.grown.values_mut().filter(|grown| grown.painted == painted && grown.coming.is_none()) {
             let (Some(of), Some(display)) = (&mut grown.of, &mut grown.shown) else { continue };
             let Some(cells) = of.cells.get().filter(|cells| cells.size() == size) else { continue };
-            Arc::make_mut(&mut display.shown.cover).follow(cells, &of.growth, &paint, changed);
+            let bricks = Arc::make_mut(&mut display.shown.cover).follow(cells, &of.growth, &paint, changed);
             display.paint = paint.clone();
             of.size = size;
             of.paint = paint.clone();
-            self.version += 1;
-            display.shown.version = self.version;
+            if !bricks.is_empty() {
+                grown.plants.paint_changed(bricks);
+                self.version += 1;
+                display.shown.version = self.version;
+            }
         }
     }
 
@@ -245,7 +248,10 @@ impl Growths3D {
     /// What is painted for a [`Growth3D`], fitted to the cells that the brush uses now.
     #[must_use]
     pub fn painted(&self, growth: ComponentId) -> Option<&Arc<Paint>> {
-        Some(&self.grown.get(&growth)?.shown.as_ref()?.paint)
+        let grown = self.grown.get(&growth)?;
+        let display = grown.shown.as_ref()?;
+        let hand = self.hands.get(&grown.painted).filter(|(size, _)| *size == display.shown.size);
+        Some(hand.map_or(&display.paint, |(_, paint)| paint))
     }
 
     /// What a renderer shows of a [`Growth3D`]. That from before a change stays until the new one is ready.
@@ -315,6 +321,7 @@ impl Growths3D {
             display.shown.version = self.version;
             grown.shown = Some(display);
             grown.of = Some(of);
+            grown.plants.cover_replaced();
             changed = true;
         }
         let Some(wanted) = wanted else {
@@ -331,7 +338,8 @@ impl Growths3D {
         if let (Some(of), Some(display), Some(matrix)) = (&grown.of, &grown.shown, world.world_matrix(id)) {
             let mesh = CollisionMesh { indices: of.triangles.clone(), ..self.models[&mesh_of(entity)].mesh.clone() };
             let shown = &display.shown;
-            changed |= grown.plants.follow(look, shown.version, &shown.cover, &of.cells, &mesh, of.growth.up, matrix, light);
+            let painting = self.hands.contains_key(&grown.painted);
+            changed |= grown.plants.follow(look, shown.version, &shown.cover, &of.cells, &mesh, of.growth.up, matrix, painting, light);
         }
         changed
     }
@@ -752,5 +760,37 @@ mod tests {
         read(&mut world, saved);
         wait(&mut world);
         assert!(at(&world, growth, first) > 0.9 && at(&world, growth, second) > 0.9);
+    }
+
+    #[test]
+    fn three_strokes_stay_in_the_file_while_a_cover_is_on_its_way() {
+        let painted = "growth/House.growth#moss";
+        let (mut world, _, growth) = scene(Growth3D { painted: painted.into(), ..Default::default() });
+        wait(&mut world);
+        world.component_mut::<Growth3D>(growth).unwrap().seed = 5;
+        Growths3D::grow(&mut world);
+        let growths = world.resources.get_mut::<Growths3D>().unwrap();
+        assert!(growths.grown[&growth].coming.is_some());
+        let points = [-1.2, 0.0, 1.2].map(|x| Vec3::new(x, 1.5, 0.2));
+        let brush = Brush { radius: 0.3, strength: 1.0, ..Default::default() };
+        for point in points {
+            let cells = growths.cells(growth).unwrap();
+            let size = cells.size();
+            let mut paint = growths.painted(growth).unwrap().as_ref().clone();
+            let mut patch = Patch::default();
+            paint.dab(&cells.reach(point, Vec3::Z, brush.radius), &brush, &mut patch);
+            growths.paint(painted, size, Arc::new(paint), Some(&patch));
+        }
+        let cells = growths.cells(growth).unwrap();
+        let file = GrowthFile3D {
+            size: cells.size(), kinds: BTreeMap::from([("moss".to_owned(), growths.painted(growth).unwrap().clone())]),
+        };
+        let saved = GrowthFile3D::read(&file.bytes()).unwrap();
+        for point in points {
+            let number = cells.reach(point, Vec3::Z, brush.radius)[0].cell;
+            assert!(saved.kinds["moss"].more(number) > 0.9, "lost the stroke at {point}");
+        }
+        wait(&mut world);
+        assert!(points.into_iter().all(|point| at(&world, growth, point) > 0.9));
     }
 }
