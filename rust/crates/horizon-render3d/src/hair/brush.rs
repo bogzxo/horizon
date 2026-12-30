@@ -68,12 +68,14 @@ impl Brush {
 #[derive(Clone, Copy)]
 pub enum GuideMap {
     Density,
+    Clump,
 }
 
 impl GuideMap {
     fn value(self, mark: &mut GuideMark) -> &mut u8 {
         match self {
             Self::Density => &mut mark.density,
+            Self::Clump => &mut mark.clump,
         }
     }
 }
@@ -240,11 +242,11 @@ impl Brushes {
     }
 
     fn map_weight(&self, map: GuideMap, points: &[Vec3], mark: &GuideMark, brush: &Brush, from: Vec3, to: Vec3) -> f32 {
-        let _ = mark;
         match map {
             GuideMap::Density => brush.sides(from, to)
                 .map(|(from, to)| brush.weight(nearest(points[0], points[0], from, to).2))
                 .fold(0.0, f32::max),
+            _ => weight_on_guide(points, mark, brush, from, to),
         }
     }
 

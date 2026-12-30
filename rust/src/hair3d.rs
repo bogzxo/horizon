@@ -34,6 +34,8 @@ pub enum HairTool {
     Thicken,
     /// Reduces the density of hair at the roots under the brush.
     ThinOut,
+    /// Paints the clump map on the guides under the brush.
+    Clump,
 }
 
 impl HairTool {
@@ -45,6 +47,7 @@ impl HairTool {
             Self::Grow => "Grow",
             Self::Thicken => "Thicken",
             Self::ThinOut => "Thin Out",
+            Self::Clump => "Clump",
         }
     }
 }
@@ -259,6 +262,7 @@ impl HairEdit {
             HairTool::Grow => self.brushes.grow(style, brush, from, to),
             HairTool::Thicken => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, !reverse, &mut self.map_fractions),
             HairTool::ThinOut => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, reverse, &mut self.map_fractions),
+            HairTool::Clump => self.brushes.paint_map(style, brush, [from, to], GuideMap::Clump, !reverse, &mut self.map_fractions),
         };
         if !is_changed && *self.style == *held {
             self.style = held;
@@ -442,6 +446,24 @@ mod tests {
             let error = HairEdit::open(root, "model.glb", path).err().unwrap();
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    fn paints_and_undoes_a_guide_map(tool: HairTool, read: impl Fn(&crate::render3d::hair::GuideMark) -> u8) {
+        let mut edit = edit();
+        let before = edit.file();
+        let brush = Brush { radius: 0.028, is_mirrored: false, ..Brush::default() };
+        let from = Vec3::new(0.0, 0.12, 0.0);
+        let to = from + Vec3::X * 0.018;
+        assert!(edit.stroke(tool, &brush, from, to));
+        edit.end_stroke();
+        assert!(edit.style().marks.iter().any(|mark| read(mark) > 0));
+        assert!(edit.undo() && !edit.can_undo());
+        assert_eq!(edit.file(), before);
+    }
+
+    #[test]
+    fn clump_is_painted_on_guides_and_undoes_in_one_step() {
+        paints_and_undoes_a_guide_map(HairTool::Clump, |mark| mark.clump);
     }
 
     #[test]
