@@ -8,7 +8,7 @@ use glam::{Affine3A, Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 mod zones;
-pub use zones::{BodyRegion, BodyZone, BodyZones, BoneZones};
+pub use zones::{BandLayout, BodyRegion, BodyZone, BodyZones, BoneZones};
 
 /// A vertex names its bones with 8 bits.
 pub const MAX_BONES: usize = 256;

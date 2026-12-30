@@ -12,7 +12,7 @@
 //! ```text
 //! 0               the lowest corner of the grid, and its step
 //! 1 + 2 * cluster lists: its own, that of `from`, that of `into`, each a place | length << 19, and the number of this entry
-//! 2 + 2 * cluster the zones of the body that it lies in, 24 bits and 24 more, and two numbers that nobody uses
+//! 2 + 2 * cluster the body zones it lies in, in three 24-bit words, followed by zero
 //!                 the lists: see `Room::packed`
 //! ```
 //!
@@ -113,8 +113,16 @@ fn split(list: f32) -> (usize, usize) {
 
 /// The zones of a body that a cluster lies in.
 pub fn zones_of(table: &[[f32; 4]], cluster: usize) -> BodyZones {
-    let [low, high, ..] = table.get(2 + cluster * OF_A_CLUSTER).copied().unwrap_or_default();
-    BodyZones(low as u64 | (high as u64) << 24)
+    unpack_zones(table.get(2 + cluster * OF_A_CLUSTER).copied().unwrap_or_default())
+}
+
+fn unpack_zones([low, middle, high, _]: [f32; 4]) -> BodyZones {
+    BodyZones(low as u64 | (middle as u64) << 24 | (high as u64) << 48)
+}
+
+fn pack_zones(zones: BodyZones) -> [f32; 4] {
+    let [low, middle, high] = zones.words();
+    [low, middle, high, 0.0]
 }
 
 /// A list of a cluster. Empty if there is none.
@@ -183,7 +191,7 @@ mod native {
     use glam::DVec3;
     use horizon_mesh3d::rig::{BodyZones, Influence, Rig};
 
-    use super::{LAST, LENGTH_SHIFT, MOST, OF_A_CLUSTER, Room};
+    use super::{LAST, LENGTH_SHIFT, MOST, OF_A_CLUSTER, Room, pack_zones};
     use crate::cluster::{Face, Surface};
     use crate::dag::Dag;
 
@@ -233,8 +241,7 @@ mod native {
             let node = &dag.nodes[*node as usize];
             let of = |group: Option<u32>| group.map_or(0.0, |group| groups[group as usize]);
             table[at] = [own, of(node.from), of(node.into), at as f32];
-            let [low, high] = zones_of(rig, surface, &node.faces).halves();
-            table[at + 1] = [low, high, 0.0, 0.0];
+            table[at + 1] = pack_zones(zones_of(rig, surface, &node.faces));
         }
         table
     }

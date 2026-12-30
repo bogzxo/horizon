@@ -8,12 +8,14 @@ use horizon_motion::{Role, Side};
 use super::chains::is_loose;
 use crate::components3d::Anatomy;
 use crate::render3d::nanite::mesh3d::TriMesh;
-use crate::render3d::nanite::mesh3d::rig::{BodyRegion, BodyZone, BoneZones, Rig};
+use crate::render3d::nanite::mesh3d::rig::{BandLayout, BodyRegion, BodyZone, BoneZones, Rig};
 use crate::rig3d::RigFile;
+
+const BAND_WIDTH: f32 = 0.04;
 
 /// Of the way from the hips to the shoulders, in eighths from below.
 const TRUNK: [(BodyRegion, u8); 8] = [
-    (BodyRegion::Hips, 0),
+    (BodyRegion::Hips, 3),
     (BodyRegion::Belly, 0),
     (BodyRegion::Belly, 0),
     (BodyRegion::Belly, 1),
@@ -53,17 +55,29 @@ fn zones(rig: &Rig, anatomy: &Anatomy) -> Option<Vec<BoneZones>> {
     let limb = |region: BodyRegion, side: Side, [from, to]: [Role; 2]| {
         let (from, to) = (place(from)?, place(to)?);
         let band = |band| BodyZone::new(region, side == Side::Left, band);
-        Some(BoneZones { from, way: to - from, zones: (0..region.bands()).map(band).collect() })
+        let way = to - from;
+        let layout = if matches!(region, BodyRegion::Forearms | BodyRegion::Calves) {
+            BandLayout::Cuff { fraction: (BAND_WIDTH / way.length()).min(0.24) }
+        } else {
+            BandLayout::Even
+        };
+        Some(BoneZones { from, way, zones: (0..region.bands()).map(band).collect(), layout })
     };
     let of = |role: Role| match role {
         // In front of the joint and behind it.
         Role::Hips => {
-            let zones = [BodyRegion::Hips, BodyRegion::Buttocks].map(|region| BodyZone::new(region, true, 0)).to_vec();
-            Some(BoneZones { from: hips + anatomy.front * trunk.y * 0.5, way: -anatomy.front * trunk.y, zones })
+            let zones = [BodyRegion::Hips, BodyRegion::Buttocks].into_iter()
+                .flat_map(|region| (0..region.bands()).map(move |band| BodyZone::new(region, true, band))).collect();
+            Some(BoneZones {
+                from: hips + anatomy.front * trunk.y * 0.5,
+                way: -anatomy.front * trunk.y,
+                zones,
+                layout: BandLayout::Hip { step: Vec3::Y * BAND_WIDTH },
+            })
         }
         Role::Spine(_) | Role::Clavicle(_) => {
             let zones = TRUNK.map(|(region, band)| BodyZone::new(region, true, band)).to_vec();
-            Some(BoneZones { from: hips, way: trunk, zones })
+            Some(BoneZones { from: hips, way: trunk, zones, ..Default::default() })
         }
         Role::Neck(_) => Some(whole(BodyRegion::Neck, Side::Left)),
         Role::Head => Some(whole(BodyRegion::Head, Side::Left)),
@@ -87,6 +101,9 @@ fn zones(rig: &Rig, anatomy: &Anatomy) -> Option<Vec<BoneZones>> {
         // The mesh of a model can be in other units than its joints, or turned.
         let into_mesh = (rest[bone.joint as usize] * bone.bind).inverse();
         (own.from, own.way) = (into_mesh.transform_point3(own.from), into_mesh.transform_vector3(own.way));
+        if let BandLayout::Hip { step } = &mut own.layout {
+            *step = into_mesh.transform_vector3(*step);
+        }
         own
     });
     Some(bones.collect())
@@ -126,9 +143,13 @@ mod tests {
             ] {
                 assert_eq!(zone(role, Vec3::ZERO), BodyZone::new(region, is_left, 0), "{role:?}");
             }
-            // Half way down the shin.
+            // The last two bands are measured from the ankle.
             let shin = [Role::LowerLeg(side), Role::Foot(side)].map(|role| Vec3::from(rest[anatomy.joint(role).unwrap()].translation));
-            assert_eq!(zone(Role::LowerLeg(side), (shin[1] - shin[0]) * 0.6), BodyZone::new(BodyRegion::Calves, is_left, 2));
+            let down = (shin[1] - shin[0]).normalize();
+            for band in [2, 3] {
+                let offset = shin[1] - shin[0] - down * (f32::from(3 - band) + 0.5) * BAND_WIDTH;
+                assert_eq!(zone(Role::LowerLeg(side), offset), BodyZone::new(BodyRegion::Calves, is_left, band));
+            }
         }
         let used = rig.zones.iter().flat_map(|bone| &bone.zones).fold(BodyZones::NONE, |all, zone| all.with(*zone));
         assert!(BodyZones::named("torso").unwrap().are_in(used));

@@ -316,7 +316,7 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
 /// Stands in front of the soft parts of a body, behind its bones.
 const SOFT: &[u8] = b"soft body 1\0";
 /// Stands in front of the zones of a body, behind its soft parts.
-const ZONES: &[u8] = b"body zones 1";
+const ZONES: &[u8] = b"body zones 2";
 /// Stands in front of the number of entries and the table of [`rooms`], behind the zones.
 const ROOMS: &[u8] = b"bone rooms 2";
 
