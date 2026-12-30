@@ -1,0 +1,296 @@
+use glam::{Affine3A, Vec2, Vec3};
+use horizon_blockout3d::csg::{self, CsgOperand, CsgOperation};
+use horizon_mesh3d::TriMesh;
+use i_overlay::mesh::float::{
+    outline::offset::OutlineOffset,
+    style::{LineJoin, OutlineStyle},
+};
+
+use crate::mesh::{self, ROOF, Shape, edges, face, inside, point};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RoofStyle {
+    None,
+    #[default]
+    Flat,
+    Gable,
+    Hip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Roof {
+    pub style: RoofStyle,
+    pub pitch: f32,
+    pub overhang: f32,
+}
+
+impl Default for Roof {
+    fn default() -> Self {
+        Self {
+            style: RoofStyle::Flat,
+            pitch: 35.0,
+            overhang: 0.4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RoofFault {
+    #[error("a pitched roof needs right angles in the outline")]
+    Angles,
+    #[error("the roof has too many intersecting sections")]
+    Complexity,
+    #[error("the roof sections could not be joined")]
+    Join,
+}
+
+const EPS: f32 = 0.001;
+const MAX_SECTIONS: usize = 32;
+
+/// The base of the roof overlaps the highest walls. Returns a flat roof and a diagnostic if a
+/// pitched roof cannot be made.
+pub(crate) fn build(
+    spec: Roof,
+    outline: &[[f32; 2]],
+    footprint: &Shape,
+    height: f32,
+    thickness: f32,
+    overlap: f32,
+) -> (TriMesh, Option<RoofFault>) {
+    if spec.style == RoofStyle::None {
+        return (mesh::building_mesh(), None);
+    }
+    let base = height - thickness - overlap;
+    let eave = height + thickness;
+    let flat = |fault| {
+        let mut mesh = mesh::building_mesh();
+        let style =
+            OutlineStyle::new(spec.overhang).line_join(LineJoin::Miter(35_f32.to_radians()));
+        mesh::extrude(
+            &mut mesh,
+            &footprint.outline(&style),
+            base,
+            eave,
+            ROOF,
+            |_| ROOF,
+        );
+        (mesh, fault)
+    };
+    if spec.style == RoofStyle::Flat {
+        return flat(None);
+    }
+
+    let Some((frame, local)) = axes(outline) else {
+        return flat(Some(RoofFault::Angles));
+    };
+    let Some(rects) = rectangles(&local) else {
+        return flat(Some(RoofFault::Complexity));
+    };
+    let pitch = spec.pitch.to_radians().tan();
+    let margin = spec.overhang + overlap;
+    let mut sections = rects.into_iter().enumerate().map(|(index, (low, high))| {
+        let roof = Section {
+            low: low - Vec2::splat(margin),
+            high: high + Vec2::splat(margin),
+            base: base - index as f32 * EPS,
+            eave,
+            pitch,
+        };
+        roof.mesh(spec.style, frame)
+    });
+    let Some(first) = sections.next() else {
+        return flat(Some(RoofFault::Angles));
+    };
+    let operands = sections
+        .map(|mesh| CsgOperand {
+            name: "roof section".into(),
+            operation: CsgOperation::Union,
+            mesh,
+            transform: Affine3A::IDENTITY,
+        })
+        .collect::<Vec<_>>();
+    match csg::combine(&first, &operands) {
+        Ok(mesh) => (mesh, None),
+        Err(_) => flat(Some(RoofFault::Join)),
+    }
+}
+
+struct Frame {
+    x: Vec2,
+    y: Vec2,
+}
+
+fn axes(outline: &[[f32; 2]]) -> Option<(Frame, Vec<[f32; 2]>)> {
+    let a = Vec2::from_array(outline[0]);
+    let b = Vec2::from_array(outline[1]);
+    let x = (b - a).try_normalize()?;
+    let frame = Frame {
+        x,
+        y: Vec2::new(-x.y, x.x),
+    };
+    let local = outline
+        .iter()
+        .map(|&p| {
+            let p = Vec2::from_array(p);
+            [p.dot(frame.x), p.dot(frame.y)]
+        })
+        .collect::<Vec<_>>();
+    let orthogonal = edges(&local).all(|(&a, &b)| {
+        (Vec2::from_array(a) - Vec2::from_array(b))
+            .abs()
+            .min_element()
+            < EPS
+    });
+    orthogonal.then_some((frame, local))
+}
+
+/// The maximal rectangles cover the plan and overlap at its corners. The pitched solids can then
+/// be joined without an artificial vertical gable where two rectangles meet inside the house.
+fn rectangles(outline: &[[f32; 2]]) -> Option<Vec<(Vec2, Vec2)>> {
+    let coordinate = |axis: usize| {
+        let mut values = outline.iter().map(|p| p[axis]).collect::<Vec<_>>();
+        values.sort_by(f32::total_cmp);
+        values.dedup_by(|a, b| (*a - *b).abs() < EPS);
+        values
+    };
+    let xs = coordinate(0);
+    let ys = coordinate(1);
+    let rows = ys
+        .windows(2)
+        .map(|ys| {
+            xs.windows(2)
+                .map(|xs| {
+                    inside(
+                        outline,
+                        Vec2::new((xs[0] + xs[1]) * 0.5, (ys[0] + ys[1]) * 0.5),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+
+    let mut rectangles = Vec::new();
+    for top in 0..rows.len() {
+        let mut common = vec![true; xs.len() - 1];
+        for bottom in top..rows.len() {
+            for (there, full) in common.iter_mut().zip(&rows[bottom]) {
+                *there &= *full;
+            }
+            if !common.contains(&true) {
+                break;
+            }
+            let mut left = 0;
+            while left < common.len() {
+                if !common[left] {
+                    left += 1;
+                    continue;
+                }
+                let right = common[left..]
+                    .iter()
+                    .position(|full| !full)
+                    .map_or(common.len(), |gap| left + gap);
+                let fits = |row: &[bool]| row[left..right].iter().all(|&full| full);
+                let above = top > 0 && fits(&rows[top - 1]);
+                let below = bottom + 1 < rows.len() && fits(&rows[bottom + 1]);
+                if !above && !below {
+                    rectangles.push((
+                        Vec2::new(xs[left], ys[top]),
+                        Vec2::new(xs[right], ys[bottom + 1]),
+                    ));
+                    if rectangles.len() > MAX_SECTIONS {
+                        return None;
+                    }
+                }
+                left = right;
+            }
+        }
+    }
+    Some(rectangles)
+}
+
+struct Section {
+    low: Vec2,
+    high: Vec2,
+    base: f32,
+    eave: f32,
+    pitch: f32,
+}
+
+impl Section {
+    fn mesh(&self, style: RoofStyle, frame: Frame) -> TriMesh {
+        let size = self.high - self.low;
+        let ridge_x = size.x >= size.y;
+        let width = size.min_element();
+        let center = (self.low + self.high) * 0.5;
+        let inset = if style == RoofStyle::Hip {
+            width * 0.5
+        } else {
+            0.0
+        };
+        let ridge = if ridge_x {
+            [
+                Vec2::new(self.low.x + inset, center.y),
+                Vec2::new(self.high.x - inset, center.y),
+            ]
+        } else {
+            [
+                Vec2::new(center.x, self.low.y + inset),
+                Vec2::new(center.x, self.high.y - inset),
+            ]
+        };
+        let on_frame = |p: Vec2, y| point((frame.x * p.x + frame.y * p.y).to_array(), y);
+        let corners = [
+            self.low,
+            Vec2::new(self.high.x, self.low.y),
+            self.high,
+            Vec2::new(self.low.x, self.high.y),
+        ];
+        let bottom = corners.map(|p| on_frame(p, self.base));
+        let eaves = corners.map(|p| on_frame(p, self.eave));
+        let ridge = ridge.map(|p| on_frame(p, self.eave + width * 0.5 * self.pitch));
+        let face_center = on_frame(center, self.base + (self.eave - self.base) * 0.5);
+        let mut mesh = mesh::building_mesh();
+        roof_face(&mut mesh, &bottom, face_center);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            roof_face(
+                &mut mesh,
+                &[bottom[i], bottom[j], eaves[j], eaves[i]],
+                face_center,
+            );
+            let (first, second) = match (ridge_x, i) {
+                (true, 0) | (false, 1) => (0, 1),
+                (true, 2) | (false, 3) => (1, 0),
+                (_, 0) | (true, 3) => (0, 0),
+                _ => (1, 1),
+            };
+            let mut slope = vec![eaves[i], eaves[j], ridge[second]];
+            if ridge[first].distance_squared(ridge[second]) > EPS * EPS {
+                slope.push(ridge[first]);
+            }
+            roof_face(&mut mesh, &slope, face_center);
+        }
+        mesh
+    }
+}
+
+fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3) {
+    let normal = (points[1] - points[0])
+        .cross(points[2] - points[0])
+        .normalize_or_zero();
+    let normal = if normal.dot(points[0] - inside) < 0.0 {
+        -normal
+    } else {
+        normal
+    };
+    let u = Vec3::Y.cross(normal).try_normalize().unwrap_or(Vec3::X);
+    let v = normal.cross(u);
+    face(
+        mesh,
+        points,
+        normal,
+        |p| Vec2::new(p.dot(u), p.dot(v)),
+        (2..points.len() as u32).map(|i| [0, i - 1, i]),
+        ROOF,
+    );
+}

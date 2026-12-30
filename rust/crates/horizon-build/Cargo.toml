@@ -1,0 +1,18 @@
+[package]
+name = "horizon-build"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+earcut.workspace = true
+i_overlay.workspace = true
+horizon-mesh3d.workspace = true
+horizon-blockout3d.workspace = true
+thiserror = "2"
+
+[lints]
+workspace = true
