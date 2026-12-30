@@ -131,11 +131,12 @@ fn cs_particles_move(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_inv
     let number = (slot + count - emitters[e].start) % count;
     var p: Particle;
     var left = emitters[e].seconds;
+    let outside = (emitters[e].flags & EMITTER_OUTSIDE) != 0u;
     if number < emitters[e].born {
         p = born(e, number);
         left = p.age;
         p.age = 0.0;
-        if (emitters[e].flags & EMITTER_OUTSIDE) != 0u && p.position.y < floor_at(e, p.position) { p.life = 0.0; left = 0.0; }
+        if outside && p.position.y < floor_at(e, p.position) { p.life = 0.0; left = 0.0; }
     } else {
         p = particles[at];
         if p.life <= 0.0 { return; }
@@ -161,6 +162,9 @@ fn cs_particles_move(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_inv
         if lands && p.velocity.y < 0.0 {
             let ground = floor_at(e, p.position);
             if p.position.y <= ground && was > ground - UNDER { land(e, &p, ground); }
+            // The wind has carried it below a roof or an awning from the side. The floor knows only how high things are, not where
+            // walls stand, so rain ends below everything.
+            else if outside && p.position.y < ground - UNDER { p.life = 0.0; }
         }
         if p.life <= 0.0 { break; }
     }
