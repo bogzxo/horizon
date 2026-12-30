@@ -136,6 +136,34 @@ fn a_stiff_garment_goes_with_one_bone() {
 }
 
 #[test]
+fn a_figure_that_stands_still_is_dressed_when_the_files_come_later() {
+    let (mut stage, _) = stage();
+    let files = stage.world.resources.remove::<Garments3D>().unwrap();
+    let id = stage.mesh(Vec3::X);
+    put_on(&mut stage, id, "mitten");
+    put_on(&mut stage, id, "ring");
+    for _ in 0..3 {
+        assert_eq!(drawn(&stage.frame(), id).len(), 1, "only the figure");
+    }
+    // The files come first and the models after them.
+    stage.shelf.lock().unwrap().slow = true;
+    files.clone().provide(&mut stage.world);
+    for _ in 0..3 {
+        assert_eq!(drawn(&stage.frame(), id).len(), 1, "nothing is loaded yet");
+    }
+    stage.shelf.lock().unwrap().slow = false;
+    stage.frame();
+    let all = drawn(&stage.frame(), id);
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().all(|one| one.pose == 0 && place_of(one.world) == Vec3::X), "at rest they lie as they were made");
+    // The same files once more change nothing.
+    let before = stage.world.resources.get::<Garments3D>().unwrap().get(&path("ring")).unwrap().clone();
+    files.provide(&mut stage.world);
+    assert!(Arc::ptr_eq(&before, stage.world.resources.get::<Garments3D>().unwrap().get(&path("ring")).unwrap()));
+    assert!(stage.extractor.garment_faults().is_empty());
+}
+
+#[test]
 fn a_garment_that_cannot_be_worn_says_why() {
     let (mut stage, id) = stage();
     for name in ["saddle", "box", "scarf"] {

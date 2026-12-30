@@ -248,9 +248,22 @@ impl Garments3D {
         self.all.iter()
     }
 
-    /// Takes the place of the files that the world has.
-    pub fn provide(self, world: &mut World) {
+    /// Takes the place of the files that the world has. Whoever wears something counts as changed, so that a figure that stands still
+    /// is dressed too.
+    pub fn provide(mut self, world: &mut World) {
+        if let Some(old) = world.resources.get::<Self>() {
+            // What says the same as before stays the same garment, and nothing that is drawn has to be made again.
+            for (path, file) in &mut self.all {
+                if let Some(same) = old.get(path).filter(|old| *old == file) {
+                    *file = same.clone();
+                }
+            }
+        }
         world.resources.insert(self);
+        let all: Vec<_> = world.iter().filter(|(_, entity)| entity.components::<Garment3D>().next().is_some()).map(|(id, _)| id).collect();
+        for id in all {
+            world.get_mut::<Garment3D>(id);
+        }
         world.note_given();
     }
 }
