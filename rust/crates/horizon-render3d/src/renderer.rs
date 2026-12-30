@@ -43,7 +43,7 @@ use crate::shadow::MAX_INSTANCES;
 use crate::view::{self, ViewInputs};
 use crate::wind::Sways;
 use crate::{
-    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
+    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, Redraw, RenderWorld3D, Stats3D, View3D,
 };
 
 /// The largest error of a plant close to the camera, in pixels, while no list is nearly full.
@@ -559,7 +559,8 @@ impl Render3D {
             let scene_frame = view.seconds.filter(|step| *step > 0.0 && crate::trial::SCENE_CLOCK.on())
                 .map(|step| (world.seconds / f64::from(step)).round() as u32);
             let jitter = if view::is_jittered(view) { view::jitter(scene_frame.unwrap_or(state.age), size) } else { Vec2::ZERO };
-            let jitter = self.held.jitter.unwrap_or(jitter);
+            let again = view.redraw == Redraw::Again && state.age > 0;
+            let jitter = self.held.jitter.unwrap_or(if again { state.jitter } else { jitter });
             let inputs = ViewInputs {
                 frame: self.held.noise.or(scene_frame).unwrap_or(self.frame),
                 instance_count: scene.instances_of(world),
@@ -695,7 +696,7 @@ impl Render3D {
             let picture = passes.debug.outline(&mut ctx);
             self.picks.record(&mut ctx);
             layers.set(view.layer, picture);
-            (state.jitter, state.age) = (jitter, state.age.saturating_add(1));
+            (state.jitter, state.age) = (jitter, state.age.saturating_add(u32::from(!again)));
             (self.stats.hardware, self.stats.software) = (hardware, software);
         }
         if let Some(timing) = &mut self.timing {
