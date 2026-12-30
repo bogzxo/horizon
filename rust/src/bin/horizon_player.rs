@@ -1335,6 +1335,11 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "scripting")]
     let files = Files { image: files.image.filter(|_| !interpreted), ..files };
     let mut read = Game::read(files)?;
+    // Whoever works on the game wants to see the editor beside it.
+    #[cfg(feature = "scripting")]
+    {
+        read.config.window.fullscreen &= !options.is_looked_into();
+    }
     #[cfg(feature = "scripting")]
     {
         read.from = options.from.clone().or_else(|| kept.as_ref()?.head.from.clone());
@@ -1668,6 +1673,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             horizon::sound::activate_host(&mut engine);
             engine.start(game);
             progress.result.borrow().clone()?;
+            // The window was there before anybody had read the project.
+            if engine.config.window.fullscreen {
+                engine.scenes.commands.set_fullscreen(true);
+            }
             Ok(engine)
         })?;
         return Ok(());

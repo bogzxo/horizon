@@ -15,6 +15,7 @@ pub(super) struct Tick {
     pub hidden: bool,
     pub window_status: crate::WindowSizeStatus,
     pub has_pointer: bool,
+    pub is_fullscreen: bool,
 }
 
 /// The simulation's end.
@@ -29,6 +30,7 @@ impl Arrivals {
         engine.resize(tick.extent, tick.scale);
         engine.scenes.commands.window_status = tick.window_status;
         engine.scenes.commands.has_pointer = tick.has_pointer;
+        engine.scenes.commands.is_fullscreen = tick.is_fullscreen;
         for event in tick.input.drain(..) {
             engine.input.push_at(event.time, event.event);
         }
@@ -136,6 +138,7 @@ mod tests {
             hidden,
             window_status: Default::default(),
             has_pointer: false,
+            is_fullscreen: false,
         }
     }
 

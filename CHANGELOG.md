@@ -2,6 +2,12 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 5.2
+
+### New
+
+- **Games can use full screen from project and script.** `fullscreen: true` in `project.hor` starts a game in full screen, and `set_fullscreen(on)` and `is_fullscreen()` switch and read it while the game runs. In Rust, `SceneCommands::is_fullscreen` returns the state of the window, whoever changed it, and `TickInput::fullscreen` gives it to the scripts of a tick.
+
 ## Release 5.1, 30 December 2026
 
 ### What a game or a program has to change

@@ -1381,6 +1381,25 @@ fn a_script_shakes_the_gamepad_and_a_preview_does_not() {
 }
 
 #[test]
+fn a_script_switches_full_screen_and_sees_how_the_window_is() {
+    let mut game = Game::new(
+        "behaviour Probe { var seen: text = \"\"; on fixed_tick(dt) { this.seen = $\"{is_fullscreen()}\"; if !is_fullscreen() { set_fullscreen(true); } } }",
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.record_history(60);
+    let mut step = |fullscreen: bool| {
+        game.host.step(&mut game.world, DT, &TickInput { fullscreen, ..TickInput::default() }).unwrap();
+        (game.text("seen"), game.host.take_fullscreen())
+    };
+    assert_eq!(step(false), ("false".into(), Some(true)));
+    assert_eq!(step(true), ("true".into(), None));
+    assert_eq!(step(false), ("false".into(), Some(true)), "the player can leave it without the script");
+    let probe = game.entity("Probe");
+    game.host.preview_replay(&mut game.world, DT, probe, 0, &Default::default()).unwrap();
+    assert_eq!(game.host.take_fullscreen(), None, "a preview changes no window");
+}
+
+#[test]
 fn a_script_switches_simulate_ahead_and_a_preview_does_not() {
     let mut game = Game::new(
         "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; if this.tick == 2 { simulate_ahead(true); simulate_ahead(false); } } }",
