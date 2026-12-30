@@ -112,4 +112,5 @@ What an entity can have, with the page of its fields. A component of your own is
 | `Landscape3D` | A generated landscape around the origin with hills, rivers, forest and meadows, loaded in cells around the camera. Its plants and ground come from a `biome` prefab. One per scene. |
 | `TreeStand3D` | A group of trees in the biome of a `Landscape3D`, repeated all over the landscape. Every entity below it with a `Mesh3D` is a tree. |
 | `GroundCover3D` | A plant or stone on the ground of a `Landscape3D`, with the model of the `Mesh3D` on the same entity. Belongs in the biome. |
+| `Growth3D` | Moss, lichen or ivy on the `Mesh3D` of the same entity, on walls and undersides too. An entity can have several, one for each kind of growth. The model file isn't changed. |
 | `ParticleEmitter3D` | Emits particles, for example smoke, sparks, dust or rain. |
