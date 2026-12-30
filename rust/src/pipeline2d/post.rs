@@ -23,8 +23,8 @@ pub type BeforeResolveHook =
     Box<dyn FnMut(&GraphicsDevice, &RenderTarget, &PostContext) -> Result<(), GraphicsError> + Send>;
 
 /// Offscreen post-processing pass executed in order on `OffscreenFancy` and `DeferredFancy`. It is `Send` because the renderer may
-/// have a thread of its own.
-pub trait PostPass2D: Send {
+/// have a thread of its own, except in a browser, where GPU objects belong to one thread.
+pub trait PostPass2D: wgpu::WasmNotSend {
     fn name(&self) -> &str;
 
     fn enabled(&self) -> bool {
@@ -57,7 +57,7 @@ impl<E> GraphicsEffectPass<E> {
     }
 }
 
-impl<E: GraphicsPostEffect + Send> PostPass2D for GraphicsEffectPass<E> {
+impl<E: GraphicsPostEffect + wgpu::WasmNotSend> PostPass2D for GraphicsEffectPass<E> {
     fn name(&self) -> &str {
         &self.name
     }
@@ -101,7 +101,7 @@ impl PostProcessor2D {
         self.passes.push(pass);
     }
 
-    pub fn add_graphics_effect<E: GraphicsPostEffect + Send + 'static>(
+    pub fn add_graphics_effect<E: GraphicsPostEffect + wgpu::WasmNotSend + 'static>(
         &mut self,
         name: impl Into<String>,
         effect: E,
