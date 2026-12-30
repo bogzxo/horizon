@@ -19,6 +19,8 @@ use super::sections::{MadeSection, SectionFamily, show_sections};
 use super::terrain::Grounds;
 use super::{PathMesh3D, PathMeshFit3D, Road3D, TerrainHeights3D, Tube3D};
 
+mod curbs;
+
 const MAX_SECTIONS: usize = 4096;
 const MAX_SAG_CUTS: usize = 4096;
 const SHALLOW: &str = "A crossing angle below 20 degrees leaves the roads separate";
@@ -264,6 +266,7 @@ struct RoadBuild {
     edges: Vec<RoadEdge>,
     mouths: Vec<Range<f32>>,
     patches: Vec<Vec<JunctionShape>>,
+    curbs: Vec<curbs::Run>,
 }
 
 #[derive(Default)]
@@ -314,8 +317,22 @@ fn plan_roads(
             edges: Vec::new(),
             mouths: Vec::new(),
             patches: Vec::new(),
+            curbs: Vec::new(),
         })
         .collect();
+    let curb_meshes: Vec<Vec<_>> = graders
+        .iter()
+        .map(|(id, _)| {
+            world
+                .entity(*id)
+                .unwrap()
+                .enabled_components::<PathMesh3D>()
+                .filter(|mesh| !mesh.model.is_empty() && !mesh.sides().contains(&0.0))
+                .filter(|mesh| mesh.edge_distance.is_finite() && mesh.ground_offset.is_finite())
+                .collect()
+        })
+        .collect();
+    let has_curbs = curb_meshes.iter().any(|meshes| !meshes.is_empty());
     let mut links = Junctions::default();
     for (road, warning) in warnings {
         links.fault(graders[road].0, warning);
@@ -334,6 +351,9 @@ fn plan_roads(
             }
             continue;
         };
+        if has_curbs {
+            curbs::route(&junction, &edges, &shapes, &curb_meshes, &mut plans);
+        }
         plans[junction.winner].patches.push(shapes);
         for (road, range) in junction.ranges {
             plans[road].mouths.push(range);
@@ -647,9 +667,12 @@ fn road_mesh_spans(road: &RoadBuild, mesh: &PathMesh3D, side: f32) -> Vec<Vec<Ve
                 .collect::<Vec<_>>()
         })
         .collect();
-    if side > 0.0 {
-        spans.extend(junction_curbs(road, mesh.edge_distance, mesh.ground_offset));
-    }
+    spans.extend(
+        road.curbs
+            .iter()
+            .filter(|run| run.side == side && run.mesh == *mesh)
+            .map(|run| run.points.clone()),
+    );
     spans
 }
 
@@ -685,43 +708,6 @@ fn bend_span(
         });
     }
     Ok(())
-}
-
-fn junction_curbs(road: &RoadBuild, offset: f32, height: f32) -> Vec<Vec<Vec3>> {
-    let mut spans = Vec::new();
-    for shape in road.patches.iter().flatten() {
-        let Some(outline) = shape.contours.first() else {
-            continue;
-        };
-        let points = outline.len();
-        let Some(mouth) =
-            (0..points).find(|&i| shape.is_opening(outline[i], outline[(i + 1) % points]))
-        else {
-            continue;
-        };
-        let area: f32 = outline
-            .iter()
-            .zip(outline.iter().cycle().skip(1))
-            .map(|(a, b)| a.xz().perp_dot(b.xz()))
-            .sum();
-        let mut span = Vec::new();
-        for step in 1..=points {
-            let index = (mouth + step) % points;
-            let before = outline[(index + points - 1) % points];
-            let at = outline[index];
-            let after = outline[(index + 1) % points];
-            let outward = Vec3::Y.cross(after - before).normalize_or_zero() * area.signum();
-            span.push(at + outward * offset + Vec3::Y * height);
-            if shape.is_opening(at, after) {
-                if span.len() > 1 {
-                    spans.push(std::mem::take(&mut span));
-                } else {
-                    span.clear();
-                }
-            }
-        }
-    }
-    spans
 }
 
 fn tube_sections(
