@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_triangle_has_a_rounded_island_with_two_or_four_metre_corners() {
-        let p = [Vec3::ZERO, Vec3::X * 15.0, Vec3::new(7.5, 0.0, 12.990_381)];
+        let p = [Vec3::ZERO, Vec3::X * 13.5, Vec3::new(6.75, 0.0, 11.691_343)];
         let roads: Vec<_> = (0..3)
             .map(|i| {
                 let (a, b) = (p[i], p[(i + 1) % 3]);

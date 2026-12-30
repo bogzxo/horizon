@@ -985,7 +985,7 @@ mod tests {
         let mut world = World::new();
         let both = super::super::PathSide3D::Both;
         let roads = [
-            road_with_curbs(&mut world, -Vec3::X * 25.0, Vec3::X * 29.0, 4.0, both),
+            road_with_curbs(&mut world, -Vec3::X * 25.0, Vec3::X * 48.0, 4.0, both),
             road_with_curbs(
                 &mut world,
                 Vec3::new(-25.0, 0.0, -25.0),
@@ -995,8 +995,8 @@ mod tests {
             ),
             road_with_curbs(
                 &mut world,
-                Vec3::new(17.0, 0.0, -24.0),
-                Vec3::new(17.0, 0.0, -0.5),
+                Vec3::new(25.0, 0.0, -24.0),
+                Vec3::new(25.0, 0.0, -0.5),
                 4.0,
                 both,
             ),
@@ -1032,7 +1032,7 @@ mod tests {
     #[test]
     fn a_three_road_island_has_a_closed_curb_only_when_all_inside_edges_have_it() {
         use super::super::PathSide3D;
-        let p = [Vec3::ZERO, Vec3::X * 15.0, Vec3::new(7.5, 0.0, 12.990_381)];
+        let p = [Vec3::ZERO, Vec3::X * 13.5, Vec3::new(6.75, 0.0, 11.691_343)];
         for radius in [2.0, 4.0] {
             for missing in [false, true] {
                 let mut world = World::new();
