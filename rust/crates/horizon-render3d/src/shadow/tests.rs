@@ -91,7 +91,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{closed_room, in_view, near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, VIRTUAL_PAGES, near_groups};
+use super::{BOX_CAP, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, SUN_VIEWS, VIRTUAL_PAGES, near_groups};
 use crate::cull::tests::with_raster;
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
@@ -2414,7 +2414,9 @@ fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
             continue;
         }
         let told = if place == 0 { 0 } else { place | (place - 1 - first) << 16 };
-        assert_eq!(table[slot as usize], told, "{}: slot {slot}", rig.name);
+        // One without plants may say that a page beside it has some.
+        let known = if place == 0 { table[slot as usize] & !SWAYS_BESIDE } else { table[slot as usize] };
+        assert_eq!(known, told, "{}: slot {slot}", rig.name);
         if place != 0 {
             assert!((first..first + plants).contains(&(place - 1)), "{}: {place} is no place for plants", rig.name);
             assert_eq!(slots[place as usize - 1][0], slot + 1, "{}: place {place} belongs to two", rig.name);
@@ -2422,6 +2424,100 @@ fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
         }
     }
     places
+}
+
+/// As in shadow.wgsl.
+const SWAYS_BESIDE: u32 = 0x8000_0000;
+
+/// Whoever reads a shadow only looks for plants where the page has some or says that one beside it has. The light is the same as after a
+/// look at all pages around, in a breeze and in a storm, under a narrow sun and a wide one, for small lamps and large ones, in the frame
+/// in which the first plants come, and while they are carried into the light of a lamp. Without the marks it is another one.
+#[test]
+#[ignore = "needs a GPU"]
+fn marks_find_every_plant_that_reaches_a_point() {
+    use crate::trial::PLANT_MARKS;
+    const SWAYS: u64 = 117_761;
+    const VIEWS: u64 = 123_296;
+    each("marks_find_every_plant_that_reaches_a_point", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let mut world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
+        world.instances.truncate(31);
+        // One that no plant ever comes near.
+        world.lights.push(omni(Vec3::new(12.0, 3.0, -12.0), 5.0, Vec3::ONE));
+        let others = world.instances.len() as u32;
+        let points: Vec<Receiver> = [None, Some(0), Some(1), Some(2)]
+            .into_iter()
+            .flat_map(|light| Rays::new(&world).receivers(&world, light, |_| 0.05, 6_000, &mut Random(6)))
+            .map(|(point, _)| point)
+            .collect();
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        rig.reserve(others + 16);
+        (0..30).for_each(|_| rig.draw());
+        let same = |rig: &Rig, what: &str| {
+            for radius in [0.0, 0.3] {
+                let [all, page, view] = [0.0, 1.0, 2.0].map(|marks| {
+                    PLANT_MARKS.set(marks);
+                    let light = rig.ask_wide(&points, radius);
+                    PLANT_MARKS.set(PLANT_MARKS.usual);
+                    light
+                });
+                let other = |found: &[[f32; 2]]| found.iter().zip(&all).filter(|(a, b)| a != b).count();
+                assert_eq!([other(&page), other(&view)], [0, 0], "{name}, {what}, lamps of {radius} m");
+            }
+        };
+        same(&rig, "without plants");
+        let mut random = Random(5);
+        for at in 0..9 {
+            let foot = Vec3::new(random.between(-9.0, -1.0), 0.0, random.between(-6.0, 5.0));
+            let mut tree = instance(meshes.len() as u32 - 1, foot, Quat::from_rotation_y(random.between(0.0, 6.0)), Vec3::ONE);
+            tree.flags |= crate::wind::tests::swaying(at, 0);
+            rig.world.instances.push(tree);
+        }
+        rig.world.wind = crate::wind::Wind { direction: glam::Vec2::new(0.8, -0.6), strength: 1.0, time: 3.7, ..Default::default() };
+        rig.draw();
+        same(&rig, "the frame in which plants come");
+        (0..30).for_each(|_| rig.draw());
+        for (strength, time, cos_radius) in [(0.2, 5.0, 1.0), (1.0, 8.1, 0.999_989), (1.0, 11.9, 0.999_989), (1.0, 16.2, 0.995)] {
+            (rig.world.wind.strength, rig.world.wind.time) = (strength, time);
+            rig.world.environment.sun_cos_radius = cos_radius;
+            rig.draw();
+            same(&rig, &format!("wind of {strength} at {time} s, sun of {cos_radius}"));
+        }
+        // To the spot, from outside of its light.
+        for step in 0..12 {
+            rig.world.wind.time += 0.1;
+            shift(&mut rig, &[others, others + 1], Vec3::new(1.1, 0.0, -0.1));
+            rig.draw();
+            same(&rig, &format!("plants carried for {step} frames"));
+        }
+
+        // Some pages say nothing, and so does the lamp without plants, or nobody would save anything.
+        let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+        let table: Vec<u32> = read(&rig.gpu, &rig.scene.shadow_table, SWAYS, rig.pool().slot_count().into());
+        let views: Vec<u32> = read(&rig.gpu, &rig.scene.shadow_table, VIEWS, 8);
+        let used = || slots.iter().zip(&table).filter(|(slot, _)| slot[0] != 0 && slot[1] == rig.shadow.clock).map(|(_, says)| *says);
+        let [all, beside, nothing] = [used().count(), used().filter(|says| *says == SWAYS_BESIDE).count(), used().filter(|says| *says == 0).count()];
+        let marked: u32 = views.iter().map(|word| word.count_ones()).sum();
+        println!("{name}: of {all} pages {beside} are beside plants and {nothing} far from any, {marked} views have plants");
+        // Nine trees on a yard this small are near most pages.
+        assert!(beside > 10 && nothing > 10, "{name}: {beside} and {nothing} of {all}");
+        let bare = rig.shadow.scratch.page_views[SUN_VIEWS..].iter().position(|view| view.kind == 1 && view.light == 2);
+        let bare = bare.expect("the third lamp has views");
+        assert!((bare..bare + 6).all(|view| views[view / 32] >> (view % 32) & 1 == 0), "{name}: a lamp without plants has a mark");
+
+        // Without one kind of mark after the other the light is another one.
+        let right = rig.ask_wide(&points, 0.3);
+        let unmarked: Vec<u32> = table.iter().map(|says| says & !SWAYS_BESIDE).collect();
+        rig.gpu.queue.write_buffer(&rig.scene.shadow_table, SWAYS * 4, bytemuck::cast_slice(&unmarked));
+        let lost = |found: Vec<[f32; 2]>| found.iter().zip(&right).filter(|(a, b)| a != b).count();
+        let by_page = lost(rig.ask_wide(&points, 0.3));
+        rig.gpu.queue.write_buffer(&rig.scene.shadow_table, SWAYS * 4, bytemuck::cast_slice(&table));
+        rig.gpu.queue.write_buffer(&rig.scene.shadow_table, VIEWS * 4, &[0; 32]);
+        let by_view = lost(rig.ask_wide(&points, 0.3));
+        println!("{name}: {by_page} points need the marks of pages and {by_view} those of views");
+        assert!(by_page > 0 && by_view > 0, "{name}: these points say nothing about the marks");
+    });
 }
 
 /// The large faces of a fir stay lit while a storm bends it under a low sun.

@@ -31,13 +31,17 @@ const SHADOW_LIGHT_BASE = 92160u;     // in the table: the first view of each li
 const SHADOW_COARSER = 93184u;
 /// In the table, for each page of a local light's view the finest that is there: slot + 1, and its level from bit 16 on.
 const SHADOW_ANSWERS = 93185u;
-/// In the table, for each slot: where its plants are, slot + 1, and from bit 16 on the number of their field, 0 for none.
+/// In the table, for each slot: where its plants are, slot + 1, and from bit 16 on the number of their field, 0 for none. A slot
+/// without plants has `SWAYS_BESIDE` alone when one of the eight pages around it has some.
 const SHADOW_SWAYS = 117761u;
+const SWAYS_BESIDE = 0x80000000u;
 /// In the table, the wind of this frame as floats from -1 to 1, in 128 phases each as `GpuWind` has them: how far a full gust
 /// leans stems, how branches swing in a breeze and how they do in a full gust. Then the way it blows along x and z.
 const SHADOW_WIND = 121857u;
 /// In the table: the gusts of `GpuWind`.
 const SHADOW_GUSTS = 122243u;
+/// In the table, a bit for each view of a local light with plants in one of its pages.
+const SHADOW_PLANT_VIEWS = 123296u;
 /// In the table: fields of 16 x 16 cells with two words each. The first has how far the strongest wind moves the stem and the
 /// branch there, ten bits each in steps of 1 / 256 m, and the phases of both. The second has where in the gusts the plant
 /// stands, in eighths of a cell along x and z, and whether it is a large one, and then the most that a stem and a branch move in
@@ -174,6 +178,8 @@ fn is_left_out(part: u32) -> bool { return (LEAVE_OUT & part) != 0u; }
 /// Whether `shadow_reads` counts what is read of the shadow maps, see counted.wgsl.
 override COUNTS_READS: bool = false;
 var<private> shadow_reads: u32 = 0u;
+/// And in how many views and pages of lamps plants were looked for, and in how many pages of the sun.
+var<private> plant_asks: vec3<u32> = vec3<u32>(0u);
 fn shadow_wind(at: u32) -> f32 { return bitcast<f32>(shadow_table[SHADOW_WIND + at]); }
 /// The gust in a cell, from 0 to 1, and the sine of how far it turns aside.
 fn shadow_gust_in(cell: vec2<u32>, slow: bool) -> vec2<f32> {
@@ -228,12 +234,26 @@ fn sway_push(sways: u32, texel: vec2<f32>) -> vec4<f32> {
     let way = vec2<f32>(shadow_wind(384u), shadow_wind(385u));
     return vec4<f32>(sum.x * way.x - sum.z * way.y, sum.y, sum.x * way.y + sum.z * way.x, most);
 }
+/// How soon a reader knows that no plant throws its shadow on a point, `plant_marks` in trial.rs. 0 after a look at all pages that a
+/// filter can reach, 1 from what the page itself says about those around it, and 2 for lamps already from what the view says.
+const TRIAL_PLANT_MARKS = 2u;
+/// Where the plants of a slot are, 0 for none. `entry` is the slot + 1.
+fn shadow_sways(entry: u32) -> u32 { return shadow_table[SHADOW_SWAYS + entry - 1u] & ~SWAYS_BESIDE; }
+/// Whether a filter that reaches so many texels around a point of a page finds no plants. A page only knows about those next to it.
+fn has_no_plants(entry: u32, reach: f32) -> bool {
+    return TRIAL_PLANT_MARKS != 0u && reach <= f32(SHADOW_PAGE) && shadow_table[SHADOW_SWAYS + entry - 1u] == 0u;
+}
+/// Whether a page of a local light's view has plants.
+fn view_has_plants(view: u32) -> bool {
+    let at = view - SHADOW_LOCAL_VIEWS;
+    return TRIAL_PLANT_MARKS < 2u || ((shadow_table[SHADOW_PLANT_VIEWS + at / 32u] >> (at % 32u)) & 1u) != 0u;
+}
 /// Where the plants of the page at a place of a level are, as `SHADOW_SWAYS` has it.
 fn sun_sways(level: u32, clip: vec3<f32>) -> u32 {
     if any(abs(clip.xy) >= vec2<f32>(1.0)) { return 0u; }
     let entry = shadow_table[sun_entry(level, vec2<u32>(sun_texel(clip)) / SHADOW_PAGE)];
     if entry == 0u { return 0u; }
-    return shadow_table[SHADOW_SWAYS + entry - 1u];
+    return shadow_sways(entry);
 }
 /// Which page of a filter around a texel to ask, of the four at its corners. A filter is never wider than a page.
 fn sway_corner(texel: vec2<f32>, reach: f32, side: f32, corner: u32) -> vec2<u32> {
@@ -256,14 +276,17 @@ fn sun_push(first: u32, position: vec3<f32>, radius: f32) -> vec4<f32> {
         let own = vec2<u32>(texel) / SHADOW_PAGE;
         let entry = shadow_table[sun_entry(level, own)];
         if entry == 0u { continue; }
-        var sways = shadow_table[SHADOW_SWAYS + entry - 1u];
+        let reach = radius / shadow_views[level].texel_m;
+        if has_no_plants(entry, reach) { return vec4<f32>(0.0); }
+        if COUNTS_READS { plant_asks.z += 1u; }
+        var sways = shadow_sways(entry);
         var at = texel;
         for (var corner = 0u; corner < 4u; corner++) {
             if sways != 0u { break; }
-            let page = sway_corner(texel, radius / shadow_views[level].texel_m, f32(SUN_PAGES * SHADOW_PAGE), corner);
+            let page = sway_corner(texel, reach, f32(SUN_PAGES * SHADOW_PAGE), corner);
             if all(page == own) { continue; }
             let beside = shadow_table[sun_entry(level, page)];
-            if beside != 0u { sways = shadow_table[SHADOW_SWAYS + beside - 1u]; at = sway_near(texel, page); }
+            if beside != 0u { sways = shadow_sways(beside); at = sway_near(texel, page); }
         }
         if sways == 0u { return vec4<f32>(0.0); }
         let push = sway_push(sways, at);
@@ -344,14 +367,14 @@ fn sun_plants(map: SunMap, clip: vec3<f32>, home: u32, push: vec4<f32>) -> f32 {
     var entry = home;
     if push.w != 0.0 { entry = sun_page(map, place); }
     var sways = 0u;
-    if entry != 0u { sways = shadow_table[SHADOW_SWAYS + entry - 1u]; }
+    if entry != 0u { sways = shadow_sways(entry); }
     // An adjoining page may be absent or have its plants mixed with
     // static depth. In either case the original page still owns the
     // upright caster. Restore all three coordinates before testing depth.
     // A real hole in a resident crown remains a hole.
     if TRIAL_SWAY_EDGES != 0u && sways == 0u && entry != home {
         entry = home;
-        sways = shadow_table[SHADOW_SWAYS + home - 1u];
+        sways = shadow_sways(home);
         place = clip;
     }
     if sways == 0u { return 0.0; }
@@ -518,6 +541,8 @@ fn lamp_answer(view: u32, level: u32, page: vec2<u32>) -> u32 {
 fn lamp_push(first: u32, wanted: u32, from_light: vec3<f32>, radius: f32) -> vec4<f32> {
     if !SHADOW_PLANTS || shadow_views[3].light == 0u { return vec4<f32>(0.0); }
     let view = local_view(first, from_light);
+    if !view_has_plants(view) { return vec4<f32>(0.0); }
+    if COUNTS_READS { plant_asks.x += 1u; }
     let m = shadow_views[view].view_proj;
     let clip = m * vec4<f32>(from_light, 1.0);
     if clip.w <= clip.z || any(abs(clip.xy) >= vec2<f32>(clip.w)) { return vec4<f32>(0.0); }
@@ -525,16 +550,19 @@ fn lamp_push(first: u32, wanted: u32, from_light: vec3<f32>, radius: f32) -> vec
     let answer = lamp_answer(view, wanted, vec2<u32>(place * f32(LAMP_PAGES >> wanted)));
     if answer == 0u { return vec4<f32>(0.0); }
     let level = answer >> 16u;
+    let reach = radius / (shadow_views[first].texel_m * f32(1u << level) * clip.w);
+    if has_no_plants(answer & 0xffffu, reach) { return vec4<f32>(0.0); }
+    if COUNTS_READS { plant_asks.y += 1u; }
     let texels = f32((LAMP_PAGES >> level) * SHADOW_PAGE);
     var at = place * texels;
     let own = vec2<u32>(at) / SHADOW_PAGE;
-    var sways = shadow_table[SHADOW_SWAYS + (answer & 0xffffu) - 1u];
+    var sways = shadow_sways(answer & 0xffffu);
     for (var corner = 0u; corner < 4u; corner++) {
         if sways != 0u { break; }
-        let page = sway_corner(place * texels, radius / (shadow_views[first].texel_m * f32(1u << level) * clip.w), texels, corner);
+        let page = sway_corner(place * texels, reach, texels, corner);
         if all(page == own) { continue; }
         let beside = lamp_answer(view, level, page);
-        if beside != 0u && beside >> 16u == level { sways = shadow_table[SHADOW_SWAYS + (beside & 0xffffu) - 1u]; at = sway_near(at, page); }
+        if beside != 0u && beside >> 16u == level { sways = shadow_sways(beside & 0xffffu); at = sway_near(at, page); }
     }
     if sways == 0u { return vec4<f32>(0.0); }
     var push = vec4<f32>(0.0);
@@ -557,7 +585,7 @@ fn lamp_moved(view: u32, level: u32, from_light: vec3<f32>, push: vec3<f32>) -> 
     let at = min((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * texels, vec2<f32>(texels - 1.0));
     let answer = lamp_answer(view, level, vec2<u32>(at) / SHADOW_PAGE);
     if answer == 0u || answer >> 16u != level { return LampPlants(at, 0u); }
-    return LampPlants(at, shadow_table[SHADOW_SWAYS + (answer & 0xffffu) - 1u]);
+    return LampPlants(at, shadow_sways(answer & 0xffffu));
 }
 /// The depth at a place of a view, from 0 to 1 each way, of what `answer` names. `from_light` is the point that is asked for,
 /// `normal` that of its surface and `push` what `lamp_push` gives.

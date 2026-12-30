@@ -1,5 +1,5 @@
 // Asks shadow.wgsl about points the CPU picked, and shades a picture for people to look at.
-struct Receiver { position: vec3<f32>, light: u32, normal: vec3<f32>, pad: u32 }
+struct Receiver { position: vec3<f32>, light: u32, normal: vec3<f32>, source_radius: f32 }
 struct Sun { direction: vec3<f32>, cos_radius: f32, light_count: u32, width: u32, height: u32, frame: u32 }
 @group(0) @binding(0) var<uniform> sun: Sun;
 @group(0) @binding(1) var<storage, read> receivers: array<Receiver>;
@@ -28,7 +28,7 @@ fn cs_probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     } else {
         let first = first_local_view(r.light);
         let place = shadow_views[first].origin;
-        answers[at] = vec2<f32>(f32(local_lit(r.light, r.position, r.normal)), local_shadow(r.light, place, 0.0, r.position, r.normal, noise));
+        answers[at] = vec2<f32>(f32(local_lit(r.light, r.position, r.normal)), local_shadow(r.light, place, r.source_radius, r.position, r.normal, noise));
     }
 }
 

@@ -9,6 +9,8 @@ const COUNTED_PLACES = 512u;
 /// and those for which the whole tile does. What nobody disagrees about could be kept for the next frames.
 const COUNTED_LISTED = 0u; const COUNTED_REACHING = 1u; const COUNTED_READS = 2u; const COUNTED_READS_LATER = 3u;
 const COUNTED_ASKING = 4u; const COUNTED_CALM = 5u; const COUNTED_CALM_TILE = 6u;
+/// Lamps for which a pixel has to look for plants that sway, first in their view and then around the page, and the same for the sun.
+const COUNTED_PLANT_VIEWS = 7u; const COUNTED_PLANT_PAGES = 8u; const COUNTED_PLANT_SUN = 9u;
 
 /// How many lamps the list of the tile has that the pixel goes over.
 var<private> tile_listed: u32 = 0u;
@@ -18,6 +20,9 @@ fn count_one(what: u32, many: u32) { atomicAdd(&counted[what * COUNTED_PLACES + 
 /// Call it where all reads for the bits of the pixel are done.
 fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
     count_one(COUNTED_READS, shadow_reads);
+    count_one(COUNTED_PLANT_VIEWS, plant_asks.x);
+    count_one(COUNTED_PLANT_PAGES, plant_asks.y);
+    count_one(COUNTED_PLANT_SUN, plant_asks.z);
     shadow_reads = 0u;
     let leaf = is_leaf(pixel) && !is_left_out(LEFT_LAYERS);
     let noise = shadow_noise(pixel, 0u);

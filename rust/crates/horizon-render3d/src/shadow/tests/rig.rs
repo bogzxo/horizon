@@ -673,11 +673,15 @@ impl Rig {
 
     /// What `shadow.wgsl` says about each point: one read, and the filter. The last camera asks.
     pub fn ask(&self, receivers: &[Receiver]) -> Vec<[f32; 2]> {
+        self.ask_wide(receivers, 0.0)
+    }
+    /// The same with lamps of this radius.
+    pub fn ask_wide(&self, receivers: &[Receiver], source_radius: f32) -> Vec<[f32; 2]> {
         let camera = self.world.views.last().unwrap().camera.position;
         let words = |r: &Receiver| {
             let [px, py, pz] = (r.position - camera).to_array().map(f32::to_bits);
             let [nx, ny, nz] = r.normal.to_array().map(f32::to_bits);
-            [px, py, pz, r.light, nx, ny, nz, 0]
+            [px, py, pz, r.light, nx, ny, nz, source_radius.to_bits()]
         };
         let input: Vec<[u32; 8]> = receivers.iter().map(words).collect();
         let questions = storage_buffer(&self.gpu, "receivers", size_of_val(&input[..]) as u64);
