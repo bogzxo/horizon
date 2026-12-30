@@ -470,6 +470,26 @@ mod tests {
     }
 
     #[test]
+    fn combing_can_stretch_a_guide_without_moving_its_root() {
+        let mut edit = edit();
+        let before = edit.style().clone();
+        let brush = Brush { radius: 0.026, keeps_length: false, ..Brush::default() };
+        let from = Vec3::new(0.0, 0.12, 0.0);
+        assert!(edit.stroke(HairTool::Comb, &brush, from, from + Vec3::X * 0.025));
+        edit.end_stroke();
+        let points = edit.groom.points as usize;
+        let mut stretched = false;
+        for (old, current) in before.places.chunks_exact(points).zip(edit.style().places.chunks_exact(points)) {
+            assert_eq!(old[0], current[0]);
+            stretched |= old.windows(2).zip(current.windows(2)).any(|(a, b)| {
+                (a[0].distance(a[1]) - b[0].distance(b[1])).abs() > 1.0e-4
+            });
+        }
+        assert!(stretched && edit.undo());
+        assert_eq!(edit.style().places, before.places);
+    }
+
+    #[test]
     fn clump_is_painted_on_guides_and_undoes_in_one_step() {
         paints_and_undoes_a_guide_map(HairTool::Clump, |mark| mark.clump);
     }

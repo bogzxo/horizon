@@ -34,11 +34,13 @@ pub struct Brush {
     pub falloff: f32,
     /// Whether the other side of the head gets the same stroke.
     pub is_mirrored: bool,
+    /// Whether bending restores the original length of every guide segment.
+    pub keeps_length: bool,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { radius: 0.03, strength: 1.0, falloff: 0.6, is_mirrored: true }
+        Self { radius: 0.03, strength: 1.0, falloff: 0.6, is_mirrored: true, keeps_length: true }
     }
 }
 
@@ -373,7 +375,13 @@ impl Brushes {
                     continue;
                 }
                 points.iter_mut().zip(&moves).for_each(|(point, more)| *point += *more);
-                self.hold(guide, points);
+                if brush.keeps_length {
+                    self.hold(guide, points);
+                } else {
+                    for (point, place) in points.iter_mut().enumerate().skip(1) {
+                        *place = self.head.pushed(*place, self.apart[guide * long + point]);
+                    }
+                }
                 is_changed.store(true, Ordering::Relaxed);
             }
         });
