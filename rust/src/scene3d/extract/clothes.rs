@@ -47,13 +47,14 @@ impl Garment {
 
     /// The fabric in the color and the density of this garment.
     pub fn finish(&self, looks: &mut [Cow<Material3D>]) {
-        let (tint, denier) = (self.own.tint, self.own.denier);
-        for look in looks.iter_mut().filter(|_| tint != Color::WHITE || denier > 0.0) {
+        let (tint, denier, wear) = (self.own.tint, self.own.denier, self.own.wear);
+        for look in looks.iter_mut().filter(|_| tint != Color::WHITE || denier > 0.0 || wear != 1.0) {
             let look = look.to_mut();
             look.base_color *= Vec4::new(tint.r, tint.g, tint.b, tint.a);
             if denier > 0.0 {
                 look.sheer.denier = denier;
             }
+            look.wear.amount *= wear.clamp(0.0, 1.0);
         }
     }
 }

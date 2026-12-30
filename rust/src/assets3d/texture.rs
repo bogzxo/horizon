@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{AssetPath, CookFailure, CookId, Mender};
+use super::{AssetPath, CookFailure, CookId, Mender, WearPart, WearRecipe};
 use crate::render3d::api::CookedTexture;
 
 /// The sizes the renderer has arrays for.
@@ -51,6 +51,8 @@ pub enum TextureSource {
     /// One of the others whose pictures hold 2 x 2 images each. It is cooked as they are, and a picture that can't be cut
     /// in the middle is refused.
     Variants(Box<TextureSource>),
+    /// Scratches, rust and other wear, made from numbers. Only the masks of its effects are files.
+    Wear { recipe: Arc<WearRecipe>, part: WearPart },
 }
 
 /// Where a cooked picture keeps how far the normals of a texel point apart. It is one less the root of what their mean lacks
@@ -81,7 +83,7 @@ impl TextureSource {
         let (orm, height, normal) = match self.whole() {
             Self::Heights { orm, height, normal } => (orm, height, normal),
             Self::Orm { normal, .. } => return (!normal.is_empty()).then_some(Lost::Alpha),
-            Self::File(_) | Self::Slopes(_) | Self::Variants(_) => return None,
+            Self::File(_) | Self::Slopes(_) | Self::Variants(_) | Self::Wear { .. } => return None,
         };
         match (normal.is_empty(), height.is_empty(), orm.is_empty()) {
             (true, ..) => None,
@@ -110,6 +112,7 @@ impl TextureSource {
             Self::Orm { occlusion, roughness, metallic, normal } => vec![occlusion, roughness, metallic, normal],
             Self::Heights { orm, height, normal } => vec![orm, height, normal],
             Self::Variants(source) => source.files(),
+            Self::Wear { recipe, .. } => recipe.masks().collect(),
         }
     }
 
@@ -127,6 +130,7 @@ impl TextureSource {
                 format!("{} ({what})", named.map_or("white", AssetPath::as_str))
             }
             Self::Variants(source) => source.title(),
+            Self::Wear { recipe, part } => format!("wear of {} effects ({part:?})", recipe.effects.len()),
         }
     }
 }

@@ -202,6 +202,9 @@ pub struct ComponentType<T: Component> {
     attach: Option<Attach>,
     extra: Option<Extra<T>>,
     extra_same: Option<ExtraSame<T>>,
+    /// See [`noted`](Self::noted).
+    #[cfg(feature = "nanite")]
+    said: Option<fn(&T) -> u64>,
 }
 
 fn too_small(above: impl std::fmt::Display) -> String {
@@ -341,6 +344,8 @@ impl<T: Component> ComponentType<T> {
             attach: None,
             extra: None,
             extra_same: None,
+            #[cfg(feature = "nanite")]
+            said: None,
         }
     }
 
@@ -358,6 +363,7 @@ impl<T: Component> ComponentType<T> {
         T: 'static,
     {
         assert!(self.properties.len() <= 64, "a bit for each property");
+        self.said = Some(said);
         for (at, property) in self.properties.iter_mut().enumerate() {
             let bit = 1 << at;
             let set = std::mem::replace(&mut property.set, Box::new(|_, _| Ok(())));
@@ -832,6 +838,10 @@ trait Registered {
     ) -> bool;
     fn read(&self, world: &World, owner: EntityId, id: ComponentId, part: Part)
     -> Option<Vec<(String, Value)>>;
+    /// What a file has to say of it.
+    fn written(&self, world: &World, owner: EntityId, id: ComponentId) -> Option<Vec<(String, Value)>> {
+        self.read(world, owner, id, Part::Whole)
+    }
     /// Whether [`read`](Self::read) would give `last` again, `None` when `id` is not of this type.
     fn unchanged(
         &self,
@@ -975,6 +985,22 @@ impl<T: Component> Registered for ComponentType<T> {
         }
         if world.is_enabled(id) == Some(false) && !self.knows("Enabled") {
             out.push(("Enabled".into(), Value::Bool(false)));
+        }
+        Some(out)
+    }
+
+    #[cfg(feature = "nanite")]
+    fn written(&self, world: &World, owner: EntityId, id: ComponentId) -> Option<Vec<(String, Value)>> {
+        let mut out = self.read(world, owner, id, Part::Whole)?;
+        if let Some(said) = self.said {
+            let (bits, first) = (said(world.component::<T>(id)?), (self.make)());
+            let mut at = 0;
+            // What stands behind the properties, such as the switch, stays.
+            out.retain(|(_, value)| {
+                let is_said = self.properties.get(at).is_none_or(|property| bits >> at & 1 != 0 || !(property.same)(&first, value));
+                at += 1;
+                is_said
+            });
         }
         Some(out)
     }
@@ -1711,6 +1737,21 @@ impl Registry {
     /// The registered components of an entity as documents write them, and how many of its
     /// components no type is registered for (those cannot be written).
     pub fn read_components(&self, world: &World, id: EntityId) -> (Vec<ComponentSpec>, usize) {
+        self.read_with(world, id, |component, cid| component.read(world, id, cid, Part::Whole))
+    }
+
+    /// The same for a file. A component that knows which of its fields somebody has set is written with these and with those that
+    /// have another value than at first. All of them would hide what the material file says, once the scene is loaded again.
+    pub(super) fn written_components(&self, world: &World, id: EntityId) -> (Vec<ComponentSpec>, usize) {
+        self.read_with(world, id, |component, cid| component.written(world, id, cid))
+    }
+
+    fn read_with(
+        &self,
+        world: &World,
+        id: EntityId,
+        read: impl Fn(&dyn Registered, ComponentId) -> Option<Vec<(String, Value)>>,
+    ) -> (Vec<ComponentSpec>, usize) {
         let mut specs = Vec::new();
         let mut skipped = 0;
         let Some(entity) = world.entity(id) else {
@@ -1720,7 +1761,7 @@ impl Registry {
             match self
                 .components
                 .iter()
-                .find_map(|c| c.read(world, id, cid, Part::Whole).map(|p| (c.full_name(), p)))
+                .find_map(|c| read(&**c, cid).map(|p| (c.full_name(), p)))
             {
                 Some((name, properties)) => specs.push(ComponentSpec {
                     name: String::new(),

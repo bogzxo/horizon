@@ -147,7 +147,7 @@ impl EntitySpec {
             return None;
         }
         *budget -= 1;
-        let (components, missed) = registry.read_components(world, id);
+        let (components, missed) = registry.written_components(world, id);
         // Layers and the sources of assets sit beside the entity as components of their own and
         // are written as properties of the entity and of the component they belong to.
         *skipped += missed.saturating_sub(own_components(world, id));

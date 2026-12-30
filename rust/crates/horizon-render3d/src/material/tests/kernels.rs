@@ -49,7 +49,8 @@ fn mean(shot: &Shot, is: impl Fn(Vec3) -> bool) -> Vec3 {
 }
 
 /// A material goes from its own shader to that of a kernel as soon as one of its maps asks for it. That alone must not show, whichever
-/// kernel it is, and with nothing in the scene that needs one, none is made.
+/// kernel it is, and with nothing in the scene that needs one, none is made. The shadows can still get finer at any frame, so each
+/// kernel is compared with the frame before it and with the one behind it, and a few pixels at the edge of a shadow may differ.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_kernel_with_nothing_to_do_changes_nothing() {
@@ -60,7 +61,7 @@ fn a_kernel_with_nothing_to_do_changes_nothing() {
         stage.world.lights = three_lights(400.0);
         stage.world.environment = sun(35.0, 60.0);
         stage.settle(&rig);
-        let usual = stage.shoot(&rig);
+        let mut usual = stage.shoot(&rig);
         assert_eq!(stage.passes.material.kernels_made(), [0, 0], "{}", rig.name);
         let materials = stage.world.materials.clone();
         for kernel in KERNELS {
@@ -73,14 +74,23 @@ fn a_kernel_with_nothing_to_do_changes_nothing() {
             }
             stage.world.materials.push(GpuMaterialMore::default().into());
             let shot = stage.shoot(&rig);
+            stage.world.materials = materials.clone();
+            let behind = stage.shoot(&rig);
             let step = |a: u32, b: u32| a.to_le_bytes().iter().zip(b.to_le_bytes()).map(|(a, b)| a.abs_diff(b)).max().unwrap();
             let bytes = |a: &[u32], b: &[u32]| a.iter().zip(b).map(|(a, b)| step(*a, *b)).max().unwrap();
             let turned = (0..shot.normal.len()).map(|at| (normal(&shot, at) - normal(&usual, at)).length()).fold(0.0, f32::max);
-            let light = shot.hdr.iter().zip(&usual.hdr).map(|(a, b)| (*a - *b).abs().max_element() / b.max_element().max(1.0)).fold(0.0, f32::max);
-            let found = (bytes(&shot.color, &usual.color), bytes(&shot.params, &usual.params), turned, light);
-            println!("{}: kernel {kernel} is off by {found:?} in color, params, normal and light", rig.name);
-            assert!(found.0 <= 1 && found.1 <= 1 && turned < 1.0e-3 && light < 0.02, "{}: kernel {kernel}: {found:?}", rig.name);
+            let light = |at: usize, of: &Shot| (shot.hdr[at] - of.hdr[at]).abs().max_element() / of.hdr[at].max_element().max(1.0);
+            let lit = (0..shot.hdr.len()).filter(|at| light(*at, &usual).min(light(*at, &behind)) >= 0.02).count();
+            let moved = (0..shot.hdr.len()).filter(|at| usual.hdr[*at] != behind.hdr[*at]).count();
+            let found = (bytes(&shot.color, &usual.color), bytes(&shot.params, &usual.params), turned, lit);
+            println!("{}: kernel {kernel} is off by {found:?} in color, params, normal and pixels of light; {moved} change without it", rig.name);
+            assert!(found.0 <= 1 && found.1 <= 1 && turned < 1.0e-3 && lit < 20, "{}: kernel {kernel}: {found:?}", rig.name);
+            usual = behind;
         }
+        for material in stage.world.materials.iter_mut().filter(|material| [CLASS_STANDARD, CLASS_CLEARCOAT].contains(&material.shader_class)) {
+            *material = material.with_more(*KERNELS.last().unwrap(), material.shader_class, materials.len() as u32);
+        }
+        stage.world.materials.push(GpuMaterialMore::default().into());
         assert_eq!(stage.passes.material.kernels_made(), [KERNELS.len(), 0], "{}", rig.name);
         // The first drop makes the wet version of the one that is used now, and it gets as wet as the others.
         stage.world.weather = Some(Weather3D { wetness: 1.0, ..Default::default() });
@@ -113,7 +123,8 @@ fn without_its_kernel_a_material_is_drawn_plain() {
     });
 }
 
-/// A height map that is 0 everywhere draws a floor where one that lies as much lower is drawn, at any angle from which it can be told.
+/// A height map that is 0 everywhere draws a floor where one that lies as much lower is drawn. Both eyes see all of the floor at an
+/// angle whose cosine is above `RELIEF_FLAT`: below that, relief gets shallower on purpose.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn relief_puts_the_floor_where_it_says() {
@@ -123,7 +134,7 @@ fn relief_puts_the_floor_where_it_says() {
         let squares = |level: u32, x: u32, y: u32| [if ((x << level) / 64 + (y << level) / 64) % 2 == 0 { 255 } else { 0 }, 0, 0, 255];
         let maps = [(checks, painted(512, squares)), (low, painted(512, |_, _, _| [0, 0, 0, 255]))];
         let maps: Vec<_> = maps.into_iter().map(|(handle, map)| TexturePart::whole(handle, Arc::new(map))).collect();
-        for eye in [Vec3::new(0.3, 1.5, 0.4), Vec3::new(0.6, 1.0, 1.4)] {
+        for eye in [Vec3::new(0.3, 1.5, 0.4), Vec3::new(0.4, 1.1, 0.7)] {
             for flags in [0, MATERIAL_TRIPLANAR] {
                 let shoot = |relief: bool| {
                     let mut stage = Stage::new(&rig, gi_view([SIDE; 2], looking(eye, Vec3::ZERO), GiMode::Off));
@@ -181,6 +192,43 @@ fn a_layer_lies_where_it_is_asked_to() {
     });
 }
 
+/// Wear shows nothing at 0 and everything at 1, what lies high only on the upper side, and what is only painted nowhere.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn wear_shows_where_and_when_it_should() {
+    Rig::each(module_path!(), "wear_shows_where_and_when_it_should", |rig| {
+        let paint = GpuMaterial { base_color: [0.0, 0.4, 0.0, 1.0], ..Default::default() };
+        let (look, order, shape) = (map_handle(512, MapKind::Color, 0), map_handle(512, MapKind::Data, 0), map_handle(512, MapKind::Data, 1));
+        // Red of the order, alpha of the shape, how worn it is, and whether the upper and the lower side show it.
+        for (everywhere, high, amount, [above, below]) in [
+            (255, 0, 0.0, [false, false]),
+            (255, 0, 1.0, [true, true]),
+            (0, 255, 1.0, [true, false]),
+            (128, 0, 1.0, [false, false]),
+            (0, 0, 1.0, [false, false]),
+        ] {
+            let more = GpuMaterialMore { wear: 2.0, ..Default::default() };
+            let wear = GpuWear { amount, tiles: [1.0; 2], finest: 1.0, look_map: look.into(), order_map: order.into(), shape_map: shape.into(), ..bytemuck::Zeroable::zeroed() };
+            let mut stage = ball(&rig, sun(30.0, 40.0), &[paint.with_more(KERNEL_LAYER, CLASS_STANDARD, 1), more.into(), wear.into()]);
+            let maps = [(look, [255, 0, 0, 255]), (order, [everywhere, 0, 0, 0]), (shape, [128, 128, 128, high])];
+            let maps = maps.map(|(handle, texel)| TexturePart::whole(handle, Arc::new(painted(512, move |_, _, _| texel))));
+            assert_eq!(stage.passes.material.upload(&rig.gpu, &mut stage.scene, &maps), []);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            for at in (0..shot.hdr.len()).filter(|at| shot.depth[*at] > 0.0) {
+                let (up, found) = (normal(&shot, at).y, color(&shot, at));
+                let is_worn = match up {
+                    up if up > 0.85 => above,
+                    up if up < 0.1 => below,
+                    _ => continue,
+                };
+                assert_eq!(found.x > 0.7, is_worn, "{}: {everywhere}, {high}, {amount}, {up} up: {found}", rig.name);
+                assert_eq!(found.y > 0.3, !is_worn, "{}: {everywhere}, {high}, {amount}, {up} up: {found}", rig.name);
+            }
+        }
+    });
+}
+
 /// Tights show the skin below them where one looks straight at them, and less of it towards the outline.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -221,7 +269,8 @@ fn fabric_skin_and_brushed_metal_answer_in_their_own_way() {
         let front = sun(0.0, 0.0);
         let cloth = GpuMaterial { base_color: [0.05, 0.05, 0.05, 1.0], roughness: 0.9, ..Default::default() };
         let [fabric, plain] = shoot(sun(20.0, 70.0), cloth, CLASS_FABRIC, GpuMaterialMore { fuzz: 1.0, fuzz_tint: 1.0, ..Default::default() });
-        let rim = |n: Vec3| n.z < 0.3 && n.x > 0.5;
+        // The eye is 2.2 from the middle of a ball with a radius of 1, so its outline is where `n.z` is 0.45.
+        let rim = |n: Vec3| n.z < 0.6 && n.x > 0.5;
         let [fuzzy, bare] = [&fabric, &plain].map(|shot| mean(shot, rim).y);
         println!("{}: the outline of fabric {fuzzy}, without fuzz {bare}", rig.name);
         assert!(fuzzy > bare * 1.5, "{}", rig.name);

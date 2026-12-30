@@ -717,6 +717,10 @@ impl Kitchen {
                 let of = |path: &AssetPath| (!path.is_empty()).then(|| read(path)).transpose();
                 texture::with_heights(source.title(), of(orm)?, of(height)?)?
             }
+            TextureSource::Wear { recipe, part } => {
+                let masks = recipe.masks().map(|mask| (!mask.is_empty()).then(|| read(mask)).transpose());
+                super::wear::bake(source.title(), recipe, *part, &masks.collect::<Result<Vec<_>, _>>()?)
+            }
             TextureSource::Variants(_) => unreachable!("`whole` takes it off"),
         };
         let normals = match source.whole() {
@@ -752,12 +756,19 @@ impl Kitchen {
             TextureSource::Orm { .. } => 1,
             TextureSource::Heights { .. } => 2,
             TextureSource::Slopes(_) => 3,
+            TextureSource::Wear { .. } => 4,
             TextureSource::Variants(_) => unreachable!("`whole` takes it off"),
         };
         let key = Key::new(PICTURE).number(what).number(kind as u32);
         // One that was cooked whole says nothing about whether it can be cut.
         let key = if matches!(source, TextureSource::Variants(_)) { key.part(b"2 x 2") } else { key };
         let key = if kind == TextureKind::Holes { key.part(texture::COVERAGE) } else { key };
+        let key = match source {
+            TextureSource::Wear { recipe, part } => {
+                recipe.words().into_iter().fold(key.number(super::wear::VERSION).number(*part as u32), Key::number)
+            }
+            _ => key,
+        };
         let key = source.files().into_iter().zip(contents).fold(key, |key, (path, content)| {
             key.part(path.as_str().as_bytes()).part(content.as_ref().map_or(&[], |content| &content.0[..]))
         });

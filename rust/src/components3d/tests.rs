@@ -111,9 +111,10 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             skin: MaterialSkin3D { depth: 0.002, oil: 0.35 },
             brushed: MaterialBrushed3D { angle: 45.0, strength: 0.5 },
             weather: MaterialWeather3D { soaks: Some(0.0) },
+            wear: MaterialWear3D { amount: 0.4, tile_size: 0.8, effects: vec![WearEffect3D { amount: Some(0.3), ..Default::default() }] },
             surface: SurfaceType::Glass,
-            // All 52 of them are set.
-            says: (1 << 52) - 1,
+            // All 55 of them are set.
+            says: (1 << 55) - 1,
         },
         Terrain3D {
             slot: "earth".into(),
@@ -233,7 +234,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             tail: HairRegion3D { density: 1.1, length: 1.3 },
         },
         Outfit3D { hide_covered: false },
-        Garment3D { garment: AssetPath::new("clothes/jacket.garment.hor"), tint: color(0.4), denier: 40.0 },
+        Garment3D { garment: AssetPath::new("clothes/jacket.garment.hor"), tint: color(0.4), denier: 40.0, wear: 0.5 },
         FootPlacement3D {
             left: "ankle_l".into(),
             right: "ankle_r".into(),
@@ -862,6 +863,22 @@ entity Fountain {
     let (again, report) = load(&text);
     assert!(report.is_clean(), "{report:?}");
     assert_eq!(state(&again), state(&world));
+}
+
+/// Whatever a saved scene says of a material counts more than its file, so it must not say what nobody has set.
+#[test]
+fn a_saved_scene_says_of_a_material_only_what_is_its_own() {
+    let own = "scene 3d entity Coat { Material3D wool { material: \"materials/wool.material.hor\", roughness: 0.4, metallic: 0 } }";
+    let (mut world, report) = load(own);
+    assert!(report.is_clean(), "{report:?}");
+    let coat = world.find("Coat").unwrap();
+    // Code that sets a field doesn't note it.
+    world.get_mut::<Material3D>(coat).unwrap().occlusion = 0.5;
+    let text = save(&world);
+    for (field, is_there) in [("material:", true), ("roughness:", true), ("metallic:", true), ("occlusion:", true), ("base_color:", false), ("fabric:", false)] {
+        assert_eq!(text.contains(field), is_there, "{field} in {text}");
+    }
+    assert_eq!(state(&load(&save(&load(&text).0)).0), state(&load(&text).0));
 }
 
 #[test]
