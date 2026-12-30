@@ -832,6 +832,7 @@ impl Extractor3D {
         let own = self.own_camera(world, interpolation);
         let walk = Walk { world, views, camera: own.map(|(_, camera)| camera), alpha: interpolation, fresh: cut, drawn, all: changes.is_none() };
         self.visits.start(walk.all);
+        self.shape_views_changed(&walk);
         self.pose_ahead(&walk);
         let overgrown = self.overgrown.look(world, self.walks, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
         let known = std::mem::replace(&mut self.known, (self.meshes.version, self.textures.version));

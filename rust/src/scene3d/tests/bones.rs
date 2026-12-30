@@ -233,6 +233,36 @@ fn small_shape_changes_accumulate_on_a_still_skeleton() {
     assert!(saw_update);
 }
 
+#[test]
+fn the_default_weight_without_bones_keeps_the_mesh_lod_scale() {
+    use crate::render3d::nanite::mesh3d::morph::Binding;
+    use crate::render3d::nanite::payload::SHAPES_BIT;
+
+    let mut stage = Stage::new();
+    let mut face = rig(0);
+    face.clips.clear();
+    face.morphs.push(Binding {
+        node: 0, source: "Open".into(), name: "Open".into(), weight: 0.5, reach: 0.1, room: None,
+    });
+    let mut mesh = fixtures::three_levels();
+    mesh.header.flags |= SHAPES_BIT;
+    mesh.rig = Some(Arc::new(face));
+    {
+        let mut shelf = stage.shelf.lock().unwrap();
+        shelf.edition += 1;
+        let edition = shelf.edition;
+        shelf.files.insert(edition, ready(Arc::new(mesh)));
+    }
+    let id = stage.mesh(Vec3::ZERO);
+    let frame = stage.frame();
+    let at = instance(&frame, id).1.pose as usize;
+    assert_ne!(at, 0);
+    let head = frame.instances[at];
+    assert_eq!(head.world[1][3], 1.0);
+    assert_eq!(head.pose as usize, at + 1);
+    assert_eq!(frame.instances[at + 1].world[0][0], 0.5);
+}
+
 /// All poses count together. The body of a figure, its clothes and its hair are poses of their own, so each has to say from which of its
 /// own numbers its distance counts, or shadows take every breath for a leap.
 #[test]

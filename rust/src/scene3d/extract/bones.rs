@@ -1,7 +1,7 @@
 //! The pose of an instance whose mesh has bones and whose entity an [`Animator3D`]. It has a run of places of its own in the
 //! list of instances: one for the box round the posed mesh, and one for each bone, see [`GpuInstance::pose`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use glam::Affine3A;
@@ -105,7 +105,11 @@ impl Places {
             rig.sample_shapes(None, 0.0, &mut self.shapes.weights);
         }
         self.room = room_of(rig, &self.places);
-        self.stretch = self.places.iter().map(|place| largest_scale(&Affine3::from(*place))).fold(0.0, f32::max);
+        self.stretch = if self.places.is_empty() {
+            1.0
+        } else {
+            self.places.iter().map(|place| largest_scale(&Affine3::from(*place))).fold(0.0, f32::max)
+        };
     }
 }
 
@@ -113,6 +117,8 @@ impl Places {
 #[derive(Default)]
 pub(super) struct Bones {
     free: HashMap<u32, Vec<u32>>,
+    shape_owners: BTreeMap<u32, EntityId>,
+    shape_views: Vec<shapes::ShapeView>,
     /// Counts poses, so that shadows see that one has changed.
     number: u32,
     poses: Poses,
@@ -147,9 +153,34 @@ impl Bones {
             None => &mut self.places,
         }
     }
+
+    fn release(&mut self, run: Run) {
+        if run.shapes != 0 {
+            self.shape_owners.remove(&run.start);
+        }
+        self.free.entry(run.length()).or_default().push(run.start);
+    }
 }
 
 impl Extractor3D {
+    /// A different projection can fade otherwise settled keys. Only their owners need to be revisited.
+    pub(super) fn shape_views_changed(&mut self, walk: &Walk) {
+        if self.bones.shape_owners.is_empty() {
+            self.bones.shape_views.clear();
+            return;
+        }
+        let current = || walk.views.iter().filter_map(|view| shapes::ShapeView::of(view, walk.camera));
+        if current().ne(self.bones.shape_views.iter().copied()) {
+            self.bones.shape_views.clear();
+            self.bones.shape_views.extend(current());
+            if !walk.all {
+                for &owner in self.bones.shape_owners.values() {
+                    self.visits.now(owner);
+                }
+            }
+        }
+    }
+
     /// Makes the poses of all who moved in the last frame, on several threads. [`pose`](Self::pose) makes those that are
     /// missing, so nothing depends on this but time.
     pub(super) fn pose_ahead(&mut self, walk: &Walk) {
@@ -220,7 +251,7 @@ impl Extractor3D {
         };
         let Some((mover, rig)) = found.zip(rig) else {
             let Some(run) = slot.run.take() else { return Posed::default() };
-            self.bones.free.entry(run.length()).or_default().push(run.start);
+            self.bones.release(run);
             return Posed { changed: true, ..Default::default() };
         };
         let bones = rig.bones.len() as u32;
@@ -230,7 +261,7 @@ impl Extractor3D {
         if let Some(run) = old.take_if(|run| {
             run.bones != bones || run.shapes != keys || run.shape_rig.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &rig))
         }) {
-            self.bones.free.entry(run.length()).or_default().push(run.start);
+            self.bones.release(run);
         }
         let is_new = old.is_none();
         let made = old.as_ref().and_then(|run| run.ahead).filter(|(walk, _)| *walk == self.walks);
@@ -239,6 +270,9 @@ impl Extractor3D {
             |run| (run.start, run.counted, run.counted_shapes),
         );
         let owner = self.slots[at].as_ref().map(|slot| slot.component.owner);
+        if is_new && keys != 0 && let Some(owner) = owner {
+            self.bones.shape_owners.insert(start, owner);
+        }
 
         let is_of_rig = |made: &Places| made.rig.as_ref().is_some_and(|with| Arc::ptr_eq(with, &rig));
         let made = made.map(|(_, number)| number).filter(|number| self.bones.ahead.get(*number).is_some_and(is_of_rig));
@@ -353,8 +387,7 @@ impl Extractor3D {
         }
         posed.rig = None;
         *self.bones.places_of(made) = posed;
-        // Even a still face is revisited when its projected size changes.
-        let moving = !settled || mover.is_moving() || keys != 0;
+        let moving = !settled || mover.is_moving();
         if moving && matches!(mover, Mover::Animator(..)) {
             self.bones.expected.push(at);
         }
@@ -389,7 +422,7 @@ impl Extractor3D {
     }
 
     pub(super) fn drop_run(&mut self, run: Run) {
-        self.bones.free.entry(run.length()).or_default().push(run.start);
+        self.bones.release(run);
     }
 }
 

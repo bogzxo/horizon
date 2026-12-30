@@ -359,7 +359,7 @@ impl Others<'_> {
         let (between, keys) = match track {
             Track::Translation(keys) | Track::Scale(keys) => (keys.between, &keys.times),
             Track::Rotation(keys) => (keys.between, &keys.times),
-            Track::Morph { .. } => continue,
+            Track::Morph { .. } => return None,
         };
         // A rig of this joint alone, so that not all others are put to rest for every key.
         let alone = Rig { joints: vec![Joint { name: String::new(), parent: None, rest: their_rest }], ..Rig::default() };

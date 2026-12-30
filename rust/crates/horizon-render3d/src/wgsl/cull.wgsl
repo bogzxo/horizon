@@ -137,6 +137,7 @@ fn posed_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
     if pose != 0u && shape_layout(c.layout_bits) && shape_activity(instances[pose].tint, before) {
         return whole_pose(instance, before);
     }
+    if (c.layout_bits & CLUSTER_BONES) == 0u { return Room(c.cull_center, c.half_extent); }
     if has_rooms(c, instance) {
         let room = joined_room(instance, c, OWN_ROOMS, before);
         if room.extent.x >= 0.0 { return room; }
@@ -177,6 +178,10 @@ fn group_distance(instance: u32, c: GpuClusterHeader, which: u32) -> f32 {
 /// The same for the group a cluster was simplified into and the one it came from. 0 where only the sphere counts.
 fn group_distances(instance: u32, c: GpuClusterHeader) -> vec2<f32> {
     if TRIAL_POSE_ROOMS < 2u || fixed_cut() || !has_rooms(c, instance) { return vec2<f32>(0.0); }
+    // Group room lists only include bone motion. Keep their lower bound out of the cut while keys
+    // can move a vertex closer, also on the other side of a group boundary.
+    let pose = instances[instance].pose;
+    if pose != 0u && shape_activity(instances[pose].tint, false) { return vec2<f32>(0.0); }
     return vec2<f32>(group_distance(instance, c, INTO_ROOMS), group_distance(instance, c, FROM_ROOMS));
 }
 

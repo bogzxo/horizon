@@ -11,6 +11,39 @@ const SHAPES_AT_REST: u32 = 4;
 const FIRST_PIXELS: f32 = 48.0;
 const FULL_PIXELS: f32 = 96.0;
 
+/// Only view properties that can change projected shape weights.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct ShapeView {
+    position: Vec3,
+    projection: Projection3D,
+    near: f32,
+    height: f32,
+}
+
+impl ShapeView {
+    pub(super) fn of(request: &ViewRequest3D, own: Option<Camera>) -> Option<Self> {
+        let camera = request.camera.or(own)?;
+        let position = match camera.projection {
+            Projection3D::Perspective { .. } => camera.position,
+            Projection3D::Orthographic { .. } => Vec3::ZERO,
+        };
+        Some(Self {
+            position, projection: camera.projection, near: camera.near,
+            height: request.extent[1] as f32 * request.settings.render_scale,
+        })
+    }
+
+    fn pixels(self, center: Vec3, diameter: f32) -> f32 {
+        match self.projection {
+            Projection3D::Perspective { fov } => {
+                let distance = (self.position.distance(center) - diameter * 0.5).max(self.near);
+                diameter * self.height * 0.5 / ((fov.to_radians() * 0.5).tan() * distance)
+            }
+            Projection3D::Orthographic { height: metres } => diameter * self.height / metres,
+        }
+    }
+}
+
 pub(super) fn records(count: u32) -> u32 {
     count.div_ceil(WEIGHTS_PER_RECORD as u32)
 }
@@ -56,18 +89,7 @@ pub(super) fn fade(rig: &Rig, weights: &mut [f32], world: &Affine3, views: &[Vie
         let Some([lo, hi]) = target.room else { continue };
         let center = world.transform_point3((lo + hi) * 0.5);
         let diameter = (hi - lo).length().max(2.0 * target.reach * weight.abs()) * scale;
-        let pixels = views.iter().filter_map(|view| {
-            let camera = view.camera.or(own)?;
-            let height = view.extent[1] as f32 * view.settings.render_scale;
-            let pixels = match camera.projection {
-                Projection3D::Perspective { fov } => {
-                    let distance = (camera.position.distance(center) - diameter * 0.5).max(camera.near);
-                    diameter * height * 0.5 / ((fov.to_radians() * 0.5).tan() * distance)
-                }
-                Projection3D::Orthographic { height: metres } => diameter * height / metres,
-            };
-            Some(pixels)
-        }).reduce(f32::max);
+        let pixels = views.iter().filter_map(|view| ShapeView::of(view, own)).map(|view| view.pixels(center, diameter)).reduce(f32::max);
         if let Some(pixels) = pixels {
             let t = ((pixels - FIRST_PIXELS) / (FULL_PIXELS - FIRST_PIXELS)).clamp(0.0, 1.0);
             *weight *= t * t * (3.0 - 2.0 * t);
