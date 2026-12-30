@@ -155,6 +155,14 @@ impl Extractor3D {
         self.clothes.faults.values().cloned().collect()
     }
 
+    /// The [`Garment3D`] that a [`pick`](Self::pick) hit, on the entity that [`entity_at`](Self::entity_at) says. `None` for the body
+    /// itself and for everything that nobody wears.
+    pub fn garment_at(&self, pick: &Pick3D) -> Option<ComponentId> {
+        let slot = self.trunk(pick.instance)?;
+        let is_there = slot.component.owner.index() as u32 == pick.entity && matches!(slot.shape, Shape::Garment(_));
+        is_there.then_some(slot.component)
+    }
+
     /// The slot with the model of a figure, whose pose the garments and the hair of its entity go by.
     pub(super) fn figure_of(&self, owner: EntityId) -> Option<usize> {
         let mut at = self.heads.get(owner.index()).copied().unwrap_or(NONE);
