@@ -200,6 +200,12 @@ fn swap<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, value: Option<V>) -> Option
 }
 
 impl Delta {
+    fn history_bytes(&self) -> usize {
+        self.paint.len() * std::mem::size_of::<(u16, Paint)>()
+            + self.removed.len() * std::mem::size_of::<((u32, PlantId), [f32; 3])>()
+            + self.added.values().map(|plant| std::mem::size_of::<(PlantId, Addition)>() + plant.model.len()).sum::<usize>()
+    }
+
     fn replace(&mut self, record: Record) -> Record {
         match record {
             Record::Remove { id, seed, original } => {
@@ -377,11 +383,35 @@ struct SavingCell {
     after: Option<Arc<Delta>>,
 }
 
-struct PreparedCell {
+struct TurnedTile {
     key: CellKey,
-    saved: Option<Arc<Delta>>,
+    before: Option<Arc<Delta>>,
     after: Option<Arc<Delta>>,
     neighbours: [bool; 9],
+}
+
+/// The two sides of a prepared stroke, kept as tile snapshots for fast Undo and Redo.
+#[derive(Clone)]
+pub struct TileHistory {
+    tiles: Arc<[TurnedTile]>,
+    bytes: usize,
+    back: bool,
+}
+
+impl TileHistory {
+    pub fn bytes(&self) -> usize { self.bytes }
+}
+
+fn same_tile(a: Option<&Arc<Delta>>, b: Option<&Arc<Delta>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+struct PreparedCell {
+    saved: Option<Arc<Delta>>,
     dirty: bool,
 }
 
@@ -392,7 +422,8 @@ pub struct PreparedStroke {
     revision: u64,
     saved_version: u64,
     cells: Vec<PreparedCell>,
-    inverse: Stroke,
+    history: TileHistory,
+    records: usize,
 }
 
 impl PreparedStroke {
@@ -401,13 +432,13 @@ impl PreparedStroke {
     }
 
     pub fn record_count(&self) -> usize {
-        self.inverse.0.len()
+        self.records
     }
 
     /// Publishes every prepared tile together. Readers see either side of the stroke.
-    pub fn apply(self) -> io::Result<(Stroke, u64)> {
+    pub fn apply(self) -> io::Result<(TileHistory, u64)> {
         let _time = SlowRender::scope("landscape edits", "commit prepared stroke");
-        let mut state = self.edits.0.state.try_write().map_err(|_| changed_while_preparing())?;
+        let mut state = self.edits.0.state.write().unwrap();
         state.admit(&self.scene)?;
         if state.painting != 0 {
             return Err(io::Error::new(io::ErrorKind::ResourceBusy, "The landscape is being painted right now. Try again."));
@@ -415,22 +446,29 @@ impl PreparedStroke {
         if state.revision != self.revision || state.saved_version != self.saved_version {
             return Err(changed_while_preparing());
         }
+        if self.history.tiles.iter().zip(&self.cells).any(|(turn, cell)| {
+            let key = turn.key;
+            !state.is_cold(&key) && !same_tile(state.saved.get(&key), cell.saved.as_ref())
+        }) {
+            return Err(changed_while_preparing());
+        }
         state.owner = Some(self.scene.clone());
-        for cell in self.cells {
+        for (turn, cell) in self.history.tiles.iter().zip(self.cells) {
+            let key = turn.key;
             if let Some(saved) = cell.saved {
-                state.saved.entry(cell.key).or_insert(saved);
+                state.saved.entry(key).or_insert(saved);
             }
-            state.publish_cell(cell.key, cell.after, cell.neighbours);
-            state.written_by(cell.key, Some(&self.scene));
+            state.publish_cell(key, turn.after.clone(), turn.neighbours);
+            state.written_by(key, Some(&self.scene));
             if cell.dirty {
-                state.dirty.insert(cell.key);
+                state.dirty.insert(key);
             } else {
-                state.dirty.remove(&cell.key);
-                state.remember(cell.key);
+                state.dirty.remove(&key);
+                state.remember(key);
             }
         }
         state.trim();
-        Ok((self.inverse, state.revision))
+        Ok((self.history, state.revision))
     }
 }
 
@@ -837,7 +875,7 @@ impl Edits {
             (tiles, state.saved_version)
         };
         let mut next = BTreeMap::new();
-        let mut inverse = Vec::with_capacity(stroke.0.len());
+        let mut records = 0;
         for record in stroke.0 {
             if !goes_on() {
                 return Err(stopped_editing());
@@ -849,25 +887,74 @@ impl Edits {
             let cell = next.entry(key).or_insert_with(|| tiles[&key].0.as_deref().cloned().unwrap_or_default());
             let back = cell.replace(record.clone());
             if back != record {
-                inverse.push(back);
+                records += 1;
             }
         }
-        inverse.reverse();
         let mut cells = Vec::with_capacity(next.len());
+        let mut turns = Vec::with_capacity(next.len());
+        let mut bytes = 0;
         for (key, after) in next {
             if !goes_on() {
                 return Err(stopped_editing());
             }
-            let (old, saved) = tiles.remove(&key).expect("a prepared tile");
-            let old = old.unwrap_or_default();
+            let (before, saved) = tiles.remove(&key).expect("a prepared tile");
+            let empty = Delta::default();
+            let old = before.as_deref().unwrap_or(&empty);
             if *old != after {
-                let neighbours = changed_neighbours(key, &old, &after);
+                let neighbours = changed_neighbours(key, old, &after);
+                bytes += old.history_bytes() + after.history_bytes();
                 let after = (after != Delta::default()).then(|| Arc::new(after));
-                let dirty = saved != after;
-                cells.push(PreparedCell { key, saved, after, neighbours, dirty });
+                let dirty = !same_tile(saved.as_ref(), after.as_ref());
+                turns.push(TurnedTile { key, before, after, neighbours });
+                cells.push(PreparedCell { saved, dirty });
             }
         }
-        Ok(PreparedStroke { edits: self.clone(), scene: scene.to_owned(), revision, saved_version, cells, inverse: Stroke(inverse) })
+        let history = TileHistory { tiles: turns.into(), bytes, back: true };
+        Ok(PreparedStroke { edits: self.clone(), scene: scene.to_owned(), revision, saved_version, cells, history, records })
+    }
+
+    /// Publishes the other half of a prepared stroke without rereading any evicted tiles.
+    pub fn apply_tile_history(&self, scene: &std::path::Path, mut history: TileHistory, since: u64) -> io::Result<(TileHistory, u64)> {
+        let _time = SlowRender::scope("landscape edits", "turn prepared stroke");
+        let mut state = self.0.state.write().unwrap();
+        let keys = history.tiles.iter().map(|tile| tile.key).collect();
+        if state.edited_elsewhere(&keys, scene, since) {
+            return Err(io::Error::other("Another scene or program has edited a tile in this stroke since it was made."));
+        }
+        state.admit(scene)?;
+        let sides = |tile: &TurnedTile| if history.back {
+            (tile.after.clone(), tile.before.clone())
+        } else {
+            (tile.before.clone(), tile.after.clone())
+        };
+        // A tile that left the cache was clean. Its expected value comes from the history, so the
+        // next save can still compare it with the file and refuse an external change.
+        if history.tiles.iter().any(|tile| {
+            let (here, _) = sides(tile);
+            !state.is_cold(&tile.key) && !same_tile(state.cells.get(&tile.key), here.as_ref())
+        }) {
+            return Err(io::Error::other("A tile in this stroke no longer has the expected paint."));
+        }
+        state.owner = Some(scene.to_owned());
+        for tile in history.tiles.iter() {
+            let key = tile.key;
+            let (here, next) = sides(tile);
+            if state.is_cold(&key) {
+                swap(&mut state.saved, key, here);
+            }
+            let dirty = !same_tile(state.saved.get(&key), next.as_ref());
+            state.publish_cell(key, next, tile.neighbours);
+            state.written_by(key, Some(scene));
+            if dirty {
+                state.dirty.insert(key);
+            } else {
+                state.dirty.remove(&key);
+                state.remember(key);
+            }
+        }
+        state.trim();
+        history.back = !history.back;
+        Ok((history, state.revision))
     }
 
     fn apply_as(&self, stroke: Stroke, scene: Option<&std::path::Path>, history_since: Option<u64>) -> io::Result<(Stroke, u64)> {
@@ -917,14 +1004,20 @@ impl Edits {
 
     /// Like paint_values, with cancellation between reads of cold tiles.
     pub fn paint_values_until(&self, vertices: &[CellKey], goes_on: &dyn Fn() -> bool) -> io::Result<Vec<Paint>> {
-        let keys: BTreeSet<_> = vertices.iter().map(|vertex| vertex_key(*vertex).0).collect();
-        let mut state = self.hold_cells_until(&keys.into_iter().collect::<Vec<_>>(), goes_on)?;
-        let paint = vertices.iter().map(|vertex| {
+        let keys: Vec<_> = vertices.iter().map(|vertex| vertex_key(*vertex).0).collect::<BTreeSet<_>>().into_iter().collect();
+        let tiles: BTreeMap<_, _> = {
+            let mut state = self.hold_cells_until(&keys, goes_on)?;
+            let tiles = keys.iter().filter_map(|key| Some((*key, state.cells.get(key)?.clone()))).collect();
+            state.trim();
+            tiles
+        };
+        vertices.iter().enumerate().map(|(at, vertex)| {
+            if at % 1024 == 0 && !goes_on() {
+                return Err(stopped_editing());
+            }
             let (key, index) = vertex_key(*vertex);
-            state.cells.get(&key).and_then(|cell| cell.paint.get(&index)).copied().unwrap_or_default()
-        }).collect();
-        state.trim();
-        Ok(paint)
+            Ok(tiles.get(&key).and_then(|cell| cell.paint.get(&index)).copied().unwrap_or_default())
+        }).collect()
     }
 
     /// Whether at least one cell differs from what is saved.

@@ -192,9 +192,8 @@ fn moving_or_copying_a_landscape_keeps_its_folder_listing_current() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn a_prepared_landscape_stroke_publishes_full_tiles_together() {
-    let store = ContentStore::new(Arc::new(MemorySource::from_entries(Vec::<(&str, Vec<u8>)>::new()).unwrap()));
+fn full_stroke() -> (Edits, PreparedStroke) {
+    let store = ContentStore::new(Arc::new(MemorySource::new()));
     let edits = Edits::open(&store, "changes").unwrap();
     let scene = std::path::Path::new("Valley.scene.hor");
     let stroke = |grass| {
@@ -205,16 +204,90 @@ fn a_prepared_landscape_stroke_publishes_full_tiles_together() {
     edits.apply_from(scene, stroke(50), None).unwrap();
     let revision = edits.revision_for(scene).unwrap();
     let prepared = edits.prepare_at_revision(scene, stroke(100), revision, &|| true).unwrap();
+    (edits, prepared)
+}
+
+#[test]
+fn a_prepared_landscape_stroke_publishes_full_tiles_together() {
+    let (edits, prepared) = full_stroke();
+    let scene = std::path::Path::new("Valley.scene.hor");
     assert_eq!(prepared.tile_count(), MAX_PREPARED_TILES);
     assert_eq!(edits.paint([0, 0]).grass, Some(50));
-    let time = std::time::Instant::now();
     let (inverse, after) = prepared.apply().unwrap();
-    eprintln!("Publishing {MAX_PREPARED_TILES} complete landscape tiles took {:.2} ms", time.elapsed().as_secs_f64() * 1000.0);
     assert_eq!(edits.paint([0, 0]).grass, Some(100));
     assert_eq!(edits.paint([(MAX_PREPARED_TILES as i32) * SIDE - 1, SIDE - 1]).grass, Some(100));
-    edits.apply_from(scene, inverse, Some(after)).unwrap();
+    let (redo, after) = edits.apply_tile_history(scene, inverse, after).unwrap();
     assert_eq!(edits.paint([0, 0]).grass, Some(50));
     assert_eq!(edits.paint([(MAX_PREPARED_TILES as i32) * SIDE - 1, SIDE - 1]).grass, Some(50));
+    edits.apply_tile_history(scene, redo, after).unwrap();
+    assert_eq!(edits.paint([0, 0]).grass, Some(100));
+    assert_eq!(edits.paint([(MAX_PREPARED_TILES as i32) * SIDE - 1, SIDE - 1]).grass, Some(100));
+}
+
+#[test]
+fn a_full_landscape_stroke_takes_under_16_ms_to_publish_and_100_ms_to_undo_or_redo() {
+    let (edits, prepared) = full_stroke();
+    let scene = std::path::Path::new("Valley.scene.hor");
+    let timed = |name, began: std::time::Instant, limit| {
+        let elapsed = began.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("{name} for {MAX_PREPARED_TILES} populated landscape tiles took {elapsed:.2} ms");
+        if !cfg!(debug_assertions) {
+            assert!(elapsed <= limit, "{name} took {elapsed:.2} ms, over the {limit} ms limit");
+        }
+    };
+    let began = std::time::Instant::now();
+    let (mut turn, mut revision) = prepared.apply().unwrap();
+    timed("Publish", began, 16.0);
+    let evict = || {
+        let mut state = edits.0.state.write().unwrap();
+        for x in 0..MAX_PREPARED_TILES as i32 {
+            let key = [x, 0];
+            let saved = state.cells.remove(&key).expect("a populated tile");
+            state.recorded(key, Some(saved));
+            state.dirty.remove(&key);
+            state.saved.remove(&key);
+        }
+        state.recent.clear();
+        assert!(state.is_cold(&[0, 0]));
+    };
+    for (name, cold) in [("Undo with cached tiles", false), ("Redo with cached tiles", false), ("Undo with cold tiles", true), ("Redo with cold tiles", true)] {
+        if cold { evict(); }
+        let began = std::time::Instant::now();
+        (turn, revision) = edits.apply_tile_history(scene, turn, revision).unwrap();
+        timed(name, began, 100.0);
+    }
+}
+
+#[test]
+fn a_prepared_stroke_cannot_take_a_different_saved_tile_as_its_baseline() {
+    let root = std::env::temp_dir().join(format!(
+        "landscape-stale-prepare-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let store = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+    let edits = Edits::open_shared(&store, "changes").unwrap();
+    let scene = root.join("Valley.scene.hor");
+    edits.apply(Stroke(vec![vertex(5.0)])).unwrap();
+    edits.save().unwrap();
+    let revision = edits.revision_for(&scene).unwrap();
+    let prepared = edits.prepare_at_revision(&scene, Stroke(vec![vertex(10.0)]), revision, &|| true).unwrap();
+
+    let external = Edits::open(&store, "changes").unwrap();
+    external.apply(Stroke(vec![vertex(20.0)])).unwrap();
+    external.save().unwrap();
+    {
+        let mut state = edits.0.state.write().unwrap();
+        state.recent.clear();
+        state.cells.clear();
+        state.saved.clear();
+    }
+    assert_eq!(edits.paint([-1, 17]).height, 20.0, "the cold cache read the external file between preparation and application");
+    assert_eq!(edits.revision_for(&scene).unwrap(), revision);
+    assert!(matches!(prepared.apply(), Err(why) if why.kind() == io::ErrorKind::WouldBlock));
+    assert!(!edits.is_dirty());
+    assert_eq!(edits.paint([-1, 17]).height, 20.0);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
