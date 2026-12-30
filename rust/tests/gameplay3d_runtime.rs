@@ -507,6 +507,38 @@ fn host_binds_every_schema_entry() {
     }
 }
 
+#[test]
+fn a_whole_wear_amount_is_a_float_in_every_script_tier() {
+    let files = Files::scene(
+        r#"behaviour Probe {
+            var half: float = -1.0;
+            on fixed_tick(dt) {
+                let amount: float = scene.Surface.part.wear.effects[0].amount ?? 0.0;
+                this.half = amount / 2;
+            }
+        }"#,
+        r#"entity Probe { Probe probe {} }
+           entity Surface { Material3D part { wear: { effects: [{ effect: scuffs, amount: 1 }] } } }"#,
+    );
+    let scene = "scenes/Main.scene.hor";
+    let mut games = vec![("VM", boot(&files, scene, on_the_vm))];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    {
+        let developed = |project, assets| {
+            let mut host = GameplayHost::for_project(project, assets).unwrap();
+            assert!(host.vm_mut().await_native(std::time::Duration::from_secs(60)));
+            host
+        };
+        games.push(("Cranelift", boot(&files, scene, developed)));
+        games.push(("NativeAOT", boot_compiled(&files)));
+    }
+    for (tier, mut game) in games {
+        game.step();
+        game.step();
+        assert_eq!((game.number("half"), game.host.take_output()), (0.5, String::new()), "{tier}");
+    }
+}
+
 /// The compiler gives what a call leaves out only while it can follow a component back to its entity. One that comes
 /// out of a list, or was handed on, is called with what stands there, so the prelude has to have the rest itself.
 #[test]
