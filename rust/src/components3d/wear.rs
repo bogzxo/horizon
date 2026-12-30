@@ -232,18 +232,21 @@ impl WearEffect3D {
             },
             WearKind::PeelingPaint => WearLook { amount: by(0.08, 0.22, 0.5), size: 0.07, depth: 0.00025, ..bare },
         };
-        let share = |own: Option<f32>, usual: f32| own.unwrap_or(usual).clamp(0.0, 1.0);
+        let share = |own: Option<f32>, usual: f32| own.filter(|own| own.is_finite()).unwrap_or(usual).clamp(0.0, 1.0);
         let meters = |own: Option<f32>, usual: f32| own.filter(|own| own.is_finite()).unwrap_or(usual).clamp(0.0001, 100.0);
         WearLook {
             place: self.place.unwrap_or(usual.place),
             amount: share(self.amount, usual.amount),
             size: meters(self.size, usual.size),
             length: meters(self.length, usual.length),
-            direction: self.direction.map_or(usual.direction, f32::to_radians),
+            direction: self.direction.filter(|direction| direction.is_finite()).map_or(usual.direction, f32::to_radians),
             spread: share(self.spread, usual.spread),
             depth: self.depth.filter(|depth| depth.is_finite()).unwrap_or(usual.depth).clamp(0.0, 0.1),
             // Colors in documents and scripts are sRGB, and those of the renderer are linear.
-            color: self.color.map_or(usual.color, |color| { let linear = color.linear(); [linear.r, linear.g, linear.b] }),
+            color: self.color.map(|color| {
+                let linear = color.linear();
+                [linear.r, linear.g, linear.b]
+            }).filter(|color| color.iter().all(|channel| channel.is_finite())).unwrap_or(usual.color),
             roughness: share(self.roughness, usual.roughness),
             metallic: share(self.metallic, usual.metallic),
             opacity: share(self.opacity, usual.opacity),
