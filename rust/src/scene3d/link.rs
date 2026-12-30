@@ -1332,6 +1332,63 @@ mod tests {
         assert!(shine.changes(&world) && !shine.changes(&world));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn a_viewport_at_rest_draws_again_when_its_debug_geometry_changes() {
+        use std::time::{Duration, Instant};
+
+        use crate::core::Color;
+        use crate::render3d::{Camera, DebugDraw3D, DebugGeometry3D, DebugOcclusion3D, DebugVertex3D, GiMode};
+        use crate::scene::World;
+        use crate::scene3d::{Extractor3D, ViewRequest3D};
+        use glam::Vec3;
+
+        let (device, _) = pollster::block_on(GraphicsDevice::request_3d(&GraphicsDevice::instance_3d(), None)).expect("a GPU");
+        let mut renderer = SceneRenderer3D::on(&device);
+        let mut extractor = Extractor3D::default();
+        extractor.rest_when_still(true);
+        let mut world = World::new();
+        let view = ViewRequest3D {
+            extent: [64, 64],
+            camera: Some(Camera::default()),
+            settings: Settings3D { gi: GiMode::Off, taa: false, auto_exposure: false, ..Settings3D::default() },
+            ..ViewRequest3D::default()
+        };
+        let mut draw = |renderer: &mut SceneRenderer3D, world: &World| {
+            let frame = extractor.extract(world, 1.0, std::slice::from_ref(&view));
+            assert!(frame.rests());
+            let mut encoder = device.encoder("still debug view");
+            renderer.draw(&mut encoder, &frame);
+            device.submit(encoder);
+            device.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) }).unwrap();
+            renderer.wants_frame()
+        };
+        let settle = |draw: &mut dyn FnMut(&mut SceneRenderer3D, &World) -> bool, renderer: &mut SceneRenderer3D, world: &World| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while draw(renderer, world) {
+                assert!(Instant::now() < deadline, "the camera never settled");
+            }
+            assert!(!draw(renderer, world), "the same picture should stay settled");
+        };
+        settle(&mut draw, &mut renderer, &world);
+
+        let mut drawing = DebugDraw3D::default();
+        let mut geometry = DebugGeometry3D::default();
+        geometry.line([Vec3::new(-0.5, 0.0, -2.0), Vec3::new(0.5, 0.0, -2.0)]
+            .map(|position| DebugVertex3D { position, color: Color::WHITE }));
+        let handle = drawing.keep(geometry, DebugOcclusion3D::Hidden);
+        world.resources.insert(drawing);
+        assert!(draw(&mut renderer, &world), "adding a drawing must wake the settled camera");
+        assert_ne!(renderer.debug_drawings, 0);
+        settle(&mut draw, &mut renderer, &world);
+
+        assert!(world.resources.get_mut::<DebugDraw3D>().unwrap().remove(handle));
+        assert!(draw(&mut renderer, &world), "removing the drawing must wake the settled camera");
+        assert_eq!(renderer.debug_drawings, 0);
+        settle(&mut draw, &mut renderer, &world);
+    }
+
     #[test]
     fn a_picture_is_whole_once_nothing_was_lacking_for_some_frames() {
         let link = Link::default();
