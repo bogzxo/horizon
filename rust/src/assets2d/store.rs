@@ -621,6 +621,16 @@ impl Assets2D {
         Ok((entities?, without.unwrap_or_default()))
     }
 
+    /// Includes reached when the document was expanded, including nested prefabs and areas.
+    pub fn document_dependencies(&self, path: &str) -> Vec<String> {
+        let document = self.store().resolve_path(path);
+        Inner::lock(&self.inner.dependents)
+            .iter()
+            .filter(|(_, documents)| documents.contains(&document))
+            .map(|(include, _)| include.clone())
+            .collect()
+    }
+
     fn read_v2<T>(
         &self,
         found: &FoundContent,
@@ -653,9 +663,9 @@ impl Assets2D {
         let mut load = |owner: &str, name: &str| {
             let found = self.find_prefab(owner, name)?;
             let kind = if name.ends_with(".scene.hor") { "scene" } else { "prefab" };
-            let text = self.read_text(&found).map_err(|error| format!("its {kind} can't be read: {error}"))?;
-            // Also of a broken one it has to be known when it is another one.
+            // A broken or missing include can be repaired while the document is open.
             dependencies.push(found.path.clone());
+            let text = self.read_text(&found).map_err(|error| format!("its {kind} can't be read: {error}"))?;
             let doc = super::DocumentV2::parse(&text);
             let doc = doc.map_err(|error| format!("can't read {kind} '{}': {error}", found.path))?;
             Ok((found.path, doc))

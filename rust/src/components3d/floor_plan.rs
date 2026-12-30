@@ -21,7 +21,7 @@ pub enum RoofShape3D {
     Hip,
 }
 
-/// Reserved for buildings whose outline is the closed [`Path3D`](crate::nature::Path3D) of the same entity.
+/// Builds a house from the closed [`Path3D`](crate::nature::Path3D) with sharp corners on the same entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FloorPlan3D {
     /// Metres from one floor to the next.
@@ -36,7 +36,7 @@ pub struct FloorPlan3D {
     pub roof: RoofShape3D,
     /// Degrees. How steep a gable or hip roof is.
     pub roof_pitch: f32,
-    /// Metres that a gable or hip roof stands out beyond the walls.
+    /// Metres that the roof stands out beyond the walls.
     pub roof_overhang: f32,
     /// The material file of the walls outside.
     pub outer_material: AssetPath,
@@ -72,13 +72,14 @@ impl Default for FloorPlan3D {
 impl Component for FloorPlan3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
+        super::buildings::watch_building(ctx);
     }
     fn stays_as_it_is(&self) -> bool {
         true
     }
 }
 
-/// Reserved for an opening in a wall of the parent [`FloorPlan3D`].
+/// Cuts a doorway or window into the parent [`FloorPlan3D`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Opening3D {
     /// Which wall it is in. The outer walls come first, in the order of the points of the path, and then the inner ones.

@@ -28,6 +28,8 @@ What a game or a program has to change when it takes a new version of the engine
 - **One figure can have hair of its own.** The resource `HairStyles3D` gives a figure another style than its file, for example after a haircut in the game.
 - **Paths can have sharp corners.** `corners: sharp` in a `Path3D` joins its points with straight lines.
 - **Games can run on three threads on Windows and Linux.** With `HORIZON_THREADS=3`, `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns. Games in Rust use `on_game_thread` in place of `GameEngine::run`. With `2`, the renderer stays with the simulation. The player defaults to one thread.
+- **Buildings come from floor plans.** A `FloorPlan3D` uses a sharp closed path, interior walls and child openings. It produces rooms, floor slabs and a roof, as well as collision.
+- **Blocks keep editable polygon faces.** A `BlockMesh3D` draws the corners and faces in its shape file. Plans and edited blocks cook for publishing and can be used with `Breakable3D`.
 
 ## Release 5.1.1, 30 December 2026
 

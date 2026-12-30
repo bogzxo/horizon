@@ -229,7 +229,10 @@ fn plan_of(world: &World, id: EntityId) -> Option<Plan> {
     let model = entity.enabled_components::<Mesh3D>().find(|mesh| !mesh.asset.is_empty());
     let of = match model {
         Some(mesh) => Whole::Model(mesh.asset.clone()),
-        None => Whole::Block(block_tree(world, id)?),
+        None => match super::building_recipe(world, id) {
+            Some((recipe, _)) => Whole::Made(Arc::new(recipe)),
+            None => Whole::Block(block_tree(world, id)?),
+        },
     };
     let kind = made_of(world, id, None);
     // Where it hangs on something that is turned, the last digits of its size are noise.

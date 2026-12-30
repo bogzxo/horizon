@@ -3,7 +3,7 @@
 use super::apart::meets;
 use super::*;
 use crate::assets3d::{CookService, CookState, CookTicket, MeshSource};
-use crate::components3d::{Material3D, PrototypeBlock3D};
+use crate::components3d::{BlockMesh3D, FloorPlan3D, Material3D, Opening3D, Path3D, PrototypeBlock3D};
 use crate::physics3d::{BodyKind3D, Collider3D, ColliderShape3D, RigidBody3D};
 use crate::render3d::nanite::CookOptions;
 use crate::scene::{Entity, Spatial, Transform3D};
@@ -57,14 +57,17 @@ fn copy<T: Component + Clone>(from: &Entity, world: &mut World, to: EntityId) {
     }
 }
 
-/// The blocks that are part of another one.
-fn copy_blocks(from: &World, id: EntityId, world: &mut World, to: EntityId) {
+/// Prototype blocks that cut or join the shape, stairs, and openings in its walls.
+fn copy_shape_parts(from: &World, id: EntityId, world: &mut World, to: EntityId) {
     for child in from.children_of(id).unwrap_or_default() {
-        let Some(entity) = from.entity(*child).filter(|entity| entity.get::<PrototypeBlock3D>().is_some()) else { continue };
+        let Some(entity) = from.entity(*child).filter(|entity| {
+            from.hierarchy_enabled(*child) && (entity.get::<PrototypeBlock3D>().is_some() || entity.get::<Opening3D>().is_some())
+        }) else { continue };
         let Ok(new) = world.spawn_child(to, entity.name.clone()) else { continue };
         world.set_spatial(new, entity.spatial());
         copy::<PrototypeBlock3D>(entity, world, new);
-        copy_blocks(from, *child, world, new);
+        copy::<Opening3D>(entity, world, new);
+        copy_shape_parts(from, *child, world, new);
     }
 }
 
@@ -86,7 +89,13 @@ impl Trial3D {
         copy::<Mesh3D>(entity, &mut world, thing);
         copy::<PrototypeBlock3D>(entity, &mut world, thing);
         copy::<Material3D>(entity, &mut world, thing);
-        copy_blocks(from, id, &mut world, thing);
+        copy::<BlockMesh3D>(entity, &mut world, thing);
+        if entity.get::<FloorPlan3D>().is_some() {
+            copy::<FloorPlan3D>(entity, &mut world, thing);
+            copy::<Path3D>(entity, &mut world, thing);
+        }
+        copy_shape_parts(from, id, &mut world, thing);
+        let generated = crate::components3d::building_recipe(&world, thing).is_some();
         let falls = matches!(cause, Cause3D::Drop { .. });
         let body = entity.get::<RigidBody3D>().cloned().or_else(|| falls.then(RigidBody3D::default));
         if let Some(mut body) = body {
@@ -103,7 +112,7 @@ impl Trial3D {
             let shape = if falls && collider.shape == ColliderShape3D::Mesh { ColliderShape3D::Convex } else { collider.shape };
             world.add(thing, Collider3D { layer, mask, shape, ..collider.clone() });
         }
-        if world.get::<Collider3D>(thing).is_none() && entity.get::<PrototypeBlock3D>().is_none() {
+        if world.get::<Collider3D>(thing).is_none() && entity.get::<PrototypeBlock3D>().is_none() && !generated {
             world.add(thing, Collider3D { shape: ColliderShape3D::Convex, ..Default::default() });
         }
         world.add(thing, breaks);
@@ -140,6 +149,7 @@ impl Trial3D {
             }
         }
         cooks.provide_collisions(&mut self.world);
+        waits |= cooks.prepare_collisions(&self.world, false) > 0;
         let sides: Vec<[Vec3; 3]> = match self.fragments() {
             None => return Ok(false),
             Some(Err(why)) => return Err(why.to_owned()),
@@ -290,5 +300,35 @@ impl Trial3D {
 
     fn fragments(&self) -> Option<Result<&Fragments3D, &str>> {
         self.world.resources.get::<Pieces3D>()?.fragments(self.thing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components3d::PathCorners3D;
+
+    #[test]
+    fn breaking_a_floor_plan_on_trial_keeps_its_wall_openings() {
+        let mut world = World::new();
+        let house = world.spawn("House");
+        world.set_spatial(house, Spatial::D3(Transform3D::default()));
+        world.add(house, FloorPlan3D::default());
+        world.add(house, Path3D {
+            points: vec![Vec3::ZERO, Vec3::X * 6.0, Vec3::new(6.0, 0.0, 5.0), Vec3::Z * 5.0],
+            closed: true,
+            corners: PathCorners3D::Sharp,
+            ..Default::default()
+        });
+        world.add(house, Breakable3D::default());
+        let door = world.spawn_child(house, "Door").unwrap();
+        world.add(door, Opening3D { along: 2.5, ..Default::default() });
+        world.initialize_all();
+
+        let trial = Trial3D::new(&world, house, Cause3D::Drop { height: 1.0 }).unwrap();
+        let original = crate::components3d::building_recipe(&world, house).unwrap();
+        let copied = crate::components3d::building_recipe(&trial.world, trial.thing).unwrap();
+        assert_eq!(copied, original);
+        assert!(world.get::<Opening3D>(door).is_some());
     }
 }

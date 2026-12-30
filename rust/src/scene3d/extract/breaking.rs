@@ -128,7 +128,7 @@ impl Extractor3D {
         };
         let model = match of.of {
             Whole::Model(_) => entity.enabled_components::<Mesh3D>().find(|mesh| !mesh.asset.is_empty()),
-            Whole::Block(_) => None,
+            Whole::Block(_) | Whole::Made(_) => None,
         };
         let same = |old: &InPieces| (Arc::ptr_eq(&old.of, of) || old.of == *of) && old.model.as_ref() == model && old.interior == breaks.interior;
         let at = self.slot(info.id, |shape| matches!(shape, Shape::Pieces(old) if same(old)), || {
