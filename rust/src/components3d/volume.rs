@@ -64,13 +64,29 @@ pub struct EnvironmentPresets3D {
 
 impl EnvironmentPresets3D {
     pub fn new(presets: impl IntoIterator<Item = (AssetPath, FieldSet3D)>) -> Self {
-        let all: BTreeMap<_, _> = presets.into_iter().map(|(path, preset)| (path, Arc::new(preset))).collect();
+        Self::from_files(presets.into_iter().map(|(path, preset)| (path, Arc::new(preset))).collect())
+    }
+
+    fn from_files(all: BTreeMap<AssetPath, Arc<FieldSet3D>>) -> Self {
         let table = |preset: &Arc<FieldSet3D>| match preset.get("grading.lut") {
             Some(Value::String(path)) if !path.is_empty() => Some(AssetPath::new(path)),
             _ => None,
         };
         let tables: BTreeSet<AssetPath> = all.values().filter_map(table).collect();
         Self { tables: tables.into_iter().collect(), all }
+    }
+
+    #[cfg(feature = "scripting")]
+    pub(crate) fn replace_read(&mut self, read: impl IntoIterator<Item = (AssetPath, Option<FieldSet3D>)>) {
+        let mut all = std::mem::take(&mut self.all);
+        for (path, preset) in read {
+            if let Some(preset) = preset {
+                all.insert(path, Arc::new(preset));
+            } else {
+                all.remove(&path);
+            }
+        }
+        *self = Self::from_files(all);
     }
 
     pub fn get(&self, path: &AssetPath) -> Option<&Arc<FieldSet3D>> {

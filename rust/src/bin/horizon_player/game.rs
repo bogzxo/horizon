@@ -513,7 +513,7 @@ impl Scene2DApp for Player {
             // The first scene frame can be drawn before the script host's first fixed update.
             #[cfg(feature = "scripting")]
             let problems = match &host {
-                Some(host) => host.prepare_scene_materials(ctx.world),
+                Some(host) => host.prepare_scene_looks(ctx.world),
                 None => horizon::scene3d::provide_scene_looks(ctx.world, registry, &self.assets),
             };
             #[cfg(not(feature = "scripting"))]
@@ -919,7 +919,7 @@ impl Player {
         horizon::scene3d::streaming::authored::update(ctx.world, registry, Some(&self.assets));
         #[cfg(feature = "scripting")]
         if let Some(host) = &host {
-            for problem in host.prepare_scene_materials(ctx.world) {
+            for problem in host.prepare_scene_looks(ctx.world) {
                 complain(&problem);
             }
         }
@@ -1044,6 +1044,16 @@ mod tests {
 
     #[test]
     fn the_player_loads_look_files_in_a_scene_without_scripts() {
+        look_files_at_start(false);
+    }
+
+    #[cfg(feature = "scripting")]
+    #[test]
+    fn the_player_loads_look_files_before_running_scene_scripts() {
+        look_files_at_start(true);
+    }
+
+    fn look_files_at_start(scripted: bool) {
         let scene = r#"scene 3d
 entity Wall {
     Mesh3D mesh { asset: "models/wall.glb" },
@@ -1063,12 +1073,28 @@ entity Cellar {
             ("clothes/Shirt.garment.hor", b"let garment = { slot: \"top\", model: \"models/shirt.glb\" };"),
             ("environments/Cellar.environment.hor", b"environment Cellar { fog: { density: 0.02 } }"),
         ]).unwrap();
+        #[cfg(feature = "scripting")]
+        let scripts = if scripted {
+            ScriptProject {
+                scripts: vec![horizon::gameplay::ScriptSource::new("scripts/Probe.hor", "behaviour Probe {}")],
+                is_3d: true,
+                materials: vec![("Brick".to_owned(), "materials/Brick.material.hor".to_owned())],
+                garments: vec![("Shirt".to_owned(), "clothes/Shirt.garment.hor".to_owned())],
+                environments: vec![("Cellar".to_owned(), "environments/Cellar.environment.hor".to_owned())],
+                manifest: r#"project { name: "Looks", namespace: Looks, version: 0.1.0, typing: loose }"#.to_owned(),
+                ..ScriptProject::default()
+            }
+        } else {
+            ScriptProject::default()
+        };
+        #[cfg(not(feature = "scripting"))]
+        assert!(!scripted);
         let game = Game::read(Files {
             source: Arc::new(source),
             scene: "scenes/Yard.scene.hor".to_owned(),
             name: None,
             #[cfg(feature = "scripting")]
-            scripts: ScriptProject::default(),
+            scripts,
             #[cfg(feature = "scripting")]
             actions: Vec::new(),
             #[cfg(feature = "scripting")]
@@ -1076,7 +1102,7 @@ entity Cellar {
         }).unwrap();
         #[cfg(feature = "scripting")]
         {
-            assert!(game.scripts.is_none());
+            assert_eq!(game.scripts.is_some(), scripted);
             assert!(!game.config.soft_motion);
         }
         let (mut scene, progress) = game.begin(false, false);
@@ -1087,6 +1113,7 @@ entity Cellar {
             suspended: false, can_return: false,
         });
         assert!(progress.result.borrow().is_ok());
+        assert_eq!(progress.ticks.get(), 0);
         let brick = AssetPath::new("materials/Brick.material.hor");
         assert_eq!(world.resources.get::<Materials3D>().unwrap().get(&brick).unwrap().roughness, 0.3);
         let (_, surface) = world.query::<Material3D>().find(|(_, material)| material.material == brick).unwrap();

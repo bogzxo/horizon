@@ -382,6 +382,16 @@ impl Garments3D {
         (files, wrong)
     }
 
+    #[cfg(feature = "scripting")]
+    pub(crate) fn replace_read(&self, paths: &[String], read: Self) -> Self {
+        let mut files = self.clone();
+        for path in paths {
+            files.all.remove(&AssetPath::new(path));
+        }
+        files.all.extend(read.all);
+        files
+    }
+
     pub fn get(&self, path: &AssetPath) -> Option<&Arc<GarmentFile>> {
         self.all.get(path)
     }

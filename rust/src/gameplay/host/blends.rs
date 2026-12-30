@@ -203,14 +203,14 @@ impl GameplayHost {
         crate::scene3d::read_environment_preset(&self.registry, assets, files, path)
     }
 
-    /// Supplies the materials of the entities already visible during the player's first frame.
-    pub fn prepare_scene_materials(&self, world: &mut World) -> Vec<String> {
+    /// Supplies the look files of the entities present during the player's first frame.
+    pub fn prepare_scene_looks(&self, world: &mut World) -> Vec<String> {
         if world.resources.get::<SceneLooks>().is_some_and(|scene| scene.ready) {
             return vec![];
         }
         self.assets.as_ref().map_or_else(Vec::new, |assets| {
             let catalog: Vec<_> = self.materials.iter().map(|(_, path)| path.clone()).collect();
-            crate::scene3d::provide_referenced_materials(world, assets, &catalog)
+            crate::scene3d::provide_referenced_looks(world, &self.registry, assets, &catalog, &self.environments)
         })
     }
 
