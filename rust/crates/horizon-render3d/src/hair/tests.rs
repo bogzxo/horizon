@@ -88,7 +88,7 @@ fn a_style_comes_back_as_it_was() {
     let back = Groom::read(&file).unwrap();
     assert_eq!(back, groom);
     assert_eq!(back.write(), file, "not the same file, byte for byte");
-    assert_eq!(file[7], 2, "grooms without uneven ends still use version 2");
+    assert_eq!(file[7], 3, "every saved groom uses the current version");
     Arc::make_mut(groom.style.as_mut().unwrap()).marks[0].uneven_ends = 51;
     let uneven = groom.write();
     assert_eq!(uneven[7], 3);

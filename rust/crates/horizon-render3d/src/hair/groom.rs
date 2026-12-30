@@ -50,8 +50,8 @@ use glam::Vec3;
 
 use super::style::{GuideMark, HairRing, HairShade, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
 
-const START: &[u8; 8] = b"GROOM\0\0\x02";
-const UNEVEN_ENDS_VERSION: u8 = 3;
+const START: &[u8; 8] = b"GROOM\0\0\x03";
+const PREVIOUS_VERSION: u8 = 2;
 /// What a file may have at most. The numbers of a broken file must not ask for all the memory there is.
 const MOST_STRANDS: u32 = 65_535;
 const MOST_POINTS: u32 = 32;
@@ -247,8 +247,8 @@ impl Groom {
         if start[..7] != START[..7] {
             return Err(GroomError::NoGroom);
         }
-        let has_uneven_ends = start[7] == UNEVEN_ENDS_VERSION;
-        if start[7] != START[7] && !has_uneven_ends {
+        let has_uneven_ends = start[7] == START[7];
+        if !has_uneven_ends && start[7] != PREVIOUS_VERSION {
             return Err(GroomError::Version(start[7]));
         }
         let mut head = Head(bytes);
@@ -400,7 +400,7 @@ impl Groom {
 
     /// What `style` is written as, and how much of it there is: moved guides, marked guides, partings, points of all partings, rings,
     /// points with a new normal.
-    fn written_style(&self, has_uneven_ends: bool) -> (Vec<u8>, [usize; 6]) {
+    fn written_style(&self) -> (Vec<u8>, [usize; 6]) {
         let Some(style) = &self.style else { return (vec![], [0; 6]) };
         let long = self.points as usize;
         let place = |out: &mut Vec<u8>, place: Vec3| place.to_array().iter().for_each(|value| out.extend(value.to_le_bytes()));
@@ -414,10 +414,7 @@ impl Groom {
         for guide in &marked {
             let GuideMark { length, uneven_ends, density, clump, wave, frizz, side, away: [u, v], away_share, ring, ring_at } = style.marks[*guide];
             out.extend(length.to_le_bytes());
-            out.extend([density, clump, wave, frizz, side as u8, u, v, away_share, ring, ring_at]);
-            if has_uneven_ends {
-                out.push(uneven_ends);
-            }
+            out.extend([density, clump, wave, frizz, side as u8, u, v, away_share, ring, ring_at, uneven_ends]);
         }
         for parting in &style.partings {
             out.extend(parting.reach.to_le_bytes());
@@ -447,8 +444,7 @@ impl Groom {
             low.chain(all.iter().map(|value| (value >> 8) as u8)).collect::<Vec<u8>>()
         };
         let small = |all: &[u8], wide: usize| differences(all, long, wide, u8::wrapping_sub);
-        let has_uneven_ends = self.style.as_ref().is_some_and(|style| style.marks.iter().any(|mark| mark.uneven_ends != 0));
-        let (style, changed) = self.written_style(has_uneven_ends);
+        let (style, changed) = self.written_style();
         let body = [
             shorts(self.places.as_flattened(), 3),
             shorts(&self.weights, 1),
@@ -463,9 +459,6 @@ impl Groom {
         ]
         .concat();
         let mut out = START.to_vec();
-        if has_uneven_ends {
-            out[7] = UNEVEN_ENDS_VERSION;
-        }
         for count in [self.follows.len(), long, self.guides() as usize, self.bones.len(), self.pairs.len()].into_iter().chain(changed) {
             out.extend((count as u32).to_le_bytes());
         }
