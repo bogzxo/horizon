@@ -29,7 +29,10 @@ pub(crate) enum LookFile {
     Table(Arc<ColorTable>),
     Dirt(Mask),
     Groom(Arc<Groom>),
-    Growth(Arc<GrowthFile3D>),
+    Growth {
+        paint: Arc<GrowthFile3D>,
+        stamp: Option<(Option<std::time::SystemTime>, u64)>,
+    },
 }
 
 impl LookFile {
@@ -49,7 +52,7 @@ impl LookFile {
                 let mask = mask.ok_or_else(|| format!("a mask can have at most 4096 pixels per side, this one has {} x {}", size[0], size[1]))?;
                 Ok(Self::Dirt(Mask(Arc::new(mask))))
             }
-            LookKind::Growth => GrowthFile3D::read(bytes).map(|growth| Self::Growth(Arc::new(growth))),
+            LookKind::Growth => GrowthFile3D::read(bytes).map(|growth| Self::Growth { paint: Arc::new(growth), stamp: None }),
             LookKind::Groom => Groom::read(bytes).map(|groom| Self::Groom(Arc::new(groom))).map_err(|why| why.to_string()),
         }
     }
@@ -60,7 +63,7 @@ impl LookFile {
             (Self::Table(a), Self::Table(b)) => Arc::ptr_eq(a, b),
             (Self::Dirt(a), Self::Dirt(b)) => a == b,
             (Self::Groom(a), Self::Groom(b)) => Arc::ptr_eq(a, b),
-            (Self::Growth(a), Self::Growth(b)) => Arc::ptr_eq(a, b),
+            (Self::Growth { paint: a, .. }, Self::Growth { paint: b, .. }) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -179,7 +182,7 @@ impl LookFiles3D {
     /// What is painted in a `.growth` file, once it is read.
     pub fn growth(&self, path: &AssetPath) -> Option<&Arc<GrowthFile3D>> {
         match self.get(LookKind::Growth, path)? {
-            LookFile::Growth(growth) => Some(growth),
+            LookFile::Growth { paint, .. } => Some(paint),
             _ => None,
         }
     }

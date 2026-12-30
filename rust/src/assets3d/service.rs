@@ -697,11 +697,20 @@ impl CookService {
     pub fn growth_update(&self, path: &AssetPath) -> Option<CookState<Arc<GrowthFile3D>>> {
         let ticket = *self.look_tickets.get(&(LookKind::Growth, path.clone()))?;
         match self.looks.update(ticket)? {
-            CookState::Ready(LookFile::Growth(file)) => Some(CookState::Ready(file)),
+            CookState::Ready(LookFile::Growth { paint, .. }) => Some(CookState::Ready(paint)),
             CookState::Ready(_) => None,
             CookState::Waiting => Some(CookState::Waiting),
             CookState::Cooking { progress } => Some(CookState::Cooking { progress }),
             CookState::Failed(failure) => Some(CookState::Failed(failure)),
+        }
+    }
+
+    /// The file time and size taken before the newest successful read of this growth source.
+    pub fn growth_stamp(&self, path: &AssetPath) -> Option<(Option<std::time::SystemTime>, u64)> {
+        let ticket = *self.look_tickets.get(&(LookKind::Growth, path.clone()))?;
+        match self.looks.update(ticket)? {
+            CookState::Ready(LookFile::Growth { stamp, .. }) => stamp,
+            _ => None,
         }
     }
 
