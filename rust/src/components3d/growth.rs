@@ -1,0 +1,511 @@
+//! Moss, lichen and ivy on models, whatever way their surface faces.
+//!
+//! What grows by itself is worked out from the model and from what a [`Growth3D`] says. What somebody has painted lies in a file
+//! beside the scene and only says how much more or less than that there is. So another seed or amount keeps every stroke.
+//!
+//! Both are in the space of the model. They stay with it when it moves, and a model that was cut keeps what is left.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, OnceLock};
+
+use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+use super::growth_plants::Plants;
+use super::plant_kind::Sown;
+use super::{AssetPath, LookFiles3D, Mesh3D, MeshShapes3D, RigidBody3D, place};
+use crate::render3d::nanite::CollisionMesh;
+use crate::scene::{Component, ComponentId, Context, Entity, EntityId, Holders, World};
+use crate::surface::{Cells, Cover, Growth, Paint, Patch};
+
+/// One kind of growth on the [`Mesh3D`] beside it. Several of them may be there. Glass, leaves, ground and materials without shading
+/// stay bare.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Growth3D {
+    /// The material file of what covers the surface.
+    pub material: AssetPath,
+    /// Models that stand out of the surface where enough of it grows.
+    pub plants: Vec<String>,
+    /// How often each of them comes beside the others. 1 counts where nothing stands.
+    pub weights: Vec<f32>,
+    /// How many of the places for plants have one where the cover is full, from 0 to 1.
+    pub plant_density: f32,
+    /// A multiple of the size of the plants.
+    pub plant_scale: f32,
+    /// How much of the surface it covers by itself, from 0 to 1.
+    pub amount: f32,
+    /// The most metres above the foot of the model that it climbs. 0 for no end.
+    pub max_height: f32,
+    /// How much it prefers joints and other low spots of the material below it, from 0 to 1.
+    pub joints: f32,
+    /// How much it grows on what faces up, from 0 to 1.
+    pub top_faces: f32,
+    /// How much less of it there is on the sunny side, from 0 to 1.
+    pub damp_side: f32,
+    /// Metres from one patch to the next. 0 for a cover without patches.
+    pub patch_size: f32,
+    /// Whether the plants follow the surface upward from their `roots`, as ivy does.
+    pub climbs: bool,
+    /// Where they are rooted, in the space of the model. With none they are at its foot.
+    pub roots: Vec<Vec3>,
+    /// Metres that they grow from their roots.
+    pub length: f32,
+    /// Metres up to which plants are drawn. The cover is seen at every distance.
+    pub draw_distance: f32,
+    /// Another number gives other patches.
+    pub seed: u32,
+    /// The file with what somebody has painted, and the name of this kind in it, as in `growth/Yard_House.growth#moss`.
+    pub painted: String,
+}
+
+impl Default for Growth3D {
+    fn default() -> Self {
+        Self {
+            material: AssetPath::default(),
+            plants: vec![],
+            weights: vec![],
+            plant_density: 0.5,
+            plant_scale: 1.0,
+            amount: 0.0,
+            max_height: 2.0,
+            joints: 0.6,
+            top_faces: 0.5,
+            damp_side: 0.5,
+            patch_size: 0.8,
+            climbs: false,
+            roots: vec![],
+            length: 4.0,
+            draw_distance: 40.0,
+            seed: 1,
+            painted: String::new(),
+        }
+    }
+}
+
+impl Component for Growth3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+        // Nobody looks for growth in a world without this.
+        ctx.resources.get_or_default::<Growths3D>();
+    }
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
+
+/// The file and the name of the kind in a [`Growth3D::painted`].
+#[must_use]
+pub fn painted_parts(painted: &str) -> (&str, &str) {
+    painted.split_once('#').unwrap_or((painted, ""))
+}
+
+/// Everything that is painted on one model, by the name of the kind.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GrowthFile3D {
+    /// Of a cell, in metres of the model.
+    pub size: f32,
+    pub kinds: BTreeMap<String, Arc<Paint>>,
+}
+
+impl GrowthFile3D {
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let (size, kinds) = crate::surface::read(bytes).map_err(|why| why.to_string())?;
+        Ok(Self { size, kinds })
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
+        crate::surface::write(self.size, &self.kinds)
+    }
+}
+
+/// Metres of a cell on a model that is large, and on a small one.
+const CELL: f32 = 0.08;
+const SMALLEST: f32 = 0.025;
+/// Cells along the longest side of a small model.
+const ACROSS: f32 = 80.0;
+/// The cosine of the angle by which a model may turn before moss grows on another side of it.
+const TURNED: f32 = 0.985;
+
+/// Cells of a model that a worker is still at, or that are ready.
+type Cut = Arc<OnceLock<Cells>>;
+
+struct Model {
+    mesh: CollisionMesh,
+    /// By the bits of their size.
+    cells: Vec<(u32, Cut)>,
+}
+
+/// What decides about a cover.
+#[derive(Clone)]
+struct Wanted {
+    cells: Cut,
+    /// Of a cell.
+    size: f32,
+    growth: Growth,
+    paint: Arc<Paint>,
+}
+
+impl PartialEq for Wanted {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cells, &other.cells) && self.growth == other.growth && Arc::ptr_eq(&self.paint, &other.paint)
+    }
+}
+
+/// What has grown of one component.
+struct Grown {
+    painted: String,
+    shown: Option<Shown3D>,
+    /// What `shown` was made from.
+    of: Option<Wanted>,
+    coming: Option<(Wanted, Arc<OnceLock<Cover>>)>,
+    plants: Plants,
+    seen: bool,
+}
+
+/// How much of a [`Growth3D`] there is all over its model.
+#[derive(Clone)]
+pub struct Shown3D {
+    pub cover: Arc<Cover>,
+    /// Of a cell, in metres of the model.
+    pub size: f32,
+    /// Another number after each change.
+    pub version: u64,
+}
+
+/// What grows on the models of a world. An editor whose brush is down puts here what it paints.
+#[derive(Default)]
+pub struct Growths3D {
+    holders: Holders<Growth3D>,
+    models: BTreeMap<AssetPath, Model>,
+    /// What is painted now, by [`Growth3D::painted`], with the size of its cells. It goes before the files.
+    hands: BTreeMap<String, (f32, Arc<Paint>)>,
+    grown: HashMap<ComponentId, Grown>,
+    nothing: Arc<Paint>,
+    version: u64,
+}
+
+impl Growths3D {
+    /// Shows `paint` in place of what the file of `painted` says, until [`let_go`](Self::let_go). `changed` has what is different
+    /// since the last call for it, and then only that is worked out anew. `size` is that of the cells.
+    pub fn paint(&mut self, painted: &str, size: f32, paint: Arc<Paint>, changed: Option<&Patch>) {
+        self.hands.insert(painted.to_owned(), (size, paint.clone()));
+        let Some(changed) = changed else { return };
+        for grown in self.grown.values_mut().filter(|grown| grown.painted == painted && grown.coming.is_none()) {
+            let (Some(of), Some(shown)) = (&mut grown.of, &mut grown.shown) else { continue };
+            let Some(cells) = of.cells.get().filter(|cells| cells.size() == size) else { continue };
+            Arc::make_mut(&mut shown.cover).follow(cells, &of.growth, &paint, changed);
+            of.paint = paint.clone();
+            self.version += 1;
+            shown.version = self.version;
+        }
+    }
+
+    /// Goes back to the file, once it is written.
+    pub fn let_go(&mut self, painted: &str) {
+        self.hands.remove(painted);
+    }
+
+    /// The cells of the model of a [`Growth3D`], for a brush. `None` until they are ready.
+    #[must_use]
+    pub fn cells(&self, growth: ComponentId) -> Option<&Cells> {
+        self.grown.get(&growth)?.of.as_ref()?.cells.get()
+    }
+
+    /// What is painted for a [`Growth3D`], by hand or in its file.
+    #[must_use]
+    pub fn painted(&self, growth: ComponentId) -> Option<&Arc<Paint>> {
+        Some(&self.grown.get(&growth)?.of.as_ref()?.paint)
+    }
+
+    /// What a renderer shows of a [`Growth3D`]. That from before a change stays until the new one is ready.
+    #[must_use]
+    pub fn shown(&self, growth: ComponentId) -> Option<&Shown3D> {
+        self.grown.get(&growth)?.shown.as_ref()
+    }
+
+    /// Where one of the [`Growth3D::plants`] stands. The same list as long as nothing has changed.
+    pub(crate) fn sown(&self, growth: ComponentId, number: usize) -> Option<&Arc<Sown>> {
+        self.grown.get(&growth)?.plants.sown.get(number)
+    }
+
+    /// The entities on which something is to be seen.
+    pub(crate) fn models(&self) -> impl Iterator<Item = EntityId> {
+        let has_any = |shown: &Shown3D| shown.cover.bricks().next().is_some();
+        self.grown.iter().filter(move |(_, grown)| grown.shown.as_ref().is_some_and(has_any)).map(|(id, _)| id.owner)
+    }
+
+    /// Whether some of it is still on its way.
+    #[must_use]
+    pub fn is_growing(&self) -> bool {
+        self.grown.values().any(|grown| grown.coming.is_some() || grown.plants.is_growing())
+    }
+
+    /// Brings all of it up to date with the world. The work is done on other threads, so most of it is seen some frames later.
+    /// Whether anything looks different now.
+    pub fn grow(world: &mut World) -> bool {
+        let Some(all) = world.resources.get_mut::<Self>() else { return false };
+        let mut all = std::mem::take(all);
+        let changed = all.follow(world);
+        *world.resources.get_or_default::<Self>() = all;
+        changed
+    }
+
+    fn follow(&mut self, world: &World) -> bool {
+        self.grown.values_mut().for_each(|grown| grown.seen = false);
+        let mut changed = false;
+        let mut holders = std::mem::take(&mut self.holders);
+        for (id, entity) in holders.find(world) {
+            let growths = entity.component_infos().filter(|info| info.enabled).filter_map(|info| Some((info.id, world.component::<Growth3D>(info.id)?)));
+            for (component, look) in growths {
+                changed |= self.follow_one(world, id, entity, component, look);
+            }
+        }
+        self.holders = holders;
+        let before = self.grown.len();
+        self.grown.retain(|_, grown| grown.seen);
+        changed | (before != self.grown.len())
+    }
+
+    fn follow_one(&mut self, world: &World, id: EntityId, entity: &Entity, component: ComponentId, look: &Growth3D) -> bool {
+        let before = self.grown.get(&component).and_then(|grown| grown.of.as_ref().or(grown.coming.as_ref().map(|(of, _)| of))).cloned();
+        let wanted = self.wanted(world, id, entity, look, before.as_ref());
+        let grown = self.grown.entry(component).or_insert_with(|| Grown { painted: String::new(), shown: None, of: None, coming: None, plants: Plants::default(), seen: true });
+        grown.seen = true;
+        if grown.painted != look.painted {
+            grown.painted.clone_from(&look.painted);
+        }
+        let mut changed = false;
+        if let Some((of, cover)) = grown.coming.take_if(|(_, cover)| cover.get().is_some()) {
+            let cover = Arc::try_unwrap(cover).map_or_else(|cover| cover.get().cloned(), OnceLock::into_inner).unwrap_or_default();
+            self.version += 1;
+            // They are larger than asked for where there would be too many of them.
+            let size = of.cells.get().map_or(of.size, Cells::size);
+            grown.shown = Some(Shown3D { cover: Arc::new(cover), size, version: self.version });
+            grown.of = Some(of);
+            changed = true;
+        }
+        let Some(wanted) = wanted else {
+            // No model, or it isn't there yet.
+            grown.of = None;
+            grown.plants.clear();
+            return grown.shown.take().is_some() || changed;
+        };
+        // The one that is on its way comes first, or somebody who drags a slider sees nothing until they stop.
+        if grown.coming.is_none() && grown.of.as_ref() != Some(&wanted) {
+            let mesh = &self.models[&mesh_of(entity)].mesh;
+            grown.coming = Some((wanted.clone(), start(wanted, mesh.clone())));
+        }
+        if let (Some(of), Some(shown), Some(matrix)) = (&grown.of, &grown.shown, world.world_matrix(id)) {
+            let mesh = &self.models[&mesh_of(entity)].mesh;
+            changed |= grown.plants.follow(look, shown.version, &shown.cover, &of.cells, mesh, of.growth.up, matrix);
+        }
+        changed
+    }
+
+    /// What a component asks for now. `None` without a model.
+    fn wanted(&mut self, world: &World, id: EntityId, entity: &Entity, look: &Growth3D, before: Option<&Wanted>) -> Option<Wanted> {
+        let asset = mesh_of(entity);
+        let mesh = world.resources.get::<MeshShapes3D>()?.mesh(&asset)?.clone();
+        let (scale, rotation, _) = world.world_matrix(id)?.to_scale_rotation_translation();
+        let scale = scale.abs().element_product().cbrt();
+        if !(scale > 1e-4 && scale.is_finite()) {
+            return None;
+        }
+        let (size, paint) = self.paint_of(world, &look.painted).unwrap_or_else(|| {
+            let across = world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.bounds(&asset));
+            let across = across.map_or(0.0, |[low, high]| (high - low).max_element() * scale);
+            ((across / ACROSS).clamp(SMALLEST, CELL) / scale, self.nothing.clone())
+        });
+        let model = self.models.entry(asset).or_insert_with(|| Model { mesh: mesh.clone(), cells: vec![] });
+        if !Arc::ptr_eq(&model.mesh.positions, &mesh.positions) {
+            *model = Model { mesh: mesh.clone(), cells: vec![] };
+        }
+        let cells = match model.cells.iter().find(|(bits, _)| *bits == size.to_bits()) {
+            Some((_, cells)) => cells.clone(),
+            None => {
+                // Those of another size are only there as long as something is shown with them.
+                model.cells.retain(|(_, cells)| Arc::strong_count(cells) > 1);
+                let cells = Cut::default();
+                model.cells.push((size.to_bits(), cells.clone()));
+                cells
+            }
+        };
+        let mut growth = look.growth(scale, rotation);
+        if let Some(before) = before {
+            let stays = growth.up.dot(before.growth.up) > TURNED && growth.damp.dot(before.growth.damp) > TURNED;
+            // What rolls doesn't grow anew at every turn.
+            if stays || entity.components::<RigidBody3D>().next().is_some() {
+                (growth.up, growth.damp) = (before.growth.up, before.growth.damp);
+            }
+        }
+        let foot = |mesh: &CollisionMesh| mesh.positions.iter().map(|at| Vec3::from(*at).dot(growth.up)).fold(f32::MAX, f32::min);
+        growth.foot = match before.filter(|before| before.growth.up == growth.up && Arc::ptr_eq(&before.cells, &cells)) {
+            Some(before) => before.growth.foot,
+            None => foot(&mesh),
+        };
+        Some(Wanted { cells, size, growth, paint })
+    }
+
+    fn paint_of(&self, world: &World, painted: &str) -> Option<(f32, Arc<Paint>)> {
+        if painted.is_empty() {
+            return None;
+        }
+        if let Some(hand) = self.hands.get(painted) {
+            return Some(hand.clone());
+        }
+        let (path, kind) = painted_parts(painted);
+        let file = world.resources.get::<LookFiles3D>()?.growth(&AssetPath::new(path))?;
+        Some((file.size, file.kinds.get(kind).unwrap_or(&self.nothing).clone()))
+    }
+}
+
+impl Growth3D {
+    /// The same in the space of a model that is turned and scaled like this.
+    fn growth(&self, scale: f32, rotation: Quat) -> Growth {
+        let back = rotation.inverse();
+        Growth {
+            amount: self.amount,
+            max_height: if self.max_height > 0.0 { self.max_height / scale } else { f32::INFINITY },
+            foot: 0.0,
+            up: back * Vec3::Y,
+            top_faces: self.top_faces,
+            damp_side: self.damp_side,
+            damp: back * Vec3::NEG_Z,
+            patch_size: self.patch_size.max(0.0) / scale,
+            seed: self.seed,
+        }
+    }
+}
+
+fn mesh_of(entity: &Entity) -> AssetPath {
+    entity.components::<Mesh3D>().next().map(|mesh| mesh.asset.clone()).unwrap_or_default()
+}
+
+/// Lets another thread work out a cover, and the cells of its model if nobody has.
+fn start(wanted: Wanted, mesh: CollisionMesh) -> Arc<OnceLock<Cover>> {
+    let cover = Arc::new(OnceLock::new());
+    let to = cover.clone();
+    let work = move || {
+        let cells = wanted.cells.get_or_init(|| {
+            let points: Vec<Vec3> = mesh.positions.iter().map(|at| Vec3::from(*at)).collect();
+            Cells::new(&points, &mesh.indices, wanted.size)
+        });
+        _ = to.set(Cover::new(cells, &wanted.growth, &wanted.paint));
+    };
+    on_another_thread(work);
+    cover
+}
+
+/// Does it at once where there is no other thread.
+pub(super) fn on_another_thread(work: impl FnOnce() + Send + 'static) {
+    #[cfg(not(target_arch = "wasm32"))]
+    match crate::threads::pool() {
+        Some(pool) => pool.spawn(work),
+        None => work(),
+    }
+    #[cfg(target_arch = "wasm32")]
+    work();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use glam::Affine3;
+
+    use super::*;
+    use crate::components3d::{LookKind, look_files, provide_collision};
+    use crate::surface::Brush;
+
+    /// Two walls that stand back to back, 4 metres wide and 3 high.
+    fn wall() -> CollisionMesh {
+        let side = |z: f32| [[-2.0, 0.0, z], [2.0, 0.0, z], [2.0, 3.0, z], [-2.0, 3.0, z]];
+        let positions: Vec<[f32; 3]> = side(0.2).into_iter().chain(side(-0.2)).collect();
+        let indices = vec![[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]];
+        CollisionMesh { positions: positions.into(), indices: indices.into(), ..Default::default() }
+    }
+
+    fn scene(growth: Growth3D) -> (World, EntityId, ComponentId) {
+        let mut world = World::new();
+        let id = world.spawn("House");
+        let asset = AssetPath::new("house.glb");
+        world.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(id, growth);
+        provide_collision(&mut world, &asset, &wall());
+        let component = world.entity(id).unwrap().component_infos().find(|info| world.component::<Growth3D>(info.id).is_some()).unwrap().id;
+        (world, id, component)
+    }
+
+    /// Whether anything looked different on the way.
+    fn wait(world: &mut World) -> bool {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut changed = Growths3D::grow(world);
+        while world.resources.get::<Growths3D>().unwrap().is_growing() {
+            assert!(Instant::now() < end, "it never ends");
+            std::thread::sleep(Duration::from_millis(1));
+            changed |= Growths3D::grow(world);
+        }
+        changed
+    }
+
+    fn at(world: &World, growth: ComponentId, place: Vec3) -> f32 {
+        let shown = world.resources.get::<Growths3D>().unwrap().shown(growth).unwrap();
+        shown.cover.at(place, shown.size)
+    }
+
+    fn all_over() -> Growth3D {
+        Growth3D { amount: 1.0, max_height: 0.0, damp_side: 0.0, patch_size: 0.0, ..Default::default() }
+    }
+
+    #[test]
+    fn a_model_is_covered_and_changes_with_its_component() {
+        let (mut world, id, growth) = scene(all_over());
+        assert!(wait(&mut world) && at(&world, growth, Vec3::new(0.0, 1.5, 0.2)) > 0.9);
+        assert!(!wait(&mut world), "nothing has changed");
+        // Moving it changes nothing.
+        assert!(world.set_world_matrix(id, Affine3::from_translation(Vec3::new(9.0, 0.0, 3.0))));
+        assert!(!wait(&mut world));
+        world.component_mut::<Growth3D>(growth).unwrap().amount = 0.0;
+        assert!(wait(&mut world) && at(&world, growth, Vec3::new(0.0, 1.5, 0.2)) == 0.0);
+        world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::new("other.glb");
+        assert!(wait(&mut world) && world.resources.get::<Growths3D>().unwrap().shown(growth).is_none());
+    }
+
+    #[test]
+    fn a_stroke_is_seen_at_once_and_stays_with_another_seed() {
+        let painted = "growth/House.growth#moss";
+        let (mut world, _, growth) = scene(Growth3D { painted: painted.into(), ..Default::default() });
+        wait(&mut world);
+        let front = Vec3::new(0.0, 1.5, 0.2);
+        let growths = world.resources.get_mut::<Growths3D>().unwrap();
+        let cells = growths.cells(growth).unwrap();
+        let (size, reached) = (cells.size(), cells.reach(front, Vec3::Z, 0.5));
+        let (mut paint, mut patch) = (Paint::default(), Patch::default());
+        paint.dab(&reached, &Brush { strength: 1.0, ..Default::default() }, &mut patch);
+        growths.paint(painted, size, Arc::new(paint.clone()), Some(&patch));
+        let before = growths.shown(growth).unwrap().version;
+        assert!(at(&world, growth, front) > 0.9 && at(&world, growth, Vec3::new(0.0, 1.5, -0.2)) == 0.0);
+        assert!(!wait(&mut world) && world.resources.get::<Growths3D>().unwrap().shown(growth).unwrap().version == before);
+        world.component_mut::<Growth3D>(growth).unwrap().seed = 5;
+        wait(&mut world);
+        assert!(at(&world, growth, front) > 0.9);
+
+        // From its file it is the same.
+        let kinds = BTreeMap::from([("moss".to_owned(), Arc::new(paint))]);
+        let file = GrowthFile3D { size, kinds };
+        assert_eq!(GrowthFile3D::read(&file.bytes()), Ok(file.clone()));
+        world.resources.get_mut::<Growths3D>().unwrap().let_go(painted);
+        wait(&mut world);
+        assert_eq!(at(&world, growth, front), 0.0, "nobody has read it yet");
+        let (kind, path) = look_files(world.find("House").and_then(|id| world.entity(id)).unwrap()).next().unwrap();
+        assert_eq!((kind, path.as_str()), (LookKind::Growth, "growth/House.growth"));
+        let mut files = LookFiles3D::default();
+        for (_, to) in files.wanted(&world) {
+            *to = Some(crate::components3d::LookFile::read(&file.bytes(), LookKind::Growth).unwrap());
+        }
+        world.resources.insert(files);
+        wait(&mut world);
+        assert!(at(&world, growth, front) > 0.9);
+    }
+}

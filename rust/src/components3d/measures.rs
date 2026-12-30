@@ -226,6 +226,14 @@ const MEASURES: &[(&str, &[Measure])] = &[
         ],
     ),
     (
+        "Cut3D",
+        &[
+            share("jaggedness"),
+            slider("thickness", 0.002, 1.0, Unit::METRES),
+            slider("chunks", 2.0, 256.0, Unit::NONE),
+        ],
+    ),
+    (
         "Breakable3D",
         &[
             slider("chunks", 2.0, 256.0, Unit::NONE),
@@ -362,6 +370,21 @@ const MEASURES: &[(&str, &[Measure])] = &[
     ),
     ("GroundCover3D", &[share("moisture")]),
     ("Path3D", &[slider("width", 0.2, 30.0, Unit::METRES)]),
+    (
+        "Growth3D",
+        &[
+            share("plant_density"),
+            slider("plant_scale", 0.1, 4.0, Unit::TIMES),
+            share("amount"),
+            slider("max_height", 0.0, 20.0, Unit::METRES),
+            share("joints"),
+            share("top_faces"),
+            share("damp_side"),
+            slider("patch_size", 0.0, 5.0, Unit::METRES),
+            slider("length", 0.0, 20.0, Unit::METRES),
+            slider("draw_distance", 5.0, 200.0, Unit::METRES),
+        ],
+    ),
     (
         "Scatter3D",
         &[

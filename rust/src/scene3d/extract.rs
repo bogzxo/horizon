@@ -15,7 +15,7 @@ use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D, Garment3D, Garments3D, Hair3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Materials3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
-    Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    Growth3D, Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
     VolumeNow, answer_the_storm, gloom, with_volumes, behind_the_pivot, block_tree, collider_made_of, day, jumps, made_of_painted,
 };
@@ -39,7 +39,7 @@ use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
 use super::materials::{
-    GroundLook, MaterialTable, RunId, block_material, dry_until, dyed, ground, imported, keeps_holes, made, raster_flags, soaking, textured,
+    GroundLook, MaterialTable, RunId, block_material, dry_until, dyed, ground, grown, imported, keeps_holes, made, raster_flags, soaking, textured,
 };
 use super::meshes::{MeshTable, Meshes3D, ReadyMesh3D};
 use super::ring::Ring;
@@ -56,6 +56,7 @@ mod crops;
 mod streaming;
 mod falls;
 mod flash;
+mod growths;
 mod hair;
 pub use hair::{HairFault, HairStyles3D};
 mod particles;
@@ -200,6 +201,8 @@ struct Cut {
 /// Belongs to one component. Its place is the instance's.
 struct Slot {
     component: ComponentId,
+    /// Which of the plants of a [`Growth3D`](crate::components3d::Growth3D) it is, and 0 for everything else.
+    number: u32,
     /// The next slot of the same entity.
     next: u32,
     /// The walk that last came by.
@@ -220,6 +223,8 @@ struct Slot {
     dye: Option<[[f32; 3]; 2]>,
     /// What the collider said when the materials were made.
     made_of: Option<SurfaceType>,
+    /// The number of what grows on it, 0 for nothing.
+    growth: u32,
     materials: Option<RunId>,
     /// What the materials took from the texture table, and its version then.
     textures: Option<UsesId>,
@@ -354,6 +359,8 @@ pub struct Extractor3D {
     earths: Vec<Arc<[Earth]>>,
     /// What emitters of particles have thrown so far.
     flows: particles::Flows,
+    /// What grows on models.
+    overgrown: growths::Overgrown,
     /// The sources of sound that are switched on, and where they are. The first entity that listens, too.
     sounds: Vec<(ComponentId, Affine3)>,
     listener: Option<EntityId>,
@@ -821,6 +828,7 @@ impl Extractor3D {
         let walk = Walk { world, alpha: interpolation, fresh: cut, drawn, all: changes.is_none() };
         self.visits.start(walk.all);
         self.pose_ahead(&walk);
+        let overgrown = self.overgrown.look(world, self.walks, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
         let known = std::mem::replace(&mut self.known, (self.meshes.version, self.textures.version));
         match changes {
             None => {
@@ -843,7 +851,7 @@ impl Extractor3D {
                     }
                 }
                 self.visit_users_of_what_is_new(known);
-                for id in self.terrains.with_new_heights(world) {
+                for id in self.terrains.with_new_heights(world).into_iter().chain(overgrown) {
                     self.visits.now(id);
                 }
                 if horizon_render3d::trial::BY_PLACE.on() {
@@ -937,6 +945,7 @@ impl Extractor3D {
             out.hair.extend_from_slice(&self.hairs.out);
             out.fog_shafts = shafts;
             out.emitters.extend_from_slice(&self.flows.out);
+            out.growths.extend_from_slice(self.overgrown.sets());
             out.waters.extend_from_slice(&self.waters.out);
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -1214,7 +1223,7 @@ impl Extractor3D {
             let farthest = forward.cmpge(Vec3::ZERO);
             // One that is new may be in a part that was looked at already, and what nobody has seen is made small.
             let anew = self.seen_anew.iter().filter_map(|at| self.sights[*at as usize].as_ref());
-            for sight in self.sights[start.min(end)..end].iter().flatten().chain(anew) {
+            for sight in self.sights[start.min(end)..end].iter().flatten().chain(anew).chain(&self.overgrown.sights) {
                 let away = near.map_or(1.0, |near| {
                     let from = |eye: Vec3| eye.clamp(sight.low, sight.high).distance(eye);
                     from(camera.position).min(from(soon)).max(near)
@@ -1318,6 +1327,18 @@ impl Extractor3D {
                 self.sow(at);
                 self.instance(walk, entity, at, Affine3::IDENTITY, shown && info.enabled);
                 drawn = true;
+            } else if kind == TypeId::of::<Growth3D>() {
+                let (Some(growth), (shown, Some(_))) = (walk.world.component::<Growth3D>(info.id), place()) else {
+                    continue;
+                };
+                for number in 0..growth.plants.len() {
+                    let Some(mesh) = growth.plant(number).map(|plant| plant.mesh()) else { continue };
+                    let is = |shape: &Shape| matches!(shape, Shape::Mesh(old) if *old == mesh);
+                    let at = self.numbered_slot(info.id, number as u32, is, || Shape::Mesh(mesh.clone()));
+                    self.sow(at);
+                    self.instance(walk, entity, at, Affine3::IDENTITY, shown && info.enabled && !broken);
+                    drawn = true;
+                }
             } else if kind == TypeId::of::<PrototypeBlock3D>() {
                 let (Some(block), (shown, Some(matrix))) = (walk.world.component::<PrototypeBlock3D>(info.id), place())
                 else {
@@ -1610,6 +1631,11 @@ impl Extractor3D {
 
     /// The slot of a component, made or changed so that it has the shape.
     fn slot(&mut self, id: ComponentId, is: impl Fn(&Shape) -> bool, shape: impl FnOnce() -> Shape) -> usize {
+        self.numbered_slot(id, 0, is, shape)
+    }
+
+    /// The same for a component that has several.
+    fn numbered_slot(&mut self, id: ComponentId, number: u32, is: impl Fn(&Shape) -> bool, shape: impl FnOnce() -> Shape) -> usize {
         let index = id.owner.index();
         if self.heads.len() <= index {
             self.heads.resize(index + 1, NONE);
@@ -1617,7 +1643,7 @@ impl Extractor3D {
         let mut at = self.heads[index];
         while at != NONE {
             let Some(slot) = &mut self.slots[at as usize] else { break };
-            if slot.component == id {
+            if slot.component == id && slot.number == number {
                 if !is(&slot.shape) {
                     let shape = shape();
                     // The new mesh first, so that one they share isn't given up in between.
@@ -1645,7 +1671,11 @@ impl Extractor3D {
         }
         let shape = shape();
         let (mesh, scale) = mesh_of(&mut self.meshes, id, &shape);
-        self.new_slot(id, shape, mesh, scale)
+        let at = self.new_slot(id, shape, mesh, scale);
+        if let Some(slot) = &mut self.slots[at] {
+            slot.number = number;
+        }
+        at
     }
 
     /// One more slot for a component, before its others.
@@ -1656,6 +1686,7 @@ impl Extractor3D {
         }
         let slot = Slot {
             component: id,
+            number: 0,
             next: self.heads[index],
             seen: self.walks.wrapping_sub(1),
             look: look_of(&shape),
@@ -1670,6 +1701,7 @@ impl Extractor3D {
             ground: None,
             dye: None,
             made_of: None,
+            growth: 0,
             materials: None,
             textures: None,
             texture_version: 0,
@@ -1750,6 +1782,9 @@ impl Extractor3D {
                         && slot.made_of == collider_made_of(entity)
             }
         };
+        // The plants of a growth stand on it and have nothing on themselves.
+        let growth = if is_crop || !matches!(slot.shape, Shape::Mesh(_)) { 0 } else { self.overgrown.number(slot.component.owner) };
+        let overgrown = std::mem::replace(&mut slot.growth, growth) != growth;
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
             && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
@@ -1757,7 +1792,7 @@ impl Extractor3D {
         let files_version = files.map_or(0, Materials3D::version);
         let rewritten = slot.files_version != files_version && slot.overrides.iter().any(|m| !(m.material.is_empty() && m.layer.material.is_empty()));
         slot.files_version = files_version;
-        if slot.version != version || !same || retouched || rewritten || rides != slot.rides {
+        if slot.version != version || !same || retouched || rewritten || overgrown || rides != slot.rides {
             slot.version = version;
             slot.made_for = None;
             // Given back when the new materials have theirs, so that a texture in both stays where it is.
@@ -1848,7 +1883,7 @@ impl Extractor3D {
                     if let Some((color, is_painted)) = slot.dye.and_then(|dye| hair::dye_for(name, own, dye)) {
                         dressed = dyed(dressed, color, is_painted);
                     }
-                    dry_until(dressed, dry)
+                    grown(dry_until(dressed, dry), growth)
                 }));
                 slot.materials = Some(run);
                 slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);

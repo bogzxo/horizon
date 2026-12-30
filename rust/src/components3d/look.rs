@@ -1,10 +1,11 @@
-//! The files that the look of a picture comes from: tables of colours, masks with the dirt on a lens, and strands of hair. An
-//! [`Environment3D`], a [`Camera3D`] and a [`Hair3D`] name them, and whoever cooks for the world reads them.
+//! The files that the look of a picture comes from: tables of colours, masks with the dirt on a lens, strands of hair and what is
+//! painted on models. An [`Environment3D`], a [`Camera3D`], a [`Hair3D`] and a [`Growth3D`] name them, and whoever cooks for the world
+//! reads them.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{AssetPath, Camera3D, Environment3D, EnvironmentPresets3D, Hair3D};
+use super::{AssetPath, Camera3D, Environment3D, EnvironmentPresets3D, Growth3D, GrowthFile3D, Hair3D, painted_parts};
 use crate::graphics::{Filter, Image};
 use crate::render3d::hair::Groom;
 use crate::render3d::{ColorTable, DirtMask, Lens3D, Look3D, Mask, Settings3D, TableShare, mix_kelvin};
@@ -19,6 +20,8 @@ pub(crate) enum LookKind {
     Dirt,
     /// A `.groom` file.
     Groom,
+    /// A `.growth` file.
+    Growth,
 }
 
 #[derive(Clone, Debug)]
@@ -26,6 +29,7 @@ pub(crate) enum LookFile {
     Table(Arc<ColorTable>),
     Dirt(Mask),
     Groom(Arc<Groom>),
+    Growth(Arc<GrowthFile3D>),
 }
 
 impl LookFile {
@@ -45,6 +49,7 @@ impl LookFile {
                 let mask = mask.ok_or_else(|| format!("a mask can have at most 4096 pixels per side, this one has {} x {}", size[0], size[1]))?;
                 Ok(Self::Dirt(Mask(Arc::new(mask))))
             }
+            LookKind::Growth => GrowthFile3D::read(bytes).map(|growth| Self::Growth(Arc::new(growth))),
             LookKind::Groom => Groom::read(bytes).map(|groom| Self::Groom(Arc::new(groom))).map_err(|why| why.to_string()),
         }
     }
@@ -55,6 +60,7 @@ impl LookFile {
             (Self::Table(a), Self::Table(b)) => Arc::ptr_eq(a, b),
             (Self::Dirt(a), Self::Dirt(b)) => a == b,
             (Self::Groom(a), Self::Groom(b)) => Arc::ptr_eq(a, b),
+            (Self::Growth(a), Self::Growth(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -73,7 +79,7 @@ pub struct LookFiles3D {
 }
 
 /// The files that this entity names.
-pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, &AssetPath)> {
+pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, AssetPath)> {
     let tables = entity.components::<Environment3D>().flat_map(|world| {
         let before = world.grading.lut_before.iter().map(|(path, _)| path);
         before.chain([&world.grading.lut]).map(|path| (LookKind::Table, path))
@@ -81,7 +87,8 @@ pub(crate) fn look_files(entity: &Entity) -> impl Iterator<Item = (LookKind, &As
     let masks = entity.components::<Camera3D>().map(|camera| (LookKind::Dirt, &camera.lens_dirt_texture));
     // A browser draws the cards.
     let grooms = entity.components::<Hair3D>().filter(|_| cfg!(not(target_arch = "wasm32"))).map(|hair| (LookKind::Groom, &hair.groom));
-    tables.chain(masks).chain(grooms).filter(|(_, path)| !path.is_empty())
+    let growths = entity.components::<Growth3D>().map(|growth| (LookKind::Growth, painted_parts(&growth.painted).0));
+    tables.chain(masks).chain(grooms).map(|(kind, path)| (kind, path.clone())).chain(growths.map(|(kind, path)| (kind, AssetPath::new(path)))).filter(|(_, path)| !path.is_empty())
 }
 
 impl LookFiles3D {
@@ -95,8 +102,7 @@ impl LookFiles3D {
             files.entry(key).or_insert(None);
         }
         let mut look = |entity: &Entity| {
-            for (kind, path) in look_files(entity) {
-                let key = (kind, path.clone());
+            for key in look_files(entity) {
                 files.entry(key).or_insert(None);
             }
         };
@@ -144,7 +150,7 @@ impl LookFiles3D {
     pub fn table(&self, path: &AssetPath) -> Option<Arc<ColorTable>> {
         match self.get(LookKind::Table, path)? {
             LookFile::Table(table) => Some(table.clone()),
-            LookFile::Dirt(_) | LookFile::Groom(_) => None,
+            _ => None,
         }
     }
 
@@ -152,7 +158,7 @@ impl LookFiles3D {
     pub fn dirt(&self, path: &AssetPath) -> Option<Mask> {
         match self.get(LookKind::Dirt, path)? {
             LookFile::Dirt(mask) => Some(mask.clone()),
-            LookFile::Table(_) | LookFile::Groom(_) => None,
+            _ => None,
         }
     }
 
@@ -160,7 +166,15 @@ impl LookFiles3D {
     pub fn groom(&self, path: &AssetPath) -> Option<Arc<Groom>> {
         match self.get(LookKind::Groom, path)? {
             LookFile::Groom(groom) => Some(groom.clone()),
-            LookFile::Table(_) | LookFile::Dirt(_) => None,
+            _ => None,
+        }
+    }
+
+    /// What is painted in a `.growth` file, once it is read.
+    pub fn growth(&self, path: &AssetPath) -> Option<&Arc<GrowthFile3D>> {
+        match self.get(LookKind::Growth, path)? {
+            LookFile::Growth(growth) => Some(growth),
+            _ => None,
         }
     }
 }

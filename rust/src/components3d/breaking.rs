@@ -2,6 +2,7 @@
 //! it is whole. Physics says when it breaks and where the pieces go, and each keeps its number from the cooker to the picture.
 
 mod apart;
+mod cut;
 #[cfg(not(target_arch = "wasm32"))]
 mod trial;
 
@@ -22,6 +23,9 @@ use crate::scene::{Component, Context, EntityId, SeenChanges, World};
 
 use super::{Mesh3D, block_tree, made_of};
 pub use apart::{ChunkHit3D, Look3D};
+#[cfg(not(target_arch = "wasm32"))]
+pub use cut::{cut_problem, cuts_of};
+pub use cut::{Cut3D, CutRemoved3D, model_before_cuts};
 #[cfg(not(target_arch = "wasm32"))]
 pub use trial::{Cause3D, Trial3D};
 

@@ -733,8 +733,8 @@ fn load(registry: &Registry, text: &str) -> (World, SpawnReport) {
 #[test]
 fn the_table_and_the_registry_have_the_same_components() {
     let registry = Registry::standard();
-    // Those that the table marks as not in the engine yet have to be missing. Whoever builds one takes its mark away.
-    let mut listed: Vec<_> = D3.usable().map(|c| c.name.to_owned()).collect();
+    // Those that the table still hides are compared too, so that they agree on the day they are shown.
+    let mut listed: Vec<_> = D3.components.iter().map(|c| c.name.to_owned()).collect();
     let mut registered = registered();
     listed.sort();
     registered.sort();
@@ -750,7 +750,7 @@ fn the_table_and_the_registry_have_the_same_components() {
         c.members.iter().filter(is_written).flat_map(whole).collect()
     };
     let mut count = 0;
-    for component in D3.usable() {
+    for component in D3.components {
         let name = component.name;
         let known = registry.properties(name).unwrap();
         let names = |list: &mut dyn Iterator<Item = String>| {

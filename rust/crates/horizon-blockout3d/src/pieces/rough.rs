@@ -72,21 +72,8 @@ impl Look {
         to
     }
 
-    /// From -1 to 1, smooth, and the same at the same place.
     fn noise(&self, p: DVec3, channel: u64) -> f64 {
-        let cell = p.floor();
-        let t = p - cell;
-        let t = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-        let [x, y, z] = cell.to_array().map(|v| v as i64 as u64);
-        let corner = |i: u64| {
-            let at = mix(x.wrapping_add(i & 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ self.seed.wrapping_add(channel << 17));
-            let at = mix(at ^ y.wrapping_add(i >> 1 & 1).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
-            let at = mix(at ^ z.wrapping_add(i >> 2).wrapping_mul(0x1656_67b1_9e37_79f9));
-            (at >> 11) as f64 / (1u64 << 52) as f64 - 1.0
-        };
-        let line = |i: u64| corner(i) + (corner(i + 1) - corner(i)) * t.x;
-        let sheet = |i: u64| line(i) + (line(i + 2) - line(i)) * t.y;
-        sheet(0) + (sheet(4) - sheet(0)) * t.z
+        noise(self.seed, p, channel)
     }
 
     /// The cell as a closed mesh with a slot for each side, in their order. With `rough` its sides are bent.
@@ -135,6 +122,23 @@ impl Look {
         }
         rim
     }
+}
+
+/// From -1 to 1, smooth, and the same at the same place.
+pub fn noise(seed: u64, p: DVec3, channel: u64) -> f64 {
+    let cell = p.floor();
+    let t = p - cell;
+    let t = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let [x, y, z] = cell.to_array().map(|v| v as i64 as u64);
+    let corner = |i: u64| {
+        let at = mix(x.wrapping_add(i & 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ seed.wrapping_add(channel << 17));
+        let at = mix(at ^ y.wrapping_add(i >> 1 & 1).wrapping_mul(0xc2b2_ae3d_27d4_eb4f));
+        let at = mix(at ^ z.wrapping_add(i >> 2).wrapping_mul(0x1656_67b1_9e37_79f9));
+        (at >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    };
+    let line = |i: u64| corner(i) + (corner(i + 1) - corner(i)) * t.x;
+    let sheet = |i: u64| line(i) + (line(i + 2) - line(i)) * t.y;
+    sheet(0) + (sheet(4) - sheet(0)) * t.z
 }
 
 /// Where the cutting takes points for one.
