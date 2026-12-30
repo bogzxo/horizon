@@ -68,7 +68,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | Component | |
 | --- | --- |
 | `Hair3D` | Hair as strands on the head of a figure, on the entity with its `Mesh3D` and `Animator3D`. Replaces the hair cards of the model up to about 30 m from the camera. With the quality `performance` and in browsers, the hair cards are drawn. |
-| `Garment3D` | A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two are for the same slot, the last one is worn. |
+| `Garment3D` | A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two use the same slot and layer, the last one is worn. |
 | `Outfit3D` | Lets scripts change the clothes of a figure, on the entity with its `Mesh3D` and `Animator3D`. |
 | `SoftMotion3D` | Adjusts the secondary motion of a character: follow-through of trunk, head and arms, landing, breathing, soft tissue, hair and skirts. Every `Mesh3D` with an `Animator3D` and a known skeleton has it by default, so add this only to change it. Feet and aim stay exact. |
 

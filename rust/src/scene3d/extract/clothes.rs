@@ -7,7 +7,7 @@ use glam::Affine3A;
 use horizon_motion::Role;
 
 use super::*;
-use crate::components3d::{Garment3D, GarmentFile, GarmentSlot, Rigs3D, worn};
+use crate::components3d::{Garment3D, GarmentFile, Rigs3D, worn};
 use crate::render3d::nanite::mesh3d::rig::Rig;
 
 /// Ways that nobody goes any more are forgotten when there are so many.
@@ -38,8 +38,8 @@ impl Garment {
         Self { own: own.clone(), file: file.clone(), mesh, looks }
     }
 
-    pub fn slot(&self) -> GarmentSlot {
-        self.file.slot
+    pub fn layer(&self) -> u8 {
+        self.file.layer()
     }
 
     fn is(&self, own: &Garment3D, file: &Arc<GarmentFile>, body: &Mesh3D) -> bool {

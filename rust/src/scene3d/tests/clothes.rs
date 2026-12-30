@@ -140,11 +140,57 @@ fn skin_coverage_does_not_hide_an_unmeasured_garment() {
     // Before the coat is drawn nothing may be missing.
     assert!(headers(&mut stage)[0][..2] == [0.0; 2]);
     let [low, high, _] = BodyZones::named("arms").unwrap().words();
-    assert_eq!(headers(&mut stage), [[low, high, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 4.0]]);
+    assert_eq!(headers(&mut stage), [[low, high, 0.0], [0.0, 0.0, 5.0], [0.0, 0.0, 7.0]]);
     stage.world.add(id, Outfit3D { hide_covered: false }).unwrap();
-    assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 4.0]]);
+    assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 5.0], [0.0, 0.0, 7.0]]);
     stage.world.set_enabled(coat, false);
-    assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]]);
+    assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 5.0]]);
+}
+
+#[test]
+fn every_garment_layer_reaches_the_renderer_in_its_pose_header() {
+    let (mut stage, id) = stage();
+    put_on(&mut stage, id, "glove");
+    for layer in 0..=GarmentFile::MAX_LAYER {
+        let text = format!(r#"let garment = {{ slot: "hands", model: "glove.glb", layer: {layer} }};"#);
+        Garments3D::new([(path("glove"), GarmentFile::read(&text).unwrap())]).provide(&mut stage.world);
+        let frame = stage.frame();
+        let mut layers = drawn(&frame, id).iter().map(|one| frame.instances[one.pose as usize].world[2][2]).collect::<Vec<_>>();
+        layers.sort_by(f32::total_cmp);
+        assert_eq!(layers, [0.0, f32::from(layer)]);
+    }
+}
+
+#[test]
+fn pants_cover_a_tucked_top_and_an_untucked_top_covers_the_pants() {
+    let (mut stage, id) = stage();
+    stage.shelf.lock().unwrap().others.insert("top.glb", model(&["hip", "hand"]));
+    let trousers = GarmentFile::read(r#"let garment = {
+        slot: "legs", model: "pants.glb", covers_garments: { "top.glb": ["belly.1"] },
+    };"#).unwrap();
+    let top = GarmentFile::read(r#"let garment = {
+        slot: "top", model: "top.glb", covers_garments: { "pants.glb": ["belly.1"] },
+    };"#).unwrap();
+    put_on(&mut stage, id, "pants");
+    put_on(&mut stage, id, "top");
+    let covered = BodyZones::named("belly.1").unwrap().words()[0];
+    for (layer, expected) in [
+        (None, [[0.0, 0.0], [4.0, covered], [5.0, 0.0]]),
+        (Some(3), [[0.0, 0.0], [3.0, covered], [4.0, 0.0]]),
+        (Some(4), [[0.0, 0.0], [4.0, 0.0], [4.0, 0.0]]),
+    ] {
+        let mut top = top.clone();
+        top.layer = layer;
+        Garments3D::new([(path("pants"), trousers.clone()), (path("top"), top)]).provide(&mut stage.world);
+        stage.frame();
+        let frame = stage.frame();
+        let mut rows = drawn(&frame, id).iter().map(|one| {
+            let [low, _, layer, _] = frame.instances[one.pose as usize].world[2];
+            [layer, low]
+        }).collect::<Vec<_>>();
+        rows.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(rows, expected);
+    }
 }
 
 #[test]
@@ -166,7 +212,7 @@ fn pants_cover_the_skin_and_each_measured_layer_independently() {
     };
     let skin = row(&["thighs.left.1", "thighs.right.1", "buttocks.2", "buttocks.3"], 0.0);
     headers(&mut stage);
-    assert_eq!(headers(&mut stage), [skin, row(&[], 1.0), row(&[], 3.0)]);
+    assert_eq!(headers(&mut stage), [skin, row(&[], 1.0), row(&[], 4.0)]);
     stage.world.set_enabled(pants, false);
     assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&[], 1.0)]);
     stage.world.set_enabled(one_piece, false);
@@ -174,7 +220,7 @@ fn pants_cover_the_skin_and_each_measured_layer_independently() {
     put_on(&mut stage, id, "briefs");
     put_on(&mut stage, id, "tights");
     headers(&mut stage);
-    assert_eq!(headers(&mut stage), [skin, row(&["belly.1"], 1.0), row(&["calves.left.4"], 2.0), row(&[], 3.0)]);
+    assert_eq!(headers(&mut stage), [skin, row(&["belly.1"], 1.0), row(&["calves.left.4"], 2.0), row(&[], 4.0)]);
     stage.world.set_enabled(pants, false);
     assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&["belly.1"], 1.0), row(&[], 2.0)]);
     let material = AssetPath::new("pants.material.hor");
@@ -184,7 +230,7 @@ fn pants_cover_the_skin_and_each_measured_layer_independently() {
     stage.world.resources.insert(materials);
     stage.world.set_enabled(pants, true);
     headers(&mut stage);
-    assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&["belly.1"], 1.0), row(&[], 2.0), row(&[], 3.0)]);
+    assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&["belly.1"], 1.0), row(&[], 2.0), row(&[], 4.0)]);
 }
 
 #[test]

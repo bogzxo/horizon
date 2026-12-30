@@ -214,6 +214,18 @@ fn edit_preset(
 /// # Errors
 /// The first mistake in the declaration or the edited text.
 pub fn set_declared_field(declaration: &str, original: &str, name: &str, value: &str) -> Result<String, DataError> {
+    edit_declared_field(declaration, original, name, Some(value))
+}
+
+/// Removes a field from a declaration and preserves the rest of the source.
+///
+/// # Errors
+/// The first mistake in the declaration or the edited text.
+pub fn clear_declared_field(declaration: &str, original: &str, name: &str) -> Result<String, DataError> {
+    edit_declared_field(declaration, original, name, None)
+}
+
+fn edit_declared_field(declaration: &str, original: &str, name: &str, value: Option<&str>) -> Result<String, DataError> {
     let text = original.strip_prefix('\u{feff}').unwrap_or(original);
     let (read, wrong) = data::read_declared(text, declaration);
     if !wrong.is_empty() {
@@ -223,7 +235,7 @@ pub fn set_declared_field(declaration: &str, original: &str, name: &str, value: 
         return Err(at(text, Span::default(), format!("Expected `let {declaration} = {{ … }};`")));
     };
     let root = change::Block::new(read.span, &read.entries);
-    let new = change::field(text, root, name, Some(value), false);
+    let new = change::field(text, root, name, value, false);
     crate::read_declarations(declaration, &new)?;
     Ok([&original[..original.len() - text.len()], &new].concat())
 }

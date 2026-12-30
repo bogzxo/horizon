@@ -38,12 +38,12 @@ Hair beside or over the face and the short hairs above the forehead. The same fi
 
 ## `Garment3D`
 
-A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two are for the same slot, the last one is worn.
+A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two use the same slot and layer, the last one is worn.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
-| `garment` | asset | `""` | The garment, for example `clothes/jacket.garment.hor`. The file names the model, the slot and the material. |
+| `garment` | asset | `""` | The garment, for example `clothes/jacket.garment.hor`. The file names the model, the slot and the material. It can set a layer from 0 to 9. |
 | `tint` | color | `0xffffff` | Color multiplied with that of the fabric. |
 | `denier` | float | `0` | Density of a sheer fabric, from 5 to 100. 0 uses the value of the material. |
 | `wear` | float | `1` | How worn the garment is, from 0 (new) to 1. Multiplied with `wear.amount` of the material. |
@@ -56,8 +56,8 @@ Lets scripts change the clothes of a figure, on the entity with its `Mesh3D` and
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
 | `hide_covered` | bool | `true` | Whether the parts of the body that the clothes cover are not drawn, so they can't come through the clothes. |
-| `wear(garment: asset, tint?: color, denier?: float)` |  | | Puts on a garment, for example `me.outfit.wear(garments.jacket, tint: 0x443322)`. Replaces what is worn in the same slot. A garment in the slot `full` also replaces `top` and `legs`. |
-| `take_off(slot: choice)` |  | | Takes off the garment in a slot. |
+| `wear(garment: asset, tint?: color, denier?: float)` |  | | Puts on a garment, for example `me.outfit.wear(garments.jacket, tint: 0x443322)`. Replaces what is worn in the same slot and layer. A garment in the slot `full` also replaces `top` and `legs`. |
+| `take_off(slot: choice)` |  | | Takes off all garments in a slot, on every layer. |
 
 ## `SoftMotion3D`
 
