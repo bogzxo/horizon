@@ -901,8 +901,7 @@ mod tests {
         assert_ne!(world.get::<MadeSection3D>(*ids.last().unwrap()).unwrap().recipe, last);
     }
 
-    #[test]
-    fn dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads() {
+    fn dragging_crossing_roads(uneven: bool) -> f64 {
         let mut world = World::new();
         let terrain = world.spawn("Village terrain");
         let height_file = AssetPath::new("terrain/village");
@@ -910,7 +909,13 @@ mod tests {
         let area = ground.area().unwrap();
         world.add(terrain, ground);
         let mut heights = crate::terrain::Heights::new(1.0);
-        heights.write(area, &vec![2.0; area.count()]);
+        let points: Vec<_> = (area.min.y..area.max.y).flat_map(|z| {
+            (area.min.x..area.max.x).map(move |x| {
+                let (x, z) = (x as f32, z as f32);
+                if uneven { 2.0 + (x * 0.16).sin() * 0.65 + (z * 0.21).cos() * 0.48 + x * 0.015 } else { 2.0 }
+            })
+        }).collect();
+        heights.write(area, &points);
         world.resources.get_or_default::<TerrainHeights3D>().sculpt(&height_file, &heights, None);
         let mut roads = Vec::new();
         for along in [Vec3::X, Vec3::Z] {
@@ -934,10 +939,17 @@ mod tests {
             *timing = began.elapsed().as_secs_f64() * 1000.0;
         }
         timings.sort_by(f64::total_cmp);
-        let middle_ms = timings[timings.len() / 2];
-        eprintln!("Ten crossing roads totalling 1 km on terrain in {middle_ms:.2} ms per edit (median)");
-        assert!(middle_ms < 8.0, "geometry must leave half a 60 Hz frame for the rest of the editor");
         assert_eq!(road_junctions(&world, dragged).len(), 5);
+        timings[timings.len() / 2]
+    }
+
+    #[test]
+    fn dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads() {
+        let level = dragging_crossing_roads(false);
+        let uneven = dragging_crossing_roads(true);
+        eprintln!("Ten crossing roads totalling 1 km on level ground in {level:.2} ms per edit (median)");
+        eprintln!("Ten crossing roads totalling 1 km on uneven ground in {uneven:.2} ms per edit (median)");
+        assert!(level < 8.0, "geometry must leave half a 60 Hz frame for the rest of the editor");
     }
 
     fn road_with_curbs(
