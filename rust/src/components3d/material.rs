@@ -454,8 +454,7 @@ pub struct Materials3D {
     all: BTreeMap<AssetPath, Arc<Material3D>>,
     own: BTreeMap<AssetPath, Own>,
     attempted: BTreeSet<String>,
-    /// The first scene frame reads a subset. Keep its text until the rest of the catalog is read.
-    startup_source: BTreeMap<String, Result<String, String>>,
+    reported: BTreeSet<String>,
     /// Another number for each time that somebody read them.
     version: u64,
 }
@@ -490,13 +489,13 @@ impl Materials3D {
 
     /// Reads the material files among the documents of a project, each with all it builds on. `file` gives the text of one.
     pub fn load(documents: &[String], file: impl Fn(&str) -> Result<String, String>) -> (Self, Vec<String>) {
-        Self::default().load_more(documents, documents.iter().cloned().collect(), false, file)
+        Self::default().load_more(documents, documents.iter().cloned().collect(), file)
     }
 
     /// Reads selected materials using the project catalog to resolve inheritance.
     /// Earlier reads, including any errors already reported, belong to this scene's cache.
     pub(crate) fn load_more(
-        mut self, documents: &[String], mut paths: BTreeSet<String>, retain_source: bool,
+        mut self, documents: &[String], mut paths: BTreeSet<String>,
         file: impl Fn(&str) -> Result<String, String>,
     ) -> (Self, Vec<String>) {
         const END: &str = ".material.hor";
@@ -504,7 +503,7 @@ impl Materials3D {
         let named = |name: &str| documents.iter().find(|path| is_named(path, name)).cloned();
         let mut wrong = Vec::new();
         let mut read = Vec::new();
-        let mut source = std::mem::take(&mut self.startup_source);
+        let mut source = BTreeMap::<String, Result<String, String>>::new();
         let mut fetch = |path: &str| {
             source.entry(path.to_owned()).or_insert_with(|| file(path).map_err(|why| format!("{path}: {why}"))).clone()
         };
@@ -518,7 +517,7 @@ impl Materials3D {
             Ok::<_, String>((material, Own { base, fields }))
         };
         while let Some(path) = paths.pop_first() {
-            if !path.ends_with(END) || !self.attempted.insert(path.clone()) {
+            if !self.attempted.insert(path.clone()) || !path.ends_with(END) {
                 continue;
             }
             let (material, own) = match load(&path) {
@@ -540,11 +539,9 @@ impl Materials3D {
         }
         let (added, more) = Self::new(read);
         self.all.extend(added.all);
-        if retain_source {
-            self.startup_source = source;
-        }
         self.version = added.version;
         wrong.extend(more);
+        wrong.retain(|why| self.reported.insert(why.clone()));
         (self, wrong)
     }
 
@@ -722,8 +719,6 @@ mod tests {
             *reads.borrow_mut().entry(path.to_owned()).or_default() += 1;
             let text = if path == roof {
                 "material Roof: materials.slate { layer: { material: \"materials/dark.material.hor\" } }"
-            } else if path == later {
-                "material Later: materials.slate { roughness: 0.8 }"
             } else if path == broken {
                 "material {"
             } else {
@@ -731,7 +726,7 @@ mod tests {
             };
             Ok(text.to_owned())
         };
-        let (first, wrong) = Materials3D::default().load_more(&documents, [roof.clone(), broken.clone()].into(), true, file);
+        let (first, wrong) = Materials3D::default().load_more(&documents, [roof.clone(), broken.clone()].into(), file);
         assert_eq!(wrong.len(), 1);
         assert!(wrong[0].contains(&broken));
         assert_eq!(first.get(&AssetPath::new(&roof)).unwrap().roughness, 0.3);
@@ -739,12 +734,34 @@ mod tests {
         assert!(first.get(&AssetPath::new(&dark)).is_some());
         assert!(!reads.borrow().contains_key(&later));
 
-        let (all, wrong) = first.load_more(&documents, documents.iter().cloned().collect(), false, file);
+        let (all, wrong) = first.load_more(&documents, documents.iter().cloned().collect(), file);
         assert!(wrong.is_empty(), "the first frame already reported that file: {wrong:?}");
         assert!(all.get(&AssetPath::new(&later)).is_some());
-        assert!(all.startup_source.is_empty());
         assert_eq!(reads.borrow().len(), documents.len());
         assert!(reads.borrow().values().all(|count| *count == 1), "{:?}", reads.borrow());
+    }
+
+    #[test]
+    fn a_broken_dependency_is_reported_once_across_both_reads() {
+        let [first, other, base, layered, layer] = ["first", "other", "base", "layered", "layer"]
+            .map(|name| format!("materials/{name}.material.hor"));
+        let documents = [&first, &other, &base, &layered, &layer].map(|path| path.as_str().to_owned());
+        let read = |path: &str| {
+            let text = if path == first || path == other {
+                "material Finish: materials.base {}"
+            } else if path == layered {
+                "material Finish { layer: { material: \"materials/layer.material.hor\" } }"
+            } else {
+                "material {"
+            };
+            Ok(text.to_owned())
+        };
+        let (early, wrong) = Materials3D::default().load_more(&documents, [first.clone(), layered.clone()].into(), read);
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
+        assert_eq!(wrong.iter().filter(|why| why.contains(&base)).count(), 1);
+        assert_eq!(wrong.iter().filter(|why| why.contains(&layer)).count(), 1);
+        let (_, wrong) = early.load_more(&documents, documents.iter().cloned().collect(), read);
+        assert!(wrong.is_empty(), "the first frame already reported these files: {wrong:?}");
     }
 
     #[test]

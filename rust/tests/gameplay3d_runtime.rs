@@ -33,6 +33,8 @@ mod breaking;
 mod cells;
 #[path = "gameplay3d_runtime/cutscenes.rs"]
 mod cutscenes;
+#[path = "gameplay3d_runtime/look_files.rs"]
+mod look_files;
 
 const DT: f32 = 1.0 / 60.0;
 const MANIFEST: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, layers: [world, actors, camera_blockers], tags: [player, crate] }";
