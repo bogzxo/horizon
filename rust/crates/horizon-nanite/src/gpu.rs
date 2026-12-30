@@ -101,7 +101,7 @@ pub struct GpuClusterHeader {
     pub page: u32, pub child_page: u32,
     /// In words, inside the page.
     pub data_offset: u32,
-    /// Vertices, triangles, LOD level, reserved.
+    /// Vertices, triangles, LOD level, and the zone of the body for a cluster with bones, see [`MIXED_ZONES`].
     pub counts: [u8; 4],
     pub group: u32,
     /// Bits 0..8 attribute words a vertex, bit 8 raster class (0 opaque, 1 masked or two-sided).
@@ -219,6 +219,11 @@ pub const CLUSTER_COLORS: u32 = 1 << 11;
 /// has, less one. Then it doesn't sway. `HMeshHeader::flags` and `GpuMesh::flags` have the same bits.
 pub const CLUSTER_BONES: u32 = 1 << 12;
 pub const BONES_SHIFT: u32 = 16;
+/// Bit 24 of `GpuClusterHeader::layout_bits` of a cluster with bones on the GPU: `group` is where its entry in the table of
+/// [`rooms`](crate::rooms) lies, counted in entries from the start of the buffer. Files don't have it.
+pub const CLUSTER_ROOMS: u32 = 1 << 24;
+/// `GpuClusterHeader::counts[3]` of a cluster with bones that lies in no single zone of a body, so nothing hides it.
+pub const MIXED_ZONES: u8 = 255;
 
 /// No page, no cluster, no child.
 pub const NONE: u32 = u32::MAX;

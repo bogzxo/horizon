@@ -13,6 +13,7 @@ fn fixed_cut() -> bool { return (view.flags & VIEW_ORTHO) != 0u; }
 // the centre by the midpoint of the weighted displacement interval.
 // Branch and leaf phases vary independently, even in the same cluster.
 fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
+    if instances[instance].pose != 0u { return posed_room(instance, c, before); }
     let code = c.counts >> 24u;
     let flags = instances[instance].flags;
     if (view.flags & VIEW_TIGHT_SWAY) == 0u || code == 0u || (flags & INSTANCE_SWAYS) == 0u ||

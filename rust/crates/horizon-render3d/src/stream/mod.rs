@@ -25,7 +25,7 @@ use horizon_core::log_warning;
 use horizon_nanite::format::{check_tables, coarsest_is_sound};
 use horizon_nanite::gpu::*;
 use horizon_nanite::page::{is_root, root_pages};
-use horizon_nanite::{MeshAsset, bvh_levels, gpu_mesh};
+use horizon_nanite::{MeshAsset, bvh_levels, gpu_mesh, rooms};
 
 use crate::frame::FrameContext;
 use crate::pass::PassDesc;
@@ -107,6 +107,7 @@ fn missing_by_pass(requests: &[[u32; 2]], camera: u32, resident: impl Fn(u32) ->
 struct Mesh {
     handle: u32,
     asset: Arc<dyn MeshAsset>,
+    /// Of its clusters, and behind them the table of [`rooms`].
     headers: Range<u32>,
     nodes: Range<u32>,
     parents: Option<parents::Parents>,
@@ -496,6 +497,10 @@ impl Stream {
         if coarsest.is_some_and(|coarsest| !coarsest_is_sound(&**asset, coarsest)) {
             return refuse("its coarsest level is damaged");
         }
+        // A mesh whose table is damaged is judged as a whole, as one without a table is.
+        let boxes = asset.rig().map(|rig| (rig.rooms.as_slice(), rig.bones.len()));
+        let boxes = boxes.filter(|(table, bones)| rooms::is_sound(table, counts[0], *bones)).map_or(&[][..], |(table, _)| table);
+        let counts = [counts[0] + rooms::headers_of(boxes), counts[1], counts[2]];
         let [clusters, nodes, pages] = counts.map(|count| u32::try_from(count).unwrap_or(u32::MAX));
         let limits = gpu.device.limits();
         let binding = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
@@ -546,6 +551,7 @@ impl Stream {
                 motion::pack(root, coarsest.words);
             }
         }
+        rooms::append(&mut rebased, headers.start, boxes);
         if grow(
             gpu,
             &mut scene.headers,

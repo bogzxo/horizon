@@ -91,6 +91,7 @@ const CLASS_HAIR = 7u;
 const CLUSTER_SWAYS = 1024u; const SWAY_SHIFT = 16u; const ROOM_SHIFT = 21u;            // of layout_bits and of the flags of a mesh
 const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u; const CLUSTER_FADES = 8192u; const CLUSTER_NEAR_FADES = 32768u;      // of layout_bits
 const CLUSTER_BONES = 4096u;          // of layout_bits and of the flags of a mesh
+const CLUSTER_ROOMS = 16777216u;      // of layout_bits with CLUSTER_BONES, see `room_entry` in cull.wgsl
 const MESH_COMING_SHIFT = 26u;        // of the flags of a mesh, see `is_coming`
 const CLUSTER_ONE_SLOT = 16384u; const PLACE_SHIFT = 26u;                                  // of layout_bits
 const PAGE_WORDS = 32768u;            // 128 KiB

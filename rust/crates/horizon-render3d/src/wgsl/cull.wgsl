@@ -63,15 +63,118 @@ fn camera_distance(sphere: vec4<f32>, world: mat3x4<f32>) -> f32 {
     return sqrt((squares.x + squares.y) + squares.z);
 }
 
+/// What the bones of a figure tell of its clusters. 0: nothing, all are where the whole figure is. 1: where each is, for culling.
+/// 2: also how near each group is, for the level of detail.
+const TRIAL_POSE_ROOMS = 2u;
+const OWN_ROOMS = 0u; const FROM_ROOMS = 1u; const INTO_ROOMS = 2u;
+
+/// An entry of the table that lies behind the headers of a mesh with bones, six in the place of one header, see
+/// horizon-nanite/src/rooms.rs.
+fn room_entry(at: u32) -> vec4<f32> {
+    let h = at / 6u;
+    switch at % 6u {
+        case 0u: { return headers[h].lod_sphere; }
+        case 1u: { return headers[h].parent_sphere; }
+        case 2u: { return vec4<f32>(headers[h].cull_center, headers[h].self_error); }
+        case 3u: { return vec4<f32>(headers[h].half_extent, headers[h].parent_error); }
+        case 4u: {
+            return vec4<f32>(headers[h].cull_radius, bitcast<vec3<f32>>(vec3<u32>(headers[h].cone, headers[h].page, headers[h].child_page)));
+        }
+        default: {
+            return bitcast<vec4<f32>>(vec4<u32>(headers[h].data_offset, headers[h].counts, headers[h].group, headers[h].layout_bits));
+        }
+    }
+}
+fn has_rooms(c: GpuClusterHeader, instance: u32) -> bool {
+    return TRIAL_POSE_ROOMS != 0u && instances[instance].pose != 0u
+        && (c.layout_bits & (CLUSTER_BONES | CLUSTER_ROOMS)) == (CLUSTER_BONES | CLUSTER_ROOMS);
+}
+fn exact_sum(products: vec4<f32>) -> f32 {
+    let each = exact(products);
+    return ((each.x + each.y) + each.z) + each.w;
+}
+/// The box around one of the lists of a cluster as the bones hold it, now or in the last frame, in the space of the mesh. Its extent is
+/// negative without a list. Two clusters that name the same list get the same bits.
+fn joined_room(instance: u32, c: GpuClusterHeader, which: u32, before: bool) -> Room {
+    let lists = vec4<u32>(room_entry(c.group));
+    let start = c.group - lists.w;
+    let list = lane(lists, which);
+    let first = start + (list & 0x7ffffu);
+    let count = list >> 19u;
+    if count == 0u { return Room(vec3<f32>(0.0), vec3<f32>(-1.0)); }
+    let grid = room_entry(start);
+    let half_step = 0.5 * grid.w;
+    let pose = instances[instance].pose;
+    // As for vertices: a mesh that has just come in place of another one may have more bones than the pose.
+    let last = instances[pose].user;
+    var lo = vec3<f32>(1e30);
+    var hi = vec3<f32>(-1e30);
+    for (var i = 0u; i < count; i++) {
+        let entry = vec4<u32>(room_entry(first + i));
+        let low = entry.xyz & vec3<u32>(16383u);
+        let high = (entry.xyz >> vec3<u32>(14u)) | (((vec3<u32>(entry.w) >> vec3<u32>(0u, 4u, 8u)) & vec3<u32>(15u)) << vec3<u32>(10u));
+        let bone = pose + 1u + min(entry.w >> 12u, last);
+        let middle = vec4<f32>(grid.xyz + exact(vec4<f32>(vec3<f32>(low + high) * half_step, 0.0)).xyz, 1.0);
+        let extent = vec4<f32>(vec3<f32>(high - low) * half_step, 0.0);
+        var x = instances[bone].world[0];
+        var y = instances[bone].world[1];
+        var z = instances[bone].world[2];
+        if before {
+            x = instances[bone].prev_world[0];
+            y = instances[bone].prev_world[1];
+            z = instances[bone].prev_world[2];
+        }
+        let at = vec3<f32>(exact_sum(x * middle), exact_sum(y * middle), exact_sum(z * middle));
+        let reach = vec3<f32>(exact_sum(abs(x) * extent), exact_sum(abs(y) * extent), exact_sum(abs(z) * extent));
+        lo = min(lo, at - reach);
+        hi = max(hi, at + reach);
+    }
+    return Room((lo + hi) * 0.5, (hi - lo) * 0.5);
+}
+/// Where the triangles of a cluster of a posed instance may be. Without a list they may be anywhere in the box of the whole.
+fn posed_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
+    if has_rooms(c, instance) {
+        let room = joined_room(instance, c, OWN_ROOMS, before);
+        if room.extent.x >= 0.0 { return room; }
+    }
+    return whole_pose(instance, before);
+}
+fn whole_pose(instance: u32, before: bool) -> Room {
+    let pose = instances[instance].pose;
+    if before { return Room(instances[pose].prev_world[0].xyz, instances[pose].prev_world[1].xyz); }
+    return Room(instances[pose].world[0].xyz, instances[pose].world[1].xyz);
+}
+/// How near a group comes at least, as far as its bones tell. The box of a coarser group holds those of the finer ones it stands for
+/// with room to spare, so this never grows from a group to a coarser one.
+fn group_distance(instance: u32, c: GpuClusterHeader, which: u32) -> f32 {
+    let room = joined_room(instance, c, which, false);
+    if room.extent.x < 0.0 { return 0.0; }
+    let world = instances[instance].world;
+    let middle = vec4<f32>(room.center, 0.0);
+    let extent = vec4<f32>(room.extent, 0.0);
+    // The way to the instance first. It is the same for all groups, and its rounding with it.
+    let origin = translation(world) - cut_origin();
+    let at = vec3<f32>(exact_sum(world[0] * middle), exact_sum(world[1] * middle), exact_sum(world[2] * middle)) + origin;
+    let reach = vec3<f32>(exact_sum(abs(world[0]) * extent), exact_sum(abs(world[1]) * extent), exact_sum(abs(world[2]) * extent));
+    let away = max(abs(at) - reach, vec3<f32>(0.0));
+    let squares = exact(vec4<f32>(away * away, 0.0));
+    return sqrt((squares.x + squares.y) + squares.z);
+}
+/// The same for the group a cluster was simplified into and the one it came from. 0 where only the sphere counts.
+fn group_distances(instance: u32, c: GpuClusterHeader) -> vec2<f32> {
+    if TRIAL_POSE_ROOMS < 2u || fixed_cut() || !has_rooms(c, instance) { return vec2<f32>(0.0); }
+    return vec2<f32>(group_distance(instance, c, INTO_ROOMS), group_distance(instance, c, FROM_ROOMS));
+}
+
 /// The LOD predicate for two groups at once: the one a cluster was simplified into and the one it came
 /// from. A group's children ask in the first place and its parents in the second, with the same bits.
 /// Both have to get the same answer, or the group is drawn twice or leaves a hole, so nothing here is left to the
-/// rounding of a compiler.
+/// rounding of a compiler. No group is nearer than `least`, which is from `group_distances` or 0.
 fn refine(into: vec4<f32>, origin: vec4<f32>, errors: vec2<f32>, world: mat3x4<f32>, scale: f32,
-          error_scale: f32, falloff: f32) -> vec2<bool> {
+          error_scale: f32, falloff: f32, least: vec2<f32>) -> vec2<bool> {
     let distance = vec2<f32>(camera_distance(into, world), camera_distance(origin, world));
     let radii_and_errors = exact(vec4<f32>(vec2<f32>(into.w, origin.w) * scale, errors * error_scale));
-    let nearest = max(distance - radii_and_errors.xy, vec2<f32>(view.near));
+    let nearest = max(max(distance - radii_and_errors.xy, vec2<f32>(view.near)), least);
     // It must never fall as the distance grows, or a parent could be refined after its children.
     let grown = nearest * max(nearest * falloff, vec2<f32>(1.0));
     let limit = select(grown, vec2<f32>(1.0), fixed_cut());
@@ -172,16 +275,18 @@ fn steady(box: ScreenBox, jitter: vec2<f32>) -> ScreenBox {
 /// Pass 0 asks where a box WAS against last frame's HZB. A wrong "yes" only sends it to pass 1.
 fn was_occluded(instance: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
     if (view.flags & VIEW_HZB_VALID) == 0u { return false; }
-    var was = Room(center, extent);
-    let pose = instances[instance].pose;
-    if pose != 0u { was = Room(instances[pose].prev_world[0].xyz, instances[pose].prev_world[1].xyz); }
-    let box = world_box(instances[instance].prev_world, view.prev_camera_pos, was.center, was.extent);
+    let box = world_box(instances[instance].prev_world, view.prev_camera_pos, center, extent);
     return occluded(steady(project_box(box, view.prev_view_proj), view.jitter.zw));
 }
 
-/// Pass 1 asks where it IS against the depth pass 0 has drawn in this frame. A "yes" is final.
+/// Pass 1 asks where it IS against the depth pass 0 has drawn in this frame. A "yes" is final. For instances and nodes, which
+/// with a pose are judged by the box of the whole.
 fn is_occluded(instance: u32, center: vec3<f32>, extent: vec3<f32>, now: WorldBox) -> bool {
-    if params.pass_index == 0u { return was_occluded(instance, center, extent); }
+    if params.pass_index == 0u {
+        if instances[instance].pose == 0u { return was_occluded(instance, center, extent); }
+        let was = whole_pose(instance, true);
+        return was_occluded(instance, was.center, was.extent);
+    }
     return occluded(steady(project_box(now, view.view_proj), view.jitter.xy));
 }
 
@@ -267,7 +372,7 @@ fn steps_aside(instance: u32) -> bool {
     let sphere = vec4<f32>(meshes[mesh].bounds_center, meshes[mesh].bounds_radius);
     let error = bitcast<f32>(instances[whole].user);
     let near_by = refine(sphere, sphere, vec2<f32>(error), instances[whole].world, instances[whole].max_scale,
-        error_scale(whole), falloff(whole)).x;
+        error_scale(whole), falloff(whole), vec2<f32>(0.0)).x;
     return near_by == (kind == INSTANCE_WHOLE);
 }
 
@@ -582,11 +687,11 @@ fn tree_errors(c: GpuClusterHeader, instance: u32) -> vec2<f32> {
 
 /// Asks for the finer clusters that this one will be too coarse for once the camera has come closer. They are drawn later, so
 /// what is missing now goes first, and half of the list is kept for it.
-fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32) {
+fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32, least: f32) {
     var sphere = sphere_of(instance, c.lod_sphere);
     sphere.w += travel() / max(scale, 1e-6);
     let error = vec2<f32>(tree_errors(c, instance).y * stretch_of(instance));
-    if !refine(sphere, sphere, error, world, scale, error_scale(instance), falloff(instance)).y { return; }
+    if !refine(sphere, sphere, error, world, scale, error_scale(instance), falloff(instance), vec2<f32>(least - travel())).y { return; }
     if is_resident(c.child_page) { use_page(c.child_page); return; }
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.child_page) { return; }
     let at = atomicAdd(&counters[C_REQUESTS], 1u);
@@ -628,8 +733,9 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     let scale = instances[instance].max_scale;
 
     // The cut: my parent group is refined, and the group I came from is not.
+    let least = group_distances(instance, c);
     let refined = refine(sphere_of(instance, c.parent_sphere), sphere_of(instance, c.lod_sphere),
-                         tree_errors(c, instance) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance));
+                         tree_errors(c, instance) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance), least);
     if !refined.x { return DROP; }
     if !is_resident(c.page) {
         if !refined.y || c.child_page == NONE { ask_for_itself(c, instance); }
@@ -640,7 +746,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
     if refined.y && fade() > 0.0 && gives_way(c.layout_bits) && is_resident(c.child_page) {
         let sphere = sphere_of(instance, c.lod_sphere);
         let error = errors_of(c).y * stretch_of(instance) / (1.0 + fade());
-        shares = !refine(sphere, sphere, vec2<f32>(error), world, scale, error_scale(instance), falloff(instance)).y;
+        shares = !refine(sphere, sphere, vec2<f32>(error), world, scale, error_scale(instance), falloff(instance), least.yy).y;
     }
     var is_tower = false;
     var grove_parent = false;
@@ -660,7 +766,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32, cluster: u32, comes: bool) 
             if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, page_rank(instance, urgent)); }
         }
     }
-    if !refined.y && c.child_page != NONE && travel() > 0.0 && !distant_plant(instance) { look_ahead(c, instance, world, scale); }
+    if !refined.y && c.child_page != NONE && travel() > 0.0 && !distant_plant(instance) { look_ahead(c, instance, world, scale, least.y); }
     use_page(c.page);
     if shares { use_page(c.child_page); }
     if comes || is_tower { return DROP; }

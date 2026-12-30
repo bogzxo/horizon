@@ -47,6 +47,8 @@ use crate::terrain::{Heights, read_tile, tile_of_name};
 
 /// Goes up when the same parts of a prefab give another mesh than before.
 const JOINED_VERSION: u32 = 1;
+/// Goes up when the clusters of a mesh with bones get other boxes, see `horizon_nanite::rooms`. Only those meshes are cooked again.
+const ROOMS_VERSION: u32 = 1;
 
 /// Shares of the progress. Clusters take by far the longest.
 const IMPORTED: f32 = 0.05;
@@ -475,7 +477,7 @@ impl Kitchen {
         jobs: &Lanes,
         mender: &Mender,
     ) -> Result<CookedMesh, CookFailure> {
-        let what = Key::new("pieces of a block").cooker(options).part(format!("{tree:?}").as_bytes());
+        let what = Key::new("pieces of a block").cooker(options).number(ROOMS_VERSION).part(format!("{tree:?}").as_bytes());
         let reader = self.reader(&if pieces.baked.is_empty() { AssetPath::new("block") } else { pieces.baked.clone() }, live)?;
         let baked = (!pieces.baked.is_empty()).then(|| reader.content(pieces.baked.as_str()));
         let what = baked.iter().flatten().fold(what, |key, content| key.part(&content.0));
@@ -829,7 +831,10 @@ impl Kitchen {
             [&list, &rig].into_iter().flatten().all(|wanted| record.files.iter().any(|(file, _)| file == wanted))
         });
         // Only what has bones is made anew for soft parts.
-        let recorded = recorded.filter(|(record, mesh)| record.softened == SOFTENED || cut.is_some() || mesh.rig().is_none());
+        let recorded = recorded.filter(|(record, mesh)| {
+            // The same goes for the boxes of its clusters that follow the bones.
+            mesh.rig().is_none_or(|rig| (record.softened == SOFTENED || cut.is_some()) && !rig.rooms.is_empty())
+        });
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh, mender));
@@ -1573,7 +1578,7 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, seen_through
         None => key,
         Some(rig) => {
             let influences: Vec<u8> = mesh.influences.iter().flat_map(|i| [i.bones, i.weights].concat()).collect();
-            let key = key.part(&influences).part(&serde_json::to_vec(rig.as_ref()).unwrap_or_default());
+            let key = key.part(&influences).part(&serde_json::to_vec(rig.as_ref()).unwrap_or_default()).number(ROOMS_VERSION);
             let key = if rig.beside.is_empty() { key } else { key.part(&rig.beside) };
             if rig.soft.regions.is_empty() { key } else { key.part(&serde_json::to_vec(&rig.soft).unwrap_or_default()) }
         }

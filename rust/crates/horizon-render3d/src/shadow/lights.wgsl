@@ -29,6 +29,7 @@ fn parent_room(instance: u32, mesh: GpuMesh, index: u32, number: u32, center: ve
     return room_of(instance, center, extent, mesh.flags);
 }
 fn cluster_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
+    if instances[instance].pose != 0u { return posed_room(instance, c, before); }
     if use_field(instance, c.layout_bits) {
         let reach = projected_reach(looking_through, instances[instance], field_reach(c.layout_bits, c.group, c.counts >> 24u));
         return Room(c.cull_center, c.half_extent + select(0.0, reach, wind_in_page(looking_through)));

@@ -1334,6 +1334,39 @@ fn a_figure_throws_the_shadows_of_its_own_frame() {
     });
 }
 
+/// Culled by boxes that follow its bones, a figure throws the same shadows as when all of its clusters count as large as the whole.
+#[test]
+#[ignore = "needs a GPU"]
+fn boxes_that_follow_the_bones_leave_the_same_pages() {
+    use crate::trial::POSE_ROOMS;
+    each("boxes_that_follow_the_bones_leave_the_same_pages", |name, gpu| {
+        let mut meshes = meshes();
+        let figure = meshes.len() as u32;
+        meshes.push(cook(&with_raster::column()));
+        let bones = meshes[figure as usize].rig.clone().unwrap();
+        for step in 0..4 {
+            let turn = Quat::from_rotation_z(step as f32 * 0.3 - 0.45) * Quat::from_rotation_x(step as f32 * 0.2);
+            let draw = |follow: f32| {
+                POSE_ROOMS.set(follow);
+                let mut world = yard([1920, 1080], [8192, 4096]);
+                world.instances.truncate(1);
+                world.views[0] = looking(Vec3::new(0.0, 2.4, 3.6), Vec3::new(0.0, 1.9, 0.0), [1920, 1080], [8192, 4096]);
+                world.lights = vec![omni(Vec3::new(-2.0, 3.5, 3.5), 14.0, Vec3::splat(3.0))];
+                world.instances.push(GpuInstance { pose: 2, ..instance(figure, Vec3::Y * 2.1, Quat::IDENTITY, Vec3::ONE) });
+                world.instances.extend(with_raster::records(&bones, &with_raster::bent(&bones, turn, 1.2), 1));
+                let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+                (0..12).for_each(|_| rig.draw());
+                rig.start_again();
+                rig.draw();
+                rig.pages()
+            };
+            let (whole, own) = (draw(0.0), draw(1.0));
+            assert!(whole.len() > 20 && same_but_for_rounding(&whole, &own), "{name}, pose {step}: {} pages and {}", whole.len(), own.len());
+        }
+        POSE_ROOMS.set(POSE_ROOMS.usual);
+    });
+}
+
 /// An atlas far too small for the view. What is dark stays dark and what is lit stays lit, only with coarser edges,
 /// and the pages don't push each other out again and again.
 #[test]

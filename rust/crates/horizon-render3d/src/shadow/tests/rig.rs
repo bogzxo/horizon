@@ -7,7 +7,7 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use horizon_nanite::format::parents_of;
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::TriMesh;
-use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh};
+use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh, rooms};
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
 use super::super::*;
@@ -191,7 +191,7 @@ impl Rig {
         let capacity = Capacity {
             instances: (world.instances.len() as u32).max(1) + 8,
             meshes: meshes.len() as u32,
-            headers: total(|m| m.clusters.len()),
+            headers: total(|m| m.clusters.len() + m.rig.as_ref().map_or(0, |rig| rooms::headers_of(&rig.rooms))),
             // The last one is for meshes that aren't there.
             bvh_nodes: total(|m| m.bvh.len()) + 1 + if packed { total(|m| m.bvh.len() + 1) } else { 0 },
             heap_pages: total(|m| m.pages.len()),
@@ -213,11 +213,16 @@ impl Rig {
             let mut record = gpu_mesh(&mesh.header, clusters.len() as u32, nodes.len() as u32);
             if moving { record.flags |= 1 << 15; }
             records.push(record);
-            clusters.extend(headers.iter().map(|c| GpuClusterHeader {
+            let of_all = |c: &GpuClusterHeader| GpuClusterHeader {
                 page: c.page + pages,
                 child_page: if c.child_page == NONE { NONE } else { c.child_page + pages },
                 ..*c
-            }));
+            };
+            let mut own: Vec<_> = headers.iter().map(of_all).collect();
+            if let Some(rig) = &mesh.rig {
+                rooms::append(&mut own, clusters.len() as u32, &rig.rooms);
+            }
+            clusters.extend(own);
             nodes.extend_from_slice(&mesh.bvh);
             heap.extend_from_slice(&mesh.page_data);
             page_base.push(pages);
