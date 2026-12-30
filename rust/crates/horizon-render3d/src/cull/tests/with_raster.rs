@@ -353,6 +353,75 @@ fn what_is_posed_is_culled_where_it_is() {
     });
 }
 
+/// In 32 poses and from 1 to 60 m a figure has every cluster that can be seen, and each at the level that where its bones are asks
+/// for. Two more stand behind it, so what hides what counts too.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn no_cluster_of_a_pose_is_lost_or_at_a_wrong_level() {
+    use crate::trial::POSE_ROOMS;
+    const FIGURES: u32 = 3;
+    RasterRig::each(module_path!(), "no_cluster_of_a_pose_is_lost_or_at_a_wrong_level", |raster| {
+        let figure = horizon_nanite::cook(&column(), &Default::default(), &horizon_nanite::SerialJobs).unwrap();
+        let bones = figure.rig.clone().unwrap();
+        let mut random = Random(32);
+        let mut drawn = [[0u64; 2]; 3];
+        let poses: Vec<Vec<Affine3A>> = (0..32)
+            .map(|_| {
+                let turn = Quat::from_euler(glam::EulerRot::XYZ, random.float(-0.9, 0.9), random.float(-0.9, 0.9), random.float(-0.9, 0.9));
+                bent(&bones, turn, random.float(0.8, 1.3))
+            })
+            .collect();
+        for (mode, sums) in (0u8..).zip(&mut drawn) {
+            POSE_ROOMS.set(f32::from(mode));
+            let mut instances = vec![];
+            for i in 0..FIGURES {
+                let place = Vec3::new(i as f32 * 0.4, 0.0, i as f32 * -2.5);
+                let size = Vec3::splat(0.45 + 0.05 * i as f32);
+                instances.push(instance(0, place, Quat::from_rotation_y(i as f32), size));
+            }
+            for i in 0..FIGURES as usize {
+                instances[i].pose = instances.len() as u32;
+                instances.extend(records(&bones, &poses[i], 0));
+            }
+            let mut rig = with_real_raster(&raster, vec![figure.clone()], instances);
+            for (at, pose) in (0u32..).zip(&poses) {
+                for i in 0..FIGURES as usize {
+                    let start = rig.world.instances[i].pose as usize;
+                    let own = if i == 0 { pose } else { &poses[(at as usize + i * 7) % poses.len()] };
+                    for (place, new) in rig.world.instances[start..].iter_mut().zip(records(&bones, own, at + 1)) {
+                        *place = GpuInstance { prev_world: place.prev_world, ..new };
+                    }
+                }
+                for step in 0..8 {
+                    rig.hardware = PATHS[step % 2];
+                    let away = 60f32.powf(step as f32 / 7.0);
+                    let (sin, cos) = (at as f32 * 0.7).sin_cos();
+                    let mut shot = view(facing(Vec3::new(sin * 0.6, 0.3 * cos, 1.0) * away, Vec3::ZERO));
+                    shot.extent = [960, 540];
+                    let what = format!("mode {mode}, pose {at}, {away:.1} m");
+                    check(&mut rig, shot.clone(), &what);
+                    // What culling left is part of the cut that the CPU makes, cluster by cluster.
+                    let uniform = rig.draw(0, shot);
+                    let (cut, _) = rig.reference_clusters(&uniform);
+                    let cut: std::collections::HashSet<_> = cut.iter().map(|v| (v.instance, v.cluster)).collect();
+                    let visible = rig.visible();
+                    let wrong = visible.iter().find(|v| !cut.contains(&(v.instance, v.cluster)));
+                    assert!(wrong.is_none(), "{}, {what}: {wrong:?} has a wrong level", rig.name);
+                    let triangles = |cluster: u32| u64::from(rig.meshes[0].mesh.clusters[cluster as usize].counts[1]);
+                    sums[0] += visible.iter().map(|v| triangles(v.cluster)).sum::<u64>();
+                    sums[1] += cut.iter().map(|(_, cluster)| triangles(*cluster)).sum::<u64>();
+                    rig.end_frame();
+                }
+            }
+        }
+        POSE_ROOMS.set(POSE_ROOMS.usual);
+        for (mode, [shown, cut]) in drawn.iter().enumerate() {
+            println!("{}: mode {mode}, {shown} triangles drawn of {cut} in the cut", raster.name);
+        }
+        assert!(drawn[1][0] < drawn[0][0] && drawn[2][0] < drawn[1][0], "{drawn:?}");
+    });
+}
+
 /// The shaders read a packed mesh as the one it was made from, to the last bit, with bones and without.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

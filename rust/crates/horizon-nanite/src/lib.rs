@@ -36,6 +36,7 @@ pub mod page;
 pub mod parts;
 pub mod payload;
 pub mod reference;
+pub mod rooms;
 mod same;
 pub mod sdf;
 pub mod simplify;
@@ -276,6 +277,12 @@ impl NaniteMesh {
     /// refined when its error times `lod_scale` is more than 1.
     pub fn cut_ortho(&self, lod_scale: f32, resident: &dyn Fn(u32) -> bool) -> Vec<u32> {
         reference::cut_where(self, &|_, error| error * lod_scale > 1.0, resident)
+    }
+
+    /// The cut for any question about the group a cluster was simplified into or came from, and its error, whose answer never
+    /// turns from no to yes on the way to something finer.
+    pub fn cut_by(&self, refined: &dyn Fn(u32, rooms::List, f32) -> bool, resident: &dyn Fn(u32) -> bool) -> Vec<u32> {
+        reference::cut_by(self, refined, resident)
     }
 
     /// The words of one page.

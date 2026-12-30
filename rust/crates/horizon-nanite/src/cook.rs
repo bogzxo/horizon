@@ -30,15 +30,15 @@ mod native {
     use crate::cluster::{Face, Surface, morton, weld};
     use crate::dag::{self, Dag, collect, grid_place};
     use crate::gpu::{
-        CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_MASKED, GpuBvhChild, GpuClusterHeader, HMeshHeader, HMeshPage, NONE,
-        PAGE_WORDS, bvh_leaf,
+        CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_MASKED, GpuBvhChild, GpuClusterHeader, HMeshHeader, HMeshPage,
+        MIXED_ZONES, NONE, PAGE_WORDS, bvh_leaf,
     };
     use crate::group::MAX_GROUP;
     use crate::payload::{
         PayloadTriangle, PayloadVertex, bone_layout, cluster_words, packed_layout, read_sway_word, vertex_layout, write_cluster,
     };
     use horizon_mesh3d::rig::Rig;
-    use crate::{CollisionMesh, CookError, CookOptions, CookedSlot, HMESH_MAGIC, HMESH_VERSION, Jobs, NaniteMesh, sdf};
+    use crate::{CollisionMesh, CookError, CookOptions, CookedSlot, HMESH_MAGIC, HMESH_VERSION, Jobs, NaniteMesh, rooms, sdf};
 
     /// The hierarchy has 26 bits for a cluster's number.
     const MAX_CLUSTERS: usize = 1 << 26;
@@ -107,6 +107,11 @@ mod native {
         let layout = lay_out(&dag, words & 255, packed);
         let bvh = bvh::build(items(&surface, &dag, &layout))?;
         let (clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | moves);
+        let bones = bones.map(|mut rig| {
+            let order: Vec<u32> = layout.sets.iter().flat_map(|set| &set.nodes).copied().collect();
+            rig.rooms = rooms::measure(&surface, &dag, &order);
+            Arc::new(rig)
+        });
         jobs.reached(0.96);
         jobs.reaches(1.0);
         let page_data = write_pages(surface.clone(), dag, layout, words, &mut pages, jobs)?;
@@ -143,7 +148,7 @@ mod native {
     }
 
     /// The rig with the box round the vertices of each bone.
-    fn measured(rig: &Rig, surface: &Surface) -> Arc<Rig> {
+    fn measured(rig: &Rig, surface: &Surface) -> Rig {
         let mut rig = rig.clone();
         for bone in &mut rig.bones {
             (bone.low, bone.high) = (Vec3::MAX, Vec3::MIN);
@@ -160,7 +165,7 @@ mod native {
         for bone in rig.bones.iter_mut().filter(|bone| !bone.low.cmple(bone.high).all()) {
             (bone.low, bone.high) = (Vec3::ONE, Vec3::ZERO);
         }
-        Arc::new(rig)
+        rig
     }
 
     fn cooked_slots(mesh: &TriMesh) -> Vec<CookedSlot> {
@@ -340,6 +345,7 @@ mod native {
             let words = faces.iter().flatten().filter_map(|v| surface.sways.get(*v as usize));
             words.map(|w| read_sway_word(*w).strength()).max().unwrap_or(0)
         };
+        let last = |faces: &[Face]| if bits & CLUSTER_BONES == 0 { strength(faces) } else { MIXED_ZONES };
         let page_of = |node: u32| layout.sets[layout.set_of[node as usize] as usize].page;
         let mut clusters = Vec::with_capacity(dag.nodes.len());
         let mut pages: Vec<HMeshPage> = vec![];
@@ -367,7 +373,7 @@ mod native {
                         page,
                         child_page: n.from.map_or(NONE, |g| page_of(dag.groups[g as usize].children[0])),
                         data_offset: layout.offset[*node as usize],
-                        counts: [n.vertices as u8, n.faces.len() as u8, n.level, strength(&n.faces)],
+                        counts: [n.vertices as u8, n.faces.len() as u8, n.level, last(&n.faces)],
                         group: set_number,
                         layout_bits: bits | layout.packed[*node as usize] | if n.masked { CLUSTER_MASKED } else { 0 },
                     });
@@ -787,6 +793,7 @@ mod tests {
     use super::shapes::{Random, Shape, broken, bumps, torus, twelve};
     use crate::gpu::{CLUSTER_MASKED, GpuClusterHeader, NONE, ROOM_SHIFT, SWAY_SHIFT};
     use crate::payload::ClusterReader;
+    use crate::rooms::{self, List};
     use crate::{
         CookError, CookOptions, Jobs, NaniteMesh, PageSource, PlantKind, ROOT_ERROR, SerialJobs, bvh_levels, cook,
     };
@@ -1590,6 +1597,110 @@ mod tests {
         }
         println!("the tightest box is {tightest:.2} times as long as what is in it");
         assert!(tightest < 1.5);
+    }
+
+    /// The bones of the column bent, twisted, stretched and moved at random.
+    fn some_pose(rig: &Rig, number: &mut impl FnMut(f32, f32) -> f32) -> Vec<Affine3A> {
+        let mut pose = rig.rest();
+        for joint in &mut pose {
+            let axis = Vec3::new(number(-1.0, 1.0), number(-1.0, 1.0), number(-1.0, 1.0)).normalize_or(Vec3::X);
+            joint.rotation = Quat::from_axis_angle(axis, number(-1.5, 1.5));
+            joint.scale = Vec3::splat(number(0.7, 1.3));
+        }
+        rig.bones_of(&rig.joints_of(&pose))
+    }
+
+    /// Each cluster stays in the box that follows its bones, and the box of each group holds its clusters and the groups below it.
+    #[test]
+    fn boxes_of_clusters_follow_the_bones() {
+        let mesh = cook(&column(), &CookOptions::default(), &SerialJobs).unwrap();
+        let rig = mesh.rig.as_ref().unwrap();
+        let table = &rig.rooms;
+        assert!(rooms::is_sound(table, mesh.clusters.len(), rig.bones.len()) && rooms::headers_of(table) > 0);
+        let mut random = crate::format::tests::Random(78);
+        let mut number = |from: f32, to: f32| from + (to - from) * random.below(1 << 20) as f32 / (1 << 20) as f32;
+        let mut shares = vec![];
+        for _ in 0..32 {
+            let bones = some_pose(rig, &mut number);
+            let whole = rig.bounds_of(&bones);
+            let inside = |(low, high): (Vec3, Vec3), (from, to): (Vec3, Vec3), slack: f32| {
+                (from - slack).cmple(low).all() && high.cmple(to + slack).all()
+            };
+            for (at, header) in (0u32..).zip(&mesh.clusters) {
+                assert_eq!(header.counts[3], crate::gpu::MIXED_ZONES);
+                let joined = |list| rooms::joined(table, at as usize, list, &bones);
+                let own = joined(List::Own).unwrap();
+                let cluster = ClusterReader::new(mesh.cluster_words(at), header).unwrap();
+                for vertex in 0..cluster.vertex_count() {
+                    let (point, influence) = (cluster.position(vertex), cluster.influence(vertex).unwrap());
+                    let parts = influence.bones.iter().zip(influence.weights);
+                    let place: Vec3 = parts
+                        .map(|(bone, weight)| bones[*bone as usize].transform_point3(point) * (f32::from(weight) / 255.0))
+                        .sum();
+                    assert!(inside((place, place), own, 0.0), "cluster {at}: {place} {own:?}");
+                }
+                let (from, into) = (joined(List::From), joined(List::Into));
+                assert_eq!(from.is_some(), header.child_page != NONE, "cluster {at}");
+                assert_eq!(into.is_some(), header.parent_error < crate::ROOT_ERROR, "cluster {at}");
+                assert!(into.is_none_or(|into| inside(own, into, 0.0)), "cluster {at}");
+                assert!(from.zip(into).is_none_or(|(from, into)| inside(from, into, 0.0)), "cluster {at}");
+                if header.child_page == NONE {
+                    shares.push((own.1 - own.0).length() / (whole.1 - whole.0).length());
+                }
+            }
+        }
+        let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+        println!("a cluster's box is {:.0} % as long as that of the whole", mean * 100.0);
+        assert!(mean < 0.5, "{mean}");
+    }
+
+    /// Though each group is judged by where its own bones are, no change between levels leaves a hole.
+    #[test]
+    fn a_cut_by_the_bones_is_watertight() {
+        let mesh = cook(&column(), &CookOptions::default(), &SerialJobs).unwrap();
+        let rig = mesh.rig.as_ref().unwrap();
+        let mut random = crate::format::tests::Random(79);
+        let mut number = |from: f32, to: f32| from + (to - from) * random.below(1 << 20) as f32 / (1 << 20) as f32;
+        let (mut fewer, mut all) = (0, 0);
+        for pose in 0..32 {
+            let bones = some_pose(rig, &mut number);
+            let (low, high) = rig.bounds_of(&bones);
+            let radius = (high - low).length() * 0.5;
+            for step in 0..32 {
+                let away = 60f32.powf(step as f32 / 31.0);
+                let way = Vec3::new(number(-1.0, 1.0), number(-0.5, 0.5), number(-1.0, 1.0)).normalize_or(Vec3::Z);
+                let camera = (low + high) * 0.5 + way * (away + radius * 0.5);
+                let sphere = (camera.distance((low + high) * 0.5) - radius).max(0.05);
+                // 1080 lines and a threshold of a pixel.
+                let coarse = |error: f32, nearest: f32| error * 935.0 > nearest;
+                let refined = |cluster: u32, list: List, error: f32| {
+                    let away = rooms::distance(&rig.rooms, cluster as usize, list, &bones, glam::Mat4::IDENTITY, camera);
+                    coarse(error, sphere.max(away))
+                };
+                let cut = mesh.cut_by(&refined, &|_| true);
+                let open = crate::reference::tests::edges(&mesh, &cut).values().filter(|uses| **uses != [1, 1]).count();
+                assert_eq!(open, 0, "pose {pose}, {away} m");
+                let triangles = |cut: &[u32]| cut.iter().map(|c| u32::from(mesh.clusters[*c as usize].counts[1])).sum::<u32>();
+                fewer += triangles(&cut);
+                all += triangles(&mesh.cut_by(&|_, _, error| coarse(error, sphere), &|_| true));
+            }
+        }
+        println!("{fewer} triangles in 1024 views, {all} by the sphere of the whole");
+        assert!(fewer < all);
+    }
+
+    #[test]
+    fn a_file_keeps_the_boxes_that_follow_the_bones() {
+        let mut mesh = cook(&column(), &CookOptions::default(), &SerialJobs).unwrap();
+        for beside in [vec![], b"what a rig has beside it".to_vec()] {
+            Arc::make_mut(mesh.rig.as_mut().unwrap()).beside = beside;
+            let mut file = vec![];
+            mesh.write(&mut file).unwrap();
+            assert!(NaniteMesh::read(&file).unwrap().rig == mesh.rig);
+        }
+        let last = mesh.rig.as_ref().unwrap().rooms.len() - 1;
+        Arc::make_mut(mesh.rig.as_mut().unwrap()).rooms[last][3] = (200 << 12) as f32;
+        assert!(mesh.write(&mut vec![]).is_err(), "a box for a bone that isn't there");
     }
 
     /// Coarser levels keep the weights of the vertices they keep, or a joint would open or jump when the level changes.

@@ -37,7 +37,7 @@ use crate::page::is_root;
 use crate::payload::{BRICK_TRIANGLES, BRICK_WORDS, ClusterReader, bone_layout, bones_of, vertex_layout, words_of};
 use crate::{
     Coarsest, CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, MeshAsset, NaniteMesh,
-    ROOT_ERROR, SdfVolume,
+    ROOT_ERROR, SdfVolume, rooms,
 };
 
 pub(crate) const HEADER_BYTES: usize = size_of::<HMeshHeader>();
@@ -126,6 +126,11 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
         if !rig.soft.regions.is_empty() {
             bytes.extend(SOFT);
             bytes.extend(bincode::serialize(&rig.soft).map_err(io::Error::other)?);
+        }
+        if !rig.rooms.is_empty() {
+            bytes.extend(ROOMS);
+            bytes.extend((rig.rooms.len() as u32).to_le_bytes());
+            bytes.extend(bytemuck::cast_slice::<_, u8>(&rig.rooms));
         }
         bytes.extend(&rig.beside);
         push(&mut file, &[bytes.len() as u32]);
@@ -290,7 +295,7 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
     let source = from.text("names")?;
     let rig = match bones_of(header.flags) {
         0 => None,
-        bones => Some(read_rig(&mut from, bones)?),
+        bones => Some(read_rig(&mut from, bones, header.cluster_count)?),
     };
 
     let written = &from.bytes[..from.at];
@@ -306,8 +311,10 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
 
 /// Stands in front of the soft parts of a body, behind its bones.
 const SOFT: &[u8] = b"soft body 1\0";
+/// Stands in front of the number of entries and the table of [`rooms`], behind the soft parts.
+const ROOMS: &[u8] = b"bone rooms 1";
 
-fn read_rig(from: &mut Sections, bones: u32) -> Result<Arc<Rig>, HMeshError> {
+fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, HMeshError> {
     const SECTION: &str = "bones";
     let length = from.word(SECTION)? as usize;
     let mut bytes = from.take(length, SECTION)?;
@@ -318,10 +325,16 @@ fn read_rig(from: &mut Sections, bones: u32) -> Result<Arc<Rig>, HMeshError> {
         rig.soft = options.deserialize_from(&mut soft).map_err(|e| damaged(SECTION, e.to_string()))?;
         bytes = soft;
     }
+    if let Some((count, rest)) = bytes.strip_prefix(ROOMS).and_then(|rest| rest.split_first_chunk::<4>()) {
+        let size = (u32::from_le_bytes(*count) as usize).checked_mul(size_of::<[f32; 4]>());
+        let table = size.and_then(|size| rest.get(..size)).ok_or_else(|| damaged(SECTION, "their boxes are incomplete"))?;
+        rig.rooms = table.as_chunks::<16>().0.iter().map(|entry| bytemuck::pod_read_unaligned(entry)).collect();
+        bytes = &rest[table.len()..];
+    }
     // Whatever comes after the rig is not for this crate to judge.
     rig.beside = bytes.to_vec();
     from.take(length.next_multiple_of(4) - length, SECTION)?;
-    if rig.bones.len() != bones as usize || !rig.is_sound() {
+    if rig.bones.len() != bones as usize || !rig.is_sound() || !rooms::is_sound(&rig.rooms, clusters as usize, bones as usize) {
         return Err(damaged(SECTION, "they do not fit together"));
     }
     Ok(Arc::new(rig))

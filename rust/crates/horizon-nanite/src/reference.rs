@@ -5,6 +5,7 @@ use glam::Vec3;
 
 use crate::NaniteMesh;
 use crate::gpu::NONE;
+use crate::rooms::List;
 
 /// `refine` of `cull.wgsl` for an instance without a transform. The allowed error never falls with the distance, so
 /// what is coarser and has a sphere around that of the finer is never refined later.
@@ -32,21 +33,35 @@ pub(crate) fn cut_where(
     refined: &dyn Fn([f32; 4], f32) -> bool,
     resident: &dyn Fn(u32) -> bool,
 ) -> Vec<u32> {
+    let refined = |cluster: u32, group: List, error: f32| {
+        let c = &mesh.clusters[cluster as usize];
+        refined(if group == List::Into { c.parent_sphere } else { c.lod_sphere }, error)
+    };
+    cut_by(mesh, &refined, resident)
+}
+
+/// The same for a question that names the group by one of its clusters: the one that cluster was simplified into, or the one it is
+/// from.
+pub(crate) fn cut_by(
+    mesh: &NaniteMesh,
+    refined: &dyn Fn(u32, List, f32) -> bool,
+    resident: &dyn Fn(u32) -> bool,
+) -> Vec<u32> {
     let drawn = |cluster: &u32| {
         let c = &mesh.clusters[*cluster as usize];
         // Something coarser is good enough, or this is not here yet and something coarser stands in.
-        if !refined(c.parent_sphere, c.parent_error) || !resident(c.page) {
+        if !refined(*cluster, List::Into, c.parent_error) || !resident(c.page) {
             return false;
         }
         // Something finer is needed, and it is here.
-        let finer = c.child_page != NONE && refined(c.lod_sphere, c.self_error) && resident(c.child_page);
+        let finer = c.child_page != NONE && refined(*cluster, List::From, c.self_error) && resident(c.child_page);
         !finer
     };
     (0..mesh.clusters.len() as u32).filter(drawn).collect()
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{HashMap, HashSet};
 
     use horizon_core::threading::WorkScheduler;
@@ -95,7 +110,7 @@ mod tests {
     }
 
     /// How often each welded edge is used, once for each direction.
-    fn edges(mesh: &NaniteMesh, cut: &[u32]) -> HashMap<([u32; 3], [u32; 3]), [u32; 2]> {
+    pub(crate) fn edges(mesh: &NaniteMesh, cut: &[u32]) -> HashMap<([u32; 3], [u32; 3]), [u32; 2]> {
         let mut edges: HashMap<_, [u32; 2]> = HashMap::new();
         for id in cut {
             let cluster = ClusterReader::new(mesh.cluster_words(*id), &mesh.clusters[*id as usize]).unwrap();

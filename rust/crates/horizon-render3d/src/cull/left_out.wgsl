@@ -16,7 +16,7 @@ const C_THIN = 58u;
 /// Whether this is the level of detail of a cluster's place, as far as its pages are there.
 fn is_the_level(c: GpuClusterHeader, instance: u32) -> bool {
     let refined = refine(sphere_of(instance, c.parent_sphere), sphere_of(instance, c.lod_sphere), errors_of(c) * stretch_of(instance),
-                         instances[instance].world, instances[instance].max_scale, error_scale(instance), falloff(instance));
+                         instances[instance].world, instances[instance].max_scale, error_scale(instance), falloff(instance), group_distances(instance, c));
     return refined.x && resident(c.page) && (!refined.y || c.child_page == NONE || !resident(c.child_page));
 }
 

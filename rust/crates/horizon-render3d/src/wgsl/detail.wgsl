@@ -132,7 +132,8 @@ fn sway_room(instance: u32, bits: u32) -> f32 {
 }
 
 /// Where the triangles of something may be: its box in the space of the mesh, with room for the wind. A pose can carry them
-/// anywhere, so everything an instance with one has is judged by the box of the whole.
+/// anywhere, so an instance with one and the nodes of its mesh are judged by the box of the whole. Clusters have boxes that follow
+/// their bones, see `posed_room` in cull.wgsl.
 struct Room { center: vec3<f32>, extent: vec3<f32> }
 fn room_of(instance: u32, center: vec3<f32>, extent: vec3<f32>, bits: u32) -> Room {
     let pose = instances[instance].pose;
@@ -152,7 +153,7 @@ fn room_of(instance: u32, center: vec3<f32>, extent: vec3<f32>, bits: u32) -> Ro
     return Room(center, extent + margin);
 }
 /// The sphere whose distance tells how fine a group has to be. With a pose it is the one round the whole for all of them,
-/// which then agree without knowing where their bones are.
+/// which then agree without knowing where their bones are. `group_distances` in cull.wgsl knows more.
 fn sphere_of(instance: u32, sphere: vec4<f32>) -> vec4<f32> {
     let pose = instances[instance].pose;
     if pose != 0u { return instances[pose].world[0]; }

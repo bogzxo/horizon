@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytemuck::Pod;
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Affine3A, Mat4, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
 use horizon_nanite::page::is_root;
-use horizon_nanite::{MeshAsset, NaniteMesh, bvh_levels, gpu_mesh};
+use horizon_nanite::{MeshAsset, NaniteMesh, bvh_levels, gpu_mesh, rooms};
 use wgpu::ShaderStages;
 
 use super::super::Cull;
@@ -360,7 +360,7 @@ impl Rig {
         let capacity = Capacity {
             instances: (instances.len() as u32).max(1),
             meshes: meshes.len() as u32,
-            headers: total(|m| m.clusters.len()),
+            headers: total(|m| m.clusters.len() + m.rig.as_ref().map_or(0, |rig| rooms::headers_of(&rig.rooms))),
             bvh_nodes: total(|m| m.bvh.len()),
             heap_pages: total(|m| m.pages.len()),
             virtual_pages: total(|m| m.pages.len()),
@@ -375,11 +375,19 @@ impl Rig {
         for (mesh, resident) in meshes {
             let record = gpu_mesh(&mesh.header, clusters.len() as u32, nodes.len() as u32);
             let page_base = slots.len() as u32;
-            clusters.extend(mesh.clusters.iter().map(|c| GpuClusterHeader {
-                page: c.page + page_base,
-                child_page: if c.child_page == NONE { NONE } else { c.child_page + page_base },
-                ..*c
-            }));
+            let mut own: Vec<_> = mesh
+                .clusters
+                .iter()
+                .map(|c| GpuClusterHeader {
+                    page: c.page + page_base,
+                    child_page: if c.child_page == NONE { NONE } else { c.child_page + page_base },
+                    ..*c
+                })
+                .collect();
+            if let Some(rig) = &mesh.rig {
+                rooms::append(&mut own, clusters.len() as u32, &rig.rooms);
+            }
+            clusters.extend(own);
             nodes.extend_from_slice(&mesh.bvh);
             let resident: Vec<_> = (0..mesh.pages.len() as u32).map(resident).collect();
             slots.extend((page_base..).zip(&resident).map(|(slot, r)| if *r { slot * PAGE_WORDS } else { NONE }));
@@ -629,16 +637,28 @@ impl Rig {
         assert!(!ortho || uniform.lod_scale > 1e6, "the reference has no orthographic error, so ask for the leaves");
         let near = uniform.near / instance.max_scale;
         if instance.pose != 0 {
-            // One distance for all of it, and errors that grow with the bones. It is taken in the world, because the space
-            // of a mesh that is squashed has other distances.
-            let [[x, y, z, radius], [.., stretch], _] = self.world.instances[instance.pose as usize].world;
+            // Errors that grow with the bones, and the distance of the whole or that of the bones of a group. It is taken in the
+            // world, because the space of a mesh that is squashed has other distances.
+            let head = self.world.instances[instance.pose as usize];
+            let [[x, y, z, radius], [.., stretch], _] = head.world;
             let middle = Vec4::new(x, y, z, 1.0);
             let middle = Vec3::from(instance.world.map(|row| Vec4::from(row).dot(middle)));
             let away = middle.distance(uniform.camera_pos.into()) / instance.max_scale;
-            let nearest = (away - radius).max(near);
+            let of_all = (away - radius).max(near);
             let [scale, falloff] = detail_of(uniform, instance);
-            let scale = scale * stretch / (nearest * (nearest * falloff).max(1.0));
-            let cut = mesh.cut_ortho(scale, &|page| resident[page as usize]);
+            let to_world = |rows: [[f32; 4]; 3]| Mat4::from_cols_array_2d(&[rows[0], rows[1], rows[2], [0.0, 0.0, 0.0, 1.0]]).transpose();
+            let bones: Vec<_> = self.world.instances[instance.pose as usize + 1..][..=head.user as usize]
+                .iter()
+                .map(|bone| Affine3A::from_mat4(to_world(bone.world)))
+                .collect();
+            let table = mesh.rig.as_ref().filter(|_| !ortho && crate::trial::POSE_ROOMS.get() >= 2.0).map_or(&[][..], |rig| &rig.rooms);
+            let world = to_world(instance.world);
+            let refined = |cluster: u32, list: rooms::List, error: f32| {
+                let away = rooms::distance(table, cluster as usize, list, &bones, world, uniform.camera_pos.into());
+                let nearest = of_all.max(away / instance.max_scale);
+                error * scale * stretch > nearest * (nearest * falloff).max(1.0)
+            };
+            let cut = mesh.cut_by(&refined, &|page| resident[page as usize]);
             return cut.into_iter().map(|c| c + gpu.cluster_base).collect();
         }
         let cut = reference_cut(mesh, camera, near, detail_of(uniform, instance), &|page| resident[page as usize]);

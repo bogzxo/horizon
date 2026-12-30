@@ -241,6 +241,10 @@ pub struct Rig {
     /// Empty for a model that isn't a body. The file of a cooked mesh keeps it, too.
     #[serde(skip)]
     pub soft: SoftBody,
+    /// Boxes for the clusters of a cooked mesh that follow the bones. The cook makes them, and the file keeps them. Empty for a
+    /// mesh that isn't cooked.
+    #[serde(skip)]
+    pub rooms: Vec<[f32; 4]>,
 }
 
 /// Where every joint is, seen from its parent.
