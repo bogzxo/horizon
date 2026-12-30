@@ -268,6 +268,8 @@ pub(crate) struct Pass {
     revision: u64,
     #[cfg(test)]
     uploads: usize,
+    #[cfg(test)]
+    times: Option<(wgpu::QuerySet, u32)>,
 }
 
 impl Pass {
@@ -326,12 +328,19 @@ impl Pass {
             *group = Some((generation, bind));
         }
         let Some((_, group)) = group else { return };
+        #[cfg(test)]
+        let timestamp_writes = self.times.as_ref().map(|(query_set, start)| wgpu::RenderPassTimestampWrites {
+            query_set, beginning_of_pass_write_index: Some(*start), end_of_pass_write_index: Some(*start + 1),
+        });
+        #[cfg(not(test))]
+        let timestamp_writes = None;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(LABEL),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &targets.layer.view, depth_slice: None, resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
             })],
+            timestamp_writes,
             ..Default::default()
         });
         pass.set_bind_group(0, &*group, &[]);
@@ -479,6 +488,69 @@ mod tests {
             assert!(draw.replace(red, sheet(Color::RED), DebugOcclusion3D::Hidden));
             frame(&mut pass, &draw);
             assert_eq!(pass.uploads, 4);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires HORIZON_GPU_TEST=1 and timestamp queries"]
+    fn time_a_hundred_thousand_kept_triangles_at_1080p() {
+        const SIZE: [u32; 2] = [1920, 1080];
+        const RUNS: u32 = 32;
+        let aspect = SIZE[0] as f32 / SIZE[1] as f32;
+        for device in devices(wgpu::Features::TIMESTAMP_QUERY) {
+            let gpu = &device.gpu;
+            assert!(gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY), "{} needs timestamp queries", device.name);
+            let camera = crate::Camera { projection: crate::Projection3D::Orthographic { height: 2.0 }, ..Default::default() };
+            let targets = ViewResources::new(gpu, SIZE, 1);
+            let gpu_view = GpuView {
+                view_proj: crate::view::view_projection(&camera, aspect, Vec2::ZERO).to_cols_array_2d(),
+                viewport: [SIZE[0] as f32, SIZE[1] as f32, 1.0 / SIZE[0] as f32, 1.0 / SIZE[1] as f32],
+                ..GpuView::zeroed()
+            };
+            gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&gpu_view));
+            let mut geometry = DebugGeometry3D::default();
+            let vertex = |x, y| DebugVertex3D { position: Vec3::new(x, y, -0.12), color: Color { a: 0.5, ..Color::CYAN } };
+            let (wide, high) = (250, 200);
+            for row in 0..high {
+                let y = |row| (row as f32 / high as f32).mul_add(2.0, -1.0);
+                for column in 0..wide {
+                    let x = |column| (column as f32 / wide as f32).mul_add(2.0, -1.0) * aspect;
+                    let [a, b, c, d] = [vertex(x(column), y(row)), vertex(x(column + 1), y(row)),
+                        vertex(x(column), y(row + 1)), vertex(x(column + 1), y(row + 1))];
+                    geometry.triangle([a, b, c]);
+                    geometry.triangle([c, b, d]);
+                }
+            }
+            let mut draw = DebugDraw3D::default();
+            draw.keep(geometry, DebugOcclusion3D::Hidden);
+            let adjacent = wall(gpu);
+            let mut pass = Pass::default();
+            let mut warm = gpu.device.create_command_encoder(&Default::default());
+            clear(&mut warm, &targets, &adjacent);
+            pass.render(gpu, &mut warm, &targets, 0, &draw);
+            gpu.queue.submit([warm.finish()]);
+            wait_for(&gpu.device);
+            let queries = gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some(LABEL), ty: wgpu::QueryType::Timestamp, count: RUNS * 2 });
+            let times = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(LABEL), size: u64::from(RUNS) * 16, mapped_at_creation: false,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            });
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            for run in 0..RUNS {
+                clear(&mut encoder, &targets, &adjacent);
+                pass.times = Some((queries.clone(), run * 2));
+                pass.render(gpu, &mut encoder, &targets, 0, &draw);
+            }
+            encoder.resolve_query_set(&queries, 0..RUNS * 2, &times, 0);
+            gpu.queue.submit([encoder.finish()]);
+            wait_for(&gpu.device);
+            let period = f64::from(gpu.queue.get_timestamp_period());
+            let samples = device.read::<u64>(&times, 0, u64::from(RUNS) * 2);
+            let mut ms: Vec<_> = samples.chunks_exact(2).map(|pair| (pair[1] - pair[0]) as f64 * period / 1e6).collect();
+            ms.sort_by(f64::total_cmp);
+            println!("{} 100,000 triangles at 1920x1080: median {:.3} ms, p95 {:.3} ms, max {:.3} ms",
+                device.name, ms[ms.len() / 2], ms[(ms.len() * 95).div_ceil(100) - 1], ms.last().unwrap());
+            assert_eq!(pass.uploads, 1, "the kept geometry is uploaded just once");
         }
     }
 }

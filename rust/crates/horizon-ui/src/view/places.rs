@@ -626,7 +626,7 @@ mod short_list_tests {
             let [main, short] = heights.as_slice() else { panic!("two lists") };
             let Some(Hosted::List(list)) = parts.new[1].hosted.first() else { panic!("a list") };
             assert_eq!(short.whole.height, list.height_with(3));
-            assert_eq!(main.whole.bottom(), short.whole.y);
+            assert_eq!(main.whole.bottom() + space::GAP, short.whole.y);
             assert_eq!(short.whole.bottom(), bounds.bottom());
         }
     }
