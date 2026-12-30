@@ -129,6 +129,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<super::LookFiles3D>();
     codecs.host_resource::<super::EnvironmentPresets3D>();
     codecs.host_resource::<super::Materials3D>();
+    #[cfg(feature = "scripting")]
+    codecs.host_resource::<crate::scene3d::SceneLooks>();
     codecs.host_resource::<super::Garments3D>();
     // Given by an editor or a script, like the groom files.
     codecs.host_resource::<crate::scene3d::HairStyles3D>();

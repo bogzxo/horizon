@@ -3291,6 +3291,10 @@ impl GameEngine {
                 meshes.changed(&file);
                 self.has_new_files = true;
             }
+            #[cfg(feature = "scripting")]
+            for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
+                crate::scene3d::SceneLooks::notice(&mut layer.world, file.as_str());
+            }
             #[cfg(feature = "audio")]
             for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
                 layer.sounds3d.changed(&file);
