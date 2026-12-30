@@ -214,14 +214,14 @@ pub(super) fn laid_roads(
     let mut ramps = vec![Vec::new(); profiles.len()];
     for junction in junction_plans(&mark, &edges, &radii) {
         let wide = &edges[junction.winner];
-        let station = wide.iter().min_by(|a, b| {
+        let (station, _) = wide.iter().enumerate().min_by(|(_, a), (_, b)| {
             let distance = |edge: &RoadEdge| {
                 let middle = (edge.left + edge.right) * 0.5;
                 Vec2::new(middle.x, middle.z).distance_squared(junction.at)
             };
             distance(a).total_cmp(&distance(b))
         }).unwrap();
-        let level = (station.left.y + station.right.y) * 0.5;
+        let level = profiles[junction.winner].0[station].at.y;
         // A split range at a closed seam still belongs to one junction and shares one fade.
         for mouths in junction.ranges.chunk_by(|a, b| a.0 == b.0) {
             let road = mouths[0].0;
@@ -270,7 +270,7 @@ impl JunctionRamp {
 }
 
 fn blend_ramps(grade: f32, station: f32, circumference: Option<f32>, ramps: &[JunctionRamp]) -> f32 {
-    let (mut base, mut weight, mut level) = (1.0, 0.0, 0.0);
+    let (mut base, mut weight, mut change) = (1.0, 0.0, 0.0);
     for ramp in ramps {
         let share = ramp.share(station, circumference);
         if share >= 1.0 {
@@ -281,9 +281,9 @@ fn blend_ramps(grade: f32, station: f32, circumference: Option<f32>, ramps: &[Ju
         // These are the weights for exactly one ramp to apply, divided by their shared base.
         let contribution = share / remainder;
         weight += contribution;
-        level += contribution * ramp.level;
+        change += contribution * (ramp.level - grade);
     }
-    if weight > 0.0 { grade * base + (1.0 - base) * level / weight } else { grade }
+    if weight > 0.0 { grade + (1.0 - base) * change / weight } else { grade }
 }
 
 /// A road over the mask of a terrain.
@@ -424,6 +424,18 @@ mod tests {
             .map(|pair| (pair[1].at.y - pair[0].at.y).abs() / (pair[1].gone - pair[0].gone))
             .fold(0.0, f32::max);
         assert!(steepest < 0.55, "the grade jumped by {steepest:.2} m per metre");
+    }
+
+    #[test]
+    fn a_junction_on_level_ground_does_not_raise_the_road_twice() {
+        let main = grader(vec![-Vec3::X * 20.0, Vec3::X * 20.0], 6.0, false);
+        let side = grader(vec![-Vec3::Z * 20.0, Vec3::Z * 20.0], 4.0, false);
+        let roads = [&main, &side];
+        let laid = laid_roads(&roads, &road_network(&roads), |_| Some(2.0), true);
+        assert_eq!(laid.junctions.len(), 1);
+        assert!(laid.profiles.iter().flat_map(|(cuts, _)| cuts).all(|cut| cut.at.y == 2.0));
+        let surface = 2.0 + horizon_paths::SURFACE_RISE;
+        assert!(laid.edges.iter().flatten().all(|edge| edge.left.y == surface && edge.right.y == surface));
     }
 
     #[test]
