@@ -21,7 +21,7 @@ use crate::components3d::{
     GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
 };
 use crate::components3d::{ClipEvent3D, Collider3D, ColliderShape3D, forget_unused, lay_path_meshes, provide_events, shape_of_mesh, show_path_geometry, wanted_of_meshes};
-use crate::components3d::sections::MadeSection3D;
+use crate::components3d::sections::{MadeSection3D, SectionFamily};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{Physics3D, ShapeKey, ShapeStore, SharedData};
 use crate::render3d::LightStore;
@@ -30,7 +30,7 @@ use crate::render3d::nanite::mesh3d::rig::{BodyZones, Rig};
 use crate::rig3d::RigFile;
 use crate::render3d::nanite::{BrickOptions, CollisionMesh, CookOptions, Jobs, PlantKind, PlantSway};
 use crate::render3d::trial::KEEP_SCENE;
-use crate::scene::World;
+use crate::scene::{EntityId, World};
 use crate::terrain::Heights;
 
 pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -543,6 +543,36 @@ impl CookService {
     /// where to look for the reason when an edited file no longer cooks.
     pub fn update(&self, ticket: CookTicket) -> Option<CookState> {
         self.meshes.update(ticket)
+    }
+
+    /// Why sections of this path could not be cooked. Does not start a new cook.
+    pub fn path_cook_issues(&self, world: &World, path: EntityId) -> Vec<String> {
+        let mut faults = Vec::new();
+        for &child in world.children_of(path).unwrap_or_default() {
+            let Some(section) = world.get::<MadeSection3D>(child).filter(|section| section.family == SectionFamily::Path) else {
+                continue;
+            };
+            let source = MeshSource::Made(section.recipe.clone());
+            let options = as_tried(&source, CookOptions::default());
+            let passing = CookOptions { finest_only: true, ..options.clone() };
+            let failed = |options, keep| {
+                let entry = self.meshes.entries.get(&request_key(&source, options, keep))?;
+                match entry.job.state() {
+                    CookState::Failed(CookFailure::Cancelled) => None,
+                    CookState::Failed(why) => Some(why.to_string()),
+                    _ => None,
+                }
+            };
+            if let Some(mut why) = failed(&options, Keep::Final).or_else(|| failed(&passing, Keep::Passing)) {
+                if matches!(section.recipe.as_ref(), MadeMesh::Bent { .. }) {
+                    why.push_str(". Try Repeat for this model");
+                }
+                if !faults.contains(&why) {
+                    faults.push(why);
+                }
+            }
+        }
+        faults
     }
 
     /// How much work a mesh is against others. A model goes by the size of its file, so it is known before anybody reads it.
