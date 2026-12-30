@@ -1,7 +1,7 @@
 // kernels.wgsl: surfaces that read more than one set of maps: relief, a detail map or a weave, and a layer on top. What a shader
 // reads and how the surface answers light are two separate things. The list of tiles says the first, and the response goes into the
 // G-buffer, where lighting.wgsl reads it. One entry point is compiled once for each combination in `KERNELS` of gpu.rs. Goes after
-// shade.wgsl and after dry.wgsl or wet.wgsl.
+// shade.wgsl, after dry.wgsl or wet.wgsl and after growth.wgsl.
 //
 // What the free bits of the G-buffer hold, beside what shade.wgsl says:
 //             metallic of gb_color                    clearcoat of gb_params          coat roughness, 4 bits
@@ -392,6 +392,11 @@ fn layer_share(more: More, m: Mapping, at: Surface, h: Hit, normal: vec3<f32>, h
     return smoothstep(begins - soft, begins + soft, value) * edge_of_it;
 }
 
+/// Where a pixel is on the resting model, in meters, before bones and wind. What grows there moves with it.
+fn resting_place(h: Hit) -> vec3<f32> {
+    return mat3x3<f32>(position(h.cluster, h.data, h.vertices.x), position(h.cluster, h.data, h.vertices.y), position(h.cluster, h.data, h.vertices.z)) * h.lambda.value;
+}
+
 fn kernel(group: vec3<u32>, local: vec2<u32>) {
     let found = find(group, local, KERNEL_LIST);
     if !found.there { return; }
@@ -415,6 +420,15 @@ fn kernel(group: vec3<u32>, local: vec2<u32>) {
         if more.layer >= 0.0 {
             number = u32(more.layer);
             lies = layer_share(more, m, place.at, found.hit, made.g.normal, place.height);
+        }
+        if more.growth != 0u {
+            let wide = max(length(s.position_dx), length(s.position_dy)) / instances[found.hit.instance].max_scale;
+            let grown = growth_at(more.growth, resting_place(found.hit), place.height, wide);
+            // Its share is finished, height and soft edge included.
+            if grown.amount > lies {
+                number = grown.material;
+                lies = grown.amount;
+            }
         }
         if lies > 0.0 {
             let material = materials[number];
