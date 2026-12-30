@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use super::{AssetPath, FieldSet3D, MaterialWear3D, registry};
 use crate::assets2d::ComponentType;
 use crate::assets3d::{TextureKind, TextureSource, WearPart};
-use crate::hidl::documents::PresetKind;
+use crate::assets2d::PropertyKind;
+use crate::hidl::Value;
+use crate::hidl::documents::{PresetKind, read_preset};
 use crate::nature::SurfaceType;
 use crate::scene::{EntityId, World};
 
@@ -424,11 +426,32 @@ thread_local! {
 /// The fields that only the component has.
 const OF_THE_COMPONENT: [&str; 3] = ["slot", "material", "model_maps"];
 
+/// One field of a material file, for an editor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialField3D {
+    /// `roughness` or `maps.normal`.
+    pub name: &'static str,
+    pub kind: PropertyKind,
+    pub value: Value,
+    /// The value without this file: that of the material it builds on, or else the usual one.
+    pub base: Value,
+    /// Whether the file itself sets it.
+    pub is_set: bool,
+}
+
+/// What a material file says itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Own {
+    base: Option<AssetPath>,
+    fields: Vec<String>,
+}
+
 /// The material files of the project. Whoever has the files gives them to the world: the host of the scripts in a game, and Hex in
 /// its viewport.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Materials3D {
     all: BTreeMap<AssetPath, Arc<Material3D>>,
+    own: BTreeMap<AssetPath, Own>,
     /// Another number for each time that somebody read them.
     version: u64,
 }
@@ -458,7 +481,7 @@ impl Materials3D {
             (path, Arc::new(material))
         });
         let all = all.collect();
-        (Self { all, version: LAST.fetch_add(1, Ordering::Relaxed) + 1 }, wrong)
+        (Self { all, own: BTreeMap::new(), version: LAST.fetch_add(1, Ordering::Relaxed) + 1 }, wrong)
     }
 
     /// Reads the material files among the documents of a project, each with all it builds on. `file` gives the text of one.
@@ -466,13 +489,18 @@ impl Materials3D {
         const END: &str = ".material.hor";
         let is_named = |path: &str, name: &str| path.strip_suffix(END).is_some_and(|stem| stem.rsplit('/').next() == Some(name));
         let named = |name: &str| documents.iter().find(|path| is_named(path, name)).cloned();
-        let mut wrong = vec![];
+        let (mut wrong, mut own) = (vec![], BTreeMap::new());
         let read = documents.iter().filter(|path| path.ends_with(END)).filter_map(|path| {
-            let read = FieldSet3D::load(PresetKind::Material, path, &file, named).map_err(|why| wrong.push(why));
-            Some((AssetPath::new(path), read.ok()?))
+            let read = FieldSet3D::load(PresetKind::Material, path, &file, named).map_err(|why| wrong.push(why)).ok()?;
+            let says = read_preset(PresetKind::Material, &file(path).ok()?).ok()?;
+            let fields = FieldSet3D::new(&says.fields).fields.into_iter().map(|(name, _)| name).collect();
+            let base = says.base.and_then(|base| named(&base)).map(|base| AssetPath::new(&base));
+            own.insert(AssetPath::new(path), Own { base, fields });
+            Some((AssetPath::new(path), read))
         });
         let read: Vec<_> = read.collect();
-        let (files, more) = Self::new(read);
+        let (mut files, more) = Self::new(read);
+        files.own = own;
         wrong.extend(more);
         (files, wrong)
     }
@@ -483,6 +511,38 @@ impl Materials3D {
 
     pub fn get(&self, path: &AssetPath) -> Option<&Arc<Material3D>> {
         self.all.get(path)
+    }
+
+    /// The file that this one builds on.
+    pub fn base(&self, path: &AssetPath) -> Option<&AssetPath> {
+        self.own.get(path)?.base.as_ref()
+    }
+
+    /// The file, the one that it builds on, the one that that one builds on and so on. Nothing for a file that isn't there.
+    pub fn family<'a>(&'a self, path: &'a AssetPath) -> impl Iterator<Item = &'a AssetPath> {
+        // Files that build on themselves in a circle aren't here.
+        std::iter::successors(self.all.get_key_value(path).map(|(path, _)| path), |path| self.base(path))
+    }
+
+    /// The files that this one is part of, by building on it or as their layer.
+    pub fn users<'a>(&'a self, path: &'a AssetPath) -> impl Iterator<Item = &'a AssetPath> {
+        self.all.iter().filter(move |(user, material)| self.base(user) == Some(path) || material.layer.material == *path).map(|(user, _)| user)
+    }
+
+    /// Every field of a file with its value, and whether the file sets it or has it from somewhere else. Nothing for a file that isn't
+    /// there. [`set_preset_field`](crate::hidl::documents::set_preset_field) changes one in the text of the file, or takes it out.
+    pub fn fields(&self, path: &AssetPath) -> Vec<MaterialField3D> {
+        let Some(material) = self.all.get(path) else { return vec![] };
+        let usual = Material3D::default();
+        let base = self.base(path).and_then(|base| self.all.get(base)).map_or(&usual, |base| base);
+        let own = self.own.get(path).map_or(&[][..], |own| &own.fields);
+        let one = |info: crate::assets2d::PropertyInfo, value: Value, base: Value| {
+            MaterialField3D { name: info.name, kind: info.kind, value, base, is_set: own.iter().any(|own| own == info.name) }
+        };
+        FIELDS.with(|fields| {
+            let all = fields.with_values(material).zip(fields.with_values(base));
+            all.map(|((info, value), (_, base))| one(info, value, base)).filter(|field| !OF_THE_COMPONENT.contains(&field.name)).collect()
+        })
     }
 
     /// Of the files as they are now.
@@ -587,5 +647,30 @@ mod tests {
         let covers = |denier: f32| MaterialSheer3D { denier, ..Default::default() }.covers();
         assert!(covers(15.0) < 0.3 && (0.5..0.6).contains(&covers(40.0)) && covers(100.0) > 0.85);
         assert_eq!(covers(0.0), 1.0);
+    }
+
+    #[test]
+    fn a_file_says_what_it_sets_and_what_it_has_from_its_base() {
+        let texts = [
+            ("m/wool.material.hor", "material Wool { roughness: 0.9, fabric: { fuzz: 0.4 } }"),
+            ("m/red.material.hor", "material Red: materials.wool { base_color: 0x7a2024, fabric: { fuzz: 0.8 } }"),
+            ("m/mud.material.hor", "material Mud { layer: { material: \"m/wool.material.hor\" } }"),
+        ];
+        let documents = texts.map(|(path, _)| path.to_owned());
+        let file = |path: &str| texts.iter().find(|(own, _)| *own == path).map(|(_, text)| (*text).to_owned()).ok_or_else(String::new);
+        let (files, wrong) = Materials3D::load(&documents, file);
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let [wool, red, mud] = texts.map(|(path, _)| AssetPath::new(path));
+        let of = |path: &AssetPath, name: &str| files.fields(path).into_iter().find(|field| field.name == name).unwrap();
+        let fuzz = of(&red, "fabric.fuzz");
+        assert_eq!((fuzz.is_set, fuzz.value, fuzz.base), (true, Value::Number(0.8), Value::Number(0.4)));
+        let rough = of(&red, "roughness");
+        assert_eq!((rough.is_set, &rough.value, &rough.base), (false, &Value::Number(0.9), &Value::Number(0.9)));
+        assert!(of(&wool, "roughness").is_set && of(&wool, "roughness").base != Value::Number(0.9));
+        assert!(files.fields(&red).iter().all(|field| !OF_THE_COMPONENT.contains(&field.name)));
+        assert_eq!(files.base(&red), Some(&wool));
+        assert_eq!(files.family(&red).collect::<Vec<_>>(), [&red, &wool]);
+        assert_eq!(files.users(&wool).collect::<Vec<_>>(), [&mud, &red]);
+        assert!(files.fields(&AssetPath::new("m/none.material.hor")).is_empty() && files.family(&AssetPath::default()).next().is_none());
     }
 }

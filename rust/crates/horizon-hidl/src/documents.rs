@@ -113,6 +113,144 @@ pub fn read_preset(kind: PresetKind, text: &str) -> Result<Preset, DataError> {
     Ok(Preset { name: name.text.clone(), base, fields })
 }
 
+/// The text of a preset with another value for a field, `roughness` or `fog.density`, or without that field if there is no value. All
+/// else stays as it is written, comments too. `value` is written as in HIDL, `0.5` or `"materials/moss.material.hor"`.
+///
+/// # Errors
+/// The first thing in the text, or in what would come out, that is wrong.
+pub fn set_preset_field(kind: PresetKind, text: &str, name: &str, value: Option<&str>) -> Result<String, DataError> {
+    read_preset(kind, text)?;
+    let new = change::field(text, name, value);
+    read_preset(kind, &new)?;
+    Ok(new)
+}
+
+/// Changes to the text of a block that can be read.
+mod change {
+    use super::{TokenKind, lex_lenient};
+    use std::ops::Range;
+
+    /// An entry of a block.
+    struct Entry {
+        key: String,
+        whole: Range<usize>,
+        value: Range<usize>,
+        /// Behind its comma.
+        comma: Option<usize>,
+    }
+
+    /// A block from its `{` to its `}`, with what is in it.
+    struct Block {
+        open: usize,
+        close: usize,
+        entries: Vec<Entry>,
+    }
+
+    /// The first block of the text from a place on.
+    fn block(text: &str, from: usize) -> Option<Block> {
+        let tokens = lex_lenient(text).into_iter().filter(|token| token.kind != TokenKind::Comment && token.index >= from);
+        let mut tokens = tokens.skip_while(|token| &text[token.range()] != "{").peekable();
+        let open = tokens.next()?.index;
+        let mut entries = vec![];
+        loop {
+            let key = tokens.next()?;
+            if &text[key.range()] == "}" {
+                return Some(Block { open, close: key.index, entries });
+            }
+            tokens.next_if(|colon| &text[colon.range()] == ":");
+            let (mut deep, mut value, mut comma) = (0, None::<Range<usize>>, None);
+            while let Some(token) = tokens.peek() {
+                let word = &text[token.range()];
+                match word {
+                    "," if deep == 0 => {
+                        comma = Some(token.range().end);
+                        tokens.next();
+                        break;
+                    }
+                    "}" if deep == 0 => break,
+                    "{" | "[" | "(" => deep += 1,
+                    "}" | "]" | ")" => deep -= 1,
+                    _ => {}
+                }
+                value = Some(value.map_or(token.range(), |value| value.start..token.range().end));
+                tokens.next();
+            }
+            let value = value?;
+            entries.push(Entry { key: text[key.range()].trim_matches('"').to_owned(), whole: key.index..value.end, value, comma });
+        }
+    }
+
+    pub fn field(text: &str, name: &str, value: Option<&str>) -> String {
+        let mut new = text.to_owned();
+        let Some(top) = block(text, 0) else { return new };
+        let (group, field) = name.split_once('.').unwrap_or(("", name));
+        let (group_at, inside) = match top.entries.iter().find(|entry| !group.is_empty() && entry.key == group) {
+            Some(entry) => (Some(entry), block(text, entry.value.start)),
+            None => (None, None),
+        };
+        let is_grouped = !group.is_empty();
+        let within = if is_grouped { inside.as_ref() } else { Some(&top) };
+        let there = within.and_then(|block| block.entries.iter().find(|entry| entry.key == field));
+        match (there, value) {
+            (Some(entry), Some(value)) => new.replace_range(entry.value.clone(), value),
+            // A group goes with its last field.
+            (Some(entry), None) => match (group_at, within) {
+                (Some(group), Some(block)) if block.entries.len() == 1 => take_out(&mut new, group),
+                _ => take_out(&mut new, entry),
+            },
+            (None, None) => {}
+            (None, Some(value)) => match within {
+                Some(block) => put_in(&mut new, block, &format!("{field}: {value}"), !is_grouped),
+                None => put_in(&mut new, &top, &format!("{group}: {{ {field}: {value} }}"), true),
+            },
+        }
+        new
+    }
+
+    /// Behind the last entry: in a line of its own if the block has more than one, and always in the block of the file.
+    fn put_in(text: &mut String, block: &Block, entry: &str, is_file: bool) {
+        let line = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let start_of = |at: usize| text[..at].rfind('\n').map_or(0, |end| end + 1);
+        let blanks = |at: usize| text[start_of(at)..].chars().take_while(|letter| matches!(letter, ' ' | '\t')).collect::<String>();
+        let last = block.entries.last();
+        let comma = last.filter(|last| last.comma.is_none()).map(|last| last.whole.end);
+        if !is_file && !text[block.open..block.close].contains('\n') {
+            match last {
+                Some(last) => text.insert_str(last.comma.unwrap_or(last.whole.end), &format!("{} {entry}", if comma.is_some() { "," } else { "" })),
+                None => text.replace_range(block.open + 1..block.close, &format!(" {entry} ")),
+            }
+            return;
+        }
+        let has_own_line = |at: usize| text[start_of(at)..at].trim().is_empty();
+        let step = last.filter(|last| has_own_line(last.whole.start)).map_or_else(|| blanks(block.open) + "    ", |last| blanks(last.whole.start));
+        if has_own_line(block.close) {
+            let end = start_of(block.close);
+            text.insert_str(end, &format!("{step}{entry},{line}"));
+        } else {
+            let (end, before) = (text[..block.close].trim_end().len(), blanks(block.open));
+            text.replace_range(end..block.close, &format!("{line}{step}{entry},{line}{before}"));
+        }
+        if let Some(at) = comma {
+            text.insert(at, ',');
+        }
+    }
+
+    /// With its comma, and with its line if nothing else is on it.
+    fn take_out(text: &mut String, entry: &Entry) {
+        let end = entry.comma.unwrap_or(entry.whole.end);
+        let start_of_line = text[..entry.whole.start].rfind('\n').map_or(0, |at| at + 1);
+        let rest = text[end..].find('\n').map(|at| end + at + 1);
+        let is_blank = |text: &str| text.trim().is_empty() || text.trim_start().starts_with("//");
+        match rest {
+            Some(next) if text[start_of_line..entry.whole.start].trim().is_empty() && is_blank(&text[end..next]) => text.replace_range(start_of_line..next, ""),
+            _ => {
+                let blanks = text[end..].chars().take_while(|letter| *letter == ' ').count();
+                text.replace_range(entry.whole.start..end + blanks, "");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +274,32 @@ mod tests {
         let why = |text| read_preset(PresetKind::Material, text).unwrap_err().to_string();
         assert!(why("environment Wet { }").contains("`material`"), "{}", why("environment Wet { }"));
         assert!(why("material Wet: environments.rain { }").contains("`materials.`"));
+    }
+
+    #[test]
+    fn a_field_changes_and_all_else_stays_as_it_is_written() {
+        let set = |text: &str, name: &str, value: Option<&str>| set_preset_field(PresetKind::Material, text, name, value).unwrap();
+        let text = "// Wet.\nmaterial Wet: materials.brick {\n    roughness: 0.2, // smooth\n    coat: { strength: 1 },\n    maps: {\n        normal: \"a,b.png\",\n    }\n}\n";
+        assert_eq!(set(text, "roughness", Some("0.5")), text.replace("0.2", "0.5"));
+        assert_eq!(set(text, "coat.strength", Some("0.3")), text.replace("strength: 1", "strength: 0.3"));
+        assert_eq!(set(text, "coat.roughness", Some("0.1")), text.replace("strength: 1 }", "strength: 1, roughness: 0.1 }"));
+        assert_eq!(set(text, "maps.height", Some("\"h.png\"")), text.replace("b.png\",\n", "b.png\",\n        height: \"h.png\",\n"));
+        assert_eq!(set(text, "metallic", Some("1")), text.replace("    }\n}", "    },\n    metallic: 1,\n}"));
+        assert_eq!(set(text, "fabric.fuzz", Some("0.4")), text.replace("    }\n}", "    },\n    fabric: { fuzz: 0.4 },\n}"));
+        // Out again. A group goes with its last field.
+        assert_eq!(set(text, "roughness", None), text.replace("    roughness: 0.2, // smooth\n", ""));
+        assert_eq!(set(text, "coat.strength", None), text.replace("    coat: { strength: 1 },\n", ""));
+        assert_eq!(set(text, "unlit", None), text);
+        assert_eq!(set("material Dry { }", "unlit", Some("true")), "material Dry {\n    unlit: true,\n}");
+        assert_eq!(set("material Dry { unlit: true, roughness: 1 }", "unlit", None), "material Dry { roughness: 1 }");
+        let lines = "material Dry {\r\n    unlit: true\r\n}\r\n";
+        assert_eq!(set(lines, "roughness", Some("1")), "material Dry {\r\n    unlit: true,\r\n    roughness: 1,\r\n}\r\n");
+        let list = "material Old { wear: { effects: [{ effect: rust, amount: 0.5 }, { effect: dust }], amount: 1 } }";
+        assert_eq!(set(list, "wear.amount", Some("0.5")), list.replace("amount: 1 }", "amount: 0.5 }"));
+        assert_eq!(set(list, "wear.effects", Some("[]")), "material Old { wear: { effects: [], amount: 1 } }");
+        for (text, value) in [("material Dry {", "1"), ("material Dry { }", "}")] {
+            assert!(set_preset_field(PresetKind::Material, text, "roughness", Some(value)).is_err());
+        }
     }
 
     #[test]
