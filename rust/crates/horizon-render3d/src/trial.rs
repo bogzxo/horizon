@@ -1654,13 +1654,6 @@ pub static HAIR_WIDTH: Switch = Switch::new(
     1.0,
     "",
 );
-pub static HAIR_SOLID: Switch = Switch::new(
-    "hair_solid",
-    "The least pixel coverage of the thin hair tips that are kept. At 0, every tip covers its own width",
-    [0.0, 1.0, 0.05],
-    0.35,
-    "TRIAL_HAIR_SOLID",
-);
 pub static CROWN_NORMALS: Switch = Switch::new(
     "crown_normals",
     "Streamed trees. Shade leaves as part of their own crown, including trees in grouped meshes",
@@ -1733,7 +1726,7 @@ pub static ALL: &[&Switch] = &[
     &LAYER_READS, &MEADOW_COVER, &TURF_LAYER, &LAYER_BOUNDS, &TUFT_WINDOWS,
     &ROCK_LEDGES, &ROCK_DETAIL, &LITTER_MAPS, &SHORE_MIX,
     &GRASS_PIXELS,
-    &HAIR, &HAIR_AMOUNT, &HAIR_WIDTH, &HAIR_SOLID,
+    &HAIR, &HAIR_AMOUNT, &HAIR_WIDTH,
     &CUTOUT_PX,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &CELL_PARTS, &CELL_BUDGET,

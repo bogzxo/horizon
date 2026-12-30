@@ -36,8 +36,8 @@ struct GpuHair {                      // 256 bytes
 /// direction out of the hair in the upper half of the last one.
 const POSED_WORDS = 6u;
 const MOST_STEPS = 32u;
-/// The least share of its pixels that a strand tip covers, see `hair_solid` in trial.rs.
-const TRIAL_HAIR_SOLID = 0.35;
+/// The least share of its pixels that a strand tip covers.
+const TIP_COVERAGE = 0.35;
 
 fn fold(n: vec3<f32>) -> vec2<f32> {
     let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-9);
@@ -279,7 +279,7 @@ fn tone_of(strand: u32) -> f32 {
 /// Together they cover the same.
 fn covers(share: f32, strand: u32, along: f32) -> f32 {
     // Keep the fine roots as they were. Away from the scalp, favor fewer continuous tips at the same mean coverage.
-    let solid = TRIAL_HAIR_SOLID * smoothstep(0.18, 0.62, along);
+    let solid = TIP_COVERAGE * smoothstep(0.18, 0.62, along);
     if solid <= 0.0 || share >= solid { return share; }
     let stay = share / max(solid, 0.01);
     // Those next to the border between the ones that end and the ones that stay are in between, so that none goes in one step as the
