@@ -1340,8 +1340,11 @@ fn movers_are_drawn_over_what_is_still() {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_cable_that_swings_leaves_the_pages_below_the_air_alone() {
-    use crate::trial::CASTER_PARTS;
+    use crate::trial::{CASTER_PARTS, CASTER_SHADOW_REST};
     each("a_cable_that_swings_leaves_the_pages_below_the_air_alone", |name, gpu| {
+        // A far level of the sun would keep a string that is off by less than a quarter of a texel, which nobody sees, and here all pages have
+        // to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         let mut cable = horizon_nanite::mesh3d::primitives::sphere(1.0, 96);
         for p in &mut cable.positions {
             let along = p.y;
@@ -1375,6 +1378,7 @@ fn a_cable_that_swings_leaves_the_pages_below_the_air_alone() {
         };
         let found = [play(0.0), play(1.0)];
         CASTER_PARTS.set(CASTER_PARTS.usual);
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
         println!("{name}: pages drawn in 12 frames with one box and with parts, {found:?}");
         assert!(found[1] > 0 && found[1] * 2 < found[0], "{name}: {found:?}");
     });
