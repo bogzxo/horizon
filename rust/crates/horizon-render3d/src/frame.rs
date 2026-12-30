@@ -574,6 +574,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         tracks::PASSES,
         particles::PASSES,
         debug::PASSES,
+        crate::debug_draw::PASSES,
         stream::PASSES,
     ]
     .into_iter()

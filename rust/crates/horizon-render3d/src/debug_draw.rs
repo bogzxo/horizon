@@ -9,6 +9,7 @@ use glam::Vec3;
 use horizon_core::Color;
 
 use crate::frame::FrameContext;
+use crate::pass::{PassDesc, PassKind, texture_depth, uniform};
 use crate::resources::{Gpu, LAYER_FORMAT, ViewResources};
 
 /// A corner of a line or triangle, in world metres and display color.
@@ -155,7 +156,7 @@ impl DebugDraw3D {
     }
 }
 
-pub(crate) const SHADER: &str = r#"
+const SHADER: &str = r#"
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
 
@@ -188,6 +189,18 @@ fn fs_draw(point: Point) -> @location(0) vec4<f32> {
 "#;
 
 const LABEL: &str = "3D debug drawings";
+const DRAW: PassDesc = PassDesc {
+    entry: "vs_draw",
+    also: &["fs_draw"],
+    kind: PassKind::Draw,
+    max_storage: 0,
+    shader: &[crate::shaders::COMMON, SHADER],
+    groups: &[&[
+        uniform::<horizon_nanite::gpu::GpuView>(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+        texture_depth(1, wgpu::ShaderStages::FRAGMENT),
+    ]],
+};
+pub(crate) const PASSES: &[&PassDesc] = &[&DRAW];
 
 struct Pipelines {
     layout: wgpu::BindGroupLayout,
@@ -200,23 +213,18 @@ impl Pipelines {
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(LABEL),
-            entries: &[
-                crate::pass::uniform::<horizon_nanite::gpu::GpuView>(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                crate::pass::texture_depth(1, wgpu::ShaderStages::FRAGMENT),
-            ],
+            entries: DRAW.groups[0],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(LABEL), bind_group_layouts: &[Some(&layout)], immediate_size: 0,
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(LABEL), source: wgpu::ShaderSource::Wgsl([crate::shaders::COMMON, SHADER].concat().into()),
-        });
+        let module = device.create_shader_module(DRAW.module());
         let pipeline = |topology| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(LABEL),
             layout: Some(&pipeline_layout),
             primitive: wgpu::PrimitiveState { topology, ..Default::default() },
             vertex: wgpu::VertexState {
-                module: &module, entry_point: Some("vs_draw"), compilation_options: Default::default(),
+                module: &module, entry_point: Some(DRAW.entry), compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
@@ -226,7 +234,7 @@ impl Pipelines {
             depth_stencil: None,
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &module, entry_point: Some("fs_draw"), compilation_options: Default::default(),
+                module: &module, entry_point: Some(DRAW.also[0]), compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: LAYER_FORMAT, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL,
                 })],
