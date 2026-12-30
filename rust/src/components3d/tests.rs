@@ -864,6 +864,22 @@ entity Fountain {
     assert_eq!(state(&again), state(&world));
 }
 
+/// Whatever a saved scene says of a material counts more than its file, so it must not say what nobody has set.
+#[test]
+fn a_saved_scene_says_of_a_material_only_what_is_its_own() {
+    let own = "scene 3d entity Coat { Material3D wool { material: \"materials/wool.material.hor\", roughness: 0.4, metallic: 0 } }";
+    let (mut world, report) = load(own);
+    assert!(report.is_clean(), "{report:?}");
+    let coat = world.find("Coat").unwrap();
+    // Code that sets a field doesn't note it.
+    world.get_mut::<Material3D>(coat).unwrap().occlusion = 0.5;
+    let text = save(&world);
+    for (field, is_there) in [("material:", true), ("roughness:", true), ("metallic:", true), ("occlusion:", true), ("base_color:", false), ("fabric:", false)] {
+        assert_eq!(text.contains(field), is_there, "{field} in {text}");
+    }
+    assert_eq!(state(&load(&save(&load(&text).0)).0), state(&load(&text).0));
+}
+
 #[test]
 fn a_wrong_layer_is_reported_with_its_entity_and_field() {
     for (wrong, message) in [
