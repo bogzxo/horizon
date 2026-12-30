@@ -49,7 +49,7 @@ impl PiecesOf {
             && match (&self.of, &other.of) {
                 (Whole::Model(a), Whole::Model(b)) => a == b,
                 (Whole::Block(a), Whole::Block(b)) => a.is_like(b),
-                (Whole::Made(a), Whole::Made(b)) => a == b,
+                (Whole::Made(a), Whole::Made(b)) => a.is_like(b),
                 _ => false,
             }
     }

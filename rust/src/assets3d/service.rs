@@ -834,12 +834,8 @@ impl CookService {
 
     fn provide_made_collisions(&mut self, world: &mut World) {
         let mut ready = Vec::new();
-        for (id, section) in world.query::<MadeSection3D>().filter(|(id, part)| part.collision && world.hierarchy_enabled(*id)) {
-            let building = section.family == crate::components3d::sections::SectionFamily::Building;
-            if building && (crate::components3d::previews_building(world, id)
-                || world.get::<Collider3D>(id).is_some() && world.get::<crate::components3d::BuildingCollider3D>(id).is_none()) {
-                continue;
-            }
+        for (id, section) in world.query::<MadeSection3D>().filter(|(id, section)| needs_made_collider(world, *id, section)) {
+            let building = section.family == SectionFamily::Building;
             let address = Arc::as_ptr(&section.life) as usize;
             let ticket = self.made_collision(&section.life, &section.recipe).ticket;
             let Some(CookState::Ready(mesh)) = self.meshes.state(ticket) else { continue };
@@ -917,18 +913,16 @@ impl CookService {
     pub fn prepare_collisions(&mut self, world: &World, starts: bool) -> usize {
         self.collect();
         let mut busy = 0;
-        for (id, section) in world.query::<MadeSection3D>() {
-            if section.collision && world.hierarchy_enabled(id) {
-                let ticket = self.made_collision(&section.life, &section.recipe).ticket;
-                let waiting = match self.meshes.state(ticket) {
-                    Some(CookState::Waiting | CookState::Cooking { .. }) => true,
-                    Some(CookState::Ready(mesh)) if mesh.collision.indices.len() > SMALL => self.made
-                        .get(&(Arc::as_ptr(&section.life) as usize)).and_then(|part| part.geometry.as_ref())
-                        .is_none_or(|(id, solid)| *id != mesh.id || solid.shape.get().is_none() || solid.workers.load(Ordering::Acquire) > 0),
-                    _ => false,
-                };
-                busy += usize::from(waiting);
-            }
+        for (_, section) in world.query::<MadeSection3D>().filter(|(id, section)| needs_made_collider(world, *id, section)) {
+            let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+            let waiting = match self.meshes.state(ticket) {
+                Some(CookState::Waiting | CookState::Cooking { .. }) => true,
+                Some(CookState::Ready(mesh)) if mesh.collision.indices.len() > SMALL => self.made
+                    .get(&(Arc::as_ptr(&section.life) as usize)).and_then(|part| part.geometry.as_ref())
+                    .is_none_or(|(id, solid)| *id != mesh.id || solid.shape.get().is_none() || solid.workers.load(Ordering::Acquire) > 0),
+                _ => false,
+            };
+            busy += usize::from(waiting);
         }
         let large = |collision: &Collision| collision.mesh.indices.len() > SMALL;
         if !self.collisions.values().any(large) {
@@ -983,6 +977,18 @@ impl CookService {
             }
         }
     }
+}
+
+fn needs_made_collider(world: &World, id: EntityId, section: &MadeSection3D) -> bool {
+    if !section.collision || !world.hierarchy_enabled(id) {
+        return false;
+    }
+    if section.family != SectionFamily::Building {
+        return true;
+    }
+    let uses_authored_shape = world.get::<Collider3D>(id).is_some()
+        && world.get::<crate::components3d::BuildingCollider3D>(id).is_none();
+    !uses_authored_shape && !crate::components3d::previews_building(world, id)
 }
 
 /// HORIZON_BRICK_MODELS lists project paths and the gaps and millimetres to try on each.
