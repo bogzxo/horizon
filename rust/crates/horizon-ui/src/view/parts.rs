@@ -355,6 +355,8 @@ pub(super) enum Ground {
     Behind,
     /// The ground of what opens over the rest.
     Popup,
+    /// A plate over a scene or a picture, as large as [`View::plate_size`](super::View::plate_size) says.
+    Plate,
 }
 
 /// Where a [`ViewModel`](super::ViewModel) puts its parts, from top to bottom.
@@ -717,6 +719,11 @@ impl Parts<'_> {
     /// It opens over the rest, as a dialog does.
     pub const fn stands_over_the_rest(&mut self) {
         self.ground = Ground::Popup;
+    }
+
+    /// It is a row of buttons on a plate over a scene or a picture. [`View::plate_size`](super::View::plate_size) says how large it is.
+    pub const fn on_a_plate(&mut self) {
+        self.ground = Ground::Plate;
     }
 
     /// Tab goes round the fields while one of them has the keyboard, and to the buttons after the list.

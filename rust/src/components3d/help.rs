@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const SOURCES: [&str; 37] = [
+const SOURCES: &[&str] = &[
+    include_str!("wear.rs"),
     include_str!("../components3d.rs"),
     include_str!("audio_area.rs"),
     include_str!("material.rs"),
@@ -47,7 +48,7 @@ const SOURCES: [&str; 37] = [
 /// By the component's name, then by the field's.
 static TEXTS: LazyLock<HashMap<&str, HashMap<&str, String>>> = LazyLock::new(|| {
     let mut texts: HashMap<_, HashMap<_, _>> = HashMap::new();
-    for (component, field, text) in SOURCES.into_iter().flat_map(read) {
+    for (component, field, text) in SOURCES.iter().copied().flat_map(read) {
         texts.entry(component).or_default().insert(field, text);
     }
     texts

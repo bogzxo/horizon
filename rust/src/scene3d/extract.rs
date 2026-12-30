@@ -60,6 +60,7 @@ mod growths;
 mod hair;
 pub use hair::{HairFault, HairStyles3D};
 mod particles;
+mod paths;
 mod places;
 mod plants;
 mod rain;
@@ -174,6 +175,7 @@ enum Shape {
     Pieces(Box<breaking::InPieces>),
     /// A piece of a terrain, by its x and z.
     Terrain(IVec2),
+    Made(paths::Made),
 }
 
 impl Shape {
@@ -183,7 +185,7 @@ impl Shape {
             Self::Mesh(mesh) => Some(mesh),
             Self::Garment(garment) => Some(&garment.mesh),
             Self::Pieces(pieces) => pieces.model.as_ref(),
-            Self::Block(_) | Self::Cut(_) | Self::Terrain(_) => None,
+            Self::Block(_) | Self::Cut(_) | Self::Terrain(_) | Self::Made(_) => None,
         }
     }
 }
@@ -1357,6 +1359,14 @@ impl Extractor3D {
                 };
                 self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
                 drawn = true;
+            } else if kind == TypeId::of::<crate::components3d::sections::MadeSection3D>() {
+                if let Some(section) = walk.world.component::<crate::components3d::sections::MadeSection3D>(info.id)
+                    && let (shown, Some(matrix)) = place()
+                {
+                    let at = self.made_slot(info.id, section);
+                    self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
+                    drawn = true;
+                }
             } else if kind == TypeId::of::<Terrain3D>() {
                 // Only the first counts, for physics and for its layers too.
                 if let Some(look) = walk.world.component::<Terrain3D>(info.id).filter(|_| info.enabled && !has_ground).and_then(Terrain3D::look)
@@ -1761,7 +1771,7 @@ impl Extractor3D {
             Shape::Block(_) | Shape::Cut(_) => true,
             // The largest part of a crate is still the crate, and its squares stay where they were.
             Shape::Pieces(pieces) => pieces.is_block(),
-            Shape::Mesh(_) | Shape::Garment(_) | Shape::Terrain(_) => false,
+            Shape::Mesh(_) | Shape::Garment(_) | Shape::Terrain(_) | Shape::Made(_) => false,
         };
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
@@ -1818,7 +1828,7 @@ impl Extractor3D {
                         Shape::Block(block) => block_material(&block.material),
                         Shape::Cut(_) => block_material(name),
                         Shape::Pieces(pieces) if pieces.is_block() => block_material(name),
-                        Shape::Mesh(_) | Shape::Garment(_) | Shape::Pieces(_) | Shape::Terrain(_) => return None,
+                        Shape::Mesh(_) | Shape::Garment(_) | Shape::Pieces(_) | Shape::Terrain(_) | Shape::Made(_) => return None,
                     };
                     material.flags |= if slot.rides { MATERIAL_OWN_GRID } else { 0 };
                     Some(material)
@@ -1878,6 +1888,7 @@ impl Extractor3D {
                     if let Some((color, is_painted)) = slot.dye.and_then(|dye| hair::dye_for(name, own, dye)) {
                         dressed = dyed(dressed, color, is_painted);
                     }
+                    let growth = if growth != 0 && crate::components3d::takes_growth(name, own, over) { growth } else { 0 };
                     grown(dry_until(dressed, dry), growth)
                 }));
                 slot.materials = Some(run);
@@ -2138,6 +2149,7 @@ fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<Me
         Shape::Pieces(pieces) => (meshes.pieces(&pieces.of), Vec3::ONE),
         // Made with the heights at hand, see `Extractor3D::terrain`.
         Shape::Terrain(_) => (None, Vec3::ONE),
+        Shape::Made(made) => (meshes.made(id, &made.recipe), Vec3::ONE),
     }
 }
 

@@ -549,15 +549,71 @@ fn facts_stand_between_the_title_and_the_words_and_are_read_aloud() {
     assert_eq!(node.description, "Server. User: shop. Port: 5432. Builds the program and starts it.");
 }
 
-#[test]
-fn a_hidden_line_says_its_text_to_the_program_only() {
-    let mut palette = CommandPalette::of_a_host("Password").that_hides_text();
-    palette.set_answers(true);
+/// A side that asks for a password, with a check below it.
+fn with_secret(id: &str) -> PaletteSide {
+    let secret = PaletteSecret { id: id.to_owned(), title: "Password".to_owned(), hint: "Empty if saved".to_owned(), keeps: "Save".to_owned() };
+    PaletteSide { secret: Some(secret), steps: Vec::new(), ..side(0) }
+}
+
+fn asking() -> Shown {
+    let mut palette = CommandPalette::of_a_host("").that_keeps_its_height();
     palette.set_rows(rows());
-    let mut shown = Shown::new(palette);
-    shown.types("1+1");
-    assert_eq!((shown.palette().query(), shown.palette().answer()), ("1+1", None), "no answer shows what was typed");
+    palette.set_side(Some(with_secret("one")));
+    Shown::new(palette)
+}
+
+#[test]
+fn a_secret_beside_the_rows_is_typed_there_and_enter_presses_the_first_button() {
+    let mut shown = asking();
+    shown.key(Key::Tab);
+    shown.types("pass word");
+    shown.key(Key::Down);
+    assert_eq!((shown.palette().query(), shown.palette().secret()), ("", Some(("one", "pass word"))));
+    assert_eq!(shown.chosen(), "run", "the rows stay where they are");
+    assert!(shown.actions().is_empty());
+    shown.key(Key::Enter);
+    assert_eq!(shown.actions(), [Action::Custom("all".to_owned())]);
+    shown.key(Key::Tab);
+    assert!(!shown.palette().keeps_secret(), "nothing is saved unless somebody wants it");
+    shown.key(Key::Space);
+    shown.types(" ");
+    assert!(shown.palette().keeps_secret());
+    assert_eq!(shown.palette().query(), "");
+    shown.key(Key::Tab);
+    shown.key(Key::Enter);
+    assert_eq!(shown.actions(), [Action::Custom("all".to_owned())]);
+    let mut shown = asking();
+    let places = shown.palette().side().expect("a side").places(shown.places().side, shown.palette().line.part);
+    shown.click(places.secret.center());
+    shown.types("a");
+    shown.click(places.keeps.center());
+    assert_eq!((shown.palette().secret(), shown.palette().keeps_secret()), (Some(("one", "a")), true));
+    shown.click(shown.places().field.center());
+    shown.types("r");
+    assert_eq!((shown.palette().query(), shown.palette().secret()), ("r", Some(("one", "a"))));
+}
+
+#[test]
+fn a_secret_is_gone_with_what_it_belongs_to_and_no_one_reads_it_aloud() {
+    let mut shown = asking();
+    shown.change(CommandPalette::go_to_secret);
+    shown.types("hunter");
     let node = shown.palette().access_node(shown.ui.bounds(shown.id).expect("a place")).expect("a node");
-    assert_eq!(node.children[0].role, Role::PasswordInput);
-    assert!(!format!("{node:?}").contains("1+1"), "{node:?}");
+    let words = format!("{node:?}");
+    assert!(words.contains("PasswordInput") && words.contains("CheckBox") && !words.contains("hunter"), "{words}");
+    assert!(!format!("{:?}", shown.palette().secret).contains("hunter"), "a log can't hold it");
+    shown.change(|palette| palette.set_side(Some(PaletteSide { says: "Connecting...".to_owned(), ..with_secret("one") })));
+    shown.types("2");
+    assert_eq!(shown.palette().secret(), Some(("one", "hunter2")), "it stays while the same is asked for");
+    shown.change(|palette| palette.set_side(Some(with_secret("two"))));
+    assert_eq!(shown.palette().secret(), Some(("two", "")));
+    shown.types("r");
+    assert_eq!(shown.palette().query(), "r", "the line above the rows has the keyboard again");
+    shown.change(|palette| palette.set_side(Some(side(1))));
+    assert_eq!(shown.palette().secret(), None);
+    let mut shown = asking();
+    shown.key(Key::Tab);
+    shown.types("hunter");
+    shown.key(Key::Escape);
+    assert_eq!(shown.palette().secret(), Some(("one", "")), "a closed one keeps nothing");
 }

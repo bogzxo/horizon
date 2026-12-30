@@ -180,6 +180,17 @@ pub(crate) fn visible_sections(world: &World, owner: EntityId) -> Option<&[Area]
         .map(Vec::as_slice)
 }
 
+pub(crate) fn path_cells_version(world: &World) -> Option<u64> {
+    world.resources.get::<Runtime>().map(|active| active.path_cells_version)
+}
+
+pub(crate) fn path_cells_cover(world: &World, [low, high]: [Vec2; 2]) -> bool {
+    let Some(active) = world.resources.get::<Runtime>() else { return true };
+    let bounds = rstar::AABB::from_corners(low.to_array(), high.to_array());
+    let mut cells = active.source.index.locate_in_envelope_intersecting(bounds).peekable();
+    cells.peek().is_none() || cells.any(|cell| active.loaded.get(&cell.data).is_some_and(|loaded| !loaded.failed))
+}
+
 struct Loaded {
     roots: Vec<EntityId>,
     failed: bool,
@@ -194,6 +205,7 @@ pub(crate) struct Runtime {
     pending: VecDeque<super::super::Change<Cell>>,
     arrivals: HashMap<Key, arrival::Arrival>,
     loaded: HashMap<Key, Loaded>,
+    path_cells_version: u64,
     areas: HashMap<usize, EntityId>,
     cameras: Vec<EntityId>,
     players: Vec<EntityId>,
@@ -380,6 +392,7 @@ pub fn apply(
         loader: None,
         requests_3d: None,
         loaded: HashMap::new(),
+        path_cells_version: 0,
         pending: VecDeque::new(),
         arrivals: HashMap::new(),
         last: None,
@@ -515,6 +528,7 @@ impl Runtime {
                     bytes,
                 },
             );
+            self.path_cells_version += 1;
             world
                 .resources
                 .get_or_default::<Display>()
@@ -526,6 +540,7 @@ impl Runtime {
                 .get_or_default::<Display>()
                 .set(key, cell.surfaces);
             if let Some(old) = self.loaded.remove(&key) {
+                self.path_cells_version += 1;
                 for id in old.roots {
                     world.resources.get_or_default::<Sections>().0.remove(&id);
                     world.destroy(id);

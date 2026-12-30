@@ -67,7 +67,7 @@ impl Cells {
         for (_, corners) in triangles(points, faces) {
             let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalize_or_zero();
             sample(corners, size / FINE, |at, share| {
-                let cell = cells.entry(cell_of(at, size)).or_insert(Cell { at: Vec3::ZERO, normal: Vec3::ZERO, area: 0.0, nook: 0.0 });
+                let cell = cells.entry(surface_cell(at, normal, size)).or_insert(Cell { at: Vec3::ZERO, normal: Vec3::ZERO, area: 0.0, nook: 0.0 });
                 cell.at += at * share;
                 cell.normal += normal * share;
                 cell.area += share;
@@ -89,13 +89,15 @@ impl Cells {
 
     /// Looks two cells away for surface that rises in front of this one.
     fn nook(&self, number: IVec3, cell: &Cell) -> f32 {
-        let there = around().filter_map(|beside| self.cells.get(&(number + beside * 2)));
-        let (rises, count) = there.fold((0.0, 0.0), |(rises, count), other| {
-            let up = cell.normal.dot((other.at - cell.at).normalize_or_zero());
-            (rises + up.max(0.0), count + 1.0)
-        });
-        // In the corner of a room about a quarter of what is around it.
-        if count == 0.0 { 0.0 } else { ((rises / count - 0.05) * 4.0).clamp(0.0, 1.0) }
+        around().chain(around().map(|beside| beside * 2))
+            .filter_map(|beside| self.cells.get(&(number + beside)))
+            .filter_map(|other| {
+                let along = other.at - cell.at;
+                (along.length_squared() <= (self.size * 2.5).powi(2)).then_some((along.normalize_or_zero(), other.normal))
+            })
+            .map(|(toward, facing)| cell.normal.dot(toward).max(0.0) * facing.dot(-toward).max(0.0))
+            .fold(0.0, f32::max)
+            .sqrt()
     }
 
     /// Metres from one side of a cell to the other.
@@ -177,6 +179,12 @@ impl Cells {
 
 fn cell_of(at: Vec3, size: f32) -> IVec3 {
     (at / size).floor().as_ivec3()
+}
+
+/// A surface on a grid plane belongs to the cell just inside the face. Without the offset, floating-point interpolation puts
+/// samples of the same flat face into two different layers of cells.
+pub(crate) fn surface_cell(at: Vec3, normal: Vec3, size: f32) -> IVec3 {
+    cell_of(at - normal * (size * 0.002), size)
 }
 
 /// The 26 cells around one.
@@ -312,6 +320,7 @@ pub(crate) mod tests {
         points.extend(others);
         let cells = Cells::new(&points, &faces, 0.1);
         let nook = |x: f32, y: f32, z: f32| cells.get(cells.cell_of(Vec3::new(x, y, z) - 0.001)).unwrap().nook;
+        println!("nook {:.3}, flat wall {:.3}, outside edge {:.3}", nook(0.95, 1.0, 0.4), nook(2.5, 1.0, 0.4), nook(3.0, 1.0, 0.4));
         assert!(nook(0.95, 1.0, 0.4) > 0.4, "{}", nook(0.95, 1.0, 0.4));
         assert!(nook(2.5, 1.0, 0.4) < 0.05 && nook(3.0, 1.0, 0.4) < 0.05);
     }

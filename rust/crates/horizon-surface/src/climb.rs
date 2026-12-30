@@ -78,7 +78,10 @@ pub fn climb(cells: &Cells, roots: &[Vec3], climbing: &Climbing) -> Vec<Place> {
     let mut taken: HashMap<IVec3, Vec<usize>> = HashMap::new();
     let mut tips = BinaryHeap::new();
     for (number, cell) in rooted(cells, roots, up, length).into_iter().enumerate() {
-        tips.push(Tip { away: 0.0, number: number as u32, cell, at: cells.get(cell).map_or(Vec3::ZERO, |cell| cell.at), along: up });
+        if let Some(root) = cells.get(cell) {
+            let along = up.reject_from_normalized(root.normal).try_normalize().unwrap_or_else(|| root.normal.any_orthonormal_vector());
+            tips.push(Tip { away: 0.0, number: number as u32, cell, at: root.at, along });
+        }
     }
     let mut number = tips.len() as u32;
     while let Some(tip) = tips.pop() {
@@ -113,8 +116,8 @@ pub fn climb(cells: &Cells, roots: &[Vec3], climbing: &Climbing) -> Vec<Place> {
             let turn = chance.between(-WANDERS, WANDERS) + if branch > 0 { 0.9 * chance.between(-1.0, 1.0).signum() } else { 0.0 };
             // It holds on to walls. On a roof it goes on as it came, and over the far edge it hangs down.
             let wanted = flat(tip.along) * KEEPS + flat(up) * RISES + aside * turn;
-            if let Some((cell, at)) = step(cells, tip.cell, tip.at, wanted.normalize_or(flat(tip.along)), spacing) {
-                tips.push(Tip { away: tip.away + at.distance(tip.at).max(spacing * 0.5), number, cell, at, along: at - tip.at });
+            if let Some((cell, at, along)) = step(cells, tip.cell, tip.at, wanted.normalize_or(flat(tip.along)), spacing) {
+                tips.push(Tip { away: tip.away + at.distance(tip.at).max(spacing * 0.5), number, cell, at, along });
                 number += 1;
             }
         }
@@ -123,37 +126,33 @@ pub fn climb(cells: &Cells, roots: &[Vec3], climbing: &Climbing) -> Vec<Place> {
 }
 
 /// The cell about `spacing` metres from `at` that is most in the direction `way`, going from one cell to the next.
-fn step(cells: &Cells, mut cell: IVec3, at: Vec3, way: Vec3, spacing: f32) -> Option<(IVec3, Vec3)> {
+fn step(cells: &Cells, mut cell: IVec3, at: Vec3, way: Vec3, spacing: f32) -> Option<(IVec3, Vec3, Vec3)> {
     let (mut here, mut way) = (at, way);
     let mut before = cell;
     for _ in 0..=(spacing / cells.size()).ceil() as u32 * 2 {
         let from = cells.get(cell)?;
-        // One that is far aside is only taken where there is no other, as at an edge.
-        let good = |number: &IVec3| {
-            let there = cells.get(*number)?;
+        let good = |number: IVec3| {
+            let there = cells.get(number)?;
+            if number == before || there.normal == Vec3::ZERO || from.normal.dot(there.normal) < AROUND {
+                return None;
+            }
+            // At a sharp turn, advancing onto the next face can be sideways from the current face's point of view.
+            let continued = Quat::from_rotation_arc(from.normal, there.normal) * way;
+            let between = (way + continued).normalize_or(continued);
             let toward = (there.at - here).normalize_or_zero();
-            (*number != before && from.normal.dot(there.normal) >= AROUND && toward.dot(way) > 0.2).then(|| toward.dot(way))
+            let score = toward.dot(between);
+            (score > 0.2).then_some((score, number, continued))
         };
-        let next = around().map(|beside| cell + beside).filter_map(|number| Some((good(&number)?, number)));
-        let next = next.max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| order(b.1, a.1))).map(|(_, number)| number);
-        let next = next.or_else(|| over_the_edge(cells, cell, before))?;
+        let next = around().map(|beside| cell + beside).filter_map(good);
+        let Some((_, next, continued)) = next.max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| order(b.1, a.1))) else { break };
         let there = cells.get(next)?;
-        // Around an edge the way turns with the surface.
-        way = (Quat::from_rotation_arc(from.normal, there.normal) * way).normalize_or(way);
+        way = continued.normalize_or(way);
         (before, cell, here) = (cell, next, there.at);
         if here.distance(at) >= spacing {
             break;
         }
     }
-    (here.distance(at) >= spacing * 0.5).then_some((cell, here))
-}
-
-/// The neighbour that faces the most to another side, for a strand that has come to the end of a wall.
-fn over_the_edge(cells: &Cells, cell: IVec3, before: IVec3) -> Option<IVec3> {
-    let from = cells.get(cell)?.normal;
-    let turned = |number: IVec3| Some((from.dot(cells.get(number)?.normal), number));
-    let all = around().map(|beside| cell + beside).filter(|number| *number != before).filter_map(turned);
-    all.filter(|(cosine, _)| (AROUND..0.8).contains(cosine)).min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| order(a.1, b.1))).map(|(_, number)| number)
+    (here.distance(at) >= spacing * 0.5).then_some((cell, here, way))
 }
 
 /// Turns up to `normal` and -Z to `along`.
@@ -166,8 +165,8 @@ fn turned(normal: Vec3, along: Vec3) -> Quat {
 /// The cells of the roots, each once.
 fn rooted(cells: &Cells, roots: &[Vec3], up: Vec3, length: f32) -> Vec<IVec3> {
     let is_wall = |normal: Vec3| normal != Vec3::ZERO && normal.dot(up).abs() < 0.7;
+    let foot = cells.iter().map(|(_, cell)| cell.at.dot(up)).fold(f32::MAX, f32::min);
     let mut found: Vec<IVec3> = if roots.is_empty() {
-        let foot = cells.iter().map(|(_, cell)| cell.at.dot(up)).fold(f32::MAX, f32::min);
         let mut walls: Vec<_> =
             cells.iter().filter(|(_, cell)| is_wall(cell.normal) && cell.at.dot(up) - foot < 2.0 * cells.size()).map(|(number, cell)| (number, cell.at)).collect();
         walls.sort_by(|a, b| order(a.0, b.0));
@@ -182,7 +181,15 @@ fn rooted(cells: &Cells, roots: &[Vec3], up: Vec3, length: f32) -> Vec<IVec3> {
     } else {
         let nearest = |root: &Vec3| {
             let by = |a: &(IVec3, f32), b: &(IVec3, f32)| a.1.total_cmp(&b.1).then_with(|| order(a.0, b.0));
-            cells.iter().filter(|(_, cell)| cell.normal != Vec3::ZERO).map(|(number, cell)| (number, cell.at.distance_squared(*root))).min_by(by)
+            let found = cells.iter().filter(|(_, cell)| cell.normal != Vec3::ZERO);
+            let distance = |(number, cell): (IVec3, &crate::cells::Cell)| (number, cell.at.distance(*root));
+            let closest = found.map(distance).min_by(by)?;
+            // At the foot of a wall the cell on the ground can be a little closer.
+            if root.dot(up) - foot < 2.0 * cells.size() && !is_wall(cells.get(closest.0)?.normal) {
+                let wall = cells.iter().filter(|(_, cell)| is_wall(cell.normal)).map(distance).min_by(by);
+                return Some(wall.filter(|wall| wall.1 <= closest.1 + cells.size() * 0.5).unwrap_or(closest));
+            }
+            Some(closest)
         };
         roots.iter().filter_map(nearest).map(|(number, _)| number).collect()
     };
@@ -206,8 +213,9 @@ mod tests {
         let climbing = Climbing { length: 2.5, seed: 3, ..Default::default() };
         let leaves = climb(&cells, &[root], &climbing);
         assert_eq!(leaves, climb(&cells, &[root], &climbing));
-        assert!(leaves.len() > 40, "{}", leaves.len());
         let highest = leaves.iter().map(|leaf| leaf.at.y).fold(0.0, f32::max);
+        println!("{} wall leaves reach {highest:.3} m", leaves.len());
+        assert!(leaves.len() > 40, "{}", leaves.len());
         assert!(highest > 1.2, "{highest}");
         for (number, leaf) in leaves.iter().enumerate() {
             assert!((leaf.rotation * Vec3::Y).dot(leaf.normal) > 0.99 && leaf.rotation.is_normalized(), "{leaf:?}");
@@ -222,6 +230,9 @@ mod tests {
     #[test]
     fn a_long_one_goes_over_the_roof() {
         let leaves = climb(&house(), &[Vec3::new(0.0, 0.0, 2.0)], &Climbing { length: 7.0, ..Default::default() });
+        let top = leaves.iter().filter(|leaf| leaf.normal.y > 0.9).count();
+        let high = leaves.iter().map(|leaf| leaf.at.y).fold(0.0, f32::max);
+        println!("{} leaves, {top} on the roof, highest {high:.3} m", leaves.len());
         assert!(leaves.iter().any(|leaf| leaf.normal.y > 0.9), "{}", leaves.len());
     }
 

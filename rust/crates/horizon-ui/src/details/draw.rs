@@ -38,6 +38,7 @@ impl Details {
                     Item::Image(image, area) => canvas.image(image, area.translate(from), Color::WHITE),
                     Item::Rule(y) => parts::rule(canvas, t, bounds.x, (y + from.y).round(), bounds.width),
                     Item::Ground(area) => canvas.rounded_rect(area.translate(from), t.radius(corner::BUTTON), t.field()),
+                    Item::Card(area) => canvas.rounded_rect(area.translate(from), t.radius(corner::BUTTON), t.card()),
                     Item::Dot(at) => canvas.circle(*at + from, control::POINT, t.accent),
                     Item::Keys { right, middle, keys } => {
                         parts::keys(canvas, &usual, t, right + from.x, middle + from.y, keys);

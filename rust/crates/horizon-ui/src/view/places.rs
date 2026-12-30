@@ -355,8 +355,17 @@ const BESIDE: f32 = 40.0;
 /// The room of the bar above the columns, in which its buttons stand in the middle.
 const BAR: f32 = (height::HEAD - height::BUTTON) * 0.5;
 
+/// Between the edge of a plate and its buttons.
+const PLATE: f32 = space::HAIR + line::THIN;
+
 /// The places of all parts: the bar over the whole width, the columns below it, what is open over them, and the foot.
 fn places(parts: &[Part], ground: Ground, bounds: Rect, keyboard: Option<Spot>) -> Vec<Place> {
+    if ground == Ground::Plate {
+        // Buttons keep some room to the edges of a panel, which is another one on a plate.
+        let corner = bounds.min() + Vec2::new(PLATE - space::NEAR, PLATE - space::HAIR);
+        let size = Vec2::new(bounds.width - (PLATE - space::NEAR) * 2.0, bounds.height);
+        return column(parts, ground, Rect::from_min_size(corner, size), keyboard);
+    }
     let foot = parts.last().filter(|part| matches!(part.kind, Kind::Foot { .. }));
     let mut rest = &parts[..parts.len() - usize::from(foot.is_some())];
     let mut area = bounds;
@@ -668,6 +677,14 @@ impl<M: ViewModel> View<M> {
         places.last().map_or(0.0, |last| last.whole.bottom()) + lines.sum::<f32>() + space::INNER
     }
 
+    /// How large a view [on a plate](super::Parts::on_a_plate) is with all of its buttons, which go on in another row where they would be
+    /// wider than `most`.
+    pub fn plate_size(&self, most: f32) -> Vec2 {
+        let rows = self.parts.iter().map(|part| bar_size(part, most - PLATE * 2.0));
+        let size = rows.fold(Vec2::ZERO, |all, one| Vec2::new(all.x.max(one.x), all.y + one.y));
+        size + Vec2::splat(PLATE * 2.0)
+    }
+
     /// Where the widget of a part is, for what a program shows beside it.
     pub fn place_of(&self, bounds: Rect, spot: Spot) -> Option<Rect> {
         let places = self.places(bounds);
@@ -719,6 +736,7 @@ impl<M: ViewModel> View<M> {
         match self.ground {
             Ground::Panel => ctx.canvas.fill_rect(bounds, t.panel()),
             Ground::Popup => parts::popup(ctx.canvas, t, bounds),
+            Ground::Plate => parts::plate(ctx.canvas, t, bounds),
             Ground::Behind => {}
         }
         let places = self.places(bounds);

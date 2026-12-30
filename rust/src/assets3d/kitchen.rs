@@ -464,7 +464,36 @@ impl Kitchen {
                 Whole::Block(tree) => self.broken_block(tree, pieces, options, live, jobs, &mender),
             },
             MeshSource::Terrain(part) => self.block(ground::mesh_of(part), options, keep, live, jobs, &mender),
-            MeshSource::Made(recipe) => Err(CookFailure::MadeUnavailable { what: recipe.title() }),
+            MeshSource::Made(recipe) => {
+                let mesh = match recipe.as_ref() {
+                    super::MadeMesh::Road { edges, surface_length } => horizon_paths::road_strip(edges, *surface_length),
+                    super::MadeMesh::Tube { frames, tube } => horizon_paths::sweep(frames, *tube),
+                    super::MadeMesh::Junction { shapes, surface_length } => horizon_paths::junction_mesh(shapes, *surface_length),
+                    super::MadeMesh::Bent { model, frames, length, triangle_budget } => {
+                        let file = AssetPath::new(model.file());
+                        let reader = self.reader(&file, live)?;
+                        let name = reader.folder_path(file.as_str().rsplit('/').next().unwrap_or_default());
+                        let ReadModel { mesh, materials, textures, warnings, .. } = self.read_model(model, &name, [&None, &None], live, jobs)?;
+                        let mesh = horizon_paths::bend_repeated(&mesh, frames, *length, *triangle_budget)
+                            .map_err(|why| CookFailure::Made { what: recipe.title(), reason: why.to_string() })?;
+                        live.check()?;
+                        if keep == Keep::Passing {
+                            let mut cooked = self.passing(&mesh, options, live, jobs, &mender)?;
+                            cooked.textures = textures.into_iter().map(|texture| self.texture_file(texture, &mender)).collect();
+                            cooked.materials = materials.into();
+                            cooked.warnings = warnings.into();
+                            return Ok(cooked);
+                        }
+                        let seen = SeenThrough::of(&materials, &textures);
+                        let (id, mesh) = self.geometry(mesh, &name, options, &seen, live, jobs)?;
+                        let textures = textures.into_iter().map(|texture| self.texture_file(texture, &mender)).collect();
+                        return Ok(self.serve(id, self.mesh_file(id), mesh, materials, textures, warnings, &mender));
+                    }
+                }
+                .map_err(|why| CookFailure::Made { what: recipe.title(), reason: why.to_string() })?;
+                live.check()?;
+                self.block(mesh, options, keep, live, jobs, &mender)
+            }
         }
     }
 
@@ -1382,6 +1411,7 @@ impl Kitchen {
             warnings: [].into(),
             rig_file: None,
             events: [].into(),
+            fragments: None,
         })
     }
 
