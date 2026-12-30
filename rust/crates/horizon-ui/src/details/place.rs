@@ -362,7 +362,7 @@ impl Layer<'_> {
                 let wide = Font::ui().measure(&text, text::SMALL).x;
                 let name = Rect::new(caption.center().x - wide * 0.5, caption.y, wide, caption.height);
                 self.word(&text, name, (text::SMALL, Letters::Usual, Some(Tone::Neutral)));
-                if let Some(at) = self.slot(&held::of_picture(&choice.id)) {
+                if let Some(at) = self.slot(&held::of_image(&choice.id)) {
                     self.put(at, tile, &choice.picture.name, &choice.picture.says);
                 }
                 self.laid.tips.push((tile, choice.picture.says.clone()));

@@ -2,6 +2,7 @@
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
+use horizon_graphics::Image;
 
 use super::parts::{self, Face, Variant};
 use super::{Icon, State, height, space, text};
@@ -108,6 +109,11 @@ pub fn swatches(
 pub fn readout(ctx: &mut Paint<'_>, row: Rect, name: &str, value: &str) {
     parts::word(ctx.canvas, ctx.font, row, name, text::SMALL, ctx.theme.quiet());
     parts::word_at_end(ctx.canvas, ctx.font, row, value, text::SMALL, ctx.theme.ink());
+}
+
+/// A small image in front of a row or in a card, as large as fits into `area`.
+pub fn preview(ctx: &mut Paint<'_>, area: Rect, image: &Image) {
+    parts::image_in(ctx.canvas, area, image);
 }
 
 /// Brief progress text pinned beside the panel actions.
