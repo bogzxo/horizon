@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use glam::{Vec2, Vec3};
+use glam::{DVec3, Vec2, Vec3};
 use horizon_mesh3d::{MaterialSlot, TriMesh};
 use serde::{Deserialize, Serialize};
 
@@ -431,11 +431,11 @@ fn simple_polygon(flat: &[Vec2]) -> bool {
                 .enumerate()
                 .skip(i + 2)
                 .filter(|&(j, _)| i != 0 || j + 1 != segments.len())
-                .all(|(_, &(&c, &d))| !crossing_2d(a, b, c, d, false))
+                .all(|(_, &(&c, &d))| !crossing_2d(a, b, c, d))
     })
 }
 
-fn crossing_2d(a: Vec2, b: Vec2, c: Vec2, d: Vec2, strict: bool) -> bool {
+fn crossing_2d(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
     if (a.min(b).max(c.min(d)) - a.max(b).min(c.max(d))).max_element() > EPS {
         return false;
     }
@@ -443,11 +443,7 @@ fn crossing_2d(a: Vec2, b: Vec2, c: Vec2, d: Vec2, strict: bool) -> bool {
     let sides = |a, b, c, d| {
         let x = side(a, b, c);
         let y = side(a, b, d);
-        if strict {
-            (x < -EPS && y > EPS) || (y < -EPS && x > EPS)
-        } else {
-            (x <= EPS && y >= -EPS) || (y <= EPS && x >= -EPS)
-        }
+        (x <= EPS && y >= -EPS) || (y <= EPS && x >= -EPS)
     };
     sides(a, b, c, d) && sides(c, d, a, b)
 }
@@ -490,43 +486,42 @@ impl FaceTriangle {
     }
 
     fn edge_crosses(&self, other: &Self) -> bool {
-        let [a, b, c] = other.points;
+        // Test actual contact in double precision. The coarser weld tolerance can
+        // reach across the empty space next to a thin triangle.
+        const CONTACT: f64 = 1e-7;
+        let triangle = other.points.map(|p| p.as_dvec3());
+        let [a, b, c] = triangle;
         let n = (b - a).cross(c - a).normalize_or_zero();
-        let frame = basis(n);
-        let polygon = other.points.map(|p| frame.project(p - a));
-        let sides = |point: Vec2| {
-            polygon
-                .iter()
-                .zip(polygon.iter().cycle().skip(1))
-                .map(move |(&u, &v)| (v - u).normalize_or_zero().perp_dot(point - u))
-        };
+        let side = |u: DVec3, v: DVec3, p: DVec3| n.dot((v - u).normalize_or_zero().cross(p - u));
+        let sides = |p| [(a, b), (b, c), (c, a)].map(|(u, v)| side(u, v, p));
+        let opposite = |p, q| (p < -CONTACT && q > CONTACT) || (p > CONTACT && q < -CONTACT);
         for ((&p, &q), (&pi, &qi)) in edges(&self.points).zip(edges(&self.ids)) {
             if other.ids.contains(&pi) && other.ids.contains(&qi) {
                 continue;
             }
+            let (p, q) = (p.as_dvec3(), q.as_dvec3());
             let p_side = (p - a).dot(n);
             let q_side = (q - a).dot(n);
-            if p_side.abs() <= EPS && q_side.abs() <= EPS {
-                let pp = frame.project(p - a);
-                let qq = frame.project(q - a);
-                if edges(&polygon).any(|(&u, &v)| crossing_2d(pp, qq, u, v, true))
-                    || (!other.ids.contains(&pi) && sides(pp).all(|value| value >= -EPS))
-                    || (!other.ids.contains(&qi) && sides(qq).all(|value| value >= -EPS))
-                    || sides((pp + qq) * 0.5).all(|value| value > EPS)
+            if p_side.abs() <= CONTACT && q_side.abs() <= CONTACT {
+                let proper_crossing = edges(&triangle).any(|(&u, &v)| {
+                    opposite(side(p, q, u), side(p, q, v))
+                        && opposite(side(u, v, p), side(u, v, q))
+                });
+                let inside = |point| sides(point).into_iter().all(|value| value >= -CONTACT);
+                if proper_crossing
+                    || (!other.ids.contains(&pi) && inside(p))
+                    || (!other.ids.contains(&qi) && inside(q))
+                    || sides((p + q) * 0.5).into_iter().all(|value| value > CONTACT)
                 {
                     return true;
                 }
-            } else if (p_side <= EPS && q_side >= -EPS) || (q_side <= EPS && p_side >= -EPS) {
-                let t = p_side / (p_side - q_side);
-                if (-EPS..=1.0 + EPS).contains(&t) {
-                    let hit = p.lerp(q, t);
-                    let shared =
-                        self.ids.iter().zip(self.points).any(|(id, common)| {
-                            other.ids.contains(id) && hit.distance(common) <= EPS
-                        });
-                    if !shared && sides(frame.project(hit - a)).all(|value| value >= -EPS) {
-                        return true;
-                    }
+            } else if p_side.signum() != q_side.signum() || p_side == 0.0 || q_side == 0.0 {
+                let hit = p.lerp(q, p_side / (p_side - q_side));
+                let shared = self.ids.iter().zip(self.points).any(|(id, common)| {
+                    other.ids.contains(id) && hit.distance(common.as_dvec3()) <= CONTACT
+                });
+                if !shared && sides(hit).into_iter().all(|value| value >= -CONTACT) {
+                    return true;
                 }
             }
         }
@@ -536,7 +531,7 @@ impl FaceTriangle {
 
 #[cfg(test)]
 mod tests {
-    use glam::{Vec2, Vec3};
+    use glam::{DVec3, Vec2, Vec3};
     use horizon_blockout3d::{BlockShape, BlockSpec};
 
     use super::{PolygonMesh, Selection};
