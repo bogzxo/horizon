@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const SOURCES: [&str; 36] = [
+const SOURCES: [&str; 37] = [
     include_str!("../components3d.rs"),
+    include_str!("audio_area.rs"),
     include_str!("material.rs"),
     include_str!("outfit.rs"),
     include_str!("environment.rs"),
@@ -77,7 +78,7 @@ pub fn field_help(component: &str, field: &str) -> Option<&'static str> {
     // The three that a document calls something else than the source does.
     let field = match (component, field) {
         ("AudioSource3D", "audio") => "clip",
-        ("AudioSource3D" | "Animator3D", "loop") => "looping",
+        ("AudioSource3D" | "AudioArea3D" | "Animator3D", "loop") => "looping",
         _ => field,
     };
     TEXTS.get(component)?.get(field).map(String::as_str)

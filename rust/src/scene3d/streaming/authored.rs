@@ -235,6 +235,7 @@ fn size(c: &ComponentSpec) -> Vec3 {
         "Terrain3D" => Vec3::splat(20.0),
         "PlantField3D" => Vec3::splat(10.0),
         "FogVolume3D" => Vec3::new(10., 4., 10.),
+        "AudioArea3D" => Vec3::splat(6.0),
         _ => Vec3::splat(2. * number(c, "radius", 0.5)),
     }
 }
@@ -254,7 +255,13 @@ fn extent(entity: &EntitySpec, parent: Affine3) -> Bounds {
     let m = parent * matrix(entity);
     let mut b = Bounds::point(m.translation.xz());
     for c in &entity.components {
-        b.include(Bounds::transformed(m, size(c)));
+        let mut bounds = Bounds::transformed(m, size(c));
+        if c.type_name == "AudioArea3D" {
+            let fade = Vec2::splat(number(c, "fade", 1.0).max(0.0));
+            bounds.min -= fade;
+            bounds.max += fade;
+        }
+        b.include(bounds);
     }
     for child in &entity.children {
         b.include(extent(child, m));
@@ -319,6 +326,7 @@ fn keep_alone(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -
             | "OmniLight3D" | "SpotLight3D" | "ReflectionProbe3D" | "LightProbeVolume3D"
             | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Scatter3D" | "Streaming3D"
             | "FogVolume3D" | "Hair3D" | "Garment3D" => {}
+            "AudioArea3D" if !e.nowhere => {}
             "AudioSource3D"
                 if !e.nowhere && matches!(field(c, "spatialize"), Some(Value::Bool(true))) => {}
             "Water3D"

@@ -130,6 +130,10 @@ impl Room {
         (0.25 + metres * 0.13).min(6.0)
     }
 
+    pub fn metres_for_seconds(seconds: f32) -> f32 {
+        (seconds.clamp(0.25, 6.0) - 0.25) / 0.13
+    }
+
     /// Adds what comes back of `send` to `output`. Whether there will be more.
     pub fn ring(&mut self, send: &[f32], output: &mut [f32], rate: u32) -> bool {
         if self.reverb.as_ref().is_none_or(|(of, _)| *of != rate) {
