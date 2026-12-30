@@ -486,6 +486,22 @@ fn boot_compiled(files: &Files) -> Game {
     game
 }
 
+fn script_engines(files: &Files) -> Vec<(&'static str, Game)> {
+    let scene = "scenes/Main.scene.hor";
+    let mut games = vec![("VM", boot(files, scene, on_the_vm))];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    {
+        let developed = |project, assets| {
+            let mut host = GameplayHost::for_project(project, assets).unwrap();
+            assert!(host.vm_mut().await_native(std::time::Duration::from_secs(60)));
+            host
+        };
+        games.push(("Cranelift", boot(files, scene, developed)));
+        games.push(("NativeAOT", boot_compiled(files)));
+    }
+    games
+}
+
 #[test]
 fn host_binds_every_schema_entry() {
     let files = whole_table();
@@ -520,23 +536,58 @@ fn a_whole_wear_amount_is_a_float_in_every_script_tier() {
         r#"entity Probe { Probe probe {} }
            entity Surface { Material3D part { wear: { effects: [{ effect: scuffs, amount: 1 }] } } }"#,
     );
-    let scene = "scenes/Main.scene.hor";
-    let mut games = vec![("VM", boot(&files, scene, on_the_vm))];
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-    {
-        let developed = |project, assets| {
-            let mut host = GameplayHost::for_project(project, assets).unwrap();
-            assert!(host.vm_mut().await_native(std::time::Duration::from_secs(60)));
-            host
-        };
-        games.push(("Cranelift", boot(&files, scene, developed)));
-        games.push(("NativeAOT", boot_compiled(&files)));
-    }
-    for (tier, mut game) in games {
+    for (tier, mut game) in script_engines(&files) {
         game.step();
         game.step();
         assert_eq!((game.number("half"), game.host.take_output()), (0.5, String::new()), "{tier}");
     }
+}
+
+/// Write values for each float list and read those same properties from a script.
+fn float_lists(members: &[Member], on: &str, probe: &mut String) -> String {
+    let mut fields = Vec::new();
+    for member in members {
+        let field = member.name;
+        if member.ty == "list<float>" {
+            fields.push(format!("{field}: [1, 2]"));
+            let read = format!("{on}.{field}[0]");
+            let _ = writeln!(probe, "if (core.value.typeof({read}) != \"float\" || {read} / 2 != 0.5) this.missing += \"{on}.{field} \";");
+        } else if member.is_group() {
+            let nested = float_lists(member.members, &format!("{on}.{field}"), probe);
+            if !nested.is_empty() {
+                fields.push(format!("{field}: {{ {nested} }}"));
+            }
+        }
+    }
+    fields.join(", ")
+}
+
+#[test]
+fn whole_numbers_in_component_float_lists_remain_floats_in_every_script_tier() {
+    let mut tested = false;
+    for (table, dimension) in [(&D2, "2d"), (&D3, "3d")] {
+        let mut scene = format!("scene {dimension}\nentity Probe {{ Probe probe {{}} }}\n");
+        let mut probe = String::new();
+        for component in table.usable() {
+            let name = component.name;
+            let fields = float_lists(component.members, &format!("scene.Has{name}.part"), &mut probe);
+            if !fields.is_empty() {
+                let _ = writeln!(scene, "entity Has{name} {{ {name} part {{ {fields} }} }}");
+            }
+        }
+        if probe.is_empty() {
+            continue;
+        }
+        tested = true;
+        let script = format!("behaviour Probe {{ var missing: text = \"not run\"; on fixed_tick(dt) {{ this.missing = \"\";\n{probe}}} }}");
+        let files = Files::new(&[("scripts/Probe.hor", &script), ("scenes/Main.scene.hor", &scene)]);
+        for (tier, mut game) in script_engines(&files) {
+            game.step();
+            game.step();
+            assert_eq!((game.text("missing").as_str(), game.host.take_output().as_str()), ("", ""), "{dimension} {tier}");
+        }
+    }
+    assert!(tested, "the schema contains no component float list to check");
 }
 
 /// The compiler gives what a call leaves out only while it can follow a component back to its entity. One that comes
