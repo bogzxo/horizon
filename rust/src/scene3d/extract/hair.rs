@@ -133,9 +133,23 @@ impl Extractor3D {
             };
             // Its model stands on the same entity.
             let Some(at) = self.figure_of(id.owner).map(|at| at as u32) else { continue };
-            let Some(slot) = self.slots[at as usize].as_ref().filter(|slot| slot.run.is_some()) else { continue };
+            let Some(slot) = self.slots[at as usize].as_ref() else { continue };
             let Some(mesh) = slot.mesh else { continue };
             let (version, Some(ready)) = self.meshes.get(mesh) else { continue };
+            if slot.run.is_none() {
+                if ready.mesh.rig().is_some_and(|rig| !rig.bones.is_empty()) && world.get::<crate::components3d::Animator3D>(id.owner).is_none() {
+                    let visible = self.instances[at as usize].flags & INSTANCE_VISIBLE != 0 && !self.covered && cfg!(not(target_arch = "wasm32"));
+                    let warning = (*id, "it has no Animator3D, so its bones have no pose");
+                    let warned = hairs.waiting.contains(&warning);
+                    if visible && !warned {
+                        crate::core::log_warning!("The hair cards of {} are drawn, because {}.", name_of(id), warning.1);
+                    }
+                    if visible || warned {
+                        waiting.push(warning);
+                    }
+                }
+                continue;
+            }
             let key = (mesh, version);
             let known = hairs.fits.iter().position(|fit| fit.mesh == key && Arc::ptr_eq(&fit.groom, &groom));
             let known = known.unwrap_or_else(|| {
