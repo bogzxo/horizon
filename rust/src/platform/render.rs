@@ -392,7 +392,7 @@ impl Film<'_> {
         }
         while let Some(lack) = self.lacks(until) {
             self.says_what_lacks(&lack, began, &mut said);
-            if way.goes_on(&lack) {
+            if way.goes_on(&lack, crate::graphics::pipeline_store::compiled()) {
                 since = Instant::now();
             }
             let is_only_light = !lack.held && lack.loading == 0 && lack.pages == 0;
@@ -484,17 +484,19 @@ pub(super) struct Lack {
     works: bool,
 }
 
-/// The least that a film has lacked so far, and the fewest steps its light still had.
+/// The least that a film has lacked so far, the fewest steps its light still had, and how many pipelines were compiled.
 #[derive(Default)]
 struct Way {
     least: Option<Lack>,
     steps: Option<u32>,
+    shaders: u32,
 }
 
 impl Way {
     /// Whether it got any further. The light counts by itself: before the renderer has drawn anything no probe is known, so less
-    /// than that is never missing again, and no probe is finished before the last round of all of them.
-    fn goes_on(&mut self, lack: &Lack) -> bool {
+    /// than that is never missing again, and no probe is finished before the last round of all of them. So do the pipelines, which can
+    /// take minutes when a new version starts for the first time.
+    fn goes_on(&mut self, lack: &Lack, shaders: u32) -> bool {
         let is_less = self.least.is_none_or(|least| lack.order() < least.order());
         let is_lighter = lack.steps > 0 && self.steps.is_none_or(|steps| lack.steps < steps);
         if is_less {
@@ -503,7 +505,8 @@ impl Way {
         if is_lighter {
             self.steps = Some(lack.steps);
         }
-        is_less || is_lighter
+        let is_compiled = std::mem::replace(&mut self.shaders, shaders) != shaders;
+        is_less || is_lighter || is_compiled
     }
 }
 
@@ -641,16 +644,18 @@ mod tests {
     fn a_film_waits_as_long_as_its_light_gets_further() {
         let lack = |loading, light, steps| Lack { held: true, loading, pages: 0, light, steps, share: 0.0, shadows: light > 0, works: false };
         let mut way = Way::default();
-        assert!(way.goes_on(&lack(2, 0, 0)));
-        assert!(way.goes_on(&lack(0, 0, 0)), "the models are there");
-        assert!(!way.goes_on(&lack(0, 0, 0)), "the shaders are still being made");
-        assert!(way.goes_on(&lack(0, 196, 3000)), "the light begins");
-        assert!(!way.goes_on(&lack(0, 196, 3000)), "nothing is drawn");
-        assert!(way.goes_on(&lack(0, 196, 2999)), "one more is drawn");
-        assert!(way.goes_on(&lack(0, 196, 40)));
-        assert!(!way.goes_on(&lack(0, 196, 900)), "the light begins again");
-        assert!(!way.goes_on(&lack(0, 196, 40)), "and is no further than before");
-        assert!(way.goes_on(&lack(0, 196, 39)));
+        assert!(way.goes_on(&lack(2, 0, 0), 0));
+        assert!(way.goes_on(&lack(0, 0, 0), 0), "the models are there");
+        assert!(!way.goes_on(&lack(0, 0, 0), 0), "the shaders are still being made");
+        assert!(way.goes_on(&lack(0, 196, 3000), 0), "the light begins");
+        assert!(!way.goes_on(&lack(0, 196, 3000), 0), "nothing is drawn");
+        assert!(way.goes_on(&lack(0, 196, 2999), 0), "one more is drawn");
+        assert!(way.goes_on(&lack(0, 196, 40), 0));
+        assert!(!way.goes_on(&lack(0, 196, 900), 0), "the light begins again");
+        assert!(!way.goes_on(&lack(0, 196, 40), 0), "and is no further than before");
+        assert!(way.goes_on(&lack(0, 196, 39), 0));
+        assert!(way.goes_on(&lack(0, 196, 39), 1), "a pipeline is compiled");
+        assert!(!way.goes_on(&lack(0, 196, 39), 1));
     }
 
     #[test]
