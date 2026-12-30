@@ -193,7 +193,7 @@ impl Rig {
             meshes: meshes.len() as u32,
             headers: total(|m| m.clusters.len() + m.rig.as_ref().map_or(0, |rig| rooms::headers_of(&rig.rooms))),
             // The last one is for meshes that aren't there.
-            bvh_nodes: total(|m| m.bvh.len()) + 1 + if packed { total(|m| m.bvh.len() + 1) } else { 0 },
+            bvh_nodes: total(|m| m.bvh.len() + 1) + 1 + if packed { total(|m| m.bvh.len() + 1) } else { 0 },
             heap_pages: total(|m| m.pages.len()),
             virtual_pages: total(|m| m.pages.len()),
             instance_materials: 8,
@@ -210,8 +210,11 @@ impl Rig {
             if moving {
                 crate::stream::plant_bounds(mesh, headers.to_mut(), &mut nodes);
             }
+            let parts = crate::stream::parts::of(mesh.header.flags, &mesh.clusters);
+            nodes.extend(parts);
             let mut record = gpu_mesh(&mesh.header, clusters.len() as u32, nodes.len() as u32);
             if moving { record.flags |= 1 << 15; }
+            if parts.is_some() { record.flags |= crate::stream::parts::PRESENT; }
             records.push(record);
             let of_all = |c: &GpuClusterHeader| GpuClusterHeader {
                 page: c.page + pages,
@@ -670,11 +673,15 @@ impl Rig {
 
     /// What `shadow.wgsl` says about each point: one read, and the filter. The last camera asks.
     pub fn ask(&self, receivers: &[Receiver]) -> Vec<[f32; 2]> {
+        self.ask_wide(receivers, 0.0)
+    }
+    /// The same with lamps of this radius.
+    pub fn ask_wide(&self, receivers: &[Receiver], source_radius: f32) -> Vec<[f32; 2]> {
         let camera = self.world.views.last().unwrap().camera.position;
         let words = |r: &Receiver| {
             let [px, py, pz] = (r.position - camera).to_array().map(f32::to_bits);
             let [nx, ny, nz] = r.normal.to_array().map(f32::to_bits);
-            [px, py, pz, r.light, nx, ny, nz, 0]
+            [px, py, pz, r.light, nx, ny, nz, source_radius.to_bits()]
         };
         let input: Vec<[u32; 8]> = receivers.iter().map(words).collect();
         let questions = storage_buffer(&self.gpu, "receivers", size_of_val(&input[..]) as u64);

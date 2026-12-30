@@ -107,9 +107,9 @@ const fn marking(entry: &'static str) -> PassDesc {
 pub const PASSES: &[PassDesc] = &[
     compute(
         "cs_casters",
-        7,
+        8,
         CASTERS,
-        &[PLAIN, &[storage(0, C), storage(1, C)], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]],
+        &[PLAIN, &[storage(0, C), storage(1, C), storage(2, C)], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]],
     ),
     compute("cs_groups", 5, GROUPED, &[PLAIN, &[], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]]),
     indirect("cs_touch", 3, CASTERS, &[PLAIN, &[], &[], &[STATE, MASKS, BOXES]]),
@@ -121,7 +121,7 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_plan", 1, PAGES, &[PLAIN, &[], &[], &[STATE]]),
     compute("cs_list_pages", 3, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, ORDERS]]),
     compute("cs_list_slots", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
-    compute("cs_assign", 4, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
+    compute("cs_assign", 5, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),
     compute("cs_under", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
     compute("cs_rank", 4, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, TABLE]]),
     compute("cs_collect", 5, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),
@@ -202,7 +202,7 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_field_clear", 2, SWAYS, &[PLAIN, &[], &[], &[SLOTS, FIELDS]]),
     indirect("cs_field_tops", 8, SWAYS, LEANING),
     indirect("cs_field_sums", 8, SWAYS, LEANING),
-    compute("cs_field_spread", 3, SWAYS, &[PLAIN, &[], &[], &[SLOTS, TABLE, FIELDS]]),
+    compute("cs_field_spread", 2, SWAYS, &[PLAIN, &[], &[], &[SLOTS, FIELDS]]),
     draw("vs_clear_under", &[], &[DRAW_VIEW, TILES]),
     draw("vs_fill", &["fs_tile"], &[DRAW_VIEW, TILES_FROM]),
     draw("vs_clear", &[], &[DRAW_VIEW, TILES]),
@@ -215,6 +215,10 @@ pub const PASSES: &[PassDesc] = &[
     draw("vs_page_cut", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
     draw("vs_page_cut_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
     draw("vs_page_inside", &[], &[DRAW_VIEW, PAIR_GEOMETRY]),
+    compute("cs_sway_rank", 3, SWAYS, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS]]),
+    compute("cs_sway_cut", 1, SWAYS, &[PLAIN, &[], &[], &[STATE]]),
+    compute("cs_sway_want", 2, SWAYS, &[PLAIN, &[], &[], &[STATE, SLOTS]]),
+    compute("cs_sway_push", 3, SWAYS, &[PLAIN, &[], &[], &[SLOTS, TABLE, FIELDS]]),
     marking("cs_mark_near"),
     indirect("cs_hides", 4, HIDES, &[PLAIN, &[texture_depth(8, C)], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
 ];
@@ -264,6 +268,12 @@ pub const CLEAR_PLANTS: usize = 34;
 pub const DRAWS: usize = 35;
 /// Whole opaque clusters that lie inside their page.
 pub const DRAW_INSIDE: usize = 41;
+/// Who gets a place for its plants, see `plant_key` in sways.wgsl.
+pub const SWAY_RANK: usize = PASSES.len() - 6;
+pub const SWAY_CUT: usize = PASSES.len() - 5;
+pub const SWAY_WANT: usize = PASSES.len() - 4;
+/// How far the wind of the frame moves the plants.
+pub const SWAY_PUSH: usize = PASSES.len() - 3;
 pub const MARK_NEAR: usize = PASSES.len() - 2;
 /// How far the pages that were drawn let light through.
 pub const HIDE: usize = PASSES.len() - 1;
@@ -379,7 +389,7 @@ impl<'a> Resources<'a> {
             (1, 0) if stage == MARK || stage == MARK_NEAR => return BindingResource::TextureView(&self.targets.depth.view),
             (1, 0) => &scene.instances,
             (1, 1) if culls || stage == FIND_CASTERS => &scene.meshes,
-            (1, 2) if culls => &scene.bvh_nodes,
+            (1, 2) if culls || stage == FIND_CASTERS => &scene.bvh_nodes,
             (1, 3) if culls => &scene.headers,
             (1, 4) if culls => &scene.page_table,
             // geometry.wgsl, and what draw.wgsl adds.

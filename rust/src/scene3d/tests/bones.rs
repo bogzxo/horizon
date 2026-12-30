@@ -153,6 +153,61 @@ fn a_pose_that_holds_still_comes_to_rest() {
     assert_eq!(x_of(pose(&on, id).2[1].world), 0.5);
 }
 
+/// Shadows aren't told of a move that none of them shows. The figure itself moves on, and once all of it together is more, they hear how far
+/// it went since they were told last.
+#[test]
+fn a_pose_counts_for_shadows_once_it_has_moved_far_enough() {
+    // The hand goes a metre a second.
+    let play = |rests: bool, seconds: f32| {
+        let mut stage = stage(2);
+        stage.extractor.let_poses_rest(rests);
+        let id = animated(&mut stage, Vec3::Y);
+        let mut number = pose(&stage.frame(), id).1.entity;
+        let (mut told, mut went) = (0, 0.0);
+        for step in 1..=20 {
+            tick(&mut stage, seconds);
+            let (_, head, bones) = pose(&stage.frame(), id);
+            assert!((x_of(bones[1].world) - step as f32 * seconds).abs() < 1.0e-5, "the figure is where it should be");
+            if head.entity != number {
+                (number, told, went) = (head.entity, told + 1, went + head.max_scale);
+            }
+        }
+        (told, went)
+    };
+    // A hundredth of a millimetre in a frame, and the finest shadow asks for five of them.
+    assert_eq!(play(false, 0.00001).0, 20, "without a rest every change counts");
+    let (some, went) = play(true, 0.00001);
+    assert!((2..=4).contains(&some) && went > 0.0001 && went < 0.0003, "{some} of 20, and {went} m");
+    let (all, went) = play(true, 0.01);
+    assert!(all == 20 && (went - 0.2).abs() < 0.01, "a real move counts at once, {all} of 20, and {went} m");
+}
+
+/// All poses count together. The body of a figure, its clothes and its hair are poses of their own, so each has to say from which of its
+/// own numbers its distance counts, or shadows take every breath for a leap.
+#[test]
+fn a_pose_says_from_which_number_its_distance_counts() {
+    let mut stage = stage(2);
+    stage.extractor.let_poses_rest(true);
+    let ids = [animated(&mut stage, Vec3::Y), animated(&mut stage, Vec3::X), animated(&mut stage, Vec3::Z)];
+    let frame = stage.frame();
+    let mut numbers = ids.map(|id| pose(&frame, id).1.entity);
+    let mut told = 0;
+    for _ in 1..=20 {
+        tick(&mut stage, 0.00001);
+        let frame = stage.frame();
+        for (id, number) in ids.iter().zip(&mut numbers) {
+            let head = pose(&frame, *id).1;
+            if head.entity != *number {
+                assert!(head.entity.wrapping_sub(*number) > 1, "others count in between, or this shows nothing");
+                assert_eq!(head.material_base, *number, "the number this pose had before");
+                assert!(head.max_scale > 0.0 && head.max_scale < 0.001, "{} m", head.max_scale);
+                (*number, told) = (head.entity, told + 1);
+            }
+        }
+    }
+    assert!((6..=12).contains(&told), "each of the three tells 2 to 4 times, {told} in all");
+}
+
 #[test]
 fn places_of_bones_are_given_back_and_used_again() {
     let mut stage = stage(3);

@@ -21,6 +21,9 @@
 @group(0) @binding(12) var last_near: texture_2d<f32>;
 /// Lux from the light probes, and in alpha the share of the sky. One texel where nobody has filled it.
 @group(0) @binding(13) var indirect_map: texture_2d<f32>;
+/// For each tile of 8 by 8 pixels what soften.wgsl needs of its rough pixels. In x over how many pixels the roughest surface there
+/// is would spread what was found, in y the largest share, and in z 1 less the smallest one.
+@group(0) @binding(14) var spreads: texture_storage_2d<rgba16float, write>;
 
 /// Rougher surfaces show no picture of what is around them. The first one is where that begins to fade.
 const ROUGH_FROM = 0.3;
@@ -34,9 +37,19 @@ const CLASS_FOLIAGE = 5u;
 const DULL_FABRIC = 0.6;
 /// `rough_half` in trial.rs.
 const TRIAL_ROUGH_HALF = 0u;
+/// `soft_reflections` in trial.rs.
+const TRIAL_SOFT_REFLECTIONS = 0u;
+/// `SOFT_FROM` of soften.wgsl.
+const SOFTENED_FROM = 0.22;
 /// From this roughness on what a pixel mirrors hardly differs from what the one beside it does, so every other one asks.
 const HALF_FROM = 0.15;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+/// What the ray of this pixel found, as `spreads` has it.
+var<private> found_here: vec2<f32> = vec2<f32>(0.0);
+var<workgroup> widest: atomic<u32>;
+var<workgroup> most_found: atomic<u32>;
+var<workgroup> least_found: atomic<u32>;
 
 fn normal_at(pixel: vec2<u32>) -> vec3<f32> {
     let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
@@ -99,6 +112,9 @@ fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32, pixel: 
     var light = textureSampleLevel(last, linear, before, 0.0).rgb;
     if level > 0.0 { light = mix(light, textureSampleLevel(last_smaller, linear, before, max(level - 1.0, 0.0)).rgb, min(level, 1.0)); }
     let share = found.share * (1.0 - smoothstep(ROUGH_FROM, ROUGH_TO, roughness));
+    if TRIAL_SOFT_REFLECTIONS != 0u {
+        found_here = vec2<f32>(lobe_pixels(1.0, found.way, metres_of(textureLoad(depth, pixel, 0)) + found.way), share);
+    }
     return vec4<f32>(min(light, vec3<f32>(60000.0)) * share, share);
 }
 
@@ -185,15 +201,43 @@ fn from_beside(pixel: vec2<u32>, local: vec2<u32>) -> vec4<f32> {
     return sum / total;
 }
 
+/// Counts a pixel for its tile if its edges may be softened.
+fn count_found(pixel: vec2<u32>) {
+    let params = textureLoad(gb_params, pixel, 0);
+    if params.x <= SOFTENED_FROM || params.x >= ROUGH_TO || textureLoad(depth, pixel, 0) <= 0.0 || mirrors_nothing(params) { return; }
+    atomicMax(&widest, u32(min(found_here.x, 4000.0) * 16.0));
+    atomicMax(&most_found, u32(saturate(found_here.y) * 1024.0));
+    atomicMax(&least_found, 1024u - u32(saturate(found_here.y) * 1024.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_reflect(
+    @builtin(workgroup_id) group: vec3<u32>,
     @builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(local_invocation_index) index: u32,
 ) {
     let inside = all(id.xy < textureDimensions(reflections));
     if TRIAL_ROUGH_HALF == 0u {
-        if inside { textureStore(reflections, id.xy, mirrored_at(id.xy)); }
+        if TRIAL_SOFT_REFLECTIONS != 0u {
+            if index == 0u {
+                atomicStore(&widest, 0u);
+                atomicStore(&most_found, 0u);
+                atomicStore(&least_found, 0u);
+            }
+            workgroupBarrier();
+        }
+        if inside {
+            textureStore(reflections, id.xy, mirrored_at(id.xy));
+            if TRIAL_SOFT_REFLECTIONS != 0u { count_found(id.xy); }
+        }
+        if TRIAL_SOFT_REFLECTIONS != 0u {
+            workgroupBarrier();
+            if index == 0u {
+                let shares = vec2<f32>(f32(atomicLoad(&most_found)), f32(atomicLoad(&least_found))) / 1024.0;
+                textureStore(spreads, group.xy, vec4<f32>(f32(atomicLoad(&widest)) / 16.0, shares, 0.0));
+            }
+        }
         return;
     }
     let waits = inside && takes(id.xy);

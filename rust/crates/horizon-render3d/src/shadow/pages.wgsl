@@ -21,7 +21,7 @@ fn bucket_of(slot: Slot) -> u32 {
     let age = shadows.frame - slot.used;
     // The jitter wants a page in one frame and not in the next. If that cost it its place, two pages would push each
     // other out for ever. The pages of other cameras were last wanted in the last frame, unless it is their turn again.
-    let hold = shadows.flags >> HOLD_SHIFT;
+    let hold = (shadows.flags & ~FLAG_TRACE) >> HOLD_SHIFT;
     if age <= hold || (age == 1u && view_of(slot.page - 1u) == NOT_A_PAGE) { return BUCKETS - 1u - priority_in(slot); }
     if age > 64u { return 1u; }
     return 8u - (firstLeadingBit(age) + 1u);
@@ -126,7 +126,10 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
         // Only mappings withdrawn by cs_sizes need to be tried again.
         var fresh = (is & SLOT_DRAWN) != 0u && known.overflow != 0u && pages[page] == 0u;
         if (is & SLOT_DRAWN) != 0u {
-            if fresh { atomicAnd(&state[S_RETRY + id.x], ~LOST_PAIR); }
+            if fresh {
+                trace_page(TRACE_RETRY, page);
+                atomicAnd(&state[S_RETRY + id.x], ~LOST_PAIR);
+            }
             else { atomicStore(&state[S_RETRY + id.x], 0u); }
         }
         var wrong = false;
@@ -135,10 +138,12 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
         is &= ~SLOT_DRAWN;
         let view = view_of(page);
         if view != NOT_A_PAGE {
+            if (shadows.flags & FLAG_FINER) != 0u { trace_page(TRACE_LEVEL, page); }
             if has(M_TOUCHED, page) || (shadows.flags & FLAG_FINER) != 0u { is |= SLOT_STALE | SLOT_FRESH; }
             if has(M_STIRRED, page) { is |= SLOT_STALE | SLOT_STIRRED; }
             if has(M_SETTLED, page) { is &= ~SLOT_KEPT; }
             if moved_on(view, page) {
+                trace_page(select(TRACE_LEVEL, TRACE_LIGHT, view >= SUN_VIEWS), page);
                 fresh = true;
                 atomicStore(&state[S_RETRY + id.x], 0u);
             }
@@ -152,7 +157,10 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
                     // Leave the old atlas visible while a far-travelled page
                     // is refreshed before reaching the end of its depth range.
                     is &= ~SLOT_KEPT;
-                    if abs(offset) >= 0.25 { is |= SLOT_STALE | SLOT_FRESH; }
+                    if abs(offset) >= 0.25 {
+                        trace_page(TRACE_LEVEL, page);
+                        is |= SLOT_STALE | SLOT_FRESH;
+                    }
                     if (shadows.flags & FLAG_HIDES) != 0u { pages[hides_at(id.x)] = 0u; }
                 }
             }
@@ -176,7 +184,10 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
                 atomicAdd(&state[S_USED], 1u);
                 if asked { slot.priority = (slot.priority & 0xfff00u) | priority_of(view, stands_in) | (shadows.frame << 20u); }
                 if (is & SLOT_ROUGH) != 0u {
-                    if (is & SLOT_TURN) != 0u { is |= SLOT_STALE | SLOT_FRESH; }
+                    if (is & SLOT_TURN) != 0u {
+                        trace_page(TRACE_ROUGH, page);
+                        is |= SLOT_STALE | SLOT_FRESH;
+                    }
                     atomicOr(&state[S_UNREST], 1u);
                 }
             }
@@ -187,7 +198,11 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
             is |= SLOT_STALE;
             pages[page] = 0u;
         }
-        if (is & SLOT_FRESH) != 0u { is &= ~SLOT_KEPT; }
+        if (is & SLOT_FRESH) != 0u {
+            is &= ~SLOT_KEPT;
+            // All of it is drawn again, so its plants may ask for a place once more.
+            atomicAnd(&state[S_UPRIGHT + id.x / 32u], ~(1u << (id.x % 32u)));
+        }
         if (is & SLOT_STALE) != 0u && (shadows.flags & FLAG_HIDES) != 0u { pages[hides_at(id.x)] = 0u; }
         slot.state = (slot.state & 0xffff0000u) | is;
     }
@@ -300,14 +315,22 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
     let at = orders[O_SLOTS + id.x];
     let slot = slots[at];
     if bucket_in(slot.state) >= 8u && priority_in(slot) <= (page >> 20u) { return; }
-    if slot.page != 0u { pages[slot.page - 1u] = 0u; }
+    if slot.page != 0u {
+        pages[slot.page - 1u] = 0u;
+        trace_page(TRACE_EVICTED, slot.page - 1u);
+    }
+    trace_page(TRACE_ASSIGNED, page & 0xfffffu);
     if (shadows.flags & FLAG_HIDES) != 0u { pages[hides_at(at)] = 0u; }
     slots[at] = Slot((page & 0xfffffu) + 1u, shadows.frame, (page >> 20u) | (shadows.frame << 20u), SLOT_STALE | SLOT_FRESH);
     atomicStore(&state[S_RETRY + at], 0u);
+    atomicAnd(&state[S_UPRIGHT + at / 32u], ~(1u << (at % 32u)));
+    atomicAnd(&state[S_PLANTED + at / 32u], ~(1u << (at % 32u)));
     atomicStore(&state[S_WORK + at * 2u], 0u);
     atomicStore(&state[S_WORK + at * 2u + 1u], 0u);
 }
 
+/// `under_waits` in trial.rs.
+const TRIAL_UNDER_WAITS = 1u;
 /// Frames for which a page that no mover touches keeps its place under them, when there is room for all.
 const UNDER_HOLD = 30u;
 
@@ -322,7 +345,10 @@ fn cs_under(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
         let owner = place.priority - 1u;
         if under_in(slots[owner]) == id.x + 1u {
             let idle = shadows.frame - place.used;
-            if (slots[owner].state & SLOT_KEPT) != 0u && idle <= select(UNDER_HOLD, 1u, short) { return; }
+            // A page that waits for its turn to get its movers is no idle one. If it lost its place, all that is still in it would
+            // have to be drawn again with them, which takes far longer, and then the next pages would wait long enough to lose theirs.
+            let waiting = TRIAL_UNDER_WAITS != 0u && (slots[owner].state & SLOT_STALE) != 0u && slots[owner].used == shadows.frame;
+            if (slots[owner].state & SLOT_KEPT) != 0u && (waiting || idle <= select(UNDER_HOLD, 1u, short)) { return; }
             slots[owner].priority &= NOT_UNDER;
             slots[owner].state &= ~SLOT_KEPT;
         }
@@ -445,7 +471,7 @@ fn cs_rank(@builtin(global_invocation_id) id: vec3<u32>) {
     if !waits(slot) || comes_later(slot.page - 1u) { return; }
     // A pair budget includes the coarse pages too. The parent ranks
     // precede their children so that a costly refresh can wait.
-    if shadows.fixed_budget != 0u && !paired_budget() && needs_sun_page(slot.page - 1u) {
+    if (shadows.fixed_budget == 1u || shadows.fixed_budget == 2u) && !paired_budget() && needs_sun_page(slot.page - 1u) {
         slots[id.x].state = slot.state | MUST_DRAW;
     }
     let rank = rank_of(slot, id.x);
@@ -501,7 +527,8 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     let rank = rank_of(slot, id.x);
     // A figure with its old shadow on itself flickers, which is far worse to see than an edge that gets sharp a little later. So
     // what moves may take half as much again.
-    let most = budget + select(0u, budget / 2u, !recovering() && shadows.fixed_budget != 1u && pages[page] != 0u && only_movers(slot));
+    let strict = shadows.fixed_budget == 3u;
+    let most = budget + select(0u, budget / 2u, !recovering() && shadows.fixed_budget != 1u && !strict && pages[page] != 0u && only_movers(slot));
     // Counting the end of the prefix keeps the last expensive page
     // for the next frame. The first always fits, even on a retry.
     let cost = cost_of(slot, id.x);
@@ -511,7 +538,7 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     if rank == SPARE_RANK && !recovering() {
         let excess = atomicAdd(&state[S_RANK_NEXT + rank], 1u) * shadows.spare_left >= atomicLoad(&state[S_RANK_COUNT + rank]) + shadows.spare_left - 1u;
         // The spare table must be complete when it rotates into view.
-        late = excess;
+        late = excess || (strict && late);
     }
     if late && (slot.state & MUST_DRAW) == 0u {
         if (slot.state >> 16u) < 255u { slots[id.x].state = slot.state + 65536u; }

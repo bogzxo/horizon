@@ -120,8 +120,9 @@ const AIMS: usize = SUN_VIEWS + 4 * LOCAL_VIEWS;
 const COARSER_AT: u64 = (VIRTUAL_PAGES + MAX_LIGHTS) as u64;
 
 const MOST_SLOTS: u32 = 4096;
-/// Pages under the movers, at most, and never more than half of the atlas.
-const MOST_UNDER: u32 = 512;
+/// Pages under the movers, at most, and never more than half of the atlas. A page in the way of a mover that finds none is drawn with all
+/// that is still in it each time, and in a street with lamps that swing and figures that breathe more than 800 are.
+const MOST_UNDER: u32 = 2048;
 /// Frames for which something can be a mover after its last move, with one to spare. `REST` in groups.wgsl.
 const MOVER_FRAMES: u32 = 48;
 /// When no more than this many instances are named as moved, those that are new count as movers at once.
@@ -138,7 +139,7 @@ const FIELD: u32 = 256;
 const CELL_WORDS: u32 = 6;
 /// Pairs with plants, behind the triangles.
 const SWAY_PAIRS: u32 = 524_288;
-/// In the page table: the wind as `SHADOW_WIND` of shadow.wgsl has it, and behind it the fields.
+/// In the page table: the wind as `WIND_AT` of sways.wgsl has it, and behind it the fields.
 const WIND_AT: u64 = 121_857;
 /// One depth adjustment per physical slot, before the wind fields.
 const DEPTH_AT: u64 = 123_392;
@@ -159,7 +160,12 @@ const MOVED_RANGES: usize = 256;
 const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
-const STATE_WORDS: u64 = 9216 + 4096; // one retry word per slot
+/// One retry word per slot, then the order of the plants.
+const STATE_WORDS: u64 = S_PLANT_KEYS.end + MOST_SLOTS as u64 / 32;
+/// Pages with plants by their place in the order, and how many places are held.
+const S_PLANT_KEYS: std::ops::Range<u64> = 13_440..14_465;
+/// Steps of the order from the largest and nearest view to the smallest and farthest one, four of them for each doubling.
+const PLANT_STEPS: f32 = 32.0;
 const S_BOXES: u64 = 2;
 const S_DRAWN: u64 = 3;
 const S_OVERFLOW: u64 = 1;
@@ -310,6 +316,26 @@ struct Shadows {
     // Near rock faces share the camera cut even on a coarse sun page.
     eye_scale: [f32; 4],
     eye_limits: [f32; 4],
+    plant_keys: [u16; 272],
+}
+const _: () = assert!(VIEWS <= 272);
+
+/// Frames for which a camera has to be in one place before it stands. From then on nothing depends on the way there any more, because two
+/// equal pictures want the same pages. A head that breathes is in one place too for some frames, at the end of each breath.
+const STANDS: u32 = 16;
+/// Where a camera is, and for how many frames it has been there.
+fn stood((last, frames): (Vec3, u32), now: Vec3) -> (Vec3, u32) {
+    (now, if last == now { frames.saturating_add(1) } else { 0 })
+}
+
+/// The key of a view in the order of the plants: a step for how far away it is in parts of its own size, and below that five bits for whom it
+/// belongs to. One close to the border between two steps keeps that of its `last` key until all cameras stand, or a head that breathes would
+/// have its pages drawn again and again.
+fn plant_key(far: f32, own: u16, last: u16, stands: bool) -> u16 {
+    let step = (4.0 * far.max(1.0e-6).log2() + 0.5 * PLANT_STEPS).clamp(0.0, PLANT_STEPS - 0.01);
+    let last = last >> 5;
+    let step = if !stands && (step - f32::from(last) - 0.5).abs() < 0.75 { last } else { step as u16 };
+    step << 5 | own
 }
 /// The streamed sun takes its limits from the two controls. A cut needs all levels immediately.
 fn page_limits(preset: [u32; 2], caps: [u32; 2], streamed: bool, whole: bool) -> ([u32; 2], bool) {
@@ -328,6 +354,8 @@ const FLAG_LEAVES_HIDDEN: u32 = 64;
 const FLAG_FINER: u32 = 32;
 const FLAG_STRIPS: u32 = 128;
 const HOLD_SHIFT: u32 = 8;
+#[cfg(not(target_arch = "wasm32"))]
+const FLAG_TRACE: u32 = 1 << 31;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
 const HOLD: [u32; 2] = [1, 8];
 
@@ -343,6 +371,8 @@ struct Pool {
     atlas: wgpu::TextureView,
     /// The same of what is still in pages with movers.
     under_size: [u32; 2],
+    /// What `most_under` was when it was made.
+    most_under: u32,
     under: wgpu::TextureView,
     state: wgpu::Buffer,
     masks: wgpu::Buffer,
@@ -368,7 +398,7 @@ struct Pool {
 /// The casters, their groups and the frames of their last moves.
 fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
     [
-        storage_buffer(gpu, "shadow casters", u64::from(instances) * 32),
+        storage_buffer(gpu, "shadow casters", u64::from(instances) * 112),
         storage_buffer(gpu, "groups of casters", u64::from(instances.div_ceil(GROUP)) * 32),
         storage_buffer(gpu, "frames of the last moves", u64::from(instances) * 4),
     ]
@@ -378,6 +408,16 @@ fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
 fn says_what_hides() -> bool {
     use crate::trial::{HIDDEN_CASTERS, HIDDEN_SUN};
     HIDDEN_CASTERS.on() || HIDDEN_SUN.on() || crate::trial::SUN_FLAT.on()
+}
+
+/// Pages a row and a column of the part under the movers, for an atlas of `size`.
+fn under_pages(size: [u32; 2], most: u32) -> [u32; 2] {
+    let columns = size[0].min(most);
+    [columns, ((size[0] * size[1] / 2).min(most) / columns).max(1)]
+}
+
+fn most_under() -> u32 {
+    (crate::trial::UNDER_PLACES.get() as u32).clamp(1, MOST_UNDER)
 }
 
 impl Pool {
@@ -409,8 +449,8 @@ impl Pool {
         };
         let atlas = depth("shadow atlas", size);
         let plants = if plants { (size[0] * size[1] / 4).min(MOST_PLANTS) } else { 0 };
-        let columns = size[0].min(MOST_UNDER);
-        let under_size = [columns, ((size[0] * size[1] / 2).min(MOST_UNDER) / columns).max(1)];
+        let most_under = most_under();
+        let under_size = under_pages(size, most_under);
         scene.shadow_atlas = atlas.clone();
         let hides = says_what_hides();
         let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
@@ -428,10 +468,16 @@ impl Pool {
             hides,
             distant,
             atlas,
+            most_under,
             under_size,
             under: depth("shadow atlas under the movers", under_size),
             state: words("shadow state", STATE_WORDS),
-            masks: words("shadow page masks", u64::from(MASK_WORDS * 9 + STRIP_WORDS)),
+            masks: words("shadow page masks", u64::from(MASK_WORDS * 9 + STRIP_WORDS) + {
+                #[cfg(not(target_arch = "wasm32"))]
+                { trace::PageTrace::extra_mask_words() }
+                #[cfg(target_arch = "wasm32")]
+                { 0 }
+            }),
             slots: words("shadow slots", u64::from(2 * MOST_SLOTS + MOST_UNDER + 1) * 4),
             orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER + MOST_PLANTS)),
             pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS + SHORT_PAIRS + INSIDE_PAIRS)),
@@ -485,6 +531,8 @@ fn atlas_pages(gpu: &Gpu, texels: [u32; 2]) -> [u32; 2] {
 /// What a camera has of its own, because several can be recorded into one encoder.
 struct CameraState {
     clip: SunClip,
+    /// See [`stood`].
+    stood: (Vec3, u32),
     /// The last frame it was recorded in.
     frame: u32,
     /// Since the scene opened or the last cut: frames so far, and frames until all shadows have to be there. The second is 0
@@ -524,11 +572,15 @@ struct Kit {
 pub struct Shadow {
     #[cfg(not(target_arch = "wasm32"))]
     trace: Option<trace::Trace>,
+    #[cfg(not(target_arch = "wasm32"))]
+    page_trace: Option<trace::PageTrace>,
     /// Exercise a frame with no discretionary draws. Zero in a scene means unlimited.
     #[cfg(test)]
     no_spare_draws: bool,
     #[cfg(test)]
     sway_pair_limit: u32,
+    #[cfg(test)]
+    redraw_limit: u32,
     kit: Option<Kit>,
     cameras: Vec<CameraState>,
     locals: LocalViews,
@@ -728,7 +780,7 @@ fn what_waits(state: &[u32], slots: &[[u32; 4]], known: &str) -> String {
     line.trim_end_matches([',', ':']).into()
 }
 
-/// The wind for whoever reads shadows, as shadow.wgsl has it from `SHADOW_WIND` on.
+/// The wind for the plants in shadow pages, as sways.wgsl has it from `WIND_AT` on.
 fn wind_words(wind: &Wind, forest: bool) -> Vec<u32> {
     let table = wind.table_for(forest);
     let low = |word: i32| i32::from(word as u16 as i16);
@@ -825,10 +877,14 @@ impl Shadow {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             trace: trace::Trace::from_env(),
+            #[cfg(not(target_arch = "wasm32"))]
+            page_trace: trace::PageTrace::from_env(),
             #[cfg(test)]
             no_spare_draws: false,
             #[cfg(test)]
             sway_pair_limit: SWAY_PAIRS,
+            #[cfg(test)]
+            redraw_limit: 0,
             kit: None,
             cameras: vec![],
             locals: LocalViews::new(),
@@ -920,7 +976,7 @@ impl Shadow {
             self.plants = ctx.scene.plants_sway && ctx.scene.finds_plants && crate::trial::PLANT_SHADOWS.on();
         }
         let plants = self.plants;
-        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.most_under == most_under() && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants
             && kit.pool.distant.is_some() == crate::trial::DISTANT_SUN.on();
         // A change moves plants between the still and wind atlases.
         // Invalidate once, then keep the same pages as the camera moves.
@@ -958,6 +1014,10 @@ impl Shadow {
             if let Some(trace) = &mut self.trace {
                 self.finer |= trace.begin(ctx);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(trace) = &mut self.page_trace {
+                trace.begin(ctx);
+            }
             self.resting = self.rests(ctx, everything || arrived || self.finer);
             if !self.resting {
                 self.coarsest = if everything || self.finer { coarser } else { self.coarsest.max(coarser) };
@@ -980,7 +1040,11 @@ impl Shadow {
         ctx.scene.shadow_news.tell(ctx.frame, self.resting, everything);
         ctx.scene.shadow_news.counters = self.kit.as_ref().filter(|_| !self.resting).map(|kit| kit.pool.counters.clone());
         if self.resting {
-            self.rest(ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            if first && let Some(trace) = &mut self.page_trace {
+                trace.record(ctx, None);
+            }
+            self.rest(ctx, first);
             return;
         }
         self.write_camera(ctx, sun, first, everything);
@@ -988,6 +1052,10 @@ impl Shadow {
         #[cfg(not(target_arch = "wasm32"))]
         if first && let (Some(trace), Some(kit)) = (&mut self.trace, &self.kit) {
             trace.record(ctx, &kit.pool, &self.scratch);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if first && let Some(trace) = &mut self.page_trace {
+            trace.record(ctx, self.kit.as_ref().map(|kit| &kit.pool));
         }
         #[cfg(test)]
         if let Some((set, taken)) = &mut self.times {
@@ -1049,7 +1117,10 @@ impl Shadow {
             && !everything
             && !self.locals.is_late()
             && !ctx.targets.capture
+            // The first view of the frame is the one that has the wind blow.
+            && self.cameras.get(ctx.view_index).is_some_and(|camera| camera.groups.is_some())
             && self.cameras.iter().all(|camera| !wants_sun(world) || camera.clip.is_settled())
+            && self.cameras.iter().all(|camera| camera.frame != self.clock || camera.stood.1 >= STANDS)
             && world.moved.is_empty()
             && world.epoch <= self.epoch.saturating_add(1)
             && ctx.scene.instances_of(world) == self.instances;
@@ -1060,8 +1131,11 @@ impl Shadow {
         self.still.rests(ctx.gpu, kit.pool.state.slice(S_CALM * 4..S_CALM * 4 + 4), self.clock)
     }
 
-    /// Only what the sampler has to know of the camera can be new, and other views may have left theirs.
-    fn rest(&mut self, ctx: &mut FrameContext<'_>) {
+    /// Only what the sampler has to know of the camera and the wind can be new, and other views may have left theirs.
+    fn rest(&mut self, ctx: &mut FrameContext<'_>, first: bool) {
+        if first && self.plants {
+            self.blow(ctx);
+        }
         let Some(state) = self.cameras.get_mut(ctx.view_index) else { return };
         state.opens = [0; 2];
         let geometry = pixel_size(&ctx.view.camera, ctx.targets.size[1]).0 * ctx.view.settings.threshold_px;
@@ -1073,6 +1147,38 @@ impl Shadow {
         }
         if changed || ctx.world.views.len() > 1 {
             state.sampled.copy_to(&mut ctx.encoder, &ctx.scene.shadow_views);
+        }
+    }
+
+    /// The wind of this frame in pages that nobody draws.
+    fn blow(&mut self, ctx: &mut FrameContext<'_>) {
+        self.bind(ctx);
+        let (Some(kit), Some(state)) = (&self.kit, self.cameras.get(ctx.view_index)) else { return };
+        let Some((_, groups)) = &state.groups else { return };
+        {
+            let mut run = Recorder { pass: ctx.encoder.compute("wind in shadow pages"), kit, groups };
+            run.run(passes::SWAY_PUSH, [kit.pool.plants, 1]);
+        }
+        ctx.part("shadow pages: drawing");
+    }
+
+    /// Makes the bind groups of a view again when a buffer in them is another one.
+    fn bind(&mut self, ctx: &FrameContext<'_>) {
+        let (Some(kit), Some(state)) = (&self.kit, self.cameras.get_mut(ctx.view_index)) else { return };
+        let maps = &ctx.scene.material_maps;
+        let generations = [ctx.scene.generation(), ctx.targets.generation(), maps.generation()];
+        if state.groups.as_ref().is_none_or(|(made_for, _)| *made_for != generations) {
+            let resources = Resources {
+                scene: ctx.scene,
+                targets: ctx.targets,
+                pool: &kit.pool,
+                page_views: &state.page_views,
+                shadows: &state.shadows,
+                cull_params: &kit.cull_params,
+                sizes: &kit.sizes,
+                first_pairs: &kit.first_pairs,
+            };
+            state.groups = Some((generations, passes::bind_groups(ctx.gpu, &kit.stages, &resources, maps)));
         }
     }
 
@@ -1155,6 +1261,7 @@ impl Shadow {
         while self.cameras.len() <= ctx.view_index {
             self.cameras.push(CameraState {
                 clip: SunClip::default(),
+                stood: (Vec3::ZERO, 0),
                 frame: 0,
                 opens: [0; 2],
                 geometry: 0.0,
@@ -1166,7 +1273,13 @@ impl Shadow {
             });
         }
         let movers = self.may_have_movers();
+        let stand = self.cameras.iter().all(|camera| camera.stood.1 >= STANDS);
         let (Some(kit), Some(state)) = (&self.kit, self.cameras.get_mut(ctx.view_index)) else { return };
+        state.stood = stood(state.stood, ctx.view.camera.position);
+        if state.stood.1 == STANDS {
+            // Its windows and its steps are other ones now, so the pages have to come to rest once more.
+            self.still.stir(self.clock);
+        }
         let Scratch { page_views, sampled, shadows, .. } = &mut self.scratch;
         let camera = &ctx.view.camera;
         let mut stale = self.stale;
@@ -1189,6 +1302,7 @@ impl Shadow {
         let had_plane = state.clip.has_plane();
         let mut comes = false;
         if sun {
+            state.clip.stands = state.stood.1 >= STANDS;
             let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position, crate::trial::WHOLE_SHADOWS.on());
             // It may come back at full light, and pages that wait would let it into closed rooms. One that moves from morning to noon
             // comes to another plane, and nobody should see that either.
@@ -1229,6 +1343,8 @@ impl Shadow {
                     sway_capacity: 0,
                     plant_scale: plant_shadow_scale(view.texel, if ctx.view.settings.vegetation.is_some() { self.sun_crowns } else { 0 }),
                 };
+                // A pixel of the screen is about as wide as a texel of the level it asks, so the level says how far away it is.
+                shadows.plant_keys[level] = plant_key(view.texel as f32 * 100.0, 0, shadows.plant_keys[level], stand);
                 stale[level / 32] &= !(1 << (level % 32));
                 stale[level / 32] |=
                     u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);
@@ -1243,7 +1359,8 @@ impl Shadow {
         let geometry = pixel * ctx.view.settings.threshold_px;
         let scale = crate::view::lod_scale(camera, ctx.targets.size[1], ctx.view.settings.threshold_px);
         shadows.eye_scale = camera.position.extend(scale).to_array();
-        shadows.eye_limits = [camera.near, crate::view::falloff(ctx.view.settings.lod_distance), if flat { 0.0 } else { 100.0 }, 0.0];
+        let debris = crate::trial::DEBRIS_SHADOW_PIXELS.get() * pixel;
+        shadows.eye_limits = [camera.near, crate::view::falloff(ctx.view.settings.lod_distance), if flat { 0.0 } else { 100.0 }, if flat { -debris } else { debris }];
         // The filter of a shadow is a few pixels wide. In a cube face that is more than a wall, and the sun would come in.
         let pixel = if ctx.targets.capture { pixel / crate::capture::finer_shadows(ctx.targets.size[0]) } else { pixel };
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
@@ -1266,6 +1383,7 @@ impl Shadow {
         let mut lights = 0;
         for (number, held, is_next) in self.locals.all() {
             let Held { first: from, count, .. } = *held;
+            let id = ctx.scene.lamps.id(ctx.world, number).unwrap_or_default() as u32;
             for face in 0..count {
                 let view = self.locals.view(held, face);
                 let place = SUN_VIEWS + (from + face) as usize;
@@ -1291,6 +1409,10 @@ impl Shadow {
                     kind: if count == 1 { 1 } else { 2 },
                     light: number as u32,
                 };
+                // It is the same whichever camera is recorded, and whichever views the lamp got.
+                let eye = ctx.world.views.iter().map(|other| other.camera.position).fold(camera.position.distance(view.position), |near, at| near.min(at.distance(view.position)));
+                let own = id.wrapping_mul(6).wrapping_add(face).wrapping_mul(0x9e37_79b1) >> 27;
+                shadows.plant_keys[place] = plant_key(eye / view.range, own as u16, shadows.plant_keys[place], stand);
                 // What moved in them is marked once.
                 if first {
                     use_view(shadows, place);
@@ -1318,6 +1440,10 @@ impl Shadow {
         (shadows.camera, shadows.view_count) = (ctx.view_index as u32, used as u32);
         let hold = HOLD[usize::from(ctx.view.previous == *camera)];
         (shadows.light_count, shadows.flags) = (lights as u32, u32::from(sun) * FLAG_SUN | hold << HOLD_SHIFT);
+        #[cfg(not(target_arch = "wasm32"))]
+        if first && self.page_trace.as_ref().is_some_and(trace::PageTrace::recording) {
+            shadows.flags |= FLAG_TRACE;
+        }
         shadows.flags |= u32::from(self.new_moves) * FLAG_NEW_MOVE | u32::from(movers) * FLAG_MOVERS;
         shadows.under = kit.pool.under_size;
         shadows.plants = kit.pool.plants;
@@ -1348,7 +1474,8 @@ impl Shadow {
         for view in self.locals.later(self.clock).flat_map(|held| held.first..held.first + held.count) {
             shadows.later[view as usize / 32] |= 1 << (view % 32);
         }
-        let preset = [settings.shadow_page_limit, settings.shadow_work_limit];
+        let part = |limit: u32| if limit == 0 { 0 } else { ((limit as f32 * crate::trial::SHADOW_WORK_PART.get()) as u32).max(1) };
+        let preset = [settings.shadow_page_limit, part(settings.shadow_work_limit)];
         let caps = [crate::trial::SUN_PAGES.get() as u32, crate::trial::SUN_WORK.get() as u32];
         let (limits, fixed) = page_limits(preset, caps, streamed, whole);
         [shadows.page_limit, shadows.work_limit] = limits;
@@ -1359,6 +1486,14 @@ impl Shadow {
         }
         shadows.fixed_budget = if fixed { 1 } else { u32::from(streamed) * 2 };
         if fixed { shadows.finish_in = 0; }
+        let redraw_limit = crate::trial::SHADOW_REDRAW_PAGES.get() as u32;
+        #[cfg(test)]
+        let redraw_limit = redraw_limit.max(self.redraw_limit);
+        if redraw_limit != 0 && !whole {
+            shadows.page_limit = shadows.page_limit.min(redraw_limit);
+            shadows.fixed_budget = 3;
+            shadows.finish_in = 0;
+        }
         #[cfg(test)]
         if self.no_spare_draws && streamed && had_plane {
             shadows.fixed_budget = 1;
@@ -1378,22 +1513,7 @@ impl Shadow {
         ctx.give(&state.page_views, bytemuck::bytes_of(&**page_views));
         ctx.give(&state.sampled, bytemuck::bytes_of(&**sampled));
         ctx.give(&state.shadows, bytemuck::bytes_of(&**shadows));
-
-        let maps = &ctx.scene.material_maps;
-        let generations = [ctx.scene.generation(), ctx.targets.generation(), maps.generation()];
-        if state.groups.as_ref().is_none_or(|(made_for, _)| *made_for != generations) {
-            let resources = Resources {
-                scene: ctx.scene,
-                targets: ctx.targets,
-                pool: &kit.pool,
-                page_views: &state.page_views,
-                shadows: &state.shadows,
-                cull_params: &kit.cull_params,
-                sizes: &kit.sizes,
-                first_pairs: &kit.first_pairs,
-            };
-            state.groups = Some((generations, passes::bind_groups(gpu, &kit.stages, &resources, maps)));
-        }
+        self.bind(ctx);
     }
 
     fn encode(&self, ctx: &mut FrameContext<'_>, sun: bool, first: bool) {
@@ -1415,7 +1535,7 @@ impl Shadow {
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
         encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, Some((S_CALM - S_SLOT_COUNT) * 4));
         let [counts, bits] = S_SWAY;
-        for words in [S_UNDER, S_SHORT, S_INSIDE, S_WORK_SUMS, counts, bits] {
+        for words in [S_UNDER, S_SHORT, S_INSIDE, S_WORK_SUMS, S_PLANT_KEYS, counts, bits] {
             encoder.clear_buffer(&pool.state, words.start * 4, Some((words.end - words.start) * 4));
         }
         encoder.clear_buffer(&pool.masks, 0, None);
@@ -1503,6 +1623,11 @@ impl Shadow {
         run.indirect(passes::TRIANGLES, None, 4);
         run.size(5);
         if pool.plants != 0 {
+            if crate::trial::PLANT_ORDER.on() {
+                run.run(passes::SWAY_RANK, slots);
+                run.run(passes::SWAY_CUT, [1, 1]);
+                run.run(passes::SWAY_WANT, slots);
+            }
             run.run(passes::SWAY_FREE, [pool.plants.div_ceil(64), 1]);
             run.run(passes::SWAY_GIVE, slots);
             run.run(passes::FIELD_CLEAR, [pool.plants, 1]);
@@ -1560,6 +1685,10 @@ impl Shadow {
         if pool.hides {
             let mut run = Recorder { pass: encoder.compute("what hides behind shadow pages"), kit, groups };
             run.indirect(passes::HIDE, None, A_HIDES);
+        }
+        if pool.plants != 0 {
+            let mut run = Recorder { pass: encoder.compute("wind in shadow pages"), kit, groups };
+            run.run(passes::SWAY_PUSH, [pool.plants, 1]);
         }
         self.mark(encoder, 3);
         ctx.part("shadow pages: drawing");

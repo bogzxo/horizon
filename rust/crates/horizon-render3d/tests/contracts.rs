@@ -378,6 +378,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // One occluder and five projected shore samples. Every continue increments i.
         "for (var i = 0u; i < 6u; i++) {",
         "for (var word = 0u; word < CELL_WORDS; word++) {",
+        "for (var key = 0u; key < PLANT_KEYS; key++) {",
         "for (var round = 0u; round < CELLS; round++) {",
         // The 64 invocations of a group share a fixed number of texels.
         "for (var i = index; i < 100u; i += 64u) {",
@@ -412,6 +413,10 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var rest = slices; rest != 0u; rest &= rest - 1u) {",
         "for (var y = first.y; y <= last.y; y++) {",
         "for (var x = first.x; x <= last.x; x++) {",
+        // The steps of double size that a caster rests in, a constant.
+        "for (var step = 0u; step < REST_STEPS; step++) {",
+        // Never more than the eight children of a node.
+        "for (var part = 0u; part < parts; part++) {",
         // Halves 16 until nothing is left of it.
         "for (var half = 16u; half != 0u; half >>= 1u) {",
         // At most `ROOM` lamps, with a fixed number of readers for each.
@@ -444,8 +449,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // Constants.
         "for (var i = 0u; i < 3u; i++) {",
         "for (var e = 0u; e < 4u; e++) {",
-        "for (var row = 0u; row < 3u; row++) {",
-        "for (var column = 0u; column < 4u; column++) {",
         "for (var i = 0u; i < 18u; i++) {",
         "for (var i = 1u; i < GROUP; i++) {",
         "for (var i = 0u; i < PRIORITIES; i++) {",

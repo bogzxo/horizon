@@ -101,6 +101,8 @@ pub struct SunClip {
     levels: [Level; LEVELS + 1],
     /// The level that is being drawn in the spare table, and for how many frames more.
     turn: Option<(usize, u32)>,
+    /// The camera stands, so the windows lie around it without any slack.
+    pub stands: bool,
     /// The sun is so quick that a turn is shorter than [`TURN`].
     quick: bool,
     /// Everything began again in the last frame, on another plane.
@@ -110,7 +112,7 @@ pub struct SunClip {
 impl Default for SunClip {
     fn default() -> Self {
         let levels = std::array::from_fn(|table| Level { table, ..Level::default() });
-        Self { axis: None, grid: 0.0, anchor: 0.0, direction: DVec3::ZERO, levels, turn: None, quick: false, anew: false }
+        Self { axis: None, grid: 0.0, anchor: 0.0, direction: DVec3::ZERO, levels, turn: None, stands: false, quick: false, anew: false }
     }
 }
 
@@ -223,8 +225,9 @@ impl SunClip {
             let place = self.on_plane(axis, direction, camera).map(|v| v / page_of(size));
             let next = [0, 1].map(|side| {
                 let middle = f64::from(first[side].saturating_add(PAGES / 2));
-                // A page of slack, so that a camera on a border doesn't move it to and fro.
-                if (place[side] - middle).abs() <= 1.0 { first[side] } else { place[side].round() as i32 - PAGES / 2 }
+                // A page of slack, so that a camera on a border doesn't move it to and fro. Once it stands the way there must not
+                // show any more, or two equal pictures would want different pages.
+                if !self.stands && (place[side] - middle).abs() <= 1.0 { first[side] } else { place[side].round() as i32 - PAGES / 2 }
             });
             change.moved = [next[0].wrapping_sub(first[0]), next[1].wrapping_sub(first[1])];
             self.levels[number].first = next;
@@ -315,6 +318,32 @@ impl SunClip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After two ways to the same place the windows may lie differently as long as the camera moves. Once it stands they don't.
+    #[test]
+    fn the_windows_of_a_camera_that_stands_do_not_depend_on_the_way() {
+        let sun = Vec3::new(0.3, -0.8, 0.52);
+        let stand = Vec3::new(3.1, 1.7, -5.3);
+        let after = |way: Vec3| {
+            let mut clip = SunClip::default();
+            for at in [Vec3::ZERO, way, way * 0.5, Vec3::ZERO] {
+                clip.update(sun, stand + at, false);
+            }
+            let windows = |clip: &SunClip| std::array::from_fn::<_, LEVELS, _>(|level| clip.levels[level].first);
+            let on_the_way = windows(&clip);
+            clip.stands = true;
+            clip.update(sun, stand, false);
+            (on_the_way, windows(&clip))
+        };
+        let straight = after(Vec3::ZERO);
+        let mut differs = false;
+        for way in [Vec3::new(6.0, 0.0, -9.0), Vec3::new(-7.0, 0.5, -4.0), Vec3::new(0.9, 0.0, 0.4)] {
+            let found = after(way);
+            assert_eq!(found.1, straight.1, "after {way}");
+            differs |= found.0 != straight.0;
+        }
+        assert!(differs, "these ways say nothing about the slack");
+    }
 
     #[test]
     fn crossing_the_depth_anchor_is_not_a_new_sun() {
