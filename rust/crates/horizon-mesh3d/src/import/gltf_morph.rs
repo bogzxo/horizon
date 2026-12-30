@@ -78,15 +78,14 @@ pub(super) fn deltas(
             if valid(&declared.component_type, "component type")?.0 != ComponentType::F32 {
                 return Err(format!("shape key {:?} requires floating point deltas", named.name));
             }
-            let elements = file.elements(&accessor, &[Type::Vec3])?;
-            if elements.count != vertices {
-                return Err(format!("shape key {:?} has {} deltas for {vertices} vertices", named.name, elements.count));
+            if declared.count.0 != vertices as u64 {
+                return Err(format!("shape key {:?} has {} deltas for {vertices} vertices", named.name, declared.count.0));
             }
-            elements.visit_morph_vectors(used, |vertex, by| {
-                if by != Vec3::ZERO {
-                    *field(delta.entry(vertex).or_default()) = by;
+            for (source, by) in file.morph_values::<[f32; 3]>(&accessor, Type::Vec3)?.enumerate() {
+                if by != [0.0; 3] && let Some(&vertex) = used.get(&(source as u32)) {
+                    *field(delta.entry(vertex).or_default()) = Vec3::from_array(by);
                 }
-            });
+            }
         }
         if delta.values().any(|delta| !delta.is_finite()) {
             return Err(format!("shape key {:?} has a non-finite delta", named.name));
@@ -101,15 +100,18 @@ pub(super) fn tracks(
 ) -> Result<Vec<Track>> {
     let accessor = get(&file.root.accessors, output, "shape weight accessor")?;
     let component = valid(&accessor.component_type, "component type")?.0;
-    let elements = file.elements(output, &[Type::Scalar])?;
     let count = names.len();
     let each = if between == Between::Cubic { 3 } else { 1 };
     let rows = times.len().checked_mul(each).ok_or("too many shape keys in the animation")?;
-    if count == 0 || rows.checked_mul(count) != Some(elements.count) || component != ComponentType::F32 {
+    let expected = rows.checked_mul(count).ok_or("too many shape keys in the animation")?;
+    if count == 0 || accessor.count.0 != expected as u64 || component != ComponentType::F32 {
         return Err(format!("the weight channel needs {count} floating point weights per row, with {rows} rows"));
     }
-    names.into_iter().enumerate().map(|(column, name)| {
-        let values = (0..rows).map(|row| elements.floats::<1>(row * count + column)[0]).collect();
+    let mut values = vec![Vec::with_capacity(rows); count];
+    for (index, weight) in file.morph_values::<f32>(output, Type::Scalar)?.enumerate() {
+        values[index % count].push(weight);
+    }
+    names.into_iter().zip(values).map(|(name, values)| {
         let keys = Keys { between, times: times.to_vec(), values };
         if !keys.is_whole() || keys.values.iter().any(|value| !value.is_finite()) {
             return Err(format!("shape key {name:?} has invalid or unordered animation keys"));

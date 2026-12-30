@@ -1,6 +1,7 @@
-//! glTF 2.0, as text or as `.glb`. The `gltf` crate gives the types of the JSON part. Its own readers
-//! trust counts and offsets, so accessors are read here.
+//! glTF 2.0, as text or as `.glb`. The `gltf` crate gives the types of the JSON part. Check counts and
+//! offsets before decoding any accessor, including those read by the crate's shape-key iterator.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -156,7 +157,7 @@ impl Package {
     }
 
     fn file(&self) -> File<'_> {
-        File { root: &self.root, buffers: &self.buffers, unpacked: &self.unpacked }
+        File { root: &self.root, buffers: &self.buffers, unpacked: &self.unpacked, morph_accessors: OnceCell::new() }
     }
 
     /// The number of the mesh with this name.
@@ -401,6 +402,12 @@ pub(super) struct File<'a> {
     pub(super) root: &'a json::Root,
     buffers: &'a [Arc<[u8]>],
     unpacked: &'a [Option<Arc<[u8]>>],
+    morph_accessors: OnceCell<MorphAccessors<'a>>,
+}
+
+struct MorphAccessors<'a> {
+    document: gltf::Document,
+    buffers: Vec<&'a [u8]>,
 }
 
 pub(super) fn get<'a, T>(list: &'a [T], index: &Index<T>, kind: &str) -> Result<&'a T> {
@@ -482,6 +489,48 @@ pub(super) struct Elements<'a> {
 }
 
 impl<'a> File<'a> {
+    /// The glTF crate decodes shape accessors after the same range checks used for the rest of a mesh.
+    pub(super) fn morph_values<T: gltf::accessor::Item>(
+        &self, index: &Index<json::Accessor>, kind: Type,
+    ) -> Result<impl Iterator<Item = T> + '_> {
+        let declared = get(&self.root.accessors, index, "shape accessor")?;
+        let checked = self.elements(index, &[kind])?;
+        if checked.count == 0 || declared.sparse.as_ref().is_some_and(|sparse| sparse.count.0 == 0) {
+            return Err("a shape accessor has no elements".into());
+        }
+        let data = self.morph_accessors.get_or_init(|| {
+            let mut root = json::Root {
+                accessors: self.root.accessors.clone(),
+                buffers: self.root.buffers.clone(),
+                buffer_views: self.root.buffer_views.clone(),
+                ..json::Root::default()
+            };
+            let mut buffers: Vec<&[u8]> = self.buffers.iter().map(AsRef::as_ref).collect();
+            for (view, decoded) in root.buffer_views.iter_mut().zip(self.unpacked) {
+                let Some(decoded) = decoded else { continue };
+                view.buffer = Index::new(buffers.len() as u32);
+                view.byte_offset = None;
+                root.buffers.push(json::Buffer {
+                    byte_length: json::validation::USize64(decoded.len() as u64),
+                    name: None,
+                    uri: None,
+                    extensions: None,
+                    extras: Default::default(),
+                });
+                buffers.push(decoded);
+            }
+            MorphAccessors { document: gltf::Document::from_json_without_validation(root), buffers }
+        });
+        let accessor = data.document.accessors().nth(index.value()).ok_or("a shape accessor is missing")?;
+        let values = gltf::accessor::Iter::new(accessor, |buffer| data.buffers.get(buffer.index()).copied());
+        if values.is_none() && (declared.buffer_view.is_some() || declared.sparse.is_some()) {
+            return Err("the shape accessor is unreadable".into());
+        }
+        // An omitted base with no sparse replacements is an all-zero accessor.
+        let zeros = if values.is_none() { checked.count } else { 0 };
+        Ok(values.into_iter().flatten().chain(std::iter::repeat_with(T::zero).take(zeros)))
+    }
+
     fn view(&self, view: &Index<json::buffer::View>) -> Result<&'a [u8]> {
         if let Some(Some(bytes)) = self.unpacked.get(view.value()) {
             return Ok(bytes);
@@ -586,23 +635,6 @@ impl Elements<'_> {
         self.rows.or(self.sparse.map(|s| s.2)).is_some_and(|r| r.component == ComponentType::F32)
     }
 
-    /// Accessors without base rows only have to visit the explicit sparse deltas.
-    pub(super) fn visit_morph_vectors(&self, used: &HashMap<u32, u32>, mut visit: impl FnMut(u32, Vec3)) {
-        if self.rows.is_none() {
-            if let Some((count, indices, values)) = &self.sparse {
-                for row in 0..*count {
-                    if let Some(&at) = used.get(&indices.integer(row, 0)) {
-                        let by = std::array::from_fn(|column| values.float(row, column, self.normalized));
-                        visit(at, Vec3::from_array(by));
-                    }
-                }
-            }
-        } else {
-            for (&source, &at) in used {
-                visit(at, Vec3::from_array(self.floats::<3>(source as usize)));
-            }
-        }
-    }
 }
 
 /// How a material's textures lie on the mesh.
