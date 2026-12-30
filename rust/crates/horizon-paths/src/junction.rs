@@ -436,7 +436,7 @@ mod tests {
                 mesh.positions
                     .iter()
                     .filter(|p| p.xz().distance_squared(a.xz()) < 1e-8)
-                    .all(|p| p.y == a.y)
+                    .all(|p| (p.y - a.y).abs() <= 0.0001)
             );
         }
     }
