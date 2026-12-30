@@ -18,6 +18,30 @@ const LOCK: &str = ".landscape.lock";
 const JOURNAL_LIMIT: usize = 1 << 20;
 
 pub(super) type Pending = BTreeMap<CellKey, bool>;
+pub(super) type Stamps = BTreeMap<CellKey, (Option<std::time::SystemTime>, u64)>;
+
+pub(super) fn stamps(directory: &Path) -> io::Result<Option<Stamps>> {
+    if directory.join(JOURNAL).try_exists()? {
+        return Ok(None);
+    }
+    let mut stamps = Stamps::new();
+    let files = match fs::read_dir(directory) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(Some(stamps)),
+        result => result?,
+    };
+    for entry in files {
+        let entry = entry?;
+        let Some(key) = entry.file_name().to_str().and_then(|file| key(file, TILE)) else { continue };
+        let metadata = match entry.metadata() {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if metadata.is_file() {
+            stamps.insert(key, (metadata.modified().ok(), metadata.len()));
+        }
+    }
+    Ok(Some(stamps))
+}
 
 fn name([x, z]: CellKey, suffix: &str) -> String {
     format!("{x}_{z}{suffix}")
@@ -113,11 +137,11 @@ fn tile_header(bytes: &[u8; 10]) -> io::Result<(Contents, usize)> {
     Ok((flags, length))
 }
 
-pub(super) fn index(source: &dyn ContentSource, directory: &str) -> io::Result<(BTreeMap<CellKey, Contents>, bool)> {
+pub(super) fn index(source: &dyn ContentSource, directory: &str) -> io::Result<(BTreeMap<CellKey, Contents>, Vec<String>)> {
     let pending = pending(source, directory)?;
     let mut index = BTreeMap::new();
     let mut keys: BTreeSet<_> = pending.keys().copied().collect();
-    let mut old = false;
+    let mut old = Vec::new();
     for path in source.enumerate_files(directory, "*", false) {
         let file = path.rsplit(['/', '\\']).next().unwrap();
         if let Some(key) = key(file, TILE) {
@@ -125,8 +149,8 @@ pub(super) fn index(source: &dyn ContentSource, directory: &str) -> io::Result<(
                 return Err(invalid());
             }
             keys.insert(key);
-        } else {
-            old |= key(file, TEXT).is_some() || key(file, PAINT).is_some();
+        } else if key(file, TEXT).is_some() || key(file, PAINT).is_some() {
+            old.push(file.to_owned());
         }
     }
     for key in keys {
@@ -136,6 +160,7 @@ pub(super) fn index(source: &dyn ContentSource, directory: &str) -> io::Result<(
             index.insert(key, tile_header(&header)?.0);
         }
     }
+    old.sort();
     Ok((index, old))
 }
 
@@ -209,12 +234,16 @@ fn paint(cell: &Delta) -> Vec<u8> {
     let mut bytes = HEADER.to_vec();
     for (&i, p) in &cell.paint {
         bytes.extend(i.to_le_bytes());
-        bytes.push(u8::from(p.grass.is_some()) | u8::from(p.layers.is_some()) << 1);
+        let flags = u8::from(p.grass.is_some()) | u8::from(p.layers.is_some()) << 1
+            | u8::from(p.grass_mix != 255) << 2 | u8::from(p.layer_mix != 255) << 3;
+        bytes.push(flags);
         bytes.extend(p.height.to_le_bytes());
         bytes.extend(p.grass);
         if let Some(rgb) = p.layers {
             bytes.extend(rgb);
         }
+        if flags & 4 != 0 { bytes.push(p.grass_mix); }
+        if flags & 8 != 0 { bytes.push(p.layer_mix); }
     }
     bytes
 }
@@ -235,9 +264,11 @@ fn decode(bytes: &[u8], cell: &mut Delta) -> io::Result<()> {
         } else {
             None
         };
-        let value = Paint { height, grass, layers };
+        let grass_mix = if flags & 4 != 0 { *rest.split_off_first().ok_or_else(invalid)? } else { 255 };
+        let layer_mix = if flags & 8 != 0 { *rest.split_off_first().ok_or_else(invalid)? } else { 255 };
+        let value = Paint { height, grass, layers, grass_mix, layer_mix };
         if i >= (SIDE * SIDE) as u16
-            || flags > 3
+            || flags > 15
             || value == Paint::default()
             || !(Record::Paint { vertex: [0, 0], value }).valid()
             || cell.paint.insert(i, value).is_some()
@@ -376,7 +407,7 @@ fn restore(directory: &Path, pending: Pending) -> io::Result<()> {
     finish(directory, pending)
 }
 
-pub(super) fn save(shared: &Shared, cells: &[(CellKey, Option<Arc<Delta>>)]) -> io::Result<Vec<PathBuf>> {
+pub(super) fn save(shared: &Shared, cells: &[SavingCell], overwrite: &[CellKey]) -> io::Result<Vec<PathBuf>> {
     if cells.is_empty() {
         return Ok(Vec::new());
     }
@@ -387,6 +418,9 @@ pub(super) fn save(shared: &Shared, cells: &[(CellKey, Option<Arc<Delta>>)]) -> 
         .source
         .disk_path(&shared.directory)
         .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "read-only landscape"))?;
+    if let Some(root) = shared.source.disk_path("") && !physical_path(&directory).starts_with(physical_path(&root)) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "landscape edits must stay in the project"));
+    }
     fs::create_dir_all(&directory)?;
     let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(directory.join(LOCK))?;
     lock.lock()?;
@@ -394,11 +428,26 @@ pub(super) fn save(shared: &Shared, cells: &[(CellKey, Option<Arc<Delta>>)]) -> 
     if !previous.is_empty() {
         restore(&directory, previous)?;
     }
-    let pending = begin(&directory, cells.iter().map(|(key, _)| *key))?;
+    let mut conflicts = Vec::new();
+    let none = Pending::new();
+    for cell in cells.iter().filter(|cell| !overwrite.contains(&cell.key)) {
+        let is_same = match load(&*shared.source, &shared.directory, cell.key, &none) {
+            Ok(on_disk) => cell.before.as_deref().map_or_else(|| on_disk == Delta::default(), |before| *before == on_disk),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => false,
+            Err(error) => return Err(error),
+        };
+        if !is_same {
+            conflicts.push(cell.key);
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(io::Error::other(SaveConflict { directory: shared.directory.clone(), cells: conflicts }));
+    }
+    let pending = begin(&directory, cells.iter().map(|cell| cell.key))?;
     let mut paths = Vec::with_capacity(cells.len());
-    for (key, cell) in cells {
-        let path = directory.join(name(*key, TILE));
-        replace(&path, cell.as_deref())?;
+    for cell in cells {
+        let path = directory.join(name(cell.key, TILE));
+        replace(&path, cell.after.as_deref())?;
         paths.push(path);
     }
     finish(&directory, pending)?;

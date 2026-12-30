@@ -97,7 +97,7 @@ fn border_paint_reaches_both_height_fields_and_no_unrelated_tile() {
     edits
         .apply(Stroke(vec![Record::Paint {
             vertex: [0, 32],
-            value: Paint { height: 2.0, grass: Some(0), layers: Some([255, 0, 0]) },
+            value: Paint { height: 2.0, grass: Some(0), layers: Some([255, 0, 0]), ..Paint::default() },
         }]))
         .unwrap();
     assert_eq!(edits.changed_since(0).1, [[-1, 0], [0, 0]]);
@@ -119,7 +119,7 @@ fn one_stroke_across_a_four_tile_corner_keeps_the_edges_joined_through_undo_and_
         points.map(|point| tile.shares(point))
     });
     let before = sample();
-    let pigment = Paint { height: 0.0, grass: Some(160), layers: Some([127, 128, 0]) };
+    let pigment = Paint { grass: Some(160), layers: Some([127, 128, 0]), ..Paint::default() };
     let records = (-4..=4).flat_map(|z| (-4..=4).map(move |x| Record::Paint { vertex: [x, z], value: pigment })).collect();
     let undo = edits.apply(Stroke(records)).unwrap();
     assert_eq!(edits.unsaved_cells().len(), 4);

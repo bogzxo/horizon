@@ -2,7 +2,7 @@ use super::*;
 use crate::content::{DiskSource, MemorySource};
 
 fn vertex(height: f32) -> Record {
-    Record::Paint { vertex: [-1, 17], value: Paint { height, grass: Some(0), layers: Some([1, 2, 3]) } }
+    Record::Paint { vertex: [-1, 17], value: Paint { height, grass: Some(0), layers: Some([1, 2, 3]), ..Paint::default() } }
 }
 
 fn drag() -> Stroke {
@@ -117,7 +117,7 @@ fn old_landscape_files_are_skipped_and_an_edit_leaves_them_alone() {
     std::fs::write(&plants, tree).unwrap();
 
     let edits = Edits::open(&store, "changes").unwrap();
-    assert!(edits.has_old_files());
+    assert_eq!(edits.old_file_warning().as_deref(), Some("Landscape edits in changes/-1_0.paint and 1 more file use an older format and are not loaded."));
     assert_eq!(edits.paint([-1, 17]), Paint::default());
     assert!(edits.plants().is_empty());
     edits.apply(Stroke(vec![vertex(6.0)])).unwrap();
@@ -139,6 +139,94 @@ fn a_tile_with_a_bad_section_length_is_refused() {
 }
 
 #[test]
+fn a_shared_landscape_sees_replaced_new_and_removed_tiles() {
+    let root = std::env::temp_dir().join(format!("landscape-shared-{}", std::process::id()));
+    let disk = || ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+    let one = Edits::open_shared(&disk(), "changes").unwrap();
+    let two = Edits::open_shared(&disk(), "changes/").unwrap();
+    let paint = |x, value| Record::Paint { vertex: [x, 0], value: Paint { grass: Some(value), ..Default::default() } };
+    assert!(one.same_store(&two));
+    one.apply(Stroke(vec![paint(0, 30)])).unwrap();
+    one.save().unwrap();
+    two.apply(Stroke(vec![paint(1, 60)])).unwrap();
+    two.save().unwrap();
+    assert_eq!(one.paint([0, 0]).grass, Some(30));
+
+    let external = Edits::open(&disk(), "changes").unwrap();
+    external.apply(Stroke(vec![paint(2, 90), paint(64, 120)])).unwrap();
+    external.save().unwrap();
+    assert!(one.refresh().unwrap());
+    assert_eq!((two.paint([2, 0]).grass, two.paint([64, 0]).grass), (Some(90), Some(120)));
+    std::fs::remove_file(root.join("changes/1_0.tile")).unwrap();
+    assert!(one.refresh().unwrap());
+    assert_eq!(two.paint([64, 0]), Paint::default());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_save_refuses_to_replace_an_external_tile_without_a_decision() {
+    let root = std::env::temp_dir().join(format!("landscape-conflicts-{}", std::process::id()));
+    let disk = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+    let a = Edits::open(&disk, "changes").unwrap();
+    let b = Edits::open(&disk, "changes").unwrap();
+    let paint = |x, value| Record::Paint { vertex: [x, 0], value: Paint { grass: Some(value), ..Default::default() } };
+    a.apply(Stroke(vec![paint(0, 30), paint(64, 70)])).unwrap();
+    b.apply(Stroke(vec![paint(1, 60)])).unwrap();
+    b.save().unwrap();
+    let tile = root.join("changes/0_0.tile");
+    let before = std::fs::read(&tile).unwrap();
+    let issue = a.save().unwrap_err();
+    let conflict = issue.get_ref().unwrap().downcast_ref::<SaveConflict>().unwrap();
+    assert_eq!(conflict.cells, [[0, 0]]);
+    assert_eq!(std::fs::read(&tile).unwrap(), before);
+    assert!(!root.join("changes/1_0.tile").exists(), "none of the stroke reached disk");
+    a.reload_replacing(&conflict.cells).unwrap();
+    assert_eq!((a.paint([0, 0]).grass, a.paint([1, 0]).grass), (None, Some(60)));
+    assert_eq!(a.unsaved_cells(), [[1, 0]]);
+    a.save().unwrap();
+
+    a.apply(Stroke(vec![paint(0, 30)])).unwrap();
+    let external = Edits::open(&disk, "changes").unwrap();
+    external.apply(Stroke(vec![paint(2, 90)])).unwrap();
+    external.save().unwrap();
+    assert_eq!(a.save_replacing(&[[0, 0]]).unwrap(), [tile]);
+    let after = Edits::open(&disk, "changes").unwrap();
+    assert_eq!((after.paint([0, 0]).grass, after.paint([2, 0]).grass), (Some(30), None));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn painting_resident_cells_goes_on_while_a_save_waits_for_disk() {
+    use std::time::Duration;
+
+    let root = std::env::temp_dir().join(format!("landscape-busy-{}", std::process::id()));
+    let disk = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+    let edits = Edits::open(&disk, "changes").unwrap();
+    edits.apply(Stroke(vec![vertex(1.0)])).unwrap();
+    let pending = edits.prepare_save();
+    let edit = edits.clone();
+    let (done, finished) = std::sync::mpsc::channel();
+    let disk_busy = edits.0.disk.lock().unwrap();
+    let brush = std::thread::spawn(move || {
+        assert_eq!(edit.paint([-1, 17]).height, 1.0);
+        assert_eq!(edit.paint_values(&[[-1, 17]]).unwrap()[0].height, 1.0);
+        edit.apply(Stroke(vec![vertex(2.0)])).unwrap();
+        done.send(()).unwrap();
+    });
+    let answered = finished.recv_timeout(Duration::from_secs(5));
+    drop(disk_busy);
+    brush.join().unwrap();
+    assert!(answered.is_ok(), "resident reads and dabs do not wait for the disk lock");
+
+    pending.write(&[]).unwrap();
+    assert_eq!(edits.unsaved_cells(), [[-1, 0]]);
+    assert_eq!(Edits::open(&disk, "changes").unwrap().paint([-1, 17]).height, 1.0);
+    edits.save().unwrap();
+    assert_eq!(Edits::open(&disk, "changes").unwrap().paint([-1, 17]).height, 2.0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn landscape_paint_and_plant_records_arrive_with_their_cells() {
     let root = std::env::temp_dir().join(format!(
         "landscape-cells-{}-{}",
@@ -153,7 +241,7 @@ fn landscape_paint_and_plant_records_arrive_with_their_cells() {
     let mut stroke = Stroke::default();
     for [x, z] in ends {
         let p = point([x, z]);
-        stroke.0.push(Record::Paint { vertex: vertex([x, z]), value: Paint { height: 0.0, grass: Some(95), layers: Some([160, 40, 0]) } });
+        stroke.0.push(Record::Paint { vertex: vertex([x, z]), value: Paint { grass: Some(95), layers: Some([160, 40, 0]), ..Paint::default() } });
         let id = PlantId { layer: Layer::Tree, x, z, number: 1, member: 0, added: true };
         stroke.0.push(Record::Add { id, plant: Some(Addition { model: "Birch".into(), position: [p.x, 17.0, p.y], yaw: 0.0, scale: 1.0 }) });
     }
@@ -210,7 +298,7 @@ fn a_small_stroke_writes_only_its_changed_tiles() {
     let store = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
     let edits = Edits::open(&store, "changes").unwrap();
     let untouched = [64, 111];
-    let value = Paint { height: 0.0, grass: Some(64), layers: Some([70, 0, 70]) };
+    let value = Paint { grass: Some(64), layers: Some([70, 0, 70]), ..Paint::default() };
     edits.apply(Stroke(vec![Record::Paint { vertex: untouched, value }])).unwrap();
     let first = edits.save().unwrap().pop().unwrap();
     let time = std::fs::metadata(&first).unwrap().modified().unwrap();

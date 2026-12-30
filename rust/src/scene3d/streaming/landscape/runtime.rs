@@ -20,7 +20,7 @@ pub(crate) struct Live {
     of: Landscape3D,
     landscape: Landscape,
     edits: Option<Edits>,
-    warning: Option<&'static str>,
+    warning: Option<String>,
     templates: Vec<EntityId>,
     step: Step,
 }
@@ -104,7 +104,7 @@ pub fn is_started(world: &World) -> bool {
 }
 
 /// An informational message about a landscape that still opened. Each warning is handed out once.
-pub fn take_warning(world: &mut World) -> Option<&'static str> {
+pub fn take_warning(world: &mut World) -> Option<String> {
     world.resources.get_mut::<Live>()?.warning.take()
 }
 
@@ -140,8 +140,7 @@ pub fn start_with_edits(world: &mut World, registry: &Registry, assets: &SceneAs
     let names = read.landscape.names();
     let templates = names.into_iter().zip(&read.landscape.templates).map(|(name, template)| spawn(world, name, template)).collect();
     let (of, landscape) = (read.of.clone(), read.landscape.clone());
-    let warning = read.edits.as_ref().is_some_and(Edits::has_old_files)
-        .then_some("This project has landscape edits in an older format, so they are skipped.");
+    let warning = read.edits.as_ref().and_then(Edits::old_file_warning);
     world.resources.insert(Live { of, landscape, edits: read.edits.clone(), warning, templates, step: Step::New(Box::new(read)) });
     Ok(true)
 }

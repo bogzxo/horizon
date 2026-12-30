@@ -6,7 +6,7 @@ use crate::core::diagnostics::SlowRender;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockWriteGuard, Weak};
 
 mod files;
 #[cfg(test)]
@@ -79,11 +79,40 @@ pub struct Addition {
 
 /// One vertex on the global two metre lattice. Painting leaves unspecified
 /// channels procedural. The fourth material gets the weight left over.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paint {
     pub height: f32,
     pub grass: Option<u8>,
     pub layers: Option<[u8; 3]>,
+    /// Coverage of the premultiplied brush values, with the rest supplied by the procedural terrain.
+    pub grass_mix: u8,
+    pub layer_mix: u8,
+}
+
+impl Default for Paint {
+    fn default() -> Self {
+        Self { height: 0.0, grass: None, layers: None, grass_mix: 255, layer_mix: 255 }
+    }
+}
+
+impl Paint {
+    pub fn on(self, mut generated: [u8; 4]) -> [u8; 4] {
+        let blend = |base: u8, paint: u8, mix: u8| {
+            let natural = (u16::from(base) * u16::from(255 - mix) + 127) / 255;
+            (natural as u8).saturating_add(paint)
+        };
+        if let Some(rgb) = self.layers {
+            let mut left = 255;
+            for (base, paint) in generated[..3].iter_mut().zip(rgb) {
+                *base = blend(*base, paint, self.layer_mix).min(left);
+                left -= *base;
+            }
+        }
+        if let Some(grass) = self.grass {
+            generated[3] = blend(generated[3], grass, self.grass_mix);
+        }
+        generated
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -142,7 +171,9 @@ impl Record {
                         })
                 }
                 Self::Paint { value, .. } => {
-                    value.height.is_finite() && value.layers.is_none_or(|rgb| rgb.map(u16::from).iter().sum::<u16>() <= 255)
+                    value.height.is_finite()
+                        && value.layers.map_or(value.layer_mix == 255, |rgb| rgb.map(u16::from).iter().sum::<u16>() <= u16::from(value.layer_mix))
+                        && value.grass.map_or(value.grass_mix == 255, |grass| grass <= value.grass_mix)
                 }
             }
     }
@@ -185,6 +216,7 @@ struct State {
     cells: BTreeMap<CellKey, Arc<Delta>>,
     saved: BTreeMap<CellKey, Arc<Delta>>,
     dirty: BTreeSet<CellKey>,
+    writing: BTreeMap<CellKey, usize>,
     revision: u64,
     changed: BTreeMap<CellKey, u64>,
 }
@@ -198,10 +230,11 @@ impl State {
     fn trim(&mut self) {
         // A near cell and its neighbours share these records. Changes that have not been saved stay resident.
         const CACHED: usize = 128;
-        let clean = self.recent.iter().filter(|key| !self.dirty.contains(*key)).count();
+        let kept = |key: &CellKey| self.dirty.contains(key) || self.writing.contains_key(key);
+        let clean = self.recent.iter().filter(|key| !kept(key)).count();
         let mut excess = clean.saturating_sub(CACHED);
         self.recent.retain(|key| {
-            if excess == 0 || self.dirty.contains(key) {
+            if excess == 0 || kept(key) {
                 return true;
             }
             excess -= 1;
@@ -209,6 +242,10 @@ impl State {
             self.saved.remove(key);
             false
         });
+    }
+
+    fn is_cold(&self, key: &CellKey) -> bool {
+        self.index.contains_key(key) && !self.recent.contains(key) && !self.dirty.contains(key) && !self.writing.contains_key(key)
     }
 
     fn recorded(&mut self, key: CellKey, value: Option<Arc<Delta>>) {
@@ -272,13 +309,77 @@ impl State {
 struct Shared {
     source: Arc<dyn ContentSource>,
     directory: String,
-    old_format: bool,
+    old_files: Vec<String>,
     state: RwLock<State>,
     disk: Mutex<()>,
+    saving: Mutex<()>,
+    watched: Mutex<Option<files::Stamps>>,
 }
+
+struct SavingCell {
+    key: CellKey,
+    before: Option<Arc<Delta>>,
+    after: Option<Arc<Delta>>,
+}
+
+/// The disk and the editor both changed these tiles since they were last read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveConflict {
+    pub directory: String,
+    pub cells: Vec<CellKey>,
+}
+
+impl std::fmt::Display for SaveConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Landscape tiles in {} changed on disk while they had unsaved edits.", self.directory)
+    }
+}
+
+impl std::error::Error for SaveConflict {}
 
 #[derive(Clone)]
 pub struct Edits(Arc<Shared>);
+
+/// The tile values at the moment a save is requested. Painting can continue while the request waits or writes.
+pub struct TileSave {
+    edits: Edits,
+    tiles: Vec<(CellKey, Option<Arc<Delta>>)>,
+}
+
+impl TileSave {
+    pub fn write(self, overwrite: &[CellKey]) -> io::Result<Vec<PathBuf>> {
+        let _time = SlowRender::scope("landscape edits", "save cells");
+        let store = &self.edits.0;
+        let _saving = store.saving.lock().unwrap();
+        let snapshot: Vec<_> = {
+            let state = store.state.read().unwrap();
+            self.tiles.iter().filter_map(|(key, after)| {
+                let before = state.saved.get(key).cloned();
+                (before != *after).then(|| SavingCell { key: *key, before, after: after.clone() })
+            }).collect()
+        };
+        let paths = files::save(store, &snapshot, overwrite)?;
+        let mut state = store.state.write().unwrap();
+        for cell in snapshot {
+            state.recorded(cell.key, cell.after);
+        }
+        Ok(paths)
+    }
+}
+
+impl Drop for TileSave {
+    fn drop(&mut self) {
+        let mut state = self.edits.0.state.write().unwrap();
+        for (key, _) in &self.tiles {
+            let count = state.writing.get_mut(key).expect("a pending tile");
+            *count -= 1;
+            if *count == 0 {
+                state.writing.remove(key);
+            }
+        }
+        state.trim();
+    }
+}
 
 impl Edits {
     /// Whether two references see the same live changes.
@@ -286,11 +387,20 @@ impl Edits {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    pub fn directory(&self) -> &str {
+        &self.0.directory
+    }
+
+    pub fn disk_directory(&self) -> Option<PathBuf> {
+        self.0.source.disk_path(&self.0.directory)
+    }
+
     /// Takes on another path after the directory itself was moved.
     pub fn after_move(&self, directory: &str) -> Self {
+        let _saving = self.0.saving.lock().unwrap();
         let _disk = self.0.disk.lock().unwrap();
         let state = self.0.state.read().unwrap().clone();
-        Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_format: self.0.old_format, state: RwLock::new(state), disk: Mutex::new(()) }))
+        Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_files: self.0.old_files.clone(), state: RwLock::new(state), disk: Mutex::new(()), saving: Mutex::new(()), watched: Mutex::default() }))
     }
 
     /// Prepares a copy of both saved and unsaved cells under another path. The copy is unwritten until it is saved.
@@ -312,14 +422,12 @@ impl Edits {
                 state.dirty.insert(key);
             }
         }
-        Ok(Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_format: false, state: RwLock::new(state), disk: Mutex::new(()) })))
+        Ok(Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_files: vec![], state: RwLock::new(state), disk: Mutex::new(()), saving: Mutex::new(()), watched: Mutex::default() })))
     }
 
     pub(super) fn plants(&self) -> Vec<(CellKey, Arc<Delta>)> {
-        let _disk = self.0.disk.lock().unwrap();
         let keys: Vec<_> = self.0.state.read().unwrap().index.iter().filter_map(|(&key, flags)| flags.plants().then_some(key)).collect();
-        self.cache_or_report(&keys);
-        let mut state = self.0.state.write().unwrap();
+        let mut state = self.hold_or_report(&keys);
         let plants = state.cells.iter().filter(|(_, delta)| !delta.added.is_empty() || !delta.removed.is_empty())
             .map(|(&key, delta)| (key, delta.clone())).collect();
         state.trim();
@@ -329,21 +437,53 @@ impl Edits {
         let _time = SlowRender::scope("landscape edits", "index cells");
         let source = store.source();
         let directory = directory.trim_end_matches(['/', '\\']).replace('\\', "/");
-        let (index, old_format) = if directory.is_empty() { (BTreeMap::new(), false) } else { files::index(&*source, &directory)? };
+        let (index, old_files) = if directory.is_empty() { Default::default() } else { files::index(&*source, &directory)? };
         let state = State { index, ..State::default() };
-        Ok(Self(Arc::new(Shared { source, directory, old_format, state: RwLock::new(state), disk: Mutex::new(()) })))
+        Ok(Self(Arc::new(Shared { source, directory, old_files, state: RwLock::new(state), disk: Mutex::new(()), saving: Mutex::new(()), watched: Mutex::default() })))
     }
 
-    /// Whether the landscape folder contains files of the old, separate paint and plant format.
-    pub fn has_old_files(&self) -> bool {
-        self.0.old_format
+    /// Editor documents share a live store when they refer to the same folder on disk.
+    pub fn open_shared(store: &ContentStore, directory: &str) -> io::Result<Self> {
+        static OPEN: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Shared>>>> = OnceLock::new();
+        if directory.is_empty() { return Self::open(store, directory); }
+        let source = store.source();
+        let Some(path) = source.disk_path(directory) else { return Self::open(store, directory) };
+        let key = physical_path(&path);
+        if let Some(root) = source.disk_path("") && !key.starts_with(physical_path(&root)) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "landscape edits must stay in the project"));
+        }
+        let registry = OPEN.get_or_init(Mutex::default);
+        if let Some(shared) = registry.lock().unwrap().get(&key).and_then(Weak::upgrade) {
+            return Ok(Self(shared));
+        }
+        let stamps = files::stamps(&key)?;
+        let loaded = Self::open(store, directory)?;
+        *loaded.0.watched.lock().unwrap() = stamps;
+        let mut open = registry.lock().unwrap();
+        if let Some(shared) = open.get(&key).and_then(Weak::upgrade) {
+            return Ok(Self(shared));
+        }
+        open.retain(|_, shared| shared.strong_count() > 0);
+        open.insert(key, Arc::downgrade(&loaded.0));
+        Ok(loaded)
+    }
+
+    /// A diagnostic for old files whose contents are left alone.
+    pub fn old_file_warning(&self) -> Option<String> {
+        let (first, others) = self.0.old_files.split_first()?;
+        let path = format!("{}/{}", self.0.directory, first);
+        Some(match others.len() {
+            0 => format!("Landscape edits in {path} use an older format and are not loaded."),
+            1 => format!("Landscape edits in {path} and 1 more file use an older format and are not loaded."),
+            count => format!("Landscape edits in {path} and {count} more files use an older format and are not loaded."),
+        })
     }
 
     /// The caller holds the disk lock so a save or a reload cannot replace a file during a read.
     fn cache(&self, keys: &[CellKey]) -> io::Result<()> {
         let cold: Vec<_> = {
             let state = self.0.state.read().unwrap();
-            keys.iter().copied().filter(|key| state.index.contains_key(key) && !state.recent.contains(key) && !state.dirty.contains(key)).collect()
+            keys.iter().copied().filter(|key| state.is_cold(key)).collect()
         };
         let mut read = Vec::with_capacity(cold.len());
         let mut failed = BTreeSet::new();
@@ -372,20 +512,35 @@ impl Edits {
         error.map_or(Ok(()), Err)
     }
 
-    fn cache_or_report(&self, keys: &[CellKey]) {
-        if let Err(error) = self.cache(keys) {
-            eprintln!("Unable to read landscape edits in {}: {error}", self.0.directory);
+    fn hold_cells(&self, keys: &[CellKey]) -> io::Result<RwLockWriteGuard<'_, State>> {
+        let state = self.0.state.write().unwrap();
+        if !keys.iter().any(|key| state.is_cold(key)) {
+            return Ok(state);
         }
+        drop(state);
+        let _disk = self.0.disk.lock().unwrap();
+        loop {
+            self.cache(keys)?;
+            let state = self.0.state.write().unwrap();
+            if !keys.iter().any(|key| state.is_cold(key)) {
+                return Ok(state);
+            }
+        }
+    }
+
+    fn hold_or_report(&self, keys: &[CellKey]) -> RwLockWriteGuard<'_, State> {
+        self.hold_cells(keys).unwrap_or_else(|error| {
+            crate::core::log_warning!("Unable to read landscape edits in {}: {error}", self.0.directory);
+            self.0.state.write().unwrap()
+        })
     }
 
     pub fn apply(&self, stroke: Stroke) -> io::Result<Stroke> {
         if !stroke.0.iter().all(Record::valid) {
             return Err(invalid());
         }
-        let _disk = self.0.disk.lock().unwrap();
         let keys: BTreeSet<_> = stroke.0.iter().map(Record::cell).collect();
-        self.cache(&keys.into_iter().collect::<Vec<_>>())?;
-        let mut state = self.0.state.write().unwrap();
+        let mut state = self.hold_cells(&keys.into_iter().collect::<Vec<_>>())?;
         let mut next = BTreeMap::new();
         let mut inverse = Vec::with_capacity(stroke.0.len());
         for record in stroke.0 {
@@ -403,9 +558,7 @@ impl Edits {
 
     pub fn paint(&self, vertex: CellKey) -> Paint {
         let (key, i) = vertex_key(vertex);
-        let _disk = self.0.disk.lock().unwrap();
-        self.cache_or_report(&[key]);
-        let mut state = self.0.state.write().unwrap();
+        let mut state = self.hold_or_report(&[key]);
         let paint = state.cells.get(&key).and_then(|c| c.paint.get(&i)).copied().unwrap_or_default();
         state.trim();
         paint
@@ -413,10 +566,8 @@ impl Edits {
 
     /// Reads brush samples together so a dab does not reopen the same cell for each vertex.
     pub fn paint_values(&self, vertices: &[CellKey]) -> io::Result<Vec<Paint>> {
-        let _disk = self.0.disk.lock().unwrap();
         let keys: BTreeSet<_> = vertices.iter().map(|vertex| vertex_key(*vertex).0).collect();
-        self.cache(&keys.into_iter().collect::<Vec<_>>())?;
-        let mut state = self.0.state.write().unwrap();
+        let mut state = self.hold_cells(&keys.into_iter().collect::<Vec<_>>())?;
         let paint = vertices.iter().map(|vertex| {
             let (key, index) = vertex_key(*vertex);
             state.cells.get(&key).and_then(|cell| cell.paint.get(&index)).copied().unwrap_or_default()
@@ -427,7 +578,8 @@ impl Edits {
 
     /// Whether at least one cell differs from what is saved.
     pub fn is_dirty(&self) -> bool {
-        !self.0.state.read().unwrap().dirty.is_empty()
+        let state = self.0.state.read().unwrap();
+        !state.dirty.is_empty() || !state.writing.is_empty()
     }
 
     pub fn unsaved_cells(&self) -> Vec<CellKey> {
@@ -435,22 +587,88 @@ impl Edits {
     }
 
     pub fn save(&self) -> io::Result<Vec<PathBuf>> {
-        let _time = SlowRender::scope("landscape edits", "save cells");
-        let _guard = self.0.disk.lock().unwrap();
-        let snapshot: Vec<_> = {
-            let state = self.0.state.read().unwrap();
-            state.dirty.iter().map(|&k| (k, state.cells.get(&k).cloned())).collect()
-        };
-        let paths = files::save(&self.0, &snapshot)?;
+        self.save_replacing(&[])
+    }
+
+    /// Writes changed tiles, replacing only the specific conflicts the person chose to overwrite.
+    pub fn save_replacing(&self, overwrite: &[CellKey]) -> io::Result<Vec<PathBuf>> {
+        self.prepare_save().write(overwrite)
+    }
+
+    pub fn prepare_save(&self) -> TileSave {
         let mut state = self.0.state.write().unwrap();
-        for (key, new) in snapshot {
-            state.recorded(key, new);
+        let keys: BTreeSet<_> = state.dirty.iter().chain(state.writing.keys()).copied().collect();
+        let tiles = keys.into_iter().map(|key| (key, state.cells.get(&key).cloned())).collect::<Vec<_>>();
+        for (key, _) in &tiles {
+            *state.writing.entry(*key).or_default() += 1;
         }
-        state.trim();
-        Ok(paths)
+        TileSave { edits: self.clone(), tiles }
     }
 
     pub fn reload(&self, cells: &[CellKey]) -> io::Result<()> {
+        self.reload_cells(cells, false)
+    }
+
+    /// Takes the disk's version of the conflicting tiles after the person chooses Reload.
+    pub fn reload_replacing(&self, cells: &[CellKey]) -> io::Result<()> {
+        self.reload_cells(cells, true)
+    }
+
+    /// Picks up replaced, added and removed tiles on a worker. A journal may still need to be resolved by its writer.
+    pub fn refresh(&self) -> io::Result<bool> {
+        let Ok(_saving) = self.0.saving.try_lock() else { return Ok(false) };
+        let Some(path) = self.0.source.disk_path(&self.0.directory) else { return Ok(false) };
+        let Some(current) = files::stamps(&path)? else { return Ok(false) };
+        let _disk = self.0.disk.lock().unwrap();
+        let mut watched = self.0.watched.lock().unwrap();
+        let previous = watched.as_ref();
+        let mut keys: BTreeSet<_> = current.keys().copied().collect();
+        if let Some(previous) = previous {
+            keys.extend(previous.keys().copied());
+            keys.retain(|key| previous.get(key) != current.get(key));
+        } else {
+            keys.extend(self.0.state.read().unwrap().index.keys().copied());
+        }
+        let none = files::Pending::new();
+        let next = keys.iter().map(|&key| {
+            Ok((key, files::load(&*self.0.source, &self.0.directory, key, &none)?))
+        }).collect::<io::Result<Vec<_>>>()?;
+        // If a writer arrived during the reads, wait for a stable listing before applying them.
+        if !keys.is_empty() && files::stamps(&path)?.as_ref() != Some(&current) {
+            return Ok(false);
+        }
+        let mut state = self.0.state.write().unwrap();
+        let mut conflicts = Vec::new();
+        let before = state.revision;
+        for (key, on_disk) in next {
+            let same_base = state.saved.get(&key).map_or_else(|| on_disk == Delta::default(), |saved| **saved == on_disk);
+            if state.dirty.contains(&key) || state.writing.contains_key(&key) {
+                if !same_base {
+                    conflicts.push(key);
+                }
+                continue;
+            }
+            let was_indexed = state.index.contains_key(&key);
+            let had_value = state.cells.contains_key(&key);
+            if was_indexed && !had_value && on_disk == Delta::default() {
+                state.revision += 1;
+                let revision = state.revision;
+                state.changed.insert(key, revision);
+            }
+            state.publish(key, on_disk);
+            let current = state.cells.get(&key).cloned();
+            state.recorded(key, current);
+        }
+        state.trim();
+        *watched = Some(current);
+        if !conflicts.is_empty() {
+            return Err(io::Error::other(SaveConflict { directory: self.0.directory.clone(), cells: conflicts }));
+        }
+        Ok(state.revision != before)
+    }
+
+    fn reload_cells(&self, cells: &[CellKey], discard: bool) -> io::Result<()> {
+        let _saving = self.0.saving.lock().unwrap();
         let _guard = self.0.disk.lock().unwrap();
         let mut next = BTreeMap::new();
         let pending = files::pending(&*self.0.source, &self.0.directory)?;
@@ -458,7 +676,7 @@ impl Edits {
             next.insert(key, files::load(&*self.0.source, &self.0.directory, key, &pending)?);
         }
         let mut state = self.0.state.write().unwrap();
-        if cells.iter().any(|k| state.dirty.contains(k)) {
+        if !discard && cells.iter().any(|k| state.dirty.contains(k)) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "unsaved landscape changes"));
         }
         for (key, cell) in next {
@@ -496,20 +714,25 @@ impl Edits {
         (state.revision, state.changed.iter().filter_map(|(&k, &r)| (r > revision).then_some(k)).collect())
     }
     pub(super) fn snapshot(&self, node: Node) -> Snapshot {
-        let _disk = self.0.disk.lock().unwrap();
         let end = 1 << node.level;
         let columns = [node.x - 1, i32::MIN]..=[node.x + end, i32::MAX];
         let in_rows = |key: &CellKey| (node.z - 1..=node.z + end).contains(&key[1]);
         let keys: Vec<_> = self.0.state.read().unwrap().index.range(columns.clone())
             .filter_map(|(key, flags)| (in_rows(key) && (node.level == 0 || flags.height())).then_some(*key)).collect();
-        self.cache_or_report(&keys);
-        let mut state = self.0.state.write().unwrap();
+        let mut state = self.hold_or_report(&keys);
         let cells = state.cells.range(columns)
             .filter(|(key, cell)| in_rows(key) && (node.level == 0 || files::Contents::of(cell).height()))
             .map(|(&key, cell)| (key, cell.clone())).collect();
         state.trim();
         Snapshot(cells)
     }
+}
+
+fn physical_path(path: &std::path::Path) -> PathBuf {
+    path.ancestors().find_map(|ancestor| {
+        let absolute = ancestor.canonicalize().ok()?;
+        Some(absolute.join(path.strip_prefix(ancestor).ok()?))
+    }).unwrap_or_else(|| path.to_path_buf())
 }
 
 #[derive(Default)]
