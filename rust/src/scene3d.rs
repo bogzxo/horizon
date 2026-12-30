@@ -17,6 +17,7 @@ mod cuts;
 mod extract;
 mod held;
 mod link;
+mod looks;
 mod materials;
 mod meshes;
 mod painted;
@@ -44,6 +45,9 @@ pub use link::{SceneRenderer3D, WorldFrame3D};
 #[cfg(test)]
 pub(crate) use link::FakeRenderer;
 pub(crate) use link::{Making3D, STANDS_STILL};
+pub use looks::provide_scene_looks;
+#[cfg(feature = "scripting")]
+pub(crate) use looks::{provide_project_looks, read_environment_preset};
 #[cfg(not(target_arch = "wasm32"))]
 pub use ahead::wanted_ahead;
 #[cfg(not(target_arch = "wasm32"))]

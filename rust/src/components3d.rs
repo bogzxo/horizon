@@ -140,7 +140,6 @@ pub use terrain::TerrainHeights3D;
 pub(crate) use terrain::{Site, TerrainLook, sites_in};
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
 pub(crate) use volume::{VolumeNow, with_volumes};
-#[cfg(feature = "scripting")]
 pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
 pub use outfit::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Outfit3D, Support3D, take_off, wear, worn};

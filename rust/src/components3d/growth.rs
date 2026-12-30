@@ -13,14 +13,16 @@ use serde::{Deserialize, Serialize};
 
 use super::growth_plants::Plants;
 use super::plant_kind::Sown;
-use super::{AssetPath, DirectionalLight3D, LookFiles3D, Material3D, Materials3D, Mesh3D, MeshShapes3D, RigidBody3D, place};
+use super::shapes::GrowthMaterials;
+use super::{AssetPath, DirectionalLight3D, Environment3D, LookFiles3D, Material3D, Materials3D, Mesh3D, MeshShapes3D, RigidBody3D, day, place};
 use crate::render3d::nanite::CollisionMesh;
 use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::scene::{Component, ComponentId, Context, Entity, EntityId, Holders, World};
 use crate::surface::{Cells, Cover, Growth, Paint, Patch};
 
 /// One kind of growth on the [`Mesh3D`] beside it. Several of them may be there. Glass, leaves, ground and materials without shading
-/// stay bare.
+/// stay bare. Growth also leaves bare any imported slot or material with a word beginning or ending in `door` or `glass` in its
+/// name, ignoring case. `indoor` and `outdoor` do not count as doors.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Growth3D {
     /// The material file of what covers the surface.
@@ -138,9 +140,19 @@ struct Model {
 
 struct Surface {
     size: u32,
-    allowed: Vec<bool>,
+    allowed: Arc<[bool]>,
     cells: Cut,
     triangles: Arc<[[u32; 3]]>,
+}
+
+#[derive(Default)]
+struct SlotPolicy {
+    changed: Option<u64>,
+    version: u64,
+    model: Option<GrowthMaterials>,
+    overrides: Vec<Material3D>,
+    allowed: Arc<[bool]>,
+    seen: bool,
 }
 
 /// What decides about a cover.
@@ -186,6 +198,7 @@ pub struct Shown3D {
 pub struct Growths3D {
     holders: Holders<Growth3D>,
     models: BTreeMap<AssetPath, Model>,
+    slots: HashMap<EntityId, SlotPolicy>,
     /// What is painted now, by [`Growth3D::painted`], with the size of its cells. It goes before the files.
     hands: BTreeMap<String, (f32, Arc<Paint>)>,
     grown: HashMap<ComponentId, Grown>,
@@ -261,26 +274,24 @@ impl Growths3D {
 
     fn follow(&mut self, world: &World) -> bool {
         self.grown.values_mut().for_each(|grown| grown.seen = false);
+        self.slots.values_mut().for_each(|slots| slots.seen = false);
         let mut changed = false;
         let mut holders = std::mem::take(&mut self.holders);
-        let light = world.query::<DirectionalLight3D>().find_map(|(id, sun)| {
-            (sun.illuminance > 0.0 && world.hierarchy_enabled(id))
-                .then(|| world.world_matrix(id)?.transform_vector3(Vec3::Z).try_normalize())
-                .flatten()
-        }).unwrap_or(Vec3::Y);
+        let light = std::cell::OnceCell::new();
         for (id, entity) in holders.find(world) {
             let growths = entity.component_infos().filter(|info| info.enabled).filter_map(|info| Some((info.id, world.component::<Growth3D>(info.id)?)));
             for (component, look) in growths {
-                changed |= self.follow_one(world, id, entity, component, look, light);
+                changed |= self.follow_one(world, id, entity, component, look, || *light.get_or_init(|| ivy_light(world)));
             }
         }
         self.holders = holders;
         let before = self.grown.len();
         self.grown.retain(|_, grown| grown.seen);
+        self.slots.retain(|_, slots| slots.seen);
         changed | (before != self.grown.len())
     }
 
-    fn follow_one(&mut self, world: &World, id: EntityId, entity: &Entity, component: ComponentId, look: &Growth3D, light: Vec3) -> bool {
+    fn follow_one(&mut self, world: &World, id: EntityId, entity: &Entity, component: ComponentId, look: &Growth3D, light: impl FnOnce() -> Vec3) -> bool {
         let before = self.grown.get(&component).and_then(|grown| grown.of.as_ref().or(grown.coming.as_ref().map(|(of, _)| of))).cloned();
         let wanted = self.wanted(world, id, entity, look, before.as_ref());
         let grown = self.grown.entry(component).or_insert_with(|| Grown { painted: String::new(), shown: None, of: None, coming: None, plants: Plants::default(), seen: true });
@@ -331,7 +342,7 @@ impl Growths3D {
             let across = across.map_or(0.0, |[low, high]| (high - low).max_element() * scale);
             ((across / ACROSS).clamp(SMALLEST, CELL) / scale, self.nothing.clone())
         });
-        let allowed = allowed_slots(world, entity, shapes, &asset);
+        let allowed = self.slots.entry(id).or_default().follow(world, id, entity, shapes.growth_materials(&asset));
         let model = self.models.entry(asset).or_insert_with(|| Model { mesh: mesh.clone(), surfaces: vec![] });
         if !Arc::ptr_eq(&model.mesh.positions, &mesh.positions) || !Arc::ptr_eq(&model.mesh.indices, &mesh.indices) {
             *model = Model { mesh: mesh.clone(), surfaces: vec![] };
@@ -401,22 +412,64 @@ fn mesh_of(entity: &Entity) -> AssetPath {
     entity.enabled_components::<Mesh3D>().next().map(|mesh| mesh.asset.clone()).unwrap_or_default()
 }
 
-fn allowed_slots(world: &World, entity: &Entity, shapes: &MeshShapes3D, asset: &AssetPath) -> Vec<bool> {
-    let Some((names, imported)) = shapes.growth_materials(asset) else { return vec![] };
-    let files = world.resources.get::<Materials3D>();
-    names.iter().enumerate().map(|(slot, name)| {
-        let over = entity.enabled_components::<Material3D>().filter(|look| {
-            if look.slot.is_empty() { slot == 0 } else { look.slot == *name }
-        }).last().map(|look| Materials3D::resolved(files, look));
-        takes_growth(name, imported.get(slot).and_then(Option::as_ref), over.as_deref())
-    }).collect()
+impl SlotPolicy {
+    fn follow(&mut self, world: &World, id: EntityId, entity: &Entity, model: Option<&GrowthMaterials>) -> Arc<[bool]> {
+        self.seen = true;
+        let same_model = match (self.model.as_ref(), model) {
+            (Some((old_names, old_materials)), Some((names, materials))) => {
+                Arc::ptr_eq(old_names, names) && Arc::ptr_eq(old_materials, materials)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        let changed = world.changed(id);
+        let files = world.resources.get::<Materials3D>();
+        let version = files.map_or(0, Materials3D::version);
+        let same_overrides = self.changed == changed || entity.enabled_components::<Material3D>().eq(self.overrides.iter());
+        self.changed = changed;
+        if !same_model || !same_overrides || self.version != version {
+            if !same_overrides {
+                self.overrides = entity.enabled_components::<Material3D>().cloned().collect();
+            }
+            self.version = version;
+            self.model = model.cloned();
+            self.allowed = model.map_or_else(Arc::default, |(names, imported)| {
+                let overrides: Vec<_> = self.overrides.iter().map(|look| Materials3D::resolved(files, look)).collect();
+                names.iter().enumerate().map(|(slot, name)| {
+                    let over = overrides.iter().rfind(|look| if look.slot.is_empty() { slot == 0 } else { look.slot == *name });
+                    takes_growth(name, imported.get(slot).and_then(Option::as_ref), over.map(|look| &**look))
+                }).collect()
+            });
+        }
+        self.allowed.clone()
+    }
+}
+
+fn ivy_light(world: &World) -> Vec3 {
+    let environments = world.iter().filter(|(id, _)| world.hierarchy_enabled(*id))
+        .flat_map(|(_, entity)| entity.enabled_components::<Environment3D>());
+    if let Some((look, hour)) = environments.take(1).find_map(|look| Some((look, look.time_of_day?))) {
+        let sun = day::lamp(hour, &look.sky);
+        return if !sun.is_moon && sun.light != [0.0; 3] && sun.to.y > 0.0 { sun.to } else { Vec3::Y };
+    }
+    let lights = world.iter().filter(|(id, _)| world.hierarchy_enabled(*id)).flat_map(|(id, entity)| {
+        entity.enabled_components::<DirectionalLight3D>().map(move |sun| (id, sun))
+    });
+    lights.filter(|(_, sun)| {
+        let color = sun.color.linear();
+        sun.illuminance > 0.0 && [color.r, color.g, color.b] != [0.0; 3]
+    }).find_map(|(id, _)| {
+        world.world_matrix(id)?.transform_vector3(Vec3::Z).try_normalize()
+    }).filter(|light| light.y > 0.0).unwrap_or(Vec3::Y)
 }
 
 /// Keeps growth off doors and glass using the same material information for the layer and for plant placement.
 pub(crate) fn takes_growth(slot: &str, imported: Option<&ImportedMaterial>, over: Option<&Material3D>) -> bool {
     let protected = |name: &str| name.split(|letter: char| !letter.is_ascii_alphanumeric()).any(|word| {
-        let word = word.to_ascii_lowercase();
-        ["glass", "door"].iter().any(|kind| word.starts_with(*kind) || word.ends_with(*kind))
+        let ends = |tail: &str| word.get(word.len().saturating_sub(tail.len())..).is_some_and(|span| span.eq_ignore_ascii_case(tail));
+        !["indoor", "outdoor", "indoors", "outdoors"].iter().any(|tail| ends(tail)) && ["glass", "door"].iter().any(|kind| {
+            word.get(..kind.len()).is_some_and(|span| span.eq_ignore_ascii_case(kind)) || ends(kind)
+        })
     });
     if protected(slot) || imported.is_some_and(|material| protected(&material.name)) {
         return false;
@@ -470,6 +523,8 @@ mod tests {
     use glam::Affine3;
 
     use super::*;
+    use crate::components3d::{LookKind, look_files, provide_collision};
+    use crate::surface::Brush;
 
     #[test]
     fn ivy_uses_the_wall_beside_glass_and_doors() {
@@ -482,8 +537,10 @@ mod tests {
             takes_growth("FrontDoor", None, None),
             takes_growth("PlacedLeaves", Some(&leaves), None),
             takes_growth("Painted wall", None, Some(&clear_coat)),
+            takes_growth("wall_outdoor", None, None),
+            takes_growth("wall_Indoor", None, None),
         ];
-        assert_eq!(allowed, [true, false, false, false, true]);
+        assert_eq!(allowed, [true, false, false, false, true, true, true]);
         let mesh = CollisionMesh {
             indices: Arc::from([[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11], [12, 13, 14]]),
             slots: Arc::from([0, 1, 2, 3, 4]),
@@ -493,8 +550,48 @@ mod tests {
         let encoded_glass = CollisionMesh { indices: Arc::from([[0, 1, 2]]), ..Default::default() };
         assert!(growable_triangles(&encoded_glass, &[false]).is_empty());
     }
-    use crate::components3d::{LookKind, look_files, provide_collision};
-    use crate::surface::Brush;
+
+    #[test]
+    fn eligibility_is_cached_until_slots_or_materials_change() {
+        let mut world = World::new();
+        let house = world.spawn("house");
+        let mut slots = SlotPolicy::default();
+        let model = (Arc::from([String::from("wall")]), Arc::from([None]));
+        let flags = slots.follow(&world, house, world.entity(house).unwrap(), Some(&model));
+        assert_eq!(&*flags, &[true]);
+        // General changes to the entity need not resolve its materials again.
+        world.entity_mut(house).unwrap().tags.push("house".into());
+        let again = slots.follow(&world, house, world.entity(house).unwrap(), Some(&model));
+        assert!(Arc::ptr_eq(&flags, &again));
+
+        let path = AssetPath::new("materials/wall.material.hor");
+        world.add(house, Material3D { material: path.clone(), ..Default::default() });
+        let initial = slots.follow(&world, house, world.entity(house).unwrap(), Some(&model));
+        assert_eq!(&*initial, &[true]);
+        let preset = super::super::FieldSet3D { fields: vec![("glass.opacity".into(), crate::hidl::Value::Number(0.2))] };
+        let (files, problems) = Materials3D::new([(path, preset)]);
+        assert!(problems.is_empty(), "{problems:?}");
+        // A new file version alone is enough to invalidate the cache.
+        world.resources.insert(files);
+        let revised = slots.follow(&world, house, world.entity(house).unwrap(), Some(&model));
+        assert_eq!(&*revised, &[false]);
+
+        let model = (Arc::from([String::from("other"), String::from("bare_masonry")]), Arc::from([None, None]));
+        let revised = slots.follow(&world, house, world.entity(house).unwrap(), Some(&model));
+        assert_eq!(&*revised, &[false, true]);
+    }
+
+    #[test]
+    fn time_of_day_supplies_the_light_for_ivy_instead_of_the_scene_lamp() {
+        let mut world = World::new();
+        let sky = world.spawn("sky");
+        world.add(sky, Environment3D { time_of_day: Some(9.0), ..Default::default() });
+        let sun = world.spawn("scene lamp");
+        world.add(sun, DirectionalLight3D::default());
+        assert_eq!(ivy_light(&world), day::to_sun(9.0));
+        world.get_mut::<Environment3D>(sky).unwrap().time_of_day = Some(0.0);
+        assert_eq!(ivy_light(&world), Vec3::Y);
+    }
 
     /// Two walls that stand back to back, 4 metres wide and 3 high.
     fn wall() -> CollisionMesh {
