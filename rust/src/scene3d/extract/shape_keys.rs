@@ -8,8 +8,10 @@ const WEIGHTS_PER_RECORD: usize = 12;
 const SHAPES_NOW: u32 = 1;
 const SHAPES_BEFORE: u32 = 2;
 const SHAPES_AT_REST: u32 = 4;
-const FIRST_PIXELS: f32 = 48.0;
-const FULL_PIXELS: f32 = 96.0;
+const FIRST_MOVEMENT_PX: f32 = 0.5;
+const FULL_MOVEMENT_PX: f32 = 1.0;
+const FIRST_SHADING_PX: f32 = 48.0;
+const FULL_SHADING_PX: f32 = 96.0;
 
 /// Only view properties that can change projected shape weights.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,13 +35,13 @@ impl ShapeView {
         })
     }
 
-    fn pixels(self, center: Vec3, diameter: f32) -> f32 {
+    fn pixels_per_metre(self, center: Vec3, radius: f32) -> f32 {
         match self.projection {
             Projection3D::Perspective { fov } => {
-                let distance = (self.position.distance(center) - diameter * 0.5).max(self.near);
-                diameter * self.height * 0.5 / ((fov.to_radians() * 0.5).tan() * distance)
+                let distance = (self.position.distance(center) - radius).max(self.near);
+                self.height * 0.5 / ((fov.to_radians() * 0.5).tan() * distance)
             }
-            Projection3D::Orthographic { height: metres } => diameter * self.height / metres,
+            Projection3D::Orthographic { height: metres } => self.height / metres,
         }
     }
 }
@@ -84,17 +86,37 @@ pub(super) fn reach(rig: &Rig, weights: &[f32], before: &[f32]) -> f32 {
 
 /// Fade sub-pixel shapes into the usual LOD hierarchy, using the largest requested view of each key.
 pub(super) fn fade(rig: &Rig, weights: &mut [f32], world: &Affine3, views: &[ViewRequest3D], own: Option<Camera>) {
-    let scale = largest_scale(world);
-    for (target, weight) in rig.morphs.iter().zip(weights).filter(|(_, weight)| **weight != 0.0) {
-        let Some([lo, hi]) = target.room else { continue };
-        let center = world.transform_point3((lo + hi) * 0.5);
-        let diameter = (hi - lo).length().max(2.0 * target.reach * weight.abs()) * scale;
-        let pixels = views.iter().filter_map(|view| ShapeView::of(view, own)).map(|view| view.pixels(center, diameter)).reduce(f32::max);
-        if let Some(pixels) = pixels {
-            let t = ((pixels - FIRST_PIXELS) / (FULL_PIXELS - FIRST_PIXELS)).clamp(0.0, 1.0);
-            *weight *= t * t * (3.0 - 2.0 * t);
-        }
+    let views = || views.iter().filter_map(|view| ShapeView::of(view, own));
+    if views().next().is_none() {
+        return;
     }
+    let scale = largest_scale(world);
+    let measure = |[lo, hi]: [Vec3; 2], displacement: f32| {
+        let center = world.transform_point3((lo + hi) * 0.5);
+        let radius = ((hi - lo).length() * 0.5 + displacement) * scale;
+        views().map(|view| view.pixels_per_metre(center, radius)).reduce(f32::max).unwrap_or(0.0)
+    };
+    let movement: f32 = rig.morphs.iter().zip(&*weights).filter(|(key, weight)| key.reach > 0.0 && **weight != 0.0).map(|(target, weight)| {
+        let displacement = target.reach * weight.abs();
+        target.room.map_or(FULL_MOVEMENT_PX, |room| displacement * scale * measure(room, displacement))
+    }).sum();
+    let moving = fade_between(movement, FIRST_MOVEMENT_PX, FULL_MOVEMENT_PX);
+    for (target, weight) in rig.morphs.iter().zip(weights).filter(|(_, weight)| **weight != 0.0) {
+        let Some([low, high]) = target.room else { continue };
+        *weight *= if target.reach > 0.0 {
+            moving
+        } else if low != high {
+            let pixels = (high - low).length() * scale * measure([low, high], 0.0);
+            fade_between(pixels, FIRST_SHADING_PX, FULL_SHADING_PX)
+        } else {
+            1.0
+        };
+    }
+}
+
+fn fade_between(pixels: f32, first: f32, full: f32) -> f32 {
+    let t = ((pixels - first) / (full - first)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
@@ -131,7 +153,7 @@ mod tests {
     #[test]
     fn distant_keys_use_the_base_shape_and_the_closest_view_wins() {
         let shape = Binding {
-            node: 0, source: "first".into(), name: "first".into(), weight: 0.0, reach: 0.01,
+            node: 0, source: "first".into(), name: "first".into(), weight: 0.0, reach: 0.001,
             room: Some([Vec3::ZERO, Vec3::Y * 0.2]),
         };
         let rig = Rig { morphs: vec![shape], ..Rig::default() };
@@ -140,8 +162,8 @@ mod tests {
             camera: Some(Camera { projection: Projection3D::Orthographic { height: metres }, ..Default::default() }),
             ..ViewRequest3D::default()
         };
-        let far = view(6.0);
-        let middle = view(2.0);
+        let far = view(4.0);
+        let middle = view(1.92);
         let near = view(1.0);
         let draw = |views: &[ViewRequest3D]| {
             let mut weights = [-2.0];
