@@ -425,6 +425,7 @@ pub struct ViewResources {
     /// some: left, top, width and height.
     pub strands: f32,
     pub hair: Option<[u32; 4]>,
+    pub(crate) hair_strands: u32,
     pub(crate) strand_ids: Option<Target>,
     pub(crate) strand_pick_view: Option<wgpu::Buffer>,
     pub(crate) strands_answer: bool,
@@ -490,6 +491,7 @@ impl ViewResources {
             belt: None,
             strands: 0.0,
             hair: None,
+            hair_strands: 0,
             strand_ids: None,
             strand_pick_view: None,
             strands_answer: false,

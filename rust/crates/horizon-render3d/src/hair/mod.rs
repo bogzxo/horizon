@@ -718,6 +718,7 @@ impl Strands {
         if drawn.is_empty() {
             return;
         }
+        ctx.targets.hair_strands = drawn.iter().map(|(_, strands, _)| *strands).sum();
         let figures = &self.views[ctx.view_index];
         let figures: Vec<_> = drawn.iter().filter_map(|(at, strands, steps)| Some((figures[*at].as_ref()?, *strands, *steps))).collect();
         let pass = ctx.encoder.compute("hair to its pose");

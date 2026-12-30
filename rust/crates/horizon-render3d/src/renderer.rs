@@ -501,6 +501,7 @@ impl Render3D {
         passes.gi.pace.frame_begins(encoder);
         let stats = &mut self.stats;
         stats.forest_cut = 0;
+        stats.hair_strands = 0;
         [stats.light_probes, stats.light_probes_left, stats.light_probe_faces, stats.light_probe_steps] = passes.gi.counts();
         self.stats.light_probe_share = passes.gi.progress();
         self.stats.light_probes_left += passes.probe.left();
@@ -679,6 +680,7 @@ impl Render3D {
             if let Some(previous) = &previous_pick {
                 self.picks.record(&mut ctx, Some(previous));
             }
+            ctx.targets.hair_strands = 0;
             start_strand_picking(&mut ctx);
             #[cfg(not(target_arch = "wasm32"))]
             let sample = world.views.len() == 1 && inputs.frame > 0 && scene_frame == Some(inputs.frame)
@@ -703,6 +705,7 @@ impl Render3D {
             passes.debug.frustum(&mut ctx);
             let picture = passes.debug.outline(&mut ctx);
             self.picks.record(&mut ctx, None);
+            self.stats.hair_strands += ctx.targets.hair_strands;
             layers.set(view.layer, picture);
             (state.jitter, state.age) = (jitter, state.age.saturating_add(1));
             (self.stats.hardware, self.stats.software) = (hardware, software);

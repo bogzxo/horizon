@@ -874,6 +874,8 @@ pub struct Stats3D {
     pub left_out: Option<Culled3D>,
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
+    /// Strands submitted to the hair pass across the views of the last frame.
+    pub hair_strands: u32,
     /// What some of the steps consist of, such as `lighting: drawing`. It is in `gpu_ms` as well, so it isn't to be added to that.
     pub gpu_parts: Vec<(&'static str, f32)>,
     /// How much work the light of a pixel is, while `light_counts` of [`trial`](crate::trial) is on.
@@ -944,6 +946,7 @@ impl Default for Stats3D {
             software: SoftwareRaster::Off,
             left_out: None,
             gpu_ms: vec![],
+            hair_strands: 0,
             gpu_parts: vec![],
             light_counts: vec![],
             light_probes: 0,
