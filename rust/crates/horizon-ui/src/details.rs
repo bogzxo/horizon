@@ -513,6 +513,7 @@ impl Details {
             let area = self.on_screen(ctx.bounds, laid.slots[at]);
             let mut child = ctx.nested(area);
             child.focused = ctx.focused && self.at == Some(at);
+            child.pressed = self.held == Some(at);
             let is_over = self.pointer.is_some_and(|point| area.contains(point) && ctx.bounds.contains(point));
             child.hovered = ctx.hovered && is_over;
             let slot = &mut self.slots[at];
@@ -772,8 +773,9 @@ impl Details {
                 Phase::Move => self.moved(ctx, pointer.position, event),
                 Phase::Down if ctx.bounds.contains(pointer.position) => self.press(ctx, pointer.position, pointer.button, event),
                 Phase::Up | Phase::Cancel => {
-                    let to = self.held.take().or_else(|| self.slot_at(ctx.bounds, pointer.position));
+                    let to = self.held.or_else(|| self.slot_at(ctx.bounds, pointer.position));
                     self.run(ctx, |at| Some(at) == to, |widget, child| widget.event(child, event));
+                    self.held = None;
                 }
                 Phase::Down => {}
             },
