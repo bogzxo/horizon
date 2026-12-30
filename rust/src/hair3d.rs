@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use glam::Vec3;
 
 use crate::render3d::StrandAt;
-use crate::render3d::hair::{Brush, Brushes, DENSE, Groom, HairRegion, HairShade, HairStyle, HeadField, LONGEST, Picked, Shading, Stroke};
+use crate::render3d::hair::{Brush, Brushes, DENSE, Groom, GuideMap, HairRegion, HairShade, HairStyle, HeadField, LONGEST, Picked, Shading, Stroke};
 use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, import};
 use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
 
@@ -30,6 +30,8 @@ pub enum HairTool {
     Cut,
     /// Lengthens hair along its guide.
     Grow,
+    /// Increases the density of hair at the roots under the brush.
+    Thicken,
 }
 
 impl HairTool {
@@ -39,6 +41,7 @@ impl HairTool {
             Self::Smooth => "Smooth",
             Self::Cut => "Cut",
             Self::Grow => "Grow",
+            Self::Thicken => "Thicken",
         }
     }
 }
@@ -62,6 +65,8 @@ pub struct HairEdit {
     held: Option<(Arc<HairStyle>, String)>,
     undo: Vec<EditStep>,
     redo: Vec<EditStep>,
+    /// The quantization left over from each move of a map brush.
+    map_fractions: Vec<f32>,
     /// What a thread calculates, and whether the hair has changed again since it began.
     shades: Option<(Receiver<Option<HairShade>>, bool)>,
 }
@@ -111,7 +116,8 @@ impl HairEdit {
         let shading = Arc::new(Shading::new(groom.clone(), head));
         let strand_regions: Vec<_> = groom.regions().into_iter().map(|(region, _)| region).collect();
         let regions = groom.guide_regions(&strand_regions);
-        Self { groom, brushes, regions, strand_regions, shading, saved: style.clone(), style, held: None, undo: vec![], redo: vec![], shades: None }
+        let map_fractions = vec![0.0; style.marks.len()];
+        Self { groom, brushes, regions, strand_regions, shading, saved: style.clone(), style, held: None, undo: vec![], redo: vec![], map_fractions, shades: None }
     }
 
     /// The hair as it is now. It is another `Arc` after each change.
@@ -146,6 +152,12 @@ impl HairEdit {
         let step = share * (points - 1) as f32;
         let at = (step as usize).min(points - 2);
         Some(Picked { guide, at: share, place: places[at].lerp(places[at + 1], step - at as f32) })
+    }
+
+    /// The root of the guide a drawn strand follows most strongly.
+    pub fn strand_root(&self, strand: u32) -> Option<Vec3> {
+        let guide = usize::from(self.groom.follows.get(strand as usize)?.guides[0]);
+        self.style.places.get(guide * self.groom.points as usize).copied()
     }
 
     /// The control points of the guide a drawn strand follows most strongly.
@@ -230,6 +242,10 @@ impl HairEdit {
     /// Moves a brush from one place to another. All moves until [`end_stroke`](Self::end_stroke) are one step of Undo. Says whether
     /// anything has changed.
     pub fn stroke(&mut self, tool: HairTool, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        self.stroke_with_reverse(tool, brush, from, to, false)
+    }
+
+    pub fn stroke_with_reverse(&mut self, tool: HairTool, brush: &Brush, from: Vec3, to: Vec3, reverse: bool) -> bool {
         let held = self.held.get_or_insert_with(|| (self.style.clone(), tool.name().into())).0.clone();
         // The first move copies the hair, which `held` and the scene still have.
         let style = Arc::make_mut(&mut self.style);
@@ -238,6 +254,7 @@ impl HairEdit {
             HairTool::Smooth => self.brushes.smooth(style, brush, from, to),
             HairTool::Cut => self.brushes.cut(style, brush, from, to),
             HairTool::Grow => self.brushes.grow(style, brush, from, to),
+            HairTool::Thicken => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, !reverse, &mut self.map_fractions),
         };
         if !is_changed && *self.style == *held {
             self.style = held;
@@ -248,6 +265,7 @@ impl HairEdit {
     /// Ends the stroke. The normals of the changed hair and the light that arrives there follow with [`poll`](Self::poll).
     pub fn end_stroke(&mut self) {
         let Some((before, name)) = self.held.take() else { return };
+        self.map_fractions.fill(0.0);
         let Some(stroke) = Stroke::new(&before, &self.style) else { return };
         if self.undo.len() >= MOST_UNDO {
             self.undo.remove(0);
@@ -260,6 +278,7 @@ impl HairEdit {
     /// Takes back the stroke that is being made, as Escape does.
     pub fn cancel_stroke(&mut self) {
         if let Some((before, _)) = self.held.take() {
+            self.map_fractions.fill(0.0);
             self.style = before;
         }
     }
@@ -419,6 +438,27 @@ mod tests {
             let error = HairEdit::open(root, "model.glb", path).err().unwrap();
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    #[test]
+    fn thickening_paints_roots_and_can_be_reversed() {
+        let mut edit = edit();
+        let file = edit.file();
+        let before = edit.style().clone();
+        let brush = Brush { radius: 0.022, is_mirrored: false, ..Brush::default() };
+        let root = edit.strand_root(0).unwrap();
+        let to = root + Vec3::X * 0.02;
+        assert!(!edit.stroke(HairTool::Thicken, &brush, root + Vec3::Y, to + Vec3::Y));
+        assert!(edit.stroke(HairTool::Thicken, &brush, root, to));
+        edit.end_stroke();
+        let thicker = edit.style().clone();
+        assert!(before.marks.iter().zip(&thicker.marks).any(|(a, b)| a.density < b.density));
+        assert_eq!(before.places, thicker.places);
+        assert!(edit.undo());
+        assert_eq!(edit.file(), file);
+        assert!(edit.stroke_with_reverse(HairTool::Thicken, &brush, root, to, true));
+        edit.end_stroke();
+        assert!(before.marks.iter().zip(&edit.style().marks).any(|(a, b)| a.density > b.density));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use horizon_nanite::gpu::{GpuInstance, GpuView, INSTANCE_VISIBLE};
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use brush::{Brush, Brushes, Picked, Stroke};
+pub use brush::{Brush, Brushes, GuideMap, Picked, Stroke};
 #[cfg(not(target_arch = "wasm32"))]
 pub use field::HeadField;
 pub use groom::{Follows, Groom, GroomError, Hair, HairPart, HairRegion, MOST_PAIRS};

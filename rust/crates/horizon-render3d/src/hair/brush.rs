@@ -64,6 +64,20 @@ impl Brush {
     }
 }
 
+/// A map painted into each guide.
+#[derive(Clone, Copy)]
+pub enum GuideMap {
+    Density,
+}
+
+impl GuideMap {
+    fn value(self, mark: &mut GuideMark) -> &mut u8 {
+        match self {
+            Self::Density => &mut mark.density,
+        }
+    }
+}
+
 /// Hair under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Picked {
@@ -196,6 +210,42 @@ impl Brushes {
             last = length;
         }
         last.max(old)
+    }
+
+    /// Paints a guide map. Fractions of a byte carry from one move to the next in the same stroke.
+    pub fn paint_map(
+        &self, style: &mut HairStyle, brush: &Brush, [from, to]: [Vec3; 2],
+        map: GuideMap, increases: bool, fractions: &mut [f32],
+    ) -> bool {
+        let travel = from.distance(to);
+        if !self.takes(style, from, to) || !brush.is_one() || !travel.is_finite() || travel == 0.0 || fractions.len() != style.marks.len() {
+            return false;
+        }
+        let rate = (travel / brush.radius).min(2.0) * if increases { 40.0 } else { -40.0 };
+        let mut changed = false;
+        for ((points, mark), fraction) in style.places.chunks_exact(self.groom.points as usize).zip(&mut style.marks).zip(fractions) {
+            let weight = self.map_weight(map, points, mark, brush, from, to);
+            if weight == 0.0 {
+                continue;
+            }
+            let channel = map.value(mark);
+            let wanted = (f32::from(*channel) + *fraction + rate * weight).clamp(0.0, 255.0);
+            let rounded = wanted.round();
+            *fraction = wanted - rounded;
+            let next = rounded as u8;
+            changed |= next != *channel;
+            *channel = next;
+        }
+        changed
+    }
+
+    fn map_weight(&self, map: GuideMap, points: &[Vec3], mark: &GuideMark, brush: &Brush, from: Vec3, to: Vec3) -> f32 {
+        let _ = mark;
+        match map {
+            GuideMap::Density => brush.sides(from, to)
+                .map(|(from, to)| brush.weight(nearest(points[0], points[0], from, to).2))
+                .fold(0.0, f32::max),
+        }
     }
 
     /// Moves a guide control point while keeping its root pinned and its segment lengths fixed.
