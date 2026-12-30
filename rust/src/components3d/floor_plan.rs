@@ -51,7 +51,7 @@ pub struct FloorPlan3D {
     pub inner_material: AssetPath,
     /// The material file of the floors.
     pub floor_material: AssetPath,
-    /// The material file of the roof.
+    /// The material file of the roof. Its tile size gives the repeat along the eaves and up the slope.
     pub roof_material: AssetPath,
     /// The material file of the underside and fascia. Empty uses the roof material.
     #[serde(default)]
