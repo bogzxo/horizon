@@ -174,7 +174,7 @@ impl FloorPlan {
             mesh::extrude(
                 &mut slab_mesh,
                 &slab,
-                bottom - self.slab_depth(),
+                bottom - self.slab_depth() - if join { CLEARANCE } else { 0.0 },
                 bottom + if join { CLEARANCE } else { 0.0 },
                 FLOOR,
                 |_| FLOOR,
@@ -599,6 +599,23 @@ mod tests {
         let building = plan.build().unwrap();
         assert_eq!(building.openings[0], Err(OpeningFault::Wall));
         assert!(building.openings[1].is_ok());
+    }
+
+    #[test]
+    fn the_whole_house_becomes_an_editable_closed_mesh() {
+        let mut plan = plan();
+        plan.roof.style = RoofStyle::Gable;
+        plan.openings.push(Opening {
+            wall: 0,
+            along: 2.0,
+            size: Vec2::new(1.0, 2.0),
+            sill: 0.0,
+            floor: 0,
+        });
+        let solid = plan.solid().unwrap();
+        let polygons = crate::PolygonMesh::from_triangles(&solid).unwrap();
+        polygons.validate().unwrap();
+        assert!(polygons.faces.iter().any(|face| polygons.materials[face.material as usize] == "Roof"));
     }
 
     #[test]
