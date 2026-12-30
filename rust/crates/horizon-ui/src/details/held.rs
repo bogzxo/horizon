@@ -200,8 +200,8 @@ pub(super) fn of_fold(id: &str) -> String {
     format!("fold {id}")
 }
 
-pub(super) fn of_picture(id: &str) -> String {
-    format!("picture {id}")
+pub(super) fn of_image(id: &str) -> String {
+    format!("image {id}")
 }
 
 struct Gathered<'a> {
@@ -282,7 +282,7 @@ impl Gathered<'_> {
                 Block::PictureChoices(pictures) => {
                     for PictureChoice { id, names, chosen, .. } in pictures {
                         let what = What::Choice { row: id.clone(), names: names.clone(), chosen: *chosen };
-                        self.put(of_picture(id), what, false, || Held::Picture(Box::new(PictureButton(Button::new("")))));
+                        self.put(of_image(id), what, false, || Held::Picture(Box::new(PictureButton(Button::new("")))));
                     }
                 }
                 Block::Words { .. }

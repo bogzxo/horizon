@@ -578,8 +578,17 @@ mod tests {
 
     /// Each effect shows more and more as the wear rises, and never all at once.
     #[test]
-    fn every_effect_comes_bit_by_bit() {
-        for kind in KINDS {
+    fn scratches_and_the_next_effects_come_bit_by_bit() {
+        come_bit_by_bit(&KINDS[..5]);
+    }
+
+    #[test]
+    fn the_last_effects_come_bit_by_bit() {
+        come_bit_by_bit(&KINDS[5..]);
+    }
+
+    fn come_bit_by_bit(kinds: &[WearKind]) {
+        for &kind in kinds {
             let order = baked(&[look(kind, 0.8)], WearPart::Order);
             let shares = [0.0, 0.3, 0.6, 1.0].map(|wear| covered(&order, wear));
             println!("{kind:?}: {shares:?}");
