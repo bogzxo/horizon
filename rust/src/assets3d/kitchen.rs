@@ -715,7 +715,7 @@ impl Kitchen {
 
     /// A mask of ground, as it is in its file.
     pub fn mask(&self, path: &AssetPath, live: &Live) -> Answer<Arc<GroundPaint>> {
-        let (name, bytes) = self.as_it_is(path, shipped_mask(path), live)?;
+        let (name, bytes, _) = self.as_it_is(path, shipped_mask(path), live)?;
         let paint = GroundPaint::read(&bytes, glam::Vec2::ONE);
         paint.map(Arc::new).map_err(|why| cache::file_failure(Path::new(&name), why))
     }
@@ -754,17 +754,24 @@ impl Kitchen {
 
     /// A table of colours, or a mask with the dirt on a lens.
     pub fn look(&self, path: &AssetPath, kind: LookKind, live: &Live) -> Answer<LookFile> {
-        let (name, bytes) = self.as_it_is(path, shipped_look(path), live)?;
-        LookFile::read(&bytes, kind).map_err(|why| cache::file_failure(Path::new(&name), why))
+        // Record what was on disk before reading. If a writer intervenes, the editor waits for another read.
+        let on_disk = (kind == LookKind::Growth).then(|| self.root.join(path.as_str()).metadata().ok()).flatten()
+            .map(|file| (file.modified().ok(), file.len()));
+        let (name, bytes, source) = self.as_it_is(path, shipped_look(path), live)?;
+        let mut look = LookFile::read(&bytes, kind).map_err(|why| cache::file_failure(Path::new(&name), why))?;
+        if source && let LookFile::Growth { stamp, .. } = &mut look {
+            *stamp = on_disk;
+        }
+        Ok(look)
     }
 
-    /// The name and the content of a file that isn't cooked. A finished game has it among the cooked files, as `shipped`.
-    fn as_it_is(&self, path: &AssetPath, shipped: String, live: &Live) -> Result<(String, Vec<u8>), CookFailure> {
+    /// The name and bytes of an asset, and whether they came from its source. A finished game has it as `shipped`.
+    fn as_it_is(&self, path: &AssetPath, shipped: String, live: &Live) -> Result<(String, Vec<u8>, bool), CookFailure> {
         match self.main_file(path, live) {
-            Ok((_, name, bytes)) => Ok((name, bytes)),
+            Ok((_, name, bytes)) => Ok((name, bytes, true)),
             Err(why) => {
                 let bytes = shipped::read(&self.root.join(CACHE_DIRECTORY).join(shipped));
-                Ok((path.as_str().to_owned(), bytes.map_err(|_| why)?))
+                Ok((path.as_str().to_owned(), bytes.map_err(|_| why)?, false))
             }
         }
     }
