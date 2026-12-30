@@ -445,7 +445,7 @@ fn the_picked_strands_are_the_ones_drawn_in_the_pose() {
         stage.world.views[0].pick_strands = true;
         stage.world.views[0].settings.taa = false;
         let shot = |stage: &mut Stage| {
-            let encoder = stage.record(rig, crate::frame::FRAME, |_, _| ());
+            let encoder = stage.record(&rig, crate::frame::FRAME, |_, _| ());
             let ids = &stage.targets.strand_ids.as_ref().unwrap().texture;
             let params = &stage.targets.gb_color.texture;
             let depth = &stage.targets.depth.texture;
