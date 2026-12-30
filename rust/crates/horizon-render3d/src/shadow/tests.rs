@@ -803,7 +803,10 @@ fn an_old_shadow_goes_soon_after_a_full_list() {
 #[test]
 #[ignore = "needs a GPU"]
 fn work_over_the_limit_waits() {
+    use crate::trial::CASTER_SHADOW_REST;
     each("work_over_the_limit_waits", |name, gpu| {
+        // A mover may leave its shadow a part of a texel off, and here all pages have to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         // The second one is less than an even part, so only there the hurry has something to do.
         for limit in [150, 40] {
             let start = || Rig::new(name, gpu.clone(), &meshes(), yard([1280, 720], POOL));
@@ -841,6 +844,7 @@ fn work_over_the_limit_waits() {
             );
             same_as_beside(&rig, &mut other, "after waiting");
         }
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
     });
 }
 
@@ -849,7 +853,10 @@ fn work_over_the_limit_waits() {
 #[test]
 #[ignore = "needs a GPU"]
 fn what_moves_may_go_a_little_over_the_limit() {
+    use crate::trial::CASTER_SHADOW_REST;
     each("what_moves_may_go_a_little_over_the_limit", |name, gpu| {
+        // A mover may leave its shadow a part of a texel off, and here all pages have to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         let start = || Rig::new(name, gpu.clone(), &meshes(), RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) });
         let (mut rig, mut other) = (start(), start());
         rig.world.views[0].cut = false;
@@ -870,6 +877,7 @@ fn what_moves_may_go_a_little_over_the_limit() {
                 same_as_beside(&rig, &mut other, &format!("frame {frame}"));
             }
         }
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
     });
 }
 
@@ -1182,7 +1190,10 @@ fn pages_of_box(rig: &Rig, instance: &GpuInstance, margin: f32, loose: bool) -> 
 #[test]
 #[ignore = "needs a GPU"]
 fn moved_box_dirties_only_its_pages() {
+    use crate::trial::CASTER_SHADOW_REST;
     each("moved_box_dirties_only_its_pages", |name, gpu| {
+        // A mover may leave its shadow a part of a texel off, and here all pages have to be the same.
+        CASTER_SHADOW_REST.set(0.0);
         let mut world = yard([1280, 720], POOL);
         world.lights = lamps();
         let mut rig = Rig::new(name, gpu, &meshes(), world);
@@ -1231,6 +1242,7 @@ fn moved_box_dirties_only_its_pages() {
         rig.world.moved = vec![12..13, 62..64];
         rig.draw();
         same_as_drawn_from_nothing(&mut rig, "hidden, without a shadow, and new");
+        CASTER_SHADOW_REST.set(CASTER_SHADOW_REST.usual);
     });
 }
 
