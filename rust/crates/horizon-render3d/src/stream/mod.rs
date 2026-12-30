@@ -36,6 +36,7 @@ mod ahead;
 mod ranges;
 mod motion;
 mod parents;
+pub(crate) mod parts;
 mod readback;
 mod reader;
 mod residency;
@@ -111,6 +112,8 @@ struct Mesh {
     headers: Range<u32>,
     nodes: Range<u32>,
     parents: Option<parents::Parents>,
+    /// Whether [`parts`] stand below its nodes.
+    in_parts: bool,
     /// Virtual numbers of its pages. A coarsest level that shares a page has the number behind the last one.
     pages: Range<u32>,
     coarsest: Coarsest,
@@ -137,7 +140,7 @@ impl Mesh {
     /// What the shaders know of it while so many of [`MESH_COMING`] instances aren't drawn.
     fn record(&self, left: u32) -> GpuMesh {
         let record = gpu_mesh(self.asset.header(), self.headers.start, self.nodes.end - self.asset.bvh().len() as u32);
-        let extra = if self.parents.is_some() { parents::PRESENT } else { 0 };
+        let extra = if self.parents.is_some() { parents::PRESENT } else { 0 } | if self.in_parts { parts::PRESENT } else { 0 };
         GpuMesh { flags: record.flags | extra | left << MESH_COMING_SHIFT, ..record }
     }
 }
@@ -517,8 +520,17 @@ impl Stream {
         let moving = nodes != 0 && flags & CLUSTER_SWAYS != 0 && asset.clusters().iter().all(|c| {
             c.layout_bits & CLUSTER_SWAYS == 0 || (flags ^ c.layout_bits) & scales == 0
         });
-        let extra = if moving { self.nodes.take(nodes.saturating_mul(2).saturating_add(1), limit) } else { None };
-        let extended = extra.is_some();
+        let parts = parts::of(flags, asset.clusters());
+        let extra = if moving {
+            self.nodes.take(nodes.saturating_mul(2).saturating_add(1), limit)
+        } else if parts.is_some() {
+            self.nodes.take(nodes.saturating_add(1), limit)
+        } else {
+            None
+        };
+        let extended = moving && extra.is_some();
+        // Without room for them the mesh does without.
+        let parts = parts.filter(|_| extra.is_some());
         let Some(nodes) = extra.or_else(|| self.nodes.take(nodes, limit)) else {
             self.headers.give_back(headers);
             if self.let_go(gpu, scene, usize::MAX) {
@@ -576,6 +588,9 @@ impl Stream {
         if let Some(p) = &mut parents {
             p.refresh(gpu, scene, asset.as_ref(), nodes.start);
         }
+        if let Some(parts) = &parts {
+            write_items(gpu, &scene.bvh_nodes, nodes.start, std::slice::from_ref(parts));
+        }
         write_items(gpu, &scene.bvh_nodes, nodes.end - asset.bvh().len() as u32, asset.bvh());
 
         let id = self.meshes.iter().position(Option::is_none).unwrap_or(self.meshes.len());
@@ -614,7 +629,7 @@ impl Stream {
         let since = self.frame;
         let errors = if kept > 0 { ahead::errors(&**asset) } else { vec![] };
         self.meshes[id] =
-            Some(Mesh { handle, asset: asset.clone(), headers, nodes, parents, pages, coarsest, levels, whole, since, errors });
+            Some(Mesh { handle, asset: asset.clone(), headers, nodes, parents, in_parts: parts.is_some(), pages, coarsest, levels, whole, since, errors });
         // Counts from now on, though the mesh isn't drawn yet: the frame that first draws it is told the
         // number of levels before its pages arrive.
         self.levels = self.levels.max(levels);

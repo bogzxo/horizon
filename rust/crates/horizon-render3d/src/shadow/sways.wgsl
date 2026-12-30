@@ -60,7 +60,9 @@ fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
         // Said before the last one is gone, so that the next frame finds some.
         if at + shadows.plants / SWAY_SPARE >= free { atomicStore(&state[S_SWAY_SHORT], shadows.frame); }
         if at >= free {
-            // They stand upright among what is still. What is kept under the movers lacks them, so it can't be used.
+            // They stand upright among what is still. What is kept under the movers lacks them, so it can't be used. Known
+            // from now on, they are drawn there too when the page is drawn next, and after that it can be kept.
+            atomicOr(&state[S_UPRIGHT + id.x / 32u], 1u << (id.x % 32u));
             atomicOr(&state[S_MIXED + id.x / 32u], 1u << (id.x % 32u));
             slots[id.x].state &= ~SLOT_KEPT;
             return;

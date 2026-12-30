@@ -317,6 +317,9 @@ pub const INSTANCE_SLOW: u32 = 1 << 23;
 /// From this bit on, [`instance_coarser`].
 pub const INSTANCE_COARSER_SHIFT: u32 = 24;
 
+/// `GpuInstance::user` flag for a fractured mesh with a separate pose for each chunk.
+pub const INSTANCE_DEBRIS: u32 = 1 << 31;
+
 /// How many times the error of other instances this one is allowed, 1 to 480, as bits of `GpuInstance::flags`:
 /// eighths in the lower three and a power of two above. So the shaders and the CPU get the same number, to the last bit.
 pub fn coarser_flags(times: f32) -> u32 {

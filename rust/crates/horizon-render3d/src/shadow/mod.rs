@@ -120,8 +120,9 @@ const AIMS: usize = SUN_VIEWS + 4 * LOCAL_VIEWS;
 const COARSER_AT: u64 = (VIRTUAL_PAGES + MAX_LIGHTS) as u64;
 
 const MOST_SLOTS: u32 = 4096;
-/// Pages under the movers, at most, and never more than half of the atlas.
-const MOST_UNDER: u32 = 512;
+/// Pages under the movers, at most, and never more than half of the atlas. A page in the way of a mover that finds none is drawn with all
+/// that is still in it each time, and in a street with lamps that swing and figures that breathe more than 800 are.
+const MOST_UNDER: u32 = 2048;
 /// Frames for which something can be a mover after its last move, with one to spare. `REST` in groups.wgsl.
 const MOVER_FRAMES: u32 = 48;
 /// When no more than this many instances are named as moved, those that are new count as movers at once.
@@ -345,6 +346,8 @@ struct Pool {
     atlas: wgpu::TextureView,
     /// The same of what is still in pages with movers.
     under_size: [u32; 2],
+    /// What `most_under` was when it was made.
+    most_under: u32,
     under: wgpu::TextureView,
     state: wgpu::Buffer,
     masks: wgpu::Buffer,
@@ -370,7 +373,7 @@ struct Pool {
 /// The casters, their groups and the frames of their last moves.
 fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
     [
-        storage_buffer(gpu, "shadow casters", u64::from(instances) * 32),
+        storage_buffer(gpu, "shadow casters", u64::from(instances) * 112),
         storage_buffer(gpu, "groups of casters", u64::from(instances.div_ceil(GROUP)) * 32),
         storage_buffer(gpu, "frames of the last moves", u64::from(instances) * 4),
     ]
@@ -380,6 +383,16 @@ fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
 fn says_what_hides() -> bool {
     use crate::trial::{HIDDEN_CASTERS, HIDDEN_SUN};
     HIDDEN_CASTERS.on() || HIDDEN_SUN.on() || crate::trial::SUN_FLAT.on()
+}
+
+/// Pages a row and a column of the part under the movers, for an atlas of `size`.
+fn under_pages(size: [u32; 2], most: u32) -> [u32; 2] {
+    let columns = size[0].min(most);
+    [columns, ((size[0] * size[1] / 2).min(most) / columns).max(1)]
+}
+
+fn most_under() -> u32 {
+    (crate::trial::UNDER_PLACES.get() as u32).clamp(1, MOST_UNDER)
 }
 
 impl Pool {
@@ -411,8 +424,8 @@ impl Pool {
         };
         let atlas = depth("shadow atlas", size);
         let plants = if plants { (size[0] * size[1] / 4).min(MOST_PLANTS) } else { 0 };
-        let columns = size[0].min(MOST_UNDER);
-        let under_size = [columns, ((size[0] * size[1] / 2).min(MOST_UNDER) / columns).max(1)];
+        let most_under = most_under();
+        let under_size = under_pages(size, most_under);
         scene.shadow_atlas = atlas.clone();
         let hides = says_what_hides();
         let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
@@ -430,6 +443,7 @@ impl Pool {
             hides,
             distant,
             atlas,
+            most_under,
             under_size,
             under: depth("shadow atlas under the movers", under_size),
             state: words("shadow state", STATE_WORDS),
@@ -538,6 +552,8 @@ pub struct Shadow {
     no_spare_draws: bool,
     #[cfg(test)]
     sway_pair_limit: u32,
+    #[cfg(test)]
+    redraw_limit: u32,
     kit: Option<Kit>,
     cameras: Vec<CameraState>,
     locals: LocalViews,
@@ -840,6 +856,8 @@ impl Shadow {
             no_spare_draws: false,
             #[cfg(test)]
             sway_pair_limit: SWAY_PAIRS,
+            #[cfg(test)]
+            redraw_limit: 0,
             kit: None,
             cameras: vec![],
             locals: LocalViews::new(),
@@ -931,7 +949,7 @@ impl Shadow {
             self.plants = ctx.scene.plants_sway && ctx.scene.finds_plants && crate::trial::PLANT_SHADOWS.on();
         }
         let plants = self.plants;
-        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.most_under == most_under() && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants
             && kit.pool.distant.is_some() == crate::trial::DISTANT_SUN.on();
         // A change moves plants between the still and wind atlases.
         // Invalidate once, then keep the same pages as the camera moves.
@@ -1266,7 +1284,8 @@ impl Shadow {
         let geometry = pixel * ctx.view.settings.threshold_px;
         let scale = crate::view::lod_scale(camera, ctx.targets.size[1], ctx.view.settings.threshold_px);
         shadows.eye_scale = camera.position.extend(scale).to_array();
-        shadows.eye_limits = [camera.near, crate::view::falloff(ctx.view.settings.lod_distance), if flat { 0.0 } else { 100.0 }, 0.0];
+        let debris = crate::trial::DEBRIS_SHADOW_PIXELS.get() * pixel;
+        shadows.eye_limits = [camera.near, crate::view::falloff(ctx.view.settings.lod_distance), if flat { 0.0 } else { 100.0 }, if flat { -debris } else { debris }];
         // The filter of a shadow is a few pixels wide. In a cube face that is more than a wall, and the sun would come in.
         let pixel = if ctx.targets.capture { pixel / crate::capture::finer_shadows(ctx.targets.size[0]) } else { pixel };
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
@@ -1375,7 +1394,8 @@ impl Shadow {
         for view in self.locals.later(self.clock).flat_map(|held| held.first..held.first + held.count) {
             shadows.later[view as usize / 32] |= 1 << (view % 32);
         }
-        let preset = [settings.shadow_page_limit, settings.shadow_work_limit];
+        let part = |limit: u32| if limit == 0 { 0 } else { ((limit as f32 * crate::trial::SHADOW_WORK_PART.get()) as u32).max(1) };
+        let preset = [settings.shadow_page_limit, part(settings.shadow_work_limit)];
         let caps = [crate::trial::SUN_PAGES.get() as u32, crate::trial::SUN_WORK.get() as u32];
         let (limits, fixed) = page_limits(preset, caps, streamed, whole);
         [shadows.page_limit, shadows.work_limit] = limits;
@@ -1386,6 +1406,14 @@ impl Shadow {
         }
         shadows.fixed_budget = if fixed { 1 } else { u32::from(streamed) * 2 };
         if fixed { shadows.finish_in = 0; }
+        let redraw_limit = crate::trial::SHADOW_REDRAW_PAGES.get() as u32;
+        #[cfg(test)]
+        let redraw_limit = redraw_limit.max(self.redraw_limit);
+        if redraw_limit != 0 && !whole {
+            shadows.page_limit = shadows.page_limit.min(redraw_limit);
+            shadows.fixed_budget = 3;
+            shadows.finish_in = 0;
+        }
         #[cfg(test)]
         if self.no_spare_draws && streamed && had_plane {
             shadows.fixed_budget = 1;

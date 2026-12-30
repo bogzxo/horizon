@@ -55,7 +55,7 @@ fn cs_groups(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_ind
         }
         if least.x <= most.x {
             let place = atomicAdd(&state[S_JOINED], 1u);
-            if place < BOX_CAP { boxes[place] = CasterBox((least + most) * 0.5, changed >> 1u, (most - least) * 0.5, TRACE_GROUP); }
+            if place < BOX_CAP { boxes[place] = CasterBox((least + most) * 0.5, (changed >> 1u) | (0xffffu << BOX_STEPS), (most - least) * 0.5, TRACE_GROUP); }
         }
     }
     groups[which].lo = lo;

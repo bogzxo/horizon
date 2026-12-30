@@ -420,6 +420,58 @@ pub static SUN_PAIR_BUDGET: Switch = Switch::new(
     0.0,
     "TRIAL_SUN_PAIR_BUDGET",
 );
+pub static UPRIGHT_PLANTS: Switch = Switch::new(
+    "upright_plants",
+    "Shadow pages whose plants found no place of their own. 1 they stand among what is still and are kept under the movers with it, 0 all that is still in such a page is drawn again whenever something moves there",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_UPRIGHT_PLANTS",
+);
+pub static CASTER_SHADOW_REST: Switch = Switch::new(
+    "caster_shadow_rest",
+    "The part of a texel of a shadow page that a thing or a figure may move before the page is drawn again. 0 draws it again with every change",
+    [0.0, 1.0, 0.05],
+    0.25,
+    "TRIAL_CASTER_REST",
+);
+pub static CASTER_PARTS: Switch = Switch::new(
+    "caster_parts",
+    "Which shadow pages a thing that moves is drawn into again. 1 those near one of up to eight boxes around its parts, 0 those near the box around all of it",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_CASTER_PARTS",
+);
+pub static UNDER_WAITS: Switch = Switch::new(
+    "under_waits",
+    "What is still in a shadow page that waits for its turn to be drawn again with what moves. 1 it is kept while the page waits, 0 it is given up after a few frames",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_UNDER_WAITS",
+);
+pub static UNDER_PLACES: Switch = Switch::new(
+    "under_places",
+    "How many shadow pages at most keep what is still in them while something moves there, and never more than half of the atlas. The others draw all of it again each time. 64 KB of memory for each",
+    [512.0, 2048.0, 512.0],
+    2048.0,
+    "",
+);
+pub static SHADOW_WORK_PART: Switch = Switch::new(
+    "shadow_work_part",
+    "Only to compare with. The part of the work for shadow pages in a frame that the quality allows",
+    [0.05, 1.0, 0.05],
+    1.0,
+    "",
+);
+pub static DEBRIS_SHADOW_PIXELS: Switch = Switch::new(
+    "debris_shadow_pixels",
+    "Minimum projected debris caster diameter in pixels. Zero leaves all debris shadows enabled",
+    [0.0, 32.0, 0.5], 0.0, "",
+);
+pub static SHADOW_REDRAW_PAGES: Switch = Switch::new(
+    "shadow_redraw_pages",
+    "Maximum shadow pages redrawn per frame after the camera is ready. Zero uses the preset limit",
+    [0.0, 1024.0, 1.0], 0.0, "",
+);
 pub static DAY_DRAW: Switch = Switch::new(
     "day_draw",
     "Light streamed views without local lights or probe maps in one draw. 1 uses the general shader, 2 specializes for sky and sun.",
@@ -1724,6 +1776,7 @@ pub static ALL: &[&Switch] = &[
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
     &MATTE_LIGHT, &FAR_LAYERS,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_SWAY_BOUNDS, &SUN_PAIR_BUDGET, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
+    &UPRIGHT_PLANTS, &CASTER_SHADOW_REST, &CASTER_PARTS, &UNDER_WAITS, &UNDER_PLACES, &SHADOW_WORK_PART, &DEBRIS_SHADOW_PIXELS, &SHADOW_REDRAW_PAGES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &PAIR_ROOM, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,

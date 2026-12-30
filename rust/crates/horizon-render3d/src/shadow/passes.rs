@@ -107,9 +107,9 @@ const fn marking(entry: &'static str) -> PassDesc {
 pub const PASSES: &[PassDesc] = &[
     compute(
         "cs_casters",
-        7,
+        8,
         CASTERS,
-        &[PLAIN, &[storage(0, C), storage(1, C)], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]],
+        &[PLAIN, &[storage(0, C), storage(1, C), storage(2, C)], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]],
     ),
     compute("cs_groups", 5, GROUPED, &[PLAIN, &[], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]]),
     indirect("cs_touch", 3, CASTERS, &[PLAIN, &[], &[], &[STATE, MASKS, BOXES]]),
@@ -379,7 +379,7 @@ impl<'a> Resources<'a> {
             (1, 0) if stage == MARK || stage == MARK_NEAR => return BindingResource::TextureView(&self.targets.depth.view),
             (1, 0) => &scene.instances,
             (1, 1) if culls || stage == FIND_CASTERS => &scene.meshes,
-            (1, 2) if culls => &scene.bvh_nodes,
+            (1, 2) if culls || stage == FIND_CASTERS => &scene.bvh_nodes,
             (1, 3) if culls => &scene.headers,
             (1, 4) if culls => &scene.page_table,
             // geometry.wgsl, and what draw.wgsl adds.

@@ -55,7 +55,7 @@ struct Shadows {
     gust_cells: f32,                  // how many 64ths of a cell of the gusts a metre has
     near_at: vec2<u32>,               // the first group of cs_mark_near
     moving_coarser: f32,              // levels that lamps on their way are drawn coarser
-    fixed_budget: u32,                // 0 ordinary, 1 streamed with a cap, 2 streamed without a cap
+    fixed_budget: u32,                // 0 ordinary, 1 streamed with a cap, 2 streamed without a cap, 3 strict cap
     later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,
@@ -64,7 +64,7 @@ struct Shadows {
     ranges: array<vec4<u32>, 128>,    // instances that may have changed: two of (first, how many come before)
     lights: array<MarkLight, 256>,
     eye_scale: vec4<f32>,             // camera position and pixels per allowed metre at unit depth
-    eye_limits: vec4<f32>,            // near plane, falloff and reach of the camera cut
+    eye_limits: vec4<f32>,            // near plane, falloff, reach of the camera cut, debris cutoff (negative for orthographic)
 }
 @group(0) @binding(0) var<uniform> page_views: array<PageView, 267>;
 @group(0) @binding(1) var<uniform> shadows: Shadows;
