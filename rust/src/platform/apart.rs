@@ -33,7 +33,7 @@ pub fn game_threads() -> u32 {
 pub(super) enum Arrived {
     Resumed,
     Window(WindowId, WindowEvent),
-    Motion(DeviceId, DeviceEvent),
+    Motion(DeviceEvent),
     /// Not from the window, but from a thread that works for the host.
     Host(HostEvent),
 }
@@ -141,9 +141,9 @@ impl ApplicationHandler<ToWindow> for Relay {
         self.pass_on(Arrived::Window(id, event));
     }
 
-    fn device_event(&mut self, _: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if matches!(event, DeviceEvent::MouseMotion { .. }) {
-            self.pass_on(Arrived::Motion(id, event));
+            self.pass_on(Arrived::Motion(event));
         }
     }
 }
@@ -213,7 +213,7 @@ impl<S: Scene> Host<S> {
                 self.redraw();
             }
             Arrived::Window(id, event) => self.window_event(events, id, event),
-            Arrived::Motion(_, event) => self.device_event(event),
+            Arrived::Motion(event) => self.device_event(event),
             Arrived::Host(event) => self.user_event(events, event),
         }
     }
