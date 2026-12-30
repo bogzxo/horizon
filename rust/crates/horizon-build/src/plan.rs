@@ -192,8 +192,10 @@ impl FloorPlan {
         for floor in 0..self.floors {
             let bottom = floor as f32 * self.height;
             let top = bottom + self.clear_height(floor);
+            // Join inside the floor slab so the actual floor stays level through a doorway.
+            let wall_bottom = if join { bottom - CLEARANCE * 0.5 } else { bottom };
             let mut walls = mesh::building_mesh();
-            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, frame, |mid, _| {
+            mesh::extrude(&mut walls, &layout.walls, wall_bottom, top, INNER, frame, |mid, _| {
                 if inside(&outline, mid) { INNER } else { OUTER }
             });
             let cutters = self
@@ -228,7 +230,7 @@ impl FloorPlan {
                 &mut slab_mesh,
                 &slab,
                 bottom - self.slab_depth() - if join { CLEARANCE } else { 0.0 },
-                bottom + if join { CLEARANCE } else { 0.0 },
+                bottom,
                 FLOOR,
                 frame,
                 |_, exterior| if exterior { OUTER } else { FLOOR },
@@ -866,6 +868,30 @@ mod tests {
         let polygons = crate::PolygonMesh::from_triangles(&solid).unwrap();
         polygons.validate().unwrap();
         assert!(polygons.faces.iter().any(|face| polygons.materials[face.material as usize] == "Roof"));
+    }
+
+    #[test]
+    fn a_door_threshold_and_its_floor_share_one_plane_in_the_solid() {
+        let mut plan = plan();
+        plan.openings.push(Opening {
+            wall: 0, along: 2.0, size: Vec2::new(1.0, 2.0), sill: 0.0, floor: 0,
+        });
+        let solid = plan.solid().unwrap();
+        let floor = |xz: Vec2| {
+            solid.indices.iter().filter_map(|indices| {
+                let [a, b, c] = indices.map(|i| solid.positions[i as usize]);
+                let (u, v, hit) = ((b - a).xz(), (c - a).xz(), xz - a.xz());
+                let area = u.perp_dot(v);
+                if area.abs() < 1e-8 {
+                    return None;
+                }
+                let (s, t) = (hit.perp_dot(v) / area, u.perp_dot(hit) / area);
+                let height = a.y + s * (b.y - a.y) + t * (c.y - a.y);
+                (s >= 0.0 && t >= 0.0 && s + t <= 1.0 && height < 0.1).then_some(height)
+            }).reduce(f32::max)
+        };
+        assert_eq!(floor(Vec2::new(2.01, -0.031)), Some(0.0));
+        assert_eq!(floor(Vec2::new(2.01, 0.27)), Some(0.0));
     }
 
     fn slanted_plans() -> impl Iterator<Item = (&'static str, Vec2, FloorPlan, Option<RoofFault>)> {
