@@ -26,7 +26,7 @@ const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 /// byte for each step of casters.wgsl.
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32, world: mat3x4<f32>, owed: vec4<u32>, number: u32 }
 
-@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 14465>;
+@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 14593>;
 @group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
@@ -89,7 +89,7 @@ const S_SWAY_SHORT = 771u;            // the last frame with hardly any place le
 const S_INSIDE = 772u;                // pairs whose cluster stays inside the page
 const S_SHORT_INSIDE = 773u;          // those of them with few triangles, from the end of SHORT_PAIRS on
 const S_SWAYS = 776u;                 // a bit for each slot with plants that are drawn in this frame
-const S_UPRIGHT = 904u;               // a bit for each slot whose plants found no place, which lasts until its page is another or new
+const S_UPRIGHT = 14465u;             // a bit for each slot whose plants found no place, which lasts until its page is another or new
 /// 1 keeps plants that found no place with what is still under the movers, `upright_plants` in trial.rs.
 const TRIAL_UPRIGHT_PLANTS = 1u;
 /// Whether the plants of a slot stand upright among what is still. They are drawn like everything else there.

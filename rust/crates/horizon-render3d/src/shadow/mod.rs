@@ -161,7 +161,7 @@ const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
 /// One retry word per slot, then the order of the plants.
-const STATE_WORDS: u64 = S_PLANT_KEYS.end;
+const STATE_WORDS: u64 = S_PLANT_KEYS.end + MOST_SLOTS as u64 / 32;
 /// Pages with plants by their place in the order, and how many places are held.
 const S_PLANT_KEYS: std::ops::Range<u64> = 13_440..14_465;
 /// Steps of the order from the largest and nearest view to the smallest and farthest one, four of them for each doubling.

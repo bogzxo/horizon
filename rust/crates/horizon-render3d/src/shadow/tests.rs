@@ -2397,6 +2397,40 @@ fn nothing_waits_for_geometry_nobody_asks_for() {
     });
 }
 
+/// The numbers and bits that the passes keep in `state` each have words of their own, with the largest atlas too. Whoever adds some says here
+/// how many.
+#[test]
+fn the_words_of_the_state_do_not_overlap() {
+    use super::{MOST_SLOTS, STATE_WORDS, VIEW_WORDS};
+    let sizes: &[(u32, &[&str])] = &[
+        (1, &["S_BUDGET", "S_OVERFLOW", "S_BOXES", "S_DRAWN", "S_BUSY", "S_REQUESTS", "S_USED", "S_COARSER", "S_UNREST", "S_GROUPS", "S_REBASE", "S_JOINED", "S_CALM", "S_HURRY", "S_SEEN", "S_LOST_VIEWS", "S_FIT", "S_ISOLATE", "S_SETTLED", "S_UNDER_FREE", "S_UNDER_TAKEN", "S_UNDER_SHORT", "S_SHORT", "S_SWAY_FREE", "S_SWAY_TAKEN", "S_SWAY_PAIRS", "S_SWAY_SHORT", "S_INSIDE", "S_SHORT_INSIDE", "S_PLANT_CUT", "S_PLANT_WANT", "S_PLANT_HELD"]),
+        (4, &["S_PAIRS", "S_TRIANGLES", "S_UNDER_PAIRS", "S_UNDER_TRIANGLES"]),
+        (VIEW_WORDS as u32, &["S_LATE", "S_SHOWN"]),
+        (16, &["S_KIND_WORK", "S_KIND_PAGES"]),
+        (24, &["S_ASK_COUNT", "S_ASK_NEXT"]),
+        (32, &["S_SLOT_COUNT", "S_SLOT_NEXT", "S_RANK_COUNT", "S_RANK_NEXT", "S_RANK_WORK", "S_RANK_WORK_NEXT"]),
+        (33, &["S_AIM_BITS"]),
+        (MOST_SLOTS / 32, &["S_ROUGH", "S_MIXED", "S_SWAYS", "S_UPRIGHT", "S_PLANTED"]),
+        (MOST_SLOTS, &["S_RETRY"]),
+        (2 * MOST_SLOTS, &["S_WORK"]),
+        (1024, &["S_PLANT_KEYS"]),
+    ];
+    let mut ranges = vec![];
+    for told in include_str!("store.wgsl").split("const S_").skip(1) {
+        let (name, rest) = told.split_once(" = ").expect("a constant without a value");
+        let at: u32 = rest.split_once("u;").and_then(|(at, _)| at.parse().ok()).expect("not a number");
+        let name = format!("S_{name}");
+        let (words, _) = sizes.iter().find(|(_, names)| names.contains(&name.as_str())).unwrap_or_else(|| panic!("how many words has {name}?"));
+        ranges.push((at, at + words, name));
+    }
+    ranges.sort();
+    for pair in ranges.windows(2) {
+        assert!(pair[0].1 <= pair[1].0, "{pair:?}");
+    }
+    assert_eq!(ranges.last().map(|last| u64::from(last.1)), Some(STATE_WORDS), "{:?}", ranges.last());
+    assert!(include_str!("store.wgsl").contains(&format!("state: array<atomic<u32>, {STATE_WORDS}>;")));
+}
+
 /// The place of the plants of each slot that has one, of those whose pages were wanted in the last frame. Nobody else has it, and those who read a shadow find it there.
 fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
     // As in store.wgsl.
