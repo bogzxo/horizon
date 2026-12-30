@@ -143,14 +143,17 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
         let way = reflect(-p.to_eye, p.lit.normal);
         let found = trace(p.position + p.lit.normal * (0.002 + 0.002 * length(p.position)), way);
         // Without probes nobody knows more of what the screen hides than that it isn't the sky, which would stand as bright shreds
-        // between the parts of a mirrored room.
-        let share = select(found.share, max(found.share, found.hidden), textureDimensions(glass_around).x <= 1u);
-        if share > 0.0 {
+        // between the parts of a mirrored room. So what hides it stands for it, where no box with a reflection probe knows more.
+        let guess = select(0.0, max(found.hidden - found.share, 0.0) * (1.0 - boxed.a), textureDimensions(glass_around).x <= 1u);
+        if max(found.share, guess) > 0.0 {
             let distance = metres_of(textureLoad(depth, vec2<u32>(found.pixel), 0));
             // The smaller levels are only made for glass that is this rough.
             let pixels = select(1.0, max(lobe_pixels(p.roughness, found.way, distance), 1.0), p.roughness >= 0.05);
             let light = behind_at(found.pixel * view.viewport.zw, log2(pixels));
-            mirrored = mix(mirrored, light, share * (1.0 - smoothstep(0.3, 0.4, p.roughness)));
+            let clear = 1.0 - smoothstep(0.3, 0.4, p.roughness);
+            // A guess only ever makes it darker, or a lamp in front of a window would draw a white bar over the glass.
+            mirrored = mix(mirrored, min(light, mirrored), guess * clear);
+            mirrored = mix(mirrored, light, found.share * clear);
         }
     }
     return p.lit.diffuse / PI * arriving + p.lit.reflected * mirrored;
