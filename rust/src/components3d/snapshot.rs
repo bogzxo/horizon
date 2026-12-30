@@ -48,6 +48,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "plant-field-3d": PlantField3D,
         "plant-kind-3d": PlantKind3D,
         "scatter-3d": Scatter3D,
+        "growth-3d": Growth3D,
         "road-3d": Road3D,
         "terrain-hole-3d": TerrainHole3D,
         "fence-3d": Fence3D,
@@ -120,6 +121,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Plants3D>();
+    codecs.host_resource::<super::Growths3D>();
     // The world on disk that a host streams from. The host put it there and it doesn't change.
     #[cfg(not(target_arch = "wasm32"))]
     {
