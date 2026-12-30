@@ -865,7 +865,7 @@ entity Valley {
                 assert_eq!(service.stats().meshes_cooked, 0, "a piece of {path} isn't in the game");
                 shown.push(pieces);
             }
-            let layer = |path: &str| world.components_of(ground).find(|&id| {
+            let layer = |path: &str| world.entity(ground).unwrap().component_ids().find(|&id| {
                 world.component::<TerrainEditLayer3D>(id).is_some_and(|layer| layer.heights.as_str() == path)
             }).unwrap();
             let (off, zero) = (layer("terrain/Off"), layer("terrain/Zero"));

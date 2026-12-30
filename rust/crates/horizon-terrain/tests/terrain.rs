@@ -299,7 +299,7 @@ fn way(n: i32) -> Vec<Vec2> {
 fn brush(n: i32) -> Brush {
     let tool = [Tool::Raise, Tool::Smooth, Tool::Lower, Tool::Flatten, Tool::Noise, Tool::Terrace, Tool::Erode][n as usize % 7];
     let falloff = [Falloff::Soft, Falloff::Round, Falloff::Hard][n as usize % 3];
-    Brush { tool, falloff, radius: 1.0 + (n % 7) as f32 * 3.0, strength: 0.9, level: None, step: 2.0, mirror: [n % 11 == 0, false] }
+    Brush { tool, falloff, radius: 1.0 + (n % 7) as f32 * 3.0, strength: 0.9, level: None, step: 2.0, talus: 35.0, mirror: [n % 11 == 0, false] }
 }
 
 #[test]
