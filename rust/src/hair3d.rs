@@ -642,10 +642,17 @@ mod tests {
     #[test]
     fn parting_sends_guides_to_both_sides_and_is_one_undo() {
         let mut edit = edit();
+        let style = Arc::make_mut(&mut edit.style);
+        for guide in style.places.chunks_exact_mut(8) {
+            for (index, point) in guide.iter_mut().enumerate() {
+                point.z += index as f32 * 0.008;
+            }
+        }
         let before = edit.style().clone();
+        let reach = 0.025;
         let points = (-2..=2).map(|step| Vec3::new(-0.002, 0.05, step as f32 * 0.022)).collect::<Vec<_>>();
-        assert!(edit.set_parting(0, points.clone(), 0.06));
-        assert!(edit.set_parting(0, points.iter().map(|at| *at + Vec3::Z * 0.002).collect(), 0.06));
+        assert!(edit.set_parting(0, points.clone(), reach));
+        assert!(edit.set_parting(0, points.iter().map(|at| *at + Vec3::Z * 0.002).collect(), reach));
         edit.end_stroke();
         let part = edit.style();
         assert_eq!(part.partings[0].points.len(), 5);
@@ -654,6 +661,26 @@ mod tests {
         assert_ne!(part.places, before.places);
         let root = |p: &HairStyle| p.places.iter().step_by(8).copied().collect::<Vec<_>>();
         assert_eq!(root(part), root(&before));
+        let mut unchanged = 0;
+        let mut away = [false; 2];
+        for (from, to) in before.places.chunks_exact(8).zip(part.places.chunks_exact(8)) {
+            for (before, after) in from.windows(2).zip(to.windows(2)) {
+                let before = before[1] - before[0];
+                let after = after[1] - after[0];
+                assert!((before.length() - after.length()).abs() < 0.00001);
+                assert!((before.y - after.y).abs() < 0.00001);
+            }
+            let across = from[0].x + 0.002;
+            if across.abs() >= reach {
+                assert_eq!(from, to);
+                unchanged += 1;
+            } else if (to[1].x - to[0].x).signum() == across.signum() && (to[1].x - from[1].x).abs() > 0.0001 {
+                away[usize::from(across > 0.0)] = true;
+            }
+        }
+        assert!(unchanged > 0 && away == [true; 2]);
+        let mean_height = |style: &HairStyle| style.places.iter().map(|point| point.y - 0.05).sum::<f32>() / style.places.len() as f32;
+        assert!(mean_height(part) <= mean_height(&before) + 0.003);
         assert!(edit.undo() && !edit.can_undo());
         assert!(edit.style().partings.is_empty());
         assert_eq!(edit.style().places, before.places);

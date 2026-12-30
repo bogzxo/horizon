@@ -22,6 +22,8 @@ const MOST_STEPS: usize = 64;
 /// Meters from the pointer at which hair is still picked, and how much further away a guide may be for each meter that it is nearer to it.
 const REACH: f32 = 0.012;
 const RATHER: f32 = 3.0;
+/// The most a parting may raise the hair above its old shape near the scalp, in meters.
+const PARTING_LIFT: f32 = 0.003;
 
 /// A ball that somebody moves over the hair.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -458,36 +460,37 @@ impl Brushes {
                 }
                 continue;
             }
-            candidate.copy_from_slice(rest);
-            let length = lengths(rest);
             let fallback = (root - (self.groom.high + self.groom.low) * 0.5).normalize_or(Vec3::Y);
             let normal = self.head.out(root).normalize_or(fallback);
             let bend = |path: Option<(Vec3, Vec3, f32)>| path.and_then(|(skips, along, weight)| {
-                let side = normal.cross(along).normalize_or_zero();
-                if side == Vec3::ZERO {
-                    return None;
-                }
+                let side = normal.cross(along).try_normalize()?;
                 let sign = if skips.dot(side) < 0.0 { -1 } else { 1 };
-                let direction = side * f32::from(sign);
-                let turn = Quat::from_axis_angle(normal.cross(direction).normalize_or(along), weight * 0.8);
-                Some((sign, direction, turn, weight))
+                Some((sign, side * f32::from(sign), weight))
             });
             let (old, next) = (bend(old), bend(towards));
-            for (index, place) in candidate.iter_mut().enumerate().skip(1) {
-                let fade = 1.0 - 0.65 * index as f32 / (count - 1) as f32;
-                let previous = old.map_or(Quat::IDENTITY, |(_, _, turn, _)| Quat::IDENTITY.slerp(turn.inverse(), fade));
-                let following = next.map_or(Quat::IDENTITY, |(_, _, turn, _)| Quat::IDENTITY.slerp(turn, fade));
-                *place = root + (following * previous) * (*place - root);
+            points.copy_from_slice(rest);
+            let tangent = rest.windows(2).find_map(|ends| {
+                let step = ends[1] - ends[0];
+                (step - normal * step.dot(normal)).try_normalize()
+            });
+            if let Some(tangent) = tangent {
+                let angle = |a: Vec3, b: Vec3| normal.dot(a.cross(b)).atan2(a.dot(b));
+                let undo = old.map_or(0.0, |(_, way, weight)| {
+                    let share = weight * 0.8;
+                    (-angle(tangent, way) * share / (1.0 - share)).clamp(-2.5, 2.5)
+                });
+                let original = Quat::from_axis_angle(normal, undo) * tangent;
+                let turn = next.map_or(0.0, |(_, way, weight)| angle(original, way) * weight * 0.8);
+                let taper = line.reach.max(old_line.map_or(0.0, |line| line.reach)) * 1.5;
+                for strength in [1.0, 0.5, 0.25, 0.125] {
+                    if lay_parting(&self.head, rest, &mut candidate, normal, (turn + undo) * strength, taper) {
+                        points.copy_from_slice(&candidate);
+                        break;
+                    }
+                }
             }
-            self.hold(guide, &mut candidate, &length);
-            if candidate.iter().skip(1).any(|&place| self.head.distance(place) < -0.0008) {
-                points.copy_from_slice(rest);
-                style.marks[guide] = before.marks[guide];
-                continue;
-            }
-            points.copy_from_slice(&candidate);
             let mark = &mut style.marks[guide];
-            (mark.side, mark.away, mark.away_share) = next.map_or((0, [128, 255], 0), |(side, way, _, weight)| {
+            (mark.side, mark.away, mark.away_share) = next.map_or((0, [128, 255], 0), |(side, way, weight)| {
                 (side, oct_direction(way), (weight * 255.0).round() as u8)
             });
             applied |= next.is_some();
@@ -662,6 +665,25 @@ fn part_at(root: Vec3, line: &Parting) -> Option<(Vec3, Vec3, f32)> {
         let weight = 1.0 - across.length() / line.reach;
         (weight > 0.0).then_some((across, along, weight * weight))
     }).max_by(|a, b| a.2.total_cmp(&b.2))
+}
+
+/// Turn each segment around the scalp normal. Its lift and length are fixed, and the old tangents return down the strand.
+fn lay_parting(head: &HeadField, rest: &[Vec3], candidate: &mut [Vec3], normal: Vec3, turn: f32, taper: f32) -> bool {
+    candidate[0] = rest[0];
+    let mut walked = 0.0;
+    for index in 1..rest.len() {
+        let step = rest[index] - rest[index - 1];
+        let fade = (1.0_f32 - walked / taper).max(0.0);
+        let place = candidate[index - 1] + Quat::from_axis_angle(normal, turn * fade * fade) * step;
+        let before = head.distance(rest[index]);
+        let after = head.distance(place);
+        if after > before + PARTING_LIFT || after < before.min(0.0) - 0.0008 {
+            return false;
+        }
+        candidate[index] = place;
+        walked += step.length();
+    }
+    true
 }
 
 fn oct_direction(way: Vec3) -> [u8; 2] {
