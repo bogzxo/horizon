@@ -849,6 +849,30 @@ impl CookService {
         self.provide_made_collisions(world);
     }
 
+    /// The cooked triangles used by placement and measurement for an active building.
+    pub fn building_mesh(&mut self, world: &World, id: crate::scene::EntityId) -> Option<Arc<CollisionMesh>> {
+        let section = world.entity(id)?.enabled_components::<MadeSection3D>()
+            .find(|section| section.family == SectionFamily::Building)?;
+        let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+        let CookState::Ready(mesh) = self.meshes.state(ticket)? else { return None };
+        Some(mesh.collision)
+    }
+
+    /// Whether any visible building is still waiting for the triangles used by the editor tools.
+    pub fn building_meshes_pending(&mut self, world: &World) -> bool {
+        let mut pending = false;
+        for (id, entity) in world.iter() {
+            if !world.hierarchy_enabled(id) {
+                continue;
+            }
+            let Some(section) = entity.enabled_components::<MadeSection3D>()
+                .find(|section| section.family == SectionFamily::Building) else { continue };
+            let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+            pending |= matches!(self.meshes.state(ticket), Some(CookState::Waiting | CookState::Cooking { .. }));
+        }
+        pending
+    }
+
     fn made_collision(&mut self, life: &Arc<()>, recipe: &Arc<MadeMesh>) -> &mut MadeCollision {
         let address = Arc::as_ptr(life) as usize;
         if !self.made.contains_key(&address) {

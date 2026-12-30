@@ -508,6 +508,14 @@ pub fn show_buildings(world: &mut World) -> bool {
     changed
 }
 
+/// The generated surface of a building, which can be hidden without disabling its plan.
+pub fn building_section(world: &World, owner: EntityId) -> Option<crate::scene::ComponentId> {
+    world.entity(owner)?.component_infos().find_map(|info| {
+        let section = world.component::<MadeSection3D>(info.id)?;
+        (section.family == SectionFamily::Building).then_some(info.id)
+    })
+}
+
 /// Whether the world needs a building recipe before simulation starts.
 pub fn has_buildings(world: &World) -> bool {
     world.resources.get::<Buildings>().map_or_else(
