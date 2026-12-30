@@ -36,6 +36,8 @@ pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
 #[cfg(not(target_arch = "wasm32"))]
+mod carve;
+#[cfg(not(target_arch = "wasm32"))]
 mod covers;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clips;
@@ -61,6 +63,7 @@ mod shipped;
 mod spent;
 mod texture;
 mod texture_set;
+mod wear;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub mod thumbnails;
 
@@ -70,6 +73,8 @@ pub(crate) use key::{shipped_look, shipped_mask, shipped_tile};
 pub use flatten::flatten;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bake::{Bake, BakeState, bake_chunks, bake_rubble, bake_state};
+#[cfg(not(target_arch = "wasm32"))]
+pub use carve::{Cut, CutModel, CutsOf, cut_state, cuts_in};
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};
@@ -81,6 +86,7 @@ pub use shipped::ship;
 pub(crate) use texture::{Lost, size_for};
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
+pub use wear::{WearKind, WearLook, WearPart, WearPlace, WearRecipe};
 
 /// Where a project can have cooked files of its own, relative to its root.
 pub const CACHE_DIRECTORY: &str = ".hex/cache/nanite";
@@ -196,6 +202,25 @@ pub enum MeshSource {
     /// A piece of a terrain that somebody has sculpted, where it lies in the terrain. Its slot is called
     /// [`TERRAIN_SLOT`].
     Terrain(Part),
+    /// A mesh generated from scene geometry and settings.
+    Made(Arc<MadeMesh>),
+}
+
+/// Input to the generated-mesh cooker. The cuts use the scene's axes and distances in meters.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MadeMesh {
+    Road {
+        cuts: Vec<crate::nature::Cut>,
+        surface_length: f32,
+    },
+}
+
+impl MadeMesh {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Road { .. } => "road surface",
+        }
+    }
 }
 
 /// The ending of prefabs.
@@ -324,6 +349,8 @@ pub enum CookFailure {
     Stopped,
     #[error("cooking meshes and textures isn't supported on this platform")]
     NotBuilt,
+    #[error("cooking {what} is unavailable")]
+    MadeUnavailable { what: &'static str },
     /// In a browser, where nothing can be cooked.
     #[error("{what} wasn't published with the game. For the browser it must be used in a scene or prefab")]
     NotPacked { what: String },

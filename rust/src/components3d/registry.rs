@@ -3,13 +3,15 @@
 use glam::{Vec3, Vec4};
 
 use super::*;
+use super::floor_plan::MOST_FLOORS;
+use super::tubes::{MOST_BESIDE, SIDES};
 use crate::assets2d::layers::{ALL, LayerUse};
-use crate::assets2d::props::{describe, number_value, read_float, read_text, read_vec3, vec3_value};
+use crate::assets2d::props::{describe, number_value, read_float, read_text, read_vec3, read_vec4, vec3_value};
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
-use crate::blockout3d::pieces::Spread;
+use crate::blockout3d::pieces::{RegionShape, Spread};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
-use crate::nature::{SurfaceType, Path3D, River3D, Water3D, WaterShape3D, Weather};
+use crate::nature::{SurfaceType, Path3D, PathCorners3D, River3D, Water3D, WaterShape3D, Weather};
 use crate::physics3d::pose;
 
 macro_rules! fields {
@@ -166,6 +168,7 @@ pub fn register(registry: &mut Registry) {
         .register(ragdoll())
         .register(locomotion())
         .register(breakable())
+        .register(cut())
         .register(nav_mesh())
         .register(nav_mesh_agent())
         .register(block())
@@ -194,8 +197,14 @@ pub fn register(registry: &mut Registry) {
         .register(river())
         .register(road())
         .register(hole())
-        .register(fence())
+        .register(path_mesh())
+        .register(tube())
+        .register(floor_plan())
+        .register(opening())
+        .register(block_mesh())
+        .register(kit_piece())
         .register(scatter())
+        .register(growth())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -261,6 +270,7 @@ fn path() -> ComponentType<Path3D> {
     let path = component::<Path3D>("World", "Path3D", "World");
     let path = list(path, "points", |c| &mut c.points, |c| &c.points, |point| vec3_value(*point), read_vec3);
     let path = list(path, "widths", |c| &mut c.widths, |c| &c.widths, |wide| number_value(*wide), read_float);
+    let path = choice!(path, corners: PathCorners3D { "smooth" = Smooth, "sharp" = Sharp });
     fields!(path; float: width; bool: closed;)
 }
 
@@ -271,8 +281,9 @@ fn river() -> ComponentType<River3D> {
 
 fn road() -> ComponentType<Road3D> {
     let road = component::<Road3D>("World", "Road3D", "World");
-    let road = fields!(road; float: shoulder; bool: shapes_terrain, follows_terrain; angle: slope_limit;);
-    texts!(road; Text: terrain_layer = str::to_owned)
+    let road = fields!(road; float: shoulder, surface_length, corner_radius; bool: shapes_terrain, follows_terrain; angle: slope_limit;);
+    let road = texts!(road; Text: terrain_layer = str::to_owned);
+    texts!(road; Asset: surface = AssetPath::new, junction_surface = AssetPath::new)
 }
 
 fn hole() -> ComponentType<TerrainHole3D> {
@@ -281,11 +292,53 @@ fn hole() -> ComponentType<TerrainHole3D> {
     fields!(hole; vec2: size;)
 }
 
-fn fence() -> ComponentType<Fence3D> {
-    let fence = component::<Fence3D>("World", "Fence3D", "World");
-    let fence = choice!(fence, side: FenceSide3D { "center" = Center, "left" = Left, "right" = Right, "both" = Both });
-    let fence = fields!(fence; float: edge_distance, spacing, ground_offset; bool: follow_slope, collision;);
-    texts!(fence; Asset: model = AssetPath::new)
+fn path_mesh() -> ComponentType<PathMesh3D> {
+    let mesh = component::<PathMesh3D>("World", "PathMesh3D", "World");
+    let mesh = choice!(mesh, side: PathSide3D { "center" = Center, "left" = Left, "right" = Right, "both" = Both });
+    let mesh = choice!(mesh, fit: PathMeshFit3D { "repeat" = Repeat, "bend" = Bend });
+    let mesh = fields!(mesh; float: edge_distance, spacing, ground_offset; bool: follow_slope, collision;);
+    texts!(mesh; Asset: model = AssetPath::new, start_model = AssetPath::new, end_model = AssetPath::new, at_points = AssetPath::new)
+}
+
+fn tube() -> ComponentType<Tube3D> {
+    let tube = component::<Tube3D>("World", "Tube3D", "World");
+    let tube = fields!(tube; float: radius, sag, spacing, height, bend_radius; bool: follows_terrain, collision;)
+        .uint("count", |c| c.count, |c, v| c.count = v.clamp(1, MOST_BESIDE))
+        .uint("sides", |c| c.sides, |c, v| c.sides = v.clamp(SIDES[0], SIDES[1]));
+    texts!(tube; Asset: material = AssetPath::new)
+}
+
+fn floor_plan() -> ComponentType<FloorPlan3D> {
+    let plan = component::<FloorPlan3D>("World", "FloorPlan3D", "World");
+    let write = |wall: &Vec4| Value::Vector(wall.to_array().to_vec());
+    let plan = list(plan, "inner_walls", |c| &mut c.inner_walls, |c| &c.inner_walls, write, |v| read_vec4(v).map(Vec4::from_array));
+    let plan = choice!(plan, roof: RoofShape3D { "none" = None, "flat" = Flat, "gable" = Gable, "hip" = Hip });
+    let plan = fields!(plan; float: height, thickness, roof_overhang; angle: roof_pitch; bool: collision;)
+        .uint("floors", |c| c.floors, |c, v| c.floors = v.clamp(1, MOST_FLOORS));
+    texts!(plan; Asset: outer_material = AssetPath::new, inner_material = AssetPath::new, floor_material = AssetPath::new, roof_material = AssetPath::new)
+}
+
+fn opening() -> ComponentType<Opening3D> {
+    let opening = component::<Opening3D>("World", "Opening3D", "World");
+    let opening = fields!(opening; float: along, sill; vec2: size;)
+        .uint("wall", |c| c.wall, |c, v| c.wall = v)
+        .uint("floor", |c| c.floor, |c, v| c.floor = v);
+    texts!(opening; Asset: model = AssetPath::new)
+}
+
+fn block_mesh() -> ComponentType<BlockMesh3D> {
+    let block = component::<BlockMesh3D>("World", "BlockMesh3D", "World");
+    let text = |text: &String| Value::String(text.clone());
+    let read = |value: &Value| read_text(value).map(str::to_owned);
+    let block = list(block, "materials", |c| &mut c.materials, |c| &c.materials, text, read);
+    texts!(fields!(block; bool: collision;); Asset: mesh = AssetPath::new)
+}
+
+fn kit_piece() -> ComponentType<KitPiece3D> {
+    let piece = component::<KitPiece3D>("World", "KitPiece3D", "World");
+    let text = |text: &String| Value::String(text.clone());
+    let read = |value: &Value| read_text(value).map(str::to_owned);
+    fields!(list(piece, "sides", |c| &mut c.sides, |c| &c.sides, text, read); vec3: size;)
 }
 
 fn scatter() -> ComponentType<Scatter3D> {
@@ -306,6 +359,21 @@ fn scatter() -> ComponentType<Scatter3D> {
     );
     let scatter = scatter.uint("count", |c| c.count, |c, v| c.count = v).uint("seed", |c| c.seed, |c, v| c.seed = v);
     texts!(scatter; Text: target = str::to_owned, placed = str::to_owned)
+}
+
+fn growth() -> ComponentType<Growth3D> {
+    let text = |text: &String| Value::String(text.clone());
+    let read = |value: &Value| read_text(value).map(str::to_owned);
+    let growth = texts!(component::<Growth3D>("World", "Growth3D", "World"); Asset: material = AssetPath::new);
+    let growth = list(growth, "plants", |c| &mut c.plants, |c| &c.plants, text, read);
+    let growth = list(growth, "weights", |c| &mut c.weights, |c| &c.weights, |weight| number_value(*weight), read_float);
+    let growth = list(growth, "roots", |c| &mut c.roots, |c| &c.roots, |root| vec3_value(*root), read_vec3);
+    let growth = fields!(growth;
+        float: plant_density, plant_scale, amount, max_height, joints, top_faces, damp_side, patch_size, length, draw_distance;
+        bool: climbs;
+    );
+    let growth = growth.uint("seed", |c| c.seed, |c, v| c.seed = v);
+    texts!(growth; Text: painted = str::to_owned)
 }
 
 /// A list of values that are read and written one by one.
@@ -431,6 +499,8 @@ pub(super) fn material() -> ComponentType<Material3D> {
     let material = group!(material, sheer; float: denier, coverage;);
     let material = group!(material, skin; float: depth, oil;);
     let material = group!(material, brushed; angle: angle; float: strength;);
+    let material = group!(material, wear; float: amount, tile_size;);
+    let material = list(material, "wear.effects", |c| &mut c.wear.effects, |c| &c.wear.effects, WearEffect3D::write, WearEffect3D::read);
     // 0 is a value here: steel takes in nothing.
     material
         .maybe_float("weather.soaks", -1.0, |c| c.weather.soaks, |c, v| c.weather.soaks = v)
@@ -642,7 +712,7 @@ fn hair() -> ComponentType<Hair3D> {
 
 fn garment() -> ComponentType<Garment3D> {
     let garment = texts!(component::<Garment3D>("Rendering", "Garment3D", "Rendering"); Asset: garment = AssetPath::new);
-    fields!(garment; color: tint; float: denier;)
+    fields!(garment; color: tint; float: denier, wear;)
 }
 
 fn camera() -> ComponentType<Camera3D> {
@@ -698,6 +768,14 @@ fn breakable() -> ComponentType<Breakable3D> {
     let breakable = choice!(breakable, pattern: Spread { "auto" = Auto, "even" = Even, "point" = Point, "grain" = Grain, "slabs" = Slabs });
     let breakable = list(breakable, "anchored", |c| &mut c.anchored, |c| &c.anchored, |place| vec3_value(*place), read_vec3);
     fields!(breakable; uint: chunks, seed; float: strength, thickness, lifetime; vec3: center; bool: repair;)
+}
+
+fn cut() -> ComponentType<Cut3D> {
+    let cut = texts!(component::<Cut3D>("Physics", "Cut3D", "Physics"); Asset: interior = AssetPath::new, model = AssetPath::new, baked = AssetPath::new);
+    let cut = choice!(cut, shape: RegionShape { "sphere" = Sphere, "box" = Box, "stroke" = Stroke });
+    let cut = choice!(cut, removed: CutRemoved3D { "vanish" = Vanish, "rubble" = Rubble });
+    let cut = list(cut, "points", |c| &mut c.points, |c| &c.points, |place| vec3_value(*place), read_vec3);
+    fields!(cut; uint: chunks, seed; float: jaggedness, thickness; vec3: center, size, rotation;)
 }
 
 fn nav_mesh() -> ComponentType<NavMesh3D> {

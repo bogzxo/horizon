@@ -28,6 +28,8 @@ use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, Entit
 #[derive(Default)]
 pub struct MeshShapes3D {
     meshes: BTreeMap<AssetPath, ShapeKey>,
+    /// The triangles of each model, for what grows on them.
+    triangles: BTreeMap<AssetPath, CollisionMesh>,
     /// Those whose vertices have colours, which a ground can ask for its layers.
     painted: BTreeMap<AssetPath, Arc<CollisionMesh>>,
     /// The lowest and the highest corner of each model.
@@ -71,6 +73,10 @@ impl MeshShapes3D {
     /// The box round a model, as its lowest and its highest corner. `None` as long as nobody has provided its collision mesh.
     pub fn bounds(&self, asset: &AssetPath) -> Option<[Vec3; 2]> {
         self.bounds.get(asset).copied()
+    }
+
+    pub(super) fn mesh(&self, asset: &AssetPath) -> Option<&CollisionMesh> {
+        self.triangles.get(asset)
     }
 
     #[cfg(test)]
@@ -145,6 +151,7 @@ pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &Collisi
     if let Some([low, high]) = corners.map(|at| [at, at]).reduce(|[low, high], [at, _]| [low.min(at), high.max(at)]) {
         shapes.bounds.insert(asset.clone(), [low, high]);
     }
+    shapes.triangles.insert(asset.clone(), mesh.clone());
     if mesh.colors.is_empty() {
         shapes.painted.remove(asset);
     } else {
@@ -366,7 +373,7 @@ struct Found {
 /// that shape. It costs what has changed, and in a world where nothing did it allocates nothing.
 pub(super) fn update(world: &mut World) {
     super::terrain::update(world);
-    super::fences::update(world);
+    super::path_meshes::update(world);
     let Some(losses) = world.resources.get::<Physics3D>().map(|physics| physics.shapes().losses()) else { return };
     // Taken out for as long as the world is read.
     let mut known = std::mem::take(world.resources.get_or_default::<MeshShapes3D>());

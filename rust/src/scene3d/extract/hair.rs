@@ -4,8 +4,7 @@
 //! those triangles out, and the cards still throw the shadow.
 
 use super::*;
-use crate::components3d::Hair3D;
-use crate::components3d::HairRegion3D;
+use crate::components3d::{Animator3D, Hair3D, HairRegion3D};
 use crate::render3d::hair::{Groom, Hair, HairPart, HairStyle};
 
 /// The slot of the cards, and one more, has six bits in the flags.
@@ -154,13 +153,14 @@ impl Extractor3D {
             let Some((flags, bones)) = &hairs.fits[known].is else { continue };
             let now = self.instances[at as usize];
             let is_plant = now.flags & INSTANCE_SWAYS != 0;
-            if is_plant || now.pose == 0 {
+            let needs_animator = now.flags != 0 && now.pose == 0 && world.get::<Animator3D>(id.owner).is_none();
+            if is_plant || needs_animator {
                 let why = if is_plant { "its model sways as a plant" } else { "it has no Animator3D, so its bones have no pose" };
                 if !hairs.waiting.contains(&(*id, why)) {
                     crate::core::log_warning!("The hair cards of {} are drawn, because {why}.", name_of(id));
                 }
                 waiting.push((*id, why));
-            } else if hairs.waiting.iter().any(|(known, _)| known == id) {
+            } else if now.pose != 0 && hairs.waiting.iter().any(|(known, _)| known == id) {
                 crate::core::log_info!("{} has strands of hair now.", name_of(id));
             }
             if is_plant {

@@ -8,6 +8,7 @@ What a game or a program has to change when it takes a new version of the engine
 
 - **`.groom` files have version 2.** Each strand names three guides, and a file can hold a changed style. Files of version 1 are refused, and the figure shows its hair cards; make them again with `make_groom.py`. In Rust, `Groom::guides` is now `Groom::follows`, and `Hair` has a `style`.
 - **The fields of `Material3D` are in groups:** `maps`, `emission`, `coat`, `glass` and the new ones below. `tile_size` in meters replaces `triplanar`.
+- **`Fence3D` is now `PathMesh3D`**, and `FenceSide3D` is `PathSide3D`. Scenes with the old name are refused. The fields keep their names.
 - **`SecondaryWindowRegistry` and `DesktopServices::refresh_monitors_in_loop` take a `WindowLoop`** in place of winit's `ActiveEventLoop`. `WindowLoop::here(events)` makes one.
 
 ### New
@@ -15,11 +16,20 @@ What a game or a program has to change when it takes a new version of the engine
 - **Hair follows its guides.** `HairStyle` holds where the guides of a groom are now, the length of each, density, clumps, waves and frizz per guide, partings and hair ties. Strands move once per change, so hair with a style costs as much per frame as hair without. Partings and hair ties are stored and don't move hair yet.
 - **Materials come from files.** `Materials3D` holds the `.material.hor` files of a project, and `Material3D::material` names one. Fields that are set in the component override those of the file.
 - **More of a surface.** `Material3D` has height maps with parallax, detail textures, a second material as a layer, fabric with weave, uneven yarn and fuzz, sheer fabric, skin and brushed metal. Occlusion, roughness and metallic can be textures of their own.
+- **Materials wear.** `MaterialWear3D` is a list of effects: scratches, scuffs, worn edges, creases, cracks, stains, dust, rust and peeling paint, each with three presets. They are baked into three textures that repeat, so any number of effects costs one read of each. `amount` says how worn an object is and changes no texture.
+- **Moss, lichen and ivy grow on models.** A `Growth3D` beside a `Mesh3D` covers walls, tops and undersides with the material of a file, and places plants where the cover is dense. With `climbs`, the plants follow the surface up from their `roots`. Glass, leaves, the ground and unlit materials stay bare. The model file is not changed. An editor paints more or less of it with `Growths3D::paint` and stores the result with `GrowthFile3D`.
+- **Editors can show materials and clothes.** `Materials3D::fields` gives each field of a material file with its value, the value of its base and whether the file sets it, and `hidl::documents::set_preset_field` changes or removes one in the text. `ThumbnailScene::of_garment` and `of_material` draw thumbnails without the GPU. `Extractor3D::garment_at` says which garment a pick hit.
 - **Figures wear clothes.** A `Garment3D` beside the `Mesh3D` and `Animator3D` of a figure draws a model that follows the bones of the figure by their names. A `.garment.hor` file names the model, the slot, the material and how much the garment holds the soft motion of the body. `components3d::wear` and `take_off` change the clothes while a game runs, and scripts do so with an `Outfit3D`.
 - **Games can use full screen from project and script.** `fullscreen: true` in `project.hor` starts a game in full screen, and `set_fullscreen(on)` and `is_fullscreen()` switch and read it while the game runs. In Rust, `SceneCommands::is_fullscreen` returns the state of the window, whoever changed it, and `TickInput::fullscreen` gives it to the scripts of a tick.
 - **Hair can be combed and cut.** `hair3d::HairEdit` opens a groom with its model and takes strokes of a brush (`Comb`, `Smooth`, `Cut`), with mirroring, picking, Undo and the finished `.groom` file. Hair keeps its length and stays out of the head. The normals and the light between the strands are calculated in the background after each stroke. It needs no window, so scripts and agents use it too.
 - **One figure can have hair of its own.** The resource `HairStyles3D` gives a figure another style than its file, for example after a haircut in the game.
-- **Games run on three threads on Windows and Linux too.** `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns, so there is no additional input delay. Games in Rust use `on_game_thread` in place of `GameEngine::run`. `HORIZON_THREADS=1` or `2` runs the player with fewer threads for comparison.
+- **Paths can have sharp corners.** `corners: sharp` in a `Path3D` joins its points with straight lines.
+- **Games can run on three threads on Windows and Linux.** With `HORIZON_THREADS=3`, `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns. Games in Rust use `on_game_thread` in place of `GameEngine::run`. With `2`, the renderer stays with the simulation. The player defaults to one thread.
+
+## Release 5.1.1
+
+- Films wait until light probes and shader pipelines are ready, however long that takes, as long as they make progress.
+- Strand hair is there from the first frame of a film or game. Figures that enter a film later load their hair before the next frame. Before, a game could wait 10 seconds longer on the loading screen and then show hair cards.
 
 ## Release 5.1, 30 December 2026
 

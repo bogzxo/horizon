@@ -180,6 +180,11 @@ fn texture_key(source: &TextureSource, kind: TextureKind) -> String {
         TextureSource::Heights { orm, height, normal } => {
             format!("{kind:?} {}|{} on {}", orm.as_str(), height.as_str(), normal.as_str())
         }
+        TextureSource::Wear { recipe, part } => {
+            let words: String = recipe.words().map(|word| format!("{word:x}.")).collect();
+            let masks: String = recipe.masks().map(|mask| format!("|{}", mask.as_str())).collect();
+            format!("wear {part:?} {words}{masks}")
+        }
         // The files are the same, whatever they hold.
         TextureSource::Variants(source) => texture_key(source, kind),
     }
@@ -236,6 +241,7 @@ impl PackedIndex {
             }
             MeshSource::Cut(tree) => self.cuts.push((tree.clone(), mesh)),
             MeshSource::Pieces(pieces) => self.pieces.push((pieces.as_ref().clone(), mesh)),
+            MeshSource::Made(_) => {}
             MeshSource::Terrain(part) => {
                 let key = part_key(part);
                 if self.ground.insert(key, mesh).is_none() {
@@ -294,6 +300,7 @@ impl PackedIndex {
             MeshSource::Pieces(pieces) => {
                 return self.pieces.iter().find(|(other, _)| other.is_like(pieces)).map(|(_, mesh)| mesh);
             }
+            MeshSource::Made(_) => return None,
             MeshSource::Terrain(part) => {
                 return self.ground.get(&part_key(part)).or_else(|| {
                     let like = GroundLike::of(part);

@@ -3,7 +3,9 @@
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
-use crate::light::tests::{Shot, Stage, gi_view, looking, set_scene, sun_from, three_lights};
+use crate::light::tests::{Shot, Stage, gi_view, looking, probe, set_scene, sun_from, three_lights};
+use crate::light::{BRDF, RESPONSES};
+use crate::shaders::{COMMON, TYPES, compose};
 use crate::GiMode;
 
 const SIDE: u32 = 256;
@@ -192,6 +194,49 @@ fn a_layer_lies_where_it_is_asked_to() {
     });
 }
 
+/// Wear shows nothing at 0 and everything at 1, what lies high only on the upper side, and what is only painted nowhere.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn wear_shows_where_and_when_it_should() {
+    Rig::each(module_path!(), "wear_shows_where_and_when_it_should", |rig| {
+        let paint = GpuMaterial { base_color: [0.0, 0.4, 0.0, 1.0], ..Default::default() };
+        let (look, order, shape) = (map_handle(512, MapKind::Color, 0), map_handle(512, MapKind::Data, 0), map_handle(512, MapKind::Data, 1));
+        // The order channels, the high mask, and whether either side of the ball shows the effect.
+        for (orders, high, amount, edge, [above, below]) in [
+            ([255, 0, 0, 0], 0, 0.0, 0.0, [false, false]),
+            ([255, 0, 0, 0], 0, 1.0, 0.0, [true, true]),
+            ([0, 0, 0, 0], 255, 1.0, 0.0, [true, false]),
+            ([128, 0, 0, 0], 0, 1.0, 0.0, [false, false]),
+            ([0, 0, 0, 0], 0, 1.0, 0.0, [false, false]),
+            ([0, 0, 0, 255], 0, 1.0, 0.0, [false, true]),
+            ([0, 255, 0, 0], 0, 1.0, 4.0, [true, true]),
+            ([0, 255, 0, 0], 0, 1.0, 0.0, [false, false]),
+        ] {
+            let more = GpuMaterialMore { wear: 2.0, ..Default::default() };
+            let wear = GpuWear {
+                amount, edge, low: 0.05, tiles: [1.0; 2], finest: 1.0, look_map: look.into(), order_map: order.into(), shape_map: shape.into(),
+                ..bytemuck::Zeroable::zeroed()
+            };
+            let mut stage = ball(&rig, sun(30.0, 40.0), &[paint.with_more(KERNEL_LAYER, CLASS_STANDARD, 1), more.into(), wear.into()]);
+            let maps = [(look, [255, 0, 0, 255]), (order, orders), (shape, [128, 128, 128, high])];
+            let maps = maps.map(|(handle, texel)| TexturePart::whole(handle, Arc::new(painted(512, move |_, _, _| texel))));
+            assert_eq!(stage.passes.material.upload(&rig.gpu, &mut stage.scene, &maps), []);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            for at in (0..shot.hdr.len()).filter(|at| shot.depth[*at] > 0.0) {
+                let (up, found) = (normal(&shot, at).y, color(&shot, at));
+                let is_worn = match up {
+                    up if up > 0.85 => above,
+                    up if up < -0.25 => below,
+                    _ => continue,
+                };
+                assert_eq!(found.x > 0.7, is_worn, "{}: {orders:?}, {high}, {amount}, {up} up: {found}", rig.name);
+                assert_eq!(found.y > 0.3, !is_worn, "{}: {orders:?}, {high}, {amount}, {up} up: {found}", rig.name);
+            }
+        }
+    });
+}
+
 /// Tights show the skin below them where one looks straight at them, and less of it towards the outline.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -215,6 +260,44 @@ fn sheer_fabric_gets_denser_towards_the_outline() {
         let [front, rim] = [front, rim].map(|all| all.iter().sum::<f32>() / all.len() as f32);
         println!("{}: {front} of red from the front and {rim} near the outline", rig.name);
         assert!((front - (0.6 * 0.6 + 0.4 * 0.02)).abs() < 0.03 && rim < front * 0.75, "{}", rig.name);
+    });
+}
+
+/// The same diffuse surface gets the same total light from a hemisphere of directions at full skin depth.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn skin_redistributes_diffuse_light() {
+    Rig::each(module_path!(), "skin_redistributes_diffuse_light", |rig| {
+        const DIRECTIONS: usize = 1024;
+        // A perspective sphere gives grazing angles more pixels, so sample equal steps of the cosine to the light for equal solid angles.
+        let cosines: Vec<_> = (0..DIRECTIONS).map(|i| (i as f32 + 0.5) / DIRECTIONS as f32).collect();
+        let source = compose(&[
+            COMMON,
+            TYPES,
+            BRDF,
+            RESPONSES,
+            "@group(0) @binding(0) var<storage, read> cosines: array<f32>;
+             @group(0) @binding(1) var<storage, read_write> found: array<vec4<f32>>;
+             @compute @workgroup_size(64) fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
+                 let cosine = cosines[id.x];
+                 let radius = sqrt(1.0 - cosine * cosine);
+                 let angle = f32(id.x) * 2.39996323;
+                 let direction = vec3<f32>(radius * cos(angle), radius * sin(angle), cosine);
+                 var surface: Lit;
+                 surface.normal = vec3<f32>(0.0, 0.0, 1.0);
+                 surface.to_eye = surface.normal;
+                 surface.n_v = 1.0;
+                 surface.alpha = 1.0;
+                 surface.diffuse = vec3<f32>(0.5);
+                 own = response_at(CLASS_SKIN, surface.normal, surface.to_eye, surface.diffuse, 1.0, 1.0, 0.0, 0.0);
+                 found[id.x] = vec4<f32>(answer_own(surface, direction, 0.0), answer(surface, direction, 0.0).x);
+             }",
+        ]);
+        let found = probe(&rig, &source, &cosines, DIRECTIONS * 4, &[], (DIRECTIONS / 64) as u32);
+        let sums = found.as_chunks::<4>().0.iter().map(|sample| Vec4::from_array(*sample)).sum::<Vec4>();
+        let ratio = sums.truncate() / sums.w;
+        println!("{}: skin/plain diffuse is {ratio}", rig.name);
+        assert!((ratio - Vec3::ONE).abs().max_element() < 0.02, "{}: skin/plain diffuse is {ratio}", rig.name);
     });
 }
 
@@ -245,10 +328,24 @@ fn fabric_skin_and_brushed_metal_answer_in_their_own_way() {
         let edge = |n: Vec3| (0.05..0.15).contains(&n.dot(toward));
         let [soft, hard] = [&skin, &plain].map(|shot| mean(shot, edge));
         println!("{}: the edge of the shadow on skin {soft}, on anything else {hard}", rig.name);
-        assert!(soft.x > soft.y * 1.1 && soft.y > soft.z && (hard.x / hard.y - 1.0).abs() < 0.02, "{}", rig.name);
-        let lit = |n: Vec3| n.dot(toward) > 0.0;
-        let [soft, hard] = [&skin, &plain].map(|shot| mean(shot, lit).y);
-        assert!((soft / hard - 1.0).abs() < 0.1, "{}: skin returns {soft} and the same without depth {hard}", rig.name);
+        let expected = Vec3::new(3.73, 2.49, 2.08);
+        assert!(soft.x > soft.y && soft.y > soft.z && (soft - expected).abs().max_element() < 0.2, "{}: {soft}", rig.name);
+        assert!((hard.x / hard.y - 1.0).abs() < 0.02, "{}: {hard}", rig.name);
+
+        // Isolate transmission from cast shadows, and read a strip on the unlit side of the same terminator.
+        let unshadowed = GpuEnvironment { flags: 0, ..light };
+        let thin = [
+            face.with_more(KERNEL_DETAIL, CLASS_SKIN, 1),
+            GpuMaterialMore { skin_depth: 0.02, through: 1.0, ..Default::default() }.into(),
+        ];
+        let thin = ball(&rig, unshadowed, &thin).shoot(&rig);
+        let back = |n: Vec3| (-0.15..-0.05).contains(&n.dot(toward));
+        let [through, opaque] = [&thin, &skin].map(|shot| mean(shot, back));
+        println!("{}: behind the light, thin skin {through}, opaque skin {opaque}", rig.name);
+        assert!(
+            through.x > 0.2 && through.x > through.y && through.y > through.z && opaque.max_element() < 0.02,
+            "{}: behind the light, thin skin {through}, opaque skin {opaque}", rig.name
+        );
 
         let steel = GpuMaterial { base_color: [0.6, 0.6, 0.6, 1.0], metallic: 1.0, roughness: 0.35, ..Default::default() };
         let long = |shot: &Shot| {
