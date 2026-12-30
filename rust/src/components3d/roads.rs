@@ -211,7 +211,7 @@ pub(super) fn laid_roads(
     };
     let radii = roads.iter().map(|road| road.road.corner_radius).collect::<Vec<_>>();
     let mark = carry(&edges);
-    let mut ramps = vec![Vec::new(); profiles.len()];
+    let mut ramps: Vec<_> = roads.iter().map(|_| Vec::new()).collect();
     for junction in junction_plans(&mark, &edges, &radii) {
         let wide = &edges[junction.winner];
         let (station, _) = wide.iter().enumerate().min_by(|(_, a), (_, b)| {
