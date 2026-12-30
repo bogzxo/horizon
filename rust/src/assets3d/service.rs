@@ -722,7 +722,7 @@ impl CookService {
     /// [`provide_collisions`](Self::provide_collisions) does it too.
     pub fn provide_looks(&mut self, world: &mut World) {
         let mut files = std::mem::take(world.resources.get_or_default::<LookFiles3D>());
-        let (mut is_new, mut grooms_to_come, mut read_grooms) = (false, 0, vec![]);
+        let (mut is_new, mut grooms_to_come, mut growth_to_come, mut read_grooms) = (false, 0, false, vec![]);
         for (key, file) in files.wanted(world) {
             let ticket = match self.look_tickets.get(key) {
                 Some(ticket) => *ticket,
@@ -751,10 +751,12 @@ impl CookService {
                     is_new = true;
                 }
                 Some(CookState::Waiting | CookState::Cooking { .. }) if file.is_none() && key.0 == LookKind::Groom => grooms_to_come += 1,
+                Some(CookState::Waiting | CookState::Cooking { .. }) if key.0 == LookKind::Growth => growth_to_come = true,
                 _ => {}
             }
         }
         files.grooms_to_come = grooms_to_come;
+        files.growth_to_come = growth_to_come;
         for (path, fault) in read_grooms {
             files.note_groom(&path, fault);
         }
