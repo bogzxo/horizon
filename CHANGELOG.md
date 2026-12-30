@@ -23,10 +23,6 @@ What a game or a program has to change when it takes a new version of the engine
 - **Paths can have sharp corners.** `corners: sharp` in a `Path3D` joins its points with straight lines.
 - **Games can run on three threads on Windows and Linux.** With `HORIZON_THREADS=3`, `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns. Games in Rust use `on_game_thread` in place of `GameEngine::run`. With `2`, the renderer stays with the simulation. The player defaults to one thread.
 
-### Fixed
-
-- **Threaded games create and recreate graphics surfaces on the window thread.** This fixes the unavailable window handle on Windows and applies to secondary windows and surface recovery.
-
 ## Release 5.1, 30 December 2026
 
 ### What a game or a program has to change
