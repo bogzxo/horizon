@@ -160,6 +160,31 @@ impl Fragment3D {
         let known = ConvexPolyhedron::from_convex_mesh(points.clone(), &sides);
         known.or_else(|| ConvexPolyhedron::from_convex_hull(&points)).map(SharedShape::new)
     }
+
+    fn box_at(&self, scale: Vec3) -> Option<SharedShape> {
+        if self.points.len() < 4 {
+            return None;
+        }
+        let (low, high) = self.points.iter().map(|point| *point * scale).fold(
+            (Vec3::INFINITY, Vec3::NEG_INFINITY),
+            |(low, high), point| (low.min(point), high.max(point)),
+        );
+        let half = (high - low) * 0.5;
+        if !half.is_finite() || half.min_element() <= 0.0 {
+            return None;
+        }
+        let center = (low + high) * 0.5;
+        // A compound keeps the offset from the model origin and identifies the temporary shape.
+        Some(SharedShape::compound(vec![(
+            Pose::translation(center.x, center.y, center.z),
+            SharedShape::cuboid(half.x, half.y, half.z),
+        )]))
+    }
+}
+
+pub(crate) fn worker_hulls() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("HORIZON_TRIAL_WORKER_HULLS").is_some_and(|value| value == "1"))
 }
 
 /// Every static shape a world may use. It is filled from cooked meshes and blocks, never from a snapshot.
@@ -291,16 +316,44 @@ impl SharedData {
     /// another kind of shape.
     pub(crate) fn pieces(&self, scale: Vec3) -> Arc<[Option<SharedShape>]> {
         let ShapeData::Fragments(fragments) = &*self.data else { return Arc::default() };
+        if let Some(shapes) = self.known_pieces(scale) {
+            return shapes;
+        }
+        let build = || fragments.pieces.iter().map(|piece| piece.shape(scale)).collect::<Arc<[_]>>();
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        let shapes = crate::tick_profile::hulls(fragments.pieces.len(), build);
+        #[cfg(not(all(feature = "tick-profile", not(target_arch = "wasm32"))))]
+        let shapes = build();
         let mut known = self.worked_out.pieces.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, shapes)) = known.iter().find(|(of, _)| *of == scale) {
             return shapes.clone();
         }
-        let shapes: Arc<[_]> = fragments.pieces.iter().map(|piece| piece.shape(scale)).collect();
         if known.len() == SIZES {
             known.remove(0);
         }
         known.push((scale, shapes.clone()));
         shapes
+    }
+
+    pub(crate) fn known_pieces(&self, scale: Vec3) -> Option<Arc<[Option<SharedShape>]>> {
+        let known = self.worked_out.pieces.lock().unwrap_or_else(PoisonError::into_inner);
+        known.iter().find(|(of, _)| *of == scale).map(|(_, shapes)| shapes.clone())
+    }
+
+    /// Returns the colliders for a fracture and whether their boxes are temporary.
+    pub(crate) fn impact_pieces(&self, scale: Vec3) -> (Arc<[Option<SharedShape>]>, bool) {
+        if !worker_hulls() {
+            return (self.pieces(scale), false);
+        }
+        self.worker_pieces(scale)
+    }
+
+    fn worker_pieces(&self, scale: Vec3) -> (Arc<[Option<SharedShape>]>, bool) {
+        if let Some(shapes) = self.known_pieces(scale) {
+            return (shapes, false);
+        }
+        let Some(fragments) = self.fragments() else { return (Arc::default(), false) };
+        (fragments.pieces.iter().map(|piece| piece.box_at(scale)).collect(), true)
     }
 
     /// The pieces, if it is something that breaks.
@@ -570,6 +623,29 @@ fn corners(piece: &ShapePiece) -> Vec<Vec3> {
 mod tests {
     use super::*;
     use rapier3d::parry::query::Ray;
+
+    #[test]
+    fn an_impact_uses_boxes_until_the_worker_prepares_its_hulls() {
+        let fragment = Fragment3D {
+            points: [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z].map(|point| point + Vec3::X).to_vec(),
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            ..Default::default()
+        };
+        let shape = SharedData::new(ShapeData::Fragments(Fragments3D {
+            pieces: vec![fragment], bonds: vec![], scale: Vec3::ONE,
+        }));
+        let (boxes, temporary) = shape.worker_pieces(Vec3::ONE);
+        assert!(temporary);
+        let box_shape = boxes[0].as_ref().unwrap();
+        assert!(box_shape.as_compound().is_some());
+        assert_eq!(box_shape.compute_local_aabb().mins.x, 1.0);
+        assert!(shape.known_pieces(Vec3::ONE).is_none(), "the impact must not build any hulls");
+
+        std::thread::scope(|scope| _ = scope.spawn(|| shape.work_out(&[(Vec3::ONE, false)])));
+        let (hulls, temporary) = shape.worker_pieces(Vec3::ONE);
+        assert!(!temporary);
+        assert!(hulls[0].as_ref().unwrap().as_convex_polyhedron().is_some());
+    }
 
     /// What was worked out ahead is what the first world gets, and nothing of it stays behind.
     #[test]

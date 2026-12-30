@@ -1382,6 +1382,7 @@ impl Kitchen {
             warnings: [].into(),
             rig_file: None,
             events: [].into(),
+            fragments: None,
         })
     }
 
