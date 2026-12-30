@@ -200,7 +200,7 @@ const DRAW: PassDesc = PassDesc {
         texture_depth(1, wgpu::ShaderStages::FRAGMENT),
     ]],
 };
-pub(crate) const PASSES: &[&PassDesc] = &[&DRAW];
+pub(crate) const PASSES: &[PassDesc] = &[DRAW];
 
 struct Pipelines {
     layout: wgpu::BindGroupLayout,
