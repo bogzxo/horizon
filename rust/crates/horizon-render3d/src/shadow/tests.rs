@@ -1378,8 +1378,9 @@ fn pages_that_wait_for_their_turn_keep_what_is_still() {
         let play = |waits: f32| {
             UNDER_WAITS.set(waits);
             let mut world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
-            // So little that a turn takes longer than a page without movers would keep its place.
-            world.views[0].settings.shadow_work_limit = 30;
+            // So little that a turn takes longer than a page without movers would keep its place. With 30 most pages have had their turn before the
+            // wait can save anything, and on Vulkan the two ways then hardly differ.
+            world.views[0].settings.shadow_work_limit = 12;
             let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
             rig.draw();
             rig.world.views[0].cut = false;
