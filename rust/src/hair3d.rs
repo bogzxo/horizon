@@ -32,6 +32,8 @@ pub enum HairTool {
     Grow,
     /// Increases the density of hair at the roots under the brush.
     Thicken,
+    /// Reduces the density of hair at the roots under the brush.
+    ThinOut,
 }
 
 impl HairTool {
@@ -42,6 +44,7 @@ impl HairTool {
             Self::Cut => "Cut",
             Self::Grow => "Grow",
             Self::Thicken => "Thicken",
+            Self::ThinOut => "Thin Out",
         }
     }
 }
@@ -255,6 +258,7 @@ impl HairEdit {
             HairTool::Cut => self.brushes.cut(style, brush, from, to),
             HairTool::Grow => self.brushes.grow(style, brush, from, to),
             HairTool::Thicken => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, !reverse, &mut self.map_fractions),
+            HairTool::ThinOut => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, reverse, &mut self.map_fractions),
         };
         if !is_changed && *self.style == *held {
             self.style = held;
@@ -438,6 +442,20 @@ mod tests {
             let error = HairEdit::open(root, "model.glb", path).err().unwrap();
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    #[test]
+    fn thinning_is_an_undoable_density_change() {
+        let mut edit = edit();
+        let original = edit.style().clone();
+        let brush = Brush { radius: 0.022, is_mirrored: false, ..Brush::default() };
+        let root = edit.strand_root(0).unwrap();
+        let end = root + Vec3::X * 0.015;
+        assert!(edit.stroke(HairTool::ThinOut, &brush, root, end));
+        edit.end_stroke();
+        assert!(original.marks.iter().zip(&edit.style().marks).any(|(from, to)| from.density > to.density));
+        assert!(edit.undo() && !edit.can_undo());
+        assert_eq!(original.marks, edit.style().marks);
     }
 
     #[test]
