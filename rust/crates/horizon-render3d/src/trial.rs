@@ -1706,7 +1706,7 @@ pub static ROUGH_DIFFUSE: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 254] = [
+pub static ALL: &[&Switch] = &[
     &KERNELS, &RELIEF_STEPS, &RESPONSES, &MICRO_SHADOW, &SMOOTH_GLOSS, &ROUGH_DIFFUSE,
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
@@ -1762,7 +1762,7 @@ struct Files {
 pub(crate) fn begins_on(backend: wgpu::Backend) {
     if backend == wgpu::Backend::Dx12 && !ON_DX12.swap(true, Relaxed) {
         let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = ALL.map(Switch::get);
+        let now = numbers();
         ALL.iter().zip(moved_to_dx12(&now, &given)).for_each(|(switch, value)| switch.set(value));
     }
 }
@@ -1774,6 +1774,11 @@ fn moved_to_dx12(now: &[f32], given: &str) -> Vec<f32> {
     let wanted = wanted(given, true).unwrap_or_else(|_| now.to_vec());
     let moved = |((switch, now), wanted): ((&&Switch, &f32), f32)| if *now == switch.usual { wanted } else { *now };
     ALL.iter().zip(now).zip(wanted).map(moved).collect()
+}
+
+/// Where all switches stand now.
+fn numbers() -> Vec<f32> {
+    ALL.iter().map(|switch| switch.get()).collect()
 }
 
 /// Sets the switches in `text`, such as `tile_away=0, share=0`, and all others to what is usual. Lines are fine too, and
@@ -1814,10 +1819,10 @@ pub fn landscape(on: bool) {
         return;
     }
     let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
-    let usual = || wanted(&given, ON_DX12.load(Relaxed)).unwrap_or_else(|_| ALL.map(Switch::get).to_vec());
+    let usual = || wanted(&given, ON_DX12.load(Relaxed)).unwrap_or_else(|_| numbers());
     let before = usual();
     LANDSCAPE.store(on, Relaxed);
-    let now = ALL.map(Switch::get);
+    let now = numbers();
     ALL.iter().zip(followed(&now, &before, &usual())).for_each(|(switch, value)| switch.set(value));
 }
 
@@ -1852,12 +1857,12 @@ fn with_defaults(text: &str, dx12: bool, streaming: bool) -> Result<Vec<f32>, St
 }
 
 fn names() -> String {
-    ALL.map(|switch| switch.name).join(", ")
+    ALL.iter().map(|switch| switch.name).collect::<Vec<_>>().join(", ")
 }
 
 /// The switches that aren't at what is usual, as [`set`] takes them.
 pub fn now() -> String {
-    said(ALL.into_iter())
+    said(ALL.iter().copied())
 }
 fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
     let other = switches.filter(|switch| switch.get() != switch.now_usual());
