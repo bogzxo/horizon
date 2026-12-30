@@ -150,7 +150,7 @@ struct Collision {
 struct MadeCollision {
     life: Weak<()>,
     ticket: CookTicket,
-    geometry: Option<(CookId, ShapeKey, SharedData)>,
+    geometry: Option<(CookId, Arc<Solid>)>,
 }
 
 /// What physics gets of a model. A worker or the first world makes it, and all worlds share it.
@@ -812,14 +812,30 @@ impl CookService {
                 continue;
             }
             let entry = self.made.get_mut(&address).unwrap();
-            let (cooked, key, shape) = entry.geometry.get_or_insert_with(|| {
-                let (key, shape) = shape_of_mesh(&mesh.collision, self.shapes.clone());
-                (mesh.id, key, shape)
-            });
+            let (cooked, solid) = entry.geometry.get_or_insert_with(|| (mesh.id, Arc::new(Solid::default())));
             if *cooked != mesh.id {
-                (*key, *shape) = shape_of_mesh(&mesh.collision, self.shapes.clone());
+                *solid = Arc::new(Solid::default());
                 *cooked = mesh.id;
             }
+            let large = mesh.collision.indices.len() > SMALL;
+            if large && solid.shape.get().is_none() {
+                if solid.workers.load(Ordering::Acquire) == 0 {
+                    let scale = crate::physics3d::pose::world_pose(world, id).map_or(Vec3::ONE, |pose| pose.scale);
+                    let (collision, making, store) = (mesh.collision.clone(), Making::new(solid), self.shapes.clone());
+                    let make = move |_: WorkContext| {
+                        making.0.shape(&collision, &store).1.work_out(&[(scale.abs(), false)]);
+                        Ok(())
+                    };
+                    self.queue.work.start(job_key(), format!("Collision of {}", section.recipe.title()), make, None, false);
+                    #[cfg(target_arch = "wasm32")]
+                    self.queue.work.pump();
+                }
+                continue;
+            }
+            if large && solid.workers.load(Ordering::Acquire) > 0 {
+                continue;
+            }
+            let (key, shape) = solid.shape(&mesh.collision, &self.shapes);
             let collider = world.get::<Collider3D>(id);
             let old = collider.and_then(|collider| collider.geometry);
             let inserted = world.resources.get::<Physics3D>().is_some_and(|physics| physics.shapes().get(*key).is_some());
@@ -866,7 +882,14 @@ impl CookService {
         for (id, section) in world.query::<MadeSection3D>() {
             if section.collision && world.hierarchy_enabled(id) {
                 let ticket = self.made_collision(&section.life, &section.recipe).ticket;
-                busy += usize::from(matches!(self.meshes.state(ticket), Some(CookState::Waiting | CookState::Cooking { .. })));
+                let waiting = match self.meshes.state(ticket) {
+                    Some(CookState::Waiting | CookState::Cooking { .. }) => true,
+                    Some(CookState::Ready(mesh)) if mesh.collision.indices.len() > SMALL => self.made
+                        .get(&(Arc::as_ptr(&section.life) as usize)).and_then(|part| part.geometry.as_ref())
+                        .is_none_or(|(id, solid)| *id != mesh.id || solid.shape.get().is_none() || solid.workers.load(Ordering::Acquire) > 0),
+                    _ => false,
+                };
+                busy += usize::from(waiting);
             }
         }
         let large = |collision: &Collision| collision.mesh.indices.len() > SMALL;
@@ -971,7 +994,7 @@ fn as_tried(source: &MeshSource, options: CookOptions) -> CookOptions {
     let last_bricks = options.last_bricks || LAST_BRICKS.on();
     let last_triangles = options.last_triangles || LAST_TRIANGLES.on();
     CookOptions {
-        collision_error: if matches!(source, MeshSource::Made(_)) { 0.0 } else { options.collision_error },
+        collision_error: if matches!(source, MeshSource::Made(recipe) if recipe.exact_collision()) { 0.0 } else { options.collision_error },
         packed: options.packed || PACKED_MESHES.on(),
         bricks: bricks_of(source, options.plant, options.bricks),
         whole_shells: options.whole_shells || matches!(source, MeshSource::Pieces(_)),

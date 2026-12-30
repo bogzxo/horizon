@@ -13,6 +13,7 @@ horizon-nature.workspace = true
 thiserror = "2"
 earcut.workspace = true
 i_overlay.workspace = true
+rstar = "0.13.1"
 
 [lints]
 workspace = true

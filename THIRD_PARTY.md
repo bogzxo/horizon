@@ -55,7 +55,7 @@ The flat skin in `Horizon/Assets/uix` has no art. The three small skins for the 
 
 ## Crates
 
-The index of cells in a 3D scene uses [rstar](https://crates.io/crates/rstar) 0.13.1 under the MIT licence.
+The indexes of cells and road segments in a 3D scene use [rstar](https://crates.io/crates/rstar) 0.13.1 under the MIT licence.
 
 Polygon operations use [i_overlay](https://crates.io/crates/i_overlay) 9.5.0 (MIT or Apache-2.0), with [i_float](https://crates.io/crates/i_float) 5.1.0, [i_shape](https://crates.io/crates/i_shape) 5.0.0, [i_key_sort](https://crates.io/crates/i_key_sort) 0.12.0 and [i_tree](https://crates.io/crates/i_tree) 0.20.0 (MIT). These crates are by Nail Sharipov.
 

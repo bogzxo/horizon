@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::blockout3d::BlockSpec;
@@ -233,6 +234,45 @@ impl MadeMesh {
             Self::Bent { .. } => "bent path model",
             Self::Junction { .. } => "road junction",
         }
+    }
+
+    fn is_like(&self, other: &Self) -> bool {
+        const METRE: f32 = 0.001;
+        let scalar = |a: f32, b: f32| (a - b).abs() <= METRE;
+        let point = |a: Vec3, b: Vec3| a.distance_squared(b) <= METRE * METRE;
+        let frames = |a: &[horizon_paths::Frame], b: &[horizon_paths::Frame]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
+                a.mode == b.mode && point(a.center, b.center) && point(a.right, b.right)
+                    && point(a.tangent, b.tangent) && scalar(a.distance, b.distance)
+            })
+        };
+        match (self, other) {
+            (Self::Road { edges: a, surface_length: la }, Self::Road { edges: b, surface_length: lb }) => {
+                scalar(*la, *lb) && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
+                    point(a.left, b.left) && point(a.right, b.right) && point(a.normal, b.normal)
+                        && scalar(a.distance, b.distance)
+                })
+            }
+            (Self::Tube { frames: a, tube: ta }, Self::Tube { frames: b, tube: tb }) => {
+                ta.sides == tb.sides && ta.caps == tb.caps && scalar(ta.radius, tb.radius) && frames(a, b)
+            }
+            (Self::Bent { model: ma, frames: a, length: la, .. }, Self::Bent { model: mb, frames: b, length: lb, .. }) => {
+                ma == mb && scalar(*la, *lb) && frames(a, b)
+            }
+            (Self::Junction { shapes: a, surface_length: la }, Self::Junction { shapes: b, surface_length: lb }) => {
+                scalar(*la, *lb) && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
+                    a.contours.len() == b.contours.len() && a.contours.iter().zip(&b.contours).all(|(a, b)| {
+                        a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| point(a, b))
+                    }) && a.openings.len() == b.openings.len()
+                        && a.openings.iter().zip(&b.openings).all(|(a, b)| point(a[0], b[0]) && point(a[1], b[1]))
+                })
+            }
+            _ => self == other,
+        }
+    }
+
+    fn exact_collision(&self) -> bool {
+        matches!(self, Self::Road { .. } | Self::Tube { .. } | Self::Junction { .. })
     }
 
     pub(crate) fn key(&self) -> CookId {

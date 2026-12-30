@@ -3,6 +3,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::PathError;
 
+/// How the local right axis is carried along a path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameMode {
+    /// Parallel transport keeps rotation around the tangent to a minimum.
+    #[default]
+    Transport,
+    /// Follow the grade, keeping the right axis horizontal.
+    Level,
+    /// Keep the entire frame upright even when the centerline climbs.
+    Upright,
+}
+
 /// A station on a path, in a right-handed frame with Y up.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Frame {
@@ -10,6 +22,8 @@ pub struct Frame {
     pub distance: f32,
     pub tangent: Vec3,
     pub right: Vec3,
+    #[serde(default)]
+    pub mode: FrameMode,
 }
 
 impl Frame {
@@ -31,11 +45,17 @@ impl Frame {
         }
         let fraction = (distance - self.distance) / (next.distance - self.distance);
         let turn = self.rotation().slerp(next.rotation(), fraction);
+        let tangent = turn * Vec3::X;
+        let right = match self.mode {
+            FrameMode::Transport => turn * Vec3::Z,
+            _ => level_right(tangent, self.right),
+        };
         Self {
             center: self.center.lerp(next.center, fraction),
             distance,
-            tangent: turn * Vec3::X,
-            right: turn * Vec3::Z,
+            tangent,
+            right,
+            mode: self.mode,
         }
     }
 }
@@ -45,9 +65,8 @@ impl Frame {
 pub struct Frames(Vec<Frame>);
 
 impl Frames {
-    /// Construct a rotation-minimizing frame by double reflection. Set `upright` to keep each
-    /// frame level, including on slopes.
-    pub fn new(points: &[Vec3], upright: bool) -> Result<Self, PathError> {
+    /// Construct frames along the path using the requested approach to roll and grade.
+    pub fn new(points: &[Vec3], mode: FrameMode) -> Result<Self, PathError> {
         if points.iter().any(|point| !point.is_finite()) {
             return Err(PathError::InvalidPath);
         }
@@ -76,7 +95,7 @@ impl Frames {
                 (index + 1).min(last)
             };
             let direction = |segment: Vec3| {
-                (if upright {
+                (if mode == FrameMode::Upright {
                     segment.with_y(0.0)
                 } else {
                     segment
@@ -97,21 +116,21 @@ impl Frames {
                 return Err(PathError::InvalidPath);
             }
 
-            let level = tangent.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
             let right = match previous {
-                Some(frame) if !upright => transport(frame, center, tangent),
-                _ => level,
+                Some(frame) if mode == FrameMode::Transport => transport(frame, center, tangent),
+                _ => level_right(tangent, previous.map_or(Vec3::Z, |frame| frame.right)),
             };
             frames.push(Frame {
                 center,
                 distance,
                 tangent,
                 right,
+                mode,
             });
         }
 
         // Distribute the residual roll around a closed loop so the rings at the seam coincide.
-        if closed && !upright {
+        if closed && mode == FrameMode::Transport {
             let first = frames[0];
             let end = frames[last];
             let angle = first
@@ -159,6 +178,10 @@ impl Frames {
     }
 }
 
+fn level_right(tangent: Vec3, fallback: Vec3) -> Vec3 {
+    tangent.cross(Vec3::Y).try_normalize().unwrap_or(fallback)
+}
+
 fn transport(previous: Frame, center: Vec3, tangent: Vec3) -> Vec3 {
     let across = (center - previous.center).normalize();
     let right = reflect(previous.right, across);
@@ -184,7 +207,7 @@ mod tests {
             .map(|index| std::f32::consts::PI * index as f32 / 32.0)
             .map(|angle| Vec3::new(angle.sin(), -angle.cos(), 0.0))
             .collect();
-        let frames = Frames::new(&points, false).unwrap();
+        let frames = Frames::new(&points, FrameMode::Transport).unwrap();
         for frame in frames.stations() {
             assert!(frame.right.distance(Vec3::Z) < 1e-5);
             assert!(frame.up().dot(frame.tangent).abs() < 1e-5);
@@ -194,10 +217,37 @@ mod tests {
     #[test]
     fn closed_frames_have_matching_seams() {
         let points = [Vec3::ZERO, Vec3::X, Vec3::ONE, Vec3::Z * 2.0, Vec3::ZERO];
-        let frames = Frames::new(&points, false).unwrap();
+        let frames = Frames::new(&points, FrameMode::Transport).unwrap();
         let first = frames.at(0.0);
         let last = frames.at(frames.length());
         assert!(first.tangent.distance(last.tangent) < 1e-5);
         assert!(first.right.distance(last.right) < 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn a_curb_stays_level_across_the_road_on_a_climbing_turn() {
+        let points = (0..=72)
+            .map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 72.0;
+                Vec3::new(10.0 * a.cos(), a, 10.0 * a.sin())
+            })
+            .collect::<Vec<_>>();
+        let frames = Frames::new(&points, FrameMode::Level).unwrap();
+        assert!(
+            frames
+                .stations()
+                .iter()
+                .all(|frame| frame.right.y.abs() < 1e-6 && frame.tangent.y > 0.09)
+        );
+        for i in 0..128 {
+            let at = frames.at(frames.length() * i as f32 / 128.0);
+            assert!(at.right.y.abs() < 1e-6);
+            assert!(at.tangent.dot(at.right).abs() < 1e-6);
+        }
     }
 }

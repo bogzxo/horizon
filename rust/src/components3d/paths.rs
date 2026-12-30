@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon_paths::{
-    Frames, JunctionShape, RoadEdge, SECTION_LENGTH, SURFACE_RISE, TRIANGLE_LIMIT, Tube, crossings,
-    edge_at, junction, road_edges,
+    FrameMode, Frames, JunctionShape, PathError, RoadEdge, SECTION_LENGTH, SURFACE_RISE,
+    TRIANGLE_LIMIT, Tube, edge_at,
 };
 
 use crate::assets3d::{AssetPath, MadeMesh};
@@ -14,13 +14,14 @@ use crate::nature::{Cut, Line, Path3D, PathCorners3D, River3D, Water3D, Waters};
 use crate::scene::{Entity, EntityId, SeenChanges, World};
 
 use super::path_meshes::beside_cuts;
-use super::roads::{Grader, laid_roads};
+use super::roads::{Grader, LaidRoads, laid_roads, road_network};
 use super::sections::{MadeSection, SectionFamily, show_sections};
 use super::terrain::Grounds;
 use super::{PathMesh3D, PathMeshFit3D, Road3D, TerrainHeights3D, Tube3D};
 
 const MAX_SECTIONS: usize = 4096;
 const MAX_SAG_CUTS: usize = 4096;
+const SHALLOW: &str = "A crossing angle below 20 degrees leaves the roads separate";
 
 #[derive(Default)]
 pub(crate) struct PathGeometry {
@@ -110,10 +111,22 @@ pub fn road_junctions(world: &World, id: EntityId) -> &[EntityId] {
 }
 
 pub fn shallow_road_junction(world: &World, id: EntityId) -> bool {
+    world.resources.get::<PathGeometry>().is_some_and(|state| {
+        state
+            .junctions
+            .faults
+            .get(&id)
+            .is_some_and(|list| list.iter().any(|fault| fault == SHALLOW))
+    })
+}
+
+/// Problems that stopped or limited the geometry of this path.
+pub fn path_issues(world: &World, id: EntityId) -> &[String] {
     world
         .resources
         .get::<PathGeometry>()
-        .is_some_and(|state| state.junctions.shallow.contains(&id))
+        .and_then(|state| state.junctions.faults.get(&id))
+        .map_or(&[], Vec::as_slice)
 }
 
 fn has_water(entity: &Entity) -> bool {
@@ -144,13 +157,29 @@ pub fn show_path_geometry(world: &mut World) -> bool {
             .map(|(id, _)| id)
             .collect();
         waters.settle(world, &water, None);
-        let (roads, junctions) = plan_roads(world, &state.paths, &sculpted, &waters);
-        state.junctions = junctions;
+        let (roads, mut junctions) = plan_roads(world, &state.paths, &sculpted, &waters);
         state.sections = state
             .paths
             .iter()
-            .map(|&id| (id, sections_for(world, id, roads.get(&id), &ground)))
+            .map(|&id| {
+                (
+                    id,
+                    sections_for(world, id, roads.get(&id), &ground, &mut junctions),
+                )
+            })
             .collect();
+        for (&id, faults) in &junctions.faults {
+            let previous = state.junctions.faults.get(&id);
+            if let Some(entity) = world.entity(id) {
+                for fault in faults
+                    .iter()
+                    .filter(|fault| previous.is_none_or(|old| !old.contains(fault)))
+                {
+                    crate::core::log_warning!("{}: {fault}.", entity.name);
+                }
+            }
+        }
+        state.junctions = junctions;
         let ancestors =
             |id: EntityId| std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
         state.roads = roads;
@@ -250,7 +279,16 @@ struct RoadBuild {
 #[derive(Default)]
 struct Junctions {
     joined: BTreeMap<EntityId, Vec<EntityId>>,
-    shallow: BTreeSet<EntityId>,
+    faults: BTreeMap<EntityId, Vec<String>>,
+}
+
+impl Junctions {
+    fn fault(&mut self, id: EntityId, fault: String) {
+        let faults = self.faults.entry(id).or_default();
+        if !faults.contains(&fault) {
+            faults.push(fault);
+        }
+    }
 }
 
 fn plan_roads(
@@ -269,18 +307,14 @@ fn plan_roads(
         })
         .collect();
     let all: Vec<_> = graders.iter().map(|(_, grade)| grade).collect();
-    let profiles = laid_roads(&all, |at| sculpted.height_at(at));
-    let edges: Vec<_> = profiles
-        .iter()
-        .zip(&all)
-        .map(|((cuts, _), road)| {
-            if road.road.surface.is_empty() {
-                Vec::new()
-            } else {
-                road_edges(cuts).unwrap_or_default()
-            }
-        })
-        .collect();
+    let network = road_network(&all);
+    let LaidRoads {
+        profiles,
+        edges,
+        junctions,
+        warnings,
+        shallow,
+    } = laid_roads(&all, &network, |at| sculpted.height_at(at), true);
     let mut plans: Vec<_> = graders
         .iter()
         .zip(profiles)
@@ -293,34 +327,39 @@ fn plan_roads(
         })
         .collect();
     let mut links = Junctions::default();
-    for crossing in crossings(&edges) {
-        let [a, b] = &crossing.mouths;
-        if crossing.angle() < 20.0_f32.to_radians() {
-            links.shallow.extend([graders[a.road].0, graders[b.road].0]);
+    for (road, warning) in warnings {
+        links.fault(graders[road].0, warning);
+    }
+    for road in shallow {
+        links.fault(graders[road].0, SHALLOW.into());
+    }
+    for junction in junctions {
+        let roads: BTreeSet<_> = junction.ranges.iter().map(|(road, _)| *road).collect();
+        let Some(shapes) = junction.shapes(&edges) else {
+            for road in roads {
+                links.fault(
+                    graders[road].0,
+                    "The junction outline could not be joined".into(),
+                );
+            }
             continue;
-        }
-        let winner = if a.half_width >= b.half_width {
-            a.road
-        } else {
-            b.road
         };
-        let radius = plans[winner].road.corner_radius;
-        let Some(([left, right], shapes)) = junction(&crossing, &edges, radius) else {
-            continue;
-        };
-        let overlap =
-            |old: &Range<f32>, new: &Range<f32>| old.start < new.end && new.start < old.end;
-        if plans[a.road].mouths.iter().any(|old| overlap(old, &left))
-            || plans[b.road].mouths.iter().any(|old| overlap(old, &right))
-        {
-            continue;
+        plans[junction.winner].patches.push(shapes);
+        for (road, range) in junction.ranges {
+            plans[road].mouths.push(range);
         }
-        plans[a.road].mouths.push(left);
-        plans[b.road].mouths.push(right);
-        plans[winner].patches.push(shapes);
-        let (a, b) = (graders[a.road].0, graders[b.road].0);
-        links.joined.entry(a).or_default().push(b);
-        links.joined.entry(b).or_default().push(a);
+        for &road in &roads {
+            let id = graders[road].0;
+            let neighbours = links.joined.entry(id).or_default();
+            neighbours.extend(
+                roads
+                    .iter()
+                    .filter(|&&other| other != road)
+                    .map(|&other| graders[other].0),
+            );
+            neighbours.sort_unstable();
+            neighbours.dedup();
+        }
     }
     let plans = graders
         .into_iter()
@@ -340,16 +379,25 @@ fn sections_for(
     id: EntityId,
     road: Option<&RoadBuild>,
     ground: &Grounds,
+    issues: &mut Junctions,
 ) -> Vec<MadeSection> {
     let Some(entity) = world.entity(id).filter(|_| world.hierarchy_enabled(id)) else {
         return Vec::new();
     };
     let Some(line) = Path3D::line(world, id) else {
+        issues.fault(id, "The path needs at least two distinct points".into());
         return Vec::new();
     };
+    if let Err(why) = check_sections(line.length()) {
+        issues.fault(id, why.to_string());
+        return Vec::new();
+    }
     let mut sections = Vec::new();
     if let Some(road) = road.filter(|road| !road.edges.is_empty()) {
-        sections.extend(road_sections(road));
+        match check_sections(road.edges.last().unwrap().distance) {
+            Ok(()) => sections.extend(road_sections(road)),
+            Err(why) => issues.fault(id, format!("Road surface: {why}")),
+        }
         sections.extend(junction_sections(road));
     }
     let corners = entity
@@ -357,28 +405,32 @@ fn sections_for(
         .next()
         .unwrap()
         .corners;
+    let mut limit = TRIANGLE_LIMIT.saturating_sub(triangles(&sections));
     for tube in entity.enabled_components::<Tube3D>() {
-        sections.extend(tube_sections(tube, &line, corners, ground));
+        match tube_sections(tube, &line, corners, ground) {
+            Ok(made) if triangles(&made) <= limit => {
+                limit -= triangles(&made);
+                sections.extend(made);
+            }
+            Ok(_) => issues.fault(id, format!("Tube: {}", PathError::TriangleLimit)),
+            Err(why) => issues.fault(id, format!("Tube: {why}")),
+        }
     }
-    let limit = TRIANGLE_LIMIT.saturating_sub(
-        sections
-            .iter()
-            .map(|section| match &section.recipe {
-                MadeMesh::Road { edges, .. } => (edges.len() - 1) * 6,
-                MadeMesh::Tube { frames, tube } => {
-                    ((frames.len() - 1) * 2 + tube.caps.into_iter().filter(|cap| *cap).count())
-                        * tube.sides as usize
-                }
-                MadeMesh::Bent { .. } | MadeMesh::Junction { .. } => 0,
-            })
-            .sum::<usize>(),
-    );
     let mut bent = Vec::new();
     for mesh in entity
         .enabled_components::<PathMesh3D>()
         .filter(|mesh| is_bent(mesh))
     {
-        bent.extend(bent_sections(mesh, &line, road, ground));
+        match bent_sections(mesh, &line, road, ground) {
+            Ok(made) => bent.extend(made),
+            Err(why) => issues.fault(
+                id,
+                format!(
+                    "Bend of {}: {why}. Use Repeat to lay it without bending",
+                    mesh.model.as_str()
+                ),
+            ),
+        }
     }
     let budget = limit / bent.len().max(1);
     for section in &mut bent {
@@ -391,6 +443,29 @@ fn sections_for(
     }
     sections.extend(bent);
     sections
+}
+
+fn triangles(sections: &[MadeSection]) -> usize {
+    sections.iter().map(|section| match &section.recipe {
+        MadeMesh::Road { edges, .. } => (edges.len() - 1) * 6,
+        MadeMesh::Tube { frames, tube } => {
+            ((frames.len() - 1) * 2 + tube.caps.into_iter().filter(|cap| *cap).count())
+                * tube.sides as usize
+        }
+        MadeMesh::Junction { shapes, .. } => shapes.iter().flat_map(|shape| &shape.contours)
+            .map(|contour| contour.len() * 3).sum(),
+        _ => 0,
+    }).sum()
+}
+
+fn check_sections(length: f32) -> Result<(), PathError> {
+    if !length.is_finite() || length <= 0.0 {
+        return Err(PathError::InvalidPath);
+    }
+    if (length / SECTION_LENGTH).ceil() > MAX_SECTIONS as f32 {
+        return Err(PathError::SectionLimit(MAX_SECTIONS));
+    }
+    Ok(())
 }
 
 fn intervals(length: f32) -> impl Iterator<Item = Range<f32>> {
@@ -498,9 +573,9 @@ fn bent_sections(
     line: &Line,
     road: Option<&RoadBuild>,
     ground: &Grounds,
-) -> Vec<MadeSection> {
+) -> Result<Vec<MadeSection>, PathError> {
     if !mesh.edge_distance.is_finite() || !mesh.ground_offset.is_finite() {
-        return Vec::new();
+        return Err(PathError::InvalidPath);
     }
     let mut sections = Vec::new();
     for &side in mesh.sides() {
@@ -528,10 +603,10 @@ fn bent_sections(
             }
         }
         for span in spans {
-            bend_span(mesh, &span, &mut sections);
+            bend_span(mesh, &span, &mut sections)?;
         }
     }
-    sections
+    Ok(sections)
 }
 
 pub(super) fn geometry_version(world: &World) -> u64 {
@@ -588,15 +663,21 @@ fn road_mesh_spans(road: &RoadBuild, mesh: &PathMesh3D, side: f32) -> Vec<Vec<Ve
     spans
 }
 
-fn bend_span(mesh: &PathMesh3D, points: &[Vec3], sections: &mut Vec<MadeSection>) {
-    let Ok(frames) = Frames::new(points, !mesh.follow_slope) else {
-        return;
+fn bend_span(
+    mesh: &PathMesh3D,
+    points: &[Vec3],
+    sections: &mut Vec<MadeSection>,
+) -> Result<(), PathError> {
+    let mode = if mesh.follow_slope {
+        FrameMode::Level
+    } else {
+        FrameMode::Upright
     };
+    let frames = Frames::new(points, mode)?;
     let length = frames.length();
+    check_sections(length)?;
     for interval in intervals(length) {
-        let Ok(mut frames) = frames.section(interval.start, interval.end) else {
-            continue;
-        };
+        let mut frames = frames.section(interval.start, interval.end)?;
         let anchor = frames[0].center;
         for frame in &mut frames {
             frame.center -= anchor;
@@ -613,6 +694,7 @@ fn bend_span(mesh: &PathMesh3D, points: &[Vec3], sections: &mut Vec<MadeSection>
             collision: mesh.collision,
         });
     }
+    Ok(())
 }
 
 fn junction_curbs(road: &RoadBuild, offset: f32, height: f32) -> Vec<Vec<Vec3>> {
@@ -657,13 +739,15 @@ fn tube_sections(
     line: &Line,
     corners: PathCorners3D,
     ground: &Grounds,
-) -> Vec<MadeSection> {
+) -> Result<Vec<MadeSection>, PathError> {
     if !(tube.radius > 0.0
         && tube.radius.is_finite()
         && tube.spacing.is_finite()
-        && tube.height.is_finite())
+        && tube.height.is_finite()
+        && tube.sag.is_finite()
+        && tube.bend_radius.is_finite())
     {
-        return Vec::new();
+        return Err(PathError::InvalidTube);
     }
     let height = |cut: &Cut| {
         let y = if tube.follows_terrain {
@@ -674,9 +758,7 @@ fn tube_sections(
         cut.at.with_y(y + tube.height)
     };
     let (points, closed) = tube_centers(tube, line, corners, height);
-    let Ok(center) = Frames::new(&points, false) else {
-        return Vec::new();
-    };
+    let center = Frames::new(&points, FrameMode::Transport)?;
     let center = center.stations();
     let sides = tube.sides.clamp(3, 32);
     let count = tube.count.clamp(1, 32);
@@ -695,14 +777,11 @@ fn tube_sections(
                 frame.center + right * offset
             })
             .collect();
-        let Ok(frames) = Frames::new(&points, false) else {
-            continue;
-        };
+        let frames = Frames::new(&points, FrameMode::Transport)?;
         let length = frames.length();
+        check_sections(length)?;
         for interval in intervals(length) {
-            let Ok(mut frames) = frames.section(interval.start, interval.end) else {
-                continue;
-            };
+            let mut frames = frames.section(interval.start, interval.end)?;
             let anchor = frames[0].center;
             let caps = [
                 !closed && interval.start == 0.0,
@@ -711,7 +790,7 @@ fn tube_sections(
             triangles += ((frames.len() - 1) * 2 + caps.into_iter().filter(|cap| *cap).count())
                 * sides as usize;
             if triangles > TRIANGLE_LIMIT {
-                return Vec::new();
+                return Err(PathError::TriangleLimit);
             }
             for frame in &mut frames {
                 frame.center -= anchor;
@@ -731,7 +810,7 @@ fn tube_sections(
             });
         }
     }
-    sections
+    Ok(sections)
 }
 
 fn tube_centers(
@@ -809,6 +888,35 @@ mod tests {
     use super::*;
     use crate::components3d::sections::MadeSection3D;
     use crate::scene::{Spatial, Transform3D};
+
+    #[test]
+    fn dragging_a_kilometre_road_keeps_its_earlier_sections() {
+        let mut world = World::new();
+        let id = world.spawn("Road");
+        world.set_spatial(id, Spatial::D3(Transform3D::default()));
+        world.add(id, Path3D {
+            points: vec![Vec3::ZERO, Vec3::X * 960.0, Vec3::X * 1000.0],
+            corners: PathCorners3D::Sharp,
+            ..Default::default()
+        });
+        world.add(id, Road3D {
+            follows_terrain: false,
+            surface: AssetPath::new("asphalt.material.hor"),
+            ..Default::default()
+        });
+        assert!(show_path_geometry(&mut world));
+        let ids = world.children_of(id).unwrap().to_vec();
+        assert_eq!(ids.len(), 16);
+        let first = world.get::<MadeSection3D>(ids[0]).unwrap().recipe.clone();
+        let last = world.get::<MadeSection3D>(*ids.last().unwrap()).unwrap().recipe.clone();
+        world.get_mut::<Path3D>(id).unwrap().points[2].z += 2.0;
+        let began = std::time::Instant::now();
+        assert!(show_path_geometry(&mut world));
+        eprintln!("1 km road geometry edit in {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(world.children_of(id).unwrap(), ids);
+        assert_eq!(world.get::<MadeSection3D>(ids[0]).unwrap().recipe, first);
+        assert_ne!(world.get::<MadeSection3D>(*ids.last().unwrap()).unwrap().recipe, last);
+    }
 
     #[test]
     fn a_road_and_two_cables_reuse_sections_when_the_path_changes() {

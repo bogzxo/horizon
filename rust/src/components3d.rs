@@ -113,7 +113,7 @@ pub(crate) use ragdoll::tests::rig as somebody_for_tests;
 pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Ragdolls3D, ragdoll_shapes};
 pub(crate) use registry::register;
 pub use path_meshes::{PathMesh3D, PathMeshFit3D, PathSide3D, show_path_meshes, tight_path_meshes};
-pub use paths::{has_path_geometry, limit_path_sections, road_junctions, shallow_road_junction, show_path_geometry};
+pub use paths::{has_path_geometry, limit_path_sections, path_issues, road_junctions, shallow_road_junction, show_path_geometry};
 pub(crate) use path_meshes::{PathPart3D, PathMeshes, update as lay_path_meshes};
 pub use holes::{HoleShape3D, TerrainHole3D};
 pub use tubes::Tube3D;

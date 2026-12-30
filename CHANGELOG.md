@@ -13,6 +13,8 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### New
 
+- **Paths carry roads, curved models, and tubes.** `Road3D::surface` gives the road a mesh and connects crossing roads at junctions. `PathMesh3D::fit` can bend a static model around corners. `Tube3D` makes cables, ropes and pipes. Scene streaming counts the extent of the path's control points.
+
 - **Hair follows its guides.** `HairStyle` holds where the guides of a groom are now, the length of each, density, clumps, waves and frizz per guide, partings and hair ties. Strands move once per change, so hair with a style costs as much per frame as hair without. Partings and hair ties are stored and don't move hair yet.
 - **Materials come from files.** `Materials3D` holds the `.material.hor` files of a project, and `Material3D::material` names one. Fields that are set in the component override those of the file.
 - **More of a surface.** `Material3D` has height maps with parallax, detail textures, a second material as a layer, fabric with weave, uneven yarn and fuzz, sheer fabric, skin and brushed metal. Occlusion, roughness and metallic can be textures of their own.

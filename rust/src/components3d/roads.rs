@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
-use horizon_paths::{crossings, edge_at, road_edges};
+use horizon_paths::{Crossing, JunctionPlan, RoadEdge, crossings, edge_at, junction_plans, road_edges};
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, GroundFrame, GroundPart3D, place};
@@ -131,36 +131,105 @@ impl Grader {
     }
 }
 
+/// The plan view does not change when a terrain or its road heights change. Beds use this same
+/// network for every terrain, and the mesh generator carries the crossings to the graded edges.
+pub(super) struct RoadNetwork {
+    crossings: Vec<Crossing>,
+    warnings: Vec<(usize, String)>,
+}
+
+pub(super) fn road_network(roads: &[&Grader]) -> RoadNetwork {
+    let mut warnings = Vec::new();
+    let edges = roads.iter().enumerate().map(|(index, road)| {
+        if road.road.surface.is_empty() { return Vec::new(); }
+        if !road.road.surface_length.is_finite() || road.road.surface_length <= 0.0 {
+            warnings.push((index, "Road surface needs a positive repeat length".into()));
+            return Vec::new();
+        }
+        road_edges(road.line.cuts()).unwrap_or_else(|why| {
+            warnings.push((index, format!("Road surface: {why}")));
+            Vec::new()
+        })
+    }).collect::<Vec<_>>();
+    RoadNetwork { crossings: crossings(&edges), warnings }
+}
+
+pub(super) struct LaidRoads {
+    pub profiles: Vec<(Vec<Cut>, Vec<f32>)>,
+    pub edges: Vec<Vec<RoadEdge>>,
+    pub junctions: Vec<JunctionPlan>,
+    pub warnings: Vec<(usize, String)>,
+    pub shallow: Vec<usize>,
+}
+
 /// Grade the roads together so terrain and generated surfaces use the same junction height.
-pub(super) fn laid_roads(roads: &[&Grader], ground: impl Fn(Vec3) -> Option<f32>) -> Vec<(Vec<Cut>, Vec<f32>)> {
+pub(super) fn laid_roads(
+    roads: &[&Grader],
+    network: &RoadNetwork,
+    ground: impl Fn(Vec3) -> Option<f32>,
+    meshes: bool,
+) -> LaidRoads {
     let mut profiles: Vec<_> = roads.iter().map(|road| road.laid(&ground)).collect();
-    let edges: Vec<_> = profiles.iter().zip(roads).map(|((cuts, _), road)| {
-        if road.road.surface.is_empty() { Vec::new() } else { road_edges(cuts).unwrap_or_default() }
-    }).collect();
-    let mut ramps = vec![Vec::new(); profiles.len()];
-    let height = |road: usize, distance: f32| {
-        let edge = edge_at(&edges[road], distance);
-        (edge.left.y + edge.right.y) * 0.5
+    let mut warnings = network.warnings.clone();
+    let read_edges = |profiles: &[(Vec<Cut>, Vec<f32>)], warnings: &mut Vec<(usize, String)>| {
+        profiles.iter().zip(roads).enumerate().map(|(index, ((cuts, _), road))| {
+            if road.road.surface.is_empty() || network.warnings.iter().any(|(road, _)| *road == index) {
+                return Vec::new();
+            }
+            road_edges(cuts).unwrap_or_else(|why| {
+                warnings.push((index, format!("Road surface: {why}")));
+                Vec::new()
+            })
+        }).collect::<Vec<_>>()
     };
-    for crossing in crossings(&edges).into_iter().filter(|crossing| crossing.angle() >= 20.0_f32.to_radians()) {
-        let [a, b] = crossing.mouths;
-        let (wide, narrow) = if a.half_width >= b.half_width { (a, b) } else { (b, a) };
-        let delta = height(wide.road, wide.distance) - height(narrow.road, narrow.distance);
-        ramps[narrow.road].push((narrow.distance, narrow.half_width * 4.0, delta));
+    let edges = read_edges(&profiles, &mut warnings);
+    let carry = |edges: &[Vec<RoadEdge>]| {
+        network.crossings.iter().cloned().filter_map(|mut crossing| {
+            for mouth in &mut crossing.mouths {
+                let road = &edges[mouth.road];
+                let a = road.get(mouth.segment)?;
+                let b = road.get(mouth.segment + 1)?;
+                mouth.distance = a.distance + (b.distance - a.distance) * mouth.fraction;
+            }
+            Some(crossing)
+        }).collect::<Vec<_>>()
+    };
+    let radii = roads.iter().map(|road| road.road.corner_radius).collect::<Vec<_>>();
+    let mark = carry(&edges);
+    let mut ramps = vec![Vec::new(); profiles.len()];
+    for junction in junction_plans(&mark, &edges, &radii) {
+        let wide = &edges[junction.winner];
+        let station = wide.iter().min_by(|a, b| {
+            let distance = |edge: &RoadEdge| {
+                let middle = (edge.left + edge.right) * 0.5;
+                Vec2::new(middle.x, middle.z).distance_squared(junction.at)
+            };
+            distance(a).total_cmp(&distance(b))
+        }).unwrap();
+        let level = (station.left.y + station.right.y) * 0.5;
+        // The grade is the same across the patch. Fade to each road's own grade beyond the mouth.
+        for (road, range) in junction.ranges {
+            let edge = edge_at(&edges[road], (range.start + range.end) * 0.5);
+            let fade = (edge.right - edge.left).length().max(1.0) * 2.0;
+            ramps[road].push((range, fade, level));
+        }
     }
-    for ((profile, edges), ramps) in profiles.iter_mut().zip(edges).zip(ramps) {
+    for ((profile, edges), ramps) in profiles.iter_mut().zip(&edges).zip(&ramps) {
         for (cut, edge) in profile.0.iter_mut().zip(edges) {
-            let ramp = ramps.iter().map(|&(center, length, delta)| {
-                let distance = (edge.distance - center).abs();
-                let t = ((length - distance) / (length * 0.875)).clamp(0.0, 1.0);
-                (t, delta * t * t * (3.0 - 2.0 * t))
+            let ramp = ramps.iter().map(|(range, fade, level)| {
+                let outside = (range.start - edge.distance).max(edge.distance - range.end).max(0.0);
+                (fading(outside / fade), level)
             }).max_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, offset)) = ramp {
-                cut.at.y += offset;
+            if let Some((share, level)) = ramp {
+                cut.at.y += (level - (edge.left.y + edge.right.y) * 0.5) * share;
             }
         }
     }
-    profiles
+    let edges = if meshes { read_edges(&profiles, &mut warnings) } else { Vec::new() };
+    let junctions = if meshes { junction_plans(&carry(&edges), &edges, &radii) } else { Vec::new() };
+    let shallow = mark.into_iter().filter(|crossing| crossing.angle() < 20.0_f32.to_radians())
+        .flat_map(|crossing| crossing.mouths.map(|mouth| mouth.road)).collect();
+    LaidRoads { profiles, edges, junctions, warnings, shallow }
 }
 
 /// A road over the mask of a terrain.

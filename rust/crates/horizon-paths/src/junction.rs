@@ -3,7 +3,10 @@ use std::ops::Range;
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use horizon_mesh3d::{MaterialSlot, TriMesh};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
-use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::float::overlay::FloatOverlay;
+
+mod scan;
+pub use scan::crossings;
 use serde::{Deserialize, Serialize};
 
 use crate::{PathError, RoadEdge, SKIRT_DEPTH};
@@ -14,6 +17,9 @@ pub struct Mouth {
     pub distance: f32,
     pub half_width: f32,
     pub tangent: Vec2,
+    // Keep the position on the authored segment if grading changes its length.
+    pub segment: usize,
+    pub fraction: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,108 +47,6 @@ pub struct JunctionShape {
     pub openings: Vec<[Vec3; 2]>,
 }
 
-/// Detect road crossings and road endpoints that terminate within the width of another road.
-pub fn crossings(roads: &[Vec<RoadEdge>]) -> Vec<Crossing> {
-    let mut crossings = Vec::new();
-    let bounds: Vec<_> = roads
-        .iter()
-        .map(|edges| {
-            edges
-                .iter()
-                .flat_map(|edge| [edge.left.xz(), edge.right.xz()])
-                .fold(
-                    (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
-                    |(min, max), point| (min.min(point), max.max(point)),
-                )
-        })
-        .collect();
-    for (a, left) in roads.iter().enumerate() {
-        for (b, right) in roads.iter().enumerate().skip(a + 1) {
-            if left.len() < 2
-                || right.len() < 2
-                || !bounds[a].0.cmple(bounds[b].1).all()
-                || !bounds[b].0.cmple(bounds[a].1).all()
-            {
-                continue;
-            }
-            let mut pair = Vec::new();
-            for ab in left.windows(2) {
-                let (p, u) = ray(ab);
-                for cd in right.windows(2) {
-                    let (q, v) = ray(cd);
-                    let det = u.perp_dot(v);
-                    if det.abs() <= 1e-6 {
-                        continue;
-                    }
-                    let delta = q - p;
-                    let t = delta.perp_dot(v) / det;
-                    let s = delta.perp_dot(u) / det;
-                    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&s) {
-                        add_crossing(
-                            &mut pair,
-                            Crossing {
-                                at: p + t * u,
-                                mouths: [mouth(a, ab, t), mouth(b, cd, s)],
-                            },
-                        );
-                    }
-                }
-            }
-            for (a, from, b, onto) in [(a, left, b, right), (b, right, a, left)] {
-                for (segment, t) in [(&from[..2], 0.0), (&from[from.len() - 2..], 1.0)] {
-                    let point = middle(segment[t as usize]).xz();
-                    let nearest = onto
-                        .windows(2)
-                        .filter_map(|other| {
-                            let (q, v) = ray(other);
-                            let v2 = v.length_squared();
-                            if v2 <= 1e-8 {
-                                return None;
-                            }
-                            let s = ((point - q).dot(v) / v2).clamp(0.0, 1.0);
-                            let at = q + s * v;
-                            Some((point.distance_squared(at), at, mouth(b, other, s)))
-                        })
-                        .min_by(|left, right| left.0.total_cmp(&right.0));
-                    if let Some((gap, at, other)) = nearest
-                        && gap < other.half_width * other.half_width
-                    {
-                        add_crossing(
-                            &mut pair,
-                            Crossing {
-                                at,
-                                mouths: [mouth(a, segment, t), other],
-                            },
-                        );
-                    }
-                }
-            }
-            crossings.extend(pair);
-        }
-    }
-    crossings
-}
-
-fn add_crossing(crossings: &mut Vec<Crossing>, crossing: Crossing) {
-    if crossing
-        .mouths
-        .iter()
-        .any(|mouth| mouth.tangent == Vec2::ZERO)
-    {
-        return;
-    }
-    let reach = crossing.mouths[0]
-        .half_width
-        .min(crossing.mouths[1].half_width)
-        .max(0.05);
-    if crossings
-        .iter()
-        .all(|old| old.at.distance_squared(crossing.at) > reach * reach)
-    {
-        crossings.push(crossing);
-    }
-}
-
 fn middle(edge: RoadEdge) -> Vec3 {
     (edge.left + edge.right) * 0.5
 }
@@ -152,15 +56,8 @@ fn ray(segment: &[RoadEdge]) -> (Vec2, Vec2) {
     (at, middle(segment[1]).xz() - at)
 }
 
-fn mouth(road: usize, segment: &[RoadEdge], t: f32) -> Mouth {
-    let [a, b] = [segment[0], segment[1]];
-    let width = |edge: RoadEdge| (edge.right - edge.left).length() * 0.5;
-    Mouth {
-        road,
-        distance: a.distance + (b.distance - a.distance) * t,
-        half_width: width(a) + (width(b) - width(a)) * t,
-        tangent: ray(segment).1.normalize_or_zero(),
-    }
+fn closed(edges: &[RoadEdge]) -> bool {
+    edges.len() > 3 && middle(edges[0]).distance_squared(middle(edges[edges.len() - 1])) < 1e-6
 }
 
 pub fn edge_at(edges: &[RoadEdge], distance: f32) -> RoadEdge {
@@ -170,101 +67,240 @@ pub fn edge_at(edges: &[RoadEdge], distance: f32) -> RoadEdge {
     edges[next - 1].between(edges[next], distance)
 }
 
-/// Make the union of the two trimmed road surfaces and preserve their open cross-sections.
+/// The combined mouths at a junction, indexed by road. A road may have two ranges if its seam
+/// runs through the junction. The widest road provides the material and the corner radius.
+#[derive(Clone, Debug)]
+pub struct JunctionPlan {
+    pub at: Vec2,
+    pub winner: usize,
+    pub radius: f32,
+    pub ranges: Vec<(usize, Range<f32>)>,
+    width: f32,
+}
+
+impl JunctionPlan {
+    fn one(crossing: &Crossing, roads: &[Vec<RoadEdge>], radii: &[f32]) -> Option<Self> {
+        let angle = crossing.angle();
+        if angle < 20.0_f32.to_radians() {
+            return None;
+        }
+        let [a, b] = &crossing.mouths;
+        let wide = if a.half_width >= b.half_width { a } else { b };
+        let radius = radii
+            .get(wide.road)
+            .copied()
+            .filter(|radius| radius.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 10.0);
+        let mut ranges = Vec::with_capacity(4);
+        for (own, other) in [(a, b), (b, a)] {
+            let road = &roads[own.road];
+            let length = road.last()?.distance;
+            let reach = (other.half_width / angle.sin() + radius + 0.05).min(32.0);
+            let (low, high) = (own.distance - reach, own.distance + reach);
+            ranges.push((own.road, low.max(0.0)..high.min(length)));
+            if closed(road) {
+                if low < 0.0 {
+                    ranges.push((own.road, (length + low).max(0.0)..length));
+                }
+                if high > length {
+                    ranges.push((own.road, 0.0..(high - length).min(length)));
+                }
+            }
+        }
+        Some(Self {
+            at: crossing.at,
+            winner: wide.road,
+            radius,
+            ranges,
+            width: wide.half_width,
+        })
+    }
+
+    pub fn shapes(&self, roads: &[Vec<RoadEdge>]) -> Option<Vec<JunctionShape>> {
+        let edges = self
+            .ranges
+            .iter()
+            .map(|(index, range)| {
+                let road = &roads[*index];
+                let from = road.partition_point(|edge| edge.distance <= range.start);
+                let to = road.partition_point(|edge| edge.distance < range.end);
+                std::iter::once(edge_at(road, range.start))
+                    .chain(road[from..to].iter().copied())
+                    .chain(std::iter::once(edge_at(road, range.end)))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let local = |at: Vec3| (at.xz() - self.at).to_array();
+        let outlines = edges
+            .iter()
+            .map(|road| {
+                let mut outline = road
+                    .iter()
+                    .map(|edge| local(edge.left))
+                    .chain(road.iter().rev().map(|edge| local(edge.right)))
+                    .collect::<Vec<_>>();
+                let signed = outline
+                    .iter()
+                    .zip(outline.iter().cycle().skip(1))
+                    .map(|(&a, &b)| Vec2::from_array(a).perp_dot(Vec2::from_array(b)))
+                    .sum::<f32>();
+                if signed < 0.0 {
+                    outline.reverse();
+                }
+                outline
+            })
+            .collect::<Vec<_>>();
+        let union =
+            FloatOverlay::with_subj(&outlines).overlay(OverlayRule::Subject, FillRule::NonZero);
+        if union.is_empty() {
+            return None;
+        }
+        // With a closed road the section at either end abuts the other piece of the junction.
+        let mut openings = Vec::new();
+        for ((index, _), part) in self.ranges.iter().zip(&edges) {
+            let length = roads[*index].last()?.distance;
+            for edge in [part.first()?, part.last()?] {
+                if edge.distance > 0.0 && edge.distance < length {
+                    openings.push([edge.left, edge.right]);
+                }
+            }
+        }
+        let grade = |at: Vec2| {
+            // Restore the exact seam vertices after the Boolean operation.
+            if let Some(&point) = openings
+                .iter()
+                .flatten()
+                .find(|point| point.xz().distance_squared(at) < 1e-6)
+            {
+                return point;
+            }
+            let height = edges
+                .iter()
+                .flat_map(|edges| edges.windows(2))
+                .filter_map(|segment| {
+                    let (p, u) = ray(segment);
+                    let t = ((at - p).dot(u) / u.length_squared()).clamp(0.0, 1.0);
+                    let center = middle(segment[0]).lerp(middle(segment[1]), t);
+                    t.is_finite()
+                        .then_some((center.xz().distance_squared(at), center.y))
+                })
+                .min_by(|left, right| left.0.total_cmp(&right.0))
+                .map_or(0.0, |(_, height)| height);
+            Vec3::new(at.x, height, at.y)
+        };
+        let shapes = union
+            .into_iter()
+            .map(|shape| {
+                let contours = shape
+                    .into_iter()
+                    .map(|contour| {
+                        let points: Vec<_> = contour
+                            .into_iter()
+                            .map(|p| Vec2::from_array(p) + self.at)
+                            .collect();
+                        fillet(&points, self.radius, &openings)
+                            .into_iter()
+                            .map(grade)
+                            .collect()
+                    })
+                    .collect();
+                JunctionShape {
+                    contours,
+                    openings: openings.clone(),
+                }
+            })
+            .collect();
+        Some(shapes)
+    }
+}
+
+/// Build one patch for each connected group of crossing mouths. Where ranges on the same road
+/// overlap, the cut is made once and the two sets of outlines are added to the same polygon union.
+pub fn junction_plans(
+    crossings: &[Crossing],
+    roads: &[Vec<RoadEdge>],
+    radii: &[f32],
+) -> Vec<JunctionPlan> {
+    use std::collections::BTreeMap;
+
+    let plans = crossings
+        .iter()
+        .filter_map(|crossing| JunctionPlan::one(crossing, roads, radii))
+        .collect::<Vec<_>>();
+    let mut groups: Vec<_> = (0..plans.len()).collect();
+    let mut intervals = vec![Vec::new(); roads.len()];
+    for (index, plan) in plans.iter().enumerate() {
+        for (road, range) in &plan.ranges {
+            intervals[*road].push((index, range));
+        }
+    }
+    fn root(groups: &mut [usize], mut index: usize) -> usize {
+        while groups[index] != index {
+            groups[index] = groups[groups[index]];
+            index = groups[index];
+        }
+        index
+    }
+    for row in &mut intervals {
+        row.sort_unstable_by(|a, b| a.1.start.total_cmp(&b.1.start));
+        let Some(&first) = row.first() else { continue };
+        let (mut prior, mut end) = (first.0, first.1.end);
+        for &(index, range) in &row[1..] {
+            if range.start <= end + 1e-4 {
+                let a = root(&mut groups, prior);
+                let b = root(&mut groups, index);
+                groups[b] = a;
+                end = end.max(range.end);
+            } else {
+                prior = index;
+                end = range.end;
+            }
+        }
+    }
+    let mut merged = BTreeMap::<usize, JunctionPlan>::new();
+    for (index, plan) in plans.into_iter().enumerate() {
+        merged
+            .entry(root(&mut groups, index))
+            .and_modify(|merged| {
+                if plan.width > merged.width {
+                    (merged.at, merged.winner, merged.radius, merged.width) =
+                        (plan.at, plan.winner, plan.radius, plan.width);
+                }
+                merged.ranges.extend(plan.ranges.iter().cloned());
+            })
+            .or_insert(plan);
+    }
+    for plan in merged.values_mut() {
+        plan.ranges
+            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.start.total_cmp(&b.1.start)));
+        let mut together: Vec<(usize, Range<f32>)> = Vec::new();
+        for (road, range) in std::mem::take(&mut plan.ranges) {
+            if let Some((last, current)) = together.last_mut()
+                && *last == road
+                && range.start <= current.end + 1e-4
+            {
+                current.end = current.end.max(range.end);
+            } else if range.end > range.start + 1e-5 {
+                together.push((road, range));
+            }
+        }
+        plan.ranges = together;
+    }
+    merged.into_values().collect()
+}
+
+/// A single crossing, with the mouths in the same order as the roads in the crossing.
 pub fn junction(
     crossing: &Crossing,
     roads: &[Vec<RoadEdge>],
     radius: f32,
 ) -> Option<([Range<f32>; 2], Vec<JunctionShape>)> {
-    let angle = crossing.angle();
-    if angle < 20.0_f32.to_radians() || !radius.is_finite() {
+    let plan = JunctionPlan::one(crossing, roads, &vec![radius; roads.len()])?;
+    let [(_, a), (_, b)] = plan.ranges.as_slice() else {
         return None;
-    }
-    let radius = radius.clamp(0.0, 10.0);
-    let ranges = [0, 1].map(|index| {
-        let own = &crossing.mouths[index];
-        let other = &crossing.mouths[1 - index];
-        let length = roads[own.road].last().unwrap().distance;
-        let reach = (other.half_width / angle.sin() + radius + 0.05).min(32.0);
-        (own.distance - reach).max(0.0)..(own.distance + reach).min(length)
-    });
-    let edges = [0, 1].map(|index| {
-        let road = &roads[crossing.mouths[index].road];
-        let range = &ranges[index];
-        let intervals = road.partition_point(|edge| edge.distance <= range.start)
-            ..road.partition_point(|edge| edge.distance < range.end);
-        std::iter::once(edge_at(road, range.start))
-            .chain(road[intervals].iter().copied())
-            .chain(std::iter::once(edge_at(road, range.end)))
-            .collect::<Vec<_>>()
-    });
-    let local = |at: Vec3| (at.xz() - crossing.at).to_array();
-    let outline = edges.each_ref().map(|road| {
-        road.iter()
-            .map(|edge| local(edge.left))
-            .chain(road.iter().rev().map(|edge| local(edge.right)))
-            .collect::<Vec<_>>()
-    });
-    let union = outline[0].overlay(&outline[1], OverlayRule::Union, FillRule::EvenOdd);
-    if union.len() != 1 {
-        return None;
-    }
-    let mut openings = Vec::new();
-    for (index, road) in edges.iter().enumerate() {
-        let whole = &roads[crossing.mouths[index].road];
-        let length = whole.last().unwrap().distance;
-        for edge in [road.first().unwrap(), road.last().unwrap()] {
-            if edge.distance > 0.0 && edge.distance < length {
-                openings.push([edge.left, edge.right]);
-            }
-        }
-    }
-    let grade = |at: Vec2| {
-        // Restore the exact seam vertices after the Boolean operation.
-        if let Some(&point) = openings
-            .iter()
-            .flatten()
-            .find(|point| point.xz().distance_squared(at) < 1e-6)
-        {
-            return point;
-        }
-        let height = edges
-            .iter()
-            .flat_map(|edges| edges.windows(2))
-            .filter_map(|segment| {
-                let (p, u) = ray(segment);
-                let t = ((at - p).dot(u) / u.length_squared()).clamp(0.0, 1.0);
-                let center = middle(segment[0]).lerp(middle(segment[1]), t);
-                t.is_finite()
-                    .then_some((center.xz().distance_squared(at), center.y))
-            })
-            .min_by(|left, right| left.0.total_cmp(&right.0))
-            .map_or(0.0, |(_, height)| height);
-        Vec3::new(at.x, height, at.y)
     };
-    let shapes = union
-        .into_iter()
-        .map(|shape| {
-            let contours = shape
-                .into_iter()
-                .map(|contour| {
-                    let points: Vec<_> = contour
-                        .into_iter()
-                        .map(|p| Vec2::from_array(p) + crossing.at)
-                        .collect();
-                    fillet(&points, radius, &openings)
-                        .into_iter()
-                        .map(grade)
-                        .collect()
-                })
-                .collect();
-            JunctionShape {
-                contours,
-                openings: openings.clone(),
-            }
-        })
-        .collect();
-    Some((ranges, shapes))
+    Some(([a.clone(), b.clone()], plan.shapes(roads)?))
 }
 
 fn fillet(points: &[Vec2], radius: f32, openings: &[[Vec3; 2]]) -> Vec<Vec2> {
@@ -428,6 +464,62 @@ mod tests {
                     .all(|p| p.y == a.y)
             );
         }
+    }
+
+    #[test]
+    fn three_roads_ending_together_have_one_patch() {
+        let roads = [Vec3::X, Vec3::new(-0.5, 0.0, 0.866), Vec3::new(-0.5, 0.0, -0.866)]
+            .map(|from| edges(from * 20.0, Vec3::ZERO, 2.0));
+        let plans = junction_plans(&crossings(&roads), &roads, &[0.8; 3]);
+        let [plan] = plans.as_slice() else { panic!("{plans:?}") };
+        assert_eq!(plan.ranges.len(), 3);
+        let shapes = plan.shapes(&roads).unwrap();
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes[0].openings.len(), 3);
+        junction_mesh(&shapes, 1.0).unwrap().validate().unwrap();
+    }
+
+    #[test]
+    fn an_end_to_end_continuation_matches_neither_junction_nor_shallow_crossing() {
+        let roads = [edges(-Vec3::X * 20.0, Vec3::ZERO, 2.0), edges(Vec3::ZERO, Vec3::X * 20.0, 2.0)];
+        assert!(crossings(&roads).is_empty());
+    }
+
+    #[test]
+    fn a_junction_at_a_closed_seam_cuts_the_road_on_both_sides() {
+        let path = horizon_nature::Path3D {
+            points: vec![Vec3::ZERO, Vec3::X * 20.0, Vec3::new(20.0, 0.0, 20.0), Vec3::Z * 20.0],
+            closed: true,
+            corners: horizon_nature::PathCorners3D::Sharp,
+            ..Default::default()
+        };
+        let ring = horizon_nature::Line::of(&path, glam::Affine3::IDENTITY).unwrap();
+        let roads = [road_edges(ring.cuts()).unwrap(), edges(-Vec3::Z * 20.0, Vec3::ZERO, 2.0)];
+        let plans = junction_plans(&crossings(&roads), &roads, &[0.8; 2]);
+        let [plan] = plans.as_slice() else { panic!("{plans:?}") };
+        let length = roads[0].last().unwrap().distance;
+        assert!(plan.ranges.iter().any(|(road, range)| *road == 0 && range.start == 0.0 && range.end > 1.0));
+        assert!(plan.ranges.iter().any(|(road, range)| *road == 0 && range.end == length && range.start < length - 1.0));
+    }
+
+    #[test]
+    fn forty_kilometre_roads_find_four_hundred_crossings() {
+        let mut roads = Vec::new();
+        for along in [Vec2::X, Vec2::Y] {
+            for offset in 1..=20 {
+                let from = (Vec2::ONE - along) * (offset as f32 * 45.0);
+                let cuts = (0..=500).map(|station| {
+                    let gone = station as f32 * 2.0;
+                    let at = from + along * gone;
+                    Cut { at: Vec3::new(at.x, 0.0, -at.y), along: Vec2::new(along.x, -along.y), half: 2.0, gone }
+                }).collect::<Vec<_>>();
+                roads.push(road_edges(&cuts).unwrap());
+            }
+        }
+        let began = std::time::Instant::now();
+        let found = crossings(&roads);
+        eprintln!("40 roads and {} crossings in {:.2} ms", found.len(), began.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(found.len(), 400);
     }
 
     #[test]
