@@ -22,6 +22,7 @@ const MOST: usize = 400_000;
 const FINE: usize = 300_000;
 /// How far a newly formed peak or hollow may stand out from all its neighbouring corners, in cells.
 const CORNER_ALLOWANCE: f32 = 0.08;
+const LIMITS: usize = 2;
 
 /// Numbers that look random and are the same on every system.
 struct Dice(u64);
@@ -164,7 +165,7 @@ fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn
         [left, right, top, bottom]
     };
     let mut changes: Vec<_> = heights.iter().enumerate().map(|(index, &height)| displacement(index, height)).collect();
-    let washed: Vec<_> = heights.iter().enumerate().map(|(index, height)| {
+    let mut washed: Vec<_> = heights.iter().enumerate().map(|(index, height)| {
         let around: f32 = beside(index).into_iter().map(|other| changes[other]).sum();
         height + (changes[index] * 4.0 + around) * 0.125
     }).collect();
@@ -173,15 +174,19 @@ fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn
         neighbors.into_iter().filter(|&other| other != index).map(|other| corners[other])
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), height| (low.min(height), high.max(height)))
     };
-    for (index, height) in heights.iter().copied().enumerate() {
-        let neighbors = beside(index);
-        let (old_low, old_high) = bounds(heights, neighbors, index);
-        let (low, high) = bounds(&washed, neighbors, index);
-        let hollow = (old_low - height).max(allowance);
-        let peak = (height - old_high).max(allowance);
-        changes[index] = washed[index].clamp(low - hollow, high + peak);
+    let room: Vec<_> = heights.iter().enumerate().map(|(index, &height)| {
+        let (low, high) = bounds(heights, beside(index), index);
+        ((low - height).max(allowance), (height - high).max(allowance))
+    }).collect();
+    // The neighbours of a corner are limited too, so what is left after the first time is measured against where they went.
+    for _ in 0..LIMITS {
+        for (index, &(hollow, peak)) in room.iter().enumerate() {
+            let (low, high) = bounds(&washed, beside(index), index);
+            changes[index] = washed[index].clamp(low - hollow, high + peak);
+        }
+        washed.copy_from_slice(&changes);
     }
-    heights.copy_from_slice(&changes);
+    heights.copy_from_slice(&washed);
 }
 
 fn erode_coarse(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64) {
