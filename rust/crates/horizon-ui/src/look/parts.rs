@@ -221,6 +221,14 @@ pub fn word_in_middle(
     canvas.text(font, &said, Vec2::new(x, top(font, area, px)), px, ink);
 }
 
+/// The message in a viewport while there is nothing it can draw.
+pub fn empty_view(ctx: &mut crate::Paint<'_>, view: Rect, message: &str) {
+    ctx.canvas.fill_rect(view, ctx.theme.surface);
+    let width = (view.width - 2.0 * space::EDGE).max(0.0);
+    let room = Rect::from_center_size(view.center(), Vec2::new(width, view.height));
+    word_in_middle(ctx.canvas, ctx.font, room, message, text::SIDE, ctx.theme.quiet());
+}
+
 /// A number at the right with its unit behind it in quiet ink. Without room for both the number stands alone.
 pub fn number(
     canvas: &mut Canvas,
