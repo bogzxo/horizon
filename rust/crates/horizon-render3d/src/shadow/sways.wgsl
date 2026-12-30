@@ -32,14 +32,16 @@ fn is_planted(slot: u32) -> bool {
 }
 /// Where a page stands in the order in which plants get places, from what is large and near on the screen to what is small and
 /// far away. It depends on the page and the camera alone, so two equal runs give the same places away. The pages of one view of a
-/// lamp stay together, or a part of its shadow would sway and the rest wouldn't. Those of the sun go outwards from the camera.
+/// lamp stay together, or a part of its shadow would sway and the rest wouldn't. Those of the sun go outwards from the camera, and only
+/// their own camera knows where it is. The others take what it has noted, so that all of them give the places to the same pages.
 fn plant_key(slot: u32) -> u32 {
     let page = slots[slot].page - 1u;
     let view = view_of(page);
-    let step = (shadows.plant_order[view / 16u][view / 4u % 4u] >> (view % 4u * 8u)) & 31u;
-    if view >= SUN_VIEWS { return step * 32u + ((view * 0x9e3779b1u) >> 27u); }
+    if view == NOT_A_PAGE { return min(slots[SWAY_OF + slot].priority, PLANT_KEYS - 1u); }
+    let key = (shadows.plant_keys[view / 8u][view / 2u % 4u] >> (view % 2u * 16u)) & (PLANT_KEYS - 1u);
+    if view >= SUN_VIEWS { return key; }
     let out = vec2<f32>(place_of(view, page).xy) - 15.5;
-    return step * 32u + min(u32(length(out) * 1.45), 31u);
+    return key + min(u32(length(out) * 1.45), 31u);
 }
 fn gets_place(slot: u32) -> bool { return TRIAL_PLANT_ORDER == 0u || plant_key(slot) < atomicLoad(&state[S_PLANT_CUT]); }
 /// Whether pages that should have a place find none.
@@ -54,6 +56,7 @@ fn cs_sway_rank(@builtin(global_invocation_id) id: vec3<u32>) {
     if wants_place(id.x) { atomicOr(&state[S_PLANTED + id.x / 32u], bit); }
     else if (slots[id.x].state & SLOT_DRAWN) != 0u && is_drawn_still(slots[id.x].page - 1u) { atomicAnd(&state[S_PLANTED + id.x / 32u], ~bit); }
     if slots[SWAY_OF + id.x].page != 0u { atomicAdd(&state[S_PLANT_HELD], 1u); }
+    slots[SWAY_OF + id.x].priority = plant_key(id.x);
     if is_planted(id.x) { atomicAdd(&state[S_PLANT_KEYS + plant_key(id.x)], 1u); }
 }
 /// Finds the keys whose pages all fit. One that doesn't fit as a whole gets no place at all, as nothing says who of it would.
@@ -141,7 +144,7 @@ fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         place = shadows.slots + orders[O_SWAY_FREE + at] + 1u;
     }
-    slots[SWAY_OF + id.x] = Slot(place, slots[id.x].page, 0u, 0u);
+    slots[SWAY_OF + id.x] = Slot(place, slots[id.x].page, slots[SWAY_OF + id.x].priority, 0u);
     slots[place - 1u] = Slot(id.x + 1u, shadows.frame, 0u, 0u);
     pages[SWAY_TABLE + id.x] = place | ((place - 1u - shadows.slots) << 16u);
 }

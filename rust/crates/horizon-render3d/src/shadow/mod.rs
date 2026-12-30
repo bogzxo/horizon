@@ -316,15 +316,26 @@ struct Shadows {
     // Near rock faces share the camera cut even on a coarse sun page.
     eye_scale: [f32; 4],
     eye_limits: [f32; 4],
-    plant_order: [u8; 272],
+    plant_keys: [u16; 272],
 }
 const _: () = assert!(VIEWS <= 272);
 
-/// The step of a view in the order of the plants, for how far away it is in parts of its own size. One close to the border between two
-/// steps keeps the `last` one, or a head that breathes would have its pages drawn again and again.
-fn plant_step(far: f32, last: u8) -> u8 {
+/// Frames for which a camera has to be in one place before it stands. From then on nothing depends on the way there any more, because two
+/// equal pictures want the same pages. A head that breathes is in one place too for some frames, at the end of each breath.
+const STANDS: u32 = 16;
+/// Where a camera is, and for how many frames it has been there.
+fn stood((last, frames): (Vec3, u32), now: Vec3) -> (Vec3, u32) {
+    (now, if last == now { frames.saturating_add(1) } else { 0 })
+}
+
+/// The key of a view in the order of the plants: a step for how far away it is in parts of its own size, and below that five bits for whom it
+/// belongs to. One close to the border between two steps keeps that of its `last` key until all cameras stand, or a head that breathes would
+/// have its pages drawn again and again.
+fn plant_key(far: f32, own: u16, last: u16, stands: bool) -> u16 {
     let step = (4.0 * far.max(1.0e-6).log2() + 0.5 * PLANT_STEPS).clamp(0.0, PLANT_STEPS - 0.01);
-    if (step - f32::from(last) - 0.5).abs() < 0.75 { last } else { step as u8 }
+    let last = last >> 5;
+    let step = if !stands && (step - f32::from(last) - 0.5).abs() < 0.75 { last } else { step as u16 };
+    step << 5 | own
 }
 /// The streamed sun takes its limits from the two controls. A cut needs all levels immediately.
 fn page_limits(preset: [u32; 2], caps: [u32; 2], streamed: bool, whole: bool) -> ([u32; 2], bool) {
@@ -520,6 +531,8 @@ fn atlas_pages(gpu: &Gpu, texels: [u32; 2]) -> [u32; 2] {
 /// What a camera has of its own, because several can be recorded into one encoder.
 struct CameraState {
     clip: SunClip,
+    /// See [`stood`].
+    stood: (Vec3, u32),
     /// The last frame it was recorded in.
     frame: u32,
     /// Since the scene opened or the last cut: frames so far, and frames until all shadows have to be there. The second is 0
@@ -1105,6 +1118,7 @@ impl Shadow {
             && !self.locals.is_late()
             && !ctx.targets.capture
             && self.cameras.iter().all(|camera| !wants_sun(world) || camera.clip.is_settled())
+            && self.cameras.iter().all(|camera| camera.frame != self.clock || camera.stood.1 >= STANDS)
             && world.moved.is_empty()
             && world.epoch <= self.epoch.saturating_add(1)
             && ctx.scene.instances_of(world) == self.instances;
@@ -1210,6 +1224,7 @@ impl Shadow {
         while self.cameras.len() <= ctx.view_index {
             self.cameras.push(CameraState {
                 clip: SunClip::default(),
+                stood: (Vec3::ZERO, 0),
                 frame: 0,
                 opens: [0; 2],
                 geometry: 0.0,
@@ -1221,7 +1236,13 @@ impl Shadow {
             });
         }
         let movers = self.may_have_movers();
+        let stand = self.cameras.iter().all(|camera| camera.stood.1 >= STANDS);
         let (Some(kit), Some(state)) = (&self.kit, self.cameras.get_mut(ctx.view_index)) else { return };
+        state.stood = stood(state.stood, ctx.view.camera.position);
+        if state.stood.1 == STANDS {
+            // Its windows and its steps are other ones now, so the pages have to come to rest once more.
+            self.still.stir(self.clock);
+        }
         let Scratch { page_views, sampled, shadows, .. } = &mut self.scratch;
         let camera = &ctx.view.camera;
         let mut stale = self.stale;
@@ -1244,6 +1265,7 @@ impl Shadow {
         let had_plane = state.clip.has_plane();
         let mut comes = false;
         if sun {
+            state.clip.stands = state.stood.1 >= STANDS;
             let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position, crate::trial::WHOLE_SHADOWS.on());
             // It may come back at full light, and pages that wait would let it into closed rooms. One that moves from morning to noon
             // comes to another plane, and nobody should see that either.
@@ -1285,7 +1307,7 @@ impl Shadow {
                     plant_scale: plant_shadow_scale(view.texel, if ctx.view.settings.vegetation.is_some() { self.sun_crowns } else { 0 }),
                 };
                 // A pixel of the screen is about as wide as a texel of the level it asks, so the level says how far away it is.
-                shadows.plant_order[level] = plant_step(view.texel as f32 * 100.0, shadows.plant_order[level]);
+                shadows.plant_keys[level] = plant_key(view.texel as f32 * 100.0, 0, shadows.plant_keys[level], stand);
                 stale[level / 32] &= !(1 << (level % 32));
                 stale[level / 32] |=
                     u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);
@@ -1324,6 +1346,7 @@ impl Shadow {
         let mut lights = 0;
         for (number, held, is_next) in self.locals.all() {
             let Held { first: from, count, .. } = *held;
+            let id = ctx.scene.lamps.id(ctx.world, number).unwrap_or_default() as u32;
             for face in 0..count {
                 let view = self.locals.view(held, face);
                 let place = SUN_VIEWS + (from + face) as usize;
@@ -1349,8 +1372,10 @@ impl Shadow {
                     kind: if count == 1 { 1 } else { 2 },
                     light: number as u32,
                 };
-                let eye = camera.position.distance(view.position);
-                shadows.plant_order[place] = plant_step(eye / view.range, shadows.plant_order[place]);
+                // It is the same whichever camera is recorded, and whichever views the lamp got.
+                let eye = ctx.world.views.iter().map(|other| other.camera.position).fold(camera.position.distance(view.position), |near, at| near.min(at.distance(view.position)));
+                let own = id.wrapping_mul(6).wrapping_add(face).wrapping_mul(0x9e37_79b1) >> 27;
+                shadows.plant_keys[place] = plant_key(eye / view.range, own as u16, shadows.plant_keys[place], stand);
                 // What moved in them is marked once.
                 if first {
                     use_view(shadows, place);

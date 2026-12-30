@@ -2429,12 +2429,23 @@ fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
 #[test]
 #[ignore = "needs a GPU"]
 fn plants_get_their_places_in_a_fixed_order() {
+    places_in_a_fixed_order("plants_get_their_places_in_a_fixed_order", [1280, 720]);
+}
+
+/// The same where the pixels of a level reach the edge of its window, so that the window has a say in which pages are wanted at all.
+#[test]
+#[ignore = "needs a GPU"]
+fn plants_get_their_places_in_a_fixed_order_in_a_large_picture() {
+    places_in_a_fixed_order("plants_get_their_places_in_a_fixed_order_in_a_large_picture", [2560, 1440]);
+}
+
+fn places_in_a_fixed_order(test: &str, size: [u32; 2]) {
     use crate::trial::PLANT_ORDER;
-    each("plants_get_their_places_in_a_fixed_order", |name, gpu| {
+    each(test, |name, gpu| {
         let mut meshes = meshes();
         meshes.push(plant::tree());
         let wood = || {
-            let mut world = yard([1280, 720], [2048, 2048]);
+            let mut world = yard(size, [2048, 2048]);
             world.lights = lamps();
             let mut random = Random(5);
             for at in 0..60 {
@@ -2602,6 +2613,27 @@ fn small_wood(tree: u32) -> RenderWorld3D {
     }
     world.wind.strength = 0.0;
     world
+}
+
+/// Two cameras share too few places for plants. Each of them knows only its own pages of the sun, and still they agree on who gets one, or one
+/// would take what the other gives and the pages never rest.
+#[test]
+#[ignore = "needs a GPU"]
+fn two_cameras_agree_on_the_places_for_plants() {
+    each("two_cameras_agree_on_the_places_for_plants", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let mut world = small_wood(meshes.len() as u32 - 1);
+        world.views.push(looking(Vec3::new(-16.0, 5.0, -6.0), Vec3::ZERO, [1280, 720], [2048, 2048]));
+        let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+        let frames = frames_to_rest(&mut rig, 400);
+        let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+        let pages: Vec<u32> = plant_places(&rig).iter().map(|(slot, _)| slots[*slot as usize][0] - 1).collect();
+        let of = [0, 1].map(|camera| pages.iter().filter(|page| **page < LOCAL_PAGES && **page / CAMERA_PAGES == camera).count());
+        println!("{name}: at rest after {frames} frames, {} of {} places in use, {of:?} of them for the sun of each camera", pages.len(), rig.pool().plants);
+        assert!(frames < 400, "{name}: no rest");
+        assert!(pages.len() * 2 > rig.pool().plants as usize && of.iter().all(|count| *count > 0), "{name}: {of:?} of {}", pages.len());
+    });
 }
 
 /// In an atlas with too few places for plants, things move among trees without one. Only the first time all that is still in such a page
