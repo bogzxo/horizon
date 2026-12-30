@@ -1013,6 +1013,7 @@ mod tests {
         let near: Vec<_> = (0..shade.openness.len()).filter(|at| groom.place(*at).distance(Vec3::new(0.125, 0.0, 0.0)) < 0.02 && at % long < 6).collect();
         let mean = near.iter().map(|at| f32::from(shade.openness[*at])).sum::<f32>() / near.len() as f32;
         println!("{mean} in place of 100 at {} points", near.len());
+        // The fixture supplies 17 points inside this sample.
         assert!(near.len() >= 16 && mean > 100.5, "{mean}");
         let far = (0..shade.openness.len()).filter(|at| groom.place(*at).x < -0.05);
         assert!(far.clone().count() > 1000 && far.into_iter().all(|at| shade.openness[at] == 100 && shade.normals[at] == groom.normals[at]));
