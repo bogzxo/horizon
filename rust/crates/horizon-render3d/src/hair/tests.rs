@@ -73,6 +73,9 @@ fn changed(groom: &Groom) -> HairStyle {
     style.marks[2].side = 1;
     style.partings = vec![Parting { points: vec![Vec3::Y * 0.1, Vec3::X * 0.1, Vec3::Z], reach: 0.06 }, Parting::default()];
     style.rings = vec![HairRing { middle: Vec3::Z * 0.1, axis: Vec3::Z, radius: 0.012 }];
+    let mut shade = HairShade { normals: groom.normals.clone(), openness: groom.openness.clone() };
+    (shade.normals[3], shade.openness[4]) = ([0, 255], 0);
+    style.shade = Some(Arc::new(shade));
     style
 }
 
@@ -104,7 +107,7 @@ fn a_style_comes_back_as_it_was() {
     assert!(why(&|style| style.rings[0].radius = f32::NAN).contains("a ring"));
     assert!(why(&|style| style.rings = vec![HairRing::default(); 9]).contains("9 rings"));
     // What a file says about its changes is read or refused, and none of it is trusted.
-    for at in 28..48 {
+    for at in 28..52 {
         for value in [1, 7, 255] {
             let mut file = file.clone();
             file[at] = value;
@@ -435,7 +438,7 @@ fn strands_take_the_place_of_the_cards() {
 }
 
 /// The ball with a guide 5 mm beside each strand. Every strand also follows the two guides after its own.
-fn beside_guides(strands: u32, points: u32) -> Groom {
+pub(super) fn beside_guides(strands: u32, points: u32) -> Groom {
     let mut groom = ball(strands, points);
     let long = points as usize;
     let all = (0..groom.places.len()).map(|point| {
@@ -453,29 +456,11 @@ fn beside_guides(strands: u32, points: u32) -> Groom {
 /// The strands of a groom in a style, calculated here and not by the shader. The box is as high as in the file, because the number of
 /// strands goes by that.
 fn followed(groom: &Groom, style: &HairStyle) -> Groom {
-    let long = groom.points as usize;
-    let (turns, extent) = (style.turns(groom), Extent::of(groom, Some(style)));
+    let extent = Extent::of(groom, Some(style));
     let (low, high) = (extent.low.with_y(groom.low.y), extent.high.with_y(groom.high.y));
-    let mut out = Groom { low, high, ..groom.clone() };
-    for (strand, follows) in groom.follows.iter().enumerate() {
-        let [second, third] = follows.shares.map(|share| f32::from(share) / 255.0);
-        let gone = |at: usize, p: Vec3| {
-            let each = follows.guides.into_iter().zip([1.0 - second - third, second, third]).map(|(guide, share)| {
-                let point = usize::from(guide) * long + at;
-                let then = groom.guide_place(point);
-                (turns[point].rotation * (p - then) + then + turns[point].shift - p) * share
-            });
-            each.sum::<Vec3>()
-        };
-        let root = gone(0, groom.place(strand * long));
-        for at in 0..long {
-            let p = groom.place(strand * long + at);
-            let part = (at as f32 / (long - 1) as f32 / 0.4).min(1.0);
-            let place = p + gone(at, p) - root * (1.0 - part * part * (3.0 - 2.0 * part));
-            out.places[strand * long + at] = ((place - low) / (high - low) * 65535.0).round().to_array().map(|value| value as u16);
-        }
-    }
-    out
+    let places = super::style::follow(groom, style).into_iter();
+    let places = places.map(|place| ((place - low) / (high - low) * 65535.0).round().to_array().map(|value| value as u16)).collect();
+    Groom { low, high, places, ..groom.clone() }
 }
 
 #[test]

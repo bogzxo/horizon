@@ -11,6 +11,8 @@ What a game or a program has to change when it takes a new version of the engine
 ### New
 
 - **Hair follows its guides.** `HairStyle` holds where the guides of a groom are now, the length of each, density, clumps, waves and frizz per guide, partings and hair ties. Strands move once per change, so hair with a style costs as much per frame as hair without. Partings and hair ties are stored and don't move hair yet.
+- **Hair can be combed and cut.** `hair3d::HairEdit` opens a groom with its model and takes strokes of a brush (`Comb`, `Smooth`, `Cut`), with mirroring, picking, Undo and the finished `.groom` file. Hair keeps its length and stays out of the head. The normals and the light between the strands are calculated in the background after each stroke. It needs no window, so scripts and agents use it too.
+- **One figure can have hair of its own.** The resource `HairStyles3D` gives a figure another style than its file, for example after a haircut in the game.
 
 ## Release 5.1, 30 December 2026
 

@@ -5,7 +5,7 @@
 //! | What | As |
 //! |---|---|
 //! | strands, points of a strand, guides, bones, pairs of bones | 5 `u32` |
-//! | what was changed: moved guides, marked guides, partings, points of all partings, rings | 5 `u32` |
+//! | what was changed: moved guides, marked guides, partings, points of all partings, rings, points with a new normal | 6 `u32` |
 //! | the lowest and the highest corner of the box around all points | 6 `f32` |
 //! | the material slot of the hair cards that the strands replace | a length in one byte, then UTF-8 |
 //! | the name of each bone | the same |
@@ -32,6 +32,10 @@
 //! | parting | how far it reaches in meters, and how many points it has | an `f32` and a `u32` |
 //! | point of a parting | where it is, in meters | 3 `f32` |
 //! | ring | its middle, its axis and its radius | 7 `f32` |
+//! | point with a new normal | how much its normal differs from the one above | 2 `u8` |
+//! | point with a new normal | how much its share of the light differs | `u8` |
+//!
+//! Either all points have a new normal or none has.
 //!
 //! The last seven are the [`HairStyle`]. A file that nobody has changed has none of them.
 //!
@@ -44,7 +48,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 
-use super::style::{GuideMark, HairRing, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
+use super::style::{GuideMark, HairRing, HairShade, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
 
 const START: &[u8; 8] = b"GROOM\0\0\x02";
 /// What a file may have at most. The numbers of a broken file must not ask for all the memory there is.
@@ -221,7 +225,7 @@ impl Groom {
             return Err(GroomError::Version(start[7]));
         }
         let mut head = Head(bytes);
-        let [strands, points, guides, bones, pairs, moved, marked, partings, parting_points, rings] = head.words()?;
+        let [strands, points, guides, bones, pairs, moved, marked, partings, parting_points, rings, shaded] = head.words()?;
         for (name, count, from, to) in [
             ("strands", strands, 1, MOST_STRANDS),
             ("points on a strand", points, 2, MOST_POINTS),
@@ -233,6 +237,7 @@ impl Groom {
             ("partings", partings, 0, MOST_PARTINGS as u32),
             ("points of partings", parting_points, 0, MOST_PARTING_POINTS as u32),
             ("rings", rings, 0, MOST_RINGS as u32),
+            ("points with a new normal", shaded, if shaded == 0 { 0 } else { strands * points }, strands * points),
         ] {
             if !(from..=to).contains(&count) {
                 return Err(GroomError::Wrong(format!("{count} {name}, and {from} to {to} are possible")));
@@ -252,7 +257,7 @@ impl Groom {
 
         let (n, m) = ((strands * points) as usize, (guides * points) as usize);
         let [moved, marked, partings, parting_points, rings] = [moved, marked, partings, parting_points, rings].map(|count| count as usize);
-        let changed = moved * (2 + points as usize * 12) + marked * (2 + MARK) + partings * 8 + parting_points * 12 + rings * 28;
+        let changed = moved * (2 + points as usize * 12) + marked * (2 + MARK) + partings * 8 + parting_points * 12 + rings * 28 + shaded as usize * 3;
         let size = n * 12 + strands as usize * 10 + m * 6 + changed;
         let mut body = Vec::with_capacity(size);
         // One byte more than there may be, to see whether there are too many.
@@ -297,13 +302,13 @@ impl Groom {
         let follows = of_strands.as_chunks().0.iter().zip(shares).zip(ends).map(|((guides, shares), [from, to])| Follows { guides: *guides, shares: *shares, from: *from, to: *to });
         let follows = follows.collect();
         let mut groom = Self { points, low, high, slot, bones, pairs, places, weights, normals, openness, widths, follows, guide_places, style: None };
-        if moved + marked + partings + rings > 0 {
-            groom.style = Some(Arc::new(groom.read_style(&mut body, [moved, marked, partings, rings])?));
+        if moved + marked + partings + rings + shaded as usize > 0 {
+            groom.style = Some(Arc::new(groom.read_style(&mut body, [moved, marked, partings, rings], shaded > 0)?));
         }
         Ok(groom)
     }
 
-    fn read_style(&self, body: &mut Head<'_>, [moved, marked, partings, rings]: [usize; 4]) -> Result<HairStyle, GroomError> {
+    fn read_style(&self, body: &mut Head<'_>, [moved, marked, partings, rings]: [usize; 4], is_shaded: bool) -> Result<HairStyle, GroomError> {
         let long = self.points as usize;
         let wrong = |what: &str| Err(GroomError::Wrong(what.into()));
         let mut style = HairStyle::new(self);
@@ -348,15 +353,24 @@ impl Groom {
             }
             style.rings.push(HairRing { middle, axis, radius });
         }
-        if !body.0.is_empty() {
+        // What is left has the length that the head of the file says, except for points of partings.
+        let shaded = if is_shaded { self.places.len() * 3 } else { 0 };
+        if body.0.len() != shaded {
             return wrong("points of a parting that belong to none");
+        }
+        if is_shaded {
+            let (normals, openness) = body.0.split_at(self.places.len() * 2);
+            let normals = normals.as_chunks::<2>().0.iter().zip(&self.normals).map(|([u, v], [x, y])| [u.wrapping_add(*x), v.wrapping_add(*y)]).collect();
+            let openness = openness.iter().zip(&self.openness).map(|(more, open)| more.wrapping_add(*open)).collect();
+            style.shade = Some(Arc::new(HairShade { normals, openness }));
         }
         Ok(style)
     }
 
-    /// What `style` is written as, and how much of it there is: moved guides, marked guides, partings, points of all partings, rings.
-    fn written_style(&self) -> (Vec<u8>, [usize; 5]) {
-        let Some(style) = &self.style else { return (vec![], [0; 5]) };
+    /// What `style` is written as, and how much of it there is: moved guides, marked guides, partings, points of all partings, rings,
+    /// points with a new normal.
+    fn written_style(&self) -> (Vec<u8>, [usize; 6]) {
+        let Some(style) = &self.style else { return (vec![], [0; 6]) };
         let long = self.points as usize;
         let place = |out: &mut Vec<u8>, place: Vec3| place.to_array().iter().for_each(|value| out.extend(value.to_le_bytes()));
         let is_moved = |guide: &usize| (guide * long..(guide + 1) * long).any(|at| style.places[at] != self.guide_place(at));
@@ -381,8 +395,14 @@ impl Groom {
             place(&mut out, *axis);
             out.extend(radius.to_le_bytes());
         }
+        // Where the hair around a point is as it was, that is 0, and such points take next to no room.
+        let shade = style.shade.as_ref().filter(|shade| shade.openness != self.openness || shade.normals != self.normals);
+        if let Some(HairShade { normals, openness }) = shade.map(Arc::as_ref) {
+            out.extend(normals.as_flattened().iter().zip(self.normals.as_flattened()).map(|(now, then)| now.wrapping_sub(*then)));
+            out.extend(openness.iter().zip(&self.openness).map(|(now, then)| now.wrapping_sub(*then)));
+        }
         let points = style.partings.iter().map(|parting| parting.points.len()).sum();
-        (out, [moved.len(), marked.len(), style.partings.len(), points, style.rings.len()])
+        (out, [moved.len(), marked.len(), style.partings.len(), points, style.rings.len(), shade.map_or(0, |shade| shade.openness.len())])
     }
 
     pub fn write(&self) -> Vec<u8> {
@@ -421,7 +441,7 @@ impl Groom {
             out.extend(&text.as_bytes()[..end]);
         }
         out.extend(self.pairs.as_flattened());
-        let mut packed = flate2::write::ZlibEncoder::new(out, flate2::Compression::best());
+        let mut packed = flate2::write::ZlibEncoder::new(out, flate2::Compression::default());
         // Writing into memory can't fail.
         let _ = packed.write_all(&body);
         packed.finish().unwrap_or_default()

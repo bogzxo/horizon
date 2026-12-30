@@ -1,0 +1,458 @@
+//! Brushes that change hair: they comb, smooth and cut the guides of a [`HairStyle`], and the strands go along. Hex, tools of agents and
+//! games use the same ones.
+//!
+//! All places are on the figure at rest, in meters. A guide keeps its root and the length of each of its pieces, and stays out of the head.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use glam::Vec3;
+
+use super::Groom;
+use super::field::{HeadField, each_part};
+use super::style::{GuideMark, HairShade, HairStyle};
+
+/// Meters that guides keep from the head, because strands stand around them. One that is nearer in the file may stay as near.
+const APART: f32 = 0.003;
+/// How often the lengths and the head are looked at in turn.
+const ROUNDS: usize = 4;
+/// A brush takes steps of so much of its radius, so that it doesn't jump over hair.
+const STEP: f32 = 0.25;
+const MOST_STEPS: usize = 64;
+/// Meters from the pointer at which hair is still picked, and how much further away a guide may be for each meter that it is nearer to it.
+const REACH: f32 = 0.012;
+const RATHER: f32 = 3.0;
+
+/// A ball that somebody moves over the hair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Brush {
+    /// In meters.
+    pub radius: f32,
+    /// How far hair goes along, from 0 to 1.
+    pub strength: f32,
+    /// The share of the radius on which it gets weaker toward its edge, from 0 to 1.
+    pub falloff: f32,
+    /// Whether the other side of the head gets the same stroke.
+    pub is_mirrored: bool,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self { radius: 0.03, strength: 1.0, falloff: 0.6, is_mirrored: true }
+    }
+}
+
+impl Brush {
+    fn is_one(&self) -> bool {
+        self.radius > 0.0 && [self.radius, self.strength, self.falloff].iter().all(|value| value.is_finite())
+    }
+
+    /// How much of a stroke arrives so far from the middle.
+    fn weight(&self, away: f32) -> f32 {
+        let (share, falloff) = (away / self.radius, self.falloff.clamp(0.0, 1.0));
+        if share >= 1.0 {
+            return 0.0;
+        }
+        let left = ((1.0 - share) / falloff.max(1.0e-3)).min(1.0);
+        left * left * (3.0 - 2.0 * left) * self.strength.clamp(0.0, 1.0)
+    }
+
+    /// A stroke, and the one on the other side of the head.
+    fn sides(&self, from: Vec3, to: Vec3) -> impl Iterator<Item = (Vec3, Vec3)> + Clone {
+        let mirrored = |place: Vec3| place.with_x(-place.x);
+        std::iter::once((from, to)).chain(self.is_mirrored.then(|| (mirrored(from), mirrored(to))))
+    }
+}
+
+/// Hair under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Picked {
+    pub guide: u32,
+    /// Where on the guide, from 0 at the root to 1.
+    pub at: f32,
+    pub place: Vec3,
+}
+
+/// The brushes for the hair of one groom.
+#[derive(Debug)]
+pub struct Brushes {
+    groom: Arc<Groom>,
+    head: Arc<HeadField>,
+    /// Meters from each guide point to the one before it.
+    pieces: Vec<f32>,
+    /// Meters that each guide point has to stay away from the head.
+    apart: Vec<f32>,
+}
+
+impl Brushes {
+    pub fn new(groom: Arc<Groom>, head: Arc<HeadField>) -> Self {
+        let long = groom.points as usize;
+        let all = 0..groom.guide_places.len();
+        let pieces = all.clone().map(|at| if at % long == 0 { 0.0 } else { groom.guide_place(at).distance(groom.guide_place(at - 1)) }).collect();
+        let apart = all.map(|at| head.distance(groom.guide_place(at)).clamp(0.0, APART)).collect();
+        Self { groom, head, pieces, apart }
+    }
+
+    /// Moves the hair under the brush from one place to another. Says whether anything has changed.
+    pub fn comb(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        let steps = steps(brush, from, to);
+        let way = |(from, to): (Vec3, Vec3)| (to - from) / steps as f32;
+        self.bend(style, brush, from, to, |step, side, mark, points, moves| {
+            let drag = way(side);
+            let middle = side.0 + drag * (step as f32 + 0.5);
+            let last = last_point(mark, points.len());
+            let mut weight = 0.0f32;
+            for (at, (point, more)) in points.iter().zip(moves).enumerate().skip(1) {
+                // Whatever hangs from the hair under the brush goes along with it.
+                if at <= last {
+                    weight = weight.max(brush.weight(point.distance(middle)));
+                }
+                *more += drag * weight;
+            }
+        })
+    }
+
+    /// Takes bends out of the hair under the brush.
+    pub fn smooth(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        let steps = steps(brush, from, to);
+        self.bend(style, brush, from, to, |step, (from, to), _, points, moves| {
+            let middle = from.lerp(to, (step as f32 + 0.5) / steps as f32);
+            for at in 1..points.len() - 1 {
+                moves[at] += ((points[at - 1] + points[at + 1]) * 0.5 - points[at]) * (0.5 * brush.weight(points[at].distance(middle)));
+            }
+        })
+    }
+
+    /// Cuts all hair that the brush goes through, there where it comes nearest to the middle of the brush.
+    pub fn cut(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        let long = self.groom.points as usize;
+        if !self.takes(style, from, to) || !brush.is_one() {
+            return false;
+        }
+        let mut is_changed = false;
+        for (points, mark) in style.places.chunks_exact(long).zip(&mut style.marks) {
+            for (from, to) in brush.sides(from, to) {
+                let mut best = (brush.radius, mark.length);
+                for (at, ends) in points.windows(2).enumerate() {
+                    let (on, _, away) = nearest(ends[0], ends[1], from, to);
+                    let share = (at as f32 + on) / (long - 1) as f32;
+                    // What is cut off already can't be cut again.
+                    if away < best.0 && share < mark.length {
+                        best = (away, share);
+                    }
+                }
+                is_changed |= best.1 < mark.length;
+                mark.length = best.1;
+            }
+        }
+        is_changed
+    }
+
+    /// The hair that a ray meets first.
+    pub fn pick(&self, style: &HairStyle, from: Vec3, way: Vec3) -> Option<Picked> {
+        let long = self.groom.points as usize;
+        if !self.takes(style, from, way) || way == Vec3::ZERO {
+            return None;
+        }
+        let way = way.normalize();
+        // Hair is never further away than its own box from the middle of that, seen from where the ray begins.
+        let far = from.distance((self.groom.low + self.groom.high) * 0.5) + self.groom.low.distance(self.groom.high) * 4.0;
+        let mut best: Option<(f32, Picked)> = None;
+        for (guide, (points, mark)) in style.places.chunks_exact(long).zip(&style.marks).enumerate() {
+            if mark.density == 0 {
+                continue;
+            }
+            for (at, ends) in points.windows(2).enumerate().take(last_point(mark, long)) {
+                let beside = ends[0] - from;
+                if (beside - way * beside.dot(way)).length() > REACH + ends[0].distance(ends[1]) {
+                    continue;
+                }
+                let (on, along, away) = nearest(ends[0], ends[1], from, from + way * far);
+                let score = along * far + away * RATHER;
+                if away < REACH && best.is_none_or(|(least, _)| score < least) {
+                    let at = ((at as f32 + on) / (long - 1) as f32).min(mark.length);
+                    best = Some((score, Picked { guide: guide as u32, at, place: ends[0].lerp(ends[1], on) }));
+                }
+            }
+        }
+        best.map(|(_, picked)| picked)
+    }
+
+    fn takes(&self, style: &HairStyle, from: Vec3, to: Vec3) -> bool {
+        style.fits(&self.groom) && from.is_finite() && to.is_finite()
+    }
+
+    /// Goes with the brush in steps. `push` adds up for each step and side how far the points of a guide are moved, and then the guide gets
+    /// its lengths back and leaves the head.
+    fn bend(
+        &self,
+        style: &mut HairStyle,
+        brush: &Brush,
+        from: Vec3,
+        to: Vec3,
+        push: impl Fn(usize, (Vec3, Vec3), &GuideMark, &[Vec3], &mut [Vec3]) + Sync,
+    ) -> bool {
+        if !self.takes(style, from, to) || !brush.is_one() {
+            return false;
+        }
+        let long = self.groom.points as usize;
+        let (steps, sides) = (steps(brush, from, to), brush.sides(from, to));
+        let is_changed = AtomicBool::new(false);
+        let marks = &style.marks;
+        // No guide touches another one, so each of them takes all steps by itself.
+        each_part(&mut style.places, long, |guide, points| {
+            let mut moves = vec![Vec3::ZERO; long];
+            for step in 0..steps {
+                moves.fill(Vec3::ZERO);
+                sides.clone().for_each(|side| push(step, side, &marks[guide], points, &mut moves));
+                if moves.iter().all(|more| *more == Vec3::ZERO) {
+                    continue;
+                }
+                points.iter_mut().zip(&moves).for_each(|(point, more)| *point += *more);
+                self.hold(guide, points);
+                is_changed.store(true, Ordering::Relaxed);
+            }
+        });
+        is_changed.into_inner()
+    }
+
+    /// Gives the pieces of a guide their lengths back, from the root on, and keeps it out of the head.
+    fn hold(&self, guide: usize, points: &mut [Vec3]) {
+        let first = guide * points.len();
+        for _ in 0..ROUNDS {
+            let mut way = Vec3::Y;
+            for at in 1..points.len() {
+                let wanted = self.head.pushed(points[at], self.apart[first + at]);
+                way = (wanted - points[at - 1]).normalize_or(way);
+                points[at] = points[at - 1] + way * self.pieces[first + at];
+            }
+        }
+    }
+}
+
+fn steps(brush: &Brush, from: Vec3, to: Vec3) -> usize {
+    ((from.distance(to) / (brush.radius * STEP).max(1.0e-4)).ceil() as usize).clamp(1, MOST_STEPS)
+}
+
+/// The last point of a guide that isn't cut off.
+fn last_point(mark: &GuideMark, points: usize) -> usize {
+    ((mark.length.min(1.0) * (points - 1) as f32).ceil() as usize).min(points - 1)
+}
+
+/// Where two lines from `a` to `b` and from `c` to `d` come nearest to each other, as a share of each, and how near.
+fn nearest(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (f32, f32, f32) {
+    let share = |from: Vec3, to: Vec3, place: Vec3| {
+        let way = to - from;
+        ((place - from).dot(way) / way.length_squared().max(1.0e-12)).clamp(0.0, 1.0)
+    };
+    let (ab, cd, ac) = (b - a, d - c, c - a);
+    let (e, f, g) = (ab.length_squared(), cd.length_squared(), ab.dot(cd));
+    // Where the endless lines are nearest, and then what is left of that between the ends.
+    let square = e * f - g * g;
+    let on = if square > 1.0e-6 * e * f { ((ab.dot(ac) * f - cd.dot(ac) * g) / square).clamp(0.0, 1.0) } else { 0.0 };
+    let other = share(c, d, a + ab * on);
+    let on = share(a, b, c + cd * other);
+    (on, other, (a + ab * on).distance(c + cd * other))
+}
+
+/// One step of Undo: the guides that a stroke has changed, as they were before it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    guides: Vec<(u32, GuideMark)>,
+    places: Vec<Vec3>,
+    shade: Option<Arc<HairShade>>,
+}
+
+impl Stroke {
+    /// What differs between two styles of the same groom, or nothing if no guide does.
+    pub fn new(before: &HairStyle, after: &HairStyle) -> Option<Self> {
+        let count = before.marks.len();
+        if count == 0 || (count, before.places.len()) != (after.marks.len(), after.places.len()) {
+            return None;
+        }
+        let long = before.places.len() / count;
+        let (then, now) = (before.places.chunks_exact(long), after.places.chunks_exact(long));
+        let is_changed: Vec<_> = then.zip(now).zip(before.marks.iter().zip(&after.marks)).map(|((then, now), (mark, new))| then != now || mark != new).collect();
+        let guides: Vec<_> = (0..count).filter(|guide| is_changed[*guide]).map(|guide| (guide as u32, before.marks[guide])).collect();
+        let places = guides.iter().flat_map(|(guide, _)| &before.places[*guide as usize * long..][..long]).copied().collect();
+        (!guides.is_empty()).then(|| Self { guides, places, shade: before.shade.clone() })
+    }
+
+    /// Exchanges what is in the stroke with what is in the style. The first time that takes the stroke back, and the next time it is there
+    /// again.
+    pub fn swap(&mut self, style: &mut HairStyle) {
+        let long = self.places.len() / self.guides.len().max(1);
+        for ((guide, mark), places) in self.guides.iter_mut().zip(self.places.chunks_exact_mut(long.max(1))) {
+            let guide = *guide as usize;
+            if let (Some(own), Some(now)) = (style.marks.get_mut(guide), style.places.get_mut(guide * long..(guide + 1) * long)) {
+                std::mem::swap(own, mark);
+                now.swap_with_slice(places);
+            }
+        }
+        std::mem::swap(&mut style.shade, &mut self.shade);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Shading;
+    use super::super::tests::beside_guides;
+    use super::*;
+    use crate::raster::hardware::rig::Random;
+
+    /// A closed ball whose fronts show outward.
+    fn ball(radius: f32) -> Vec<[Vec3; 3]> {
+        let at = |i: usize, j: usize| {
+            let (tilt, turn) = (i as f32 / 40.0 * std::f32::consts::PI, j as f32 / 80.0 * std::f32::consts::TAU);
+            Vec3::new(tilt.sin() * turn.cos(), tilt.cos(), tilt.sin() * turn.sin()) * radius
+        };
+        let quads = (0..40).flat_map(|i| (0..80).map(move |j| (i, j)));
+        quads.flat_map(|(i, j)| [[at(i, j), at(i, j + 1), at(i + 1, j)], [at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)]]).filter(|[a, b, c]| (b - a).cross(c - a).length() > 1.0e-9).collect()
+    }
+
+    fn hairy() -> (Arc<Groom>, Arc<HeadField>, Brushes) {
+        let groom = Arc::new(beside_guides(900, 16));
+        let head = Arc::new(HeadField::new(&groom, &ball(0.1)));
+        (groom.clone(), head.clone(), Brushes::new(groom, head))
+    }
+
+    #[test]
+    fn a_field_knows_how_far_the_head_is() {
+        let (_, head, _) = hairy();
+        for at in -24..14 {
+            let away = at as f32 * 0.004 + 0.0013;
+            for way in [Vec3::X, Vec3::NEG_Y, Vec3::new(1.0, 2.0, -3.0).normalize()] {
+                let place = way * (0.1 + away);
+                // The ball has flat sides, and between cells the distance is a mean.
+                if away < 0.011 {
+                    assert!((head.distance(place) - away).abs() < 0.0012, "{} and not {away}", head.distance(place));
+                } else {
+                    assert!(head.distance(place) > 0.011);
+                }
+                let out = head.pushed(place, 0.003);
+                assert!(head.distance(out) > 0.0025, "{place} is pushed to {out}");
+                assert!(away < 0.0035 || out == place, "{place} was far enough away");
+            }
+        }
+        assert!(head.distance(Vec3::splat(9.0)) > 0.01 && head.distance(Vec3::splat(f32::NAN)) > 0.01);
+    }
+
+    #[test]
+    fn combed_hair_keeps_its_length_and_stays_out_of_the_head() {
+        let (groom, head, brushes) = hairy();
+        let long = groom.points as usize;
+        let plain = HairStyle::new(&groom);
+        let (mut style, mut random) = (plain.clone(), Random(3));
+        let mut strokes = vec![];
+        let mut file = Groom { style: None, ..(*groom).clone() };
+        let mut written = |style: &HairStyle| {
+            file.style = Some(Arc::new(style.clone()));
+            file.write()
+        };
+        for number in 0..1000 {
+            let mut place = || random.rotation() * Vec3::Y * 0.13;
+            let (from, to) = (place(), place());
+            let brush = Brush { is_mirrored: number % 2 == 0, radius: 0.02 + (number % 5) as f32 * 0.01, ..Brush::default() };
+            let before = style.clone();
+            let to = from.lerp(to, 0.3);
+            let is_changed = if number % 4 == 3 { brushes.smooth(&mut style, &brush, from, to) } else { brushes.comb(&mut style, &brush, from, to) };
+            let mut stroke = Stroke::new(&before, &style);
+            assert_eq!(stroke.is_some(), is_changed);
+            if let Some(stroke) = &mut stroke
+                && number % 50 == 0
+            {
+                // Undo gives the same file as before, byte for byte, and Redo the one after it.
+                let after = style.clone();
+                stroke.swap(&mut style);
+                assert!(style == before && written(&style) == written(&before));
+                stroke.swap(&mut style);
+                assert!(style == after);
+                stroke.swap(&mut style);
+                stroke.swap(&mut style);
+            }
+            strokes.extend(stroke);
+        }
+        assert!(strokes.len() > 900, "{} strokes have changed something", strokes.len());
+        let mut deepest = f32::MAX;
+        for (at, place) in style.places.iter().enumerate() {
+            if at % long == 0 {
+                assert_eq!(*place, plain.places[at], "a root has moved");
+                continue;
+            }
+            let (now, then) = (place.distance(style.places[at - 1]), plain.places[at].distance(plain.places[at - 1]));
+            assert!((now - then).abs() < then * 0.001, "{now} m and not {then}");
+            deepest = deepest.min(head.distance(*place));
+        }
+        println!("the nearest point is {:.2} mm away from the head", deepest * 1000.0);
+        assert!(deepest > 0.0, "{deepest}");
+        strokes.iter_mut().rev().for_each(|stroke| stroke.swap(&mut style));
+        assert!(style == plain, "all strokes are taken back, and something is left");
+    }
+
+    #[test]
+    fn hair_goes_where_it_is_combed_and_the_other_side_too() {
+        let (groom, _, brushes) = hairy();
+        let long = groom.points as usize;
+        let plain = HairStyle::new(&groom);
+        let tips = |style: &HairStyle, side: f32| {
+            let near: Vec<_> = (0..style.marks.len()).filter(|guide| plain.places[(guide + 1) * long - 1].distance(Vec3::new(side * 0.17, 0.0, 0.0)) < 0.04).collect();
+            assert!(near.len() > 5);
+            near.iter().map(|guide| style.places[(guide + 1) * long - 1] - plain.places[(guide + 1) * long - 1]).sum::<Vec3>() / near.len() as f32
+        };
+        let (from, to) = (Vec3::new(0.15, 0.0, -0.02), Vec3::new(0.15, 0.0, 0.05));
+        for is_mirrored in [false, true] {
+            let mut style = plain.clone();
+            assert!(brushes.comb(&mut style, &Brush { is_mirrored, radius: 0.04, ..Brush::default() }, from, to));
+            let (right, left) = (tips(&style, 1.0), tips(&style, -1.0));
+            assert!(right.z > 0.02 && right.z > right.x.abs(), "{right}");
+            assert!(if is_mirrored { left.z > 0.02 } else { left == Vec3::ZERO }, "{left}");
+        }
+        // Nothing happens with a brush that is none, in the air, or for another groom.
+        let mut style = plain.clone();
+        for wrong in [Brush { radius: 0.0, ..Brush::default() }, Brush { strength: f32::NAN, ..Brush::default() }, Brush { strength: 0.0, ..Brush::default() }] {
+            assert!(!brushes.comb(&mut style, &wrong, from, to));
+        }
+        assert!(!brushes.comb(&mut style, &Brush::default(), Vec3::ONE, Vec3::ONE * 1.1) && !brushes.comb(&mut style, &Brush::default(), Vec3::NAN, to));
+        assert!(!brushes.cut(&mut style, &Brush::default(), Vec3::ONE, Vec3::ONE * 1.1));
+        assert!(style == plain);
+        assert!(!brushes.comb(&mut HairStyle::default(), &Brush::default(), from, to));
+    }
+
+    #[test]
+    fn a_cut_goes_through_all_hair_at_one_place() {
+        let (groom, head, brushes) = hairy();
+        let plain = HairStyle::new(&groom);
+        let mut style = plain.clone();
+        let brush = Brush { radius: 0.02, is_mirrored: false, ..Brush::default() };
+        // Along the right side, 4 cm from the skin and so in the middle of the hair.
+        let (from, to) = (Vec3::new(0.14, 0.0, -0.04), Vec3::new(0.14, 0.0, 0.04));
+        assert!(brushes.cut(&mut style, &brush, from, to));
+        let cut: Vec<_> = (0..style.marks.len()).filter(|guide| style.marks[*guide].length < 1.0).collect();
+        assert!(cut.len() > 10 && cut.iter().all(|guide| (0.2..0.8).contains(&style.marks[*guide].length)), "{} guides", cut.len());
+        assert_eq!(style.places, plain.places);
+        // The same cut again changes nothing, and hair that is gone isn't picked.
+        let once = style.clone();
+        assert!(!brushes.cut(&mut style, &brush, from, to) && style == once);
+        let ray = |style: &HairStyle| brushes.pick(style, Vec3::new(1.0, 0.0, 0.0), Vec3::NEG_X * 7.0).unwrap();
+        let (before, after) = (ray(&plain), ray(&style));
+        assert!(before.place.x > 0.165 && (0.12..0.155).contains(&after.place.x), "{before:?} {after:?}");
+        assert!(brushes.pick(&plain, Vec3::X, Vec3::Y).is_none() && brushes.pick(&plain, Vec3::X, Vec3::ZERO).is_none());
+
+        // More light arrives at what is left, and hair on the other side has the values of the file.
+        let shading = Shading::new(groom.clone(), head);
+        let same = shading.shade(&plain).unwrap();
+        assert!(same.openness == groom.openness && same.normals == groom.normals, "hair that nobody has changed has another shade");
+        let mut open = Arc::unwrap_or_clone(groom.clone());
+        open.openness.fill(100);
+        let shading = Shading::new(Arc::new(open), shading.head().clone());
+        let shade = shading.shade(&style).unwrap();
+        let long = groom.points as usize;
+        let near: Vec<_> = (0..shade.openness.len()).filter(|at| groom.place(*at).distance(Vec3::new(0.125, 0.0, 0.0)) < 0.02 && at % long < 6).collect();
+        let mean = near.iter().map(|at| f32::from(shade.openness[*at])).sum::<f32>() / near.len() as f32;
+        println!("{mean} in place of 100 at {} points", near.len());
+        assert!(near.len() > 20 && mean > 100.5, "{mean}");
+        let far = (0..shade.openness.len()).filter(|at| groom.place(*at).x < -0.05);
+        assert!(far.clone().count() > 1000 && far.into_iter().all(|at| shade.openness[at] == 100 && shade.normals[at] == groom.normals[at]));
+        assert!(shading.shade(&HairStyle::default()).is_none());
+    }
+}
