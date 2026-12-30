@@ -207,3 +207,52 @@ fn rain_ends_on_a_roof() {
         }
     });
 }
+
+/// Rain that slants in the wind comes neither into a house with a low ceiling nor under an awning beside it. The floor has no
+/// walls, so to the rain the whole front of the house is a door that stands open. Behind the awning it falls again.
+#[test]
+#[ignore = "needs a GPU"]
+fn rain_stays_out_of_a_house() {
+    const CEILING: f32 = 2.6;
+    Rig::each(module_path!(), "rain_stays_out_of_a_house", |rig| {
+        let mut stage = plain(&rig);
+        // The street on the left. On the right the house, and in front of it along z an awning two metres deep.
+        let height = |x: i32, z: i32| if x >= 0 && (z < 0 || x < 2) { CEILING } else { 0.0 };
+        let heights = (0..64 * 64).map(|at| (at % 64, at / 64)).map(|(x, z)| height((x + 32) % 64 - 32, (z + 32) % 64 - 32));
+        let floor = Arc::new(Floor { low: IVec2::splat(-32), cell: 1.0, side: 64, heights: heights.collect() });
+        for frame in 0..=60 {
+            let time = f64::from(frame) / 60.0;
+            stage.world.emitters = vec![Emitter {
+                id: 1,
+                place: at(Vec3::new(-2.0, 9.0, 0.0)),
+                time,
+                born: time * 12_000.0,
+                since: time as f32,
+                rate: 12_000.0,
+                outside: true,
+                lifetime: 2.0,
+                size: Vec3::new(12.0, 0.1, 16.0),
+                shape: Shape::Box,
+                direction: Vec3::new(4.0, -9.0, 0.0),
+                speed: 9.8,
+                maximum: 32_768,
+                lands: Lands::Ends,
+                floor: Some(floor.clone()),
+                ..Default::default()
+            }];
+            stage.shoot(&rig);
+        }
+        let shared = stage.passes.particles.shared.as_ref().unwrap();
+        let all: Vec<[f32; 12]> = stage.buffer(&rig, &shared.particles);
+        // Well below the ceiling.
+        let low: Vec<_> = all.iter().filter(|p| p[7] > 0.0 && p[1] > 0.0 && p[1] < CEILING - 0.4).collect();
+        let count = |within: fn(f32, f32) -> bool| low.iter().filter(|p| within(p[0], p[2])).count();
+        let house = count(|x, z| x > 0.0 && z < 0.0);
+        let awning = count(|x, z| x > 0.0 && x < 2.0 && z > 0.0);
+        let street = count(|x, _| x < 0.0);
+        let behind = count(|x, z| x > 2.0 && z > 0.0);
+        println!("{}: {house} drops in the house, {awning} under the awning, {street} on the street, {behind} behind the awning", rig.name);
+        assert!(house == 0 && awning == 0, "{}: {house} drops in the house, {awning} under the awning", rig.name);
+        assert!(street > 100 && behind > 30, "{}: {street} drops on the street, {behind} behind the awning", rig.name);
+    });
+}

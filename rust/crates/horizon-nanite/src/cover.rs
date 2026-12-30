@@ -23,12 +23,18 @@ const HEM: f32 = 0.012;
 const OFF: f32 = 6e-5;
 /// Degrees off the normal, and how many rays go that way.
 const RAYS: [(f32, u8); 4] = [(0.0, 1), (40.0, 8), (65.0, 8), (80.0, 12)];
+/// Rounding lets a ray through between two triangles now and then, most of all where the mesh is even and the ray goes along an edge.
+/// So a way is open only if those beside it are as well, turned by so much. That closes no gap that anybody could see.
+const BESIDE: [Vec3; 3] = [Vec3::new(1e-3, 3.7e-4, 6.1e-4), Vec3::new(-5.3e-4, 1e-3, 2.9e-4), Vec3::new(4.1e-4, -7.1e-4, 1e-3)];
 /// The cosine between two faces beyond which the cloth is turned in at their edge. That is the hem of something with thickness.
 const TURNED: f32 = -0.3;
 /// Pieces along the side of a large triangle at most.
 const MOST_PIECES: u32 = 8;
 
 /// Clothes, ready to be asked what they cover. They are in the space of the body, and in its pose.
+///
+/// They should show their inside, with a slot of two sides or a lining. In a wide sleeve of a bent arm one can look further up than
+/// at rest, and finds the inside of the cloth where the body is left out.
 pub struct Cover {
     cloth: Shape,
     hems: Option<Near>,
@@ -105,11 +111,12 @@ impl Cover {
                 normal * cos + (across * side + along * up) * sin
             })
         });
-        ways.any(|way| {
+        let is_open = |way: Vec3| {
             let ray = Ray::new(Vector::from(place.to_array()), Vector::from(way.to_array()));
             let ends = |shape: &Shape| shape.cast_local_ray_with_culling(&ray, size * 4.0, RayCullingMode::IgnoreFrontfaces).is_some();
             !ends(&self.cloth) && !drawn.is_some_and(ends)
-        })
+        };
+        ways.any(|way| is_open(way) && BESIDE.into_iter().all(|beside| is_open(way + beside)))
     }
 }
 
@@ -285,10 +292,13 @@ mod tests {
         assert!(!hidden.has(band(BodyRegion::Forearms, 1)) && hidden.has(band(BodyRegion::UpperArms, 1)), "{hidden:?}");
     }
 
-    /// What was found at rest holds while the arm bends.
+    /// What was found at rest holds while the arm bends. The sleeve is closed at the wrist and over the shoulder, because
+    /// whoever looks into a wide one sees further up in a bent arm than in a straight one.
     #[test]
     fn nothing_that_is_left_out_is_seen_in_32_poses() {
-        let (arm, sleeve) = (arm(), sleeve(0.02, 0.72, ARM + 0.006));
+        let tube = (1..=40).map(|i| (0.02 + 0.64 * i as f32 / 40.0, ARM + 0.006));
+        let rings: Vec<(f32, f32)> = std::iter::once((0.02, ARM - 0.002)).chain(tube).chain([(0.665, 1e-5)]).collect();
+        let (arm, sleeve) = (arm(), turned(&rings, 32));
         let zones = zones_of_faces(&arm);
         let hidden = Cover::of(&[&sleeve]).unwrap().zones(&arm);
         assert!(hidden.0.count_ones() >= 5, "{hidden:?}");

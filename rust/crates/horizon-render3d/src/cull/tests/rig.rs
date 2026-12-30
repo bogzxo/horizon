@@ -109,7 +109,10 @@ impl Gpu {
         wait_for(&self.device);
         let bytes = |(staging, row, padded): (wgpu::Buffer, usize, usize)| {
             let view = staging.slice(..).get_mapped_range().unwrap();
-            view.chunks_exact(padded).flat_map(|padded| padded[..row].iter().copied()).collect()
+            // Row by row, as the tests aren't optimised and an image has millions of bytes.
+            let mut bytes = Vec::with_capacity(view.len() / padded * row);
+            view.chunks_exact(padded).for_each(|padded| bytes.extend_from_slice(&padded[..row]));
+            bytes
         };
         copies.into_iter().map(bytes).collect()
     }
@@ -351,6 +354,15 @@ impl Image {
     fn read(size: [u32; 2], bytes: &[Vec<u8>]) -> Self {
         let [depth, ids] = bytes else { panic!("depth and ids") };
         Self { size, depth: bytemuck::pod_collect_to_vec(depth), ids: bytemuck::pod_collect_to_vec(ids) }
+    }
+
+    /// Whether both have the same numbers in every pixel. Compares bytes, and so all at once.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.has_depth_of(other) && bytemuck::cast_slice::<_, u8>(&self.ids) == bytemuck::cast_slice::<_, u8>(&other.ids)
+    }
+
+    pub fn has_depth_of(&self, other: &Self) -> bool {
+        bytemuck::cast_slice::<_, u8>(&self.depth) == bytemuck::cast_slice::<_, u8>(&other.depth)
     }
 }
 

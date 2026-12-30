@@ -19,7 +19,7 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Breakable3D, FieldSet3D, Fence3D, Garments3D, Growth3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
+    Breakable3D, FieldSet3D, PathMesh3D, Garments3D, Growth3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
@@ -104,7 +104,7 @@ impl Wanted {
             for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
                 self.models.insert((mesh.asset.clone(), mesh.plant(), sky));
             }
-            for fence in entity.components::<Fence3D>().filter(|fence| !fence.model.is_empty()) {
+            for fence in entity.components::<PathMesh3D>().filter(|fence| !fence.model.is_empty()) {
                 self.models.insert((fence.model.clone(), None, false));
             }
             for kind in entity.components::<PlantKind3D>().filter(|kind| !kind.asset.is_empty()) {

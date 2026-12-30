@@ -1086,6 +1086,19 @@ impl<T> Table<T> {
         }
     }
 
+    /// Puts rows behind the others. The sort doesn't move them, and the filter lets them through until it is set again.
+    pub fn append_rows(&mut self, rows: Vec<T>) {
+        let from = self.rows.len();
+        self.rows.extend(rows);
+        self.order.extend(from..self.rows.len());
+        self.included.resize(self.rows.len(), true);
+        self.rebuild_visible();
+        if self.cursor.is_none() {
+            self.cursor = (!self.visible.is_empty()).then_some(0);
+            self.anchor = self.cursor;
+        }
+    }
+
     pub fn row_count(&self) -> usize {
         self.rows.len()
     }

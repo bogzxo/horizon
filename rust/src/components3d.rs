@@ -14,7 +14,7 @@ use crate::core::Color;
 use crate::graphics::Card;
 use crate::graphics::wgpu::{Backend, DeviceType};
 use crate::nature::{Happenings, SurfaceType};
-pub use crate::nature::{Path3D, River3D, Water3D, WaterShape3D};
+pub use crate::nature::{Path3D, PathCorners3D, River3D, Water3D, WaterShape3D};
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
     SpringArm3D, TerrainCollider3D,
@@ -51,8 +51,12 @@ mod plant_field;
 mod plant_kind;
 mod ragdoll;
 mod registry;
-mod fences;
+mod path_meshes;
 mod holes;
+mod tubes;
+mod floor_plan;
+mod block_mesh;
+mod kit;
 mod roads;
 mod shores;
 mod survey;
@@ -109,9 +113,13 @@ pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
 pub(crate) use ragdoll::tests::rig as somebody_for_tests;
 pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Ragdolls3D, ragdoll_shapes};
 pub(crate) use registry::register;
-pub use fences::{Fence3D, FenceSide3D, show_fences};
-pub(crate) use fences::{FencePart3D, Fences, update as lay_fences};
+pub use path_meshes::{PathMesh3D, PathMeshFit3D, PathSide3D, show_path_meshes};
+pub(crate) use path_meshes::{PathPart3D, PathMeshes, update as lay_path_meshes};
 pub use holes::{HoleShape3D, TerrainHole3D};
+pub use tubes::Tube3D;
+pub use floor_plan::{FloorPlan3D, Opening3D, RoofShape3D};
+pub use block_mesh::BlockMesh3D;
+pub use kit::KitPiece3D;
 pub use roads::Road3D;
 pub use shores::{Depth3D, Near3D, Shore3D, Shores3D};
 pub use survey::{Spot3D, Survey3D};

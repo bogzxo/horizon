@@ -52,6 +52,86 @@ pub(super) fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Someone with strands of hair, and nothing else that asks for files before the first step of the game.
+struct Portrait;
+
+impl Scene for Portrait {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        let camera = place(ctx.world, Vec3::Z * 10.0);
+        ctx.world.add(camera, Camera3D::default());
+        let figure = place(ctx.world, Vec3::ZERO);
+        ctx.world.add(figure, Mesh3D { asset: AssetPath::new("floor.obj"), ..Default::default() });
+        ctx.world.add(figure, Hair3D { groom: AssetPath::new("figure.groom"), ..Default::default() });
+    }
+    fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+}
+
+/// A film draws its first moment again and again until nothing is missing, and only then the time goes on. The groom was asked for with the
+/// first step of the physics, so the film began with the hair cards, and a short one never had anything else. A game was held for ten
+/// seconds behind its loading screen, as a held game makes no step.
+#[test]
+fn a_film_and_a_game_begin_with_the_strands_of_their_figures() {
+    let project = Project::new();
+    std::fs::write(project.0.join("figure.groom"), hair::groom("hair", &["Head"]).write()).unwrap();
+    let seen = [true, false].map(|is_film| {
+        let mut engine = GameEngine::new(EngineConfig::default());
+        engine.resources.insert(project.library());
+        engine.resources.insert(StartWithRenderer3D::default());
+        engine.resize([800, 600], 1.0);
+        engine.start(Portrait);
+        let mut renderer = FakeRenderer::default();
+        let mut held = 0.0;
+        engine.tick(1.0 / 60.0);
+        until("the loading screen", || {
+            if let Some(world) = &engine.frame().world3d {
+                renderer.draw(world);
+                world.link.drew(false);
+            }
+            if !engine.resources.contains::<StartWithRenderer3D>() {
+                return true;
+            }
+            if is_film {
+                engine.tick_still();
+            } else {
+                engine.tick(1.0 / 60.0);
+                held += 1.0 / 60.0;
+            }
+            false
+        });
+        let files = engine.scenes.world().unwrap().resources.get::<LookFiles3D>();
+        (files.is_some_and(|files| files.groom(&AssetPath::new("figure.groom")).is_some()), held)
+    });
+    let [(in_film, _), (in_game, held)] = seen;
+    assert!(in_film && in_game && held < 5.0, "strands at the start of a film: {in_film}, of a game: {in_game}, which was held for {held:.1} seconds");
+}
+
+/// A script puts someone into the scene in the middle of a film. Each frame of a film is drawn again as long as a groom is still to come.
+#[test]
+fn a_figure_that_comes_later_has_its_groom_before_the_next_moment() {
+    let project = Project::new();
+    std::fs::write(project.0.join("figure.groom"), hair::groom("hair", &["Head"]).write()).unwrap();
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(project.library());
+    engine.resize([800, 600], 1.0);
+    engine.start(Yard);
+    engine.tick(1.0 / 60.0);
+    assert_eq!(engine.seen_3d().unwrap().grooms_to_load(), 0);
+    let world = engine.scenes.world_mut().unwrap();
+    let figure = place(world, Vec3::ZERO);
+    let path = AssetPath::new("figure.groom");
+    world.add(figure, Mesh3D { asset: AssetPath::new("floor.obj"), ..Default::default() });
+    world.add(figure, Hair3D { groom: path.clone(), ..Default::default() });
+    let is_there = |engine: &GameEngine| engine.scenes.world().unwrap().resources.get::<LookFiles3D>().is_some_and(|files| files.groom(&path).is_some());
+    engine.tick(1.0 / 60.0);
+    // Either it was read at once, or the film knows that it isn't.
+    until("the groom", || {
+        let to_load = engine.seen_3d().unwrap().grooms_to_load();
+        assert_eq!(to_load == 0, is_there(&engine), "{to_load} grooms are still to come");
+        engine.tick_still();
+        to_load == 0
+    });
+}
+
 struct Yard;
 
 impl Scene for Yard {

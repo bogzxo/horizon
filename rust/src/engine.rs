@@ -1926,9 +1926,12 @@ impl GameEngine {
             // A debugger, or somebody who looks at the past, sees each frame before the next one is made.
             && !self.scenes.paused
             && !commands.rests
-            // Frames at set times show just that time.
-            && self.capture.options().frame_time.is_none()
-            && !self.capture.awaits_pictures()
+            && self.may_draw_apart()
+    }
+    /// Whether frames may be rendered on another thread. Frames at set times show just that time, and the host draws them itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn may_draw_apart(&self) -> bool {
+        self.capture.options().frame_time.is_none() && !self.capture.awaits_pictures()
     }
     /// Counts up when the game goes to another moment or another scene. Older frames have nothing to do with the newer ones then.
     #[cfg(not(target_arch = "wasm32"))]
@@ -3013,7 +3016,7 @@ impl GameEngine {
         let scene = &mut self.scenes.layers[i].scene3d;
         let (work, building) = scene.preparing_models();
         let (drawn, mut left, whole, light) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole(), scene.lit());
-        let landscape = scene.awaits_cells();
+        let (landscape, grooms) = (scene.awaits_cells(), scene.grooms_to_load());
         let ((models, textures), compiled) = (left, crate::graphics::pipeline_store::compiled());
         let title = &self.config.window.title;
         let ([pages, missing], works, lights) = (scene.pages(), scene.is_at_work(), scene.waits_for_light());
@@ -3021,6 +3024,7 @@ impl GameEngine {
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
         // Without its collision shapes a model isn't there yet, and each that is made is a reason to wait on.
         left.0 += start.shapes.unwrap_or(0);
+        left.1 += grooms;
         start.forgives(if lights { elapsed } else { elapsed - elapsed.min(crate::scene3d::STANDS_STILL) });
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
         let (cooks, shapes, pages_of) = (start.cooks(), start.shapes.unwrap_or(0), [pages, missing]);
@@ -3178,6 +3182,10 @@ impl GameEngine {
             count_culling: pipeline.count_culling || asked.count_culling,
             outline: None,
         };
+        // Ahead of the first tick too, or a film would begin with the hair cards of its figures.
+        if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
+            meshes.provide_looks(&mut layer.world);
+        }
         frame.world3d = Some(layer.scene3d.extract(&layer.world, frame.interpolation, &[view]));
         #[cfg(feature = "audio")]
         if let (Some(mixer), Some(ears)) = (

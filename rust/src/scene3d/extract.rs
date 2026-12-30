@@ -482,7 +482,7 @@ impl Extractor3D {
     pub fn is_loading(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if self.cells.as_ref().is_some_and(|r| r.loading()) { return true; }
-        self.is_loading_models() || self.textures.is_loading() || self.hairs.is_loading
+        self.is_loading_models() || self.textures.is_loading() || self.hairs.to_come > 0
     }
 
     /// Whether a model or the heights of a terrain are still on their way. Nothing collides with one before it is there.
@@ -498,6 +498,16 @@ impl Extractor3D {
     /// How many meshes and how many textures [`is_loading`](Self::is_loading) waits for.
     pub fn left_to_load(&self) -> (usize, usize) {
         (self.meshes.loading(), self.textures.loading())
+    }
+
+    /// How many `.groom` files [`is_loading`](Self::is_loading) waits for.
+    pub fn grooms_to_load(&self) -> usize {
+        self.hairs.to_come
+    }
+
+    /// Whether something was missing in the last picture because its pipelines were still being made.
+    pub(crate) fn lacks_pipelines(&self) -> bool {
+        self.link.lacks_pipelines()
     }
 
     /// Whether a worker is busy with a mesh or texture right now.

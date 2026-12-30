@@ -1,9 +1,9 @@
 //! Type-safe monitor/refresh enumeration, display timing, selection, and fullscreen modes.
 
+use crate::WindowLoop;
 use glam::Vec2;
 use std::time::Duration;
 use winit::{
-    event_loop::ActiveEventLoop,
     monitor::{MonitorHandle, VideoModeHandle},
     window::{Fullscreen, Window},
 };
@@ -634,10 +634,10 @@ pub fn enumerate_monitors(window: &Window) -> Vec<MonitorInfo> {
 
 /// Enumerates all monitors visible to `event_loop`.
 #[must_use]
-pub fn enumerate_monitors_in_loop(event_loop: &ActiveEventLoop) -> Vec<MonitorInfo> {
-    let primary = event_loop.primary_monitor();
-    event_loop
-        .available_monitors()
+pub fn enumerate_monitors_in_loop(event_loop: &WindowLoop<'_>) -> Vec<MonitorInfo> {
+    let (monitors, primary) = event_loop.monitors();
+    monitors
+        .into_iter()
         .enumerate()
         .map(|(index, monitor)| {
             let is_primary = primary.as_ref().is_some_and(|p| p == &monitor);
@@ -664,11 +664,11 @@ pub fn select_monitor_from_window(
 /// Resolves a [`DisplaySelector`] against `event_loop`.
 #[must_use]
 pub fn select_monitor_from_loop(
-    event_loop: &ActiveEventLoop,
+    event_loop: &WindowLoop<'_>,
     selector: &DisplaySelector,
 ) -> Option<MonitorHandle> {
-    let handles: Vec<MonitorHandle> = event_loop.available_monitors().collect();
-    select_monitor_from_handles(&handles, None, event_loop.primary_monitor(), selector)
+    let (handles, primary) = event_loop.monitors();
+    select_monitor_from_handles(&handles, None, primary, selector)
 }
 
 fn select_monitor_from_handles(

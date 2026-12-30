@@ -111,6 +111,9 @@ pub trait MeshLibrary3D: Send {
     fn is_renewing(&self) -> bool {
         false
     }
+    /// Reads the color tables, the masks for lenses and the grooms that a world names. Called before each frame, as a scene is only
+    /// whole with them, and a game that is held or paused makes no tick.
+    fn provide_looks(&mut self, _world: &mut World) {}
     /// Gives the colliders of a world the shapes of the meshes they stand beside. Called before every tick.
     fn provide_collisions(&mut self, _world: &mut World) {}
     /// Lets workers make what [`provide_collisions`](Self::provide_collisions) will need for a world, and says how many
@@ -208,6 +211,10 @@ impl MeshLibrary3D for CookService {
         CookService::is_renewing(self)
     }
 
+    fn provide_looks(&mut self, world: &mut World) {
+        CookService::provide_looks(self, world);
+    }
+
     fn provide_collisions(&mut self, world: &mut World) {
         CookService::provide_collisions(self, world);
     }
@@ -240,6 +247,10 @@ impl Meshes3D {
             (None, None) => true,
             _ => false,
         }
+    }
+    /// See [`MeshLibrary3D::provide_looks`].
+    pub fn provide_looks(&self, world: &mut World) {
+        self.lock().provide_looks(world);
     }
     /// See [`MeshLibrary3D::provide_collisions`].
     pub fn provide_collisions(&self, world: &mut World) {

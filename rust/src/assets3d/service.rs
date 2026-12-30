@@ -20,7 +20,7 @@ use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
     GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
 };
-use crate::components3d::{ClipEvent3D, lay_fences, provide_events, shape_of_mesh, wanted_of_meshes};
+use crate::components3d::{ClipEvent3D, lay_path_meshes, provide_events, shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{ShapeKey, ShapeStore, SharedData};
 use crate::render3d::LightStore;
@@ -364,6 +364,7 @@ impl CookService {
             MeshSource::Cut(_) => "cut block".into(),
             MeshSource::Pieces(pieces) => pieces.title(),
             MeshSource::Terrain(_) => "terrain section".into(),
+            MeshSource::Made(recipe) => recipe.title().into(),
         };
         let source_file = match &source {
             MeshSource::File(asset) => Some(asset.clone()),
@@ -539,7 +540,7 @@ impl CookService {
     pub fn effort(&self, source: &MeshSource) -> f32 {
         match source {
             MeshSource::File(path) => self.kitchen.effort(path),
-            MeshSource::Block(_) | MeshSource::Cut(_) | MeshSource::Terrain(_) => 1.0,
+            MeshSource::Block(_) | MeshSource::Cut(_) | MeshSource::Terrain(_) | MeshSource::Made(_) => 1.0,
             MeshSource::Pieces(pieces) => match &pieces.of {
                 Whole::Model(path) => self.kitchen.effort(path),
                 Whole::Block(_) => 1.0,
@@ -656,8 +657,9 @@ impl CookService {
         }
     }
 
-    /// Reads the tables of colours and the masks for the lens that `world` names, also after a file has changed.
-    fn provide_looks(&mut self, world: &mut World) {
+    /// Reads the color tables, the masks for lenses and the grooms that `world` names, also after a file has changed.
+    /// [`provide_collisions`](Self::provide_collisions) does it too.
+    pub fn provide_looks(&mut self, world: &mut World) {
         let mut files = std::mem::take(world.resources.get_or_default::<LookFiles3D>());
         let (mut is_new, mut grooms_to_come, mut read_grooms) = (false, 0, vec![]);
         for (key, file) in files.wanted(world) {
@@ -774,7 +776,7 @@ impl CookService {
                 provide_events(world, asset, &collision.events);
             }
         }
-        if lay_fences(world) {
+        if lay_path_meshes(world) {
             world.note_given();
         }
     }
@@ -914,6 +916,7 @@ fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String
         MeshSource::Cut(tree) => format!("{tree:?}"),
         MeshSource::Pieces(pieces) => format!("{pieces:?}"),
         MeshSource::Terrain(part) => part_key(part).to_string(),
+        MeshSource::Made(recipe) => format!("{recipe:?}"),
     };
     format!("{source} {options:?} {keep:?}")
 }

@@ -373,7 +373,7 @@ struct Found {
 /// that shape. It costs what has changed, and in a world where nothing did it allocates nothing.
 pub(super) fn update(world: &mut World) {
     super::terrain::update(world);
-    super::fences::update(world);
+    super::path_meshes::update(world);
     let Some(losses) = world.resources.get::<Physics3D>().map(|physics| physics.shapes().losses()) else { return };
     // Taken out for as long as the world is read.
     let mut known = std::mem::take(world.resources.get_or_default::<MeshShapes3D>());

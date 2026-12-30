@@ -94,10 +94,10 @@ What an entity can have, with the page of its fields. A component of your own is
 | `TerrainLayer3D` | A layer of the `Terrain3D` on the same entity. An entity can have several. |
 | `TerrainHole3D` | Cuts an opening into every `Terrain3D` above and below it, for example for a cellar or a tunnel entrance. The terrain isn't rendered there and has no collisions. The sculpted terrain itself isn't changed. |
 | `Water3D` | A lake, pool or pond with waves created by the wind. The entity is at the center of its surface. |
-| `Path3D` | A curve through the scene, for example for a river, a patrol or a moving platform. Only one per entity. |
+| `Path3D` | A path through the scene, for example for a river, a patrol or a moving platform. One per entity. |
 | `River3D` | A river or stream along the `Path3D` of the same entity, from its first to its last point. Carries floating objects. |
 | `Road3D` | A road along the `Path3D` of the same entity, as wide as the path. Levels and paints every `Terrain3D` below it. The sculpted and painted terrain itself isn't changed, so the ground follows the path and is as before without it. |
-| `Fence3D` | Repeats a model along the `Path3D` of the same entity, for example a fence, a wall or street lamps. The models follow the path and stand on the ground. The entity doesn't need a `Road3D`. |
+| `PathMesh3D` | Repeats a model along the `Path3D` of the same entity, for example a fence, a wall or street lamps. The models follow the path and stand on the ground. The entity doesn't need a `Road3D`. |
 | `Streaming3D` | How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough. |
 | `Area3D` | A part of the scene in its own scene file, which can also be opened alone. The entities of the file are children of this entity. Only an entity at the root of the scene can have an area. |
 

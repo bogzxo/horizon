@@ -1,12 +1,12 @@
-//! Simulating a frame while the one before it is rendered, for games that ask for it with
-//! [`EngineConfig::simulate_ahead`](crate::EngineConfig::simulate_ahead).
+//! The rendering thread. The [`Presenter`] moves to it and gets recorded frames, while the game stays where it is.
 //!
-//! The [`Presenter`] moves to a thread of its own and gets recorded frames. The game, its window and everything else stay on the
-//! window's thread. Without it a frame takes the time of both parts together, with it the time of the longer one, and what the
-//! player does is seen up to one frame later.
+//! Every game that has a [thread of its own](super::apart) has one, and every game that asks for
+//! [`EngineConfig::simulate_ahead`](crate::EngineConfig::simulate_ahead). Without that the two threads take turns: a tick starts when
+//! the frame before it is shown, so a frame takes the time of both parts together. With it a frame is simulated while the one
+//! before it is rendered. It takes the time of the longer part, and what the player does is seen up to one frame later.
 //!
-//! - One frame waits at most. The next tick starts when the rendering thread has taken the frame before it.
-//! - The window's thread doesn't wait for the other one, which tells it what happened with an event. Only [`Host::bring_back`]
+//! - One frame waits at most. A game that simulates ahead starts its next tick when the rendering thread has taken the last frame.
+//! - The game's thread doesn't wait for the other one, which tells it what happened with an event. Only [`Host::bring_back`]
 //!   waits, until the frames that are on their way are drawn.
 //! - Whatever is rare or needs both, such as another surface, a lost device, a debugger that stops the game, a hidden window or
 //!   screenshots at set times, brings the presenter back first. The host then draws as it does for every other game.
@@ -141,11 +141,6 @@ impl Ahead {
         self.running.is_some()
     }
 
-    /// Whether the next tick has to wait for the rendering thread.
-    pub fn is_busy(&self) -> bool {
-        self.is_running() && !self.flight.may_begin(true)
-    }
-
     /// The size of the surface, while the presenter is away.
     pub fn size(&self) -> Option<[u32; 2]> {
         self.is_running().then_some(self.size)
@@ -157,7 +152,7 @@ impl Ahead {
         }
     }
 
-    fn start(&mut self, mut presenter: Box<Presenter>, proxy: EventLoopProxy<HostEvent>) -> Result<(), Box<Presenter>> {
+    fn start(&mut self, mut presenter: Box<Presenter>, proxy: HostProxy) -> Result<(), Box<Presenter>> {
         self.number += 1;
         (self.flight, self.size) = (Flight::default(), presenter.size());
         presenter.is_apart = true;
@@ -215,7 +210,7 @@ impl Drop for Ahead {
 
 struct Teller {
     number: u64,
-    proxy: EventLoopProxy<HostEvent>,
+    proxy: HostProxy,
 }
 
 impl Teller {
@@ -303,10 +298,20 @@ impl Presenter {
 }
 
 impl<S: Scene> Host<S> {
-    /// Whether the next frame may be simulated while this one is rendered.
-    pub(super) fn goes_ahead(&self) -> bool {
+    /// Whether the next tick has to wait for the rendering thread: until it has begun with the last frame if the game simulates
+    /// ahead, otherwise until that is shown.
+    pub(super) fn awaits_frame(&self) -> bool {
+        self.ahead.is_running() && !self.ahead.flight.may_begin(self.engine.wants_ahead())
+    }
+
+    /// Whether frames are rendered on a thread of their own: in a game that has a thread itself, and in one that simulates ahead.
+    pub(super) fn draws_apart(&self) -> bool {
         let engine = &self.engine;
-        CAN && engine.wants_ahead()
+        #[cfg(any(windows, target_os = "linux"))]
+        let is_apart = self.apart.is_some() && apart::game_threads() > 2;
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let is_apart = false;
+        CAN && (engine.wants_ahead() || is_apart && engine.may_draw_apart())
             && self.pacer.mode() == RunMode::Game
             && self.window.is_some()
             // The window is shown with its first frame, which the host draws itself.
@@ -349,14 +354,20 @@ impl<S: Scene> Host<S> {
     }
 
     /// A tick of the game and its frame, which goes to the rendering thread. See [`Host::draw`] for all other games.
-    pub(super) fn draw_ahead(&mut self, event_loop: &ActiveEventLoop) {
-        if self.ahead.is_busy() {
+    pub(super) fn draw_ahead(&mut self, event_loop: &WindowLoop<'_>) {
+        if self.awaits_frame() {
             return;
         }
         let now = Instant::now();
         self.look_at_display(now);
-        let elapsed = self.ahead.flight.elapsed(now, &mut self.last);
-        self.pacer.take_slept();
+        let (elapsed, raw) = if self.engine.wants_ahead() {
+            self.pacer.take_slept();
+            let elapsed = self.ahead.flight.elapsed(now, &mut self.last);
+            (elapsed, elapsed)
+        } else {
+            let since = self.since_last(now);
+            (since.counts, since.raw)
+        };
         self.rest.busy();
         let lap = Lap::start(&self.engine.loops);
         self.pacer.begin_frame();
@@ -407,7 +418,7 @@ impl<S: Scene> Host<S> {
             #[cfg(feature = "nanite")]
             refresh: held,
             #[cfg(feature = "nanite")]
-            elapsed,
+            elapsed: raw,
             hdr: resources.get::<HdrPreference>().copied().unwrap_or_default(),
             power: self.pacer.power_of(resources.get::<FramePolicy>()),
             #[cfg(feature = "nanite")]
@@ -458,7 +469,7 @@ impl<S: Scene> Host<S> {
     }
 
     /// The rendering thread has said something.
-    pub(super) fn rendered(&mut self, event_loop: &ActiveEventLoop, number: u64, told: Told) {
+    pub(super) fn rendered(&mut self, event_loop: &WindowLoop<'_>, number: u64, told: Told) {
         if number != self.ahead.number || !self.ahead.is_running() {
             return;
         }
@@ -592,7 +603,7 @@ mod tests {
         let began = Instant::now();
         let mut config = crate::EngineConfig::new("Horizon simulate ahead test", 320, 180);
         (config.window.visible, config.window.vsync, config.simulate_ahead) = (false, false, true);
-        let mut events = Events::for_test().unwrap();
+        let mut events = Events::new().unwrap();
         let mut opened = GameEngine::new(config).open(&events, Counting(0));
         // After an update of its driver a card takes half a minute to come up.
         while opened.backend().is_none() {

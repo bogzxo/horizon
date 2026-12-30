@@ -1,4 +1,4 @@
-//! Fences, walls, hedges and rows of lamps along a path: one model, again and again. The models stand below the entity while the
+//! Fences, walls, hedges and rows of lamps along a path. The models stand below the entity while the
 //! scene runs or is edited, and no document has them, so a path that changes takes them along.
 
 use std::sync::Arc;
@@ -18,7 +18,7 @@ const MOST: usize = 4_000;
 const SAME: f32 = 1.0e-4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FenceSide3D {
+pub enum PathSide3D {
     /// On the path itself.
     #[default]
     Center,
@@ -28,13 +28,20 @@ pub enum FenceSide3D {
     Both,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PathMeshFit3D {
+    #[default]
+    Repeat,
+    Bend,
+}
+
 /// A model that is repeated along the [`Path3D`] of the same entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Fence3D {
+pub struct PathMesh3D {
     /// One section or post, which is repeated.
     pub model: AssetPath,
     /// On the path itself, or beside it as somebody sees it who goes along.
-    pub side: FenceSide3D,
+    pub side: PathSide3D,
     /// Metres from the edge of the path. It has no meaning on the path itself.
     pub edge_distance: f32,
     /// Metres from one model to the next. With 0 they are joined, each as long as the model.
@@ -45,27 +52,43 @@ pub struct Fence3D {
     pub follow_slope: bool,
     /// Whether one can run into it.
     pub collision: bool,
+    /// Repeat places models along the path. Bend is reserved.
+    #[serde(default)]
+    pub fit: PathMeshFit3D,
+    /// Reserved for the start cap model.
+    #[serde(default)]
+    pub start_model: AssetPath,
+    /// Reserved for the end cap model.
+    #[serde(default)]
+    pub end_model: AssetPath,
+    /// Reserved for a model at each control point.
+    #[serde(default)]
+    pub at_points: AssetPath,
 }
 
-impl Default for Fence3D {
+impl Default for PathMesh3D {
     fn default() -> Self {
         Self {
             model: AssetPath::default(),
-            side: FenceSide3D::Center,
+            side: PathSide3D::Center,
             edge_distance: 0.5,
             spacing: 0.0,
             ground_offset: 0.0,
             follow_slope: true,
             collision: true,
+            fit: PathMeshFit3D::Repeat,
+            start_model: AssetPath::default(),
+            end_model: AssetPath::default(),
+            at_points: AssetPath::default(),
         }
     }
 }
 
-impl Component for Fence3D {
+impl Component for PathMesh3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
         attach(ctx);
-        ctx.resources.get_or_default::<Fences>();
+        ctx.resources.get_or_default::<PathMeshes>();
     }
     fn stays_as_it_is(&self) -> bool {
         true
@@ -74,9 +97,9 @@ impl Component for Fence3D {
 
 /// One of the models of a fence.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct FencePart3D;
+pub(crate) struct PathPart3D;
 
-impl Component for FencePart3D {
+impl Component for PathPart3D {
     fn stays_as_it_is(&self) -> bool {
         true
     }
@@ -84,7 +107,7 @@ impl Component for FencePart3D {
 
 /// The fences of a world, and what they were laid by.
 #[derive(Default)]
-pub(crate) struct Fences {
+pub(crate) struct PathMeshes {
     seen: SeenChanges,
     all: Vec<EntityId>,
     /// The slots of them and of what they hang on.
@@ -95,10 +118,10 @@ pub(crate) struct Fences {
     waits: bool,
 }
 
-impl Fences {
+impl PathMeshes {
     /// Whether a fence may have to stand somewhere else.
     fn look(&mut self, world: &World) -> bool {
-        let is_fence = |entity: &crate::scene::Entity| entity.components::<Fence3D>().next().is_some();
+        let is_fence = |entity: &crate::scene::Entity| entity.components::<PathMesh3D>().next().is_some();
         let mut is_new = false;
         match world.changes_since(&mut self.seen) {
             None => {
@@ -126,7 +149,12 @@ impl Fences {
             self.slots.dedup();
         }
         let heights = world.resources.get::<TerrainHeights3D>().map_or(0, TerrainHeights3D::version);
-        let models = || self.all.iter().filter_map(|id| world.get::<Fence3D>(*id)).map(|fence| &fence.model).filter(|model| !model.is_empty());
+        let models = || {
+            self.all.iter()
+                .filter_map(|id| world.entity(*id)?.enabled_components::<PathMesh3D>().next())
+                .filter(|mesh| mesh.fit == PathMeshFit3D::Repeat && !mesh.model.is_empty())
+                .map(|mesh| &mesh.model)
+        };
         let known = models().filter(|model| size_of(world, model).is_some()).count();
         self.waits = known < models().count();
         let before = std::mem::replace(&mut self.laid, (heights, known));
@@ -141,15 +169,15 @@ fn size_of(world: &World, model: &AssetPath) -> Option<[Vec3; 2]> {
 
 /// Lets the fences stand in the world of an editor, which has no ticks and starts no component. Call it before each frame. Returns
 /// whether the size of a model isn't known yet, which [`provide_collisions`](crate::assets3d::CookService::provide_collisions) tells.
-pub fn show_fences(world: &mut World) -> bool {
-    world.resources.get_or_default::<Fences>();
+pub fn show_path_meshes(world: &mut World) -> bool {
+    world.resources.get_or_default::<PathMeshes>();
     update(world);
-    world.resources.get::<Fences>().is_some_and(|fences| fences.waits)
+    world.resources.get::<PathMeshes>().is_some_and(|fences| fences.waits)
 }
 
 /// Lets the models of every fence stand where they belong. It costs what has changed. Returns whether anything is new.
 pub(crate) fn update(world: &mut World) -> bool {
-    let Some(mut fences) = world.resources.get_mut::<Fences>().map(std::mem::take) else { return false };
+    let Some(mut fences) = world.resources.get_mut::<PathMeshes>().map(std::mem::take) else { return false };
     let mut is_new = false;
     if fences.look(world) {
         let _slow = crate::core::diagnostics::SlowRender::scope("fences", "lay");
@@ -158,13 +186,13 @@ pub(crate) fn update(world: &mut World) -> bool {
             is_new |= lay(world, *id, &grounds);
         }
     }
-    *world.resources.get_or_default::<Fences>() = fences;
+    *world.resources.get_or_default::<PathMeshes>() = fences;
     is_new
 }
 
 fn lay(world: &mut World, id: EntityId, grounds: &Grounds) -> bool {
-    let fence = world.entity(id).and_then(|entity| entity.enabled_components::<Fence3D>().next()).cloned();
-    let fence = fence.filter(|fence| !fence.model.is_empty());
+    let fence = world.entity(id).and_then(|entity| entity.enabled_components::<PathMesh3D>().next()).cloned();
+    let fence = fence.filter(|fence| fence.fit == PathMeshFit3D::Repeat && !fence.model.is_empty());
     let line = Path3D::line(world, id);
     let size = fence.as_ref().and_then(|fence| size_of(world, &fence.model));
     let places = fence.as_ref().zip(line).map_or_else(Vec::new, |(fence, line)| match size {
@@ -173,7 +201,7 @@ fn lay(world: &mut World, id: EntityId, grounds: &Grounds) -> bool {
         None => fence.places(&line, [Vec3::splat(-0.5), Vec3::splat(0.5)], |at| grounds.height_at(at)).into_iter().take(1).collect(),
     });
     let there = world.children_of(id).unwrap_or_default().iter().copied();
-    let mut there = there.filter(|child| world.get::<FencePart3D>(*child).is_some()).collect::<Vec<_>>().into_iter();
+    let mut there = there.filter(|child| world.get::<PathPart3D>(*child).is_some()).collect::<Vec<_>>().into_iter();
     let mut is_new = false;
     if let Some(fence) = &fence {
         let mesh = Mesh3D { asset: fence.model.clone(), ..Mesh3D::default() };
@@ -189,7 +217,7 @@ fn lay(world: &mut World, id: EntityId, grounds: &Grounds) -> bool {
                     let Ok(part) = world.spawn_child(id, format!("Part {}", number + 1)) else { return is_new };
                     // Its components would give it one, but not before the first tick, and in an editor never.
                     world.set_spatial(part, Spatial::D3(Transform3D::default()));
-                    world.add(part, FencePart3D);
+                    world.add(part, PathPart3D);
                     world.set_world_matrix(part, *place);
                     world.snap(part);
                     is_new = true;
@@ -228,7 +256,7 @@ fn lay(world: &mut World, id: EntityId, grounds: &Grounds) -> bool {
     is_new
 }
 
-impl Fence3D {
+impl PathMesh3D {
     /// Where the models stand in the world. `size` is the box round one, and `ground` gives the height of the ground.
     fn places(&self, line: &Arc<Line>, [low, high]: [Vec3; 2], ground: impl Fn(Vec3) -> Option<f32>) -> Vec<Affine3> {
         let size = high - low;
@@ -242,10 +270,10 @@ impl Fence3D {
             return vec![];
         }
         let sides: &[f32] = match self.side {
-            FenceSide3D::Center => &[0.0],
-            FenceSide3D::Left => &[-1.0],
-            FenceSide3D::Right => &[1.0],
-            FenceSide3D::Both => &[-1.0, 1.0],
+            PathSide3D::Center => &[0.0],
+            PathSide3D::Left => &[-1.0],
+            PathSide3D::Right => &[1.0],
+            PathSide3D::Both => &[-1.0, 1.0],
         };
         let stand = |at: Vec3| at.with_y(ground(at).unwrap_or(at.y) + self.ground_offset);
         let mut all = vec![];
@@ -354,7 +382,7 @@ mod tests {
     #[test]
     fn the_sections_join_without_a_gap_and_go_up_with_the_ground() {
         let hill = |at: Vec3| Some((at.x * 0.3).sin() * 2.0);
-        let places = Fence3D::default().places(&straight(), SECTION, hill);
+        let places = PathMesh3D::default().places(&straight(), SECTION, hill);
         assert_eq!(places.len(), 11, "21 m are 11 sections, each a little shorter than the model");
         let ends = |place: &Affine3| [Vec3::ZERO, Vec3::X * 2.0].map(|end| place.transform_point3(end));
         for pair in places.windows(2) {
@@ -367,26 +395,26 @@ mod tests {
         }
         assert!(ends(&places[0])[0].length() < 1.0e-3 && (ends(&places[10])[1].x - 21.0).abs() < 1.0e-3);
 
-        let level = Fence3D { follow_slope: false, ..Fence3D::default() }.places(&straight(), SECTION, hill);
+        let level = PathMesh3D { follow_slope: false, ..PathMesh3D::default() }.places(&straight(), SECTION, hill);
         assert!(level.iter().all(|place| place.transform_vector3(Vec3::X).y.abs() < 1.0e-4));
     }
 
     #[test]
     fn it_stands_beside_the_path_on_the_side_that_was_asked_for() {
         let across = |side| {
-            let fence = Fence3D { side, edge_distance: 0.5, ..Fence3D::default() };
+            let fence = PathMesh3D { side, edge_distance: 0.5, ..PathMesh3D::default() };
             fence.places(&straight(), SECTION, |_| None).iter().map(|place| place.translation.z).collect::<Vec<_>>()
         };
         // To the right of somebody who goes towards +x is +z.
-        assert!(across(FenceSide3D::Right).iter().all(|z| (z - 2.5).abs() < 1.0e-3));
-        assert!(across(FenceSide3D::Left).iter().all(|z| (z + 2.5).abs() < 1.0e-3));
-        assert_eq!(across(FenceSide3D::Both).len(), 22);
+        assert!(across(PathSide3D::Right).iter().all(|z| (z - 2.5).abs() < 1.0e-3));
+        assert!(across(PathSide3D::Left).iter().all(|z| (z + 2.5).abs() < 1.0e-3));
+        assert_eq!(across(PathSide3D::Both).len(), 22);
 
         // A model whose long side is z goes along the path too, and lamps keep their distance and their shape.
         let deep = [Vec3::new(-0.05, 0.0, -1.0), Vec3::new(0.05, 1.0, 1.0)];
-        let places = Fence3D::default().places(&straight(), deep, |_| None);
+        let places = PathMesh3D::default().places(&straight(), deep, |_| None);
         assert!(places.iter().all(|place| place.transform_vector3(Vec3::Z).normalize().x > 0.999));
-        let lamps = Fence3D { spacing: 5.0, ..Fence3D::default() }.places(&straight(), [Vec3::splat(-0.1), Vec3::splat(0.1)], |_| None);
+        let lamps = PathMesh3D { spacing: 5.0, ..PathMesh3D::default() }.places(&straight(), [Vec3::splat(-0.1), Vec3::splat(0.1)], |_| None);
         let at: Vec<f32> = lamps.iter().map(|place| place.translation.x).collect();
         assert_eq!(at.len(), 5);
         assert!(at.iter().zip([0.5, 5.5, 10.5, 15.5, 20.5]).all(|(a, b)| (a - b).abs() < 1.0e-3), "{at:?}");
@@ -396,11 +424,11 @@ mod tests {
     #[test]
     fn odd_numbers_give_no_fence_and_no_crash() {
         for spacing in [f32::NAN, f32::INFINITY, 1.0e9] {
-            assert!(Fence3D { spacing, ..Fence3D::default() }.places(&straight(), SECTION, |_| None).len() < 13);
+            assert!(PathMesh3D { spacing, ..PathMesh3D::default() }.places(&straight(), SECTION, |_| None).len() < 13);
         }
-        assert!(Fence3D::default().places(&straight(), [Vec3::ZERO; 2], |_| None).is_empty());
+        assert!(PathMesh3D::default().places(&straight(), [Vec3::ZERO; 2], |_| None).is_empty());
         let bend = line(vec![Vec3::ZERO, Vec3::X * 6.0, Vec3::new(6.0, 0.0, 1.0), Vec3::Z], 8.0);
-        let places = Fence3D { side: FenceSide3D::Both, ..Fence3D::default() }.places(&bend, SECTION, |_| None);
+        let places = PathMesh3D { side: PathSide3D::Both, ..PathMesh3D::default() }.places(&bend, SECTION, |_| None);
         assert!(!places.is_empty() && places.iter().all(|place| place.is_finite()));
     }
 
@@ -410,9 +438,9 @@ mod tests {
         let fence = world.spawn("Fence");
         world.set_spatial(fence, Spatial::D3(Transform3D::default()));
         world.add(fence, Path3D { points: vec![Vec3::ZERO, Vec3::X * 20.0], ..Default::default() });
-        world.add(fence, Fence3D { model: AssetPath::new("fence.glb"), ..Fence3D::default() });
+        world.add(fence, PathMesh3D { model: AssetPath::new("fence.glb"), ..PathMesh3D::default() });
         assert!(!update(&mut world), "no component has started");
-        assert!(show_fences(&mut world), "an editor starts none, and has to show it all the same");
+        assert!(show_path_meshes(&mut world), "an editor starts none, and has to show it all the same");
         assert_eq!(world.children_of(fence).unwrap().len(), 1, "one stands there until its size is known");
 
         world.resources.get_or_default::<MeshShapes3D>().know_bounds(&AssetPath::new("fence.glb"), SECTION);
@@ -424,7 +452,7 @@ mod tests {
         let there = along(&world);
         assert_eq!(there.len(), 10);
         assert!(there.iter().zip(0..).all(|(at, number)| (at.x - number as f32 * 2.0).abs() < 1.0e-3), "{there:?}");
-        assert!(!show_fences(&mut world));
+        assert!(!show_path_meshes(&mut world));
         update(&mut world);
         assert!(!update(&mut world), "nothing is new");
 
@@ -436,7 +464,7 @@ mod tests {
         assert!(there.iter().zip(0..).all(|(at, number)| at.x.abs() < 1.0e-3 && (at.z - number as f32 * 2.0).abs() < 1.0e-3), "{there:?}");
         assert!(world.query::<Collider3D>().all(|(_, collider)| collider.size == SECTION[1] - SECTION[0]));
 
-        world.get_mut::<Fence3D>(fence).unwrap().model = AssetPath::default();
+        world.get_mut::<PathMesh3D>(fence).unwrap().model = AssetPath::default();
         assert!(update(&mut world));
         assert!(world.children_of(fence).unwrap().is_empty());
     }
