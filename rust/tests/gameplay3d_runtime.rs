@@ -220,6 +220,7 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("duration", _) => "100ms".into(),
         ("color", _) => "0xff4040".into(),
         ("asset", _) if name == "preset" => "environments.cave".into(),
+        ("asset", _) if name == "garment" => "garments.jacket".into(),
         ("asset", _) => "\"assets/tone.wav\"".into(),
         ("int", _) => "2".into(),
         ("text?", _) => "\"G\"".into(),
@@ -333,6 +334,7 @@ fn a_button() -> TickInput {
 
 /// The preset that a script goes over to which calls everything.
 const CAVE: &str = "environment Cave { fog: { density: 0.1 } }\n";
+const JACKET: &str = "let garment = { slot: \"outer\", model: \"clothes/jacket.glb\" };\n";
 
 /// A script that uses the whole table, and a scene with every component for it.
 fn whole_table() -> Files {
@@ -385,6 +387,7 @@ behaviour Probe {{
     let mut files = Files::scene(&script, &scene);
     files.0.insert("prefabs/thing.prefab.hor".into(), b"prefab 3d\nentity Thing {}".to_vec());
     files.0.insert("environments/cave.environment.hor".into(), CAVE.into());
+    files.0.insert("clothes/jacket.garment.hor".into(), JACKET.into());
     files.0.insert("assets/tone.wav".into(), tone());
     files
 }
@@ -521,6 +524,7 @@ fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
     );
     let mut files = Files::scene(&script, &scene);
     files.0.insert("environments/cave.environment.hor".into(), CAVE.into());
+    files.0.insert("clothes/jacket.garment.hor".into(), JACKET.into());
     let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     games.push(boot_compiled(&files));
@@ -545,6 +549,7 @@ fn the_script_that_calls_everything_runs_to_its_end() {
             ("scenes/cave.scene.hor", &format!("scene {world}\nentity Hall {{ Hall hall {{}} }}\n")),
             ("prefabs/cave.prefab.hor", &format!("prefab {world}\nentity Cave {{ Cave cave {{}} }}\n")),
             ("environments/cave.environment.hor", CAVE),
+            ("clothes/jacket.garment.hor", JACKET),
         ]);
         let manifest = "project {\n name: \"Calls\",\n namespace: Calls,\n version: 1.0.0,\n typing: checked,\n layers: [ground],\n tags: [coin],\n}\n";
         files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
