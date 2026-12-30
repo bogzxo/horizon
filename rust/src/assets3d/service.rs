@@ -389,12 +389,16 @@ impl CookService {
         }
         let kitchen = self.kitchen.clone();
         let run = move |live: &Arc<Live>, queue: &Arc<Queue>| {
-            let mut cooked = kitchen.mesh(&source, &options, keep, live, &Lanes::new(queue.clone(), live.clone()))?;
+            let cooked = kitchen.mesh(&source, &options, keep, live, &Lanes::new(queue.clone(), live.clone()));
+            // In a browser it is a future, and pieces aren't prepared for breaking there.
             #[cfg(not(target_arch = "wasm32"))]
-            if let MeshSource::Pieces(pieces) = &source {
-                cooked.fragments = crate::components3d::CookedFragments::prepared(cooked.mesh.rig(), pieces.cutting.scale);
-            }
-            Ok(cooked)
+            let cooked = cooked.map(|mut cooked| {
+                if let MeshSource::Pieces(pieces) = &source {
+                    cooked.fragments = crate::components3d::CookedFragments::prepared(cooked.mesh.rig(), pieces.cutting.scale);
+                }
+                cooked
+            });
+            cooked
         };
         let shelf = match &source_file {
             // A model is opened once for all of its parts. A prefab opens many.
