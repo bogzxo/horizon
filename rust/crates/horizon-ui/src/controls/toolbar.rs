@@ -46,6 +46,8 @@ pub struct Tool {
     /// What [`Action::Custom`] says when it is pressed.
     pub id: String,
     pub text: String,
+    /// What its text is the value of, in quiet words before it, such as `Light` before `Noon`.
+    pub label: String,
     pub icon: Option<Icon>,
     /// A color before its text, for one that leads to a color.
     pub swatch: Option<Color>,
@@ -82,6 +84,7 @@ impl Default for Tool {
         Self {
             id: String::new(),
             text: String::new(),
+            label: String::new(),
             icon: None,
             swatch: None,
             keys: String::new(),
@@ -185,6 +188,13 @@ impl Tool {
     #[must_use]
     pub fn with_icon(mut self, icon: Option<Icon>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// Says what its text is the value of.
+    #[must_use]
+    pub fn labelled(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
         self
     }
 
@@ -296,12 +306,15 @@ impl Tool {
         if role == Role::Switch {
             return node.checked(self.is_chosen);
         }
+        if !self.label.is_empty() {
+            node.value = std::mem::replace(&mut node.name, self.label.clone());
+        }
         node.is_selected = self.is_chosen;
         node
     }
 
     pub(crate) fn face(&self) -> Face<'_> {
-        let mut face = Face::text(&self.text).with_keys(&self.keys);
+        let mut face = Face::text(&self.text).with_keys(&self.keys).with_beside(&self.label, "");
         (face.icon, face.swatch, face.opens) = (self.icon, self.swatch, self.opens);
         face
     }

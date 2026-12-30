@@ -507,3 +507,41 @@ fn the_wheel_over_a_button_turns_the_list() {
     }
     assert!(first(&mut shown) > 3);
 }
+
+/// Buttons over a scene.
+struct Sides {
+    names: Vec<&'static str>,
+    asks: Asks,
+}
+
+impl ViewModel for Sides {
+    type Pick = ();
+
+    fn build(&self, parts: &mut Parts) {
+        parts.on_a_plate();
+        parts.tools(SEND, self.names.iter().map(|name| Tool::new(*name, *name)).collect());
+    }
+
+    fn heard(&mut self, _: &'static str, _: Said, _: &mut EventCtx) {}
+
+    fn asks(&mut self) -> &mut Asks {
+        &mut self.asks
+    }
+}
+
+#[test]
+fn a_plate_is_as_large_as_its_buttons() {
+    let view = |names: Vec<&'static str>| View::of(Sides { names, asks: Asks::default() });
+    let size_of = |view: &View<Sides>, most: f32| view.plate_size(most);
+    let [few, all] = [view(vec!["Front"]), view(vec!["Front", "Side", "Back"])];
+    let size = size_of(&all, 600.0);
+    assert!(size.x > size_of(&few, 600.0).x && size.y == size_of(&few, 600.0).y);
+    let plate = Rect::from_min_size(Vec2::new(12.0, 30.0), size);
+    let buttons = [0, 1, 2].map(|at| all.button_place(plate, SEND, at).expect("a button"));
+    for button in buttons {
+        assert!(plate.contains(button.min()) && plate.contains(button.max() - Vec2::ONE), "{button:?} in {plate:?}");
+    }
+    // The room is the same on both sides.
+    let [left, right] = [buttons[0].x - plate.x, plate.right() - buttons[2].right()];
+    assert!((left - right).abs() < 1.5 && left < 6.0, "{left} and {right}");
+}

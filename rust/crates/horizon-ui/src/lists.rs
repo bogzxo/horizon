@@ -18,7 +18,7 @@ use std::rc::Rc;
 mod cards;
 mod cells;
 mod lines;
-pub use cards::{Card, CardBadge, CardFace, CardGrid, CardLayout, CardSign, CardSource, Poster, cover, paint_cover};
+pub use cards::{Card, CardBadge, CardFace, CardGrid, CardLayout, CardSign, CardSource, CarriedCard, Poster, cover, paint_cover};
 pub use cells::CellEdit;
 use cells::Cells;
 pub(crate) use lines::Carried;
