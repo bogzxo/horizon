@@ -653,7 +653,7 @@ impl Rig {
             // Errors that grow with the bones, and the distance of the whole or that of the bones of a group. It is taken in the
             // world, because the space of a mesh that is squashed has other distances.
             let head = self.world.instances[instance.pose as usize];
-            let [[x, y, z, radius], [.., stretch], [low, high, ..]] = head.world;
+            let [[x, y, z, radius], [.., stretch], [cover_low, cover_middle, _, cover_high]] = head.world;
             let middle = Vec4::new(x, y, z, 1.0);
             let middle = Vec3::from(instance.world.map(|row| Vec4::from(row).dot(middle)));
             let away = middle.distance(uniform.camera_pos.into()) / instance.max_scale;
@@ -671,10 +671,13 @@ impl Rig {
                 let nearest = of_all.max(away / instance.max_scale);
                 error * scale * stretch > nearest * (nearest * falloff).max(1.0)
             };
-            let covered = BodyZones(low as u64 | (high as u64) << 24);
+            let covered = BodyZones::from_words([cover_low, cover_middle, cover_high]);
             let rooms = mesh.rig.as_ref().map_or(&[][..], |rig| &rig.rooms);
             let is_covered = |cluster: u32| {
-                !rooms.is_empty() && !covered.is_empty() && rooms::zones_of(rooms, cluster as usize).are_in(covered)
+                let layout = mesh.clusters[cluster as usize].layout_bits;
+                let required = CLUSTER_BONES | CLUSTER_ROOMS;
+                let zones = rooms::zones_of(rooms, cluster as usize);
+                layout & required == required && !zones.is_empty() && zones.are_in(covered)
             };
             let cut = mesh.cut_by(&refined, &|page| resident[page as usize]);
             return cut.into_iter().filter(|c| !is_covered(*c)).map(|c| c + gpu.cluster_base).collect();
