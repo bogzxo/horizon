@@ -259,6 +259,11 @@ impl WearEffect3D {
         for (field, value) in fields {
             let read = |to: &mut Option<f32>| read_float(value).map(|number| *to = Some(number));
             let given = match field.as_str() {
+                "place" | "amount" | "size" | "length" | "direction" | "spread" | "depth" | "color" | "roughness" | "metallic" | "opacity"
+                    if matches!(value, Value::Null) =>
+                {
+                    Ok(())
+                }
                 "effect" => case(value, &KINDS).map(|kind| own.effect = kind),
                 "preset" => case(value, &PRESETS).map(|preset| own.preset = preset),
                 "enabled" => read_bool(value).map(|on| own.enabled = on),
@@ -346,6 +351,15 @@ mod tests {
         assert!(wrong(&[("size", Value::Bool(true))]).starts_with("`size`"));
         assert!(wrong(&[("colour", Value::Null)]).contains("no such field"));
         assert!(WearEffect3D::read(&Value::Number(1.0)).unwrap_err().contains("must be a block"));
+    }
+
+    #[test]
+    fn null_uses_the_preset_for_optional_fields() {
+        let optional = ["place", "amount", "size", "length", "direction", "spread", "depth", "color", "roughness", "metallic", "opacity"];
+        let fields = optional.into_iter().map(|field| (field.to_owned(), Value::Null)).collect();
+        assert_eq!(WearEffect3D::read(&Value::Object(fields)).unwrap(), WearEffect3D::default());
+        let required = Value::Object(vec![("enabled".to_owned(), Value::Null)]);
+        assert!(WearEffect3D::read(&required).is_err());
     }
 
     #[test]
