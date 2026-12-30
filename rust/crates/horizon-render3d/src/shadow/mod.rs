@@ -172,10 +172,6 @@ pub(crate) const C_SHADOW_PAGES: u32 = C_CUBES + 1;
 const _: () = assert!(C_SHADOW_PAGES < 48);
 const S_COARSER: u64 = 7;
 const S_SLOT_COUNT: u64 = 136;
-/// A bit for each view of a lamp with plants, and where the table has them for whoever reads shadows.
-const S_PLANT_VIEWS: u64 = 400;
-const PLANT_VIEWS_AT: u64 = 123_296;
-const _: () = assert!(PLANT_VIEWS_AT + VIEW_WORDS as u64 <= DEPTH_AT && S_PLANT_VIEWS + VIEW_WORDS as u64 <= S_CALM);
 const S_CALM: u64 = 504;
 const M_DRAWN: u64 = 17_280;
 /// Counters of what goes under the movers.
@@ -1564,16 +1560,11 @@ impl Shadow {
         if pool.plants != 0 {
             run.run(passes::SWAY_FREE, [pool.plants.div_ceil(64), 1]);
             run.run(passes::SWAY_GIVE, slots);
-            run.run(passes::SWAY_BESIDE, slots);
             run.run(passes::FIELD_CLEAR, [pool.plants, 1]);
             run.size(7);
             run.indirect(passes::FIELD_TOPS, None, A_SWAYS);
             run.indirect(passes::FIELD_SUMS, None, A_SWAYS);
             run.run(passes::FIELD_SPREAD, [pool.plants, 1]);
-        }
-        if pool.plants != 0 {
-            let words = VIEW_WORDS as u64 * 4;
-            encoder.copy_buffer_to_buffer(&pool.state, S_PLANT_VIEWS * 4, &scene.shadow_table, PLANT_VIEWS_AT * 4, words);
         }
         // The shadow draw lists are separate from the main visibility list.
         // Capture their final overflow flags before next frame's recovery.

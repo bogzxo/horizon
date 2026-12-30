@@ -74,40 +74,6 @@ fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
     pages[SWAY_TABLE + id.x] = place | ((place - 1u - shadows.slots) << 16u);
 }
 
-/// Says for each slot without plants whether a page next to its own has some, and for each view of a lamp whether any of its pages has. A
-/// filter is hardly ever wider than a page, and what the wind moves out of a page has a place in the one it goes to. So whoever reads a
-/// page without this mark has no plants to look for. It runs behind `cs_sway_give`, because the places are those of this frame then.
-@compute @workgroup_size(64)
-fn cs_sway_beside(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= shadows.slots || slots[id.x].page == 0u { return; }
-    let page = slots[id.x].page - 1u;
-    var first = page & ~(LEVEL_PAGES - 1u);
-    var side = 32u;
-    var wraps = true;
-    if page >= LOCAL_PAGES {
-        let of_view = (page - LOCAL_PAGES) % LOCAL_STRIDE;
-        let level = local_level_of(of_view);
-        first = page - of_view + level_start(level);
-        side = LOCAL_SIDE >> level;
-        wraps = false;
-        if slots[SWAY_OF + id.x].page != 0u {
-            let view = (page - LOCAL_PAGES) / LOCAL_STRIDE;
-            atomicOr(&state[S_PLANT_VIEWS + view / 32u], 1u << (view % 32u));
-        }
-    }
-    if (pages[SWAY_TABLE + id.x] & ~SWAY_BESIDE) != 0u { return; }
-    let own = vec2<i32>(vec2<u32>((page - first) % side, (page - first) / side));
-    var beside = 0u;
-    for (var i = 0; i < 9; i++) {
-        var at = own + vec2<i32>(i % 3 - 1, i / 3 - 1);
-        if wraps { at &= vec2<i32>(i32(side) - 1); }
-        if i == 4 || any(at < vec2<i32>(0)) || any(at >= vec2<i32>(i32(side))) { continue; }
-        let slot = pages[first + u32(at.y) * side + u32(at.x)];
-        if slot != 0u && slots[SWAY_OF + slot - 1u].page != 0u { beside = SWAY_BESIDE; }
-    }
-    pages[SWAY_TABLE + id.x] = beside;
-}
-
 fn is_new(place: u32) -> bool { return place < shadows.plants && slots[shadows.slots + place].page != 0u && slots[shadows.slots + place].used == shadows.frame; }
 
 @compute @workgroup_size(256)

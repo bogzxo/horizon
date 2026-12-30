@@ -7,7 +7,7 @@ use crate::renderer::Late;
 use crate::resources::{Gpu, storage_buffer};
 
 /// `COUNTED_*` in counted.wgsl, in their order.
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 7] = [
     "lamps in the list of a pixel",
     "lamps whose light can arrive",
     "shadow reads for the bits",
@@ -15,9 +15,6 @@ const NAMES: [&str; 10] = [
     "lamps with a shadow that can arrive",
     "of them the same for 4 x 4 pixels",
     "of them the same for 8 x 8 pixels",
-    "lamps in whose view plants may sway",
-    "of them with plants in or beside the page",
-    "pages of the sun with plants in or beside them",
 ];
 /// `COUNTED_PLACES` there.
 const PLACES: usize = 512;
@@ -97,5 +94,5 @@ fn counts_say_the_mean_and_where_nearly_all_pixels_are() {
 fn counted_wgsl_has_the_same_places() {
     let text = include_str!("counted.wgsl");
     assert!(text.contains(&format!("const COUNTED_PLACES = {PLACES}u;")));
-    assert!(text.contains(&format!("const COUNTED_PLANT_SUN = {}u;", NAMES.len() - 1)));
+    assert!(text.contains(&format!("const COUNTED_CALM_TILE = {}u;", NAMES.len() - 1)));
 }

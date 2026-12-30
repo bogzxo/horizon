@@ -35,7 +35,6 @@ struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32, world
 const LIGHT_BASE = 92160u;            // in `pages`, `SHADOW_LIGHT_BASE` of shadow.wgsl
 const ANSWERS = 93185u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
 const SWAY_TABLE = 117761u;           // in `pages`, `SHADOW_SWAYS` of shadow.wgsl
-const SWAY_BESIDE = 0x80000000u;      // `SWAYS_BESIDE` there
 const DEPTH_SHIFT = 123392u;          // f32 per slot, added to depth drawn with a previous origin
 const SWAY_FIELDS = 127488u;           // in `pages`, `SHADOW_FIELDS` of shadow.wgsl
 /// Behind the fields, with FLAG_HIDES: for each slot the page + 1 for which the rest holds, or 0, and then the farthest depth
@@ -67,7 +66,6 @@ const S_GROUPS = 293u;                // groups of instances to look at
 const S_REBASE = 294u;                // a draw will replace a page from an older depth range
 const S_RANK_COUNT = 300u; const S_RANK_NEXT = 332u;         // + rank
 const S_JOINED = 505u;                // boxes around groups, instead of S_BOXES when those were too many
-const S_PLANT_VIEWS = 400u;           // a bit for each view of a lamp with plants, `SHADOW_PLANT_VIEWS` of shadow.wgsl
 const S_CALM = 504u;                  // times in a row that a camera had nothing to draw and nothing to wait for
 const S_HURRY = 506u;                 // the even part of a frame when the last hurry began
 const S_SEEN = 507u;                  // clusters that the culling run has listed

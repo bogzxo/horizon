@@ -25,7 +25,7 @@ fn is_new(view: u32) -> bool {
     if turns.plants == 0u { return false; }
     for (var page = 0u; page < SHADOW_LOCAL_STRIDE; page++) {
         let answer = shadow_table[SHADOW_ANSWERS + (view - SHADOW_LOCAL_VIEWS) * SHADOW_LOCAL_STRIDE + page] & 0xffffu;
-        if answer != 0u && shadow_sways(answer) != 0u { return true; }
+        if answer != 0u && shadow_table[SHADOW_SWAYS + answer - 1u] != 0u { return true; }
     }
     return false;
 }

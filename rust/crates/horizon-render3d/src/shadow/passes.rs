@@ -215,7 +215,6 @@ pub const PASSES: &[PassDesc] = &[
     draw("vs_page_cut", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
     draw("vs_page_cut_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
     draw("vs_page_inside", &[], &[DRAW_VIEW, PAIR_GEOMETRY]),
-    compute("cs_sway_beside", 3, SWAYS, &[PLAIN, &[], &[], &[STATE, SLOTS, TABLE]]),
     marking("cs_mark_near"),
     indirect("cs_hides", 4, HIDES, &[PLAIN, &[texture_depth(8, C)], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
 ];
@@ -265,8 +264,6 @@ pub const CLEAR_PLANTS: usize = 34;
 pub const DRAWS: usize = 35;
 /// Whole opaque clusters that lie inside their page.
 pub const DRAW_INSIDE: usize = 41;
-/// Which pages have plants next to them, and which views of lamps have any.
-pub const SWAY_BESIDE: usize = PASSES.len() - 3;
 pub const MARK_NEAR: usize = PASSES.len() - 2;
 /// How far the pages that were drawn let light through.
 pub const HIDE: usize = PASSES.len() - 1;
