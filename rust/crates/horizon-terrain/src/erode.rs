@@ -25,17 +25,24 @@ const CORNER_ALLOWANCE: f32 = 0.08;
 
 /// Moves loose material down slopes steeper than `talus` degrees. Each pair exchanges material at most once per pass.
 pub(crate) fn thermal(heights: &mut [f32], size: IVec2, cell: f32, talus: f32, passes: f32, changes: &mut Vec<f32>) {
+    thermal_with_progress(heights, size, cell, talus, passes, changes, &mut |_| true);
+}
+
+pub(crate) fn thermal_with_progress(heights: &mut [f32], size: IVec2, cell: f32, talus: f32, passes: f32, changes: &mut Vec<f32>, progress: &mut dyn FnMut(f32) -> bool) -> bool {
     if !talus.is_finite() || !(0.0..90.0).contains(&talus) || !(passes > 0.0) || size.min_element() < 2 {
-        return;
+        return true;
     }
     if heights.len() > FINE && passes > 1.0 {
-        return coarse(heights, size, cell, |lower, size, cell| thermal(lower, size, cell, talus, passes, changes));
+        return coarse(heights, size, cell, |lower, size, cell| thermal_with_progress(lower, size, cell, talus, passes, changes, &mut |at| progress(at * 0.85)))
+            && progress(1.0);
     }
     let (wide, deep) = (size.x as usize, size.y as usize);
     let level = talus.to_radians().tan() * cell;
     let diagonal = level * std::f32::consts::SQRT_2;
     changes.resize(heights.len(), 0.0);
-    for pass in 0..passes.ceil() as usize {
+    let count = passes.ceil() as usize;
+    for pass in 0..count {
+        if !progress(pass as f32 / count as f32) { return false; }
         let share = (passes - pass as f32).min(1.0) / 16.0;
         changes.fill(0.0);
         let mut move_ground = |from: usize, to: usize, limit: f32| {
@@ -58,6 +65,7 @@ pub(crate) fn thermal(heights: &mut [f32], size: IVec2, cell: f32, talus: f32, p
             *height += change;
         }
     }
+    progress(1.0)
 }
 
 /// Numbers that look random and are the same on every system.
@@ -166,25 +174,33 @@ impl Land<'_> {
 
 /// Lets it rain on heights in metres, `size` corners along x and z. `amount` goes from 0 to 1. The same `seed` gives the same land.
 pub(crate) fn erode(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64) {
+    erode_with_progress(heights, size, cell, amount, seed, &mut |_| true);
+}
+
+pub(crate) fn erode_with_progress(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64, progress: &mut dyn FnMut(f32) -> bool) -> bool {
     if size.x < 4 || size.y < 4 || heights.len() != (size.x * size.y) as usize {
-        return;
+        return true;
     }
     if heights.len() > FINE {
-        return coarse(heights, size, cell, |lower, size, cell| erode(lower, size, cell, amount, seed));
+        return coarse(heights, size, cell, |lower, size, cell| erode_with_progress(lower, size, cell, amount, seed, &mut |at| progress(at * 0.85)))
+            && progress(1.0);
     }
     let (mut dice, within) = (Dice(seed), (size - 2).as_vec2());
     // A small brush has less than one drop in a frame, so the dice say whether there is one.
     let drops = ((heights.len() as f32 * DROPS * amount.clamp(0.0, 1.0) + dice.next()) as usize).min(MOST);
     if drops == 0 {
-        return;
+        return true;
     }
     let mut washed: Vec<f32> = heights.iter().map(|height| height / cell).collect();
     let mut land = Land { heights: &mut washed, size };
-    for _ in 0..drops {
+    for at in 0..drops {
+        if at % 256 == 0 && !progress(at as f32 / drops as f32 * 0.9) { return false; }
         let place = Vec2::new(dice.next(), dice.next()) * within;
         land.drop(place);
     }
+    if !progress(0.9) { return false; }
     apply_pass(heights, size, cell, |corner, height| (washed[corner] - height / cell) * cell);
+    progress(1.0)
 }
 
 /// Spreads sediment displacement, then limits isolated peaks and hollows caused by the rain. A channel whose
@@ -221,12 +237,12 @@ fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn
     heights.copy_from_slice(&changes);
 }
 
-fn coarse(heights: &mut [f32], size: IVec2, cell: f32, erode: impl FnOnce(&mut [f32], IVec2, f32)) {
+fn coarse(heights: &mut [f32], size: IVec2, cell: f32, erode: impl FnOnce(&mut [f32], IVec2, f32) -> bool) -> bool {
     let half = (size + 1) / 2;
     let corner = |x: i32, y: i32| heights[(y * size.x + x) as usize];
     let before: Vec<f32> = (0..half.y).flat_map(|y| (0..half.x).map(move |x| (x, y))).map(|(x, y)| corner(x * 2, y * 2)).collect();
     let mut washed = before.clone();
-    erode(&mut washed, half, cell * 2.0);
+    if !erode(&mut washed, half, cell * 2.0) { return false; }
     // What is finer than that stays, and only the difference goes over it.
     let by = |x: i32, y: i32| {
         let number = (y.min(half.y - 1) * half.x + x.min(half.x - 1)) as usize;
@@ -238,6 +254,7 @@ fn coarse(heights: &mut [f32], size: IVec2, cell: f32, erode: impl FnOnce(&mut [
         let (right, bottom) = (left + x % 2, top + y % 2);
         (by(left, top) + by(right, top) + by(left, bottom) + by(right, bottom)) * 0.25
     });
+    true
 }
 
 #[cfg(test)]

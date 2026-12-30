@@ -121,6 +121,8 @@ pub struct Stroke {
     noise: FastNoiseLite,
     /// Another number for each time that it rains.
     rain: u64,
+    /// Distance to the next thermal dab. None puts the first dab at the start of the stroke.
+    thermal_left: Option<f64>,
     around: Vec<f32>,
     smooth: Vec<f32>,
     sums: Vec<f32>,
@@ -145,6 +147,7 @@ impl Stroke {
             touched: Area::EMPTY,
             noise,
             rain: (seed as u32 as u64) << 32,
+            thermal_left: None,
             around: Vec::new(),
             smooth: Vec::new(),
             sums: Vec::new(),
@@ -168,6 +171,9 @@ impl Stroke {
             return Area::EMPTY;
         }
         let radius = self.brush.radius.max(LEAST * heights.cell());
+        if self.brush.tool == Tool::Thermal {
+            return self.thermal_along(heights, place, radius);
+        }
         // Close enough together that a quick stroke is a valley and no row of holes.
         let steps = ((place - self.last).length() / (radius * 0.25)).ceil().clamp(1.0, 256.0);
         let mut changed = Area::EMPTY;
@@ -175,6 +181,26 @@ impl Stroke {
             let at = self.last.lerp(place, step as f32 / steps);
             changed = changed.join(&self.dab(heights, at, radius, seconds / steps));
         }
+        self.last = place;
+        self.touched = self.touched.join(&changed);
+        changed
+    }
+
+    fn thermal_along(&mut self, heights: &mut Heights, place: Vec2, radius: f32) -> Area {
+        let from = self.last.as_dvec2();
+        let to = place.as_dvec2();
+        let length = from.distance(to);
+        let step = f64::from(radius) * 0.25;
+        let mut next = self.thermal_left.unwrap_or(0.0).min(step);
+        let mut changed = Area::EMPTY;
+        while next <= length + 1e-7 {
+            let share = if length == 0.0 { 0.0 } else { (next / length).min(1.0) };
+            let at = from.lerp(to, share).as_vec2();
+            let at = Vec2::new(round(at.x), round(at.y));
+            changed = changed.join(&self.dab(heights, at, radius, 1.0 / 12.0));
+            next += step;
+        }
+        self.thermal_left = Some((next - length).max(1e-7));
         self.last = place;
         self.touched = self.touched.join(&changed);
         changed

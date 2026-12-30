@@ -30,6 +30,39 @@ fn stroke(heights: &mut Heights, brush: Brush, way: &[Vec2], seconds: f32, seed:
 }
 
 #[test]
+fn thermal_erosion_depends_on_the_brush_path_and_not_its_speed_or_frame_rate() {
+    let before = hills();
+    let brush = Brush { tool: Tool::Thermal, radius: 8.0, strength: 0.8, talus: 12.0, ..Default::default() };
+    let move_along = |frames, seconds| {
+        let mut heights = before.clone();
+        let path: Vec<_> = (0..=frames).map(|frame| Vec2::new(-24.0 + 48.0 * frame as f32 / frames as f32, 5.0)).collect();
+        assert!(stroke(&mut heights, brush, &path, seconds, 7).is_some());
+        heights
+    };
+    let fast = move_along(15, 1.0 / 30.0);
+    let slow = move_along(288, 1.0 / 144.0);
+    assert_eq!(fast.differs(&slow), Area::EMPTY);
+}
+
+#[test]
+fn cancelling_whole_erosion_leaves_all_heights_alone() {
+    use horizon_terrain::{Reach, Shape};
+
+    let before = hills();
+    for shape in [Shape::Erode(1.0, 7), Shape::Thermal { amount: 1.0, talus: 12.0 }] {
+        let mut heights = before.clone();
+        let mut last = 0.0;
+        let patch = heights.shape_with_progress(shape, &[Vec3::ZERO], Reach { full: 120.0, fade: 0.0 }, whole(), &mut |at| {
+            last = at;
+            at < 0.4
+        });
+        assert!(last >= 0.4);
+        assert!(patch.is_none());
+        assert_eq!(before.differs(&heights), Area::EMPTY);
+    }
+}
+
+#[test]
 fn a_size_is_made_of_whole_pieces_around_the_middle() {
     assert_eq!(whole(), Area::new(IVec2::splat(-256), IVec2::splat(257)));
     // 200 m are 3.125 pieces on either side, so there are 4.
