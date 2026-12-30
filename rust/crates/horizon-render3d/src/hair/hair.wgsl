@@ -36,6 +36,8 @@ struct GpuHair {                      // 256 bytes
 /// direction out of the hair in the upper half of the last one.
 const POSED_WORDS = 6u;
 const MOST_STEPS = 32u;
+/// The least share of its pixels that a strand covers, see `hair_solid` in trial.rs.
+const TRIAL_HAIR_SOLID = 0.0;
 
 fn fold(n: vec3<f32>) -> vec2<f32> {
     let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-9);
@@ -270,6 +272,18 @@ fn tone_of(strand: u32) -> f32 {
     return mix(hashed(cell.x * 73u + cell.y * 5779u + cell.z * 91813u), hashed(strand + 40503u), 0.35);
 }
 
+/// The share of its pixels that a strand covers where it is thinner than them. A pixel that is hit in every tenth frame is a dot that
+/// comes and goes. So of ten strands that each cover a tenth, three cover a third and the others have ended, each at a place of its own.
+/// Together they cover the same.
+fn covers(share: f32, strand: u32) -> f32 {
+    if TRIAL_HAIR_SOLID <= 0.0 || share >= TRIAL_HAIR_SOLID { return share; }
+    let stay = share / max(TRIAL_HAIR_SOLID, 0.01);
+    // Those next to the border between the ones that end and the ones that stay are in between, so that none goes in one step as the
+    // camera comes closer.
+    let between = max(0.4 * min(stay, 1.0 - stay), 1.0e-4);
+    return TRIAL_HAIR_SOLID * clamp((stay - hashed(strand + 1313u)) / between + 0.5, 0.0, 1.0);
+}
+
 @vertex
 fn vs_hair(@builtin(vertex_index) vertex: u32, @builtin(instance_index) number: u32) -> Ribbon {
     let step = vertex >> 1u;
@@ -305,7 +319,7 @@ fn vs_hair(@builtin(vertex_index) vertex: u32, @builtin(instance_index) number: 
     out.normal = unfold(unpack4x8unorm(last >> 16u).xy * 2.0 - 1.0);
     out.tangent = tangent;
     out.came = vec3<f32>(unpack2x16float(posed_hair[at + 4u]), unpack2x16float(last).x);
-    out.along = vec3<f32>(along, real / wide, kept.z);
+    out.along = vec3<f32>(along, covers(real / wide, number), kept.z);
     out.chance = chance_of(number);
     out.tone = tone_of(number);
     return out;
