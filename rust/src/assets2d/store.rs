@@ -767,6 +767,33 @@ pub(crate) fn is_aseprite(path: &str) -> bool {
 }
 
 #[cfg(test)]
+mod includes {
+    use super::*;
+    use horizon_content::DiskSource;
+
+    #[test]
+    fn a_missing_prefab_is_a_dependency_and_can_be_restored_to_an_open_scene() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("prefabs")).unwrap();
+        let scene = "Room.scene.hor";
+        let lamp = "prefabs/lamp.prefab.hor";
+        std::fs::write(root.join(scene), "scene 3d entity Light : prefabs.lamp {}").unwrap();
+        let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(DiskSource::with_root(root)))));
+        let (entities, without) = assets.entities_there_are(scene).unwrap();
+        assert_eq!(without.len(), 1);
+        assert!(entities[0].components.is_empty());
+        assert_eq!(assets.document_dependencies(scene), [assets.store().resolve_path(lamp)]);
+
+        std::fs::write(root.join(lamp), "prefab 3d entity Lamp { OmniLight3D light {} }").unwrap();
+        assets.invalidate(lamp);
+        let (entities, without) = assets.entities_there_are(scene).unwrap();
+        assert!(without.is_empty());
+        assert_eq!(entities[0].components[0].type_name, "OmniLight3D");
+    }
+}
+
+#[cfg(test)]
 mod float_assets {
     use super::*;
     use crate::assets2d::SceneAssets;
