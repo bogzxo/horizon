@@ -196,6 +196,25 @@ pub enum MeshSource {
     /// A piece of a terrain that somebody has sculpted, where it lies in the terrain. Its slot is called
     /// [`TERRAIN_SLOT`].
     Terrain(Part),
+    /// A mesh generated from scene geometry and settings.
+    Made(Arc<MadeMesh>),
+}
+
+/// Input to the generated-mesh cooker. The cuts use the scene's axes and distances in meters.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MadeMesh {
+    Road {
+        cuts: Vec<crate::nature::Cut>,
+        surface_length: f32,
+    },
+}
+
+impl MadeMesh {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Road { .. } => "road surface",
+        }
+    }
 }
 
 /// The ending of prefabs.
@@ -324,6 +343,8 @@ pub enum CookFailure {
     Stopped,
     #[error("cooking meshes and textures isn't supported on this platform")]
     NotBuilt,
+    #[error("cooking {what} is unavailable")]
+    MadeUnavailable { what: &'static str },
     /// In a browser, where nothing can be cooked.
     #[error("{what} wasn't published with the game. For the browser it must be used in a scene or prefab")]
     NotPacked { what: String },
