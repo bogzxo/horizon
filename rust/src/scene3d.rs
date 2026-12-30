@@ -47,7 +47,7 @@ pub(crate) use link::FakeRenderer;
 pub(crate) use link::{Making3D, STANDS_STILL};
 pub use looks::provide_scene_looks;
 #[cfg(feature = "scripting")]
-pub(crate) use looks::{SceneLooks, provide_project_looks, provide_referenced_materials, read_environment_preset};
+pub(crate) use looks::{SceneLooks, provide_project_looks, provide_referenced_looks, read_environment_preset};
 #[cfg(not(target_arch = "wasm32"))]
 pub use ahead::wanted_ahead;
 #[cfg(not(target_arch = "wasm32"))]
