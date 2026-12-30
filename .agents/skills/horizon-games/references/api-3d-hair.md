@@ -57,7 +57,7 @@ Lets scripts change the clothes of a figure, on the entity with its `Mesh3D` and
 | `enabled` | bool | `true` | Whether it is active. |
 | `hide_covered` | bool | `true` | Whether the parts of the body that the clothes cover are not drawn, so they can't come through the clothes. |
 | `wear(garment: asset, tint?: color, denier?: float)` |  | | Puts on a garment, for example `me.outfit.wear(garments.jacket, tint: 0x443322)`. Replaces what is worn in the same slot and layer. A garment in the slot `full` also replaces `top` and `legs`. |
-| `take_off(slot: choice)` |  | | Takes off the garment in a slot. |
+| `take_off(slot: choice)` |  | | Takes off all garments in a slot, on every layer. |
 
 ## `SoftMotion3D`
 
