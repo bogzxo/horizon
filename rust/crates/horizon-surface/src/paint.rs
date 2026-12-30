@@ -18,7 +18,7 @@ pub const NEUTRAL: u8 = 128;
 pub(crate) const SIDE: i32 = 8;
 pub(crate) const CELLS: usize = (SIDE * SIDE * SIDE) as usize;
 
-type Brick = Box<[u8; CELLS]>;
+type Brick = Arc<[u8; CELLS]>;
 type Key = [i32; 3];
 
 /// What a brush does.
@@ -122,7 +122,8 @@ impl Paint {
     fn set(&mut self, cell: IVec3, value: u8, patch: &mut Patch) {
         let (key, inside) = key_of(cell);
         patch.bricks.entry(key).or_insert_with(|| self.bricks.get(&key).cloned());
-        self.bricks.entry(key).or_insert_with(|| Box::new([NEUTRAL; CELLS]))[inside] = value;
+        let brick = self.bricks.entry(key).or_insert_with(|| Arc::new([NEUTRAL; CELLS]));
+        Arc::make_mut(brick)[inside] = value;
     }
 
     /// One dab of a brush over the cells that [`Cells::reach`] has found. All dabs of a stroke go into the same `patch`. Whether
@@ -155,6 +156,15 @@ impl Paint {
     fn even(&self, cell: IVec3) -> f32 {
         let all = around().map(|beside| cell + beside).chain([cell]);
         all.map(|cell| f32::from(self.get(cell))).sum::<f32>() / 27.0
+    }
+
+    /// Restores every painted cell to neutral and keeps what they had for undo.
+    pub fn clear(&mut self, patch: &mut Patch) -> bool {
+        let changed = !self.bricks.is_empty();
+        for (key, brick) in std::mem::take(&mut self.bricks) {
+            patch.bricks.entry(key).or_insert(Some(brick));
+        }
+        changed
     }
 
     /// Goes back to what `patch` has, which then has what was here. The same call again goes forward.
@@ -272,7 +282,7 @@ pub fn read(file: &[u8]) -> Result<(f32, BTreeMap<String, Arc<Paint>>), FileErro
             if key.iter().any(|along| along.unsigned_abs() > 1 << 24) {
                 return Err(FileError::Damaged);
             }
-            paint.bricks.insert(key, Box::new(take(&mut plain)?));
+            paint.bricks.insert(key, Arc::new(take(&mut plain)?));
         }
         kinds.insert(name, Arc::new(paint));
     }
@@ -304,6 +314,27 @@ mod tests {
 
     fn at(x: f32, y: f32) -> Vec3 {
         Vec3::new(x, y, 0.2)
+    }
+
+    #[test]
+    fn a_paint_snapshot_shares_bricks_until_a_dab_changes_them() {
+        let (mut paint, mut patch) = (Paint::default(), Patch::default());
+        let first = IVec3::ZERO;
+        let other = IVec3::X * SIDE;
+        paint.set(first, 220, &mut patch);
+        paint.set(other, 180, &mut patch);
+        let saved = paint.clone();
+
+        let mut patch = Patch::default();
+        paint.set(first, 90, &mut patch);
+        let first_key = key_of(first).0;
+        let other_key = key_of(other).0;
+        assert_eq!(saved.get(first), 220);
+        assert_eq!(paint.get(first), 90);
+        assert!(Arc::ptr_eq(&paint.bricks[&other_key], &saved.bricks[&other_key]));
+        assert!(Arc::ptr_eq(patch.bricks[&first_key].as_ref().unwrap(), &saved.bricks[&first_key]));
+        paint.swap(&mut patch);
+        assert_eq!(paint, saved);
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub use ragdoll::{Bend3D, PartPlace3D, Ragdoll3DSetup, RagdollPart3D};
 pub use rubble::{Ground3D, settle, settle_cut};
 pub use scene::{Problem3D, place};
 pub use settle::Settling;
-pub use shapes::{Bond3D, Fragment3D, Fragments3D, ShapeData, ShapeKey, ShapePiece, ShapeRegistry, ShapeStore, SharedData};
+pub use shapes::{Bond3D, Fragment3D, Fragments3D, MeshRay, ShapeData, ShapeKey, ShapePiece, ShapeRegistry, ShapeStore, SharedData};
 
 /// Says what an entity is made of, at a place on it or as a whole. `Auto` when nobody knows.
 pub type Kinds3D = fn(&World, EntityId, Option<Vec3>) -> horizon_nature::SurfaceType;

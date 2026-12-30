@@ -14,6 +14,7 @@ mod colors;
 pub mod files;
 mod icons;
 pub mod parts;
+pub mod tool_rows;
 pub mod tabs;
 
 pub use colors::ink_on;

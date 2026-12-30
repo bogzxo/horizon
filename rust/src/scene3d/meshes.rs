@@ -636,6 +636,10 @@ impl MeshTable {
         (entry.version, entry.ready.as_ref())
     }
 
+    pub(super) fn waits_for(&self, handle: MeshHandle) -> bool {
+        self.library.is_some() && self.entries[handle.0 as usize].is_awaited()
+    }
+
     /// Takes in what has become ready since the last frame, or at least a part of it. `epoch` is that of the frame being
     /// made, and `covered` whether something covers its picture.
     pub fn update(&mut self, epoch: u64, covered: bool) {

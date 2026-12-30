@@ -74,6 +74,7 @@ pub struct LookFiles3D {
     looked: SeenChanges,
     /// Grooms that are being read for the first time. A scene counts as loaded only when its figures have their hair.
     pub(crate) grooms_to_come: usize,
+    pub(crate) growth_to_come: bool,
     /// Grooms that can't be read, each with one sentence about why. The figures keep their cards.
     pub(crate) lost_grooms: BTreeMap<AssetPath, String>,
 }
@@ -168,6 +169,11 @@ impl LookFiles3D {
             LookFile::Groom(groom) => Some(groom.clone()),
             _ => None,
         }
+    }
+
+    /// Whether a requested growth paint file is still being read.
+    pub fn awaits_growth(&self) -> bool {
+        self.growth_to_come
     }
 
     /// What is painted in a `.growth` file, once it is read.
