@@ -125,28 +125,30 @@ pub(crate) fn build(
     if rects.is_empty() {
         return flat(Some(RoofFault::Angles));
     }
-    let envelope = |spread: f32, lowered: f32, slots| {
-        let margin = Vec2::splat(margin + spread);
+    let pitched = || {
+        let margin = Vec2::splat(margin);
         let mut sections = rects.iter().enumerate().map(|(index, &(low, high))| {
             let roof = Section {
                 low: low - margin,
                 high: high + margin,
-                base: base - spread * (1.0 + pitch) + index as f32 * stagger,
-                eave: eave - lowered - spread * pitch,
+                base: base + index as f32 * stagger,
+                eave,
                 pitch,
             };
-            roof.mesh(spec.style, frame, texture, slots)
+            roof.mesh(spec.style, frame, texture, ROOF)
         });
         let first = sections.next().expect("one or more sections");
         let others: Vec<_> = sections
             .map(|mesh| operand("roof section", CsgOperation::Union, mesh))
             .collect();
-        csg::combine(&first, &others)
-    };
-    let pitched = || {
-        let roof = envelope(0.0, 0.0, ROOF)?;
-        // The cutter extends past the roof's edge without changing the pitch or the ridge.
-        let below = envelope(2.0 * EPS, spec.thickness, TRIM)?;
+        let roof = csg::combine(&first, &others)?;
+        // Both surfaces use the same edge and ridge positions in plan. A second
+        // envelope can leave sliver faces where its boundary crosses the first.
+        let mut below = roof.clone();
+        for point in &mut below.positions {
+            point.y -= spec.thickness;
+        }
+        below.triangle_slots.fill(TRIM);
         recess_eaves(&roof, &below, footprint, texture)
     };
     match pitched() {
