@@ -203,6 +203,7 @@ behaviour Bomb(velocity: vec3 = (0, 0, 0), strength: f32 in 0 to 50 = 4) for pre
 - An imported model has to be closed. For `the model isn't closed: N open edges`, set `repair: true`; it closes holes and gives flat parts a `thickness` without changing the file.
 - `pattern` is `auto` (by `surface`), `even`, `point` (smallest chunks at `center`), `grain` or `slabs`. `anchored: [(0, 0, 0)]` keeps chunks in place; those on a static collider hold anyway.
 - In Hex, one `scene_edit` step cuts, tests and bakes a model: `{"do": "break", "entity": "Wall", "fields": {"chunks": 40, "repair": true}, "simulate": {"cause": "hit", "impulse": 3000}, "bake": "chunks"}`. The answer has the number of chunks and how much broke. `baked` then names the file that the game loads. `"bake": "rubble"` adds the result of the simulation as a static mesh.
+- To remove a corner in Hex, use `{"do": "cut_region", "entity": "Wall", "fields": {"shape": "sphere", "center": [1.4, 0.9, 0], "size": [1, 1, 1], "removed": "rubble"}}`. The center is in model space and the size is in world meters. A stroke takes `points` in model space and uses the first size component as its width. Hex writes a new GLB under `ruins/`. `support_width` defaults to `0.25` meters. Set it to `0` to drop only pieces that have fully detached.
 - Reference fracture impulses: glass breaks at a few hundred, brick around `1000`, and stone higher.
 - `physics3d.explode` takes `impulse` in newton-seconds per square meter (`1000` topples a stack, `3000` scatters it).
 - All fields: [api-3d-physics.md](api-3d-physics.md).
