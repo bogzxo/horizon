@@ -11,19 +11,24 @@
 //!
 //! ```text
 //! 0               the lowest corner of the grid, and its step
-//! 1..=clusters    lists: its own, that of `from`, that of `into`, each a place | length << 19, and the number of this entry
+//! 1 + 2 * cluster lists: its own, that of `from`, that of `into`, each a place | length << 19, and the number of this entry
+//! 2 + 2 * cluster the zones of the body that it lies in, 24 bits and 24 more, and two numbers that nobody uses
 //!                 the lists: see `Room::packed`
 //! ```
 //!
-//! A length of 0 means that there is no list, and the box of the whole figure counts.
+//! A length of 0 means that there is no list, and the box of the whole figure counts. Whatever isn't a body lies in
+//! `BodyZones::OTHER`.
 
 use bytemuck::Zeroable;
 use glam::{Affine3A, Mat4, Vec3, Vec4};
 
 use crate::gpu::{CLUSTER_BONES, CLUSTER_ROOMS, GpuClusterHeader};
+use crate::mesh3d::rig::BodyZones;
 
 /// The longest list. What goes with more bones is large, and the box of the whole is no worse.
 pub const MOST: usize = 24;
+/// Entries that each cluster has before the lists.
+const OF_A_CLUSTER: usize = 2;
 /// Entries in the place of one cluster header.
 pub const IN_A_HEADER: usize = size_of::<GpuClusterHeader>() / size_of::<[f32; 4]>();
 const LENGTH_SHIFT: u32 = 19;
@@ -87,15 +92,16 @@ pub fn is_sound(table: &[[f32; 4]], clusters: usize, bones: usize) -> bool {
         return true;
     }
     let is_whole = |v: &f32| (0.0..EXACT).contains(v) && v.fract() == 0.0;
-    if rest.len() < clusters || !rest.iter().flatten().all(is_whole) {
+    let before = clusters * OF_A_CLUSTER;
+    if rest.len() < before || !rest.iter().flatten().all(is_whole) {
         return false;
     }
-    let (of_clusters, lists) = rest.split_at(clusters);
-    (1u32..).zip(of_clusters).all(|(at, [own, from, into, number])| {
-        *number as u32 == at
+    let (of_clusters, lists) = rest.split_at(before);
+    (1usize..).step_by(OF_A_CLUSTER).zip(of_clusters.iter().step_by(OF_A_CLUSTER)).all(|(at, [own, from, into, number])| {
+        *number as usize == at
             && [own, from, into].into_iter().all(|list| {
                 let (first, length) = split(*list);
-                length == 0 || length <= MOST && first > clusters && first + length <= table.len()
+                length == 0 || length <= MOST && first > before && first + length <= table.len()
             })
     }) && lists.iter().all(|entry| usize::from(Room::of(*entry).bone) < bones)
 }
@@ -105,9 +111,15 @@ fn split(list: f32) -> (usize, usize) {
     ((list & ((1 << LENGTH_SHIFT) - 1)) as usize, (list >> LENGTH_SHIFT) as usize)
 }
 
+/// The zones of a body that a cluster lies in.
+pub fn zones_of(table: &[[f32; 4]], cluster: usize) -> BodyZones {
+    let [low, high, ..] = table.get(2 + cluster * OF_A_CLUSTER).copied().unwrap_or_default();
+    BodyZones(low as u64 | (high as u64) << 24)
+}
+
 /// A list of a cluster. Empty if there is none.
 pub fn rooms_of(table: &[[f32; 4]], cluster: usize, which: List) -> impl Iterator<Item = Room> + '_ {
-    let entry = table.get(1 + cluster).copied().unwrap_or_default();
+    let entry = table.get(1 + cluster * OF_A_CLUSTER).copied().unwrap_or_default();
     let (first, length) = split(entry[which as usize]);
     table.get(first..first + length).unwrap_or_default().iter().map(|entry| Room::of(*entry))
 }
@@ -148,7 +160,7 @@ pub fn append(clusters: &mut Vec<GpuClusterHeader>, first: u32, table: &[[f32; 4
         return;
     }
     let start = (first + clusters.len() as u32) * IN_A_HEADER as u32;
-    for (cluster, entry) in clusters.iter_mut().zip(start + 1..) {
+    for (cluster, entry) in clusters.iter_mut().zip((start + 1..).step_by(OF_A_CLUSTER)) {
         if cluster.layout_bits & CLUSTER_BONES != 0 {
             cluster.group = entry;
             cluster.layout_bits |= CLUSTER_ROOMS;
@@ -169,8 +181,9 @@ pub(crate) use native::measure;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use glam::DVec3;
+    use horizon_mesh3d::rig::{BodyZones, Influence, Rig};
 
-    use super::{LAST, LENGTH_SHIFT, MOST, Room};
+    use super::{LAST, LENGTH_SHIFT, MOST, OF_A_CLUSTER, Room};
     use crate::cluster::{Face, Surface};
     use crate::dag::Dag;
 
@@ -181,7 +194,7 @@ mod native {
     type Rooms = Option<Vec<Room>>;
 
     /// The table of a mesh whose clusters are these nodes in this order.
-    pub(crate) fn measure(surface: &Surface, dag: &Dag, order: &[u32]) -> Vec<[f32; 4]> {
+    pub(crate) fn measure(rig: &Rig, surface: &Surface, dag: &Dag, order: &[u32]) -> Vec<[f32; 4]> {
         let [low, high] = surface.room.map(|corner| surface.origin.as_dvec3() + corner * f64::from(surface.step));
         let size = (high - low).max_element().max(1e-6);
         // Far from the origin of the mesh an `f32` has no finer steps than these.
@@ -205,7 +218,7 @@ mod native {
         }
 
         let mut table = vec![grid];
-        table.resize(1 + order.len(), [0.0; 4]);
+        table.resize(1 + order.len() * OF_A_CLUSTER, [0.0; 4]);
         let mut put = |rooms: &Rooms| -> Option<f32> {
             let Some(rooms) = rooms.as_ref().filter(|rooms| !rooms.is_empty()) else { return Some(0.0) };
             let at = table.len();
@@ -216,12 +229,23 @@ mod native {
         let own: Option<Vec<f32>> = order.iter().map(|node| put(&own[*node as usize])).collect();
         // Millions of triangles with bones. Their clusters keep the box of the whole.
         let (Some(groups), Some(own)) = (groups, own) else { return vec![grid] };
-        for ((at, node), own) in (1..).zip(order).zip(own) {
+        for ((at, node), own) in (1..).step_by(OF_A_CLUSTER).zip(order).zip(own) {
             let node = &dag.nodes[*node as usize];
             let of = |group: Option<u32>| group.map_or(0.0, |group| groups[group as usize]);
             table[at] = [own, of(node.from), of(node.into), at as f32];
+            let [low, high] = zones_of(rig, surface, &node.faces).halves();
+            table[at + 1] = [low, high, 0.0, 0.0];
         }
         table
+    }
+
+    fn zones_of(rig: &Rig, surface: &Surface, faces: &[Face]) -> BodyZones {
+        let zone = |vertex: &u32| {
+            let [bones, weights] = surface.vertices[*vertex as usize].bones.map(u32::to_le_bytes);
+            let zone = rig.zone_of(Influence { bones, weights }, surface.decoded(*vertex));
+            zone.map_or(BodyZones::OTHER, |zone| BodyZones::NONE.with(zone))
+        };
+        faces.iter().flatten().map(zone).fold(BodyZones::NONE, |all, zone| all | zone)
     }
 
     fn rooms_of(surface: &Surface, faces: &[Face], place: impl Fn(DVec3) -> DVec3, whole: impl Fn(f64) -> u32) -> Rooms {
@@ -277,10 +301,11 @@ mod tests {
     #[test]
     fn a_table_that_leads_nowhere_is_refused() {
         let room = Room { bone: 2, low: [1; 3], high: [2; 3] }.packed();
-        let list = (3 | 1 << LENGTH_SHIFT) as f32;
-        let sound = vec![[0.0, 0.0, 0.0, 0.1], [list, 0.0, list, 1.0], [0.0, 0.0, 0.0, 2.0], room];
+        let list = (5 | 1 << LENGTH_SHIFT) as f32;
+        let sound = vec![[0.0, 0.0, 0.0, 0.1], [list, 0.0, list, 1.0], [6.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 3.0], [0.0; 4], room];
         assert!(is_sound(&sound, 2, 3) && is_sound(&[], 2, 3) && is_sound(&sound[..1], 2, 3));
         assert_eq!(rooms_of(&sound, 0, List::Into).count(), 1);
+        assert_eq!([zones_of(&sound, 0), zones_of(&sound, 1)], [BodyZones(6 | 1 << 24), BodyZones::NONE]);
         assert_eq!(rooms_of(&sound, 0, List::From).count() + rooms_of(&sound, 1, List::Own).count(), 0);
 
         assert!(!is_sound(&sound, 2, 2), "a bone that isn't there");
@@ -291,9 +316,9 @@ mod tests {
             is_sound(&other, 2, 3)
         };
         assert!(!with(0, 3, 0.0) && !with(0, 0, f32::NAN), "a grid without steps");
-        assert!(!with(1, 0, (4 | 1 << LENGTH_SHIFT) as f32), "a list behind the end");
-        assert!(!with(1, 0, (1 | 1 << LENGTH_SHIFT) as f32), "a list among the clusters");
-        assert!(!with(1, 3, 2.0) && !with(3, 0, 0.5) && !with(3, 0, f32::NAN) && !with(3, 0, EXACT));
+        assert!(!with(1, 0, (6 | 1 << LENGTH_SHIFT) as f32), "a list behind the end");
+        assert!(!with(1, 0, (4 | 1 << LENGTH_SHIFT) as f32), "a list among the clusters");
+        assert!(!with(1, 3, 2.0) && !with(5, 0, 0.5) && !with(5, 0, f32::NAN) && !with(5, 0, EXACT));
     }
 
     #[test]
@@ -303,7 +328,7 @@ mod tests {
         let mut headers = vec![bones, bones, GpuClusterHeader::zeroed()];
         append(&mut headers, 10, &table);
         assert_eq!(headers.len(), 3 + headers_of(&table));
-        assert_eq!([headers[0].group, headers[1].group, headers[2].group], [13 * 6 + 1, 13 * 6 + 2, 0]);
+        assert_eq!([headers[0].group, headers[1].group, headers[2].group], [13 * 6 + 1, 13 * 6 + 3, 0]);
         assert!(headers[1].layout_bits & CLUSTER_ROOMS != 0 && headers[2].layout_bits == 0);
         let entries: &[[f32; 4]] = bytemuck::cast_slice(&headers[3..]);
         assert_eq!((&entries[..8], &entries[8..]), (&table[..], &[[0.0; 4]; 4][..]));

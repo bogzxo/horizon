@@ -255,6 +255,7 @@ impl<F> Host<F> {
             hidden: self.hidden,
             window_status: self.commands.window_status,
             has_pointer: self.commands.has_pointer,
+            is_fullscreen: window.fullscreen().is_some(),
         };
         self.pending_wake = false;
         match ticks.try_send(tick) {

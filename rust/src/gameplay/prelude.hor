@@ -73,6 +73,11 @@ func quit() { quit_wanted = true; }
 // The last one wins.
 var ahead_wanted: dynamic = null;
 func simulate_ahead(on: bool) { ahead_wanted = on; }
+// The last one wins. The host says before each tick how the window is.
+var fullscreen_wanted: dynamic = null;
+var fullscreen_now = false;
+func set_fullscreen(on: bool) { fullscreen_wanted = on; }
+func is_fullscreen(): bool => fullscreen_now;
 // The compiler puts what goes along into `values`, with the names of the parameters.
 func change_scene(scene: dynamic, values: dynamic, fade: dynamic) {
     scene_wanted = new { scene: scene, values: values, fade: fade };

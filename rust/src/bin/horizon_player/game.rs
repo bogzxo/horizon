@@ -138,7 +138,10 @@ impl Game {
             {
                 let module = hidl_compiler::Module { path: "project.hor", source: &text };
                 // What is wrong in it is said when the scripts are compiled.
-                first.simulate_ahead = hidl_compiler::packages::parse_manifest(module).is_ok_and(|manifest| manifest.simulate_ahead);
+                if let Ok(manifest) = hidl_compiler::packages::parse_manifest(module) {
+                    first.simulate_ahead = manifest.simulate_ahead;
+                    first.window.fullscreen = manifest.fullscreen;
+                }
             }
         }
         let store = Assets2D::new(Arc::new(ContentStore::new(files.source)));
@@ -418,6 +421,9 @@ impl Player {
                 resources.insert(look);
             }
         }
+        if let Some(on) = host.take_fullscreen() {
+            ctx.commands.set_fullscreen(on);
+        }
         if let Some(on) = host.take_simulate_ahead() {
             if self.way.config.simulate_ahead {
                 ctx.commands.set_simulate_ahead(on);
@@ -663,6 +669,8 @@ impl Scene2DApp for Player {
                 (None, None) => TickInput::default(),
             };
             input.said.extend(said);
+            // One that is played again says how the window was.
+            input.fullscreen |= self.way.made_up.is_none() && ctx.commands.is_fullscreen();
             if let Some(pushed) = &self.pushed {
                 pushed.borrow_mut().press(&mut input);
             }
@@ -741,7 +749,8 @@ impl Opened {
         let assets = SceneAssets::new(store, path);
         let scene = assets.scene_spec(path)?;
         let title = clean_window_title(name, scene.name.as_str());
-        let new = EngineConfig::new(&title, 1280, 720);
+        let mut new = EngineConfig::new(&title, 1280, 720);
+        new.window.fullscreen = config.window.fullscreen;
         let mut config = EngineConfig { window: new.window, physics_hz: new.physics_hz, clear_color: new.clear_color, ..config };
         if let Some(tick_rate) = setting(&scene, "tick_rate").and_then(Value::as_f64) {
             if !(1.0..=1000.0).contains(&tick_rate) || tick_rate.fract() != 0.0 {

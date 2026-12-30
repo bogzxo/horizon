@@ -1841,6 +1841,7 @@ pub(crate) fn apply_window_commands(
     if let Some(text) = c.copy.take() {
         clipboard.set_text(text);
     }
+    c.is_fullscreen = window.fullscreen().is_some();
     // A synchronous resize need not generate a Resized event.
     previous != c.window_status.physical
 }

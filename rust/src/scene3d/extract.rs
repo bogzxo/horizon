@@ -68,6 +68,7 @@ mod tracks;
 mod under;
 mod visits;
 mod waters;
+mod worn;
 
 /// More ranges than this are joined, because every range is an upload of its own.
 const MOST_RANGES: usize = 256;

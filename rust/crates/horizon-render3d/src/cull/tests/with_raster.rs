@@ -422,6 +422,110 @@ fn no_cluster_of_a_pose_is_lost_or_at_a_wrong_level() {
     });
 }
 
+/// A cluster is left out if clothes cover all zones it lies in, at every level, and all others are drawn as before.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_clothes_cover_is_left_out() {
+    use horizon_nanite::mesh3d::rig::{BodyRegion, BodyZone, BodyZones, BoneZones};
+    RasterRig::each(module_path!(), "what_clothes_cover_is_left_out", |raster| {
+        let mut body = column();
+        let mut skeleton = Skeleton::clone(body.rig.as_ref().unwrap());
+        let zones = [BodyRegion::Thighs, BodyRegion::Hips, BodyRegion::Belly, BodyRegion::Chest];
+        let whole = |region| BoneZones { zones: vec![BodyZone::new(region, true, 0)], ..Default::default() };
+        skeleton.zones = zones.map(whole).to_vec();
+        body.rig = Some(Arc::new(skeleton));
+        let figure = horizon_nanite::cook(&body, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
+        let bones = figure.rig.clone().unwrap();
+        let mut posed = records(&bones, &bent(&bones, Quat::from_rotation_z(0.3), 1.0), 0);
+        let mut instances = vec![instance(0, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE)];
+        instances[0].pose = 1;
+        instances.append(&mut posed);
+        let mut rig = with_real_raster(&raster, vec![figure], instances);
+        let mut counts = vec![];
+        for covered in [&[][..], &["belly"], &["hips", "belly"], &["legs", "hips", "belly", "chest"]] {
+            let covered = covered.iter().fold(BodyZones::NONE, |all, name| all | BodyZones::named(name).unwrap());
+            let [low, high] = covered.halves();
+            rig.world.instances[1].world[2] = [low, high, 0.0, 0.0];
+            for (step, away) in [4.0, 12.0, 60.0].into_iter().enumerate() {
+                rig.hardware = PATHS[step % 2];
+                let mut shot = view(facing(Vec3::new(0.0, 0.3, away), Vec3::ZERO));
+                shot.extent = [960, 540];
+                check(&mut rig, shot, &format!("{covered:?}, {away} m"));
+                counts.push(rig.visible().len());
+                rig.end_frame();
+            }
+        }
+        println!("{}: {counts:?} clusters", rig.name);
+        assert!(counts[3] < counts[0] && counts[6] < counts[3], "{counts:?}");
+        assert!(counts[0] > 0 && counts[9..].iter().all(|count| *count == 0), "{counts:?}");
+    });
+}
+
+/// Clothes round the middle of a figure. What they cover is measured, left out, and no pixel changes by that in any pose, from 1 to 60 m.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn no_pixel_shows_that_something_is_left_out_below_clothes() {
+    use horizon_nanite::cover::Cover;
+    use horizon_nanite::mesh3d::rig::{BodyRegion, BodyZone, BoneZones};
+    RasterRig::each(module_path!(), "no_pixel_shows_that_something_is_left_out_below_clothes", |raster| {
+        let mut body = column();
+        let mut skeleton = Skeleton::clone(body.rig.as_ref().unwrap());
+        let regions = [BodyRegion::Thighs, BodyRegion::Hips, BodyRegion::Belly, BodyRegion::Chest];
+        skeleton.zones = regions.map(|region| BoneZones { zones: vec![BodyZone::new(region, true, 0)], ..Default::default() }).to_vec();
+        body.rig = Some(Arc::new(skeleton));
+        let mut clothes = body.clone();
+        clothes.positions.iter_mut().for_each(|p| *p *= Vec3::new(1.05, 1.0, 1.05));
+        let is_worn = |face: &[u32; 3]| face.iter().all(|corner| clothes.positions[*corner as usize].y.abs() < 1.45);
+        clothes.indices = clothes.indices.iter().filter(|face| is_worn(face)).copied().collect();
+        clothes.triangle_slots.truncate(clothes.indices.len());
+        let hidden = Cover::of(&[&clothes]).unwrap().zones(&body);
+        assert!([BodyRegion::Hips, BodyRegion::Belly].iter().all(|region| hidden.has(BodyZone::new(*region, true, 0))), "{hidden:?}");
+
+        let cooked = [&body, &clothes].map(|mesh| horizon_nanite::cook(mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap());
+        let bones = cooked[0].rig.clone().unwrap();
+        let mut instances = vec![instance(0, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE), instance(1, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE)];
+        for i in 0..2 {
+            instances[i].pose = instances.len() as u32;
+            instances.extend(records(&bones, &bent(&bones, Quat::IDENTITY, 1.0), 0));
+        }
+        let starts = [0, 1].map(|i| instances[i].pose as usize);
+        let mut rig = with_real_raster(&raster, cooked.to_vec(), instances);
+        let mut random = Random(33);
+        let mut drawn = [0u64; 2];
+        for pose in 0..32u32 {
+            let turn = Quat::from_euler(glam::EulerRot::XYZ, random.float(-0.4, 0.4), random.float(-0.9, 0.9), random.float(-0.4, 0.4));
+            let posed = records(&bones, &bent(&bones, turn, random.float(0.9, 1.1)), pose + 1);
+            let away = 60f32.powf(pose as f32 / 31.0) + 2.5;
+            let (sin, cos) = (pose as f32 * 0.7).sin_cos();
+            let mut images = vec![];
+            for (is_left_out, sum) in [false, true].into_iter().zip(&mut drawn) {
+                for start in starts {
+                    rig.world.instances[start..start + posed.len()].copy_from_slice(&posed);
+                }
+                let [low, high] = if is_left_out { hidden.halves() } else { [0.0; 2] };
+                rig.world.instances[starts[0]].world[2] = [low, high, 0.0, 0.0];
+                rig.hardware = PATHS[pose as usize % 2];
+                let mut shot = view(facing(Vec3::new(sin, 0.6 * cos, cos).normalize() * away, Vec3::ZERO));
+                shot.extent = [960, 540];
+                // Nothing hides behind what the frame before has drawn, so both are drawn from the same start.
+                shot.cut = true;
+                check(&mut rig, shot.clone(), &format!("pose {pose}, {away:.1} m, left out: {is_left_out}"));
+                rig.draw(0, shot);
+                let visible = rig.visible();
+                *sum += visible.iter().filter(|v| v.instance == 0).count() as u64;
+                let image = rig.image(0);
+                let of = |id: &[u32; 2]| id[0].checked_sub(1).map(|at| (visible[at as usize], id[1]));
+                images.push((image.depth.clone(), image.ids.iter().map(of).collect::<Vec<_>>()));
+                rig.end_frame();
+            }
+            let differ = (0..images[0].0.len()).filter(|at| images[0].0[*at] != images[1].0[*at] || images[0].1[*at] != images[1].1[*at]);
+            assert_eq!(differ.count(), 0, "{}: pixels that change in pose {pose}, {away:.1} m away", rig.name);
+        }
+        println!("{}: {} clusters of the body drawn, and {} without what is covered", rig.name, drawn[0], drawn[1]);
+        assert!(drawn[1] < drawn[0], "{drawn:?}");
+    });
+}
+
 /// The shaders read a packed mesh as the one it was made from, to the last bit, with bones and without.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

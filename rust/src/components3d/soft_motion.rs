@@ -24,6 +24,8 @@ mod regions;
 mod spring;
 mod tissue;
 mod trial;
+#[cfg(not(target_arch = "wasm32"))]
+mod zones;
 #[cfg(test)]
 mod mannequin;
 #[cfg(test)]
@@ -36,9 +38,16 @@ mod trial_tests;
 use body::{Body, Sways};
 use chains::{Chains, Swings};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use regions::{SOFTENED, soften};
+pub(crate) use regions::SOFTENED;
 use tissue::Shakes;
 pub use trial::{MotionTrial3D, TrialPart3D};
+
+/// Tells the parts of a body when its model is cooked: gives the soft ones bones of their own, and all of them their zones.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn soften(mesh: &mut crate::render3d::nanite::mesh3d::TriMesh, file: &crate::rig3d::RigFile) {
+    regions::soften(mesh, file);
+    zones::mark(mesh, file);
+}
 
 /// Metres in a tick, and radians, from which on it was put somewhere else.
 const JUMPED: [f32; 2] = [1.5, 1.5];

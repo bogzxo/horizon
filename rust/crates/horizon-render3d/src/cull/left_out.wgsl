@@ -25,6 +25,7 @@ fn why_left_out(c: GpuClusterHeader, instance: u32) -> u32 {
     let room = cluster_room(instance, c, false);
     let box = world_box(instances[instance].world, view.camera_pos, room.center, room.extent);
     if !in_frustum(box) { return WHY_OUTSIDE; }
+    if is_covered(c, instance) { return WHY_HIDDEN; }
     if shows_its_back(c, instance, room) { return WHY_AWAY; }
     if meets_no_pixel(project_box(box, view.view_proj)) { return WHY_SMALL; }
     return select(WHY_DRAWN, WHY_HIDDEN, is_behind(box));

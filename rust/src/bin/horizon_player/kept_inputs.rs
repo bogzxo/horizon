@@ -51,6 +51,9 @@ struct Line {
     said: Vec<(String, Json)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     button: Option<String>,
+    /// The window went to full screen or came back, and is like that from now on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fullscreen: Option<bool>,
     /// The file is full.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     full: bool,
@@ -61,6 +64,7 @@ pub struct Keeper {
     file: Option<File>,
     left: usize,
     last: Vec<Action>,
+    was_fullscreen: bool,
     /// The tick that comes next if nobody goes back in time.
     next: u64,
     /// The tick of the last line.
@@ -102,7 +106,7 @@ impl Keeper {
         let mut line = serde_json::to_vec(head)?;
         line.push(b'\n');
         file.write_all(&line)?;
-        Ok(Self { file: Some(file), left: LIMIT, last: Vec::new(), next: 0, told: 0 })
+        Ok(Self { file: Some(file), left: LIMIT, last: Vec::new(), was_fullscreen: false, next: 0, told: 0 })
     }
 
     /// Keeps what the tick after `tick` others gets.
@@ -118,7 +122,9 @@ impl Keeper {
             false => input.actions.iter().zip(&self.last).filter(|(now, before)| now != before).map(|(now, _)| now.clone()).collect(),
         };
         self.next = tick + 1;
-        if !all && actions.is_empty() && input.said.is_empty() && input.button.is_none() && tick < self.told + AT_LEAST_EVERY {
+        let fullscreen = (all || input.fullscreen != self.was_fullscreen).then_some(input.fullscreen);
+        self.was_fullscreen = input.fullscreen;
+        if !all && fullscreen.is_none() && actions.is_empty() && input.said.is_empty() && input.button.is_none() && tick < self.told + AT_LEAST_EVERY {
             return;
         }
         if all || !actions.is_empty() {
@@ -126,7 +132,7 @@ impl Keeper {
         }
         let said = input.said.iter().map(|said| (said.name.clone(), json_of(said))).collect();
         self.told = tick;
-        self.write(&Line { tick, actions, all, said, button: input.button.clone(), full: false });
+        self.write(&Line { tick, actions, all, said, button: input.button.clone(), fullscreen, full: false });
     }
 
     fn write(&mut self, line: &Line) {
@@ -153,6 +159,7 @@ pub struct Kept {
     pub head: Head,
     lines: VecDeque<Line>,
     now: Vec<Action>,
+    is_fullscreen: bool,
     /// The first tick that nothing is known of any more.
     end: u64,
 }
@@ -179,7 +186,7 @@ impl Kept {
             Some(last) => last.tick + AT_LEAST_EVERY,
             None => AT_LEAST_EVERY,
         };
-        Some(Self { head, lines, now: Vec::new(), end })
+        Some(Self { head, lines, now: Vec::new(), is_fullscreen: false, end })
     }
 
     /// What was pressed in the tick after `tick` others. Nothing when the run was over by then.
@@ -190,6 +197,7 @@ impl Kept {
         let mut input = TickInput::default();
         while self.lines.front().is_some_and(|line| line.tick <= tick) {
             let line = self.lines.pop_front()?;
+            self.is_fullscreen = line.fullscreen.unwrap_or(self.is_fullscreen);
             if line.all {
                 self.now = line.actions;
             } else {
@@ -206,6 +214,7 @@ impl Kept {
             }
         }
         input.actions.clone_from(&self.now);
+        input.fullscreen = self.is_fullscreen;
         Some(input)
     }
 }
@@ -241,9 +250,10 @@ mod tests {
         let mut run: Vec<TickInput> = (0..200).map(|tick| if (10..150).contains(&tick) { walks(0.7, tick == 10) } else { walks(0.0, false) }).collect();
         run[30].said = vec![Said { name: "play".into(), value: None, index: None, is_secret: false }, Said { name: "volume".into(), value: Some(Value::Number(0.25)), index: None, is_secret: false }];
         run[31].button = Some("Space".into());
+        run[70..90].iter_mut().for_each(|input| input.fullscreen = true);
         let (text, mut kept) = kept(run.iter().cloned().enumerate().map(|(tick, input)| (tick as u64, input)));
         assert_eq!(kept.head, head());
-        assert!(text.lines().count() < 14, "only what changes is written:\n{text}");
+        assert!(text.lines().count() < 16, "only what changes is written:\n{text}");
         for (tick, input) in run.iter().enumerate() {
             assert_eq!(kept.next(tick as u64).as_ref(), Some(input), "tick {tick}");
         }

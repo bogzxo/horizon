@@ -15,8 +15,8 @@ use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, MAX_BONES, Rig, SoftBody, SoftPart, SoftRegion, turn_of};
 use crate::rig3d::RigFile;
 
-/// Goes up when the same model gets other soft parts than before, so that it is cooked anew.
-pub(crate) const SOFTENED: u32 = 1;
+/// Goes up when the same model gets other soft parts or zones than before, so that it is cooked anew.
+pub(crate) const SOFTENED: u32 = 2;
 /// How much of the weight of a vertex goes to soft bones at most.
 const MOST: f32 = 0.95;
 /// How far behind a soft part the place is that it is seen from, in depths of it.

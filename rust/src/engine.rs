@@ -569,6 +569,8 @@ pub struct SceneCommands {
     pub(crate) rumble: Option<(f32, f32)>,
     /// Whether the window has the mouse locked, as far as the platform said.
     pub(crate) has_pointer: bool,
+    /// Whether the window is in full screen, whoever put it there.
+    pub(crate) is_fullscreen: bool,
     #[cfg(target_os = "macos")]
     pointer_lock: crate::platform::pointer_lock::PointerLock,
     tick_rate: Option<u32>,
@@ -888,6 +890,10 @@ impl SceneCommands {
     }
     pub fn set_fullscreen(&mut self, yes: bool) {
         self.fullscreen = Some(yes)
+    }
+    /// Whether the window is in full screen now. The player can change that too, with the green button on a Mac.
+    pub fn is_fullscreen(&self) -> bool {
+        self.is_fullscreen
     }
     pub fn set_minimized(&mut self, yes: bool) {
         self.minimized = Some(yes);

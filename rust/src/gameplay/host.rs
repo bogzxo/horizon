@@ -176,6 +176,8 @@ pub struct TickInput {
     pub said: Vec<Said>,
     /// The button that went down while a script waited for one, called as in a `project.hor`.
     pub button: Option<String>,
+    /// Whether the window is in full screen.
+    pub fullscreen: bool,
 }
 
 impl TickInput {
@@ -2723,6 +2725,10 @@ impl GameplayHost {
                     };
                     heap.map_insert(table, action, value)?;
                 }
+            }
+            let is_full = self.globals.asked.fullscreen_now;
+            if *self.vm.global(is_full)? != Value::Bool(input.fullscreen) {
+                self.vm.set_global(is_full, Value::Bool(input.fullscreen))?;
             }
             self.tell_button(input.button.as_deref())
         })();
@@ -5719,6 +5725,7 @@ fn remember_input(kept: &mut TickInput, input: &TickInput) {
     actions.extend_from_slice(&input.actions[known..]);
     kept.said.clone_from(&input.said);
     kept.button.clone_from(&input.button);
+    kept.fullscreen = input.fullscreen;
 }
 
 /// An angle as the script has it. `0.1` stays `0.1deg` there.

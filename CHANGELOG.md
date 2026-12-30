@@ -15,6 +15,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **Materials come from files.** `Materials3D` holds the `.material.hor` files of a project, and `Material3D::material` names one. Fields that are set in the component override those of the file.
 - **More of a surface.** `Material3D` has height maps with parallax, detail textures, a second material as a layer, fabric with weave and fuzz, sheer fabric, skin and brushed metal. Occlusion, roughness and metallic can be textures of their own.
 - **Figures wear clothes.** A `Garment3D` beside the `Mesh3D` and `Animator3D` of a figure draws a model that follows the bones of the figure by their names. A `.garment.hor` file names the model, the slot, the material and how much the garment holds the soft motion of the body. `components3d::wear` and `take_off` change the clothes while a game runs, and scripts do so with an `Outfit3D`.
+- **Games can use full screen from project and script.** `fullscreen: true` in `project.hor` starts a game in full screen, and `set_fullscreen(on)` and `is_fullscreen()` switch and read it while the game runs. In Rust, `SceneCommands::is_fullscreen` returns the state of the window, whoever changed it, and `TickInput::fullscreen` gives it to the scripts of a tick.
 
 ## Release 5.1, 30 December 2026
 

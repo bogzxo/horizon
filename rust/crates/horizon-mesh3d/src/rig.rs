@@ -7,6 +7,9 @@
 use glam::{Affine3A, Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
+mod zones;
+pub use zones::{BodyRegion, BodyZone, BodyZones, BoneZones};
+
 /// A vertex names its bones with 8 bits.
 pub const MAX_BONES: usize = 256;
 
@@ -245,6 +248,9 @@ pub struct Rig {
     /// mesh that isn't cooked.
     #[serde(skip)]
     pub rooms: Vec<[f32; 4]>,
+    /// By bone, which zones of a body it goes through. Empty for a model that isn't a body. The file of a cooked mesh keeps it, too.
+    #[serde(skip)]
+    pub zones: Vec<BoneZones>,
 }
 
 /// Where every joint is, seen from its parent.
@@ -276,6 +282,8 @@ impl Rig {
             && soft.tall.is_finite()
             && soft.waist.is_finite()
             && soft.regions.iter().all(is_soft)
+            && (self.zones.is_empty() || self.zones.len() == self.bones.len())
+            && self.zones.iter().all(BoneZones::is_sound)
             && self.joints.iter().enumerate().all(|(at, j)| j.parent.is_none_or(|parent| (parent as usize) < at))
             && self.bones.iter().all(|bone| (bone.joint as usize) < joints && bone.bind.is_finite())
             && self.clips.iter().all(|clip| {

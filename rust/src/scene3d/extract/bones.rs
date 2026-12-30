@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use glam::Affine3A;
 
+use super::worn::Worn;
 use super::*;
 use crate::components3d::{Animator3D, Breakable3D, Poses};
 use crate::render3d::nanite::mesh3d::rig::Rig;
@@ -176,6 +177,7 @@ impl Extractor3D {
             return Posed { changed: true, ..Default::default() };
         };
         let bones = rig.bones.len() as u32;
+        let worn = Worn::of(walk, entity);
         let mut old = slot.run.take();
         if let Some(run) = old.take_if(|run| run.bones != bones) {
             self.bones.free.entry(run.bones).or_default().push(run.start);
@@ -216,12 +218,14 @@ impl Extractor3D {
             self.write(place, now);
         }
         let old = self.instances[start as usize];
+        let about = worn.row();
+        changed |= about != old.world[2];
         if changed {
             self.bones.number = self.bones.number.wrapping_add(1);
         }
         let (middle, half) = ((room.0 + room.1) * 0.5, (room.1 - room.0) * 0.5);
         let mut now = GpuInstance {
-            world: [middle.extend(half.length()).into(), half.extend(*stretch).into(), [0.0; 4]],
+            world: [middle.extend(half.length()).into(), half.extend(*stretch).into(), about],
             entity: if changed { self.bones.number } else { old.entity },
             user: bones.max(1) - 1,
             ..GpuInstance::zeroed()
