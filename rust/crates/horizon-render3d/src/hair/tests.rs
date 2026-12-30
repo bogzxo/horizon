@@ -42,7 +42,7 @@ fn ball(strands: u32, points: u32) -> Groom {
         }
         groom.follows.push(Follows { guides: [(strand % 3) as u16; 3], to: 255, ..Follows::default() });
     }
-    groom.guide_places = groom.places[..3 * points as usize].to_vec();
+    groom.guide_places = groom.places[..strands.min(3) as usize * points as usize].to_vec();
     groom
 }
 
