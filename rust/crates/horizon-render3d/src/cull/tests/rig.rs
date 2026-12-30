@@ -673,11 +673,11 @@ impl Rig {
             };
             let covered = BodyZones::from_words([cover_low, cover_middle, cover_high]);
             let rooms = mesh.rig.as_ref().map_or(&[][..], |rig| &rig.rooms);
+            // The cooked mesh has no `CLUSTER_ROOMS`. Only the copy that is uploaded gets it, for each cluster with bones.
             let is_covered = |cluster: u32| {
-                let layout = mesh.clusters[cluster as usize].layout_bits;
-                let required = CLUSTER_BONES | CLUSTER_ROOMS;
+                let has_bones = mesh.clusters[cluster as usize].layout_bits & CLUSTER_BONES != 0;
                 let zones = rooms::zones_of(rooms, cluster as usize);
-                layout & required == required && !zones.is_empty() && zones.are_in(covered)
+                has_bones && !zones.is_empty() && zones.are_in(covered)
             };
             let cut = mesh.cut_by(&refined, &|page| resident[page as usize]);
             return cut.into_iter().filter(|c| !is_covered(*c)).map(|c| c + gpu.cluster_base).collect();
