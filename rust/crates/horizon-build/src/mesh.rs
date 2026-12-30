@@ -114,7 +114,7 @@ pub(crate) fn extrude(
         let mut holes = Vec::new();
         for contour in shape {
             if !flat.is_empty() {
-                holes.push(flat.len());
+                holes.push(flat.len() as u32);
             }
             flat.extend_from_slice(contour);
         }

@@ -115,6 +115,7 @@ pub(crate) fn build(
     }
 }
 
+#[derive(Clone, Copy)]
 struct Frame {
     x: Vec2,
     y: Vec2,

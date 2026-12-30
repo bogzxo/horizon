@@ -18,14 +18,14 @@ pub(super) enum Role {
 
 pub(super) fn role(world: &World, entity: &Entity, id: ComponentId, block: &PrototypeBlock3D) -> Role {
     // Only the first block of an entity acts on others or has others act on it.
-    let first = first(world, entity).is_some_and(|(first, _)| first == id);
+    let is_first = first(world, entity).is_some_and(|(first, _)| first == id);
     let parent = || entity.parent().and_then(|id| world.entity(id)).is_some_and(|parent| {
         first(world, parent).is_some()
             || parent.enabled_components::<crate::components3d::BlockMesh3D>().any(|block| !block.mesh.is_empty())
     });
-    if block.csg == BlockCsg3D::Subtract || (first && block.csg != BlockCsg3D::None && parent()) {
+    if block.csg == BlockCsg3D::Subtract || (is_first && block.csg != BlockCsg3D::None && parent()) {
         Role::Part
-    } else if first && parts(world, entity).next().is_some() {
+    } else if is_first && parts(world, entity).next().is_some() {
         Role::Cut
     } else {
         Role::Whole

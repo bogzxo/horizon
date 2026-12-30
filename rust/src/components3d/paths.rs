@@ -219,6 +219,7 @@ fn section_visible(world: &World, section: &MadeSection) -> bool {
                 .flat_map(|shape| &shape.contours)
                 .flatten()
                 .for_each(|&point| include(point, 0.0)),
+            _ => unreachable!("Only path geometry is stored here"),
         }
         [low, high]
     };
@@ -369,7 +370,7 @@ fn sections_for(
                     ((frames.len() - 1) * 2 + tube.caps.into_iter().filter(|cap| *cap).count())
                         * tube.sides as usize
                 }
-                MadeMesh::Bent { .. } | MadeMesh::Junction { .. } => 0,
+                _ => 0,
             })
             .sum::<usize>(),
     );
