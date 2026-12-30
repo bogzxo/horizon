@@ -23,6 +23,14 @@ struct Published {
 }
 
 impl ActiveGround {
+    /// A private view of full-detail tiles for editing away from the streamed viewport.
+    pub fn for_editing(tiles: impl IntoIterator<Item = Arc<Tile>>) -> Self {
+        let near: BTreeMap<_, _> = tiles.into_iter().filter(|tile| tile.detail == Detail::Trees)
+            .map(|tile| (tile.key, tile)).collect();
+        let state = Published { tiles: near.clone(), near, ..Published::default() };
+        Self(Arc::new(RwLock::new(state)))
+    }
+
     pub(crate) fn focus(&self, spots: &[[i32; 2]]) {
         let mut distances = BTreeMap::new();
         for &[x, z] in spots {

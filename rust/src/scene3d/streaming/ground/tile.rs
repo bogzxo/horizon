@@ -242,13 +242,7 @@ impl Tile {
                 normals.push(Vec3::new(-slope.x, 1.0, -slope.y).normalize());
                 let mut color = material(p, site, world, rock.talus);
                 if painted {
-                    let change = edits.sample(p);
-                    if let Some(rgb) = change.layers {
-                        color[..3].copy_from_slice(&rgb);
-                    }
-                    if let Some(grass) = change.grass {
-                        color[3] = grass;
-                    }
+                    color = edits.sample(p).on(color);
                 }
                 paint.push(color);
                 if let Some(field) = &grass {
