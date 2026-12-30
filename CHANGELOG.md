@@ -2,6 +2,16 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 5.2
+
+### What a game or a program has to change
+
+- **`.groom` files have version 2.** Each strand names three guides, and a file can hold a changed style. Files of version 1 are refused, and the figure shows its hair cards; make them again with `make_groom.py`. In Rust, `Groom::guides` is now `Groom::follows`, and `Hair` has a `style`.
+
+### New
+
+- **Hair follows its guides.** `HairStyle` holds where the guides of a groom are now, the length of each, density, clumps, waves and frizz per guide, partings and hair ties. Strands move once per change, so hair with a style costs as much per frame as hair without. Partings and hair ties are stored and don't move hair yet.
+
 ## Release 5.1, 30 December 2026
 
 ### What a game or a program has to change

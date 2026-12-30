@@ -5,6 +5,7 @@
 //! | What | As |
 //! |---|---|
 //! | strands, points of a strand, guides, bones, pairs of bones | 5 `u32` |
+//! | what was changed: moved guides, marked guides, partings, points of all partings, rings | 5 `u32` |
 //! | the lowest and the highest corner of the box around all points | 6 `f32` |
 //! | the material slot of the hair cards that the strands replace | a length in one byte, then UTF-8 |
 //! | the name of each bone | the same |
@@ -20,19 +21,32 @@
 //! | point | the direction out of the hair, octahedral | 2 `u8` |
 //! | point | the share of the light from all around that arrives there | `u8` |
 //! | point | the thickness, as a share | `u8` |
-//! | strand | the guide it was grown around | `u16` |
+//! | strand | the guide it was grown around, and two more beside it | 3 `u16` |
+//! | strand | the shares of these two in 1/255. The first has the rest | 2 `u8` |
+//! | strand | where along its guide the strand begins and ends, in 1/255 | 2 `u8` |
 //! | point of a guide | its place in the box | 3 `u16` |
+//! | moved guide | its number, in rising order | `u16` |
+//! | point of a moved guide | where it is now, in meters | 3 `f32` |
+//! | marked guide | its number, in rising order | `u16` |
+//! | marked guide | a [`GuideMark`] | an `f32` and 10 `u8`, in its order |
+//! | parting | how far it reaches in meters, and how many points it has | an `f32` and a `u32` |
+//! | point of a parting | where it is, in meters | 3 `f32` |
+//! | ring | its middle, its axis and its radius | 7 `f32` |
 //!
-//! Everything about points is stored as the difference to the point before it on the same strand, the low bytes of a table first and
-//! then the high ones. Points go from the root to the tip. Strands are in random order, so the first `n` of them are an even
-//! selection, which is how fewer are drawn from a distance.
+//! The last seven are the [`HairStyle`]. A file that nobody has changed has none of them.
+//!
+//! Everything about points of strands, and the places of guides in the box, is stored as the difference to the point before it on the
+//! same strand, the low bytes of a table first and then the high ones. Points go from the root to the tip. Strands are in random order,
+//! so the first `n` of them are an even selection, which is how fewer are drawn from a distance.
 
 use std::io::{Read, Write};
 use std::sync::Arc;
 
 use glam::Vec3;
 
-const START: &[u8; 8] = b"GROOM\0\0\x01";
+use super::style::{GuideMark, HairRing, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
+
+const START: &[u8; 8] = b"GROOM\0\0\x02";
 /// What a file may have at most. The numbers of a broken file must not ask for all the memory there is.
 const MOST_STRANDS: u32 = 65_535;
 const MOST_POINTS: u32 = 32;
@@ -44,7 +58,7 @@ pub const MOST_PAIRS: usize = 16;
 pub enum GroomError {
     #[error("this is no .groom file")]
     NoGroom,
-    #[error("this .groom file has version {0}, and only version 1 can be read")]
+    #[error("this .groom file has version {0}, and only version 2 can be read: take the file of the same name from a new 3D project, or make it again from its source")]
     Version(u8),
     #[error("the .groom file ends too early")]
     TooShort,
@@ -74,6 +88,18 @@ const SHORT: f32 = 0.03;
 /// Hair whose tip is as near to where the ponytail begins, in meters, is tied into it.
 const TIED: f32 = 0.05;
 
+/// The guides that a strand follows when they are moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Follows {
+    /// The first is the one it was grown around.
+    pub guides: [u16; 3],
+    /// The shares of the second and the third in 1/255. The first has the rest.
+    pub shares: [u8; 2],
+    /// Where along its guides the strand begins and ends, in 1/255 of their length.
+    pub from: u8,
+    pub to: u8,
+}
+
 /// Strands of hair. See the head of this module for what each number means.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Groom {
@@ -91,20 +117,34 @@ pub struct Groom {
     pub normals: Vec<[u8; 2]>,
     pub openness: Vec<u8>,
     pub widths: Vec<u8>,
-    /// For each strand its guide.
-    pub guides: Vec<u16>,
+    /// For each strand.
+    pub follows: Vec<Follows>,
     pub guide_places: Vec<[u16; 3]>,
+    /// What somebody has changed, if anything.
+    pub style: Option<Arc<HairStyle>>,
 }
 
 impl Groom {
     pub fn strands(&self) -> u32 {
-        self.guides.len() as u32
+        self.follows.len() as u32
     }
 
-    /// Where a point is on the figure at rest, in meters.
+    pub fn guides(&self) -> u32 {
+        (self.guide_places.len() / self.points.max(1) as usize) as u32
+    }
+
+    fn in_box(&self, place: [u16; 3]) -> Vec3 {
+        self.low + (self.high - self.low) * (Vec3::from(place.map(f32::from)) / 65535.0)
+    }
+
+    /// Where a point of a strand is on the figure at rest, in meters.
     pub fn place(&self, point: usize) -> Vec3 {
-        let share = Vec3::from(self.places[point].map(f32::from)) / 65535.0;
-        self.low + (self.high - self.low) * share
+        self.in_box(self.places[point])
+    }
+
+    /// The same for a point of a guide, without what is changed in `style`.
+    pub fn guide_place(&self, point: usize) -> Vec3 {
+        self.in_box(self.guide_places[point])
     }
 
     /// The bones of a point, as places in `bones`, and the share of the second.
@@ -123,7 +163,7 @@ impl Groom {
     /// bones, and where the tip hangs. A figure looks along -Z.
     pub fn regions(&self) -> Vec<(HairRegion, bool)> {
         let long = self.points as usize;
-        let ends: Vec<_> = (0..self.guides.len()).map(|strand| (self.place(strand * long), self.place((strand + 1) * long - 1))).collect();
+        let ends: Vec<_> = (0..self.follows.len()).map(|strand| (self.place(strand * long), self.place((strand + 1) * long - 1))).collect();
         let low = ends.iter().fold(Vec3::INFINITY, |low, (root, _)| low.min(*root));
         let high = ends.iter().fold(Vec3::NEG_INFINITY, |high, (root, _)| high.max(*root));
         let size = (high - low).max(Vec3::splat(1.0e-6));
@@ -158,13 +198,15 @@ impl Groom {
         (0..ends.len()).map(region).collect()
     }
 
-    /// As the shader reads them: three words for each point, then two for each strand and two for each point of a guide.
+    /// As the shader reads them: three words for each point, then four for each strand and two for each point of a guide. The last two
+    /// of a strand are what its guides say, see `Combed` in hair.wgsl.
     pub(crate) fn words(&self) -> Vec<u32> {
         let two = |low: u16, high: u16| u32::from(low) | u32::from(high) << 16;
         let points = self.places.iter().zip(&self.weights).zip(&self.normals).zip(self.openness.iter().zip(&self.widths));
         let points = points.flat_map(|((([x, y, z], weight), [u, v]), (open, width))| [two(*x, *y), two(*z, *weight), u32::from_le_bytes([*u, *v, *open, *width])]);
-        let strands = self.regions().into_iter().zip(&self.guides).enumerate().flat_map(|(strand, ((region, is_tied), guide))| {
-            [two(*guide, region as u16 | u16::from(is_tied) << 3), self.length(strand).to_bits()]
+        let strands = self.regions().into_iter().zip(&self.follows).enumerate().flat_map(|(strand, ((region, is_tied), follows))| {
+            // Half floats of 1: all of its length and as many strands as in the file.
+            [two(follows.guides[0], region as u16 | u16::from(is_tied) << 3), self.length(strand).to_bits(), two(0x3c00, 0x3c00), 0]
         });
         let guides = self.guide_places.iter().flat_map(|[x, y, z]| [two(*x, *y), u32::from(*z)]);
         points.chain(strands).chain(guides).collect()
@@ -179,13 +221,18 @@ impl Groom {
             return Err(GroomError::Version(start[7]));
         }
         let mut head = Head(bytes);
-        let [strands, points, guides, bones, pairs] = head.words()?;
+        let [strands, points, guides, bones, pairs, moved, marked, partings, parting_points, rings] = head.words()?;
         for (name, count, from, to) in [
             ("strands", strands, 1, MOST_STRANDS),
             ("points on a strand", points, 2, MOST_POINTS),
             ("guides", guides, 1, MOST_STRANDS),
             ("bones", bones, 1, MOST_BONES),
             ("pairs of bones", pairs, 1, MOST_PAIRS as u32),
+            ("moved guides", moved, 0, guides),
+            ("marked guides", marked, 0, guides),
+            ("partings", partings, 0, MOST_PARTINGS as u32),
+            ("points of partings", parting_points, 0, MOST_PARTING_POINTS as u32),
+            ("rings", rings, 0, MOST_RINGS as u32),
         ] {
             if !(from..=to).contains(&count) {
                 return Err(GroomError::Wrong(format!("{count} {name}, and {from} to {to} are possible")));
@@ -204,7 +251,9 @@ impl Groom {
         }
 
         let (n, m) = ((strands * points) as usize, (guides * points) as usize);
-        let size = n * 12 + strands as usize * 2 + m * 6;
+        let [moved, marked, partings, parting_points, rings] = [moved, marked, partings, parting_points, rings].map(|count| count as usize);
+        let changed = moved * (2 + points as usize * 12) + marked * (2 + MARK) + partings * 8 + parting_points * 12 + rings * 28;
+        let size = n * 12 + strands as usize * 10 + m * 6 + changed;
         let mut body = Vec::with_capacity(size);
         // One byte more than there may be, to see whether there are too many.
         let unpacked = flate2::read::ZlibDecoder::new(head.0).take(size as u64 + 1).read_to_end(&mut body);
@@ -232,7 +281,9 @@ impl Groom {
         let normals = small(body.take(n * 2)?, 2).as_chunks().0.to_vec();
         let openness = small(body.take(n)?, 1);
         let widths = small(body.take(n)?, 1);
-        let of_strands: Vec<u16> = body.take(strands as usize * 2)?.as_chunks().0.iter().map(|two| u16::from_le_bytes(*two)).collect();
+        let of_strands = numbers(body.take(strands as usize * 6)?);
+        let shares = body.take(strands as usize * 2)?.as_chunks::<2>().0;
+        let ends = body.take(strands as usize * 2)?.as_chunks::<2>().0;
         let guide_places = shorts(body.take(m * 6)?, 3).as_chunks().0.to_vec();
         if weights.iter().any(|weight| usize::from(weight & 15) >= pairs.len()) {
             return Err(GroomError::Wrong("a point with bones that aren't there".into()));
@@ -240,7 +291,98 @@ impl Groom {
         if of_strands.iter().any(|guide| u32::from(*guide) >= guides) {
             return Err(GroomError::Wrong("a strand with a guide that isn't there".into()));
         }
-        Ok(Self { points, low, high, slot, bones, pairs, places, weights, normals, openness, widths, guides: of_strands, guide_places })
+        if shares.iter().any(|[a, b]| a.checked_add(*b).is_none()) || ends.iter().any(|[from, to]| from > to) {
+            return Err(GroomError::Wrong("a strand that follows its guides by more than all, or backward".into()));
+        }
+        let follows = of_strands.as_chunks().0.iter().zip(shares).zip(ends).map(|((guides, shares), [from, to])| Follows { guides: *guides, shares: *shares, from: *from, to: *to });
+        let follows = follows.collect();
+        let mut groom = Self { points, low, high, slot, bones, pairs, places, weights, normals, openness, widths, follows, guide_places, style: None };
+        if moved + marked + partings + rings > 0 {
+            groom.style = Some(Arc::new(groom.read_style(&mut body, [moved, marked, partings, rings])?));
+        }
+        Ok(groom)
+    }
+
+    fn read_style(&self, body: &mut Head<'_>, [moved, marked, partings, rings]: [usize; 4]) -> Result<HairStyle, GroomError> {
+        let long = self.points as usize;
+        let wrong = |what: &str| Err(GroomError::Wrong(what.into()));
+        let mut style = HairStyle::new(self);
+        let is_list = |list: &[u16]| list.is_sorted_by(|a, b| a < b) && list.last().is_none_or(|last| u32::from(*last) < self.guides());
+        let list = numbers(body.take(moved * 2)?);
+        if !is_list(&list) {
+            return wrong("a moved guide that isn't there, or one twice");
+        }
+        for guide in list {
+            for at in 0..long {
+                style.places[usize::from(guide) * long + at] = body.place()?;
+            }
+        }
+        let list = numbers(body.take(marked * 2)?);
+        if !is_list(&list) {
+            return wrong("a marked guide that isn't there, or one twice");
+        }
+        for guide in list {
+            let [length] = body.words()?.map(f32::from_bits);
+            let [density, clump, wave, frizz, side, u, v, away_share, ring, ring_at] = *body.take(MARK - 4)?.first_chunk().ok_or(GroomError::TooShort)?;
+            let side = side as i8;
+            if !(0.0..=LONGEST).contains(&length) || !(-1..=1).contains(&side) || usize::from(ring) > rings {
+                return wrong("a guide with a length, a side or a ring that is none");
+            }
+            style.marks[usize::from(guide)] = GuideMark { length, density, clump, wave, frizz, side, away: [u, v], away_share, ring, ring_at };
+        }
+        let heads = (0..partings).map(|_| body.words()).collect::<Result<Vec<[u32; 2]>, _>>()?;
+        for [reach, points] in heads {
+            let reach = f32::from_bits(reach);
+            // More of them than there are end too early.
+            if points > MOST_PARTING_POINTS as u32 || !reach.is_finite() || reach < 0.0 {
+                return wrong("a parting that is none");
+            }
+            let points = (0..points).map(|_| body.place()).collect::<Result<_, _>>()?;
+            style.partings.push(Parting { points, reach });
+        }
+        for _ in 0..rings {
+            let (middle, axis) = (body.place()?, body.place()?);
+            let [radius] = body.words()?.map(f32::from_bits);
+            if !radius.is_finite() || radius < 0.0 {
+                return wrong("a ring without a size");
+            }
+            style.rings.push(HairRing { middle, axis, radius });
+        }
+        if !body.0.is_empty() {
+            return wrong("points of a parting that belong to none");
+        }
+        Ok(style)
+    }
+
+    /// What `style` is written as, and how much of it there is: moved guides, marked guides, partings, points of all partings, rings.
+    fn written_style(&self) -> (Vec<u8>, [usize; 5]) {
+        let Some(style) = &self.style else { return (vec![], [0; 5]) };
+        let long = self.points as usize;
+        let place = |out: &mut Vec<u8>, place: Vec3| place.to_array().iter().for_each(|value| out.extend(value.to_le_bytes()));
+        let is_moved = |guide: &usize| (guide * long..(guide + 1) * long).any(|at| style.places[at] != self.guide_place(at));
+        let moved: Vec<_> = (0..style.marks.len()).filter(is_moved).collect();
+        let marked: Vec<_> = (0..style.marks.len()).filter(|guide| style.marks[*guide] != GuideMark::default()).collect();
+        let mut out = vec![];
+        moved.iter().for_each(|guide| out.extend((*guide as u16).to_le_bytes()));
+        moved.iter().flat_map(|guide| &style.places[guide * long..(guide + 1) * long]).for_each(|at| place(&mut out, *at));
+        marked.iter().for_each(|guide| out.extend((*guide as u16).to_le_bytes()));
+        for guide in &marked {
+            let GuideMark { length, density, clump, wave, frizz, side, away: [u, v], away_share, ring, ring_at } = style.marks[*guide];
+            out.extend(length.to_le_bytes());
+            out.extend([density, clump, wave, frizz, side as u8, u, v, away_share, ring, ring_at]);
+        }
+        for parting in &style.partings {
+            out.extend(parting.reach.to_le_bytes());
+            out.extend((parting.points.len() as u32).to_le_bytes());
+        }
+        style.partings.iter().flat_map(|parting| &parting.points).for_each(|at| place(&mut out, *at));
+        for HairRing { middle, axis, radius } in &style.rings {
+            place(&mut out, *middle);
+            place(&mut out, *axis);
+            out.extend(radius.to_le_bytes());
+        }
+        let points = style.partings.iter().map(|parting| parting.points.len()).sum();
+        (out, [moved.len(), marked.len(), style.partings.len(), points, style.rings.len()])
     }
 
     pub fn write(&self) -> Vec<u8> {
@@ -251,19 +393,22 @@ impl Groom {
             low.chain(all.iter().map(|value| (value >> 8) as u8)).collect::<Vec<u8>>()
         };
         let small = |all: &[u8], wide: usize| differences(all, long, wide, u8::wrapping_sub);
+        let (style, changed) = self.written_style();
         let body = [
             shorts(self.places.as_flattened(), 3),
             shorts(&self.weights, 1),
             small(self.normals.as_flattened(), 2),
             small(&self.openness, 1),
             small(&self.widths, 1),
-            self.guides.iter().flat_map(|guide| guide.to_le_bytes()).collect(),
+            self.follows.iter().flat_map(|follows| follows.guides).flat_map(u16::to_le_bytes).collect(),
+            self.follows.iter().flat_map(|follows| follows.shares).collect(),
+            self.follows.iter().flat_map(|follows| [follows.from, follows.to]).collect(),
             shorts(self.guide_places.as_flattened(), 3),
+            style,
         ]
         .concat();
         let mut out = START.to_vec();
-        let guides = self.guide_places.len() / long.max(1);
-        for count in [self.guides.len(), long, guides, self.bones.len(), self.pairs.len()] {
+        for count in [self.follows.len(), long, self.guides() as usize, self.bones.len(), self.pairs.len()].into_iter().chain(changed) {
             out.extend((count as u32).to_le_bytes());
         }
         for value in self.low.to_array().into_iter().chain(self.high.to_array()) {
@@ -281,6 +426,13 @@ impl Groom {
         let _ = packed.write_all(&body);
         packed.finish().unwrap_or_default()
     }
+}
+
+/// Bytes of a [`GuideMark`] in a file.
+const MARK: usize = 14;
+
+fn numbers(bytes: &[u8]) -> Vec<u16> {
+    bytes.as_chunks().0.iter().map(|two| u16::from_le_bytes(*two)).collect()
 }
 
 /// Values of which `wide` belong to one point and `long` points to one strand, from the differences between them.
@@ -314,6 +466,11 @@ impl<'a> Head<'a> {
         let bytes = self.take(N * 4)?;
         Ok(std::array::from_fn(|at| u32::from_le_bytes([0, 1, 2, 3].map(|byte| bytes[at * 4 + byte]))))
     }
+    fn place(&mut self) -> Result<Vec3, GroomError> {
+        let place = Vec3::from(self.words()?.map(f32::from_bits));
+        // Further away than that is nobody's head, and the box around it would have no fine steps left.
+        if place.is_finite() && place.abs().max_element() <= 100.0 { Ok(place) } else { Err(GroomError::Wrong("a point that is nowhere near".into())) }
+    }
     fn text(&mut self) -> Result<String, GroomError> {
         let long = usize::from(self.take(1)?[0]);
         String::from_utf8(self.take(long)?.to_vec()).map_err(|_| GroomError::Wrong("a name that is no text".into()))
@@ -340,6 +497,9 @@ impl Default for HairPart {
 pub struct Hair {
     /// The same `Arc` is uploaded once.
     pub groom: Arc<Groom>,
+    /// How its guides are changed. A new `Arc` moves the strands anew, the same one costs nothing. One that wasn't made for the groom
+    /// changes nothing.
+    pub style: Option<Arc<HairStyle>>,
     /// The figure in `RenderWorld3D::instances`. Without a pose or while it isn't visible there are no strands.
     pub instance: u32,
     /// For each bone of the groom its number in the figure. One that the figure lacks is its first bone.
