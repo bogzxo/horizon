@@ -355,7 +355,7 @@ impl Tool {
                 others.fold(wide(self.face()).max(height::BUTTON), f32::max)
             }
             ToolShape::Words => around(text::SIDE),
-            ToolShape::Choice => around(text::NAME),
+            ToolShape::Choice => around(text::NAME) + self.swatch.map_or(0.0, |_| control::SWATCH + space::NEAR),
             ToolShape::Letters => LETTERS,
             ToolShape::Switch if self.text.is_empty() => control::SWITCH[0],
             ToolShape::Switch => {
@@ -421,6 +421,17 @@ impl Tool {
                 }
                 let is_lit = self.is_chosen || matches!(state, State::Over | State::Pressed);
                 let ink = if is_lit { t.ink() } else { t.quiet() };
+                if let Some(color) = self.swatch {
+                    let side = control::SWATCH;
+                    let x = place.x + space::INNER;
+                    let y = (place.center().y - side * 0.5).round();
+                    let chip = Rect::new(x, y, side, side);
+                    ctx.canvas.rounded_rect(chip, t.radius(corner::FIELD), color);
+                    let left = chip.right() + space::NEAR;
+                    let words = Rect::new(left, place.y, (place.right() - left - space::INNER).max(0.0), place.height);
+                    parts::word(ctx.canvas, ctx.font, words, &self.text, text::NAME, ink);
+                    return;
+                }
                 return parts::word_in_middle(
                     ctx.canvas,
                     ctx.font,
@@ -888,5 +899,31 @@ impl Widget for Toolbar {
         let _ = bounds;
         let tool = self.tools.get(self.under?)?;
         Some(tool.says()).filter(|text| !text.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_choice_reserves_and_draws_its_swatch() {
+        let font = Font::ui();
+        let plain = Tool::choice("sides", "Sides", false);
+        let colored = plain.clone().with_swatch(Color::WHITE);
+        assert_eq!(colored.width(&font) - plain.width(&font), control::SWATCH + space::NEAR);
+        let theme = Theme::default();
+        let bounds = Rect::new(0.0, 0.0, colored.width(&font), height::BUTTON);
+        let draw = |tool: &Tool| {
+            let mut canvas = Canvas::new();
+            tool.paint(&mut Paint {
+                canvas: &mut canvas, font: &font, theme: &theme, bounds, viewport: bounds,
+                scale: 1.0, focused: false, hovered: false, pressed: false, enabled: true,
+            }, bounds, State::Rest, Joins::default());
+            canvas
+        };
+        let a = draw(&plain);
+        let b = draw(&colored);
+        assert!(!a.draws_the_same(&b));
     }
 }

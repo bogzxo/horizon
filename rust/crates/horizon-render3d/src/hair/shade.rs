@@ -143,7 +143,7 @@ fn deposit(groom: &Groom, places: &[Vec3], style: Option<&HairStyle>, hair: &mut
     const PARTS: usize = 3;
     let long = groom.points as usize;
     for (strand, points) in places.chunks_exact(long).enumerate() {
-        let (end, density) = style.map_or((1.0, 1.0), |style| left(&groom.follows[strand], style));
+        let (end, density) = style.map_or((1.0, 1.0), |style| left(groom, strand, style));
         let end = end * (long - 1) as f32;
         for (at, ends) in points.windows(2).enumerate() {
             let meters = ends[0].distance(ends[1]) * density / PARTS as f32;

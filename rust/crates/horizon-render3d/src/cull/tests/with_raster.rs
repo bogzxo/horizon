@@ -441,8 +441,8 @@ fn what_clothes_cover_is_left_out() {
     RasterRig::each(module_path!(), "what_clothes_cover_is_left_out", |raster| {
         let mut body = column();
         let mut skeleton = Skeleton::clone(body.rig.as_ref().unwrap());
-        let zones = [BodyRegion::Thighs, BodyRegion::Hips, BodyRegion::Belly, BodyRegion::Chest];
-        let whole = |region| BoneZones { zones: vec![BodyZone::new(region, true, 0)], ..Default::default() };
+        let zones = [BodyRegion::Thighs, BodyRegion::Buttocks, BodyRegion::Belly, BodyRegion::Chest];
+        let whole = |region| BoneZones { zones: vec![BodyZone::new(region, true, 1)], ..Default::default() };
         skeleton.zones = zones.map(whole).to_vec();
         body.rig = Some(Arc::new(skeleton));
         let figure = horizon_nanite::cook(&body, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
@@ -453,10 +453,10 @@ fn what_clothes_cover_is_left_out() {
         instances.append(&mut posed);
         let mut rig = with_real_raster(&raster, vec![figure], instances);
         let mut counts = vec![];
-        for covered in [&[][..], &["belly"], &["hips", "belly"], &["legs", "hips", "belly", "chest"]] {
+        for covered in [&[][..], &["belly"], &["buttocks.2", "belly"], &["legs", "buttocks", "belly", "chest"]] {
             let covered = covered.iter().fold(BodyZones::NONE, |all, name| all | BodyZones::named(name).unwrap());
-            let [low, high] = covered.halves();
-            rig.world.instances[1].world[2] = [low, high, 0.0, 0.0];
+            let [low, middle, high] = covered.words();
+            rig.world.instances[1].world[2] = [low, middle, 0.0, high];
             for (step, away) in [4.0, 12.0, 60.0].into_iter().enumerate() {
                 rig.hardware = PATHS[step % 2];
                 let mut shot = view(facing(Vec3::new(0.0, 0.3, away), Vec3::ZERO));
@@ -519,8 +519,8 @@ fn no_pixel_shows_that_something_is_left_out_below_clothes() {
                 for start in starts {
                     rig.world.instances[start..start + posed.len()].copy_from_slice(&posed);
                 }
-                let [low, high] = if is_left_out { hidden.halves() } else { [0.0; 2] };
-                rig.world.instances[starts[0]].world[2] = [low, high, 0.0, 0.0];
+                let [low, middle, high] = if is_left_out { hidden.words() } else { [0.0; 3] };
+                rig.world.instances[starts[0]].world[2] = [low, middle, 0.0, high];
                 rig.hardware = PATHS[pose as usize % 2];
                 let mut shot = view(facing(Vec3::new(sin, 0.6 * cos, cos).normalize() * away, Vec3::ZERO));
                 shot.extent = [960, 540];

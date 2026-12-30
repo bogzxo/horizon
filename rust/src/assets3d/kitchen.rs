@@ -20,7 +20,7 @@ use super::light::LightCache;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::bake;
 use super::pieces::{self, PIECES_VERSION, PiecesOf, Whole};
-use super::service::{CookStats, Lanes, Live, locked};
+use super::service::{CookStats, CoverProgress, CoverRequest, Lanes, Live, locked};
 use super::spent::{self, Work};
 use super::texture::{self, Lost, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
@@ -28,7 +28,7 @@ use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, M
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::PiecesError;
 use crate::blockout3d::shape;
-use crate::components3d::{Anatomy, ClipEvent3D, GroundPaint, LookFile, LookKind, SOFTENED, soften};
+use crate::components3d::{Anatomy, ClipEvent3D, GarmentCoverage, GroundPaint, LookFile, LookKind, SOFTENED, soften};
 use crate::desktop::PlatformPaths;
 use crate::physics3d::ShapeStore;
 use crate::render3d::LightStore;
@@ -37,7 +37,7 @@ use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
     PackedMaterial,
 };
-use crate::render3d::nanite::mesh3d::rig::{BodyZones, MAX_BONES};
+use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
 use crate::rig3d::{self, RigFile};
 use crate::render3d::nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
 use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
@@ -462,10 +462,52 @@ impl Kitchen {
                 Whole::Model(path) if is_cooked(path.file()) => Err(PiecesError::Cooked.into()),
                 Whole::Model(path) => self.model(path, Some(pieces), options, live, jobs, &mender),
                 Whole::Block(tree) => self.broken_block(tree, pieces, options, live, jobs, &mender),
+                Whole::Made(recipe) => {
+                    let (mesh, _) = super::building::mesh(recipe, true, |path| {
+                        let (_, _, bytes) = self.main_file(path, live)?;
+                        Ok(bytes.to_vec())
+                    })?;
+                    let reader = self.reader(&pieces.baked, live)?;
+                    let broken = self.pieces_of(&mesh, pieces, &reader, live, jobs)?;
+                    self.block(broken, options, Keep::Final, live, jobs, &mender)
+                }
             },
             MeshSource::Terrain(part) => self.block(ground::mesh_of(part), options, keep, live, jobs, &mender),
             MeshSource::Made(recipe) => {
                 let mesh = match recipe.as_ref() {
+                    super::MadeMesh::CutDraft(of) => {
+                        let run = |count, work: Arc<dyn Fn(usize) + Send + Sync>| {
+                            let live = live.clone();
+                            jobs.each(count, move |at| {
+                                if !live.is_cancelled() {
+                                    work(at);
+                                }
+                            });
+                        };
+                        let (mesh, mut materials, images) = super::CutModel::with_run(self.root(), of, &run)?.into_draft();
+                        live.check()?;
+                        let textures = self.material_textures(materials.iter_mut().collect(), images, live, jobs)?;
+                        let mut cooked = self.passing(&mesh, options, live, jobs, &mender)?;
+                        cooked.materials = materials.into_iter().map(Some).collect::<Vec<_>>().into();
+                        cooked.textures = textures.into_iter().map(|texture| self.texture_file(texture, &mender)).collect();
+                        return Ok(cooked);
+                    }
+
+                    super::MadeMesh::Building(_) | super::MadeMesh::Polygon { .. } | super::MadeMesh::BlockDraft(_) => {
+                        let (mesh, warnings) = super::building::mesh(recipe, false, |path| {
+                            let (_, _, bytes) = self.main_file(path, live)?;
+                            Ok(bytes.to_vec())
+                        })?;
+                        live.check()?;
+                        let mut cooked = self.block(mesh, options, keep, live, jobs, &mender)?;
+                        for warning in &warnings {
+                            if locked(&self.told).insert(warning.clone()) {
+                                crate::core::log_warning!("{warning}");
+                            }
+                        }
+                        cooked.warnings = warnings.into();
+                        return Ok(cooked);
+                    }
                     super::MadeMesh::Road { edges, surface_length } => horizon_paths::road_strip(edges, *surface_length),
                     super::MadeMesh::Tube { frames, tube } => horizon_paths::sweep(frames, *tube),
                     super::MadeMesh::Junction { shapes, surface_length } => horizon_paths::junction_mesh(shapes, *surface_length),
@@ -604,10 +646,41 @@ impl Kitchen {
         Ok(mesh)
     }
 
-    /// See [`CookService::covered_by`](super::CookService::covered_by).
-    pub fn covered_by(&self, body: &AssetPath, garment: &AssetPath) -> Result<BodyZones, String> {
-        let read = |path| self.as_made(path).map_err(|failure| failure.to_string());
-        super::covers::covered(&read(body)?, &read(garment)?).map_err(|why| format!("{}: {why}", garment.as_str()))
+    /// The meshes are shared by every comparison in this outfit.
+    pub fn outfit_coverage(
+        &self, body: &AssetPath, requests: &[CoverRequest], progress: &CoverProgress,
+    ) -> Result<Vec<Result<GarmentCoverage, String>>, String> {
+        use rayon::prelude::*;
+
+        let mut meshes = HashMap::new();
+        let paths = std::iter::once(body).chain(requests.iter().flat_map(|one| std::iter::once(&one.garment).chain(&one.under)));
+        for path in paths {
+            if progress.is_cancelled() {
+                return Err("Coverage detection canceled".into());
+            }
+            meshes.entry(path).or_insert_with(|| self.as_made(path).map_err(|why| why.to_string()));
+        }
+        let read = |path: &AssetPath| meshes[path].as_ref().map_err(String::clone);
+        let body = read(body)?;
+        Ok(requests.par_iter().map(|one| {
+            if !one.opaque_fabric {
+                progress.advance(1 + one.under.len());
+                return Ok(GarmentCoverage {
+                    garments: one.under.iter().cloned().map(|path| (path, Default::default())).collect(),
+                    ..Default::default()
+                });
+            }
+            let measure = || {
+                let clothes = read(&one.garment)?;
+                let under = one.under.iter().map(|path| Ok((path.clone(), read(path)?))).collect::<Result<Vec<_>, String>>()?;
+                super::covers::covered(body, clothes, &under, progress).map_err(|why| format!("{}: {why}", one.garment.as_str()))
+            };
+            let found = measure();
+            if found.is_err() {
+                progress.advance(1 + one.under.len());
+            }
+            found
+        }).collect())
     }
 
     /// See [`CookService::effort`](super::CookService::effort). What a game was published with is only read, and all of it is

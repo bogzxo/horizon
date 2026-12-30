@@ -345,6 +345,8 @@ pub struct ListLine {
     pub mark: Option<(Tone, &'static str)>,
     /// Points in colors that somebody gave it, before what it says, and what they are called.
     pub dots: Vec<(Color, &'static str)>,
+    /// A sample of a color and what it colors.
+    pub swatch: Option<(Color, &'static str)>,
     /// It is chosen together with others.
     pub is_selected: bool,
     pub strength: LineInk,
@@ -394,6 +396,7 @@ impl ListLine {
         let rest: Vec<_> = labels
             .chain([self.note.as_str(), second])
             .chain(dots)
+            .chain(self.swatch.map(|(_, name)| name))
             .chain(says)
             .chain([mark])
             .filter(|words| !words.is_empty())

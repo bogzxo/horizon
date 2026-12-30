@@ -14,6 +14,7 @@ mod colors;
 pub mod files;
 mod icons;
 pub mod parts;
+pub mod tool_rows;
 pub mod tabs;
 
 pub use colors::ink_on;
@@ -136,6 +137,8 @@ pub mod control {
 pub mod card {
     pub const WIDTH: f32 = 136.0;
     pub const PICTURE: f32 = 92.0;
+    /// The side of a small image used to select a value in a Details panel.
+    pub const PICTURE_CHOICE: [f32; 2] = [48.0, 56.0];
     pub const WORDS: f32 = 40.0;
     /// The height of the words of a card that has them on it.
     pub const CAPTION: f32 = 62.0;

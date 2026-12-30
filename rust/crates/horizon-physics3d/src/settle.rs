@@ -1,6 +1,8 @@
 //! Things that fall until they lie still, for whoever puts them somewhere and wants to know how they come to rest. Nothing of it
 //! belongs to a [`World`](horizon_scene::World).
 
+use std::collections::BTreeMap;
+
 use glam::{Affine3A, Vec3};
 use rapier3d::dynamics::{RigidBodyBuilder, RigidBodyHandle};
 use rapier3d::geometry::ColliderBuilder;
@@ -47,13 +49,23 @@ impl Use {
 pub(super) struct Piece {
     pub middle: Vec3,
     pub parts: Vec<ColliderBuilder>,
+    pub velocity: Vec3,
+    /// The step to begin falling, counted from zero.
+    pub release: u32,
+}
+
+struct Thing {
+    body: RigidBodyHandle,
+    middle: Vec3,
+    release: u32,
 }
 
 /// A few things on the ground of a scene, as they fall.
 pub struct Settling {
     sim: Sim,
     /// Each thing with its middle at the beginning. One without a shape has no body.
-    things: Vec<Option<(RigidBodyHandle, Vec3)>>,
+    things: Vec<Option<Thing>>,
+    delayed: BTreeMap<u32, Vec<RigidBodyHandle>>,
     lowest: f32,
     ticks: u32,
     calm: f32,
@@ -111,7 +123,7 @@ impl Settling {
             let count = parts.iter().map(Vec::len).sum::<usize>();
             let middle = parts.iter().flatten().sum::<Vec3>() / count.max(1) as f32;
             let parts: Vec<_> = parts.iter().filter_map(|corners| hull(corners, middle).map(|part| part.friction(FRICTION))).collect();
-            (!parts.is_empty()).then_some(Piece { middle, parts })
+            (!parts.is_empty()).then_some(Piece { middle, parts, velocity: Vec3::ZERO, release: 0 })
         });
         Self::with_pieces(pieces, ground, GRAVITY, Use::Editor)
     }
@@ -156,19 +168,28 @@ impl Settling {
             let (friction, bounce) = usage.surface();
             sim.colliders.insert(mesh.friction(friction).restitution(bounce));
         }
+        let mut delayed = BTreeMap::<u32, Vec<_>>::new();
         let things = pieces.into_iter().map(|piece| {
-            let Piece { middle, parts } = piece?;
+            let Piece { middle, parts, velocity, release } = piece?;
             if editor && lowest.is_finite() {
                 lowest = lowest.min(middle.y);
             }
-            let body = RigidBodyBuilder::dynamic().translation(vector(middle)).angular_damping(if editor { ROLLING } else { 0.0 }).ccd_enabled(true);
+            let body = RigidBodyBuilder::dynamic()
+                .translation(vector(middle))
+                .linvel(vector(velocity))
+                .angular_damping(if editor { ROLLING } else { 0.0 })
+                .ccd_enabled(true)
+                .enabled(release == 0);
             let body = sim.bodies.insert(body);
+            if release > 0 {
+                delayed.entry(release).or_default().push(body);
+            }
             for part in parts {
                 sim.colliders.insert_with_parent(part, body, &mut sim.bodies);
             }
-            Some((body, middle))
+            Some(Thing { body, middle, release })
         }).collect();
-        Ok(Self { sim, things, lowest, ticks: 0, calm: 0.0, gravity, usage })
+        Ok(Self { sim, things, delayed, lowest, ticks: 0, calm: 0.0, gravity, usage })
     }
 
     /// Goes on by one sixtieth of a second.
@@ -177,6 +198,11 @@ impl Settling {
             return;
         }
         let sim = &mut self.sim;
+        if let Some(releasing) = self.delayed.remove(&self.ticks) {
+            for handle in releasing {
+                sim.bodies[handle].set_enabled(true);
+            }
+        }
         rapier(|| {
             sim.pipeline.step(
                 vector(self.gravity),
@@ -197,8 +223,8 @@ impl Settling {
         self.ticks += 1;
         let editor = matches!(self.usage, Use::Editor);
         let mut still = true;
-        for (handle, _) in self.things.iter().flatten() {
-            let Some(body) = sim.bodies.get_mut(*handle).filter(|body| body.is_enabled()) else { continue };
+        for thing in self.things.iter().flatten() {
+            let Some(body) = sim.bodies.get_mut(thing.body).filter(|body| body.is_enabled()) else { continue };
             if self.lowest == f32::INFINITY || vec3(body.translation()).y < self.lowest - BELOW {
                 body.set_enabled(false);
                 continue;
@@ -223,24 +249,32 @@ impl Settling {
     /// Whether everything has come to rest, or it has gone on for 20 seconds.
     pub fn is_over(&self) -> bool {
         let calm = if matches!(self.usage, Use::Editor) { CALM } else { 0.5 };
-        self.calm >= calm || self.ticks >= (LONGEST / STEP) as u32
+        self.calm >= calm && self.delayed.is_empty() || self.ticks >= (LONGEST / STEP) as u32
     }
 
     /// Whether nothing was below a thing, so that it still falls.
     pub fn is_lost(&self, number: usize) -> bool {
-        let body = self.things[number].and_then(|(body, _)| self.sim.bodies.get(body));
-        body.is_some_and(|body| !body.is_enabled())
+        self.things[number].as_ref().is_some_and(|thing| {
+            !self.waits_to_fall(thing) && self.sim.bodies.get(thing.body).is_some_and(|body| !body.is_enabled())
+        })
+    }
+
+    fn waits_to_fall(&self, thing: &Thing) -> bool {
+        thing.release > 0 && self.ticks <= thing.release
     }
 
     /// How each thing has moved in the world since the beginning, in the order they were given.
     pub fn moves(&self) -> Vec<Option<Affine3A>> {
-        let moved = |thing: &Option<(RigidBodyHandle, Vec3)>| {
-            let Some((body, middle)) = *thing else {
+        let moved = |thing: &Option<Thing>| {
+            let Some(thing) = thing else {
                 return matches!(self.usage, Use::Editor).then_some(Affine3A::IDENTITY);
             };
-            let body = self.sim.bodies.get(body).filter(|body| body.is_enabled())?;
+            if self.waits_to_fall(thing) {
+                return Some(Affine3A::IDENTITY);
+            }
+            let body = self.sim.bodies.get(thing.body).filter(|body| body.is_enabled())?;
             let now = Affine3A::from_rotation_translation(quat(*body.rotation()), vec3(body.translation()));
-            let way = now * Affine3A::from_translation(-middle);
+            let way = now * Affine3A::from_translation(-thing.middle);
             way.is_finite().then_some(way)
         };
         self.things.iter().map(moved).collect()

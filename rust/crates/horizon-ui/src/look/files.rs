@@ -131,6 +131,10 @@ const KINDS: &[(&str, Kind)] = &[
         Kind::own(Icon::PERSON, Family::Material, "garment"),
     ),
     (
+        ".outfit.hor",
+        Kind::own(Icon::PERSON, Family::Material, "outfit"),
+    ),
+    (
         ".prefab.hor",
         Kind::own(Icon::PREFAB, Family::Model, "prefab"),
     ),

@@ -227,6 +227,7 @@ pub(crate) struct Carving {
     colors: bool,
     low: DVec3,
     high: DVec3,
+    needs_charts: bool,
 }
 
 impl Carving {
@@ -238,12 +239,17 @@ impl Carving {
             corners.iter_mut().for_each(|corner| corner.0[10] = f64::from(*number));
         }
         let solid = part.solid().ok_or_else(|| CsgError::Open { operand: "model".into() })?;
-        Ok(Self { solid: Some(solid), slots, colors: part.colors, low: part.low, high: part.high })
+        Ok(Self { solid: Some(solid), slots, colors: part.colors, low: part.low, high: part.high, needs_charts: false })
     }
 
     /// Takes away what lies inside of `body`, and gives it back if somebody `wants` it. New faces have the number 0 and the slots
     /// of `body`, which come after those of the mesh.
     pub fn take(&mut self, body: &TriMesh, wants: bool) -> Result<Option<TriMesh>, CsgError> {
+        // Export uses the corner data directly. Only the next boolean needs the coplanar charts.
+        if self.needs_charts {
+            self.solid = self.solid.take().map(split_charts);
+            self.needs_charts = false;
+        }
         let Some(solid) = &self.solid else { return Ok(None) };
         let solid_of = |inside_out: bool, slots: &mut Vec<MaterialSlot>| {
             let part = Part::new(body, &Affine3A::IDENTITY, inside_out, slots).map_err(|problem| problem("region"))?;
@@ -252,20 +258,23 @@ impl Carving {
             solid.transpose()
         };
         let mut slots = self.slots.clone();
-        let Some(outward) = solid_of(false, &mut slots)? else { return Ok(None) };
         let Some(inward) = solid_of(true, &mut slots)? else { return Ok(None) };
         let failed = || CsgError::NotClosed { operand: "region".into() };
         let run = |other: &Solid, operation| match catch_unwind(AssertUnwindSafe(|| compute_boolean(solid, other, operation))) {
-            Ok(Ok(solid)) => Ok(Some(split_charts(solid))),
+            Ok(Ok(solid)) => Ok(Some(solid)),
             Ok(Err(message)) if message == "empty pos matrix" => Ok(None),
             _ => Err(failed()),
         };
-        let inside = match if wants { run(&outward, OpType::Intersect)? } else { None } {
+        let inside = match if wants {
+            let Some(outward) = solid_of(false, &mut slots)? else { return Ok(None) };
+            run(&outward, OpType::Intersect)?
+        } else { None } {
             Some(inside) => Some(finish(&inside, &slots, self.colors).ok_or_else(failed)?).filter(|mesh| !mesh.is_empty()),
             None => None,
         };
         let rest = run(&inward, OpType::Subtract)?;
         (self.solid, self.slots) = (rest, slots);
+        self.needs_charts = true;
         Ok(inside)
     }
 
@@ -274,6 +283,29 @@ impl Carving {
         let Some(solid) = &self.solid else { return Ok(None) };
         let numbered = finish_numbered(solid, &self.slots, self.colors);
         numbered.map(Some).ok_or_else(|| CsgError::NotClosed { operand: "region".into() })
+    }
+
+    /// Whether the closed solid is one shell, before texture seams split its vertices.
+    pub fn one_shell(&self) -> bool {
+        let Some(solid) = &self.solid else { return true };
+        if solid.nf <= 1 {
+            return true;
+        }
+        let mut seen = vec![false; solid.nf];
+        seen[0] = true;
+        let mut next = vec![0];
+        let mut count = 1;
+        while let Some(face) = next.pop() {
+            for half in &solid.hs[face * 3..face * 3 + 3] {
+                let Some(other) = half.pair().map(|pair| pair / 3).filter(|other| *other < seen.len()) else { return false };
+                if !seen[other] {
+                    seen[other] = true;
+                    next.push(other);
+                    count += 1;
+                }
+            }
+        }
+        count == solid.nf
     }
 }
 
@@ -464,21 +496,23 @@ fn finish(solid: &Solid, slots: &[MaterialSlot], colors: bool) -> Option<TriMesh
 
 /// The same with the number of each triangle.
 fn finish_numbered(solid: &Solid, slots: &[MaterialSlot], colors: bool) -> Option<(TriMesh, Vec<u32>)> {
-    let mut numbers = Vec::new();
-    let mut mesh = TriMesh { colors: colors.then(Vec::new), slots: slots.to_vec(), ..TriMesh::default() };
+    let mut numbers = Vec::with_capacity(solid.nf);
+    let mut mesh = TriMesh {
+        positions: Vec::with_capacity(solid.nv), normals: Vec::with_capacity(solid.nv), uvs: Vec::with_capacity(solid.nv),
+        indices: Vec::with_capacity(solid.nf), triangle_slots: Vec::with_capacity(solid.nf),
+        colors: colors.then(|| Vec::with_capacity(solid.nv)), slots: slots.to_vec(), ..TriMesh::default()
+    };
     let places: Vec<Vec3> = solid.ps.iter().map(|p| DVec3::new(p.x, p.y, p.z).as_vec3() + 0.0).collect();
-    let mut vertices: HashMap<[u32; 9], u32> = HashMap::new();
-    let mut edges: HashMap<[[u32; 3]; 2], i32> = HashMap::new();
+    let mut vertices: HashMap<[u32; 9], u32> = HashMap::with_capacity(solid.nv);
+    let mut collapsed = false;
     let bits = |v: Vec3| v.to_array().map(f32::to_bits);
     for (halves, corners) in solid.hs.as_chunks::<3>().0.iter().zip(solid.vals.as_chunks::<3>().0) {
         let corner_places: [Vec3; 3] = std::array::from_fn(|i| places[halves[i].tail]);
         let [a, b, c] = corner_places;
         // In fewer digits the smallest ones shrink to a line, and their neighbours meet without them.
         if a == b || b == c || c == a {
+            collapsed = true;
             continue;
-        }
-        for (from, to) in [(a, b), (b, c), (c, a)].map(|(from, to)| (bits(from), bits(to))) {
-            *edges.entry([from.min(to), from.max(to)]).or_default() += if from < to { 1 } else { -1 };
         }
         let flat = (b - a).cross(c - a).normalize_or(Vec3::Y);
         let mut triangle = [0; 3];
@@ -503,6 +537,17 @@ fn finish_numbered(solid: &Solid, slots: &[MaterialSlot], colors: bool) -> Optio
         mesh.indices.push(triangle);
         mesh.triangle_slots.push(corners[0].0[9].round() as u8);
         numbers.push(corners[0].0[10].round() as u32);
+    }
+    // The half edges already prove the mesh is closed when all of its faces survived conversion.
+    if !collapsed && solid.is_manifold() {
+        return Some((mesh, numbers));
+    }
+    let mut edges: HashMap<[[u32; 3]; 2], i32> = HashMap::with_capacity(mesh.indices.len() * 3 / 2);
+    for face in &mesh.indices {
+        let [a, b, c] = face.map(|point| bits(mesh.positions[point as usize]));
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            *edges.entry([from.min(to), from.max(to)]).or_default() += if from < to { 1 } else { -1 };
+        }
     }
     edges.values().all(|sides| *sides == 0).then_some((mesh, numbers))
 }

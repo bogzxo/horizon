@@ -379,6 +379,8 @@ pub struct View3D {
     /// Draws a line of this colour, in sRGB from 0 to 1, round the instances with [`MARKED`](crate::debug::MARKED) in
     /// their `user` word.
     pub outline: Option<[f32; 3]>,
+    /// Keeps the visible strand at a pixel available for the Character Editor.
+    pub pick_strands: bool,
 }
 
 impl View3D {
@@ -403,6 +405,7 @@ impl Default for View3D {
             freeze_culling: false,
             count_culling: false,
             outline: None,
+            pick_strands: false,
         }
     }
 }
@@ -877,6 +880,8 @@ pub struct Stats3D {
     pub left_out: Option<Culled3D>,
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
+    /// Strands submitted to the hair pass across the views of the last frame.
+    pub hair_strands: u32,
     /// What some of the steps consist of, such as `lighting: drawing`. It is in `gpu_ms` as well, so it isn't to be added to that.
     pub gpu_parts: Vec<(&'static str, f32)>,
     /// How much work the light of a pixel is, while `light_counts` of [`trial`](crate::trial) is on.
@@ -947,6 +952,7 @@ impl Default for Stats3D {
             software: SoftwareRaster::Off,
             left_out: None,
             gpu_ms: vec![],
+            hair_strands: 0,
             gpu_parts: vec![],
             light_counts: vec![],
             light_probes: 0,
@@ -992,6 +998,15 @@ pub struct Pick3D {
     /// In world space, on the surface under the pixel.
     pub position: Vec3,
     pub normal: Vec3,
+    /// The strand on the surface when the viewport asks to pick hair.
+    pub strand: Option<StrandAt>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrandAt {
+    pub number: u32,
+    /// The share from the root to the tip in the groom, even when the strand has been cut.
+    pub along: f32,
 }
 
 /// Runs the page reads of the streamer somewhere else than on the render thread.

@@ -144,15 +144,14 @@ fn whole_pose(instance: u32, before: bool) -> Room {
     if before { return Room(instances[pose].prev_world[0].xyz, instances[pose].prev_world[1].xyz); }
     return Room(instances[pose].world[0].xyz, instances[pose].world[1].xyz);
 }
-/// Whether clothes cover all of the body that a cluster shows. The third row of a pose says which zones are covered, in two halves of
-/// 24 bits, and so does the table for the cluster.
+/// The third row of the pose and the cluster's room entry each hold three 24-bit words of zone flags.
 fn is_covered(c: GpuClusterHeader, instance: u32) -> bool {
     let pose = instances[instance].pose;
     if pose == 0u || (c.layout_bits & (CLUSTER_BONES | CLUSTER_ROOMS)) != (CLUSTER_BONES | CLUSTER_ROOMS) { return false; }
-    let covered = vec2<u32>(instances[pose].world[2].xy);
-    if all(covered == vec2<u32>(0u)) { return false; }
-    let zones = vec2<u32>(room_entry(c.group + 1u).xy);
-    return any(zones != vec2<u32>(0u)) && all((zones & ~covered) == vec2<u32>(0u));
+    let covered = vec3<u32>(instances[pose].world[2].xyw);
+    if all(covered == vec3<u32>(0u)) { return false; }
+    let zones = vec3<u32>(room_entry(c.group + 1u).xyz);
+    return any(zones != vec3<u32>(0u)) && all((zones & ~covered) == vec3<u32>(0u));
 }
 /// How near a group comes at least, as far as its bones tell. The box of a coarser group holds those of the finer ones it stands for
 /// with room to spare, so this never grows from a group to a coarser one.

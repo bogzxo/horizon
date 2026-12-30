@@ -2243,6 +2243,7 @@ dependencies = [
  "horizon-atlas",
  "horizon-audio",
  "horizon-blockout3d",
+ "horizon-build",
  "horizon-bridge",
  "horizon-camera",
  "horizon-content",
@@ -2282,6 +2283,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "png",
  "pollster 1.0.3",
+ "rapier3d",
  "rayon",
  "rstar",
  "scoped-tls",
@@ -2399,6 +2401,19 @@ dependencies = [
  "serde_json",
  "tokio",
  "widestring",
+]
+
+[[package]]
+name = "horizon-build"
+version = "0.1.0"
+dependencies = [
+ "earcut",
+ "glam 0.34.3",
+ "horizon-blockout3d",
+ "horizon-mesh3d",
+ "i_overlay",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

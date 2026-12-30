@@ -695,6 +695,22 @@ impl TextDocument {
         }
         .map(|s| s.step_id)
     }
+    /// Visits lines in the current text and in both directions of an edit's history. Each history
+    /// delta keeps the complete lines it replaces. This lets callers find references without
+    /// cloning the buffer or replaying every edit.
+    pub fn visit_retained_lines(&self, mut visit: impl FnMut(&str)) {
+        for line in &self.lines {
+            visit(line);
+        }
+        for step in self.undo.iter().chain(&self.redo) {
+            for delta in &step.deltas {
+                for line in &delta.old_lines {
+                    visit(line);
+                }
+            }
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -3613,6 +3629,20 @@ mod tests {
         d.set_text(text.to_owned());
         d.move_to(TextPosition::new(line, column), false);
         d
+    }
+
+    #[test]
+    fn retained_lines_visit_the_middle_text_and_both_directions_of_history() {
+        let mut document = doc("oldest", 0, 0);
+        document.replace("middle");
+        document.replace("newest");
+        document.undo();
+        assert_eq!(document.text(), "middle");
+
+        let mut visited = Vec::new();
+        document.visit_retained_lines(|line| visited.push(line.to_owned()));
+        visited.sort_unstable();
+        assert_eq!(visited, ["middle", "newest", "oldest"]);
     }
     #[test]
     fn the_parts_of_a_name_are_stops() {

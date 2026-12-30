@@ -25,7 +25,7 @@ use super::{Mesh3D, block_tree, made_of};
 pub use apart::{ChunkHit3D, Look3D};
 #[cfg(not(target_arch = "wasm32"))]
 pub use cut::{cut_problem, cuts_of};
-pub use cut::{Cut3D, CutRemoved3D, model_before_cuts};
+pub use cut::{Cut3D, CutRemoved3D, cut_replaces_block, model_before_cuts};
 #[cfg(not(target_arch = "wasm32"))]
 pub use trial::{Cause3D, Trial3D};
 
@@ -229,7 +229,10 @@ fn plan_of(world: &World, id: EntityId) -> Option<Plan> {
     let model = entity.enabled_components::<Mesh3D>().find(|mesh| !mesh.asset.is_empty());
     let of = match model {
         Some(mesh) => Whole::Model(mesh.asset.clone()),
-        None => Whole::Block(block_tree(world, id)?),
+        None => match super::building_recipe(world, id) {
+            Some((recipe, _)) => Whole::Made(Arc::new(recipe)),
+            None => Whole::Block(block_tree(world, id)?),
+        },
     };
     let kind = made_of(world, id, None);
     // Where it hangs on something that is turned, the last digits of its size are noise.

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, Color, SoftMotion3D};
-use crate::hidl::{HidlDocument, Item, Value};
+use crate::hidl::{HidlDocument, Item, Value, documents::set_declared_field, write_value};
 use crate::render3d::nanite::mesh3d::rig::{BodyRegion, BodyZones};
 use crate::rig3d::{fields, find, only, text_of};
 use crate::scene::{ComponentId, Entity, EntityId, World};
@@ -69,6 +69,21 @@ impl GarmentSlot {
         self == other || takes(self, other) || takes(other, self)
     }
 
+    /// The order in which garments cover each other.
+    pub(crate) const fn layer(self) -> GarmentLayer {
+        match self {
+            Self::Under => GarmentLayer::Under,
+            Self::Skin => GarmentLayer::Skin,
+            Self::Outer | Self::Hat => GarmentLayer::Outer,
+            _ => GarmentLayer::Mid,
+        }
+    }
+
+    /// A garment can cover garments worn one or more layers below it.
+    pub fn is_under(self, other: Self) -> bool {
+        self.layer() < other.layer()
+    }
+
     /// The humanoid bone that a stiff garment goes with if its file names none.
     const fn bone(self) -> Option<&'static str> {
         match self {
@@ -80,11 +95,56 @@ impl GarmentSlot {
     }
 }
 
+/// Layer numbers are also used by the renderer. Skin includes tights and socks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum GarmentLayer {
+    #[default]
+    Body,
+    Under,
+    Skin,
+    Mid,
+    Outer,
+}
+
 /// The words for several parts of a body that a garment can cover, see [`BodyZones::named`]. The parts have words of their own.
 const PARTS: [&str; 3] = ["torso", "arms", "legs"];
 
 fn words_for_parts() -> impl Iterator<Item = &'static str> {
     PARTS.into_iter().chain(BodyRegion::ALL.map(BodyRegion::name))
+}
+
+fn read_cover_list(value: &Value, field: &str) -> Result<BodyZones, String> {
+    let Value::Array(parts) = value else { return Err(format!("{field} must be a list of body zones")) };
+    parts.iter().try_fold(BodyZones::NONE, |all, part| {
+        let part = text_of(part, field)?;
+        BodyZones::named(&part).map(|zones| all | zones).ok_or_else(|| {
+            format!("{field}: unknown part {part}. Available: {}", words_for_parts().collect::<Vec<_>>().join(", "))
+        })
+    })
+}
+
+fn cover_names(mut left: BodyZones) -> Vec<String> {
+    let mut words: Vec<_> = words_for_parts().collect();
+    words.retain(|word| {
+        let zones = BodyZones::named(word).unwrap_or_default();
+        let is_whole = !zones.is_empty() && zones.are_in(left);
+        if is_whole {
+            left.0 &= !zones.0;
+        }
+        is_whole
+    });
+    words.into_iter().map(str::to_owned).chain(left.bands().map(|band| band.name())).collect()
+}
+
+fn cover_list(zones: BodyZones) -> Value {
+    Value::Array(cover_names(zones).into_iter().map(Value::String).collect())
+}
+
+/// The zones found by measuring one garment against the body and the clothes below it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GarmentCoverage {
+    pub skin: BodyZones,
+    pub garments: BTreeMap<AssetPath, BodyZones>,
 }
 
 /// How firmly a garment holds the soft parts of a body, from 0 to 1, as `cover` of [`SoftRegion3D`](super::SoftRegion3D) says it.
@@ -128,8 +188,10 @@ pub struct GarmentFile {
     pub fabric: AssetPath,
     /// What a model without bones goes with: a humanoid bone, or a bone of the figure by its name.
     pub bone: String,
-    /// The parts of the body that nobody sees any more, whichever way they look: `chest`, `upper_arms`, `legs` and so on.
+    /// The zones hidden on the body.
     pub covers: BodyZones,
+    /// The zones hidden on each measured garment model. An empty mask records a completed measurement.
+    pub covers_garments: BTreeMap<AssetPath, BodyZones>,
     pub support: Support3D,
 }
 
@@ -145,7 +207,7 @@ impl GarmentFile {
             [(name, Value::Object(all))] if name == NAME => all,
             _ => return Err(format!("expected let {NAME} = {{ … }};")),
         };
-        only(all, &["slot", "model", "fabric", "bone", "covers", "support"], NAME)?;
+        only(all, &["slot", "model", "fabric", "bone", "covers", "covers_garments", "support"], NAME)?;
         let text = |name: &str| find(all, name).map_or(Ok(String::new()), |value| text_of(value, name));
         let slot = text("slot")?;
         let slot = GarmentSlot::of_name(&slot).ok_or_else(|| {
@@ -156,15 +218,16 @@ impl GarmentFile {
         if model.is_empty() {
             return Err("model is missing, for example model: \"clothes/jacket.glb\"".into());
         }
-        let covers = match find(all, "covers") {
-            None => BodyZones::NONE,
-            Some(Value::Array(parts)) => parts.iter().try_fold(BodyZones::NONE, |all, part| {
-                let part = text_of(part, "covers")?;
-                let zones = BodyZones::named(&part);
-                let zones = zones.ok_or_else(|| format!("covers: unknown part {part}. Available: {}", words_for_parts().collect::<Vec<_>>().join(", ")))?;
-                Ok::<_, String>(all | zones)
-            })?,
-            Some(_) => return Err("covers must be a list, for example covers: [\"torso\", \"arms\"]".into()),
+        let covers = find(all, "covers").map_or(Ok(BodyZones::NONE), |value| read_cover_list(value, "covers"))?;
+        let covers_garments = match find(all, "covers_garments") {
+            None => BTreeMap::new(),
+            Some(value) => fields(value, "covers_garments")?.iter().map(|(model, value)| {
+                let model = AssetPath::new(model);
+                if model.is_empty() {
+                    return Err("covers_garments requires a model path for each entry".to_owned());
+                }
+                Ok((model, read_cover_list(value, "covers_garments")?))
+            }).collect::<Result<_, _>>()?,
         };
         let bone = Some(text("bone")?).filter(|bone| !bone.is_empty());
         Ok(Self {
@@ -173,27 +236,23 @@ impl GarmentFile {
             fabric: AssetPath::new(&text("fabric")?),
             bone: bone.unwrap_or_else(|| slot.bone().unwrap_or_default().to_owned()),
             covers,
+            covers_garments,
             support: find(all, "support").map_or(Ok(Support3D::default()), Support3D::read)?,
         })
     }
 
-    /// Takes over which zones it covers, as far as the words of the file can say it: whole parts of the body.
+    /// Takes over which body zones the garment covers.
     pub fn set_covers(&mut self, zones: BodyZones) {
-        self.covers = zones;
-        self.covers = self.covered().into_iter().filter_map(BodyZones::named).fold(BodyZones::NONE, |all, part| all | part);
+        self.covers = BodyZones(zones.0 & BodyZones::ALL.0);
     }
 
     /// The words for what it covers, as few as say it.
-    pub fn covered(&self) -> Vec<&'static str> {
-        let mut left = self.covers;
-        let mut words: Vec<_> = words_for_parts().collect();
-        words.retain(|word| {
-            let zones = BodyZones::named(word).unwrap_or_default();
-            let is_whole = !zones.is_empty() && zones.are_in(left);
-            left = BodyZones(left.0 & !if is_whole { zones.0 } else { 0 });
-            is_whole
-        });
-        words
+    pub fn covered(&self) -> Vec<String> {
+        cover_names(self.covers)
+    }
+
+    fn garment_cover_lists(&self) -> Value {
+        Value::Object(self.covers_garments.iter().map(|(model, &zones)| (model.as_str().to_owned(), cover_list(zones))).collect())
     }
 
     /// The text of the file. What is as it is without saying so is left out.
@@ -212,7 +271,10 @@ impl GarmentFile {
             all.push(("bone".to_owned(), text(&self.bone)));
         }
         if !self.covers.is_empty() {
-            all.push(("covers".to_owned(), Value::Array(self.covered().into_iter().map(text).collect())));
+            all.push(("covers".to_owned(), cover_list(self.covers)));
+        }
+        if !self.covers_garments.is_empty() {
+            all.push(("covers_garments".to_owned(), self.garment_cover_lists()));
         }
         let mut support = self.support;
         let held = Support3D::NAMES.into_iter().zip(support.shares()).filter(|(_, share)| **share > 0.0);
@@ -221,6 +283,46 @@ impl GarmentFile {
             all.push(("support".to_owned(), Value::Object(held)));
         }
         HidlDocument::new().declare(NAME, Item::Value(Value::Object(all)), None).write().map_err(|error| error.message)
+    }
+
+    /// Writes the changes to an existing garment into its source.
+    ///
+    /// # Errors
+    /// The first mistake in the source or in the changes.
+    pub fn write_edits(&self, original: &str) -> Result<String, String> {
+        let before = Self::read(original)?;
+        let mut text = original.to_owned();
+        let set = |text: &mut String, field: &str, value: &str| -> Result<(), String> {
+            *text = set_declared_field(NAME, text, field, value).map_err(|error| error.to_string())?;
+            Ok(())
+        };
+        let quoted = |value: &str| write_value(&Value::String(value.to_owned()));
+        for (field, before, now) in [
+            ("slot", before.slot.name(), self.slot.name()),
+            ("model", before.model.as_str(), self.model.as_str()),
+            ("fabric", before.fabric.as_str(), self.fabric.as_str()),
+        ] {
+            if now != before {
+                set(&mut text, field, &quoted(now))?;
+            }
+        }
+        if self.bone != before.bone || (self.slot != before.slot && !self.bone.is_empty() && Self::read(&text)?.bone != self.bone) {
+            set(&mut text, "bone", &quoted(&self.bone))?;
+        }
+        if self.covers != before.covers {
+            set(&mut text, "covers", &write_value(&cover_list(self.covers)))?;
+        }
+        if self.covers_garments != before.covers_garments {
+            set(&mut text, "covers_garments", &write_value(&self.garment_cover_lists()))?;
+        }
+        let (mut before, mut now) = (before.support, self.support);
+        for (name, (before, now)) in Support3D::NAMES.into_iter().zip(before.shares().into_iter().zip(now.shares())) {
+            if now != before {
+                set(&mut text, &format!("support.{name}"), &now.to_string())?;
+            }
+        }
+        Self::read(&text)?;
+        Ok(text)
     }
 }
 
@@ -291,6 +393,82 @@ pub struct Garment3D {
 impl Default for Garment3D {
     fn default() -> Self {
         Self { garment: AssetPath::default(), tint: Color::WHITE, denier: 0.0, wear: 1.0 }
+    }
+}
+
+/// A named combination of garments stored as an `.outfit.hor` file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutfitFile {
+    pub garments: Vec<Garment3D>,
+}
+
+impl OutfitFile {
+    pub const ENDING: &str = ".outfit.hor";
+    const NAME: &str = "outfit";
+
+    /// # Errors
+    /// A sentence that says what is wrong in the outfit.
+    pub fn read(text: &str) -> Result<Self, String> {
+        if text.len() > MOST_BYTES {
+            return Err("exceeds 1 MB".into());
+        }
+        let said = horizon_hidl::read_declarations(Self::NAME, text).map_err(|error| error.to_string())?;
+        let [(name, Value::Object(all))] = &said[..] else { return Err("Expected let outfit = { garments: […] };".into()) };
+        if name != Self::NAME {
+            return Err("Expected let outfit = { garments: […] };".into());
+        }
+        only(all, &["garments"], Self::NAME)?;
+        let Some(Value::Array(garments)) = find(all, "garments") else { return Err("outfit: garments must be a list".into()) };
+        let garments = garments.iter().map(Self::garment).collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { garments })
+    }
+
+    fn garment(value: &Value) -> Result<Garment3D, String> {
+        let fields = fields(value, "outfit garment")?;
+        only(fields, &["garment", "tint", "denier", "wear"], "outfit garment")?;
+        let garment = find(fields, "garment").ok_or("outfit garment: missing garment")?;
+        let garment = text_of(garment, "outfit garment")?;
+        if !garment.ends_with(END) {
+            return Err("outfit garment: expected a .garment.hor file".into());
+        }
+        let number = |name: &str, default, high| match find(fields, name) {
+            None => Ok(default),
+            Some(Value::Number(value)) if (0.0..=high).contains(value) => Ok(*value as f32),
+            _ => Err(format!("outfit garment: {name} must be a number from 0 to {high}")),
+        };
+        let tint = match find(fields, "tint") {
+            None => Color::WHITE,
+            Some(Value::Vector(rgb)) if rgb.iter().all(|value| (0.0..=1.0).contains(value)) => match rgb.as_slice() {
+                &[r, g, b, a] => Color::rgba(r, g, b, a),
+                &[r, g, b] => Color::rgba(r, g, b, 1.0),
+                _ => return Err("outfit garment: tint must have three or four channels".into()),
+            },
+            _ => return Err("outfit garment: tint must have channels from 0 to 1".into()),
+        };
+        Ok(Garment3D { garment: AssetPath::new(&garment), tint, denier: number("denier", 0.0, 100.0)?, wear: number("wear", 1.0, 1.0)? })
+    }
+
+    /// # Errors
+    /// What can't be written, such as a channel that is no number.
+    pub fn write(&self) -> Result<String, String> {
+        let garment = |own: &Garment3D| {
+            let usual = Garment3D::default();
+            let mut fields = vec![("garment".to_owned(), Value::String(own.garment.as_str().to_owned()))];
+            if own.tint != usual.tint {
+                let Color { r, g, b, a } = own.tint;
+                fields.push(("tint".to_owned(), Value::Vector(vec![r, g, b, a])));
+            }
+            let number = |value: f32| Value::Number(value.to_string().parse().unwrap_or(f64::from(value)));
+            if own.denier != usual.denier {
+                fields.push(("denier".to_owned(), number(own.denier)));
+            }
+            if own.wear != usual.wear {
+                fields.push(("wear".to_owned(), number(own.wear)));
+            }
+            Value::Object(fields)
+        };
+        let contents = Value::Object(vec![("garments".into(), Value::Array(self.garments.iter().map(garment).collect()))]);
+        HidlDocument::new().declare(Self::NAME, Item::Value(contents), None).write().map_err(|error| error.message)
     }
 }
 
@@ -403,13 +581,33 @@ mod tests {
     }
 
     #[test]
+    fn every_garment_field_can_be_changed_in_place() {
+        let original = r#"let garment = { slot: "top", model: "shirt.glb" };"#;
+        let garment = GarmentFile {
+            slot: GarmentSlot::Outer,
+            model: AssetPath::new("clothes/coat.glb"),
+            fabric: AssetPath::new("materials/leather.material.hor"),
+            bone: "Spine".to_owned(),
+            covers: BodyZones::named("arms").unwrap(),
+            covers_garments: BTreeMap::from([
+                (AssetPath::new("clothes/one-piece.glb"), BodyZones::NONE),
+                (AssetPath::new("clothes/tights.glb"), BodyZones::named("buttocks.4").unwrap()),
+            ]),
+            support: Support3D { chest: 0.1, belly: 0.2, buttocks: 0.3, thighs: 0.4, calves: 0.5, arms: 0.6 },
+        };
+        let text = garment.write_edits(original).unwrap();
+        assert_eq!(GarmentFile::read(&text), Ok(garment), "{text}");
+    }
+
+    #[test]
     fn a_file_says_what_a_garment_is() {
         let jacket = file("outer", "fabric: \"materials/leather.material.hor\", support: { chest: 0.15, belly: 0.2 }, covers: [\"torso\", \"arms\"]");
         assert_eq!(jacket.covered(), ["torso", "arms"]);
         let word = |name: &str| BodyZones::named(name).unwrap();
         let mut top = jacket.clone();
-        top.set_covers(word("belly") | word("arms") | BodyZones(word("chest").0 & word("chest").0.wrapping_neg()));
-        assert_eq!(top.covered(), ["arms", "belly"], "a part of the chest can't be said");
+        top.set_covers(word("belly") | word("arms") | word("chest.1") | word("buttocks.4") | BodyZones::OTHER);
+        assert_eq!(top.covered(), ["arms", "belly", "chest.1", "buttocks.4"]);
+        assert_eq!(GarmentFile::read(&top.write().unwrap()), Ok(top));
         assert_eq!(jacket.covers, word("chest") | word("belly") | word("upper_arms") | word("forearms"));
         assert_eq!((jacket.slot, jacket.model.as_str(), jacket.bone.as_str()), (GarmentSlot::Outer, "clothes/outer.glb", ""));
         assert_eq!(jacket.fabric.as_str(), "materials/leather.material.hor");

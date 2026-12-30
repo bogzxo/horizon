@@ -4,7 +4,7 @@ use horizon_core::Rect;
 use horizon_graphics::{Font, Image};
 
 use super::held::{self, Slot};
-use super::{Block, CodeLine, Holds, Page, PageImage, PagePicture, PageRow};
+use super::{Block, CodeLine, Holds, Page, PageImage, PagePicture, PageRow, PictureChoice};
 use crate::accessibility::Role;
 use crate::controls::Tool;
 use crate::dialogs::{wrap_code, wrap_lines};
@@ -108,7 +108,7 @@ fn gap(above: Option<&Block>, block: &Block) -> f32 {
         (Some(Section { .. } | Fold { .. } | Row(_)) | None, Row(_)) => 0.0,
         (Some(Fold { .. }), Fold { .. }) => 0.0,
         (_, Fold { .. }) => space::NEAR,
-        (_, Section { .. }) => space::STEP,
+        (_, Section { .. } | Block::Fields { .. }) => space::STEP,
         (Some(Words { .. }), Words { .. }) => space::NEAR,
         (Some(Row(_)), _) => space::EDGE,
         _ => space::GAP + space::HAIR,
@@ -313,6 +313,8 @@ impl Layer<'_> {
                 });
             }
             Block::Picture(picture) => self.picture(picture),
+            Block::PictureChoices(pictures) => self.picture_choices(pictures),
+            Block::Fields { title, columns, rows } => self.fields(title, *columns, rows),
             Block::Tools(tools) => self.tools(tools),
         }
     }
@@ -340,6 +342,35 @@ impl Layer<'_> {
         self.y = area.bottom();
     }
 
+    fn picture_choices(&mut self, pictures: &[PictureChoice]) {
+        let gap = space::NEAR;
+        let [least, most] = crate::look::card::PICTURE_CHOICE;
+        let columns = (((self.wide() + gap) / (least + gap)).floor() as usize).max(1);
+        let side = ((self.wide() + gap) / columns as f32 - gap).min(most);
+        let caption = Font::ui().line_height(text::SMALL).ceil();
+        for row in pictures.chunks(columns) {
+            for (column, choice) in row.iter().enumerate() {
+                let x = self.x + column as f32 * (side + gap);
+                let picture = Rect::new(x, self.y, side, side);
+                let tile = Rect::new(x, self.y, side, side + caption + gap);
+                self.laid.items.push(Item::Card(picture));
+                if let Some(image) = &choice.picture.image {
+                    self.laid.items.push(Item::Image(image.clone(), picture.expand(-line::THIN)));
+                }
+                let caption = Rect::new(x, picture.bottom(), side, caption + gap);
+                let text = parts::fit(&Font::ui(), &choice.caption, text::SMALL, side);
+                let wide = Font::ui().measure(&text, text::SMALL).x;
+                let name = Rect::new(caption.center().x - wide * 0.5, caption.y, wide, caption.height);
+                self.word(&text, name, (text::SMALL, Letters::Usual, Some(Tone::Neutral)));
+                if let Some(at) = self.slot(&held::of_picture(&choice.id)) {
+                    self.put(at, tile, &choice.picture.name, &choice.picture.says);
+                }
+                self.laid.tips.push((tile, choice.picture.says.clone()));
+            }
+            self.y += side + caption + 2.0 * gap;
+        }
+    }
+
     fn section(&mut self, title: &str, note: &str) {
         let area = Rect::new(self.x, self.y, self.wide(), height::BUTTON);
         let font = Font::ui();
@@ -360,6 +391,47 @@ impl Layer<'_> {
         });
         self.y = area.bottom();
         self.rule();
+    }
+
+    fn fields(&mut self, title: &str, columns: [&str; 2], rows: &[(Tool, [PageRow; 2])]) {
+        let cell = (self.wide() * 0.25).min(width::NUMBER);
+        let left = self.right - (cell + space::GAP) * 2.0;
+        let column = |at: usize, y: f32| {
+            Rect::new(left + space::GAP + at as f32 * (cell + space::GAP), y, cell, height::BUTTON)
+        };
+        let heading = Rect::new(self.x, self.y, (left - self.x).max(1.0), height::BUTTON);
+        self.word(title, heading, (text::NAME, Letters::Bold, None));
+        self.says(Role::Heading, title, heading);
+        for (at, label) in columns.into_iter().enumerate() {
+            let mut area = column(at, self.y);
+            area.x += space::INNER;
+            area.width = (area.width - space::INNER).max(1.0);
+            self.word(label, area, (text::SIDE, Letters::Usual, Some(Tone::Neutral)));
+            self.says(Role::Label, label, area);
+        }
+        self.y = heading.bottom();
+        self.rule();
+        self.y += space::TIGHT;
+        for (tool, fields) in rows {
+            let tools = std::slice::from_ref(tool);
+            if tool.is_chosen {
+                let area = Rect::new(self.x - space::TIGHT, self.y, self.wide() + space::TIGHT * 2.0, height::BUTTON);
+                self.laid.items.push(Item::Card(area));
+            }
+            if let Some(at) = self.slot(&held::of_tools(tools)) {
+                let area = Rect::new(self.x, self.y, (left - self.x).max(1.0), height::BUTTON);
+                self.put(at, area, "", "");
+            }
+            for (at, field) in fields.iter().enumerate() {
+                let area = column(at, self.y);
+                if let Some(slot) = self.slot(&held::of_row(field)) {
+                    self.put(slot, area, &field.name, &field.help);
+                } else if let Holds::Value { says, .. } = &field.holds {
+                    self.word(says, area, (text::SIDE, Letters::Usual, Some(Tone::Neutral)));
+                }
+            }
+            self.y += height::BUTTON + space::TIGHT;
+        }
     }
 
     fn rule(&mut self) {

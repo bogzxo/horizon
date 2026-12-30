@@ -13,8 +13,8 @@ const TRIES: u32 = 32;
 pub const MOST: usize = 2_000;
 /// Items to a clump.
 const CLUMP: usize = 7;
-/// A model that would have more than this share of its height below the ground on one side is on too steep ground.
-const BURIED: f32 = 0.6;
+/// How far the origin of a placed model can sit below the ground at its pivot, in metres at scale 1.
+pub const MAX_PIVOT_SINK: f32 = 0.3;
 /// Metres of the squares in which obstacles and items are looked for.
 const SQUARE: f32 = 4.0;
 /// The most squares from side to side of an area that was drawn.
@@ -90,12 +90,14 @@ pub struct Thing {
 impl Thing {
     /// Of all points of a model, as it stands with its origin on the ground. `None` without any.
     pub fn of(points: &[Vec3], weight: f32) -> Option<Self> {
-        /// The share of its height that belongs to its underside.
-        const UNDER: f32 = 0.15;
+        /// Only the basal geometry touches the ground. In a tree this keeps the roots and misses the branches.
+        const UNDER: f32 = 0.05;
+        const FOOT_DEPTH: f32 = 0.5;
         const WAYS: usize = 8;
         let points = || points.iter().copied().filter(|point| point.is_finite());
         let (low, high) = points().map(|point| (point.y, point.y)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
-        let under = || points().filter(|point| point.y <= low + (high - low) * UNDER);
+        let foot_top = low + ((high - low) * UNDER).min(FOOT_DEPTH);
+        let under = || points().filter(|point| point.y <= foot_top);
         let mut lowest: Vec<Vec3> = under().min_by(|a, b| a.y.total_cmp(&b.y)).into_iter().collect();
         for way in 0..WAYS {
             let way = Vec2::from_angle(way as f32 / WAYS as f32 * std::f32::consts::TAU);
@@ -558,19 +560,21 @@ impl Item {
         let up = Vec3::Y.lerp(spot.normal, recipe.follow_slope.clamp(0.0, 1.0)).normalize_or(Vec3::Y);
         let rotation = Quat::from_rotation_arc(Vec3::Y, up) * self.turn;
         let at = at.with_y(spot.height);
-        let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+        let mut lowest = f32::INFINITY;
         for point in &thing.low {
             let by = rotation * (*point * self.scale);
             let below = ground.at(at + by).ok_or(Why::NoGround)?.height - by.y;
-            (low, high) = (low.min(below), high.max(below));
+            lowest = lowest.min(below);
         }
-        if low > high {
-            (low, high) = (spot.height, spot.height);
+        if thing.low.is_empty() {
+            lowest = spot.height;
         }
-        if high - low > thing.height * self.scale * BURIED {
+        let pivot = lowest + recipe.ground_offset;
+        // Raising an unsupported foot back up to the limit would leave it floating. Try another place instead.
+        if spot.height - pivot > MAX_PIVOT_SINK * self.scale {
             return Err(Why::TooSteep);
         }
-        Ok(Placed { thing: self.thing, at: at.with_y(low + recipe.ground_offset), rotation, scale: self.scale })
+        Ok(Placed { thing: self.thing, at: at.with_y(pivot), rotation, scale: self.scale })
     }
 }
 
@@ -709,8 +713,7 @@ mod tests {
         let shape = Shape::Around { center: Vec3::ZERO, distance: [0.0, 30.0] };
         for follow_slope in [0.0, 0.5, 1.0] {
             let recipe = Recipe { follow_slope, random_tilt: 15.0, ..Recipe::default() };
-            // Half of its height is below the ground where it doesn't lean along.
-            let things = [Thing { height: 2.0, ..rock(0.6, 1.0) }];
+            let things = [Thing { height: 2.0, ..rock(0.25, 1.0) }];
             let answer = scatter(&shape, &things, &recipe, &[], &hill);
             assert!(answer.placed.len() > 15, "{follow_slope}: {:?}", answer.left_out);
             for rock in &answer.placed {
@@ -719,6 +722,114 @@ mod tests {
                 assert!(above.iter().all(|above| *above < 1.0e-3) && above.iter().any(|above| *above > -1.0e-3), "{above:?}");
             }
         }
+    }
+
+    // The extremal foot vertices of Young3 from the grading scene. The higher and wider points establish the
+    // original model height and exercise the canopy exclusion without carrying the full mesh into a unit test.
+    fn village_fir() -> Thing {
+        let points = [
+            [-0.268030, -0.142579, 0.537961], [0.920047, 0.145102, -1.029741],
+            [-0.266982, -0.129616, 0.539150], [-0.569192, 0.040111, 0.569100],
+            [-0.591780, 0.021712, 0.439436], [-0.382204, 0.057466, 0.127460],
+            [0.839538, 0.095444, -1.042315], [0.919736, 0.144712, -1.032888],
+            [1.472383, 0.530766, -1.055721], [0.097751, 0.634733, 2.411314],
+            [-0.313007, 0.685184, 2.443425], [-2.439308, 0.657119, 0.031058],
+            [0.288642, 0.737851, -1.519519], [0.057701, 5.754568, 0.751353],
+        ].map(Vec3::from_array);
+        Thing::of(&points, 1.0).unwrap()
+    }
+
+    fn village_ground(at: Vec3) -> Option<Spot> {
+        // The 0.5 m corners surrounding the pivot and feet, from the Village_Terrain height tile.
+        const HEIGHTS: [[f32; 8]; 8] = [
+            [5.245, 5.479, 5.331, 5.351, 5.749, 5.662, 5.700, 5.790],
+            [5.594, 5.232, 5.306, 5.109, 5.296, 5.158, 5.646, 5.398],
+            [5.362, 5.531, 5.024, 5.159, 5.076, 5.018, 6.072, 5.536],
+            [4.505, 4.976, 5.083, 5.025, 4.882, 5.043, 4.702, 6.730],
+            [4.464, 4.897, 5.515, 4.992, 5.041, 5.782, 5.270, 4.538],
+            [4.423, 4.349, 5.159, 5.279, 4.209, 4.521, 4.473, 3.740],
+            [3.967, 4.693, 4.791, 4.088, 3.703, 3.869, 3.718, 3.890],
+            [3.872, 4.198, 3.750, 3.839, 3.821, 3.894, 4.245, 3.308],
+        ];
+        let place = flat(at) * 2.0 + Vec2::new(26.0, 94.0);
+        let corner = place.floor();
+        let [x, z] = corner.as_ivec2().to_array().map(|number| number as usize);
+        let [u, v] = (place - corner).to_array();
+        let [a, b, c, d] = [*HEIGHTS.get(z)?.get(x)?, *HEIGHTS.get(z)?.get(x + 1)?,
+                           *HEIGHTS.get(z + 1)?.get(x)?, *HEIGHTS.get(z + 1)?.get(x + 1)?];
+        // The terrain chooses the diagonal with the smaller height difference.
+        let height = if (a - d).abs() < (b - c).abs() {
+            if u >= v { a + (b - a) * u + (d - b) * v } else { a + (d - c) * u + (c - a) * v }
+        } else if u + v <= 1.0 {
+            a + (b - a) * u + (c - a) * v
+        } else {
+            d + (d - c) * (u - 1.0) + (d - b) * (v - 1.0)
+        };
+        Some(Spot { height, normal: Vec3::new(0.285708, 1.0, -0.165527).normalize(), water: 0.0 })
+    }
+
+    #[test]
+    fn the_village_fir_can_stand_on_its_foot_without_sinking() {
+        let fir = village_fir();
+        assert!(fir.radius > 2.4 && fir.low.iter().all(|at| at.y < 0.16));
+        let at = Vec3::new(-11.445, 2.716, -45.129);
+        let spot = village_ground(at).unwrap();
+        assert!((spot.height - 5.006).abs() < 0.01, "{spot:?}");
+        let recipe = Recipe { follow_slope: 0.0, ..Recipe::default() };
+        let attitude = |turn| Item { number: 0, thing: 0, scale: 1.155, turn };
+        let old = Quat::from_euler(glam::EulerRot::YXZ, 165.5_f32.to_radians(), 12.3_f32.to_radians(), 15.2_f32.to_radians());
+        assert_eq!(attitude(old).stands(at, &spot, &fir, &recipe, &village_ground), Err(Why::TooSteep));
+        let seated = attitude(Quat::IDENTITY).stands(at, &spot, &fir, &recipe, &village_ground).unwrap();
+        assert!((seated.at.y - 4.926).abs() < 0.01, "{seated:?}");
+        assert!(spot.height - seated.at.y <= MAX_PIVOT_SINK * seated.scale);
+        no_foot_floats(seated, &fir, &village_ground);
+    }
+
+    #[test]
+    fn a_broad_rock_tilts_with_the_slope_or_is_left_out() {
+        let rock = rock(2.0, 1.0);
+        let at = Vec3::ZERO;
+        let spot = hill(at).unwrap();
+        let item = Item { number: 0, thing: 0, scale: 1.0, turn: Quat::IDENTITY };
+        let upright = Recipe { follow_slope: 0.0, ..Recipe::default() };
+        assert_eq!(item.stands(at, &spot, &rock, &upright, &hill), Err(Why::TooSteep));
+        let fitted = item.stands(at, &spot, &rock, &Recipe::default(), &hill).unwrap();
+        assert!(spot.height - fitted.at.y < 0.01);
+        no_foot_floats(fitted, &rock, &hill);
+    }
+
+    #[test]
+    fn a_thousand_bank_placements_touch_the_foot_without_sinking() {
+        let cuts = vec![
+            Cut { at: Vec3::ZERO, along: Vec2::Y, half: 2.0, gone: 0.0 },
+            Cut { at: Vec3::Z * 1300.0, along: Vec2::Y, half: 2.0, gone: 1300.0 },
+        ];
+        let shape = Shape::Along { cuts, side: Side::Both, from_edge: true, distance: [0.5, 15.0] };
+        let things = [village_fir(), rock(0.45, 1.0)];
+        let bank = |at: Vec3| {
+            let rise = 0.2 + 0.07 * (at.z * 0.04).sin();
+            let height = (at.x.abs() - 2.0) * rise;
+            let along = (at.x.abs() - 2.0) * 0.0028 * (at.z * 0.04).cos();
+            let normal = Vec3::new(-at.x.signum() * rise, 1.0, -along).normalize();
+            Some(Spot { height, normal, water: (-height).max(0.0) })
+        };
+        let recipe = Recipe { count: 1000, ..Recipe::default() };
+        let answer = scatter(&shape, &things, &recipe, &[], &bank);
+        assert_eq!(answer.placed.len(), 1000, "{:?}", answer.left_out);
+        for placed in answer.placed {
+            let below = bank(placed.at).unwrap().height;
+            assert!(below - placed.at.y <= MAX_PIVOT_SINK * placed.scale + 1e-5);
+            no_foot_floats(placed, &things[placed.thing], &bank);
+        }
+    }
+
+    fn no_foot_floats(placed: Placed, thing: &Thing, ground: &impl Ground) {
+        let clearances = thing.low.iter().map(|at| {
+            let foot = placed.matrix().transform_point3(*at);
+            foot.y - ground.at(foot).unwrap().height
+        }).collect::<Vec<_>>();
+        assert!(clearances.iter().any(|clear| clear.abs() <= 0.02), "the foot does not touch the ground");
+        assert!(clearances.iter().all(|clear| *clear <= 0.02), "the foot floats: {clearances:?}");
     }
 
     #[test]

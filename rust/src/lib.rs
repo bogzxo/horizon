@@ -48,6 +48,8 @@ pub use horizon_bridge as bridge;
 #[cfg(feature = "nanite")]
 pub use horizon_blockout3d as blockout3d;
 #[cfg(feature = "nanite")]
+pub use horizon_build as build3d;
+#[cfg(feature = "nanite")]
 pub use horizon_terrain as terrain;
 #[cfg(feature = "nanite")]
 pub use horizon_motion as motion;

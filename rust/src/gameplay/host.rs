@@ -312,12 +312,21 @@ struct PropertyNames {
     name: String,
     kind: Option<PropertyKind>,
     shown: String,
+    list_type: Option<&'static str>,
 }
 
 impl PropertyNames {
-    fn new(name: &str, kind: Option<PropertyKind>) -> Self {
-        let shown = group_of(name).map_or(name, |(_, field)| field);
-        Self { name: name.to_owned(), kind, shown: crate::assets2d::snake(shown) }
+    fn new(name: &str, kind: Option<PropertyKind>, component: Option<&schema::Component>) -> Self {
+        let group = group_of(name);
+        let shown = crate::assets2d::snake(group.map_or(name, |(_, field)| field));
+        let list_type = component.filter(|_| kind == Some(PropertyKind::Array)).and_then(|component| {
+            let members = match group {
+                Some((group, _)) => component.members.iter().find(|member| member.name == group)?.members,
+                None => component.members,
+            };
+            members.iter().find(|member| member.name == shown).map(|member| member.ty).filter(|ty| ty.starts_with("list<"))
+        });
+        Self { name: name.to_owned(), kind, shown, list_type }
     }
 }
 
@@ -332,7 +341,7 @@ impl CompType {
     fn names<R>(&self, property: &str, f: impl FnOnce(&PropertyNames) -> R) -> R {
         match self.properties.iter().find(|p| p.name == property) {
             Some(names) => f(names),
-            None => f(&PropertyNames::new(property, None)),
+            None => f(&PropertyNames::new(property, None, None)),
         }
     }
 }
@@ -2593,9 +2602,11 @@ impl GameplayHost {
         }
         let slot = self.registry.component_slot(type_name)?;
         let properties = self.registry.properties(type_name).unwrap_or_default();
+        let table = if self.is_3d { &schema::D3 } else { &schema::D2 };
+        let component = table.component(type_name);
         let names = |part: Part| {
             let of = properties.iter().filter(move |property| part.names(property.name));
-            of.map(|property| PropertyNames::new(property.name, Some(property.kind))).collect()
+            of.map(|property| PropertyNames::new(property.name, Some(property.kind), component)).collect()
         };
         let group = |name: &'static str| {
             let ty = CompType {
@@ -3446,7 +3457,7 @@ impl GameplayHost {
             if self.named.space.weather {
                 weather::ensure_weather(world);
             }
-            self.provide_looks(world);
+            self.ensure_looks(world);
         }
     }
 
@@ -5822,13 +5833,13 @@ fn convert_prop(
     names: &PropertyNames,
 ) -> Result<Value, Trap> {
     #[cfg(feature = "nanite")]
-    if names.name == "wear.effects" && let Doc::Array(effects) = value {
+    if names.list_type == Some("list<WearEffect3D>") && let Doc::Array(effects) = value {
         return convert_wear_effects(heap, effects);
     }
     Ok(match (value, names.kind) {
         (Doc::Number(n), Some(PropertyKind::Float | PropertyKind::MaybeFloat)) => Value::F32(*n as f32),
         (Doc::Number(n), Some(PropertyKind::Int | PropertyKind::MaybeInt)) => Value::Int(n.round_ties_even() as i64),
-        _ => to_vm(heap, value, None)?,
+        _ => to_vm(heap, value, names.list_type)?,
     })
 }
 

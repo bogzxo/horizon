@@ -7,5 +7,5 @@ mod place;
 mod repeat;
 
 pub use outline::dab;
-pub use place::{Answer, Cut, Ground, MOST, Obstacle, Placed, Recipe, Shape, Side, Spot, Thing, Why, scatter};
+pub use place::{Answer, Cut, Ground, MAX_PIVOT_SINK, MOST, Obstacle, Placed, Recipe, Shape, Side, Spot, Thing, Why, scatter};
 pub use repeat::{Repeat, mirrored};

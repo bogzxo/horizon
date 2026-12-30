@@ -3,7 +3,7 @@
 use glam::Affine3A;
 
 use super::*;
-use crate::components3d::{Garment3D, GarmentFile, Garments3D, Outfit3D};
+use crate::components3d::{FieldSet3D, Garment3D, GarmentFile, Garments3D, Materials3D, Outfit3D};
 use crate::render3d::nanite::mesh3d::rig::{BodyZones, Bone, Joint, Placement, Rig};
 
 /// A model with these joints, each below the one before it and a metre above it, and a bone for each.
@@ -25,12 +25,21 @@ fn stage() -> (Stage, EntityId) {
     shelf.others.insert("coat.glb", model(&["hip", "hand"]));
     shelf.others.insert("saddle.glb", model(&["back"]));
     shelf.others.insert("ring.glb", model(&[]));
+    for name in ["one-piece.glb", "briefs.glb", "tights.glb", "pants.glb"] {
+        shelf.others.insert(name, model(&["hip", "hand"]));
+    }
     drop(shelf);
     let file = |(name, slot, more): (&str, &str, &str)| {
         let text = format!("let garment = {{ slot: \"{slot}\", model: \"{name}.glb\", {more} }};");
         (path(name), GarmentFile::read(&text).unwrap())
     };
-    let all = [("glove", "hands", ""), ("mitten", "hands", ""), ("saddle", "outer", ""), ("coat", "outer", "covers: [\"arms\"]"), ("ring", "neck", "bone: \"hand\""), ("box", "top", "bone: \"tail\"")];
+    let all = [
+        ("glove", "hands", ""), ("mitten", "hands", ""), ("saddle", "outer", ""), ("coat", "outer", "covers: [\"arms\"]"),
+        ("ring", "neck", "bone: \"hand\""), ("box", "top", "bone: \"tail\""),
+        ("one-piece", "under", ""), ("briefs", "under", ""),
+        ("tights", "skin", "covers_garments: { \"briefs.glb\": [\"belly.1\"] }"),
+        ("pants", "legs", "fabric: \"pants.material.hor\", covers: [\"thighs.left.1\", \"thighs.right.1\", \"buttocks.2\", \"buttocks.3\"], covers_garments: { \"tights.glb\": [\"calves.left.4\"] }"),
+    ];
     Garments3D::new(all.map(file)).provide(&mut stage.world);
     let id = bones::animated(&mut stage, Vec3::ZERO);
     (stage, id)
@@ -87,7 +96,7 @@ fn a_pick_says_which_garment_it_hit() {
     let frame = stage.frame();
     let is_seen = |one: &GpuInstance| one.flags & INSTANCE_VISIBLE != 0 && one.entity == id.index() as u32;
     let seen: Vec<_> = frame.instances.iter().enumerate().filter(|(_, one)| is_seen(one)).map(|(at, _)| at as u32).collect();
-    let hit = |entity: u32| seen.iter().map(|instance| Pick3D { entity, instance: *instance, position: Vec3::ZERO, normal: Vec3::Y }).collect::<Vec<_>>();
+    let hit = |entity: u32| seen.iter().map(|instance| Pick3D { entity, instance: *instance, position: Vec3::ZERO, normal: Vec3::Y, strand: None }).collect::<Vec<_>>();
     let mut garments: Vec<_> = hit(id.index() as u32).iter().map(|pick| (stage.extractor.entity_at(pick), stage.extractor.garment_at(pick))).collect();
     garments.sort_by_key(|(_, garment)| garment.is_some());
     assert_eq!(garments, [(Some(id), None), (Some(id), Some(glove))], "the body and what it wears");
@@ -117,7 +126,7 @@ fn what_is_taken_off_is_not_drawn_and_what_is_below_is() {
 }
 
 #[test]
-fn what_a_garment_covers_is_left_out_of_all_that_is_worn_below_it() {
+fn skin_coverage_does_not_hide_an_unmeasured_garment() {
     let (mut stage, id) = stage();
     put_on(&mut stage, id, "glove");
     let coat = put_on(&mut stage, id, "coat");
@@ -130,12 +139,52 @@ fn what_a_garment_covers_is_left_out_of_all_that_is_worn_below_it() {
     };
     // Before the coat is drawn nothing may be missing.
     assert!(headers(&mut stage)[0][..2] == [0.0; 2]);
-    let [low, high] = BodyZones::named("arms").unwrap().halves();
-    assert_eq!(headers(&mut stage), [[low, high, 0.0], [low, high, 3.0], [0.0, 0.0, 4.0]]);
+    let [low, high, _] = BodyZones::named("arms").unwrap().words();
+    assert_eq!(headers(&mut stage), [[low, high, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 4.0]]);
     stage.world.add(id, Outfit3D { hide_covered: false }).unwrap();
     assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 4.0]]);
     stage.world.set_enabled(coat, false);
     assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]]);
+}
+
+#[test]
+fn pants_cover_the_skin_and_each_measured_layer_independently() {
+    let (mut stage, id) = stage();
+    let one_piece = put_on(&mut stage, id, "one-piece");
+    let pants = put_on(&mut stage, id, "pants");
+    let headers = |stage: &mut Stage| -> Vec<[f32; 4]> {
+        bones::tick(stage, 0.1);
+        let frame = stage.frame();
+        let mut rows: Vec<_> = drawn(&frame, id).iter().map(|one| frame.instances[one.pose as usize].world[2]).collect();
+        rows.sort_by(|a, b| a[2].total_cmp(&b[2]));
+        rows
+    };
+    let row = |zones: &[&str], layer| {
+        let zones = zones.iter().fold(BodyZones::NONE, |all, zone| all | BodyZones::named(zone).unwrap());
+        let [low, middle, high] = zones.words();
+        [low, middle, layer, high]
+    };
+    let skin = row(&["thighs.left.1", "thighs.right.1", "buttocks.2", "buttocks.3"], 0.0);
+    headers(&mut stage);
+    assert_eq!(headers(&mut stage), [skin, row(&[], 1.0), row(&[], 3.0)]);
+    stage.world.set_enabled(pants, false);
+    assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&[], 1.0)]);
+    stage.world.set_enabled(one_piece, false);
+    stage.world.set_enabled(pants, true);
+    put_on(&mut stage, id, "briefs");
+    put_on(&mut stage, id, "tights");
+    headers(&mut stage);
+    assert_eq!(headers(&mut stage), [skin, row(&["belly.1"], 1.0), row(&["calves.left.4"], 2.0), row(&[], 3.0)]);
+    stage.world.set_enabled(pants, false);
+    assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&["belly.1"], 1.0), row(&[], 2.0)]);
+    let material = AssetPath::new("pants.material.hor");
+    let fields = FieldSet3D::new(&[("alpha_cutout".into(), crate::hidl::Value::Number(0.50))]);
+    let (materials, problems) = Materials3D::new([(material, fields)]);
+    assert!(problems.is_empty());
+    stage.world.resources.insert(materials);
+    stage.world.set_enabled(pants, true);
+    headers(&mut stage);
+    assert_eq!(headers(&mut stage), [row(&[], 0.0), row(&["belly.1"], 1.0), row(&[], 2.0), row(&[], 3.0)]);
 }
 
 #[test]

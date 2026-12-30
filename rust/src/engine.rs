@@ -3192,6 +3192,7 @@ impl GameEngine {
             freeze_culling: pipeline.freeze_culling || asked.freeze_culling.is_some_and(|from| layer.time >= from),
             count_culling: pipeline.count_culling || asked.count_culling,
             outline: None,
+            pick_strands: false,
         };
         // Ahead of the first tick too, or a film would begin with the hair cards of its figures.
         if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
@@ -3209,7 +3210,8 @@ impl GameEngine {
             self.under_water[0] = crate::sound3d::sunk(layer.world.resources.get(), ears.1.translation.into());
         }
         // They are read before the first tick too, or a game that is held until all is there would wait for ever.
-        if (layer.scene3d.waits_for_heights() || starts && crate::components3d::has_path_geometry(&layer.world))
+        if (layer.scene3d.waits_for_heights()
+            || starts && (crate::components3d::has_path_geometry(&layer.world) || crate::components3d::has_buildings(&layer.world)))
             && let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
         {
             meshes.provide_collisions(&mut layer.world);
@@ -3288,6 +3290,10 @@ impl GameEngine {
             if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
                 meshes.changed(&file);
                 self.has_new_files = true;
+            }
+            #[cfg(feature = "scripting")]
+            for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
+                crate::scene3d::SceneLooks::notice(&mut layer.world, file.as_str());
             }
             #[cfg(feature = "audio")]
             for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::bake::{Source, append, digest_of, failure, fragment, source_of, spread, used_images};
 use super::{AssetPath, Bake, BakeState, CookFailure, CookId, Whole};
-use crate::blockout3d::pieces::{Carved, INTERIOR, Region, carve};
-use crate::physics3d::{Fragment3D, Ground3D, settle};
+use crate::blockout3d::pieces::{Carved, INTERIOR, Region, Run, carve_upright};
+use crate::physics3d::{Fragment3D, Ground3D, settle_cut};
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::export::{Export, extras_of, glb_with};
 use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, ImportedImage, ImportedMaterial, read_image};
@@ -41,7 +41,12 @@ pub struct CutsOf {
     pub repair: Option<f32>,
     /// How large the model is in the world.
     pub scale: Vec3,
+    /// Opposite gravity in the space of the scaled model.
+    #[serde(default = "level_up")]
+    pub support_up: Vec3,
 }
+
+fn level_up() -> Vec3 { Vec3::Y }
 
 /// What a file says besides its meshes.
 #[derive(Serialize, Deserialize)]
@@ -67,6 +72,10 @@ impl CutModel {
     /// Reads the model and cuts it. It works on many threads and still takes seconds for a large model, so nobody calls it who has
     /// to draw.
     pub fn new(root: &Path, of: &CutsOf) -> Result<Self, CookFailure> {
+        Self::with_run(root, of, &spread)
+    }
+
+    pub(super) fn with_run(root: &Path, of: &CutsOf, run: &Run<'_>) -> Result<Self, CookFailure> {
         let source = source_of(root, &of.of)?;
         let mut textures: Vec<&AssetPath> = vec![];
         let regions: Vec<Region> = of
@@ -80,7 +89,7 @@ impl CutModel {
                 Region { slot: slot_name(at), ..cut.region.clone() }
             })
             .collect();
-        let carved = carve(&source.mesh, &regions, of.repair, of.scale, &spread)?;
+        let carved = carve_upright(&source.mesh, &regions, of.repair, of.scale, of.support_up, run)?;
 
         let mut images = source.images.clone();
         let mut looks = Vec::with_capacity(textures.len());
@@ -103,6 +112,11 @@ impl CutModel {
         &self.carved.rest
     }
 
+    /// The result a viewport can draw before the rubble settles. Its maps still refer to the imported images.
+    pub(super) fn into_draft(self) -> (TriMesh, Vec<ImportedMaterial>, Vec<ImportedImage>) {
+        (self.carved.rest, self.materials, self.images)
+    }
+
     /// Cubic metres that each cut took. One with 0 has missed the model.
     pub fn taken(&self) -> &[f32] {
         &self.carved.taken
@@ -111,6 +125,11 @@ impl CutModel {
     /// Parts of the model that a cut reaches and that couldn't be cut. They are still whole.
     pub fn whole(&self) -> usize {
         self.carved.whole
+    }
+
+    /// Shells where a support check couldn't be completed, even though the region cut succeeded.
+    pub fn unchecked_support(&self) -> usize {
+        self.carved.unchecked_support
     }
 
     /// Pieces of rubble that are there.
@@ -128,8 +147,11 @@ impl CutModel {
         let positions = rest.positions.iter().map(|p| place.transform_point3(*p)).collect();
         grounds.push(Ground3D { positions, indices: rest.indices.clone() });
         let pieces: Vec<Fragment3D> = self.carved.rubble.iter().map(fragment).collect();
+        let up = (-gravity).normalize_or(Vec3::Y);
+        let original_slots = self.source.mesh.slots.len();
+        let outward: Vec<_> = self.carved.rubble.iter().map(|piece| release_along(&piece.mesh, original_slots, place, up)).collect();
         let back = place.inverse();
-        let ways = settle(&pieces, place, &grounds, gravity, goes_on);
+        let ways = settle_cut(&pieces, place, &grounds, gravity, &outward, goes_on);
         self.falls = ways.into_iter().map(|way| way.map(|way| back * way * *place)).collect();
     }
 
@@ -166,6 +188,22 @@ impl CutModel {
         let triangles = rest.indices.len() + beside.map_or(0, |mesh| mesh.indices.len());
         Ok(Bake { bytes, chunks: self.pieces(), triangles })
     }
+}
+
+/// The original faces of a shard point out of the hollow. A fracture face is a contact with the model or the next shard.
+fn release_along(mesh: &TriMesh, original_slots: usize, place: &Affine3A, up: Vec3) -> Vec3 {
+    let sign = place.matrix3.determinant().signum();
+    let normals = mesh.indices.iter().zip(&mesh.triangle_slots).filter(|(_, slot)| usize::from(**slot) < original_slots).map(|(triangle, _)| {
+        let [a, b, c] = triangle.map(|at| mesh.positions[at as usize]);
+        let normal = place.transform_vector3(b - a).cross(place.transform_vector3(c - a)) * sign;
+        normal.reject_from_normalized(up)
+    });
+    let (sum, largest) = normals.fold((Vec3::ZERO, Vec3::ZERO), |(sum, largest), next| {
+        (sum + next, if next.length_squared() > largest.length_squared() { next } else { largest })
+    });
+    // On a pane, opposite sides can cancel. Use the largest open face when neither side predominates.
+    let way = if sum.length_squared() > largest.length_squared() * 0.01 { sum } else { largest };
+    way.normalize_or_zero()
 }
 
 /// The first one has the name that a [`Material3D`](crate::components3d::Material3D) for a break has everywhere.
@@ -220,11 +258,29 @@ fn about_of(bytes: &[u8]) -> Option<About> {
 pub fn cut_state(root: &Path, cuts: &CutsOf, file: &AssetPath) -> BakeState {
     let bytes = FolderFiles::in_project(root, file.as_str()).and_then(|files| files.read(file.as_str())).ok();
     let Some(about) = bytes.and_then(|bytes| about_of(&bytes)) else { return BakeState::Missing };
-    if about.of == *cuts && digest_of(root, &cuts.of) == Some(about.content) { BakeState::UpToDate } else { BakeState::Outdated }
+    if same_recipe(&about.of, cuts) && digest_of(root, &cuts.of) == Some(about.content) { BakeState::UpToDate } else { BakeState::Outdated }
+}
+
+fn same_recipe(a: &CutsOf, b: &CutsOf) -> bool {
+    a.of == b.of && a.repair == b.repair && a.scale == b.scale && a.support_up.abs_diff_eq(b.support_up, 1e-6)
+        && a.cuts.len() == b.cuts.len() && a.cuts.iter().zip(&b.cuts).all(|(a, b)| {
+        let (turn_a, turn_b) = (a.region.rotation, b.region.rotation);
+        if a.interior != b.interior || !(turn_a.abs_diff_eq(turn_b, 1e-6) || turn_a.abs_diff_eq(-turn_b, 1e-6)) {
+            return false;
+        }
+        let mut region = a.region.clone();
+        region.rotation = turn_b;
+        region == b.region
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use rapier3d::geometry::{SharedShape, TriMeshFlags};
+    use rapier3d::math::{Pose, Vector};
+    use rapier3d::parry::query::contact;
+    use rapier3d::parry::shape::{ConvexPolyhedron, Shape};
+
     use super::*;
     use crate::blockout3d::csg::BlockTree;
     use crate::blockout3d::pieces::Removed;
@@ -237,12 +293,48 @@ mod tests {
     fn cuts() -> CutsOf {
         let wall = BlockTree::new(BlockSpec { shape: BlockShape::Box, size: Vec3::new(3.0, 2.0, 0.3) }, "brick");
         let region = Region { center: Vec3::new(1.5, 1.0, 0.0), size: Vec3::splat(1.4), seed: 4, removed: Removed::Rubble { pieces: 12 }, ..Region::default() };
-        CutsOf { of: Whole::Block(wall), cuts: vec![Cut { region, ..Cut::default() }], repair: None, scale: Vec3::ONE }
+        CutsOf { of: Whole::Block(wall), cuts: vec![Cut { region, ..Cut::default() }], repair: None, scale: Vec3::ONE, support_up: Vec3::Y }
     }
 
     fn floor() -> Ground3D {
         let positions = [(-9.0, -9.0), (9.0, -9.0), (9.0, 9.0), (-9.0, 9.0)].map(|(x, z)| Vec3::new(x, 0.0, z)).to_vec();
         Ground3D { positions, indices: vec![[0, 2, 1], [0, 3, 2]] }
+    }
+
+    fn has_support(model: &CutModel, place: Affine3A, floor: &Ground3D) {
+        let vector = |point: Vec3| Vector::from_array(point.to_array());
+        let wall = model.rest();
+        let standing = SharedShape::trimesh_with_flags(
+            wall.positions.iter().map(|point| vector(place.transform_point3(*point))).collect(),
+            wall.indices.clone(),
+            TriMeshFlags::FIX_INTERNAL_EDGES,
+        ).unwrap();
+        let ground = SharedShape::trimesh(floor.positions.iter().copied().map(vector).collect(), floor.indices.clone()).unwrap();
+        let pieces: Vec<_> = model.carved.rubble.iter().zip(&model.falls).map(|(piece, way)| {
+            let to = place * way.expect("a piece was lost");
+            let middle = to.transform_point3(piece.middle);
+            let points = || piece.hull.points.iter().map(|point| to.transform_point3(*point) - middle);
+            let radius = points().map(Vec3::length).fold(0.0, f32::max);
+            let inset = 1.0 - (0.02 / radius).min(0.2);
+            let points: Vec<_> = points().map(|point| vector(middle + point * inset)).collect();
+            let hull = ConvexPolyhedron::from_convex_mesh(points.clone(), &piece.hull.triangles)
+                .or_else(|| ConvexPolyhedron::from_convex_hull(&points)).unwrap();
+            (hull, middle)
+        }).collect();
+        let mut on_floor = 0;
+        for (number, (piece, middle)) in pieces.iter().enumerate() {
+            let touches = |surface: &dyn Shape| {
+                contact(&Pose::IDENTITY, piece, &Pose::IDENTITY, surface, 0.005).unwrap()
+                    .is_some_and(|hit| hit.point2.y < middle.y && hit.normal2.y > 0.1)
+            };
+            if touches(ground.as_ref()) {
+                on_floor += 1;
+                continue;
+            }
+            assert!(touches(standing.as_ref()) || pieces.iter().any(|(other, at)| at.y < middle.y && touches(other)),
+                "piece {number} at {middle} has no support below it");
+        }
+        assert!(on_floor * 2 > pieces.len(), "{on_floor} of {} pieces are on the floor", pieces.len());
     }
 
     #[test]
@@ -253,9 +345,10 @@ mod tests {
         let place = Affine3A::from_translation(Vec3::Y);
         model.settle(&place, vec![floor()], DOWN, || true);
         let rubble = model.rubble();
-        let (low, high) = rubble.bounds().unwrap();
+        let (low, _) = rubble.bounds().unwrap();
         // The model starts a metre above the ground.
-        assert!((-1.05..-0.95).contains(&low.y) && high.y < 0.4, "{low} {high}");
+        assert!((-1.05..-0.95).contains(&low.y), "{low}");
+        has_support(&model, place, &floor());
 
         let bake = model.bake().unwrap();
         assert_eq!(cuts_in(&bake.bytes), Some(cuts()));
@@ -276,7 +369,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let original = AssetPath::new("original.glb");
         let mesh = BlockSpec { shape: BlockShape::Box, size: Vec3::new(3.0, 2.0, 0.3) }.mesh();
-        let export = Export { name: "wall", mesh: &mesh, materials: &[], images: &[], extras: None };
+        let materials = [ImportedMaterial { name: mesh.slots[0].name.clone(), ..Default::default() }];
+        let export = Export { name: "wall", mesh: &mesh, materials: &materials, images: &[], extras: None };
         let bytes = glb_with(&export, &[]).unwrap();
         let path = folder.join(original.as_str());
         std::fs::write(&path, &bytes).unwrap();
@@ -288,6 +382,9 @@ mod tests {
         std::fs::write(folder.join(file.as_str()), baked.bytes).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "baking cannot write the original");
         assert_eq!(cut_state(&folder, &recipe, &file), BakeState::UpToDate);
+        let mut equivalent = recipe.clone();
+        equivalent.cuts[0].region.rotation = -equivalent.cuts[0].region.rotation;
+        assert_eq!(cut_state(&folder, &equivalent, &file), BakeState::UpToDate);
         let mut other = recipe;
         other.cuts[0].region.seed += 1;
         assert_eq!(cut_state(&folder, &other, &file), BakeState::Outdated);

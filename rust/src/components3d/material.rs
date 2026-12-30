@@ -5,11 +5,12 @@
 //! [`Material3D::says`].
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Vec2, Vec3, Vec4};
+use horizon_core::Color;
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, FieldSet3D, MaterialWear3D, registry};
@@ -19,6 +20,7 @@ use crate::assets2d::PropertyKind;
 use crate::hidl::Value;
 use crate::hidl::documents::{PresetKind, read_preset};
 use crate::nature::SurfaceType;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::scene::{EntityId, World};
 
 /// Replaces a material of the mesh beside it.
@@ -352,6 +354,34 @@ impl Material3D {
         Self { material, ..Self::default() }
     }
 
+    /// A garment with this material can hide the layers beneath its surface.
+    pub fn can_hide_underlayers(&self) -> bool {
+        self.alpha_cutout <= 0.0 && self.glass.opacity >= 1.0
+    }
+
+    /// A material supplied by a model, with its texture slots and colors expressed as a scene material.
+    pub fn from_model(from: &ImportedMaterial) -> Self {
+        let shown = |linear: Vec4| Vec4::from(Color::from(linear.truncate().clamp(Vec3::ZERO, Vec3::ONE).extend(linear.w)).srgb());
+        let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
+        Self {
+            base_color: shown(from.base_color),
+            metallic: from.metallic,
+            roughness: from.roughness,
+            normal_strength: from.normal_strength,
+            occlusion: from.occlusion,
+            emission: MaterialEmission3D { color: shown(from.emissive.extend(1.0)).truncate(), strength: from.emissive_strength },
+            coat: MaterialCoat3D { strength: from.clearcoat, roughness: from.clearcoat_roughness },
+            glass: MaterialGlass3D { opacity: from.opacity, ior: from.ior },
+            alpha_cutout: from.alpha_cutout,
+            two_sided: from.two_sided,
+            translucency: from.translucency,
+            unlit: from.unlit,
+            uv_scale: from.uv_scale,
+            model_maps: maps.iter().any(Option::is_some),
+            ..Self::default()
+        }
+    }
+
     /// The texture with occlusion, roughness and metallic and with what the bumps do from afar, as the renderer wants it. Without a
     /// normal map a single file is taken as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
@@ -453,14 +483,20 @@ struct Own {
 pub struct Materials3D {
     all: BTreeMap<AssetPath, Arc<Material3D>>,
     own: BTreeMap<AssetPath, Own>,
+    attempted: BTreeSet<String>,
+    reported: BTreeSet<String>,
     /// Another number for each time that somebody read them.
     version: u64,
+}
+
+fn next_material_version() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 impl Materials3D {
     /// The materials, and a sentence on each field that is wrong. The other fields of such a file count.
     pub fn new(files: impl IntoIterator<Item = (AssetPath, FieldSet3D)>) -> (Self, Vec<String>) {
-        static LAST: AtomicU64 = AtomicU64::new(0);
         let mut wrong = vec![];
         let mut read = |path: &AssetPath, preset: &FieldSet3D| {
             let mut material = Material3D::default();
@@ -482,32 +518,69 @@ impl Materials3D {
             (path, Arc::new(material))
         });
         let all = all.collect();
-        (Self { all, own: BTreeMap::new(), version: LAST.fetch_add(1, Ordering::Relaxed) + 1 }, wrong)
+        (Self { all, version: next_material_version(), ..Self::default() }, wrong)
     }
 
     /// Reads the material files among the documents of a project, each with all it builds on. `file` gives the text of one.
     pub fn load(documents: &[String], file: impl Fn(&str) -> Result<String, String>) -> (Self, Vec<String>) {
+        Self::default().load_more(documents, documents.iter().cloned().collect(), file)
+    }
+
+    /// Reads selected materials using the project catalog to resolve inheritance.
+    /// Earlier reads, including any errors already reported, belong to this scene's cache.
+    pub(crate) fn load_more(
+        mut self, documents: &[String], mut paths: BTreeSet<String>,
+        file: impl Fn(&str) -> Result<String, String>,
+    ) -> (Self, Vec<String>) {
         const END: &str = ".material.hor";
         let is_named = |path: &str, name: &str| path.strip_suffix(END).is_some_and(|stem| stem.rsplit('/').next() == Some(name));
         let named = |name: &str| documents.iter().find(|path| is_named(path, name)).cloned();
-        let (mut wrong, mut own) = (vec![], BTreeMap::new());
-        let read = documents.iter().filter(|path| path.ends_with(END)).filter_map(|path| {
-            let text = file(path).map_err(|why| wrong.push(format!("{path}: {why}"))).ok()?;
+        let mut wrong = Vec::new();
+        let mut read = Vec::new();
+        let mut source = BTreeMap::<String, Result<String, String>>::new();
+        let mut fetch = |path: &str| {
+            source.entry(path.to_owned()).or_insert_with(|| file(path).map_err(|why| format!("{path}: {why}"))).clone()
+        };
+        let mut load = |path: &str| {
+            let text = fetch(path)?;
             let says = read_preset(PresetKind::Material, &text)
-                .map_err(|why| wrong.push(format!("{path}:{}:{}: {why}", why.line, why.column)))
-                .ok()?;
-            let snapshot = |asset: &str| if asset == path { Ok(text.clone()) } else { file(asset) };
-            let read = FieldSet3D::load(PresetKind::Material, path, snapshot, named).map_err(|why| wrong.push(why)).ok()?;
+                .map_err(|why| format!("{path}:{}:{}: {why}", why.line, why.column))?;
+            let material = FieldSet3D::load(PresetKind::Material, path, &mut fetch, named)?;
             let fields = FieldSet3D::new(&says.fields).fields.into_iter().map(|(name, _)| name).collect();
             let base = says.base.and_then(|base| named(&base)).map(|base| AssetPath::new(&base));
-            own.insert(AssetPath::new(path), Own { base, fields });
-            Some((AssetPath::new(path), read))
-        });
-        let read: Vec<_> = read.collect();
-        let (mut files, more) = Self::new(read);
-        files.own = own;
+            Ok::<_, String>((material, Own { base, fields }))
+        };
+        while let Some(path) = paths.pop_first() {
+            if !self.attempted.insert(path.clone()) || !path.ends_with(END) {
+                continue;
+            }
+            let (material, own) = match load(&path) {
+                Ok(loaded) => loaded,
+                Err(why) => {
+                    wrong.push(why);
+                    continue;
+                }
+            };
+            if let Some(crate::hidl::Value::String(layer)) = material.get("layer.material") {
+                paths.insert(layer.to_string());
+            }
+            if let Some(base) = &own.base {
+                paths.insert(base.as_str().to_owned());
+            }
+            let path = AssetPath::new(&path);
+            self.own.insert(path.clone(), own);
+            read.push((path, material));
+        }
+        let (added, more) = Self::new(read);
+        self.all.extend(added.all);
+        self.version = added.version;
         wrong.extend(more);
-        (files, wrong)
+        wrong.retain(|why| self.reported.insert(why.clone()));
+        (self, wrong)
+    }
+
+    pub(crate) fn has_read(&self, path: &AssetPath) -> bool {
+        self.attempted.contains(path.as_str())
     }
 
     pub(crate) fn all(&self) -> impl Iterator<Item = &Material3D> {
@@ -516,6 +589,14 @@ impl Materials3D {
 
     pub fn get(&self, path: &AssetPath) -> Option<&Arc<Material3D>> {
         self.all.get(path)
+    }
+
+    /// Changes the wear of a material in a preview copy of this collection.
+    pub fn set_preview_wear(&mut self, path: &AssetPath, amount: f32) {
+        if let Some(material) = self.all.get_mut(path) {
+            Arc::make_mut(material).wear.amount = amount;
+            self.version = next_material_version();
+        }
     }
 
     /// The file that this one builds on.
@@ -668,6 +749,61 @@ mod tests {
         assert_eq!(files.get(&material).unwrap().roughness, 0.2);
         assert!(files.fields(&material).iter().any(|field| field.name == "roughness" && field.is_set));
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn the_first_frame_reads_only_its_materials_and_their_dependencies_once() {
+        let [roof, slate, dark, broken, later] = ["roof", "slate", "dark", "broken", "later"]
+            .map(|name| format!("materials/{name}.material.hor"));
+        let documents = [&roof, &slate, &dark, &broken, &later].map(|path| path.as_str().to_owned());
+        let reads = std::cell::RefCell::new(BTreeMap::<String, usize>::new());
+        let file = |path: &str| {
+            *reads.borrow_mut().entry(path.to_owned()).or_default() += 1;
+            let text = if path == roof {
+                "material Roof: materials.slate { layer: { material: \"materials/dark.material.hor\" } }"
+            } else if path == broken {
+                "material {"
+            } else {
+                "material Surface { roughness: 0.3 }"
+            };
+            Ok(text.to_owned())
+        };
+        let (first, wrong) = Materials3D::default().load_more(&documents, [roof.clone(), broken.clone()].into(), file);
+        assert_eq!(wrong.len(), 1);
+        assert!(wrong[0].contains(&broken));
+        assert_eq!(first.get(&AssetPath::new(&roof)).unwrap().roughness, 0.3);
+        assert!(first.get(&AssetPath::new(&slate)).is_some());
+        assert!(first.get(&AssetPath::new(&dark)).is_some());
+        assert!(!reads.borrow().contains_key(&later));
+
+        let (all, wrong) = first.load_more(&documents, documents.iter().cloned().collect(), file);
+        assert!(wrong.is_empty(), "the first frame already reported that file: {wrong:?}");
+        assert!(all.get(&AssetPath::new(&later)).is_some());
+        assert_eq!(reads.borrow().len(), documents.len());
+        assert!(reads.borrow().values().all(|count| *count == 1), "{:?}", reads.borrow());
+    }
+
+    #[test]
+    fn a_broken_dependency_is_reported_once_across_both_reads() {
+        let [first, other, base, layered, layer] = ["first", "other", "base", "layered", "layer"]
+            .map(|name| format!("materials/{name}.material.hor"));
+        let documents = [&first, &other, &base, &layered, &layer].map(|path| path.as_str().to_owned());
+        let read = |path: &str| {
+            let text = if path == first || path == other {
+                "material Finish: materials.base {}"
+            } else if path == layered {
+                "material Finish { layer: { material: \"materials/layer.material.hor\" } }"
+            } else {
+                "material {"
+            };
+            Ok(text.to_owned())
+        };
+        let (early, wrong) = Materials3D::default().load_more(&documents, [first.clone(), layered.clone()].into(), read);
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
+        assert_eq!(wrong.iter().filter(|why| why.contains(&base)).count(), 1);
+        assert_eq!(wrong.iter().filter(|why| why.contains(&layer)).count(), 1);
+        let (_, wrong) = early.load_more(&documents, documents.iter().cloned().collect(), read);
+        assert!(wrong.is_empty(), "the first frame already reported these files: {wrong:?}");
     }
 
     #[test]

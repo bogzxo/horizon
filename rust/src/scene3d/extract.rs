@@ -9,7 +9,7 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use glam::{Affine3, IVec2, Vec3, Vec4};
 
-use crate::assets3d::{AssetPath, Keep, MeshSource};
+use crate::assets3d::{AssetPath, Keep, MadeMesh, MeshSource, Whole};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
@@ -142,6 +142,7 @@ pub struct ViewRequest3D {
     pub count_culling: bool,
     /// The colour of the line round what is [marked](Extractor3D::mark), in sRGB from 0 to 1.
     pub outline: Option<[f32; 3]>,
+    pub pick_strands: bool,
 }
 
 impl Default for ViewRequest3D {
@@ -160,6 +161,7 @@ impl Default for ViewRequest3D {
             freeze_culling: false,
             count_culling: false,
             outline: None,
+            pick_strands: false,
         }
     }
 }
@@ -319,6 +321,7 @@ pub struct Extractor3D {
     instances: Vec<GpuInstance>,
     /// Most places are those of plants and bones, which have none, so a slot is only as large as a pointer there.
     slots: Vec<Option<Box<Slot>>>,
+    cut_draft: Option<(ComponentId, Arc<MadeMesh>)>,
     /// By place, as `slots` are.
     has: Vec<Has>,
     /// By place. `None` for one that shows no texture.
@@ -1042,6 +1045,7 @@ impl Extractor3D {
                     freeze_culling: request.freeze_culling,
                     count_culling: request.count_culling,
                     outline: request.outline.filter(|_| !self.marked.is_empty()),
+                    pick_strands: request.pick_strands,
                 });
             }
             out.environment = environment;
@@ -1318,7 +1322,7 @@ impl Extractor3D {
                     Shape::Mesh(mesh.clone())
                 });
                 let shown = shown && info.enabled && mesh.visible && !broken;
-                self.instance(walk, entity, at, matrix, shown);
+                self.instance_with_cut_draft(walk, entity, info.id, at, matrix, shown);
                 figure = figure.or(Some((mesh, matrix, shown)));
                 drawn = true;
             } else if kind == TypeId::of::<PlantKind3D>() {
@@ -1343,6 +1347,9 @@ impl Extractor3D {
                     drawn = true;
                 }
             } else if kind == TypeId::of::<PrototypeBlock3D>() {
+                if crate::components3d::cut_replaces_block(entity) {
+                    continue;
+                }
                 let (Some(block), (shown, Some(matrix))) = (walk.world.component::<PrototypeBlock3D>(info.id), place())
                 else {
                     continue;
@@ -1357,7 +1364,7 @@ impl Extractor3D {
                     }
                     Role::Part => continue,
                 };
-                self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
+                self.instance_with_cut_draft(walk, entity, info.id, at, matrix, shown && info.enabled && !broken);
                 drawn = true;
             } else if kind == TypeId::of::<crate::components3d::sections::MadeSection3D>() {
                 if let Some(section) = walk.world.component::<crate::components3d::sections::MadeSection3D>(info.id)
@@ -1392,7 +1399,7 @@ impl Extractor3D {
         let is_group = !entity.children().is_empty();
         let passed = is_group.then(|| {
             let (shown, matrix) = place();
-            Passed { matrix, shown, block: first(walk.world, entity).is_some() }
+            Passed { matrix, shown, block: first(walk.world, entity).is_some() && !crate::components3d::cut_replaces_block(entity) }
         });
         if self.visits.pass_on(id.index(), passed) && !walk.all {
             entity.children().iter().for_each(|child| self.visits.now(*child));
@@ -1410,7 +1417,8 @@ impl Extractor3D {
 
     /// Whether the mesh of a parent, or of one above it, may have to do with this child, or had in the last frame.
     fn is_in_block_of(&self, world: &World, entity: &Entity, parent: EntityId) -> bool {
-        let Some((_, block)) = world.entity(parent).and_then(|entity| first(world, entity)) else { return false };
+        let Some(parent_entity) = world.entity(parent) else { return false };
+        let Some((_, block)) = first(world, parent_entity) else { return false };
         let acts = |block: &PrototypeBlock3D| block.csg != BlockCsg3D::None;
         let is_cut = || {
             let mut at = self.heads.get(parent.index()).copied().unwrap_or(NONE);
@@ -1422,7 +1430,7 @@ impl Extractor3D {
             }
             false
         };
-        acts(block) || first(world, entity).is_some_and(|(_, block)| acts(block)) || is_cut()
+        acts(block) || crate::components3d::cut_replaces_block(parent_entity) || first(world, entity).is_some_and(|(_, block)| acts(block)) || is_cut()
     }
 
     /// Lists what an entity has of lights, sounds and the like. That is done anew in every frame, in the order of the
@@ -1603,6 +1611,37 @@ impl Extractor3D {
         }
     }
 
+    /// Supplies an editor-only cut mesh, without changing an entity or its collision shape.
+    pub fn set_cut_draft(&mut self, draft: Option<(ComponentId, Arc<MadeMesh>)>) {
+        let same = match (&self.cut_draft, &draft) {
+            (Some((old, a)), Some((new, b))) => old == new && Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let before = std::mem::replace(&mut self.cut_draft, draft);
+            for (id, _) in before.iter().chain(&self.cut_draft) {
+                self.visits.next_time(id.owner);
+            }
+        }
+    }
+
+    fn instance_with_cut_draft(&mut self, walk: &Walk, entity: &Entity, id: ComponentId, at: usize, matrix: Affine3, shown: bool) {
+        let mut shows_draft = false;
+        if let Some((_, recipe)) = self.cut_draft.as_ref().filter(|(piece, _)| *piece == id) {
+            let recipe = recipe.clone();
+            let draft = self.cut_draft_slot(id, &recipe);
+            self.instance(walk, entity, draft, matrix, shown);
+            if let Some(mesh) = self.slots[draft].as_ref().and_then(|slot| slot.mesh) {
+                shows_draft = self.meshes.get(mesh).1.is_some();
+                if self.meshes.waits_for(mesh) {
+                    self.visits.next_time(id.owner);
+                }
+            }
+        }
+        self.instance(walk, entity, at, matrix, shown && !shows_draft);
+    }
+
     /// The slot of a block that others act on. Its mesh follows them one step after the other.
     fn cut_slot(
         &mut self,
@@ -1776,12 +1815,23 @@ impl Extractor3D {
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         // What a field stands on may be beside it, and its materials aren't those of the plants.
+        let building = match &slot.shape {
+            Shape::Made(made) => matches!(made.recipe.as_ref(), MadeMesh::Building(_) | MadeMesh::Polygon { .. } | MadeMesh::BlockDraft(_)),
+            Shape::Pieces(pieces) => matches!(pieces.of.of, Whole::Made(_)),
+            _ => false,
+        };
+        let materials = if building {
+            crate::components3d::cached_building_materials(walk.world, slot.component.owner)
+        } else {
+            &[]
+        };
+        let paints = || materials.iter().chain(entity.enabled_components::<Material3D>());
         let same = match &slot.shape {
             // The materials beside it are those of the figure.
             Shape::Garment(garment) => slot.overrides == garment.looks,
             _ => {
                 is_crop
-                    || slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
+                    || slot.overrides.iter().eq(paints())
                         && GroundLook::is_of(slot.ground.as_deref(), entity)
                         && slot.dye == hair::dye_of(entity)
                         && slot.made_of == collider_made_of(entity)
@@ -1806,7 +1856,7 @@ impl Extractor3D {
                 slot.overrides.clone_from(&garment.looks);
             } else if !same {
                 slot.overrides.clear();
-                slot.overrides.extend(entity.enabled_components::<Material3D>().cloned());
+                slot.overrides.extend(paints().cloned());
                 slot.ground = GroundLook::of(entity).map(Box::new);
                 slot.dye = hair::dye_of(entity);
                 slot.made_of = collider_made_of(entity);

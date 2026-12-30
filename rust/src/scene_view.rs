@@ -180,6 +180,7 @@ pub struct SceneView {
     pub culls: [bool; 2],
     /// Counts what is culled and why.
     pub counts: bool,
+    pub pick_strands: bool,
     /// The quality of this view, which goes before the one that the world asks for. `Auto` leaves it to the world.
     pub quality: Quality3D,
     /// What the card is good for, for a world that asks for nothing. `Auto` before the first frame.
@@ -264,6 +265,7 @@ impl SceneView {
             frozen: false,
             culls: [true; 2],
             counts: false,
+            pick_strands: false,
             quality: Quality3D::Auto,
             for_card: Quality3D::Auto,
             detail: None,
@@ -341,6 +343,7 @@ impl SceneView {
             debug: self.debug,
             freeze_culling: self.frozen,
             count_culling: self.counts,
+            pick_strands: self.pick_strands,
             settings: Settings3D { view_culling: self.culls[0], occlusion_culling: self.culls[1], ..Settings3D::default() },
             outline: Some(OUTLINE),
             ..ViewRequest3D::default()
@@ -354,6 +357,7 @@ impl SceneView {
             debug: DebugView::Lit,
             freeze_culling: false,
             count_culling: false,
+            pick_strands: false,
             settings: Settings3D::default(),
             outline: None,
             ..own.clone()

@@ -11,6 +11,7 @@ use super::*;
 use crate::components3d::{AssetPath, Environment3D, FieldSet3D, between, eased};
 use crate::gameplay::plane2d::seconds;
 use crate::nature::{self, Change, ChangeState, WeatherNow};
+use crate::scene3d::SceneLooks;
 
 const TYPE: &str = "Horizon.Rendering.Environment3D";
 
@@ -202,14 +203,56 @@ impl GameplayHost {
         crate::scene3d::read_environment_preset(&self.registry, assets, files, path)
     }
 
-    /// Gives the world the look files of the project and reports any that could not be read.
+    /// Supplies the materials of the entities already visible during the player's first frame.
+    pub fn prepare_scene_materials(&self, world: &mut World) -> Vec<String> {
+        if world.resources.get::<SceneLooks>().is_some_and(|scene| scene.ready) {
+            return vec![];
+        }
+        self.assets.as_ref().map_or_else(Vec::new, |assets| {
+            let catalog: Vec<_> = self.materials.iter().map(|(_, path)| path.clone()).collect();
+            crate::scene3d::provide_referenced_materials(world, assets, &catalog)
+        })
+    }
+
+    pub(super) fn ensure_looks(&mut self, world: &mut World) {
+        let (ready, changed) = world.resources.get::<SceneLooks>().map_or((false, false), |scene| (scene.ready, scene.changed));
+        if changed {
+            if let Some(assets) = &self.assets {
+                let docs = crate::gameplay::project::documents_in(assets.assets().store());
+                (self.environments, self.materials, self.garments) = (docs.environments, docs.materials, docs.garments);
+            }
+            self.give_looks(world, false);
+        } else if !ready {
+            self.give_looks(world, true);
+        }
+    }
+
+    /// Replaces the project's look files after a reload.
     pub(super) fn provide_looks(&mut self, world: &mut World) {
+        world.resources.remove::<SceneLooks>();
+        self.give_looks(world, false);
+    }
+
+    fn give_looks(&mut self, world: &mut World, reuse_materials: bool) {
         let materials: Vec<_> = self.materials.iter().map(|(_, path)| path.clone()).collect();
         let garments: Vec<_> = self.garments.iter().map(|(_, path)| path.clone()).collect();
+        let mut scene = world.resources.remove::<SceneLooks>().unwrap_or_default();
+        let assets = self.assets.as_ref();
+        let read = |path: &str| assets.ok_or_else(|| "the game has no files".to_owned()).and_then(|assets| scene.text(assets, path));
         let problems = crate::scene3d::provide_project_looks(
-            world, &self.registry, self.assets.as_ref(), &self.environments, &materials, &garments,
+            world, &self.registry, assets, &self.environments, &materials, &garments, reuse_materials, read,
         );
-        problems.into_iter().for_each(|problem| self.say(problem));
+        for problem in problems {
+            if !scene.early_problems.contains(&problem) {
+                self.say(problem);
+            }
+        }
+        scene.early_problems.clear();
+        if self.assets.is_some() {
+            scene.ready = true;
+            scene.changed = false;
+            world.resources.insert(scene);
+        }
     }
 
     fn begin_blend(&mut self, world: &mut World, request: Request) {

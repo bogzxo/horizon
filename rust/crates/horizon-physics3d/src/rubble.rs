@@ -12,6 +12,13 @@ use crate::settle::{Piece, Settling, Use};
 
 /// Kilograms in a cubic metre. All have the same, so it only matters that it isn't extreme.
 const DENSITY: f32 = 2_000.0;
+/// Metres to take off a cut piece's collider, and the most of its radius that can be lost.
+const CUT_SKIN: f32 = 0.02;
+const MAX_INSET: f32 = 0.2;
+/// Metres a second out through the exposed face of the cut.
+const RELEASE_SPEED: f32 = 1.0;
+/// Give that face time to move before an inner piece begins to fall.
+const RELEASE_INSIDE: u32 = 6;
 
 /// Triangles that don't move, in the world.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,25 +76,50 @@ impl Ground3D {
 /// that `place` brings into the world, and all start where they are. `None` for a piece that has fallen past everything or has no
 /// volume. Equal input gives equal places. `goes_on` is asked before each step, and pieces stay where they are when it says no.
 pub fn settle(pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, goes_on: impl FnMut() -> bool) -> Vec<Option<Affine3A>> {
+    settle_with(pieces, place, grounds, gravity, None, goes_on)
+}
+
+/// Releases pieces from a local cut. `outward` gives a unit direction of the open face in the world for each piece, or zero for
+/// a piece with no exposed face. The colliders have a little clearance at the cut. The meshes keep their original shapes.
+pub fn settle_cut(
+    pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, outward: &[Vec3], goes_on: impl FnMut() -> bool,
+) -> Vec<Option<Affine3A>> {
+    settle_with(pieces, place, grounds, gravity, Some(outward), goes_on)
+}
+
+fn settle_with(
+    pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, outward: Option<&[Vec3]>, goes_on: impl FnMut() -> bool,
+) -> Vec<Option<Affine3A>> {
     let mirrored = place.matrix3.determinant() < 0.0;
     let (friction, bounce) = Use::Rubble.surface();
     let bodies = pieces
         .iter()
-        .map(|piece| {
+        .enumerate()
+        .map(|(number, piece)| {
             // Around its middle, or a piece far from the middle of the world would turn less exactly.
             let middle = place.transform_point3(piece.middle);
-            let points: Vec<_> = piece.points.iter().map(|p| vector(place.transform_point3(*p) - middle)).collect();
             let sides: Vec<_> = piece.triangles.iter().map(|[a, b, c]| if mirrored { [*a, *c, *b] } else { [*a, *b, *c] }).collect();
             if !middle.is_finite() || piece.points.len() < 4 {
                 return None;
             }
+            let local = || piece.points.iter().map(|p| place.transform_point3(*p) - middle);
+            let inset = if outward.is_some() {
+                let radius = local().map(Vec3::length).fold(0.0, f32::max);
+                1.0 - (CUT_SKIN / radius.max(1e-6)).min(MAX_INSET)
+            } else {
+                1.0
+            };
+            let points: Vec<_> = local().map(|point| vector(point * inset)).collect();
             let hull = ConvexPolyhedron::from_convex_mesh(points.clone(), &sides).or_else(|| ConvexPolyhedron::from_convex_hull(&points))?;
+            let direction = outward.and_then(|ways| ways.get(number)).copied().filter(|direction| direction.is_normalized());
+            let release = if outward.is_some() && direction.is_none() { RELEASE_INSIDE } else { 0 };
+            let velocity = direction.unwrap_or(Vec3::ZERO) * RELEASE_SPEED;
             let collider = ColliderBuilder::new(SharedShape::new(hull))
                 .density(DENSITY)
                 .friction(friction)
                 .friction_combine_rule(CoefficientCombineRule::GeometricMean)
                 .restitution(bounce);
-            Some(Piece { middle, parts: vec![collider] })
+            Some(Piece { middle, parts: vec![collider], velocity, release })
         });
     let Ok(mut simulation) = Settling::with_pieces(bodies, grounds, gravity, Use::Rubble) else {
         return vec![None; pieces.len()];
@@ -174,6 +206,24 @@ mod tests {
         let brick = [brick(Vec3::new(2.0, 1.0, 1.0), Vec3::splat(0.1))];
         assert!(settle(&brick, &Affine3A::IDENTITY, &[ground], DOWN, || true)[0].is_some());
         assert_eq!(Ground3D::sampled(Vec3::ZERO, Vec3::Y, 1.0, slope), Ground3D::default());
+    }
+
+    #[test]
+    fn cut_pieces_move_out_before_the_inside_starts_to_fall() {
+        let bricks = [brick(Vec3::Y * 2.0, Vec3::splat(0.1)), brick(Vec3::new(1.0, 2.0, 0.0), Vec3::splat(0.1))];
+        let after = |steps| {
+            let mut count = 0;
+            settle_cut(&bricks, &Affine3A::IDENTITY, &[floor(0.0)], DOWN, &[Vec3::X, Vec3::ZERO], || {
+                count += 1;
+                count <= steps
+            })
+        };
+        assert_eq!(after(0), [Some(Affine3A::IDENTITY); 2]);
+        let waiting = after(RELEASE_INSIDE);
+        assert!(waiting[0].unwrap().translation.x > 0.05);
+        assert_eq!(waiting[1], Some(Affine3A::IDENTITY));
+        let released = after(RELEASE_INSIDE + 1);
+        assert!(released[1].unwrap().translation.y < 0.0);
     }
 
     #[test]

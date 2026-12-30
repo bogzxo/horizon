@@ -69,7 +69,7 @@ fn changed(groom: &Groom) -> HairStyle {
     let mut style = HairStyle::new(groom);
     let long = groom.points as usize;
     style.places[long + 1..2 * long].iter_mut().for_each(|place| *place += Vec3::new(0.01, 0.0, 0.1 / 3.0));
-    style.marks[0] = GuideMark { length: 0.25, density: 9, clump: 1, wave: 2, frizz: 3, side: -1, away: [4, 5], away_share: 6, ring: 1, ring_at: 200 };
+    style.marks[0] = GuideMark { length: 0.25, density: 9, clump: 1, wave: 2, frizz: 3, side: -1, away: [4, 5], away_share: 6, ring: 1, ring_at: 200, ..GuideMark::default() };
     style.marks[2].side = 1;
     style.partings = vec![Parting { points: vec![Vec3::Y * 0.1, Vec3::X * 0.1, Vec3::Z], reach: 0.06 }, Parting::default()];
     style.rings = vec![HairRing { middle: Vec3::Z * 0.1, axis: Vec3::Z, radius: 0.012 }];
@@ -88,6 +88,13 @@ fn a_style_comes_back_as_it_was() {
     let back = Groom::read(&file).unwrap();
     assert_eq!(back, groom);
     assert_eq!(back.write(), file, "not the same file, byte for byte");
+    assert_eq!(file[7], 3, "every saved groom uses the current version");
+    Arc::make_mut(groom.style.as_mut().unwrap()).marks[0].uneven_ends = 51;
+    let uneven = groom.write();
+    assert_eq!(uneven[7], 3);
+    let back = Groom::read(&uneven).unwrap();
+    assert_eq!(back, groom);
+    assert_eq!(back.write(), uneven);
     // One in which nothing is changed is none.
     let same = Groom { style: Some(Arc::new(HairStyle::new(&plain))), ..plain.clone() };
     assert_eq!(same.write(), plain.write());
@@ -114,6 +121,24 @@ fn a_style_comes_back_as_it_was() {
             let _ = Groom::read(&file);
         }
     }
+}
+
+#[test]
+fn uneven_ends_shorten_individual_strands_by_up_to_twelve_millimetres() {
+    let groom = ball(60, 16);
+    let mut straight = HairStyle::new(&groom);
+    straight.marks.iter_mut().for_each(|mark| mark.length = 0.8);
+    let mut uneven = straight.clone();
+    uneven.marks.iter_mut().for_each(|mark| mark.uneven_ends = 255);
+    let distances: Vec<_> = (0..60).map(|strand| {
+        let base = super::style::left(&groom, strand, &straight).0;
+        let cut = super::style::left(&groom, strand, &uneven).0;
+        assert_eq!(cut, super::style::left(&groom, strand, &uneven).0);
+        (base - cut) * groom.length(strand)
+    }).collect();
+    assert!(distances.iter().all(|&distance| (0.0..=0.012001).contains(&distance)));
+    assert!(distances.iter().any(|&distance| distance < 0.003));
+    assert!(distances.iter().any(|&distance| distance > 0.008));
 }
 
 #[test]
@@ -167,6 +192,15 @@ fn head(ends: &[(Vec3, Vec3)], tail_from: usize) -> Groom {
         guide_places: vec![[0; 3]; 2],
         style: None,
     }
+}
+
+#[test]
+fn a_close_editor_view_uses_every_strand_without_changing_the_game_budget() {
+    let fewer = selection(30_000, 610.0);
+    assert!(fewer.strands < 30_000);
+    assert_eq!(view_selection(30_000, 610.0, true, 1.4), Selection { strands: 30_000, thicker: 1.0, ..fewer });
+    assert_eq!(view_selection(30_000, 610.0, true, 3.0), fewer);
+    assert_eq!(view_selection(30_000, 610.0, false, 1.4), fewer);
 }
 
 #[test]
@@ -437,6 +471,47 @@ fn strands_take_the_place_of_the_cards() {
     });
 }
 
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_picked_strands_are_the_ones_drawn_in_the_pose() {
+    Rig::each(module_path!(), "the_picked_strands_are_the_ones_drawn_in_the_pose", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        stage.world.views[0].pick_strands = true;
+        stage.world.views[0].settings.taa = false;
+        let shot = |stage: &mut Stage| {
+            let encoder = stage.record(&rig, crate::frame::FRAME, |_, _| ());
+            let ids = &stage.targets.strand_ids.as_ref().unwrap().texture;
+            let params = &stage.targets.gb_color.texture;
+            let depth = &stage.targets.depth.texture;
+            let all = wgpu::TextureAspect::All;
+            let [ids, params, depth] = <[_; 3]>::try_from(rig.read(encoder, &[(ids, all, 2), (params, all, 1),
+                (depth, wgpu::TextureAspect::DepthOnly, 1)])).unwrap();
+            let params = &params[depth.len()..];
+            let mut by_strand = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+            for (pixel, [instance, packed]) in ids.as_chunks::<2>().0.iter().copied().enumerate() {
+                let visible = depth[pixel] != 0 && (params[pixel] >> 24) & 15 == 7;
+                assert_eq!(packed != 0, visible, "pixel {pixel}");
+                if visible {
+                    assert_eq!(instance, 0);
+                    let number = (packed & 0xffff) - 1;
+                    assert!(number < stage.world.hair[0].groom.strands());
+                    by_strand.entry(number).or_default().push(pixel as u32 % SIZE[0]);
+                }
+            }
+            by_strand
+        };
+        let at_rest = shot(&mut stage);
+        for joint in &mut stage.world.instances[2..] {
+            joint.world[0][3] = 0.09;
+        }
+        let posed = shot(&mut stage);
+        let mean = |pixels: &[u32]| pixels.iter().sum::<u32>() as f32 / pixels.len() as f32;
+        assert!(at_rest.iter().filter(|(strand, old)| {
+            posed.get(strand).is_some_and(|new| mean(new) - mean(old) > 12.0)
+        }).count() > 30, "strand numbers must follow the drawing when the pose moves");
+    });
+}
+
 /// The ball with a guide 5 mm beside each strand. Every strand also follows the two guides after its own.
 pub(super) fn beside_guides(strands: u32, points: u32) -> Groom {
     let mut groom = ball(strands, points);
@@ -502,7 +577,11 @@ fn strands_follow_their_guides() {
         // Each change after another one starts from the file.
         let mut half = HairStyle::new(&groom);
         half.marks.iter_mut().for_each(|mark| mark.length = 0.3);
-        let cut = look(groom.clone(), Some(half));
+        let cut = look(groom.clone(), Some(half.clone()));
+        half.marks.iter_mut().for_each(|mark| mark.uneven_ends = 255);
+        let uneven = look(groom.clone(), Some(half.clone()));
+        assert!(uneven.1 != cut.1 && uneven.4 <= cut.4 + 1.0, "uneven ends shorten the strands at the cut");
+        assert_eq!(look(groom.clone(), Some(half)).1, uneven.1, "the same strands are shortened every time");
         let mut bald = HairStyle::new(&groom);
         bald.marks.iter_mut().for_each(|mark| mark.density = 0);
         let mut gone = HairStyle::new(&groom);

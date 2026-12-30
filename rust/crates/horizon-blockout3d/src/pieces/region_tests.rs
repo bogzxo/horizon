@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use glam::{Affine3A, Quat, Vec3};
 use horizon_mesh3d::{TriMesh, primitives};
 
-use super::{Carved, Region, RegionShape, Removed, carve};
+use super::{Carved, Region, RegionShape, Removed, carve, carve_upright};
 use super::tests::{hollow, is_closed};
 use super::{INTERIOR, PiecesError, serial};
 
@@ -171,9 +171,12 @@ fn only_what_is_reached_is_cut() {
 #[test]
 fn a_hole_that_nobody_sees_is_none() {
     let mesh = primitives::cuboid(Vec3::splat(4.0));
-    let carved = carved(&mesh, &[ball(Vec3::ZERO, 1.0)], None);
-    assert_eq!(triangles(&mesh), triangles(&carved.rest));
-    assert!(carved.rubble.is_empty() && carved.taken == [0.0]);
+    for support_width in [None, Some(super::DEFAULT_SUPPORT_WIDTH)] {
+        let cut = Region { support_width, ..ball(Vec3::ZERO, 1.0) };
+        let carved = carved(&mesh, &[cut], None);
+        assert_eq!(triangles(&mesh), triangles(&carved.rest));
+        assert!(carved.rubble.is_empty() && carved.taken == [0.0]);
+    }
 }
 
 #[test]
@@ -194,6 +197,120 @@ fn rubble_is_what_was_taken() {
         assert!(is_closed(&piece.mesh));
         assert_eq!(piece.mesh.slots, carved.rest.slots);
     }
+}
+
+#[test]
+fn a_detached_top_falls_without_dropping_originally_separate_parts() {
+    let body = wall(Vec3::new(2.0, 4.0, 0.4), [1, 1, 1], Vec3::ZERO);
+    let trim = wall(Vec3::new(0.1, 0.1, 0.1), [1, 1, 1], Vec3::new(0.0, 1.2, 0.5));
+    let mesh = together(&[body, trim.clone()]);
+    let cut = Region {
+        shape: RegionShape::Box,
+        center: Vec3::Y * 0.65,
+        size: Vec3::new(2.4, 0.24, 0.8),
+        jaggedness: 0.0,
+        removed: Removed::Rubble { pieces: 12 },
+        support_width: Some(0.0),
+        ..Region::default()
+    };
+    let result = carved(&mesh, &[cut], None);
+    assert!(result.rest.positions.iter().all(|point| point.y < 0.54 || point.z > 0.4));
+    assert!(result.rest.positions.iter().any(|point| trim.positions.contains(point)));
+    let rubble = result.rubble.iter().map(|piece| piece.volume).sum::<f32>();
+    assert!((result.taken[0] - rubble).abs() < 0.03, "{:?} taken, {rubble} rubble", result.taken);
+    assert!((volume(&mesh) - volume(&result.rest) - result.taken[0]).abs() < 0.003);
+}
+
+#[test]
+fn a_neck_narrowed_by_the_cut_gives_way_when_support_is_enabled() {
+    let mesh = wall(Vec3::new(2.0, 4.0, 0.4), [1, 1, 1], Vec3::ZERO);
+    let cut = |side: f32, gap: f32, support_width: f32| Region {
+        shape: RegionShape::Box,
+        center: Vec3::new((0.55 + gap * 0.5) * side, 0.65, 0.0),
+        size: Vec3::new(1.1, 0.24, 0.8),
+        jaggedness: 0.0,
+        support_width: Some(support_width),
+        ..Region::default()
+    };
+    let fine = carved(&mesh, &[cut(-1.0, 0.06, 0.0), cut(1.0, 0.06, 0.0)], None);
+    assert!(fine.rest.positions.iter().any(|point| point.y > 1.9));
+    for gap in [0.06, 0.28] {
+        // The first neck is narrow in metres. The second is wider, but small compared with the supported panel.
+        let weak = carved(&mesh, &[cut(-1.0, gap, 0.25), cut(1.0, gap, 0.25)], None);
+        assert!(weak.rest.positions.iter().all(|point| point.y < 0.79), "A {gap} m neck held the panel");
+        assert!(is_closed(&weak.rest));
+        assert!((volume(&mesh) - volume(&weak.rest) - weak.taken.iter().sum::<f32>()).abs() < 0.003);
+    }
+}
+
+#[test]
+fn a_notch_leaves_the_wall_above_its_open_end() {
+    const HEIGHT: f32 = 0.3;
+    for thickness in [0.05, 0.08, 0.1, 0.15, 0.2, 0.3] {
+        for yaw in [0.0f32, 37.0] {
+            let turn = Quat::from_rotation_y(yaw.to_radians());
+            let mut mesh = wall(Vec3::new(8.0, 4.0, thickness), [80, 20, 1], Vec3::ZERO);
+            mesh.positions.iter_mut().chain(&mut mesh.normals).for_each(|point| *point = turn * *point);
+            let above = turn * Vec3::new(3.9, 0.4, thickness * 0.5);
+            for depth in [0.6, 1.4] {
+                let cut = Region {
+                    shape: RegionShape::Box,
+                    center: turn * (Vec3::X * 4.0),
+                    size: Vec3::new(depth * 2.0, HEIGHT, 0.8),
+                    rotation: turn,
+                    jaggedness: 0.0,
+                    support_width: Some(0.25),
+                    ..Region::default()
+                };
+                let held = carved(&mesh, &[cut], None);
+                let expected = depth * HEIGHT * thickness;
+                let actual = held.taken[0];
+                assert!((actual / expected - 1.0).abs() <= 0.05,
+                    "{thickness} m wall at {yaw} degrees, {depth} m notch: {actual} m³ removed, expected {expected} m³");
+                assert!(held.rest.positions.iter().any(|point| point.abs_diff_eq(above, 2e-4)), "wall above the notch fell");
+                assert!(is_closed(&held.rest));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_thin_wall_still_loses_a_panel_on_a_narrow_neck() {
+    let mesh = wall(Vec3::new(2.0, 4.0, 0.05), [14, 20, 1], Vec3::ZERO);
+    let cut = |side: f32, support_width| Region {
+        shape: RegionShape::Box,
+        center: Vec3::new(0.58 * side, 0.65, 0.0),
+        size: Vec3::new(1.1, 0.24, 0.8),
+        jaggedness: 0.0,
+        support_width,
+        ..Region::default()
+    };
+    let held = carved(&mesh, &[cut(-1.0, None), cut(1.0, None)], None);
+    let dropped = carved(&mesh, &[cut(-1.0, Some(0.25)), cut(1.0, Some(0.25))], None);
+    assert!(held.rest.positions.iter().any(|point| point.y > 1.9));
+    assert!(dropped.rest.positions.iter().all(|point| point.y < 0.79));
+    assert_eq!(dropped.unchecked_support, 0);
+    assert!(is_closed(&dropped.rest));
+}
+
+#[test]
+fn a_model_turns_its_direction_of_support_with_gravity() {
+    let mesh = wall(Vec3::new(4.0, 2.0, 0.4), [1, 1, 1], Vec3::ZERO);
+    let region = Region {
+        shape: RegionShape::Box,
+        center: Vec3::X * 0.65,
+        size: Vec3::new(0.24, 2.4, 0.8),
+        jaggedness: 0.0,
+        support_width: Some(0.0),
+        ..Region::default()
+    };
+    let level = carve(&mesh, &[region.clone()], None, Vec3::ONE, &serial).unwrap();
+    assert!(level.rest.positions.iter().any(|point| point.x > 1.9));
+    let tilted = carve_upright(&mesh, &[region], None, Vec3::ONE, Vec3::X, &serial).unwrap();
+    assert!(tilted.rest.positions.iter().all(|point| point.x < 0.54));
+    assert!(tilted.rest.positions.iter().any(|point| point.x < -1.9));
+    assert_eq!(tilted.unchecked_support, 0);
+    assert!((volume(&mesh) - volume(&tilted.rest) - tilted.taken[0]).abs() < 0.003);
 }
 
 #[test]

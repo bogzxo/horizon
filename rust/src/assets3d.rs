@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::blockout3d::BlockSpec;
@@ -29,6 +29,8 @@ use crate::terrain::Part;
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod blocks;
+#[cfg(not(target_arch = "wasm32"))]
+mod building;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub(crate) use blocks::pack_opaque_part;
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,7 +83,7 @@ pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use service::step_back;
-pub use service::{AheadLeft, CookAhead, CookService, CookStats};
+pub use service::{AheadLeft, CookAhead, CookService, CookStats, CoverProgress, CoverRequest};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shipped::ship;
 pub(crate) use texture::{Lost, size_for};
@@ -224,6 +226,11 @@ pub enum MadeMesh {
         length: f32,
         triangle_budget: usize,
     },
+    Building(horizon_build::FloorPlan),
+    BlockDraft(horizon_build::PolygonMesh),
+    #[cfg(not(target_arch = "wasm32"))]
+    CutDraft(Box<CutsOf>),
+    Polygon { file: AssetPath, parts: Vec<crate::blockout3d::csg::BlockPart> },
     Junction {
         shapes: Vec<horizon_paths::JunctionShape>,
         surface_length: f32,
@@ -237,6 +244,11 @@ impl MadeMesh {
             Self::Tube { .. } => "tube",
             Self::Bent { .. } => "bent path model",
             Self::Junction { .. } => "road junction",
+            Self::Building(_) => "floor plan",
+            Self::BlockDraft(_) => "edited block preview",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::CutDraft(_) => "cut region preview",
+            Self::Polygon { .. } => "edited block",
         }
     }
 
@@ -271,6 +283,27 @@ impl MadeMesh {
                         && a.openings.iter().zip(&b.openings).all(|(a, b)| point(a[0], b[0]) && point(a[1], b[1]))
                 })
             }
+            (Self::Building(a), Self::Building(b)) => {
+                let near = |a: Vec2, b: Vec2| a.distance_squared(b) <= METRE * METRE;
+                a.floors == b.floors && scalar(a.height, b.height) && scalar(a.thickness, b.thickness)
+                    && a.roof.style == b.roof.style && scalar(a.roof.pitch, b.roof.pitch)
+                    && scalar(a.roof.overhang, b.roof.overhang)
+                    && a.outline.len() == b.outline.len()
+                    && a.outline.iter().zip(&b.outline).all(|(&a, &b)| near(a, b))
+                    && a.inner_walls.len() == b.inner_walls.len()
+                    && a.inner_walls.iter().zip(&b.inner_walls).all(|(a, b)| near(a[0], b[0]) && near(a[1], b[1]))
+                    && a.openings.len() == b.openings.len()
+                    && a.openings.iter().zip(&b.openings).all(|(a, b)| a.wall == b.wall && a.floor == b.floor
+                        && scalar(a.along, b.along) && scalar(a.sill, b.sill) && near(a.size, b.size))
+                    && a.stairwells.len() == b.stairwells.len()
+                    && a.stairwells.iter().zip(&b.stairwells).all(|(a, b)| a.floor == b.floor
+                        && a.corners.iter().zip(b.corners).all(|(&a, b)| near(a, b)))
+            }
+            (Self::Polygon { file: a, parts: pa }, Self::Polygon { file: b, parts: pb }) => a == b
+                && pa.len() == pb.len() && pa.iter().zip(pb).all(|(a, b)| {
+                    a.operation == b.operation && a.transform.abs_diff_eq(b.transform, 1e-4)
+                        && a.block.is_like(&b.block)
+                }),
             _ => self == other,
         }
     }

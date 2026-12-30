@@ -1327,7 +1327,7 @@ impl<M: ViewModel> View<M> {
         let lists = self
             .parts
             .iter()
-            .filter(|part| matches!(part.kind, Kind::List | Kind::Cards));
+            .filter(|part| matches!(part.kind, Kind::List { .. } | Kind::Cards));
         let mut lists = lists.map(|part| Spot::List(part.name));
         let (Some(list), None) = (lists.next(), lists.next()) else {
             return;
