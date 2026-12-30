@@ -4,10 +4,12 @@
 
 mod mesh;
 mod plan;
+mod polygon;
 mod roof;
 
 pub use plan::{
     Building, FloorPlan, MAX_FLOORS, Opening, OpeningFault, OpeningPlacement, PlanError, Room,
     Stairwell,
 };
+pub use polygon::{EditError, Polygon, PolygonMesh, Selection};
 pub use roof::{Roof, RoofFault, RoofStyle};
