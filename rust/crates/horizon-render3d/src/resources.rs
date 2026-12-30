@@ -425,6 +425,9 @@ pub struct ViewResources {
     /// some: left, top, width and height.
     pub strands: f32,
     pub hair: Option<[u32; 4]>,
+    pub(crate) strand_ids: Option<Target>,
+    pub(crate) strand_pick_view: Option<wgpu::Buffer>,
+    pub(crate) strands_answer: bool,
     /// While the steps are timed, what they consist of.
     pub(crate) parts: Option<crate::parts::Parts>,
 }
@@ -487,6 +490,9 @@ impl ViewResources {
             belt: None,
             strands: 0.0,
             hair: None,
+            strand_ids: None,
+            strand_pick_view: None,
+            strands_answer: false,
             parts: None,
         }
     }

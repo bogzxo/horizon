@@ -437,6 +437,47 @@ fn strands_take_the_place_of_the_cards() {
     });
 }
 
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_picked_strands_are_the_ones_drawn_in_the_pose() {
+    Rig::each(module_path!(), "the_picked_strands_are_the_ones_drawn_in_the_pose", |rig| {
+        let mut stage = figure(&rig, 0.8);
+        stage.world.views[0].pick_strands = true;
+        stage.world.views[0].settings.taa = false;
+        let shot = |stage: &mut Stage| {
+            let encoder = stage.record(rig, crate::frame::FRAME, |_, _| ());
+            let ids = &stage.targets.strand_ids.as_ref().unwrap().texture;
+            let params = &stage.targets.gb_color.texture;
+            let depth = &stage.targets.depth.texture;
+            let all = wgpu::TextureAspect::All;
+            let [ids, params, depth] = <[_; 3]>::try_from(rig.read(encoder, &[(ids, all, 2), (params, all, 1),
+                (depth, wgpu::TextureAspect::DepthOnly, 1)])).unwrap();
+            let params = &params[depth.len()..];
+            let mut by_strand = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+            for (pixel, [instance, packed]) in ids.as_chunks::<2>().0.iter().copied().enumerate() {
+                let visible = depth[pixel] != 0 && (params[pixel] >> 24) & 15 == 7;
+                assert_eq!(packed != 0, visible, "pixel {pixel}");
+                if visible {
+                    assert_eq!(instance, 0);
+                    let number = (packed & 0xffff) - 1;
+                    assert!(number < stage.world.hair[0].groom.strands());
+                    by_strand.entry(number).or_default().push(pixel as u32 % SIZE[0]);
+                }
+            }
+            by_strand
+        };
+        let at_rest = shot(&mut stage);
+        for joint in &mut stage.world.instances[2..] {
+            joint.world[0][3] = 0.09;
+        }
+        let posed = shot(&mut stage);
+        let mean = |pixels: &[u32]| pixels.iter().sum::<u32>() as f32 / pixels.len() as f32;
+        assert!(at_rest.iter().filter(|(strand, old)| {
+            posed.get(strand).is_some_and(|new| mean(new) - mean(old) > 12.0)
+        }).count() > 30, "strand numbers must follow the drawing when the pose moves");
+    });
+}
+
 /// The ball with a guide 5 mm beside each strand. Every strand also follows the two guides after its own.
 pub(super) fn beside_guides(strands: u32, points: u32) -> Groom {
     let mut groom = ball(strands, points);

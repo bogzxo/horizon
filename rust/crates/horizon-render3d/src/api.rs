@@ -373,6 +373,8 @@ pub struct View3D {
     /// Draws a line of this colour, in sRGB from 0 to 1, round the instances with [`MARKED`](crate::debug::MARKED) in
     /// their `user` word.
     pub outline: Option<[f32; 3]>,
+    /// Keeps the visible strand at a pixel available for the Character Editor.
+    pub pick_strands: bool,
 }
 
 impl View3D {
@@ -397,6 +399,7 @@ impl Default for View3D {
             freeze_culling: false,
             count_culling: false,
             outline: None,
+            pick_strands: false,
         }
     }
 }
@@ -986,6 +989,15 @@ pub struct Pick3D {
     /// In world space, on the surface under the pixel.
     pub position: Vec3,
     pub normal: Vec3,
+    /// The strand on the surface when the viewport asks to pick hair.
+    pub strand: Option<StrandAt>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrandAt {
+    pub number: u32,
+    /// The share from the root to the tip in the groom, even when the strand has been cut.
+    pub along: f32,
 }
 
 /// Runs the page reads of the streamer somewhere else than on the render thread.

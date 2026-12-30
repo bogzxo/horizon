@@ -65,7 +65,7 @@ pub const PASSES: &[PassDesc] = &[
         shader: SHADER,
         groups: &[&[uniform::<GpuView>(0, C), uniform::<GpuHair>(1, C), storage(2, C), storage_mut(3, C)], &[storage(0, C)]],
     },
-    PassDesc { entry: "vs_hair", also: &["fs_hair"], kind: PassKind::Draw, max_storage: 2, shader: SHADER, groups: &[GROUP] },
+    PassDesc { entry: "vs_hair", also: &["fs_hair", "fs_hair_pick"], kind: PassKind::Draw, max_storage: 2, shader: SHADER, groups: &[GROUP] },
     PassDesc {
         entry: "cs_follow",
         also: &[],
@@ -310,6 +310,7 @@ fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, camera: &Camera, siz
 }
 
 struct Kit {
+    module: wgpu::ShaderModule,
     layouts: [Vec<wgpu::BindGroupLayout>; 2],
     pose: wgpu::ComputePipeline,
     draw: wgpu::RenderPipeline,
@@ -356,8 +357,38 @@ impl Kit {
             })
         };
         let (pose, draw) = join(pose, draw);
-        Self { layouts, pose, draw }
+        Self { module, layouts, pose, draw }
     }
+}
+
+fn strand_pick_pipeline(gpu: &Gpu, layout: wgpu::BindGroupLayout, module: wgpu::ShaderModule) -> wgpu::RenderPipeline {
+    let pass = &PASSES[DRAW];
+    let depth = wgpu::DepthStencilState {
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::Equal),
+        ..crate::raster::hardware::depth_state()
+    };
+    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("pick a drawn strand"),
+        layout: Some(&pass.pipeline_layout(&gpu.device, &[layout])),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some(pass.entry),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        depth_stencil: Some(depth),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(pass.also[1]),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::TextureFormat::Rg32Uint.into())],
+        }),
+        multiview_mask: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+    })
 }
 
 /// What moves strands along with their guides. It is only made for hair with a style.
@@ -522,6 +553,7 @@ impl Figure {
 #[derive(Default)]
 pub struct Strands {
     kit: Late<Kit>,
+    pick: Late<wgpu::RenderPipeline>,
     follow: Late<FollowKit>,
     grooms: Vec<Uploaded>,
     /// How many grooms there have been.
@@ -538,10 +570,16 @@ impl Strands {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
         self.kit.prepare(!world.hair.is_empty(), || Kit::new(gpu));
         self.follow.prepare(has_style(world), || FollowKit::new(gpu));
+        if let Some(kit) = self.kit.made() {
+            self.pick.prepare(world.views.iter().any(|view| view.pick_strands), || {
+                strand_pick_pipeline(gpu, kit.layouts[DRAW][0].clone(), kit.module.clone())
+            });
+        }
+
     }
 
     pub fn is_making(&self) -> bool {
-        self.kit.is_making() || self.follow.is_making()
+        self.kit.is_making() || self.follow.is_making() || self.pick.is_making()
     }
 
     fn extent(&mut self, hair: &Hair, frame: u32) -> Extent {
@@ -712,7 +750,43 @@ impl Strands {
         }
         drop(pass);
         ctx.part("hair: drawing");
+        if ctx.view.pick_strands {
+            let (layout, module) = (kit.layouts[DRAW][0].clone(), kit.module.clone());
+            if let Some(pipeline) = self.pick.get(ctx.gpu, move |gpu| strand_pick_pipeline(gpu, layout, module)) {
+                record_picks(ctx, pipeline, &figures);
+            }
+        }
     }
+}
+
+fn record_picks(ctx: &mut FrameContext<'_>, pipeline: &wgpu::RenderPipeline, figures: &[(&Figure, u32, u32)]) {
+    let targets = &mut *ctx.targets;
+    let ids = targets.strand_ids.get_or_insert_with(|| Target::new(
+        ctx.gpu, "visible strand numbers", targets.size, 1, wgpu::TextureFormat::Rg32Uint, wgpu::TextureUsages::RENDER_ATTACHMENT,
+    ));
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("visible strand numbers"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &ids.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &targets.depth.view,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    for (figure, strands, steps) in figures {
+        pass.set_bind_group(0, &figure.draw, &[]);
+        pass.draw(0..steps * 2, 0..*strands);
+    }
+    drop(pass);
+    targets.strands_answer = true;
+    ctx.part("hair: picking");
 }
 
 fn has_style(world: &RenderWorld3D) -> bool {

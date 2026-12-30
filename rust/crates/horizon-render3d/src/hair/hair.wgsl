@@ -255,6 +255,8 @@ struct Ribbon {
     @location(5) @interpolate(flat, first) chance: f32,
     /// How light the strand is and how much it mirrors, from 0 to 1. It is much the same for all strands of a lock.
     @location(6) @interpolate(flat, first) tone: f32,
+    @location(7) @interpolate(flat, first) number: u32,
+    @location(8) in_file: f32,
 }
 
 fn chance_of(strand: u32) -> f32 {
@@ -322,6 +324,8 @@ fn vs_hair(@builtin(vertex_index) vertex: u32, @builtin(instance_index) number: 
     out.along = vec3<f32>(along, covers(real / wide, number), kept.z);
     out.chance = chance_of(number);
     out.tone = tone_of(number);
+    out.number = number;
+    out.in_file = along * own.length;
     return out;
 }
 
@@ -341,6 +345,14 @@ fn left_out(pixel: vec2<f32>, chance: f32) -> f32 {
     let turn = select(0u, view.frame & 31u, hair.changes != 0u);
     let step = (((turn & 1u) << 2u) | (turn & 2u) | ((turn >> 2u) & 1u)) + (((turn >> 3u) & 1u) << 2u) + ((turn >> 4u) << 1u);
     return fract(even + chance + f32(step) * 0.125);
+}
+
+/// The same ribbon and coverage as the color pass, at the depth it wrote.
+@fragment
+fn fs_hair_pick(in: Ribbon) -> @location(0) vec2<u32> {
+    if in.along.y < 1.0 && left_out(floor(in.clip.xy), in.chance) >= in.along.y { discard; }
+    let along = u32(round(clamp(in.in_file, 0.0, 1.0) * 65535.0));
+    return vec2<u32>(hair.instance, (along << 16u) | (in.number + 1u));
 }
 
 /// The layout of the G-buffer is that of shade.wgsl. For `CLASS_HAIR` the metallic value and the clearcoat hold the tangent, and the

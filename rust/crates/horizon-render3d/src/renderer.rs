@@ -36,14 +36,14 @@ use crate::parts::{self, Parts, mark};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
 use crate::resources::{
-    Capacity, Frozen, Gpu, LAYER_FORMAT, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer,
+    Capacity, Frozen, Gpu, LAYER_FORMAT, MAX_LIGHTS, SceneResources, Target, ViewResources, storage_buffer, uniform_buffer,
 };
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::shadow::MAX_INSTANCES;
 use crate::view::{self, ViewInputs};
 use crate::wind::Sways;
 use crate::{
-    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
+    Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, StrandAt, View3D,
 };
 
 /// The largest error of a plant close to the camera, in pixels, while no list is nearly full.
@@ -650,6 +650,11 @@ impl Render3D {
                 }
             }
             let targets = &mut state.resources;
+            let previous_pick = (view.pick_strands && targets.strands_answer && self.picks.records_view(view_index)).then(|| {
+                let previous = targets.strand_pick_view.get_or_insert_with(|| uniform_buffer(&self.gpu, "view of the drawn hair", size_of::<GpuView>() as u64)).clone();
+                self.gpu.queue.write_buffer(&previous, 0, bytemuck::bytes_of(state.last.as_ref()));
+                previous
+            });
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             if let Some(frozen) = &targets.frozen {
                 self.gpu.queue.write_buffer(&frozen.uniform, 0, bytemuck::bytes_of(&view::frozen_now(&frozen.view, &uniform)));
@@ -671,6 +676,10 @@ impl Render3D {
                 hardware,
                 software,
             };
+            if let Some(previous) = &previous_pick {
+                self.picks.record(&mut ctx, Some(previous));
+            }
+            start_strand_picking(&mut ctx);
             #[cfg(not(target_arch = "wasm32"))]
             let sample = world.views.len() == 1 && inputs.frame > 0 && scene_frame == Some(inputs.frame)
                 && inputs.frame == crate::trial::BRICK_COUNTS.get() as u32;
@@ -693,7 +702,7 @@ impl Render3D {
             }
             passes.debug.frustum(&mut ctx);
             let picture = passes.debug.outline(&mut ctx);
-            self.picks.record(&mut ctx);
+            self.picks.record(&mut ctx, None);
             layers.set(view.layer, picture);
             (state.jitter, state.age) = (jitter, state.age.saturating_add(1));
             (self.stats.hardware, self.stats.software) = (hardware, software);
@@ -744,7 +753,7 @@ impl Render3D {
             software: self.stats.software,
         };
         let picture = passes.debug.outline(&mut ctx);
-        self.picks.record(&mut ctx);
+        self.picks.record(&mut ctx, None);
         layers.set(view.layer, picture);
         drop(ctx);
         self.picks.end(encoder);
@@ -1526,6 +1535,14 @@ impl Timing {
     }
 }
 
+fn start_strand_picking(ctx: &mut FrameContext<'_>) {
+    ctx.targets.strands_answer = false;
+    if !ctx.view.pick_strands {
+        ctx.targets.strand_ids = None;
+        ctx.targets.strand_pick_view = None;
+    }
+}
+
 /// `None` stands for a pixel without an answer yet.
 struct PickSlot {
     ticket: u64,
@@ -1542,6 +1559,7 @@ enum PickStage {
     Asked,
     /// Part of the frame that is being recorded.
     Recording,
+    Recorded,
     Drawn,
     Done(PickAnswer),
 }
@@ -1564,7 +1582,8 @@ struct GpuPick {
     normal: [f32; 3],
     instance: u32,
     entity: u32,
-    unused: [u32; 3],
+    strand: u32,
+    unused: [u32; 2],
 }
 
 #[derive(Default)]
@@ -1579,6 +1598,7 @@ struct PickPipeline {
     layouts: Vec<wgpu::BindGroupLayout>,
     asks: wgpu::Buffer,
     answers: wgpu::Buffer,
+    no_strands: Target,
 }
 
 const C: ShaderStages = ShaderStages::COMPUTE;
@@ -1599,6 +1619,8 @@ const PICK: PassDesc = PassDesc {
             pass::texture_uint(1, C),
             pass::uniform_offset::<GpuPickAsk>(2, C),
             pass::storage_mut(3, C),
+            pass::texture_uint(4, C),
+            pass::texture_depth(5, C),
         ],
         &[pass::storage(0, C), pass::storage(1, C), pass::storage(2, C), pass::storage(3, C), pass::storage(4, C)],
     ],
@@ -1606,11 +1628,13 @@ const PICK: PassDesc = PassDesc {
 
 const PICK_WGSL: &str = "
 struct Ask { pixel: vec2<u32>, slot: u32 }
-struct Pick { position: vec3<f32>, hit: u32, normal: vec3<f32>, instance: u32, entity: u32 }
+struct Pick { position: vec3<f32>, hit: u32, normal: vec3<f32>, instance: u32, entity: u32, strand: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
 @group(0) @binding(2) var<uniform> ask: Ask;
 @group(0) @binding(3) var<storage, read_write> picks: array<Pick>;
+@group(0) @binding(4) var strand_ids: texture_2d<u32>;
+@group(0) @binding(5) var pick_depth: texture_depth_2d;
 
 /// Camera-relative, on the line that a pixel sees.
 fn unproject(ndc: vec2<f32>, depth: f32) -> vec3<f32> {
@@ -1622,7 +1646,15 @@ fn unproject(ndc: vec2<f32>, depth: f32) -> vec3<f32> {
 fn cs_pick() {
     let seen = textureLoad(visibility, ask.pixel, 0).xy;
     var pick = Pick();
-    if seen.x != 0u {
+    let ndc = (vec2<f32>(ask.pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let strand = textureLoad(strand_ids, min(ask.pixel, textureDimensions(strand_ids, 0) - 1u), 0).xy;
+    if strand.y != 0u {
+        pick.position = unproject(ndc, textureLoad(pick_depth, ask.pixel, 0)) + view.camera_pos;
+        pick.hit = 1u;
+        pick.instance = strand.x;
+        pick.entity = instances[strand.x].entity;
+        pick.strand = strand.y;
+    } else if seen.x != 0u {
         let item = visible_clusters[seen.x - 1u];
         let data = cluster_data(item.cluster);
         let v = triangle(item.cluster, data, seen.y).vertices;
@@ -1630,7 +1662,6 @@ fn cs_pick() {
         let a = to_world(world, position(item.cluster, data, v.x)) - view.camera_pos;
         let b = to_world(world, position(item.cluster, data, v.y)) - view.camera_pos;
         let c = to_world(world, position(item.cluster, data, v.z)) - view.camera_pos;
-        let ndc = (vec2<f32>(ask.pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
         let near = unproject(ndc, 1.0);
         let along = unproject(ndc, 0.5) - near;
         let across = cross(b - a, c - a);
@@ -1676,7 +1707,8 @@ impl PickPipeline {
         });
         let asks = uniform_buffer(gpu, "picks asked", (PICKS * size_of::<GpuPickAsk>()) as u64);
         let answers = storage_buffer(gpu, "picks", (PICKS * size_of::<GpuPick>()) as u64);
-        Self { pipeline, layouts, asks, answers }
+        let no_strands = Target::new(gpu, "no visible strands", [1, 1], 1, wgpu::TextureFormat::Rg32Uint, wgpu::TextureUsages::empty());
+        Self { pipeline, layouts, asks, answers, no_strands }
     }
 }
 
@@ -1737,8 +1769,13 @@ impl Picks {
         }
     }
 
-    fn record(&self, ctx: &mut FrameContext<'_>) {
-        let here = |slot: &PickSlot| slot.stage == PickStage::Recording && slot.view == ctx.view_index;
+    fn records_view(&self, view: usize) -> bool {
+        self.slots.iter().any(|slot| slot.stage == PickStage::Recording && slot.view == view)
+    }
+
+    fn record(&mut self, ctx: &mut FrameContext<'_>, previous: Option<&wgpu::Buffer>) {
+        let view = ctx.view_index;
+        let here = |slot: &PickSlot| slot.stage == PickStage::Recording && slot.view == view;
         let (Some(pipeline), true) = (&self.pipeline, self.slots.iter().any(here)) else { return };
         let ask = wgpu::BufferBinding {
             buffer: &pipeline.asks,
@@ -1746,14 +1783,17 @@ impl Picks {
             size: std::num::NonZeroU64::new(size_of::<GpuPickAsk>() as u64),
         };
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let strands = ctx.targets.strand_ids.as_ref().filter(|_| ctx.targets.strands_answer).unwrap_or(&pipeline.no_strands);
         let own = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pick"),
             layout: &pipeline.layouts[0],
             entries: &[
-                entry(0, ctx.targets.uniform.as_entire_binding()),
-                entry(1, wgpu::BindingResource::TextureView(&ctx.targets.visibility.view)),
+                entry(0, previous.unwrap_or(&ctx.targets.uniform).as_entire_binding()),
+                entry(1, wgpu::BindingResource::TextureView(if previous.is_some() { &pipeline.no_strands.view } else { &ctx.targets.visibility.view })),
                 entry(2, wgpu::BindingResource::Buffer(ask)),
                 entry(3, pipeline.answers.as_entire_binding()),
+                entry(4, wgpu::BindingResource::TextureView(&strands.view)),
+                entry(5, wgpu::BindingResource::TextureView(&ctx.targets.depth.view)),
             ],
         });
         let geometry = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1764,16 +1804,17 @@ impl Picks {
         let pass = ctx.encoder.compute("picks");
         pass.set_pipeline(&pipeline.pipeline);
         pass.set_bind_group(1, &geometry, &[]);
-        for at in (0..self.slots.len()).filter(|at| here(&self.slots[*at])) {
+        for (at, slot) in self.slots.iter_mut().enumerate().filter(|(_, slot)| here(slot)) {
             pass.set_bind_group(0, &own, &[(at * size_of::<GpuPickAsk>()) as u32]);
             pass.dispatch_workgroups(1, 1, 1);
+            slot.stage = PickStage::Recorded;
         }
     }
 
     fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let Some(pipeline) = &self.pipeline else { return };
         let bytes = size_of::<GpuPick>() as u64;
-        for (at, slot) in self.slots.iter_mut().enumerate().filter(|(_, slot)| slot.stage == PickStage::Recording) {
+        for (at, slot) in self.slots.iter_mut().enumerate().filter(|(_, slot)| slot.stage == PickStage::Recorded) {
             if let Some(late) = &slot.late {
                 encoder.copy_buffer_to_buffer(&pipeline.answers, at as u64 * bytes, &late.buffer, 0, bytes);
                 late.state.store(Late::RECORDED, Ordering::Release);
@@ -1794,6 +1835,10 @@ impl PickSlot {
                     instance: pick.instance,
                     position: pick.position.into(),
                     normal: pick.normal.into(),
+                    strand: (pick.strand != 0).then(|| StrandAt {
+                        number: (pick.strand & 0xffff) - 1,
+                        along: (pick.strand >> 16) as f32 / 65535.0,
+                    }),
                 }),
             }
         };

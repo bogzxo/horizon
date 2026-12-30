@@ -108,6 +108,42 @@ impl Extractor3D {
         lost.chain(self.hairs.fits.iter().filter_map(|fit| fit.fault.clone())).collect()
     }
 
+    /// The local transform of the strand's two skin weights at the pick. The editor uses its axes for a brush stroke.
+    pub fn strand_pose(&self, hit: &Pick3D) -> Option<glam::Affine3A> {
+        let strand = hit.strand?;
+        let hair = self.hairs.out.iter().find(|hair| hair.instance == hit.instance)?;
+        let figure = self.instances.get(hit.instance as usize)?;
+        if figure.pose == 0 || strand.number >= hair.groom.strands() {
+            return None;
+        }
+        let points = hair.groom.points as usize;
+        let along = strand.along * (points - 1) as f32;
+        let point = (along as usize).min(points - 2);
+        let first = strand.number as usize * points + point;
+        let matrix = |rows: [[f32; 4]; 3]| {
+            let [x, y, z] = rows.map(|row| Vec3::from_slice(&row));
+            glam::Affine3A::from_mat3_translation(glam::Mat3::from_cols(x, y, z).transpose(), Vec3::from(rows.map(|row| row[3])))
+        };
+        let skin = |at: usize| {
+            let (pair, share) = hair.groom.bones_of(at);
+            let bone = |at: u8| {
+                let name = *hair.bones.get(usize::from(at))?;
+                let pose = self.instances.get(figure.pose as usize)?;
+                self.instances.get((figure.pose + 1 + name.min(pose.user)) as usize)
+            };
+            let (a, b) = (bone(pair[0])?, bone(pair[1])?);
+            Some((matrix(a.world), matrix(b.world), share))
+        };
+        let blend = |a: glam::Affine3A, b: glam::Affine3A, share: f32| glam::Affine3A {
+            matrix3: a.matrix3 * (1.0 - share) + b.matrix3 * share,
+            translation: a.translation.lerp(b.translation, share),
+        };
+        let (a, b, at) = skin(first)?;
+        let (c, d, after) = skin(first + 1)?;
+        let bones = blend(blend(a, b, at), blend(c, d, after), along - point as f32);
+        Some(matrix(figure.world) * bones)
+    }
+
     /// Has the hair of this frame ready. It comes after all instances and their bones are where they belong.
     pub(super) fn dress_hair(&mut self, world: &World) {
         let mut hairs = std::mem::take(&mut self.hairs);

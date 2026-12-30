@@ -110,6 +110,21 @@ impl HairEdit {
         self.brushes.pick(&self.style, from, way)
     }
 
+    /// Where a strand that was picked in the image meets its main guide.
+    ///
+    /// A strand can begin or end partway along its guide. The share here is along the strand in the groom, even after a cut.
+    pub fn guide_at_strand(&self, strand: u32, along: f32) -> Option<Picked> {
+        let own = self.groom.follows.get(strand as usize)?;
+        let guide = u32::from(own.guides[0]);
+        let points = self.groom.points as usize;
+        let first = guide as usize * points;
+        let places = self.style.places.get(first..first + points)?;
+        let share = (f32::from(own.from) + (f32::from(own.to) - f32::from(own.from)) * along.clamp(0.0, 1.0)) / 255.0;
+        let step = share * (points - 1) as f32;
+        let at = (step as usize).min(points - 2);
+        Some(Picked { guide, at: share, place: places[at].lerp(places[at + 1], step - at as f32) })
+    }
+
     /// Moves a brush from one place to another. All moves until [`end_stroke`](Self::end_stroke) are one step of Undo. Says whether
     /// anything has changed.
     pub fn stroke(&mut self, tool: HairTool, brush: &Brush, from: Vec3, to: Vec3) -> bool {
