@@ -115,7 +115,7 @@ const M_STILL = 20160u;
 const M_UNDER = 23040u;
 
 // Between collection and the next eviction pass the bucket is unused.
-const REPLACES_SUN = 256u;            // the slot still has a complete shadow
+const REPLACES = 256u;                // the slot still has a complete shadow
 const SLOT_STALE = 1u;                // has to be drawn before anything reads it
 const SLOT_ROUGH = 2u;                // drawn while finer geometry was missing
 const SLOT_DRAWN = 4u;                // in the last run
@@ -177,7 +177,12 @@ const O_SWAY_FREE = 275979u;          // places for plants
 // is drawn under the movers has bit 31 and fills each list from its end.
 const SMALL_PAIRS = 524288u; const OTHER_PAIRS = 131072u;
 fn pairs_from(bin: u32) -> u32 { return select(SMALL_PAIRS + (bin - 1u) * OTHER_PAIRS, 0u, bin == 0u); }
-fn pairs_cap(bin: u32) -> u32 { return select(OTHER_PAIRS, SMALL_PAIRS, bin == 0u); }
+/// Opaque pairs that fit when it isn't 0, see trial.rs.
+const TRIAL_PAIR_ROOM = 0u;
+fn pairs_cap(bin: u32) -> u32 {
+    if TRIAL_PAIR_ROOM != 0u && bin == 0u { return min(TRIAL_PAIR_ROOM, SMALL_PAIRS); }
+    return select(OTHER_PAIRS, SMALL_PAIRS, bin == 0u);
+}
 const PAIR_SLOT = 19u; const PAIR_UNDER = 0x80000000u;
 // Behind them in the same buffer, the triangles of the clusters that reach far, four lists as well: opaque, masked,
 // then both for triangles that reach far themselves and have to be cut. The upper bits of a word are the number of

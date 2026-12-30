@@ -91,7 +91,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{closed_room, in_view, near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, near_groups};
+use super::{BOX_CAP, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, VIRTUAL_PAGES, near_groups};
 use crate::cull::tests::with_raster;
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
@@ -100,6 +100,7 @@ use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart};
 
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
+const SLOT_STALE: u32 = 1;
 const SLOT_ROUGH: u32 = 2;
 const SLOT_MIXED: u32 = 16;
 const S_SETTLED: usize = 640;
@@ -659,6 +660,112 @@ fn a_page_over_the_limit_shows_its_old_shadow() {
         println!("{name}: {turns} frames until all pages were right");
         assert!(turns > 3, "{name}: {turns}");
         same_as_drawn_from_nothing(&mut rig, "after waiting");
+    });
+}
+
+/// The yard under two lamps without a sun, whose list of pairs holds a part of what a whole frame needs, and which has come to rest.
+fn lamps_with_little_room(name: &'static str, gpu: &Gpu, share: u32) -> Rig {
+    let start = |room: u32| {
+        crate::trial::PAIR_ROOM.set(room as f32);
+        let mut world = yard([1280, 720], POOL);
+        world.environment.flags &= !SUN_SHADOWS;
+        world.lights = lamps();
+        Rig::new(name, gpu.clone(), &meshes(), world)
+    };
+    let mut all = start(0);
+    all.draw();
+    let mut rig = start(all.state()[S_PAIRS] / share);
+    rig.draw();
+    assert_ne!(rig.state()[1], 0, "{name}: everything fits");
+    for frame in 0.. {
+        assert!(frame < 256, "{name}: the lamps never have their shadows");
+        // With a cut all that waits is drawn, and as much as the last frame says that fits.
+        rig.draw();
+        let state = rig.state();
+        if (state[1], state[3]) == (0, 0) {
+            break;
+        }
+    }
+    rig
+}
+
+/// How many pages of lamps that somebody wants have nothing to show, and how many show an old shadow.
+fn lamp_pages_that_lack(rig: &Rig, before: &[u32]) -> [usize; 2] {
+    let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+    let table: Vec<u32> = read(&rig.gpu, &rig.scene.shadow_table, 0, VIRTUAL_PAGES.into());
+    let wanted = slots.iter().filter(|[page, used, ..]| *page > LOCAL_PAGES && *used == rig.shadow.clock);
+    let was_there = |page: usize| before.get(page).is_none_or(|slot| *slot != 0);
+    wanted.fold([0; 2], |[gone, old], [page, _, _, state]| {
+        let page = *page as usize - 1;
+        let shows = table[page] != 0;
+        [gone + usize::from(!shows && was_there(page)), old + usize::from(shows && state & SLOT_STALE != 0)]
+    })
+}
+
+/// A probe that is taken anew draws all its pages at once, and when many things have moved a list is full. A page of a lamp that
+/// doesn't fit shows its old shadow then, as one of the sun does. Without any the lamp would shine through everything for a frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_full_list_leaves_lamps_their_shadows() {
+    each("a_full_list_leaves_lamps_their_shadows", |name, gpu| {
+        let mut rig = lamps_with_little_room(name, &gpu, 3);
+        let movers: Vec<_> = (1..63).collect();
+        let (mut full, mut old) = (0, 0);
+        for frame in 0..24 {
+            let before: Vec<u32> = read(&rig.gpu, &rig.scene.shadow_table, 0, VIRTUAL_PAGES.into());
+            shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01));
+            rig.draw();
+            let lack = lamp_pages_that_lack(&rig, &before);
+            println!("{name}: frame {frame}, lists {}, {} pages drawn, {} gone, {} old", rig.state()[1], rig.state()[3], lack[0], lack[1]);
+            assert_eq!(lack[0], 0, "{name}: pages with nothing to show in frame {frame}");
+            full += u32::from(rig.state()[1] != 0);
+            old = old.max(lack[1]);
+        }
+        assert!(full > 0 && old > 0, "{name}: {full} frames with a full list, {old} old pages");
+    });
+}
+
+/// An old shadow doesn't stay for long. Whatever has moved while the list was full, a thing or the lamp itself, every page is right a few
+/// frames after it has come to rest.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_old_shadow_goes_soon_after_a_full_list() {
+    each("an_old_shadow_goes_soon_after_a_full_list", |name, gpu| {
+        /// Frames.
+        const SOON: usize = 16;
+        for what in ["things", "a lamp"] {
+            let mut rig = lamps_with_little_room(name, &gpu, 3);
+            let movers: Vec<_> = (1..63).collect();
+            let mut full = 0;
+            for _ in 0..12 {
+                shift(&mut rig, &movers, Vec3::new(0.05, 0.0, 0.02));
+                if what == "a lamp" {
+                    let lamp = &mut rig.world.lights[0];
+                    lamp.position = (Vec3::from(lamp.position) + Vec3::new(0.05, 0.0, -0.03)).into();
+                }
+                rig.draw();
+                full += u32::from(rig.state()[1] != 0);
+            }
+            assert!(full > 0, "{name}, {what}: the list was never full");
+            let mut frames = 0;
+            loop {
+                rig.draw();
+                let lack = lamp_pages_that_lack(&rig, &[]);
+                if lack == [0; 2] && rig.state()[1] == 0 && !rig.shadow.locals.is_late() {
+                    break;
+                }
+                frames += 1;
+                println!("{name}, {what}: {frames} frames after the last step, {} pages gone, {} old", lack[0], lack[1]);
+                assert!(frames < 100, "{name}, {what}: an old shadow stays");
+            }
+            println!("{name}, {what}: every page is right {frames} frames after the last step, the list was full in {full}");
+            assert!(frames <= SOON, "{name}, {what}: {frames} frames");
+            for light in 0..2 {
+                let from = Vec3::from(rig.world.lights[light as usize].position);
+                let margin = |at: Vec3| at.distance(from) * 2.0 / 256.0 * 4.0;
+                check_receivers(&rig, Some(light), margin, 2_000, &format!("light {light} after {what} moved"));
+            }
+        }
     });
 }
 

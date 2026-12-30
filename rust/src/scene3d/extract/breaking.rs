@@ -232,8 +232,12 @@ impl Ahead {
 
 /// Nobody else has these numbers, because the emitters of a scene count from 1 and the weather from the last one down.
 const FIRST_ID: u64 = u64::MAX / 2;
-/// Clouds and splinters that are in the air at once. The oldest go first.
+/// Clouds and splinters that are in the air at once. With more, the oldest thin out.
 const MOST: usize = 36;
+/// Seconds that one of them takes to thin out. One that is gone from one frame to the next is seen as a flicker.
+const THINS: f64 = 0.7;
+/// Those in the air together with those that thin out. While there are so many, nothing more rises.
+const ALL: usize = 72;
 /// Seconds after which nobody wants to see a burst any more that was not rendered in time.
 const LATE: f64 = 0.25;
 /// Metres a second in every second.
@@ -369,6 +373,8 @@ struct Flying {
     began: f64,
     /// Seconds from the break until it begins, for what rises where debris lands.
     waits: f64,
+    /// When it began to make room for others.
+    thins: Option<f64>,
 }
 
 /// What is in the air.
@@ -390,7 +396,12 @@ impl Dust {
         // What broke before anybody looked has settled.
         let is_new = self.seen.is_none();
         let seen = self.seen.get_or_insert(0);
+        let before = self.flying.len();
         for puff in all.puffs(seen).filter(|_| !is_new) {
+            // Each puff adds up to three.
+            if self.flying.len() + 3 > ALL.min(before + MOST) {
+                break;
+            }
             let mut below = None;
             let dry = dry(world, puff);
             // Water has rings and a spray of its own.
@@ -409,7 +420,7 @@ impl Dust {
                 let rises = Rises { color: [r, g, b, a * 0.5 * dry], ..LAYER };
                 let puff = Puff { place: puff.place.with_y(height + 0.15), velocity: Vec3::ZERO, ..*puff };
                 let waits = f64::from((2.0 * deep / PULL).sqrt());
-                self.flying.push(Flying { puff, rises, id: FIRST_ID + self.ids, began: time + waits, waits, floor: Some(floor) });
+                self.flying.push(Flying { puff, rises, id: FIRST_ID + self.ids, began: time + waits, waits, thins: None, floor: Some(floor) });
             }
             for mut rises in all.into_iter().flatten() {
                 self.ids = (self.ids + 1) % (FIRST_ID / 2);
@@ -417,13 +428,22 @@ impl Dust {
                     rises.color[3] *= dry;
                 }
                 let floor = (rises.lands != Lands::Passes).then(|| below.get_or_insert_with(|| floor(world, puff)).clone()).flatten();
-                self.flying.push(Flying { puff: *puff, rises, id: FIRST_ID + self.ids, began: time, waits: 0.0, floor });
+                self.flying.push(Flying { puff: *puff, rises, id: FIRST_ID + self.ids, began: time, waits: 0.0, thins: None, floor });
             }
         }
-        self.flying.drain(..self.flying.len().saturating_sub(MOST));
-        // One whose time goes back was undone.
-        self.flying.retain(|one| (-one.waits..f64::from(one.rises.lifetime) * 1.5).contains(&(time - one.began)));
+        self.make_room(time);
         out.extend(self.flying.iter().filter(|one| time >= one.began).map(|one| one.emitter(time)));
+    }
+
+    /// Lets go of what has settled, and lets the oldest thin out while there are too many.
+    fn make_room(&mut self, time: f64) {
+        // One whose time goes back was undone.
+        self.flying.retain(|one| {
+            (-one.waits..f64::from(one.rises.lifetime) * 1.5).contains(&(time - one.began)) && one.thins.is_none_or(|since| time - since < THINS)
+        });
+        let stay = self.flying.iter().filter(|one| one.thins.is_none()).count();
+        let oldest = self.flying.iter_mut().filter(|one| one.thins.is_none());
+        oldest.take(stay.saturating_sub(MOST)).for_each(|one| one.thins = Some(time));
     }
 }
 
@@ -435,7 +455,8 @@ impl Flying {
         let more = if rises.look == Look::Smoke { 0.2 } else { 2.0 };
         let count = (rises.count * size.sqrt() + puff.splinters as f32 * more).clamp(4.0, 120.0) as u32;
         let [r, g, b, a] = rises.color;
-        let color = Color { r, g, b, a }.linear();
+        let left = self.thins.map_or(1.0, |since| 1.0 - ((time - since) / THINS).clamp(0.0, 1.0) as f32);
+        let color = Color { r, g, b, a: a * left }.linear();
         let color = [color.r, color.g, color.b, color.a];
         // A cloud over a small crack is small too.
         let grows = if rises.look == Look::Smoke { size.sqrt().clamp(0.35, 1.8) } else { 1.0 };
@@ -479,5 +500,43 @@ impl Flying {
             softness: if rises.look == Look::Smoke { 0.4 } else { 0.02 },
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A room full of dust and one more window: what was in the air thins out over more than half a second.
+    #[test]
+    fn dust_that_makes_room_for_more_thins_out() {
+        const FRAME: f64 = 1.0 / 60.0;
+        let puff = Puff { place: Vec3::ZERO, size: 1.0, velocity: Vec3::ZERO, kind: SurfaceType::default(), splinters: 0 };
+        let one = |id: usize, began: f64| Flying { puff, rises: CLOUD, id: id as u64, began, waits: 0.0, thins: None, floor: None };
+        let mut dust = Dust { flying: (0..MOST).map(|id| one(id, 0.0)).collect(), ..Dust::default() };
+        let mut last = vec![CLOUD.color[3]; MOST];
+        let (mut thinned, mut gone) = (None, None);
+        for frame in 0..80 {
+            let time = f64::from(frame) * FRAME;
+            if frame == 12 {
+                dust.flying.extend((MOST..ALL).map(|id| one(id, time)));
+            }
+            dust.make_room(time);
+            assert!(dust.flying.len() <= ALL);
+            for (id, last) in last.iter_mut().enumerate() {
+                let now = dust.flying.iter().find(|one| one.id == id as u64).map_or(0.0, |one| one.emitter(time).start_color[3]);
+                assert!((*last - now).abs() < CLOUD.color[3] * 0.05, "cloud {id} jumps from {last} to {now} in frame {frame}");
+                if now < *last {
+                    thinned.get_or_insert(time);
+                }
+                *last = now;
+            }
+            if frame > 12 && dust.flying.len() == MOST {
+                gone.get_or_insert(time);
+            }
+        }
+        let (Some(thinned), Some(gone)) = (thinned, gone) else { panic!("nothing makes room") };
+        assert!(gone - thinned > 0.5, "gone after {} s", gone - thinned);
+        assert!(dust.flying.iter().all(|one| one.id >= MOST as u64 && one.thins.is_none()), "the oldest go first");
     }
 }
