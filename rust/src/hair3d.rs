@@ -195,11 +195,15 @@ impl HairEdit {
     ///
     /// A strand can begin or end partway along its guide. The share here is along the strand in the groom, even after a cut.
     pub fn guide_at_strand(&self, strand: u32, along: f32) -> Option<Picked> {
+        self.guide_at_strand_in(&self.style, strand, along)
+    }
+
+    fn guide_at_strand_in(&self, style: &HairStyle, strand: u32, along: f32) -> Option<Picked> {
         let own = self.groom.follows.get(strand as usize)?;
         let guide = u32::from(own.guides[0]);
         let points = self.groom.points as usize;
         let first = guide as usize * points;
-        let places = self.style.places.get(first..first + points)?;
+        let places = style.places.get(first..first + points)?;
         let share = (f32::from(own.from) + (f32::from(own.to) - f32::from(own.from)) * along) / 255.0;
         let step = share * (points - 1) as f32;
         let at = (step as usize).min(points - 2);
@@ -291,6 +295,14 @@ impl HairEdit {
 
     /// Samples along the visible lengths of the guides of a selected region.
     pub fn region_points(&self, region: Option<HairRegion>) -> Vec<HairRegionPoint> {
+        self.region_points_in(&self.style, region)
+    }
+
+    /// Region samples for the style the preview is showing, including a saved comparison.
+    pub fn region_points_in(&self, style: &HairStyle, region: Option<HairRegion>) -> Vec<HairRegionPoint> {
+        if !style.fits(&self.groom) {
+            return Vec::new();
+        }
         let strands = self.strand_regions.iter().enumerate().filter(|(_, which)| region.is_none_or(|region| **which == region));
         let step = strands.clone().count().div_ceil(96).max(1);
         strands.step_by(step).flat_map(|(strand, _)| {
@@ -299,11 +311,11 @@ impl HairEdit {
             let fallback = (root - (self.groom.high + self.groom.low) * 0.5).normalize_or(Vec3::Y);
             let normal = self.brushes.scalp_normal(root).normalize_or(fallback);
             let guide = usize::from(self.groom.follows[strand as usize].guides[0]);
-            let length = self.style.marks[guide].length;
-            let separate_side = region == Some(HairRegion::Sides) && root.x < 0.0;
+            let length = style.marks[guide].length;
+            let separate_side = matches!(region, Some(HairRegion::Fringe | HairRegion::Sides)) && root.x < 0.0;
             [0.0, 0.27, 0.53, 0.8, 1.0].into_iter().filter_map(move |share| {
                 let along = share * length;
-                let place = self.guide_at_strand(strand, along)?.place;
+                let place = self.guide_at_strand_in(style, strand, along)?.place;
                 Some(HairRegionPoint { strand: StrandAt { number: strand, along }, place, normal, separate_side })
             })
         }).collect()
