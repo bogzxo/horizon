@@ -43,6 +43,15 @@ pub(crate) fn building_recipe(world: &World, id: EntityId) -> Option<(MadeMesh, 
 pub fn floor_plan(world: &World, id: EntityId) -> Option<FloorPlan> {
     let entity = world.entity(id)?;
     let plan = entity.enabled_components::<FloorPlan3D>().next()?;
+    plan_geometry(world, id, entity, plan)
+}
+
+fn plan_geometry(
+    world: &World,
+    id: EntityId,
+    entity: &Entity,
+    plan: &FloorPlan3D,
+) -> Option<FloorPlan> {
     let path = outline_of(entity)?;
     let outline = path.points.iter().map(|point| point.xz()).collect();
     let inner_walls = plan
@@ -98,10 +107,9 @@ fn openings(world: &World, id: EntityId) -> impl Iterator<Item = (EntityId, &Ope
 }
 
 fn outline_of(entity: &Entity) -> Option<&Path3D> {
-    entity
-        .enabled_components::<Path3D>()
-        .next()
-        .filter(|path| path.closed && path.corners == PathCorners3D::Sharp && path.points.len() >= 3)
+    entity.enabled_components::<Path3D>().next().filter(|path| {
+        path.closed && path.corners == PathCorners3D::Sharp && path.points.len() >= 3
+    })
 }
 
 /// Why an active plan cannot use its outline.
@@ -116,9 +124,22 @@ pub fn invalid_plan(world: &World, id: EntityId) -> Option<&'static str> {
     )
 }
 
+/// A converted plan keeps its openings at their last authored walls.
+fn converted_plan(world: &World, id: EntityId) -> Option<FloorPlan> {
+    let entity = world.entity(id)?;
+    if !entity
+        .enabled_components::<BlockMesh3D>()
+        .any(|block| !block.mesh.is_empty())
+    {
+        return None;
+    }
+    let plan = entity.components::<FloorPlan3D>().next()?;
+    plan_geometry(world, id, entity, plan)
+}
+
 /// Children whose openings cannot be placed on a wall of this plan.
 pub fn invalid_openings(world: &World, id: EntityId) -> Vec<(EntityId, String)> {
-    let plan = floor_plan(world, id);
+    let plan = floor_plan(world, id).or_else(|| converted_plan(world, id));
     openings(world, id)
         .filter_map(|(id, opening)| {
             let bad = plan
@@ -318,14 +339,14 @@ pub fn prepare_buildings(world: &mut World) {
 }
 
 enum Preview {
-    Plan(EntityId),
+    Plan(EntityId, Box<FloorPlan>),
     Block(EntityId, horizon_build::PolygonMesh),
 }
 
 impl Preview {
     fn owner(&self) -> EntityId {
         match self {
-            Self::Plan(owner) | Self::Block(owner, _) => *owner,
+            Self::Plan(owner, _) | Self::Block(owner, _) => *owner,
         }
     }
 }
@@ -341,8 +362,9 @@ fn preview(world: &mut World, preview: Option<Preview>) {
 }
 
 /// Show walls without a roof while an outline handle is held.
-pub fn preview_plan(world: &mut World, owner: EntityId) {
-    preview(world, Some(Preview::Plan(owner)));
+pub fn preview_plan(world: &mut World, owner: EntityId, mut plan: FloorPlan) {
+    plan.roof.style = RoofStyle::None;
+    preview(world, Some(Preview::Plan(owner, Box::new(plan))));
 }
 
 /// Substitute an in-memory edit, leaving the project file and the last collision shape in place.
@@ -433,8 +455,8 @@ pub fn show_buildings(world: &mut World) -> bool {
                 .filter(|preview| preview.owner() == id),
             &mut recipe,
         ) {
-            (Some(Preview::Plan(_)), Some((MadeMesh::Building(plan), _))) => {
-                plan.roof.style = RoofStyle::None
+            (Some(Preview::Plan(_, draft)), Some((MadeMesh::Building(plan), _))) => {
+                plan.clone_from(draft);
             }
             (Some(Preview::Block(_, mesh)), Some((recipe, _))) => {
                 *recipe = MadeMesh::BlockDraft(mesh.clone())
@@ -445,15 +467,27 @@ pub fn show_buildings(world: &mut World) -> bool {
             && !world
                 .get::<Breakable3D>(id)
                 .is_some_and(Breakable3D::is_broken);
-        let placed = match &recipe {
-            Some((MadeMesh::Building(plan), _)) => openings(world, id)
-                .filter_map(|(child, opening)| {
-                    let places = plan.place_opening(opening_of(opening)).ok()?;
-                    Some((child, places, opening.model.clone()))
-                })
-                .collect::<Vec<_>>(),
-            _ => Vec::new(),
+        let original = match &recipe {
+            Some((MadeMesh::Polygon { .. } | MadeMesh::BlockDraft(_), _)) => {
+                converted_plan(world, id)
+            }
+            _ => None,
         };
+        let plan = match &recipe {
+            Some((MadeMesh::Building(plan), _)) => Some(plan),
+            _ => original.as_ref(),
+        };
+        let placed: Vec<_> = plan
+            .into_iter()
+            .flat_map(|plan| {
+                openings(world, id).zip(&plan.openings).filter_map(
+                    move |((child, opening), geometry)| {
+                        let placement = plan.place_opening(*geometry).ok()?;
+                        Some((child, placement, opening.model.clone()))
+                    },
+                )
+            })
+            .collect();
         changed |= refresh_recipe(world, id, recipe.map(|(recipe, _)| recipe), collision);
         let children = world.children_of(id).unwrap_or_default().to_vec();
         for child in children {
@@ -695,6 +729,44 @@ mod tests {
         assert_eq!(world.children_of(door).unwrap(), &[model]);
         assert_eq!(placed_model(&world, door), Some(model));
         assert_eq!(world.get::<Mesh3D>(model).unwrap().asset, asset);
+    }
+
+    #[test]
+    fn converting_a_plan_keeps_its_door_model_and_pose() {
+        let mut world = World::default();
+        let house = add_house(&mut world);
+        let door = world.spawn_child(house, "Door").unwrap();
+        world.add(
+            door,
+            Opening3D {
+                model: AssetPath::new("models/door.glb"),
+                ..Opening3D::default()
+            },
+        );
+        world.initialize_all();
+        show_buildings(&mut world);
+        let model = placed_model(&world, door).unwrap();
+        let pose = *world.entity(door).unwrap().transform3d().unwrap();
+
+        let floor_plan = world
+            .entity(house)
+            .unwrap()
+            .component_ids()
+            .find(|&part| world.component::<FloorPlan3D>(part).is_some())
+            .unwrap();
+        assert!(world.set_enabled(floor_plan, false));
+        world.add(
+            house,
+            BlockMesh3D {
+                mesh: AssetPath::new("house.block.json"),
+                ..BlockMesh3D::default()
+            },
+        );
+        world.initialize_all();
+        assert!(show_buildings(&mut world));
+        assert_eq!(world.children_of(door).unwrap(), &[model]);
+        assert_eq!(*world.entity(door).unwrap().transform3d().unwrap(), pose);
+        assert!(invalid_openings(&world, house).is_empty());
     }
 
     #[test]
