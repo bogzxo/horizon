@@ -221,6 +221,14 @@ pub fn word_in_middle(
     canvas.text(font, &said, Vec2::new(x, top(font, area, px)), px, ink);
 }
 
+/// The message in a viewport while there is nothing it can draw.
+pub fn empty_view(ctx: &mut crate::Paint<'_>, view: Rect, message: &str) {
+    ctx.canvas.fill_rect(view, ctx.theme.surface);
+    let width = (view.width - 2.0 * space::EDGE).max(0.0);
+    let room = Rect::from_center_size(view.center(), Vec2::new(width, view.height));
+    word_in_middle(ctx.canvas, ctx.font, room, message, text::SIDE, ctx.theme.quiet());
+}
+
 /// A number at the right with its unit behind it in quiet ink. Without room for both the number stands alone.
 pub fn number(
     canvas: &mut Canvas,
@@ -590,8 +598,7 @@ impl<'a> Face<'a> {
         }
         if let Some(color) = self.swatch {
             let place = Rect::new(x, (row.center().y - control::SWATCH * 0.5).round(), control::SWATCH, control::SWATCH);
-            canvas.rounded_rect(place, corner::FIELD, color.with_alpha(color.a * ink.a));
-            canvas.stroke_rect(place, corner::FIELD, line::THIN, ink.with_alpha(ink.a * 0.25));
+            swatch(canvas, place, color, ink);
             x += control::SWATCH + near;
         }
         let arrow = self.sized(icon::ARROW);
@@ -626,6 +633,12 @@ impl<'a> Face<'a> {
             );
         }
     }
+}
+
+/// Draws a color with an edge that stays readable over the surrounding surface.
+pub(crate) fn swatch(canvas: &mut Canvas, place: Rect, color: Color, ink: Color) {
+    canvas.rounded_rect(place, corner::FIELD, color.with_alpha(color.a * ink.a));
+    canvas.stroke_rect(place, corner::FIELD, line::THIN, ink.with_alpha(ink.a * 0.25));
 }
 
 /// The place for a button at the right end of a line, which is that much shorter after it.

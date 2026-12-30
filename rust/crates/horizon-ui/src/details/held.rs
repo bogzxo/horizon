@@ -4,10 +4,11 @@ use horizon_graphics::Font;
 use glam::Vec2;
 
 use super::fold::Fold;
-use super::{Block, DetailsEvent, Holds, Page, PageRow};
+use super::{Block, DetailsEvent, Holds, Page, PageRow, PictureChoice};
 use crate::dialogs::color_to_hex;
-use crate::controls::{NumericBox, TextBox, Tool, ToolShape, Toolbar};
-use crate::{Action, Cursor, Theme, Widget};
+use crate::controls::{Button, NumericBox, TextBox, Tool, ToolShape, Toolbar};
+use crate::{Action, Cursor, EventCtx, Paint, Theme, Widget};
+use horizon_input::Event;
 
 const LONGEST: usize = 1 << 16;
 /// So many names stand beside each other, with at most this many letters together. Others are in a list.
@@ -19,6 +20,37 @@ pub(super) enum Held {
     Fold(Fold),
     Field(Box<TextBox>),
     Number(Box<NumericBox>),
+    Picture(Box<PictureButton>),
+}
+
+pub(super) struct PictureButton(Button);
+
+impl Widget for PictureButton {
+    fn access_node(&self, bounds: Rect) -> Option<crate::accessibility::AccessNode> {
+        self.0.access_node(bounds)
+    }
+
+    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
+        available
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        self.0.event(ctx, event);
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<Cursor> {
+        Some(Cursor::Pointer)
+    }
+
+    fn paint(&self, ctx: &mut Paint<'_>) {
+        if ctx.hovered || ctx.focused {
+            crate::look::parts::ring(ctx.canvas, ctx.theme, ctx.bounds, crate::look::corner::FIELD);
+        }
+    }
 }
 
 /// What a control is for.
@@ -54,6 +86,7 @@ impl Slot {
             Held::Fold(fold) => fold,
             Held::Field(field) => &**field,
             Held::Number(number) => &**number,
+            Held::Picture(button) => &**button,
         }
     }
 
@@ -63,6 +96,7 @@ impl Slot {
             Held::Fold(fold) => fold,
             Held::Field(field) => &mut **field,
             Held::Number(number) => &mut **number,
+            Held::Picture(button) => &mut **button,
         }
     }
 
@@ -75,7 +109,7 @@ impl Slot {
     pub fn fills(&self) -> bool {
         match &self.held {
             Held::Bar(bar) => bar.tools().first().is_some_and(|tool| tool.shape == ToolShape::Opens),
-            Held::Fold(_) | Held::Field(_) | Held::Number(_) => true,
+            Held::Fold(_) | Held::Field(_) | Held::Number(_) | Held::Picture(_) => true,
         }
     }
 
@@ -132,6 +166,9 @@ impl Slot {
                 Ok(at) => DetailsEvent::Chose(row.clone(), at),
                 Err(_) => return Some(Said::Opens { row: row.clone(), names: names.clone(), chosen: *chosen }),
             },
+            (What::Choice { row, names, chosen }, Held::Picture(_), Action::Pressed) => {
+                return Some(Said::Opens { row: row.clone(), names: names.clone(), chosen: *chosen });
+            }
             (What::Color { row, holds }, _, Action::Custom(_)) => {
                 return Some(Said::Picks { row: row.clone(), holds: holds.clone() });
             }
@@ -163,6 +200,10 @@ pub(super) fn of_fold(id: &str) -> String {
     format!("fold {id}")
 }
 
+pub(super) fn of_picture(id: &str) -> String {
+    format!("picture {id}")
+}
+
 struct Gathered<'a> {
     old: Vec<Slot>,
     new: Vec<Slot>,
@@ -192,6 +233,7 @@ impl Gathered<'_> {
                         Held::Fold(_) => {}
                         Held::Field(field) => field.theme_changed(theme),
                         Held::Number(number) => number.theme_changed(theme),
+                        Held::Picture(_) => {}
                     }
                 }
                 held
@@ -229,6 +271,12 @@ impl Gathered<'_> {
                     }
                 }
                 Block::Card { tools, .. } | Block::Command { tools, .. } | Block::Tools(tools) => self.tools(tools),
+                Block::PictureChoices(pictures) => {
+                    for PictureChoice { id, names, chosen, .. } in pictures {
+                        let what = What::Choice { row: id.clone(), names: names.clone(), chosen: *chosen };
+                        self.put(of_picture(id), what, false, || Held::Picture(Box::new(PictureButton(Button::new("")))));
+                    }
+                }
                 Block::Words { .. }
                 | Block::Section { .. }
                 | Block::Code { .. }

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, Color, SoftMotion3D};
-use crate::hidl::{HidlDocument, Item, Value};
+use crate::hidl::{HidlDocument, Item, Value, documents::set_declared_field, write_value};
 use crate::render3d::nanite::mesh3d::rig::{BodyRegion, BodyZones};
 use crate::rig3d::{fields, find, only, text_of};
 use crate::scene::{ComponentId, Entity, EntityId, World};
@@ -222,6 +222,44 @@ impl GarmentFile {
         }
         HidlDocument::new().declare(NAME, Item::Value(Value::Object(all)), None).write().map_err(|error| error.message)
     }
+
+    /// Writes the changes to an existing garment into its source.
+    ///
+    /// # Errors
+    /// The first mistake in the source or in the changes.
+    pub fn write_edits(&self, original: &str) -> Result<String, String> {
+        let before = Self::read(original)?;
+        let mut text = original.to_owned();
+        let set = |text: &mut String, field: &str, value: &str| -> Result<(), String> {
+            *text = set_declared_field(NAME, text, field, value).map_err(|error| error.to_string())?;
+            Ok(())
+        };
+        let quoted = |value: &str| write_value(&Value::String(value.to_owned()));
+        for (field, before, now) in [
+            ("slot", before.slot.name(), self.slot.name()),
+            ("model", before.model.as_str(), self.model.as_str()),
+            ("fabric", before.fabric.as_str(), self.fabric.as_str()),
+        ] {
+            if now != before {
+                set(&mut text, field, &quoted(now))?;
+            }
+        }
+        if self.bone != before.bone || (self.slot != before.slot && !self.bone.is_empty() && Self::read(&text)?.bone != self.bone) {
+            set(&mut text, "bone", &quoted(&self.bone))?;
+        }
+        if self.covers != before.covers {
+            let parts = Value::Array(self.covered().into_iter().map(|part| Value::String(part.to_owned())).collect());
+            set(&mut text, "covers", &write_value(&parts))?;
+        }
+        let (mut before, mut now) = (before.support, self.support);
+        for (name, (before, now)) in Support3D::NAMES.into_iter().zip(before.shares().into_iter().zip(now.shares())) {
+            if now != before {
+                set(&mut text, &format!("support.{name}"), &now.to_string())?;
+            }
+        }
+        Self::read(&text)?;
+        Ok(text)
+    }
 }
 
 /// The garments of the project. Whoever has the files gives them to the world, as with [`Materials3D`](super::Materials3D).
@@ -291,6 +329,82 @@ pub struct Garment3D {
 impl Default for Garment3D {
     fn default() -> Self {
         Self { garment: AssetPath::default(), tint: Color::WHITE, denier: 0.0, wear: 1.0 }
+    }
+}
+
+/// A named combination of garments stored as an `.outfit.hor` file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutfitFile {
+    pub garments: Vec<Garment3D>,
+}
+
+impl OutfitFile {
+    pub const ENDING: &str = ".outfit.hor";
+    const NAME: &str = "outfit";
+
+    /// # Errors
+    /// A sentence that says what is wrong in the outfit.
+    pub fn read(text: &str) -> Result<Self, String> {
+        if text.len() > MOST_BYTES {
+            return Err("exceeds 1 MB".into());
+        }
+        let said = horizon_hidl::read_declarations(Self::NAME, text).map_err(|error| error.to_string())?;
+        let [(name, Value::Object(all))] = &said[..] else { return Err("Expected let outfit = { garments: […] };".into()) };
+        if name != Self::NAME {
+            return Err("Expected let outfit = { garments: […] };".into());
+        }
+        only(all, &["garments"], Self::NAME)?;
+        let Some(Value::Array(garments)) = find(all, "garments") else { return Err("outfit: garments must be a list".into()) };
+        let garments = garments.iter().map(Self::garment).collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { garments })
+    }
+
+    fn garment(value: &Value) -> Result<Garment3D, String> {
+        let fields = fields(value, "outfit garment")?;
+        only(fields, &["garment", "tint", "denier", "wear"], "outfit garment")?;
+        let garment = find(fields, "garment").ok_or("outfit garment: missing garment")?;
+        let garment = text_of(garment, "outfit garment")?;
+        if !garment.ends_with(END) {
+            return Err("outfit garment: expected a .garment.hor file".into());
+        }
+        let number = |name: &str, default, high| match find(fields, name) {
+            None => Ok(default),
+            Some(Value::Number(value)) if (0.0..=high).contains(value) => Ok(*value as f32),
+            _ => Err(format!("outfit garment: {name} must be a number from 0 to {high}")),
+        };
+        let tint = match find(fields, "tint") {
+            None => Color::WHITE,
+            Some(Value::Vector(rgb)) if rgb.iter().all(|value| (0.0..=1.0).contains(value)) => match rgb.as_slice() {
+                &[r, g, b, a] => Color::rgba(r, g, b, a),
+                &[r, g, b] => Color::rgba(r, g, b, 1.0),
+                _ => return Err("outfit garment: tint must have three or four channels".into()),
+            },
+            _ => return Err("outfit garment: tint must have channels from 0 to 1".into()),
+        };
+        Ok(Garment3D { garment: AssetPath::new(&garment), tint, denier: number("denier", 0.0, 100.0)?, wear: number("wear", 1.0, 1.0)? })
+    }
+
+    /// # Errors
+    /// What can't be written, such as a channel that is no number.
+    pub fn write(&self) -> Result<String, String> {
+        let garment = |own: &Garment3D| {
+            let usual = Garment3D::default();
+            let mut fields = vec![("garment".to_owned(), Value::String(own.garment.as_str().to_owned()))];
+            if own.tint != usual.tint {
+                let Color { r, g, b, a } = own.tint;
+                fields.push(("tint".to_owned(), Value::Vector(vec![r, g, b, a])));
+            }
+            let number = |value: f32| Value::Number(value.to_string().parse().unwrap_or(f64::from(value)));
+            if own.denier != usual.denier {
+                fields.push(("denier".to_owned(), number(own.denier)));
+            }
+            if own.wear != usual.wear {
+                fields.push(("wear".to_owned(), number(own.wear)));
+            }
+            Value::Object(fields)
+        };
+        let contents = Value::Object(vec![("garments".into(), Value::Array(self.garments.iter().map(garment).collect()))]);
+        HidlDocument::new().declare(Self::NAME, Item::Value(contents), None).write().map_err(|error| error.message)
     }
 }
 
@@ -400,6 +514,21 @@ mod tests {
             assert_eq!(GarmentFile::read(&text), Ok(garment), "{text}");
         }
         assert!(!file("hat", "").write().unwrap().contains("bone"), "a hat goes with the head anyway");
+    }
+
+    #[test]
+    fn every_garment_field_can_be_changed_in_place() {
+        let original = r#"let garment = { slot: "top", model: "shirt.glb" };"#;
+        let garment = GarmentFile {
+            slot: GarmentSlot::Outer,
+            model: AssetPath::new("clothes/coat.glb"),
+            fabric: AssetPath::new("materials/leather.material.hor"),
+            bone: "Spine".to_owned(),
+            covers: BodyZones::named("arms").unwrap(),
+            support: Support3D { chest: 0.1, belly: 0.2, buttocks: 0.3, thighs: 0.4, calves: 0.5, arms: 0.6 },
+        };
+        let text = garment.write_edits(original).unwrap();
+        assert_eq!(GarmentFile::read(&text), Ok(garment), "{text}");
     }
 
     #[test]
