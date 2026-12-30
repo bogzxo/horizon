@@ -1,0 +1,250 @@
+//! Regions that are taken out of a model.
+
+use std::collections::HashSet;
+
+use glam::{Affine3A, Quat, Vec3};
+use horizon_mesh3d::{TriMesh, primitives};
+
+use super::{Carved, Region, RegionShape, Removed, carve};
+use super::tests::{hollow, is_closed};
+use super::{INTERIOR, PiecesError, serial};
+
+type Bits = Vec<[u32; 3]>;
+
+/// Each triangle with all that its corners have.
+fn triangles(mesh: &TriMesh) -> Vec<(Bits, Bits, Vec<[u32; 2]>, String)> {
+    let bits = |of: &[Vec3], corners: &[u32; 3]| corners.iter().map(|at| of[*at as usize].to_array().map(f32::to_bits)).collect();
+    let one = |(corners, slot): (&[u32; 3], &u8)| {
+        let uvs = corners.iter().map(|at| mesh.uvs[*at as usize].to_array().map(f32::to_bits)).collect();
+        (bits(&mesh.positions, corners), bits(&mesh.normals, corners), uvs, mesh.slots[usize::from(*slot)].name.clone())
+    };
+    mesh.indices.iter().zip(&mesh.triangle_slots).map(one).collect()
+}
+
+fn volume(mesh: &TriMesh) -> f32 {
+    super::volume(mesh.positions.iter().map(|p| p.as_dvec3()), &mesh.indices).0 as f32
+}
+
+/// A closed box whose sides are grids, and which stands somewhere off the grid of the calculation.
+fn wall(size: Vec3, cells: [u32; 3], at: Vec3) -> TriMesh {
+    let mut mesh = TriMesh { slots: primitives::cuboid(Vec3::ONE).slots, ..TriMesh::default() };
+    for axis in 0..3 {
+        let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+        for far in [false, true] {
+            let first = mesh.positions.len() as u32;
+            for j in 0..=cells[v] {
+                for i in 0..=cells[u] {
+                    let mut p = Vec3::ZERO;
+                    p[axis] = if far { 0.5 } else { -0.5 };
+                    p[u] = i as f32 / cells[u] as f32 - 0.5;
+                    p[v] = j as f32 / cells[v] as f32 - 0.5;
+                    mesh.positions.push(p * size + at);
+                    mesh.normals.push(Vec3::AXES[axis] * if far { 1.0 } else { -1.0 });
+                    mesh.uvs.push(glam::Vec2::new(p[u] * size[u], p[v] * size[v]));
+                }
+            }
+            let row = cells[u] + 1;
+            for j in 0..cells[v] {
+                for i in 0..cells[u] {
+                    let a = first + j * row + i;
+                    for [a, b, c] in [[a, a + 1, a + row + 1], [a, a + row + 1, a + row]] {
+                        mesh.indices.push(if far { [a, b, c] } else { [a, c, b] });
+                        mesh.triangle_slots.push(0);
+                    }
+                }
+            }
+        }
+    }
+    mesh
+}
+
+/// One mesh of several.
+fn together(meshes: &[TriMesh]) -> TriMesh {
+    let mut all = TriMesh { slots: meshes[0].slots.clone(), ..TriMesh::default() };
+    for mesh in meshes {
+        let first = all.positions.len() as u32;
+        all.positions.extend(&mesh.positions);
+        all.normals.extend(&mesh.normals);
+        all.uvs.extend(&mesh.uvs);
+        all.indices.extend(mesh.indices.iter().map(|corners| corners.map(|at| at + first)));
+        all.triangle_slots.extend(&mesh.triangle_slots);
+    }
+    all
+}
+
+fn ball(center: Vec3, size: f32) -> Region {
+    Region { center, size: Vec3::splat(size), seed: 3, ..Region::default() }
+}
+
+fn carved(mesh: &TriMesh, regions: &[Region], repair: Option<f32>) -> Carved {
+    let started = std::time::Instant::now();
+    let carved = carve(mesh, regions, repair, Vec3::ONE, &serial).unwrap();
+    println!("{} triangles, {} after it, {:.0} ms", mesh.indices.len(), carved.rest.indices.len(), started.elapsed().as_secs_f32() * 1e3);
+    assert_eq!(carved.rest.validate(), Ok(()));
+    carved
+}
+
+/// The triangles that no corner of a region comes near are there as they were, in their order.
+fn check_untouched(mesh: &TriMesh, rest: &TriMesh, near: impl Fn(Vec3) -> bool) -> usize {
+    let far = |triangles: Vec<(Bits, Bits, Vec<[u32; 2]>, String)>| -> Vec<_> {
+        let place = |bits: &[u32; 3]| Vec3::from_array(bits.map(f32::from_bits));
+        triangles.into_iter().filter(|(places, ..)| !places.iter().any(|p| near(place(p)))).collect()
+    };
+    let (before, after) = (far(triangles(mesh)), far(triangles(rest)));
+    assert!(before == after, "{} triangles that nothing reaches, and {} after it", before.len(), after.len());
+    before.len()
+}
+
+#[test]
+fn a_corner_comes_off_and_the_rest_stays_to_the_last_bit() {
+    let size = Vec3::new(4.0, 3.0, 0.3);
+    let at = Vec3::new(12.3, 1.5, -7.7);
+    let mesh = wall(size, [40, 30, 3], at);
+    let corner = at + size * Vec3::new(0.5, 0.5, 0.0);
+    let carved = carved(&mesh, &[ball(corner, 1.0)], None);
+    assert!(is_closed(&carved.rest));
+    let same = check_untouched(&mesh, &carved.rest, |p| p.distance(corner) < 0.85);
+    assert!(same * 10 > mesh.indices.len() * 9, "{same} of {}", mesh.indices.len());
+    let (before, after) = (volume(&mesh), volume(&carved.rest));
+    assert!((before - after - carved.taken[0]).abs() < 1e-3, "{before} to {after}, {:?}", carved.taken);
+    // A quarter of a disc as thick as the wall, give or take the bumps.
+    let quarter = std::f32::consts::PI * 0.25 * 0.25 * 0.3;
+    assert!((carved.taken[0] / quarter - 1.0).abs() < 0.4, "{} of {quarter}", carved.taken[0]);
+    let slots: HashSet<_> = carved.rest.triangle_slots.iter().map(|slot| carved.rest.slots[usize::from(*slot)].name.as_str()).collect();
+    assert!(slots.contains(INTERIOR) && slots.len() == 2, "{slots:?}");
+}
+
+#[test]
+fn a_room_stays_empty_where_its_wall_breaks() {
+    let mesh = hollow();
+    let carved = carved(&mesh, &[ball(Vec3::new(0.0, 0.0, 0.48), 0.3)], None);
+    assert!(is_closed(&carved.rest));
+    // A hole through a wall of 5 cm.
+    let hole = std::f32::consts::PI * 0.15 * 0.15 * 0.05;
+    assert!((carved.taken[0] / hole - 1.0).abs() < 0.5, "{} of {hole}", carved.taken[0]);
+    assert!((volume(&mesh) - volume(&carved.rest) - carved.taken[0]).abs() < 1e-4);
+}
+
+/// A plane has no thickness, and imported walls often are planes.
+#[test]
+fn a_sheet_gets_an_edge_where_it_breaks() {
+    let mesh = primitives::plane(4.0, 40);
+    let hole = ball(Vec3::new(0.5, 0.0, 0.3), 1.0);
+    assert!(matches!(carve(&mesh, &[hole.clone()], None, Vec3::ONE, &serial), Err(PiecesError::Open(_))));
+    let carved = carved(&mesh, &[hole.clone()], Some(0.1));
+    check_untouched(&mesh, &carved.rest, |p| p.distance(hole.center) < 0.85);
+    let deep = carved.rest.positions.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    assert!((deep + 0.1).abs() < 1e-3, "{deep}");
+    // The back that a plane gets for the calculation is only there around the hole.
+    let below = carved.rest.positions.iter().filter(|p| p.y < -0.05);
+    let far = below.map(|p| p.distance(hole.center)).fold(0.0, f32::max);
+    assert!(far < 1.0, "{far}");
+}
+
+/// The walls of a room look inward. One that is open to the world isn't a body with the inside out.
+#[test]
+fn an_open_room_isnt_filled() {
+    let mut mesh = wall(Vec3::new(4.0, 3.0, 4.0), [8, 6, 8], Vec3::ZERO);
+    mesh.indices.iter_mut().for_each(|corners| corners.swap(1, 2));
+    mesh.normals.iter_mut().for_each(|normal| *normal = -*normal);
+    let hole = ball(Vec3::new(2.0, 0.1, 0.1), 0.8);
+    let carved = carved(&mesh, &[hole], Some(0.2));
+    let inside = carved.rest.positions.iter().filter(|p| p.abs().cmplt(Vec3::new(1.99, 1.49, 1.99)).all()).count();
+    assert_eq!(inside, 0, "corners in the room");
+    assert!(carved.rest.positions.iter().any(|p| (p.x - 2.2).abs() < 1e-3), "the wall has no thickness");
+}
+
+#[test]
+fn only_what_is_reached_is_cut() {
+    let near = wall(Vec3::new(1.0, 2.0, 0.2), [4, 8, 2], Vec3::ZERO);
+    let far = wall(Vec3::new(1.0, 2.0, 0.2), [4, 8, 2], Vec3::X * 5.0);
+    // It isn't closed, and nobody asks it to be.
+    let mut sheet = primitives::plane(2.0, 4);
+    sheet.positions.iter_mut().for_each(|p| *p += Vec3::X * 10.0);
+    let mesh = together(&[near, far, sheet]);
+    let carved = carved(&mesh, &[ball(Vec3::new(0.0, 1.0, 0.0), 0.6)], None);
+    check_untouched(&mesh, &carved.rest, |p| p.distance(Vec3::Y) < 1.2);
+    assert_eq!(carved.whole, 0);
+}
+
+/// What lies deep inside of a body is seen by nobody.
+#[test]
+fn a_hole_that_nobody_sees_is_none() {
+    let mesh = primitives::cuboid(Vec3::splat(4.0));
+    let carved = carved(&mesh, &[ball(Vec3::ZERO, 1.0)], None);
+    assert_eq!(triangles(&mesh), triangles(&carved.rest));
+    assert!(carved.rubble.is_empty() && carved.taken == [0.0]);
+}
+
+#[test]
+fn rubble_is_what_was_taken() {
+    let mesh = wall(Vec3::new(4.0, 3.0, 0.3), [8, 6, 1], Vec3::ZERO);
+    let hole = |x: f32| Region { removed: Removed::Rubble { pieces: 20 }, ..ball(Vec3::new(x, 0.0, 0.0), 1.2) };
+    // Two that overlap: the first has what lies in both.
+    let carved = carved(&mesh, &[hole(-0.3), hole(0.3)], None);
+    let sum: f32 = carved.rubble.iter().map(|piece| piece.volume).sum();
+    let taken: f32 = carved.taken.iter().sum();
+    assert!((sum / taken - 1.0).abs() < 0.03, "{sum} of {taken}");
+    assert!(carved.taken[0] > carved.taken[1] * 1.2, "{:?}", carved.taken);
+    assert!((20..100).contains(&carved.rubble.len()), "{}", carved.rubble.len());
+    assert!((volume(&mesh) - volume(&carved.rest) - taken).abs() < 1e-3);
+    assert!(is_closed(&carved.rest));
+    for piece in &carved.rubble {
+        assert_eq!(piece.mesh.validate(), Ok(()));
+        assert!(is_closed(&piece.mesh));
+        assert_eq!(piece.mesh.slots, carved.rest.slots);
+    }
+}
+
+#[test]
+fn the_top_of_a_column_leans() {
+    let mesh = primitives::cylinder(0.3, 4.0, 24);
+    let to = Affine3A::from_rotation_translation(Quat::from_rotation_z(0.4), Vec3::new(0.5, -0.2, 0.0));
+    let top = Region { shape: RegionShape::Box, center: Vec3::Y * 1.5, size: Vec3::splat(1.6), removed: Removed::Moved(to), ..Region::default() };
+    let carved = carved(&mesh, &[top], None);
+    assert!(is_closed(&carved.rest));
+    // All of it is still there, in two parts.
+    assert!((volume(&carved.rest) / volume(&mesh) - 1.0).abs() < 1e-3);
+    let far = to.transform_point3(Vec3::new(0.0, 2.0, 0.0));
+    let nearest = carved.rest.positions.iter().map(|p| p.distance(far)).fold(f32::INFINITY, f32::min);
+    assert!(nearest < 0.31, "{nearest}");
+}
+
+#[test]
+fn a_stroke_follows_an_edge() {
+    let mesh = wall(Vec3::new(4.0, 3.0, 0.3), [20, 15, 2], Vec3::ZERO);
+    let points = vec![Vec3::new(-2.2, 1.5, 0.0), Vec3::new(-0.5, 1.3, 0.0), Vec3::new(0.4, 1.5, 0.0)];
+    let stroke = Region { shape: RegionShape::Stroke, size: Vec3::splat(0.5), points: points.clone(), seed: 5, ..Region::default() };
+    let carved = carved(&mesh, &[stroke], None);
+    assert!(is_closed(&carved.rest));
+    let gap = |p: Vec3| {
+        let line = |two: &[Vec3]| {
+            let along = two[1] - two[0];
+            p.distance(two[0] + along * ((p - two[0]).dot(along) / along.length_squared()).clamp(0.0, 1.0))
+        };
+        points.windows(2).map(line).fold(f32::INFINITY, f32::min)
+    };
+    check_untouched(&mesh, &carved.rest, |p| gap(p) < 0.5);
+    let left = carved.rest.positions.iter().map(|p| gap(*p)).fold(f32::INFINITY, f32::min);
+    assert!(left > 0.12, "something is left {left} m from the stroke");
+}
+
+/// The same on one thread and on many, and at another size a sphere in the world.
+#[test]
+fn equal_input_gives_equal_ruins_at_any_scale() {
+    let mesh = wall(Vec3::new(1.0, 1.0, 0.1), [10, 10, 1], Vec3::ZERO);
+    let regions = [Region { removed: Removed::Rubble { pieces: 8 }, ..ball(Vec3::new(0.5, 0.5, 0.0), 1.0) }];
+    let threads = |count: usize, job: std::sync::Arc<dyn Fn(usize) + Send + Sync>| {
+        std::thread::scope(|scope| (0..count).rev().for_each(|at| _ = scope.spawn({ let job = job.clone(); move || job(at) })));
+    };
+    let scale = Vec3::new(4.0, 3.0, 3.0);
+    let one = carve(&mesh, &regions, None, scale, &serial).unwrap();
+    assert!(one == carve(&mesh, &regions, None, scale, &threads).unwrap());
+    assert!(is_closed(&one.rest));
+    let before = volume(&mesh) * scale.element_product();
+    assert!((before - volume(&one.rest) * scale.element_product() - one.taken[0]).abs() < 1e-3);
+    let corner = Vec3::new(0.5, 0.5, 0.0);
+    check_untouched(&mesh, &one.rest, |p| ((p - corner) * scale).length() < 0.85);
+
+    assert!(one.rest.normals.iter().all(|n| (n.length() - 1.0).abs() < 1e-3));
+}

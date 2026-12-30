@@ -9,7 +9,7 @@ use glam::{Affine3, IVec2, Vec2, Vec3};
 
 use super::TerrainLook;
 use super::holes::Opening;
-use super::roads::{Grader, laid_roads};
+use super::roads::{Grader, laid_roads, road_network};
 use crate::nature::{Cut, Line, depths};
 use crate::terrain::{Area, BLOCK, Heights};
 
@@ -111,6 +111,7 @@ impl Beds {
     pub(super) fn of(terrains: &[(TerrainLook, Affine3)], (rivers, roads, openings): (&[Digger], &[Grader], &[Opening]), base: &Heights) -> Self {
         let mut levelled: BTreeMap<(i32, i32), Vec<Corner>> = BTreeMap::new();
         let graders: Vec<_> = roads.iter().collect();
+        let network = road_network(&graders);
         for (look, place) in terrains.iter().filter(|_| roads.iter().any(|road| road.road.shapes_terrain)) {
             let back = place.inverse();
             if !back.is_finite() {
@@ -118,7 +119,7 @@ impl Beds {
             }
             let (flat, up) = (back.matrix3.x_axis.length(), back.matrix3.y_axis.length());
             let base = &base.clone().with_cell(look.cell);
-            let laid = laid_roads(&graders, |at| ground(base, look, (place, &back), at));
+            let laid = laid_roads(&graders, &network, |at| ground(base, look, (place, &back), at), false).profiles;
             for (road, (cuts, shares)) in roads.iter().zip(laid).filter(|(road, _)| road.road.shapes_terrain) {
                 for (block, there) in near(look, back, flat, &Course { cuts: &cuts, deep: &shares, length: road.line.length(), banks: road.road.shoulder }) {
                     let corners = levelled.entry(block).or_insert_with(|| vec![Corner::LEFT_ALONE; CORNERS]);

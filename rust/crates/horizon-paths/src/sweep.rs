@@ -122,7 +122,8 @@ mod tests {
 
     #[test]
     fn sweep_has_outward_faces_and_matching_section_rings() {
-        let frames = Frames::new(&[Vec3::ZERO, Vec3::X * 70.0], false).unwrap();
+        let frames =
+            Frames::new(&[Vec3::ZERO, Vec3::X * 70.0], crate::FrameMode::Transport).unwrap();
         let tube = Tube {
             radius: 0.2,
             sides: 8,

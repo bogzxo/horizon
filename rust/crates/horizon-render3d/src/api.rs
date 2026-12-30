@@ -135,6 +135,8 @@ pub struct RenderWorld3D {
     /// Height samples from the same published cells as the meshes.
     pub sun_ground: Option<Arc<crate::shadow::SunGround>>,
     pub crowns: Option<Arc<crate::material::CrownTable>>,
+    /// What grows on models. Materials name one by its place here, counted from 1.
+    pub growths: Vec<crate::growth::GrowthSet>,
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
     /// An emitter may come at any moment and is over soon, as when something breaks. So the particle pipelines are made ahead.
@@ -195,6 +197,7 @@ impl RenderWorld3D {
         self.hair.clear();
         self.sun_ground = None;
         self.crowns = None;
+        self.growths.clear();
         self.emitters.clear();
         self.bursts = false;
         self.waters.clear();

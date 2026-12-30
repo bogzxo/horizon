@@ -40,6 +40,8 @@ pub struct PackedIndex {
     pieces: Vec<(PiecesOf, PackedMesh)>,
     #[serde(default)]
     generated: BTreeMap<CookId, PackedMesh>,
+    #[serde(default)]
+    generated_like: Vec<(std::sync::Arc<super::MadeMesh>, CookId)>,
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
     light: Vec<PackedLight>,
@@ -182,6 +184,11 @@ fn texture_key(source: &TextureSource, kind: TextureKind) -> String {
         TextureSource::Heights { orm, height, normal } => {
             format!("{kind:?} {}|{} on {}", orm.as_str(), height.as_str(), normal.as_str())
         }
+        TextureSource::Wear { recipe, part } => {
+            let words: String = recipe.words().map(|word| format!("{word:x}.")).collect();
+            let masks: String = recipe.masks().map(|mask| format!("|{}", mask.as_str())).collect();
+            format!("wear {part:?} {words}{masks}")
+        }
         // The files are the same, whatever they hold.
         TextureSource::Variants(source) => texture_key(source, kind),
     }
@@ -238,7 +245,12 @@ impl PackedIndex {
             }
             MeshSource::Cut(tree) => self.cuts.push((tree.clone(), mesh)),
             MeshSource::Pieces(pieces) => self.pieces.push((pieces.as_ref().clone(), mesh)),
-            MeshSource::Made(recipe) => _ = self.generated.insert(recipe.key(), mesh),
+            MeshSource::Made(recipe) => {
+                let key = recipe.key();
+                if self.generated.insert(key, mesh).is_none() {
+                    self.generated_like.push((recipe.clone(), key));
+                }
+            }
             MeshSource::Terrain(part) => {
                 let key = part_key(part);
                 if self.ground.insert(key, mesh).is_none() {
@@ -297,7 +309,10 @@ impl PackedIndex {
             MeshSource::Pieces(pieces) => {
                 return self.pieces.iter().find(|(other, _)| other.is_like(pieces)).map(|(_, mesh)| mesh);
             }
-            MeshSource::Made(recipe) => return self.generated.get(&recipe.key()),
+            MeshSource::Made(recipe) => return self.generated.get(&recipe.key()).or_else(|| {
+                self.generated_like.iter().find(|(packed, _)| packed.is_like(recipe))
+                    .and_then(|(_, key)| self.generated.get(key))
+            }),
             MeshSource::Terrain(part) => {
                 return self.ground.get(&part_key(part)).or_else(|| {
                     let like = GroundLike::of(part);
@@ -342,5 +357,36 @@ pub(super) fn tell_of_wind(source: &MeshSource, packed: &PackedMesh, plant: Opti
         });
         let path = path.as_str();
         crate::core::log_warning!("{path} uses its packaged animation settings: no scene uses it with `{wanted}`.");
+    }
+}
+
+#[cfg(test)]
+mod generated_tests {
+    use super::*;
+    use glam::Vec3;
+    use horizon_paths::{FrameMode, Frames, Tube};
+
+    #[test]
+    fn packed_sections_tolerate_roundoff_but_not_edits() {
+        let recipe = super::super::MadeMesh::Tube {
+            frames: Frames::new(&[Vec3::ZERO, Vec3::X], FrameMode::Transport).unwrap().stations().to_vec(),
+            tube: Tube { radius: 0.035, sides: 12, caps: [true; 2] },
+        };
+        let id = CookId([42; 32]);
+        let key = recipe.key();
+        let mut index = PackedIndex::new();
+        index.generated.insert(key, PackedMesh { plant: None, sky: false, mesh: id, materials: vec![], textures: vec![], rig: None, events: vec![] });
+        index.generated_like.push((Arc::new(recipe.clone()), key));
+        let index = PackedIndex::parse(&index.to_json());
+        let mut moved = recipe;
+        if let super::super::MadeMesh::Tube { frames, .. } = &mut moved {
+            frames[1].center.x = f32::from_bits(frames[1].center.x.to_bits() + 1);
+        }
+        let options = CookOptions::default();
+        assert_eq!(index.mesh(&MeshSource::Made(Arc::new(moved.clone())), &options).map(|found| found.mesh), Some(id));
+        if let super::super::MadeMesh::Tube { frames, .. } = &mut moved {
+            frames[1].center.x += 0.05;
+        }
+        assert!(index.mesh(&MeshSource::Made(Arc::new(moved)), &options).is_none());
     }
 }

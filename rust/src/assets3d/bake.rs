@@ -56,20 +56,20 @@ pub struct Bake {
 }
 
 /// A model as it is before it is cut.
-struct Source {
-    mesh: TriMesh,
+pub(super) struct Source {
+    pub mesh: TriMesh,
     /// By slot.
-    materials: Vec<ImportedMaterial>,
-    images: Vec<ImportedImage>,
-    content: CookId,
+    pub materials: Vec<ImportedMaterial>,
+    pub images: Vec<ImportedImage>,
+    pub content: CookId,
 }
 
-fn failure(file: &str, message: impl Into<String>) -> CookFailure {
+pub(super) fn failure(file: &str, message: impl Into<String>) -> CookFailure {
     CookFailure::Bake { file: file.into(), message: message.into() }
 }
 
 /// All threads but those that somebody works with.
-fn spread(count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
+pub(super) fn spread(count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
     let threads = std::thread::available_parallelism().map_or(1, |all| all.get().saturating_sub(2).max(1)).min(count);
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -87,7 +87,7 @@ fn spread(count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
     });
 }
 
-fn source_of(root: &Path, whole: &Whole) -> Result<Source, CookFailure> {
+pub(super) fn source_of(root: &Path, whole: &Whole) -> Result<Source, CookFailure> {
     let block = |mesh: TriMesh, content| {
         let materials = mesh.slots.iter().map(|slot| {
             let (color, metallic, roughness) = crate::scene3d::block_look(&slot.name);
@@ -156,7 +156,7 @@ fn materials_of(pieces: &Pieces, source: &Source) -> Vec<ImportedMaterial> {
 }
 
 /// Several meshes with the same slots as one.
-fn append(all: &mut TriMesh, mesh: &TriMesh, place: Option<&Affine3A>) {
+pub(super) fn append(all: &mut TriMesh, mesh: &TriMesh, place: Option<&Affine3A>) {
     let first = all.positions.len() as u32;
     match place {
         None => {
@@ -224,7 +224,7 @@ pub fn bake_chunks(root: &Path, pieces: &PiecesOf) -> Result<Bake, CookFailure> 
     written("chunks", &mesh, &materials, &[], Some(&extras), done.pieces.len())
 }
 
-fn fragment(piece: &Piece) -> Fragment3D {
+pub(super) fn fragment(piece: &Piece) -> Fragment3D {
     Fragment3D {
         points: piece.hull.points.clone(),
         triangles: piece.hull.triangles.clone(),
@@ -232,6 +232,24 @@ fn fragment(piece: &Piece) -> Fragment3D {
         volume: piece.volume,
         length: piece.length,
     }
+}
+
+/// Only the pictures that somebody looks at. The materials that are used find theirs in them, and the others have none.
+pub(super) fn used_images(materials: &mut [ImportedMaterial], used: &[bool], all: &[ImportedImage]) -> Vec<ImportedImage> {
+    let mut images: Vec<ImportedImage> = vec![];
+    let mut known: HashMap<usize, usize> = HashMap::new();
+    for (material, used) in materials.iter_mut().zip(used) {
+        for map in [&mut material.base_color_map, &mut material.normal_map, &mut material.orm_map, &mut material.emissive_map] {
+            *map = map.filter(|_| *used).and_then(|image| {
+                let from = all.get(image).filter(|from| !from.pixels.is_empty())?;
+                Some(*known.entry(image).or_insert_with(|| {
+                    images.push(from.clone());
+                    images.len() - 1
+                }))
+            });
+        }
+    }
+    images
 }
 
 /// One mesh of the chunks where they are. `places` brings each of them from the space of the whole to that of the new mesh, and
@@ -254,21 +272,8 @@ pub fn bake_rubble(root: &Path, pieces: &PiecesOf, places: &[Option<Affine3A>]) 
         return Err(failure("rubble", "no chunk is left"));
     }
     let mut materials = materials_of(&done, &source);
-    // Only the pictures that somebody looks at.
-    let mut images: Vec<ImportedImage> = vec![];
-    let mut known: HashMap<usize, usize> = HashMap::new();
     let used: Vec<bool> = (0..materials.len()).map(|slot| mesh.triangle_slots.iter().any(|own| usize::from(*own) == slot)).collect();
-    for (material, used) in materials.iter_mut().zip(used) {
-        for map in [&mut material.base_color_map, &mut material.normal_map, &mut material.orm_map, &mut material.emissive_map] {
-            *map = map.filter(|_| used).and_then(|image| {
-                let from = source.images.get(image).filter(|from| !from.pixels.is_empty())?;
-                Some(*known.entry(image).or_insert_with(|| {
-                    images.push(from.clone());
-                    images.len() - 1
-                }))
-            });
-        }
-    }
+    let images = used_images(&mut materials, &used, &source.images);
     written("rubble", &mesh, &materials, &images, None, chunks)
 }
 
@@ -329,15 +334,27 @@ pub(super) fn read_chunks(path: &AssetPath, files: &dyn ImportFiles, slots: &[Ma
     Ok((Pieces { pieces, bonds, volume: about.volume }, physics.scale))
 }
 
+/// The content of a model as it is now.
+pub(super) fn digest_of(root: &Path, whole: &Whole) -> Option<CookId> {
+    match whole {
+        Whole::Model(path) => {
+            let path = path.file();
+            let bytes = FolderFiles::in_project(root, path).and_then(|files| files.read(path)).ok()?;
+            Some(digest(&bytes))
+        }
+        Whole::Block(tree) => Some(digest(format!("{tree:?}").as_bytes())),
+        Whole::Made(recipe) => generated_content(recipe, |asset| {
+            let path = asset.as_str();
+            FolderFiles::in_project(root, path).and_then(|files| files.read(path)).ok().map(|bytes| bytes.to_vec())
+        }),
+    }
+}
+
 /// Whether the chunks in `file` are those that these settings give now. It reads the model, so it takes as long as that.
 pub fn bake_state(root: &Path, pieces: &PiecesOf, file: &AssetPath) -> BakeState {
     let read = |path: &str| FolderFiles::in_project(root, path).and_then(|files| files.read(path)).ok();
     let Some(about) = read(file.as_str()).and_then(|bytes| about_of(&bytes)) else { return BakeState::Missing };
-    let content = match &pieces.of {
-        Whole::Model(path) => read(path.file()).map(|bytes| digest(&bytes)),
-        Whole::Block(tree) => Some(digest(format!("{tree:?}").as_bytes())),
-        Whole::Made(recipe) => generated_content(recipe, |path| read(path.as_str()).map(|bytes| bytes.to_vec())),
-    };
+    let content = digest_of(root, &pieces.of);
     let now = PiecesOf { baked: AssetPath::default(), ..pieces.clone() };
     if about.of.is_like(&now) && content == Some(about.content) { BakeState::UpToDate } else { BakeState::Outdated }
 }

@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::blockout3d::BlockSpec;
@@ -38,6 +39,8 @@ pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
 #[cfg(not(target_arch = "wasm32"))]
+mod carve;
+#[cfg(not(target_arch = "wasm32"))]
 mod covers;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod clips;
@@ -63,6 +66,7 @@ mod shipped;
 mod spent;
 mod texture;
 mod texture_set;
+mod wear;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub mod thumbnails;
 
@@ -72,6 +76,8 @@ pub(crate) use key::{shipped_look, shipped_mask, shipped_tile};
 pub use flatten::flatten;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bake::{Bake, BakeState, bake_chunks, bake_rubble, bake_state};
+#[cfg(not(target_arch = "wasm32"))]
+pub use carve::{Cut, CutModel, CutsOf, cut_state, cuts_in};
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};
@@ -83,6 +89,7 @@ pub use shipped::ship;
 pub(crate) use texture::{Lost, size_for};
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
+pub use wear::{WearKind, WearLook, WearPart, WearPlace, WearRecipe};
 
 /// Where a project can have cooked files of its own, relative to its root.
 pub const CACHE_DIRECTORY: &str = ".hex/cache/nanite";
@@ -239,6 +246,45 @@ impl MadeMesh {
             Self::BlockDraft(_) => "edited block preview",
             Self::Polygon { .. } => "edited block",
         }
+    }
+
+    fn is_like(&self, other: &Self) -> bool {
+        const METRE: f32 = 0.001;
+        let scalar = |a: f32, b: f32| (a - b).abs() <= METRE;
+        let point = |a: Vec3, b: Vec3| a.distance_squared(b) <= METRE * METRE;
+        let frames = |a: &[horizon_paths::Frame], b: &[horizon_paths::Frame]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
+                a.mode == b.mode && point(a.center, b.center) && point(a.right, b.right)
+                    && point(a.tangent, b.tangent) && scalar(a.distance, b.distance)
+            })
+        };
+        match (self, other) {
+            (Self::Road { edges: a, surface_length: la }, Self::Road { edges: b, surface_length: lb }) => {
+                scalar(*la, *lb) && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
+                    point(a.left, b.left) && point(a.right, b.right) && point(a.normal, b.normal)
+                        && scalar(a.distance, b.distance)
+                })
+            }
+            (Self::Tube { frames: a, tube: ta }, Self::Tube { frames: b, tube: tb }) => {
+                ta.sides == tb.sides && ta.caps == tb.caps && scalar(ta.radius, tb.radius) && frames(a, b)
+            }
+            (Self::Bent { model: ma, frames: a, length: la, .. }, Self::Bent { model: mb, frames: b, length: lb, .. }) => {
+                ma == mb && scalar(*la, *lb) && frames(a, b)
+            }
+            (Self::Junction { shapes: a, surface_length: la }, Self::Junction { shapes: b, surface_length: lb }) => {
+                scalar(*la, *lb) && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| {
+                    a.contours.len() == b.contours.len() && a.contours.iter().zip(&b.contours).all(|(a, b)| {
+                        a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| point(a, b))
+                    }) && a.openings.len() == b.openings.len()
+                        && a.openings.iter().zip(&b.openings).all(|(a, b)| point(a[0], b[0]) && point(a[1], b[1]))
+                })
+            }
+            _ => self == other,
+        }
+    }
+
+    fn exact_collision(&self) -> bool {
+        matches!(self, Self::Road { .. } | Self::Tube { .. } | Self::Junction { .. })
     }
 
     pub(crate) fn key(&self) -> CookId {

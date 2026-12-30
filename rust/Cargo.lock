@@ -2264,6 +2264,7 @@ dependencies = [
  "horizon-render3d",
  "horizon-scatter",
  "horizon-scene",
+ "horizon-surface",
  "horizon-syntax",
  "horizon-terminal",
  "horizon-terrain",
@@ -2631,6 +2632,7 @@ dependencies = [
  "horizon-mesh3d",
  "horizon-nature",
  "i_overlay",
+ "rstar",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -2680,6 +2682,7 @@ dependencies = [
  "horizon-nanite",
  "horizon-nature",
  "horizon-scene",
+ "horizon-surface",
  "pollster 1.0.3",
  "rustfft",
  "serde_json",
@@ -2705,6 +2708,14 @@ dependencies = [
  "glam 0.34.3",
  "horizon-core",
  "serde",
+]
+
+[[package]]
+name = "horizon-surface"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "glam 0.34.3",
 ]
 
 [[package]]

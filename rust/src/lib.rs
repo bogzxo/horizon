@@ -77,6 +77,7 @@ pub use horizon_physics3d as physics3d;
 pub use horizon_render3d as render3d;
 pub use horizon_scene as scene;
 pub use horizon_scatter as scatter;
+pub use horizon_surface as surface;
 #[cfg(feature = "editor")]
 pub use horizon_syntax as syntax;
 #[cfg(feature = "editor")]

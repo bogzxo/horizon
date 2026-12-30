@@ -1,7 +1,7 @@
 // kernels.wgsl: surfaces that read more than one set of maps: relief, a detail map or a weave, and a layer on top. What a shader
 // reads and how the surface answers light are two separate things. The list of tiles says the first, and the response goes into the
 // G-buffer, where lighting.wgsl reads it. One entry point is compiled once for each combination in `KERNELS` of gpu.rs. Goes after
-// shade.wgsl and after dry.wgsl or wet.wgsl.
+// shade.wgsl, after dry.wgsl or wet.wgsl and after growth.wgsl.
 //
 // What the free bits of the G-buffer hold, beside what shade.wgsl says:
 //             metallic of gb_color                    clearcoat of gb_params          coat roughness, 4 bits
@@ -20,13 +20,13 @@ struct More {
     relief_depth: f32, layer_reach: f32, coverage: f32,
     detail_normal: f32, detail_roughness: f32, detail_tiles: vec2<f32>, threads: vec2<f32>, fuzz: f32, fuzz_tint: f32,
     height_map: u32, detail_normal_map: u32, detail_roughness_map: u32, layer_mask: u32,
-    skin_depth: f32, oil: f32, weave: u32, angle: f32, stretch: f32, through: f32, uneven: f32,
+    skin_depth: f32, oil: f32, weave: u32, angle: f32, stretch: f32, through: f32, uneven: f32, wear: f32, growth: u32,
 }
 fn more_of(material: GpuMaterial) -> More {
     let e = materials[u32(material.reserved.y)];
     return More(e.base_color.x, e.base_color.y, e.base_color.z, u32(e.base_color.w), e.emissive.x, e.emissive.y, e.emissive.z,
         e.metallic, e.roughness, vec2<f32>(e.normal_scale, e.occlusion), vec2<f32>(e.clearcoat, e.clearcoat_roughness), e.uv_scale.x, e.uv_scale.y,
-        e.base_color_map, e.normal_map, e.orm_map, e.emissive_map, e.opacity, e.ior, e.grid_major, e.grid_major_m, e.grid_minor_m, e.reserved.x, e.reserved.y);
+        e.base_color_map, e.normal_map, e.orm_map, e.emissive_map, e.opacity, e.ior, e.grid_major, e.grid_major_m, e.grid_minor_m, e.reserved.x, e.reserved.y, e.reserved.z, e.grid_minor);
 }
 fn response_of(material: GpuMaterial) -> u32 {
     let list = material.shader_class & 15u;
@@ -187,7 +187,8 @@ const THREADS_SEEN = vec2<f32>(0.2, 0.55);
 const THREADS_ROUGH = 0.05;
 
 /// One material before weather and light, with what the G-buffer has no field for.
-struct Made { g: GBuffer, bumps: f32, response: u32, z: f32, coat: f32, metal: f32, along: vec3<f32>, more: More }
+/// `worn` is how much of the clear coat is gone.
+struct Made { g: GBuffer, bumps: f32, response: u32, z: f32, coat: f32, metal: f32, along: vec3<f32>, more: More, worn: f32 }
 
 /// How a direction in the surface is written into the G-buffer, from 0 to 1 for half a turn. The frame comes from the normal as the
 /// other side will read it.
@@ -264,7 +265,7 @@ fn with_response(filled: Made, material: GpuMaterial, skin_seen: f32) -> Made {
     made.coat = 0.0;
     switch made.response {
         case CLEARCOAT: {
-            made.z = material.clearcoat;
+            made.z = material.clearcoat * (1.0 - made.worn);
             made.coat = material.clearcoat_roughness;
         }
         case CLASS_FABRIC: {
@@ -306,6 +307,73 @@ fn outward_bend(h: Hit) -> f32 {
     return most / instances[h.instance].max_scale;
 }
 
+/// How much the bones share a place, from 0 in the middle of one to 1 at a joint.
+fn joint_of(h: Hit) -> f32 {
+    if !is_posed(h.cluster, h.instance) { return 0.0; }
+    var most = vec3<f32>(0.0);
+    var corners = h.vertices;
+    for (var i = 0u; i < 3u; i++) {
+        let shares = influence_of(h.cluster, h.data, corners[i], instances[h.instance].pose).weights;
+        most[i] = max(max(shares.x, shares.y), max(shares.z, shares.w)) / 255.0;
+    }
+    return smoothstep(0.1, 0.4, 1.0 - dot(most, h.lambda.value));
+}
+
+/// How wide the change is with which a spot of wear appears. Its order says when, see `assets3d/wear.rs`.
+const WEAR_SOFT = 0.08;
+/// How far a pixel may reach across the finest scratch before nobody sees one by itself.
+const WEAR_SEEN = vec2<f32>(0.7, 2.5);
+/// Scratches, rust and the like on the material itself, from the maps that all effects are in. Rust and bare metal take the place of
+/// the color, and scratches too small to see make it rougher.
+fn worn(plain: Made, m: Mapping, at: Surface, h: Hit) -> Made {
+    var made = plain;
+    let wear = materials[u32(plain.more.wear)];
+    let amount = clamp(wear.base_color.x, 0.0, 1.0);
+    if amount <= 0.0 { return made; }
+    let plane = plane_of(m, at);
+    let tiles = wear.emissive.xy;
+    let uv = plane.uv * tiles;
+    let dx = plane.dx * tiles;
+    let dy = plane.dy * tiles;
+    let order = sample_map(DATA_MAP, wear.normal_map, uv, dx, dy, vec4<f32>(0.0));
+    let shape = sample_map(DATA_MAP, wear.orm_map, uv, dx, dy, vec4<f32>(0.5, 0.5, 0.0, 0.0));
+    if max(max(max(order.r, order.g), max(order.b, order.a)), shape.a) <= 0.004 { return made; }
+    // One repeat isn't worn like the next. Neither of the two sizes goes evenly into a repeat.
+    let uneven = 0.6 * yarn_of(uv, dx, dy, vec2<f32>(0.73)) + 0.4 * yarn_of(uv, dx, dy, vec2<f32>(0.31));
+    let here = amount * clamp(0.8 + 0.45 * uneven, 0.0, 1.0);
+    // Everywhere, edges, joints, low and high. The lower half of red is for what shows only where it is painted.
+    var orders = vec4<f32>(max(2.0 * order.r - 1.0, 0.0), order.gba);
+    var amounts = vec4<f32>(here);
+    if order.g > 0.0 { amounts.y *= clamp(1.4 * outward_bend(h) * wear.base_color.y, 0.0, 1.0); }
+    if order.b > 0.0 { amounts.z *= joint_of(h); }
+    if order.a > 0.0 {
+        let foot = instances[h.instance].world[1].w - view.camera_pos.y;
+        amounts.w *= 1.0 - clamp((at.position.y - foot) / max(wear.base_color.z, 1.0e-3), 0.0, 1.0);
+    }
+    let high = here * smoothstep(0.2, 0.8, made.g.normal.y);
+    let wide = max(length(dx), length(dy)) / max(wear.emissive.z, 1.0e-6);
+    let seen = 1.0 - smoothstep(WEAR_SEEN.x, WEAR_SEEN.y, wide);
+    let near = smoothstep(1.0 - amounts, 1.0 + WEAR_SOFT - amounts, orders);
+    let near_high = smoothstep(1.0 - high, 1.0 + WEAR_SOFT - high, shape.a);
+    // From afar the map has the mean of the orders. Those of a spot are half on the mean, and three quarters in the upper half of red.
+    orders.x = order.r * 0.667;
+    let far = min(2.0 * orders * amounts, vec4<f32>(1.0));
+    let each = mix(far, near, seen);
+    let most = max(max(max(each.x, each.y), max(each.z, each.w)), mix(min(2.0 * shape.a * high, 1.0), near_high, seen));
+    let share = most * min(2.0 * shape.b, 1.0);
+    if share <= 0.002 { return made; }
+    let look = sample_map(COLOR_MAP, wear.base_color_map, uv, dx, dy, vec4<f32>(0.3, 0.3, 0.3, 0.8));
+    made.g.color = mix(made.g.color, look.rgb, share);
+    made.g.metallic = mix(made.g.metallic, max(2.0 * shape.b - 1.0, 0.0), share);
+    let lost = (1.0 - seen) * share * wear.base_color.w;
+    made.g.roughness = min(sqrt(sqrt(pow(mix(made.g.roughness, look.a, share), 4.0) + 2.0 * lost)), 1.0);
+    made.bumps += lost;
+    let t = tilt(shape, most);
+    made.g.normal = normalize(made.g.normal + plane.right * t.x + plane.up * t.y);
+    made.worn = share;
+    return made;
+}
+
 /// How much of a place the layer takes, from 0 to 1. Dust and snow fill what lies low first, and what sticks out wears first.
 fn layer_share(more: More, m: Mapping, at: Surface, h: Hit, normal: vec3<f32>, height: f32) -> f32 {
     var value = 1.0;
@@ -324,6 +392,11 @@ fn layer_share(more: More, m: Mapping, at: Surface, h: Hit, normal: vec3<f32>, h
     return smoothstep(begins - soft, begins + soft, value) * edge_of_it;
 }
 
+/// Where a pixel is on the resting model, in meters, before bones and wind. What grows there moves with it.
+fn resting_place(h: Hit) -> vec3<f32> {
+    return mat3x3<f32>(position(h.cluster, h.data, h.vertices.x), position(h.cluster, h.data, h.vertices.y), position(h.cluster, h.data, h.vertices.z)) * h.lambda.value;
+}
+
 fn kernel(group: vec3<u32>, local: vec2<u32>) {
     let found = find(group, local, KERNEL_LIST);
     if !found.there { return; }
@@ -336,13 +409,28 @@ fn kernel(group: vec3<u32>, local: vec2<u32>) {
     made.g.color *= s.color.rgb;
     if (base.flags & MATERIAL_DYED) != 0u { made.g.color = dyed(base, s.instance, made.g.color); }
     if HAS_DETAIL { made = refined(made, m, place.at); }
+    // What lies on top, such as snow, isn't worn.
+    if HAS_LAYER && made.more.wear >= 0.0 { made = worn(made, m, place.at, found.hit); }
     var skin_seen = 0.0;
     var top = found.material;
-    if HAS_LAYER && made.more.layer >= 0.0 {
+    if HAS_LAYER && (made.more.layer >= 0.0 || made.more.growth != 0u) {
         let more = made.more;
-        let lies = layer_share(more, m, place.at, found.hit, made.g.normal, place.height);
+        var number = 0u;
+        var lies = 0.0;
+        if more.layer >= 0.0 {
+            number = u32(more.layer);
+            lies = layer_share(more, m, place.at, found.hit, made.g.normal, place.height);
+        }
+        if more.growth != 0u {
+            let wide = max(length(s.position_dx), length(s.position_dy)) / instances[found.hit.instance].max_scale;
+            let grown = growth_at(more.growth, resting_place(found.hit), place.height, wide);
+            // Its share is finished, height and soft edge included.
+            if grown.amount > lies {
+                number = grown.material;
+                lies = grown.amount;
+            }
+        }
         if lies > 0.0 {
-            let number = u32(more.layer);
             let material = materials[number];
             var over = plain_surface(material, mapping_of(material, s), s);
             var covers = 1.0;
@@ -358,6 +446,7 @@ fn kernel(group: vec3<u32>, local: vec2<u32>) {
             if is_over {
                 skin_seen = select(0.0, 1.0 - covers, made.response == CLASS_SKIN);
                 made.response = over.response;
+                made.worn = 0.0;
                 made.more = over.more;
                 made.along = over.along;
                 top = number;

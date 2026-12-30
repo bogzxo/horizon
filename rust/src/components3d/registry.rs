@@ -8,7 +8,7 @@ use super::tubes::{MOST_BESIDE, SIDES};
 use crate::assets2d::layers::{ALL, LayerUse};
 use crate::assets2d::props::{describe, number_value, read_float, read_text, read_vec3, read_vec4, vec3_value};
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
-use crate::blockout3d::pieces::Spread;
+use crate::blockout3d::pieces::{RegionShape, Spread};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
 use crate::nature::{SurfaceType, Path3D, PathCorners3D, River3D, Water3D, WaterShape3D, Weather};
@@ -168,6 +168,7 @@ pub fn register(registry: &mut Registry) {
         .register(ragdoll())
         .register(locomotion())
         .register(breakable())
+        .register(cut())
         .register(nav_mesh())
         .register(nav_mesh_agent())
         .register(block())
@@ -203,6 +204,7 @@ pub fn register(registry: &mut Registry) {
         .register(block_mesh())
         .register(kit_piece())
         .register(scatter())
+        .register(growth())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -359,6 +361,21 @@ fn scatter() -> ComponentType<Scatter3D> {
     texts!(scatter; Text: target = str::to_owned, placed = str::to_owned)
 }
 
+fn growth() -> ComponentType<Growth3D> {
+    let text = |text: &String| Value::String(text.clone());
+    let read = |value: &Value| read_text(value).map(str::to_owned);
+    let growth = texts!(component::<Growth3D>("World", "Growth3D", "World"); Asset: material = AssetPath::new);
+    let growth = list(growth, "plants", |c| &mut c.plants, |c| &c.plants, text, read);
+    let growth = list(growth, "weights", |c| &mut c.weights, |c| &c.weights, |weight| number_value(*weight), read_float);
+    let growth = list(growth, "roots", |c| &mut c.roots, |c| &c.roots, |root| vec3_value(*root), read_vec3);
+    let growth = fields!(growth;
+        float: plant_density, plant_scale, amount, max_height, joints, top_faces, damp_side, patch_size, length, draw_distance;
+        bool: climbs;
+    );
+    let growth = growth.uint("seed", |c| c.seed, |c, v| c.seed = v);
+    texts!(growth; Text: painted = str::to_owned)
+}
+
 /// A list of values that are read and written one by one.
 fn list<T: Component, V: 'static>(
     of: ComponentType<T>,
@@ -482,6 +499,8 @@ pub(super) fn material() -> ComponentType<Material3D> {
     let material = group!(material, sheer; float: denier, coverage;);
     let material = group!(material, skin; float: depth, oil;);
     let material = group!(material, brushed; angle: angle; float: strength;);
+    let material = group!(material, wear; float: amount, tile_size;);
+    let material = list(material, "wear.effects", |c| &mut c.wear.effects, |c| &c.wear.effects, WearEffect3D::write, WearEffect3D::read);
     // 0 is a value here: steel takes in nothing.
     material
         .maybe_float("weather.soaks", -1.0, |c| c.weather.soaks, |c, v| c.weather.soaks = v)
@@ -693,7 +712,7 @@ fn hair() -> ComponentType<Hair3D> {
 
 fn garment() -> ComponentType<Garment3D> {
     let garment = texts!(component::<Garment3D>("Rendering", "Garment3D", "Rendering"); Asset: garment = AssetPath::new);
-    fields!(garment; color: tint; float: denier;)
+    fields!(garment; color: tint; float: denier, wear;)
 }
 
 fn camera() -> ComponentType<Camera3D> {
@@ -749,6 +768,14 @@ fn breakable() -> ComponentType<Breakable3D> {
     let breakable = choice!(breakable, pattern: Spread { "auto" = Auto, "even" = Even, "point" = Point, "grain" = Grain, "slabs" = Slabs });
     let breakable = list(breakable, "anchored", |c| &mut c.anchored, |c| &c.anchored, |place| vec3_value(*place), read_vec3);
     fields!(breakable; uint: chunks, seed; float: strength, thickness, lifetime; vec3: center; bool: repair;)
+}
+
+fn cut() -> ComponentType<Cut3D> {
+    let cut = texts!(component::<Cut3D>("Physics", "Cut3D", "Physics"); Asset: interior = AssetPath::new, model = AssetPath::new, baked = AssetPath::new);
+    let cut = choice!(cut, shape: RegionShape { "sphere" = Sphere, "box" = Box, "stroke" = Stroke });
+    let cut = choice!(cut, removed: CutRemoved3D { "vanish" = Vanish, "rubble" = Rubble });
+    let cut = list(cut, "points", |c| &mut c.points, |c| &c.points, |place| vec3_value(*place), read_vec3);
+    fields!(cut; uint: chunks, seed; float: jaggedness, thickness; vec3: center, size, rotation;)
 }
 
 fn nav_mesh() -> ComponentType<NavMesh3D> {

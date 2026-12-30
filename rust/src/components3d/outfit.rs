@@ -284,11 +284,13 @@ pub struct Garment3D {
     pub tint: Color,
     /// How dense a sheer fabric is, from 5 to 100 as on a pack of tights. 0 takes what the fabric says.
     pub denier: f32,
+    /// How worn it is, from 0 for new to 1 for all the wear that the fabric has.
+    pub wear: f32,
 }
 
 impl Default for Garment3D {
     fn default() -> Self {
-        Self { garment: AssetPath::default(), tint: Color::WHITE, denier: 0.0 }
+        Self { garment: AssetPath::default(), tint: Color::WHITE, denier: 0.0, wear: 1.0 }
     }
 }
 

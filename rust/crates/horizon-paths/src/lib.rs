@@ -7,8 +7,11 @@ mod strip;
 mod sweep;
 
 pub use bend::{Bend, ModelAxis, bend, bend_repeated};
-pub use frames::{Frame, Frames};
-pub use junction::{Crossing, JunctionShape, Mouth, crossings, edge_at, junction, junction_mesh};
+pub use frames::{Frame, FrameMode, Frames};
+pub use junction::{
+    Crossing, JunctionPlan, JunctionShape, Mouth, crossings, edge_at, junction, junction_mesh,
+    junction_plans,
+};
 pub use strip::{RoadEdge, SKIRT_DEPTH, SURFACE_RISE, road_edges, road_strip};
 pub use sweep::{Tube, sweep};
 
@@ -33,4 +36,6 @@ pub enum PathError {
     InvalidSurfaceLength,
     #[error("path exceeds the limit of {TRIANGLE_LIMIT} triangles")]
     TriangleLimit,
+    #[error("path exceeds the limit of {0} mesh sections")]
+    SectionLimit(usize),
 }

@@ -3237,9 +3237,11 @@ impl GameEngine {
             crate::components3d::Plants3D::find_ground(&mut layer.world);
         }
         // The next frame shows what has grown.
+        let covers = crate::components3d::Growths3D::grow(&mut layer.world)
+            || layer.world.resources.get::<crate::components3d::Growths3D>().is_some_and(|growths| growths.is_growing());
         let grows = crate::components3d::Plants3D::grow(&mut layer.world, layer.scene3d.grass())
             || layer.world.resources.get::<crate::components3d::Plants3D>().is_some_and(|grass| grass.is_growing());
-        if grows {
+        if covers || grows {
             layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::ZERO);
         }

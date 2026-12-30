@@ -19,8 +19,9 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Breakable3D, FieldSet3D, PathMesh3D, Garments3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
-    TerrainHeights3D, has_path_geometry, pieces_of, show_path_geometry,
+    Breakable3D, FieldSet3D, Garments3D, Growth3D, LookFile, LookKind, Material3D, Materials3D, Mesh3D,
+    ParticleEmitter3D, PathMesh3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainHeights3D,
+    TerrainLayer3D, TerrainLook, block_tree, has_path_geometry, look_files, pieces_of, show_path_geometry, sites_in,
 };
 use crate::content::{ContentStore, DiskSource};
 use crate::hidl::{Value, documents::{PresetKind, read_preset}};
@@ -143,10 +144,17 @@ impl Wanted {
                 let sources = Materials3D::resolved(Some(&self.materials), material).sources();
                 sources.into_iter().for_each(|(source, kind)| self.want_source(source, kind));
             }
+            for growth in entity.components::<Growth3D>() {
+                let plants = (0..growth.plants.len()).filter_map(|number| growth.plant(number));
+                self.models.extend(plants.map(|plant| (plant.asset.clone(), plant.mesh().plant(), false)));
+                let from = Material3D { material: growth.material.clone(), ..Material3D::default() };
+                let sources = Materials3D::resolved(Some(&self.materials), &from).sources();
+                sources.into_iter().for_each(|(source, kind)| self.want_source(source, kind));
+            }
             for emitter in entity.components::<ParticleEmitter3D>() {
                 self.want(&emitter.asset, TextureKind::Color);
             }
-            self.looks.extend(look_files(entity).map(|(kind, path)| (kind, path.clone())));
+            self.looks.extend(look_files(entity));
             for ground in entity.components::<Terrain3D>() {
                 self.want(&ground.mask, TextureKind::Data);
                 self.masks.insert(ground.mask.clone());
@@ -329,7 +337,7 @@ pub fn cook_game(
                     }
                     game.replaced.insert(path.as_str().to_owned());
                 }
-                if matches!(source, TextureSource::Heights { .. } | TextureSource::Orm { .. } | TextureSource::Slopes(_)) {
+                if matches!(source, TextureSource::Heights { .. } | TextureSource::Orm { .. } | TextureSource::Slopes(_) | TextureSource::Wear { .. }) {
                     let used = source.files().into_iter().filter(|path| !path.is_empty());
                     game.replaced.extend(used.map(|path| path.as_str().to_owned()));
                 }
@@ -493,6 +501,11 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
     each_document(root, documents, |path, world| match world {
         Ok(world) => {
             wanted.read(path, &world);
+            for (id, _) in world.iter() {
+                if let Some(why) = crate::components3d::cut_problem(root, &world, id) {
+                    problems.push(format!("{path}: {why}"));
+                }
+            }
             if !is_prefab(path) {
                 wanted.light.extend(light_names(&Extractor3D::default().extract(&world, 1.0, &[]), &light));
             }
@@ -587,6 +600,24 @@ entity TestRoad {
             let mesh = entry["mesh"].as_str().unwrap();
             assert!(game.files.contains_key(&format!("{CACHE_DIRECTORY}/{mesh}.hmesh")));
         }
+    }
+
+    #[test]
+    fn publishing_reports_a_cut_that_has_not_been_applied() {
+        let project = Folder::new("unapplied-cut");
+        let document = "Wall.scene.hor";
+        std::fs::write(project.path().join(document), r#"scene 3d
+entity Wall {
+    PrototypeBlock3D block { size: (4, 3, 0.3) },
+    Cut3D corner { center: (1.9, 1.4, 0) },
+}
+"#).unwrap();
+        let mut problems = Vec::new();
+        read_documents(project.path(), &[document.to_owned()], &mut problems);
+        assert_eq!(
+            problems,
+            ["Wall.scene.hor: the cuts of `Wall` aren't applied. Apply them, or remove the `Cut3D`"],
+        );
     }
 
     #[test]

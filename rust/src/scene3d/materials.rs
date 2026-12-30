@@ -8,14 +8,16 @@
 //! it is. So nobody has to look at the thousands of trees that have it, and an instance only counts as changed, for shadows
 //! and light, when it really looks like something else.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bytemuck::cast;
+use bytemuck::{Zeroable, cast};
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
-use crate::assets3d::{AssetPath, CookId, Lost, TextureFile};
-use crate::components3d::{GroundPart3D, LayerFrom3D, Material3D, Materials3D, Terrain3D, TerrainLayer3D, Weave3D};
+use crate::assets3d::{AssetPath, CookId, Lost, TextureFile, TextureSource, WearPart, WearRecipe};
+use crate::components3d::{GroundPart3D, LayerFrom3D, Material3D, MaterialWear3D, Materials3D, Terrain3D, TerrainLayer3D, Weave3D};
 use crate::core::Color;
 use crate::nature::SurfaceType;
 use crate::render3d::material::PrototypePreset;
@@ -50,6 +52,8 @@ struct More {
     pictures: [Option<CookId>; 4],
     /// The material on top.
     layer: Option<Dressed>,
+    /// An entry for a [`GpuWear`].
+    wear: Option<Dressed>,
 }
 
 impl From<GpuMaterial> for Dressed {
@@ -270,10 +274,10 @@ impl MaterialTable {
             holds.extend(layers.into_iter().flatten());
         }
         if let Some(more) = dressed.more.take() {
-            let More { kernel, response, mut entry, pictures, layer } = *more;
-            let layer = layer.map(|layer| self.place(layer));
-            entry.layer = layer.map_or(-1.0, |place| place as f32);
-            let place = self.hold(Dressed { pictures, ..GpuMaterial::from(entry).into() }, layer.into_iter().collect());
+            let More { kernel, response, mut entry, pictures, layer, wear } = *more;
+            let [layer, wear] = [layer, wear].map(|other| other.map(|other| self.place(other)));
+            [entry.layer, entry.wear] = [layer, wear].map(|place| place.map_or(-1.0, |place| place as f32));
+            let place = self.hold(Dressed { pictures, ..GpuMaterial::from(entry).into() }, layer.into_iter().chain(wear).collect());
             dressed.material = dressed.material.with_more(kernel, response, place);
             holds.push(place);
         }
@@ -419,7 +423,8 @@ fn more(from: &Material3D, class: u32, files: Option<&Materials3D>, metres: f32,
     let on_top = files.and_then(|files| files.get(&layer.material)).filter(|_| layer.amount > 0.0);
     let has_detail = detail.strength > 0.0 && !(detail.normal.is_empty() && detail.roughness.is_empty());
     let (relief, fine) = (from.has_relief(), has_detail || fabric.weave != Weave3D::None);
-    if response == class && !relief && !fine && on_top.is_none() {
+    let recipe = from.wear.recipe(from.surface);
+    if response == class && !relief && !fine && on_top.is_none() && recipe.is_none() {
         return None;
     }
     // From three sides the plane of a map is in meters already.
@@ -468,10 +473,44 @@ fn more(from: &Material3D, class: u32, files: Option<&Materials3D>, metres: f32,
         uneven: fabric.uneven.clamp(0.0, 1.0),
         ..Default::default()
     };
+    let wear = recipe.map(|recipe| worn(&from.wear, recipe.into(), wide, textures, uses));
     // The layer has no layer of its own, so nothing goes round in a circle.
-    let on_top = on_top.map(|over| soaking(made(textured(over, None, None, metres, textures, uses), Some(over.surface)), over));
+    let on_top = on_top.map(|over| {
+        let mut look = Cow::Borrowed(over.as_ref());
+        if !look.wear.effects.is_empty() {
+            look.to_mut().wear = MaterialWear3D::default();
+        }
+        soaking(made(textured(&look, None, None, metres, textures, uses), Some(over.surface)), over)
+    });
     let pictures = maps.map(|map| textures.shown(map?));
-    Some(More { kernel: kernel_of(relief, fine, on_top.is_some()), response, entry, pictures, layer: on_top })
+    let has_layer = on_top.is_some() || wear.is_some();
+    Some(More { kernel: kernel_of(relief, fine, has_layer), response, entry, pictures, layer: on_top, wear })
+}
+
+/// The entry for the wear of a material whose texture coordinates go `wide` meters with a step of 1. How worn it is changes nothing
+/// but one number in it.
+fn worn(from: &MaterialWear3D, recipe: Arc<WearRecipe>, wide: f32, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
+    let tile = recipe.tile;
+    let maps = [(WearPart::Look, Colors), (WearPart::Order, Data), (WearPart::Shape, Data)].map(|(part, kind)| {
+        let texture = textures.source(TextureSource::Wear { recipe: recipe.clone(), part }, kind)?;
+        uses.push(Used { texture, metres: tile });
+        Some(texture)
+    });
+    let [look_map, order_map, shape_map] = maps.map(|map| map.map_or(0, |map| textures.handle(map)));
+    let [look, order, shape] = maps.map(|map| textures.shown(map?));
+    let entry = GpuWear {
+        amount: from.amount.clamp(0.0, 1.0),
+        edge: 0.02,
+        low: 0.5,
+        roughen: 0.03,
+        tiles: [wide / tile; 2],
+        finest: recipe.finest() / tile,
+        look_map,
+        order_map,
+        shape_map,
+        ..GpuWear::zeroed()
+    };
+    Dressed { pictures: [look, order, shape, None], ..GpuMaterial::from(entry).into() }
 }
 
 /// A surface whose material itself says how much water it takes in.
@@ -479,6 +518,21 @@ pub(super) fn soaking(mut from: Dressed, of: &Material3D) -> Dressed {
     if let Some(soaks) = of.weather.soaks {
         from.material = from.material.soaking(soaks);
     }
+    from
+}
+
+/// A surface on which something grows. `growth` is the number that `growth.wgsl` finds it by, and part of what the material is found by,
+/// so the same material without it stays as it is. Only what a kernel can show takes it: glass, leaves and light without shading
+/// stay bare.
+pub(super) fn grown(mut from: Dressed, growth: u32) -> Dressed {
+    let class = from.material.list();
+    if growth == 0 || ![CLASS_STANDARD, CLASS_CLEARCOAT].contains(&class) {
+        return from;
+    }
+    let bare = || More { kernel: KERNEL_LAYER, response: class, entry: GpuMaterialMore::default(), pictures: [None; 4], layer: None, wear: None };
+    let more = from.more.get_or_insert_with(|| Box::new(bare()));
+    more.kernel = with_layer(more.kernel);
+    more.entry.growth = growth;
     from
 }
 
@@ -850,7 +904,7 @@ mod tests {
         let with = |fuzz: f32, mud: GpuMaterial, handle: u32| {
             let entry = GpuMaterialMore { fuzz, height_map: handle, ..Default::default() };
             let pictures = [Some(CookId([7; 32])), None, None, None];
-            let more = More { kernel: KERNEL_LAYER, response: CLASS_FABRIC, entry, pictures, layer: Some(mud.into()) };
+            let more = More { kernel: KERNEL_LAYER, response: CLASS_FABRIC, entry, pictures, layer: Some(mud.into()), wear: None };
             Dressed { more: Some(Box::new(more)), ..colored(0.5).into() }
         };
         let entry = |table: &MaterialTable, run| table.materials[table.instance_materials[table.base(run) as usize] as usize];
@@ -869,6 +923,29 @@ mod tests {
         assert_eq!(table.materials[more(&table, c).layer as usize], mud);
         table.release(c);
         assert!(table.places.is_empty() && table.users.iter().all(|users| *users == 0));
+    }
+
+    #[test]
+    fn growth_has_a_material_of_its_own_with_a_layer() {
+        let mut table = MaterialTable::default();
+        let on = |from: GpuMaterial, growth| grown(from.into(), growth);
+        let bare = table.acquire([on(colored(0.5), 0)].into_iter());
+        let mossy = table.acquire([on(colored(0.5), 3)].into_iter());
+        let other = table.acquire([on(colored(0.5), 4)].into_iter());
+        assert!(bare != mossy && mossy != other);
+        let entry = |run| table.materials[table.instance_materials[table.base(run) as usize] as usize];
+        assert_eq!(entry(bare), colored(0.5), "what nothing grows on has no kernel");
+        assert_eq!((entry(mossy).list(), entry(mossy).response()), (KERNEL_LAYER, CLASS_STANDARD));
+        let more = GpuMaterialMore::from(table.materials[entry(mossy).more().unwrap() as usize]);
+        assert_eq!((more.growth, more.layer), (3, -1.0));
+        // What a kernel reads already stays.
+        let knit = Material3D { fabric: MaterialFabric3D { weave: Weave3D::Knit, ..Default::default() }, ..Default::default() };
+        let look = |from: &Material3D| grown(textured(from, None, None, 1.0, &mut TextureTable::default(), &mut vec![]), 3).more;
+        let woven = look(&knit).unwrap();
+        assert_eq!((woven.kernel, woven.response, woven.entry.weave, woven.entry.growth), (KERNEL_DETAIL_LAYER, CLASS_FABRIC, WEAVE_KNIT, 3));
+        let mut glass = Material3D::default();
+        glass.glass.opacity = 0.5;
+        assert!(look(&glass).is_none());
     }
 
     #[test]

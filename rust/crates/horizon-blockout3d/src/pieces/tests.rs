@@ -19,14 +19,14 @@ fn cutting(pieces: u32, pattern: Pattern) -> Cutting {
 }
 
 /// A ball with a room in it.
-fn hollow() -> TriMesh {
+pub(super) fn hollow() -> TriMesh {
     let outer = primitives::sphere(0.5, 32);
     let mesh = primitives::sphere(0.45, 32);
     let inner = CsgOperand { name: "room".into(), operation: CsgOperation::Subtract, mesh, transform: Affine3A::IDENTITY };
     combine(&outer, &[inner]).unwrap()
 }
 
-fn is_closed(mesh: &TriMesh) -> bool {
+pub(super) fn is_closed(mesh: &TriMesh) -> bool {
     let mut edges: HashMap<[[u32; 3]; 2], i32> = HashMap::new();
     for corners in &mesh.indices {
         let at = corners.map(|corner| mesh.positions[corner as usize].to_array().map(f32::to_bits));

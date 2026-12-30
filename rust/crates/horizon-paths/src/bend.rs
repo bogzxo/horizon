@@ -175,10 +175,8 @@ pub fn bend(model: &TriMesh, frames: &[Frame], settings: Bend) -> Result<TriMesh
             if pair[0].distance >= high {
                 break;
             }
-            let mut scratch = [Corner::default(); 6];
             let mut clipped = [Corner::default(); 6];
-            let count = clip(&corners, pair[0].distance, 1.0, &mut scratch);
-            let count = clip(&scratch[..count], pair[1].distance, -1.0, &mut clipped);
+            let count = clip(&corners, pair[0].distance, pair[1].distance, &mut clipped);
             if count < 3 {
                 continue;
             }
@@ -216,34 +214,40 @@ struct Corner {
 
 impl Corner {
     fn crossing(self, other: Self, distance: f32) -> Self {
-        let part = (distance - self.distance) / (other.distance - self.distance);
+        let (a, b) = if self.distance <= other.distance {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let part = (distance - a.distance) / (b.distance - a.distance);
         Self {
             distance,
-            offset: self.offset.lerp(other.offset, part),
-            normal: self.normal.lerp(other.normal, part),
-            uv: self.uv.lerp(other.uv, part),
-            color: self.color.lerp(other.color, part),
+            offset: a.offset.lerp(b.offset, part),
+            normal: a.normal.lerp(b.normal, part),
+            uv: a.uv.lerp(b.uv, part),
+            color: a.color.lerp(b.color, part),
         }
     }
 }
 
-fn clip(input: &[Corner], distance: f32, side: f32, output: &mut [Corner; 6]) -> usize {
-    let Some(mut previous) = input.last().copied() else {
-        return 0;
-    };
+fn clip(input: &[Corner; 3], low: f32, high: f32, output: &mut [Corner; 6]) -> usize {
     let mut count = 0;
-    for &corner in input {
-        let from = (previous.distance - distance) * side;
-        let to = (corner.distance - distance) * side;
-        if from < 0.0 && to > 0.0 || from > 0.0 && to < 0.0 {
-            output[count] = previous.crossing(corner, distance);
+    for (&a, &b) in input.iter().zip(input.iter().cycle().skip(1)) {
+        if (low..=high).contains(&a.distance) {
+            output[count] = a;
             count += 1;
         }
-        if to >= 0.0 {
-            output[count] = corner;
-            count += 1;
+        let planes = if a.distance < b.distance {
+            [low, high]
+        } else {
+            [high, low]
+        };
+        for distance in planes {
+            if a.distance.min(b.distance) < distance && distance < a.distance.max(b.distance) {
+                output[count] = a.crossing(b, distance);
+                count += 1;
+            }
         }
-        previous = corner;
     }
     count
 }
@@ -316,7 +320,11 @@ mod tests {
             slots: vec![MaterialSlot::opaque("Curb")],
             ..TriMesh::default()
         };
-        let frames = Frames::new(&[Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Z], true).unwrap();
+        let frames = Frames::new(
+            &[Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Z],
+            crate::FrameMode::Upright,
+        )
+        .unwrap();
         let settings = Bend {
             axis: ModelAxis::X,
             start: 0.0,

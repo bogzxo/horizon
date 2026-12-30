@@ -33,6 +33,7 @@ mod fresh;
 pub mod gi;
 pub mod glass;
 pub mod grass;
+pub mod growth;
 pub mod hair;
 pub mod particles;
 mod inputs;

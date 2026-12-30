@@ -50,6 +50,7 @@ horizon-nature = { path = "crates/horizon-nature" }
 horizon-paths = { path = "crates/horizon-paths" }
 horizon-build = { path = "crates/horizon-build" }
 horizon-scatter = { path = "crates/horizon-scatter" }
+horizon-surface = { path = "crates/horizon-surface" }
 horizon-bridge = { path = "crates/horizon-bridge" }
 horizon-mesh3d = { path = "crates/horizon-mesh3d" }
 horizon-motion = { path = "crates/horizon-motion" }
@@ -218,6 +219,7 @@ horizon-nature.workspace = true
 horizon-paths = { workspace = true, optional = true }
 horizon-build = { workspace = true, optional = true }
 horizon-scatter.workspace = true
+horizon-surface.workspace = true
 horizon-tilemap = { workspace = true, optional = true }
 horizon-particles = { workspace = true, optional = true }
 horizon-text.workspace = true

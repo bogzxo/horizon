@@ -83,7 +83,7 @@ pub struct WearLook {
 }
 
 /// All effects of a material, the lowest one first.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct WearRecipe {
     /// Meters of one repeat.
     pub tile: f32,
@@ -100,15 +100,13 @@ pub enum WearPart {
 
 impl WearRecipe {
     /// Everything but the paths, as numbers. Equal ones give equal textures if their masks are equal.
-    pub(crate) fn words(&self) -> Vec<u32> {
-        let mut words = vec![self.tile.to_bits()];
-        for look in &self.effects {
+    pub(crate) fn words(&self) -> impl Iterator<Item = u32> + '_ {
+        let bits = |number: f32| if number == 0.0 { 0 } else { number.to_bits() };
+        std::iter::once(bits(self.tile)).chain(self.effects.iter().flat_map(move |look| {
             let WearLook { kind, place, amount, size, length, direction, spread, depth, color, roughness, metallic, opacity, seed, mask: _ } = look;
-            words.extend([*kind as u32, *place as u32, *seed]);
             let numbers = [*amount, *size, *length, *direction, *spread, *depth, color[0], color[1], color[2], *roughness, *metallic, *opacity];
-            words.extend(numbers.map(f32::to_bits));
-        }
-        words
+            [*kind as u32, *place as u32, *seed].into_iter().chain(numbers.map(bits))
+        }))
     }
 
     /// The masks, one for each effect. The path is empty where there is none.
@@ -127,10 +125,16 @@ impl WearRecipe {
     }
 }
 
+impl PartialEq for WearRecipe {
+    fn eq(&self, other: &Self) -> bool {
+        self.words().eq(other.words()) && self.masks().eq(other.masks())
+    }
+}
+
 impl Eq for WearRecipe {}
 impl std::hash::Hash for WearRecipe {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.words().hash(state);
+        self.words().for_each(|word| word.hash(state));
         self.masks().for_each(|mask| mask.hash(state));
     }
 }
@@ -234,7 +238,13 @@ mod baking {
         let mut counts = vec![0u32; STEPS];
         values.iter().for_each(|value| counts[place(*value)] += 1);
         let mut below = 0;
-        let shares: Vec<f32> = counts.iter().map(|count| (std::mem::replace(&mut below, below + count) as f32 + 0.5 * *count as f32) / values.len() as f32).collect();
+        let shares: Vec<f32> = counts
+            .iter()
+            .map(|count| {
+                below += count;
+                (below as f32 - 0.5 * *count as f32) / values.len() as f32
+            })
+            .collect();
         values.par_iter_mut().for_each(|value| *value = shares[place(*value)]);
     }
 
@@ -545,6 +555,25 @@ mod tests {
     fn covered(order: &[[u8; 4]], wear: f32) -> f32 {
         let shows = |texel: &&[u8; 4]| (f32::from(texel[0]) / 255.0) * 2.0 - 1.0 > (1.0 - wear).max(0.004);
         order.iter().filter(shows).count() as f32 / order.len() as f32
+    }
+
+    #[test]
+    fn wear_recipe_equality_agrees_with_the_cache_key() {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
+        let recipe = WearRecipe { tile: 0.5, effects: vec![look(WearKind::Scratches, 0.5)] };
+        let mut other = recipe.clone();
+        other.effects[0].direction = -0.0;
+        let hash = |recipe: &WearRecipe| BuildHasherDefault::<DefaultHasher>::default().hash_one(recipe);
+        assert_eq!(recipe, other);
+        assert_eq!(hash(&recipe), hash(&other));
+
+        other.effects[0].color[0] = f32::NAN;
+        assert_eq!(other, other.clone());
+        assert_ne!(recipe, other);
+        other = recipe.clone();
+        other.effects[0].mask = AssetPath::new("mask.png");
+        assert_ne!(recipe, other);
     }
 
     /// Each effect shows more and more as the wear rises, and never all at once.
