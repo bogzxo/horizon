@@ -36,6 +36,8 @@ pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
 #[cfg(not(target_arch = "wasm32"))]
+mod covers;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod clips;
 #[cfg(not(target_arch = "wasm32"))]
 mod flatten;

@@ -25,7 +25,7 @@ use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{ShapeKey, ShapeStore, SharedData};
 use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
-use crate::render3d::nanite::mesh3d::rig::Rig;
+use crate::render3d::nanite::mesh3d::rig::{BodyZones, Rig};
 use crate::rig3d::RigFile;
 use crate::render3d::nanite::{BrickOptions, CollisionMesh, CookOptions, Jobs, PlantKind, PlantSway};
 use crate::render3d::trial::KEEP_SCENE;
@@ -309,6 +309,14 @@ impl CookService {
     /// `.obj` has no nodes.
     pub fn outline(&self, path: &AssetPath) -> Result<ModelOutline, CookFailure> {
         self.kitchen.outline(path)
+    }
+
+    /// Finds the parts of `body` that nobody sees below `garment`, for `covers` of its file. The garment has to be made for this body.
+    /// It takes seconds, so the work is what comes back, for a thread of whoever asks.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn covered_by(&self, body: &AssetPath, garment: &AssetPath) -> impl FnOnce() -> Result<BodyZones, String> + Send + use<> {
+        let (kitchen, body, garment) = (self.kitchen.clone(), body.clone(), garment.clone());
+        move || kitchen.covered_by(&body, &garment)
     }
 
     /// Lets a ticket stand for something else, such as a block that is being dragged. Until that is ready, and for

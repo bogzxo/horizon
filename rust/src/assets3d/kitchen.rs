@@ -37,7 +37,7 @@ use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
     PackedMaterial,
 };
-use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
+use crate::render3d::nanite::mesh3d::rig::{BodyZones, MAX_BONES};
 use crate::rig3d::{self, RigFile};
 use crate::render3d::nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
 use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
@@ -559,6 +559,25 @@ impl Kitchen {
         }
         let (_, name, bytes) = self.main_file(&AssetPath::new(path.file()), &Live::default())?;
         import::outline(&name, &bytes).map_err(import_failure)
+    }
+
+    /// A whole model as it was made, with the zones of its body. It is neither cooked nor kept.
+    fn as_made(&self, path: &AssetPath) -> Result<TriMesh, CookFailure> {
+        let live = Live::default();
+        let (reader, name, bytes) = self.main_file(&AssetPath::new(path.file()), &live)?;
+        let mut model = import::import(&name, &bytes, &reader).map_err(import_failure)?;
+        let rig = rig3d::read_beside(&rig3d::file_of(&name), &reader).unwrap_or_default();
+        horizon_motion::hang_together(&mut model, &rig.bones);
+        let refuse = |message| import_failure(ImportError::Damaged { name: name.as_str().into(), message });
+        let (mut mesh, _) = flatten(&model).map_err(refuse)?;
+        soften(&mut mesh, &rig);
+        Ok(mesh)
+    }
+
+    /// See [`CookService::covered_by`](super::CookService::covered_by).
+    pub fn covered_by(&self, body: &AssetPath, garment: &AssetPath) -> Result<BodyZones, String> {
+        let read = |path| self.as_made(path).map_err(|failure| failure.to_string());
+        super::covers::covered(&read(body)?, &read(garment)?).map_err(|why| format!("{}: {why}", garment.as_str()))
     }
 
     /// See [`CookService::effort`](super::CookService::effort). What a game was published with is only read, and all of it is

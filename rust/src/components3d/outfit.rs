@@ -177,6 +177,12 @@ impl GarmentFile {
         })
     }
 
+    /// Takes over which zones it covers, as far as the words of the file can say it: whole parts of the body.
+    pub fn set_covers(&mut self, zones: BodyZones) {
+        self.covers = zones;
+        self.covers = self.covered().into_iter().filter_map(BodyZones::named).fold(BodyZones::NONE, |all, part| all | part);
+    }
+
     /// The words for what it covers, as few as say it.
     pub fn covered(&self) -> Vec<&'static str> {
         let mut left = self.covers;
@@ -399,6 +405,9 @@ mod tests {
         let jacket = file("outer", "fabric: \"materials/leather.material.hor\", support: { chest: 0.15, belly: 0.2 }, covers: [\"torso\", \"arms\"]");
         assert_eq!(jacket.covered(), ["torso", "arms"]);
         let word = |name: &str| BodyZones::named(name).unwrap();
+        let mut top = jacket.clone();
+        top.set_covers(word("belly") | word("arms") | BodyZones(word("chest").0 & word("chest").0.wrapping_neg()));
+        assert_eq!(top.covered(), ["arms", "belly"], "a part of the chest can't be said");
         assert_eq!(jacket.covers, word("chest") | word("belly") | word("upper_arms") | word("forearms"));
         assert_eq!((jacket.slot, jacket.model.as_str(), jacket.bone.as_str()), (GarmentSlot::Outer, "clothes/outer.glb", ""));
         assert_eq!(jacket.fabric.as_str(), "materials/leather.material.hor");
