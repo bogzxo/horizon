@@ -187,7 +187,9 @@ mod tests {
             let to = way.expect("a piece is gone") * place;
             let low = brick.points.iter().map(|p| to.transform_point3(*p).y).fold(f32::INFINITY, f32::min);
             assert!(low > 0.47, "{low} is below the floor");
-            assert!(to.transform_point3(brick.middle).y < 4.0, "it hasn't fallen");
+            // Ten of them can stay on top of each other. All began over three metres above the place they can reach.
+            let (from, now) = (place.transform_point3(brick.middle).y, to.transform_point3(brick.middle).y);
+            assert!(now < from - 3.0, "it has only fallen from {from} to {now}");
         }
         let lowest = |way: &Option<Affine3A>, brick: &Fragment3D| (way.unwrap() * place).transform_point3(brick.middle).y;
         assert!(ways.iter().zip(&bricks).any(|(way, brick)| lowest(way, brick) < 0.75), "nothing lies on the floor");
