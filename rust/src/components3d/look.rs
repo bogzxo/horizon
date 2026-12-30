@@ -122,6 +122,16 @@ impl LookFiles3D {
         }
     }
 
+    /// Why a figure still goes without the strands of this file, if nothing is wrong with it.
+    pub(crate) fn awaits_groom(&self, path: &AssetPath) -> Option<&'static str> {
+        match self.files.get(&(LookKind::Groom, path.clone())) {
+            _ if self.lost_grooms.contains_key(path) => None,
+            Some(Some(_)) => None,
+            Some(None) => Some("is still being read"),
+            None => Some("hasn't been requested"),
+        }
+    }
+
     fn get(&self, kind: LookKind, path: &AssetPath) -> Option<&LookFile> {
         // Most scenes have none, and this is asked for each view.
         if path.is_empty() {
