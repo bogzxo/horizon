@@ -448,6 +448,13 @@ pub static UNDER_WAITS: Switch = Switch::new(
     1.0,
     "TRIAL_UNDER_WAITS",
 );
+pub static LONG_WAITS: Switch = Switch::new(
+    "long_waits",
+    "Which of the shadow pages that wait gets its turn. 1 those that have waited for more than 24, 48 or 96 frames come before the others, 0 all that have come to the front are equal",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_LONG_WAITS",
+);
 pub static UNDER_PLACES: Switch = Switch::new(
     "under_places",
     "How many shadow pages at most keep what is still in them while something moves there, and never more than half of the atlas. The others draw all of it again each time. 64 KB of memory for each",
@@ -1783,7 +1790,7 @@ pub static ALL: &[&Switch] = &[
     &SHADE_FLOOR, &LIGHT_FLOOR, &SUN_CENSUS,
     &MATTE_LIGHT, &FAR_LAYERS,
     &FOREST_SUN, &FOREST_TILES, &FOREST_BITS, &SUN_STRIPS, &SUN_PAIR_BUDGET, &SUN_CROWNS, &SUN_PAGES, &SUN_WORK,
-    &UPRIGHT_PLANTS, &CASTER_SHADOW_REST, &CASTER_PARTS, &UNDER_WAITS, &UNDER_PLACES, &SHADOW_WORK_PART, &PLANT_ORDER, &DEBRIS_SHADOW_PIXELS, &SHADOW_REDRAW_PAGES,
+    &UPRIGHT_PLANTS, &CASTER_SHADOW_REST, &CASTER_PARTS, &UNDER_WAITS, &LONG_WAITS, &UNDER_PLACES, &SHADOW_WORK_PART, &PLANT_ORDER, &DEBRIS_SHADOW_PIXELS, &SHADOW_REDRAW_PAGES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &SOFT_REFLECTIONS, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &PAIR_ROOM, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
