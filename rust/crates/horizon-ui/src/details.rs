@@ -194,9 +194,19 @@ pub enum Block {
     Output(String),
     /// A thumbnail over the whole width.
     Picture(PagePicture),
+    /// Pictures that open choices, placed beside each other.
+    PictureChoices(Vec<PictureChoice>),
     /// How much of something is done. With `None` nobody knows it.
     Progress { says: String, share: Option<f32> },
     Tools(Vec<Tool>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureChoice {
+    pub id: String,
+    pub picture: PagePicture,
+    pub names: Vec<String>,
+    pub chosen: usize,
 }
 
 impl Block {

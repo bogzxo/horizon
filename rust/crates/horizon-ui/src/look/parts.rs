@@ -590,8 +590,7 @@ impl<'a> Face<'a> {
         }
         if let Some(color) = self.swatch {
             let place = Rect::new(x, (row.center().y - control::SWATCH * 0.5).round(), control::SWATCH, control::SWATCH);
-            canvas.rounded_rect(place, corner::FIELD, color.with_alpha(color.a * ink.a));
-            canvas.stroke_rect(place, corner::FIELD, line::THIN, ink.with_alpha(ink.a * 0.25));
+            swatch(canvas, place, color, ink);
             x += control::SWATCH + near;
         }
         let arrow = self.sized(icon::ARROW);
@@ -626,6 +625,12 @@ impl<'a> Face<'a> {
             );
         }
     }
+}
+
+/// Draws a color with an edge that stays readable over the surrounding surface.
+pub(crate) fn swatch(canvas: &mut Canvas, place: Rect, color: Color, ink: Color) {
+    canvas.rounded_rect(place, corner::FIELD, color.with_alpha(color.a * ink.a));
+    canvas.stroke_rect(place, corner::FIELD, line::THIN, ink.with_alpha(ink.a * 0.25));
 }
 
 /// The place for a button at the right end of a line, which is that much shorter after it.

@@ -192,6 +192,28 @@ fn a_long_asset_choice_fits_its_details_row() {
 }
 
 #[test]
+fn selecting_a_map_picture_opens_its_existing_file_choices() {
+    let mut page = Page::new("material", "Material", "");
+    page.blocks = vec![Block::PictureChoices(vec![PictureChoice {
+        id: "map".into(),
+        picture: PagePicture { name: "Color".into(), ..PagePicture::default() },
+        names: vec!["Inherited".into(), "None".into(), "leather.png".into()],
+        chosen: 1,
+    }])];
+    let mut rig = Rig::new(CARD);
+    rig.details.show(page);
+    rig.tick();
+
+    let field = rig.details.access_node(CARD).unwrap();
+    let picture = field.find(Role::Button, "Color").unwrap();
+    rig.click(picture.bounds.center());
+    assert!(rig.details.has_menu());
+    rig.key(Key::Down, Modifiers::default());
+    rig.key(Key::Enter, Modifiers::default());
+    assert!(matches!(&rig.details.take_events()[..], [DetailsEvent::Chose(row, _)] if row == "map"));
+}
+
+#[test]
 fn a_color_is_picked_in_a_card_beside_its_row() {
     let mut rig = Rig::new(USUAL);
     let field = rig.details.access_node(USUAL).unwrap();

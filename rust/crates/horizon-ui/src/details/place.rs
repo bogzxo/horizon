@@ -4,7 +4,7 @@ use horizon_core::Rect;
 use horizon_graphics::{Font, Image};
 
 use super::held::{self, Slot};
-use super::{Block, CodeLine, Holds, Page, PageImage, PagePicture, PageRow};
+use super::{Block, CodeLine, Holds, Page, PageImage, PagePicture, PageRow, PictureChoice};
 use crate::accessibility::Role;
 use crate::controls::Tool;
 use crate::dialogs::{wrap_code, wrap_lines};
@@ -313,6 +313,7 @@ impl Layer<'_> {
                 });
             }
             Block::Picture(picture) => self.picture(picture),
+            Block::PictureChoices(pictures) => self.picture_choices(pictures),
             Block::Tools(tools) => self.tools(tools),
         }
     }
@@ -338,6 +339,34 @@ impl Layer<'_> {
         }
         self.says(Role::Image, &picture.name, area);
         self.y = area.bottom();
+    }
+
+    fn picture_choices(&mut self, pictures: &[PictureChoice]) {
+        let gap = space::NEAR;
+        let columns = (((self.wide() + gap) / (48.0 + gap)).floor() as usize).max(1);
+        let side = ((self.wide() + gap) / columns as f32 - gap).min(56.0);
+        let caption = Font::ui().line_height(text::SMALL).ceil();
+        for row in pictures.chunks(columns) {
+            for (column, choice) in row.iter().enumerate() {
+                let x = self.x + column as f32 * (side + gap);
+                let picture = Rect::new(x, self.y, side, side);
+                let tile = Rect::new(x, self.y, side, side + caption + gap);
+                self.laid.items.push(Item::Card(picture));
+                if let Some(image) = &choice.picture.image {
+                    self.laid.items.push(Item::Image(image.clone(), picture.expand(-line::THIN)));
+                }
+                let caption = Rect::new(x, picture.bottom(), side, caption + gap);
+                let text = parts::fit(&Font::ui(), &choice.picture.name, text::SMALL, side);
+                let wide = Font::ui().measure(&text, text::SMALL).x;
+                let name = Rect::new(caption.center().x - wide * 0.5, caption.y, wide, caption.height);
+                self.word(&text, name, (text::SMALL, Letters::Usual, Some(Tone::Neutral)));
+                if let Some(at) = self.slot(&held::of_picture(&choice.id)) {
+                    self.put(at, tile, &choice.picture.name, &choice.picture.says);
+                }
+                self.laid.tips.push((tile, choice.picture.says.clone()));
+            }
+            self.y += side + caption + 2.0 * gap;
+        }
     }
 
     fn section(&mut self, title: &str, note: &str) {
