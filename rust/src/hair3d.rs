@@ -82,6 +82,7 @@ pub struct HairRegionPoint {
 
 struct EditStep {
     name: String,
+    amount: Option<String>,
     stroke: Stroke,
 }
 
@@ -289,8 +290,8 @@ impl HairEdit {
     }
 
     /// Samples along the visible lengths of the guides of a selected region.
-    pub fn region_points(&self, region: HairRegion) -> Vec<HairRegionPoint> {
-        let strands = self.strand_regions.iter().enumerate().filter(|(_, which)| **which == region);
+    pub fn region_points(&self, region: Option<HairRegion>) -> Vec<HairRegionPoint> {
+        let strands = self.strand_regions.iter().enumerate().filter(|(_, which)| region.is_none_or(|region| **which == region));
         let step = strands.clone().count().div_ceil(96).max(1);
         strands.step_by(step).flat_map(|(strand, _)| {
             let strand = strand as u32;
@@ -299,7 +300,7 @@ impl HairEdit {
             let normal = self.brushes.scalp_normal(root).normalize_or(fallback);
             let guide = usize::from(self.groom.follows[strand as usize].guides[0]);
             let length = self.style.marks[guide].length;
-            let separate_side = region == HairRegion::Sides && root.x < 0.0;
+            let separate_side = region == Some(HairRegion::Sides) && root.x < 0.0;
             [0.0, 0.27, 0.53, 0.8, 1.0].into_iter().filter_map(move |share| {
                 let along = share * length;
                 let place = self.guide_at_strand(strand, along)?.place;
@@ -496,10 +497,11 @@ impl HairEdit {
             StrokeName::InRegion(tool) => self.stroke_region(&stroke)
                 .map_or_else(|| tool.name().to_owned(), |region| format!("{} {}", tool.name(), region.name())),
         };
+        let amount = self.stroke_amount(&stroke, &before);
         if self.undo.len() >= MOST_UNDO {
             self.undo.remove(0);
         }
-        self.undo.push(EditStep { name, stroke });
+        self.undo.push(EditStep { name, amount, stroke });
         self.redo.clear();
         self.shade();
     }
@@ -523,6 +525,40 @@ impl HairEdit {
         regions.next().is_none().then_some(first)
     }
 
+    fn stroke_amount(&self, stroke: &Stroke, before: &HairStyle) -> Option<String> {
+        let points = self.groom.points as usize;
+        let length = |style: &HairStyle, guide: usize| {
+            let end = style.marks[guide].length * (points - 1) as f32;
+            let places = &style.places[guide * points..][..points];
+            places.windows(2).enumerate().map(|(at, ends)| {
+                let share = if at + 2 == points { (end - at as f32).max(0.0) } else { (end - at as f32).clamp(0.0, 1.0) };
+                share * ends[0].distance(ends[1])
+            }).sum::<f32>()
+        };
+        let (mut delta, mut lengths, mut old_density, mut new_density, mut densities) = (0.0, 0, 0_u32, 0_u32, 0_u32);
+        for guide in stroke.changed_guides() {
+            let (old, new) = (before.marks[guide], self.style.marks[guide]);
+            if old.length != new.length {
+                delta += length(&self.style, guide) - length(before, guide);
+                lengths += 1;
+            }
+            if old.density != new.density {
+                old_density += u32::from(old.density);
+                new_density += u32::from(new.density);
+                densities += 1;
+            }
+        }
+        if lengths > 0 {
+            let signed = delta * 100.0 / lengths as f32;
+            let sign = if signed < 0.0 { "−" } else { "+" };
+            return Some(format!("{sign}{:.1} cm", signed.abs()));
+        }
+        (densities > 0).then(|| {
+            let reference = if old_density == 0 { u32::from(DENSE) * densities } else { old_density };
+            format!("{:.1}×", new_density as f32 / reference as f32)
+        })
+    }
+
     /// Takes back the stroke that is being made, as Escape does.
     pub fn cancel_stroke(&mut self) {
         if let Some((before, _)) = self.held.take() {
@@ -541,7 +577,11 @@ impl HairEdit {
 
     /// The names in chronological order. Step zero is the state before the first entry.
     pub fn history_names(&self) -> impl Iterator<Item = &str> {
-        self.undo.iter().chain(self.redo.iter().rev()).map(|step| step.name.as_str())
+        self.history_entries().map(|(name, _)| name)
+    }
+
+    pub fn history_entries(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.undo.iter().chain(self.redo.iter().rev()).map(|step| (step.name.as_str(), step.amount.as_deref()))
     }
 
     pub fn history_position(&self) -> usize {
@@ -977,6 +1017,8 @@ mod tests {
         assert!(edit.stroke(HairTool::Cut, &brush, at, at));
         edit.end_stroke();
         assert_eq!(edit.history_names().collect::<Vec<_>>(), ["Comb", "Cut"]);
+        let amount = edit.history_entries().last().unwrap().1.unwrap();
+        assert!(amount.starts_with('−') && amount.ends_with(" cm"), "{amount}");
         assert!(!edit.can_redo());
     }
 
