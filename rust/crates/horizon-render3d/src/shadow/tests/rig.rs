@@ -152,6 +152,8 @@ pub struct Rig {
     pub scene: SceneResources,
     pub world: RenderWorld3D,
     pub shadow: Shadow,
+    /// Every frame begins with lamps asked for pages this many levels coarser, whatever the frames before it came to.
+    pub lamps_coarser: Option<f32>,
     cull: Cull,
     raster: Hardware,
     targets: Vec<ViewResources>,
@@ -244,6 +246,7 @@ impl Rig {
             scene,
             world,
             shadow: Shadow::new(&gpu),
+            lamps_coarser: None,
             cull: Cull::new(&gpu),
             raster: Hardware::new(&gpu),
             targets: vec![],
@@ -328,6 +331,9 @@ impl Rig {
     pub fn draw(&mut self) {
         self.frame += 1;
         self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
+        if let (Some(levels), Some(kit)) = (self.lamps_coarser, &self.shadow.kit) {
+            self.gpu.queue.write_buffer(&kit.pool.state, S_COARSER * 4, bytemuck::bytes_of(&levels));
+        }
         if !self.world.light_ids.is_empty() {
             self.scene.lamps.follow(&self.world);
         }

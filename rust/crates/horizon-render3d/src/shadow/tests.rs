@@ -91,7 +91,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{closed_room, in_view, near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, VIRTUAL_PAGES, near_groups};
+use super::{BOX_CAP, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, S_COARSER, VIRTUAL_PAGES, near_groups};
 use crate::cull::tests::with_raster;
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
@@ -2474,6 +2474,12 @@ fn plants_get_their_places_in_a_fixed_order_in_a_large_picture() {
     places_in_a_fixed_order("plants_get_their_places_in_a_fixed_order_in_a_large_picture", [2560, 1440]);
 }
 
+/// Three ways to one place have to end with the same pages of plants. The atlas is tight here, and then all lamps are asked for coarser pages
+/// until what is wanted lies between two marks. Where between them that ends depends on the frames before, and coarser lamps want other pages,
+/// among which any order would choose others. So the first way finds its own resolution for the lamps, and the other two begin each frame with it.
+///
+/// This doesn't promise that two ways to one place always look the same. While the atlas is tight, their lamps may end with slightly different
+/// resolutions. That is left as it is, because putting it right after the camera has stopped would be a step that can be seen.
 fn places_in_a_fixed_order(test: &str, size: [u32; 2]) {
     use crate::trial::PLANT_ORDER;
     each(test, |name, gpu| {
@@ -2494,8 +2500,10 @@ fn places_in_a_fixed_order(test: &str, size: [u32; 2]) {
         let there = wood().views[0].camera;
         let found = [0.0, 1.0].map(|order| {
             PLANT_ORDER.set(order);
+            let mut coarser = None;
             let ways = [vec![], vec![Vec3::new(6.0, 0.0, -9.0)], vec![Vec3::new(-7.0, 1.0, -4.0), Vec3::new(3.0, 0.0, 2.0)]].map(|before| {
                 let mut rig = Rig::new(name, gpu.clone(), &meshes, wood());
+                rig.lamps_coarser = coarser;
                 for away in before {
                     rig.world.views[0].camera.position = there.position + away;
                     (0..40).for_each(|_| rig.draw());
@@ -2503,10 +2511,12 @@ fn places_in_a_fixed_order(test: &str, size: [u32; 2]) {
                 rig.world.views[0].camera = there;
                 let frames = frames_to_rest(&mut rig, 600);
                 assert!(frames < 600, "{name}: no rest");
+                let ended = f32::from_bits(rig.state()[S_COARSER as usize]);
+                assert_eq!(ended, *coarser.get_or_insert(ended), "{name}: the lamps have another resolution");
                 let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
                 let mut pages: Vec<u32> = plant_places(&rig).iter().map(|(slot, _)| slots[*slot as usize][0]).collect();
                 pages.sort_unstable();
-                println!("{name}: order {order}, {} of {} places in use after {frames} frames", pages.len(), rig.pool().plants);
+                println!("{name}: order {order}, {} of {} places in use after {frames} frames, lamps {ended} levels coarser", pages.len(), rig.pool().plants);
                 pages
             });
             PLANT_ORDER.set(PLANT_ORDER.usual);
