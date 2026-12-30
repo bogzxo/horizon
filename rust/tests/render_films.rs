@@ -126,7 +126,7 @@ fn a_film_without_a_window_has_every_frame_whole() {
 }
 
 const HOUSE: &str = r#"
-entity Sun { rotation: (-55, 160, 0), DirectionalLight3D light {} }
+entity Sun { rotation: (-35, 20, 0), DirectionalLight3D light {} }
 entity House {
     Path3D outline { points: [(-3, 0, -2.5), (3, 0, -2.5), (3, 0, 2.5), (-3, 0, 2.5)], closed: true, corners: sharp },
     FloorPlan3D plan { floors: 2, height: 2.8, roof: gable, roof_pitch: 35deg,
