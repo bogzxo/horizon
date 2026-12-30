@@ -1783,7 +1783,7 @@ impl Picks {
             size: std::num::NonZeroU64::new(size_of::<GpuPickAsk>() as u64),
         };
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
-        let strands = ctx.targets.strand_ids.as_ref().filter(|_| ctx.targets.strands_answer).unwrap_or(&pipeline.no_strands);
+        let strands = ctx.targets.strand_ids.as_ref().filter(|_| ctx.view.pick_strands && ctx.targets.strands_answer).unwrap_or(&pipeline.no_strands);
         let own = ctx.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pick"),
             layout: &pipeline.layouts[0],
