@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn only_the_blocks_along_a_river_are_touched() {
         let line = Arc::new(Line::of(&Path3D { points: vec![Vec3::ZERO, Vec3::new(900.0, 0.0, 900.0)], ..Default::default() }, Affine3::IDENTITY).unwrap());
-        let look = TerrainLook { path: folder(), cell: 0.5, area: Area::new(IVec2::ZERO, IVec2::splat(2048)) };
+        let look = TerrainLook { path: folder(), cell: 0.5, area: Area::new(IVec2::ZERO, IVec2::splat(2048)), stack: None };
         let beds = Beds::of(&[(look, Affine3::IDENTITY)], (&[Digger { line, depth: 1.0, rise: 0.0, banks: 2.0 }], &[], &[]), &Heights::new(0.5));
         let blocks = beds.layers[1].len();
         assert!((58..64 * 3).contains(&blocks), "{blocks} of {} blocks", 64 * 64);

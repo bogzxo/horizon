@@ -15,7 +15,20 @@ Terrain with up to four materials, each a `TerrainLayer3D` on the same entity. L
 | `vertex_colors` | bool | `false` | Uses vertex colors instead of the mask, for models painted in another program. |
 | `heights` | asset | `""` | Folder with the heights of a sculpted terrain, for example `terrain/Island`. The terrain has its own collisions and requires no mesh. It is flat if the folder has no file. |
 | `cell` | float | `0.5` | Distance between two heights in meters. Smaller values show more detail and are slower. |
+| `base_locked` | bool | `false` | Prevents sculpting the base in Hex. A layer can still be sculpted. |
 | `under(place: vec3): GroundUnder?` |  | | The layer at a world position, for example for footstep sounds at `hit.point`. `null` until the mask is loaded. |
+
+## `TerrainEditLayer3D`
+
+A sparse height difference on the sculpted `Terrain3D` of the same entity. Up to eight layers are summed before rivers, roads and holes are applied.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `heights` | asset | `""` | Folder with height differences in meters at the terrain's grid spacing. |
+| `strength` | float | `1` | How much of the height difference to add, from 0 to 1. |
+| `locked` | bool | `false` | Prevents sculpting the layer in Hex. |
+| `visible` | bool | `true` | Includes the layer in the terrain shown and played. |
 
 ## `TerrainLayer3D`
 

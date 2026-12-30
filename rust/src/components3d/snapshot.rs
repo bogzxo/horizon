@@ -34,6 +34,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Terrain3D,
+        "ground-edits-3d": TerrainEditLayer3D,
         "ground-layer-3d": TerrainLayer3D,
         "directional-light-3d": DirectionalLight3D,
         "omni-light-3d": OmniLight3D,

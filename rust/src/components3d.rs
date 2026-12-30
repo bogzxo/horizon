@@ -97,7 +97,7 @@ pub use breaking::{Cause3D, Trial3D, cut_problem, cuts_of};
 pub(crate) use camera::{active_camera, jumps};
 pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
 pub(crate) use ground::{GroundAsked, up_at};
-pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
+pub use ground::{Terrain3D, GroundFrame, TerrainEditLayer3D, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, MAX_TERRAIN_EDIT_LAYERS, PixelRect};
 pub use growth::{Growth3D, GrowthFile3D, Growths3D, Shown3D, painted_parts};
 pub(crate) use growth::takes_growth;
 pub use help::field_help;
@@ -145,7 +145,7 @@ pub use streaming::{Area3D, Streaming3D};
 pub use wear::{MOST_EFFECTS, MaterialWear3D, WearEffect3D, WearPreset3D};
 pub use landscape::{CoverKind3D, GroundCover3D, Landscape3D, StandHabitat3D, TreeStand3D};
 pub use terrain::TerrainHeights3D;
-pub(crate) use terrain::{Site, TerrainLook, sites_in};
+pub(crate) use terrain::{Site, TerrainLook, TerrainStack, sites_in};
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
 pub(crate) use volume::{VolumeNow, with_volumes};
 pub(crate) use volume::wrong_value;
@@ -1025,7 +1025,7 @@ macro_rules! placed {
     };
 }
 placed!(
-    Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
+    Material3D, TerrainEditLayer3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
     LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, Garment3D, Outfit3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioArea3D, AudioListener3D,
     Streaming3D, Area3D, Landscape3D, TreeStand3D, GroundCover3D
 );
