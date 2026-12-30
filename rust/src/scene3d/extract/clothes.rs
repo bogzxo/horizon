@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use glam::Affine3A;
+use horizon_motion::Role;
 
 use super::*;
 use crate::components3d::{Garment3D, GarmentFile, GarmentSlot, Rigs3D, worn};
@@ -232,6 +233,9 @@ impl Extractor3D {
                     // Without a pose the figure is at rest, and the garment lies as it was made.
                     Some(bone) => (Some(start.map_or(Affine3A::IDENTITY, |start| matrix_of(self.instances[start + 1 + bone].world))), None),
                     None if file.bone.is_empty() => (None, lacks("it has no bones and its file names no `bone` to go with")),
+                    // The skinned mesh can be drawn before the rig's anatomy is provided. A role may resolve to a
+                    // differently named joint once the mapping is available.
+                    None if anatomy.is_none() && !whose.bones.is_empty() && Role::of_id(&file.bone).is_some() => (None, None),
                     None => (None, lacks(&format!("the figure has no bone `{}`", file.bone))),
                 }
             }
