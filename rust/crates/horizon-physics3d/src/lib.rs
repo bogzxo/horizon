@@ -37,6 +37,7 @@ mod ragdoll;
 mod round;
 mod scaled;
 mod scene;
+mod settle;
 mod shapes;
 mod snapshot;
 mod solver;
@@ -57,6 +58,7 @@ pub use joints::{Joint3D, JointKind3D};
 pub use pieces::{Break3D, Breakable3DSetup, Dust3D, Explosion3D, PiecePlace3D};
 pub use ragdoll::{Bend3D, PartPlace3D, Ragdoll3DSetup, RagdollPart3D};
 pub use scene::{Problem3D, place};
+pub use settle::Settling;
 pub use shapes::{Bond3D, Fragment3D, Fragments3D, ShapeData, ShapeKey, ShapePiece, ShapeRegistry, ShapeStore, SharedData};
 
 /// Says what an entity is made of, at a place on it or as a whole. `Auto` when nobody knows.
