@@ -126,7 +126,7 @@ pub use holes::{HoleShape3D, TerrainHole3D};
 pub use tubes::Tube3D;
 pub use floor_plan::{FloorPlan3D, Opening3D, RoofShape3D};
 pub use block_mesh::BlockMesh3D;
-pub use buildings::{end_building_preview, floor_plan, has_buildings, invalid_openings, invalid_plan, prepare_buildings, preview_block, preview_plan, stairs_in, show_buildings};
+pub use buildings::{building_section, end_building_preview, floor_plan, has_buildings, invalid_openings, invalid_plan, prepare_buildings, preview_block, preview_plan, stairs_in, show_buildings};
 pub(crate) use buildings::{BuildingCollider3D, BuildingPart3D, building_materials, building_recipe, cached_building_materials, previews_building};
 pub use kit::KitPiece3D;
 pub use roads::Road3D;
@@ -150,7 +150,7 @@ pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
 pub(crate) use volume::{VolumeNow, with_volumes};
 pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
-pub use outfit::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Outfit3D, Support3D, take_off, wear, worn};
+pub use outfit::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Outfit3D, OutfitFile, Support3D, take_off, wear, worn};
 pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 
 /// How a [`Mesh3D`] participates in shadow maps and cameras.

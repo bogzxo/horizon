@@ -1160,7 +1160,8 @@ impl Presenter {
         #[cfg(feature = "nanite")]
         if let Some(scene) = &mut self.scene3d {
             let render = scene.render_mut();
-            render.time_steps(engine.times_steps());
+            let hair_editor = engine.frame().world3d.as_ref().is_some_and(|world| world.views.iter().any(|view| view.pick_strands));
+            render.time_steps(engine.times_steps() || hair_editor);
             if let Some(stats) = engine.resources.get_mut::<crate::render3d::Stats3D>() {
                 stats.clone_from(render.stats());
             }

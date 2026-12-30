@@ -31,7 +31,7 @@ use horizon_nanite::gpu::{GpuInstance, GpuView, INSTANCE_VISIBLE};
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use brush::{Brush, Brushes, Picked, Stroke};
+pub use brush::{Brush, Brushes, GuideMap, Picked, Stroke};
 #[cfg(not(target_arch = "wasm32"))]
 pub use field::HeadField;
 pub use groom::{Follows, Groom, GroomError, Hair, HairPart, HairRegion, MOST_PAIRS};
@@ -65,7 +65,7 @@ pub const PASSES: &[PassDesc] = &[
         shader: SHADER,
         groups: &[&[uniform::<GpuView>(0, C), uniform::<GpuHair>(1, C), storage(2, C), storage_mut(3, C)], &[storage(0, C)]],
     },
-    PassDesc { entry: "vs_hair", also: &["fs_hair"], kind: PassKind::Draw, max_storage: 2, shader: SHADER, groups: &[GROUP] },
+    PassDesc { entry: "vs_hair", also: &["fs_hair", "fs_hair_pick"], kind: PassKind::Draw, max_storage: 2, shader: SHADER, groups: &[GROUP] },
     PassDesc {
         entry: "cs_follow",
         also: &[],
@@ -81,6 +81,8 @@ const FOLLOW: usize = 2;
 
 /// Strands for each pixel of height that the hair has on the screen.
 const STRANDS_A_PIXEL: f32 = 33.0;
+/// A Hair editing view holds the complete groom at this distance, in meters.
+const HAIR_EDIT_DISTANCE: f32 = 1.8;
 /// The points of a strand by the height of the hair in pixels. In between they go by the logarithm of the height.
 const POINTS: [(f32, f32); 5] = [(13.0, 3.0), (40.0, 4.0), (130.0, 6.0), (900.0, 16.0), (2000.0, 24.0)];
 /// The height of hair in meters, and in how few pixels of height it is cards again. At 1080 lines that is at about 30 m.
@@ -176,6 +178,14 @@ pub fn selection(all: u32, pixels: f32) -> Selection {
     Selection { strands, steps: steps.round() as u32, thicker: all.max(1) as f32 / whole }
 }
 
+fn view_selection(all: u32, pixels: f32, can_pick: bool, distance: f32) -> Selection {
+    let mut selected = selection(all, pixels);
+    if can_pick && distance <= HAIR_EDIT_DISTANCE {
+        (selected.strands, selected.thicker) = (all, 1.0);
+    }
+    selected
+}
+
 /// The height of a pixel in meters, for each meter of depth with a perspective.
 fn pixel_size(camera: &Camera, lines: u32) -> f32 {
     let height = match camera.projection {
@@ -210,7 +220,8 @@ struct Seen {
 }
 
 /// What a view sees of the hair of a figure, or `None` if that is nothing.
-fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, camera: &Camera, size: [u32; 2], reach: f32, changes: bool) -> Option<Seen> {
+fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, view: &View3D, size: [u32; 2], reach: f32, changes: bool) -> Option<Seen> {
+    let camera = &view.camera;
     let figure = world.instances.get(hair.instance as usize)?;
     if figure.flags & INSTANCE_VISIBLE == 0 || figure.pose == 0 || (place_of(figure) - camera.position).length() >= reach {
         return None;
@@ -276,7 +287,7 @@ fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, camera: &Camera, siz
     };
     // As high as in the file, so that no strands come and go while somebody combs.
     let tall = (groom.high.y - groom.low.y) * figure.max_scale;
-    let picked = selection(all, tall / away * crate::trial::HAIR_AMOUNT.get());
+    let picked = view_selection(all, tall / away * crate::trial::HAIR_AMOUNT.get(), view.pick_strands, middle.length());
     let width = |of: f32, usual: f32| within(of, 0.0, 0.002, usual) * density.max(1.0) * picked.thicker * figure.max_scale * crate::trial::HAIR_WIDTH.get();
     let (wave, frizz) = (within(hair.wave, 0.0, 1.0, 0.0), within(hair.frizz, 0.0, 1.0, 0.0));
     // Waves need more points than hair that is straight.
@@ -310,6 +321,7 @@ fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, camera: &Camera, siz
 }
 
 struct Kit {
+    module: wgpu::ShaderModule,
     layouts: [Vec<wgpu::BindGroupLayout>; 2],
     pose: wgpu::ComputePipeline,
     draw: wgpu::RenderPipeline,
@@ -356,8 +368,38 @@ impl Kit {
             })
         };
         let (pose, draw) = join(pose, draw);
-        Self { layouts, pose, draw }
+        Self { module, layouts, pose, draw }
     }
+}
+
+fn strand_pick_pipeline(gpu: &Gpu, layout: wgpu::BindGroupLayout, module: wgpu::ShaderModule) -> wgpu::RenderPipeline {
+    let pass = &PASSES[DRAW];
+    let depth = wgpu::DepthStencilState {
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::Equal),
+        ..crate::raster::hardware::depth_state()
+    };
+    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("pick a drawn strand"),
+        layout: Some(&pass.pipeline_layout(&gpu.device, &[layout])),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some(pass.entry),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        depth_stencil: Some(depth),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(pass.also[1]),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::TextureFormat::Rg32Uint.into())],
+        }),
+        multiview_mask: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+    })
 }
 
 /// What moves strands along with their guides. It is only made for hair with a style.
@@ -402,9 +444,13 @@ fn follow_words(groom: &Groom) -> impl Iterator<Item = u32> + '_ {
         [u32::from(*a) | u32::from(*b) << 16, u32::from(*c) | u32::from(*second) << 16 | u32::from(*third) << 24, u32::from_le_bytes([*from, *to, 0, 0])]
     })
 }
-/// Two words for each guide: the share of its length, and the rest that a shader reads.
+/// Three words for each guide: the share of its length, its maps, and the variation of its cut ends.
 fn mark_words(style: &HairStyle) -> impl Iterator<Item = u32> + '_ {
-    style.marks.iter().flat_map(|mark| [mark.length.to_bits(), u32::from_le_bytes([mark.density, mark.clump, mark.wave, mark.frizz])])
+    style.marks.iter().flat_map(|mark| [
+        mark.length.to_bits(),
+        u32::from_le_bytes([mark.density, mark.clump, mark.wave, mark.frizz]),
+        u32::from(mark.uneven_ends),
+    ])
 }
 
 impl Follower {
@@ -412,7 +458,7 @@ impl Follower {
         let in_file = storage_buffer(gpu, "groom as in its file", size_of_val(words) as u64);
         gpu.queue.write_buffer(&in_file, 0, bytemuck::cast_slice(words));
         let own: Vec<u32> = follow_words(groom).collect();
-        let follows = storage_buffer(gpu, "hair: guides of strands", size_of_val(&own[..]) as u64 + u64::from(groom.guides()) * 8);
+        let follows = storage_buffer(gpu, "hair: guides of strands", size_of_val(&own[..]) as u64 + u64::from(groom.guides()) * 12);
         gpu.queue.write_buffer(&follows, 0, bytemuck::cast_slice(&own));
         let turns = storage_buffer(gpu, "hair: turns of guides", groom.guide_places.len() as u64 * 32);
         let given = buffer(gpu, "hair that follows", size_of::<GpuFollow>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
@@ -522,6 +568,7 @@ impl Figure {
 #[derive(Default)]
 pub struct Strands {
     kit: Late<Kit>,
+    pick: Late<wgpu::RenderPipeline>,
     follow: Late<FollowKit>,
     grooms: Vec<Uploaded>,
     /// How many grooms there have been.
@@ -538,10 +585,16 @@ impl Strands {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
         self.kit.prepare(!world.hair.is_empty(), || Kit::new(gpu));
         self.follow.prepare(has_style(world), || FollowKit::new(gpu));
+        if let Some(kit) = self.kit.made() {
+            self.pick.prepare(world.views.iter().any(|view| view.pick_strands), || {
+                strand_pick_pipeline(gpu, kit.layouts[DRAW][0].clone(), kit.module.clone())
+            });
+        }
+
     }
 
     pub fn is_making(&self) -> bool {
-        self.kit.is_making() || self.follow.is_making()
+        self.kit.is_making() || self.follow.is_making() || self.pick.is_making()
     }
 
     fn extent(&mut self, hair: &Hair, frame: u32) -> Extent {
@@ -636,7 +689,7 @@ impl Strands {
         if self.kit.made().is_none() {
             return;
         }
-        let (world, camera, size, strands) = (ctx.world, &ctx.view.camera, ctx.targets.size, ctx.targets.strands);
+        let (world, size, strands) = (ctx.world, ctx.targets.size, ctx.targets.strands);
         let changes = crate::view::is_jittered(ctx.view);
         let frame = ctx.frame;
         let is_fresh = |used: u32| frame.wrapping_sub(used) < PATIENCE;
@@ -649,7 +702,7 @@ impl Strands {
         let mut all = Vec::with_capacity(world.hair.len());
         for hair in &world.hair {
             let extent = self.extent(hair, frame);
-            let seen = seen(world, hair, extent, camera, size, strands / BOTH, changes);
+            let seen = seen(world, hair, extent, ctx.view, size, strands / BOTH, changes);
             all.push(seen.and_then(|seen| Some((self.uploaded(ctx, hair, extent)?, seen))));
         }
         let Some(kit) = self.kit.made() else { return };
@@ -680,6 +733,7 @@ impl Strands {
         if drawn.is_empty() {
             return;
         }
+        ctx.targets.hair_strands = drawn.iter().map(|(_, strands, _)| *strands).sum();
         let figures = &self.views[ctx.view_index];
         let figures: Vec<_> = drawn.iter().filter_map(|(at, strands, steps)| Some((figures[*at].as_ref()?, *strands, *steps))).collect();
         let pass = ctx.encoder.compute("hair to its pose");
@@ -712,7 +766,43 @@ impl Strands {
         }
         drop(pass);
         ctx.part("hair: drawing");
+        if ctx.view.pick_strands {
+            let (layout, module) = (kit.layouts[DRAW][0].clone(), kit.module.clone());
+            if let Some(pipeline) = self.pick.get(ctx.gpu, move |gpu| strand_pick_pipeline(gpu, layout, module)) {
+                record_picks(ctx, pipeline, &figures);
+            }
+        }
     }
+}
+
+fn record_picks(ctx: &mut FrameContext<'_>, pipeline: &wgpu::RenderPipeline, figures: &[(&Figure, u32, u32)]) {
+    let targets = &mut *ctx.targets;
+    let ids = targets.strand_ids.get_or_insert_with(|| Target::new(
+        ctx.gpu, "visible strand numbers", targets.size, 1, wgpu::TextureFormat::Rg32Uint, wgpu::TextureUsages::RENDER_ATTACHMENT,
+    ));
+    let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("visible strand numbers"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &ids.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &targets.depth.view,
+            depth_ops: None,
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    for (figure, strands, steps) in figures {
+        pass.set_bind_group(0, &figure.draw, &[]);
+        pass.draw(0..steps * 2, 0..*strands);
+    }
+    drop(pass);
+    targets.strands_answer = true;
+    ctx.part("hair: picking");
 }
 
 fn has_style(world: &RenderWorld3D) -> bool {

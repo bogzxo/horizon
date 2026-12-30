@@ -114,9 +114,10 @@ fn to_vm_at(heap: &mut Heap, value: &Doc, ty: Option<&str>, depth: usize) -> Res
             _ => return Err(Trap::OutOfBounds),
         },
         Doc::Array(items) => {
+            let item_type = ty.and_then(|ty| ty.strip_prefix("list<")?.strip_suffix('>'));
             let mut converted = Vec::with_capacity(items.len());
             for item in items {
-                converted.push(to_vm_at(heap, item, None, depth + 1)?);
+                converted.push(to_vm_at(heap, item, item_type, depth + 1)?);
             }
             Vm::List(heap.list_from(converted)?)
         }

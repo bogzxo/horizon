@@ -87,7 +87,7 @@ fn a_pick_says_which_garment_it_hit() {
     let frame = stage.frame();
     let is_seen = |one: &GpuInstance| one.flags & INSTANCE_VISIBLE != 0 && one.entity == id.index() as u32;
     let seen: Vec<_> = frame.instances.iter().enumerate().filter(|(_, one)| is_seen(one)).map(|(at, _)| at as u32).collect();
-    let hit = |entity: u32| seen.iter().map(|instance| Pick3D { entity, instance: *instance, position: Vec3::ZERO, normal: Vec3::Y }).collect::<Vec<_>>();
+    let hit = |entity: u32| seen.iter().map(|instance| Pick3D { entity, instance: *instance, position: Vec3::ZERO, normal: Vec3::Y, strand: None }).collect::<Vec<_>>();
     let mut garments: Vec<_> = hit(id.index() as u32).iter().map(|pick| (stage.extractor.entity_at(pick), stage.extractor.garment_at(pick))).collect();
     garments.sort_by_key(|(_, garment)| garment.is_some());
     assert_eq!(garments, [(Some(id), None), (Some(id), Some(glove))], "the body and what it wears");

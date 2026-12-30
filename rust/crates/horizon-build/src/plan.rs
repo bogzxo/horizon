@@ -1,4 +1,4 @@
-use glam::{Affine3A, Mat3, Quat, Vec2, Vec3};
+use glam::{Affine3A, DVec2, Mat3, Quat, Vec2, Vec3};
 use horizon_blockout3d::{
     BlockShape, BlockSpec,
     csg::{self, CsgOperand, CsgOperation},
@@ -13,7 +13,7 @@ use i_overlay::{
     },
 };
 
-use crate::mesh::{self, FLOOR, INNER, OUTER, Shapes, area, edges, inside, point};
+use crate::mesh::{self, FLOOR, INNER, OUTER, Shapes, WallFrame, area, edges, inside, point};
 use crate::{Roof, RoofFault, RoofStyle, roof};
 
 const CLEARANCE: f32 = 0.001;
@@ -119,15 +119,60 @@ struct Layout {
 
 impl FloorPlan {
     pub fn build(&self) -> Result<Building, PlanError> {
-        self.build_inner(false)
+        let (frame, local) = self.along_first_wall()?;
+        let mut building = local.build_inner(false, &frame)?;
+        frame.mesh(&mut building.mesh);
+        for room in &mut building.rooms {
+            for point in room.outline.iter_mut().chain(room.holes.iter_mut().flatten()) {
+                *point = frame.point(*point);
+            }
+        }
+        let turn = Quat::from_rotation_y(-(frame.axis.y.atan2(frame.axis.x) as f32));
+        for opening in building.openings.iter_mut().filter_map(|opening| opening.as_mut().ok()) {
+            opening.position = frame.position(opening.position);
+            opening.rotation = turn * opening.rotation;
+        }
+        Ok(building)
     }
 
     /// A unified solid for breaking a building into chunks or turning it into editable faces.
     pub fn solid(&self) -> Result<TriMesh, PlanError> {
-        Ok(self.build_inner(true)?.mesh)
+        let (frame, local) = self.along_first_wall()?;
+        let mut mesh = local.build_inner(true, &frame)?.mesh;
+        frame.mesh(&mut mesh);
+        Ok(mesh)
     }
 
-    fn build_inner(&self, join: bool) -> Result<Building, PlanError> {
+    fn along_first_wall(&self) -> Result<(WallFrame, Self), PlanError> {
+        let [first, second, ..] = self.outline.as_slice() else { return Err(PlanError::Outline) };
+        let origin = first.as_dvec2();
+        let axis = (second.as_dvec2() - origin).try_normalize().ok_or(PlanError::Outline)?;
+        let inverse = DVec2::new(axis.x, -axis.y);
+        let mut local = self.clone();
+        let mut points: Vec<_> = local.outline.iter_mut().chain(local.inner_walls.iter_mut().flatten())
+            .chain(local.stairwells.iter_mut().flat_map(|hole| &mut hole.corners)).collect();
+        let scale = points.iter().map(|p| p.abs().max_element()).fold(0.0, f32::max);
+        for point in &mut points {
+            **point = inverse.rotate(point.as_dvec2() - origin).as_vec2();
+        }
+        // Coordinates that differ by the uncertainty of the input are on the
+        // same line. Keep them together when the Boolean kernel snaps its grid.
+        let precision = mesh::input_precision(scale).min(CLEARANCE * 0.5);
+        for dimension in 0..2 {
+            points.sort_unstable_by(|a, b| a[dimension].total_cmp(&b[dimension]));
+            let mut line = f32::NEG_INFINITY;
+            for point in &mut points {
+                if point[dimension] - line <= precision {
+                    point[dimension] = line;
+                } else {
+                    line = point[dimension];
+                }
+            }
+        }
+        Ok((WallFrame { origin, axis }, local))
+    }
+
+    fn build_inner(&self, join: bool, frame: &WallFrame) -> Result<Building, PlanError> {
         let layout = self.layout()?;
         let room_list = room_list(&layout.rooms, self.floors);
         let mut mesh = mesh::building_mesh();
@@ -146,7 +191,7 @@ impl FloorPlan {
             let bottom = floor as f32 * self.height;
             let top = bottom + self.clear_height(floor);
             let mut walls = mesh::building_mesh();
-            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, |mid, _| {
+            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, frame, |mid, _| {
                 if inside(&outline, mid) { INNER } else { OUTER }
             });
             let cutters = self
@@ -183,6 +228,7 @@ impl FloorPlan {
                 bottom - self.slab_depth() - if join { CLEARANCE } else { 0.0 },
                 bottom + if join { CLEARANCE } else { 0.0 },
                 FLOOR,
+                frame,
                 |_, exterior| if exterior { OUTER } else { FLOOR },
             );
             pieces.push(slab_mesh);
@@ -194,6 +240,7 @@ impl FloorPlan {
             self.height * self.floors as f32,
             self.slab_depth(),
             self.roof_overlap(),
+            frame,
         );
         pieces.push(roof);
         if join {
@@ -524,6 +571,7 @@ fn room_list(shapes: &Shapes, floors: u32) -> Vec<Room> {
 mod tests {
     use super::*;
     use crate::RoofStyle;
+    use glam::Vec3Swizzles;
 
     fn plan() -> FloorPlan {
         let outline = [
@@ -736,6 +784,134 @@ mod tests {
         let polygons = crate::PolygonMesh::from_triangles(&solid).unwrap();
         polygons.validate().unwrap();
         assert!(polygons.faces.iter().any(|face| polygons.materials[face.material as usize] == "Roof"));
+    }
+
+    fn slanted_plans() -> impl Iterator<Item = (&'static str, Vec2, FloorPlan, Option<RoofFault>)> {
+        [Vec2::ZERO, Vec2::splat(60.0), Vec2::splat(2_000.0)].into_iter().flat_map(|offset| {
+            let turned = [("17-degree L plan", 17.0_f32), ("45-degree L plan", 45.0)]
+                .into_iter().map(move |(name, degrees)| {
+                    let mut plan = plan();
+                    let turn = Vec2::from_angle(degrees.to_radians());
+                    for point in plan.outline.iter_mut().chain(plan.inner_walls.iter_mut().flatten()) {
+                        *point = turn.rotate(*point) + offset;
+                    }
+                    plan.roof.style = RoofStyle::Gable;
+                    plan.openings.extend([
+                        Opening { wall: 0, along: 2.0, size: Vec2::new(1.0, 2.0), sill: 0.0, floor: 0 },
+                        Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 0 },
+                        Opening { wall: 2, along: 1.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 1 },
+                    ]);
+                    (name, offset, plan, None)
+                });
+
+            let mut chamfered = plan();
+            chamfered.outline = [[0.0, 0.0], [8.0, 0.0], [8.0, 4.0], [6.0, 6.0], [0.0, 6.0]]
+                .map(|point| Vec2::from_array(point) + offset).to_vec();
+            chamfered.inner_walls.clear();
+            chamfered.roof.style = RoofStyle::Gable;
+            chamfered.openings.push(Opening {
+                wall: 2, along: 1.45, size: Vec2::new(1.2, 1.0), sill: 0.85, floor: 1,
+            });
+
+            let mut partition = plan();
+            partition.outline = [[0.0, 0.0], [8.0, 0.0], [8.0, 6.0], [0.0, 6.0]]
+                .map(|point| Vec2::from_array(point) + offset).to_vec();
+            partition.inner_walls = vec![[Vec2::new(2.0, 0.0) + offset, Vec2::new(8.0, 3.464) + offset]];
+            partition.roof.style = RoofStyle::Gable;
+            partition.openings.push(Opening {
+                wall: 4, along: 3.2, size: Vec2::new(1.15, 2.0), sill: 0.0, floor: 0,
+            });
+
+            let mut slanted_first = chamfered.clone();
+            slanted_first.outline.rotate_left(2);
+            slanted_first.openings[0].wall = 0;
+
+            turned.chain([
+                ("chamfered exterior", offset, chamfered, Some(RoofFault::Angles)),
+                ("slanted first wall", offset, slanted_first, Some(RoofFault::Angles)),
+                ("30-degree partition", offset, partition, None),
+            ])
+        })
+    }
+
+    #[test]
+    fn slanted_walls_keep_their_openings_and_collision() {
+        for (name, offset, plan, roof_fault) in slanted_plans() {
+            let built = plan.build().unwrap_or_else(|why| panic!("building for {name} at {offset}: {why}"));
+            assert_eq!(built.roof_fault, roof_fault, "{name} at {offset}");
+            assert!(built.mesh.triangle_slots.contains(&mesh::ROOF), "{name} at {offset} has a roof");
+            let solid = plan.solid().unwrap_or_else(|why| panic!("solid for {name} at {offset}: {why}"));
+            solid.validate().unwrap();
+            let hits = |center: Vec3, normal: Vec3| {
+                let start = center - normal;
+                let step = normal * 2.0;
+                solid.indices.iter().any(|triangle| {
+                    let points = triangle.map(|i| solid.positions[i as usize]);
+                    let [a, b, c] = points;
+                    let plane = (b - a).cross(c - a).normalize_or_zero();
+                    let toward = step.dot(plane);
+                    if toward.abs() < 1e-6 {
+                        return false;
+                    }
+                    let along = (a - start).dot(plane) / toward;
+                    let hit = start + step * along;
+                    (0.0..=1.0).contains(&along)
+                        && mesh::edges(&points).all(|(&u, &v)| (v - u).cross(hit - u).dot(plane) >= -1e-6)
+                })
+            };
+            for opening in built.openings {
+                let placed = opening.unwrap_or_else(|why| panic!("opening for {name} at {offset}: {why:?}"));
+                let center = placed.position + Vec3::Y * (placed.size.y * 0.5);
+                let normal = placed.rotation * Vec3::Z * 0.3;
+                let beside = placed.rotation * Vec3::X * (placed.size.x * 0.5 + 0.12);
+                assert!(!hits(center, normal), "opening is blocked for {name} at {offset}");
+                assert!(hits(center + beside, normal), "wall is missing for {name} at {offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn slanted_walls_only_convert_to_valid_editable_faces() {
+        for (name, offset, plan, _) in slanted_plans() {
+            let solid = plan.solid().unwrap_or_else(|why| panic!("solid for {name} at {offset}: {why}"));
+            match crate::PolygonMesh::from_triangles(&solid) {
+                Ok(polygons) => polygons.validate().unwrap(),
+                Err(why @ (crate::EditError::Intersection | crate::EditError::Face)) => {
+                    // The rendered surface and collision are still valid. Keep the source plan
+                    // if the stricter polygon editor can't represent its faces safely.
+                    let must_convert = (name == "17-degree L plan" && offset == Vec2::splat(60.0))
+                        || (name == "30-degree partition" && offset == Vec2::ZERO);
+                    assert!(!must_convert, "{name} at {offset} used to convert: {why}");
+                    eprintln!("{name} at {offset} keeps its floor plan: {why}");
+                }
+                Err(why) => panic!("unexpected result converting {name} at {offset}: {why}"),
+            }
+        }
+    }
+
+    #[test]
+    fn moving_the_first_corner_keeps_the_floor_texture_in_the_plan_frame() {
+        let tiled = |building: Building| {
+            let mesh = building.mesh;
+            mesh.indices.iter().zip(&mesh.triangle_slots)
+                .filter(|(_, slot)| **slot == FLOOR)
+                .flat_map(|(triangle, _)| triangle)
+                .map(|&index| index as usize)
+                .filter(|&i| mesh.normals[i].y.abs() > 0.9)
+                .map(|i| (mesh.positions[i], mesh.uvs[i]))
+                .collect::<Vec<_>>()
+        };
+        let mut plan = plan();
+        plan.inner_walls.clear();
+        let before = tiled(plan.build().unwrap());
+        plan.outline[0] = Vec2::new(0.5, 0.25);
+        let after = tiled(plan.build().unwrap());
+        assert!(before.iter().chain(&after).all(|(p, uv)| uv.abs_diff_eq(p.xz(), 1e-5)));
+        let shared = before.iter().filter_map(|(p, uv)| {
+            after.iter().find(|(new, _)| new.abs_diff_eq(*p, 1e-4)).map(|(_, new_uv)| (uv, new_uv))
+        }).collect::<Vec<_>>();
+        assert!(!shared.is_empty(), "some floor corners are unchanged");
+        assert!(shared.into_iter().all(|(uv, new_uv)| uv.abs_diff_eq(*new_uv, 1e-4)));
     }
 
     #[test]

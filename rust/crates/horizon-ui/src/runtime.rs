@@ -34,6 +34,7 @@ use crate::visual::{ResizeDrag, ResizeEdges, Visual, VisualValue};
 use crate::widget::{Action, Appearance, Cursor, Drawing, EventCtx, Paint, SkinGuard, SkinScope, Widget};
 use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
+use horizon_core::diagnostics::SlowRender;
 use horizon_graphics::effects::GlassParams;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, Gamepad, GamepadInput, InputEvent, InputState, Key, Phase, Pointer, PointerKind, Scroll};
@@ -1213,6 +1214,7 @@ impl Ui {
     /// tooltip it fades in and rises 4px; a click, key, scroll or leaving the widget puts it away. The next one
     /// comes at once, for somebody who goes along a row of icons.
     fn update_standalone_tip(&mut self, input: &InputState, dt: f32) {
+        let _slow = SlowRender::scope("the interface", "update tooltips");
         let dismiss = input.events().iter().any(Self::dismisses_tooltip);
         let moved = input.mouse_delta != Vec2::ZERO;
         if self.tip.is_of_focus {
@@ -1392,6 +1394,7 @@ impl Ui {
     }
 
     fn take_frame(&mut self, input: &InputState, viewport: Rect, dt: f32) {
+        let prepare = SlowRender::start();
         let _language = self.sync_locale();
         let _appearance = self.appearance.enter();
         let before = (self.focused, self.hovered, self.capture);
@@ -1426,6 +1429,7 @@ impl Ui {
         if self.layout_pending {
             self.layout(viewport);
         }
+        SlowRender::stop(prepare, "the interface", "prepare layout");
         let mut out = FrameOutput::default();
 
         // Let scrolling targets cancel pending programmatic reveals before `tick_all` consumes them,
@@ -1435,11 +1439,14 @@ impl Ui {
         if self.keys == Keys::Menu {
             self.keep_a_choice(input, opened);
         }
+        let ticks = SlowRender::start();
         self.tick_all(dt, &mut out);
+        SlowRender::stop(ticks, "the interface", "update controls");
         self.step_visuals(dt);
         if let Some(state) = self.autoscroll.as_mut().filter(|state| !state.latched) {
             state.held_for += if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         }
+        let events = SlowRender::start();
         let mut taken = false;
         for e in input.events() {
             // Letting go is still heard, or a button that a key pressed would stay down.
@@ -1464,6 +1471,8 @@ impl Ui {
             let time = input.events().last().map_or(0.0, |event| event.time);
             self.leave_hovered(time, input.modifiers, &mut out);
         }
+        SlowRender::stop(events, "the interface", "route input events");
+        let finish = SlowRender::start();
         if self.keys == Keys::Menu {
             self.route_pads(input, dt, opened, &mut out);
         }
@@ -1481,6 +1490,7 @@ impl Ui {
         if before != (self.focused, self.hovered, self.capture) {
             self.invalidate();
         }
+        SlowRender::stop(finish, "the interface", "apply input and update hover");
     }
 
     /// Tells the area the pointer scrolls in that it is there, and the one before that it went.

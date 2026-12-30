@@ -60,6 +60,7 @@ pub(crate) fn build(
     height: f32,
     thickness: f32,
     overlap: f32,
+    texture: &mesh::WallFrame,
 ) -> (TriMesh, Option<RoofFault>) {
     if spec.style == RoofStyle::None {
         return (mesh::building_mesh(), None);
@@ -76,6 +77,7 @@ pub(crate) fn build(
             base,
             eave,
             ROOF,
+            texture,
             |_, _| ROOF,
         );
         (mesh, fault)
@@ -102,7 +104,7 @@ pub(crate) fn build(
             eave,
             pitch,
         };
-        roof.mesh(spec.style, frame)
+        roof.mesh(spec.style, frame, texture)
     });
     let Some(first) = sections.next() else {
         return flat(Some(RoofFault::Angles));
@@ -224,7 +226,7 @@ struct Section {
 }
 
 impl Section {
-    fn mesh(&self, style: RoofStyle, frame: Frame) -> TriMesh {
+    fn mesh(&self, style: RoofStyle, frame: Frame, texture: &mesh::WallFrame) -> TriMesh {
         let size = self.high - self.low;
         let ridge_x = size.x >= size.y;
         let width = size.min_element();
@@ -257,7 +259,7 @@ impl Section {
         let ridge = ridge.map(|p| on_frame(p, self.eave + width * 0.5 * self.pitch));
         let face_center = on_frame(center, self.base + (self.eave - self.base) * 0.5);
         let mut mesh = mesh::building_mesh();
-        roof_face(&mut mesh, &bottom, face_center, ROOF);
+        roof_face(&mut mesh, &bottom, face_center, ROOF, texture);
         for i in 0..4 {
             let j = (i + 1) % 4;
             let (first, second) = match (ridge_x, i) {
@@ -276,18 +278,19 @@ impl Section {
                 &[bottom[i], bottom[j], eaves[j], eaves[i]],
                 face_center,
                 slot,
+                texture,
             );
             let mut slope = vec![eaves[i], eaves[j], ridge[second]];
             if ridge[first].distance_squared(ridge[second]) > EPS * EPS {
                 slope.push(ridge[first]);
             }
-            roof_face(&mut mesh, &slope, face_center, slot);
+            roof_face(&mut mesh, &slope, face_center, slot, texture);
         }
         mesh
     }
 }
 
-fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3, slot: u8) {
+fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3, slot: u8, texture: &mesh::WallFrame) {
     let normal = (points[1] - points[0])
         .cross(points[2] - points[0])
         .normalize_or_zero();
@@ -296,13 +299,17 @@ fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3, slot: u8) {
     } else {
         normal
     };
-    let u = Vec3::Y.cross(normal).try_normalize().unwrap_or(Vec3::X);
-    let v = normal.cross(u);
+    let surface = texture.vector(normal);
+    let u = Vec3::Y.cross(surface).try_normalize().unwrap_or(Vec3::X);
+    let v = surface.cross(u);
     face(
         mesh,
         points,
         normal,
-        |p| Vec2::new(p.dot(u), p.dot(v)),
+        |p| {
+            let at = texture.position(p);
+            Vec2::new(at.dot(u), at.dot(v))
+        },
         (2..points.len() as u32).map(|i| [0, i - 1, i]),
         slot,
     );

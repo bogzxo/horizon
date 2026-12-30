@@ -86,6 +86,12 @@ fn paint_points(canvas: &mut Canvas, t: &Theme, line: &ListLine, room: &mut Rect
     for (color, _) in line.dots.iter().rev() {
         point(control::POINT, space::HAIR, *color);
     }
+    if let Some((color, _)) = line.swatch {
+        let side = control::SWATCH;
+        let place = Rect::new(room.right() - side, (room.center().y - side * 0.5).round(), side, side);
+        parts::swatch(canvas, place, color, t.text.with_alpha(t.text.a * strength));
+        room.width = (room.width - side - space::NEAR).max(0.0);
+    }
 }
 
 /// What every line is drawn with.

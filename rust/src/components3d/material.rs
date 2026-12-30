@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Vec2, Vec3, Vec4};
+use horizon_core::Color;
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, FieldSet3D, MaterialWear3D, registry};
@@ -19,6 +20,7 @@ use crate::assets2d::PropertyKind;
 use crate::hidl::Value;
 use crate::hidl::documents::{PresetKind, read_preset};
 use crate::nature::SurfaceType;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::scene::{EntityId, World};
 
 /// Replaces a material of the mesh beside it.
@@ -352,6 +354,29 @@ impl Material3D {
         Self { material, ..Self::default() }
     }
 
+    /// A material supplied by a model, with its texture slots and colors expressed as a scene material.
+    pub fn from_model(from: &ImportedMaterial) -> Self {
+        let shown = |linear: Vec4| Vec4::from(Color::from(linear.truncate().clamp(Vec3::ZERO, Vec3::ONE).extend(linear.w)).srgb());
+        let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
+        Self {
+            base_color: shown(from.base_color),
+            metallic: from.metallic,
+            roughness: from.roughness,
+            normal_strength: from.normal_strength,
+            occlusion: from.occlusion,
+            emission: MaterialEmission3D { color: shown(from.emissive.extend(1.0)).truncate(), strength: from.emissive_strength },
+            coat: MaterialCoat3D { strength: from.clearcoat, roughness: from.clearcoat_roughness },
+            glass: MaterialGlass3D { opacity: from.opacity, ior: from.ior },
+            alpha_cutout: from.alpha_cutout,
+            two_sided: from.two_sided,
+            translucency: from.translucency,
+            unlit: from.unlit,
+            uv_scale: from.uv_scale,
+            model_maps: maps.iter().any(Option::is_some),
+            ..Self::default()
+        }
+    }
+
     /// The texture with occlusion, roughness and metallic and with what the bumps do from afar, as the renderer wants it. Without a
     /// normal map a single file is taken as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
@@ -457,10 +482,14 @@ pub struct Materials3D {
     version: u64,
 }
 
+fn next_material_version() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Materials3D {
     /// The materials, and a sentence on each field that is wrong. The other fields of such a file count.
     pub fn new(files: impl IntoIterator<Item = (AssetPath, FieldSet3D)>) -> (Self, Vec<String>) {
-        static LAST: AtomicU64 = AtomicU64::new(0);
         let mut wrong = vec![];
         let mut read = |path: &AssetPath, preset: &FieldSet3D| {
             let mut material = Material3D::default();
@@ -482,7 +511,7 @@ impl Materials3D {
             (path, Arc::new(material))
         });
         let all = all.collect();
-        (Self { all, own: BTreeMap::new(), version: LAST.fetch_add(1, Ordering::Relaxed) + 1 }, wrong)
+        (Self { all, own: BTreeMap::new(), version: next_material_version() }, wrong)
     }
 
     /// Reads the material files among the documents of a project, each with all it builds on. `file` gives the text of one.
@@ -516,6 +545,14 @@ impl Materials3D {
 
     pub fn get(&self, path: &AssetPath) -> Option<&Arc<Material3D>> {
         self.all.get(path)
+    }
+
+    /// Changes the wear of a material in a preview copy of this collection.
+    pub fn set_preview_wear(&mut self, path: &AssetPath, amount: f32) {
+        if let Some(material) = self.all.get_mut(path) {
+            Arc::make_mut(material).wear.amount = amount;
+            self.version = next_material_version();
+        }
     }
 
     /// The file that this one builds on.

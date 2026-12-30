@@ -162,6 +162,31 @@ fn a_groom_that_cannot_be_read_leaves_the_cards_and_says_why() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn only_a_shown_figure_warns_once_when_it_never_had_an_animator() {
+    let mut stage = bones::stage(2);
+    let shown = stage.mesh(Vec3::Y);
+    let hidden = stage.mesh(Vec3::X);
+    let name = "ShownHairWithNoAnimator";
+    let hidden_name = "HiddenHairWithNoAnimator";
+    stage.world.entity_mut(shown).unwrap().name = name.to_owned();
+    stage.world.entity_mut(hidden).unwrap().name = hidden_name.to_owned();
+    stage.world.get_mut::<Mesh3D>(hidden).unwrap().visible = false;
+    for id in [shown, hidden] {
+        stage.world.add(id, Hair3D { groom: AssetPath::new("a.groom"), ..Default::default() });
+    }
+    give(&mut stage, &groom("right", &["hand"]));
+    for _ in 0..2 {
+        let frame = stage.frame();
+        assert!(frame.hair.is_empty());
+        assert_ne!(instance(&frame, shown).1.flags & INSTANCE_VISIBLE, 0);
+    }
+    let records = crate::core::logging::logger().buffer().snapshot();
+    let warnings = |figure: &str| records.iter().filter(|record| record.message.contains(figure) && record.message.contains("no Animator3D")).count();
+    assert_eq!((warnings(name), warnings(hidden_name)), (1, 0));
+}
+
+#[test]
 fn two_figures_have_the_same_groom_and_their_own_values() {
     let mut stage = bones::stage(2);
     let (one, other) = (bones::animated(&mut stage, Vec3::Y), bones::animated(&mut stage, Vec3::X));

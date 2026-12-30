@@ -3630,6 +3630,20 @@ mod tests {
         d.move_to(TextPosition::new(line, column), false);
         d
     }
+
+    #[test]
+    fn retained_lines_visit_the_middle_text_and_both_directions_of_history() {
+        let mut document = doc("oldest", 0, 0);
+        document.replace("middle");
+        document.replace("newest");
+        document.undo();
+        assert_eq!(document.text(), "middle");
+
+        let mut visited = Vec::new();
+        document.visit_retained_lines(|line| visited.push(line.to_owned()));
+        visited.sort_unstable();
+        assert_eq!(visited, ["middle", "newest", "oldest"]);
+    }
     #[test]
     fn the_parts_of_a_name_are_stops() {
         let line = "let oneTwo_three = HTTPServer2D__x;";
