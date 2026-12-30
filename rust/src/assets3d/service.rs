@@ -18,7 +18,7 @@ use super::spent;
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MadeMesh, MeshSource, PiecesOf, Whole};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
-    GarmentCoverage, GroundMasks3D, GroundPaint, GrowthMaterials, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D,
+    GarmentCoverage, GroundMasks3D, GroundPaint, GrowthFile3D, GrowthMaterials, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D,
     TerrainHeights3D, provide_rig_with, provide_shape,
 };
 use crate::components3d::{ClipEvent3D, Collider3D, ColliderShape3D, forget_unused, lay_path_meshes, provide_events, shape_of_mesh, show_path_geometry, wanted_of_meshes};
@@ -691,6 +691,18 @@ impl CookService {
     /// Whether a file that was changed is still being read or cooked anew. What came from it before stands in for it meanwhile.
     pub fn is_renewing(&self) -> bool {
         self.meshes.is_renewing() || self.textures.is_renewing() || self.masks.is_renewing() || self.heights.is_renewing() || self.looks.is_renewing()
+    }
+
+    /// The newest read of a requested growth file, without the last good result a viewport may still be drawing.
+    pub fn growth_update(&self, path: &AssetPath) -> Option<CookState<Arc<GrowthFile3D>>> {
+        let ticket = *self.look_tickets.get(&(LookKind::Growth, path.clone()))?;
+        match self.looks.update(ticket)? {
+            CookState::Ready(LookFile::Growth(file)) => Some(CookState::Ready(file)),
+            CookState::Ready(_) => None,
+            CookState::Waiting => Some(CookState::Waiting),
+            CookState::Cooking { progress } => Some(CookState::Cooking { progress }),
+            CookState::Failed(failure) => Some(CookState::Failed(failure)),
+        }
     }
 
     /// Reads the masks of the ground in `world`, so that [`Terrain3D::under`](crate::components3d::Terrain3D::under) knows
