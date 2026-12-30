@@ -184,6 +184,7 @@ impl Kitchen {
             MeshSource::Cut(_) => "block with this cut".into(),
             MeshSource::Pieces(pieces) => pieces.title(),
             MeshSource::Terrain(_) => "terrain section".into(),
+            MeshSource::Made(recipe) => recipe.title().into(),
         };
         let Some(packed) = self.packed.mesh(source, options).cloned() else {
             return Box::pin(async { Err(CookFailure::NotPacked { what }) });

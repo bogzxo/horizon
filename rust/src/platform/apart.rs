@@ -19,12 +19,12 @@ use super::*;
 /// As much as the main thread of a program has, see `build.rs`. Only addresses, memory is taken where the stack is used.
 const STACK: usize = 8 << 20;
 
-/// How many threads a game has that has one of its own: 3, with the window and the renderer. `HORIZON_THREADS` sets fewer to compare
-/// them: 2 leaves the renderer with the game, and with 1 the player runs everything in the event loop.
+/// How many threads the player gives a game. With 1 it runs everything in the event loop, 2 gives the game a thread beside the one of
+/// its window, and 3 the renderer one too. `HORIZON_THREADS` sets it. The default stays at 1 pending the desktop sample measurements.
 pub fn game_threads() -> u32 {
     static THREADS: LazyLock<u32> = LazyLock::new(|| {
         let set = std::env::var("HORIZON_THREADS").ok().and_then(|text| text.trim().parse().ok());
-        set.filter(|threads| (1..=3).contains(threads)).unwrap_or(3)
+        set.filter(|threads| (1..=3).contains(threads)).unwrap_or(1)
     });
     *THREADS
 }
@@ -45,6 +45,29 @@ enum ToWindow {
     Ended,
 }
 
+#[derive(Clone)]
+pub(super) struct SurfaceOwner(EventLoopProxy<ToWindow>);
+
+impl SurfaceOwner {
+    pub fn create(
+        &self,
+        instance: wgpu::Instance,
+        window: Arc<Window>,
+    ) -> Result<wgpu::Surface<'static>, RunError> {
+        // winit exposes the window handle on its owning thread. Passing the
+        // Arc to wgpu also keeps the native window alive for the surface.
+        let (give, given) = mpsc::sync_channel(1);
+        self.0
+            .send_event(ToWindow::Errand(Box::new(move |_| {
+                let _ = give.send(instance.create_surface(window));
+            })))
+            .map_err(|_| RunError::StockPlayer("the window thread has stopped".into()))?;
+        Ok(given
+            .recv()
+            .map_err(|_| RunError::StockPlayer("the window thread has stopped".into()))??)
+    }
+}
+
 /// The event loop as the game's thread sees it.
 pub(super) struct Line {
     window: EventLoopProxy<ToWindow>,
@@ -53,6 +76,10 @@ pub(super) struct Line {
 }
 
 impl Line {
+    pub fn surface_owner(&self) -> SurfaceOwner {
+        SurfaceOwner(self.window.clone())
+    }
+
     pub fn exit(&self) {
         self.exits.set(true);
     }
@@ -286,27 +313,71 @@ mod tests {
         std::thread::current().name().unwrap_or_default().to_owned()
     }
 
-    /// Asks for a picture, stands still for a while, and ends.
+    enum Step {
+        Start,
+        Capturing(Receiver<()>),
+        Resizing,
+        Detaching(u64),
+        Reattaching(u64),
+        Closing(Receiver<()>),
+    }
+
     struct Short {
-        ticks: u32,
+        step: Step,
+        ends: Instant,
         tell: Sender<(&'static str, String)>,
+    }
+
+    impl Short {
+        const RESIZED: [u32; 2] = [480, 240];
+
+        fn capture(&self, ctx: &mut crate::SceneContext<'_>, label: &'static str) -> Receiver<()> {
+            let (done, captured) = mpsc::channel();
+            let tell = self.tell.clone();
+            ctx.commands.captures.push(Sink::Pixels(Box::new(move |picture| {
+                let size = picture.map(|picture| [picture.width, picture.height]);
+                let _ = tell.send((label, format!("{size:?}")));
+                let _ = done.send(());
+            })));
+            captured
+        }
     }
 
     impl Scene for Short {
         fn update(&mut self, ctx: &mut crate::SceneContext<'_>, _: f32) {
-            self.ticks += 1;
-            match self.ticks {
-                1 => drop(self.tell.send(("tick", here()))),
-                30 => {
-                    let tell = self.tell.clone();
-                    ctx.commands.captures.push(Sink::Pixels(Box::new(move |picture| {
-                        let size = picture.map(|picture| [picture.width, picture.height]);
-                        let _ = tell.send(("picture", format!("{size:?}")));
-                    })));
+            use crate::{SurfaceState, SurfaceStatus, WindowSize};
+
+            assert!(Instant::now() < self.ends, "the window did not finish its capture and surface changes");
+            let status = ctx.resources.get::<SurfaceStatus>();
+            match &self.step {
+                Step::Start => {
+                    let _ = self.tell.send(("tick", here()));
+                    self.step = Step::Capturing(self.capture(ctx, "first"));
                 }
-                60 => ctx.commands.exit(),
+                Step::Capturing(captured) if captured.try_recv().is_ok() => {
+                    ctx.commands.request_inner_size(WindowSize::Physical(Self::RESIZED));
+                    self.step = Step::Resizing;
+                }
+                Step::Resizing if ctx.commands.window_size().physical == Self::RESIZED => {
+                    self.step = Step::Detaching(ctx.commands.surface(SurfaceCommand::Detach));
+                }
+                Step::Detaching(request) if status.is_some_and(|status| status.last_request == *request) => {
+                    let status = status.unwrap();
+                    assert_eq!(status.error, None, "detaching the surface failed");
+                    assert_eq!(status.state, SurfaceState::Detached);
+                    self.step = Step::Reattaching(ctx.commands.surface(SurfaceCommand::Reattach));
+                }
+                Step::Reattaching(request) if status.is_some_and(|status| status.last_request == *request) => {
+                    let status = status.unwrap();
+                    assert_eq!(status.error, None, "reattaching the surface failed");
+                    assert_eq!(status.state, SurfaceState::Attached);
+                    assert_eq!(status.extent, Self::RESIZED);
+                    self.step = Step::Closing(self.capture(ctx, "reattached"));
+                }
+                Step::Closing(captured) if captured.try_recv().is_ok() => ctx.commands.exit(),
                 _ => {}
             }
+            ctx.commands.request_frame();
         }
     }
 
@@ -314,19 +385,33 @@ mod tests {
     #[ignore = "needs a GPU and a desktop"]
     fn a_game_runs_beside_its_window_until_it_ends() {
         let (tell, told) = mpsc::channel();
-        let rendered = on_game_thread(move |thread| {
+        let start = move || {
             let mut config = crate::EngineConfig::new("Horizon game thread test", 320, 180);
-            (config.window.visible, config.window.vsync) = (false, false);
-            // The window's thread answers while the game does something else.
-            let window = thread.window.clone();
-            let (give, given) = mpsc::channel();
-            let _ = window.send_event(ToWindow::Errand(Box::new(move |_| drop(give.send(here())))));
-            let window = given.recv_timeout(Duration::from_secs(5)).expect("the window's thread answers");
-            assert_ne!(window, here());
-            thread.run(GameEngine::new(config), Short { ticks: 0, tell }).map_err(|error| error.to_string())
-        });
-        assert_eq!(rendered.unwrap(), Ok(()));
+            config.window.visible = test_level() == Some(WindowLevel::AlwaysOnBottom);
+            config.window.vsync = false;
+            (GameEngine::new(config), Short { step: Step::Start, ends: Instant::now() + Duration::from_secs(45), tell })
+        };
+        let expected_thread = if game_threads() == 1 {
+            let (engine, scene) = start();
+            engine.run(scene).unwrap();
+            here()
+        } else {
+            on_game_thread(move |thread| {
+                let line = thread.window.clone();
+                let (give, given) = mpsc::channel();
+                let _ = line.send_event(ToWindow::Errand(Box::new(move |_| drop(give.send(here())))));
+                let window = given.recv_timeout(Duration::from_secs(5)).expect("the window's thread answers");
+                assert_ne!(window, here());
+                let (engine, scene) = start();
+                thread.run(engine, scene).map_err(|error| error.to_string())
+            }).unwrap().unwrap();
+            "horizon-simulation".to_owned()
+        };
         let told: Vec<_> = told.iter().collect();
-        assert_eq!(told, [("tick", "horizon-simulation".to_owned()), ("picture", "Ok([320, 180])".to_owned())]);
+        assert_eq!(told, [
+            ("tick", expected_thread),
+            ("first", "Ok([320, 180])".to_owned()),
+            ("reattached", "Ok([480, 240])".to_owned()),
+        ]);
     }
 }

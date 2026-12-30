@@ -464,6 +464,7 @@ impl Kitchen {
                 Whole::Block(tree) => self.broken_block(tree, pieces, options, live, jobs, &mender),
             },
             MeshSource::Terrain(part) => self.block(ground::mesh_of(part), options, keep, live, jobs, &mender),
+            MeshSource::Made(recipe) => Err(CookFailure::MadeUnavailable { what: recipe.title() }),
         }
     }
 

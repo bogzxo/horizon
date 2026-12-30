@@ -70,7 +70,7 @@ entity Brook {
 - **Rivers:** `River3D` flows along a sibling `Path3D` whose points are relative to the entity, carves into `Terrain3D` via `carves_terrain`, turns steep drops into waterfalls, and scales agitation via `turbulence` from `0` to `3`.
 
 - **Roads:** `Road3D` levels and paints the terrain below a sibling `Path3D` as wide as its `width`; `terrain_layer` names the `TerrainLayer3D`, `slope_limit` flattens steep stretches, and terrain below water stays unchanged.
-- **Fences and rows:** `Fence3D` repeats `model` along a sibling `Path3D` on the ground, also beside a `Road3D` with `side: left | right | both` and `edge_distance`; `spacing: 0` joins sections, `> 0` places single posts, lamps or trees.
+- **Fences and rows:** `PathMesh3D` repeats `model` along a sibling `Path3D` on the ground, also beside a `Road3D` with `side: left | right | both` and `edge_distance`; `spacing: 0` joins sections, `> 0` places single posts, lamps or trees.
 - **Rules for layers:** `slope_min`, `altitude_min` and `altitude_max` of a `TerrainLayer3D` cover by slope and height without painting (rock on cliffs, snow above 60 m, sand below 1 m).
 - **Openings:** `TerrainHole3D` (`rectangle` or `disc`, `size`) removes terrain rendering and collision for cellars and tunnel entrances.
 - **Many objects:** `Scatter3D` stores the settings of a group placed by Hex; see [dressing.md](dressing.md).

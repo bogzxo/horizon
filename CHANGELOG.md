@@ -8,6 +8,7 @@ What a game or a program has to change when it takes a new version of the engine
 
 - **`.groom` files have version 2.** Each strand names three guides, and a file can hold a changed style. Files of version 1 are refused, and the figure shows its hair cards; make them again with `make_groom.py`. In Rust, `Groom::guides` is now `Groom::follows`, and `Hair` has a `style`.
 - **The fields of `Material3D` are in groups:** `maps`, `emission`, `coat`, `glass` and the new ones below. `tile_size` in meters replaces `triplanar`.
+- **`Fence3D` is now `PathMesh3D`**, and `FenceSide3D` is `PathSide3D`. Scenes with the old name are refused. The fields keep their names.
 - **`SecondaryWindowRegistry` and `DesktopServices::refresh_monitors_in_loop` take a `WindowLoop`** in place of winit's `ActiveEventLoop`. `WindowLoop::here(events)` makes one.
 
 ### New
@@ -21,7 +22,8 @@ What a game or a program has to change when it takes a new version of the engine
 - **Games can use full screen from project and script.** `fullscreen: true` in `project.hor` starts a game in full screen, and `set_fullscreen(on)` and `is_fullscreen()` switch and read it while the game runs. In Rust, `SceneCommands::is_fullscreen` returns the state of the window, whoever changed it, and `TickInput::fullscreen` gives it to the scripts of a tick.
 - **Hair can be combed and cut.** `hair3d::HairEdit` opens a groom with its model and takes strokes of a brush (`Comb`, `Smooth`, `Cut`), with mirroring, picking, Undo and the finished `.groom` file. Hair keeps its length and stays out of the head. The normals and the light between the strands are calculated in the background after each stroke. It needs no window, so scripts and agents use it too.
 - **One figure can have hair of its own.** The resource `HairStyles3D` gives a figure another style than its file, for example after a haircut in the game.
-- **Games run on three threads on Windows and Linux too.** `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns, so there is no additional input delay. Games in Rust use `on_game_thread` in place of `GameEngine::run`. `HORIZON_THREADS=1` or `2` runs the player with fewer threads for comparison.
+- **Paths can have sharp corners.** `corners: sharp` in a `Path3D` joins its points with straight lines.
+- **Games can run on three threads on Windows and Linux.** With `HORIZON_THREADS=3`, `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns. Games in Rust use `on_game_thread` in place of `GameEngine::run`. With `2`, the renderer stays with the simulation. The player defaults to one thread.
 
 ## Release 5.1, 30 December 2026
 

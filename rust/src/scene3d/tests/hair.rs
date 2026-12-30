@@ -110,6 +110,29 @@ fn strands_for_another_model_are_left_out() {
 }
 
 #[test]
+fn a_hidden_figure_with_an_animator_does_not_warn_about_missing_animation() {
+    let mut stage = bones::stage(2);
+    let hidden = bones::animated(&mut stage, Vec3::Y);
+    stage.world.entity_mut(hidden).unwrap().name = "HiddenAnimatedHair".to_owned();
+    stage.world.add(hidden, Hair3D { groom: AssetPath::new("a.groom"), ..Default::default() });
+    give(&mut stage, &groom("right", &["hand"]));
+    let (at, shown) = instance(&stage.frame(), hidden);
+    assert_ne!(shown.pose, 0);
+    stage.world.get_mut::<Mesh3D>(hidden).unwrap().visible = false;
+    let frame = stage.frame();
+    let hidden = frame.instances[at];
+    assert_eq!(hidden.flags & INSTANCE_VISIBLE, 0);
+    assert_eq!(hidden.pose, 0);
+    assert!(frame.hair.iter().any(|hair| hair.instance == at as u32), "the groom still belongs to the hidden instance");
+
+    let logger = crate::core::logging::logger();
+    assert!(logger.enabled(crate::core::logging::LogLevel::Warning));
+    let records = logger.buffer().snapshot();
+    let warned = |name: &str| records.iter().any(|record| record.message.contains(name) && record.message.contains("no Animator3D"));
+    assert!(!warned("HiddenAnimatedHair"));
+}
+
+#[test]
 fn a_groom_that_cannot_be_read_leaves_the_cards_and_says_why() {
     let mut stage = bones::stage(2);
     let id = bones::animated(&mut stage, Vec3::Y);
