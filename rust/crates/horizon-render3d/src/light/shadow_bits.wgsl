@@ -167,7 +167,7 @@ fn lamp_read_short(first: u32, source_radius: f32, position: vec3<f32>, now: vec
     return lamp_ratio(maps, middle + edge * radius, normal, finest, far_off, level, push) <= 0.0;
 }
 /// `local_ratio` for a point that is off its surface already as far as `wanted` asks for.
-fn lamp_ratio(maps: LampMaps, start: vec3<f32>, normal: vec3<f32>, finest: f32, far_off: f32, wanted: u32, push: vec4<f32>) -> f32 {
+fn lamp_ratio(maps: LampMaps, start: vec3<f32>, normal: vec3<f32>, finest: f32, far_off: f32, wanted: u32, push: LampPush) -> f32 {
     var p = start;
     var level = wanted;
     for (var round = 0u; round < 2u; round++) {
@@ -199,7 +199,7 @@ fn lamp_ratio(maps: LampMaps, start: vec3<f32>, normal: vec3<f32>, finest: f32, 
         let there = answer >> 16u;
         if there == level || round == 1u {
             if TRIAL_LAMP_ASKS == 2u { return max((place.x + place.y) * 1.0e-9 * w / maps.near - 1.0, 0.0); }
-            return max(lamp_depth(answer, place, view, p, normal, push) * w / maps.near - 1.0, 0.0);
+            return max(lamp_depth(answer, place, view, w, maps.near, p, normal, push) * w / maps.near - 1.0, 0.0);
         }
         p += normal * (lamp_offset(finest * f32(1u << there), far_off) - lamp_offset(finest * f32(1u << level), far_off));
         level = there;

@@ -1,12 +1,16 @@
 // sways.wgsl: plants that the wind moves. They are drawn upright into pages of their own at the end of the atlas, and
 // whoever reads a shadow looks up the place where the wind has them from. How far that is stands in a field of 16 x 16
-// cells for each of these pages. So the wind never has a page drawn again. Goes after common.wgsl, geometry.wgsl,
+// cells for each of these pages, which is worked out once a frame. So the wind never has a page drawn again. Goes after common.wgsl, geometry.wgsl,
 // views.wgsl and store.wgsl.
 //
 // A field is made from the corners of the clusters in its page, in cells that hold those nearest to the light.
 @group(3) @binding(27) var<storage, read_write> fields: array<atomic<u32>>;
 const CELLS = 16u; const CELL_WORDS = 6u;          // the nearest, sums of stem and branch, how many, phases, and where it stands
 const FIELD = CELLS * CELLS;
+/// Once a field is made the first two words of a cell have what the wind of each frame is applied to. In the first is how far the
+/// strongest wind moves the stem and the branch there, ten bits each in steps of 1 / 256 m, and the phases of both. In the second is
+/// where in the gusts the plant stands, in eighths of a cell along x and z, and whether it is a large one, and then the most that a
+/// stem and a branch move in the cells around, seven bits each in steps of 1 / 32 m.
 /// Corners up to a metre behind the nearest one count, in steps of 1 / 256 m.
 const BEHIND = 256u;
 /// What lies in the page itself comes before what is only moved into it.
@@ -260,7 +264,82 @@ fn cs_field_spread(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         most = max(most, cells[beside.y * i32(CELLS) + beside.x].xy);
     }
     let wide = vec2<u32>(min(ceil(most / 8.0), vec2<f32>(127.0)));
+    atomicStore(&fields[at], u32(mine.x + 0.5) | (u32(mine.y + 0.5) << 10u) | (phase.x << 20u));
+    atomicStore(&fields[at + 1u], phase.y | (wide.x << 17u) | (wide.y << 24u));
+}
+
+/// The wind of this frame in `pages`, as floats from -1 to 1, in 128 phases each as `GpuWind` has them: how far a full gust leans stems,
+/// how branches swing in a breeze and how they do in a full gust. Then the way it blows along x and z, and the gusts of `GpuWind`.
+const WIND_AT = 121857u; const GUSTS_AT = 122243u;
+fn wind_now(at: u32) -> f32 { return bitcast<f32>(pages[WIND_AT + at]); }
+/// The gust in a cell, from 0 to 1, and the sine of how far it turns aside.
+fn gust_in(cell: vec2<u32>, slow: bool) -> vec2<f32> {
+    let word = pages[GUSTS_AT + (cell.y & 31u) * 32u + (cell.x & 31u)];
+    return vec2<f32>(f32(select(word & 2047u, (word >> 22u) * 2u, slow)) / 2047.0, (f32((word >> 11u) & 2047u) - 1023.0) / 1023.0);
+}
+/// What `gust_at` of gusts.wgsl gives the plant that the second word of a cell is about.
+fn gust_of(word: u32) -> vec2<f32> {
+    let at = vec2<u32>(word, word >> 8u) & vec2<u32>(255u);
+    if ((word >> 16u) & 1u) != 0u { return gust_in((at + 4u) >> vec2<u32>(3u), true); }
+    let cell = at >> vec2<u32>(3u);
+    let f = vec2<f32>(at & vec2<u32>(7u)) / 8.0;
+    return mix(mix(gust_in(cell, false), gust_in(cell + vec2<u32>(1u, 0u), false), f.x),
+               mix(gust_in(cell + vec2<u32>(0u, 1u), false), gust_in(cell + vec2<u32>(1u), false), f.x), f.y);
+}
+/// How far the wind has moved the plants of a cell, in metres, and the most that it moves those around by at any moment.
+fn push_of(has: u32, stands: u32) -> vec4<f32> {
+    let gust = gust_of(stands);
+    let kind = ((stands >> 16u) & 1u) * 64u;
+    let stem = f32(has & 1023u) / 256.0;
+    let branch = f32((has >> 10u) & 1023u) / 256.0;
+    let phase = kind + (has >> 26u);
+    let later = kind + (((has >> 26u) + 16u) & 63u);
+    let along = stem * gust.x * wind_now(kind + ((has >> 20u) & 63u)) + branch * mix(wind_now(128u + phase), wind_now(256u + phase), gust.x);
+    let across = branch * mix(wind_now(128u + later), wind_now(256u + later), gust.x) * 0.5;
+    let ahead = sqrt(max(1.0 - gust.y * gust.y, 0.0));
+    // Two moments a quarter of a swing apart say how wide a branch swings, whenever one looks.
+    let calm = length(vec2<f32>(wind_now(128u + phase), wind_now(128u + later)));
+    let widest = vec2<f32>(vec2<u32>(stands >> 17u, stands >> 24u) & vec2<u32>(127u)) / 32.0;
+    let sum = vec3<f32>(along * ahead - across * gust.y, across, along * gust.y + across * ahead);
+    let way = vec2<f32>(wind_now(384u), wind_now(385u));
+    return vec4<f32>(sum.x * way.x - sum.z * way.y, sum.y, sum.x * way.y + sum.z * way.x, widest.x * gust.x + widest.y * mix(calm, 1.0, gust.x));
+}
+
+/// The page of a group + 1, or 0 for a place without one.
+var<workgroup> sways_in: u32;
+
+/// How far the wind of this frame moves the plants in each cell, as whoever reads a shadow wants to know it: `SHADOW_FIELDS` of
+/// shadow.wgsl. It also runs while the pages rest, because the wind doesn't.
+@compute @workgroup_size(256)
+fn cs_sway_push(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if local == 0u {
+        sways_in = 0u;
+        if group.x < shadows.plants && slots[shadows.slots + group.x].page != 0u { sways_in = slots[slots[shadows.slots + group.x].page - 1u].page; }
+    }
+    let known = workgroupUniformLoad(&sways_in);
+    if known == 0u { return; }
+    let page = known - 1u;
+    let of_cell = (group.x * FIELD + local) * CELL_WORDS;
+    let has = atomicLoad(&fields[of_cell]);
+    var words = vec2<u32>(0u);
+    if (has & 0xfffffu) != 0u {
+        let push = push_of(has, atomicLoad(&fields[of_cell + 1u]));
+        var way = push.xyz / 8.0;
+        if page >= LOCAL_PAGES { way = vec3<f32>(lamp_shift(page, vec2<u32>(local % CELLS, local / CELLS), push.xyz) / 2048.0, 0.0); }
+        words = vec2<u32>(pack2x16snorm(way.xy), pack2x16snorm(vec2<f32>(way.z, push.w / 8.0)));
+    }
     let word = SWAY_FIELDS + (group.x * FIELD + local) * 2u;
-    pages[word] = u32(mine.x + 0.5) | (u32(mine.y + 0.5) << 10u) | (phase.x << 20u);
-    pages[word + 1u] = phase.y | (wide.x << 17u) | (wide.y << 24u);
+    pages[word] = words.x;
+    pages[word + 1u] = words.y;
+}
+/// How far that is in the page of a lamp, in texels against the wind. The field has the way at a distance of 4 m, and it grows with the
+/// distance, so for all points on a ray of the lamp it is the same.
+fn lamp_shift(page: u32, cell: vec2<u32>, push: vec3<f32>) -> vec2<f32> {
+    let view = view_of(page);
+    let window = place_of(view, page);
+    let texels = f32(window.z * PAGE);
+    let texel = vec2<f32>(window.xy * PAGE) + (vec2<f32>(cell) + 0.5) * f32(PAGE / CELLS);
+    let place = (texel / texels - 0.5) * vec2<f32>(2.0, -2.0);
+    let by = page_views[view].view_proj * vec4<f32>(push * 0.25, 0.0);
+    return ((place - by.xy) / max(1.0 - by.w, 0.1) - place) * vec2<f32>(0.5, -0.5) * texels;
 }

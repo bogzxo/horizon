@@ -2485,6 +2485,51 @@ fn places_in_a_fixed_order(test: &str, size: [u32; 2]) {
     });
 }
 
+/// Pages that nobody draws any more have the shadows of plants where the wind of this very frame has them, for the sun and for lamps,
+/// as if they had been drawn in it.
+#[test]
+#[ignore = "needs a GPU"]
+fn pages_at_rest_have_the_wind_of_the_frame() {
+    each("pages_at_rest_have_the_wind_of_the_frame", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let breeze = |time: f64| crate::wind::Wind { direction: glam::Vec2::new(0.8, -0.6), strength: 0.7, time, ..Default::default() };
+        let wood = |time: f64| {
+            let mut world = small_wood(meshes.len() as u32 - 1);
+            world.views[0].settings.shadow_pool = POOL;
+            world.wind = breeze(time);
+            world
+        };
+        let world = wood(3.0);
+        let points: Vec<Receiver> = [None, Some(0), Some(1)]
+            .into_iter()
+            .flat_map(|light| Rays::new(&world).receivers(&world, light, |_| 0.05, 5_000, &mut Random(9)))
+            .map(|(point, _)| point)
+            .collect();
+        let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+        assert!(frames_to_rest(&mut rig, 200) < 200, "{name}: no rest");
+        let before = rig.ask(&points);
+        // Now and then the passes look again, so the first frame without them counts.
+        let mut time = 3.0;
+        let rested = (0..20).any(|_| {
+            time += 0.7;
+            rig.world.wind = breeze(time);
+            let clock = rig.shadow.clock;
+            rig.draw();
+            rig.shadow.clock == clock
+        });
+        assert!(rested, "{name}: the pages never rest in the wind");
+        let after = rig.ask(&points);
+        let mut fresh = Rig::new(name, gpu, &meshes, wood(time));
+        assert!(frames_to_rest(&mut fresh, 200) < 200, "{name}: no rest");
+        let right = fresh.ask(&points);
+        let others = |found: &[[f32; 2]]| found.iter().zip(&right).filter(|(a, b)| (a[0] > 0.5) != (b[0] > 0.5)).count();
+        println!("{name}: of {} points {} have other light than in pages drawn in this wind, and {} had it before", points.len(), others(&after), others(&before));
+        assert!(others(&before) > points.len() / 100, "{name}: this wind moves nothing");
+        assert!(others(&after) * 20 < others(&before), "{name}: the shadows lag behind the wind");
+    });
+}
+
 /// The large faces of a fir stay lit while a storm bends it under a low sun.
 #[test]
 #[ignore = "needs a GPU"]

@@ -202,7 +202,7 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_field_clear", 2, SWAYS, &[PLAIN, &[], &[], &[SLOTS, FIELDS]]),
     indirect("cs_field_tops", 8, SWAYS, LEANING),
     indirect("cs_field_sums", 8, SWAYS, LEANING),
-    compute("cs_field_spread", 3, SWAYS, &[PLAIN, &[], &[], &[SLOTS, TABLE, FIELDS]]),
+    compute("cs_field_spread", 2, SWAYS, &[PLAIN, &[], &[], &[SLOTS, FIELDS]]),
     draw("vs_clear_under", &[], &[DRAW_VIEW, TILES]),
     draw("vs_fill", &["fs_tile"], &[DRAW_VIEW, TILES_FROM]),
     draw("vs_clear", &[], &[DRAW_VIEW, TILES]),
@@ -218,6 +218,7 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_sway_rank", 3, SWAYS, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS]]),
     compute("cs_sway_cut", 1, SWAYS, &[PLAIN, &[], &[], &[STATE]]),
     compute("cs_sway_want", 2, SWAYS, &[PLAIN, &[], &[], &[STATE, SLOTS]]),
+    compute("cs_sway_push", 3, SWAYS, &[PLAIN, &[], &[], &[SLOTS, TABLE, FIELDS]]),
     marking("cs_mark_near"),
     indirect("cs_hides", 4, HIDES, &[PLAIN, &[texture_depth(8, C)], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
 ];
@@ -268,9 +269,11 @@ pub const DRAWS: usize = 35;
 /// Whole opaque clusters that lie inside their page.
 pub const DRAW_INSIDE: usize = 41;
 /// Who gets a place for its plants, see `plant_key` in sways.wgsl.
-pub const SWAY_RANK: usize = PASSES.len() - 5;
-pub const SWAY_CUT: usize = PASSES.len() - 4;
-pub const SWAY_WANT: usize = PASSES.len() - 3;
+pub const SWAY_RANK: usize = PASSES.len() - 6;
+pub const SWAY_CUT: usize = PASSES.len() - 5;
+pub const SWAY_WANT: usize = PASSES.len() - 4;
+/// How far the wind of the frame moves the plants.
+pub const SWAY_PUSH: usize = PASSES.len() - 3;
 pub const MARK_NEAR: usize = PASSES.len() - 2;
 /// How far the pages that were drawn let light through.
 pub const HIDE: usize = PASSES.len() - 1;

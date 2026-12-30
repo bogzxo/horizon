@@ -139,7 +139,7 @@ const FIELD: u32 = 256;
 const CELL_WORDS: u32 = 6;
 /// Pairs with plants, behind the triangles.
 const SWAY_PAIRS: u32 = 524_288;
-/// In the page table: the wind as `SHADOW_WIND` of shadow.wgsl has it, and behind it the fields.
+/// In the page table: the wind as `WIND_AT` of sways.wgsl has it, and behind it the fields.
 const WIND_AT: u64 = 121_857;
 /// One depth adjustment per physical slot, before the wind fields.
 const DEPTH_AT: u64 = 123_392;
@@ -780,7 +780,7 @@ fn what_waits(state: &[u32], slots: &[[u32; 4]], known: &str) -> String {
     line.trim_end_matches([',', ':']).into()
 }
 
-/// The wind for whoever reads shadows, as shadow.wgsl has it from `SHADOW_WIND` on.
+/// The wind for the plants in shadow pages, as sways.wgsl has it from `WIND_AT` on.
 fn wind_words(wind: &Wind, forest: bool) -> Vec<u32> {
     let table = wind.table_for(forest);
     let low = |word: i32| i32::from(word as u16 as i16);
@@ -1044,7 +1044,7 @@ impl Shadow {
             if first && let Some(trace) = &mut self.page_trace {
                 trace.record(ctx, None);
             }
-            self.rest(ctx);
+            self.rest(ctx, first);
             return;
         }
         self.write_camera(ctx, sun, first, everything);
@@ -1117,6 +1117,8 @@ impl Shadow {
             && !everything
             && !self.locals.is_late()
             && !ctx.targets.capture
+            // The first view of the frame is the one that has the wind blow.
+            && self.cameras.get(ctx.view_index).is_some_and(|camera| camera.groups.is_some())
             && self.cameras.iter().all(|camera| !wants_sun(world) || camera.clip.is_settled())
             && self.cameras.iter().all(|camera| camera.frame != self.clock || camera.stood.1 >= STANDS)
             && world.moved.is_empty()
@@ -1129,8 +1131,11 @@ impl Shadow {
         self.still.rests(ctx.gpu, kit.pool.state.slice(S_CALM * 4..S_CALM * 4 + 4), self.clock)
     }
 
-    /// Only what the sampler has to know of the camera can be new, and other views may have left theirs.
-    fn rest(&mut self, ctx: &mut FrameContext<'_>) {
+    /// Only what the sampler has to know of the camera and the wind can be new, and other views may have left theirs.
+    fn rest(&mut self, ctx: &mut FrameContext<'_>, first: bool) {
+        if first && self.plants {
+            self.blow(ctx);
+        }
         let Some(state) = self.cameras.get_mut(ctx.view_index) else { return };
         state.opens = [0; 2];
         let geometry = pixel_size(&ctx.view.camera, ctx.targets.size[1]).0 * ctx.view.settings.threshold_px;
@@ -1142,6 +1147,38 @@ impl Shadow {
         }
         if changed || ctx.world.views.len() > 1 {
             state.sampled.copy_to(&mut ctx.encoder, &ctx.scene.shadow_views);
+        }
+    }
+
+    /// The wind of this frame in pages that nobody draws.
+    fn blow(&mut self, ctx: &mut FrameContext<'_>) {
+        self.bind(ctx);
+        let (Some(kit), Some(state)) = (&self.kit, self.cameras.get(ctx.view_index)) else { return };
+        let Some((_, groups)) = &state.groups else { return };
+        {
+            let mut run = Recorder { pass: ctx.encoder.compute("wind in shadow pages"), kit, groups };
+            run.run(passes::SWAY_PUSH, [kit.pool.plants, 1]);
+        }
+        ctx.part("shadow pages: drawing");
+    }
+
+    /// Makes the bind groups of a view again when a buffer in them is another one.
+    fn bind(&mut self, ctx: &FrameContext<'_>) {
+        let (Some(kit), Some(state)) = (&self.kit, self.cameras.get_mut(ctx.view_index)) else { return };
+        let maps = &ctx.scene.material_maps;
+        let generations = [ctx.scene.generation(), ctx.targets.generation(), maps.generation()];
+        if state.groups.as_ref().is_none_or(|(made_for, _)| *made_for != generations) {
+            let resources = Resources {
+                scene: ctx.scene,
+                targets: ctx.targets,
+                pool: &kit.pool,
+                page_views: &state.page_views,
+                shadows: &state.shadows,
+                cull_params: &kit.cull_params,
+                sizes: &kit.sizes,
+                first_pairs: &kit.first_pairs,
+            };
+            state.groups = Some((generations, passes::bind_groups(ctx.gpu, &kit.stages, &resources, maps)));
         }
     }
 
@@ -1476,22 +1513,7 @@ impl Shadow {
         ctx.give(&state.page_views, bytemuck::bytes_of(&**page_views));
         ctx.give(&state.sampled, bytemuck::bytes_of(&**sampled));
         ctx.give(&state.shadows, bytemuck::bytes_of(&**shadows));
-
-        let maps = &ctx.scene.material_maps;
-        let generations = [ctx.scene.generation(), ctx.targets.generation(), maps.generation()];
-        if state.groups.as_ref().is_none_or(|(made_for, _)| *made_for != generations) {
-            let resources = Resources {
-                scene: ctx.scene,
-                targets: ctx.targets,
-                pool: &kit.pool,
-                page_views: &state.page_views,
-                shadows: &state.shadows,
-                cull_params: &kit.cull_params,
-                sizes: &kit.sizes,
-                first_pairs: &kit.first_pairs,
-            };
-            state.groups = Some((generations, passes::bind_groups(gpu, &kit.stages, &resources, maps)));
-        }
+        self.bind(ctx);
     }
 
     fn encode(&self, ctx: &mut FrameContext<'_>, sun: bool, first: bool) {
@@ -1663,6 +1685,10 @@ impl Shadow {
         if pool.hides {
             let mut run = Recorder { pass: encoder.compute("what hides behind shadow pages"), kit, groups };
             run.indirect(passes::HIDE, None, A_HIDES);
+        }
+        if pool.plants != 0 {
+            let mut run = Recorder { pass: encoder.compute("wind in shadow pages"), kit, groups };
+            run.run(passes::SWAY_PUSH, [pool.plants, 1]);
         }
         self.mark(encoder, 3);
         ctx.part("shadow pages: drawing");
