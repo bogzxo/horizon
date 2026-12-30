@@ -152,7 +152,7 @@ fn a_stiff_garment_goes_with_one_bone() {
 
 #[test]
 fn a_garment_waits_for_the_anatomy_before_reporting_a_missing_role() {
-    use crate::components3d::{provide_rig, provide_rig_with};
+    use crate::components3d::{Anatomy, preview_rig, provide_rig, provide_rig_with};
     use crate::rig3d::RigFile;
 
     let (mut stage, id) = stage();
@@ -171,6 +171,13 @@ fn a_garment_waits_for_the_anatomy_before_reporting_a_missing_role() {
 
     let anatomy = RigFile::read(r#"let rig = { bones: { head: "hand" } };"#).unwrap();
     provide_rig_with(&mut stage.world, &asset, Some(&rig), Some(&anatomy));
+    assert_eq!(drawn(&stage.frame(), id).len(), 2);
+    assert!(stage.extractor.garment_faults().is_empty());
+
+    preview_rig(&mut stage.world, &asset, Some(Arc::new(Anatomy::of(&rig))));
+    assert_eq!(drawn(&stage.frame(), id).len(), 1);
+    assert!(stage.extractor.garment_faults().iter().any(|fault| fault.contains("no bone `head`")));
+    preview_rig(&mut stage.world, &asset, None);
     assert_eq!(drawn(&stage.frame(), id).len(), 2);
     assert!(stage.extractor.garment_faults().is_empty());
 
