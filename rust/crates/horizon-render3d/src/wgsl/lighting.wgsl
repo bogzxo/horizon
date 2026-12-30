@@ -791,7 +791,7 @@ const HAIR_MIRRORS = 0.45;
 /// The same for black hair, which has nothing else in the shade. Without a sheen of the sky it would be a hole.
 const HAIR_MIRRORS_BLACK = 1.0;
 /// The parts of the light: from the surface, through the strand, back out of it, and what many strands scatter together.
-const HAIR_LOBES = vec4<f32>(1.8, 0.6, 1.0, 1.0);
+const HAIR_LOBES = vec4<f32>(1.05, 0.6, 1.0, 1.0);
 
 fn hair_lobe(width: f32, angle: f32) -> f32 { return exp(-0.5 * angle * angle / (width * width)) / (2.5066283 * width); }
 fn hair_fresnel(cosine: f32) -> f32 {
@@ -805,7 +805,7 @@ struct HairPoint { tangent: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, col
 /// What a strand lets through, for hair that has this color as a whole. The light has gone through many strands before it comes back
 /// out, so one alone is much lighter than all of them.
 fn hair_strand(color: vec3<f32>) -> vec3<f32> { return sqrt(color); }
-/// The part of `color` that the light needs many strands for. The three lobes give the rest, which is this much on average.
+/// The broader, less saturated color from light scattered by many strands.
 fn hair_many(color: vec3<f32>) -> vec3<f32> {
     let peak = max(color.r, max(color.g, color.b));
     let diffuse = max(peak - 0.006 - 0.07 * pow(peak, 0.6), 0.3 * peak);
@@ -813,8 +813,8 @@ fn hair_many(color: vec3<f32>) -> vec3<f32> {
     // Take the reflected share from the whole color. Repeated scattering also softens its saturation.
     return mix(tinted, vec3<f32>(dot(tinted, LUMA)), 0.18);
 }
-/// How many layers of strands the light of a color feels, where dark brown hair has one. Blond hair is lit deep into it, and what comes
-/// from there is warm.
+/// How many layers of strands the light feels in each color channel. Transmission uses those channels separately, while surface
+/// reflection and scattering among many strands use one brightness.
 fn hair_layers(color: vec3<f32>) -> vec3<f32> { return clamp(log(hair_strand(color) * 0.92) * -0.6, vec3<f32>(0.1), vec3<f32>(1.25)); }
 /// How much a strand mirrors beside the next one. Without a difference a highlight on dark hair is a gray sheet.
 fn hair_glint(uneven: f32) -> f32 { let n = fract(uneven * 6.4 + 0.31); return 0.25 + 2.25 * n * n; }
@@ -859,7 +859,7 @@ fn hair_answer(h: HairPoint, l: vec3<f32>, spread: f32, inside: f32) -> vec3<f32
     let filtered = pow(vec3<f32>(max(inside, 1.0e-3)), h.layers);
     let open = dot(filtered, LUMA);
     // Soften the neutral cuticle reflection. The other lobes take on the color of the fibers they pass through.
-    let surface = (HAIR_LOBES.x * h.glint * 0.58 * first * behind * facing + HAIR_LOBES.w * many) * open;
+    let surface = (HAIR_LOBES.x * h.glint * first * behind * facing + HAIR_LOBES.w * many) * open;
     let through = (HAIR_LOBES.y * second * behind + HAIR_LOBES.z * third) * facing * filtered;
     return surface + through;
 }
