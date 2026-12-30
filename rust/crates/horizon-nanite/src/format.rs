@@ -509,7 +509,7 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
                 return wrong("has incomplete bricks");
             }
             if has_shapes(c.layout_bits)
-                && (!shapes || c.layout_bits & CLUSTER_BRICKS != 0 || c.group >> SHAPE_COUNT_SHIFT == 0 || !is_root(c))
+                && (!shapes || c.layout_bits & CLUSTER_BRICKS != 0 || c.group >> SHAPE_COUNT_SHIFT == 0)
             {
                 return wrong("has an invalid shape layout");
             }

@@ -10,6 +10,7 @@ use horizon_mesh3d::{RasterClass, TriMesh};
 use meshopt::{SimplifyVertex, VertexDataAdapter};
 
 use crate::gpu::{MAX_TRIANGLES, MAX_VERTICES, PAGE_WORDS};
+use crate::group::MAX_GROUP;
 use crate::payload::{GRID_MAX, SHAPE_WORDS, ShapeDelta, bone_words, from_octahedral, octahedral};
 use crate::stack::ready;
 use crate::{CookError, CookOptions, Jobs, MIN_GRID_STEP, leaves, same};
@@ -163,17 +164,18 @@ pub(crate) fn split(surface: &Surface, faces: &[Face]) -> Vec<Vec<Face>> {
     }
 }
 
-/// A large set of overlapping targets can occupy most of a page. Keep each cluster's rows together.
+/// Keep even dense shape rows within the page shared by all the clusters of a refinement group.
 fn fit_shapes_in_page(surface: &Surface, faces: Vec<Face>) -> Vec<Vec<Face>> {
-    // A normal cluster's positions, attributes, indices and row directory take less than 1024 words.
-    let budget = PAGE_WORDS as usize - 1024;
+    let budget = PAGE_WORDS as usize / MAX_GROUP;
     let mut fit = Vec::new();
     let mut cluster = Vec::new();
     let mut vertices = Vec::with_capacity(MAX_VERTICES as usize);
     let mut words = 0;
     for face in faces {
-        let extra = face.iter().filter(|v| !vertices.contains(v)).map(|v| surface.shapes_at(*v).len() * SHAPE_WORDS).sum::<usize>();
-        if words + extra > budget {
+        // Two words for the place, at most five attributes, and one directory entry.
+        let vertex_words = |vertex| 8 + surface.shapes_at(vertex).len() * SHAPE_WORDS;
+        let extra: usize = face.iter().filter(|v| !vertices.contains(v)).map(|v| vertex_words(*v)).sum();
+        if 8 + cluster.len() + 1 + words + extra > budget {
             fit.push(std::mem::take(&mut cluster));
             vertices.clear();
             words = 0;
@@ -181,7 +183,7 @@ fn fit_shapes_in_page(surface: &Surface, faces: Vec<Face>) -> Vec<Vec<Face>> {
         for vertex in face {
             if !vertices.contains(&vertex) {
                 vertices.push(vertex);
-                words += surface.shapes_at(vertex).len() * SHAPE_WORDS;
+                words += vertex_words(vertex);
             }
         }
         cluster.push(face);

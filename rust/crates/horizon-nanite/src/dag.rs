@@ -257,18 +257,6 @@ pub(crate) fn build(
         dag.add(made, samples, 0, None, sphere, 0.0);
     }
     let mut pool: Vec<u32> = (0..dag.nodes.len() as u32).collect();
-    if !input.surface.morphs.is_empty() {
-        // Keep the original triangles where shape keys move vertices. Reduction locks neighbouring
-        // edges against existing roots, so the untouched surface can still change level without a gap.
-        pool.retain(|node| {
-            let changes = dag.nodes[*node as usize].faces.iter().flatten()
-                .any(|vertex| !input.surface.shapes_at(*vertex).is_empty());
-            if changes {
-                dag.roots.push(*node);
-            }
-            !changes
-        });
-    }
     let mut edges = vec![];
     let mut round = 0;
     // A picture of a leaf doesn't get simpler, only fewer of them do, and one alone would vanish.
