@@ -126,6 +126,23 @@ fn formulas_are_as_wide_as_with_katex() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// They share a thread, and each gets its own answer.
+#[test]
+fn several_threads_lay_out_formulas_at_once() {
+    std::thread::scope(|scope| {
+        for number in 1..=4 {
+            scope.spawn(move || {
+                let source = format!(r"\frac{{{}}}{{2}}", "x".repeat(number));
+                let alone = set(&source, Style::Display).expect("a fraction");
+                for _ in 0..50 {
+                    assert_eq!(set(&source, Style::Display).as_ref(), Ok(&alone));
+                }
+                assert!(set(r"\frac{a", Style::Display).is_err());
+            });
+        }
+    });
+}
+
 /// A window on Windows has one megabyte of stack, and part of it is taken when a page is laid out.
 #[test]
 fn deep_and_long_formulas_need_little_stack() {

@@ -17,7 +17,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 
 use horizon_core::{Color, Rect};
@@ -140,40 +140,84 @@ pub fn layout(
             Some((letter, metrics))
         })
         .collect();
-    let sizes = Arc::new(sizes);
-    // A page shouldn't go down with a formula, whatever a fault in the library does with it.
-    let laid_out = || catch_unwind(AssertUnwindSafe(|| laid_out(source, style, sizes.clone())));
     // Without a brace or a command nothing is nested, and most formulas in a text are a single letter.
     let list = if source.contains(['{', '\\']) {
-        thread::scope(|scope| {
-            let thread = thread::Builder::new()
-                .name("formula".to_owned())
-                .stack_size(STACK)
-                .spawn_scoped(scope, laid_out);
-            match thread {
-                Ok(thread) => thread.join().and_then(|list| list),
-                Err(_) => Ok(Err(Mistake::of_all(
-                    source,
-                    "There isn't enough memory to lay out this formula.",
-                ))),
-            }
-        })
+        with_a_deep_stack(source, style, sizes)
     } else {
-        laid_out()
+        caught(source, style, sizes)
+    }?;
+    Ok(in_parts(&list, source, letters))
+}
+
+/// A formula for the thread that [`with_a_deep_stack`] keeps.
+struct Work {
+    source: String,
+    style: Style,
+    sizes: HashMap<char, FallbackGlyphMetrics>,
+    tell: mpsc::Sender<Result<DisplayList, Mistake>>,
+}
+
+/// Lays a formula out on a thread that has [`STACK`] and waits for it. One thread is kept for all formulas, as to start
+/// one takes longer than most of them, and several milliseconds while the processor is busy.
+fn with_a_deep_stack(
+    source: &str,
+    style: Style,
+    sizes: HashMap<char, FallbackGlyphMetrics>,
+) -> Result<DisplayList, Mistake> {
+    static KEPT: Mutex<Option<mpsc::Sender<Work>>> = Mutex::new(None);
+    let kept = {
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.is_none() {
+            let (give, taken) = mpsc::channel::<Work>();
+            let run = move || {
+                for work in taken {
+                    // Nobody waits any more if this fails, and then there is nobody to tell.
+                    let _ = work.tell.send(caught(&work.source, work.style, work.sizes));
+                }
+            };
+            let thread = thread::Builder::new()
+                .name("formulas".to_owned())
+                .stack_size(STACK)
+                .spawn(run);
+            *kept = thread.is_ok().then_some(give);
+        }
+        kept.clone()
     };
-    let list = list.unwrap_or_else(|_| {
+    let (tell, told) = mpsc::channel();
+    let work = Work {
+        source: source.to_owned(),
+        style,
+        sizes,
+        tell,
+    };
+    kept.and_then(|kept| kept.send(work).ok())
+        .and_then(|()| told.recv().ok())
+        .unwrap_or_else(|| {
+            Err(Mistake::of_all(
+                source,
+                "There isn't enough memory to lay out this formula.",
+            ))
+        })
+}
+
+/// A page shouldn't go down with a formula, whatever a fault in the library does with it.
+fn caught(
+    source: &str,
+    style: Style,
+    sizes: HashMap<char, FallbackGlyphMetrics>,
+) -> Result<DisplayList, Mistake> {
+    catch_unwind(AssertUnwindSafe(|| laid_out(source, style, sizes))).unwrap_or_else(|_| {
         Err(Mistake::of_all(
             source,
             "This formula couldn't be laid out because of a fault in the program.",
         ))
-    })?;
-    Ok(in_parts(&list, source, letters))
+    })
 }
 
 fn laid_out(
     source: &str,
     style: Style,
-    sizes: Arc<HashMap<char, FallbackGlyphMetrics>>,
+    sizes: HashMap<char, FallbackGlyphMetrics>,
 ) -> Result<DisplayList, Mistake> {
     if let Some(mistake) = mistake::without_bracket(source) {
         return Err(mistake);
@@ -193,7 +237,7 @@ fn laid_out(
         color: INK,
         ..LayoutOptions::default()
     };
-    let tree = layout_with_fallback_metrics(&nodes, &options, sizes);
+    let tree = layout_with_fallback_metrics(&nodes, &options, Arc::new(sizes));
     let too_large = || Mistake::of_all(source, "This formula is too large to be laid out.");
     validate_layout(&tree).map_err(|_| too_large())?;
     let list = to_display_list(&tree);
