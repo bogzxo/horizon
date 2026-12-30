@@ -20,6 +20,7 @@ pub(crate) struct Live {
     of: Landscape3D,
     landscape: Landscape,
     edits: Option<Edits>,
+    warning: Option<&'static str>,
     templates: Vec<EntityId>,
     step: Step,
 }
@@ -102,6 +103,11 @@ pub fn is_started(world: &World) -> bool {
     world.resources.contains::<Live>()
 }
 
+/// An informational message about a landscape that still opened. Each warning is handed out once.
+pub fn take_warning(world: &mut World) -> Option<&'static str> {
+    world.resources.get_mut::<Live>()?.warning.take()
+}
+
 /// Whether [`start`] put this entity into the world. It is far below the ground and nobody should see it.
 pub fn is_template(world: &World, id: EntityId) -> bool {
     world.resources.get::<Live>().is_some_and(|live| live.templates.contains(&id))
@@ -134,7 +140,9 @@ pub fn start_with_edits(world: &mut World, registry: &Registry, assets: &SceneAs
     let names = read.landscape.names();
     let templates = names.into_iter().zip(&read.landscape.templates).map(|(name, template)| spawn(world, name, template)).collect();
     let (of, landscape) = (read.of.clone(), read.landscape.clone());
-    world.resources.insert(Live { of, landscape, edits: read.edits.clone(), templates, step: Step::New(Box::new(read)) });
+    let warning = read.edits.as_ref().is_some_and(Edits::has_old_files)
+        .then_some("This project has landscape edits in an older format, so they are skipped.");
+    world.resources.insert(Live { of, landscape, edits: read.edits.clone(), warning, templates, step: Step::New(Box::new(read)) });
     Ok(true)
 }
 

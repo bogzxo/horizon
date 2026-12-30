@@ -100,7 +100,7 @@ fn desktop_and_browser_packs_keep_the_same_landscape_edits() {
 }
 
 #[test]
-fn separate_legacy_plant_and_paint_files_become_one_tile_when_edited() {
+fn old_landscape_files_are_skipped_and_an_edit_leaves_them_alone() {
     let root = std::env::temp_dir().join(format!(
         "landscape-legacy-{}-{}",
         std::process::id(),
@@ -112,22 +112,23 @@ fn separate_legacy_plant_and_paint_files_become_one_tile_when_edited() {
     let paint = dir.join("-1_0.paint");
     let plants = dir.join("-1_0.plants");
     let bytes = [&b"HPNT\x01"[..], &1151_u16.to_le_bytes(), &[1], &2.0_f32.to_le_bytes(), &[128]].concat();
-    std::fs::write(&paint, bytes).unwrap();
-    std::fs::write(&plants, "add Tree { cell: (-1, 0), number: 7, at: (-4, 0, 5), yaw: 0, scale: 1, model: \"Birch\" }\n").unwrap();
+    let tree = "add Tree { cell: (-1, 0), number: 7, at: (-4, 0, 5), yaw: 0, scale: 1, model: \"Birch\" }\n";
+    std::fs::write(&paint, &bytes).unwrap();
+    std::fs::write(&plants, tree).unwrap();
 
     let edits = Edits::open(&store, "changes").unwrap();
-    assert_eq!(edits.paint([-1, 17]), Paint { height: 2.0, grass: Some(128), layers: None });
-    assert_eq!(edits.plants()[0].1.added.len(), 1);
+    assert!(edits.has_old_files());
+    assert_eq!(edits.paint([-1, 17]), Paint::default());
+    assert!(edits.plants().is_empty());
     edits.apply(Stroke(vec![vertex(6.0)])).unwrap();
     let tile = dir.join("-1_0.tile");
-    assert_eq!(edits.save().unwrap(), [&plants, &paint, &tile].map(|path| path.to_owned()));
-    assert!(tile.exists() && !plants.exists() && !paint.exists());
+    assert_eq!(edits.save().unwrap(), [tile]);
+    assert_eq!(std::fs::read(&paint).unwrap(), bytes);
+    assert_eq!(std::fs::read_to_string(&plants).unwrap(), tree);
     let loaded = Edits::open(&store, "changes").unwrap();
     assert_eq!(loaded.paint([-1, 17]).height, 6.0);
-    assert_eq!(loaded.plants()[0].1.added.len(), 1);
-    std::fs::remove_file(tile).unwrap();
-    std::fs::remove_dir(dir).unwrap();
-    std::fs::remove_dir(root).unwrap();
+    assert!(loaded.plants().is_empty());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -175,8 +176,7 @@ fn landscape_paint_and_plant_records_arrive_with_their_cells() {
     for path in files {
         std::fs::remove_file(path).unwrap();
     }
-    std::fs::remove_dir(root.join("changes")).unwrap();
-    std::fs::remove_dir(root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -184,18 +184,44 @@ fn visiting_cells_releases_old_payloads_but_keeps_unsaved_edits() {
     let metadata = [&b"HLND\x01\x00"[..], &13_u32.to_le_bytes()].concat();
     let paint = [&b"HPNT\x01"[..], &0_u16.to_le_bytes(), &[1], &0.0_f32.to_le_bytes(), &[128]].concat();
     let tile = [metadata, paint].concat();
-    let entries = (0..=129).map(|x| (format!("changes/{x}_0.tile"), tile.clone()));
+    let entries = (0..=129).map(|at| (format!("changes/{}_0.tile", at * 4), tile.clone()));
     let source = MemorySource::from_entries(entries).unwrap();
     let edits = Edits::open(&ContentStore::new(Arc::new(source)), "changes").unwrap();
     assert_eq!(edits.paint([0, 0]).grass, Some(128));
     edits.apply(Stroke(vec![Record::Paint { vertex: [0, 0], value: Paint { grass: Some(16), ..Paint::default() } }])).unwrap();
-    for x in 1..=129 {
-        assert_eq!(edits.paint([x * SIDE, 0]).grass, Some(128));
+    for at in 1..=129 {
+        let node = Node { x: at * 4, z: 0, level: 0 };
+        assert_eq!(edits.snapshot(node).sample(node.min()).grass, Some(128));
     }
     assert_eq!(edits.0.state.read().unwrap().cells.len(), 129);
-    assert!(!edits.0.state.read().unwrap().cells.contains_key(&[1, 0]));
-    assert_eq!(edits.paint([0, 0]).grass, Some(16));
+    assert!(!edits.0.state.read().unwrap().cells.contains_key(&[4, 0]));
+    let first = Node { x: 0, z: 0, level: 0 };
+    assert_eq!(edits.snapshot(first).sample(first.min()).grass, Some(16));
     assert_eq!(edits.unsaved_cells(), [[0, 0]]);
+}
+
+#[test]
+fn a_small_stroke_writes_only_its_changed_tiles() {
+    let root = std::env::temp_dir().join(format!(
+        "landscape-sparse-save-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let store = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+    let edits = Edits::open(&store, "changes").unwrap();
+    let untouched = [64, 111];
+    let value = Paint { height: 0.0, grass: Some(64), layers: Some([70, 0, 70]) };
+    edits.apply(Stroke(vec![Record::Paint { vertex: untouched, value }])).unwrap();
+    let first = edits.save().unwrap().pop().unwrap();
+    let time = std::fs::metadata(&first).unwrap().modified().unwrap();
+    let records = (-1..=1).flat_map(|z| (-1..=1).map(move |x| Record::Paint { vertex: [x, z], value })).collect();
+    edits.apply(Stroke(records)).unwrap();
+    let files = edits.save().unwrap();
+    assert_eq!(files.len(), 4);
+    assert!(!files.contains(&first));
+    assert_eq!(std::fs::metadata(first).unwrap().modified().unwrap(), time);
+    assert_eq!(files.iter().map(|path| std::fs::metadata(path).unwrap().len()).sum::<u64>(), 159);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

@@ -900,6 +900,9 @@ impl Player {
             complain(&error);
             false
         });
+        if let Some(warning) = landscape::take_warning(world) {
+            complain(warning);
+        }
         horizon::render3d::trial::landscape(starts);
         starts
     }

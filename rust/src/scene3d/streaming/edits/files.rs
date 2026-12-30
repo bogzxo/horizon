@@ -13,26 +13,59 @@ const HEADER: &[u8] = b"HPNT\x01";
 const TILE_HEADER: &[u8; 5] = b"HLND\x01";
 const PAINT_LIMIT: usize = 64 << 10;
 const PLANT_LIMIT: usize = 16 << 20;
+const JOURNAL: &str = ".landscape-saving";
+const LOCK: &str = ".landscape.lock";
+const JOURNAL_LIMIT: usize = 1 << 20;
+
+pub(super) type Pending = BTreeMap<CellKey, bool>;
 
 fn name([x, z]: CellKey, suffix: &str) -> String {
     format!("{x}_{z}{suffix}")
 }
 
-fn keys(source: &dyn ContentSource, directory: &str) -> BTreeSet<CellKey> {
-    let mut keys = BTreeSet::new();
-    for path in source.enumerate_files(directory, "*", false) {
-        let file = path.rsplit(['/', '\\']).next().unwrap();
-        for suffix in [TILE, TEXT, PAINT] {
-            let Some((x, z)) = file.strip_suffix(suffix).and_then(|v| v.split_once('_')) else { continue };
-            if let (Ok(x), Ok(z)) = (x.parse(), z.parse()) {
-                let key = [x, z];
-                if name(key, suffix) == file {
-                    keys.insert(key);
-                }
-            }
+fn key(file: &str, suffix: &str) -> Option<CellKey> {
+    let (x, z) = file.strip_suffix(suffix)?.split_once('_')?;
+    let key = [x.parse().ok()?, z.parse().ok()?];
+    (name(key, suffix) == file).then_some(key)
+}
+
+fn valid_key(key: CellKey) -> bool {
+    key.iter().all(|v| v.unsigned_abs() <= 1_000_000)
+}
+
+fn previous_name(key: CellKey) -> String {
+    format!(".{}-before-save", name(key, TILE))
+}
+
+fn visible_name(key: CellKey, pending: &Pending) -> Option<String> {
+    match pending.get(&key) {
+        Some(true) => Some(previous_name(key)),
+        Some(false) => None,
+        None => Some(name(key, TILE)),
+    }
+}
+
+fn parse_journal(bytes: &[u8]) -> io::Result<Pending> {
+    let entries: Vec<(CellKey, bool)> = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let mut pending = BTreeMap::new();
+    for (key, previous) in entries {
+        if !valid_key(key) || pending.insert(key, previous).is_some() {
+            return Err(invalid());
         }
     }
-    keys
+    Ok(pending)
+}
+
+pub(super) fn pending(source: &dyn ContentSource, directory: &str) -> io::Result<Pending> {
+    let path = format!("{directory}/{JOURNAL}");
+    if directory.is_empty() || !source.exists(&path) {
+        return Ok(Pending::new());
+    }
+    match read(source, &path, JOURNAL_LIMIT) {
+        Ok(bytes) => parse_journal(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Pending::new()),
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,24 +113,30 @@ fn tile_header(bytes: &[u8; 10]) -> io::Result<(Contents, usize)> {
     Ok((flags, length))
 }
 
-pub(super) fn index(source: &dyn ContentSource, directory: &str) -> io::Result<BTreeMap<CellKey, Contents>> {
+pub(super) fn index(source: &dyn ContentSource, directory: &str) -> io::Result<(BTreeMap<CellKey, Contents>, bool)> {
+    let pending = pending(source, directory)?;
     let mut index = BTreeMap::new();
-    for key in keys(source, directory) {
-        if key.iter().any(|v| v.unsigned_abs() > 1_000_000) {
-            return Err(invalid());
-        }
-        let path = format!("{directory}/{}", name(key, TILE));
-        let flags = if source.exists(&path) {
-            let mut header = [0; 10];
-            source.open_read(&path)?.read_exact(&mut header)?;
-            tile_header(&header)?.0
+    let mut keys: BTreeSet<_> = pending.keys().copied().collect();
+    let mut old = false;
+    for path in source.enumerate_files(directory, "*", false) {
+        let file = path.rsplit(['/', '\\']).next().unwrap();
+        if let Some(key) = key(file, TILE) {
+            if !valid_key(key) {
+                return Err(invalid());
+            }
+            keys.insert(key);
         } else {
-            // Old projects did not store a header summary. Inspect only those cells that still use the old format.
-            Contents::of(&load(source, directory, key)?)
-        };
-        index.insert(key, flags);
+            old |= key(file, TEXT).is_some() || key(file, PAINT).is_some();
+        }
     }
-    Ok(index)
+    for key in keys {
+        if let Some(file) = visible_name(key, &pending) {
+            let mut header = [0; 10];
+            source.open_read(&format!("{directory}/{file}"))?.read_exact(&mut header)?;
+            index.insert(key, tile_header(&header)?.0);
+        }
+    }
+    Ok((index, old))
 }
 
 const LAYERS: [Layer; 15] = {
@@ -234,16 +273,17 @@ fn read(source: &dyn ContentSource, path: &str, limit: usize) -> io::Result<Vec<
     Ok(bytes)
 }
 
-pub fn load(source: &dyn ContentSource, directory: &str, key: CellKey) -> io::Result<Delta> {
+pub(super) fn load(source: &dyn ContentSource, directory: &str, key: CellKey, pending: &Pending) -> io::Result<Delta> {
     let mut cell = Delta::default();
     if directory.is_empty() {
         return Ok(cell);
     }
-    if key.iter().any(|v| v.unsigned_abs() > 1_000_000) {
+    if !valid_key(key) {
         return Err(invalid());
     }
-    let path = format!("{directory}/{}", name(key, TILE));
-    if source.exists(&path) {
+    let Some(file) = visible_name(key, pending) else { return Ok(cell) };
+    let path = format!("{directory}/{file}");
+    if pending.contains_key(&key) || source.exists(&path) {
         let bytes = read(source, &path, 10 + PAINT_LIMIT + PLANT_LIMIT)?;
         let (header, body) = bytes.split_first_chunk::<10>().ok_or_else(invalid)?;
         let (flags, length) = tile_header(header)?;
@@ -256,15 +296,6 @@ pub fn load(source: &dyn ContentSource, directory: &str, key: CellKey) -> io::Re
         if Contents::of(&cell) != flags {
             return Err(invalid());
         }
-        return Ok(cell);
-    }
-    let path = format!("{directory}/{}", name(key, PAINT));
-    if source.exists(&path) {
-        decode(&read(source, &path, PAINT_LIMIT)?, &mut cell)?;
-    }
-    let path = format!("{directory}/{}", name(key, TEXT));
-    if source.exists(&path) {
-        decode_plants(&read(source, &path, PLANT_LIMIT)?, &path, key, &mut cell)?;
     }
     Ok(cell)
 }
@@ -281,12 +312,74 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
-pub(super) fn save(
-    shared: &Shared,
-    key: CellKey,
-    new: Option<&Delta>,
-    paths: &mut Vec<PathBuf>,
-) -> io::Result<()> {
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn replace(path: &Path, value: Option<&Delta>) -> io::Result<()> {
+    let Some(cell) = value else { return remove(path) };
+    let (paint, plants) = (paint(cell), plants(cell));
+    if paint.len() > PAINT_LIMIT || plants.len() > PLANT_LIMIT {
+        return Err(invalid());
+    }
+    let flags = [Contents::of(cell).0];
+    let length = (paint.len() as u32).to_le_bytes();
+    write(path, &[TILE_HEADER.as_slice(), &flags, &length, &paint, &plants].concat())
+}
+
+/// The old cells stay visible while the journal exists. Removing it is the commit point.
+fn begin(directory: &Path, keys: impl Iterator<Item = CellKey>) -> io::Result<Pending> {
+    let mut pending = Pending::new();
+    for key in keys {
+        let tile = directory.join(name(key, TILE));
+        let backup = directory.join(previous_name(key));
+        let previous = tile.try_exists()?;
+        if previous {
+            remove(&backup)?;
+            if fs::hard_link(&tile, &backup).is_err() {
+                write(&backup, &fs::read(&tile)?)?;
+            }
+        }
+        pending.insert(key, previous);
+    }
+    let entries: Vec<_> = pending.iter().map(|(&key, &previous)| (key, previous)).collect();
+    let bytes = serde_json::to_vec(&entries)?;
+    if bytes.len() > JOURNAL_LIMIT {
+        return Err(invalid());
+    }
+    write(&directory.join(JOURNAL), &bytes)?;
+    Ok(pending)
+}
+
+fn finish(directory: &Path, pending: Pending) -> io::Result<()> {
+    fs::remove_file(directory.join(JOURNAL))?;
+    for (key, previous) in pending {
+        if previous {
+            let _ = remove(&directory.join(previous_name(key)));
+        }
+    }
+    Ok(())
+}
+
+fn restore(directory: &Path, pending: Pending) -> io::Result<()> {
+    for (&key, &previous) in &pending {
+        let tile = directory.join(name(key, TILE));
+        if previous {
+            write(&tile, &fs::read(directory.join(previous_name(key)))?)?;
+        } else {
+            remove(&tile)?;
+        }
+    }
+    finish(directory, pending)
+}
+
+pub(super) fn save(shared: &Shared, cells: &[(CellKey, Option<Arc<Delta>>)]) -> io::Result<Vec<PathBuf>> {
+    if cells.is_empty() {
+        return Ok(Vec::new());
+    }
     if shared.directory.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "choose a landscape edit folder"));
     }
@@ -294,34 +387,61 @@ pub(super) fn save(
         .source
         .disk_path(&shared.directory)
         .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "read-only landscape"))?;
-    let path = directory.join(name(key, TILE));
-    let legacy = [TEXT, PAINT].map(|suffix| directory.join(name(key, suffix)));
-    let empty = Delta::default();
-    if new.is_some() || legacy.iter().any(|path| path.exists()) {
-        let cell = new.unwrap_or(&empty);
-        let (paint, plants) = (paint(cell), plants(cell));
-        if paint.len() > PAINT_LIMIT || plants.len() > PLANT_LIMIT {
-            return Err(invalid());
-        }
-        let flags = [Contents::of(cell).0];
-        let length = (paint.len() as u32).to_le_bytes();
-        write(&path, &[TILE_HEADER.as_slice(), &flags, &length, &paint, &plants].concat())?;
+    fs::create_dir_all(&directory)?;
+    let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(directory.join(LOCK))?;
+    lock.lock()?;
+    let previous = pending(&*shared.source, &shared.directory)?;
+    if !previous.is_empty() {
+        restore(&directory, previous)?;
     }
-    // The new tile takes precedence as soon as it is written. If a later cleanup is interrupted,
-    // even an empty tile stops old data from coming back.
-    for old in legacy {
-        match fs::remove_file(&old) {
-            Ok(()) => paths.push(old),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+    let pending = begin(&directory, cells.iter().map(|(key, _)| *key))?;
+    let mut paths = Vec::with_capacity(cells.len());
+    for (key, cell) in cells {
+        let path = directory.join(name(*key, TILE));
+        replace(&path, cell.as_deref())?;
+        paths.push(path);
     }
-    if new.is_none()
-        && let Err(error) = fs::remove_file(&path)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        return Err(error);
+    finish(&directory, pending)?;
+    Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::DiskSource;
+
+    #[test]
+    fn an_interrupted_save_keeps_the_previous_stroke_readable_as_a_whole() {
+        let root = std::env::temp_dir().join(format!(
+            "landscape-transaction-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let dir = root.join("changes");
+        let store = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+        let edits = Edits::open(&store, "changes").unwrap();
+        let paint = |vertex, value| Record::Paint { vertex, value: Paint { grass: Some(value), ..Paint::default() } };
+        edits.apply(Stroke(vec![paint([-1, 0], 80), paint([0, 0], 90)])).unwrap();
+        edits.save().unwrap();
+
+        begin(&dir, [[-1, 0], [0, 0], [1, 0]].into_iter()).unwrap();
+        let mut replacement = Delta::default();
+        replacement.replace(paint([SIDE, 0], 190));
+        replace(&dir.join(name([-1, 0], TILE)), None).unwrap();
+        replace(&dir.join(name([1, 0], TILE)), Some(&replacement)).unwrap();
+        // The process stopped before replacing the other tile and committing the new stroke.
+        let reopened = Edits::open(&store, "changes").unwrap();
+        assert_eq!(reopened.paint([-1, 0]).grass, Some(80));
+        assert_eq!(reopened.paint([0, 0]).grass, Some(90));
+        assert_eq!(reopened.paint([SIDE, 0]), Paint::default());
+
+        reopened.apply(Stroke(vec![paint([0, 0], 100)])).unwrap();
+        assert_eq!(reopened.save().unwrap(), [dir.join("0_0.tile")]);
+        assert!(!dir.join(JOURNAL).exists());
+        let saved = Edits::open(&store, "changes").unwrap();
+        assert_eq!(saved.paint([-1, 0]).grass, Some(80));
+        assert_eq!(saved.paint([0, 0]).grass, Some(100));
+        assert_eq!(saved.paint([SIDE, 0]), Paint::default());
+        fs::remove_dir_all(root).unwrap();
     }
-    paths.push(path);
-    Ok(())
 }

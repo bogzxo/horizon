@@ -110,6 +110,37 @@ fn border_paint_reaches_both_height_fields_and_no_unrelated_tile() {
 }
 
 #[test]
+fn one_stroke_across_a_four_tile_corner_keeps_the_edges_joined_through_undo_and_redo() {
+    let (_, edits, stream) = scene();
+    let keys = [Node { x: -1, z: -1, level: 0 }, Node { x: 0, z: -1, level: 0 }, KEY, Node { x: 0, ..KEY }];
+    let points = [Vec2::ZERO, Vec2::Y * 2.0, Vec2::NEG_Y * 2.0, Vec2::X * 2.0, Vec2::NEG_X * 2.0];
+    let sample = || keys.map(|key| {
+        let tile = stream.source.load(key, Detail::Trees).tile.unwrap();
+        points.map(|point| tile.shares(point))
+    });
+    let before = sample();
+    let pigment = Paint { height: 0.0, grass: Some(160), layers: Some([127, 128, 0]) };
+    let records = (-4..=4).flat_map(|z| (-4..=4).map(move |x| Record::Paint { vertex: [x, z], value: pigment })).collect();
+    let undo = edits.apply(Stroke(records)).unwrap();
+    assert_eq!(edits.unsaved_cells().len(), 4);
+    let after = sample();
+    for (at, point) in points.into_iter().enumerate() {
+        let mut observed = 0;
+        for (tile, key) in after.iter().zip(keys) {
+            if (point - key.min()).cmpge(Vec2::ZERO).all() && (point - key.min()).cmple(Vec2::splat(CELL)).all() {
+                assert_eq!(tile[at], Some([0.0, 127.0 / 255.0, 128.0 / 255.0, 0.0]));
+                observed += 1;
+            }
+        }
+        assert_eq!(observed, if at == 0 { 4 } else { 2 });
+    }
+    let redo = edits.apply(undo).unwrap();
+    assert_eq!(sample(), before);
+    edits.apply(redo).unwrap();
+    assert_eq!(sample(), after);
+}
+
+#[test]
 fn shared_edge_keeps_vertices_between_the_coarse_samples() {
     let (_, edits, stream) = scene();
     let point = Vec2::new(0., 66.);

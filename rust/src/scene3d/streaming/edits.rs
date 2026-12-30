@@ -2,6 +2,7 @@
 //! The viewport and the save worker hold snapshots of immutable cells.
 use super::Node;
 use crate::content::{ContentSource, ContentStore};
+use crate::core::diagnostics::SlowRender;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
@@ -271,6 +272,7 @@ impl State {
 struct Shared {
     source: Arc<dyn ContentSource>,
     directory: String,
+    old_format: bool,
     state: RwLock<State>,
     disk: Mutex<()>,
 }
@@ -288,7 +290,7 @@ impl Edits {
     pub fn after_move(&self, directory: &str) -> Self {
         let _disk = self.0.disk.lock().unwrap();
         let state = self.0.state.read().unwrap().clone();
-        Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), state: RwLock::new(state), disk: Mutex::new(()) }))
+        Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_format: self.0.old_format, state: RwLock::new(state), disk: Mutex::new(()) }))
     }
 
     /// Prepares a copy of both saved and unsaved cells under another path. The copy is unwritten until it is saved.
@@ -296,12 +298,13 @@ impl Edits {
         let _disk = self.0.disk.lock().unwrap();
         let current = self.0.state.read().unwrap();
         let keys: BTreeSet<_> = current.index.keys().chain(&current.dirty).copied().collect();
+        let pending = files::pending(&*self.0.source, &self.0.directory)?;
         let mut state = State::default();
         for key in keys {
             let cell = if current.dirty.contains(&key) || current.recent.contains(&key) {
                 current.cells.get(&key).cloned()
             } else {
-                let cell = files::load(&*self.0.source, &self.0.directory, key)?;
+                let cell = files::load(&*self.0.source, &self.0.directory, key, &pending)?;
                 (cell != Delta::default()).then(|| Arc::new(cell))
             };
             if let Some(cell) = cell {
@@ -309,7 +312,7 @@ impl Edits {
                 state.dirty.insert(key);
             }
         }
-        Ok(Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), state: RwLock::new(state), disk: Mutex::new(()) })))
+        Ok(Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_format: false, state: RwLock::new(state), disk: Mutex::new(()) })))
     }
 
     pub(super) fn plants(&self) -> Vec<(CellKey, Arc<Delta>)> {
@@ -323,11 +326,17 @@ impl Edits {
         plants
     }
     pub fn open(store: &ContentStore, directory: &str) -> io::Result<Self> {
+        let _time = SlowRender::scope("landscape edits", "index cells");
         let source = store.source();
         let directory = directory.trim_end_matches(['/', '\\']).replace('\\', "/");
-        let index = if directory.is_empty() { BTreeMap::new() } else { files::index(&*source, &directory)? };
+        let (index, old_format) = if directory.is_empty() { (BTreeMap::new(), false) } else { files::index(&*source, &directory)? };
         let state = State { index, ..State::default() };
-        Ok(Self(Arc::new(Shared { source, directory, state: RwLock::new(state), disk: Mutex::new(()) })))
+        Ok(Self(Arc::new(Shared { source, directory, old_format, state: RwLock::new(state), disk: Mutex::new(()) })))
+    }
+
+    /// Whether the landscape folder contains files of the old, separate paint and plant format.
+    pub fn has_old_files(&self) -> bool {
+        self.0.old_format
     }
 
     /// The caller holds the disk lock so a save or a reload cannot replace a file during a read.
@@ -339,8 +348,9 @@ impl Edits {
         let mut read = Vec::with_capacity(cold.len());
         let mut failed = BTreeSet::new();
         let mut error = None;
+        let pending = if cold.is_empty() { files::Pending::new() } else { files::pending(&*self.0.source, &self.0.directory)? };
         for key in cold {
-            match files::load(&*self.0.source, &self.0.directory, key) {
+            match files::load(&*self.0.source, &self.0.directory, key, &pending) {
                 Ok(cell) if cell == Delta::default() => {}
                 Ok(cell) => read.push((key, Arc::new(cell))),
                 Err(why) => {
@@ -425,26 +435,27 @@ impl Edits {
     }
 
     pub fn save(&self) -> io::Result<Vec<PathBuf>> {
+        let _time = SlowRender::scope("landscape edits", "save cells");
         let _guard = self.0.disk.lock().unwrap();
         let snapshot: Vec<_> = {
             let state = self.0.state.read().unwrap();
             state.dirty.iter().map(|&k| (k, state.cells.get(&k).cloned())).collect()
         };
-        let mut paths = Vec::new();
+        let paths = files::save(&self.0, &snapshot)?;
+        let mut state = self.0.state.write().unwrap();
         for (key, new) in snapshot {
-            files::save(&*self.0, key, new.as_deref(), &mut paths)?;
-            let mut state = self.0.state.write().unwrap();
             state.recorded(key, new);
-            state.trim();
         }
+        state.trim();
         Ok(paths)
     }
 
     pub fn reload(&self, cells: &[CellKey]) -> io::Result<()> {
         let _guard = self.0.disk.lock().unwrap();
         let mut next = BTreeMap::new();
+        let pending = files::pending(&*self.0.source, &self.0.directory)?;
         for &key in cells {
-            next.insert(key, files::load(&*self.0.source, &self.0.directory, key)?);
+            next.insert(key, files::load(&*self.0.source, &self.0.directory, key, &pending)?);
         }
         let mut state = self.0.state.write().unwrap();
         if cells.iter().any(|k| state.dirty.contains(k)) {
