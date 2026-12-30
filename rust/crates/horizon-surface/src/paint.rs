@@ -10,7 +10,7 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use glam::IVec3;
 
-use crate::cells::{Cells, Reached, around};
+use crate::cells::{Cell, Cells, Reached, around, surface_cell};
 
 /// What a cell has that nobody has painted. Above it there is more than grows by itself, below it less.
 pub const NEUTRAL: u8 = 128;
@@ -115,7 +115,17 @@ impl Paint {
     /// How much more or less than what grows by itself, from -1 to 1.
     #[must_use]
     pub fn more(&self, cell: IVec3) -> f32 {
-        ((f32::from(self.get(cell)) - f32::from(NEUTRAL)) / 127.0).max(-1.0)
+        more(self.get(cell))
+    }
+
+    pub(crate) fn more_on(&self, cells: &Cells, number: IVec3, cell: &Cell) -> f32 {
+        let value = self.get(number);
+        if value != NEUTRAL || self.is_empty() {
+            return more(value);
+        }
+        // Older files can have paint on the other side of a grid plane. If that cell owns a face, its paint belongs there.
+        let old = surface_cell(cell.at, -cell.normal, cells.size());
+        more(if old != number && cells.get(old).is_none() { self.get(old) } else { value })
     }
 
     /// Writes a cell, and keeps in `patch` what its brick had when it was touched for the first time.
@@ -176,15 +186,26 @@ impl Paint {
     /// The same paint for cells of another size, as a model has them after it was cut or scaled up.
     #[must_use]
     pub fn fitted(&self, from: f32, to: &Cells) -> Self {
+        if self.is_empty() {
+            return Self::default();
+        }
         let (mut fitted, mut patch) = (Self::default(), Patch::default());
         for (number, cell) in to.iter() {
-            let value = self.get((cell.at / from).floor().as_ivec3());
+            let owned = surface_cell(cell.at, cell.normal, from);
+            let mut value = self.get(owned);
+            if value == NEUTRAL {
+                value = self.get(surface_cell(cell.at, -cell.normal, from));
+            }
             if value != NEUTRAL {
                 fitted.set(number, value, &mut patch);
             }
         }
         fitted
     }
+}
+
+fn more(value: u8) -> f32 {
+    ((f32::from(value) - f32::from(NEUTRAL)) / 127.0).max(-1.0)
 }
 
 const MAGIC: &[u8; 8] = b"HORPAINT";
@@ -378,7 +399,22 @@ mod tests {
         let (points, faces) = block(Vec3::new(-2.0, 0.0, -0.2), Vec3::new(2.0, 1.6, 0.2));
         let cut = Cells::new(&points, &faces, 0.1);
         let fitted = paint.fitted(cells.size(), &cut);
-        assert!(fitted.more(cut.cell_of(at(0.0, 1.45) - Vec3::Z * 0.001)) > 0.9);
-        assert_eq!(fitted.more(cut.cell_of(at(1.5, 1.45) - Vec3::Z * 0.001)), 0.0);
+        let value = |x| fitted.more(cut.cell_of(at(x, 1.45) - Vec3::Z * 0.001));
+        println!("paint on the shorter wall near the brush {:.3}, away {:.3}", value(0.0), value(1.5));
+        assert!(value(0.0) > 0.9);
+        assert_eq!(value(1.5), 0.0);
+    }
+
+    #[test]
+    fn paint_on_the_old_side_of_a_grid_plane_is_kept() {
+        let cells = wall();
+        let owned = surface_cell(at(0.02, 1.52), Vec3::Z, cells.size());
+        let cell = cells.get(owned).unwrap();
+        let old = surface_cell(cell.at, -cell.normal, cells.size());
+        assert_ne!(old, owned);
+        let (mut paint, mut patch) = (Paint::default(), Patch::default());
+        paint.set(old, u8::MAX, &mut patch);
+        assert_eq!(paint.more_on(&cells, owned, cell), 1.0);
+        assert_eq!(paint.fitted(cells.size(), &cells).more(owned), 1.0);
     }
 }

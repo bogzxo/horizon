@@ -499,7 +499,8 @@ fn start(wanted: Wanted, mesh: CollisionMesh) -> Arc<OnceLock<Cover>> {
             let points: Vec<Vec3> = mesh.positions.iter().map(|at| Vec3::from(*at)).collect();
             Cells::new(&points, &wanted.triangles, wanted.size)
         });
-        _ = to.set(Cover::new(cells, &wanted.growth, &wanted.paint));
+        let paint = (cells.size() != wanted.size && !wanted.paint.is_empty()).then(|| wanted.paint.fitted(wanted.size, cells));
+        _ = to.set(Cover::new(cells, &wanted.growth, paint.as_ref().unwrap_or(wanted.paint.as_ref())));
     };
     on_another_thread(work);
     cover
