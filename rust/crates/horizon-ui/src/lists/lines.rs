@@ -280,6 +280,9 @@ pub struct ListLine {
     pub sign: Option<LineSign>,
     /// A small image in place of the icon, such as the texture of a sprite.
     pub picture: Option<Image>,
+    /// The image is a thumbnail as high as both rows, on a ground of its own. Its place is kept with the icon in it until the image
+    /// is there.
+    pub is_pictured: bool,
     /// Short names on a ground of their own before the name, such as the branches that are at a commit. The last ones are left
     /// out where the name would get no room.
     pub labels: Vec<(String, Ink)>,
@@ -360,6 +363,11 @@ impl ListLine {
     fn height(&self, usual: f32) -> f32 {
         let second = self.second.as_ref().map_or(0.0, |_| SECOND);
         self.high.unwrap_or(usual + second)
+    }
+
+    /// How large its thumbnail is, for a line that [is pictured](Self::is_pictured).
+    fn picture_side(&self, place: Rect) -> f32 {
+        (place.height - space::NEAR).max(icon::USUAL)
     }
 
     /// The row with the name, which is all of the line unless it has a second one.
@@ -1083,7 +1091,13 @@ impl LineList {
     /// Where the name of a line begins if it has no labels.
     fn name_at(&self, line: &ListLine, place: Rect) -> f32 {
         let arrow = if line.has_room() { icon::ARROW + space::NEAR } else { 0.0 };
-        let sign = if line.picture.is_some() { icon::USUAL + space::INNER } else { line.sign.map_or(0.0, LineSign::room) };
+        let sign = if line.is_pictured {
+            line.picture_side(place) + space::GAP
+        } else if line.picture.is_some() {
+            icon::USUAL + space::INNER
+        } else {
+            line.sign.map_or(0.0, LineSign::room)
+        };
         self.from(line, place) + arrow + sign
     }
 

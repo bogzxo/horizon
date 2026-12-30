@@ -222,6 +222,8 @@ pub struct State {
     pub laid: crate::ground::GroundLog,
     // From here on nothing outlives a step.
     pub ids: Vec<EntityId>,
+    /// Remaining new debris bodies for this tick, or no limit.
+    pub debris_left: Option<usize>,
     /// How fast characters go in the next step, whatever their component says.
     pub led: Vec<(EntityId, Vec3)>,
     /// Bodies the last sync found a joint on.
@@ -285,6 +287,10 @@ impl State {
     }
 
     pub fn step(&mut self, dt: f32, gravity: Vec3) {
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        let mut profile = crate::tick_profile::Tick::begin();
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        { self.sim.pipeline.counters.enabled = profile.is_some(); }
         self.sim.params.dt = dt;
         self.moved.clear();
         self.contacts.start();
@@ -303,7 +309,13 @@ impl State {
         }
         self.change_ragdolls();
         self.tense_ragdolls(dt);
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        let fracture = profile.as_ref().map(|_| std::time::Instant::now());
         self.break_things(dt, gravity);
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        if let (Some(profile), Some(start)) = (&mut profile, fracture) {
+            profile.fracture(start);
+        }
         let (params, shares) = self.care();
         for left in (1..=shares).rev() {
             // What is guided goes an even share of the rest of its way each time, so it is as fast in all of them.
@@ -334,6 +346,10 @@ impl State {
                     &self.events,
                 );
             });
+            #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+            if let Some(profile) = &mut profile {
+                profile.substep(&sim.pipeline.counters);
+            }
         }
         self.stepped = true;
         self.notice_the_woken();
@@ -351,7 +367,13 @@ impl State {
         }
         self.read_events();
         self.watch_ragdolls(dt);
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        let fracture = profile.as_ref().map(|_| std::time::Instant::now());
         self.watch_pieces(dt);
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        if let (Some(profile), Some(start)) = (&mut profile, fracture) {
+            profile.fracture(start);
+        }
 
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
@@ -372,6 +394,10 @@ impl State {
         self.ids = ids;
         self.contacts.finish();
         self.note_lying();
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        if let Some(profile) = profile {
+            profile.report();
+        }
     }
 
     /// Tells the queries what [`State::sync`] has moved, when no step follows that would.

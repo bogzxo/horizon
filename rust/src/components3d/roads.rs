@@ -2,13 +2,15 @@
 //! beds of rivers, so a road that moves or goes leaves the old ground behind.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
+use horizon_paths::{Crossing, JunctionPlan, RoadEdge, crossings, edge_at, junction_plans, road_edges};
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, GroundFrame, GroundPart3D, place};
-use crate::nature::{Cut, Line};
+use crate::nature::{Cut, Line, Waters};
 use crate::scene::{Component, Context};
 
 /// Metres along a road over which bumps of the ground are smoothed out, as a multiple of its width.
@@ -31,16 +33,16 @@ pub struct Road3D {
     pub follows_terrain: bool,
     /// How steep it is at most, in degrees.
     pub slope_limit: f32,
-    /// Reserved for the road surface material.
+    /// Material for the generated road surface. Empty leaves terrain grading and paint.
     #[serde(default)]
     pub surface: AssetPath,
-    /// Reserved for the surface repeat length in meters.
+    /// Length of one surface repeat in meters.
     #[serde(default = "usual_surface_length")]
     pub surface_length: f32,
-    /// Reserved for the junction surface material.
+    /// Material for junctions. Empty uses the road surface material.
     #[serde(default)]
     pub junction_surface: AssetPath,
-    /// Reserved for the junction corner radius in meters.
+    /// Junction corner radius in meters.
     #[serde(default = "usual_corner_radius")]
     pub corner_radius: f32,
 }
@@ -94,6 +96,11 @@ impl PartialEq for Grader {
 }
 
 impl Grader {
+    pub fn new(line: Arc<Line>, road: Road3D, waters: &Waters) -> Self {
+        let waters = line.cuts().iter().map(|cut| waters.surface(cut.at)).collect();
+        Self { line, road, waters }
+    }
+
     /// The cuts of the road as high as it lies, and how much of it there is at each: 1 on land and 0 in water. `ground` gives the height of
     /// the ground as somebody has sculpted it.
     pub fn laid(&self, ground: impl Fn(Vec3) -> Option<f32>) -> (Vec<Cut>, Vec<f32>) {
@@ -123,6 +130,160 @@ impl Grader {
     pub fn share(&self, away: f32, half: f32) -> f32 {
         fading((away - half) / self.road.shoulder.max(1.0e-3))
     }
+}
+
+/// The plan view does not change when a terrain or its road heights change. Beds use this same
+/// network for every terrain, and the mesh generator carries the crossings to the graded edges.
+pub(super) struct RoadNetwork {
+    crossings: Vec<Crossing>,
+    warnings: Vec<(usize, String)>,
+}
+
+pub(super) fn road_network(roads: &[&Grader]) -> RoadNetwork {
+    let mut warnings = Vec::new();
+    let edges = roads.iter().enumerate().map(|(index, road)| {
+        if road.road.surface.is_empty() { return Vec::new(); }
+        if !road.road.surface_length.is_finite() || road.road.surface_length <= 0.0 {
+            warnings.push((index, "Road surface needs a positive repeat length".into()));
+            return Vec::new();
+        }
+        road_edges(road.line.cuts()).unwrap_or_else(|why| {
+            warnings.push((index, format!("Road surface: {why}")));
+            Vec::new()
+        })
+    }).collect::<Vec<_>>();
+    RoadNetwork { crossings: crossings(&edges), warnings }
+}
+
+pub(super) struct LaidRoads {
+    pub profiles: Vec<(Vec<Cut>, Vec<f32>)>,
+    pub edges: Vec<Vec<RoadEdge>>,
+    pub junctions: Vec<JunctionPlan>,
+    pub warnings: Vec<(usize, String)>,
+    pub shallow: Vec<usize>,
+}
+
+/// Grade the roads together so terrain and generated surfaces use the same junction height.
+pub(super) fn laid_roads(
+    roads: &[&Grader],
+    network: &RoadNetwork,
+    ground: impl Fn(Vec3) -> Option<f32>,
+    meshes: bool,
+) -> LaidRoads {
+    let mut profiles: Vec<_> = roads.iter().map(|road| road.laid(&ground)).collect();
+    for ((cuts, _), road) in profiles.iter_mut().zip(roads) {
+        if !road.road.surface.is_empty() && road.line.is_closed()
+            && let Some(last) = cuts.last()
+            && cuts[0].at.y != last.at.y
+        {
+            // The two cuts at the seam are the same place. Keep the slope limit as they meet.
+            let (length, seam) = (last.gone, (cuts[0].at.y + last.at.y) * 0.5);
+            let steep = road.road.slope_limit.clamp(0.1, 80.0).to_radians().tan();
+            for cut in cuts {
+                let rise = cut.gone.min(length - cut.gone) * steep;
+                cut.at.y = cut.at.y.clamp(seam - rise, seam + rise);
+            }
+        }
+    }
+    let mut warnings = network.warnings.clone();
+    let read_edges = |profiles: &[(Vec<Cut>, Vec<f32>)], warnings: &mut Vec<(usize, String)>| {
+        profiles.iter().zip(roads).enumerate().map(|(index, ((cuts, _), road))| {
+            if road.road.surface.is_empty() || network.warnings.iter().any(|(road, _)| *road == index) {
+                return Vec::new();
+            }
+            road_edges(cuts).unwrap_or_else(|why| {
+                warnings.push((index, format!("Road surface: {why}")));
+                Vec::new()
+            })
+        }).collect::<Vec<_>>()
+    };
+    let edges = read_edges(&profiles, &mut warnings);
+    let carry = |edges: &[Vec<RoadEdge>]| {
+        network.crossings.iter().cloned().filter_map(|mut crossing| {
+            for mouth in &mut crossing.mouths {
+                let road = &edges[mouth.road];
+                let a = road.get(mouth.segment)?;
+                let b = road.get(mouth.segment + 1)?;
+                mouth.distance = a.distance + (b.distance - a.distance) * mouth.fraction;
+            }
+            Some(crossing)
+        }).collect::<Vec<_>>()
+    };
+    let radii = roads.iter().map(|road| road.road.corner_radius).collect::<Vec<_>>();
+    let mark = carry(&edges);
+    let mut ramps: Vec<_> = roads.iter().map(|_| Vec::new()).collect();
+    for junction in junction_plans(&mark, &edges, &radii) {
+        let wide = &edges[junction.winner];
+        let (station, _) = wide.iter().enumerate().min_by(|(_, a), (_, b)| {
+            let distance = |edge: &RoadEdge| {
+                let middle = (edge.left + edge.right) * 0.5;
+                Vec2::new(middle.x, middle.z).distance_squared(junction.at)
+            };
+            distance(a).total_cmp(&distance(b))
+        }).unwrap();
+        let level = profiles[junction.winner].0[station].at.y;
+        // A split range at a closed seam still belongs to one junction and shares one fade.
+        for mouths in junction.ranges.chunk_by(|a, b| a.0 == b.0) {
+            let road = mouths[0].0;
+            let width = mouths.iter().map(|(_, range)| {
+                let edge = edge_at(&edges[road], (range.start + range.end) * 0.5);
+                (edge.right - edge.left).length()
+            }).fold(1.0_f32, f32::max);
+            let ranges = mouths.iter().map(|(_, range)| range.clone()).collect();
+            ramps[road].push(JunctionRamp { ranges, fade: width * 2.0, level });
+        }
+    }
+    for (((profile, edges), ramps), road) in profiles.iter_mut().zip(&edges).zip(&ramps).zip(roads) {
+        if ramps.is_empty() {
+            continue;
+        }
+        let circumference = road.line.is_closed().then(|| edges.last().map_or(0.0, |edge| edge.distance));
+        for (cut, edge) in profile.0.iter_mut().zip(edges) {
+            cut.at.y = blend_ramps(cut.at.y, edge.distance, circumference, ramps);
+        }
+    }
+    let edges = if meshes { read_edges(&profiles, &mut warnings) } else { Vec::new() };
+    let junctions = if meshes { junction_plans(&carry(&edges), &edges, &radii) } else { Vec::new() };
+    let shallow = mark.into_iter().filter(|crossing| crossing.angle() < 20.0_f32.to_radians())
+        .flat_map(|crossing| crossing.mouths.map(|mouth| mouth.road)).collect();
+    LaidRoads { profiles, edges, junctions, warnings, shallow }
+}
+
+struct JunctionRamp {
+    ranges: Vec<Range<f32>>,
+    fade: f32,
+    level: f32,
+}
+
+impl JunctionRamp {
+    fn share(&self, station: f32, circumference: Option<f32>) -> f32 {
+        let outside = |range: &Range<f32>, station: f32| (range.start - station).max(station - range.end).max(0.0);
+        let distance = self.ranges.iter().map(|range| match circumference {
+            Some(length) => {
+                let station = if station == length { 0.0 } else { station };
+                outside(range, station).min(outside(range, station - length)).min(outside(range, station + length))
+            }
+            None => outside(range, station),
+        }).fold(f32::INFINITY, f32::min);
+        fading(distance / self.fade)
+    }
+}
+
+fn blend_ramps(grade: f32, station: f32, circumference: Option<f32>, ramps: &[JunctionRamp]) -> f32 {
+    let (mut base, mut weight, mut change) = (1.0, 0.0, 0.0);
+    for ramp in ramps {
+        let share = ramp.share(station, circumference);
+        if share >= 1.0 {
+            return ramp.level;
+        }
+        let remainder = 1.0 - share;
+        base *= remainder;
+        // These are the weights for exactly one ramp to apply, divided by their shared base.
+        let contribution = share / remainder;
+        weight += contribution;
+        change += contribution * (ramp.level - grade);
+    }
+    if weight > 0.0 { grade + (1.0 - base) * change / weight } else { grade }
 }
 
 /// A road over the mask of a terrain.
@@ -238,6 +399,58 @@ fn profile(gone: &[f32], heights: &[f32], smooths: f32, steep: f32) -> Vec<f32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grader(points: Vec<Vec3>, width: f32, closed: bool) -> Grader {
+        let path = crate::nature::Path3D {
+            points,
+            width,
+            closed,
+            corners: crate::nature::PathCorners3D::Sharp,
+            ..Default::default()
+        };
+        let line = Arc::new(Line::of(&path, glam::Affine3::IDENTITY).unwrap());
+        Grader::new(line, Road3D { surface: AssetPath::new("asphalt.material.hor"), ..Default::default() }, &Waters::default())
+    }
+
+    #[test]
+    fn two_near_junctions_on_a_slope_have_one_continuous_grade_between_them() {
+        let run = grader(vec![Vec3::ZERO, Vec3::X * 60.0], 8.0, false);
+        let [a, b] = [20.0, 40.0].map(|x| grader(vec![Vec3::new(x, 0.0, -20.0), Vec3::new(x, 0.0, 20.0)], 6.0, false));
+        let roads = [&run, &a, &b];
+        let network = road_network(&roads);
+        let laid = laid_roads(&roads, &network, |at| Some(at.x * 0.1), true);
+        assert_eq!(laid.junctions.len(), 2);
+        let steepest = laid.profiles[0].0.windows(2)
+            .map(|pair| (pair[1].at.y - pair[0].at.y).abs() / (pair[1].gone - pair[0].gone))
+            .fold(0.0, f32::max);
+        assert!(steepest < 0.55, "the grade jumped by {steepest:.2} m per metre");
+    }
+
+    #[test]
+    fn a_junction_on_level_ground_does_not_raise_the_road_twice() {
+        let main = grader(vec![-Vec3::X * 20.0, Vec3::X * 20.0], 6.0, false);
+        let side = grader(vec![-Vec3::Z * 20.0, Vec3::Z * 20.0], 4.0, false);
+        let roads = [&main, &side];
+        let laid = laid_roads(&roads, &road_network(&roads), |_| Some(2.0), true);
+        assert_eq!(laid.junctions.len(), 1);
+        assert!(laid.profiles.iter().flat_map(|(cuts, _)| cuts).all(|cut| cut.at.y == 2.0));
+        let surface = 2.0 + horizon_paths::SURFACE_RISE;
+        assert!(laid.edges.iter().flatten().all(|edge| edge.left.y == surface && edge.right.y == surface));
+    }
+
+    #[test]
+    fn the_fade_from_a_junction_reaches_both_cuts_at_a_closed_seam() {
+        let ring = grader(vec![Vec3::ZERO, Vec3::X * 35.0, Vec3::new(35.0, 0.0, 20.0), Vec3::Z * 20.0], 5.0, true);
+        let side = grader(vec![Vec3::new(9.0, 0.0, -15.0), Vec3::new(9.0, 0.0, 11.0)], 4.0, false);
+        let roads = [&ring, &side];
+        let network = road_network(&roads);
+        let laid = laid_roads(&roads, &network, |at| Some(at.x * 0.1 + at.z * 0.03), true);
+        assert_eq!(laid.junctions.len(), 1);
+        let cuts = &laid.profiles[0].0;
+        assert!(cuts[0].at.y > 0.05, "the junction should lift the seam");
+        assert_eq!(cuts[0].at.y, cuts.last().unwrap().at.y);
+        assert_eq!(laid.edges[0][0].left, laid.edges[0].last().unwrap().left);
+    }
 
     #[test]
     fn a_road_has_no_bumps_and_is_never_too_steep() {

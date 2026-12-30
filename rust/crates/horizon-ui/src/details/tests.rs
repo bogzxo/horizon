@@ -175,6 +175,23 @@ fn few_names_stand_beside_each_other_and_many_are_in_a_list() {
 }
 
 #[test]
+fn a_long_asset_choice_fits_its_details_row() {
+    let mut page = Page::new("material", "Material", "");
+    page.is_small = true;
+    let names = vec!["None".to_owned(), "leather_grain_roughness_from_the_original_scan.png".to_owned()];
+    page.blocks = vec![Block::Row(PageRow::new("map", "Roughness Map", Holds::Choice { names, chosen: 1 }))];
+    let mut rig = Rig::new(CARD);
+    rig.details.show(page);
+    rig.tick();
+
+    let field = rig.details.access_node(CARD).unwrap();
+    let combo = field.find(Role::ComboBox, "Roughness Map").unwrap();
+    assert!(combo.bounds.right() <= CARD.right());
+    rig.click(Vec2::new(combo.bounds.right() - 8.0, combo.bounds.center().y));
+    assert!(rig.details.has_menu(), "the arrow remains inside the clickable control");
+}
+
+#[test]
 fn a_color_is_picked_in_a_card_beside_its_row() {
     let mut rig = Rig::new(USUAL);
     let field = rig.details.access_node(USUAL).unwrap();
@@ -405,4 +422,30 @@ fn a_part_folds_with_the_mouse_and_the_arrow_keys_and_says_so() {
     assert!(rig.key(Key::Left, Modifiers::default()));
     assert!(rig.key(Key::Enter, Modifiers::default()));
     assert_eq!(rig.details.take_events(), [pressed.clone(), pressed].concat());
+}
+
+#[test]
+fn a_thumbnail_keeps_its_place_and_its_words_until_it_is_there() {
+    let image = Image::from_rgba(40, 20, vec![255; 40 * 20 * 4], horizon_graphics::Filter::Linear).unwrap();
+    let mut highs = vec![];
+    for image in [None, Some(image)] {
+        let is_there = image.is_some();
+        let mut page = Page::new("coat", "Coat", "clothes/coat.garment.hor");
+        let picture = PagePicture { image, high: 160.0, name: "Outer".to_owned(), says: "Covers torso, arms".to_owned() };
+        assert_eq!(picture, picture.clone());
+        page.blocks = vec![Block::Picture(picture)];
+        let mut rig = Rig::new(CARD);
+        rig.details.show(page);
+        rig.tick();
+        let laid = rig.details.laid(CARD.width);
+        let ground = laid.items.iter().find_map(|item| if let place::Item::Card(area) = item { Some(*area) } else { None }).expect("its ground");
+        let images: Vec<_> = laid.items.iter().filter_map(|item| if let place::Item::Image(_, area) = item { Some(*area) } else { None }).collect();
+        assert_eq!(images.len(), usize::from(is_there));
+        for area in images {
+            assert!(ground.contains(area.min()) && ground.contains(area.max()) && (area.width / area.height - 2.0).abs() < 0.01, "{area:?}");
+        }
+        assert!(rig.details.access_node(CARD).unwrap().find(Role::Image, "Outer").is_some());
+        highs.push((ground.height, laid.high));
+    }
+    assert_eq!(highs[0], highs[1]);
 }

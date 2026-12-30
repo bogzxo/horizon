@@ -8,9 +8,8 @@
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
-use crate::components3d::{AssetPath, Environment3D, FieldSet3D, EnvironmentPresets3D, Garments3D, Materials3D, between, eased, wrong_value};
+use crate::components3d::{AssetPath, Environment3D, FieldSet3D, between, eased};
 use crate::gameplay::plane2d::seconds;
-use crate::hidl::documents::PresetKind;
 use crate::nature::{self, Change, ChangeState, WeatherNow};
 
 const TYPE: &str = "Horizon.Rendering.Environment3D";
@@ -200,56 +199,17 @@ impl GameplayHost {
             return Err(format!("preset `{path}` not found. Presets are listed under `environments.`"));
         }
         let assets = self.assets.as_ref().ok_or("the game has no files")?;
-        let named = |name: &str| files.iter().find(|file| file.0 == name).map(|file| file.1.clone());
-        let preset = FieldSet3D::load(PresetKind::Environment, path, |path| assets.text(path).map_err(|why| why.to_string()), named)?;
-        match preset.fields.iter().find(|(name, _)| !self.registry.component_knows(TYPE, name)) {
-            Some((name, _)) => Err(format!("{path}: the environment has no field `{name}`")),
-            None => Ok(preset),
-        }
+        crate::scene3d::read_environment_preset(&self.registry, assets, files, path)
     }
 
-    /// Gives the world the presets of the project, which its volumes name, and says which of them are wrong.
-    pub(super) fn provide_presets(&mut self, world: &mut World) {
-        if self.environments.is_empty() && world.resources.get::<EnvironmentPresets3D>().is_none() {
-            return;
-        }
-        let files: Vec<String> = self.environments.iter().map(|(_, path)| path.clone()).collect();
-        let mut presets = Vec::with_capacity(files.len());
-        for path in files {
-            match self.preset(&path).and_then(|preset| match wrong_value(&preset) {
-                Some(why) => Err(format!("{path}: {why}")),
-                None => Ok(preset),
-            }) {
-                Ok(preset) => presets.push((AssetPath::new(&path), preset)),
-                Err(why) => self.say(format!("Can't apply the environment preset. {why}")),
-            }
-        }
-        world.resources.insert(EnvironmentPresets3D::new(presets));
-        world.note_given();
-    }
-
-    /// Gives the world the material files of the project, and says what is wrong in them.
-    pub(super) fn provide_materials(&mut self, world: &mut World) {
-        let Some(assets) = &self.assets else { return };
-        if self.materials.is_empty() && world.resources.get::<Materials3D>().is_none() {
-            return;
-        }
-        let paths: Vec<String> = self.materials.iter().map(|(_, path)| path.clone()).collect();
-        let (files, wrong) = Materials3D::load(&paths, |path| assets.text(path).map_err(|why| why.to_string()));
-        files.provide(world);
-        wrong.into_iter().for_each(|why| self.say(format!("Error in a material file. {why}")));
-    }
-
-    /// The same for the clothes.
-    pub(super) fn provide_garments(&mut self, world: &mut World) {
-        let Some(assets) = &self.assets else { return };
-        if self.garments.is_empty() && world.resources.get::<Garments3D>().is_none() {
-            return;
-        }
-        let paths: Vec<String> = self.garments.iter().map(|(_, path)| path.clone()).collect();
-        let (files, wrong) = Garments3D::load(&paths, |path| assets.text(path).map_err(|why| why.to_string()));
-        files.provide(world);
-        wrong.into_iter().for_each(|why| self.say(format!("Error in a garment file. {why}")));
+    /// Gives the world the look files of the project and reports any that could not be read.
+    pub(super) fn provide_looks(&mut self, world: &mut World) {
+        let materials: Vec<_> = self.materials.iter().map(|(_, path)| path.clone()).collect();
+        let garments: Vec<_> = self.garments.iter().map(|(_, path)| path.clone()).collect();
+        let problems = crate::scene3d::provide_project_looks(
+            world, &self.registry, self.assets.as_ref(), &self.environments, &materials, &garments,
+        );
+        problems.into_iter().for_each(|problem| self.say(problem));
     }
 
     fn begin_blend(&mut self, world: &mut World, request: Request) {

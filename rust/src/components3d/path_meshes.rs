@@ -52,16 +52,16 @@ pub struct PathMesh3D {
     pub follow_slope: bool,
     /// Whether one can run into it.
     pub collision: bool,
-    /// Repeat places models along the path. Bend is reserved.
+    /// Repeat places instances. Bend deforms a static model along the path.
     #[serde(default)]
     pub fit: PathMeshFit3D,
-    /// Reserved for the start cap model.
+    /// Optional model at the start of an open path.
     #[serde(default)]
     pub start_model: AssetPath,
-    /// Reserved for the end cap model.
+    /// Optional model at the end of an open path.
     #[serde(default)]
     pub end_model: AssetPath,
-    /// Reserved for a model at each control point.
+    /// Optional model at each control point.
     #[serde(default)]
     pub at_points: AssetPath,
 }
@@ -113,7 +113,7 @@ pub(crate) struct PathMeshes {
     /// The slots of them and of what they hang on.
     slots: Vec<usize>,
     /// The version of the heights, and how many of the models had a known size.
-    laid: (u64, usize),
+    laid: (u64, usize, u64),
     /// Whether the size of a model isn't known yet.
     waits: bool,
 }
@@ -150,14 +150,13 @@ impl PathMeshes {
         }
         let heights = world.resources.get::<TerrainHeights3D>().map_or(0, TerrainHeights3D::version);
         let models = || {
-            self.all.iter()
-                .filter_map(|id| world.entity(*id)?.enabled_components::<PathMesh3D>().next())
-                .filter(|mesh| mesh.fit == PathMeshFit3D::Repeat && !mesh.model.is_empty())
-                .map(|mesh| &mesh.model)
+            self.all.iter().filter_map(|id| world.entity(*id))
+                .flat_map(|entity| entity.enabled_components::<PathMesh3D>())
+                .flat_map(PathMesh3D::repeated_assets)
         };
         let known = models().filter(|model| size_of(world, model).is_some()).count();
         self.waits = known < models().count();
-        let before = std::mem::replace(&mut self.laid, (heights, known));
+        let before = std::mem::replace(&mut self.laid, (heights, known, super::paths::geometry_version(world)));
         !self.all.is_empty() && (is_new || before != self.laid)
     }
 }
@@ -173,6 +172,17 @@ pub fn show_path_meshes(world: &mut World) -> bool {
     world.resources.get_or_default::<PathMeshes>();
     update(world);
     world.resources.get::<PathMeshes>().is_some_and(|fences| fences.waits)
+}
+
+/// Whether an offset model path folds back on itself at a tight turn.
+pub fn tight_path_meshes(world: &World, id: EntityId) -> bool {
+    let Some(line) = Path3D::line(world, id) else { return false };
+    world.entity(id).is_some_and(|entity| entity.enabled_components::<PathMesh3D>()
+        .filter(|mesh| !mesh.model.is_empty()).any(|mesh| {
+            mesh.sides().iter().any(|&side| {
+                side != 0.0 && beside(&line, side, mesh.edge_distance).len() < line.cuts().len()
+            })
+        }))
 }
 
 /// Lets the models of every fence stand where they belong. It costs what has changed. Returns whether anything is new.
@@ -191,74 +201,136 @@ pub(crate) fn update(world: &mut World) -> bool {
 }
 
 fn lay(world: &mut World, id: EntityId, grounds: &Grounds) -> bool {
-    let fence = world.entity(id).and_then(|entity| entity.enabled_components::<PathMesh3D>().next()).cloned();
-    let fence = fence.filter(|fence| fence.fit == PathMeshFit3D::Repeat && !fence.model.is_empty());
-    let line = Path3D::line(world, id);
-    let size = fence.as_ref().and_then(|fence| size_of(world, &fence.model));
-    let places = fence.as_ref().zip(line).map_or_else(Vec::new, |(fence, line)| match size {
-        Some(size) => fence.places(&line, size, |at| grounds.height_at(at)),
-        // Nobody cooks a model that stands nowhere, so the first one stands there before its size is known.
-        None => fence.places(&line, [Vec3::splat(-0.5), Vec3::splat(0.5)], |at| grounds.height_at(at)).into_iter().take(1).collect(),
+    let pieces = Path3D::line(world, id).map_or_else(Vec::new, |line| {
+        world.entity(id).into_iter().flat_map(|entity| entity.enabled_components::<PathMesh3D>())
+            .flat_map(|mesh| mesh.instances(&line, grounds, super::paths::repeat_spans(world, id, mesh), |asset| size_of(world, asset)))
+            .collect()
     });
-    let there = world.children_of(id).unwrap_or_default().iter().copied();
-    let mut there = there.filter(|child| world.get::<PathPart3D>(*child).is_some()).collect::<Vec<_>>().into_iter();
+    let mut existing = world.children_of(id).unwrap_or_default().iter().copied()
+        .filter(|child| world.get::<PathPart3D>(*child).is_some()).collect::<Vec<_>>().into_iter();
     let mut is_new = false;
-    if let Some(fence) = &fence {
-        let mesh = Mesh3D { asset: fence.model.clone(), ..Mesh3D::default() };
-        let collider = size.filter(|_| fence.collision).map(|[low, high]| Collider3D {
-            size: (high - low).max(Vec3::splat(0.02)),
-            offset: (low + high) * 0.5,
-            ..Collider3D::default()
-        });
-        for (number, place) in places.iter().enumerate() {
-            let part = match there.next() {
-                Some(part) => part,
-                None => {
-                    let Ok(part) = world.spawn_child(id, format!("Part {}", number + 1)) else { return is_new };
-                    // Its components would give it one, but not before the first tick, and in an editor never.
-                    world.set_spatial(part, Spatial::D3(Transform3D::default()));
-                    world.add(part, PathPart3D);
-                    world.set_world_matrix(part, *place);
-                    world.snap(part);
-                    is_new = true;
-                    part
-                }
-            };
-            if world.world_matrix(part).is_none_or(|now| !now.abs_diff_eq(*place, SAME)) {
-                world.set_world_matrix(part, *place);
-                // It is somewhere else, and didn't go there.
-                world.snap(part);
+    for (index, piece) in pieces.into_iter().enumerate() {
+        let part = match existing.next() {
+            Some(part) => part,
+            None => {
+                let Ok(part) = world.spawn_child(id, format!("Path Model {}", index + 1)) else { return is_new };
+                world.set_spatial(part, Spatial::D3(Transform3D::default()));
+                world.add(part, PathPart3D);
                 is_new = true;
+                part
             }
-            if world.get::<Mesh3D>(part) != Some(&mesh) {
-                match world.get_mut::<Mesh3D>(part) {
-                    Some(old) => old.clone_from(&mesh),
-                    None => _ = world.add(part, mesh.clone()),
-                }
-                is_new = true;
+        };
+        if world.world_matrix(part).is_none_or(|now| !now.abs_diff_eq(piece.place, SAME)) {
+            world.set_world_matrix(part, piece.place);
+            world.snap(part);
+            is_new = true;
+        }
+        if world.get::<Mesh3D>(part) != Some(&piece.mesh) {
+            match world.get_mut::<Mesh3D>(part) {
+                Some(old) => *old = piece.mesh,
+                None => _ = world.add(part, piece.mesh),
             }
-            if world.get::<Collider3D>(part) != collider.as_ref() {
-                let old = world.entity(part).and_then(|entity| entity.component_infos().find(|info| info.type_id == std::any::TypeId::of::<Collider3D>()));
-                match (old.map(|info| info.id), &collider) {
-                    (Some(old), Some(new)) => _ = world.component_mut::<Collider3D>(old).map(|old| old.clone_from(new)),
-                    (Some(old), None) => _ = world.remove(old),
-                    (None, Some(new)) => _ = world.add(part, new.clone()),
-                    (None, None) => {}
-                }
-                is_new = true;
+            is_new = true;
+        }
+        if world.get::<Collider3D>(part) != piece.collider.as_ref() {
+            let old = world.entity(part).and_then(|entity| entity.component_infos().find(|info| info.type_id == std::any::TypeId::of::<Collider3D>()));
+            match (old.map(|info| info.id), piece.collider) {
+                (Some(old), Some(new)) => _ = world.component_mut::<Collider3D>(old).map(|old| *old = new),
+                (Some(old), None) => _ = world.remove(old),
+                (None, Some(new)) => _ = world.add(part, new),
+                (None, None) => {}
             }
+            is_new = true;
         }
     }
-    for part in there {
+    for part in existing {
         world.destroy(part);
         is_new = true;
     }
     is_new
 }
 
+struct Instance {
+    place: Affine3,
+    mesh: Mesh3D,
+    collider: Option<Collider3D>,
+}
+
 impl PathMesh3D {
+    fn repeated_assets(&self) -> impl Iterator<Item = &AssetPath> {
+        (self.fit == PathMeshFit3D::Repeat).then_some(&self.model).into_iter()
+            .chain([&self.start_model, &self.end_model, &self.at_points])
+            .filter(|asset| !asset.is_empty())
+    }
+
+    pub(super) fn sides(&self) -> &'static [f32] {
+        match self.side {
+            PathSide3D::Center => &[0.0],
+            PathSide3D::Left => &[-1.0],
+            PathSide3D::Right => &[1.0],
+            PathSide3D::Both => &[-1.0, 1.0],
+        }
+    }
+
+    fn instances(&self, line: &Arc<Line>, grounds: &Grounds, spans: Option<Vec<(f32, Vec<Vec3>)>>, bounds: impl Fn(&AssetPath) -> Option<[Vec3; 2]>) -> Vec<Instance> {
+        let mut instances = Vec::new();
+        let stand = |at: Vec3| grounds.height_at(at);
+        let mut add = |asset: &AssetPath, pose: Affine3, bounds: Option<[Vec3; 2]>| {
+            if instances.len() >= MOST {
+                return;
+            }
+            let mesh = Mesh3D { asset: asset.clone(), ..Mesh3D::default() };
+            let collider = bounds.filter(|_| self.collision).map(|[low, high]| Collider3D {
+                size: (high - low).max(Vec3::splat(0.02)),
+                offset: (low + high) * 0.5,
+                ..Collider3D::default()
+            });
+            instances.push(Instance { place: pose, mesh, collider });
+        };
+        if self.fit == PathMeshFit3D::Repeat && !self.model.is_empty() {
+            let size = bounds(&self.model);
+            let fallback = [Vec3::splat(-0.5), Vec3::splat(0.5)];
+            let bounds = size.unwrap_or(fallback);
+            let places = match spans {
+                Some(spans) => self.places_on(spans, bounds, |at| at),
+                None => self.places(line, bounds, stand),
+            };
+            for pose in places.into_iter().take(size.map_or(1, |_| MOST)) {
+                add(&self.model, pose, size);
+            }
+        }
+        let controls: Vec<_> = line.control_cuts().collect();
+        let closed = controls.first().map(|cut| cut.at) == controls.last().map(|cut| cut.at);
+        let last = controls.len() - usize::from(closed);
+        for (asset, cuts) in [
+            (&self.start_model, &controls[..usize::from(!closed)]),
+            (&self.end_model, &controls[last - usize::from(!closed)..last]),
+            (&self.at_points, &controls[..last]),
+        ] {
+            if asset.is_empty() {
+                continue;
+            }
+            let size = bounds(asset);
+            for &cut in cuts {
+                for &side in self.sides() {
+                    let at = side_point(cut, side, self.edge_distance);
+                    let at = at.with_y(stand(at).unwrap_or(at.y) + self.ground_offset);
+                    let along = Vec3::new(cut.along.x, 0.0, cut.along.y) * if side < 0.0 { -1.0 } else { 1.0 };
+                    let turn = turn(along, true).unwrap_or(Mat3::IDENTITY);
+                    add(asset, Affine3::from_translation(at) * Affine3::from_mat3(turn), size);
+                }
+            }
+        }
+        instances
+    }
+
     /// Where the models stand in the world. `size` is the box round one, and `ground` gives the height of the ground.
-    fn places(&self, line: &Arc<Line>, [low, high]: [Vec3; 2], ground: impl Fn(Vec3) -> Option<f32>) -> Vec<Affine3> {
+    fn places(&self, line: &Arc<Line>, bounds: [Vec3; 2], ground: impl Fn(Vec3) -> Option<f32>) -> Vec<Affine3> {
+        let spans = self.sides().iter().map(|&side| (side, beside(line, side, self.edge_distance)));
+        self.places_on(spans, bounds, |at| at.with_y(ground(at).unwrap_or(at.y) + self.ground_offset))
+    }
+
+    fn places_on(&self, spans: impl IntoIterator<Item = (f32, Vec<Vec3>)>, [low, high]: [Vec3; 2], stand: impl Fn(Vec3) -> Vec3) -> Vec<Affine3> {
         let size = high - low;
         // It goes along the longer side of the model.
         let is_along_x = size.x >= size.z;
@@ -269,18 +341,11 @@ impl PathMesh3D {
         if !(step > 0.01) || numbers.iter().any(|number| !number.is_finite()) {
             return vec![];
         }
-        let sides: &[f32] = match self.side {
-            PathSide3D::Center => &[0.0],
-            PathSide3D::Left => &[-1.0],
-            PathSide3D::Right => &[1.0],
-            PathSide3D::Both => &[-1.0, 1.0],
-        };
-        let stand = |at: Vec3| at.with_y(ground(at).unwrap_or(at.y) + self.ground_offset);
         let mut all = vec![];
-        for side in sides {
-            let posts: Vec<Vec3> = posts(&beside(line, *side, self.edge_distance), step, is_joined).into_iter().map(stand).collect();
+        for (side, span) in spans {
+            let posts: Vec<Vec3> = posts(&span, step, is_joined).into_iter().map(&stand).collect();
             // Those on the left look the other way, so that both sides of a road see the same side of the model.
-            let turned = if *side < 0.0 { -1.0 } else { 1.0 };
+            let turned = if side < 0.0 { -1.0 } else { 1.0 };
             if is_joined {
                 for pair in posts.windows(2) {
                     let (from, to) = if turned > 0.0 { (pair[0], pair[1]) } else { (pair[1], pair[0]) };
@@ -308,11 +373,14 @@ impl PathMesh3D {
 
 /// The line beside the middle of another one. `side` is -1 for the left, 1 for the right and 0 for the middle itself.
 fn beside(line: &Line, side: f32, away: f32) -> Vec<Vec3> {
+    beside_cuts(line.cuts(), side, away)
+}
+
+pub(super) fn beside_cuts(cuts: &[crate::nature::Cut], side: f32, away: f32) -> Vec<Vec3> {
     let mut way: Vec<Vec3> = vec![];
     let mut along = Vec2::ZERO;
-    for cut in line.cuts() {
-        let right = Vec2::new(-cut.along.y, cut.along.x) * side * (cut.half + away);
-        let at = cut.at + Vec3::new(right.x, 0.0, right.y);
+    for cut in cuts {
+        let at = side_point(cut, side, away);
         // On the inside of a tight bend it would go back and forth.
         if side != 0.0 && way.last().is_some_and(|last| Vec2::new(at.x - last.x, at.z - last.z).dot(cut.along + along) <= 0.0) {
             continue;
@@ -321,6 +389,11 @@ fn beside(line: &Line, side: f32, away: f32) -> Vec<Vec3> {
         way.push(at);
     }
     way
+}
+
+fn side_point(cut: &crate::nature::Cut, side: f32, away: f32) -> Vec3 {
+    let right = Vec2::new(-cut.along.y, cut.along.x) * side * (cut.half + away);
+    cut.at + Vec3::new(right.x, 0.0, right.y)
 }
 
 /// Places on a line that are about `step` metres apart, seen from above, the first at its beginning and the last at its end. Single ones
@@ -430,6 +503,21 @@ mod tests {
         let bend = line(vec![Vec3::ZERO, Vec3::X * 6.0, Vec3::new(6.0, 0.0, 1.0), Vec3::Z], 8.0);
         let places = PathMesh3D { side: PathSide3D::Both, ..PathMesh3D::default() }.places(&bend, SECTION, |_| None);
         assert!(!places.is_empty() && places.iter().all(|place| place.is_finite()));
+    }
+
+    #[test]
+    fn two_path_meshes_can_share_one_path_and_place_models_at_points() {
+        let mut world = World::new();
+        let id = world.spawn("Street");
+        world.set_spatial(id, Spatial::D3(Transform3D::default()));
+        world.add(id, Path3D { points: vec![Vec3::ZERO, Vec3::X * 10.0, Vec3::X * 20.0], ..Default::default() });
+        world.add(id, PathMesh3D { model: AssetPath::new("curb.glb"), ..Default::default() });
+        world.add(id, PathMesh3D { at_points: AssetPath::new("pole.glb"), ..Default::default() });
+        show_path_meshes(&mut world);
+        let counts = |asset: &str| world.children_of(id).unwrap().iter()
+            .filter(|child| world.get::<Mesh3D>(**child).is_some_and(|mesh| mesh.asset.as_str() == asset)).count();
+        assert_eq!(counts("curb.glb"), 1);
+        assert_eq!(counts("pole.glb"), 3);
     }
 
     #[test]

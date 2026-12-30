@@ -97,7 +97,8 @@ What an entity can have, with the page of its fields. A component of your own is
 | `Path3D` | A path through the scene, for example for a river, a patrol or a moving platform. One per entity. |
 | `River3D` | A river or stream along the `Path3D` of the same entity, from its first to its last point. Carries floating objects. |
 | `Road3D` | A road along the `Path3D` of the same entity, as wide as the path. Levels and paints every `Terrain3D` below it. The sculpted and painted terrain itself isn't changed, so the ground follows the path and is as before without it. |
-| `PathMesh3D` | Repeats a model along the `Path3D` of the same entity, for example a fence, a wall or street lamps. The models follow the path and stand on the ground. The entity doesn't need a `Road3D`. |
+| `PathMesh3D` | Places models along the `Path3D` of the same entity. Add several path meshes for curbs, walls or posts. |
+| `Tube3D` | Sweeps cables, ropes or pipes along the `Path3D` of the same entity. |
 | `Streaming3D` | How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough. |
 | `Area3D` | A part of the scene in its own scene file, which can also be opened alone. The entities of the file are children of this entity. Only an entity at the root of the scene can have an area. |
 

@@ -52,6 +52,8 @@ mod plant_kind;
 mod ragdoll;
 mod registry;
 mod path_meshes;
+pub(crate) mod sections;
+mod paths;
 mod holes;
 mod tubes;
 mod floor_plan;
@@ -85,7 +87,7 @@ pub use environment::{
 pub use day::{DayPhase, sun_height};
 pub use preset::{FieldSet3D, between, eased};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
-pub(crate) use breaking::{Puff, pieces_of};
+pub(crate) use breaking::{Cooked as CookedFragments, Puff, pieces_of};
 pub use breaking::{Breakable3D, ChunkHit3D, Cut3D, CutRemoved3D, Look3D, Pieces3D, cut_pieces_of, cut_replaces_block, model_before_cuts};
 #[cfg(not(target_arch = "wasm32"))]
 pub use breaking::{Cause3D, Trial3D, cut_problem, cuts_of};
@@ -94,6 +96,7 @@ pub use camera::{CameraAim3D, CameraAims3D, CameraFade3D, SeenView3D};
 pub(crate) use ground::{GroundAsked, up_at};
 pub use ground::{Terrain3D, GroundFrame, TerrainLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use growth::{Growth3D, GrowthFile3D, Growths3D, Shown3D, painted_parts};
+pub(crate) use growth::takes_growth;
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
 pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D, LocomotionState3D, Locomotions3D};
@@ -113,7 +116,8 @@ pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
 pub(crate) use ragdoll::tests::rig as somebody_for_tests;
 pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollShape, RagdollState3D, Ragdolls3D, ragdoll_shapes};
 pub(crate) use registry::register;
-pub use path_meshes::{PathMesh3D, PathMeshFit3D, PathSide3D, show_path_meshes};
+pub use path_meshes::{PathMesh3D, PathMeshFit3D, PathSide3D, show_path_meshes, tight_path_meshes};
+pub use paths::{has_path_geometry, limit_path_sections, path_issues, road_junctions, show_path_geometry};
 pub(crate) use path_meshes::{PathPart3D, PathMeshes, update as lay_path_meshes};
 pub use holes::{HoleShape3D, TerrainHole3D};
 pub use tubes::Tube3D;
@@ -126,7 +130,7 @@ pub use survey::{Spot3D, Survey3D};
 pub use scatter::{KNEE, Scatter3D, ScatterCollision3D, ScatterShape3D, ScatterSide3D};
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
-pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
+pub(crate) use shapes::{GrowthMaterials, forget_unused, provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use soft_motion::{SOFTENED, soften};
@@ -139,7 +143,6 @@ pub use terrain::TerrainHeights3D;
 pub(crate) use terrain::{Site, TerrainLook, sites_in};
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
 pub(crate) use volume::{VolumeNow, with_volumes};
-#[cfg(feature = "scripting")]
 pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
 pub use outfit::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Outfit3D, Support3D, take_off, wear, worn};

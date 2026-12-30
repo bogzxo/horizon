@@ -271,3 +271,44 @@ fn a_small_text_stands_on_the_line_of_the_name_beside_it() {
         assert_eq!((placed.x, placed.width, placed.height), (area.x, area.width, area.height));
     }
 }
+
+#[test]
+fn a_strong_button_that_is_off_can_be_read_and_a_value_is_called_by_its_label() {
+    use horizon_ui::look::{State, Variant};
+    let theme = Theme::dark();
+    for strong in [Variant::Primary, Variant::Go, Variant::Danger] {
+        assert_eq!(strong.colors(&theme, State::Off), Variant::Secondary.colors(&theme, State::Off));
+        assert_ne!(strong.colors(&theme, State::Rest), Variant::Secondary.colors(&theme, State::Rest));
+    }
+    let bar = Toolbar::new(vec![Tool::opens("light", "Noon").labelled("Light")]);
+    let said = bar.access_node(WINDOW).expect("the bar");
+    let mut light = said.children.iter().filter(|tool| tool.name == "Light");
+    assert_eq!(light.next().map(|tool| tool.value.as_str()), Some("Noon"));
+}
+
+#[test]
+fn a_card_that_is_carried_only_says_what_comes_of_it_over_the_view() {
+    use horizon_ui::Paint;
+    use horizon_ui::lists::CarriedCard;
+    let card = CarriedCard { name: "Coat".into(), says: "outer".into(), image: None, does: vec!["Drop to wear as outer".into(), "Replaces Jacket".into()] };
+    let (font, theme) = (Font::ui(), Theme::dark());
+    let view = Rect::new(0.0, 0.0, 300.0, 300.0);
+    let count = |at: Vec2| {
+        let mut canvas = Canvas::new();
+        let mut ctx = Paint {
+            canvas: &mut canvas,
+            font: &font,
+            theme: &theme,
+            bounds: view,
+            viewport: view,
+            scale: 1.0,
+            focused: false,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        };
+        card.paint(&mut ctx, at, (view, Rect::new(100.0, 20.0, 100.0, 260.0)));
+        Canvas::render_snapshots([&canvas])[0].len()
+    };
+    assert!(count(view.center()) > count(Vec2::new(500.0, 150.0)) + 20, "a line of dashes and two lines of words");
+}

@@ -99,12 +99,12 @@ impl CommandPalette {
         parts::lifted(ctx.canvas, theme, card, radius, theme.popup(), Elevation::E3);
 
         let sign = Rect::new(card.x + EDGE, places.head.y, icon::USUAL, places.head.height);
-        let shown = if self.field.is_secret() { Icon::KEY } else { Icon::SEARCH };
-        parts::sign(ctx.canvas, sign, shown, icon::USUAL, theme.quiet());
+        parts::sign(ctx.canvas, sign, Icon::SEARCH, icon::USUAL, theme.quiet());
         self.field.paint(&mut Paint {
             canvas: &mut *ctx.canvas,
             bounds: places.field,
             font,
+            focused: ctx.focused && self.at != Some(side::Part::Secret),
             ..*ctx
         });
         if let Some(said) = self.found_words() {
@@ -152,8 +152,10 @@ impl CommandPalette {
                 parts::scroll(canvas, theme, thumb, state);
             }
         });
-        self.draw_side(canvas, font, theme, places.side, self.pointer.filter(|_| ctx.hovered));
+        let over = self.pointer.filter(|_| ctx.hovered);
+        self.draw_side(canvas, font, theme, places.side, over);
         self.draw_foot(canvas, font, theme, places.foot);
+        self.draw_secret(ctx, places.side, over);
     }
 
     fn draw_row(

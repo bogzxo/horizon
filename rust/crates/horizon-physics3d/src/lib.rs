@@ -44,6 +44,8 @@ mod solver;
 mod sync;
 #[cfg(test)]
 mod tests;
+#[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+mod tick_profile;
 mod weather;
 mod wet;
 

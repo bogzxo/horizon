@@ -4,7 +4,7 @@ use horizon_core::Rect;
 use horizon_graphics::{Font, Image};
 
 use super::held::{self, Slot};
-use super::{Block, CodeLine, Holds, Page, PageImage, PageRow};
+use super::{Block, CodeLine, Holds, Page, PageImage, PagePicture, PageRow};
 use crate::accessibility::Role;
 use crate::controls::Tool;
 use crate::dialogs::{wrap_code, wrap_lines};
@@ -41,6 +41,8 @@ pub(super) enum Item {
     /// Over the whole width of the page.
     Rule(f32),
     Ground(Rect),
+    /// The same for a thumbnail, in the color of a card.
+    Card(Rect),
     /// Before the name of what was changed.
     Dot(Vec2),
     Keys { right: f32, middle: f32, keys: String },
@@ -310,8 +312,32 @@ impl Layer<'_> {
                     area: track,
                 });
             }
+            Block::Picture(picture) => self.picture(picture),
             Block::Tools(tools) => self.tools(tools),
         }
+    }
+
+    /// A thumbnail on a ground of its own. The words stand below the image, which is in the middle of what is left.
+    fn picture(&mut self, picture: &PagePicture) {
+        let area = Rect::new(self.x, self.y, self.wide(), picture.high);
+        self.laid.items.push(Item::Card(area));
+        let lines = [(&picture.name, text::NAME, None), (&picture.says, text::SMALL, Some(Tone::Neutral))];
+        let mut y = area.bottom() - space::INNER;
+        for (said, px, tone) in lines.into_iter().rev().filter(|(said, ..)| !said.is_empty()) {
+            let high = Font::ui().line_height(px).ceil();
+            y -= high;
+            let place = Rect::new(area.x + space::GAP, y, area.width - space::GAP * 2.0, high);
+            self.word(said, place, (px, Letters::Usual, tone));
+            self.tell_all(said, place, px, Letters::Usual);
+        }
+        if let Some(image) = &picture.image {
+            let room = Rect::new(area.x, area.y, area.width, y - area.y).expand(-space::NEAR);
+            let size = image.size();
+            let fits = (room.width / size.x).min(room.height / size.y).max(0.0);
+            self.laid.items.push(Item::Image(image.clone(), Rect::from_center_size(room.center(), size * fits)));
+        }
+        self.says(Role::Image, &picture.name, area);
+        self.y = area.bottom();
     }
 
     fn section(&mut self, title: &str, note: &str) {
