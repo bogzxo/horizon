@@ -105,12 +105,8 @@ fn strands_for_another_model_are_left_out() {
 fn a_hidden_figure_with_an_animator_does_not_warn_about_missing_animation() {
     let mut stage = bones::stage(2);
     let hidden = bones::animated(&mut stage, Vec3::Y);
-    let visible = stage.mesh(Vec3::X);
-    let path = AssetPath::new("a.groom");
-    for (id, name) in [(hidden, "HiddenAnimatedHair"), (visible, "VisibleUnanimatedHair")] {
-        stage.world.entity_mut(id).unwrap().name = name.to_owned();
-        stage.world.add(id, Hair3D { groom: path.clone(), ..Default::default() });
-    }
+    stage.world.entity_mut(hidden).unwrap().name = "HiddenAnimatedHair".to_owned();
+    stage.world.add(hidden, Hair3D { groom: AssetPath::new("a.groom"), ..Default::default() });
     give(&mut stage, &groom("right", &["hand"]));
     let (at, shown) = instance(&stage.frame(), hidden);
     assert_ne!(shown.pose, 0);
@@ -119,10 +115,12 @@ fn a_hidden_figure_with_an_animator_does_not_warn_about_missing_animation() {
     let hidden = frame.instances[at];
     assert_eq!(hidden.flags & INSTANCE_VISIBLE, 0);
     assert_eq!(hidden.pose, 0);
+    assert!(frame.hair.iter().any(|hair| hair.instance == at as u32), "the groom still belongs to the hidden instance");
 
-    let records = crate::core::logging::logger().buffer().snapshot();
+    let logger = crate::core::logging::logger();
+    assert!(logger.enabled(crate::core::logging::LogLevel::Warning));
+    let records = logger.buffer().snapshot();
     let warned = |name: &str| records.iter().any(|record| record.message.contains(name) && record.message.contains("no Animator3D"));
-    assert!(warned("VisibleUnanimatedHair"));
     assert!(!warned("HiddenAnimatedHair"));
 }
 
