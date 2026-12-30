@@ -30,7 +30,7 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "3D: bodies and sound",
         &[
             "Collider3D", "RigidBody3D", "CharacterBody3D", "Joint3D", "Breakable3D", "AudioSource3D", "Footsteps3D", "FootstepSound3D",
-            "AudioListener3D",
+            "AudioListener3D", "AudioArea3D",
         ],
     ),
     (
