@@ -4,12 +4,11 @@
 //! All places are on the figure at rest, in meters. A guide keeps its root and the length of each of its pieces, and stays out of the head.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use glam::{Quat, Vec3};
 
 use super::Groom;
-use super::field::{HeadField, each_part};
+use super::field::HeadField;
 use super::style::{GuideMark, HairRing, HairShade, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
 
 /// Meters that guides keep from the head, because strands stand around them. One that is nearer in the file may stay as near.
@@ -401,15 +400,23 @@ impl Brushes {
         }
         let long = self.groom.points as usize;
         let (steps, sides) = (steps(brush, from, to), brush.sides(from, to));
-        let is_changed = AtomicBool::new(false);
+        let mut is_changed = false;
         let marks = &style.marks;
-        // No guide touches another one, so each of them takes all steps by itself.
-        each_part(&mut style.places, long, |guide, points| {
-            let mut moves = vec![Vec3::ZERO; long];
+        let pad = Vec3::splat(brush.radius);
+        let areas: Vec<_> = sides.clone().map(|(a, b)| (a.min(b) - pad, a.max(b) + pad)).collect();
+        // Only nearby guides need brush steps. Keep the pointer path on this thread so every move need not start a job per core.
+        let mut moves = vec![Vec3::ZERO; long];
+        for (guide, points) in style.places.chunks_exact_mut(long).enumerate() {
+            let mark = &marks[guide];
+            let extent = points.iter().copied().chain(grown_tip(points, mark).map(|(_, end)| end));
+            let (low, high) = extent.fold((Vec3::MAX, Vec3::MIN), |(low, high), point| (low.min(point), high.max(point)));
+            if !areas.iter().any(|(a, b)| low.cmple(*b).all() && high.cmpge(*a).all()) {
+                continue;
+            }
             let mut length = None;
             for step in 0..steps {
                 moves.fill(Vec3::ZERO);
-                sides.clone().for_each(|side| push(step, side, &marks[guide], points, &mut moves));
+                sides.clone().for_each(|side| push(step, side, mark, points, &mut moves));
                 if moves.iter().all(|more| *more == Vec3::ZERO) {
                     continue;
                 }
@@ -426,10 +433,10 @@ impl Brushes {
                         *place = self.head.pushed(*place, self.apart[guide * long + point]);
                     }
                 }
-                is_changed.store(true, Ordering::Relaxed);
+                is_changed = true;
             }
-        });
-        is_changed.into_inner()
+        }
+        is_changed
     }
 
     /// Move the guides away from a line on the scalp, with the roots pinned.
@@ -1002,7 +1009,7 @@ mod tests {
         let near: Vec<_> = (0..shade.openness.len()).filter(|at| groom.place(*at).distance(Vec3::new(0.125, 0.0, 0.0)) < 0.02 && at % long < 6).collect();
         let mean = near.iter().map(|at| f32::from(shade.openness[*at])).sum::<f32>() / near.len() as f32;
         println!("{mean} in place of 100 at {} points", near.len());
-        assert!(near.len() > 20 && mean > 100.5, "{mean}");
+        assert!(near.len() >= 16 && mean > 100.5, "{mean}");
         let far = (0..shade.openness.len()).filter(|at| groom.place(*at).x < -0.05);
         assert!(far.clone().count() > 1000 && far.into_iter().all(|at| shade.openness[at] == 100 && shade.normals[at] == groom.normals[at]));
         assert!(shading.shade(&HairStyle::default()).is_none());

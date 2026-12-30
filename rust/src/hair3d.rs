@@ -73,7 +73,7 @@ pub struct HairHintMark {
     pub strand: Option<StrandAt>,
 }
 
-pub struct HairRegionRoot {
+pub struct HairRegionPoint {
     pub strand: StrandAt,
     pub place: Vec3,
     pub normal: Vec3,
@@ -288,19 +288,23 @@ impl HairEdit {
         self.strand_regions.get(strand as usize).copied()
     }
 
-    /// A sample of the scalp roots used to draw the selected region in the viewport.
-    pub fn region_roots(&self, region: HairRegion) -> Vec<HairRegionRoot> {
+    /// Samples along the visible lengths of the guides of a selected region.
+    pub fn region_points(&self, region: HairRegion) -> Vec<HairRegionPoint> {
         let strands = self.strand_regions.iter().enumerate().filter(|(_, which)| **which == region);
         let step = strands.clone().count().div_ceil(96).max(1);
-        strands.step_by(step).map(|(strand, _)| {
-            let place = self.groom.place(strand * self.groom.points as usize);
-            let fallback = (place - (self.groom.high + self.groom.low) * 0.5).normalize_or(Vec3::Y);
-            HairRegionRoot {
-                strand: StrandAt { number: strand as u32, along: 0.0 },
-                place,
-                normal: self.brushes.scalp_normal(place).normalize_or(fallback),
-                separate_side: region == HairRegion::Sides && place.x < 0.0,
-            }
+        strands.step_by(step).flat_map(|(strand, _)| {
+            let strand = strand as u32;
+            let root = self.groom.place(strand as usize * self.groom.points as usize);
+            let fallback = (root - (self.groom.high + self.groom.low) * 0.5).normalize_or(Vec3::Y);
+            let normal = self.brushes.scalp_normal(root).normalize_or(fallback);
+            let guide = usize::from(self.groom.follows[strand as usize].guides[0]);
+            let length = self.style.marks[guide].length;
+            let separate_side = region == HairRegion::Sides && root.x < 0.0;
+            [0.0, 0.27, 0.53, 0.8, 1.0].into_iter().filter_map(move |share| {
+                let along = share * length;
+                let place = self.guide_at_strand(strand, along)?.place;
+                Some(HairRegionPoint { strand: StrandAt { number: strand, along }, place, normal, separate_side })
+            })
         }).collect()
     }
 
@@ -698,11 +702,13 @@ mod tests {
         let mut unchanged = 0;
         let mut away = [false; 2];
         for (from, to) in before.places.chunks_exact(8).zip(part.places.chunks_exact(8)) {
+            let middle = (edit.groom.high + edit.groom.low) * 0.5;
+            let normal = edit.brushes.scalp_normal(from[0]).normalize_or((from[0] - middle).normalize_or(Vec3::Y));
             for (before, after) in from.windows(2).zip(to.windows(2)) {
                 let before = before[1] - before[0];
                 let after = after[1] - after[0];
                 assert!((before.length() - after.length()).abs() < 0.00001);
-                assert!((before.y - after.y).abs() < 0.00001);
+                assert!((before - after).dot(normal).abs() < 0.00001);
             }
             let across = from[0].x + 0.002;
             if across.abs() >= reach {
@@ -723,7 +729,10 @@ mod tests {
 
     #[test]
     fn a_contact_hint_repairs_only_the_intersecting_guide_and_undoes_it() {
-        let mut edit = edit();
+        let plain = edit();
+        let head = crate::render3d::nanite::mesh3d::primitives::cuboid(Vec3::new(0.2, 0.08, 0.2));
+        let faces: Vec<_> = head.indices.iter().map(|face| face.map(|at| head.positions[at as usize] + Vec3::Y * 0.01)).collect();
+        let mut edit = HairEdit::new((*plain.groom).clone(), &faces);
         let count = edit.groom.points as usize;
         let style = Arc::make_mut(&mut edit.style);
         style.places[count - 1].y = 0.043;
