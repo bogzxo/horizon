@@ -7,7 +7,7 @@ use crate::scene3d::{HairFault, HairStyles3D};
 
 const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
 
-fn groom(slot: &str, bones: &[&str]) -> Groom {
+pub(super) fn groom(slot: &str, bones: &[&str]) -> Groom {
     Groom {
         points: 2,
         high: Vec3::ONE,

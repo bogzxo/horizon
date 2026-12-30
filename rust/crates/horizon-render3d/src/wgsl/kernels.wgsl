@@ -163,7 +163,7 @@ fn weave_at(kind: u32, at: vec2<f32>) -> Weave {
 const YARN_NEAR = vec2<f32>(24.0, 1.0);
 const YARN_FAR = vec2<f32>(60.0, 7.0);
 fn yarn_hash(cell: vec2<i32>) -> f32 {
-    var h = bitcast<u32>(cell.x) * 0x9e3779b1u ^ bitcast<u32>(cell.y) * 0x85ebca77u;
+    var h = (bitcast<u32>(cell.x) * 0x9e3779b1u) ^ (bitcast<u32>(cell.y) * 0x85ebca77u);
     h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
     h = (h ^ (h >> 12u)) * 0x297a2d39u;
     return f32((h ^ (h >> 15u)) >> 8u) / 16777215.0;

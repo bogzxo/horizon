@@ -532,8 +532,9 @@ fn cs_collect(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoc
     atomicStore(&state[S_WORK + id.x * 2u + 1u], 0u);
     slots[id.x].priority = (slot.priority & NOT_UNDER) | (how.y << 8u);
     var is = SLOT_DRAWN;
+    // When a list is full its old shadow stays. Without it a lamp would shine through everything for a frame.
+    if pages[page] != 0u { is |= REPLACES; }
     if view < SUN_VIEWS && pages[page] != 0u {
-        is |= REPLACES_SUN;
         if pages[DEPTH_SHIFT + id.x] != 0u { atomicStore(&state[S_REBASE], 1u); }
     } else {
         pages[DEPTH_SHIFT + id.x] = 0u;

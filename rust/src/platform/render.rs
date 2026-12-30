@@ -251,9 +251,11 @@ impl Film<'_> {
             let scene = self.engine.seen_3d()?;
             let (meshes, textures) = scene.left_to_load();
             // Textures that only get sharper count too, or a film would show what loads slowly without its detail.
-            let loading = (meshes + textures.max(scene.left_to_sharpen())) as u32;
+            let loading = (meshes + textures.max(scene.left_to_sharpen()) + scene.grooms_to_load()) as u32;
             let (pages, share) = (stats.pages_missing, stats.light_probe_share);
-            let mut lack = Lack { held: waited, loading, pages, light: 0, steps: 0, share, shadows: false, works: scene.is_at_work() };
+            // A figure that comes in the middle of a film has its strands of hair in its first frame.
+            let held = waited || scene.lacks_pipelines();
+            let mut lack = Lack { held, loading, pages, light: 0, steps: 0, share, shadows: false, works: scene.is_at_work() };
             if until == Until::Whole {
                 (lack.light, lack.steps, lack.shadows) = (stats.light_probes_left, stats.light_probe_steps, stats.shadows_waiting);
                 lack.held |= !scene.is_whole() || scene.is_sharpening();

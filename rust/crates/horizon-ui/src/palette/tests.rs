@@ -534,3 +534,30 @@ fn a_note_and_a_tag_take_room_from_the_name() {
     assert!(!palette.is_cut(&palette.rows()[0], wide));
     assert!(palette.is_cut(&palette.rows()[1], wide));
 }
+
+#[test]
+fn facts_stand_between_the_title_and_the_words_and_are_read_aloud() {
+    let fact = |name: &str, says: &str| (name.to_owned(), says.to_owned());
+    let with = PaletteSide { under: "Server".to_owned(), facts: vec![fact("User", "shop"), fact("Port", "5432")], ..side(1) };
+    let mut palette = CommandPalette::of_a_host("");
+    palette.set_side(Some(with.clone()));
+    let shown = Shown::new(palette);
+    let area = shown.places().side;
+    let part = shown.palette().line.part;
+    assert!(with.places(area, part).steps[0].y > side(1).places(area, part).steps[0].y + 20.0);
+    let node = shown.palette().side_node(area).expect("a node");
+    assert_eq!(node.description, "Server. User: shop. Port: 5432. Builds the program and starts it.");
+}
+
+#[test]
+fn a_hidden_line_says_its_text_to_the_program_only() {
+    let mut palette = CommandPalette::of_a_host("Password").that_hides_text();
+    palette.set_answers(true);
+    palette.set_rows(rows());
+    let mut shown = Shown::new(palette);
+    shown.types("1+1");
+    assert_eq!((shown.palette().query(), shown.palette().answer()), ("1+1", None), "no answer shows what was typed");
+    let node = shown.palette().access_node(shown.ui.bounds(shown.id).expect("a place")).expect("a node");
+    assert_eq!(node.children[0].role, Role::PasswordInput);
+    assert!(!format!("{node:?}").contains("1+1"), "{node:?}");
+}

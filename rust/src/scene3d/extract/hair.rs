@@ -47,8 +47,10 @@ pub(super) struct Hairs {
     /// Instances whose flags name a slot.
     dressed: Vec<u32>,
     pub out: Vec<Hair>,
-    /// Whether a groom of the scene is still being read.
-    pub is_loading: bool,
+    /// How many grooms of the scene are still being read.
+    pub to_come: usize,
+    /// The figures that are seen with their cards, and why, which the log says once.
+    waiting: Vec<(ComponentId, &'static str)>,
 }
 
 impl Fit {
@@ -114,10 +116,22 @@ impl Extractor3D {
         let mut dressed = Vec::with_capacity(hairs.listed.len());
         let files = world.resources.get::<LookFiles3D>();
         let styles = world.resources.get::<HairStyles3D>();
-        hairs.is_loading = files.is_some_and(|files| files.grooms_to_come > 0);
+        hairs.to_come = files.map_or(0, |files| files.grooms_to_come);
+        let name_of = |id: &ComponentId| world.entity(id.owner).map_or("", |entity| &entity.name);
+        let mut waiting: Vec<(ComponentId, &'static str)> = vec![];
         for id in &hairs.listed {
             let Some(hair) = world.component::<Hair3D>(*id) else { continue };
-            let Some(groom) = files.and_then(|files| files.groom(&hair.groom)) else { continue };
+            let Some(groom) = files.and_then(|files| files.groom(&hair.groom)) else {
+                // Nobody sees what is behind a cover, and browsers always draw the cards.
+                let is_seen = !self.covered && !hair.groom.is_empty() && cfg!(not(target_arch = "wasm32"));
+                if is_seen && let Some(why) = files.map_or(Some("hasn't been requested"), |files| files.awaits_groom(&hair.groom)) {
+                    if !hairs.waiting.contains(&(*id, why)) {
+                        crate::core::log_info!("The hair cards of {} are drawn for now, because {} {why}.", name_of(id), hair.groom.as_str());
+                    }
+                    waiting.push((*id, why));
+                }
+                continue;
+            };
             // Its model stands on the same entity.
             let Some(at) = self.figure_of(id.owner).map(|at| at as u32) else { continue };
             let Some(slot) = self.slots[at as usize].as_ref().filter(|slot| slot.run.is_some()) else { continue };
@@ -139,7 +153,17 @@ impl Extractor3D {
             });
             let Some((flags, bones)) = &hairs.fits[known].is else { continue };
             let now = self.instances[at as usize];
-            if now.flags & INSTANCE_SWAYS != 0 {
+            let is_plant = now.flags & INSTANCE_SWAYS != 0;
+            if is_plant || now.pose == 0 {
+                let why = if is_plant { "its model sways as a plant" } else { "it has no Animator3D, so its bones have no pose" };
+                if !hairs.waiting.contains(&(*id, why)) {
+                    crate::core::log_warning!("The hair cards of {} are drawn, because {why}.", name_of(id));
+                }
+                waiting.push((*id, why));
+            } else if hairs.waiting.iter().any(|(known, _)| known == id) {
+                crate::core::log_info!("{} has strands of hair now.", name_of(id));
+            }
+            if is_plant {
                 continue;
             }
             self.write(at as usize, GpuInstance { flags: now.flags & !CARDS | flags, ..now });
@@ -175,6 +199,7 @@ impl Extractor3D {
                 self.write(at as usize, GpuInstance { flags: now.flags & !CARDS, ..now });
             }
         }
+        hairs.waiting = waiting;
         self.hairs = hairs;
     }
 }

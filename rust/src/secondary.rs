@@ -2,7 +2,7 @@
 //!
 //! Mirrors C# `WindowManager.SecondaryWindows`, `IPlatformSecondaryWindow`, and
 //! `UICompositor.SecondaryWindow` on top of `winit 0.30` and `wgpu`, sharing the
-//! host's single event loop (`ActiveEventLoop` + `WindowEvent`) and [`GraphicsDevice`].
+//! host's single event loop (`WindowLoop` + `WindowEvent`) and [`GraphicsDevice`].
 //! On `wasm32`, the registry exposes safe no-op stubs reporting unsupported status.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,7 +32,7 @@ use std::time::Duration;
 use thiserror::Error;
 use web_time::Instant;
 use winit::event::WindowEvent;
-use winit::event_loop::ActiveEventLoop;
+use crate::platform::WindowLoop;
 use winit::window::WindowId;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -583,7 +583,7 @@ enum QueuedCommand {
 }
 
 /// Thread-safe command queue allowing scenes or UI callbacks to open/control secondary windows
-/// without holding `&ActiveEventLoop` directly.
+/// without holding a `WindowLoop` directly.
 #[derive(Clone)]
 pub struct SecondaryWindowQueue {
     queue_id: u64,
@@ -1101,7 +1101,7 @@ impl SecondaryWindow {
 }
 
 /// Reusable registry managing secondary desktop windows, routing `winit 0.30` events
-/// through the primary host's [`ActiveEventLoop`] with bounded lifetime.
+/// through the primary host's [`WindowLoop`] with bounded lifetime.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct SecondaryWindowRegistry {
     next_id: u64,
@@ -1416,7 +1416,7 @@ impl SecondaryWindowRegistry {
 
     pub fn open<S: Scene>(
         &mut self,
-        events: &ActiveEventLoop,
+        events: &WindowLoop<'_>,
         request: SecondaryWindowRequest,
         scene: S,
     ) -> Result<SecondaryWindowId, SecondaryError> {
@@ -1430,7 +1430,7 @@ impl SecondaryWindowRegistry {
 
     pub fn open_ui(
         &mut self,
-        events: &ActiveEventLoop,
+        events: &WindowLoop<'_>,
         request: SecondaryWindowRequest,
         ui: Ui,
     ) -> Result<SecondaryWindowId, SecondaryError> {
@@ -1439,7 +1439,7 @@ impl SecondaryWindowRegistry {
 
     pub fn open_with_device<S: Scene>(
         &mut self,
-        events: &ActiveEventLoop,
+        events: &WindowLoop<'_>,
         instance: &wgpu::Instance,
         gpu: &GraphicsDevice,
         request: SecondaryWindowRequest,
@@ -1450,7 +1450,7 @@ impl SecondaryWindowRegistry {
 
     fn open_factory<S: Scene>(
         &mut self,
-        events: &ActiveEventLoop,
+        events: &WindowLoop<'_>,
         instance: &wgpu::Instance,
         gpu: &GraphicsDevice,
         request: SecondaryWindowRequest,
@@ -1624,7 +1624,7 @@ impl SecondaryWindowRegistry {
     /// Returns `true` if `winit_id` belonged to a secondary window (isolating it from the primary host).
     pub fn handle_window_event(
         &mut self,
-        _events: &ActiveEventLoop,
+        _events: &WindowLoop<'_>,
         winit_id: WindowId,
         event: &WindowEvent,
     ) -> bool {
@@ -1801,7 +1801,7 @@ impl SecondaryWindowRegistry {
     /// Processes queued commands from [`SecondaryWindowQueue`], spawns/updates/closes windows.
     pub fn drain_queue(
         &mut self,
-        events: &ActiveEventLoop,
+        events: &WindowLoop<'_>,
         queue: &SecondaryWindowQueue,
     ) -> Vec<Result<SecondaryWindowId, SecondaryError>> {
         self.drain_queue_beside(events, queue, None)
@@ -1810,7 +1810,7 @@ impl SecondaryWindowRegistry {
     /// The same beside the program's own window, whose 3D renderer a new window may take with it.
     pub(crate) fn drain_queue_beside(
         &mut self,
-        events: &ActiveEventLoop,
+        events: &WindowLoop<'_>,
         queue: &SecondaryWindowQueue,
         mut host: Option<&mut Presenter>,
     ) -> Vec<Result<SecondaryWindowId, SecondaryError>> {
@@ -1992,7 +1992,7 @@ impl SecondaryWindowRegistry {
 
     fn open_boxed(
         &mut self,
-        events: &ActiveEventLoop,
+        events: &WindowLoop<'_>,
         request: SecondaryWindowRequest,
         scene: Box<dyn Scene>,
     ) -> Result<SecondaryWindowId, SecondaryError> {
@@ -2046,14 +2046,14 @@ impl SecondaryWindowRegistry {
     }
 
     /// Drives per-window redraw scheduling and bounded teardown; returns the earliest timer deadline.
-    pub fn about_to_wait(&mut self, events: &ActiveEventLoop) -> Option<Instant> {
+    pub fn about_to_wait(&mut self, events: &WindowLoop<'_>) -> Option<Instant> {
         self.about_to_wait_beside(events, false, false)
     }
 
     /// The same beside the program's own window, which may have the keyboard. `is_measured` takes the program for one in use.
     pub(crate) fn about_to_wait_beside(
         &mut self,
-        _events: &ActiveEventLoop,
+        _events: &WindowLoop<'_>,
         host_has_keyboard: bool,
         is_measured: bool,
     ) -> Option<Instant> {
@@ -2190,7 +2190,7 @@ impl SecondaryWindowRegistry {
 
     pub fn open<S: Scene>(
         &mut self,
-        _events: &ActiveEventLoop,
+        _events: &WindowLoop<'_>,
         _request: SecondaryWindowRequest,
         _scene: S,
     ) -> Result<SecondaryWindowId, SecondaryError> {
@@ -2199,7 +2199,7 @@ impl SecondaryWindowRegistry {
 
     pub fn open_ui(
         &mut self,
-        _events: &ActiveEventLoop,
+        _events: &WindowLoop<'_>,
         _request: SecondaryWindowRequest,
         _ui: Ui,
     ) -> Result<SecondaryWindowId, SecondaryError> {
@@ -2222,7 +2222,7 @@ impl SecondaryWindowRegistry {
 
     pub fn handle_window_event(
         &mut self,
-        _events: &ActiveEventLoop,
+        _events: &WindowLoop<'_>,
         _winit_id: WindowId,
         _event: &WindowEvent,
     ) -> bool {
@@ -2231,7 +2231,7 @@ impl SecondaryWindowRegistry {
 
     pub fn drain_queue(
         &mut self,
-        _events: &ActiveEventLoop,
+        _events: &WindowLoop<'_>,
         queue: &SecondaryWindowQueue,
     ) -> Vec<Result<SecondaryWindowId, SecondaryError>> {
         let mut results = Vec::new();
@@ -2278,7 +2278,7 @@ impl SecondaryWindowRegistry {
         results
     }
 
-    pub fn about_to_wait(&mut self, _events: &ActiveEventLoop) -> Option<Instant> {
+    pub fn about_to_wait(&mut self, _events: &WindowLoop<'_>) -> Option<Instant> {
         None
     }
 }

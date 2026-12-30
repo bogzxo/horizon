@@ -756,6 +756,7 @@ impl Grown {
             }
         }
         self.version = version;
+        let _slow = (!self.left.is_empty()).then(|| SlowRender::scope("plants of a field", "look for their ground"));
         while let Some([x0, z0, x1, z1]) = self.left.last().copied() {
             let wide = x1 - x0;
             let all = wide * (z1 - z0);

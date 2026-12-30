@@ -43,6 +43,8 @@ pub(super) struct Link {
     lights: AtomicBool,
     /// The last picture goes without some pages of geometry because they can't come, see [`Patience`].
     without: AtomicBool,
+    /// The last picture went without what needs pipelines that were still being made.
+    pipelines: AtomicBool,
     /// How many pages of geometry the renderer held after the last picture, and how many it lacked.
     pages: [AtomicU32; 2],
     /// How much of the light that a cover waits for is there, from 0 to 1 as the bits of an `f32`.
@@ -240,6 +242,9 @@ impl Link {
     pub(super) fn drew(&self, lacks: bool) {
         let before = self.whole.load(Ordering::Acquire);
         self.whole.store(if lacks { 0 } else { before.saturating_add(1) }, Ordering::Release);
+    }
+    pub(super) fn lacks_pipelines(&self) -> bool {
+        self.pipelines.load(Ordering::Acquire)
     }
     /// How much of the light that a loading screen waits for was there with the last picture, from 0 to 1.
     pub(super) fn lit(&self) -> f32 {
@@ -983,6 +988,7 @@ impl SceneRenderer3D {
             self.pass_on_picks(&frame.link);
             rests = self.render.touch_up(encoder, frame, &mut self.layers);
         }
+        let was_making = self.render.is_making();
         if !rests {
             self.layers.clear();
             self.render.prepare(frame);
@@ -995,6 +1001,8 @@ impl SceneRenderer3D {
             self.unwritten = self.render.has_unwritten_light().then(|| frame.clone());
         }
         self.receiver.drew(frame, || self.render.texture_layers());
+        // Those that got ready while this picture was recorded are only in the next one.
+        frame.link.pipelines.store(was_making || self.render.is_making(), Ordering::Release);
         let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
         // The first step of a game may put the camera somewhere else, and what is seen from there has yet to come.
         let jumped = frame.views.iter().any(|view| view.covered && view.is_sudden());

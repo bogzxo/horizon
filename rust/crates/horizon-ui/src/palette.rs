@@ -391,9 +391,17 @@ impl CommandPalette {
         self
     }
 
+    /// What is typed is a password: a bullet for each letter, never copied and never read aloud. The rows are what can be done with it.
+    #[must_use]
+    pub fn that_hides_text(mut self) -> Self {
+        self.field.set_secret(true);
+        self.answers = false;
+        self
+    }
+
     /// Whether it answers a calculation, which it does unless a program says otherwise.
     pub fn set_answers(&mut self, answers: bool) {
-        self.answers = answers && !self.takes_text;
+        self.answers = answers && !self.takes_text && !self.field.is_secret();
     }
 
     /// The words in the empty line.
@@ -829,7 +837,11 @@ impl CommandPalette {
 impl Widget for CommandPalette {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let places = self.places(bounds);
-        let field = AccessNode::new(Role::SearchInput, self.hint(), places.field).with_value(self.query());
+        let field = if self.field.is_secret() {
+            AccessNode::new(Role::PasswordInput, self.hint(), places.field)
+        } else {
+            AccessNode::new(Role::SearchInput, self.hint(), places.field).with_value(self.query())
+        };
         let taken = self.rows.iter().filter(|row| !row.is_head).count();
         let mut at = 0;
         let rows = self.rows.iter().enumerate().filter_map(|(row, shown)| {
