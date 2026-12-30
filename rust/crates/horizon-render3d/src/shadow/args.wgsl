@@ -110,7 +110,7 @@ fn cs_sizes() {
                     let view = view_of(page);
                     let retry = atomicLoad(&state[S_RETRY + at]);
                     if collision || (lost_views & (1u << min(view, SUN_VIEWS))) != 0u || (retry & LOST_PAIR) != 0u {
-                        if (slots[at].state & REPLACES_SUN) != 0u {
+                        if (slots[at].state & REPLACES) != 0u {
                             // Suppress clears, draws and wind updates for this slot.
                             // The old depth and its adjustment remain readable.
                             slots[at].state = SLOT_STALE | SLOT_FRESH;
