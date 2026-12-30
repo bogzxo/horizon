@@ -2,16 +2,15 @@
 //! of a room. The weave, brushed metal and the material of a layer are left out.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-use glam::{Vec2, Vec3, Vec4};
+use glam::{IVec2, Vec2, Vec3, Vec4};
 use horizon_core::Color;
-use horizon_graphics::{Filter, Image};
 
-use super::drawn::{shown, shrink};
 use crate::assets3d::wear::bake;
 use crate::assets3d::{AssetPath, WearPart};
-use crate::components3d::{Displacement3D, Material3D};
-use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, ImportedImage, read_image};
+use crate::components3d::Material3D;
+use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, ImportedImage, ImportedMaterial, read_image};
 
 /// How large a texture stays.
 const LARGEST: u32 = 1024;
@@ -24,10 +23,9 @@ fn smoothstep(from: f32, to: f32, at: f32) -> f32 {
     at * at * (3.0 - 2.0 * at)
 }
 
-/// From what an image has to light.
-fn light_of(color: Vec3) -> Vec3 {
-    color.max(Vec3::ZERO).powf(2.2)
-}
+static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|at| Color::rgba(at as f32 / 255.0, 0.0, 0.0, 1.0).linear().r)
+});
 
 struct Level {
     wide: usize,
@@ -36,19 +34,23 @@ struct Level {
 }
 
 impl Level {
-    fn texel(&self, x: usize, y: usize) -> Vec4 {
+    fn texel(&self, x: usize, y: usize, color: bool) -> Vec4 {
         let at = (y % self.high * self.wide + x % self.wide) * 4;
-        Vec4::from([0, 1, 2, 3].map(|part| f32::from(self.rgba[at + part]) / 255.0))
+        let [r, g, b, a] = [0, 1, 2, 3].map(|part| self.rgba[at + part]);
+        let decode = |byte: u8| if color { LINEAR[usize::from(byte)] } else { f32::from(byte) / 255.0 };
+        Vec4::new(decode(r), decode(g), decode(b), f32::from(a) / 255.0)
     }
 
     /// Half as large, each texel the mean of four.
-    fn half(&self) -> Self {
+    fn half(&self, color: bool) -> Self {
         let (wide, high) = ((self.wide / 2).max(1), (self.high / 2).max(1));
         let mut rgba = Vec::with_capacity(wide * high * 4);
         for y in 0..high {
             for x in 0..wide {
-                let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(right, down)| self.texel(2 * x + right, 2 * y + down));
-                rgba.extend((four.iter().sum::<Vec4>() * 0.25 * 255.0).to_array().map(|part| part.round() as u8));
+                let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(right, down)| self.texel(2 * x + right, 2 * y + down, color));
+                let mean = four.iter().sum::<Vec4>() * 0.25;
+                let mean = if color { Vec4::from(Color::from(mean).srgb()) } else { mean };
+                rgba.extend((mean * 255.0).to_array().map(|part| part.round() as u8));
             }
         }
         Self { wide, high, rgba }
@@ -56,29 +58,39 @@ impl Level {
 }
 
 /// A texture with its smaller levels.
-struct Map(Vec<Level>);
+struct Map {
+    levels: Vec<Level>,
+    /// The three color channels are read in linear light. Alpha remains a number.
+    color: bool,
+}
 
 impl Map {
-    fn of(image: ImportedImage) -> Option<Self> {
-        let image = Image::from_rgba(image.width, image.height, image.pixels, Filter::Linear).ok()?;
-        let image = shrink(&image, LARGEST);
-        let mut levels = vec![Level { wide: image.width() as usize, high: image.height() as usize, rgba: image.rgba() }];
+    fn of(image: ImportedImage, color: bool) -> Option<Self> {
+        let (wide, high) = (image.width as usize, image.height as usize);
+        if wide == 0 || high == 0 || wide.checked_mul(high)?.checked_mul(4)? != image.pixels.len() {
+            return None;
+        }
+        let mut largest = Level { wide, high, rgba: image.pixels };
+        while largest.wide.max(largest.high) > LARGEST as usize {
+            largest = largest.half(color);
+        }
+        let mut levels = vec![largest];
         while let Some(last) = levels.last().filter(|last| last.wide.max(last.high) > 1) {
-            let next = last.half();
+            let next = last.half(color);
             levels.push(next);
         }
-        Some(Self(levels))
+        Some(Self { levels, color })
     }
 
     /// `part` is how much of a repeat a sample covers.
     fn at(&self, uv: Vec2, part: f32) -> Vec4 {
-        let level = (part * self.0[0].wide.max(self.0[0].high) as f32).max(1.0).log2().round() as usize;
-        let level = &self.0[level.min(self.0.len() - 1)];
+        let level = (part * self.levels[0].wide.max(self.levels[0].high) as f32).max(1.0).log2().round() as usize;
+        let level = &self.levels[level.min(self.levels.len() - 1)];
         let size = Vec2::new(level.wide as f32, level.high as f32);
         // The texture goes on beside itself.
         let place = (uv - uv.floor()) * size + size - 0.5;
         let (first, share) = (place.floor(), place - place.floor());
-        let texel = |right: usize, down: usize| level.texel(first.x as usize + right, first.y as usize + down);
+        let texel = |right: usize, down: usize| level.texel(first.x as usize + right, first.y as usize + down, self.color);
         texel(0, 0).lerp(texel(1, 0), share.x).lerp(texel(0, 1).lerp(texel(1, 1), share.x), share.y)
     }
 }
@@ -104,8 +116,8 @@ impl<'a> Files<'a> {
         read_image(path.as_str(), &self.files.read(path.as_str()).ok()?).ok()
     }
 
-    fn map(&mut self, path: &AssetPath) -> Option<Map> {
-        Map::of(self.image(path)?)
+    fn map(&mut self, path: &AssetPath, color: bool) -> Option<Map> {
+        Map::of(self.image(path)?, color)
     }
 }
 
@@ -140,6 +152,9 @@ pub(super) struct Spot {
     /// Meters that a sample covers, and that the place is above the lowest one.
     pub wide: f32,
     pub above: f32,
+    pub edge: f32,
+    pub joint: f32,
+    pub color: Vec3,
     /// Whether it is the inside of a garment, which gets little light.
     pub is_inside: bool,
 }
@@ -172,11 +187,41 @@ fn lean(map: &Map, planes: &[Plane], tiles: f32) -> Vec3 {
 
 /// The light from one direction in a room with a wide lamp and a small one. Something rough sees it blurred.
 fn room(from: Vec3, lamps: [Vec3; 2], rough: f32) -> f32 {
-    let lamp = |to: Vec3, wide: f32, bright: f32| {
-        let (edge, soft) = (wide - 0.75 * rough, 0.04 + 0.7 * rough);
-        smoothstep(edge - soft, edge + soft, from.dot(to)) * bright * (1.0 - 0.8 * rough)
+    let lamp = |to: Vec3, area: f32, bright: f32| {
+        // One minus the cosine of the angular radius measures the area. As roughness spreads the lamp, its peak falls
+        // with the area so the wide reflection carries the same light.
+        let scatter = 1.25 * rough * rough;
+        let width = area + scatter;
+        let edge = 1.0 - width;
+        let soft = 0.08 * area + 0.35 * scatter;
+        smoothstep(edge - soft, edge + soft, from.dot(to)) * bright * area / width
     };
-    0.3 + 0.28 * from.y + lamp(lamps[0], 0.88, 3.2) + lamp(lamps[1], 0.95, 1.6)
+    0.3 + 0.28 * from.y + lamp(lamps[0], 0.12, 8.0) + lamp(lamps[1], 0.05, 1.6)
+}
+
+/// The variation between repeats of the wear in the material kernel.
+fn wear_variation(plane: &Plane, tiles: f32) -> f32 {
+    let sample = |size: f32| {
+        let seen = 1.0 - smoothstep(0.35, 0.9, plane.part * tiles / size);
+        if seen <= 0.0 {
+            return 0.0;
+        }
+        let hash = |cell: IVec2| {
+            let mut h = (cell.x as u32).wrapping_mul(0x9e3779b1) ^ (cell.y as u32).wrapping_mul(0x85ebca77);
+            h = (h ^ (h >> 15)).wrapping_mul(0x2c1b3c6d);
+            h = (h ^ (h >> 12)).wrapping_mul(0x297a2d39);
+            ((h ^ (h >> 15)) >> 8) as f32 / 16777215.0
+        };
+        let at = plane.uv * tiles / size;
+        let cell = at.floor().as_ivec2();
+        let f = at - cell.as_vec2();
+        let share = f * f * (Vec2::splat(3.0) - 2.0 * f);
+        let mix = |low: f32, high: f32, t| low + (high - low) * t;
+        let low = mix(hash(cell), hash(cell + IVec2::X), share.x);
+        let high = mix(hash(cell + IVec2::Y), hash(cell + IVec2::ONE), share.x);
+        (2.0 * mix(low, high, share.y) - 1.0) * seen
+    };
+    0.6 * sample(0.73) + 0.4 * sample(0.31)
 }
 
 /// A material with its textures.
@@ -189,33 +234,46 @@ pub(super) struct Surface {
 }
 
 impl Surface {
-    pub fn new(look: Material3D, metres: f32, files: &mut Files) -> Self {
-        let mut map = |path: &AssetPath| files.map(path);
+    pub fn new(look: Material3D, metres: f32, files: &mut Files, model: Option<(&ImportedMaterial, &[Option<ImportedImage>])>) -> Self {
+        let model = model.filter(|_| look.model_maps);
+        let embedded = |map: fn(&ImportedMaterial) -> Option<usize>, color| {
+            let (material, images) = model?;
+            let image = images.get(map(material)?)?.as_ref()?;
+            Map::of(image.clone(), color)
+        };
+        let normal_from_model = look.maps.normal.is_empty() && look.maps.height.is_empty();
+        let surface_from_model = [&look.maps.orm, &look.maps.roughness, &look.maps.metallic, &look.maps.occlusion].into_iter().all(AssetPath::is_empty);
+        let pack = !look.maps.orm.is_empty();
+        let mut map = |path: &AssetPath, color| files.map(path, color);
         let maps = Maps {
-            color: map(&look.maps.base_color),
-            normal: map(&look.maps.normal),
-            roughness: map(&look.maps.roughness),
-            metallic: map(&look.maps.metallic),
-            occlusion: map(&look.maps.occlusion),
-            orm: map(&look.maps.orm),
-            height: Some(&look.maps.height).filter(|_| look.displacement.depth > 0.0).and_then(&mut map),
-            emissive: map(&look.maps.emissive),
-            detail_normal: map(&look.detail.normal),
-            detail_roughness: map(&look.detail.roughness),
+            color: if look.maps.base_color.is_empty() { embedded(|m| m.base_color_map, true) } else { map(&look.maps.base_color, true) },
+            normal: if normal_from_model { embedded(|m| m.normal_map, false) } else { map(&look.maps.normal, false) },
+            roughness: if pack { None } else { map(&look.maps.roughness, false) },
+            metallic: if pack { None } else { map(&look.maps.metallic, false) },
+            occlusion: if pack { None } else { map(&look.maps.occlusion, false) },
+            orm: if surface_from_model { embedded(|m| m.orm_map, false) } else { map(&look.maps.orm, false) },
+            height: map(&look.maps.height, false),
+            emissive: if look.maps.emissive.is_empty() { embedded(|m| m.emissive_map, true) } else { map(&look.maps.emissive, true) },
+            detail_normal: map(&look.detail.normal, false),
+            detail_roughness: map(&look.detail.roughness, false),
         };
         let recipe = look.wear.recipe(look.surface).filter(|_| look.wear.amount > 0.0);
         let wear = recipe.and_then(|recipe| {
             let masks: Vec<_> = recipe.effects.iter().map(|effect| files.image(&effect.mask)).collect();
-            let baked = |part| Map::of(bake(String::new(), &recipe, part, &masks));
+            let baked = |part, color| Map::of(bake(String::new(), &recipe, part, &masks), color);
             Some(Wear {
-                look: baked(WearPart::Look)?,
-                order: baked(WearPart::Order)?,
-                shape: baked(WearPart::Shape)?,
+                look: baked(WearPart::Look, true)?,
+                order: baked(WearPart::Order, false)?,
+                shape: baked(WearPart::Shape, false)?,
                 tile: recipe.tile,
                 finest: recipe.finest(),
             })
         });
         Self { look, metres: metres.max(1e-4), maps, wear }
+    }
+
+    pub fn has_wear(&self) -> bool {
+        self.wear.is_some()
     }
 
     /// Whether there is nothing at this place of the texture.
@@ -249,7 +307,7 @@ impl Surface {
         let part = |of: &Option<Map>| map(of).map_or(1.0, |read| read.x);
 
         let linear = |rgb: Vec3| Vec4::from(Color::from(rgb.extend(1.0)).linear()).truncate();
-        let mut color = linear(look.base_color.truncate()) * map(&maps.color).map_or(Vec3::ONE, |read| light_of(read.truncate()));
+        let mut color = linear(look.base_color.truncate()) * map(&maps.color).map_or(Vec3::ONE, Vec4::truncate) * spot.color;
         let (mut occlusion, mut roughness, mut metallic) = (part(&maps.occlusion), look.roughness * part(&maps.roughness), look.metallic * part(&maps.metallic));
         if let Some(orm) = map(&maps.orm) {
             (occlusion, roughness, metallic) = (occlusion * orm.x, roughness * orm.y, metallic * orm.z);
@@ -264,7 +322,8 @@ impl Surface {
                 let step = plane.part.max(1.0 / LARGEST as f32);
                 let read = |at: Vec2| height.at(at, plane.part).x;
                 let slope = |way: Vec2| (read(plane.uv + way * step) - read(plane.uv - way * step)) / (2.0 * step);
-                let deep = look.displacement.depth / plane.metres * plane.share * if look.displacement.mode == Displacement3D::Bump { look.normal_strength } else { 1.0 };
+                let depth = if look.displacement.depth > 0.0 { look.displacement.depth / plane.metres } else { 0.02 };
+                let deep = depth * plane.share * if look.has_relief() { 1.0 } else { look.normal_strength };
                 leans -= (plane.right * slope(Vec2::X) - plane.up * slope(Vec2::Y)) * deep;
             }
         }
@@ -285,22 +344,34 @@ impl Surface {
             let tiles = tiles(wear.tile);
             let (order, shape) = (read(&wear.order, &planes, tiles), read(&wear.shape, &planes, tiles));
             let amount = look.wear.amount.clamp(0.0, 1.0);
-            // Everywhere, low and high. Edges and joints need the mesh.
-            let low = amount * (1.0 - (spot.above / 0.5).clamp(0.0, 1.0));
-            let places = [((2.0 * order.x - 1.0).max(0.0), order.x * 0.667, amount), (order.w, order.w, low), (shape.w, shape.w, amount * smoothstep(0.2, 0.8, normal.y))];
+            let uneven: f32 = planes.iter().map(|plane| wear_variation(plane, tiles) * plane.share).sum();
+            let amount = amount * (0.8 + 0.45 * uneven).clamp(0.0, 1.0);
+            let low = 1.0 - (spot.above / 0.5).clamp(0.0, 1.0);
+            let high = smoothstep(0.2, 0.8, normal.y);
+            let places = [
+                ((2.0 * order.x - 1.0).max(0.0), order.x * 0.667, 1.0),
+                (order.y, order.y, spot.edge),
+                (order.z, order.z, smoothstep(0.1, 0.4, spot.joint)),
+                (order.w, order.w, low),
+                (shape.w, shape.w, high),
+            ];
             let near = 1.0 - smoothstep(WEAR_SEEN[0], WEAR_SEEN[1], spot.wide / wear.finest.max(1e-6));
-            let shows = places.map(|(order, mean, amount)| {
+            let shows = places.map(|(order, mean, share)| {
+                let amount = share * amount;
                 let one = smoothstep(1.0 - amount, 1.0 + WEAR_SOFT - amount, order);
                 let far = (2.0 * mean * amount).min(1.0);
                 far + (one - far) * near
             });
-            worn = shows.into_iter().fold(0.0, f32::max) * (2.0 * shape.z).min(1.0);
+            let most = shows.into_iter().fold(0.0, f32::max);
+            worn = most * (2.0 * shape.z).min(1.0);
             let bare = read(&wear.look, &planes, tiles);
-            color = color.lerp(light_of(bare.truncate()), worn);
+            color = color.lerp(bare.truncate(), worn);
             roughness += (bare.w - roughness) * worn;
+            let lost = (1.0 - near) * worn * 0.03;
+            roughness = (roughness.powi(4) + 2.0 * lost).sqrt().sqrt().min(1.0);
             metallic += ((2.0 * shape.z - 1.0).max(0.0) - metallic) * worn;
             let lean: Vec3 = planes.iter().map(|plane| (plane.right * (shape.x * 2.0 - 1.0) + plane.up * (shape.y * 2.0 - 1.0)) * plane.share).sum();
-            normal = (normal + lean * worn).normalize_or(normal);
+            normal = (normal + lean * most).normalize_or(normal);
         }
 
         let hides = if look.glass.opacity < 1.0 { look.glass.opacity } else { look.sheer.covers() }.clamp(0.0, 1.0);
@@ -331,9 +402,9 @@ impl Surface {
             light = light * (1.0 - gives) + gives * room(mirrored(spot.normal), lamps, look.coat.roughness);
         }
         light *= shade;
-        light += linear(look.emission.color) * look.emission.strength * map(&maps.emissive).map_or(Vec3::ONE, |read| light_of(read.truncate()));
+        light += linear(look.emission.color) * look.emission.strength * map(&maps.emissive).map_or(Vec3::ONE, Vec4::truncate);
         // What is brighter than white gets there slowly.
         let light = light / (1.0 + 0.18 * light) * 1.1;
-        Vec3::from(shown([light.x, light.y, light.z, 1.0])).extend(hides)
+        Vec4::from(Color::from(light.extend(hides)).srgb()).clamp(Vec4::ZERO, Vec4::ONE)
     }
 }

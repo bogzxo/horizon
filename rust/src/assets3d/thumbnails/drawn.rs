@@ -99,7 +99,7 @@ struct Paint {
     /// One with a texture has the number of it, where its corners lie on it, and how much has to be there not to be a hole.
     texture: Option<(usize, [Vec2; 3], f32)>,
     /// Where its corners lie on the texture coordinates of a [`Surface`], which gives the color then.
-    surface: Option<[Vec2; 3]>,
+    surface: Option<(usize, [Vec2; 3])>,
 }
 
 /// No triangle.
@@ -115,11 +115,18 @@ pub struct ThumbnailScene {
     textures: Vec<Texels>,
     /// With a surface: how the corners are turned, and what it is made of.
     normals: Vec<Vec3>,
-    surface: Option<Box<Surface>>,
+    surfaces: Vec<Surface>,
+    bone_weights: Vec<u8>,
+    colors: Option<Vec<[u8; 4]>>,
     /// The way to the eye.
     back: Vec3,
     /// Whether a dark one gets more light, so that it can be seen on a dark card.
     brightens: bool,
+}
+
+enum ModelLook<'a> {
+    Asset,
+    Garment(Option<&'a Material3D>),
 }
 
 /// The files of a project, and which of them a model named.
@@ -152,7 +159,9 @@ impl ThumbnailScene {
             paints: Vec::new(),
             textures: Vec::new(),
             normals: Vec::new(),
-            surface: None,
+            surfaces: Vec::new(),
+            bone_weights: Vec::new(),
+            colors: None,
             back: Vec3::new(0.6, 0.5, 1.0).normalize(),
             brightens: true,
         }
@@ -170,10 +179,11 @@ impl ThumbnailScene {
         materials: &Materials3D,
     ) -> Result<(Self, Vec<PathBuf>), String> {
         let fabric = materials.get(&garment.fabric);
-        let (mut shape, mut named) = Self::load(side, root, garment.model.as_str(), fabric.map(|fabric| &**fabric))?;
+        let (mut shape, mut named) = Self::load(side, root, garment.model.as_str(), ModelLook::Garment(fabric.map(|fabric| &**fabric)))?;
         let family = materials.family(&garment.fabric);
         named.extend(family.map(|path| root.join(path.as_str())));
         shape.back = (shape.back.with_y(0.0) + Vec3::Y * 0.12).normalize();
+        shape.brightens = false;
         Ok((shape, named))
     }
 
@@ -190,7 +200,7 @@ impl ThumbnailScene {
         let mut shape = Self::new(side);
         // The texture goes round twice, so a repeat is about square.
         let metres = std::f32::consts::PI * RADIUS;
-        shape.surface = Some(Box::new(Surface::new(look.clone(), metres, &mut files)));
+        shape.surfaces.push(Surface::new(look.clone(), metres, &mut files, None));
         let uv = |x: u32, y: u32| Vec2::new(x as f32 * 2.0 / ROUND as f32, y as f32 / UP as f32);
         for y in 0..=UP {
             for x in 0..=ROUND {
@@ -204,7 +214,7 @@ impl ThumbnailScene {
             let corner = |right: u32, below: u32| ((y + below) * (ROUND + 1) + x + right, uv(x + right, y + below));
             for corners in [[corner(0, 0), corner(0, 1), corner(1, 1)], [corner(0, 0), corner(1, 1), corner(1, 0)]] {
                 shape.triangles.push(corners.map(|(at, _)| at));
-                let surface = Some(corners.map(|(_, uv)| uv));
+                let surface = Some((0, corners.map(|(_, uv)| uv)));
                 shape.paints.push(Paint { color: Vec3::ONE, texture: None, surface });
             }
         }
@@ -216,11 +226,11 @@ impl ThumbnailScene {
     /// A model as it is in its file, `name` from the folder of the project. It isn't cooked for that. With it come the files it was
     /// read from.
     pub fn of_file(side: u32, root: &Path, name: &str) -> Result<(Self, Vec<PathBuf>), String> {
-        Self::load(side, root, name, None)
+        Self::load(side, root, name, ModelLook::Asset)
     }
 
-    /// The same with another material on its first slot.
-    fn load(side: u32, root: &Path, name: &str, on_first: Option<&Material3D>) -> Result<(Self, Vec<PathBuf>), String> {
+    /// Garment slots use the same material preview as the ball, with the garment's fabric on the first slot.
+    fn load(side: u32, root: &Path, name: &str, look: ModelLook<'_>) -> Result<(Self, Vec<PathBuf>), String> {
         let files =
             FolderFiles::in_project(root, name).map_err(|error| format!("{name}: {error}"))?;
         let reader = Reader {
@@ -240,8 +250,39 @@ impl ThumbnailScene {
         let (mesh, slots) = flatten(&model).map_err(|error| format!("{name}: {error}"))?;
 
         let mut shape = Self::new(side);
+        let mut named = reader.named.into_inner();
+        let mut surface_slots = vec![None; slots.len()];
+        if let ModelLook::Garment(fabric) = look {
+            let uv = |at: u32| mesh.uvs.get(at as usize).copied().unwrap_or_default();
+            let mut sizes = vec![(0.0, 0.0); slots.len()];
+            for (&[a, b, c], &slot) in mesh.indices.iter().zip(&mesh.triangle_slots) {
+                let [p, q, r] = [a, b, c].map(|at| mesh.positions[at as usize]);
+                if let Some((area, on_texture)) = sizes.get_mut(usize::from(slot)) {
+                    *area += (q - p).cross(r - p).length();
+                    *on_texture += (uv(b) - uv(a)).perp_dot(uv(c) - uv(a)).abs();
+                }
+            }
+            let mut files = Files::new(root)?;
+            for (at, slot) in slots.iter().enumerate() {
+                let imported = slot.and_then(|index| model.materials.get(index));
+                let fabric = fabric.filter(|_| at == 0);
+                if let Some(look) = fabric.cloned().or_else(|| imported.map(Material3D::from_model)) {
+                    let (area, on_texture) = sizes[at];
+                    let metres = if on_texture > 0.0 { (area / on_texture).sqrt() } else { 1.0 };
+                    surface_slots[at] = Some(shape.surfaces.len());
+                    shape.surfaces.push(Surface::new(look, metres, &mut files, imported.map(|of| (of, images.as_slice()))));
+                }
+            }
+            named.append(&mut files.named);
+            shape.normals = mesh.normals;
+            shape.bone_weights = mesh.influences.iter().map(|influence| influence.weights.into_iter().max().unwrap_or(255)).collect();
+            shape.back = front_of(&model);
+        }
         let mut numbers = HashMap::new();
-        let mut look = |slot: &Option<usize>| {
+        let mut paint = |(at, slot): (usize, &Option<usize>)| {
+            if surface_slots[at].is_some() {
+                return None;
+            }
             let material = model.materials.get((*slot)?)?;
             let texture = material.base_color_map.and_then(|map| {
                 *numbers.entry(map).or_insert_with(|| {
@@ -253,23 +294,8 @@ impl ThumbnailScene {
             });
             Some((material, texture))
         };
-        let looks: Vec<_> = slots.iter().map(&mut look).collect();
+        let looks: Vec<_> = slots.iter().enumerate().map(&mut paint).collect();
         shape.positions = mesh.positions.iter().map(|at| at.to_array()).collect();
-        let mut named = reader.named.into_inner();
-        if let Some(look) = on_first {
-            let uv = |at: u32| mesh.uvs.get(at as usize).copied().unwrap_or_default();
-            let sizes = mesh.indices.iter().map(|&[a, b, c]| {
-                let [p, q, r] = [a, b, c].map(|at| mesh.positions[at as usize]);
-                ((q - p).cross(r - p).length(), (uv(b) - uv(a)).perp_dot(uv(c) - uv(a)).abs())
-            });
-            let (area, on_texture) = sizes.fold((0.0, 0.0), |all, one| (all.0 + one.0, all.1 + one.1));
-            let metres = if on_texture > 0.0 { (area / on_texture).sqrt() } else { 1.0 };
-            let mut files = Files::new(root)?;
-            shape.surface = Some(Box::new(Surface::new(look.clone(), metres, &mut files)));
-            named.append(&mut files.named);
-            shape.normals = mesh.normals.clone();
-        }
-        shape.back = front_of(&model);
         for (number, triangle) in mesh.indices.iter().enumerate() {
             let corners = triangle.map(|at| at as usize);
             let slot = mesh
@@ -280,13 +306,13 @@ impl ThumbnailScene {
             let uvs = corners.map(|at| mesh.uvs.get(at).copied().unwrap_or_default());
             let own = corners.map(|at| mesh.colors.as_ref()?.get(at).copied());
             let mut paint = painted(material, texture.flatten(), uvs, own);
-            paint.surface = (slot == 0 && on_first.is_some()).then_some(uvs);
+            paint.surface = surface_slots.get(slot).copied().flatten().map(|surface| (surface, uvs));
             shape.paints.push(paint);
         }
-        shape.triangles = mesh.indices;
-        if on_first.is_none() {
-            shape.back = Self::new(1).back;
+        if !shape.surfaces.is_empty() {
+            shape.colors = mesh.colors;
         }
+        shape.triangles = mesh.indices;
         Ok((shape, named))
     }
 
@@ -473,7 +499,7 @@ impl ThumbnailScene {
         let mut depth = vec![f32::MIN; wide * wide];
         let mut shade = vec![Vec4::ZERO; wide * wide];
         // With a surface: the triangle at each sample, and how near its corners are.
-        let mut hits = vec![(NONE, Vec3::ZERO); if self.surface.is_some() { wide * wide } else { 0 }];
+        let mut hits = vec![(NONE, Vec3::ZERO); if self.surfaces.is_empty() { 0 } else { wide * wide }];
         for (number, triangle) in triangles.iter().enumerate() {
             let [Some(a), Some(b), Some(c)] =
                 triangle.map(|at| seen.get(at as usize).filter(|at| at.is_finite()))
@@ -519,7 +545,8 @@ impl ThumbnailScene {
                     if u < 0.0 || v < 0.0 || w < 0.0 || near <= depth[place] {
                         continue;
                     }
-                    if let (Some(surface), Some([a, b, c])) = (&self.surface, paint.surface) {
+                    if let Some((surface, [a, b, c])) = paint.surface {
+                        let surface = &self.surfaces[surface];
                         if !surface.is_hole(a * u + b * v + c * w) {
                             (depth[place], hits[place]) = (near, (number as u32, Vec3::new(u, v, w)));
                         }
@@ -541,11 +568,11 @@ impl ThumbnailScene {
             }
         }
         // Only what is seen in the end gets the light of its surface, which takes long.
-        if let Some(surface) = &self.surface {
+        if !self.surfaces.is_empty() {
             let lamps = [(up * 0.75 + back * 0.65 - right * 0.55).normalize(), (up * 0.25 + back * 0.2 + right).normalize()];
             let lowest = positions.iter().map(|at| at[1]).fold(f32::INFINITY, f32::min);
             shade.par_iter_mut().zip(&hits).filter(|(_, (number, _))| *number != NONE).for_each(|(shade, (number, near))| {
-                if let Some(spot) = self.spot(*number as usize, *near, scale.recip(), lowest) {
+                if let Some((surface, spot)) = self.spot(*number as usize, *near, scale.recip(), lowest) {
                     *shade = surface.seen(&spot, back, lamps);
                 }
             });
@@ -586,9 +613,10 @@ impl ThumbnailScene {
     }
 
     /// The place on a triangle with a surface that a sample hit, `near` its corners. `wide` meters lie between two samples.
-    fn spot(&self, number: usize, near: Vec3, wide: f32, lowest: f32) -> Option<Spot> {
+    fn spot(&self, number: usize, near: Vec3, wide: f32, lowest: f32) -> Option<(&Surface, Spot)> {
         let triangle = self.triangles.get(number)?;
-        let uvs = self.paints.get(number)?.surface?;
+        let (surface, uvs) = self.paints.get(number)?.surface?;
+        let surface = &self.surfaces[surface];
         let [a, b, c] = triangle.map(|at| self.positions.get(at as usize).map_or(Vec3::ZERO, |at| Vec3::from(*at)));
         let flat = (b - a).cross(c - a).normalize_or_zero();
         let turned = triangle.map(|at| self.normals.get(at as usize).copied().unwrap_or(flat));
@@ -602,15 +630,32 @@ impl ThumbnailScene {
             [Vec3::ZERO; 2]
         };
         let at = a * near.x + b * near.y + c * near.z;
-        Some(Spot {
+        let (edge, joint) = if surface.has_wear() {
+            let bend = |edge: Vec3, from: usize, to: usize| {
+                (turned[to] - turned[from]).dot(edge) / edge.length_squared().max(1e-10)
+            };
+            let edge = bend(b - a, 0, 1).max(bend(c - b, 1, 2)).max(bend(a - c, 2, 0));
+            let weights = triangle.map(|at| f32::from(self.bone_weights.get(at as usize).copied().unwrap_or(255)) / 255.0);
+            ((1.4 * edge * 0.02).clamp(0.0, 1.0), 1.0 - Vec3::from_array(weights).dot(near))
+        } else {
+            (0.0, 0.0)
+        };
+        let color = self.colors.as_ref().map_or(Vec3::ONE, |colors| {
+            let [r, s, t] = triangle.map(|at| Vec4::from_array(colors[at as usize].map(|byte| f32::from(byte) / 255.0)).truncate());
+            r * near.x + s * near.y + t * near.z
+        });
+        Some((surface, Spot {
             at,
             normal: if is_inside { -normal } else { normal },
             uv: uvs[0] * near.x + uvs[1] * near.y + uvs[2] * near.z,
             along,
             wide,
             above: at.y - lowest,
+            edge,
+            joint,
+            color,
             is_inside,
-        })
+        }))
     }
 }
 
@@ -877,7 +922,9 @@ mod tests {
         let brightest = |look: &Material3D| draw(look).rgba().as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255).map(|pixel| pixel[1]).max().unwrap();
         // Something smooth mirrors the lamp, something rough doesn't.
         let smooth = Material3D { roughness: 0.1, ..red.clone() };
-        assert!(brightest(&smooth) > brightest(&red) + 40, "{} {}", brightest(&smooth), brightest(&red));
+        let (smooth_peak, rough_peak) = (brightest(&smooth), brightest(&red));
+        println!("Lamp highlight: smooth {smooth_peak}, rough {rough_peak}");
+        assert!(i16::from(smooth_peak) - i16::from(rough_peak) > 40, "{smooth_peak} {rough_peak}");
         // One sees through sheer fabric, less at its outline.
         let mut sheer = red.clone();
         sheer.sheer.denier = 15.0;
@@ -921,6 +968,27 @@ mod tests {
         let bare = GarmentFile { fabric: Default::default(), ..garment };
         let (grey, _) = mean(&ThumbnailScene::of_garment(96, root, &bare, &materials).unwrap().0.draw().unwrap());
         assert!((grey.x - grey.y).abs() < 12.0, "{grey}");
+    }
+
+    #[test]
+    fn a_dark_garment_keeps_its_color_and_the_model_map_that_it_uses() {
+        let folder = Folder::new("dark-garment");
+        let root = folder.path();
+        let model = "mtllib coat.mtl\nusemtl weave\nv -1 0 0\nv 1 0 0\nv 1 2 0\nv -1 2 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\n";
+        std::fs::write(root.join("coat.obj"), model).unwrap();
+        std::fs::write(root.join("coat.mtl"), "newmtl weave\nKd 1 1 1\nmap_Kd weave.png\n").unwrap();
+        let map = crate::desktop::encode_png_rgba(1, 1, &[128, 255, 128, 255]).unwrap();
+        std::fs::write(root.join("weave.png"), map).unwrap();
+        let (materials, wrong) = Materials3D::load(&["brown.material.hor".into()], |_| {
+            Ok("material Brown { base_color: 0x2a221e, model_maps: true, unlit: true }".into())
+        });
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let garment = GarmentFile::read("let garment = { slot: \"outer\", model: \"coat.obj\", fabric: \"brown.material.hor\" };").unwrap();
+        let (shape, files) = ThumbnailScene::of_garment(96, root, &garment, &materials).unwrap();
+        assert!(files.contains(&root.join("weave.png")), "{files:?}");
+        let pixels = shape.draw().unwrap().rgba();
+        let center = &pixels[(48 * 96 + 48) * 4..][..4];
+        assert!(center.iter().zip([16, 34, 9, 255]).all(|(&channel, want)| channel.abs_diff(want) <= 1), "{center:?}");
     }
 
     /// Draws every garment and material of a project into a folder, for whoever changes the light:

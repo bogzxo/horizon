@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Vec2, Vec3, Vec4};
+use horizon_core::Color;
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, FieldSet3D, MaterialWear3D, registry};
@@ -19,6 +20,7 @@ use crate::assets2d::PropertyKind;
 use crate::hidl::Value;
 use crate::hidl::documents::{PresetKind, read_preset};
 use crate::nature::SurfaceType;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::scene::{EntityId, World};
 
 /// Replaces a material of the mesh beside it.
@@ -350,6 +352,29 @@ impl Material3D {
     /// One that looks as this file says.
     pub fn of(material: AssetPath) -> Self {
         Self { material, ..Self::default() }
+    }
+
+    /// A material supplied by a model, with its texture slots and colors expressed as a scene material.
+    pub fn from_model(from: &ImportedMaterial) -> Self {
+        let shown = |linear: Vec4| Vec4::from(Color::from(linear.truncate().clamp(Vec3::ZERO, Vec3::ONE).extend(linear.w)).srgb());
+        let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
+        Self {
+            base_color: shown(from.base_color),
+            metallic: from.metallic,
+            roughness: from.roughness,
+            normal_strength: from.normal_strength,
+            occlusion: from.occlusion,
+            emission: MaterialEmission3D { color: shown(from.emissive.extend(1.0)).truncate(), strength: from.emissive_strength },
+            coat: MaterialCoat3D { strength: from.clearcoat, roughness: from.clearcoat_roughness },
+            glass: MaterialGlass3D { opacity: from.opacity, ior: from.ior },
+            alpha_cutout: from.alpha_cutout,
+            two_sided: from.two_sided,
+            translucency: from.translucency,
+            unlit: from.unlit,
+            uv_scale: from.uv_scale,
+            model_maps: maps.iter().any(Option::is_some),
+            ..Self::default()
+        }
     }
 
     /// The texture with occlusion, roughness and metallic and with what the bumps do from afar, as the renderer wants it. Without a
