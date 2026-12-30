@@ -2,7 +2,7 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
-## Next release
+## Release 5.1, 30 December 2026
 
 ### What a game or a program has to change
 
