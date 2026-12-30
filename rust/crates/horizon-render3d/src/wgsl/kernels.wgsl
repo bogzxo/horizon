@@ -87,7 +87,8 @@ fn sunk(more: More, m: Mapping, s: Surface) -> Sunk {
     let down = dot(aside, s.position_dy);
     let pixels = vec2<f32>(right * yy - down * xy, down * xx - right * xy) / area;
     let way = dx * pixels.x + dy * pixels.y;
-    let count = u32(ceil(TRIAL_RELIEF_STEPS * mix(1.0, 0.5, n_v)));
+    // A normal that is no number must not make this loop long.
+    let count = min(u32(ceil(TRIAL_RELIEF_STEPS * mix(1.0, 0.5, n_v))), 64u);
     var before = 0.0;
     var deep_before = 1.0 - sample_map(DATA_MAP, more.height_map, start, dx, dy, vec4<f32>(1.0)).r;
     var there = 0.0;
