@@ -127,26 +127,30 @@ impl Settling {
         sim.params.normalized_max_corrective_velocity = APART;
         let editor = matches!(usage, Use::Editor);
         let mut lowest = f32::INFINITY;
-        for (number, ground) in grounds.iter().enumerate() {
+        for ground in grounds {
             if ground.indices.is_empty() {
                 continue;
             }
-            let valid = ground.positions.iter().all(|point| point.is_finite())
-                && ground.indices.iter().flatten().all(|at| (*at as usize) < ground.positions.len());
             let flags = if editor {
                 TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::FIX_INTERNAL_EDGES
             } else {
                 TriMeshFlags::FIX_INTERNAL_EDGES
             };
-            let mesh = valid.then(|| {
-                let positions = ground.positions.iter().copied().map(vector).collect();
-                ColliderBuilder::trimesh_with_flags(positions, ground.indices.clone(), flags).ok()
-            }).flatten();
-            let Some(mesh) = mesh else {
-                if editor {
-                    return Err(format!("Cannot drop onto ground {} because its triangle mesh is invalid.", number + 1));
+            let collider = || {
+                if ground.positions.iter().any(|point| !point.is_finite()) {
+                    return Err("The ground below it has a corner without a finite position.");
                 }
-                continue;
+                if ground.indices.iter().flatten().any(|at| (*at as usize) >= ground.positions.len()) {
+                    return Err("A triangle of the ground below it references a missing corner.");
+                }
+                let positions = ground.positions.iter().copied().map(vector).collect();
+                ColliderBuilder::trimesh_with_flags(positions, ground.indices.clone(), flags)
+                    .map_err(|_| "The ground below it has an invalid triangle mesh.")
+            };
+            let mesh = match collider() {
+                Ok(mesh) => mesh,
+                Err(why) if editor => return Err(format!("Can't drop the selection. {why}")),
+                Err(_) => continue,
             };
             lowest = ground.positions.iter().fold(lowest, |low, at| low.min(at.y));
             let (friction, bounce) = usage.surface();

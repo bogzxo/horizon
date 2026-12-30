@@ -2,8 +2,6 @@
 //! it. It is a world of its own, so nothing of a game moves.
 
 use glam::{Affine3A, Vec3};
-#[cfg(test)]
-use glam::Quat;
 use rapier3d::dynamics::CoefficientCombineRule;
 use rapier3d::geometry::{ColliderBuilder, SharedShape};
 use rapier3d::parry::shape::ConvexPolyhedron;
@@ -100,6 +98,8 @@ pub fn settle(pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gra
 
 #[cfg(test)]
 mod tests {
+    use glam::Quat;
+
     use super::*;
 
     /// A box around its middle.
