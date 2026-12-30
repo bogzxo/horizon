@@ -1074,7 +1074,10 @@ impl Code {
         }
         for (at, action) in actions.iter().enumerate() {
             let kind = if action.kind.is_empty() { String::new() } else { format!(" ({})", action.kind) };
-            lines.push(&format!("{}. {}{kind}", at + 1, short(&action.title, 200)));
+            // One that reaches further than this file says where it writes.
+            let files: Vec<String> = action.edit.edits.keys().map(|path| self.show(Path::new(path))).collect();
+            let reach = if files.len() > 1 { format!(", changes {}: {}", count_of(files.len(), "file"), files.join(", ")) } else { String::new() };
+            lines.push(&format!("{}. {}{kind}{reach}", at + 1, short(&action.title, 200)));
         }
         let said = lines.finish("");
         *self.offered.lock().unwrap_or_else(PoisonError::into_inner) = Offered { path: path.to_path_buf(), line, text: text.to_owned(), actions };
