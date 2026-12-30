@@ -50,6 +50,8 @@ pub struct Binding {
     pub weight: f32,
     /// Largest displacement of any vertex when its weight is one.
     pub reach: f32,
+    /// Rest-space bounds of the vertices the key can change.
+    pub room: Option<[Vec3; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]

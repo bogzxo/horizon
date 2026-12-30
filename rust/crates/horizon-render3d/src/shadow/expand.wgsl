@@ -82,7 +82,7 @@ fn box_in_pose(cluster: u32, instance: u32) -> array<vec3<f32>, 2> {
     var lo = vec3<f32>(1e30);
     var hi = vec3<f32>(-1e30);
     for (var vertex = 0u; vertex < count; vertex++) {
-        let at = posed(cluster, data, vertex, instance, false);
+        let at = placed(cluster, data, vertex, instance);
         lo = min(lo, at);
         hi = max(hi, at);
     }
@@ -132,7 +132,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     var center = c.cull_center;
     var extent = c.half_extent;
     let pose = instances[instance].pose;
-    if is_posed(item.cluster, instance) {
+    if is_posed(item.cluster, instance) || uses_shapes(item.cluster, instance, false) {
         let around = box_in_pose(item.cluster, instance);
         center = around[0];
         extent = around[1];

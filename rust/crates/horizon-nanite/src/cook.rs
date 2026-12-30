@@ -36,7 +36,7 @@ mod native {
     use crate::group::MAX_GROUP;
     use crate::payload::{
         PayloadTriangle, PayloadVertex, SHAPE_COUNT_SHIFT, SHAPES_BIT, bone_layout, cluster_words,
-        packed_layout, read_sway_word, shape_words, vertex_layout, write_cluster,
+        packed_layout, read_sway_word, shape_columns, shape_words, vertex_layout, write_cluster,
     };
     use horizon_mesh3d::morph::Binding;
     use horizon_mesh3d::rig::{BodyZone, Joint, Placement, Rig};
@@ -117,6 +117,7 @@ mod native {
             }
             rig
         });
+        let rig = rig.or_else(|| mesh.rig.as_deref().filter(|_| !mesh.morphs.is_empty()).cloned());
         let rig = shape_bounds(rig, mesh, &surface)?.map(Arc::new);
         jobs.reached(0.96);
         jobs.reaches(1.0);
@@ -168,6 +169,7 @@ mod native {
                 name: target.name.clone(),
                 weight: target.weight,
                 reach: 0.0,
+                room: None,
             }));
         }
         if rig.morphs.len() != mesh.morphs.len() {
@@ -176,15 +178,19 @@ mod native {
         if let Some((_, target)) = rig.morphs.iter().zip(&mesh.morphs).find(|(binding, target)| binding.name != target.name) {
             return Err(horizon_mesh3d::MeshError::BadShapeKey { name: target.name.clone() }.into());
         }
-        for &[target, x, y, z, ..] in surface.morphs.iter().flatten() {
-            let steps = glam::DVec3::from_array([x, y, z].map(|part| f64::from(part as i32)));
-            let reach = (steps.length() * f64::from(surface.step)) as f32;
-            let binding = &mut rig.morphs[target as usize];
-            if !reach.next_up().is_finite() {
-                return Err(horizon_mesh3d::MeshError::BadShapeKey { name: binding.name.clone() }.into());
-            }
-            if reach > 0.0 {
-                binding.reach = binding.reach.max(reach.next_up());
+        for (vertex, deltas) in surface.morphs.iter().enumerate().filter(|(_, deltas)| !deltas.is_empty()) {
+            let base = surface.decoded(vertex as u32);
+            for &[target, x, y, z, ..] in deltas {
+                let steps = glam::DVec3::from_array([x, y, z].map(|part| f64::from(part as i32)));
+                let reach = (steps.length() * f64::from(surface.step)) as f32;
+                let binding = &mut rig.morphs[target as usize];
+                if !reach.next_up().is_finite() {
+                    return Err(horizon_mesh3d::MeshError::BadShapeKey { name: binding.name.clone() }.into());
+                }
+                if reach > 0.0 {
+                    binding.reach = binding.reach.max(reach.next_up());
+                }
+                binding.room = Some(binding.room.map_or([base; 2], |[lo, hi]| [lo.min(base), hi.max(base)]));
             }
         }
         Ok(Some(rig))
@@ -521,8 +527,9 @@ mod native {
         if shape {
             let mut first = 0;
             for &corner in &corners {
-                let count = surface.shapes_at(corner).len() as u32;
-                words.push(first | count << 16);
+                let row = surface.shapes_at(corner);
+                let count = row.len() as u32;
+                words.push(first | (count << 16) | (shape_columns(row) << 24));
                 first += count;
             }
             for corner in corners {
@@ -1369,7 +1376,7 @@ mod tests {
             assert!(shape_rows_are_sound(&words, header, rig.morphs.len()));
             let start = cluster_words(3, 1, header.layout_bits);
             let directory = &words[start..start + 3];
-            assert_eq!(directory.iter().map(|entry| entry >> 16).sum::<u32>(), 2);
+            assert_eq!(directory.iter().map(|entry| (entry >> 16) & 255).sum::<u32>(), 2);
             let first = start + directory.len();
             assert_eq!(words[first + 3] as i32 as f32 * read.header.grid_step, -0.25);
             assert_eq!(words[first + SHAPE_WORDS + 5], 1.0f32.to_bits());

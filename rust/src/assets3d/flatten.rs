@@ -8,7 +8,7 @@ use glam::{Affine3A, Mat3A, Vec3};
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{ImportedMesh, ImportedModel, ImportedNode};
 use crate::render3d::nanite::mesh3d::morph::{Binding, Delta, MAX_TARGETS, Target};
-use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, MAX_BONES, Placement, Rig};
+use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, MAX_BONES, Placement, Rig, Track};
 
 /// A few nodes can repeat a mesh often enough to fill the memory. 50 million triangles take about 6 GB to cook.
 pub(super) const MOST_TRIANGLES: usize = 50_000_000;
@@ -56,15 +56,15 @@ impl Bones<'_> {
         at.min(MAX_BONES - 1) as u8
     }
 
-    fn rig(self) -> Rig {
-        let joint = |node: &ImportedNode| Joint {
-            name: node.name.clone(),
-            parent: node.parent.map(|parent| parent as u32),
-            rest: Placement::of(&node.transform),
-        };
-        let joints = self.model.nodes.iter().map(joint).collect();
-        Rig { joints, bones: self.all, clips: self.model.clips.clone(), ..Default::default() }
-    }
+}
+
+fn rig_of(model: &ImportedModel, bones: Vec<Bone>, morphs: Vec<Binding>) -> Rig {
+    let joints = model.nodes.iter().map(|node| Joint {
+        name: node.name.clone(),
+        parent: node.parent.map(|parent| parent as u32),
+        rest: Placement::of(&node.transform),
+    }).collect();
+    Rig { joints, bones, clips: model.clips.clone(), morphs, ..Default::default() }
 }
 
 /// The mesh, and the material of each of its slots. Nodes that use one material share its slot. A model with clips or skins
@@ -107,7 +107,8 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
     if shape_count > MAX_TARGETS {
         return Err(format!("the model has {shape_count} shape keys, but the maximum is {MAX_TARGETS}"));
     }
-    let moves = shape_count != 0 || !model.clips.is_empty() || model.nodes.iter().any(|node| node.skin.is_some());
+    let moves_nodes = model.clips.iter().flat_map(|clip| &clip.tracks).any(|(_, track)| !matches!(track, Track::Morph { .. }));
+    let moves = moves_nodes || model.nodes.iter().any(|node| node.skin.is_some());
     let mut bones = moves.then(|| Bones { model, places: &places, all: vec![] });
     let mut materials: Vec<Option<usize>> = vec![];
     let mut slot_of: HashMap<Option<usize>, u8> = HashMap::new();
@@ -176,10 +177,13 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
     if !all.positions.iter().all(|p| p.is_finite()) {
         return Err("the scale of the nodes is out of range".into());
     }
-    match bones {
-        Some(bones) if bones.all.len() <= MAX_BONES && !all.indices.is_empty() => {
-            let mut rig = bones.rig();
-            rig.morphs = shapes.bindings;
+    let bones = bones.map_or_else(Vec::new, |bones| bones.all);
+    if bones.len() > MAX_BONES && !shapes.bindings.is_empty() {
+        return Err(format!("the animated model has {} bones, but the maximum with shape keys is {MAX_BONES}", bones.len()));
+    }
+    match bones.len() {
+        count if count <= MAX_BONES && (count != 0 || !shapes.bindings.is_empty()) && !all.indices.is_empty() => {
+            let rig = rig_of(model, bones, shapes.bindings);
             if !rig.is_sound() {
                 return Err("bones or clips contain values that aren't finite".into());
             }
@@ -231,7 +235,7 @@ impl ShapeNames<'_> {
                 (first + vertex, moved)
             }).collect();
             let reach = vertices.iter().map(|(_, delta)| delta.position.length()).fold(0.0, f32::max);
-            self.bindings.push(Binding { node, source: short.clone(), name: name.clone(), weight, reach });
+            self.bindings.push(Binding { node, source: short.clone(), name: name.clone(), weight, reach, room: None });
             into.push(Target { name, weight, vertices });
         }
     }

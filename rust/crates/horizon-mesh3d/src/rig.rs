@@ -295,6 +295,7 @@ impl Rig {
         if self.morphs.len() > crate::morph::MAX_TARGETS || self.morphs.iter().any(|target| {
             target.node as usize >= joints || target.name.is_empty() || target.source.is_empty()
                 || !target.weight.is_finite() || !target.reach.is_finite() || target.reach < 0.0
+                || target.room.is_some_and(|[lo, hi]| !lo.is_finite() || !hi.is_finite() || !lo.cmple(hi).all())
         }) {
             return false;
         }

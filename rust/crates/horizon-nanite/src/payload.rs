@@ -22,6 +22,19 @@ pub(crate) const SHAPE_COUNT_SHIFT: u32 = 20;
 pub(crate) const SHAPE_WORDS: usize = 10;
 pub(crate) type ShapeDelta = [u32; SHAPE_WORDS];
 
+/// Which of the three attributes a row can change, starting with position.
+pub(crate) fn shape_columns(row: &[ShapeDelta]) -> u32 {
+    let mut columns = 0;
+    for delta in row {
+        for (part, values) in delta[1..].as_chunks::<3>().0.iter().enumerate() {
+            if *values != [0; 3] {
+                columns |= 1 << part;
+            }
+        }
+    }
+    columns
+}
+
 pub const fn has_shapes(layout: u32) -> bool {
     layout & (SHAPES_BIT | CLUSTER_SWAYS) == SHAPES_BIT
 }
@@ -211,12 +224,12 @@ pub(crate) fn shape_rows_are_sound(words: &[u32], header: &GpuClusterHeader, tar
     let mut next = 0;
     for &row in directory {
         let first = (row & 0xffff) as usize;
-        let end = first + (row >> 16) as usize;
-        let Some(row) = deltas.get(first..end).filter(|_| first == next) else {
+        let end = first + ((row >> 16) & 255) as usize;
+        let Some(deltas) = deltas.get(first..end).filter(|_| first == next) else {
             return false;
         };
-        if !row.is_sorted_by(|a, b| a[0] < b[0])
-            || row.iter().any(|entry| entry[0] as usize >= targets || !entry[4..].iter().all(|n| f32::from_bits(*n).is_finite()))
+        if row >> 24 != shape_columns(deltas) || !deltas.is_sorted_by(|a, b| a[0] < b[0])
+            || deltas.iter().any(|entry| entry[0] as usize >= targets || !entry[4..].iter().all(|n| f32::from_bits(*n).is_finite()))
         {
             return false;
         }

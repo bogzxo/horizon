@@ -344,6 +344,16 @@ fn surface_of(h: Hit) -> Surface {
         // Without UVs any direction will do.
         s.tangent = normalize(cross(s.normal, select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(s.normal.x) > 0.7)));
     }
+    if uses_shapes(h.cluster, h.instance, false) {
+        let delta = mat3x3<f32>(shaped_tangent_delta(h.cluster, h.data, v.x, h.instance),
+            shaped_tangent_delta(h.cluster, h.data, v.y, h.instance), shaped_tangent_delta(h.cluster, h.data, v.z, h.instance)) * l.value;
+        if any(delta != vec3<f32>(0.0)) {
+            let changed = s.tangent + vec3<f32>(dot(r0, delta), dot(r1, delta), dot(r2, delta));
+            let tangent = changed - s.normal * dot(s.normal, changed);
+            let magnitude = length(tangent);
+            if magnitude > 1e-12 && magnitude < 1e30 { s.tangent = tangent / magnitude; }
+        }
+    }
     let across = cross(s.normal, s.tangent);
     s.bitangent = across * select(1.0, -1.0, dot(across, along_v) > 0.0);
 
@@ -388,7 +398,10 @@ fn from_eye(m: mat3x4<f32>, p: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
 fn motion_of(h: Hit) -> vec2<f32> {
     let local = h.local * h.lambda.value;
     var local_before = local;
-    if sways(h.cluster, h.instance) || is_posed(h.cluster, h.instance) { local_before = hit_corners(h, true) * h.lambda.value; }
+    if sways(h.cluster, h.instance) || is_posed(h.cluster, h.instance)
+        || uses_shapes(h.cluster, h.instance, false) || uses_shapes(h.cluster, h.instance, true) {
+        local_before = hit_corners(h, true) * h.lambda.value;
+    }
     let before = from_eye(instances[h.instance].prev_world, local_before, view.prev_camera_pos);
     let now = from_eye(instances[h.instance].world, local, view.camera_pos);
     return motion_from(vec4<f32>(before, 1.0), vec4<f32>(now, 1.0));

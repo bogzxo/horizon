@@ -182,6 +182,57 @@ fn a_pose_counts_for_shadows_once_it_has_moved_far_enough() {
     assert!(all == 20 && (went - 0.2).abs() < 0.01, "a real move counts at once, {all} of 20, and {went} m");
 }
 
+#[test]
+fn small_shape_changes_accumulate_on_a_still_skeleton() {
+    use crate::components3d::ShapeOverrides3D;
+    use crate::render3d::nanite::mesh3d::morph::Binding;
+    use crate::render3d::nanite::payload::SHAPES_BIT;
+
+    let mut stage = Stage::new();
+    stage.extractor.let_poses_rest(true);
+    let mut face = rig(1);
+    face.clips.clear();
+    face.morphs.push(Binding {
+        node: 0, source: "Open".into(), name: "Open".into(), weight: 0.0, reach: 0.1, room: None,
+    });
+    let mut mesh = fixtures::three_levels();
+    mesh.header.flags |= SHAPES_BIT;
+    mesh.rig = Some(Arc::new(face.clone()));
+    {
+        let mut shelf = stage.shelf.lock().unwrap();
+        shelf.edition += 1;
+        let edition = shelf.edition;
+        shelf.files.insert(edition, ready(Arc::new(mesh)));
+    }
+    let id = animated(&mut stage, Vec3::ZERO);
+    stage.world.add(id, ShapeOverrides3D::default());
+    let mut renderer = FakeRenderer::default();
+    let first = stage.frame();
+    renderer.draw(&first);
+    let (_, initial, _) = pose(&first, id);
+    let mut previous = 0.0;
+    let mut saw_update = false;
+    for tick in 1..=8 {
+        let weight = 0.0001 * tick as f32;
+        stage.world.get_mut::<ShapeOverrides3D>(id).unwrap().set(&face, "Open", Some(weight)).unwrap();
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        let (at, head, bones) = pose(&frame, id);
+        assert_eq!(bones[0].world, bones[0].prev_world);
+        assert_eq!(head.pose as usize, at + 2);
+        let record = frame.instances[head.pose as usize];
+        assert_eq!((record.world[0][0], record.prev_world[0][0]), (weight, previous));
+        assert_eq!(record.flags, 0);
+        previous = weight;
+        if !saw_update && head.entity != initial.entity {
+            assert!((5..=6).contains(&tick));
+            assert!(head.max_scale > 5.0e-5 && head.max_scale < 7.0e-5);
+            saw_update = true;
+        }
+    }
+    assert!(saw_update);
+}
+
 /// All poses count together. The body of a figure, its clothes and its hair are poses of their own, so each has to say from which of its
 /// own numbers its distance counts, or shadows take every breath for a leap.
 #[test]

@@ -133,6 +133,10 @@ fn joined_room(instance: u32, c: GpuClusterHeader, which: u32, before: bool) -> 
 }
 /// Where the triangles of a cluster of a posed instance may be. Without a list they may be anywhere in the box of the whole.
 fn posed_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
+    let pose = instances[instance].pose;
+    if pose != 0u && shape_layout(c.layout_bits) && shape_activity(instances[pose].tint, before) {
+        return whole_pose(instance, before);
+    }
     if has_rooms(c, instance) {
         let room = joined_room(instance, c, OWN_ROOMS, before);
         if room.extent.x >= 0.0 { return room; }
@@ -148,6 +152,7 @@ fn whole_pose(instance: u32, before: bool) -> Room {
 fn is_covered(c: GpuClusterHeader, instance: u32) -> bool {
     let pose = instances[instance].pose;
     if pose == 0u || (c.layout_bits & (CLUSTER_BONES | CLUSTER_ROOMS)) != (CLUSTER_BONES | CLUSTER_ROOMS) { return false; }
+    if shape_layout(c.layout_bits) && shape_activity(instances[pose].tint, false) { return false; }
     let covered = vec3<u32>(instances[pose].world[2].xyw);
     if all(covered == vec3<u32>(0u)) { return false; }
     let zones = vec3<u32>(room_entry(c.group + 1u).xyz);

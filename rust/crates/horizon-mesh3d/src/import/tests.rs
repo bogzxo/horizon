@@ -161,7 +161,7 @@ fn glb_imports_sparse_named_shapes_and_animated_weights() {
             joints: vec![rig::Joint { name: "Face".into(), parent: None, rest: rig::Placement::IDENTITY }],
             clips: model.clips.clone(),
             morphs: targets.iter().zip(defaults).map(|(target, &weight)| crate::morph::Binding {
-                node: 0, name: target.name.clone(), source: target.name.clone(), weight, reach: 0.2,
+                node: 0, name: target.name.clone(), source: target.name.clone(), weight, reach: 0.2, room: None,
             }).collect(),
             ..rig::Rig::default()
         };

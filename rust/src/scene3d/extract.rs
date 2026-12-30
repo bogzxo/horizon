@@ -49,6 +49,7 @@ use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
 
 mod bones;
+mod shape_keys;
 mod breaking;
 mod clothes;
 mod crops;
@@ -828,7 +829,8 @@ impl Extractor3D {
         let changes = world.changes_since(&mut self.visits.seen);
         let changes = changes.filter(|_| !std::mem::take(&mut self.visits.all) && !horizon_render3d::trial::WHOLE_WALK.on());
         self.visits.all = false;
-        let walk = Walk { world, alpha: interpolation, fresh: cut, drawn, all: changes.is_none() };
+        let own = self.own_camera(world, interpolation);
+        let walk = Walk { world, views, camera: own.map(|(_, camera)| camera), alpha: interpolation, fresh: cut, drawn, all: changes.is_none() };
         self.visits.start(walk.all);
         self.pose_ahead(&walk);
         let overgrown = self.overgrown.look(world, self.walks, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
@@ -880,7 +882,6 @@ impl Extractor3D {
             shine(hours, look, &mut environment);
         }
 
-        let own = self.own_camera(world, interpolation);
         #[cfg(not(target_arch = "wasm32"))]
         let own = self.stream_cells(world, own, views, look);
         {
@@ -2160,6 +2161,8 @@ fn box_of(slot: &Slot, meshes: &MeshTable) -> Option<(Vec3, Vec3)> {
 
 struct Walk<'w> {
     world: &'w World,
+    views: &'w [ViewRequest3D],
+    camera: Option<Camera>,
     alpha: f32,
     /// Nothing has a last pose.
     fresh: bool,

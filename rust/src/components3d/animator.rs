@@ -1216,7 +1216,7 @@ mod tests {
         use crate::render3d::nanite::mesh3d::morph::Binding;
 
         let mut rig = rig();
-        rig.morphs.push(Binding { node: 0, source: "Smile".into(), name: "Smile".into(), weight: 0.25, reach: 0.02 });
+        rig.morphs.push(Binding { node: 0, source: "Smile".into(), name: "Smile".into(), weight: 0.25, reach: 0.02, room: None });
         rig.clips[0].tracks.push((0, Track::Morph {
             name: "Smile".into(),
             keys: Keys { between: Between::Linear, times: vec![0.0, 2.0], values: vec![0.0, 1.0] },
