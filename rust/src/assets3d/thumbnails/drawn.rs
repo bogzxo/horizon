@@ -979,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dark_garment_keeps_its_color_and_the_model_map_that_it_uses() {
+    fn a_dark_garment_keeps_its_color_and_its_fabric_map() {
         let folder = Folder::new("dark-garment");
         let root = folder.path();
         let model = "mtllib coat.mtl\nusemtl weave\nv -1 0 0\nv 1 0 0\nv 1 2 0\nv -1 2 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\n";
@@ -988,12 +988,14 @@ mod tests {
         let map = crate::desktop::encode_png_rgba(1, 1, &[128, 255, 128, 255]).unwrap();
         std::fs::write(root.join("weave.png"), map).unwrap();
         let (materials, wrong) = Materials3D::load(&["brown.material.hor".into()], |_| {
-            Ok("material Brown { base_color: 0x2a221e, model_maps: true, unlit: true }".into())
+            Ok("material Brown { base_color: 0x2a221e, maps: { base_color: \"weave.png\" }, unlit: true }".into())
         });
         assert!(wrong.is_empty(), "{wrong:?}");
         let garment = GarmentFile::read("let garment = { slot: \"outer\", model: \"coat.obj\", fabric: \"brown.material.hor\" };").unwrap();
         let (shape, files) = ThumbnailScene::of_garment(96, root, &garment, &materials).unwrap();
-        assert!(files.contains(&root.join("weave.png")), "{files:?}");
+        for name in ["coat.obj", "brown.material.hor", "weave.png"] {
+            assert!(files.contains(&root.join(name)), "missing {name} in {files:?}");
+        }
         let pixels = shape.draw().unwrap().rgba();
         let center = &pixels[(48 * 96 + 48) * 4..][..4];
         assert!(center.iter().zip([16, 34, 9, 255]).all(|(&channel, want)| channel.abs_diff(want) <= 1), "{center:?}");
