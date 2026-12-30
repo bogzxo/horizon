@@ -211,8 +211,9 @@ pub(super) fn laid_roads(
     };
     let radii = roads.iter().map(|road| road.road.corner_radius).collect::<Vec<_>>();
     let mark = carry(&edges);
+    let junctions = junction_plans(&mark, &edges, &radii);
     let mut ramps: Vec<_> = roads.iter().map(|_| Vec::new()).collect();
-    for junction in junction_plans(&mark, &edges, &radii) {
+    for junction in &junctions {
         let wide = &edges[junction.winner];
         let (station, _) = wide.iter().enumerate().min_by(|(_, a), (_, b)| {
             let distance = |edge: &RoadEdge| {
@@ -233,17 +234,31 @@ pub(super) fn laid_roads(
             ramps[road].push(JunctionRamp { ranges, fade: width * 2.0, level });
         }
     }
+    let mut regrade = false;
     for (((profile, edges), ramps), road) in profiles.iter_mut().zip(&edges).zip(&ramps).zip(roads) {
         if ramps.is_empty() {
             continue;
         }
+        let level = ramps[0].level;
+        if ramps.iter().all(|ramp| ramp.level == level) && profile.0.iter().all(|cut| cut.at.y == level) {
+            continue;
+        }
         let circumference = road.line.is_closed().then(|| edges.last().map_or(0.0, |edge| edge.distance));
         for (cut, edge) in profile.0.iter_mut().zip(edges) {
-            cut.at.y = blend_ramps(cut.at.y, edge.distance, circumference, ramps);
+            let height = blend_ramps(cut.at.y, edge.distance, circumference, ramps);
+            regrade |= height != cut.at.y;
+            cut.at.y = height;
         }
     }
-    let edges = if meshes { read_edges(&profiles, &mut warnings) } else { Vec::new() };
-    let junctions = if meshes { junction_plans(&carry(&edges), &edges, &radii) } else { Vec::new() };
+    let (edges, junctions) = if !meshes {
+        (Vec::new(), Vec::new())
+    } else if regrade {
+        let edges = read_edges(&profiles, &mut warnings);
+        let junctions = junction_plans(&carry(&edges), &edges, &radii);
+        (edges, junctions)
+    } else {
+        (edges, junctions)
+    };
     let shallow = mark.into_iter().filter(|crossing| crossing.angle() < 20.0_f32.to_radians())
         .flat_map(|crossing| crossing.mouths.map(|mouth| mouth.road)).collect();
     LaidRoads { profiles, edges, junctions, warnings, shallow }
@@ -364,23 +379,30 @@ fn fading(part: f32) -> f32 {
 
 /// Heights along a way without the bumps of the ground, and nowhere steeper than `steep`, in metres up for one along.
 fn profile(gone: &[f32], heights: &[f32], smooths: f32, steep: f32) -> Vec<f32> {
-    let count = heights.len();
+    let count = gone.len();
     let mut smooth = heights.to_vec();
-    // Three times the mean over a stretch is as good as a bell.
+    if heights.windows(2).all(|pair| pair[0] == pair[1]) {
+        return smooth;
+    }
+    let mut sums = Vec::with_capacity(count + 1);
+    // Both limits of a window move forward, even as it narrows toward the end of the road.
     for _ in 0..3 {
-        let mut sums = vec![0.0_f64; count + 1];
-        for (number, height) in smooth.iter().enumerate() {
-            sums[number + 1] = sums[number] + f64::from(*height);
+        sums.clear();
+        sums.push(0.0_f64);
+        for &height in &smooth {
+            sums.push(sums.last().unwrap() + f64::from(height));
         }
-        smooth = (0..count)
-            .map(|number| {
-                // As far to one side as to the other, so that the ends stay where they are.
-                let reach = smooths.min(gone[number] - gone[0]).min(gone[count - 1] - gone[number]) + 1.0e-3;
-                let from = gone.partition_point(|at| *at < gone[number] - reach);
-                let to = gone.partition_point(|at| *at <= gone[number] + reach).max(from + 1);
-                ((sums[to] - sums[from]) / (to - from) as f64) as f32
-            })
-            .collect();
+        let (mut from, mut to) = (0, 0);
+        for (height, &at) in smooth.iter_mut().zip(gone) {
+            let reach = smooths.min(at - gone[0]).min(gone[count - 1] - at) + 1e-3;
+            while gone[from] < at - reach {
+                from += 1;
+            }
+            while to < count && gone[to] <= at + reach {
+                to += 1;
+            }
+            *height = ((sums[to] - sums[from]) / (to - from) as f64) as f32;
+        }
     }
     // The highest way below the ground that isn't too steep, and the lowest above it. Halfway between them as much is cut as filled.
     let limited = |sign: f32| {

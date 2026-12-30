@@ -172,6 +172,8 @@ impl JunctionPlan {
                 }
             }
         }
+        let mut heights = edges.iter().flatten().flat_map(|edge| [edge.left.y, edge.right.y]);
+        let level = heights.next().filter(|level| heights.all(|height| height == *level));
         let grade = |at: Vec2| {
             // Restore the exact seam vertices after the Boolean operation.
             if let Some(&point) = openings
@@ -180,6 +182,9 @@ impl JunctionPlan {
                 .find(|point| point.xz().distance_squared(at) < 1e-6)
             {
                 return point;
+            }
+            if let Some(level) = level {
+                return Vec3::new(at.x, level, at.y);
             }
             let height = edges
                 .iter()
