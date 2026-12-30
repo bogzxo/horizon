@@ -155,10 +155,10 @@ fn a_shared_landscape_sees_replaced_new_and_removed_tiles() {
     let external = Edits::open(&disk(), "changes").unwrap();
     external.apply(Stroke(vec![paint(2, 90), paint(64, 120)])).unwrap();
     external.save().unwrap();
-    assert!(one.refresh().unwrap());
+    assert!(one.refresh().unwrap().changed);
     assert_eq!((two.paint([2, 0]).grass, two.paint([64, 0]).grass), (Some(90), Some(120)));
     std::fs::remove_file(root.join("changes/1_0.tile")).unwrap();
-    assert!(one.refresh().unwrap());
+    assert!(one.refresh().unwrap().changed);
     assert_eq!(two.paint([64, 0]), Paint::default());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -224,6 +224,63 @@ fn painting_resident_cells_goes_on_while_a_save_waits_for_disk() {
     edits.save().unwrap();
     assert_eq!(Edits::open(&disk, "changes").unwrap().paint([-1, 17]).height, 2.0);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reading_far_heights_does_not_block_a_cold_dab_or_fill_the_brush_cache() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::Duration;
+
+    struct HeldRead {
+        memory: MemorySource,
+        armed: AtomicBool,
+        reached: Sender<()>,
+        resume: Mutex<Receiver<()>>,
+    }
+
+    impl ContentSource for HeldRead {
+        fn open_read(&self, path: &str) -> io::Result<Box<dyn io::Read + Send>> {
+            if path == "changes/0_0.tile" && self.armed.swap(false, Ordering::AcqRel) {
+                self.reached.send(()).unwrap();
+                self.resume.lock().unwrap().recv().unwrap();
+            }
+            self.memory.open_read(path)
+        }
+        fn exists(&self, path: &str) -> bool { self.memory.exists(path) }
+        fn dir_exists(&self, path: &str) -> bool { self.memory.dir_exists(path) }
+        fn enumerate_files(&self, folder: &str, pattern: &str, recursive: bool) -> Vec<String> { self.memory.enumerate_files(folder, pattern, recursive) }
+        fn enumerate_dirs(&self, folder: &str) -> Vec<String> { self.memory.enumerate_dirs(folder) }
+        fn resolve_path(&self, path: &str) -> String { self.memory.resolve_path(path) }
+    }
+
+    let height = [&b"HPNT\x01\x00\x00\x00"[..], &1.0_f32.to_le_bytes()].concat();
+    let tile = [&b"HLND\x01\x01"[..], &(height.len() as u32).to_le_bytes(), &height].concat();
+    let entries = (0..16).flat_map(|x| (0..16).map(move |z| format!("changes/{x}_{z}.tile")))
+        .chain(["changes/99_99.tile".to_owned()]).map(|path| (path, tile.clone()));
+    let (reached, reading) = channel();
+    let (resume, paused) = channel();
+    let source = Arc::new(HeldRead { memory: MemorySource::from_entries(entries).unwrap(), armed: false.into(), reached, resume: Mutex::new(paused) });
+    let edits = Edits::open(&ContentStore::new(source.clone()), "changes").unwrap();
+    source.armed.store(true, Ordering::Release);
+    let far = edits.clone();
+    let loaded = std::thread::spawn(move || far.snapshot(Node { x: 0, z: 0, level: 4 }).0.len());
+    reading.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let brush = edits.clone();
+    let (done, finished) = channel();
+    let dab = std::thread::spawn(move || {
+        let vertex = [99 * SIDE, 99 * SIDE];
+        assert_eq!(brush.paint(vertex).height, 1.0);
+        brush.apply(Stroke(vec![Record::Paint { vertex, value: Paint { height: 2.0, ..Default::default() } }])).unwrap();
+        done.send(()).unwrap();
+    });
+    let answered = finished.recv_timeout(Duration::from_secs(5));
+    resume.send(()).unwrap();
+    dab.join().unwrap();
+    assert!(answered.is_ok(), "the cold dab must finish while the distant tile is still waiting");
+    assert_eq!(loaded.join().unwrap(), 256);
+    assert_eq!(edits.0.state.read().unwrap().recent, [[99, 99]]);
 }
 
 #[test]

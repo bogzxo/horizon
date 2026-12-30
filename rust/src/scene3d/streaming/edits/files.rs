@@ -18,7 +18,20 @@ const LOCK: &str = ".landscape.lock";
 const JOURNAL_LIMIT: usize = 1 << 20;
 
 pub(super) type Pending = BTreeMap<CellKey, bool>;
-pub(super) type Stamps = BTreeMap<CellKey, (Option<std::time::SystemTime>, u64)>;
+pub(super) type Stamp = (Option<std::time::SystemTime>, u64);
+pub(super) type Stamps = BTreeMap<CellKey, Stamp>;
+
+#[derive(Default)]
+pub(super) struct Committed {
+    pub paths: Vec<PathBuf>,
+    pub stamps: Vec<(CellKey, Option<Stamp>)>,
+}
+
+pub(super) fn stamp(source: &dyn ContentSource, directory: &str, key: CellKey) -> Option<Stamp> {
+    let path = source.disk_path(&format!("{directory}/{}", name(key, TILE)))?;
+    let metadata = path.metadata().ok()?;
+    Some((metadata.modified().ok(), metadata.len()))
+}
 
 pub(super) fn stamps(directory: &Path) -> io::Result<Option<Stamps>> {
     if directory.join(JOURNAL).try_exists()? {
@@ -156,8 +169,10 @@ pub(super) fn index(source: &dyn ContentSource, directory: &str) -> io::Result<(
     for key in keys {
         if let Some(file) = visible_name(key, &pending) {
             let mut header = [0; 10];
-            source.open_read(&format!("{directory}/{file}"))?.read_exact(&mut header)?;
-            index.insert(key, tile_header(&header)?.0);
+            let path = format!("{directory}/{file}");
+            let (flags, _) = source.open_read(&path).and_then(|mut file| file.read_exact(&mut header))
+                .and_then(|()| tile_header(&header)).map_err(|why| read_failure(&path, why))?;
+            index.insert(key, flags);
         }
     }
     old.sort();
@@ -305,28 +320,37 @@ fn read(source: &dyn ContentSource, path: &str, limit: usize) -> io::Result<Vec<
 }
 
 pub(super) fn load(source: &dyn ContentSource, directory: &str, key: CellKey, pending: &Pending) -> io::Result<Delta> {
-    let mut cell = Delta::default();
     if directory.is_empty() {
-        return Ok(cell);
+        return Ok(Delta::default());
     }
     if !valid_key(key) {
         return Err(invalid());
     }
-    let Some(file) = visible_name(key, pending) else { return Ok(cell) };
+    let Some(file) = visible_name(key, pending) else { return Ok(Delta::default()) };
     let path = format!("{directory}/{file}");
     if pending.contains_key(&key) || source.exists(&path) {
-        let bytes = read(source, &path, 10 + PAINT_LIMIT + PLANT_LIMIT)?;
-        let (header, body) = bytes.split_first_chunk::<10>().ok_or_else(invalid)?;
-        let (flags, length) = tile_header(header)?;
-        let (paint, plants) = body.split_at_checked(length).ok_or_else(invalid)?;
-        if plants.len() > PLANT_LIMIT {
-            return Err(invalid());
-        }
-        decode(paint, &mut cell)?;
-        decode_plants(plants, &path, key, &mut cell)?;
-        if Contents::of(&cell) != flags {
-            return Err(invalid());
-        }
+        let loaded = read(source, &path, 10 + PAINT_LIMIT + PLANT_LIMIT).and_then(|bytes| decode_tile(&bytes, &path, key));
+        return loaded.map_err(|why| read_failure(&path, why));
+    }
+    Ok(Delta::default())
+}
+
+fn read_failure(path: &str, why: io::Error) -> io::Error {
+    io::Error::new(why.kind(), format!("Can't read landscape tile {path}: {why}. Restore the last saved tile or delete the unreadable tile."))
+}
+
+fn decode_tile(bytes: &[u8], path: &str, key: CellKey) -> io::Result<Delta> {
+    let mut cell = Delta::default();
+    let (header, body) = bytes.split_first_chunk::<10>().ok_or_else(invalid)?;
+    let (flags, length) = tile_header(header)?;
+    let (paint, plants) = body.split_at_checked(length).ok_or_else(invalid)?;
+    if plants.len() > PLANT_LIMIT {
+        return Err(invalid());
+    }
+    decode(paint, &mut cell)?;
+    decode_plants(plants, path, key, &mut cell)?;
+    if Contents::of(&cell) != flags {
+        return Err(invalid());
     }
     Ok(cell)
 }
@@ -359,6 +383,43 @@ fn replace(path: &Path, value: Option<&Delta>) -> io::Result<()> {
     let flags = [Contents::of(cell).0];
     let length = (paint.len() as u32).to_le_bytes();
     write(path, &[TILE_HEADER.as_slice(), &flags, &length, &paint, &plants].concat())
+}
+
+pub(super) fn write_backup(copy: &Path, cells: &[SavingCell]) -> io::Result<()> {
+    let parent = copy.parent().ok_or_else(invalid)?;
+    fs::create_dir_all(parent)?;
+    let staged = copy.with_extension("pending");
+    fs::create_dir(&staged)?;
+    let written = (|| {
+        fs::create_dir(staged.join("before"))?;
+        fs::create_dir(staged.join("after"))?;
+        let empty = Delta::default();
+        for cell in cells {
+            let file = name(cell.key, TILE);
+            replace(&staged.join("before").join(&file), Some(cell.before.as_deref().unwrap_or(&empty)))?;
+            replace(&staged.join("after").join(&file), Some(cell.after.as_deref().unwrap_or(&empty)))?;
+        }
+        fs::rename(&staged, copy)
+    })();
+    if written.is_err() { let _ = fs::remove_dir_all(&staged); }
+    written
+}
+
+pub(super) fn read_backup(copy: &Path) -> io::Result<Vec<SavingCell>> {
+    let source = crate::content::DiskSource::with_root(copy);
+    let read = |path, key| -> io::Result<Option<Arc<Delta>>> {
+        let file = format!("{path}/{}", name(key, TILE));
+        let bytes = read(&source, &file, 10 + PAINT_LIMIT + PLANT_LIMIT)?;
+        let delta = decode_tile(&bytes, &file, key)?;
+        Ok((delta != Delta::default()).then(|| Arc::new(delta)))
+    };
+    let mut cells = Vec::new();
+    for file in fs::read_dir(copy.join("after"))? {
+        let file = file?;
+        let key = file.file_name().to_str().and_then(|file| key(file, TILE)).filter(|key| valid_key(*key)).ok_or_else(invalid)?;
+        cells.push(SavingCell { key, before: read("before", key)?, after: read("after", key)? });
+    }
+    Ok(cells)
 }
 
 /// The old cells stay visible while the journal exists. Removing it is the commit point.
@@ -396,10 +457,22 @@ fn finish(directory: &Path, pending: Pending) -> io::Result<()> {
 }
 
 fn restore(directory: &Path, pending: Pending) -> io::Result<()> {
+    // Check every backup before changing any of the visible files.
+    for (&key, &previous) in &pending {
+        if !previous { continue; }
+        let path = directory.join(previous_name(key));
+        let showing = path.to_string_lossy();
+        let mut bytes = Vec::new();
+        let read = fs::File::open(&path).and_then(|file| file.take((11 + PAINT_LIMIT + PLANT_LIMIT) as u64).read_to_end(&mut bytes));
+        read.and_then(|_| decode_tile(&bytes, &showing, key)).map_err(|why| read_failure(&showing, why))?;
+    }
     for (&key, &previous) in &pending {
         let tile = directory.join(name(key, TILE));
         if previous {
-            write(&tile, &fs::read(directory.join(previous_name(key)))?)?;
+            let backup = directory.join(previous_name(key));
+            let mut bytes = Vec::new();
+            fs::File::open(backup)?.take((11 + PAINT_LIMIT + PLANT_LIMIT) as u64).read_to_end(&mut bytes)?;
+            write(&tile, &bytes)?;
         } else {
             remove(&tile)?;
         }
@@ -407,9 +480,32 @@ fn restore(directory: &Path, pending: Pending) -> io::Result<()> {
     finish(directory, pending)
 }
 
-pub(super) fn save(shared: &Shared, cells: &[SavingCell], overwrite: &[CellKey]) -> io::Result<Vec<PathBuf>> {
+pub(super) fn recover(directory: &Path, wait: bool) -> io::Result<bool> {
+    let journal = directory.join(JOURNAL);
+    if !journal.try_exists()? { return Ok(false); }
+    let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(directory.join(LOCK))?;
+    if wait {
+        lock.lock()?;
+    } else if let Err(error) = lock.try_lock() {
+        let error = io::Error::from(error);
+        if error.kind() == io::ErrorKind::WouldBlock { return Ok(false); }
+        return Err(error);
+    }
+    let file = match fs::File::open(&journal) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(false),
+        result => result?,
+    };
+    let mut bytes = Vec::new();
+    file.take(JOURNAL_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    let pending = if bytes.len() > JOURNAL_LIMIT { Err(invalid()) } else { parse_journal(&bytes) }
+        .map_err(|why| read_failure(&journal.to_string_lossy(), why))?;
+    restore(directory, pending)?;
+    Ok(true)
+}
+
+pub(super) fn save(shared: &Shared, cells: &[SavingCell], overwrite: &[CellKey]) -> io::Result<Committed> {
     if cells.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Committed::default());
     }
     if shared.directory.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "choose a landscape edit folder"));
@@ -451,7 +547,8 @@ pub(super) fn save(shared: &Shared, cells: &[SavingCell], overwrite: &[CellKey])
         paths.push(path);
     }
     finish(&directory, pending)?;
-    Ok(paths)
+    let stamps = cells.iter().map(|cell| (cell.key, stamp(&*shared.source, &shared.directory, cell.key))).collect();
+    Ok(Committed { paths, stamps })
 }
 
 #[cfg(test)]
