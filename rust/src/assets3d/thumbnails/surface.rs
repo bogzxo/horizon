@@ -231,6 +231,7 @@ pub(super) struct Surface {
     metres: f32,
     maps: Maps,
     wear: Option<Wear>,
+    pub rain: bool,
 }
 
 impl Surface {
@@ -269,7 +270,7 @@ impl Surface {
                 finest: recipe.finest(),
             })
         });
-        Self { look, metres: metres.max(1e-4), maps, wear }
+        Self { look, metres: metres.max(1e-4), maps, wear, rain: false }
     }
 
     pub fn has_wear(&self) -> bool {
@@ -378,7 +379,20 @@ impl Surface {
         if look.unlit {
             return Vec4::from(Color::from(color.extend(1.0)).srgb()).truncate().clamp(Vec3::ZERO, Vec3::ONE).extend(hides);
         }
-        let (roughness, metallic) = (roughness.clamp(0.03, 1.0), metallic.clamp(0.0, 1.0));
+        let (mut roughness, metallic) = (roughness.clamp(0.03, 1.0), metallic.clamp(0.0, 1.0));
+        let mut coat_roughness = look.coat.roughness;
+        if self.rain {
+            // The response of a surface exposed to the rain, as in the material kernel.
+            let caught = (smoothstep(-0.3, 0.0, spot.normal.y) + 2.0 * smoothstep(0.0, 0.7, spot.normal.y)) / 3.0;
+            let soaks = look.weather.soaks.unwrap_or_else(|| ((roughness - 0.5) / 0.4).clamp(0.0, 1.0));
+            let kept = 0.6 * soaks.clamp(0.0, 1.0) * (1.0 - metallic) * caught;
+            color = color * (1.0 - kept) / (Vec3::ONE - kept * color.clamp(Vec3::ZERO, Vec3::ONE));
+            let film = (roughness * 0.4).max(0.08);
+            roughness += (film.min(roughness) - roughness) * caught;
+            let coat_film = (coat_roughness * 0.5).max(0.08);
+            coat_roughness += (coat_film.min(coat_roughness) - coat_roughness) * caught;
+            normal = normal.lerp(spot.normal, 0.55 * caught).normalize_or(normal);
+        }
         let facing = normal.dot(back).clamp(0.0, 1.0);
         let rim = (1.0 - facing).powi(5);
         let mirrored = |normal: Vec3| 2.0 * normal.dot(back) * normal - back;
@@ -399,7 +413,7 @@ impl Surface {
         let coat = look.coat.strength.clamp(0.0, 1.0) * (1.0 - worn);
         if coat > 0.0 {
             let gives = coat * (0.04 + 0.96 * (1.0 - spot.normal.dot(back).clamp(0.0, 1.0)).powi(5));
-            light = light * (1.0 - gives) + gives * room(mirrored(spot.normal), lamps, look.coat.roughness);
+            light = light * (1.0 - gives) + gives * room(mirrored(spot.normal), lamps, coat_roughness);
         }
         light *= shade;
         light += linear(look.emission.color) * look.emission.strength * map(&maps.emissive).map_or(Vec3::ONE, Vec4::truncate);

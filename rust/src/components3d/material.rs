@@ -482,10 +482,14 @@ pub struct Materials3D {
     version: u64,
 }
 
+fn next_material_version() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Materials3D {
     /// The materials, and a sentence on each field that is wrong. The other fields of such a file count.
     pub fn new(files: impl IntoIterator<Item = (AssetPath, FieldSet3D)>) -> (Self, Vec<String>) {
-        static LAST: AtomicU64 = AtomicU64::new(0);
         let mut wrong = vec![];
         let mut read = |path: &AssetPath, preset: &FieldSet3D| {
             let mut material = Material3D::default();
@@ -507,7 +511,7 @@ impl Materials3D {
             (path, Arc::new(material))
         });
         let all = all.collect();
-        (Self { all, own: BTreeMap::new(), version: LAST.fetch_add(1, Ordering::Relaxed) + 1 }, wrong)
+        (Self { all, own: BTreeMap::new(), version: next_material_version() }, wrong)
     }
 
     /// Reads the material files among the documents of a project, each with all it builds on. `file` gives the text of one.
@@ -541,6 +545,14 @@ impl Materials3D {
 
     pub fn get(&self, path: &AssetPath) -> Option<&Arc<Material3D>> {
         self.all.get(path)
+    }
+
+    /// Changes the wear of a material in a preview copy of this collection.
+    pub fn set_preview_wear(&mut self, path: &AssetPath, amount: f32) {
+        if let Some(material) = self.all.get_mut(path) {
+            Arc::make_mut(material).wear.amount = amount;
+            self.version = next_material_version();
+        }
     }
 
     /// The file that this one builds on.

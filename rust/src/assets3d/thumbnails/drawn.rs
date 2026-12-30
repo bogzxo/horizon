@@ -320,6 +320,14 @@ impl ThumbnailScene {
         self.triangles.len()
     }
 
+    /// Shows how the surfaces look when they are wet and open to rain.
+    pub fn in_rain(mut self) -> Self {
+        for surface in &mut self.surfaces {
+            surface.rain = true;
+        }
+        self
+    }
+
     /// The corners of the box around everything that has a surface. `None` when nothing has one.
     pub fn span(&self) -> Option<[Vec3; 2]> {
         let corners = self.triangles.iter().flatten();
