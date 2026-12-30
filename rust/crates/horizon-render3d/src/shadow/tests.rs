@@ -1389,21 +1389,29 @@ fn pages_that_wait_for_their_turn_keep_what_is_still() {
     each("pages_that_wait_for_their_turn_keep_what_is_still", |name, gpu| {
         let play = |waits: f32| {
             UNDER_WAITS.set(waits);
-            let mut world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
-            // So little that a turn takes longer than a page without movers would keep its place. With 30 most pages have had their turn before the
-            // wait can save anything, and on Vulkan the two ways then hardly differ.
-            world.views[0].settings.shadow_work_limit = 12;
+            let world = RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) };
+            let usual = world.views[0].settings.shadow_work_limit;
             let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
             rig.draw();
             rig.world.views[0].cut = false;
             (0..super::OPENS_IN + 200).for_each(|_| rig.draw());
             let movers: Vec<_> = (1..60).collect();
             let mut ways = [0; 4];
-            for step in 0..400u32 {
-                shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01) * if step % 40 < 20 { 1.0 } else { -1.0 });
-                rig.draw();
-                // By then each page had its turn.
-                if step >= 200 {
+            for round in 0..6u32 {
+                let way = Vec3::new(0.02, 0.0, 0.01) * if round % 2 == 0 { 1.0 } else { -1.0 };
+                // All pages in their way get a place under them.
+                rig.world.views[0].settings.shadow_work_limit = usual;
+                for _ in 0..3 {
+                    shift(&mut rig, &movers, way);
+                    rig.draw();
+                }
+                // Now one page a frame, and nothing moves again before all had their turn. While things move, pages that were drawn get in line
+                // again, and the order of the GPU's threads would decide how long the others wait. After 45 frames the movers would come to rest.
+                rig.world.views[0].settings.shadow_work_limit = 1;
+                shift(&mut rig, &movers, way);
+                for frame in 0..40 {
+                    rig.draw();
+                    assert_eq!(rig.drawn(), 1, "{name}: round {round}, frame {frame}, too few pages wait or too many are drawn");
                     ways = std::array::from_fn(|i| ways[i] + rig.ways()[i]);
                 }
             }
