@@ -479,6 +479,16 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             occlusion: 0.4,
             reverb: 0.2,
         },
+        AudioArea3D {
+            shape: AudioAreaShape3D::Sphere,
+            size: Vec3::new(8.0, 4.0, 10.0),
+            sound: AssetPath::new("assets/audio/harbor.ogg"),
+            volume: 0.6,
+            fade: 2.5,
+            looping: false,
+            bus: AudioBus3D::Music,
+            reverb: AudioAreaReverb3D { preset: AudioReverbPreset3D::Hall, wet: 0.5, decay: 1.75 },
+        },
         AudioListener3D { active: false },
         Streaming3D { distance: 640.0 },
         Landscape3D {
@@ -651,7 +661,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, Garment3D, Outfit3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, PathMesh3D, Tube3D, FloorPlan3D, Opening3D, BlockMesh3D, KitPiece3D, Scatter3D, Growth3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);
+            BlockCollider3D, AudioSource3D, AudioArea3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, PathMesh3D, Tube3D, FloorPlan3D, Opening3D, BlockMesh3D, KitPiece3D, Scatter3D, Growth3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);
     }
     out
 }
