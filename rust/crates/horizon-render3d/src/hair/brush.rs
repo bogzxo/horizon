@@ -198,6 +198,64 @@ impl Brushes {
         last.max(old)
     }
 
+    /// Moves a guide control point while keeping its root pinned and its segment lengths fixed.
+    pub fn handle(&self, style: &mut HairStyle, brush: &Brush, guide: u32, point: usize, target: Vec3) -> bool {
+        let long = self.groom.points as usize;
+        if point == 0 || point >= long || !style.fits(&self.groom) || !brush.is_one() || !target.is_finite() {
+            return false;
+        }
+        let Some(&center) = style.places.get(guide as usize * long + point) else { return false };
+        let delta = target - center;
+        if delta.length_squared() < 1.0e-12 {
+            return false;
+        }
+        let other = center.with_x(-center.x);
+        let mut changed = false;
+        for (guide, points) in style.places.chunks_exact_mut(long).enumerate() {
+            let weight = brush.weight(points[point].distance(center));
+            let mirror = if brush.is_mirrored { brush.weight(points[point].distance(other)) } else { 0.0 };
+            let shift = if weight >= mirror { delta * weight } else { delta.with_x(-delta.x) * mirror };
+            if shift.length_squared() < 1.0e-12 {
+                continue;
+            }
+            self.move_handle(guide, points, point, shift);
+            changed = true;
+        }
+        changed
+    }
+
+    fn move_handle(&self, guide: usize, points: &mut [Vec3], at: usize, shift: Vec3) {
+        let first = guide * points.len();
+        let length = &self.pieces[first..first + points.len()];
+        let apart = &self.apart[first..first + points.len()];
+        let (root, before) = (points[0], points[at]);
+        let target = self.head.pushed(before + shift, apart[at]);
+        let reach = length[1..=at].iter().sum();
+        let target = root + (target - root).clamp_length_max(reach);
+        for _ in 0..(ROUNDS * 3) {
+            points[at] = target;
+            for point in (0..at).rev() {
+                let way = (points[point] - points[point + 1]).normalize_or(Vec3::NEG_Y);
+                points[point] = points[point + 1] + way * length[point + 1];
+            }
+            points[0] = root;
+            for point in 1..=at {
+                let wanted = self.head.pushed(points[point], apart[point]);
+                let way = (wanted - points[point - 1]).normalize_or(Vec3::Y);
+                points[point] = points[point - 1] + way * length[point];
+            }
+            if points[at].distance_squared(target) < 1.0e-8 {
+                break;
+            }
+        }
+        let moved = points[at] - before;
+        for point in at + 1..points.len() {
+            let wanted = self.head.pushed(points[point] + moved, apart[point]);
+            let way = (wanted - points[point - 1]).normalize_or(Vec3::Y);
+            points[point] = points[point - 1] + way * length[point];
+        }
+    }
+
     /// The hair that a ray meets first.
     pub fn pick(&self, style: &HairStyle, from: Vec3, way: Vec3) -> Option<Picked> {
         let long = self.groom.points as usize;

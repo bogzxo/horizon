@@ -148,6 +148,27 @@ impl HairEdit {
         Some(Picked { guide, at: share, place: places[at].lerp(places[at + 1], step - at as f32) })
     }
 
+    /// The control points of the guide a drawn strand follows most strongly.
+    pub fn strand_handles(&self, strand: u32) -> Option<(u32, impl Iterator<Item = (usize, StrandAt, Vec3)> + '_)> {
+        let follows = self.groom.follows.get(strand as usize)?;
+        let guide = u32::from(follows.guides[0]);
+        let points = self.groom.points as usize;
+        let first = guide as usize * points;
+        let from = f32::from(follows.from) / 255.0;
+        let reach = (f32::from(follows.to) / 255.0 - from).max(1.0 / 255.0);
+        let handles = self.style.places.get(first..first + points)?.iter().copied().enumerate().skip(1).map(move |(index, place)| {
+            let share = index as f32 / (points - 1) as f32;
+            (index, StrandAt { number: strand, along: ((share - from) / reach).clamp(0.0, 1.0) }, place)
+        });
+        Some((guide, handles))
+    }
+
+    /// Moves one control and the points inside the brush's reach. The root of each guide stays in place.
+    pub fn move_handle(&mut self, brush: &Brush, guide: u32, point: usize, target: Vec3) -> bool {
+        self.begin_named_stroke("Move handle");
+        self.brushes.handle(Arc::make_mut(&mut self.style), brush, guide, point, target)
+    }
+
     /// The region of a strand picked from the rendered hair.
     pub fn strand_region(&self, strand: u32) -> Option<HairRegion> {
         self.strand_regions.get(strand as usize).copied()
@@ -398,6 +419,34 @@ mod tests {
             let error = HairEdit::open(root, "model.glb", path).err().unwrap();
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    #[test]
+    fn moving_a_handle_keeps_its_root_and_the_lengths_of_its_segments() {
+        let mut edit = edit();
+        let first = edit.file();
+        let original = edit.style().clone();
+        let brush = Brush { radius: 0.023, is_mirrored: false, ..Brush::default() };
+        let (guide, mut handles) = edit.strand_handles(0).unwrap();
+        let (index, _, at) = handles.nth(3).unwrap();
+        drop(handles);
+        assert!(!edit.move_handle(&brush, guide, 0, at));
+        assert!(edit.move_handle(&brush, guide, index, at + Vec3::X * 0.017));
+        assert!(edit.move_handle(&brush, guide, index, at + Vec3::X * 0.02));
+        edit.end_stroke();
+        let long = edit.groom.points as usize;
+        let moved = edit.style();
+        assert!(moved.places[index].distance(original.places[index]) > 0.005);
+        for (old, new) in original.places.chunks_exact(long).zip(moved.places.chunks_exact(long)) {
+            assert_eq!(old[0], new[0]);
+            for (old, new) in old.windows(2).zip(new.windows(2)) {
+                let from = old[0].distance(old[1]);
+                let to = new[0].distance(new[1]);
+                assert!((from - to).abs() <= from * 0.001);
+            }
+        }
+        assert!(edit.undo() && !edit.can_undo());
+        assert_eq!(edit.file(), first);
     }
 
     #[test]
