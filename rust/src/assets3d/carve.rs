@@ -299,7 +299,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let original = AssetPath::new("original.glb");
         let mesh = BlockSpec { shape: BlockShape::Box, size: Vec3::new(3.0, 2.0, 0.3) }.mesh();
-        let export = Export { name: "wall", mesh: &mesh, materials: &[], images: &[], extras: None };
+        let materials = [ImportedMaterial { name: mesh.slots[0].name.clone(), ..Default::default() }];
+        let export = Export { name: "wall", mesh: &mesh, materials: &materials, images: &[], extras: None };
         let bytes = glb_with(&export, &[]).unwrap();
         let path = folder.join(original.as_str());
         std::fs::write(&path, &bytes).unwrap();

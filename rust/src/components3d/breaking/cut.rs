@@ -11,6 +11,7 @@ use crate::scene::Entity;
 /// this component does nothing in the game. An entity has one for each part, and all of them go into the same file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cut3D {
+    /// What shape to take from the model.
     pub shape: RegionShape,
     /// In the space of the model.
     pub center: Vec3,
@@ -28,9 +29,11 @@ pub struct Cut3D {
     pub thickness: f32,
     /// Minimum width in metres for support at the break. Zero still detaches disconnected pieces.
     pub support_width: f32,
+    /// What becomes of the part that was cut out.
     pub removed: CutRemoved3D,
     /// About how many pieces of rubble.
     pub chunks: u32,
+    /// Another value gives a different fracture and pieces of rubble.
     pub seed: u32,
     /// The model from before the cuts. It only counts while the mesh beside it shows `baked`. Whoever sets another model there has a
     /// new one to cut.
@@ -69,6 +72,9 @@ impl Default for Cut3D {
 }
 
 impl Component for Cut3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+    }
     fn stays_as_it_is(&self) -> bool {
         true
     }
