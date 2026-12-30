@@ -550,6 +550,14 @@ struct CameraState {
     groups: Option<([u64; 3], Vec<Vec<wgpu::BindGroup>>)>,
 }
 
+impl CameraState {
+    /// Whether nothing of it depends on the way there any more, or nobody has recorded it in the frame `last` or since. The place of the
+    /// faces of probes stays for as long as there are probes, and nobody comes to rest there.
+    fn stands(&self, last: u32) -> bool {
+        self.frame < last || self.stood.1 >= STANDS
+    }
+}
+
 /// Filled once a frame a camera, and kept because of its size.
 struct Scratch {
     page_views: Box<[PageView; VIEWS]>,
@@ -596,6 +604,8 @@ pub struct Shadow {
     frame: Option<u32>,
     /// Frames in which the passes ran. The GPU counts the age of pages in these.
     clock: u32,
+    /// Whether all cameras stand, as the first one of the frame found it. All of the frame go by it, or they would disagree about the lamps.
+    stands: bool,
     /// The clock when the world last named something as moved.
     stirred: Option<u32>,
     /// What is new in this frame counts as a mover.
@@ -900,6 +910,7 @@ impl Shadow {
             stale: Default::default(),
             frame: None,
             clock: 0,
+            stands: false,
             stirred: None,
             new_moves: false,
             still: Still::default(),
@@ -1120,7 +1131,7 @@ impl Shadow {
             // The first view of the frame is the one that has the wind blow.
             && self.cameras.get(ctx.view_index).is_some_and(|camera| camera.groups.is_some())
             && self.cameras.iter().all(|camera| !wants_sun(world) || camera.clip.is_settled())
-            && self.cameras.iter().all(|camera| camera.frame != self.clock || camera.stood.1 >= STANDS)
+            && self.cameras.iter().all(|camera| camera.stands(self.clock))
             && world.moved.is_empty()
             && world.epoch <= self.epoch.saturating_add(1)
             && ctx.scene.instances_of(world) == self.instances;
@@ -1273,7 +1284,11 @@ impl Shadow {
             });
         }
         let movers = self.may_have_movers();
-        let stand = self.cameras.iter().all(|camera| camera.stood.1 >= STANDS);
+        if first {
+            // The clock is that of this frame by now.
+            self.stands = self.cameras.iter().all(|camera| camera.stands(self.clock - 1));
+        }
+        let stand = self.stands;
         let (Some(kit), Some(state)) = (&self.kit, self.cameras.get_mut(ctx.view_index)) else { return };
         state.stood = stood(state.stood, ctx.view.camera.position);
         if state.stood.1 == STANDS {
@@ -1409,8 +1424,9 @@ impl Shadow {
                     kind: if count == 1 { 1 } else { 2 },
                     light: number as u32,
                 };
-                // It is the same whichever camera is recorded, and whichever views the lamp got.
-                let eye = ctx.world.views.iter().map(|other| other.camera.position).fold(camera.position.distance(view.position), |near, at| near.min(at.distance(view.position)));
+                // It is the same whichever camera is recorded, and whichever views the lamp got. The face of a probe has no say in it.
+                let far = |from: Vec3| from.distance(view.position);
+                let eye = ctx.world.views.iter().map(|other| far(other.camera.position)).reduce(f32::min).unwrap_or_else(|| far(camera.position));
                 let own = id.wrapping_mul(6).wrapping_add(face).wrapping_mul(0x9e37_79b1) >> 27;
                 shadows.plant_keys[place] = plant_key(eye / view.range, own as u16, shadows.plant_keys[place], stand);
                 // What moved in them is marked once.

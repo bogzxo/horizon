@@ -165,8 +165,9 @@ const MOST_SLOTS = 4096u;
 /// Behind the slots of the atlas come those under the movers: `used`, and in `priority` the slot it is for + 1.
 const UNDER_SLOTS = 4096u;
 /// Behind those, for each slot of the atlas its place for plants + 1 in `page`, and in `used` what `page` of the slot was
-/// then. The places themselves are at the end of the atlas, from `shadows.slots` on. There `page` is the slot it is
-/// for + 1, and `used` the frame in which the plants were drawn.
+/// then, and in `priority` its key in the order of the plants, for cameras that don't have the page. The places themselves are at the
+/// end of the atlas, from `shadows.slots` on. There `page` is the slot it is for + 1, and `used` the frame in which the plants were
+/// drawn. Nobody uses the other words of either.
 const SWAY_OF = 6144u;
 const SWAY_COUNT = 10240u;            // in its `page` how many pairs have plants
 // How a page is drawn, from bit 12 on of its entry at O_DRAWN.

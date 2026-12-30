@@ -151,6 +151,8 @@ pub struct Rig {
     pub gpu: Gpu,
     pub scene: SceneResources,
     pub world: RenderWorld3D,
+    /// Recorded after the views of the world, all of them in one place of a camera, as the faces of a probe are.
+    pub faces: Vec<crate::View3D>,
     pub shadow: Shadow,
     /// Every frame begins with lamps asked for pages this many levels coarser, whatever the frames before it came to.
     pub lamps_coarser: Option<f32>,
@@ -245,6 +247,7 @@ impl Rig {
             name,
             scene,
             world,
+            faces: vec![],
             shadow: Shadow::new(&gpu),
             lamps_coarser: None,
             cull: Cull::new(&gpu),
@@ -339,8 +342,9 @@ impl Rig {
         }
         self.gpu.queue.write_buffer(&self.scene.lights, 0, bytemuck::cast_slice(self.scene.lamps.now(&self.world)));
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.targets.truncate(self.world.views.len());
-        for (index, view) in self.world.views.iter().enumerate() {
+        let own = self.world.views.len();
+        self.targets.truncate(own + self.faces.len());
+        for (index, view) in self.world.views.iter().chain(&self.faces).enumerate() {
             let size = view::render_size(view);
             if self.targets.get(index).is_none_or(|t| t.size != size) {
                 self.generations += 1 << 32;
@@ -367,7 +371,7 @@ impl Rig {
                 targets,
                 world: &self.world,
                 view,
-                view_index: index,
+                view_index: index.min(own),
                 frame: self.frame,
                 bvh_levels: self.levels,
                 hardware: HardwareRaster::VertexPulling,

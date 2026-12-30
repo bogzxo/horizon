@@ -149,15 +149,17 @@ fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
         place = shadows.slots + orders[O_SWAY_FREE + at] + 1u;
     }
     slots[SWAY_OF + id.x] = Slot(place, slots[id.x].page, slots[SWAY_OF + id.x].priority, 0u);
-    slots[place - 1u] = Slot(id.x + 1u, shadows.frame, 0u, shadows.camera);
+    slots[place - 1u] = Slot(id.x + 1u, shadows.frame, 0u, 0u);
     pages[SWAY_TABLE + id.x] = place | ((place - 1u - shadows.slots) << 16u);
 }
 
-/// Whether the plants of a place are drawn by this camera in this frame. All cameras of a frame have the same number for it, and what one of them
-/// has filled the next one has to leave alone, as it only knows the clusters of its own pages.
+/// Whether the plants of a place are drawn in this run. All cameras of a frame have the same number for it, and so have the faces of a cube.
+/// What one of them has filled the next one has to leave alone, as it only knows the clusters of its own pages. The page says which run it
+/// was, because cs_slots takes SLOT_DRAWN from all of them when a run begins.
 fn is_new(place: u32) -> bool {
     let at = shadows.slots + place;
-    return place < shadows.plants && slots[at].page != 0u && slots[at].used == shadows.frame && slots[at].state == shadows.camera;
+    if place >= shadows.plants || slots[at].page == 0u || slots[at].used != shadows.frame { return false; }
+    return (slots[slots[at].page - 1u].state & SLOT_DRAWN) != 0u;
 }
 
 @compute @workgroup_size(256)

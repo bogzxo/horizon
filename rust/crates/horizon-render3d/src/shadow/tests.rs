@@ -91,12 +91,12 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{closed_room, in_view, near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, S_COARSER, VIRTUAL_PAGES, near_groups};
+use super::{BOX_CAP, CAMERA_PAGES, Gpu, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, S_COARSER, VIRTUAL_PAGES, near_groups};
 use crate::cull::tests::with_raster;
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::wind::Sways;
-use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart};
+use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart, View3D};
 
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
@@ -2524,7 +2524,9 @@ fn places_in_a_fixed_order(test: &str, size: [u32; 2]) {
         });
         let others = |ways: &[Vec<u32>; 3]| ways[1..].iter().map(|way| way.iter().filter(|page| !ways[0].contains(page)).count()).sum::<usize>();
         println!("{name}: {} pages are others when whoever comes first gets a place, {} in the fixed order", others(&found[0]), others(&found[1]));
-        assert_eq!(others(&found[1]), 0, "{name}");
+        // The lists themselves, so that a way with fewer pages than the first is caught as well.
+        assert_eq!(found[1][1], found[1][0], "{name}: the second way");
+        assert_eq!(found[1][2], found[1][0], "{name}: the third way");
         assert!(others(&found[0]) > 0, "{name}: this scene says nothing about the order");
         assert!(found[1][0].len() > 20, "{name}: {} places", found[1][0].len());
     });
@@ -2738,6 +2740,58 @@ fn each_camera_keeps_the_wind_in_its_pages() {
         println!("{name}: {} pages with plants, {} of them also beside another camera, {empty} of these without their wind", alone.len(), both.len());
         assert!(both.len() > 20, "{name}: {}", both.len());
         assert_eq!(empty, 0, "{name}");
+    });
+}
+
+/// The faces of a probe are recorded one after the other in the place of one camera. What one of them has put into the fields of its plants is
+/// still there after the next one. And once nobody records them any more, the lamps don't wait for them to come to rest.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_faces_of_a_probe_keep_the_wind_of_each_other() {
+    each("the_faces_of_a_probe_keep_the_wind_of_each_other", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let pool = [4096, 4096];
+        let eye = Vec3::new(0.0, 5.0, -4.0);
+        let sides = [Vec3::X, Vec3::NEG_X, Vec3::Z].map(|to| looking(eye, eye + to * 8.0 - Vec3::Y * 4.0, [512, 512], pool));
+        let filled = |faces: &[View3D]| {
+            let mut world = small_wood(meshes.len() as u32 - 1);
+            world.views[0].settings.shadow_pool = pool;
+            world.light_probes.push(crate::gi::tests::volume(Vec3::splat(-1.0), Vec3::ONE));
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+            rig.faces = faces.to_vec();
+            assert!(frames_to_rest(&mut rig, 200) < 200, "{name}: no rest");
+            let [first, plants] = [rig.pool().slot_count(), rig.pool().plants].map(|count| count as usize);
+            let words = (super::FIELD * super::CELL_WORDS) as usize;
+            let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, (first + plants) as u64);
+            let fields: Vec<u32> = read(&rig.gpu, &rig.pool().fields, 0, (plants * words) as u64);
+            let of_faces = CAMERA_PAGES..2 * CAMERA_PAGES;
+            let mut found = std::collections::BTreeMap::new();
+            for (place, field) in slots[first..].iter().zip(fields.chunks_exact(words)).filter(|(place, _)| place[0] != 0) {
+                let page = slots[place[0] as usize - 1][0];
+                if page != 0 && of_faces.contains(&(page - 1)) {
+                    found.insert(page, field.chunks_exact(super::CELL_WORDS as usize).any(|cell| cell[0] & 0xfffff != 0));
+                }
+            }
+            (found, rig)
+        };
+        let ((alone, _), (beside, mut rig)) = (filled(&sides[..1]), filled(&sides));
+        let both: Vec<_> = alone.iter().filter(|(_, sways)| **sways).filter_map(|(page, _)| beside.get(page)).collect();
+        let empty = both.iter().filter(|sways| !***sways).count();
+        println!("{name}: {} pages with plants, {} of them also with more faces, {empty} of these without their wind", alone.len(), both.len());
+        assert!(both.len() > 10, "{name}: {}", both.len());
+        assert_eq!(empty, 0, "{name}");
+
+        // They come to an end soon after they went elsewhere, so they never stood there.
+        rig.faces.iter_mut().for_each(|face| face.camera.position.x += 0.5);
+        let draw = |rig: &mut Rig| {
+            shift(rig, &[1], Vec3::new(0.004, 0.0, 0.0));
+            rig.draw();
+        };
+        draw(&mut rig);
+        rig.faces.clear();
+        (0..3).for_each(|_| draw(&mut rig));
+        assert!(rig.shadow.stands, "{name}: the lamps wait for faces that nobody draws");
     });
 }
 
