@@ -49,8 +49,8 @@ impl Extractor3D {
         Worn { hidden, layer }
     }
 
-    /// Whether a garment was drawn in the last walk.
-    fn is_worn(&self, id: ComponentId) -> bool {
+    /// Whether a garment covers what is under it, by what is known of it so far.
+    pub(super) fn is_worn(&self, id: ComponentId) -> bool {
         let mut at = self.heads.get(id.owner.index()).copied().unwrap_or(NONE);
         while let Some(Some(slot)) = self.slots.get(at as usize) {
             if slot.component == id {

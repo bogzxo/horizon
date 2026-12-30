@@ -193,6 +193,7 @@ impl Extractor3D {
                 self.clothes.note(info.id, missing.then(|| format!("{} doesn't wear {}, because the project has no such garment", entity.name, own.garment.as_str())));
                 continue;
             };
+            let was_worn = self.is_worn(info.id);
             let at = self.slot(
                 info.id,
                 |shape| matches!(shape, Shape::Garment(old) if old.is(own, file, body)),
@@ -202,6 +203,11 @@ impl Extractor3D {
             let place = if is_on { self.place_on(walk, entity, at, body, file) } else { None };
             let matrix = place.map_or(matrix, |place| matrix * Affine3::from(place));
             self.instance(walk, entity, at, matrix, is_on && place.is_some());
+            if self.is_worn(info.id) != was_worn {
+                // The figure and the garments before this one were written while it covered something else, and a figure that
+                // stands still isn't looked at again.
+                self.visits.next_time(info.id.owner);
+            }
             drawn = true;
         }
         drawn
