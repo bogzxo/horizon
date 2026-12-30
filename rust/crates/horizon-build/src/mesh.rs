@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use glam::{Vec2, Vec3};
 use horizon_mesh3d::{MaterialSlot, TriMesh};
 
@@ -98,6 +100,62 @@ pub(crate) fn inside(contour: &[[f32; 2]], point: Vec2) -> bool {
     })
 }
 
+/// Earcut can skip collinear vertices while bridging holes. Restore them on exposed
+/// triangle edges so the cap and its walls share the same edges after welding.
+fn cap_triangles(points: &mut Vec<[f32; 2]>, indices: &[u32]) -> Vec<[u32; 3]> {
+    let triangles = indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]);
+    let directed_edges: HashSet<_> = triangles
+        .clone()
+        .flat_map(|[a, b, c]| [(a, b), (b, c), (c, a)])
+        .collect();
+    let boundary_vertices = points.len();
+    let mut cap = Vec::with_capacity(indices.len() / 3);
+    let mut rim = Vec::new();
+    let mut between = Vec::new();
+    for [a, b, c] in triangles {
+        rim.clear();
+        for (a, b) in [(a, b), (b, c), (c, a)] {
+            rim.push(a);
+            if directed_edges.contains(&(b, a)) {
+                continue;
+            }
+            let start = Vec2::from_array(points[a as usize]).as_dvec2();
+            let edge = Vec2::from_array(points[b as usize]).as_dvec2() - start;
+            let length = edge.length();
+            if length == 0.0 {
+                continue;
+            }
+            let direction = edge / length;
+            between.clear();
+            for (i, &point) in points[..boundary_vertices].iter().enumerate() {
+                let offset = Vec2::from_array(point).as_dvec2() - start;
+                let distance = direction.dot(offset);
+                if distance > 1e-7
+                    && distance < length - 1e-7
+                    && direction.perp_dot(offset).abs() <= 1e-7
+                {
+                    between.push((distance, i as u32));
+                }
+            }
+            between.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            rim.extend(between.iter().map(|(_, index)| *index));
+        }
+        if rim.len() == 3 {
+            cap.push([a, b, c]);
+        } else {
+            let middle = [a, b, c]
+                .into_iter()
+                .map(|i| Vec2::from_array(points[i as usize]))
+                .sum::<Vec2>()
+                / 3.0;
+            let center = points.len() as u32;
+            points.push(middle.to_array());
+            cap.extend(edges(&rim).map(|(&a, &b)| [center, a, b]));
+        }
+    }
+    cap
+}
+
 pub(crate) fn extrude(
     mesh: &mut TriMesh,
     shapes: &Shapes,
@@ -120,6 +178,7 @@ pub(crate) fn extrude(
         }
         triangles.clear();
         earcut.earcut(flat.iter().copied(), &holes, &mut triangles);
+        let cap = cap_triangles(&mut flat, &triangles);
         for (y, normal) in [(low, -Vec3::Y), (high, Vec3::Y)] {
             let vertices = flat.iter().map(|p| point(*p, y)).collect::<Vec<_>>();
             face(
@@ -127,7 +186,7 @@ pub(crate) fn extrude(
                 &vertices,
                 normal,
                 uv,
-                triangles.chunks_exact(3).map(|t| [t[0], t[1], t[2]]),
+                cap.iter().copied(),
                 cap_slot,
             );
         }
