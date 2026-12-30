@@ -51,16 +51,16 @@ fn high() -> f32 {
 fn gap(above: Option<&Kind>, below: &Kind) -> f32 {
     match (above, below) {
         (_, Kind::Beside(_) | Kind::Foot { .. } | Kind::Details) => 0.0,
-        (Some(Kind::Rule), Kind::List) => space::NEAR,
+        (Some(Kind::Rule), Kind::List { .. }) => space::NEAR,
         (Some(Kind::Rule), _) | (Some(_), Kind::Rule) => space::GAP,
-        (None, Kind::Tools) | (Some(_), Kind::Tools) | (Some(Kind::Tools), Kind::List) => {
+        (None, Kind::Tools) | (Some(_), Kind::Tools) | (Some(Kind::Tools), Kind::List { .. }) => {
             space::HAIR
         }
-        (None | Some(Kind::Head(..)), Kind::List | Kind::Own(_) | Kind::Head(..)) => 0.0,
+        (None | Some(Kind::Head(..)), Kind::List { .. } | Kind::Own(_) | Kind::Head(..)) => 0.0,
         (None | Some(Kind::Head(..)), Kind::Cards) => space::NEAR,
         (Some(Kind::Head(..)), Kind::Row | Kind::Message(..) | Kind::Buttons) => 0.0,
         (Some(Kind::Message(..)), Kind::Buttons) => space::INNER,
-        (None, _) | (Some(Kind::List), Kind::Notice { .. }) => space::INNER,
+        (None, _) | (Some(Kind::List { .. }), Kind::Notice { .. }) => space::INNER,
         (Some(Kind::Field { .. }), Kind::Field { .. })
         | (Some(Kind::Actions | Kind::Row), Kind::Actions) => space::NEAR,
         (Some(Kind::Head(..)), _) => space::TIGHT,
@@ -203,7 +203,15 @@ fn place(part: &Part, bounds: Rect, y: f32, rest: f32, keyboard: Option<Spot>) -
             );
             (whole, vec![bar])
         }
-        Kind::List | Kind::Details => {
+        Kind::List { is_compact } => {
+            let height = match part.hosted.first() {
+                Some(Hosted::List(list)) if *is_compact => list.height_with(usize::MAX).min(bounds.height * 0.75),
+                _ => rest,
+            };
+            let whole = Rect::new(bounds.x, y, bounds.width, height);
+            (whole, vec![whole])
+        }
+        Kind::Details => {
             let whole = Rect::new(bounds.x, y, bounds.width, rest);
             (whole, vec![whole])
         }
@@ -336,7 +344,7 @@ fn words(part: &Part, said: &str, inner: Rect) -> Place {
 }
 
 const fn takes_the_rest(kind: &Kind) -> bool {
-    matches!(kind, Kind::List | Kind::Cards | Kind::Details | Kind::Own(None))
+    matches!(kind, Kind::List { is_compact: false } | Kind::Cards | Kind::Details | Kind::Own(None))
 }
 
 /// The most of the width that a column at a side has.

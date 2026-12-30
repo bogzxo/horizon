@@ -605,6 +605,13 @@ impl Theme {
         !self.is_dark()
     }
 
+    /// Distinct annotation colors for five neighboring groups over a preview.
+    pub fn preview_group(group: usize) -> (Color, Color) {
+        let lines = [Color::rgb8(232, 177, 95), Color::rgb8(103, 163, 227), Color::rgb8(235, 131, 75), Color::rgb8(123, 199, 159), Color::rgb8(198, 149, 231)];
+        let ink = lines[group.min(lines.len() - 1)];
+        (ink, ink.with_alpha(0.14))
+    }
+
     /// Resolve a semantic tone to a color from this theme.
     pub fn tone(&self, tone: Tone) -> Color {
         match tone {
