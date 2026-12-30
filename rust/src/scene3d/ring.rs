@@ -68,53 +68,75 @@ impl Ring {
             *place = Place::default();
         }
         if let Some(world) = Arc::get_mut(&mut place.world) {
-            let behind = self.epoch - world.epoch;
-            if world.epoch > 0 && behind <= REMEMBERED as u64 && world.instances.len() <= instances.len() {
+            // Account for every field so new frame data cannot accidentally survive recycling.
+            let RenderWorld3D {
+                epoch, views, debug_draw, instances: shown, moved, only_marks,
+                instance_materials, materials: looks, material_versions,
+                lights, light_ids, probes, light_probes, fog_volumes, fog_shafts,
+                grass, hair, sun_ground, crowns, growths, emitters, bursts, waters,
+                streams_water, ripples, ground, seconds, environment, shares, clouds, bolt,
+                wind, weather, soon, meshes, textures, sharper, texture_layers,
+            } = world;
+            let behind = self.epoch - *epoch;
+            if *epoch > 0 && behind <= REMEMBERED as u64 && shown.len() <= instances.len() {
                 // Instances that are new count as moved.
-                world.instances.resize(instances.len(), GpuInstance::zeroed());
-                for epoch in world.epoch + 1..=self.epoch {
+                shown.resize(instances.len(), GpuInstance::zeroed());
+                for epoch in *epoch + 1..=self.epoch {
                     for range in &self.moved[epoch as usize % REMEMBERED] {
                         let range = range.start as usize..range.end as usize;
-                        world.instances[range.clone()].copy_from_slice(&instances[range]);
+                        shown[range.clone()].copy_from_slice(&instances[range]);
                     }
                 }
             } else {
-                world.instances.clear();
-                world.instances.extend_from_slice(instances);
+                shown.clear();
+                shown.extend_from_slice(instances);
             }
-            world.moved.clear();
-            world.moved.extend_from_slice(&self.moved[self.epoch as usize % REMEMBERED]);
+            moved.clear();
+            moved.extend_from_slice(&self.moved[self.epoch as usize % REMEMBERED]);
             // A material that glows in and out is another one in each frame, and which instance wears it is not.
             let [worn, all] = materials.versions;
-            if world.material_versions[0] != worn {
-                world.instance_materials.clear();
-                world.instance_materials.extend_from_slice(&materials.instance_materials);
+            if material_versions[0] != worn {
+                instance_materials.clear();
+                instance_materials.extend_from_slice(&materials.instance_materials);
             }
-            if world.material_versions[1] != all {
-                world.materials.clear();
-                world.materials.extend_from_slice(&materials.materials);
+            if material_versions[1] != all {
+                looks.clear();
+                looks.extend_from_slice(&materials.materials);
             }
-            world.material_versions = materials.versions;
-            world.views.clear();
-            world.lights.clear();
-            world.light_ids.clear();
-            world.probes.clear();
-            world.light_probes.clear();
-            world.fog_volumes.clear();
-            world.hair.clear();
-            world.fog_shafts = None;
-            world.grass.clear();
-            world.emitters.clear();
-            world.soon.clear();
-            world.waters.clear();
-            world.ripples.clear();
-            world.ground.clear();
-            world.meshes.clear();
-            world.textures.clear();
-            world.sharper.clear();
-            world.environment = Default::default();
-            world.debug_draw = Default::default();
-            world.epoch = self.epoch;
+            *material_versions = materials.versions;
+            views.clear();
+            *debug_draw = Default::default();
+            *only_marks = false;
+            lights.clear();
+            light_ids.clear();
+            probes.clear();
+            light_probes.clear();
+            fog_volumes.clear();
+            *fog_shafts = None;
+            grass.clear();
+            hair.clear();
+            *sun_ground = None;
+            *crowns = None;
+            growths.clear();
+            emitters.clear();
+            *bursts = false;
+            waters.clear();
+            *streams_water = false;
+            ripples.clear();
+            ground.clear();
+            *seconds = 0.0;
+            *environment = Default::default();
+            *shares = Default::default();
+            *clouds = Default::default();
+            *bolt = None;
+            *wind = Default::default();
+            *weather = None;
+            soon.clear();
+            meshes.clear();
+            textures.clear();
+            sharper.clear();
+            texture_layers.fill(0);
+            *epoch = self.epoch;
             fill(world);
         }
         place.world.clone()
@@ -124,6 +146,28 @@ impl Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn growth_is_written_once_per_recycled_frame() {
+        use crate::render3d::growth::GrowthSet;
+
+        let mut ring = Ring::default();
+        let write_growth = |world: &mut RenderWorld3D| {
+            assert!(world.growths.is_empty());
+            world.growths.push(GrowthSet { size: 0.125, kinds: Vec::new() });
+        };
+        ring.advance();
+        let mut shown = ring.fill(&[], &MaterialTable::default(), write_growth);
+        for _ in 1..100 {
+            ring.advance();
+            shown = ring.fill(&[], &MaterialTable::default(), write_growth);
+            assert_eq!(shown.growths.len(), 1);
+        }
+        ring.advance();
+        let bare = ring.fill(&[], &MaterialTable::default(), |_| {});
+        assert!(bare.growths.is_empty());
+        assert_eq!(shown.growths.len(), 1);
+    }
 
     fn step(ring: &mut Ring, instances: &mut Vec<GpuInstance>, at: usize) -> Arc<RenderWorld3D> {
         if at == instances.len() {
