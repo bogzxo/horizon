@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-use super::{AssetPath, FieldSet3D, registry};
+use super::{AssetPath, FieldSet3D, MaterialWear3D, registry};
 use crate::assets2d::ComponentType;
-use crate::assets3d::{TextureKind, TextureSource};
+use crate::assets3d::{TextureKind, TextureSource, WearPart};
 use crate::hidl::documents::PresetKind;
 use crate::nature::SurfaceType;
 use crate::scene::{EntityId, World};
@@ -81,6 +81,8 @@ pub struct Material3D {
     pub brushed: MaterialBrushed3D,
     #[serde(default)]
     pub weather: MaterialWeather3D,
+    /// Scratches, cracks, rust and the like.
+    pub wear: MaterialWear3D,
     /// The fields that count beside a material file, a bit each in the order of the registry. A document and a script set them
     /// with the values.
     #[serde(default)]
@@ -335,6 +337,7 @@ impl Default for Material3D {
             skin: MaterialSkin3D::default(),
             brushed: MaterialBrushed3D::default(),
             weather: MaterialWeather3D::default(),
+            wear: MaterialWear3D::default(),
             says: 0,
         }
     }
@@ -395,7 +398,12 @@ impl Material3D {
             (file(&self.detail.roughness), TextureKind::Data),
             (file(&self.layer.mask).filter(|_| !self.layer.material.is_empty()), TextureKind::Data),
         ];
-        sources.into_iter().filter_map(|(source, kind)| Some((source?, kind))).collect()
+        let mut sources: Vec<_> = sources.into_iter().filter_map(|(source, kind)| Some((source?, kind))).collect();
+        if let Some(recipe) = self.wear.recipe(self.surface).map(Arc::new) {
+            let parts = [(WearPart::Look, TextureKind::Color), (WearPart::Order, TextureKind::Data), (WearPart::Shape, TextureKind::Data)];
+            sources.extend(parts.map(|(part, kind)| (TextureSource::Wear { recipe: recipe.clone(), part }, kind)));
+        }
+        sources
     }
 
     pub(crate) fn has_relief(&self) -> bool {

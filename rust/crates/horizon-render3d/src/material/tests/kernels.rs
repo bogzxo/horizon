@@ -192,6 +192,43 @@ fn a_layer_lies_where_it_is_asked_to() {
     });
 }
 
+/// Wear shows nothing at 0 and everything at 1, what lies high only on the upper side, and what is only painted nowhere.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn wear_shows_where_and_when_it_should() {
+    Rig::each(module_path!(), "wear_shows_where_and_when_it_should", |rig| {
+        let paint = GpuMaterial { base_color: [0.0, 0.4, 0.0, 1.0], ..Default::default() };
+        let (look, order, shape) = (map_handle(512, MapKind::Color, 0), map_handle(512, MapKind::Data, 0), map_handle(512, MapKind::Data, 1));
+        // Red of the order, alpha of the shape, how worn it is, and whether the upper and the lower side show it.
+        for (everywhere, high, amount, [above, below]) in [
+            (255, 0, 0.0, [false, false]),
+            (255, 0, 1.0, [true, true]),
+            (0, 255, 1.0, [true, false]),
+            (128, 0, 1.0, [false, false]),
+            (0, 0, 1.0, [false, false]),
+        ] {
+            let more = GpuMaterialMore { wear: 2.0, ..Default::default() };
+            let wear = GpuWear { amount, tiles: [1.0; 2], finest: 1.0, look_map: look.into(), order_map: order.into(), shape_map: shape.into(), ..bytemuck::Zeroable::zeroed() };
+            let mut stage = ball(&rig, sun(30.0, 40.0), &[paint.with_more(KERNEL_LAYER, CLASS_STANDARD, 1), more.into(), wear.into()]);
+            let maps = [(look, [255, 0, 0, 255]), (order, [everywhere, 0, 0, 0]), (shape, [128, 128, 128, high])];
+            let maps = maps.map(|(handle, texel)| TexturePart::whole(handle, Arc::new(painted(512, move |_, _, _| texel))));
+            assert_eq!(stage.passes.material.upload(&rig.gpu, &mut stage.scene, &maps), []);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            for at in (0..shot.hdr.len()).filter(|at| shot.depth[*at] > 0.0) {
+                let (up, found) = (normal(&shot, at).y, color(&shot, at));
+                let is_worn = match up {
+                    up if up > 0.85 => above,
+                    up if up < 0.1 => below,
+                    _ => continue,
+                };
+                assert_eq!(found.x > 0.7, is_worn, "{}: {everywhere}, {high}, {amount}, {up} up: {found}", rig.name);
+                assert_eq!(found.y > 0.3, !is_worn, "{}: {everywhere}, {high}, {amount}, {up} up: {found}", rig.name);
+            }
+        }
+    });
+}
+
 /// Tights show the skin below them where one looks straight at them, and less of it towards the outline.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

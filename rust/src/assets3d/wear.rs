@@ -234,7 +234,13 @@ mod baking {
         let mut counts = vec![0u32; STEPS];
         values.iter().for_each(|value| counts[place(*value)] += 1);
         let mut below = 0;
-        let shares: Vec<f32> = counts.iter().map(|count| (std::mem::replace(&mut below, below + count) as f32 + 0.5 * *count as f32) / values.len() as f32).collect();
+        let shares: Vec<f32> = counts
+            .iter()
+            .map(|count| {
+                below += count;
+                (below as f32 - 0.5 * *count as f32) / values.len() as f32
+            })
+            .collect();
         values.par_iter_mut().for_each(|value| *value = shares[place(*value)]);
     }
 

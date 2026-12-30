@@ -3,6 +3,8 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+use crate::assets2d::PropertyInfo;
+use crate::assets2d::PropertyKind::{self, Angle, Asset, Bool, Choice, Float, Int};
 use crate::assets2d::props::{color_value, describe, number_value, read_bool, read_choice, read_color, read_float, read_text, read_uint};
 use crate::assets3d::{AssetPath, WearKind, WearLook, WearPlace, WearRecipe};
 use crate::hidl::Value;
@@ -113,6 +115,23 @@ const PLACES: [(&str, WearPlace); 6] = [
     ("paint", WearPlace::Paint),
 ];
 
+const fn names<T: Copy, const N: usize>(cases: &[(&'static str, T); N]) -> [&'static str; N] {
+    let (mut all, mut at) = ([""; N], 0);
+    while at < N {
+        all[at] = cases[at].0;
+        at += 1;
+    }
+    all
+}
+
+const KIND_NAMES: [&str; 9] = names(&KINDS);
+const PRESET_NAMES: [&str; 3] = names(&PRESETS);
+const PLACE_NAMES: [&str; 6] = names(&PLACES);
+
+const fn field(name: &'static str, kind: PropertyKind) -> PropertyInfo {
+    PropertyInfo { name, kind }
+}
+
 fn case<T: Copy, const N: usize>(value: &Value, cases: &[(&str, T); N]) -> Result<T, String> {
     read_choice(value, &cases.map(|(name, _)| name)).map(|at| cases[at].1)
 }
@@ -136,6 +155,26 @@ fn below(surface: SurfaceType) -> (Vec3, f32, f32) {
 }
 
 impl WearEffect3D {
+    /// The fields that an entry of `wear.effects` takes in a document, for editors and agents.
+    pub const FIELDS: [PropertyInfo; 16] = [
+        field("effect", Choice(&KIND_NAMES)),
+        field("preset", Choice(&PRESET_NAMES)),
+        field("enabled", Bool),
+        field("place", Choice(&PLACE_NAMES)),
+        field("amount", Float),
+        field("size", Float),
+        field("length", Float),
+        field("direction", Angle),
+        field("spread", Float),
+        field("depth", Float),
+        field("color", PropertyKind::Color),
+        field("roughness", Float),
+        field("metallic", Float),
+        field("opacity", Float),
+        field("seed", Int),
+        field("mask", Asset),
+    ];
+
     pub fn of(effect: WearKind, preset: WearPreset3D) -> Self {
         Self { effect, preset, ..Self::default() }
     }
@@ -307,6 +346,21 @@ mod tests {
         assert!(wrong(&[("size", Value::Bool(true))]).starts_with("`size`"));
         assert!(wrong(&[("colour", Value::Null)]).contains("no such field"));
         assert!(WearEffect3D::read(&Value::Number(1.0)).unwrap_err().contains("must be a block"));
+    }
+
+    #[test]
+    fn every_field_of_the_table_is_read() {
+        for field in WearEffect3D::FIELDS {
+            let value = match field.kind {
+                Choice(names) => Value::String(names[0].into()),
+                Bool => Value::Bool(false),
+                PropertyKind::Color => color_value(Color::rgba(1.0, 0.0, 0.0, 1.0)),
+                Asset => Value::String("masks/sleeve.png".into()),
+                Angle => crate::assets2d::props::angle_value(30.0),
+                _ => Value::Number(1.0),
+            };
+            WearEffect3D::read(&Value::Object(vec![(field.name.to_owned(), value)])).unwrap();
+        }
     }
 
     #[test]
