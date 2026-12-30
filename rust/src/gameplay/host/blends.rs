@@ -242,7 +242,12 @@ impl GameplayHost {
         let problems = crate::scene3d::provide_project_looks(
             world, &self.registry, assets, &self.environments, &materials, &garments, reuse_materials, read,
         );
-        problems.into_iter().for_each(|problem| self.say(problem));
+        for problem in problems {
+            if !scene.early_problems.contains(&problem) {
+                self.say(problem);
+            }
+        }
+        scene.early_problems.clear();
         if self.assets.is_some() {
             scene.ready = true;
             scene.changed = false;

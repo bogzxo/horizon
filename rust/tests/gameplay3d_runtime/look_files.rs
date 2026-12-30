@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::sync::Mutex;
 
-use horizon::components3d::{Material3D, Materials3D};
+use horizon::components3d::{EnvironmentPresets3D, Garments3D, Material3D, Materials3D};
 use horizon::content::ContentSource;
 use horizon::{GameEngine, Scene};
 
@@ -11,6 +11,8 @@ use super::*;
 
 const PAINT: &str = "materials/paint.material.hor";
 const BASE: &str = "materials/base.material.hor";
+const DUSK: &str = "environments/dusk.environment.hor";
+const COAT: &str = "models/coat.garment.hor";
 
 struct Counted {
     source: Mutex<MemorySource>,
@@ -57,8 +59,8 @@ fn scripted_looks_are_read_once_and_one_saved_file_is_read_on_the_next_tick() {
         ("scripts/Probe.hor", "behaviour Probe { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; } }"),
         (PAINT, "material Paint: materials.base { roughness: 0.4 }"),
         (BASE, "material Base { metallic: 0.3 }"),
-        ("environments/dusk.environment.hor", "environment Dusk { sky: { intensity: 0.7 } }"),
-        ("models/coat.garment.hor", "garment Coat { model: \"models/coat.glb\" }"),
+        (DUSK, "environment Dusk { fog: { density: 0.1 } }"),
+        (COAT, "let garment = { slot: \"outer\", model: \"models/coat.glb\" };"),
     ]);
     for in_hex in [false, true] {
         let source = Arc::new(Counted {
@@ -83,8 +85,14 @@ fn scripted_looks_are_read_once_and_one_saved_file_is_read_on_the_next_tick() {
         let first = source.reads.lock().unwrap().clone();
         assert_eq!(first.len(), 4, "each look file is read once: {first:?}");
         let paint = AssetPath::new(PAINT);
+        let dusk = AssetPath::new(DUSK);
+        let coat = AssetPath::new(COAT);
         let original = world.resources.get::<Materials3D>().unwrap().get(&paint).unwrap().clone();
         assert_eq!((original.roughness, original.metallic), (0.4, 0.3));
+        let preset = world.resources.get::<EnvironmentPresets3D>().unwrap().get(&dusk).unwrap();
+        assert_eq!(preset.get("fog.density"), Some(&Value::Number(0.1)));
+        let outfit = world.resources.get::<Garments3D>().unwrap().get(&coat).unwrap();
+        assert_eq!(outfit.model.as_str(), "models/coat.glb");
 
         let next: Vec<_> = (0..4).map(|_| {
             tick(&mut host, world);
@@ -103,15 +111,52 @@ fn scripted_looks_are_read_once_and_one_saved_file_is_read_on_the_next_tick() {
         assert_eq!(*source.reads.lock().unwrap(), first, "unchanged tick reads, Hex: {in_hex}");
 
         if in_hex {
-            source.source.lock().unwrap().insert(PAINT, b"material Paint: materials.base { roughness: 0.7 }".to_vec()).unwrap();
-            engine.file_changed(PAINT);
+            let changes = [
+                (PAINT, "material Paint: materials.base { roughness: 0.7 }"),
+                (DUSK, "environment Dusk { fog: { density: 0.2 } }"),
+                (COAT, "let garment = { slot: \"outer\", model: \"models/new-coat.glb\" };"),
+            ];
+            for (index, (path, text)) in changes.into_iter().enumerate() {
+                source.source.lock().unwrap().insert(path, text.as_bytes().to_vec()).unwrap();
+                engine.file_changed(path);
+                let world = engine.scenes.world_mut().unwrap();
+                let previous = first.len() + index;
+                tick(&mut host, world);
+                assert_eq!(&source.reads.lock().unwrap()[previous..], [path]);
+                tick(&mut host, world);
+                assert_eq!(source.reads.lock().unwrap().len(), previous + 1);
+            }
             let world = engine.scenes.world_mut().unwrap();
-            tick(&mut host, world);
             let block = world.get::<Material3D>(world.find("Block").unwrap()).unwrap();
             assert_eq!((block.roughness, block.metallic), (0.7, 0.3));
-            assert_eq!(&source.reads.lock().unwrap()[first.len()..], [PAINT]);
-            tick(&mut host, world);
-            assert_eq!(source.reads.lock().unwrap().len(), first.len() + 1);
+            let preset = world.resources.get::<EnvironmentPresets3D>().unwrap().get(&dusk).unwrap();
+            assert_eq!(preset.get("fog.density"), Some(&Value::Number(0.2)));
+            let outfit = world.resources.get::<Garments3D>().unwrap().get(&coat).unwrap();
+            assert_eq!(outfit.model.as_str(), "models/new-coat.glb");
         }
     }
+}
+
+#[test]
+fn the_first_tick_does_not_repeat_a_material_problem_already_reported_at_start() {
+    let filename = "scenes/Main.scene.hor";
+    let files = Files::new(&[
+        (filename, "scene 3d\nentity Block { Material3D paint { material: \"materials/paint.material.hor\" } }"),
+        (PAINT, "material Paint { roughness: }"),
+    ]);
+    let scope = files.assets(filename);
+    let mut host = on_the_vm(files.project(), Some(scope.clone()));
+    let mut engine = GameEngine::default();
+    engine.resources.insert(scope.assets().clone());
+    engine.start(Empty);
+    engine.tick(0.0);
+    let world = engine.scenes.world_mut().unwrap();
+    *world = filled(&host, &scope, filename);
+    let problems = host.prepare_scene_materials(world);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains(PAINT));
+    engine.file_changed(PAINT);
+    let world = engine.scenes.world_mut().unwrap();
+    host.step(world, DT, &TickInput::default()).unwrap();
+    assert!(!host.take_output().contains(&problems[0]));
 }

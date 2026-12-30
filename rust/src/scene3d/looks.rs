@@ -13,6 +13,7 @@ use crate::scene::World;
 pub(crate) struct SceneLooks {
     pub(crate) ready: bool,
     pub(crate) changed: bool,
+    pub(crate) early_problems: BTreeSet<String>,
     source: RefCell<BTreeMap<String, Result<String, String>>>,
     visible: crate::scene::SeenChanges,
 }
@@ -92,9 +93,11 @@ pub(crate) fn provide_referenced_materials(world: &mut World, assets: &SceneAsse
     }
     let (files, wrong) = world.resources.remove::<Materials3D>().unwrap_or_default()
         .load_more(catalog, paths, |path| scene.text(assets, path));
+    let problems = wrong.into_iter().map(|why| format!("Error in a material file. {why}"))
+        .filter(|problem| scene.early_problems.insert(problem.clone())).collect();
     world.resources.insert(scene);
     files.provide(world);
-    wrong.into_iter().map(|why| format!("Error in a material file. {why}")).collect()
+    problems
 }
 
 pub(crate) fn read_environment_preset(
