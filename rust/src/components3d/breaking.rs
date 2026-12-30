@@ -24,7 +24,7 @@ use crate::scene::{Component, Context, EntityId, SeenChanges, World};
 use super::{Mesh3D, block_tree, made_of};
 pub use apart::{ChunkHit3D, Look3D};
 #[cfg(not(target_arch = "wasm32"))]
-pub use cut::{cut_problem, cuts_of};
+pub use cut::{base_cuts_of, cut_problem, cuts_of, ruin_of};
 pub use cut::{Cut3D, CutRemoved3D, cut_replaces_block, model_before_cuts};
 #[cfg(not(target_arch = "wasm32"))]
 pub use trial::{Cause3D, Trial3D};

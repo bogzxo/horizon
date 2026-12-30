@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::bake::{Source, append, digest_of, failure, fragment, source_of, spread, used_images};
 use super::{AssetPath, Bake, BakeState, CookFailure, CookId, Whole};
-use crate::blockout3d::pieces::{Carved, INTERIOR, Region, Run, carve_upright};
+use crate::blockout3d::pieces::{Carved, INTERIOR, Region, Removed, Run, carve_upright};
+use crate::components3d::Ruin3D;
 use crate::physics3d::{Fragment3D, Ground3D, settle_cut};
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::export::{Export, extras_of, glb_with};
@@ -75,8 +76,30 @@ impl CutModel {
         Self::with_run(root, of, &spread)
     }
 
+    /// Applies manual cuts first, then the seeded ruin to the same original mesh. A preview uses fewer rubble fragments.
+    pub fn with_ruin(root: &Path, of: &CutsOf, ruin: &Ruin3D, preview: bool) -> Result<Self, CookFailure> {
+        Self::with_ruin_run(root, of, ruin, preview, &spread)
+    }
+
+    /// Same as [`Self::with_ruin`], using the caller's parallel work runner.
+    pub(super) fn with_ruin_run(root: &Path, of: &CutsOf, ruin: &Ruin3D, preview: bool, run: &Run<'_>) -> Result<Self, CookFailure> {
+        let source = source_of(root, &of.of)?;
+        let cuts = combine_ruin(of, &source, ruin, preview);
+        Self::from_source(root, &cuts, source, run)
+    }
+
+    /// Complete cut recipe for an entity with a [`Ruin3D`], used to check whether its bake is up to date.
+    pub fn ruin_cuts_of(root: &Path, of: &CutsOf, ruin: &Ruin3D) -> Result<CutsOf, CookFailure> {
+        let source = source_of(root, &of.of)?;
+        Ok(combine_ruin(of, &source, ruin, false))
+    }
+
     pub(super) fn with_run(root: &Path, of: &CutsOf, run: &Run<'_>) -> Result<Self, CookFailure> {
         let source = source_of(root, &of.of)?;
+        Self::from_source(root, of, source, run)
+    }
+
+    fn from_source(root: &Path, of: &CutsOf, source: Source, run: &Run<'_>) -> Result<Self, CookFailure> {
         let mut textures: Vec<&AssetPath> = vec![];
         let regions: Vec<Region> = of
             .cuts
@@ -204,6 +227,21 @@ fn release_along(mesh: &TriMesh, original_slots: usize, place: &Affine3A, up: Ve
     // On a pane, opposite sides can cancel. Use the largest open face when neither side predominates.
     let way = if sum.length_squared() > largest.length_squared() * 0.01 { sum } else { largest };
     way.normalize_or_zero()
+}
+
+/// Appends the ruin recipe regions after any manual cuts. Preview halves rubble piece counts.
+fn combine_ruin(of: &CutsOf, source: &Source, ruin: &Ruin3D, preview: bool) -> CutsOf {
+    let mut cuts = of.clone();
+    let mut regions = ruin.cuts(&source.mesh, of.scale);
+    if preview {
+        for cut in &mut regions {
+            if let Removed::Rubble { pieces } = &mut cut.region.removed {
+                *pieces = (*pieces).div_ceil(2).max(2);
+            }
+        }
+    }
+    cuts.cuts.extend(regions);
+    cuts
 }
 
 /// The first one has the name that a [`Material3D`](crate::components3d::Material3D) for a break has everywhere.
@@ -361,6 +399,22 @@ mod tests {
         let mut again = CutModel::new(&folder, &cuts()).unwrap();
         again.settle(&place, vec![floor()], DOWN, || true);
         assert!(again.bake().unwrap() == bake, "the same cuts give another file");
+    }
+
+    #[test]
+    fn a_ruin_extends_the_manual_cutter_and_preview_uses_fewer_fragments() {
+        let root = std::env::temp_dir();
+        let base = cuts();
+        let ruin = Ruin3D { amount: 1.0, growth: 0.6, lean: 0.5, seed: 21, ..Default::default() };
+        let final_build = CutModel::with_ruin(&root, &base, &ruin, false).unwrap();
+        let preview = CutModel::with_ruin(&root, &base, &ruin, true).unwrap();
+        assert_eq!(&final_build.of.cuts[..base.cuts.len()], &base.cuts);
+        assert!(final_build.of.cuts.iter().any(|cut| matches!(cut.region.removed, Removed::Moved(_))));
+        assert_eq!(final_build.taken(), preview.taken());
+        assert!(preview.pieces() <= final_build.pieces());
+        assert_eq!(final_build.of, CutModel::with_ruin(&root, &base, &ruin, false).unwrap().of);
+        assert_ne!(final_build.of, CutModel::with_ruin(&root, &base, &Ruin3D { seed: 22, ..ruin.clone() }, false).unwrap().of);
+        assert_eq!(ruin.growth(Default::default()).unwrap().amount, 0.6);
     }
 
     #[test]

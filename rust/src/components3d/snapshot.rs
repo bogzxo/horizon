@@ -31,6 +31,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "soft-motion-3d": SoftMotion3D,
         "breakable-3d": Breakable3D,
         "cut-3d": Cut3D,
+        "ruin-3d": Ruin3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Terrain3D,
