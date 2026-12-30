@@ -88,6 +88,8 @@ const INSTANCE_LEAVES = 4194304u; const INSTANCE_SWAYS = 512u; const INSTANCE_SL
 const INSTANCE_PHASE_SHIFT = 10u; const INSTANCE_TURN_SHIFT = 16u; const INSTANCE_STRANDS_SHIFT = 10u;
 /// The class of hair in the G-buffer, see hair.wgsl. The others are in shade.wgsl.
 const CLASS_HAIR = 7u;
+/// Responses in the G-buffer that aren't lists of tiles of their own, see kernels.wgsl.
+const CLASS_FABRIC = 9u; const CLASS_SKIN = 10u; const CLASS_BRUSHED = 11u;
 const CLUSTER_SWAYS = 1024u; const SWAY_SHIFT = 16u; const ROOM_SHIFT = 21u;            // of layout_bits and of the flags of a mesh
 const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u; const CLUSTER_FADES = 8192u; const CLUSTER_NEAR_FADES = 32768u;      // of layout_bits
 const CLUSTER_BONES = 4096u;          // of layout_bits and of the flags of a mesh

@@ -55,7 +55,7 @@ entity View {
 - Sun `illuminance` uses lux (`90000` noon, `10000` overcast/evening, `0.3` full moon).
 - Lamp `intensity` uses candela (`1` candle, `60` to `150` room lamp), and auto-exposure balances indoor/outdoor contrast.
 - Lamps with `cast_shadows: false` leak through walls—enable shadows on key lights and keep `range` tight because cost scales with overlapping lights per pixel.
-- Give glowing fixtures a `Material3D` with `emissive` and `emissive_strength`, and place shadow-casting bulbs `20 cm` below solid shades so the mesh does not shadow its own lamp.
+- Give glowing fixtures a `Material3D` with `emission: { color: 0xffd9a0, strength: 4 }`, and place shadow-casting bulbs `20 cm` below solid shades so the mesh does not shadow its own lamp.
 - Night street recipe: `time_of_day: 23`, `exposure: { bias: -0.4 }`, and lamps at `intensity: 120`, `range: 12`.
 
 ## Presets, time of day and weather

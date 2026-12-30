@@ -11,7 +11,7 @@ use super::super::textures::{TextureTable, Used};
 use super::super::uses::{UseTable, UsesId};
 use crate::components2d::ParticleSpace;
 use crate::components3d::{
-    AssetPath, Material3D, ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D,
+    AssetPath, Material3D, MaterialMaps3D, ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D,
 };
 use crate::physics3d::Physics3D;
 use crate::render3d::wind::IN_A_GUST;
@@ -363,8 +363,8 @@ impl Flow {
         // The new one first, so that a texture in both stays where it is.
         let old = self.picture.take();
         if !from.asset.is_empty() {
-            let material = Material3D { base_color_map: from.asset.clone(), ..Default::default() };
-            let run = materials.acquire(std::iter::once(textured(&material, None, 1.0, textures, used)));
+            let material = Material3D { maps: MaterialMaps3D { base_color: from.asset.clone(), ..Default::default() }, ..Default::default() };
+            let run = materials.acquire(std::iter::once(textured(&material, None, None, 1.0, textures, used)));
             self.picture = Some(Picture { asset: from.asset.clone(), run, uses: uses.acquire(used, textures), version: textures.version });
         }
         if let Some(old) = old {

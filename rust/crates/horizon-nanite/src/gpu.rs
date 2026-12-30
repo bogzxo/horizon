@@ -395,7 +395,8 @@ pub const PLACE_SHIFT: u32 = 26;
 /// Bit 31 of `GpuBvhChild::child`: the child is a group of clusters and not a node.
 pub const BVH_LEAF: u32 = 1 << 31;
 
-/// `GpuMaterial::shader_class`.
+/// The lower four bits of `GpuMaterial::shader_class`: the list of tiles, and with it the shader that fills the G-buffer. From
+/// [`KERNEL_DETAIL`] on that shader says nothing about how the surface answers light, see [`GpuMaterial::response`].
 pub const CLASS_STANDARD: u32 = 0;
 pub const CLASS_PROTOTYPE: u32 = 1;
 pub const CLASS_CLEARCOAT: u32 = 2;
@@ -408,11 +409,106 @@ pub const CLASS_GROUND: u32 = 6;
 /// Strands of hair. Only the pass that draws them writes it, no material has it.
 pub const CLASS_HAIR: u32 = 7;
 pub const CLASSES: u32 = 16;
-/// The bits of the class that a pixel of the G-buffer has. No surface there has a class above [`CLASS_HAIR`].
+/// The bits of the class that a pixel of ground, plants or hair has in the G-buffer. Those of [`CLASS_FABRIC`] and the two after it
+/// need all four bits, and none of them ends in the bits of [`CLASS_GROUND`].
 pub const PIXEL_CLASS: u32 = 7;
 /// Beside [`CLASS_GROUND`] in the G-buffer where a meadow covers the ground, see `MEADOW` in `ground.wgsl`. What such a pixel says of
 /// its metal is how much of the ground the grass hides.
 pub const PIXEL_MEADOW: u32 = 8;
+
+/// Responses that no list of tiles has, as the G-buffer names them: how a surface answers light. `lighting.wgsl` lights them in a
+/// draw of their own. Threads with fuzz, skin, and metal with a grain.
+pub const CLASS_FABRIC: u32 = 9;
+pub const CLASS_SKIN: u32 = 10;
+pub const CLASS_BRUSHED: u32 = 11;
+/// From this bit of `GpuMaterial::shader_class` on, in 4 bits, the response of a material whose list is a kernel.
+pub const RESPONSE_SHIFT: u32 = 4;
+
+/// Lists of tiles by what the shader reads, whatever the response is: a detail map or a weave, a layer on top, relief, and
+/// combinations of them. A material with a response from [`CLASS_FABRIC`] on and nothing else is in the first.
+pub const KERNEL_DETAIL: u32 = 9;
+pub const KERNEL_LAYER: u32 = 10;
+pub const KERNEL_DETAIL_LAYER: u32 = 11;
+pub const KERNEL_RELIEF: u32 = 12;
+pub const KERNEL_RELIEF_DETAIL: u32 = 13;
+pub const KERNEL_ALL: u32 = 14;
+pub const KERNELS: [u32; 6] = [KERNEL_DETAIL, KERNEL_LAYER, KERNEL_DETAIL_LAYER, KERNEL_RELIEF, KERNEL_RELIEF_DETAIL, KERNEL_ALL];
+
+/// The kernel that reads all of this. Relief with a layer takes the one that can do everything, so that no scene needs more than six.
+pub const fn kernel_of(relief: bool, detail: bool, layer: bool) -> u32 {
+    match (relief, detail, layer) {
+        (false, _, false) => KERNEL_DETAIL,
+        (false, false, true) => KERNEL_LAYER,
+        (false, true, true) => KERNEL_DETAIL_LAYER,
+        (true, false, false) => KERNEL_RELIEF,
+        (true, true, false) => KERNEL_RELIEF_DETAIL,
+        (true, _, true) => KERNEL_ALL,
+    }
+}
+
+/// What a material with a kernel has beside its [`GpuMaterial`]. It is one more entry of the same list, whose place
+/// [`GpuMaterial::with_more`] keeps, so most materials stay as small as they are. The words where a list of materials is
+/// searched by class or for holes are 0, which is a standard material without any.
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuMaterialMore {
+    /// Another entry, or less than 0.
+    pub layer: f32, pub layer_amount: f32, pub layer_sharpness: f32,
+    /// One of the `LAYER_` numbers.
+    pub layer_from: f32,
+    /// Meters: how deep the darkest spot of the height map lies, and up to which height a layer from below climbs or how round an edge
+    /// is that a layer takes.
+    pub relief_depth: f32, pub layer_reach: f32,
+    /// How much a sheer layer covers where it is seen straight on, 1 for one that isn't sheer.
+    pub coverage: f32, pub zero: f32,
+    pub detail_normal: f32, pub detail_roughness: f32,
+    /// Repeats of the detail maps and threads of the weave for a step of 1 in texture coordinates, or for a meter from three sides.
+    pub detail_tiles: [f32; 2],
+    pub threads: [f32; 2],
+    /// From 0 to 1, and how white it is against the color of the fabric.
+    pub fuzz: f32, pub fuzz_tint: f32,
+    pub height_map: u32, pub detail_normal_map: u32, pub detail_roughness_map: u32, pub layer_mask: u32,
+    pub zero_class: u32, pub zero_flags: u32,
+    /// How deep light goes into skin, in meters, and how much oil lies on it, from 0 to 1.
+    pub skin_depth: f32, pub oil: f32,
+    /// One of the `WEAVE_` numbers.
+    pub weave: u32, pub spare: u32,
+    /// Of a grain or of threads: radians from the direction of u, and how much longer the highlight gets across it, from 0 to 1.
+    pub angle: f32, pub stretch: f32,
+    /// How much light comes through thin skin.
+    pub through: f32,
+    pub reserved: [f32; 3],
+}
+
+pub const LAYER_ABOVE: u32 = 0;
+pub const LAYER_BELOW: u32 = 1;
+pub const LAYER_EDGES: u32 = 2;
+pub const LAYER_MASK: u32 = 3;
+
+pub const WEAVE_NONE: u32 = 0;
+pub const WEAVE_PLAIN: u32 = 1;
+pub const WEAVE_TWILL: u32 = 2;
+pub const WEAVE_SATIN: u32 = 3;
+pub const WEAVE_KNIT: u32 = 4;
+pub const WEAVE_RIB: u32 = 5;
+pub const WEAVE_NET: u32 = 6;
+
+impl Default for GpuMaterialMore {
+    /// Nothing that shows.
+    fn default() -> Self {
+        Self { layer: -1.0, coverage: 1.0, detail_tiles: [1.0; 2], threads: [1.0; 2], ..Self::zeroed() }
+    }
+}
+
+impl From<GpuMaterialMore> for GpuMaterial {
+    fn from(more: GpuMaterialMore) -> Self {
+        bytemuck::cast(more)
+    }
+}
+impl From<GpuMaterial> for GpuMaterialMore {
+    fn from(entry: GpuMaterial) -> Self {
+        bytemuck::cast(entry)
+    }
+}
 
 /// `GpuMaterial::flags`.
 pub const MATERIAL_SLOPE_ACCENT: u32 = 1;
@@ -432,6 +528,41 @@ pub const MATERIAL_DRY_SHIFT: u32 = 18;
 pub const MATERIAL_SOAKS_SHIFT: u32 = 24;
 
 impl GpuMaterial {
+    /// Which shader fills the G-buffer: one of the `CLASS_` numbers up to [`CLASS_GROUND`], or of [`KERNELS`].
+    pub const fn list(&self) -> u32 {
+        self.shader_class & (CLASSES - 1)
+    }
+
+    pub const fn has_kernel(&self) -> bool {
+        self.list() >= KERNEL_DETAIL
+    }
+
+    /// How it answers light, as the G-buffer has it: one of the `CLASS_` numbers.
+    pub const fn response(&self) -> u32 {
+        if self.has_kernel() { self.shader_class >> RESPONSE_SHIFT & (CLASSES - 1) } else { self.list() }
+    }
+
+    /// Gives a standard material or one with a clear coat a kernel and a response. `more` is the place of its [`GpuMaterialMore`].
+    pub fn with_more(mut self, kernel: u32, response: u32, more: u32) -> Self {
+        self.shader_class = kernel | response << RESPONSE_SHIFT;
+        // A float has whole numbers up to 16 million.
+        self.reserved[1] = more as f32;
+        self
+    }
+
+    /// The place that [`with_more`](Self::with_more) was given.
+    pub fn more(&self) -> Option<u32> {
+        self.has_kernel().then_some(self.reserved[1] as u32)
+    }
+
+    /// What it looks like without its kernel: the surface alone, which one of the shaders that are always there fills.
+    pub const fn plain(mut self) -> Self {
+        if self.has_kernel() {
+            self.shader_class = if self.response() == CLASS_CLEARCOAT { CLASS_CLEARCOAT } else { CLASS_STANDARD };
+        }
+        self
+    }
+
     /// Gives the hair in the texture of this material another color, as it is in even light. With `is_painted` the hair is painted on
     /// skin, and what isn't hair keeps its color. The model has its own color from the texture of its hair cards.
     pub fn dyed(mut self, color: [f32; 3], is_painted: bool) -> Self {
@@ -521,6 +652,53 @@ impl Default for GpuMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kernel_and_a_response_are_told_apart() {
+        let plain = GpuMaterial { shader_class: CLASS_CLEARCOAT, ..Default::default() };
+        assert_eq!((plain.list(), plain.response(), plain.more(), plain.plain()), (CLASS_CLEARCOAT, CLASS_CLEARCOAT, None, plain));
+        for kernel in KERNELS {
+            for response in [CLASS_STANDARD, CLASS_CLEARCOAT, CLASS_FABRIC, CLASS_SKIN, CLASS_BRUSHED] {
+                let one = plain.with_more(kernel, response, 70_001);
+                assert_eq!((one.list(), one.response(), one.more()), (kernel, response, Some(70_001)));
+                let bare = one.plain();
+                assert!(!bare.has_kernel() && bare.response() == if response == CLASS_CLEARCOAT { response } else { CLASS_STANDARD });
+            }
+        }
+        // Whoever asks a pixel for ground, leaves or hair by three bits must not find a thread or skin.
+        for response in [CLASS_FABRIC, CLASS_SKIN, CLASS_BRUSHED] {
+            assert!(![CLASS_GROUND, CLASS_FOLIAGE, CLASS_HAIR].contains(&(response & PIXEL_CLASS)));
+        }
+    }
+
+    #[test]
+    fn six_kernels_read_every_combination() {
+        let bits = |kernel: u32| match kernel {
+            KERNEL_DETAIL => 0b010,
+            KERNEL_LAYER => 0b001,
+            KERNEL_DETAIL_LAYER => 0b011,
+            KERNEL_RELIEF => 0b100,
+            KERNEL_RELIEF_DETAIL => 0b110,
+            KERNEL_ALL => 0b111,
+            _ => unreachable!("{kernel} is no kernel"),
+        };
+        for wanted in 0..8u32 {
+            let kernel = kernel_of(wanted & 4 != 0, wanted & 2 != 0, wanted & 1 != 0);
+            assert_eq!(bits(kernel) & wanted, wanted);
+        }
+    }
+
+    #[test]
+    fn more_of_a_material_looks_like_a_material_without_holes() {
+        let more = GpuMaterialMore { layer: 3.0, relief_depth: 0.04, weave: WEAVE_TWILL, reserved: [1.0; 3], ..Default::default() };
+        let entry = GpuMaterial::from(more);
+        assert_eq!((entry.shader_class, entry.flags, entry.alpha_cutoff), (CLASS_STANDARD, 0, 0.0));
+        assert_eq!(GpuMaterialMore::from(entry), more);
+        // The four handles lie where those of a material do, so one that comes in another size is found in both.
+        let more = GpuMaterialMore { height_map: 1, detail_normal_map: 2, detail_roughness_map: 3, layer_mask: 4, ..Default::default() };
+        let entry = GpuMaterial::from(more);
+        assert_eq!([entry.base_color_map, entry.normal_map, entry.orm_map, entry.emissive_map], [1, 2, 3, 4]);
+    }
 
     #[test]
     fn an_instance_keeps_how_much_coarser_it_may_be() {

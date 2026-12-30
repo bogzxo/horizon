@@ -39,6 +39,7 @@ The flat skin in `Horizon/Assets/uix` has no art. The three small skins for the 
 | `rust/crates/horizon-graphics/src/effects/fsr1_easu.wgsl`, `fsr1_rcas.wgsl` | Port of FidelityFX Super Resolution 1 | Advanced Micro Devices, Inc. | MIT, in the files |
 | `rust/crates/horizon-graphics/src/effects/cas.wgsl` | Port of FidelityFX Contrast Adaptive Sharpening | Advanced Micro Devices, Inc. | MIT, below |
 | `rust/crates/horizon-graphics/src/effects/gsr1.wgsl` | Port of Snapdragon Game Super Resolution 1 | Qualcomm Innovation Center, Inc. | BSD-3-Clause, in the file |
+| `rust/crates/horizon-render3d/src/light/responses.wgsl`, `fuzz_returned`, `fuzz_width`, `fuzz_leaning` | Three fitted functions for the sheen of Zeltner, Burley and Chiang from [MaterialX](https://github.com/AcademySoftwareFoundation/MaterialX) | Contributors to the MaterialX project | Apache-2.0, `rust/vendor/wgpu-hal/LICENSE.APACHE` |
 | `rust/crates/horizon-math/tests/formulas.txt` | The list of formulas that [RaTeX](https://github.com/erweixin/RaTeX) compares with KaTeX | The RaTeX contributors | MIT |
 | `rust/crates/horizon-graphics/src/font_raster.rs` | Changed parts of [fontdue](https://github.com/mooman219/fontdue) 0.9 | Joe C (mooman219) | MIT, Apache-2.0 or Zlib |
 

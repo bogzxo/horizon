@@ -1655,8 +1655,52 @@ pub static CROWN_NORMALS: Switch = Switch::new(
     "TRIAL_CROWN_NORMALS",
 );
 
+pub static KERNELS: Switch = Switch::new(
+    "kernels",
+    "Relief, detail maps, weaves and layers of materials. 0 draws the material alone",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
+pub static RELIEF_STEPS: Switch = Switch::new(
+    "relief_steps",
+    "Samples of a height map along the view ray at a grazing angle. Seen straight on, half as many",
+    [4.0, 64.0, 4.0],
+    16.0,
+    "TRIAL_RELIEF_STEPS",
+);
+pub static RESPONSES: Switch = Switch::new(
+    "responses",
+    "Light fabric, skin and brushed metal with their own response. 0 lights them as a standard surface",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
+pub static MICRO_SHADOW: Switch = Switch::new(
+    "micro_shadow",
+    "Strength of the shadows of the sun and of lamps in small gaps, from the occlusion map",
+    [0.0, 1.0, 0.05],
+    0.0,
+    "TRIAL_MICRO_SHADOW",
+);
+pub static SMOOTH_GLOSS: Switch = Switch::new(
+    "smooth_gloss",
+    "Specular antialiasing from the normals of neighboring pixels",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SMOOTH_GLOSS",
+);
+pub static ROUGH_DIFFUSE: Switch = Switch::new(
+    "rough_diffuse",
+    "Energy-preserving Oren-Nayar diffuse (EON) in place of Lambert for direct light",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_ROUGH_DIFFUSE",
+);
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 247] = [
+pub static ALL: [&Switch; 253] = [
+    &KERNELS, &RELIEF_STEPS, &RESPONSES, &MICRO_SHADOW, &SMOOTH_GLOSS, &ROUGH_DIFFUSE,
     &NEAR_DETAIL, &BRICK_COVER, &CROWN_GAPS, &FOREST_FLOOR, &CANOPY_LEAF,
     &PLANT_HISTORY, &BRICK_DEPTH, &BRICK_READS, &BRICK_FRONT, &BRICK_RETRY, &SCENE_CLOCK, &BRICK_COUNTS,
     &TREE_PX, &GROVE_PX, &TIGHT_SWAY, &PARENT_SWAY, &LEAF_ERROR, &LEAF_BOUNDS, &LEAF_REPLAY, &GROVE_FIRST, &BRICK_EARLY, &SPLAT_DRAW, &BRICK_MIP, &BRICK_PACK, &GROVE_PERIOD, &GROVE_COMPACT, &GROVE_HALF,

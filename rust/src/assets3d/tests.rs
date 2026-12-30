@@ -940,7 +940,7 @@ fn textures_are_cooked_on_their_own_too() {
     project.write("metal.png", png(8, [80, 0, 0, 255]));
     let [none, rough, metal] = ["", "rough.png", "metal.png"].map(AssetPath::new);
     let mut service = project.service();
-    let orm = TextureSource::Orm { occlusion: none.clone(), roughness: rough.clone(), metallic: metal };
+    let orm = TextureSource::Orm { occlusion: none.clone(), roughness: rough.clone(), metallic: metal, normal: none.clone() };
     let ticket = service.request_texture(orm, TextureKind::Data);
     let first = wait("the texture", || ended(service.texture_state(ticket))).unwrap();
     assert_eq!(first.load().unwrap().mips[0][..4], [255, 40, 80, 255]);
@@ -948,7 +948,7 @@ fn textures_are_cooked_on_their_own_too() {
     service.changed(&rough);
     let second = wait("the texture", || ended(service.texture_update(ticket))).unwrap();
     assert_eq!(second.load().unwrap().mips[0][..4], [255, 50, 80, 255]);
-    let white = TextureSource::Orm { occlusion: none.clone(), roughness: none.clone(), metallic: none };
+    let white = TextureSource::Orm { occlusion: none.clone(), roughness: none.clone(), metallic: none.clone(), normal: none };
     let ticket = service.request_texture(white, TextureKind::Data);
     assert_eq!(wait("white", || ended(service.texture_state(ticket))).unwrap().load().unwrap().mips[9], [255; 4]);
     let mut heights = |orm: &AssetPath, height: &AssetPath| {
@@ -961,6 +961,25 @@ fn textures_are_cooked_on_their_own_too() {
     let metal = AssetPath::new("metal.png");
     assert_eq!(heights(&rough, &metal), [50, 0, 0, 80], "the red of the second is the alpha");
     assert_eq!(heights(&AssetPath::new(""), &metal), [255, 255, 0, 80], "nothing says that it is metal");
+    // A slope that gets brighter to the right leans to the left, and one that gets brighter downwards leans to the top.
+    let slope = |downwards: bool| {
+        let at = move |x: u32, y: u32| if downwards { y } else { x };
+        let picture = image::RgbaImage::from_fn(512, 512, |x, y| image::Rgba([(at(x, y) / 2) as u8, 0, 0, 255]));
+        let mut bytes = std::io::Cursor::new(vec![]);
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    for (name, downwards, leaning) in [("right.png", false, 0), ("down.png", true, 1)] {
+        project.write(name, slope(downwards));
+        let ticket = service.request_texture(TextureSource::Slopes(AssetPath::new(name)), TextureKind::Normal);
+        let mips = wait("the normals", || ended(service.texture_state(ticket))).unwrap().load().unwrap().mips;
+        let texel = &mips[1][(128 * 256 + 128) * 4..][..3];
+        // Once across the texture it climbs by 1, which is as steep as 1 to `SLOPE_DEPTH`.
+        let wanted = 127.5 * TextureSource::SLOPE_DEPTH / (1.0 + TextureSource::SLOPE_DEPTH.powi(2)).sqrt();
+        let lean = f32::from(texel[leaning]) - 127.5;
+        assert!((lean.abs() - wanted).abs() < 1.5 && (lean < 0.0) != downwards, "{name}: {texel:?}");
+        assert!((126..=129).contains(&texel[1 - leaning]) && texel[2] > 250, "{name}: {texel:?}");
+    }
     // The other kind of ticket is not mixed up with it.
     assert!(service.state(ticket).is_none());
 }

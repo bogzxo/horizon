@@ -34,7 +34,12 @@ pub enum TextureSource {
     File(AssetPath),
     /// The red channels of three pictures become one with occlusion in red, roughness in green and metallic in
     /// blue. An empty path stands for white, so that the material's own number counts.
-    Orm { occlusion: AssetPath, roughness: AssetPath, metallic: AssetPath },
+    ///
+    /// `normal` is the same as in [`Heights`](Self::Heights).
+    Orm { occlusion: AssetPath, roughness: AssetPath, metallic: AssetPath, normal: AssetPath },
+    /// The normals of the bumps in the red channel of a height map, brighter where it is higher. They are as steep as if the whole
+    /// range were [`SLOPE_DEPTH`](Self::SLOPE_DEPTH) of the texture's width.
+    Slopes(AssetPath),
     /// A picture with occlusion, roughness and metallic, and what else lies on the same surface.
     ///
     /// The red channel of `height` becomes its alpha, how high each spot of a layer of ground is. With one and without `orm`
@@ -61,6 +66,8 @@ pub(crate) enum Lost {
 }
 
 impl TextureSource {
+    pub(crate) const SLOPE_DEPTH: f32 = 1.0 / 32.0;
+
     /// The source itself, whether its pictures hold several images or not.
     pub(super) fn whole(&self) -> &Self {
         match self {
@@ -71,7 +78,11 @@ impl TextureSource {
 
     /// `None` without a normal map.
     pub(crate) fn lost(&self) -> Option<Lost> {
-        let Self::Heights { orm, height, normal } = self.whole() else { return None };
+        let (orm, height, normal) = match self.whole() {
+            Self::Heights { orm, height, normal } => (orm, height, normal),
+            Self::Orm { normal, .. } => return (!normal.is_empty()).then_some(Lost::Alpha),
+            Self::File(_) | Self::Slopes(_) | Self::Variants(_) => return None,
+        };
         match (normal.is_empty(), height.is_empty(), orm.is_empty()) {
             (true, ..) => None,
             (false, true, _) => Some(Lost::Alpha),
@@ -93,10 +104,10 @@ impl TextureSource {
 impl TextureSource {
     /// The pictures it is made of. The path of one that it does without is empty.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn files(&self) -> Vec<&AssetPath> {
+    pub(crate) fn files(&self) -> Vec<&AssetPath> {
         match self {
-            Self::File(path) => vec![path],
-            Self::Orm { occlusion, roughness, metallic } => vec![occlusion, roughness, metallic],
+            Self::File(path) | Self::Slopes(path) => vec![path],
+            Self::Orm { occlusion, roughness, metallic, normal } => vec![occlusion, roughness, metallic, normal],
             Self::Heights { orm, height, normal } => vec![orm, height, normal],
             Self::Variants(source) => source.files(),
         }
@@ -105,7 +116,8 @@ impl TextureSource {
     pub(crate) fn title(&self) -> String {
         match self {
             Self::File(path) => path.as_str().into(),
-            Self::Orm { occlusion, roughness, metallic } => {
+            Self::Slopes(path) => format!("{} (normals)", path.as_str()),
+            Self::Orm { occlusion, roughness, metallic, .. } => {
                 let named = [roughness, occlusion, metallic].into_iter().find(|path| !path.is_empty());
                 format!("{} (occlusion, roughness, metallic)", named.map_or("white", AssetPath::as_str))
             }
@@ -203,7 +215,7 @@ impl TextureFile {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use native::{is_whole, keep_lost, mips, with_heights, write};
+pub(super) use native::{is_whole, keep_lost, mips, slopes, with_heights, write};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -475,6 +487,27 @@ mod native {
             }
         }
         Ok(ImportedImage { name, width, height: high, pixels })
+    }
+
+    /// The normal map of a height map that repeats. Red is to the right and green to the top, as in a file.
+    pub fn slopes(mut image: ImportedImage) -> ImportedImage {
+        let (width, high) = (image.width as usize, image.height as usize);
+        let heights: Vec<f32> = image.pixels.as_chunks::<4>().0.iter().map(|texel| f32::from(texel[0]) / 255.0).collect();
+        let row = |y: usize| &heights[y * width..][..width];
+        for (y, texels) in image.pixels.as_chunks_mut::<4>().0.chunks_exact_mut(width).enumerate() {
+            let (above, here, below) = (row((y + high - 1) % high), row(y), row((y + 1) % high));
+            for (x, texel) in texels.iter_mut().enumerate() {
+                let (left, right) = ((x + width - 1) % width, (x + 1) % width);
+                // Sobel's weights, which even out the 256 steps of a file.
+                let across = |row: &[f32]| row[right] - row[left];
+                let along = |column: usize| below[column] - above[column];
+                let to_the_right = (across(above) + 2.0 * across(here) + across(below)) / 8.0 * width as f32;
+                let down = (along(left) + 2.0 * along(x) + along(right)) / 8.0 * high as f32;
+                let normal = glam::Vec3::new(-to_the_right, down, 1.0 / TextureSource::SLOPE_DEPTH).normalize();
+                *texel = (normal * 0.5 + 0.5).extend(1.0).to_array().map(|part| (part * 255.0).round() as u8);
+            }
+        }
+        image
     }
 
     /// Rows of all mips below each other.

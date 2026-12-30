@@ -61,23 +61,26 @@ pub fn read_fields(fields: &str) -> Result<Vec<(String, Value)>, DataError> {
     fields.map_err(|error: DataError| DataError { line: error.line.saturating_sub(1).max(1), ..error })
 }
 
-/// A preset for the environment of a scene, as `environments/storm.environment.hor` has it.
+pub use hidl_syntax::presets::Kind as PresetKind;
+
+/// What a file of a [`PresetKind`] holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preset {
     pub name: String,
-    /// `overcast` if it builds on `environments.overcast`.
+    /// `overcast` if it builds on `environments.overcast`, or on `materials.overcast` in a material.
     pub base: Option<String>,
     /// In the order of the file. A group is an object.
     pub fields: Vec<(String, Value)>,
 }
 
-/// Reads `environment Storm: environments.overcast { fog: { density: 0.05 }, }`. Only whoever has the component knows
-/// whether it has the fields.
+/// Reads `environment Storm: environments.overcast { fog: { density: 0.05 }, }` or
+/// `material Wet: materials.brick { roughness: 0.2, }`. Only whoever has the component knows whether it has the fields.
 ///
 /// # Errors
 /// The first thing in it that is wrong, with its place.
-pub fn read_preset(text: &str) -> Result<Preset, DataError> {
+pub fn read_preset(kind: PresetKind, text: &str) -> Result<Preset, DataError> {
     use TokenKind::{Colon, Comment, Dot, Identifier, OpenCurly};
+    let example = kind.example();
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let tokens: Vec<_> = lex_lenient(text).into_iter().filter(|token| token.kind != Comment).collect();
     let has_base = tokens.get(2).is_some_and(|token| token.kind == Colon);
@@ -87,21 +90,21 @@ pub fn read_preset(text: &str) -> Result<Preset, DataError> {
         next += 1;
         let Some(wrong) = token else { return Ok(&tokens[next - 1]) };
         let span = Span { start: wrong.index, end: wrong.index + wrong.length };
-        Err(at(text, span, format!("Expected {wanted}, for example `environment Storm {{ fog: {{ density: 0.05 }}, }}`")))
+        Err(at(text, span, format!("Expected {wanted}, for example `{example}`")))
     };
-    let kind = expect(Identifier, Some("environment"), "`environment`")?;
-    let name = expect(Identifier, None, "The name of the preset")?;
+    let first_word = expect(Identifier, Some(kind.word()), &format!("`{}`", kind.word()))?;
+    let name = expect(Identifier, None, &format!("a name after `{}`", kind.word()))?;
     let mut base = None;
     if has_base {
         expect(Colon, None, "`:`")?;
-        expect(Identifier, Some("environments"), "`environments.` with the preset that this one builds on")?;
-        expect(Dot, None, "`.` with the name of a preset")?;
-        base = Some(expect(Identifier, None, "The name of a preset")?.text.clone());
+        expect(Identifier, Some(kind.list()), &format!("`{}.` with the name of the one that this one builds on", kind.list()))?;
+        expect(Dot, None, "`.`")?;
+        base = Some(expect(Identifier, None, &format!("a name after `{}.`", kind.list()))?.text.clone());
     }
     let block = expect(OpenCurly, None, "`{`")?;
     // A file with data has only a word above its block. Blanks in place of the name leave everything else where it was.
     let mut data = text.to_owned();
-    let header = kind.range().end..block.index;
+    let header = first_word.range().end..block.index;
     let blanks: String = text[header.clone()].bytes().map(|byte| if byte == b'\n' { '\n' } else { ' ' }).collect();
     data.replace_range(header, &blanks);
     let read = data::read(&data).map_err(|wrong| first(&data, wrong))?;
@@ -118,12 +121,21 @@ mod tests {
     #[test]
     fn a_preset_of_the_environment_has_a_name_a_base_and_fields() {
         let text = "// Rain.\nenvironment Storm /* the big one */ : environments.overcast\n{\n    fog: { density: 0.05, color: (1, 0, 0) },\n    time_of_day: 18.5,\n}\n";
-        let read = read_preset(text).unwrap();
+        let read = read_preset(PresetKind::Environment, text).unwrap();
         assert_eq!((read.name.as_str(), read.base.as_deref()), ("Storm", Some("overcast")));
         let fog = vec![("density".to_owned(), Value::Number(0.05)), ("color".to_owned(), Value::Vector(vec![1.0, 0.0, 0.0]))];
         assert_eq!(read.fields, [("fog".to_owned(), Value::Object(fog)), ("time_of_day".to_owned(), Value::Number(18.5))]);
-        let read = read_preset("\u{feff}environment Noon { }").unwrap();
+        let read = read_preset(PresetKind::Environment, "\u{feff}environment Noon { }").unwrap();
         assert_eq!((read.name.as_str(), read.base, read.fields.len()), ("Noon", None, 0));
+    }
+
+    #[test]
+    fn a_material_is_read_like_a_preset() {
+        let read = read_preset(PresetKind::Material, "material Wet: materials.brick { roughness: 0.2, coat: { strength: 1 }, }").unwrap();
+        assert_eq!((read.name.as_str(), read.base.as_deref(), read.fields.len()), ("Wet", Some("brick"), 2));
+        let why = |text| read_preset(PresetKind::Material, text).unwrap_err().to_string();
+        assert!(why("environment Wet { }").contains("`material`"), "{}", why("environment Wet { }"));
+        assert!(why("material Wet: environments.rain { }").contains("`materials.`"));
     }
 
     #[test]
@@ -139,7 +151,7 @@ mod tests {
             ("// Rain.\nenvironment Storm: environments.overcast {\n    fog: { density: },\n}", (3, 21)),
         ];
         for (text, place) in wrong {
-            let error = read_preset(text).expect_err(text);
+            let error = read_preset(PresetKind::Environment, text).expect_err(text);
             assert_eq!((error.line, error.column), place, "{text}: {error}");
         }
     }

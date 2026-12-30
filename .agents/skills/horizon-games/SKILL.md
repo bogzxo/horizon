@@ -29,7 +29,7 @@ Horizon games are folders of HIDL text files. Load the `hidl` skill first for la
 | [publish.md](references/publish.md) | Publishing checklist, `@if` cheats, logs, browser caveats |
 | [components.md](references/components.md) | Component index mapped to each `api-*.md` reference |
 
-Generated API references (`references/api-*.md`, search by symbol or use Hex `docs`): `api-2d-scripts`, `api-2d-components`, `api-2d-effects`, `api-3d-scripts`, `api-3d-physics`, `api-3d-characters`, `api-3d-hair`, `api-3d-light`, `api-3d-world`, `api-3d-plants`, `api-layouts`, `api-layouts-more`, `api-layouts-tools`, `api-actions`.
+Generated API references (`references/api-*.md`, search by symbol or use Hex `docs`): `api-2d-scripts`, `api-2d-components`, `api-2d-effects`, `api-3d-scripts`, `api-3d-models`, `api-3d-physics`, `api-3d-characters`, `api-3d-hair`, `api-3d-light`, `api-3d-world`, `api-3d-plants`, `api-layouts`, `api-layouts-more`, `api-layouts-tools`, `api-actions`.
 
 ## Workflow & project layout
 

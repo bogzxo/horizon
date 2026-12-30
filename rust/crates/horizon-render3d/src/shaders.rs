@@ -45,6 +45,8 @@ pub const WET: &str = include_str!("wgsl/wet.wgsl");
 pub const COVER: &str = include_str!("wgsl/cover.wgsl");
 pub const DROPS: &str = include_str!("wgsl/drops.wgsl");
 pub const PUDDLES: &str = include_str!("wgsl/puddles.wgsl");
+/// Goes after `DRY` or `WET`.
+pub const KERNELS: &str = include_str!("wgsl/kernels.wgsl");
 pub const DRIFT: &str = include_str!("wgsl/drift.wgsl");
 pub const GROUND: &str = include_str!("wgsl/ground.wgsl");
 pub const SOFTWARE: &str = include_str!("wgsl/software.wgsl");

@@ -264,7 +264,8 @@ impl Render3D {
         passes.material.ease(gpu, &world.sharper);
         drop(slow);
         let slow = SlowRender::scope("3D instances", "take in");
-        self.uploads.world(gpu, scene, world);
+        let kernels = passes.material.ready_kernels(gpu, &world.materials);
+        self.uploads.world(gpu, scene, world, kernels);
         drop(slow);
         self.picks.receive();
         if let Some(timing) = &mut self.timing {
@@ -725,7 +726,8 @@ impl Render3D {
         if state.age == 0 || state.resources.size != view::render_size(view) {
             return false;
         }
-        self.uploads.world(&self.gpu, scene, world);
+        let kernels = passes.material.ready_kernels(&self.gpu, &world.materials);
+        self.uploads.world(&self.gpu, scene, world, kernels);
         self.picks.ask(&self.gpu, world);
         let bvh_levels = passes.stream.bvh_levels();
         let mut ctx = FrameContext {
@@ -1137,6 +1139,8 @@ struct Uploads {
     epoch: u64,
     instance_materials: Mirror<u32>,
     materials: Mirror<GpuMaterial>,
+    /// The lists of tiles that had a shader at the last upload, one bit each.
+    kernels: u32,
     /// The lights of every view, relative to its camera, in turn.
     light_scratch: Vec<GpuLight>,
     light_buffer: Option<wgpu::Buffer>,
@@ -1146,7 +1150,8 @@ struct Uploads {
 }
 
 impl Uploads {
-    fn world(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D) {
+    /// `kernels` are the lists of tiles that have a shader, see `Material::ready_kernels`.
+    fn world(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, kernels: u32) {
         let needed = world.instances.len().min(MAX_INSTANCES) as u32;
         let follows = self.epoch != 0 && (self.epoch..=self.epoch + 1).contains(&world.epoch);
         let mut whole = world.epoch == 0 || !follows;
@@ -1180,6 +1185,11 @@ impl Uploads {
         }
         self.epoch = world.epoch;
 
+        if std::mem::replace(&mut self.kernels, kernels) != kernels {
+            // The same list goes to the card in another way.
+            self.materials.version = 0;
+        }
+        let shown = with_kernels(&world.materials, kernels);
         let materials = &mut scene.instance_materials;
         let grew = self.instance_materials.upload(
             gpu,
@@ -1193,7 +1203,7 @@ impl Uploads {
             "materials",
             &mut scene.materials,
             &mut scene.capacity.materials,
-            &world.materials,
+            &shown,
             world.material_versions[1],
         );
         if grew {
@@ -1247,6 +1257,15 @@ impl Uploads {
             encoder.copy_buffer_to_buffer(buffer, view as u64 * bytes, &scene.lights, 0, bytes);
         }
     }
+}
+
+/// The materials as they can be drawn while only these lists of tiles have a shader.
+pub(crate) fn with_kernels(materials: &[GpuMaterial], ready: u32) -> std::borrow::Cow<'_, [GpuMaterial]> {
+    let is_missing = |material: &GpuMaterial| material.has_kernel() && ready >> material.list() & 1 == 0;
+    if !materials.iter().any(is_missing) {
+        return materials.into();
+    }
+    materials.iter().map(|material| if is_missing(material) { material.plain() } else { *material }).collect()
 }
 
 /// The next size of a buffer that is too small, unless it is as large as it can get.

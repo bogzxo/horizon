@@ -62,6 +62,19 @@ macro_rules! texts {
     };
 }
 
+/// As `texts`, for those in a group: `maps.normal`.
+macro_rules! group_texts {
+    ($type:expr, $group:ident; $kind:ident: $($field:ident = $read:expr),+) => {
+        $type $(.property(
+            concat!(stringify!($group), ".", stringify!($field)),
+            PropertyKind::$kind,
+            |c| Value::String(c.$group.$field.as_str().to_owned()),
+            |c, v| matches!(v, Value::String(text) if text == c.$group.$field.as_str()),
+            |c, v| read_text(v).map(|text| c.$group.$field = $read(text)),
+        ))+
+    };
+}
+
 /// A component of this category. It gives its entity a 3D pose, because physics and the renderer pass over
 /// an entity without one.
 fn component<T: Component + Default>(area: &str, name: &str, category: &str) -> ComponentType<T> {
@@ -383,20 +396,47 @@ fn block() -> ComponentType<PrototypeBlock3D> {
     choice!(block, csg: BlockCsg3D { "none" = None, "subtract" = Subtract, "union" = Union })
 }
 
-fn material() -> ComponentType<Material3D> {
-    let material = texts!(component::<Material3D>("Rendering", "Material3D", "Rendering"); Text: slot = str::to_owned)
-        .color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a))
-        .color("emissive", |c| color4(c.emissive.extend(1.0)), |c, v| c.emissive = Vec3::new(v.r, v.g, v.b));
+/// The order of the fields is that of the bits in [`Material3D::says`].
+pub(super) fn material() -> ComponentType<Material3D> {
+    let material = texts!(component::<Material3D>("Rendering", "Material3D", "Rendering"); Text: slot = str::to_owned);
+    let material = fields!(texts!(material; Asset: material = AssetPath::new); bool: model_maps;);
+    let material = made_of(material, |c| c.surface, |c, v| c.surface = v)
+        .color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
     let material = fields!(material;
-        float: metallic, roughness, emissive_strength, normal_strength, occlusion, clearcoat, clearcoat_roughness,
-            opacity, ior, alpha_cutout, translucency;
-        bool: two_sided, unlit, triplanar, model_maps;
+        float: metallic, roughness, normal_strength, occlusion;
         vec2: uv_scale;
+        float: tile_size, alpha_cutout, translucency;
+        bool: two_sided, unlit;
     );
-    let material = made_of(material, |c| c.surface, |c, v| c.surface = v);
-    texts!(material; Asset:
-        base_color_map = AssetPath::new, normal_map = AssetPath::new,
-        orm_map = AssetPath::new, emissive_map = AssetPath::new)
+    let material = group_texts!(material, maps; Asset:
+        base_color = AssetPath::new, normal = AssetPath::new, roughness = AssetPath::new, metallic = AssetPath::new,
+        occlusion = AssetPath::new, height = AssetPath::new, emissive = AssetPath::new, orm = AssetPath::new);
+    let material = choice!(material, displacement.mode: Displacement3D { "auto" = Auto, "bump" = Bump, "parallax" = Parallax });
+    let material = group!(material, displacement; float: depth;)
+        .color("emission.color", |c| color4(c.emission.color.extend(1.0)), |c, v| c.emission.color = Vec3::new(v.r, v.g, v.b));
+    let material = group!(material, emission; float: strength;);
+    let material = group!(material, coat; float: strength, roughness;);
+    let material = group!(material, glass; float: opacity, ior;);
+    let material = group_texts!(material, detail; Asset: normal = AssetPath::new, roughness = AssetPath::new);
+    let material = group!(material, detail; float: tile_size, strength;);
+    let material = group_texts!(material, layer; Asset: material = AssetPath::new, mask = AssetPath::new);
+    let material = choice!(material, layer.from: LayerFrom3D { "above" = Above, "below" = Below, "edges" = Edges, "mask" = Mask });
+    let material = group!(material, layer; float: amount, sharpness, reach;);
+    let material = choice!(material, fabric.weave: Weave3D {
+        "none" = None, "plain" = Plain, "twill" = Twill, "satin" = Satin, "knit" = Knit, "rib" = Rib, "net" = Net,
+    });
+    let material = group!(material, fabric; float: thread, fuzz, fuzz_tint;);
+    let material = group!(material, sheer; float: denier, coverage;);
+    let material = group!(material, skin; float: depth, oil;);
+    let material = group!(material, brushed; angle: angle; float: strength;);
+    // 0 is a value here: steel takes in nothing.
+    material
+        .maybe_float("weather.soaks", -1.0, |c| c.weather.soaks, |c, v| c.weather.soaks = v)
+        .noted(|c| c.says, |c, bits| c.says = bits)
+        .attach(|world, id, _| {
+            pose::ensure(world, id);
+            Materials3D::dress(world, id);
+        })
 }
 
 fn ground() -> ComponentType<Terrain3D> {

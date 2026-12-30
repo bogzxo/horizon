@@ -28,13 +28,18 @@ What an entity can have, with the page of its fields. A component of your own is
 | `AudioSource2D` | A sound with a position. |
 | `AudioListener2D` | The position from which sounds are heard. |
 
-## [3D: models, bodies and sound](api-3d-physics.md)
+## [3D: models and materials](api-3d-models.md)
 
 | Component | |
 | --- | --- |
 | `Mesh3D` | A mesh from a `.glb`, `.gltf` or `.obj` file. |
 | `PrototypeBlock3D` | A simple shape for prototypes. Fields that a shape doesn't use are ignored. |
 | `Material3D` | Replaces a material of the mesh on the same entity. |
+
+## [3D: bodies and sound](api-3d-physics.md)
+
+| Component | |
+| --- | --- |
 | `Collider3D` | Static, unless the same entity has a `RigidBody3D` or `CharacterBody3D`. |
 | `RigidBody3D` | A body moved by physics. |
 | `CharacterBody3D` | A character that handles slopes, steps, platforms and walls. |

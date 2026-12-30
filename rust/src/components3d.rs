@@ -9,7 +9,6 @@ use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 pub use crate::assets3d::AssetPath;
-use crate::assets3d::{TextureKind, TextureSource};
 use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
@@ -43,6 +42,7 @@ mod limbs;
 mod locomotion;
 mod look;
 mod made;
+mod material;
 mod measures;
 mod particles;
 mod plant_field;
@@ -75,7 +75,7 @@ pub use environment::{
     Environment3D, EnvironmentBloom3D, EnvironmentExposure3D, EnvironmentFog3D, EnvironmentGi3D, EnvironmentGrading3D, EnvironmentSky3D,
 };
 pub use day::{DayPhase, sun_height};
-pub use preset::{EnvironmentPreset3D, between, eased};
+pub use preset::{FieldSet3D, between, eased};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use breaking::{Puff, pieces_of};
 pub use breaking::{Breakable3D, ChunkHit3D, Look3D, Pieces3D, cut_pieces_of};
@@ -91,6 +91,10 @@ pub use locomotion::{Goal3D, Locomotion3D, LocomotionChanges3D, LocomotionEnds3D
 pub use look::LookFiles3D;
 pub(crate) use look::{LookFile, LookKind, answer_the_storm, gloom, look_files};
 pub use made::made_of;
+pub use material::{
+    Displacement3D, LayerFrom3D, Material3D, MaterialBrushed3D, MaterialCoat3D, MaterialDetail3D, MaterialDisplacement3D, MaterialEmission3D,
+    MaterialFabric3D, MaterialGlass3D, MaterialLayer3D, MaterialMaps3D, MaterialSheer3D, MaterialSkin3D, MaterialWeather3D, Materials3D, Weave3D,
+};
 pub use measures::field_measure;
 pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
@@ -335,104 +339,6 @@ impl PrototypeBlock3D {
             BlockKind3D::Pillar => BlockShape::Pillar { sides, base: thickness, capital: thickness },
         };
         BlockSpec { shape, size: self.size }
-    }
-}
-
-/// Replaces a material of the mesh beside it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Material3D {
-    /// Name of the slot of the model that gets this material. Empty for the first one.
-    pub slot: String,
-    /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
-    /// goes by a word in the names of the slot and of the entity.
-    #[serde(default)]
-    pub surface: SurfaceType,
-    /// Colour of the surface, multiplied with its map.
-    pub base_color: Vec4,
-    /// 1 for metal, 0 for everything else.
-    pub metallic: f32,
-    /// 0 mirrors, 1 is dull.
-    pub roughness: f32,
-    /// Colour it glows in by itself.
-    pub emissive: Vec3,
-    /// How bright it glows.
-    pub emissive_strength: f32,
-    /// How deep the bumps of the normal map look. 0 for a flat surface.
-    pub normal_strength: f32,
-    /// How much the map darkens gaps, from 0 to 1.
-    pub occlusion: f32,
-    /// A clear layer on top, as on car paint, from 0 to 1.
-    pub clearcoat: f32,
-    /// Roughness of that layer.
-    pub clearcoat_roughness: f32,
-    /// Below 1 it is glass, and one sees through it.
-    pub opacity: f32,
-    /// How strongly glass bends light: 1.5 for glass, 1.33 for water.
-    pub ior: f32,
-    /// Leaves out every spot that is less opaque than this. 0 for none.
-    pub alpha_cutout: f32,
-    /// Draws the back of its triangles too, for leaves and cloth.
-    pub two_sided: bool,
-    /// How much of the light behind leaves, paper or cloth comes through, up to 1. 0 for anything thick.
-    pub translucency: f32,
-    /// Shows its colour as it is, without light and shadow.
-    pub unlit: bool,
-    /// How often its maps repeat.
-    pub uv_scale: Vec2,
-    /// Lays the maps on from three sides in metres, for meshes without texture coordinates.
-    pub triplanar: bool,
-    /// Keeps each picture the model came with where this has none of its own. Only the pictures: all numbers are the ones here.
-    pub model_maps: bool,
-    /// Picture with the colour of the surface.
-    pub base_color_map: AssetPath,
-    /// Picture with the bumps of the surface.
-    pub normal_map: AssetPath,
-    /// Picture with occlusion in red, roughness in green and metallic in blue.
-    pub orm_map: AssetPath,
-    /// Picture of what glows.
-    pub emissive_map: AssetPath,
-}
-
-impl Material3D {
-    /// The ORM map with what the bumps do from afar, as the renderer wants it. Without a normal map it is the file as it is.
-    pub(crate) fn surface_map(&self) -> Option<TextureSource> {
-        TextureSource::surface(&self.orm_map, &AssetPath::default(), &self.normal_map)
-    }
-
-    /// What the alpha of the base colour means, which decides how it looks from afar.
-    pub(crate) fn base_color_kind(&self) -> TextureKind {
-        if self.alpha_cutout > 0.0 { TextureKind::Holes } else { TextureKind::Color }
-    }
-}
-
-impl Default for Material3D {
-    fn default() -> Self {
-        Self {
-            slot: String::new(),
-            surface: SurfaceType::Auto,
-            base_color: Vec4::ONE,
-            metallic: 0.0,
-            roughness: 0.6,
-            emissive: Vec3::ZERO,
-            emissive_strength: 1.0,
-            normal_strength: 1.0,
-            occlusion: 1.0,
-            clearcoat: 0.0,
-            clearcoat_roughness: 0.0,
-            opacity: 1.0,
-            ior: 1.5,
-            alpha_cutout: 0.0,
-            two_sided: false,
-            translucency: 0.0,
-            unlit: false,
-            uv_scale: Vec2::ONE,
-            triplanar: false,
-            model_maps: false,
-            base_color_map: AssetPath::default(),
-            normal_map: AssetPath::default(),
-            orm_map: AssetPath::default(),
-            emissive_map: AssetPath::default(),
-        }
     }
 }
 

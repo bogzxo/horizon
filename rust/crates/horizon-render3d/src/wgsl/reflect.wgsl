@@ -30,6 +30,8 @@ const BOXED_FROM = 0.6;
 const BOXED_TO = 0.9;
 const CLASS_UNLIT = 3u;
 const CLASS_FOLIAGE = 5u;
+/// From this roughness on fabric mirrors nothing that the eye could tell from its fuzz.
+const DULL_FABRIC = 0.6;
 /// `rough_half` in trial.rs.
 const TRIAL_ROUGH_HALF = 0u;
 /// From this roughness on what a pixel mirrors hardly differs from what the one beside it does, so every other one asks.
@@ -116,8 +118,9 @@ fn most_here(pixel: vec2<u32>, cosine: f32, roughness: f32) -> f32 {
 
 /// Whether a surface is too rough to mirror anything here, or has light of its own only.
 fn mirrors_nothing(params: vec4<f32>) -> bool {
-    return params.x >= select(ROUGH_TO, BOXED_TO, reflection_boxes.count != 0u) || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_UNLIT
-        || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_HAIR;
+    let kind = u32(params.a * 255.0 + 0.5) & 15u;
+    return params.x >= select(ROUGH_TO, BOXED_TO, reflection_boxes.count != 0u) || kind == CLASS_UNLIT || kind == CLASS_HAIR
+        || (kind == CLASS_FABRIC && params.x >= DULL_FABRIC);
 }
 
 fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {

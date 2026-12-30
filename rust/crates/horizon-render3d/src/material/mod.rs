@@ -6,11 +6,14 @@ pub mod textures;
 mod crowns;
 pub use crowns::{Crown, CrownTable};
 
-use horizon_nanite::gpu::{CLASS_CLEARCOAT, CLASS_FOLIAGE, CLASS_GROUND, CLASS_PROTOTYPE, CLASS_STANDARD, CLASS_UNLIT, CLASSES, GpuMaterial, GpuView, MATERIAL_SLOPE_ACCENT};
+use horizon_nanite::gpu::{
+    CLASS_CLEARCOAT, CLASS_FOLIAGE, CLASS_GROUND, CLASS_PROTOTYPE, CLASS_STANDARD, CLASS_UNLIT, CLASSES, GpuMaterial, GpuView, KERNEL_ALL, KERNEL_DETAIL, KERNEL_DETAIL_LAYER, KERNEL_LAYER, KERNEL_RELIEF, KERNEL_RELIEF_DETAIL, KERNELS,
+    MATERIAL_SLOPE_ACCENT,
+};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use self::textures::{MapArrays, MapError, map_bindings};
-use crate::at_once::at_once;
+use crate::at_once::{at_once, join};
 use crate::{RenderWorld3D, TEXTURE_ARRAYS, TexturePart, Weather3D};
 use crate::capture::view_slots;
 use crate::late::Late;
@@ -18,8 +21,8 @@ use crate::frame::{Commands, FrameContext};
 use crate::pass::*;
 use crate::resources::*;
 use crate::shaders::{
-    CLASSIFY, CLASSIFY_MOVES, COMMON, COVER, DRIFT, DROPS, DRY, GEOMETRY, GROUND, GUSTS, MATERIALS, MOVES, PROTOTYPE, PUDDLES, RESOLVE, SHADE, TYPES, WET,
-    WIND,
+    CLASSIFY, CLASSIFY_MOVES, COMMON, COVER, DRIFT, DROPS, DRY, GEOMETRY, GROUND, GUSTS, KERNELS as KERNEL_CODE, MATERIALS, MOVES, PROTOTYPE, PUDDLES, RESOLVE, SHADE,
+    TYPES, WET, WIND,
 };
 use crate::trial::CLASSIFY_MOVES as BOTH_AT_ONCE;
 
@@ -74,6 +77,9 @@ const MOTION_GROUP: &[BindGroupLayoutEntry] =
 
 const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRY];
 const WET_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET];
+const KERNEL_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRY, KERNEL_CODE];
+const WET_KERNEL_SHADER: &[&str] =
+    &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET, KERNEL_CODE];
 
 const fn shade_pass(entry: &'static str, shader: &'static [&'static str]) -> PassDesc {
     PassDesc {
@@ -124,6 +130,9 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, CLASSIFY, CLASSIFY_MOVES],
         groups: &[MOTION_GROUP, GEOMETRY_GROUP, CLASSIFY_GROUP],
     },
+    // Compiled once for each entry of `KERNELS` that a scene uses, dry and wet.
+    shade_pass("cs_shade_kernel", KERNEL_SHADER),
+    wet_pass("cs_shade_kernel", WET_KERNEL_SHADER),
     // In the order of `WETTED`, and always the last. Only made once something is wet.
     wet_pass("cs_shade_standard", WET_SHADER),
     wet_pass("cs_shade_prototype", WET_SHADER),
@@ -140,6 +149,8 @@ const GROUND_PASS: usize = 6;
 const MOTION_PASS: usize = 7;
 const PLAIN_PASS: usize = 8;
 const CLASSIFY_MOVES_PASS: usize = 9;
+const KERNEL_PASS: usize = 10;
+const WET_KERNEL_PASS: usize = 11;
 /// The stages that have a second version for wet surfaces. What shines by itself looks the same in the rain.
 const WETTED: [usize; 6] = [SHADE_PASS, SHADE_PASS + 1, SHADE_PASS + 2, SHADE_PASS + 4, GROUND_PASS, PLAIN_PASS];
 const WET_PASS: usize = PASSES.len() - WETTED.len();
@@ -186,6 +197,14 @@ fn classes_of(materials: &[GpuMaterial]) -> u32 {
     // What no material has been written for reads as 0, and that is the standard one.
     let known = materials.iter().fold(1 << CLASS_STANDARD, |bits, material| bits | 1 << (material.shader_class & 15));
     if materials.is_empty() { u32::MAX } else { known }
+}
+
+/// The lists of [`KERNELS`] that these materials are on, one bit each.
+fn kernels_of(materials: &[GpuMaterial]) -> u32 {
+    if !crate::trial::KERNELS.on() {
+        return 0;
+    }
+    materials.iter().filter(|material| material.has_kernel()).fold(0, |bits, material| bits | 1 << material.list())
 }
 
 /// The looks of prototype blocks (plan section 6.4).
@@ -334,6 +353,9 @@ pub struct Material {
     wet: Late<Vec<Stage>>,
     /// Group 0 of those by view, for the generations of the view and of the scene.
     wet_views: Vec<Option<([u64; 2], wgpu::BindGroup)>>,
+    /// In the order of [`KERNELS`], each made when a material first needs it.
+    kernels: Box<[Late<Stage>; KERNELS.len()]>,
+    wet_kernels: Box<[Late<Stage>; KERNELS.len()]>,
 }
 
 fn tiles_of(size: [u32; 2]) -> [u32; 2] {
@@ -363,6 +385,8 @@ impl Material {
             maps: None,
             wet: Late::default(),
             wet_views: vec![],
+            kernels: Box::default(),
+            wet_kernels: Box::default(),
         }
     }
 
@@ -370,11 +394,50 @@ impl Material {
     /// either: they are as much work as all others here, and few scenes have rain.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
         let needed = world.weather.as_ref().is_some_and(Weather3D::gets_wet);
-        self.wet.prepare(needed, || Self::wet_stages(gpu));
+        let Self { wet, kernels, wet_kernels, .. } = self;
+        let used = kernels_of(&world.materials);
+        let each = |kernels: &mut [Late<Stage>], needed: bool, pass: usize| {
+            for (list, kernel) in KERNELS.into_iter().zip(kernels) {
+                kernel.prepare(needed && used >> list & 1 != 0, || Self::kernel(gpu, pass, list));
+            }
+        };
+        let extra = || each(&mut wet_kernels[..], needed, WET_KERNEL_PASS);
+        join(|| wet.prepare(needed, || Self::wet_stages(gpu)), || join(|| each(&mut kernels[..], true, KERNEL_PASS), extra));
+    }
+
+    /// The lists of tiles whose kernels are ready among those that `materials` need, one bit each. The others are started. Until
+    /// they are there, their materials are drawn by [`GpuMaterial::plain`].
+    pub(crate) fn ready_kernels(&mut self, gpu: &Gpu, materials: &[GpuMaterial]) -> u32 {
+        let used = kernels_of(materials);
+        let wanted = KERNELS.into_iter().zip(&mut self.kernels[..]).filter(|(list, _)| used >> list & 1 != 0);
+        wanted.fold(0, |ready, (list, kernel)| {
+            let made = kernel.get(gpu, move |gpu| Self::kernel(gpu, KERNEL_PASS, list)).is_some();
+            ready | u32::from(made) << list
+        })
+    }
+
+    /// The shader of one list of tiles.
+    fn kernel(gpu: &Gpu, pass: usize, list: u32) -> Stage {
+        let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
+        let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some("kernels.wgsl"), source });
+        let has = |lists: &[u32]| f64::from(u8::from(lists.contains(&list)));
+        let constants = [
+            ("KERNEL_LIST", f64::from(list)),
+            ("HAS_DETAIL", has(&[KERNEL_DETAIL, KERNEL_DETAIL_LAYER, KERNEL_RELIEF_DETAIL, KERNEL_ALL])),
+            ("HAS_LAYER", has(&[KERNEL_LAYER, KERNEL_DETAIL_LAYER, KERNEL_ALL])),
+            ("HAS_RELIEF", has(&[KERNEL_RELIEF, KERNEL_RELIEF_DETAIL, KERNEL_ALL])),
+        ];
+        Stage::new(gpu, &PASSES[pass], &module, &constants)
     }
 
     pub fn is_making(&self) -> bool {
-        self.wet.is_making()
+        self.wet.is_making() || self.kernels.iter().chain(&self.wet_kernels[..]).any(Late::is_making)
+    }
+
+    /// How many kernels are there, dry and wet.
+    #[cfg(test)]
+    pub fn kernels_made(&self) -> [usize; 2] {
+        [&self.kernels, &self.wet_kernels].map(|kernels| kernels.iter().filter(|kernel| kernel.is_made()).count())
     }
 
     #[cfg(test)]
@@ -388,6 +451,7 @@ impl Material {
         self.classify_moves = BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu));
         (self.scene, self.maps) = (None, None);
         self.wet = Late::default();
+        (self.kernels, self.wet_kernels) = (Box::default(), Box::default());
         self.views.clear();
         self.wet_views.clear();
     }
@@ -503,6 +567,11 @@ impl Material {
             entries.push((7, BindingResource::TextureView(cover)));
             *group = Some((made_for, stages[0].bind(ctx.gpu, 0, &entries)));
         }
+        let used = kernels_of(&ctx.world.materials);
+        for (list, kernel) in KERNELS.into_iter().zip(&mut self.wet_kernels[..]).filter(|(list, _)| used >> list & 1 != 0) {
+            // While one is missing, its surfaces stay dry.
+            kernel.get(ctx.gpu, move |gpu| Self::kernel(gpu, WET_KERNEL_PASS, list));
+        }
         true
     }
 
@@ -604,7 +673,12 @@ impl Material {
         // They share a pass, unless each of them is timed.
         let is_timed = ctx.targets.parts.is_some();
         let mut pass = with_groups(&mut ctx.encoder, groups);
-        let used = classes_of(&ctx.world.materials);
+        let kernels = kernels_of(&ctx.world.materials);
+        let mut used = classes_of(&ctx.world.materials);
+        if KERNELS.into_iter().any(|list| used >> list & 1 != 0) {
+            // Where materials without their kernel go, see `GpuMaterial::plain`.
+            used |= 1 << CLASS_CLEARCOAT;
+        }
         for (at, class) in SHADED.into_iter().enumerate().filter(|(_, class)| used >> class & 1 != 0) {
             set(pass, SHADE_PASS + at);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(class) * 16);
@@ -616,6 +690,19 @@ impl Material {
         if self.stages.len() > PLAIN_PASS {
             set(pass, PLAIN_PASS);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(PLAIN_TILES) * 16);
+        }
+        for (at, list) in KERNELS.into_iter().enumerate().filter(|(_, list)| kernels >> list & 1 != 0) {
+            let Some(dry) = self.kernels[at].made() else { continue };
+            let (stage, group) = match (wet, self.wet_kernels[at].made()) {
+                (Some((_, group)), Some(stage)) => (stage, group),
+                _ => (dry, &view.shade),
+            };
+            pass.set_pipeline(&stage.pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(list) * 16);
+        }
+        if is_timed && kernels != 0 {
+            ctx.part("shade: kernels");
         }
     }
 

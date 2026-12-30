@@ -14,7 +14,7 @@ use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D, Hair3D,
-    Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
+    Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Materials3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
     VolumeNow, answer_the_storm, gloom, with_volumes, behind_the_pivot, block_tree, collider_made_of, day, jumps, made_of_painted,
@@ -39,7 +39,7 @@ use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
 use super::materials::{
-    GroundLook, MaterialTable, RunId, block_material, dry_until, dyed, ground, imported, keeps_holes, made, raster_flags, textured,
+    GroundLook, MaterialTable, RunId, block_material, dry_until, dyed, ground, imported, keeps_holes, made, raster_flags, soaking, textured,
 };
 use super::meshes::{MeshTable, Meshes3D, ReadyMesh3D};
 use super::ring::Ring;
@@ -206,6 +206,8 @@ struct Slot {
     /// Of a block, from its canonical mesh.
     scale: Vec3,
     overrides: Vec<Material3D>,
+    /// Of the material files that it was dressed by.
+    files_version: u64,
     ground: Option<Box<GroundLook>>,
     /// The colors of the hair of a figure on its cards and its scalp.
     dye: Option<[[f32; 3]; 2]>,
@@ -1630,6 +1632,7 @@ impl Extractor3D {
             version: 0,
             scale,
             overrides: vec![],
+            files_version: 0,
             ground: None,
             dye: None,
             made_of: None,
@@ -1710,7 +1713,11 @@ impl Extractor3D {
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
             && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
-        if slot.version != version || !same || retouched || rides != slot.rides {
+        let files = walk.world.resources.get::<Materials3D>();
+        let files_version = files.map_or(0, Materials3D::version);
+        let rewritten = slot.files_version != files_version && slot.overrides.iter().any(|m| !(m.material.is_empty() && m.layer.material.is_empty()));
+        slot.files_version = files_version;
+        if slot.version != version || !same || retouched || rewritten || rides != slot.rides {
             slot.version = version;
             slot.made_for = None;
             // Given back when the new materials have theirs, so that a texture in both stays where it is.
@@ -1753,6 +1760,8 @@ impl Extractor3D {
                     _ => slot.made_of,
                 };
                 let dry = slot.crack.dry();
+                let looks: Vec<_> = slot.overrides.iter().map(|from| Materials3D::resolved(files, from)).collect();
+                let looks: Vec<&Material3D> = looks.iter().map(|look| &**look).collect();
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
@@ -1760,11 +1769,11 @@ impl Extractor3D {
                     let dry = if matches!(slot.shape, Shape::Pieces(_)) && name == INTERIOR { dry } else { 0.0 };
                     if let Shape::Pieces(pieces) = &slot.shape
                         && name == INTERIOR
-                        && !slot.overrides.iter().any(|m| m.slot == INTERIOR)
+                        && !looks.iter().any(|m| m.slot == INTERIOR)
                     {
                         if let Some(from) = pieces.picture(name) {
                             // Water gets into the cracks as it does into the thing itself.
-                            return dry_until(made(textured(&from, None, metres, &mut self.textures, &mut self.used), whole), dry);
+                            return dry_until(made(textured(&from, None, files, metres, &mut self.textures, &mut self.used), whole), dry);
                         }
                         // It looks like the thing itself.
                         (i, name) = (0, ready.slots.first().map_or("", String::as_str));
@@ -1772,13 +1781,13 @@ impl Extractor3D {
                     let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
                     let own = ready.materials.get(i).and_then(Option::as_ref);
                     let on = |look: &&Box<GroundLook>| if look.ground.slot.is_empty() { i == 0 } else { look.ground.slot == name };
-                    let over = slot.overrides.iter().rfind(named);
+                    let over = looks.iter().copied().rfind(named);
                     let by_name = || if own_slots > 1 { SurfaceType::of_name(name) } else { None };
                     let of = over.and_then(|from| from.surface.known()).filter(|_| own_slots > 1).or_else(by_name).or(whole);
                     let dressed = if let Some(look) = slot.ground.as_ref().filter(on) {
                         return ground(look, &mut self.textures, &mut self.used);
                     } else if let Some(from) = over {
-                        textured(from, own.map(|own| (own, &*ready.textures)), metres, &mut self.textures, &mut self.used)
+                        textured(from, own.map(|own| (own, &*ready.textures)), files, metres, &mut self.textures, &mut self.used)
                     } else if let Some(block) = block(name) {
                         block.into()
                     } else if let Some(from) = own {
@@ -1787,6 +1796,9 @@ impl Extractor3D {
                         GpuMaterial::default().into()
                     };
                     let mut dressed = made(dressed, of);
+                    if let Some(from) = over {
+                        dressed = soaking(dressed, from);
+                    }
                     if let Some((color, is_painted)) = slot.dye.and_then(|dye| hair::dye_for(name, own, dye)) {
                         dressed = dyed(dressed, color, is_painted);
                     }
@@ -1798,7 +1810,7 @@ impl Extractor3D {
                 let own = |i: usize| ready.materials.get(i).and_then(Option::as_ref);
                 let outlined = |i: usize| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
-                    let from = slot.overrides.iter().rfind(|m| if m.slot.is_empty() { i == 0 } else { m.slot == name });
+                    let from = looks.iter().copied().rfind(|m| if m.slot.is_empty() { i == 0 } else { m.slot == name });
                     ready.outlined.get(i) == Some(&true) && keeps_holes(from, own(i))
                 };
                 let sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;

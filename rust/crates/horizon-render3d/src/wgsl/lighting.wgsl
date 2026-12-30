@@ -1,14 +1,17 @@
 // lighting.wgsl: deferred lighting (plan section 7.1). One triangle covers the view and adds to the emissive light that
 // is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
-// Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
+// Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl, responses.wgsl and the sky's light.wgsl.
 /// `capture` is 1 for a face of a cube, 2 for one of a light probe.
 /// With `split` a shader with `PLAIN` lights all pixels that have no other layer and no lamp without a slot, and one without it the rest.
-struct LightingInputs { gi: u32, capture: u32, split: u32, pad: u32 }
+/// With `own_light` a draw with `RESPONSES` lights fabric, skin and brushed metal. Without it they are lit as an ordinary surface.
+struct LightingInputs { gi: u32, capture: u32, split: u32, own_light: u32 }
 override PLAIN: bool = false;
 // Outdoor main view with no local lights or active probe map.
 override DAY_VIEW: bool = false;
 // Lights the strands of hair and nothing else, see `lit_hair`. The other shaders leave those pixels to it.
 override HAIR: bool = false;
+// Lights fabric, skin and brushed metal and nothing else, see responses.wgsl.
+override RESPONSES: bool = false;
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -53,6 +56,12 @@ fn forest_sun() -> bool {
     return DAY_VIEW || (TRIAL_FOREST_SUN != 0u && (view.flags & (VIEW_LANDSCAPE_SKY | VIEW_FINE_AIR)) == VIEW_LANDSCAPE_SKY);
 }
 const TRIAL_CLOUD_TILES = 0u;
+/// How much of the sun and of lamps small gaps keep away that only the occlusion of a surface knows (Chan 2018).
+const TRIAL_MICRO_SHADOW = 0.0;
+/// 1 makes a surface rougher by how much its normal turns from pixel to pixel (Tokuyoshi and Kaplanyan 2021).
+const TRIAL_SMOOTH_GLOSS = 0u;
+/// 1 has rough surfaces send light back to where it comes from (Portsmouth, Kutz and Hill 2025).
+const TRIAL_ROUGH_DIFFUSE = 0u;
 
 fn cloud_light_at(pixel: vec2<u32>, position: vec3<f32>, sun: vec3<f32>) -> f32 {
     if TRIAL_CLOUD_TILES != 0u && froxel.light_count == 0u && (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
@@ -86,6 +95,17 @@ fn lighting_normal(pixel: vec2<u32>) -> vec3<f32> {
     return normalize(n);
 }
 
+/// How rough a surface is for a pixel within which its normal turns. An edge of something is no bend.
+fn smooth_gloss(pixel: vec2<u32>, n: vec3<f32>, roughness: f32) -> f32 {
+    let last = vec2<u32>(view.viewport.xy) - 1u;
+    let beside = lighting_normal(min(pixel ^ vec2<u32>(1u, 0u), last));
+    let below = lighting_normal(min(pixel ^ vec2<u32>(0u, 1u), last));
+    var turns = 0.0;
+    if dot(beside, n) > 0.8 { turns += dot(beside - n, beside - n); }
+    if dot(below, n) > 0.8 { turns += dot(below - n, below - n); }
+    return sqrt(sqrt(min(pow(roughness, 4.0) + min(0.5 * turns, 0.18), 1.0)));
+}
+
 fn point_at(pixel: vec2<u32>, grass: ptr<function, f32>) -> Point {
     var p: Point;
     let params = textureLoad(gb_params, pixel, 0);
@@ -100,7 +120,12 @@ fn point_at(pixel: vec2<u32>, grass: ptr<function, f32>) -> Point {
     let n = lighting_normal(pixel);
     // The gloss that a light probe happens to see is not there for the points around it.
     p.roughness = select(params.x, 1.0, !PLAIN && inputs.capture != 0u);
+    if TRIAL_SMOOTH_GLOSS != 0u && (packed & 15u) != CLASS_FOLIAGE { p.roughness = smooth_gloss(pixel, n, p.roughness); }
     p.coat_roughness = f32(packed >> 4u) / 15.0;
+    // These have other numbers where the rest has its metal and its coat.
+    let special = !PLAIN && has_own_light(packed & 15u);
+    let oil = p.coat_roughness;
+    if RESPONSES { p.coat_roughness = OIL_ROUGH; }
     p.crown = 1.0;
     var bulk = false;
     if (packed & 15u) == 0u {
@@ -125,8 +150,15 @@ fn point_at(pixel: vec2<u32>, grass: ptr<function, f32>) -> Point {
     }
     // Ground | 8 carries unresolved grass cover instead of metallic.
     let field = (packed & 15u) == 14u;
-    let metal = select(color.a, 0.0, field);
-    p.lit = lit_of(n, p.to_eye, color.rgb, metal, p.roughness, select(params.z, 0.0, leaf || !layers), p.coat_roughness, table, coat_table);
+    let metal = select(color.a, 0.0, field || (special && (packed & 15u) != CLASS_BRUSHED));
+    var coat = select(params.z, 0.0, leaf || !layers || special);
+    if RESPONSES && (packed & 15u) == CLASS_SKIN { coat = oil; }
+    p.lit = lit_of(n, p.to_eye, color.rgb, metal, p.roughness, coat, p.coat_roughness, table, coat_table);
+    if RESPONSES {
+        own = response_at(packed & 15u, n, p.to_eye, color.rgb, p.roughness, roots.a, params.z, oil);
+        // Ears and fingers let red light through.
+        if own.kind == CLASS_SKIN { p.through = color.rgb * SKIN_DEEP * (0.5 * params.z); }
+    }
     if bulk {
         p.lit.reflected = vec3<f32>(0.0);
         p.lit.boost = vec3<f32>(0.0);
@@ -375,12 +407,34 @@ fn answer_now(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
     if TRIAL_QUICK_LAMPS != 0u { return quick_answer(s, l, spread); }
     return answer(s, l, spread);
 }
+/// How much of the light from everywhere a rough surface returns after one bounce, EON's fit.
+fn once_returned(cosine: f32, rough: f32) -> f32 {
+    let c = 1.0 - cosine;
+    let part = c * (0.0571085289 + c * (0.491881867 + c * (-0.332181442 + c * 0.0714429953)));
+    return (1.0 + rough * part) / (1.0 + rough * 0.287793409);
+}
+/// What EON returns more than Lambert, which may be less than nothing. `alpha` stands for the roughness of the bumps that light
+/// scatters between.
+fn rough_diffuse(s: Lit, l: vec3<f32>) -> vec3<f32> {
+    let n_l = dot(s.normal, l);
+    if n_l <= 0.0 { return vec3<f32>(0.0); }
+    let rough = sqrt(s.alpha);
+    let turn = dot(l, s.to_eye) - n_l * s.n_v;
+    let over = select(turn, turn / max(n_l, s.n_v), turn > 0.0);
+    let one = (1.0 + rough * over) / (1.0 + rough * 0.287793409);
+    let mean = (1.0 + rough * 0.072488212) / (1.0 + rough * 0.287793409);
+    let many = s.diffuse * s.diffuse * mean / (1.0 - s.diffuse * (1.0 - mean));
+    let left = (1.0 - once_returned(s.n_v, rough)) * (1.0 - once_returned(n_l, rough)) / max(1.0 - mean, 1.0e-5);
+    return (s.diffuse * (one - 1.0) + many * left) * (n_l / PI);
+}
 const TRIAL_MATTE_LIGHT = 1u;
 /// The same, or without what a surface mirrors if that is left out.
 fn answer_to(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
+    if RESPONSES { return answer_own(s, l, spread); }
     if is_left_out(LEFT_GLOSS) || (TRIAL_MATTE_LIGHT != 0u && s.coat == 0.0 && all(s.boost == vec3<f32>(0.0))) {
         return s.diffuse / PI * clamp(dot(s.normal, l), 0.0, 1.0);
     }
+    if TRIAL_ROUGH_DIFFUSE != 0u { return answer_now(s, l, spread) + rough_diffuse(s, l); }
     return answer_now(s, l, spread);
 }
 /// Both parts of a lamp's way in the way that is switched on.
@@ -402,6 +456,12 @@ fn leaf_sun(p: Point, behind: f32, to_sun: vec3<f32>) -> vec3<f32> {
     let square = cosine * cosine;
     let fourth = square * square;
     return diffuse * (0.75 + 1.25 * fourth * fourth);
+}
+
+/// The part of a light that the gaps of a surface let in, for the cosine to the light and the occlusion.
+fn micro_open(p: Point, l: vec3<f32>) -> f32 {
+    let closed = 1.0 - clamp(dot(p.lit.normal, l) + 2.0 * p.occlusion * p.occlusion - 1.0, 0.0, 1.0);
+    return 1.0 - TRIAL_MICRO_SHADOW * closed;
 }
 
 fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
@@ -426,12 +486,14 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                     var response: vec3<f32>;
                     if through { response = leaf_sun(p, behind, to_sun); }
                     else { response = answer_to(p.lit, to_sun, spread); }
+                    if TRIAL_MICRO_SHADOW > 0.0 && !through { response *= micro_open(p, to_sun); }
                     sum += response * sky_light.sun * open * cloud_light_at(pixel, p.position, to_sun);
                 }
             }
         } else {
             var open = 1.0;
             if shadows { open = distant_sun(sun_open(seen), p.position, view.camera_pos, p.crown, to_sun.y); }
+            if TRIAL_MICRO_SHADOW > 0.0 { open *= micro_open(p, to_sun); }
             if open > 0.0 {
                 sum += answer_to(p.lit, to_sun, spread) * sky_light.sun * open * cloud_light_at(pixel, p.position, to_sun);
             }
@@ -497,6 +559,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                 open = local_shadow(i, lights[i].position, lights[i].source_radius, p.position, p.lit.normal, noise);
             }
             open *= cone_open(found.way);
+            if TRIAL_MICRO_SHADOW > 0.0 { open *= micro_open(p, found.way); }
             sum += light * open;
             if is_left_out(LEFT_OTHER_LAMPS) { return sum; }
         }
@@ -640,7 +703,12 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
             if any(p.through > vec3<f32>(0.0)) { behind = sky_irradiance(sky_light, -bent); }
         }
         if !matte {
-            let way = reflect(-p.to_eye, n);
+            var way = reflect(-p.to_eye, n);
+            if RESPONSES && own.stretch > 0.0 {
+                // The normals of a grain lie across it, so what it mirrors is a mean of those.
+                let turned = cross(cross(own.along, p.to_eye), own.along);
+                way = reflect(-p.to_eye, normalize(mix(n, turned, own.stretch * clamp(4.0 * p.roughness, 0.0, 1.0) * 0.5)));
+            }
             // A rough lobe leans towards the normal.
             let leaning = normalize(mix(way, n, p.roughness * p.roughness * 0.5));
             mirrored = textureSampleLevel(sky_map, linear, sky_map_place(leaning), sky_map_level(sky_map, p.roughness)).rgb;
@@ -674,7 +742,12 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>, stand: f32) -> vec3<f32
     mirrored = mirrored * clear * (1.0 - known.a) + known.rgb;
     coat_mirrored = coat_mirrored * clear * (1.0 - known.a) + known.rgb;
     let base = diffuse * (diffuse_open * (1.0 - closed.a)) + p.lit.reflected * mirrored;
-    return base * (1.0 - p.lit.coat_reflected) + p.lit.coat_reflected * coat_mirrored;
+    let coated = base * (1.0 - p.lit.coat_reflected) + p.lit.coat_reflected * coat_mirrored;
+    if RESPONSES && own.fuzz_share > 0.0 {
+        let around = arriving / PI * (diffuse_open * (1.0 - closed.a));
+        return coated * (1.0 - own.fuzz_share) + own.fuzz * own.fuzz_share * around;
+    }
+    return coated;
 }
 
 /// Metres from the glowing part of a lamp within which another glowing surface is taken for its shade.
@@ -701,7 +774,7 @@ fn is_shade_of_lamp(position: vec3<f32>) -> bool {
 fn is_plain(pixel: vec2<u32>) -> bool {
     let params = textureLoad(gb_params, pixel, 0);
     let kind = u32(params.a * 255.0 + 0.5) & 15u;
-    return params.z == 0.0 && kind != CLASS_FOLIAGE && kind != CLASS_HAIR
+    return params.z == 0.0 && kind != CLASS_FOLIAGE && kind != CLASS_HAIR && !has_own_light(kind)
         && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_ALONE) == 0u;
 }
 
@@ -866,8 +939,9 @@ fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
 fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
     if HAIR { return lit_hair(pixel, at.xy * view.viewport.zw); }
-    if !DAY_VIEW && TRIAL_DISCARD_OTHERS != 0u && inputs.split != 0u && is_plain(pixel) != PLAIN { discard; }
-    if is_left_out(LEFT_ALL) || (!DAY_VIEW && inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    if RESPONSES { if !has_own_light(u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u) { discard; } }
+    else if !DAY_VIEW && TRIAL_DISCARD_OTHERS != 0u && inputs.split != 0u && is_plain(pixel) != PLAIN { discard; }
+    if is_left_out(LEFT_ALL) || (!DAY_VIEW && !RESPONSES && inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if TRIAL_LIGHT_FLOOR != 0u {
         // Read the same three attachments without the BRDF, probes,
         // sky or neighbourhood filtering. The mask holds a single tap.
@@ -878,7 +952,10 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let root = textureLoad(gb_color, pixel, 0).rgb;
         return vec4<f32>(root * root * sky_light.sun * (cosine * open / PI), 1.0);
     }
-    if !PLAIN && (u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    if !PLAIN {
+        let kind = u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u;
+        if kind == CLASS_HAIR || (!RESPONSES && inputs.own_light != 0u && has_own_light(kind)) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    }
     if TRIAL_LIGHT_TURNS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_IS_OLD) != 0u {
         let came = at.xy - unpack2x16float(textureLoad(motion, pixel, 0).x) * view.viewport.xy;
         // What glows by itself is in there too.

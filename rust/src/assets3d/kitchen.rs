@@ -681,7 +681,8 @@ impl Kitchen {
         };
         let image = match source.whole() {
             TextureSource::File(path) => read(path)?,
-            TextureSource::Orm { occlusion, roughness, metallic } => {
+            TextureSource::Slopes(path) => texture::slopes(read(path)?),
+            TextureSource::Orm { occlusion, roughness, metallic, .. } => {
                 let maps = [occlusion, roughness, metallic];
                 let mut read = maps.map(|map| (!map.is_empty()).then(|| read(map)));
                 let maps = [read[0].take().transpose()?, read[1].take().transpose()?, read[2].take().transpose()?];
@@ -700,7 +701,7 @@ impl Kitchen {
             TextureSource::Variants(_) => unreachable!("`whole` takes it off"),
         };
         let normals = match source.whole() {
-            TextureSource::Heights { normal, .. } if !normal.is_empty() => Some(read(normal)?),
+            TextureSource::Heights { normal, .. } | TextureSource::Orm { normal, .. } if !normal.is_empty() => Some(read(normal)?),
             _ => None,
         };
         live.report(0.3);
@@ -731,6 +732,7 @@ impl Kitchen {
             TextureSource::File(_) => 0,
             TextureSource::Orm { .. } => 1,
             TextureSource::Heights { .. } => 2,
+            TextureSource::Slopes(_) => 3,
             TextureSource::Variants(_) => unreachable!("`whole` takes it off"),
         };
         let key = Key::new(PICTURE).number(what).number(kind as u32);

@@ -149,7 +149,8 @@ impl Stage {
         let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
         write(&self.scene.instances, bytemuck::cast_slice(&world.instances));
         write(&self.scene.instance_materials, bytemuck::cast_slice(&world.instance_materials));
-        write(&self.scene.materials, bytemuck::cast_slice(&world.materials));
+        let kernels = self.passes.material.ready_kernels(gpu, &world.materials);
+        write(&self.scene.materials, bytemuck::cast_slice(&crate::renderer::with_kernels(&world.materials, kernels)));
         write(&self.scene.environment, bytemuck::bytes_of(&crate::fog::seen_environment(world)));
         crate::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         crate::probe::draw_boxes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
@@ -1229,6 +1230,11 @@ fn no_frame_waits_for_a_pipeline_after_the_first_one() {
                 stage.world.grass.push(crate::grass::GrassField { origin: Vec2::splat(-5.0), spacing: 0.5, size: [21; 2], samples, ..Default::default() });
             }
             "fog" => stage.world.environment.fog_density = 0.05,
+            "a knitted ball" => {
+                let more = stage.world.materials.len() as u32;
+                stage.world.materials.push(GpuMaterialMore { weave: WEAVE_KNIT, fuzz: 1.0, ..Default::default() }.into());
+                stage.world.materials[0] = stage.world.materials[0].with_more(KERNEL_DETAIL, CLASS_FABRIC, more);
+            }
             "light probes" => {
                 stage.world.views[0].settings.gi = GiMode::Probes;
                 stage.world.environment.gi_mode = GiMode::Probes as u32;
@@ -1255,7 +1261,7 @@ fn no_frame_waits_for_a_pipeline_after_the_first_one() {
             let before = compiled_here();
             stage.shoot(&rig);
             println!("{}: the first frame of {who} compiled {} itself", rig.name, compiled_here() - before);
-            for name in ["a plant", "lamps with shadows", "the night", "a lake", "grass", "fog", "light probes"] {
+            for name in ["a plant", "lamps with shadows", "the night", "a lake", "grass", "fog", "a knitted ball", "light probes"] {
                 add(&mut stage, name);
                 let (began, here, all) = (std::time::Instant::now(), compiled_here(), compiled());
                 let mut calm = 0;
