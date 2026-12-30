@@ -224,18 +224,11 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
     let of: Vec<u8> = falls.iter().map(|(region, ..)| slot_of[*region]).collect();
     let mortar: Vec<_> = falls.iter().map(|(region, ..)| courses[*region]).collect();
     let falls: Vec<TriMesh> = falls.into_iter().map(|(_, part, ..)| part).collect();
-    let split = |part: &TriMesh, cutting: &Cutting, masonry: Option<Courses>, run: &Run| {
-        if let Some(masonry) = masonry {
-            masonry.break_out(part, cutting.pieces, cutting.seed, run).map(|pieces| Pieces { pieces, ..Pieces::default() })
-        } else {
-            cut_closed(part, cutting, Vec3::ONE, run)
-        }
-    };
     let broken = match falls.as_slice() {
-        [part] => vec![split(part, &cuttings[0], mortar[0], run)],
+        [part] => vec![split_rubble(part, &cuttings[0], mortar[0], run)],
         _ => {
             let mortar = mortar.clone();
-            each(run, falls.len(), move |at| split(&falls[at], &cuttings[at], mortar[at], &serial))?
+            each(run, falls.len(), move |at| split_rubble(&falls[at], &cuttings[at], mortar[at], &serial))?
         }
     };
     let mut rubble = Vec::new();
@@ -257,6 +250,14 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
         }));
     }
     Ok(Carved { rest: rest.mesh, rubble, taken, whole, unchecked_support })
+}
+
+fn split_rubble(part: &TriMesh, cutting: &Cutting, masonry: Option<Courses>, run: &Run) -> Result<Pieces, PiecesError> {
+    if let Some(masonry) = masonry {
+        masonry.break_out(part, cutting.pieces, cutting.seed, run).map(|pieces| Pieces { pieces, ..Pieces::default() })
+    } else {
+        cut_closed(part, cutting, Vec3::ONE, run)
+    }
 }
 
 pub(super) fn bounds(points: impl Iterator<Item = Vec3>) -> [Vec3; 2] {
