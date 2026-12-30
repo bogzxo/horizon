@@ -122,6 +122,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<super::GroundMasks3D>();
     codecs.host_resource::<super::PathMeshes>();
     codecs.host_resource::<super::paths::PathGeometry>();
+    codecs.host_resource::<super::buildings::Buildings>();
     codecs.host_resource::<super::paths::PathCells>();
     codecs.host_resource::<super::TerrainHeights3D>();
     codecs.host_resource::<super::LookFiles3D>();

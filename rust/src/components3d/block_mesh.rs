@@ -25,6 +25,7 @@ impl Default for BlockMesh3D {
 impl Component for BlockMesh3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
+        super::buildings::watch_building(ctx);
     }
     fn stays_as_it_is(&self) -> bool {
         true

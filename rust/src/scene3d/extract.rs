@@ -9,7 +9,7 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use glam::{Affine3, IVec2, Vec3, Vec4};
 
-use crate::assets3d::{AssetPath, Keep, MeshSource};
+use crate::assets3d::{AssetPath, Keep, MadeMesh, MeshSource, Whole};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
@@ -1771,15 +1771,23 @@ impl Extractor3D {
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         // What a field stands on may be beside it, and its materials aren't those of the plants.
-        let building = matches!(&slot.shape, Shape::Made(_) | Shape::Pieces(_));
-        let paints = || building.then(|| crate::components3d::building_materials(entity)).into_iter().flatten()
-            .chain(entity.enabled_components::<Material3D>().cloned());
+        let building = match &slot.shape {
+            Shape::Made(made) => matches!(made.recipe.as_ref(), MadeMesh::Building(_) | MadeMesh::Polygon { .. } | MadeMesh::BlockDraft(_)),
+            Shape::Pieces(pieces) => matches!(pieces.of.of, Whole::Made(_)),
+            _ => false,
+        };
+        let materials = if building {
+            crate::components3d::cached_building_materials(walk.world, slot.component.owner)
+        } else {
+            &[]
+        };
+        let paints = || materials.iter().chain(entity.enabled_components::<Material3D>());
         let same = match &slot.shape {
             // The materials beside it are those of the figure.
             Shape::Garment(garment) => slot.overrides == garment.looks,
             _ => {
                 is_crop
-                    || slot.overrides.iter().cloned().eq(paints())
+                    || slot.overrides.iter().eq(paints())
                         && GroundLook::is_of(slot.ground.as_deref(), entity)
                         && slot.dye == hair::dye_of(entity)
                         && slot.made_of == collider_made_of(entity)
@@ -1804,7 +1812,7 @@ impl Extractor3D {
                 slot.overrides.clone_from(&garment.looks);
             } else if !same {
                 slot.overrides.clear();
-                slot.overrides.extend(paints());
+                slot.overrides.extend(paints().cloned());
                 slot.ground = GroundLook::of(entity).map(Box::new);
                 slot.dye = hair::dye_of(entity);
                 slot.made_of = collider_made_of(entity);

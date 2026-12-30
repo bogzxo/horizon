@@ -104,7 +104,7 @@ pub(crate) fn extrude(
     low: f32,
     high: f32,
     cap_slot: u8,
-    side_slot: impl Fn(Vec2) -> u8,
+    side_slot: impl Fn(Vec2, bool) -> u8,
 ) {
     let uv = |p: Vec3| Vec2::new(p.x, p.z);
     let mut earcut = earcut::Earcut::new();
@@ -148,7 +148,7 @@ pub(crate) fn extrude(
                     normal,
                     uv,
                     [[0, 1, 2], [0, 2, 3]],
-                    side_slot(middle),
+                    side_slot(middle, index == 0),
                 );
             }
         }

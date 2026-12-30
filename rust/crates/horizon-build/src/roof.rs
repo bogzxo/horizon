@@ -6,7 +6,7 @@ use i_overlay::mesh::float::{
     style::{LineJoin, OutlineStyle},
 };
 
-use crate::mesh::{self, ROOF, Shape, edges, face, inside, point};
+use crate::mesh::{self, OUTER, ROOF, Shape, edges, face, inside, point};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RoofStyle {
@@ -47,6 +47,10 @@ pub enum RoofFault {
 const EPS: f32 = 0.001;
 const MAX_SECTIONS: usize = 32;
 
+pub(crate) fn base_height(height: f32, thickness: f32, overlap: f32) -> f32 {
+    height - thickness - overlap
+}
+
 /// The base of the roof overlaps the highest walls. Returns a flat roof and a diagnostic if a
 /// pitched roof cannot be made.
 pub(crate) fn build(
@@ -60,19 +64,19 @@ pub(crate) fn build(
     if spec.style == RoofStyle::None {
         return (mesh::building_mesh(), None);
     }
-    let base = height - thickness - overlap;
+    let base = base_height(height, thickness, overlap);
     let eave = height + thickness;
     let flat = |fault| {
         let mut mesh = mesh::building_mesh();
-        let style =
-            OutlineStyle::new(spec.overhang).line_join(LineJoin::Miter(35_f32.to_radians()));
+        let style = OutlineStyle::new(spec.overhang.max(EPS))
+            .line_join(LineJoin::Miter(35_f32.to_radians()));
         mesh::extrude(
             &mut mesh,
             &footprint.outline(&style),
             base,
             eave,
             ROOF,
-            |_| ROOF,
+            |_, _| ROOF,
         );
         (mesh, fault)
     };
@@ -251,31 +255,37 @@ impl Section {
         let ridge = ridge.map(|p| on_frame(p, self.eave + width * 0.5 * self.pitch));
         let face_center = on_frame(center, self.base + (self.eave - self.base) * 0.5);
         let mut mesh = mesh::building_mesh();
-        roof_face(&mut mesh, &bottom, face_center);
+        roof_face(&mut mesh, &bottom, face_center, ROOF);
         for i in 0..4 {
             let j = (i + 1) % 4;
-            roof_face(
-                &mut mesh,
-                &[bottom[i], bottom[j], eaves[j], eaves[i]],
-                face_center,
-            );
             let (first, second) = match (ridge_x, i) {
                 (true, 0) | (false, 1) => (0, 1),
                 (true, 2) | (false, 3) => (1, 0),
                 (_, 0) | (true, 3) => (0, 0),
                 _ => (1, 1),
             };
+            let slot = if style == RoofStyle::Gable && first == second {
+                OUTER
+            } else {
+                ROOF
+            };
+            roof_face(
+                &mut mesh,
+                &[bottom[i], bottom[j], eaves[j], eaves[i]],
+                face_center,
+                slot,
+            );
             let mut slope = vec![eaves[i], eaves[j], ridge[second]];
             if ridge[first].distance_squared(ridge[second]) > EPS * EPS {
                 slope.push(ridge[first]);
             }
-            roof_face(&mut mesh, &slope, face_center);
+            roof_face(&mut mesh, &slope, face_center, slot);
         }
         mesh
     }
 }
 
-fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3) {
+fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3, slot: u8) {
     let normal = (points[1] - points[0])
         .cross(points[2] - points[0])
         .normalize_or_zero();
@@ -292,6 +302,6 @@ fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3) {
         normal,
         |p| Vec2::new(p.dot(u), p.dot(v)),
         (2..points.len() as u32).map(|i| [0, i - 1, i]),
-        ROOF,
+        slot,
     );
 }

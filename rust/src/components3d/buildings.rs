@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets3d::{AssetPath, MadeMesh};
 use crate::blockout3d::BlockShape;
-use crate::scene::{Component, Entity, EntityId, SeenChanges, Spatial, Transform3D, World};
+use crate::scene::{
+    Component, Context, Entity, EntityId, SeenChanges, Spatial, Transform3D, World,
+};
 
 use super::sections::{MadeSection3D, SectionFamily};
 use super::{
@@ -41,10 +43,7 @@ pub(crate) fn building_recipe(world: &World, id: EntityId) -> Option<(MadeMesh, 
 pub fn floor_plan(world: &World, id: EntityId) -> Option<FloorPlan> {
     let entity = world.entity(id)?;
     let plan = entity.enabled_components::<FloorPlan3D>().next()?;
-    let path = entity.enabled_components::<Path3D>().next()?;
-    if !path.closed || path.corners != PathCorners3D::Sharp {
-        return None;
-    }
+    let path = outline_of(entity)?;
     let outline = path.points.iter().map(|point| point.xz()).collect();
     let inner_walls = plan
         .inner_walls
@@ -96,6 +95,25 @@ fn openings(world: &World, id: EntityId) -> impl Iterator<Item = (EntityId, &Ope
             let opening = entity.enabled_components::<Opening3D>().next()?;
             world.hierarchy_enabled(child).then_some((child, opening))
         })
+}
+
+fn outline_of(entity: &Entity) -> Option<&Path3D> {
+    entity
+        .enabled_components::<Path3D>()
+        .next()
+        .filter(|path| path.closed && path.corners == PathCorners3D::Sharp && path.points.len() >= 3)
+}
+
+/// Why an active plan cannot use its outline.
+pub fn invalid_plan(world: &World, id: EntityId) -> Option<&'static str> {
+    let entity = world.entity(id)?;
+    if !world.hierarchy_enabled(id) {
+        return None;
+    }
+    entity.enabled_components::<FloorPlan3D>().next()?;
+    outline_of(entity).is_none().then_some(
+        "The floor plan needs a closed Path3D with sharp corners and at least three points",
+    )
 }
 
 /// Children whose openings cannot be placed on a wall of this plan.
@@ -220,13 +238,83 @@ impl Component for BuildingPart3D {
 }
 
 #[derive(Default)]
-struct Buildings {
+pub(crate) struct Buildings {
     seen: SeenChanges,
     owners: BTreeSet<EntityId>,
     children: HashMap<usize, EntityId>,
     waiting_models: BTreeSet<EntityId>,
     preview: Option<Preview>,
     preview_changed: BTreeSet<EntityId>,
+    faults: BTreeSet<EntityId>,
+    materials: HashMap<EntityId, BuildingLooks>,
+}
+
+#[derive(Default)]
+struct BuildingLooks {
+    block_files: Option<Vec<String>>,
+    plan_files: Option<[AssetPath; 4]>,
+    materials: Vec<Material3D>,
+}
+
+impl BuildingLooks {
+    fn refresh(&mut self, entity: &Entity) {
+        let block = entity
+            .enabled_components::<BlockMesh3D>()
+            .find(|block| !block.mesh.is_empty());
+        let plan = if block.is_none() {
+            entity.enabled_components::<FloorPlan3D>().next()
+        } else {
+            None
+        };
+        let block = block.map(|block| block.materials.as_slice());
+        let plan = plan.map(|plan| {
+            [
+                &plan.outer_material,
+                &plan.inner_material,
+                &plan.floor_material,
+                &plan.roof_material,
+            ]
+        });
+        if self.block_files.as_deref() != block
+            || self.plan_files.as_ref().map(|files| files.each_ref()) != plan
+        {
+            self.block_files = block.map(<[String]>::to_vec);
+            self.plan_files = plan.map(|files| files.map(AssetPath::clone));
+            self.materials = building_materials(entity).collect();
+        }
+    }
+}
+
+pub(crate) fn cached_building_materials(world: &World, owner: EntityId) -> &[Material3D] {
+    world
+        .resources
+        .get::<Buildings>()
+        .and_then(|state| state.materials.get(&owner))
+        .map_or(&[], |looks| looks.materials.as_slice())
+}
+
+pub(super) fn watch_building(ctx: &mut Context<'_>) {
+    ctx.resources
+        .get_or_default::<Buildings>()
+        .owners
+        .insert(ctx.entity);
+}
+
+/// Tracks authoring components after an editor reads a scene without initializing it.
+pub fn prepare_buildings(world: &mut World) {
+    if world.resources.get::<Buildings>().is_none() {
+        let owners: BTreeSet<_> = world
+            .iter()
+            .filter(|(_, entity)| is_building(entity))
+            .map(|(id, _)| id)
+            .collect();
+        if !owners.is_empty() {
+            world.resources.insert(Buildings {
+                owners,
+                ..Buildings::default()
+            });
+        }
+    }
 }
 
 enum Preview {
@@ -243,7 +331,9 @@ impl Preview {
 }
 
 fn preview(world: &mut World, preview: Option<Preview>) {
-    let buildings = world.resources.get_or_default::<Buildings>();
+    let Some(buildings) = world.resources.get_mut::<Buildings>() else {
+        return;
+    };
     let old = std::mem::replace(&mut buildings.preview, preview);
     buildings
         .preview_changed
@@ -274,7 +364,10 @@ pub(crate) fn previews_building(world: &World, owner: EntityId) -> bool {
 
 /// Refresh mesh recipes and the positions of door and window models after authoring changes.
 pub fn show_buildings(world: &mut World) -> bool {
-    let mut state = std::mem::take(world.resources.get_or_default::<Buildings>());
+    let Some(state) = world.resources.get_mut::<Buildings>() else {
+        return false;
+    };
+    let mut state = std::mem::take(state);
     let mut dirty = std::mem::take(&mut state.waiting_models);
     dirty.append(&mut state.preview_changed);
     match world.changes_since(&mut state.seen) {
@@ -310,15 +403,27 @@ pub fn show_buildings(world: &mut World) -> bool {
     let mut changed = false;
     for id in dirty {
         state.children.retain(|_, owner| *owner != id);
-        if world.entity(id).is_none_or(|entity| !is_building(entity)) {
-            state.owners.remove(&id);
-        } else {
+        if let Some(entity) = world.entity(id).filter(|entity| is_building(entity)) {
             state.owners.insert(id);
+            state.materials.entry(id).or_default().refresh(entity);
             let mut nodes = world.children_of(id).unwrap_or_default().to_vec();
             while let Some(child) = nodes.pop() {
                 state.children.insert(child.index(), id);
                 nodes.extend_from_slice(world.children_of(child).unwrap_or_default());
             }
+        } else {
+            state.owners.remove(&id);
+            state.materials.remove(&id);
+        }
+        if let Some(why) = invalid_plan(world, id) {
+            if state.faults.insert(id) {
+                let name = world
+                    .entity(id)
+                    .map_or("Floor plan", |entity| entity.name.as_str());
+                crate::core::log_warning!("{name}: {why}.");
+            }
+        } else {
+            state.faults.remove(&id);
         }
         let mut recipe = building_recipe(world, id);
         match (
@@ -537,9 +642,7 @@ fn place_model(
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_opening_follows_a_wall_and_a_move_recooks_the_same_entity() {
-        let mut world = World::default();
+    fn add_house(world: &mut World) -> EntityId {
         let house = world.spawn("House");
         world.add(house, FloorPlan3D::default());
         world.add(
@@ -556,8 +659,83 @@ mod tests {
                 ..Path3D::default()
             },
         );
+        house
+    }
+
+    #[test]
+    fn a_snapshot_restores_one_opening_model_and_leaves_empty_worlds_light() {
+        let codecs = crate::assets2d::standard_snapshot_codecs(None).unwrap();
+        let mut empty = World::default();
+        assert!(!show_buildings(&mut empty));
+        let snapshot = empty.snapshot(&codecs).unwrap();
+        empty.restore(&snapshot, &codecs).unwrap();
+        assert!(!show_buildings(&mut empty));
+        assert!(empty.resources.get::<Buildings>().is_none());
+
+        let mut world = World::default();
+        let house = add_house(&mut world);
+        let door = world.spawn_child(house, "Door").unwrap();
+        let asset = AssetPath::new("models/door.glb");
+        world.add(
+            door,
+            Opening3D {
+                model: asset.clone(),
+                ..Opening3D::default()
+            },
+        );
+        world.initialize_all();
+        assert!(show_buildings(&mut world));
+        let model = placed_model(&world, door).unwrap();
+        let furnished = world.snapshot(&codecs).unwrap();
+        assert!(world.destroy(model));
+        world.restore(&furnished, &codecs).unwrap();
+        assert!(world.resources.get::<Buildings>().is_some());
+        show_buildings(&mut world);
+        show_buildings(&mut world);
+        assert_eq!(world.children_of(door).unwrap(), &[model]);
+        assert_eq!(placed_model(&world, door), Some(model));
+        assert_eq!(world.get::<Mesh3D>(model).unwrap().asset, asset);
+    }
+
+    #[test]
+    fn an_invalid_outline_reports_a_fault_even_with_no_openings() {
+        let mut world = World::default();
+        let house = add_house(&mut world);
+        world.get_mut::<Path3D>(house).unwrap().closed = false;
+        world.initialize_all();
+        show_buildings(&mut world);
+        assert!(invalid_plan(&world, house).is_some());
+        assert!(
+            world
+                .resources
+                .get::<Buildings>()
+                .unwrap()
+                .faults
+                .contains(&house)
+        );
+        assert!(world.get::<MadeSection3D>(house).is_none());
+
+        world.get_mut::<Path3D>(house).unwrap().closed = true;
+        assert!(show_buildings(&mut world));
+        assert!(invalid_plan(&world, house).is_none());
+        assert!(
+            !world
+                .resources
+                .get::<Buildings>()
+                .unwrap()
+                .faults
+                .contains(&house)
+        );
+        assert!(world.get::<MadeSection3D>(house).is_some());
+    }
+
+    #[test]
+    fn an_opening_follows_a_wall_and_a_move_recooks_the_same_entity() {
+        let mut world = World::default();
+        let house = add_house(&mut world);
         let door = world.spawn_child(house, "Door").unwrap();
         world.add(door, Opening3D::default());
+        world.initialize_all();
         assert!(show_buildings(&mut world));
         let first = world.get::<MadeSection3D>(house).unwrap().recipe.clone();
         let old = world.entity(door).unwrap().transform3d().unwrap().position;

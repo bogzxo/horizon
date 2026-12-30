@@ -36,7 +36,7 @@ pub struct FloorPlan3D {
     pub roof: RoofShape3D,
     /// Degrees. How steep a gable or hip roof is.
     pub roof_pitch: f32,
-    /// Metres that a gable or hip roof stands out beyond the walls.
+    /// Metres that the roof stands out beyond the walls.
     pub roof_overhang: f32,
     /// The material file of the walls outside.
     pub outer_material: AssetPath,
@@ -72,6 +72,7 @@ impl Default for FloorPlan3D {
 impl Component for FloorPlan3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
+        super::buildings::watch_building(ctx);
     }
     fn stays_as_it_is(&self) -> bool {
         true

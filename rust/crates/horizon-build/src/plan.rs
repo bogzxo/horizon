@@ -14,7 +14,7 @@ use i_overlay::{
 };
 
 use crate::mesh::{self, FLOOR, INNER, OUTER, Shapes, area, edges, inside, point};
-use crate::{Roof, RoofFault, roof};
+use crate::{Roof, RoofFault, RoofStyle, roof};
 
 const CLEARANCE: f32 = 0.001;
 const MAX_WALLS: usize = 256;
@@ -83,16 +83,22 @@ pub enum OpeningFault {
 pub enum PlanError {
     #[error("the outline must be a closed polygon without crossing edges")]
     Outline,
-    #[error("height, thickness or floor count is out of range")]
-    Dimensions,
+    #[error("height must be from 0.1 to 100 m")]
+    Height,
+    #[error("thickness must be from 0.005 to 20 m")]
+    Thickness,
+    #[error("floors must be from 1 to {MAX_FLOORS}")]
+    Floors,
+    #[error("roof_pitch must be from 1 to 80 degrees")]
+    RoofPitch,
+    #[error("roof_overhang must be from 0 to 20 m")]
+    RoofOverhang,
     #[error("the plan has more than 256 walls or 512 openings")]
     Limit,
     #[error("inner wall {0} must have distinct endpoints inside the outline")]
     InnerWall(usize),
     #[error("the plan must leave space between its walls")]
     NoRoom,
-    #[error("stairwell {0} must be inside a slab above the ground floor")]
-    Stairwell(usize),
     #[error(transparent)]
     Solid(#[from] csg::CsgError),
 }
@@ -140,7 +146,7 @@ impl FloorPlan {
             let bottom = floor as f32 * self.height;
             let top = bottom + self.clear_height(floor);
             let mut walls = mesh::building_mesh();
-            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, |mid| {
+            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, |mid, _| {
                 if inside(&outline, mid) { INNER } else { OUTER }
             });
             let cutters = self
@@ -169,7 +175,7 @@ impl FloorPlan {
                 }
             }
             pieces.push(walls);
-            let slab = self.slab(&layout, floor)?;
+            let slab = self.slab(&layout, floor);
             let mut slab_mesh = mesh::building_mesh();
             mesh::extrude(
                 &mut slab_mesh,
@@ -177,7 +183,7 @@ impl FloorPlan {
                 bottom - self.slab_depth() - if join { CLEARANCE } else { 0.0 },
                 bottom + if join { CLEARANCE } else { 0.0 },
                 FLOOR,
-                |_| FLOOR,
+                |_, exterior| if exterior { OUTER } else { FLOOR },
             );
             pieces.push(slab_mesh);
         }
@@ -187,7 +193,7 @@ impl FloorPlan {
             &layout.footprint[0],
             self.height * self.floors as f32,
             self.slab_depth(),
-            self.thickness * 0.6,
+            self.roof_overlap(),
         );
         pieces.push(roof);
         if join {
@@ -234,6 +240,7 @@ impl FloorPlan {
         if opening.floor >= self.floors {
             return Err(OpeningFault::Floor);
         }
+        let clear_height = self.opening_height(opening.floor);
         let length = a.distance(b);
         let half = opening.size.x * 0.5;
         let past_start = opening.along - half;
@@ -245,16 +252,13 @@ impl FloorPlan {
             || opening.sill < 0.0
             || past_start < -CLEARANCE
             || before_end < -CLEARANCE
-            || opening.sill + opening.size.y > self.clear_height(opening.floor) + CLEARANCE
+            || opening.sill + opening.size.y > clear_height + CLEARANCE
         {
             return Err(OpeningFault::Size);
         }
         let min = past_start.max(CLEARANCE);
         let max = (opening.along + half).min(length - CLEARANCE);
-        let height = opening
-            .size
-            .y
-            .min(self.clear_height(opening.floor) - opening.sill - CLEARANCE);
+        let height = opening.size.y.min(clear_height - opening.sill - CLEARANCE);
         if max - min < CLEARANCE || height < CLEARANCE {
             return Err(OpeningFault::Size);
         }
@@ -281,6 +285,23 @@ impl FloorPlan {
             self.height
         } else {
             self.height - self.slab_depth()
+        }
+    }
+
+    fn roof_overlap(&self) -> f32 {
+        self.thickness * 0.6
+    }
+
+    fn opening_height(&self, floor: u32) -> f32 {
+        if floor + 1 == self.floors && self.roof.style != RoofStyle::None {
+            let bottom = floor as f32 * self.height;
+            roof::base_height(
+                self.floors as f32 * self.height,
+                self.slab_depth(),
+                self.roof_overlap(),
+            ) - bottom
+        } else {
+            self.clear_height(floor)
         }
     }
 
@@ -313,13 +334,25 @@ impl FloorPlan {
         {
             return Err(PlanError::Limit);
         }
-        if !(0.1..=100.0).contains(&self.height)
-            || !(0.005..=20.0).contains(&self.thickness)
-            || !(1..=MAX_FLOORS).contains(&self.floors)
-            || !(1.0..=80.0).contains(&self.roof.pitch)
-            || !(0.0..=20.0).contains(&self.roof.overhang)
-        {
-            return Err(PlanError::Dimensions);
+        for (in_range, why) in [
+            ((0.1..=100.0).contains(&self.height), PlanError::Height),
+            (
+                (0.005..=20.0).contains(&self.thickness),
+                PlanError::Thickness,
+            ),
+            ((1..=MAX_FLOORS).contains(&self.floors), PlanError::Floors),
+            (
+                (1.0..=80.0).contains(&self.roof.pitch),
+                PlanError::RoofPitch,
+            ),
+            (
+                (0.0..=20.0).contains(&self.roof.overhang),
+                PlanError::RoofOverhang,
+            ),
+        ] {
+            if !in_range {
+                return Err(why);
+            }
         }
         let outline = self
             .outline
@@ -359,27 +392,20 @@ impl FloorPlan {
         })
     }
 
-    fn slab(&self, layout: &Layout, floor: u32) -> Result<Shapes, PlanError> {
+    fn slab(&self, layout: &Layout, floor: u32) -> Shapes {
         let mut slab = layout.footprint.clone();
-        for (index, hole) in self.stairwells.iter().enumerate() {
-            if hole.floor == 0 || hole.floor >= self.floors {
-                return Err(PlanError::Stairwell(index));
-            }
-            if hole.floor != floor {
-                continue;
-            }
-            if !simple(&hole.corners)
-                || !hole
-                    .corners
-                    .iter()
-                    .all(|&p| inside(&layout.footprint[0][0], p))
-            {
-                return Err(PlanError::Stairwell(index));
-            }
+        if floor == 0 {
+            return slab;
+        }
+        for hole in self
+            .stairwells
+            .iter()
+            .filter(|hole| hole.floor == floor && simple(&hole.corners))
+        {
             let cutter = vec![vec![hole.corners.map(|p| p.to_array()).to_vec()]];
             slab = overlay(&slab, &cutter, OverlayRule::Difference);
         }
-        Ok(slab)
+        slab
     }
 }
 
@@ -583,6 +609,100 @@ mod tests {
             plan.place_opening(plan.openings[0]).unwrap().position,
             door - Vec3::Z
         );
+    }
+
+    #[test]
+    fn only_the_part_of_a_stairwell_over_a_slab_is_cut() {
+        let mut plan = plan();
+        let well = |lo: Vec2, hi: Vec2| Stairwell {
+            floor: 1,
+            corners: [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)],
+        };
+        let inside_well = well(Vec2::new(1.0, 1.0), Vec2::new(2.0, 3.0));
+        let outside_well = well(Vec2::splat(30.0), Vec2::splat(34.0));
+        let partial_well = well(Vec2::new(-1.0, 4.0), Vec2::new(0.7, 5.0));
+        plan.stairwells = vec![inside_well, outside_well, partial_well];
+        let layout = plan.layout().unwrap();
+        let over_floor = |shapes: &Shapes, point| {
+            shapes.iter().any(|shape| {
+                inside(&shape[0], point) && !shape[1..].iter().any(|hole| inside(hole, point))
+            })
+        };
+        let slab = plan.slab(&layout, 1);
+        assert!(!over_floor(&slab, Vec2::new(1.5, 2.0)));
+        assert!(!over_floor(&slab, Vec2::new(0.3, 4.5)));
+        assert!(over_floor(&slab, Vec2::new(1.0, 4.5)));
+        assert!(over_floor(&plan.slab(&layout, 0), Vec2::new(1.5, 2.0)));
+        plan.stairwells.remove(1);
+        let size = |shapes: &Shapes| {
+            shapes
+                .iter()
+                .flat_map(|shape| shape.iter())
+                .map(|contour| area(contour))
+                .sum::<f32>()
+        };
+        assert!((size(&slab) - size(&plan.slab(&layout, 1))).abs() < 0.001);
+        plan.build().unwrap().mesh.validate().unwrap();
+    }
+
+    #[test]
+    fn the_highest_top_floor_opening_clears_the_roof() {
+        let mut plan = plan();
+        plan.roof.style = RoofStyle::Gable;
+        let floor = plan.floors - 1;
+        let height = plan.opening_height(floor);
+        let opening = Opening {
+            wall: 0,
+            along: 2.0,
+            size: Vec2::new(1.0, height),
+            sill: 0.0,
+            floor,
+        };
+        assert!(
+            plan.place_opening(Opening {
+                size: Vec2::new(1.0, height + 0.02),
+                ..opening
+            })
+            .is_err()
+        );
+        plan.openings.push(opening);
+        let building = plan.build().unwrap();
+        let placed = building.openings[0].as_ref().unwrap();
+        let ray = Vec2::new(placed.position.x, placed.position.y + placed.size.y - 0.005);
+        let hits_front_wall = |[a, b, c]: [Vec3; 3]| {
+            let flat = |p: Vec3| Vec2::new(p.x, p.y);
+            let (u, v, travel) = (flat(b - a), flat(c - a), ray - flat(a));
+            let dots = u.perp_dot(v);
+            if dots.abs() < 1e-7 {
+                return false;
+            }
+            let (s, t) = (travel.perp_dot(v) / dots, u.perp_dot(travel) / dots);
+            let z = a.z + s * (b.z - a.z) + t * (c.z - a.z);
+            s >= 0.0 && t >= 0.0 && s + t <= 1.0 && z.abs() <= 1.0
+        };
+        assert!(!building.mesh.indices.iter().any(|triangle| {
+            hits_front_wall(triangle.map(|i| building.mesh.positions[i as usize]))
+        }));
+    }
+
+    #[test]
+    fn hip_roofs_on_square_and_oblong_plans_are_closed_solids() {
+        let mut plan = plan();
+        plan.roof.style = RoofStyle::Hip;
+        plan.inner_walls.clear();
+        for length in [5.0, 9.0] {
+            plan.outline = vec![
+                Vec2::ZERO,
+                Vec2::X * length,
+                Vec2::new(length, 5.0),
+                Vec2::Y * 5.0,
+            ];
+            let building = plan.build().unwrap();
+            assert_eq!(building.roof_fault, None);
+            let solid = plan.solid().unwrap();
+            let faces = crate::PolygonMesh::from_triangles(&solid).unwrap();
+            faces.validate().unwrap();
+        }
     }
 
     #[test]
