@@ -738,10 +738,9 @@ mod tests {
         assert!(polygons.faces.iter().any(|face| polygons.materials[face.material as usize] == "Roof"));
     }
 
-    #[test]
-    fn slanted_walls_keep_their_openings_and_make_an_editable_solid() {
-        for degrees in [17.0_f32, 45.0] {
-            for offset in [Vec2::ZERO, Vec2::splat(60.0)] {
+    fn turned_plans() -> impl Iterator<Item = (f32, Vec2, FloorPlan)> {
+        [17.0_f32, 45.0].into_iter().flat_map(|degrees| {
+            [Vec2::ZERO, Vec2::splat(60.0)].into_iter().map(move |offset| {
                 let mut plan = plan();
                 let turn = Vec2::from_angle(degrees.to_radians());
                 for point in plan.outline.iter_mut().chain(plan.inner_walls.iter_mut().flatten()) {
@@ -753,22 +752,54 @@ mod tests {
                     Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 0 },
                     Opening { wall: 2, along: 1.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 1 },
                 ]);
-                let build = plan.build().unwrap_or_else(|why| {
-                    panic!("building at {degrees} degrees and {offset}: {why}")
-                });
-                assert!(
-                    build.openings.iter().all(Result::is_ok),
-                    "openings at {degrees} degrees and {offset}: {:?}",
-                    build.openings
-                );
-                let solid = plan.solid().unwrap_or_else(|why| {
-                    panic!("solid at {degrees} degrees and {offset}: {why}")
-                });
-                let polygons = crate::PolygonMesh::from_triangles(&solid).unwrap_or_else(|why| {
-                    panic!("editable solid at {degrees} degrees and {offset}: {why}")
-                });
-                polygons.validate().unwrap();
+                (degrees, offset, plan)
+            })
+        })
+    }
+
+    #[test]
+    fn slanted_walls_keep_their_openings_and_collision() {
+        for (degrees, offset, plan) in turned_plans() {
+            let built = plan.build().unwrap_or_else(|why| panic!("building at {degrees} degrees and {offset}: {why}"));
+            assert!(built.roof_fault.is_none(), "{degrees} degrees and {offset}: {:?}", built.roof_fault);
+            let solid = plan.solid().unwrap_or_else(|why| panic!("solid at {degrees} degrees and {offset}: {why}"));
+            solid.validate().unwrap();
+            let hits = |center: Vec3, normal: Vec3| {
+                let start = center - normal;
+                let step = normal * 2.0;
+                solid.indices.iter().any(|triangle| {
+                    let points = triangle.map(|i| solid.positions[i as usize]);
+                    let [a, b, c] = points;
+                    let plane = (b - a).cross(c - a).normalize_or_zero();
+                    let toward = step.dot(plane);
+                    if toward.abs() < 1e-6 {
+                        return false;
+                    }
+                    let along = (a - start).dot(plane) / toward;
+                    let hit = start + step * along;
+                    (0.0..=1.0).contains(&along)
+                        && mesh::edges(&points).all(|(&u, &v)| (v - u).cross(hit - u).dot(plane) >= -1e-6)
+                })
+            };
+            for opening in built.openings {
+                let placed = opening.unwrap_or_else(|why| panic!("opening at {degrees} degrees and {offset}: {why:?}"));
+                let center = placed.position + Vec3::Y * (placed.size.y * 0.5);
+                let normal = placed.rotation * Vec3::Z * 0.3;
+                let beside = placed.rotation * Vec3::X * (placed.size.x * 0.5 + 0.12);
+                assert!(!hits(center, normal), "opening is blocked at {degrees} degrees and {offset}");
+                assert!(hits(center + beside, normal), "wall is missing at {degrees} degrees and {offset}");
             }
+        }
+    }
+
+    #[test]
+    fn slanted_walls_become_editable_faces() {
+        for (degrees, offset, plan) in turned_plans() {
+            let solid = plan.solid().unwrap_or_else(|why| panic!("solid at {degrees} degrees and {offset}: {why}"));
+            let polygons = crate::PolygonMesh::from_triangles(&solid).unwrap_or_else(|why| {
+                panic!("editable solid at {degrees} degrees and {offset}: {why}")
+            });
+            polygons.validate().unwrap();
         }
     }
 
