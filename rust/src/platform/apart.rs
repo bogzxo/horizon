@@ -19,12 +19,13 @@ use super::*;
 /// As much as the main thread of a program has, see `build.rs`. Only addresses, memory is taken where the stack is used.
 const STACK: usize = 8 << 20;
 
-/// How many threads a game has that has one of its own: 3, with the window and the renderer. `HORIZON_THREADS` sets fewer to compare
-/// them: 2 leaves the renderer with the game, and with 1 the player runs everything in the event loop.
+/// How many threads the player gives a game. With 1 it runs everything in the event loop, 2 gives the game a thread beside the one of
+/// its window, and 3 the renderer one too. `HORIZON_THREADS` sets it. It stays at 1 until a surface can be made on the game's thread,
+/// which winit refuses on Windows.
 pub fn game_threads() -> u32 {
     static THREADS: LazyLock<u32> = LazyLock::new(|| {
         let set = std::env::var("HORIZON_THREADS").ok().and_then(|text| text.trim().parse().ok());
-        set.filter(|threads| (1..=3).contains(threads)).unwrap_or(3)
+        set.filter(|threads| (1..=3).contains(threads)).unwrap_or(1)
     });
     *THREADS
 }
