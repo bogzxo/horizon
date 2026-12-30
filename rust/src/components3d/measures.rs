@@ -380,17 +380,49 @@ const MEASURES: &[(&str, &[Measure])] = &[
     ),
     (
         "Road3D",
-        &[slider("shoulder", 0.0, 10.0, Unit::METRES), slider("slope_limit", 1.0, 45.0, Unit::DEGREES)],
+        &[
+            slider("shoulder", 0.0, 10.0, Unit::METRES),
+            slider("slope_limit", 1.0, 45.0, Unit::DEGREES),
+            only("surface_length", Unit::METRES),
+            only("corner_radius", Unit::METRES),
+        ],
     ),
     ("TerrainHole3D", &[only("size", Unit::METRES)]),
     (
-        "Fence3D",
+        "PathMesh3D",
         &[
             slider("edge_distance", 0.0, 5.0, Unit::METRES),
             slider("spacing", 0.0, 30.0, Unit::METRES),
             slider("ground_offset", -1.0, 1.0, Unit::CENTIMETRES),
         ],
     ),
+    (
+        "Tube3D",
+        &[
+            slider("radius", 0.005, 0.5, Unit::CENTIMETRES),
+            slider("sag", 0.0, 0.3, Unit::PERCENT),
+            slider("count", 1.0, 8.0, Unit::NONE),
+            slider("spacing", 0.0, 2.0, Unit::METRES),
+            slider("height", 0.0, 20.0, Unit::METRES),
+            slider("bend_radius", 0.0, 2.0, Unit::METRES),
+            slider("sides", 3.0, 32.0, Unit::NONE),
+        ],
+    ),
+    (
+        "FloorPlan3D",
+        &[
+            slider("height", 2.0, 6.0, Unit::METRES),
+            slider("thickness", 0.05, 1.0, Unit::CENTIMETRES),
+            slider("floors", 1.0, 10.0, Unit::NONE),
+            slider("roof_pitch", 5.0, 70.0, Unit::DEGREES),
+            slider("roof_overhang", 0.0, 2.0, Unit::METRES),
+        ],
+    ),
+    (
+        "Opening3D",
+        &[slider("along", 0.0, 20.0, Unit::METRES), only("size", Unit::METRES), slider("sill", 0.0, 3.0, Unit::METRES)],
+    ),
+    ("KitPiece3D", &[only("size", Unit::METRES)]),
     (
         "River3D",
         &[

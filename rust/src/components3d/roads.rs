@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use super::{GroundFrame, GroundPart3D, place};
+use super::{AssetPath, GroundFrame, GroundPart3D, place};
 use crate::nature::{Cut, Line};
 use crate::scene::{Component, Context};
 
@@ -31,11 +31,41 @@ pub struct Road3D {
     pub follows_terrain: bool,
     /// How steep it is at most, in degrees.
     pub slope_limit: f32,
+    /// Reserved for the road surface material.
+    #[serde(default)]
+    pub surface: AssetPath,
+    /// Reserved for the surface repeat length in meters.
+    #[serde(default = "usual_surface_length")]
+    pub surface_length: f32,
+    /// Reserved for the junction surface material.
+    #[serde(default)]
+    pub junction_surface: AssetPath,
+    /// Reserved for the junction corner radius in meters.
+    #[serde(default = "usual_corner_radius")]
+    pub corner_radius: f32,
+}
+
+fn usual_surface_length() -> f32 {
+    1.0
+}
+
+fn usual_corner_radius() -> f32 {
+    2.0
 }
 
 impl Default for Road3D {
     fn default() -> Self {
-        Self { shoulder: 1.5, terrain_layer: String::new(), shapes_terrain: true, follows_terrain: true, slope_limit: 10.0 }
+        Self {
+            shoulder: 1.5,
+            terrain_layer: String::new(),
+            shapes_terrain: true,
+            follows_terrain: true,
+            slope_limit: 10.0,
+            surface: AssetPath::default(),
+            surface_length: usual_surface_length(),
+            junction_surface: AssetPath::default(),
+            corner_radius: usual_corner_radius(),
+        }
     }
 }
 

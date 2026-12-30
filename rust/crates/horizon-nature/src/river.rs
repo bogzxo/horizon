@@ -515,7 +515,7 @@ mod tests {
     fn brook() -> (Path3D, River3D) {
         let points =
             vec![Vec3::new(0.0, 4.0, 0.0), Vec3::new(12.0, 3.6, 5.0), Vec3::new(30.0, 3.0, 2.0), Vec3::new(45.0, 3.0, 20.0)];
-        let path = Path3D { points, widths: vec![4.0, 2.0, 6.0], width: 4.0, closed: false };
+        let path = Path3D { points, widths: vec![4.0, 2.0, 6.0], width: 4.0, closed: false, corners: Default::default() };
         (path, River3D { depth: 0.8, speed: 1.2, rise: 0.4, ..Default::default() })
     }
 
