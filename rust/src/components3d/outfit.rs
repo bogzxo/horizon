@@ -332,6 +332,82 @@ impl Default for Garment3D {
     }
 }
 
+/// A named combination of garments stored as an `.outfit.hor` file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutfitFile {
+    pub garments: Vec<Garment3D>,
+}
+
+impl OutfitFile {
+    pub const ENDING: &str = ".outfit.hor";
+    const NAME: &str = "outfit";
+
+    /// # Errors
+    /// A sentence that says what is wrong in the outfit.
+    pub fn read(text: &str) -> Result<Self, String> {
+        if text.len() > MOST_BYTES {
+            return Err("exceeds 1 MB".into());
+        }
+        let said = horizon_hidl::read_declarations(Self::NAME, text).map_err(|error| error.to_string())?;
+        let [(name, Value::Object(all))] = &said[..] else { return Err("Expected let outfit = { garments: […] };".into()) };
+        if name != Self::NAME {
+            return Err("Expected let outfit = { garments: […] };".into());
+        }
+        only(all, &["garments"], Self::NAME)?;
+        let Some(Value::Array(garments)) = find(all, "garments") else { return Err("outfit: garments must be a list".into()) };
+        let garments = garments.iter().map(Self::garment).collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { garments })
+    }
+
+    fn garment(value: &Value) -> Result<Garment3D, String> {
+        let fields = fields(value, "outfit garment")?;
+        only(fields, &["garment", "tint", "denier", "wear"], "outfit garment")?;
+        let garment = find(fields, "garment").ok_or("outfit garment: missing garment")?;
+        let garment = text_of(garment, "outfit garment")?;
+        if !garment.ends_with(END) {
+            return Err("outfit garment: expected a .garment.hor file".into());
+        }
+        let number = |name: &str, default, high| match find(fields, name) {
+            None => Ok(default),
+            Some(Value::Number(value)) if (0.0..=high).contains(value) => Ok(*value as f32),
+            _ => Err(format!("outfit garment: {name} must be a number from 0 to {high}")),
+        };
+        let tint = match find(fields, "tint") {
+            None => Color::WHITE,
+            Some(Value::Vector(rgb)) if rgb.iter().all(|value| (0.0..=1.0).contains(value)) => match rgb.as_slice() {
+                &[r, g, b, a] => Color::rgba(r, g, b, a),
+                &[r, g, b] => Color::rgba(r, g, b, 1.0),
+                _ => return Err("outfit garment: tint must have three or four channels".into()),
+            },
+            _ => return Err("outfit garment: tint must have channels from 0 to 1".into()),
+        };
+        Ok(Garment3D { garment: AssetPath::new(&garment), tint, denier: number("denier", 0.0, 100.0)?, wear: number("wear", 1.0, 1.0)? })
+    }
+
+    /// # Errors
+    /// What can't be written, such as a channel that is no number.
+    pub fn write(&self) -> Result<String, String> {
+        let garment = |own: &Garment3D| {
+            let usual = Garment3D::default();
+            let mut fields = vec![("garment".to_owned(), Value::String(own.garment.as_str().to_owned()))];
+            if own.tint != usual.tint {
+                let Color { r, g, b, a } = own.tint;
+                fields.push(("tint".to_owned(), Value::Vector(vec![r, g, b, a])));
+            }
+            let number = |value: f32| Value::Number(value.to_string().parse().unwrap_or(f64::from(value)));
+            if own.denier != usual.denier {
+                fields.push(("denier".to_owned(), number(own.denier)));
+            }
+            if own.wear != usual.wear {
+                fields.push(("wear".to_owned(), number(own.wear)));
+            }
+            Value::Object(fields)
+        };
+        let contents = Value::Object(vec![("garments".into(), Value::Array(self.garments.iter().map(garment).collect()))]);
+        HidlDocument::new().declare(Self::NAME, Item::Value(contents), None).write().map_err(|error| error.message)
+    }
+}
+
 /// Lets scripts change what a figure wears, beside its [`Garment3D`]s.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outfit3D {

@@ -145,7 +145,7 @@ pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
 pub(crate) use volume::{VolumeNow, with_volumes};
 pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
-pub use outfit::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Outfit3D, Support3D, take_off, wear, worn};
+pub use outfit::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Outfit3D, OutfitFile, Support3D, take_off, wear, worn};
 pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 
 /// How a [`Mesh3D`] participates in shadow maps and cameras.
