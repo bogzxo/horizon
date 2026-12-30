@@ -168,19 +168,26 @@ struct Wanted {
 
 impl PartialEq for Wanted {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.cells, &other.cells) && self.growth == other.growth && Arc::ptr_eq(&self.paint, &other.paint)
+        Arc::ptr_eq(&self.cells, &other.cells) && self.size == other.size && self.growth == other.growth && Arc::ptr_eq(&self.paint, &other.paint)
     }
 }
 
 /// What has grown of one component.
 struct Grown {
     painted: String,
-    shown: Option<Shown3D>,
+    shown: Option<Display>,
     /// What `shown` was made from.
     of: Option<Wanted>,
-    coming: Option<(Wanted, Arc<OnceLock<Cover>>)>,
+    coming: Option<(Wanted, Arc<OnceLock<Display>>)>,
     plants: Plants,
     seen: bool,
+}
+
+/// The paint and the cover are on the same grid, even when the file used smaller cells.
+#[derive(Clone)]
+struct Display {
+    shown: Shown3D,
+    paint: Arc<Paint>,
 }
 
 /// How much of a [`Growth3D`] there is all over its model.
@@ -213,12 +220,14 @@ impl Growths3D {
         self.hands.insert(painted.to_owned(), (size, paint.clone()));
         let Some(changed) = changed else { return };
         for grown in self.grown.values_mut().filter(|grown| grown.painted == painted && grown.coming.is_none()) {
-            let (Some(of), Some(shown)) = (&mut grown.of, &mut grown.shown) else { continue };
+            let (Some(of), Some(display)) = (&mut grown.of, &mut grown.shown) else { continue };
             let Some(cells) = of.cells.get().filter(|cells| cells.size() == size) else { continue };
-            Arc::make_mut(&mut shown.cover).follow(cells, &of.growth, &paint, changed);
+            Arc::make_mut(&mut display.shown.cover).follow(cells, &of.growth, &paint, changed);
+            display.paint = paint.clone();
+            of.size = size;
             of.paint = paint.clone();
             self.version += 1;
-            shown.version = self.version;
+            display.shown.version = self.version;
         }
     }
 
@@ -233,16 +242,16 @@ impl Growths3D {
         self.grown.get(&growth)?.of.as_ref()?.cells.get()
     }
 
-    /// What is painted for a [`Growth3D`], by hand or in its file.
+    /// What is painted for a [`Growth3D`], fitted to the cells that the brush uses now.
     #[must_use]
     pub fn painted(&self, growth: ComponentId) -> Option<&Arc<Paint>> {
-        Some(&self.grown.get(&growth)?.of.as_ref()?.paint)
+        Some(&self.grown.get(&growth)?.shown.as_ref()?.paint)
     }
 
     /// What a renderer shows of a [`Growth3D`]. That from before a change stays until the new one is ready.
     #[must_use]
     pub fn shown(&self, growth: ComponentId) -> Option<&Shown3D> {
-        self.grown.get(&growth)?.shown.as_ref()
+        Some(&self.grown.get(&growth)?.shown.as_ref()?.shown)
     }
 
     /// Where one of the [`Growth3D::plants`] stands. The same list as long as nothing has changed.
@@ -252,7 +261,7 @@ impl Growths3D {
 
     /// The entities on which something is to be seen.
     pub(crate) fn models(&self) -> impl Iterator<Item = EntityId> {
-        let has_any = |shown: &Shown3D| shown.cover.bricks().next().is_some();
+        let has_any = |display: &Display| display.shown.cover.bricks().next().is_some();
         self.grown.iter().filter(move |(_, grown)| grown.shown.as_ref().is_some_and(has_any)).map(|(id, _)| id.owner)
     }
 
@@ -300,12 +309,11 @@ impl Growths3D {
             grown.painted.clone_from(&look.painted);
         }
         let mut changed = false;
-        if let Some((of, cover)) = grown.coming.take_if(|(_, cover)| cover.get().is_some()) {
-            let cover = Arc::try_unwrap(cover).map_or_else(|cover| cover.get().cloned(), OnceLock::into_inner).unwrap_or_default();
+        if let Some((of, ready)) = grown.coming.take_if(|(_, ready)| ready.get().is_some()) {
+            let mut display = ready.get().unwrap().clone();
             self.version += 1;
-            // They are larger than asked for where there would be too many of them.
-            let size = of.cells.get().map_or(of.size, Cells::size);
-            grown.shown = Some(Shown3D { cover: Arc::new(cover), size, version: self.version });
+            display.shown.version = self.version;
+            grown.shown = Some(display);
             grown.of = Some(of);
             changed = true;
         }
@@ -320,8 +328,9 @@ impl Growths3D {
             let mesh = &self.models[&mesh_of(entity)].mesh;
             grown.coming = Some((wanted.clone(), start(wanted, mesh.clone())));
         }
-        if let (Some(of), Some(shown), Some(matrix)) = (&grown.of, &grown.shown, world.world_matrix(id)) {
+        if let (Some(of), Some(display), Some(matrix)) = (&grown.of, &grown.shown, world.world_matrix(id)) {
             let mesh = CollisionMesh { indices: of.triangles.clone(), ..self.models[&mesh_of(entity)].mesh.clone() };
+            let shown = &display.shown;
             changed |= grown.plants.follow(look, shown.version, &shown.cover, &of.cells, &mesh, of.growth.up, matrix, light);
         }
         changed
@@ -347,7 +356,9 @@ impl Growths3D {
         if !Arc::ptr_eq(&model.mesh.positions, &mesh.positions) || !Arc::ptr_eq(&model.mesh.indices, &mesh.indices) {
             *model = Model { mesh: mesh.clone(), surfaces: vec![] };
         }
-        let (cells, triangles) = match model.surfaces.iter().find(|surface| surface.size == size.to_bits() && surface.allowed == allowed) {
+        let (cells, triangles) = match model.surfaces.iter().find(|surface| {
+            surface.allowed == allowed && (surface.size == size.to_bits() || surface.cells.get().is_some_and(|cells| cells.size() == size))
+        }) {
             Some(surface) => (surface.cells.clone(), surface.triangles.clone()),
             None => {
                 // Those of another size are only there as long as something is shown with them.
@@ -491,7 +502,7 @@ fn growable_triangles(mesh: &CollisionMesh, allowed: &[bool]) -> Arc<[[u32; 3]]>
 }
 
 /// Lets another thread work out a cover, and the cells of its model if nobody has.
-fn start(wanted: Wanted, mesh: CollisionMesh) -> Arc<OnceLock<Cover>> {
+fn start(wanted: Wanted, mesh: CollisionMesh) -> Arc<OnceLock<Display>> {
     let cover = Arc::new(OnceLock::new());
     let to = cover.clone();
     let work = move || {
@@ -499,8 +510,14 @@ fn start(wanted: Wanted, mesh: CollisionMesh) -> Arc<OnceLock<Cover>> {
             let points: Vec<Vec3> = mesh.positions.iter().map(|at| Vec3::from(*at)).collect();
             Cells::new(&points, &wanted.triangles, wanted.size)
         });
-        let paint = (cells.size() != wanted.size && !wanted.paint.is_empty()).then(|| wanted.paint.fitted(wanted.size, cells));
-        _ = to.set(Cover::new(cells, &wanted.growth, paint.as_ref().unwrap_or(wanted.paint.as_ref())));
+        let size = cells.size();
+        let paint = if size != wanted.size && !wanted.paint.is_empty() {
+            Arc::new(wanted.paint.fitted(wanted.size, cells))
+        } else {
+            wanted.paint
+        };
+        let shown = Shown3D { cover: Arc::new(Cover::new(cells, &wanted.growth, &paint)), size, version: 0 };
+        _ = to.set(Display { shown, paint });
     };
     on_another_thread(work);
     cover
@@ -684,5 +701,56 @@ mod tests {
         world.resources.insert(files);
         wait(&mut world);
         assert!(at(&world, growth, front) > 0.9);
+    }
+
+    #[test]
+    fn a_stroke_keeps_existing_paint_when_a_dense_mesh_uses_larger_cells() {
+        let painted = "growth/House.growth#moss";
+        let (mut world, _, growth) = scene(Growth3D { painted: painted.into(), ..Default::default() });
+        let original = wall();
+        let size = 0.025;
+        let positions: Vec<_> = original.positions.iter().copied().map(Vec3::from).collect();
+        let fine = Cells::new(&positions, &original.indices, size);
+        let first = Vec3::new(-1.0, 1.5, 0.2);
+        let second = Vec3::new(1.0, 1.5, 0.2);
+        let brush = Brush { strength: 1.0, radius: 0.4, ..Default::default() };
+        let mut paint = Paint::default();
+        paint.dab(&fine.reach(first, Vec3::Z, brush.radius), &brush, &mut Patch::default());
+
+        // Many overlapping triangles reach the sampling limit while the visible wall stays small.
+        let dense = CollisionMesh { indices: original.indices.repeat(80).into(), ..original };
+        provide_collision(&mut world, &AssetPath::new("house.glb"), &dense);
+        let file_of = |size, paint| GrowthFile3D { size, kinds: BTreeMap::from([("moss".to_owned(), paint)]) };
+        let read = |world: &mut World, file: GrowthFile3D| {
+            let mut files = LookFiles3D::default();
+            for (_, to) in files.wanted(world) {
+                *to = Some(crate::components3d::LookFile::read(&file.bytes(), LookKind::Growth).unwrap());
+            }
+            world.resources.insert(files);
+        };
+        read(&mut world, file_of(size, Arc::new(paint)));
+        wait(&mut world);
+        assert!(at(&world, growth, first) > 0.9);
+        assert_eq!(at(&world, growth, second), 0.0);
+
+        let growths = world.resources.get_mut::<Growths3D>().unwrap();
+        let cells = growths.cells(growth).unwrap();
+        let larger = cells.size();
+        assert!(larger > size);
+        let first_cell = cells.reach(first, Vec3::Z, brush.radius)[0].cell;
+        let mut paint = growths.painted(growth).unwrap().as_ref().clone();
+        assert!(paint.more(first_cell) > 0.9);
+        let mut patch = Patch::default();
+        paint.dab(&cells.reach(second, Vec3::Z, brush.radius), &brush, &mut patch);
+        growths.paint(painted, larger, Arc::new(paint), Some(&patch));
+        assert!(at(&world, growth, first) > 0.9 && at(&world, growth, second) > 0.9);
+        assert!(!wait(&mut world), "the brush already updated the active grid");
+
+        let growths = world.resources.get_mut::<Growths3D>().unwrap();
+        let saved = file_of(larger, growths.painted(growth).unwrap().clone());
+        growths.let_go(painted);
+        read(&mut world, saved);
+        wait(&mut world);
+        assert!(at(&world, growth, first) > 0.9 && at(&world, growth, second) > 0.9);
     }
 }
