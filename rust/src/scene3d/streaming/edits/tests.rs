@@ -193,6 +193,31 @@ fn moving_or_copying_a_landscape_keeps_its_folder_listing_current() {
 }
 
 #[test]
+fn a_prepared_landscape_stroke_publishes_full_tiles_together() {
+    let store = ContentStore::new(Arc::new(MemorySource::from_entries(Vec::<(&str, Vec<u8>)>::new()).unwrap()));
+    let edits = Edits::open(&store, "changes").unwrap();
+    let scene = std::path::Path::new("Valley.scene.hor");
+    let stroke = |grass| {
+        let value = Paint { grass: Some(grass), ..Paint::default() };
+        let width = MAX_PREPARED_TILES as i32 * SIDE;
+        Stroke((0..width).flat_map(|x| (0..SIDE).map(move |z| Record::Paint { vertex: [x, z], value })).collect())
+    };
+    edits.apply_from(scene, stroke(50), None).unwrap();
+    let revision = edits.revision_for(scene).unwrap();
+    let prepared = edits.prepare_at_revision(scene, stroke(100), revision, &|| true).unwrap();
+    assert_eq!(prepared.tile_count(), MAX_PREPARED_TILES);
+    assert_eq!(edits.paint([0, 0]).grass, Some(50));
+    let time = std::time::Instant::now();
+    let (inverse, after) = prepared.apply().unwrap();
+    eprintln!("Publishing {MAX_PREPARED_TILES} complete landscape tiles took {:.2} ms", time.elapsed().as_secs_f64() * 1000.0);
+    assert_eq!(edits.paint([0, 0]).grass, Some(100));
+    assert_eq!(edits.paint([(MAX_PREPARED_TILES as i32) * SIDE - 1, SIDE - 1]).grass, Some(100));
+    edits.apply_from(scene, inverse, Some(after)).unwrap();
+    assert_eq!(edits.paint([0, 0]).grass, Some(50));
+    assert_eq!(edits.paint([(MAX_PREPARED_TILES as i32) * SIDE - 1, SIDE - 1]).grass, Some(50));
+}
+
+#[test]
 fn a_save_refuses_to_replace_an_external_tile_without_a_decision() {
     let root = std::env::temp_dir().join(format!("landscape-conflicts-{}", std::process::id()));
     let disk = ContentStore::new(Arc::new(DiskSource::with_root(&root)));

@@ -13,6 +13,7 @@ mod files;
 mod tests;
 
 pub type CellKey = [i32; 2];
+pub const MAX_PREPARED_TILES: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
@@ -223,6 +224,7 @@ struct State {
     dirty: BTreeSet<CellKey>,
     writing: BTreeMap<CellKey, usize>,
     revision: u64,
+    saved_version: u64,
     changed: BTreeMap<CellKey, u64>,
     owner: Option<PathBuf>,
     painting: usize,
@@ -281,6 +283,7 @@ impl State {
     }
 
     fn recorded(&mut self, key: CellKey, value: Option<Arc<Delta>>) {
+        self.saved_version = self.saved_version.wrapping_add(1);
         swap(&mut self.index, key, value.as_deref().map(files::Contents::of));
         swap(&mut self.saved, key, value);
         self.remember(key);
@@ -300,42 +303,58 @@ impl State {
         if *old == cell {
             return;
         }
+        let neighbours = changed_neighbours(key, &old, &cell);
+        self.publish_cell(key, (cell != Delta::default()).then(|| Arc::new(cell)), neighbours);
+        self.dirty(key);
+    }
+
+    fn publish_cell(&mut self, key: CellKey, cell: Option<Arc<Delta>>, neighbours: [bool; 9]) {
         self.revision += 1;
         self.changed.insert(key, self.revision);
-        // Neighbours sample crowns up to 32 m across a shared edge. A
-        // changed vertex can affect normals and roots on either side too.
-        let mut touch = |p: [f32; 3], margin: f32| {
-            for z in -1..=1 {
-                for x in -1..=1 {
-                    let node = Node { x: key[0] + x, z: key[1] + z, level: 0 };
-                    if node.distance(glam::Vec2::new(p[0], p[2])) <= margin {
-                        self.changed.insert([node.x, node.z], self.revision);
-                    }
-                }
+        for (at, changed) in neighbours.into_iter().enumerate() {
+            if changed {
+                let near = [key[0] + at as i32 % 3 - 1, key[1] + at as i32 / 3 - 1];
+                self.changed.insert(near, self.revision);
             }
-        };
-        for (a, b) in [(&*old, &cell), (&cell, &*old)] {
-            for (id, p) in &a.removed {
-                if id.1.layer == Layer::Tree && b.removed.get(id) != Some(p) {
-                    touch(*p, 32.0);
-                }
-            }
-            for (id, p) in &a.added {
-                if id.layer == Layer::Tree && b.added.get(id) != Some(p) {
-                    touch(p.position, 32.0);
-                }
-            }
-            for (&i, p) in &a.paint {
-                if b.paint.get(&i) != Some(p) {
-                    let x = key[0] * SIDE + i32::from(i) % SIDE;
-                    let z = key[1] * SIDE + i32::from(i) / SIDE;
-                    touch([(2 * x) as f32, 0.0, (2 * z) as f32], if p.height != 0.0 { 17.0 } else { 0.0 });
+        }
+        swap(&mut self.cells, key, cell);
+    }
+}
+
+fn changed_neighbours(key: CellKey, old: &Delta, cell: &Delta) -> [bool; 9] {
+    // Neighbours sample crowns up to 32 m across a shared edge. A
+    // changed vertex can affect normals and roots on either side too.
+    let mut neighbours = [false; 9];
+    let mut touch = |p: [f32; 3], margin: f32| {
+        for z in -1..=1 {
+            for x in -1..=1 {
+                let node = Node { x: key[0] + x, z: key[1] + z, level: 0 };
+                if node.distance(glam::Vec2::new(p[0], p[2])) <= margin {
+                    neighbours[((z + 1) * 3 + x + 1) as usize] = true;
                 }
             }
         }
-        swap(&mut self.cells, key, (cell != Delta::default()).then(|| Arc::new(cell)));
-        self.dirty(key);
+    };
+    for (a, b) in [(old, cell), (cell, old)] {
+        for (id, p) in &a.removed {
+            if id.1.layer == Layer::Tree && b.removed.get(id) != Some(p) {
+                touch(*p, 32.0);
+            }
+        }
+        for (id, p) in &a.added {
+            if id.layer == Layer::Tree && b.added.get(id) != Some(p) {
+                touch(p.position, 32.0);
+            }
+        }
+        for (&i, p) in &a.paint {
+            if b.paint.get(&i) != Some(p) {
+                let x = key[0] * SIDE + i32::from(i) % SIDE;
+                let z = key[1] * SIDE + i32::from(i) / SIDE;
+                touch([(2 * x) as f32, 0.0, (2 * z) as f32], if p.height != 0.0 { 17.0 } else { 0.0 });
+            }
+        }
     }
+    neighbours
 }
 
 struct Shared {
@@ -356,6 +375,71 @@ struct SavingCell {
     key: CellKey,
     before: Option<Arc<Delta>>,
     after: Option<Arc<Delta>>,
+}
+
+struct PreparedCell {
+    key: CellKey,
+    saved: Option<Arc<Delta>>,
+    after: Option<Arc<Delta>>,
+    neighbours: [bool; 9],
+    dirty: bool,
+}
+
+/// Complete replacement tiles and their Undo records, built on a worker.
+pub struct PreparedStroke {
+    edits: Edits,
+    scene: PathBuf,
+    revision: u64,
+    saved_version: u64,
+    cells: Vec<PreparedCell>,
+    inverse: Stroke,
+}
+
+impl PreparedStroke {
+    pub fn tile_count(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub fn record_count(&self) -> usize {
+        self.inverse.0.len()
+    }
+
+    /// Publishes every prepared tile together. Readers see either side of the stroke.
+    pub fn apply(self) -> io::Result<(Stroke, u64)> {
+        let _time = SlowRender::scope("landscape edits", "commit prepared stroke");
+        let mut state = self.edits.0.state.try_write().map_err(|_| changed_while_preparing())?;
+        state.admit(&self.scene)?;
+        if state.painting != 0 {
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, "The landscape is being painted right now. Try again."));
+        }
+        if state.revision != self.revision || state.saved_version != self.saved_version {
+            return Err(changed_while_preparing());
+        }
+        state.owner = Some(self.scene.clone());
+        for cell in self.cells {
+            if let Some(saved) = cell.saved {
+                state.saved.entry(cell.key).or_insert(saved);
+            }
+            state.publish_cell(cell.key, cell.after, cell.neighbours);
+            state.written_by(cell.key, Some(&self.scene));
+            if cell.dirty {
+                state.dirty.insert(cell.key);
+            } else {
+                state.dirty.remove(&cell.key);
+                state.remember(cell.key);
+            }
+        }
+        state.trim();
+        Ok((self.inverse, state.revision))
+    }
+}
+
+fn changed_while_preparing() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "The landscape changed while the stroke was being prepared.")
+}
+
+fn stopped_editing() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "Stopped. Nothing was changed.")
 }
 
 /// The disk and the editor both changed these tiles since they were last read.
@@ -656,7 +740,7 @@ impl Edits {
     }
 
     /// Serializes loads into the brush cache. Tiles being saved are pinned and never cold.
-    fn cache(&self, keys: &[CellKey]) -> io::Result<()> {
+    fn cache(&self, keys: &[CellKey], goes_on: &dyn Fn() -> bool) -> io::Result<()> {
         let cold: Vec<_> = {
             let state = self.0.state.read().unwrap();
             keys.iter().copied().filter(|key| state.is_cold(key)).collect()
@@ -666,6 +750,9 @@ impl Edits {
         let mut error = None;
         let pending = if cold.is_empty() { files::Pending::new() } else { files::pending(&*self.0.source, &self.0.directory)? };
         for key in cold {
+            if !goes_on() {
+                return Err(stopped_editing());
+            }
             match files::load(&*self.0.source, &self.0.directory, key, &pending) {
                 Ok(cell) if cell == Delta::default() => {}
                 Ok(cell) => read.push((key, Arc::new(cell))),
@@ -690,6 +777,10 @@ impl Edits {
     }
 
     fn hold_cells(&self, keys: &[CellKey]) -> io::Result<RwLockWriteGuard<'_, State>> {
+        self.hold_cells_until(keys, &|| true)
+    }
+
+    fn hold_cells_until(&self, keys: &[CellKey], goes_on: &dyn Fn() -> bool) -> io::Result<RwLockWriteGuard<'_, State>> {
         let state = self.0.state.write().unwrap();
         if !keys.iter().any(|key| state.is_cold(key)) {
             return Ok(state);
@@ -697,7 +788,7 @@ impl Edits {
         drop(state);
         let _disk = self.0.disk.lock().unwrap();
         loop {
-            self.cache(keys)?;
+            self.cache(keys, goes_on)?;
             let state = self.0.state.write().unwrap();
             if !keys.iter().any(|key| state.is_cold(key)) {
                 return Ok(state);
@@ -710,26 +801,76 @@ impl Edits {
     }
 
     pub fn apply(&self, stroke: Stroke) -> io::Result<Stroke> {
-        self.apply_as(stroke, None, None, None).map(|(inverse, _)| inverse)
+        self.apply_as(stroke, None, None).map(|(inverse, _)| inverse)
     }
 
     pub fn apply_from(&self, scene: &std::path::Path, stroke: Stroke, history_since: Option<u64>) -> io::Result<(Stroke, u64)> {
-        self.apply_as(stroke, Some(scene), history_since, None)
+        self.apply_as(stroke, Some(scene), history_since)
     }
 
     /// Checks who may paint and gets the version to use when committing a prepared stroke.
     pub fn revision_for(&self, scene: &std::path::Path) -> io::Result<u64> {
         let state = self.0.state.read().unwrap();
         state.admit(scene)?;
+        if state.painting != 0 {
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, "The landscape is being painted right now. Try again."));
+        }
         Ok(state.revision)
     }
 
-    /// Commits records read off the editor thread if they still have the same starting point.
-    pub fn apply_at_revision(&self, scene: &std::path::Path, stroke: Stroke, revision: u64) -> io::Result<(Stroke, u64)> {
-        self.apply_as(stroke, Some(scene), None, Some(revision))
+    /// Reads the starting tiles and reduces a stroke to complete replacements, without publishing them.
+    pub fn prepare_at_revision(&self, scene: &std::path::Path, stroke: Stroke, revision: u64, goes_on: &dyn Fn() -> bool) -> io::Result<PreparedStroke> {
+        let keys: Vec<_> = stroke.cells().into_iter().collect();
+        if keys.len() > MAX_PREPARED_TILES {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
+                "This stroke needs {} tiles. Paint in shorter sections of at most {MAX_PREPARED_TILES} tiles.",
+                keys.len()
+            )));
+        }
+        let (mut tiles, saved_version) = {
+            let state = self.hold_cells_until(&keys, goes_on)?;
+            state.admit(scene)?;
+            if state.revision != revision {
+                return Err(changed_while_preparing());
+            }
+            let tiles = keys.into_iter().map(|key| (key, (state.cells.get(&key).cloned(), state.saved.get(&key).cloned()))).collect::<BTreeMap<_, _>>();
+            (tiles, state.saved_version)
+        };
+        let mut next = BTreeMap::new();
+        let mut inverse = Vec::with_capacity(stroke.0.len());
+        for record in stroke.0 {
+            if !goes_on() {
+                return Err(stopped_editing());
+            }
+            if !record.valid() {
+                return Err(invalid());
+            }
+            let key = record.cell();
+            let cell = next.entry(key).or_insert_with(|| tiles[&key].0.as_deref().cloned().unwrap_or_default());
+            let back = cell.replace(record.clone());
+            if back != record {
+                inverse.push(back);
+            }
+        }
+        inverse.reverse();
+        let mut cells = Vec::with_capacity(next.len());
+        for (key, after) in next {
+            if !goes_on() {
+                return Err(stopped_editing());
+            }
+            let (old, saved) = tiles.remove(&key).expect("a prepared tile");
+            let old = old.unwrap_or_default();
+            if *old != after {
+                let neighbours = changed_neighbours(key, &old, &after);
+                let after = (after != Delta::default()).then(|| Arc::new(after));
+                let dirty = saved != after;
+                cells.push(PreparedCell { key, saved, after, neighbours, dirty });
+            }
+        }
+        Ok(PreparedStroke { edits: self.clone(), scene: scene.to_owned(), revision, saved_version, cells, inverse: Stroke(inverse) })
     }
 
-    fn apply_as(&self, stroke: Stroke, scene: Option<&std::path::Path>, history_since: Option<u64>, expected: Option<u64>) -> io::Result<(Stroke, u64)> {
+    fn apply_as(&self, stroke: Stroke, scene: Option<&std::path::Path>, history_since: Option<u64>) -> io::Result<(Stroke, u64)> {
         if !stroke.0.iter().all(Record::valid) {
             return Err(invalid());
         }
@@ -740,9 +881,6 @@ impl Edits {
                 return Err(io::Error::other("Another scene or program has edited a tile in this stroke since it was made."));
             }
             state.admit(scene)?;
-            if expected.is_some_and(|revision| revision != state.revision) {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "The landscape changed while the stroke was being prepared."));
-            }
             state.owner = Some(scene.to_owned());
         }
         let mut next = BTreeMap::new();
@@ -774,8 +912,13 @@ impl Edits {
 
     /// Reads brush samples together so a dab does not reopen the same cell for each vertex.
     pub fn paint_values(&self, vertices: &[CellKey]) -> io::Result<Vec<Paint>> {
+        self.paint_values_until(vertices, &|| true)
+    }
+
+    /// Like paint_values, with cancellation between reads of cold tiles.
+    pub fn paint_values_until(&self, vertices: &[CellKey], goes_on: &dyn Fn() -> bool) -> io::Result<Vec<Paint>> {
         let keys: BTreeSet<_> = vertices.iter().map(|vertex| vertex_key(*vertex).0).collect();
-        let mut state = self.hold_cells(&keys.into_iter().collect::<Vec<_>>())?;
+        let mut state = self.hold_cells_until(&keys.into_iter().collect::<Vec<_>>(), goes_on)?;
         let paint = vertices.iter().map(|vertex| {
             let (key, index) = vertex_key(*vertex);
             state.cells.get(&key).and_then(|cell| cell.paint.get(&index)).copied().unwrap_or_default()
