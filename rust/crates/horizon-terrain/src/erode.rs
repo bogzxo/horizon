@@ -20,9 +20,8 @@ const DROPS: f32 = 0.9;
 const MOST: usize = 400_000;
 /// Land with more corners than this is washed out with half as many along each side, which leaves wider valleys and takes no longer.
 const FINE: usize = 300_000;
-/// Rain moves part of the local height difference in a pass. The small allowance on level ground lets sediment settle there.
-const LOCAL_SHARE: f32 = 0.8;
-const LEVEL_ALLOWANCE: f32 = 0.04;
+/// How far a newly formed peak or hollow may stand out from all its neighbouring corners, in cells.
+const CORNER_ALLOWANCE: f32 = 0.08;
 
 /// Numbers that look random and are the same on every system.
 struct Dice(u64);
@@ -151,8 +150,8 @@ pub(crate) fn erode(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, se
     apply_pass(heights, size, cell, |corner, height| (washed[corner] - height / cell) * cell);
 }
 
-/// Limits the displacement against the slope of the ground before rain fell. Filtering the displacement keeps a
-/// deposition or a cut spread across its neighbours. The height itself is never blurred.
+/// Spreads sediment displacement, then limits isolated peaks and hollows caused by the rain. A channel whose
+/// neighbouring corners washed out together can keep its depth. The original terrain's peaks and hollows are allowed.
 fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn(usize, f32) -> f32) {
     let width = size.x as usize;
     let length = heights.len();
@@ -164,19 +163,25 @@ fn apply_pass(heights: &mut [f32], size: IVec2, cell: f32, displacement: impl Fn
         let bottom = if index + width < length { index + width } else { index };
         [left, right, top, bottom]
     };
-    let changes: Vec<_> = heights.iter().enumerate().map(|(index, &height)| {
-        let delta = displacement(index, height);
-        if delta == 0.0 {
-            return 0.0;
-        }
-        let rise = beside(index).into_iter().map(|other| (heights[other] - height).abs()).fold(0.0, f32::max);
-        let limit = (rise * LOCAL_SHARE).max(cell * LEVEL_ALLOWANCE);
-        delta.clamp(-limit, limit)
-    }).collect();
-    for (index, height) in heights.iter_mut().enumerate() {
+    let mut changes: Vec<_> = heights.iter().enumerate().map(|(index, &height)| displacement(index, height)).collect();
+    let washed: Vec<_> = heights.iter().enumerate().map(|(index, height)| {
         let around: f32 = beside(index).into_iter().map(|other| changes[other]).sum();
-        *height += (changes[index] * 4.0 + around) * 0.125;
+        height + (changes[index] * 4.0 + around) * 0.125
+    }).collect();
+    let allowance = cell * CORNER_ALLOWANCE;
+    let bounds = |corners: &[f32], neighbors: [usize; 4], index: usize| {
+        neighbors.into_iter().filter(|&other| other != index).map(|other| corners[other])
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), height| (low.min(height), high.max(height)))
+    };
+    for (index, height) in heights.iter().copied().enumerate() {
+        let neighbors = beside(index);
+        let (old_low, old_high) = bounds(heights, neighbors, index);
+        let (low, high) = bounds(&washed, neighbors, index);
+        let hollow = (old_low - height).max(allowance);
+        let peak = (height - old_high).max(allowance);
+        changes[index] = washed[index].clamp(low - hollow, high + peak);
     }
+    heights.copy_from_slice(&changes);
 }
 
 fn erode_coarse(heights: &mut [f32], size: IVec2, cell: f32, amount: f32, seed: u64) {
