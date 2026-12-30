@@ -26,7 +26,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **Paths can have sharp corners.** `corners: sharp` in a `Path3D` joins its points with straight lines.
 - **Games can run on three threads on Windows and Linux.** With `HORIZON_THREADS=3`, `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns. Games in Rust use `on_game_thread` in place of `GameEngine::run`. With `2`, the renderer stays with the simulation. The player defaults to one thread.
 
-## Release 5.1.1
+## Release 5.1.1, 30 December 2026
 
 - Films wait until light probes and shader pipelines are ready, however long that takes, as long as they make progress.
 - Strand hair is there from the first frame of a film or game. Figures that enter a film later load their hair before the next frame. Before, a game could wait 10 seconds longer on the loading screen and then show hair cards.
