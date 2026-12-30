@@ -15,7 +15,7 @@ use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
     AudioArea3D, AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D, Garment3D, Garments3D, Hair3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Materials3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
-    BuildingLooks, Growth3D, Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    Growth3D, Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
     VolumeNow, answer_the_storm, gloom, with_volumes, behind_the_pivot, block_tree, collider_made_of, day, jumps, made_of_painted,
 };
@@ -216,7 +216,6 @@ struct Slot {
     /// Of a block, from its canonical mesh.
     scale: Vec3,
     overrides: Vec<Material3D>,
-    building_looks: Option<Box<BuildingLooks>>,
     /// Of the material files that it was dressed by.
     files_version: u64,
     ground: Option<Box<GroundLook>>,
@@ -1703,7 +1702,6 @@ impl Extractor3D {
             version: 0,
             scale,
             overrides: vec![],
-            building_looks: None,
             files_version: 0,
             ground: None,
             dye: None,
@@ -1784,9 +1782,7 @@ impl Extractor3D {
             _ => false,
         };
         let materials = if building {
-            // Extract from the authored fields. The scene being drawn can have the
-            // generated section without the building scheduler's cached state.
-            slot.building_looks.get_or_insert_with(Box::default).refresh(entity)
+            crate::components3d::cached_building_materials(walk.world, slot.component.owner)
         } else {
             &[]
         };
