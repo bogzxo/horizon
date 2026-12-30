@@ -476,7 +476,9 @@ pub struct GpuMaterialMore {
     pub angle: f32, pub stretch: f32,
     /// How much light comes through thin skin.
     pub through: f32,
-    pub reserved: [f32; 3],
+    /// How much lighter and darker the yarn of a weave gets, from 0 to 1.
+    pub uneven: f32,
+    pub reserved: [f32; 2],
 }
 
 pub const LAYER_ABOVE: u32 = 0;
@@ -690,7 +692,7 @@ mod tests {
 
     #[test]
     fn more_of_a_material_looks_like_a_material_without_holes() {
-        let more = GpuMaterialMore { layer: 3.0, relief_depth: 0.04, weave: WEAVE_TWILL, reserved: [1.0; 3], ..Default::default() };
+        let more = GpuMaterialMore { layer: 3.0, relief_depth: 0.04, weave: WEAVE_TWILL, reserved: [1.0; 2], ..Default::default() };
         let entry = GpuMaterial::from(more);
         assert_eq!((entry.shader_class, entry.flags, entry.alpha_cutoff), (CLASS_STANDARD, 0, 0.0));
         assert_eq!(GpuMaterialMore::from(entry), more);

@@ -244,6 +244,8 @@ pub struct MaterialFabric3D {
     pub weave: Weave3D,
     /// Meters from one thread to the next.
     pub thread: f32,
+    /// How much lighter and darker the yarn gets along its way, from 0 to 1.
+    pub uneven: f32,
     /// How much fuzz stands out, which shines at the outline, from 0 to 1.
     pub fuzz: f32,
     /// 0 for fuzz in the color of the fabric, 1 for white.
@@ -252,7 +254,7 @@ pub struct MaterialFabric3D {
 
 impl Default for MaterialFabric3D {
     fn default() -> Self {
-        Self { weave: Weave3D::None, thread: 0.0005, fuzz: 0.0, fuzz_tint: 0.0 }
+        Self { weave: Weave3D::None, thread: 0.0005, uneven: 0.0, fuzz: 0.0, fuzz_tint: 0.0 }
     }
 }
 

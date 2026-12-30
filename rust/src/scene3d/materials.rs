@@ -465,6 +465,7 @@ fn more(from: &Material3D, class: u32, files: Option<&Materials3D>, metres: f32,
         angle: brushed.angle.to_radians(),
         stretch: if response == CLASS_BRUSHED { brushed.strength } else { stretch(fabric.weave) },
         through: from.translucency.clamp(0.0, 1.0),
+        uneven: fabric.uneven.clamp(0.0, 1.0),
         ..Default::default()
     };
     // The layer has no layer of its own, so nothing goes round in a circle.

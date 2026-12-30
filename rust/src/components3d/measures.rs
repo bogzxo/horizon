@@ -137,6 +137,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
             share("layer.sharpness"),
             slider("layer.reach", 0.0, 2.0, Unit::METRES),
             slider("fabric.thread", 0.0001, 0.01, Unit::METRES),
+            share("fabric.uneven"),
             share("fabric.fuzz"),
             share("fabric.fuzz_tint"),
             slider("sheer.denier", 0.0, 120.0, Unit::NONE),
