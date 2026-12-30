@@ -225,12 +225,58 @@ struct Buildings {
     owners: BTreeSet<EntityId>,
     children: HashMap<usize, EntityId>,
     waiting_models: BTreeSet<EntityId>,
+    preview: Option<Preview>,
+    preview_changed: BTreeSet<EntityId>,
+}
+
+enum Preview {
+    Plan(EntityId),
+    Block(EntityId, horizon_build::PolygonMesh),
+}
+
+impl Preview {
+    fn owner(&self) -> EntityId {
+        match self {
+            Self::Plan(owner) | Self::Block(owner, _) => *owner,
+        }
+    }
+}
+
+fn preview(world: &mut World, preview: Option<Preview>) {
+    let buildings = world.resources.get_or_default::<Buildings>();
+    let old = std::mem::replace(&mut buildings.preview, preview);
+    buildings
+        .preview_changed
+        .extend(old.iter().chain(&buildings.preview).map(Preview::owner));
+}
+
+/// Show walls without a roof while an outline handle is held.
+pub fn preview_plan(world: &mut World, owner: EntityId) {
+    preview(world, Some(Preview::Plan(owner)));
+}
+
+/// Substitute an in-memory edit, leaving the project file and the last collision shape in place.
+pub fn preview_block(world: &mut World, owner: EntityId, mesh: horizon_build::PolygonMesh) {
+    preview(world, Some(Preview::Block(owner, mesh)));
+}
+
+pub fn end_building_preview(world: &mut World) {
+    preview(world, None);
+}
+
+pub(crate) fn previews_building(world: &World, owner: EntityId) -> bool {
+    world
+        .resources
+        .get::<Buildings>()
+        .and_then(|buildings| buildings.preview.as_ref())
+        .is_some_and(|preview| preview.owner() == owner)
 }
 
 /// Refresh mesh recipes and the positions of door and window models after authoring changes.
 pub fn show_buildings(world: &mut World) -> bool {
     let mut state = std::mem::take(world.resources.get_or_default::<Buildings>());
     let mut dirty = std::mem::take(&mut state.waiting_models);
+    dirty.append(&mut state.preview_changed);
     match world.changes_since(&mut state.seen) {
         Some(changes) => {
             for slot in changes {
@@ -274,7 +320,22 @@ pub fn show_buildings(world: &mut World) -> bool {
                 nodes.extend_from_slice(world.children_of(child).unwrap_or_default());
             }
         }
-        let recipe = building_recipe(world, id);
+        let mut recipe = building_recipe(world, id);
+        match (
+            state
+                .preview
+                .as_ref()
+                .filter(|preview| preview.owner() == id),
+            &mut recipe,
+        ) {
+            (Some(Preview::Plan(_)), Some((MadeMesh::Building(plan), _))) => {
+                plan.roof.style = RoofStyle::None
+            }
+            (Some(Preview::Block(_, mesh)), Some((recipe, _))) => {
+                *recipe = MadeMesh::BlockDraft(mesh.clone())
+            }
+            _ => {}
+        }
         let collision = recipe.as_ref().is_some_and(|(_, collision)| *collision)
             && !world
                 .get::<Breakable3D>(id)

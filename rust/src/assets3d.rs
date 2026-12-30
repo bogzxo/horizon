@@ -220,6 +220,7 @@ pub enum MadeMesh {
         triangle_budget: usize,
     },
     Building(horizon_build::FloorPlan),
+    BlockDraft(horizon_build::PolygonMesh),
     Polygon { file: AssetPath, parts: Vec<crate::blockout3d::csg::BlockPart> },
     Junction {
         shapes: Vec<horizon_paths::JunctionShape>,
@@ -235,6 +236,7 @@ impl MadeMesh {
             Self::Bent { .. } => "bent path model",
             Self::Junction { .. } => "road junction",
             Self::Building(_) => "floor plan",
+            Self::BlockDraft(_) => "edited block preview",
             Self::Polygon { .. } => "edited block",
         }
     }

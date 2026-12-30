@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{AssetPath, place};
 use crate::scene::{Component, Context};
 
-/// Reserved for edited block meshes with polygonal faces.
+/// Draws an edited block mesh with polygonal faces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BlockMesh3D {
     /// The file with its corners and faces.

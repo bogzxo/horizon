@@ -21,7 +21,7 @@ pub enum RoofShape3D {
     Hip,
 }
 
-/// Reserved for buildings whose outline is the closed [`Path3D`](crate::nature::Path3D) of the same entity.
+/// Builds a house from the closed [`Path3D`](crate::nature::Path3D) with sharp corners on the same entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FloorPlan3D {
     /// Metres from one floor to the next.
@@ -78,7 +78,7 @@ impl Component for FloorPlan3D {
     }
 }
 
-/// Reserved for an opening in a wall of the parent [`FloorPlan3D`].
+/// Cuts a doorway or window into the parent [`FloorPlan3D`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Opening3D {
     /// Which wall it is in. The outer walls come first, in the order of the points of the path, and then the inner ones.

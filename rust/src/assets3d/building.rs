@@ -33,16 +33,16 @@ pub(super) fn mesh(
             }
             Ok((built.mesh, warnings))
         }
+        MadeMesh::BlockDraft(mesh) => Ok((
+            polygon(mesh).map_err(|why| failure(why.to_string()))?,
+            vec![],
+        )),
         MadeMesh::Polygon { file, parts } => {
             let bytes = read(file)?;
             let source: PolygonMesh = serde_json::from_slice(&bytes)
                 .map_err(|why| failure(format!("{}: {why}", file.as_str())))?;
-            let mut mesh = source
-                .triangulate()
-                .map_err(|why| failure(format!("{}: {why}", file.as_str())))?;
-            for (index, slot) in mesh.slots.iter_mut().enumerate() {
-                slot.name = format!("Slot {index}");
-            }
+            let mesh =
+                polygon(&source).map_err(|why| failure(format!("{}: {why}", file.as_str())))?;
             let parts = parts
                 .iter()
                 .map(|part| {
@@ -59,4 +59,12 @@ pub(super) fn mesh(
         }
         _ => Err(failure("the source is not a building or block".into())),
     }
+}
+
+fn polygon(source: &PolygonMesh) -> Result<TriMesh, horizon_build::EditError> {
+    let mut mesh = source.triangulate()?;
+    for (index, slot) in mesh.slots.iter_mut().enumerate() {
+        slot.name = format!("Slot {index}");
+    }
+    Ok(mesh)
 }

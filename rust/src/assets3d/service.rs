@@ -806,7 +806,8 @@ impl CookService {
         let mut ready = Vec::new();
         for (id, section) in world.query::<MadeSection3D>().filter(|(id, part)| part.collision && world.hierarchy_enabled(*id)) {
             let building = section.family == crate::components3d::sections::SectionFamily::Building;
-            if building && world.get::<Collider3D>(id).is_some() && world.get::<crate::components3d::BuildingCollider3D>(id).is_none() {
+            if building && (crate::components3d::previews_building(world, id)
+                || world.get::<Collider3D>(id).is_some() && world.get::<crate::components3d::BuildingCollider3D>(id).is_none()) {
                 continue;
             }
             let address = Arc::as_ptr(&section.life) as usize;

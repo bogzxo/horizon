@@ -475,7 +475,7 @@ impl Kitchen {
             MeshSource::Terrain(part) => self.block(ground::mesh_of(part), options, keep, live, jobs, &mender),
             MeshSource::Made(recipe) => {
                 let mesh = match recipe.as_ref() {
-                    super::MadeMesh::Building(_) | super::MadeMesh::Polygon { .. } => {
+                    super::MadeMesh::Building(_) | super::MadeMesh::Polygon { .. } | super::MadeMesh::BlockDraft(_) => {
                         let (mesh, warnings) = super::building::mesh(recipe, false, |path| {
                             let (_, _, bytes) = self.main_file(path, live)?;
                             Ok(bytes.to_vec())
