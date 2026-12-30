@@ -490,6 +490,7 @@ pub(super) enum Kind3D {
     NavMeshAgent,
     NavMesh,
     Path,
+    Outfit,
 }
 
 impl Kind3D {
@@ -509,6 +510,7 @@ impl Kind3D {
             "Horizon.Rendering.Camera3D" => Self::Camera,
             "Horizon.Rendering.ParticleEmitter3D" => Self::Particles,
             "Horizon.World.Path3D" => Self::Path,
+            "Horizon.Rendering.Outfit3D" => Self::Outfit,
             _ => return None,
         })
     }
@@ -537,6 +539,7 @@ impl Kind3D {
             Self::NavMeshAgent => "make_nav_mesh_agent_view3d",
             Self::NavMesh => "make_nav_mesh_view3d",
             Self::Path => "make_path_view3d",
+            Self::Outfit => "make_outfit_view3d",
             Self::Environment => return None,
         })
     }
@@ -746,6 +749,8 @@ pub(super) fn carry_out(
         // What is asked of the last three of these comes over lists of their own, see `host/navigation.rs` and `host/locomotion.rs`.
         Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera | Kind3D::Path => return Ok(()),
         Kind3D::NavMeshAgent | Kind3D::NavMesh | Kind3D::Locomotion => return Ok(()),
+        // See `host/outfits.rs`.
+        Kind3D::Outfit => return Ok(()),
     };
     let asked = match heap.object(view)?.get(field) {
         None | Some(Value::Null | Value::Bool(false)) => return Ok(()),

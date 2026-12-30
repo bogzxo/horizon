@@ -30,6 +30,7 @@ mod cooked;
 #[cfg(windows)]
 mod gpu;
 mod bones;
+mod clothes;
 mod hair;
 mod breaking;
 mod land;

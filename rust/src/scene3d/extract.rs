@@ -7,13 +7,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
-use glam::{Affine3, IVec2, Vec3};
+use glam::{Affine3, IVec2, Vec3, Vec4};
 
 use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D, Hair3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D, Garment3D, Garments3D, Hair3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Materials3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
@@ -50,6 +50,7 @@ use visits::{Passed, Visits, is_listed, put};
 
 mod bones;
 mod breaking;
+mod clothes;
 mod crops;
 #[cfg(not(target_arch = "wasm32"))]
 mod streaming;
@@ -164,6 +165,8 @@ impl Default for ViewRequest3D {
 #[derive(Clone, PartialEq)]
 enum Shape {
     Mesh(Mesh3D),
+    /// Something that the figure of the same entity wears.
+    Garment(Box<clothes::Garment>),
     Block(PrototypeBlock3D),
     Cut(Box<Cut>),
     Pieces(Box<breaking::InPieces>),
@@ -176,6 +179,7 @@ impl Shape {
     fn model(&self) -> Option<&Mesh3D> {
         match self {
             Self::Mesh(mesh) => Some(mesh),
+            Self::Garment(garment) => Some(&garment.mesh),
             Self::Pieces(pieces) => pieces.model.as_ref(),
             Self::Block(_) | Self::Cut(_) | Self::Terrain(_) => None,
         }
@@ -338,6 +342,7 @@ pub struct Extractor3D {
     light_probes: Vec<LightProbeVolume>,
     fogs: Vec<crate::render3d::FogVolume3D>,
     hairs: hair::Hairs,
+    clothes: clothes::Clothes,
     /// Places with a preset of the environment of their own.
     volumes: Vec<VolumeNow>,
     /// The fields of grass that are switched on, and where they are.
@@ -1276,6 +1281,7 @@ impl Extractor3D {
         // Whoever is in pieces isn't there whole.
         let broken = self.break_up(walk, id, entity, &mut place);
         let (mut drawn, mut listed, mut has_ground) = (broken, false, false);
+        let (mut figure, mut has_clothes) = (None, false);
         for info in entity.component_infos() {
             let kind = info.type_id;
             if kind == TypeId::of::<Mesh3D>() {
@@ -1286,7 +1292,9 @@ impl Extractor3D {
                 let at = self.slot(info.id, |shape| matches!(shape, Shape::Mesh(old) if old == mesh), || {
                     Shape::Mesh(mesh.clone())
                 });
-                self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible && !broken);
+                let shown = shown && info.enabled && mesh.visible && !broken;
+                self.instance(walk, entity, at, matrix, shown);
+                figure = figure.or(Some((mesh, matrix, shown)));
                 drawn = true;
             } else if kind == TypeId::of::<PlantKind3D>() {
                 let (Some(plant), (shown, Some(_))) = (walk.world.component::<PlantKind3D>(info.id), place()) else {
@@ -1323,8 +1331,13 @@ impl Extractor3D {
                 }
                 has_ground |= info.enabled;
             } else {
+                has_clothes |= kind == TypeId::of::<Garment3D>();
                 listed |= is_listed(kind);
             }
+        }
+        // They follow its pose, whichever component comes first.
+        if let Some((mesh, matrix, shown)) = figure.filter(|_| has_clothes) {
+            drawn |= self.dress(walk, entity, mesh, matrix, shown);
         }
         put(&mut self.visits.listed, id.index(), listed);
         if !walk.all {
@@ -1700,16 +1713,22 @@ impl Extractor3D {
             Shape::Block(_) | Shape::Cut(_) => true,
             // The largest part of a crate is still the crate, and its squares stay where they were.
             Shape::Pieces(pieces) => pieces.is_block(),
-            Shape::Mesh(_) | Shape::Terrain(_) => false,
+            Shape::Mesh(_) | Shape::Garment(_) | Shape::Terrain(_) => false,
         };
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         // What a field stands on may be beside it, and its materials aren't those of the plants.
-        let same = is_crop
-            || slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
-                && GroundLook::is_of(slot.ground.as_deref(), entity)
-                && slot.dye == hair::dye_of(entity)
-                && slot.made_of == collider_made_of(entity);
+        let same = match &slot.shape {
+            // The materials beside it are those of the figure.
+            Shape::Garment(garment) => slot.overrides == garment.looks,
+            _ => {
+                is_crop
+                    || slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
+                        && GroundLook::is_of(slot.ground.as_deref(), entity)
+                        && slot.dye == hair::dye_of(entity)
+                        && slot.made_of == collider_made_of(entity)
+            }
+        };
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
             && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
@@ -1722,7 +1741,9 @@ impl Extractor3D {
             slot.made_for = None;
             // Given back when the new materials have theirs, so that a texture in both stays where it is.
             let old_textures = slot.textures.take();
-            if !same {
+            if let Shape::Garment(garment) = &slot.shape {
+                slot.overrides.clone_from(&garment.looks);
+            } else if !same {
                 slot.overrides.clear();
                 slot.overrides.extend(entity.enabled_components::<Material3D>().cloned());
                 slot.ground = GroundLook::of(entity).map(Box::new);
@@ -1746,7 +1767,7 @@ impl Extractor3D {
                         Shape::Block(block) => block_material(&block.material),
                         Shape::Cut(_) => block_material(name),
                         Shape::Pieces(pieces) if pieces.is_block() => block_material(name),
-                        Shape::Mesh(_) | Shape::Pieces(_) | Shape::Terrain(_) => return None,
+                        Shape::Mesh(_) | Shape::Garment(_) | Shape::Pieces(_) | Shape::Terrain(_) => return None,
                     };
                     material.flags |= if slot.rides { MATERIAL_OWN_GRID } else { 0 };
                     Some(material)
@@ -1756,11 +1777,15 @@ impl Extractor3D {
                 // The faces of the cracks are no material that somebody has given it.
                 let own_slots = count - usize::from(count > 1 && matches!(slot.shape, Shape::Pieces(_)) && ready.slots.last().is_some_and(|name| name == INTERIOR));
                 let whole = match own_slots {
+                    _ if matches!(slot.shape, Shape::Garment(_)) => Some(SurfaceType::Cloth),
                     1 => made_of_painted(walk.world, slot.component.owner, || None).known(),
                     _ => slot.made_of,
                 };
                 let dry = slot.crack.dry();
-                let looks: Vec<_> = slot.overrides.iter().map(|from| Materials3D::resolved(files, from)).collect();
+                let mut looks: Vec<_> = slot.overrides.iter().map(|from| Materials3D::resolved(files, from)).collect();
+                if let Shape::Garment(garment) = &slot.shape {
+                    garment.finish(&mut looks);
+                }
                 let looks: Vec<&Material3D> = looks.iter().map(|look| &**look).collect();
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
@@ -2056,6 +2081,7 @@ fn is_shown(world: &World, id: EntityId) -> bool {
 fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<MeshHandle>, Vec3) {
     match shape {
         Shape::Mesh(mesh) => (meshes.file(&mesh.asset, mesh.plant()), Vec3::ONE),
+        Shape::Garment(garment) => (meshes.file(&garment.mesh.asset, None), Vec3::ONE),
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
         Shape::Pieces(pieces) => (meshes.pieces(&pieces.of), Vec3::ONE),

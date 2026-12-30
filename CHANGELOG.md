@@ -7,10 +7,14 @@ What a game or a program has to change when it takes a new version of the engine
 ### What a game or a program has to change
 
 - **`.groom` files have version 2.** Each strand names three guides, and a file can hold a changed style. Files of version 1 are refused, and the figure shows its hair cards; make them again with `make_groom.py`. In Rust, `Groom::guides` is now `Groom::follows`, and `Hair` has a `style`.
+- **The fields of `Material3D` are in groups:** `maps`, `emission`, `coat`, `glass` and the new ones below. `tile_size` in meters replaces `triplanar`.
 
 ### New
 
 - **Hair follows its guides.** `HairStyle` holds where the guides of a groom are now, the length of each, density, clumps, waves and frizz per guide, partings and hair ties. Strands move once per change, so hair with a style costs as much per frame as hair without. Partings and hair ties are stored and don't move hair yet.
+- **Materials come from files.** `Materials3D` holds the `.material.hor` files of a project, and `Material3D::material` names one. Fields that are set in the component override those of the file.
+- **More of a surface.** `Material3D` has height maps with parallax, detail textures, a second material as a layer, fabric with weave and fuzz, sheer fabric, skin and brushed metal. Occlusion, roughness and metallic can be textures of their own.
+- **Figures wear clothes.** A `Garment3D` beside the `Mesh3D` and `Animator3D` of a figure draws a model that follows the bones of the figure by their names. A `.garment.hor` file names the model, the slot, the material and how much the garment holds the soft motion of the body. `components3d::wear` and `take_off` change the clothes while a game runs, and scripts do so with an `Outfit3D`.
 
 ## Release 5.1, 30 December 2026
 

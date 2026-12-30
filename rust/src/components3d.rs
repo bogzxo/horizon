@@ -65,6 +65,7 @@ mod volume;
 #[cfg(test)]
 mod tests;
 mod nav_mesh;
+mod outfit;
 mod nav_mesh_agent;
 
 pub use anatomy::Anatomy;
@@ -128,6 +129,7 @@ pub(crate) use volume::{VolumeNow, with_volumes};
 #[cfg(feature = "scripting")]
 pub(crate) use volume::wrong_value;
 pub use nav_mesh::{NavMesh3D, NavMeshes3D};
+pub use outfit::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Outfit3D, Support3D, take_off, wear, worn};
 pub use nav_mesh_agent::{NavigationChanges3D, NavigationState3D, NavMeshAgent3D, NavMeshAgents3D};
 
 /// How a [`Mesh3D`] participates in shadow maps and cameras.
@@ -1003,7 +1005,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, ReflectionProbe3D,
-    LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
+    LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, Garment3D, Outfit3D, PlantKind3D, ParticleEmitter3D, AudioSource3D, AudioListener3D,
     Streaming3D, Area3D, Landscape3D, TreeStand3D, GroundCover3D
 );
 

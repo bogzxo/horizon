@@ -232,6 +232,8 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             nape: HairRegion3D { density: 0.65, length: 0.75 },
             tail: HairRegion3D { density: 1.1, length: 1.3 },
         },
+        Outfit3D { hide_covered: false },
+        Garment3D { garment: AssetPath::new("clothes/jacket.garment.hor"), tint: color(0.4), denier: 40.0 },
         FootPlacement3D {
             left: "ankle_l".into(),
             right: "ankle_r".into(),
@@ -564,7 +566,7 @@ fn state(world: &World) -> Vec<(String, String)> {
     for (_id, entity) in world.iter() {
         add!(_id, entity; Mesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Terrain3D,
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
+            Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, Garment3D, Outfit3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, Fence3D, Scatter3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);
     }

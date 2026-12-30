@@ -14,6 +14,7 @@ use crate::physics3d::{CharacterBody3D, CharacterState3D, Physics3D, place};
 use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
 use crate::scene::{Component, Context, EntityId, World};
 
+use super::outfit::held;
 use super::{Anatomy, Animator3D, BoneAttachment3D, Mesh3D, Poses, Rigs3D, attach_to_bone};
 
 mod body;
@@ -227,7 +228,7 @@ impl Asked {
         if own.is_none() && entity.component_infos().any(|info| info.type_id == TypeId::of::<SoftMotion3D>()) {
             return None;
         }
-        let own = own.unwrap_or_default();
+        let own = held(world, entity, own.unwrap_or_default());
         let sound = |value: f32| if value.is_finite() { value.clamp(0.0, MOST) } else { 0.0 };
         let amount = sound(own.amount);
         let breaths = if own.breaths.is_finite() { own.breaths.clamp(0.0, 60.0) } else { 0.0 };

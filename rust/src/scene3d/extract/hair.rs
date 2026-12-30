@@ -113,14 +113,8 @@ impl Extractor3D {
             let Some(hair) = world.component::<Hair3D>(*id) else { continue };
             let Some(groom) = files.and_then(|files| files.groom(&hair.groom)) else { continue };
             // Its model stands on the same entity.
-            let mut at = self.heads.get(id.owner.index()).copied().unwrap_or(NONE);
-            while let Some(Some(slot)) = self.slots.get(at as usize) {
-                if slot.component.owner == id.owner && matches!(slot.shape, Shape::Mesh(_)) && slot.run.is_some() {
-                    break;
-                }
-                at = slot.next;
-            }
-            let Some(slot) = self.slots.get(at as usize).and_then(Option::as_ref) else { continue };
+            let Some(at) = self.figure_of(id.owner).map(|at| at as u32) else { continue };
+            let Some(slot) = self.slots[at as usize].as_ref().filter(|slot| slot.run.is_some()) else { continue };
             let Some(mesh) = slot.mesh else { continue };
             let (version, Some(ready)) = self.meshes.get(mesh) else { continue };
             let key = (mesh, version);

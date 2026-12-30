@@ -365,6 +365,8 @@ pub struct ScriptProject {
     pub environments: Vec<(String, String)>,
     /// The same of the materials, `materials/brick.material.hor`, for `materials.brick`.
     pub materials: Vec<(String, String)>,
+    /// The same of the clothes, `clothes/jacket.garment.hor`, for `garments.jacket`.
+    pub garments: Vec<(String, String)>,
     /// Whether one of its scenes or prefabs is in 3D, which gives scripts what
     /// [`schema::D3`](hidl_compiler::gameplay::schema::D3) lists.
     pub is_3d: bool,
@@ -420,7 +422,7 @@ impl ScriptProject {
                     .then(|| ScriptSource::new(name, text))
             })
             .collect();
-        let Documents { scenes, prefabs, environments, materials } = documents(&names);
+        let Documents { scenes, prefabs, environments, materials, garments } = documents(&names);
         let read = |name: &str| String::from_utf8(files.read(name).ok()?).ok();
         let is_document = |name: &&String| name.ends_with(".scene.hor") || name.ends_with(".prefab.hor");
         let documents = names.iter().filter(|name| !left_out(name)).filter(is_document);
@@ -433,6 +435,7 @@ impl ScriptProject {
             scenes,
             environments,
             materials,
+            garments,
             is_3d,
             layers: project_layers(&manifest),
             tags: manifest_list(&manifest, "tags"),
@@ -448,13 +451,14 @@ impl ScriptProject {
 /// Name and file of a document of the project.
 pub(super) type Named = (String, String);
 
-/// What scripts find behind `scenes.`, `prefabs.`, `environments.` and `materials.`.
+/// What scripts find behind `scenes.`, `prefabs.`, `environments.`, `materials.` and `garments.`.
 #[derive(Default)]
 pub(super) struct Documents {
     pub scenes: Vec<Named>,
     pub prefabs: Vec<Named>,
     pub environments: Vec<Named>,
     pub materials: Vec<Named>,
+    pub garments: Vec<Named>,
 }
 
 fn documents(names: &[String]) -> Documents {
@@ -474,7 +478,7 @@ fn documents(names: &[String]) -> Documents {
         }
         found
     };
-    let [scenes, environments, materials] = [".scene.hor", ".environment.hor", ".material.hor"].map(named);
+    let [scenes, environments, materials, garments] = [".scene.hor", ".environment.hor", ".material.hor", ".garment.hor"].map(named);
     let mut prefabs: Vec<(String, String)> = Vec::new();
     for name in names.iter().filter(|n| n.ends_with(".prefab.hor")) {
         let stem = name
@@ -486,7 +490,7 @@ fn documents(names: &[String]) -> Documents {
             prefabs.push((stem.to_owned(), name.clone()));
         }
     }
-    Documents { scenes, prefabs, environments, materials }
+    Documents { scenes, prefabs, environments, materials, garments }
 }
 
 /// The documents that a store has now, which a game that is being worked on can get while it runs.

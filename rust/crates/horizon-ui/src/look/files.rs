@@ -127,6 +127,10 @@ const KINDS: &[(&str, Kind)] = &[
         Kind::own(Icon::LAYERS, Family::Material, "material"),
     ),
     (
+        ".garment.hor",
+        Kind::own(Icon::PERSON, Family::Material, "garment"),
+    ),
+    (
         ".prefab.hor",
         Kind::own(Icon::PREFAB, Family::Model, "prefab"),
     ),
@@ -266,6 +270,7 @@ mod tests {
             ("coin.Prefab.HOR", "coin", "prefab"),
             ("project.hor", "project.hor", "project settings"),
             ("evening.environment.hor", "evening", "environment"),
+            ("jacket.garment.hor", "jacket", "garment"),
             ("theme.hor", "theme", "script"),
             ("src/main.rs", "main", "Rust"),
             ("docker-compose.yml", "docker-compose.yml", "Docker"),

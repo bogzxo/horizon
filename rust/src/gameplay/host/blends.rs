@@ -8,7 +8,7 @@
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
-use crate::components3d::{AssetPath, Environment3D, FieldSet3D, EnvironmentPresets3D, Materials3D, between, eased, wrong_value};
+use crate::components3d::{AssetPath, Environment3D, FieldSet3D, EnvironmentPresets3D, Garments3D, Materials3D, between, eased, wrong_value};
 use crate::gameplay::plane2d::seconds;
 use crate::hidl::documents::PresetKind;
 use crate::nature::{self, Change, ChangeState, WeatherNow};
@@ -238,6 +238,18 @@ impl GameplayHost {
         let (files, wrong) = Materials3D::load(&paths, |path| assets.text(path).map_err(|why| why.to_string()));
         files.provide(world);
         wrong.into_iter().for_each(|why| self.say(format!("Error in a material file. {why}")));
+    }
+
+    /// The same for the clothes.
+    pub(super) fn provide_garments(&mut self, world: &mut World) {
+        let Some(assets) = &self.assets else { return };
+        if self.garments.is_empty() && world.resources.get::<Garments3D>().is_none() {
+            return;
+        }
+        let paths: Vec<String> = self.garments.iter().map(|(_, path)| path.clone()).collect();
+        let (files, wrong) = Garments3D::load(&paths, |path| assets.text(path).map_err(|why| why.to_string()));
+        files.provide(world);
+        wrong.into_iter().for_each(|why| self.say(format!("Error in a garment file. {why}")));
     }
 
     fn begin_blend(&mut self, world: &mut World, request: Request) {

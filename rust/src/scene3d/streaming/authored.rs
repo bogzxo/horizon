@@ -318,7 +318,7 @@ fn keep_alone(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -
             "Mesh3D" | "Material3D" | "PrototypeBlock3D" | "Collider3D" | "BlockCollider3D"
             | "OmniLight3D" | "SpotLight3D" | "ReflectionProbe3D" | "LightProbeVolume3D"
             | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Scatter3D" | "Streaming3D"
-            | "FogVolume3D" | "Hair3D" => {}
+            | "FogVolume3D" | "Hair3D" | "Garment3D" => {}
             "AudioSource3D"
                 if !e.nowhere && matches!(field(c, "spatialize"), Some(Value::Bool(true))) => {}
             "Water3D"
