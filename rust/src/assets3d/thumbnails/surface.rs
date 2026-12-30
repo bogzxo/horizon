@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec3, Vec4};
+use horizon_core::Color;
 use horizon_graphics::{Filter, Image};
 
 use super::drawn::{shown, shrink};
@@ -247,7 +248,8 @@ impl Surface {
         let map = |map: &Option<Map>| map.as_ref().map(|map| read(map, &planes, 1.0));
         let part = |of: &Option<Map>| map(of).map_or(1.0, |read| read.x);
 
-        let mut color = look.base_color.truncate() * map(&maps.color).map_or(Vec3::ONE, |read| light_of(read.truncate()));
+        let linear = |rgb: Vec3| Vec4::from(Color::from(rgb.extend(1.0)).linear()).truncate();
+        let mut color = linear(look.base_color.truncate()) * map(&maps.color).map_or(Vec3::ONE, |read| light_of(read.truncate()));
         let (mut occlusion, mut roughness, mut metallic) = (part(&maps.occlusion), look.roughness * part(&maps.roughness), look.metallic * part(&maps.metallic));
         if let Some(orm) = map(&maps.orm) {
             (occlusion, roughness, metallic) = (occlusion * orm.x, roughness * orm.y, metallic * orm.z);
@@ -303,7 +305,7 @@ impl Surface {
 
         let hides = if look.glass.opacity < 1.0 { look.glass.opacity } else { look.sheer.covers() }.clamp(0.0, 1.0);
         if look.unlit {
-            return Vec3::from(shown([color.x, color.y, color.z, 1.0])).extend(hides);
+            return Vec4::from(Color::from(color.extend(1.0)).srgb()).truncate().clamp(Vec3::ZERO, Vec3::ONE).extend(hides);
         }
         let (roughness, metallic) = (roughness.clamp(0.03, 1.0), metallic.clamp(0.0, 1.0));
         let facing = normal.dot(back).clamp(0.0, 1.0);
@@ -329,7 +331,7 @@ impl Surface {
             light = light * (1.0 - gives) + gives * room(mirrored(spot.normal), lamps, look.coat.roughness);
         }
         light *= shade;
-        light += look.emission.color * look.emission.strength * map(&maps.emissive).map_or(Vec3::ONE, |read| light_of(read.truncate()));
+        light += linear(look.emission.color) * look.emission.strength * map(&maps.emissive).map_or(Vec3::ONE, |read| light_of(read.truncate()));
         // What is brighter than white gets there slowly.
         let light = light / (1.0 + 0.18 * light) * 1.1;
         Vec3::from(shown([light.x, light.y, light.z, 1.0])).extend(hides)

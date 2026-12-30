@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::desktop::encode_png_rgba;
 
 /// One more whenever they are drawn in another way, so that the old ones are made again.
-const DRAWN: u32 = 1;
+const DRAWN: u32 = 2;
 /// More than that aren't kept. One takes some 40 KB.
 const MOST: usize = 4000;
 const ENDING: &str = "thumb";

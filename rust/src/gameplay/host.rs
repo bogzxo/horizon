@@ -3446,9 +3446,7 @@ impl GameplayHost {
             if self.named.space.weather {
                 weather::ensure_weather(world);
             }
-            self.provide_presets(world);
-            self.provide_materials(world);
-            self.provide_garments(world);
+            self.provide_looks(world);
         }
     }
 
@@ -5254,9 +5252,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             (self.environments, self.materials, self.garments) = (environments, materials, garments);
-            self.provide_presets(world);
-            self.provide_materials(world);
-            self.provide_garments(world);
+            self.provide_looks(world);
         }
         self.refresh_hooks();
         step.next("objects");

@@ -128,8 +128,8 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             weather: MaterialWeather3D { soaks: Some(0.0) },
             wear: MaterialWear3D { amount: 0.4, tile_size: 0.8, effects: vec![WearEffect3D { amount: Some(0.3), ..Default::default() }] },
             surface: SurfaceType::Glass,
-            // All 55 of them are set.
-            says: (1 << 55) - 1,
+            // All 56 of them are set.
+            says: (1 << 56) - 1,
         },
         Terrain3D {
             slot: "earth".into(),

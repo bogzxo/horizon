@@ -382,6 +382,7 @@ pub struct CookedMesh {
     pub rig_file: Option<Arc<RigFile>>,
     /// The moments of its clips that have a name.
     pub events: Arc<[ClipEvent3D]>,
+    pub(crate) fragments: Option<crate::components3d::CookedFragments>,
 }
 
 impl CookedMesh {
@@ -407,6 +408,7 @@ impl CookedMesh {
             warnings: warnings.into(),
             rig_file: None,
             events: [].into(),
+            fragments: None,
         }
     }
 }

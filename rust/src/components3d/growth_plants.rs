@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use glam::{Affine3, IVec3, Vec3};
+use glam::{Affine3, IVec3, Quat, Vec3};
 
 use super::plant_kind::{Block, Placed, Sown};
 use super::{AssetPath, Growth3D, PlantKind3D};
@@ -49,6 +49,8 @@ pub(super) struct Plants {
     rows: Option<Coming>,
     coming: Option<(Wanted, Coming)>,
     matrix: Affine3,
+    /// The light when the first climbing rows were sown, in the space of their model.
+    light: Option<Vec3>,
     /// By the number of the plant in [`Growth3D::plants`].
     pub sown: Vec<Arc<Sown>>,
 }
@@ -59,7 +61,10 @@ impl Plants {
     }
 
     /// Whether any of them is another one now, or stands in another place. `cells` are there as soon as there is a cover.
-    pub fn follow(&mut self, look: &Growth3D, version: u64, cover: &Arc<Cover>, cells: &Arc<OnceLock<Cells>>, mesh: &CollisionMesh, up: Vec3, matrix: Affine3) -> bool {
+    pub fn follow(
+        &mut self, look: &Growth3D, version: u64, cover: &Arc<Cover>, cells: &Arc<OnceLock<Cells>>, mesh: &CollisionMesh,
+        up: Vec3, matrix: Affine3, light: impl FnOnce() -> Vec3,
+    ) -> bool {
         if look.plants.is_empty() || !(look.plant_scale > 0.0) || !matrix.is_finite() {
             return self.clear();
         }
@@ -80,6 +85,10 @@ impl Plants {
         }
         // The one that is on its way comes first, or a stroke of a brush would show nothing until it ends.
         if self.coming.is_none() && self.wanted.as_ref() != Some(&wanted) {
+            if wanted.climbing.is_some() && self.light.is_none() {
+                let (_, turn, _) = matrix.to_scale_rotation_translation();
+                self.light = Some(turn.inverse() * light());
+            }
             let rows = Coming::default();
             let (to, cover, cells, mesh, of) = (rows.clone(), cover.clone(), cells.clone(), mesh.clone(), wanted.clone());
             super::growth::on_another_thread(move || _ = to.set(cells.get().map_or_else(Vec::new, |cells| rows_of(&of, &cover, cells, &mesh))));
@@ -90,7 +99,8 @@ impl Plants {
         }
         self.matrix = matrix;
         let Some(rows) = self.rows.as_ref().and_then(|rows| rows.get()) else { return false };
-        self.sown = rows.iter().map(|rows| Arc::new(rows.stand(matrix))).collect();
+        let light = self.wanted.as_ref().and_then(|wanted| wanted.climbing.as_ref()).and(self.light);
+        self.sown = rows.iter().map(|rows| Arc::new(rows.stand(matrix, light))).collect();
         true
     }
 
@@ -104,10 +114,18 @@ impl Plants {
 
 impl Rows {
     /// The same plants in the world.
-    fn stand(&self, matrix: Affine3) -> Sown {
+    fn stand(&self, matrix: Affine3, light: Option<Vec3>) -> Sown {
         let (_, turn, _) = matrix.to_scale_rotation_translation();
-        let places: Vec<Placed> =
-            self.places.iter().map(|placed| Placed { at: matrix.transform_point3(placed.at), rotation: turn * placed.rotation, ..*placed }).collect();
+        let places: Vec<Placed> = self.places.iter().map(|placed| {
+            let mut rotation = placed.rotation;
+            if let Some(light) = light {
+                let normal = rotation * Vec3::Y;
+                let along = light - normal * light.dot(normal);
+                let tilted = (normal + along * 0.32).normalize();
+                rotation = Quat::from_rotation_arc(normal, tilted) * rotation;
+            }
+            Placed { at: matrix.transform_point3(placed.at), rotation: turn * rotation, ..*placed }
+        }).collect();
         let blocks: Vec<Block> = self.blocks.iter().map(|(key, range)| Block::of(*key, range.start, &places[range.clone()])).collect();
         let low = blocks.iter().map(|block| block.low).reduce(Vec3::min).unwrap_or_default();
         let high = blocks.iter().map(|block| block.high).reduce(Vec3::max).unwrap_or_default();
@@ -246,11 +264,45 @@ mod tests {
     }
 
     #[test]
+    fn ivy_does_not_get_sown_again_when_the_sun_turns() {
+        let mesh = wall();
+        let cells = Arc::new(OnceLock::from(cells()));
+        let cover = Arc::new(cover(cells.get().unwrap(), 1.0));
+        let look = Growth3D {
+            plants: vec!["ivy_a.glb".into(), "ivy_b.glb".into()], weights: vec![1.0, 3.0], plant_density: 1.0,
+            roots: vec![Vec3::ZERO], climbs: true, length: 2.0, seed: 4, ..Default::default()
+        };
+        let wanted = wanted(true);
+        let prepared = rows_of(&wanted, &cover, cells.get().unwrap(), &mesh);
+        let mut ivy = Plants {
+            coming: Some((wanted, Arc::new(OnceLock::from(prepared)))), light: Some(Vec3::Y), ..Default::default()
+        };
+        assert!(ivy.follow(&look, 1, &cover, &cells, &mesh, Vec3::Y, Affine3::IDENTITY, || Vec3::Y));
+        let before = ivy.sown[0].clone();
+        let turn = Quat::from_rotation_z(30f32.to_radians());
+        assert!(!ivy.follow(&look, 1, &cover, &cells, &mesh, Vec3::Y, Affine3::IDENTITY, || turn * Vec3::Y));
+        assert!(Arc::ptr_eq(&before, &ivy.sown[0]));
+    }
+
+    #[test]
+    fn ivy_leaves_tilt_toward_the_light() {
+        let rows = Rows {
+            places: vec![Placed { at: Vec3::ZERO, rotation: Quat::IDENTITY, scale: 1.0, need: 0.0, own: 0.0 }],
+            blocks: vec![(0, 0..1)],
+        };
+        let light = (Vec3::X + Vec3::Y).normalize();
+        let sown = rows.stand(Affine3::IDENTITY, Some(light));
+        let normal = sown.places[0].rotation * Vec3::Y;
+        assert!(normal.dot(light) > Vec3::Y.dot(light));
+        assert!(normal.x > 0.0);
+    }
+
+    #[test]
     fn plants_go_with_the_model() {
         let cells = cells();
         let rows = rows_of(&wanted(false), &cover(&cells, 1.0), &cells, &wall());
         let matrix = Affine3::from_scale_rotation_translation(Vec3::ONE, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), Vec3::X * 10.0);
-        let sown = rows[1].stand(matrix);
+        let sown = rows[1].stand(matrix, None);
         assert!(!sown.blocks.is_empty() && sown.blocks.windows(2).all(|two| two[0].key < two[1].key));
         assert_eq!(sown.blocks.last().unwrap().places.end, sown.places.len());
         for (there, here) in sown.places.iter().zip(&rows[1].places) {

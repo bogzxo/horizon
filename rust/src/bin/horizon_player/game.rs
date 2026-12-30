@@ -141,6 +141,9 @@ impl Game {
                 if let Ok(manifest) = hidl_compiler::packages::parse_manifest(module) {
                     first.simulate_ahead = manifest.simulate_ahead;
                     first.window.fullscreen = manifest.fullscreen;
+                    if let Some(share) = manifest.fixed_update_budget_share() {
+                        first.fixed_update_budget_share = share;
+                    }
                 }
             }
         }
@@ -504,6 +507,17 @@ impl Scene2DApp for Player {
         };
         #[cfg(not(all(feature = "nanite", not(target_arch = "wasm32"))))]
         let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
+        #[cfg(feature = "nanite")]
+        {
+            #[cfg(feature = "scripting")]
+            let standalone = host.is_none();
+            #[cfg(not(feature = "scripting"))]
+            let standalone = true;
+            if standalone && self.scene.is_3d() {
+                let problems = horizon::scene3d::provide_scene_looks(ctx.world, registry, &self.assets);
+                problems.iter().for_each(|problem| complain(problem));
+            }
+        }
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
         if self.scene.is_3d() && self.starts_landscape(ctx.world, registry) {
             horizon::components3d::Environment3D::streamed_scene_daylight(ctx.world, &self.scene);
@@ -1006,4 +1020,66 @@ fn setting<'a>(scene: &'a SceneSpec, name: &str) -> Option<&'a Value> {
         .iter()
         .find(|(key, _)| key == name)
         .map(|(_, value)| value)
+}
+
+#[cfg(all(test, feature = "nanite"))]
+mod tests {
+    use super::*;
+    use horizon::components3d::{AssetPath, EnvironmentPresets3D, Garments3D, Material3D, Materials3D};
+    use horizon::content::MemorySource;
+    use horizon::core::Rect;
+    use horizon::scene::World;
+    use horizon::{Scene, SceneContext};
+
+    #[test]
+    fn the_player_loads_look_files_in_a_scene_without_scripts() {
+        let scene = r#"scene 3d
+entity Wall {
+    Mesh3D mesh { asset: "models/wall.glb" },
+    Material3D surface { material: "materials/Brick.material.hor" },
+}
+entity Figure {
+    Garment3D shirt { garment: "clothes/Shirt.garment.hor" },
+}
+entity Cellar {
+    EnvironmentVolume3D volume { preset: "environments/Cellar.environment.hor" },
+}
+"#;
+        let source = MemorySource::from_embedded(&[
+            ("scenes/Yard.scene.hor", scene.as_bytes()),
+            ("materials/Brick.material.hor", b"material Brick { roughness: 0.3 }"),
+            ("clothes/Shirt.garment.hor", b"let garment = { slot: \"top\", model: \"models/shirt.glb\" };"),
+            ("environments/Cellar.environment.hor", b"environment Cellar { fog: { density: 0.02 } }"),
+        ]).unwrap();
+        let game = Game::read(Files {
+            source: Arc::new(source),
+            scene: "scenes/Yard.scene.hor".to_owned(),
+            name: None,
+            #[cfg(feature = "scripting")]
+            scripts: ScriptProject::default(),
+            #[cfg(feature = "scripting")]
+            actions: Vec::new(),
+            #[cfg(feature = "scripting")]
+            image: None,
+        }).unwrap();
+        #[cfg(feature = "scripting")]
+        assert!(game.scripts.is_none());
+        let (mut scene, progress) = game.begin(false, false);
+        let mut world = World::new();
+        scene.initialize(&mut SceneContext {
+            world: &mut world, resources: &mut Default::default(), input: &Default::default(), commands: &mut Default::default(),
+            viewport: Rect::new(0.0, 0.0, 1280.0, 720.0), scale_factor: 1.0, time: 0.0, runtime: 0.0,
+            suspended: false, can_return: false,
+        });
+        assert!(progress.result.borrow().is_ok());
+        let brick = AssetPath::new("materials/Brick.material.hor");
+        assert_eq!(world.resources.get::<Materials3D>().unwrap().get(&brick).unwrap().roughness, 0.3);
+        let (_, surface) = world.query::<Material3D>().find(|(_, material)| material.material == brick).unwrap();
+        assert_eq!(surface.roughness, 0.3);
+        let shirt = AssetPath::new("clothes/Shirt.garment.hor");
+        assert_eq!(world.resources.get::<Garments3D>().unwrap().get(&shirt).unwrap().model.as_str(), "models/shirt.glb");
+        let cellar = AssetPath::new("environments/Cellar.environment.hor");
+        let presets = world.resources.get::<EnvironmentPresets3D>().unwrap();
+        assert_eq!(presets.get(&cellar).unwrap().get("fog.density"), Some(&Value::Number(0.02)));
+    }
 }

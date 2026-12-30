@@ -18,7 +18,7 @@ use super::spent;
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MadeMesh, MeshSource, PiecesOf, Whole};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
-    GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
+    GroundMasks3D, GroundPaint, GrowthMaterials, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
 };
 use crate::components3d::{ClipEvent3D, Collider3D, ColliderShape3D, forget_unused, lay_path_meshes, provide_events, shape_of_mesh, show_path_geometry, wanted_of_meshes};
 use crate::components3d::sections::{MadeSection3D, SectionFamily};
@@ -137,6 +137,7 @@ const RUNNING_AHEAD: usize = 16;
 struct Collision {
     id: CookId,
     mesh: Arc<CollisionMesh>,
+    growth_materials: GrowthMaterials,
     /// Its name in the worlds that have it.
     shape: Option<ShapeKey>,
     solid: Arc<Solid>,
@@ -388,7 +389,12 @@ impl CookService {
         }
         let kitchen = self.kitchen.clone();
         let run = move |live: &Arc<Live>, queue: &Arc<Queue>| {
-            kitchen.mesh(&source, &options, keep, live, &Lanes::new(queue.clone(), live.clone()))
+            let mut cooked = kitchen.mesh(&source, &options, keep, live, &Lanes::new(queue.clone(), live.clone()))?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let MeshSource::Pieces(pieces) = &source {
+                cooked.fragments = crate::components3d::CookedFragments::prepared(cooked.mesh.rig(), pieces.cutting.scale);
+            }
+            Ok(cooked)
         };
         let shelf = match &source_file {
             // A model is opened once for all of its parts. A prefab opens many.
@@ -775,7 +781,10 @@ impl CookService {
                 }
             };
             match self.state(ticket) {
-                Some(CookState::Ready(cooked)) => made.answer(Ok(cooked.mesh.rig())),
+                Some(CookState::Ready(cooked)) => match &cooked.fragments {
+                    Some(prepared) => made.answer_prepared(prepared),
+                    None => made.answer(Ok(cooked.mesh.rig())),
+                },
                 Some(CookState::Failed(why)) => made.answer(Err(why.to_string())),
                 _ => {}
             }
@@ -819,6 +828,7 @@ impl CookService {
             if collision.shape.is_none() || shape(world) != collision.shape {
                 let (key, solid) = collision.solid.shape(&collision.mesh, store);
                 provide_shape(world, asset, &collision.mesh, *key, solid.clone());
+                world.resources.get_or_default::<MeshShapes3D>().give_growth_materials(asset, &collision.growth_materials);
                 collision.shape = shape(world);
             }
             let rig = world.resources.get::<Rigs3D>().and_then(|rigs| rigs.get(asset));
@@ -981,10 +991,14 @@ impl CookService {
                 }
                 let Some(CookState::Ready(cooked)) = self.meshes.state(CookTicket(*ticket)) else { continue };
                 let old = before.remove(asset).filter(|old| old.id == cooked.id);
-                let (shape, solid, asked) = old.map_or_else(Default::default, |old| (old.shape, old.solid, old.asked));
+                let (shape, solid, asked) = old.map_or_else(Default::default, |old| {
+                    let same = Arc::ptr_eq(&old.growth_materials.0, &cooked.slots) && Arc::ptr_eq(&old.growth_materials.1, &cooked.materials);
+                    (old.shape.filter(|_| same), old.solid, old.asked)
+                });
                 let rig = cooked.mesh.rig().cloned();
                 let (rig_file, events) = (cooked.rig_file.clone(), cooked.events.clone());
-                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape, solid, asked, rig, rig_file, events };
+                let growth_materials = (cooked.slots, cooked.materials);
+                let collision = Collision { id: cooked.id, mesh: cooked.collision, growth_materials, shape, solid, asked, rig, rig_file, events };
                 self.collisions.insert(asset.clone(), collision);
             }
         }

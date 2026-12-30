@@ -179,6 +179,7 @@ gamepad = ["horizon-input/hardware"]
 tool-controls = ["horizon-ui/tool-controls"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
 nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-walk", "dep:horizon-blockout3d", "dep:horizon-terrain", "dep:horizon-paths", "dep:horizon-build", "dep:rstar", "dep:horizon-motion", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
+physics-tick-profile = ["nanite", "horizon-physics3d/tick-profile"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 

@@ -296,6 +296,16 @@ impl Cooked {
         Some(Self { key: ShapeKey(blake3::hash(bytes).into()), shape: SharedData::new(ShapeData::Fragments(fragments)) })
     }
 
+    /// Prepares the standard-scale hulls on the same worker as the mesh cook.
+    pub fn prepared(rig: Option<&Arc<Rig>>, scale: Vec3) -> Option<Self> {
+        if !std::env::var_os("HORIZON_TRIAL_WORKER_HULLS").is_some_and(|value| value == "1") {
+            return None;
+        }
+        let cooked = Self::of(rig)?;
+        cooked.work_out(scale);
+        Some(cooked)
+    }
+
     fn is(&self, rig: Option<&Arc<Rig>>) -> bool {
         rig.is_some_and(|rig| self.key == ShapeKey(blake3::hash(&rig.beside).into()))
     }
@@ -307,6 +317,12 @@ impl Cooked {
 }
 
 impl Made {
+    pub fn answer_prepared(&mut self, cooked: &Cooked) {
+        if !matches!(&self.cooked, Some(Ok(old)) if old.key == cooked.key) {
+            self.cooked = Some(Ok(cooked.clone()));
+        }
+    }
+
     /// The answer of the cooker, whenever there is one.
     pub fn answer(&mut self, answer: Result<Option<&Arc<Rig>>, String>) {
         self.cooked = Some(match answer {
