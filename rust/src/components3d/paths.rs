@@ -909,10 +909,17 @@ mod tests {
         assert_eq!(ids.len(), 16);
         let first = world.get::<MadeSection3D>(ids[0]).unwrap().recipe.clone();
         let last = world.get::<MadeSection3D>(*ids.last().unwrap()).unwrap().recipe.clone();
-        world.get_mut::<Path3D>(id).unwrap().points[2].z += 2.0;
-        let began = std::time::Instant::now();
-        assert!(show_path_geometry(&mut world));
-        eprintln!("1 km road geometry edit in {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+        let mut timings = [0.0_f64; 7];
+        for (step, timing) in timings.iter_mut().enumerate() {
+            world.get_mut::<Path3D>(id).unwrap().points[2].z = 2.0 + step as f32 * 0.25;
+            let began = std::time::Instant::now();
+            assert!(show_path_geometry(&mut world));
+            *timing = began.elapsed().as_secs_f64() * 1000.0;
+        }
+        timings.sort_by(f64::total_cmp);
+        let middle_ms = timings[timings.len() / 2];
+        eprintln!("1 km road geometry edit in {middle_ms:.2} ms (median)");
+        assert!(middle_ms < 8.0, "geometry must leave half a 60 Hz frame for the rest of the editor");
         assert_eq!(world.children_of(id).unwrap(), ids);
         assert_eq!(world.get::<MadeSection3D>(ids[0]).unwrap().recipe, first);
         assert_ne!(world.get::<MadeSection3D>(*ids.last().unwrap()).unwrap().recipe, last);
