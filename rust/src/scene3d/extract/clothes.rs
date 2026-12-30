@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use glam::Affine3A;
 
 use super::*;
-use crate::components3d::{Garment3D, GarmentFile, Rigs3D, worn};
+use crate::components3d::{Garment3D, GarmentFile, GarmentSlot, Rigs3D, worn};
 use crate::render3d::nanite::mesh3d::rig::Rig;
 
 /// Ways that nobody goes any more are forgotten when there are so many.
@@ -35,6 +35,10 @@ impl Garment {
         };
         let looks = if has_fabric { vec![Material3D::of(file.fabric.clone())] } else { vec![] };
         Self { own: own.clone(), file: file.clone(), mesh, looks }
+    }
+
+    pub fn slot(&self) -> GarmentSlot {
+        self.file.slot
     }
 
     fn is(&self, own: &Garment3D, file: &Arc<GarmentFile>, body: &Mesh3D) -> bool {
@@ -81,6 +85,11 @@ impl Clothes {
                 self.faults.insert(id, fault);
             }
         }
+    }
+
+    /// Whether nothing is known that keeps a garment from being worn.
+    pub fn fits(&self, id: ComponentId) -> bool {
+        !self.faults.contains_key(&id)
     }
 
     fn way(&mut self, body: &Arc<Rig>, own: &Arc<Rig>) -> Option<Arc<[(u32, Affine3A)]>> {

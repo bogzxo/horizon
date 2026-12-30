@@ -45,13 +45,12 @@ fn response_at(kind: u32, n: vec3<f32>, to_eye: vec3<f32>, color: vec3<f32>, rou
     }
     var turn = z;
     if kind == CLASS_FABRIC {
-        let packed = u32(metal * 255.0 + 0.5);
-        turn = f32(packed & 31u) / 32.0;
+        turn = metal;
+        let packed = u32(z * 255.0 + 0.5);
         // Through a sheer fabric one sees skin.
-        r.skin = f32(packed >> 5u) / 7.0;
+        r.skin = f32(packed & 7u) / 7.0;
         r.deep = 0.15 * SKIN_DEEP;
-        let fuzz = u32(z * 255.0 + 0.5);
-        let strength = f32(fuzz & 15u) / 15.0;
+        let strength = f32((packed >> 3u) & 7u) / 7.0;
         if strength > 0.0 {
             let x = clamp(dot(n, to_eye), 1.0e-3, 1.0);
             let y = clamp(roughness, 0.3, 1.0);
@@ -60,12 +59,13 @@ fn response_at(kind: u32, n: vec3<f32>, to_eye: vec3<f32>, color: vec3<f32>, rou
             r.fuzz_lean = fuzz_leaning(x, y);
             let side = to_eye - n * dot(n, to_eye);
             r.fuzz_side = side * inverseSqrt(max(dot(side, side), 1.0e-12));
-            r.fuzz = mix(mix(color, vec3<f32>(1.0), FUZZ_LIGHTER), vec3<f32>(1.0), f32(fuzz >> 4u) / 15.0);
+            r.fuzz = mix(mix(color, vec3<f32>(1.0), FUZZ_LIGHTER), vec3<f32>(1.0), f32(packed >> 6u) / 3.0);
         }
     }
     r.stretch = coat;
     let frame = grain_frame(n);
-    let angle = 3.14159265 * turn;
+    // 256 steps make half a turn, and the byte holds up to 255 of them.
+    let angle = 3.14159265 * 255.0 / 256.0 * turn;
     r.along = cos(angle) * frame + sin(angle) * cross(n, frame);
     r.across = cross(n, r.along);
     return r;

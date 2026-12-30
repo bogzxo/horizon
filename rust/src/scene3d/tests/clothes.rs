@@ -3,8 +3,8 @@
 use glam::Affine3A;
 
 use super::*;
-use crate::components3d::{Garment3D, GarmentFile, Garments3D};
-use crate::render3d::nanite::mesh3d::rig::{Bone, Joint, Placement, Rig};
+use crate::components3d::{Garment3D, GarmentFile, Garments3D, Outfit3D};
+use crate::render3d::nanite::mesh3d::rig::{BodyZones, Bone, Joint, Placement, Rig};
 
 /// A model with these joints, each below the one before it and a metre above it, and a bone for each.
 fn model(joints: &[&str]) -> ReadyMesh3D {
@@ -22,6 +22,7 @@ fn stage() -> (Stage, EntityId) {
     let mut shelf = stage.shelf.lock().unwrap();
     shelf.others.insert("glove.glb", model(&["Ada:hand", "zip"]));
     shelf.others.insert("mitten.glb", model(&["hip", "hand"]));
+    shelf.others.insert("coat.glb", model(&["hip", "hand"]));
     shelf.others.insert("saddle.glb", model(&["back"]));
     shelf.others.insert("ring.glb", model(&[]));
     drop(shelf);
@@ -29,7 +30,7 @@ fn stage() -> (Stage, EntityId) {
         let text = format!("let garment = {{ slot: \"{slot}\", model: \"{name}.glb\", {more} }};");
         (path(name), GarmentFile::read(&text).unwrap())
     };
-    let all = [("glove", "hands", ""), ("mitten", "hands", ""), ("saddle", "outer", ""), ("ring", "neck", "bone: \"hand\""), ("box", "top", "bone: \"tail\"")];
+    let all = [("glove", "hands", ""), ("mitten", "hands", ""), ("saddle", "outer", ""), ("coat", "outer", "covers: [\"arms\"]"), ("ring", "neck", "bone: \"hand\""), ("box", "top", "bone: \"tail\"")];
     Garments3D::new(all.map(file)).provide(&mut stage.world);
     let id = bones::animated(&mut stage, Vec3::ZERO);
     (stage, id)
@@ -101,6 +102,28 @@ fn what_is_taken_off_is_not_drawn_and_what_is_below_is() {
 }
 
 #[test]
+fn what_a_garment_covers_is_left_out_of_all_that_is_worn_below_it() {
+    let (mut stage, id) = stage();
+    put_on(&mut stage, id, "glove");
+    let coat = put_on(&mut stage, id, "coat");
+    let headers = |stage: &mut Stage| -> Vec<[f32; 3]> {
+        bones::tick(stage, 0.1);
+        let frame = stage.frame();
+        let mut rows: Vec<_> = drawn(&frame, id).iter().map(|one| frame.instances[one.pose as usize].world[2]).map(|[low, high, layer, _]| [low, high, layer]).collect();
+        rows.sort_by(|a, b| a[2].total_cmp(&b[2]));
+        rows
+    };
+    // Before the coat is drawn nothing may be missing.
+    assert!(headers(&mut stage)[0][..2] == [0.0; 2]);
+    let [low, high] = BodyZones::named("arms").unwrap().halves();
+    assert_eq!(headers(&mut stage), [[low, high, 0.0], [low, high, 3.0], [0.0, 0.0, 4.0]]);
+    stage.world.add(id, Outfit3D { hide_covered: false }).unwrap();
+    assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 4.0]]);
+    stage.world.set_enabled(coat, false);
+    assert_eq!(headers(&mut stage), [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]]);
+}
+
+#[test]
 fn a_stiff_garment_goes_with_one_bone() {
     let (mut stage, id) = stage();
     put_on(&mut stage, id, "ring");
@@ -110,6 +133,34 @@ fn a_stiff_garment_goes_with_one_bone() {
     let now = stage.frame();
     let ring: Vec<_> = drawn(&now, id).into_iter().filter(|one| one.pose == 0).map(|one| place_of(one.world)).collect();
     assert_eq!(ring, [Vec3::new(1.0, 0.0, 1.0)]);
+}
+
+#[test]
+fn a_figure_that_stands_still_is_dressed_when_the_files_come_later() {
+    let (mut stage, _) = stage();
+    let files = stage.world.resources.remove::<Garments3D>().unwrap();
+    let id = stage.mesh(Vec3::X);
+    put_on(&mut stage, id, "mitten");
+    put_on(&mut stage, id, "ring");
+    for _ in 0..3 {
+        assert_eq!(drawn(&stage.frame(), id).len(), 1, "only the figure");
+    }
+    // The files come first and the models after them.
+    stage.shelf.lock().unwrap().slow = true;
+    files.clone().provide(&mut stage.world);
+    for _ in 0..3 {
+        assert_eq!(drawn(&stage.frame(), id).len(), 1, "nothing is loaded yet");
+    }
+    stage.shelf.lock().unwrap().slow = false;
+    stage.frame();
+    let all = drawn(&stage.frame(), id);
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().all(|one| one.pose == 0 && place_of(one.world) == Vec3::X), "at rest they lie as they were made");
+    // The same files once more change nothing.
+    let before = stage.world.resources.get::<Garments3D>().unwrap().get(&path("ring")).unwrap().clone();
+    files.provide(&mut stage.world);
+    assert!(Arc::ptr_eq(&before, stage.world.resources.get::<Garments3D>().unwrap().get(&path("ring")).unwrap()));
+    assert!(stage.extractor.garment_faults().is_empty());
 }
 
 #[test]

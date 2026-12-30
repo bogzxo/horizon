@@ -152,14 +152,15 @@ impl Extractor3D {
     /// Brings the bones of a slot up to date. Its run goes with the animator or with the mesh.
     pub(super) fn pose(&mut self, walk: &Walk, entity: &Entity, at: usize) -> Posed {
         let on_figure = self.bones_on_figure(at);
-        let posed = self.pose_with(walk, entity, at, on_figure.as_deref());
+        let worn = self.worn_of(walk, entity, at);
+        let posed = self.pose_with(walk, entity, at, on_figure.as_deref(), worn);
         if let Some(room) = on_figure {
             self.clothes.places = room;
         }
         posed
     }
 
-    fn pose_with(&mut self, walk: &Walk, entity: &Entity, at: usize, on_figure: Option<&[Affine3A]>) -> Posed {
+    fn pose_with(&mut self, walk: &Walk, entity: &Entity, at: usize, on_figure: Option<&[Affine3A]>, worn: Worn) -> Posed {
         let Some(slot) = &mut self.slots[at] else { return Posed::default() };
         let rig = || self.meshes.get(slot.mesh?).1?.mesh.rig().cloned();
         let found = match slot.shape {
@@ -177,7 +178,6 @@ impl Extractor3D {
             return Posed { changed: true, ..Default::default() };
         };
         let bones = rig.bones.len() as u32;
-        let worn = Worn::of(walk, entity);
         let mut old = slot.run.take();
         if let Some(run) = old.take_if(|run| run.bones != bones) {
             self.bones.free.entry(run.bones).or_default().push(run.start);
