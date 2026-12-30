@@ -619,6 +619,29 @@ mod tests {
     }
 
     #[test]
+    fn a_two_storey_plan_with_openings_and_a_roof_cooks_within_three_tenths() {
+        let mut plan = plan();
+        plan.roof.style = RoofStyle::Gable;
+        plan.openings.extend([
+            Opening { wall: 0, along: 2.0, size: Vec2::new(1.0, 2.0), sill: 0.0, floor: 0 },
+            Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 0 },
+            Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 1 },
+        ]);
+        let mut timings = [0.0_f64; 5];
+        for timing in &mut timings {
+            let began = std::time::Instant::now();
+            let building = plan.build().unwrap();
+            *timing = began.elapsed().as_secs_f64() * 1000.0;
+            assert!(building.openings.iter().all(Result::is_ok));
+            assert!(building.roof_fault.is_none());
+        }
+        timings.sort_by(f64::total_cmp);
+        let middle_ms = timings[timings.len() / 2];
+        eprintln!("Two-storey L-shaped plan in {middle_ms:.2} ms (median)");
+        assert!(middle_ms < 300.0);
+    }
+
+    #[test]
     fn pitched_roof_covers_both_arms_and_non_orthogonal_plan_has_a_flat_fallback() {
         let mut plan = plan();
         plan.roof.style = RoofStyle::Gable;
