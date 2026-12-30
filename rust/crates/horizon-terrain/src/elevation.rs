@@ -62,7 +62,10 @@ impl ElevationMap {
                 Some(([header.layer_size.x(), header.layer_size.y()], channel))
             })
             .ok_or("The EXR has no flat Y or R height channel.")?;
-        check_size(size)?;
+        if !valid_size(size) {
+            let [wide, high] = size;
+            return Err(format!("The EXR is {wide} × {high} pixels. Choose a map with 2 to {MOST} samples on each side."));
+        }
         if channel.sampling != exr::math::Vec2(1, 1) {
             return Err("Use a height channel with one elevation per pixel.".into());
         }
@@ -206,7 +209,10 @@ impl Heights {
             .as_uvec2()
             .to_array()
             .map(|value| value as usize);
-        check_size(size)?;
+        if !valid_size(size) {
+            let [wide, high] = size;
+            return Err(format!("The terrain has {wide} × {high} height samples. Use a larger cell size or reduce the terrain size to export between 2 and {MOST} samples per side."));
+        }
         let mut values = vec![];
         self.read(within, &mut values);
         if scale != 1.0 {
@@ -229,14 +235,8 @@ impl Heights {
     }
 }
 
-fn check_size([wide, high]: [usize; 2]) -> Result<(), String> {
-    if (2..=MOST).contains(&wide) && (2..=MOST).contains(&high) {
-        Ok(())
-    } else {
-        Err(format!(
-            "The EXR is {wide} × {high} pixels. Choose a map with 2 to {MOST} samples on each side."
-        ))
-    }
+fn valid_size(size: [usize; 2]) -> bool {
+    size.into_iter().all(|dimension| (2..=MOST).contains(&dimension))
 }
 
 fn range(values: &[f32]) -> Option<(f32, f32)> {
@@ -253,7 +253,10 @@ mod tests {
 
     #[test]
     fn four_and_eight_kilometre_height_maps_round_trip_in_metres() {
+        let marker = IVec2::new(-350, 150);
+        let elevation = 17.8125;
         for side in [4096.0, 8192.0] {
+            let started = std::time::Instant::now();
             let area = Area::of_size(Vec2::splat(side), 2.0);
             let mut land = Heights::new(2.0);
             let mut base = Heights::new(2.0);
@@ -261,12 +264,24 @@ mod tests {
                 (area.min, -18.428),
                 (IVec2::ZERO, 266.731),
                 (area.max - 1, 1.875),
+                (marker, elevation),
             ] {
                 let corner = Area::new(point, point + 1);
                 land.write(corner, &[altitude]);
                 base.write(corner, &[52.25]);
             }
             let (bytes, range) = land.to_elevation_exr(area).unwrap();
+            if side == 4096.0 {
+                let image = read().no_deep_data().largest_resolution_level().all_channels()
+                    .first_valid_layer().all_attributes().non_parallel().from_buffered(Cursor::new(&bytes)).unwrap();
+                let layer = image.layer_data;
+                let position = (marker - area.min).as_uvec2();
+                let pixel = position.y as usize * layer.size.x() + position.x as usize;
+                let channel = &layer.channel_data.list[0];
+                assert!(channel.name.eq_case_insensitive("Y"));
+                let FlatSamples::F32(samples) = &channel.sample_data else { panic!("Expected one f32 elevation per pixel") };
+                assert_eq!(samples[pixel], elevation);
+            }
             let map = ElevationMap::read("height.exr", &bytes).unwrap();
             assert_eq!(map.size, [(side / 2.0) as usize + 1; 2]);
             assert_eq!(map.metres, Some(range));
@@ -291,7 +306,17 @@ mod tests {
                     "{side} m at tile {key:?}"
                 );
             }
+            eprintln!("{side} m height map exported and round-tripped in {:?}", started.elapsed());
         }
+    }
+
+    #[test]
+    fn too_many_samples_for_export_explains_how_to_reduce_them() {
+        let terrain = Heights::new(0.5);
+        let area = Area::of_size(Vec2::splat(8192.0), terrain.cell());
+        let message = terrain.to_elevation_exr(area).unwrap_err();
+        assert!(message.contains("16385 × 16385 height samples"));
+        assert!(message.contains("larger cell size"));
     }
 
     #[test]

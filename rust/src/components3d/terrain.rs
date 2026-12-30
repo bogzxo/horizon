@@ -188,7 +188,7 @@ impl Known {
 }
 
 impl TerrainHeights3D {
-    /// Offers a precomputed sum after the source for the new edit layer has been supplied.
+    /// Offers a precomputed sum for the next refresh, after attaching the layer and supplying its heights.
     pub fn offer_edit_layer(&mut self, mut layer: PreparedHeightLayer) {
         if !Arc::ptr_eq(&self.identity, &layer.identity) { return; }
         let Some(added) = self.all.get(&layer.added).filter(|known| known.is_there && known.by_hand) else { return };
@@ -381,6 +381,7 @@ impl TerrainHeights3D {
                 });
             }
         }
+        let mut prepared = self.prepared.take();
         for (path, mix) in &mut self.mixes {
             let sources: Option<Vec<_>> = mix.stack.paths().map(|path| self.all.get(path).filter(|known| known.is_there)).collect();
             let Some(sources) = sources else { continue };
@@ -394,7 +395,7 @@ impl TerrainHeights3D {
                 })
             }).flatten();
             let layers: Vec<_> = sources[1..].iter().zip(&mix.stack.layers).map(|(known, (_, strength))| (&known.base, *strength)).collect();
-            let offered = self.prepared.take_if(|ready| &ready.path == path);
+            let offered = prepared.take_if(|ready| &ready.path == path);
             let mut sum;
             if let Some(ready) = offered.filter(|ready| mix.stack.paths().zip(&sources).all(|(path, known)| ready.stamps.get(path) == Some(&known.stamps[0]))) {
                 sum = ready.sum;
@@ -1311,6 +1312,24 @@ mod tests {
             assert_eq!(composed.at(IVec2::ZERO), if changed { 11.0 } else { 6.0 });
             assert_eq!(Arc::ptr_eq(composed.tile(IVec2::ZERO).unwrap(), &prepared_tile), !changed);
         }
+    }
+
+    #[test]
+    fn the_next_refresh_drops_an_imported_grid_that_has_no_attached_layer() {
+        let mut world = World::new();
+        let land = world.spawn("Land");
+        world.add(land, terrain());
+        let raw = Heights::default();
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&folder(), &raw, None);
+        let path = AssetPath::new("terrain/Unattached");
+        let inputs = Terrain3D::edit_layer_inputs(&world, land).unwrap();
+        let prepared = inputs.prepare(path.clone(), &raw).unwrap();
+        let mut files = std::mem::take(world.resources.get_or_default::<TerrainHeights3D>());
+        files.sculpt(&path, &raw, None);
+        files.offer_edit_layer(prepared);
+        assert!(files.prepared.is_some());
+        files.dig(&world);
+        assert!(files.prepared.is_none());
     }
 
     #[test]
