@@ -81,6 +81,8 @@ const FOLLOW: usize = 2;
 
 /// Strands for each pixel of height that the hair has on the screen.
 const STRANDS_A_PIXEL: f32 = 33.0;
+/// A Hair editing view holds the complete groom at this distance, in meters.
+const HAIR_EDIT_DISTANCE: f32 = 1.8;
 /// The points of a strand by the height of the hair in pixels. In between they go by the logarithm of the height.
 const POINTS: [(f32, f32); 5] = [(13.0, 3.0), (40.0, 4.0), (130.0, 6.0), (900.0, 16.0), (2000.0, 24.0)];
 /// The height of hair in meters, and in how few pixels of height it is cards again. At 1080 lines that is at about 30 m.
@@ -176,6 +178,14 @@ pub fn selection(all: u32, pixels: f32) -> Selection {
     Selection { strands, steps: steps.round() as u32, thicker: all.max(1) as f32 / whole }
 }
 
+fn view_selection(all: u32, pixels: f32, can_pick: bool, distance: f32) -> Selection {
+    let mut selected = selection(all, pixels);
+    if can_pick && distance <= HAIR_EDIT_DISTANCE {
+        (selected.strands, selected.thicker) = (all, 1.0);
+    }
+    selected
+}
+
 /// The height of a pixel in meters, for each meter of depth with a perspective.
 fn pixel_size(camera: &Camera, lines: u32) -> f32 {
     let height = match camera.projection {
@@ -210,7 +220,8 @@ struct Seen {
 }
 
 /// What a view sees of the hair of a figure, or `None` if that is nothing.
-fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, camera: &Camera, size: [u32; 2], reach: f32, changes: bool) -> Option<Seen> {
+fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, view: &View3D, size: [u32; 2], reach: f32, changes: bool) -> Option<Seen> {
+    let camera = &view.camera;
     let figure = world.instances.get(hair.instance as usize)?;
     if figure.flags & INSTANCE_VISIBLE == 0 || figure.pose == 0 || (place_of(figure) - camera.position).length() >= reach {
         return None;
@@ -276,7 +287,7 @@ fn seen(world: &RenderWorld3D, hair: &Hair, extent: Extent, camera: &Camera, siz
     };
     // As high as in the file, so that no strands come and go while somebody combs.
     let tall = (groom.high.y - groom.low.y) * figure.max_scale;
-    let picked = selection(all, tall / away * crate::trial::HAIR_AMOUNT.get());
+    let picked = view_selection(all, tall / away * crate::trial::HAIR_AMOUNT.get(), view.pick_strands, middle.length());
     let width = |of: f32, usual: f32| within(of, 0.0, 0.002, usual) * density.max(1.0) * picked.thicker * figure.max_scale * crate::trial::HAIR_WIDTH.get();
     let (wave, frizz) = (within(hair.wave, 0.0, 1.0, 0.0), within(hair.frizz, 0.0, 1.0, 0.0));
     // Waves need more points than hair that is straight.
@@ -674,7 +685,7 @@ impl Strands {
         if self.kit.made().is_none() {
             return;
         }
-        let (world, camera, size, strands) = (ctx.world, &ctx.view.camera, ctx.targets.size, ctx.targets.strands);
+        let (world, size, strands) = (ctx.world, ctx.targets.size, ctx.targets.strands);
         let changes = crate::view::is_jittered(ctx.view);
         let frame = ctx.frame;
         let is_fresh = |used: u32| frame.wrapping_sub(used) < PATIENCE;
@@ -687,7 +698,7 @@ impl Strands {
         let mut all = Vec::with_capacity(world.hair.len());
         for hair in &world.hair {
             let extent = self.extent(hair, frame);
-            let seen = seen(world, hair, extent, camera, size, strands / BOTH, changes);
+            let seen = seen(world, hair, extent, ctx.view, size, strands / BOTH, changes);
             all.push(seen.and_then(|seen| Some((self.uploaded(ctx, hair, extent)?, seen))));
         }
         let Some(kit) = self.kit.made() else { return };

@@ -170,6 +170,15 @@ fn head(ends: &[(Vec3, Vec3)], tail_from: usize) -> Groom {
 }
 
 #[test]
+fn a_close_editor_view_uses_every_strand_without_changing_the_game_budget() {
+    let fewer = selection(30_000, 610.0);
+    assert!(fewer.strands < 30_000);
+    assert_eq!(view_selection(30_000, 610.0, true, 1.4), Selection { strands: 30_000, thicker: 1.0, ..fewer });
+    assert_eq!(view_selection(30_000, 610.0, true, 3.0), fewer);
+    assert_eq!(view_selection(30_000, 610.0, false, 1.4), fewer);
+}
+
+#[test]
 fn each_strand_belongs_to_a_region_of_the_head() {
     let v = Vec3::new;
     let knot = v(0.0, 0.08, 0.1);
