@@ -158,6 +158,9 @@ pub fn settle(pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gra
 
 #[cfg(test)]
 mod tests {
+    use rapier3d::math::Pose;
+    use rapier3d::parry::query::contact;
+
     use super::*;
 
     /// A box around its middle.
@@ -175,6 +178,22 @@ mod tests {
 
     const DOWN: Vec3 = Vec3::new(0.0, -9.81, 0.0);
 
+    /// The bricks, by their corners in the world, that neither lie on a floor so high nor on a brick whose middle is lower. A row of
+    /// bricks that hold each other can't come out of it as held, since each has to have a lower one.
+    fn hanging(bricks: &[Vec<Vec3>], floor: f32) -> Vec<usize> {
+        /// Metres. Bodies that rest keep a small gap between them.
+        const TOUCHES: f32 = 0.02;
+        let hulls: Vec<_> = bricks.iter().map(|corners| ConvexPolyhedron::from_convex_hull(&corners.iter().copied().map(vector).collect::<Vec<_>>()).unwrap()).collect();
+        let middle = |at: usize| bricks[at].iter().sum::<Vec3>().y / bricks[at].len() as f32;
+        let lies_on = |upper: usize, lower: usize| {
+            let touch = contact(&Pose::IDENTITY, &hulls[upper], &Pose::IDENTITY, &hulls[lower], TOUCHES).unwrap();
+            // The side of a brick beside it carries nothing.
+            middle(lower) < middle(upper) && touch.is_some_and(|touch| touch.normal2.y > 0.1)
+        };
+        let is_held = |at: usize| bricks[at].iter().any(|corner| corner.y < floor + TOUCHES) || (0..bricks.len()).any(|lower| lower != at && lies_on(at, lower));
+        (0..bricks.len()).filter(|at| !is_held(*at)).collect()
+    }
+
     #[test]
     fn rubble_lies_on_the_floor_and_not_in_it() {
         let half = Vec3::new(0.15, 0.1, 0.1);
@@ -191,8 +210,17 @@ mod tests {
             let (from, now) = (place.transform_point3(brick.middle).y, to.transform_point3(brick.middle).y);
             assert!(now < from - 3.0, "it has only fallen from {from} to {now}");
         }
-        let lowest = |way: &Option<Affine3A>, brick: &Fragment3D| (way.unwrap() * place).transform_point3(brick.middle).y;
-        assert!(ways.iter().zip(&bricks).any(|(way, brick)| lowest(way, brick) < 0.75), "nothing lies on the floor");
+        let mut lie: Vec<Vec<_>> = ways.iter().zip(&bricks).map(|(way, brick)| brick.points.iter().map(|p| (way.unwrap() * place).transform_point3(*p)).collect()).collect();
+        let height = |corners: &Vec<Vec3>| corners.iter().sum::<Vec3>().y / corners.len() as f32;
+        let mut heights: Vec<_> = lie.iter().map(height).collect();
+        heights.sort_by(f32::total_cmp);
+        println!("the middles lie at {heights:.2?}");
+        assert!(heights[0] < 0.75, "nothing lies on the floor");
+        assert_eq!(hanging(&lie, 0.5), Vec::<usize>::new(), "these hang in the air");
+        // The highest one would be found if it hung.
+        let top = (0..lie.len()).max_by(|a, b| height(&lie[*a]).total_cmp(&height(&lie[*b]))).unwrap();
+        lie[top].iter_mut().for_each(|corner| corner.y += 0.1);
+        assert_eq!(hanging(&lie, 0.5), [top]);
     }
 
     #[test]
