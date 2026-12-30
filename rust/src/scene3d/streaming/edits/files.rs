@@ -8,17 +8,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // A .hor suffix would make the project scanner compile these records as scripts.
 const TEXT: &str = ".plants";
 const PAINT: &str = ".paint";
+const TILE: &str = ".tile";
 const HEADER: &[u8] = b"HPNT\x01";
+const TILE_HEADER: &[u8; 5] = b"HLND\x01";
+const PAINT_LIMIT: usize = 64 << 10;
+const PLANT_LIMIT: usize = 16 << 20;
 
 fn name([x, z]: CellKey, suffix: &str) -> String {
     format!("{x}_{z}{suffix}")
 }
 
-pub fn keys(source: &dyn ContentSource, directory: &str) -> BTreeSet<CellKey> {
+fn keys(source: &dyn ContentSource, directory: &str) -> BTreeSet<CellKey> {
     let mut keys = BTreeSet::new();
     for path in source.enumerate_files(directory, "*", false) {
         let file = path.rsplit(['/', '\\']).next().unwrap();
-        for suffix in [TEXT, PAINT] {
+        for suffix in [TILE, TEXT, PAINT] {
             let Some((x, z)) = file.strip_suffix(suffix).and_then(|v| v.split_once('_')) else { continue };
             if let (Ok(x), Ok(z)) = (x.parse(), z.parse()) {
                 let key = [x, z];
@@ -29,6 +33,71 @@ pub fn keys(source: &dyn ContentSource, directory: &str) -> BTreeSet<CellKey> {
         }
     }
     keys
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Contents(u8);
+
+impl Contents {
+    const HEIGHT: u8 = 1;
+    const PLANTS: u8 = 2;
+    const TREES: u8 = 4;
+
+    pub(super) fn of(cell: &Delta) -> Self {
+        let mut flags = 0;
+        if cell.paint.values().any(|paint| paint.height != 0.0) {
+            flags |= Self::HEIGHT;
+        }
+        if !cell.removed.is_empty() || !cell.added.is_empty() {
+            flags |= Self::PLANTS;
+        }
+        if cell.removed.keys().any(|(_, id)| id.layer == Layer::Tree) || cell.added.keys().any(|id| id.layer == Layer::Tree) {
+            flags |= Self::TREES;
+        }
+        Self(flags)
+    }
+
+    pub(super) fn height(self) -> bool {
+        self.0 & Self::HEIGHT != 0
+    }
+
+    pub(super) fn plants(self) -> bool {
+        self.0 & Self::PLANTS != 0
+    }
+
+    pub(super) fn trees(self) -> bool {
+        self.0 & Self::TREES != 0
+    }
+}
+
+fn tile_header(bytes: &[u8; 10]) -> io::Result<(Contents, usize)> {
+    let rest = bytes.strip_prefix(TILE_HEADER).ok_or_else(invalid)?;
+    let flags = Contents(rest[0]);
+    let length = u32::from_le_bytes(rest[1..].try_into().unwrap()) as usize;
+    if flags.0 > 7 || flags.trees() && !flags.plants() || !(HEADER.len()..=PAINT_LIMIT).contains(&length) {
+        return Err(invalid());
+    }
+    Ok((flags, length))
+}
+
+pub(super) fn index(source: &dyn ContentSource, directory: &str) -> io::Result<BTreeMap<CellKey, Contents>> {
+    let mut index = BTreeMap::new();
+    for key in keys(source, directory) {
+        if key.iter().any(|v| v.unsigned_abs() > 1_000_000) {
+            return Err(invalid());
+        }
+        let path = format!("{directory}/{}", name(key, TILE));
+        let flags = if source.exists(&path) {
+            let mut header = [0; 10];
+            source.open_read(&path)?.read_exact(&mut header)?;
+            tile_header(&header)?.0
+        } else {
+            // Old projects did not store a header summary. Inspect only those cells that still use the old format.
+            Contents::of(&load(source, directory, key)?)
+        };
+        index.insert(key, flags);
+    }
+    Ok(index)
 }
 
 const LAYERS: [Layer; 15] = {
@@ -140,6 +209,31 @@ fn decode(bytes: &[u8], cell: &mut Delta) -> io::Result<()> {
     Ok(())
 }
 
+fn decode_plants(bytes: &[u8], path: &str, key: CellKey, cell: &mut Delta) -> io::Result<()> {
+    for (i, line) in std::str::from_utf8(bytes).map_err(|_| invalid())?.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let error = || io::Error::new(io::ErrorKind::InvalidData, format!("{path} line {} has an invalid or duplicate plant", i + 1));
+        let record = parse(line).ok_or_else(error)?;
+        if record.cell() != key
+            || !matches!(cell.replace(record), Record::Remove { original: None, .. } | Record::Add { plant: None, .. })
+        {
+            return Err(error());
+        }
+    }
+    Ok(())
+}
+
+fn read(source: &dyn ContentSource, path: &str, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.open_read(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
 pub fn load(source: &dyn ContentSource, directory: &str, key: CellKey) -> io::Result<Delta> {
     let mut cell = Delta::default();
     if directory.is_empty() {
@@ -148,35 +242,29 @@ pub fn load(source: &dyn ContentSource, directory: &str, key: CellKey) -> io::Re
     if key.iter().any(|v| v.unsigned_abs() > 1_000_000) {
         return Err(invalid());
     }
-    for suffix in [TEXT, PAINT] {
-        let path = format!("{directory}/{}", name(key, suffix));
-        if !source.exists(&path) {
-            continue;
-        }
-        let mut bytes = Vec::new();
-        let limit = if suffix == TEXT { 16 << 20 } else { 64 << 10 };
-        source.open_read(&path)?.take(limit + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > limit {
+    let path = format!("{directory}/{}", name(key, TILE));
+    if source.exists(&path) {
+        let bytes = read(source, &path, 10 + PAINT_LIMIT + PLANT_LIMIT)?;
+        let (header, body) = bytes.split_first_chunk::<10>().ok_or_else(invalid)?;
+        let (flags, length) = tile_header(header)?;
+        let (paint, plants) = body.split_at_checked(length).ok_or_else(invalid)?;
+        if plants.len() > PLANT_LIMIT {
             return Err(invalid());
         }
-        if suffix == PAINT {
-            decode(&bytes, &mut cell)?;
-        } else {
-            for (i, line) in std::str::from_utf8(&bytes).map_err(|_| invalid())?.lines().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let error = || {
-                    io::Error::new(io::ErrorKind::InvalidData, format!("{path} line {} has an invalid or duplicate plant", i + 1))
-                };
-                let record = parse(line).ok_or_else(error)?;
-                if record.cell() != key
-                    || !matches!(cell.replace(record), Record::Remove { original: None, .. } | Record::Add { plant: None, .. })
-                {
-                    return Err(error());
-                }
-            }
+        decode(paint, &mut cell)?;
+        decode_plants(plants, &path, key, &mut cell)?;
+        if Contents::of(&cell) != flags {
+            return Err(invalid());
         }
+        return Ok(cell);
+    }
+    let path = format!("{directory}/{}", name(key, PAINT));
+    if source.exists(&path) {
+        decode(&read(source, &path, PAINT_LIMIT)?, &mut cell)?;
+    }
+    let path = format!("{directory}/{}", name(key, TEXT));
+    if source.exists(&path) {
+        decode_plants(&read(source, &path, PLANT_LIMIT)?, &path, key, &mut cell)?;
     }
     Ok(cell)
 }
@@ -196,7 +284,6 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub(super) fn save(
     shared: &Shared,
     key: CellKey,
-    old: Option<&Delta>,
     new: Option<&Delta>,
     paths: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
@@ -207,32 +294,34 @@ pub(super) fn save(
         .source
         .disk_path(&shared.directory)
         .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "read-only landscape"))?;
+    let path = directory.join(name(key, TILE));
+    let legacy = [TEXT, PAINT].map(|suffix| directory.join(name(key, suffix)));
     let empty = Delta::default();
-    let (old, new) = (old.unwrap_or(&empty), new.unwrap_or(&empty));
-    for suffix in [TEXT, PAINT] {
-        let path = directory.join(name(key, suffix));
-        let bytes = if suffix == TEXT {
-            if old.removed == new.removed && old.added == new.added {
-                continue;
-            }
-            (!new.added.is_empty() || !new.removed.is_empty()).then(|| plants(new))
-        } else {
-            if old.paint == new.paint {
-                continue;
-            }
-            (!new.paint.is_empty()).then(|| paint(new))
-        };
-        if let Some(bytes) = bytes {
-            if bytes.len() > 16 << 20 {
-                return Err(invalid());
-            }
-            write(&path, &bytes)?;
-        } else if let Err(e) = fs::remove_file(&path)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            return Err(e);
+    if new.is_some() || legacy.iter().any(|path| path.exists()) {
+        let cell = new.unwrap_or(&empty);
+        let (paint, plants) = (paint(cell), plants(cell));
+        if paint.len() > PAINT_LIMIT || plants.len() > PLANT_LIMIT {
+            return Err(invalid());
         }
-        paths.push(path);
+        let flags = [Contents::of(cell).0];
+        let length = (paint.len() as u32).to_le_bytes();
+        write(&path, &[TILE_HEADER.as_slice(), &flags, &length, &paint, &plants].concat())?;
     }
+    // The new tile takes precedence as soon as it is written. If a later cleanup is interrupted,
+    // even an empty tile stops old data from coming back.
+    for old in legacy {
+        match fs::remove_file(&old) {
+            Ok(()) => paths.push(old),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if new.is_none()
+        && let Err(error) = fs::remove_file(&path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    paths.push(path);
     Ok(())
 }
