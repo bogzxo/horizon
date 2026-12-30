@@ -62,6 +62,29 @@ fn every_shader_of_a_browser_is_written_by_the_standard() {
     assert!(refused.is_empty(), "{}", refused.join("\n"));
 }
 
+#[test]
+fn the_debug_drawing_shader_translates_to_metal() {
+    use naga::back::msl::{self, BindTarget, EntryPointResources};
+
+    let (_, source, module) = passes().into_iter().find(|(name, _, _)| name == "vs_draw").expect("debug drawing pass");
+    let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), msl::supported_capabilities());
+    let info = validator.validate(&module).unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    let resources = [
+        (naga::ResourceBinding { group: 0, binding: 0 }, BindTarget { buffer: Some(0), ..Default::default() }),
+        (naga::ResourceBinding { group: 0, binding: 1 }, BindTarget { texture: Some(0), ..Default::default() }),
+    ].into_iter().collect::<msl::BindingMap>();
+    let per_entry_point_map = module.entry_points.iter().map(|entry| {
+        (entry.name.clone(), EntryPointResources { resources: resources.clone(), ..Default::default() })
+    }).collect();
+    let options = msl::Options { lang_version: (2, 1), per_entry_point_map, fake_missing_bindings: false, ..Default::default() };
+    let pipeline = msl::PipelineOptions { vertex_pulling_transform: false, ..Default::default() };
+    let (_, translated) = msl::write_string(&module, &info, &options, &pipeline).expect("Metal shader");
+    assert_eq!(translated.entry_point_names.len(), 2);
+    for entry in translated.entry_point_names {
+        entry.expect("translated Metal entry point");
+    }
+}
+
 /// Writes the shaders for `web/check-shaders.cjs`, which gives them to a real browser. Its compiler refuses more than naga
 /// does, such as a texture read with derivatives behind a branch.
 #[test]

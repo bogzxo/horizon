@@ -1,6 +1,7 @@
 //! How much of one kind there is all over a surface, as a renderer reads it: what grows by itself and what is painted in one.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use glam::{IVec3, Vec3};
 
@@ -15,7 +16,7 @@ const WIDE: i32 = SIDE + 2;
 /// the surface have the mean of their neighbours on it, so a value between two cells is right up to the surface.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cover {
-    bricks: BTreeMap<[i32; 3], Box<[u8; CELLS]>>,
+    bricks: BTreeMap<[i32; 3], Arc<[u8; CELLS]>>,
 }
 
 fn place(at: IVec3) -> usize {
@@ -57,7 +58,7 @@ impl Cover {
         changed
     }
 
-    fn brick(first: IVec3, cells: &Cells, growth: &Growth, paint: &Paint) -> Option<Box<[u8; CELLS]>> {
+    fn brick(first: IVec3, cells: &Cells, growth: &Growth, paint: &Paint) -> Option<Arc<[u8; CELLS]>> {
         let mut on_surface = [None; (WIDE * WIDE * WIDE) as usize];
         let mut is_empty = true;
         let all = |side: i32| (0..side * side * side).map(move |at| IVec3::new(at % side, at / side % side, at / side / side));
@@ -72,7 +73,7 @@ impl Cover {
         if is_empty {
             return None;
         }
-        let mut brick = Box::new([0; CELLS]);
+        let mut brick = [0; CELLS];
         for (at, value) in all(SIDE).zip(brick.iter_mut()) {
             let at = at + 1;
             let amount = on_surface[place(at)].unwrap_or_else(|| {
@@ -82,7 +83,7 @@ impl Cover {
             });
             *value = (amount * 255.0).round() as u8;
         }
-        brick.iter().any(|value| *value != 0).then_some(brick)
+        brick.iter().any(|value| *value != 0).then(|| Arc::new(brick))
     }
 
     /// Cells along a side of a brick, and with one more on each side.

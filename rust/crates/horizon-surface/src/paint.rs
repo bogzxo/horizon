@@ -10,7 +10,7 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use glam::IVec3;
 
-use crate::cells::{Cells, Reached, around};
+use crate::cells::{Cells, Reached, around, surface_cell};
 
 /// What a cell has that nobody has painted. Above it there is more than grows by itself, below it less.
 pub const NEUTRAL: u8 = 128;
@@ -176,9 +176,12 @@ impl Paint {
     /// The same paint for cells of another size, as a model has them after it was cut or scaled up.
     #[must_use]
     pub fn fitted(&self, from: f32, to: &Cells) -> Self {
+        if self.is_empty() {
+            return Self::default();
+        }
         let (mut fitted, mut patch) = (Self::default(), Patch::default());
         for (number, cell) in to.iter() {
-            let value = self.get((cell.at / from).floor().as_ivec3());
+            let value = self.get(surface_cell(cell.at, cell.normal, from));
             if value != NEUTRAL {
                 fitted.set(number, value, &mut patch);
             }
@@ -378,7 +381,10 @@ mod tests {
         let (points, faces) = block(Vec3::new(-2.0, 0.0, -0.2), Vec3::new(2.0, 1.6, 0.2));
         let cut = Cells::new(&points, &faces, 0.1);
         let fitted = paint.fitted(cells.size(), &cut);
-        assert!(fitted.more(cut.cell_of(at(0.0, 1.45) - Vec3::Z * 0.001)) > 0.9);
-        assert_eq!(fitted.more(cut.cell_of(at(1.5, 1.45) - Vec3::Z * 0.001)), 0.0);
+        let value = |x| fitted.more(cut.cell_of(at(x, 1.45) - Vec3::Z * 0.001));
+        println!("paint on the shorter wall near the brush {:.3}, away {:.3}", value(0.0), value(1.5));
+        assert!(value(0.0) > 0.9);
+        assert_eq!(value(1.5), 0.0);
     }
+
 }

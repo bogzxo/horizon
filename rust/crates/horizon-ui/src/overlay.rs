@@ -27,13 +27,19 @@ mod snap;
 pub use handles::{Handle, HandleForm, Handles, Knob, Tip};
 pub use marks::{frame, guide, note, note_beside, spot};
 pub use pull::{Pull, PullKeys, PullStep};
-pub use scene::{AWAY, Notice, OnScene, Plate, PlateCorner, PlateSign, SceneOverlay};
+pub use scene::{AWAY, Notice, OnScene, Plate, PlateCorner, PlateSign, SceneLabel, SceneOverlay};
 pub use shapes::{Clicks, Form, Shape, Shapes};
 pub use sight::{FlatSight, Sight, line_meets, plane_meets};
 pub use signs::{Sign, SignPlace, Signs};
 pub use snap::{Line, Meeting, Snap, Span, corner_at, corners_of, stepped};
 
 use glam::Vec2;
+use horizon_core::Color;
+
+/// The quieter ink for a guide or a second boundary.
+pub fn secondary_ink(color: Color) -> Color {
+    color.with_alpha(color.a * 0.55)
+}
 
 /// How near the pointer has to be to a handle or a line, in logical pixels.
 const NEAR: f32 = 8.0;

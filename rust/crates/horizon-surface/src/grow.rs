@@ -79,8 +79,8 @@ impl Growth {
     /// The same with what somebody has painted.
     #[must_use]
     pub fn with(&self, cells: &Cells, number: IVec3, paint: &Paint) -> f32 {
-        let grown = cells.get(number).map_or(0.0, |cell| self.at(cell));
-        (grown + paint.more(number)).clamp(0.0, 1.0)
+        let amount = cells.get(number).map_or(0.0, |cell| self.at(cell));
+        (amount + paint.more(number)).clamp(0.0, 1.0)
     }
 }
 

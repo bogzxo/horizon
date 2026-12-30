@@ -277,6 +277,7 @@ pub struct Passes {
     pub tracks: Box<tracks::Tracks>,
     pub particles: particles::Particles,
     pub debug: debug::Debug,
+    drawings: crate::debug_draw::Pass,
     /// Of the shaders of [`RENEWED`], for `renew`.
     prints: [u64; RENEWED.len()],
     /// The same of all other passes, see [`is_outdated`](Passes::is_outdated).
@@ -323,6 +324,7 @@ impl Passes {
             tracks: Default::default(),
             particles: particles::Particles::new(gpu),
             debug: debug::Debug::new(gpu),
+            drawings: Default::default(),
             prints,
             fixed,
         }
@@ -519,6 +521,7 @@ impl Passes {
             Debug => {
                 self.cull.ask_why(ctx);
                 self.debug.record(ctx, self.cull.left_out());
+                self.drawings.record(ctx);
             }
             ReadBack => self.stream.read_back(ctx),
         }
@@ -571,6 +574,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         tracks::PASSES,
         particles::PASSES,
         debug::PASSES,
+        crate::debug_draw::PASSES,
         stream::PASSES,
     ]
     .into_iter()
