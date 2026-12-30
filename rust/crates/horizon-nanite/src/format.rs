@@ -136,6 +136,10 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
             bytes.extend((rig.rooms.len() as u32).to_le_bytes());
             bytes.extend(bytemuck::cast_slice::<_, u8>(&rig.rooms));
         }
+        if !rig.morphs.is_empty() {
+            bytes.extend(MORPHS);
+            bytes.extend(bincode::serialize(&rig.morphs).map_err(io::Error::other)?);
+        }
         bytes.extend(&rig.beside);
         push(&mut file, &[bytes.len() as u32]);
         file.extend(&bytes);
@@ -319,6 +323,8 @@ const SOFT: &[u8] = b"soft body 1\0";
 const ZONES: &[u8] = b"body zones 2";
 /// Stands in front of the number of entries and the table of [`rooms`], behind the zones.
 const ROOMS: &[u8] = b"bone rooms 2";
+/// Names, defaults and bounds of the shape keys, behind the pose rooms.
+const MORPHS: &[u8] = b"shape keys 1";
 
 fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, HMeshError> {
     const SECTION: &str = "bones";
@@ -340,6 +346,16 @@ fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, 
         let table = size.and_then(|size| rest.get(..size)).ok_or_else(|| damaged(SECTION, "their boxes are incomplete"))?;
         rig.rooms = table.as_chunks::<16>().0.iter().map(|entry| bytemuck::pod_read_unaligned(entry)).collect();
         bytes = &rest[table.len()..];
+    }
+    if let Some(mut morphs) = bytes.strip_prefix(MORPHS) {
+        const SHAPES: &str = "shape keys";
+        let count = morphs.first_chunk::<8>().map(|bytes| u64::from_le_bytes(*bytes))
+            .ok_or_else(|| damaged(SHAPES, "the count is incomplete"))?;
+        if count > crate::mesh3d::morph::MAX_TARGETS as u64 {
+            return Err(damaged(SHAPES, "too many shape keys"));
+        }
+        rig.morphs = options.deserialize_from(&mut morphs).map_err(|e| damaged(SHAPES, e.to_string()))?;
+        bytes = morphs;
     }
     // Whatever comes after the rig is not for this crate to judge.
     rig.beside = bytes.to_vec();

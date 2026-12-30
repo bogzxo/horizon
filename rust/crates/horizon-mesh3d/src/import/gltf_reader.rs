@@ -12,6 +12,7 @@ use json::mesh::{Mode, Semantic};
 use json::validation::Checked;
 
 use super::files::{inside, percent_decoded};
+use super::gltf_morph;
 use super::gltf_motion::{self, Bones};
 use super::images::Images;
 use super::packed::{self, Unpacked};
@@ -20,6 +21,7 @@ use super::{
     ModelOutline, Slots, name_or,
 };
 use crate::TriMesh;
+use crate::morph::Target;
 use crate::rig::{Influence, MAX_BONES};
 use crate::weld::{fill_flat_normals, fill_normals};
 
@@ -269,6 +271,18 @@ impl Package {
         let file = self.file();
         let (nodes, order) = read_nodes(&self.root).map_err(|message| self.damaged(message))?;
         let places = order.iter().enumerate().map(|(place, node)| (*node, place)).collect();
+        for (place, &original) in order.iter().enumerate() {
+            let node = &file.root.nodes[original];
+            let (Some(weights), Some(mesh)) = (&node.weights, node.mesh.as_ref()) else { continue };
+            let mesh = get(&file.root.meshes, mesh, "mesh").map_err(|message| self.damaged(message))?;
+            let count = mesh.primitives.first().and_then(|part| part.targets.as_ref()).map_or(0, Vec::len);
+            if count == 0 {
+                continue;
+            }
+            let weights = gltf_morph::weights(Some(weights), count)
+                .map_err(|message| self.damaged(format!("{}: {message}", nodes[place].name)))?;
+            model.morph_weights.insert(place, weights);
+        }
         model.skins = gltf_motion::read_skins(&file, &places).map_err(|message| self.damaged(message))?;
         let clips = gltf_motion::read_clips(&file, &places).map_err(|message| self.damaged(message))?;
         model.clips = clips.0;
@@ -571,6 +585,24 @@ impl Elements<'_> {
     pub(super) fn is_float(&self) -> bool {
         self.rows.or(self.sparse.map(|s| s.2)).is_some_and(|r| r.component == ComponentType::F32)
     }
+
+    /// Accessors without base rows only have to visit the explicit sparse deltas.
+    pub(super) fn visit_morph_vectors(&self, used: &HashMap<u32, u32>, mut visit: impl FnMut(u32, Vec3)) {
+        if self.rows.is_none() {
+            if let Some((count, indices, values)) = &self.sparse {
+                for row in 0..*count {
+                    if let Some(&at) = used.get(&indices.integer(row, 0)) {
+                        let by = std::array::from_fn(|column| values.float(row, column, self.normalized));
+                        visit(at, Vec3::from_array(by));
+                    }
+                }
+            }
+        } else {
+            for (&source, &at) in used {
+                visit(at, Vec3::from_array(self.floats::<3>(source as usize)));
+            }
+        }
+    }
 }
 
 /// How a material's textures lie on the mesh.
@@ -804,13 +836,17 @@ fn read_mesh(
     transforms: &[UvTransform],
     triangles: &mut u64,
 ) -> Result<ImportedMesh> {
-    let mut whole = TriMesh::default();
+    let names = gltf_morph::names(mesh)?;
+    let weights = gltf_morph::weights(mesh.weights.as_deref(), names.len())?;
+    let mut whole = TriMesh {
+        morphs: names.into_iter().zip(weights).map(|(name, weight)| Target { name, weight, vertices: Vec::new() }).collect(),
+        ..TriMesh::default()
+    };
     let mut slots = Slots::default();
-    let (mut tangents, mut targets, mut other_modes) = (false, false, false);
+    let (mut tangents, mut other_modes) = (false, false);
     for primitive in &mesh.primitives {
         let has = |semantic| primitive.attributes.contains_key(&Checked::Valid(semantic));
         tangents |= has(Semantic::Tangents);
-        targets |= primitive.targets.as_ref().is_some_and(|t| !t.is_empty());
         let mode = valid(&primitive.mode, "mode")?;
         if !matches!(mode, Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan) {
             other_modes = true;
@@ -823,7 +859,7 @@ fn read_mesh(
             .transpose()?;
         let slot = slots.of(material)?;
         let transform = material.map_or(UvTransform::PLAIN, |m| transforms[m]);
-        let part = read_primitive(file, primitive, mode, transform, triangles)?;
+        let part = read_primitive(file, primitive, mode, transform, triangles, &whole.morphs)?;
         append(&mut whole, part, slot)?;
     }
     if whole.influences.iter().any(|influence| influence.weights == [0; 4]) {
@@ -841,7 +877,6 @@ fn read_mesh(
             tangents,
             "has its own tangents. They are recalculated from the UVs. Normal maps can differ slightly at mirrored UVs",
         ),
-        (targets, "has morph targets, which aren't supported"),
         (other_modes, "has points or lines, which aren't supported"),
     ] {
         if found {
@@ -871,6 +906,7 @@ fn read_primitive(
     mode: Mode,
     transform: UvTransform,
     budget: &mut u64,
+    targets: &[Target],
 ) -> Result<TriMesh> {
     let attribute = |semantic: Semantic, types: &[Type]| {
         let accessor = primitive.attributes.get(&Checked::Valid(semantic));
@@ -930,6 +966,9 @@ fn read_primitive(
     if mesh.positions.iter().any(|p| !p.is_finite()) {
         return Err("a position isn't finite".into());
     }
+    if let Some(morphs) = &primitive.targets {
+        mesh.morphs = gltf_morph::deltas(file, targets, morphs, positions.count, &places)?;
+    }
     match normals {
         // glTF asks for flat faces when a mesh has no normals. A few damaged ones are only repaired.
         None => fill_flat_normals(&mut mesh),
@@ -957,6 +996,9 @@ fn append(whole: &mut TriMesh, part: TriMesh, slot: u8) -> Result<()> {
         whole.influences.resize(whole.positions.len(), Influence::default());
         whole.influences.extend(part.influences);
         whole.influences.resize(whole.positions.len() + part.positions.len(), Influence::default());
+    }
+    for (whole, own) in whole.morphs.iter_mut().zip(part.morphs) {
+        whole.vertices.extend(own.vertices.into_iter().map(|(index, delta)| (index + first, delta)));
     }
     whole.triangle_slots.resize(whole.triangle_slots.len() + part.indices.len(), slot);
     whole.indices.extend(part.indices.iter().map(|face| face.map(|v| v + first)));

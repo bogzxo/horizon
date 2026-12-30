@@ -1,12 +1,13 @@
 //! One triangle mesh out of all nodes of a model, and the bones it moves with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{Affine3A, Mat3A, Vec3};
 
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{ImportedMesh, ImportedModel, ImportedNode};
+use crate::render3d::nanite::mesh3d::morph::{Binding, Delta, MAX_TARGETS, Target};
 use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, MAX_BONES, Placement, Rig};
 
 /// A few nodes can repeat a mesh often enough to fill the memory. 50 million triangles take about 6 GB to cook.
@@ -96,7 +97,17 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         slots: vec![],
         ..TriMesh::default()
     };
-    let moves = !model.clips.is_empty() || model.nodes.iter().any(|node| node.skin.is_some());
+    let mut shapes = ShapeNames::default();
+    for (_, _, mesh) in placed() {
+        for target in &mesh.mesh.morphs {
+            *shapes.repeated.entry(target.name.as_str()).or_default() += 1;
+        }
+    }
+    let shape_count: usize = shapes.repeated.values().sum();
+    if shape_count > MAX_TARGETS {
+        return Err(format!("the model has {shape_count} shape keys, but the maximum is {MAX_TARGETS}"));
+    }
+    let moves = shape_count != 0 || !model.clips.is_empty() || model.nodes.iter().any(|node| node.skin.is_some());
     let mut bones = moves.then(|| Bones { model, places: &places, all: vec![] });
     let mut materials: Vec<Option<usize>> = vec![];
     let mut slot_of: HashMap<Option<usize>, u8> = HashMap::new();
@@ -135,6 +146,8 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         all.positions.extend(mesh.positions.iter().map(|p| place.transform_point3(*p)));
         all.normals.extend(mesh.normals.iter().map(|n| (normals * *n).try_normalize().unwrap_or(Vec3::Y)));
         all.uvs.extend(&mesh.uvs);
+        let defaults = model.morph_weights.get(&at).map(Vec::as_slice);
+        shapes.place(&mut all.morphs, mesh, at as u32, &node.name, defaults, first, place, normals);
         if bones.is_some() {
             let known = |bone: u8| numbers.get(usize::from(bone)).copied().unwrap_or(0);
             match numbers.len() {
@@ -165,7 +178,8 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
     }
     match bones {
         Some(bones) if bones.all.len() <= MAX_BONES && !all.indices.is_empty() => {
-            let rig = bones.rig();
+            let mut rig = bones.rig();
+            rig.morphs = shapes.bindings;
             if !rig.is_sound() {
                 return Err("bones or clips contain values that aren't finite".into());
             }
@@ -174,4 +188,51 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         _ => all.influences.clear(),
     }
     Ok((all, materials))
+}
+
+/// Public names stay short unless several different model nodes have a target with the same name.
+#[derive(Default)]
+struct ShapeNames<'a> {
+    repeated: HashMap<&'a str, usize>,
+    used: HashSet<String>,
+    bindings: Vec<Binding>,
+}
+
+impl ShapeNames<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn place(
+        &mut self, into: &mut Vec<Target>, mesh: &TriMesh, node: u32, part: &str, defaults: Option<&[f32]>,
+        first: u32, place: Affine3A, normals: Mat3A,
+    ) {
+        for (index, target) in mesh.morphs.iter().enumerate() {
+            let short = &target.name;
+            let base = if self.repeated.get(short.as_str()).copied().unwrap_or(0) > 1 {
+                format!("{part}.{short}")
+            } else {
+                short.clone()
+            };
+            let mut name = base.clone();
+            for suffix in 2.. {
+                if self.used.insert(name.clone()) {
+                    break;
+                }
+                name = format!("{base} ({suffix})");
+            }
+            let weight = defaults.and_then(|known| known.get(index)).copied().unwrap_or(target.weight);
+            let vertices: Vec<_> = target.vertices.iter().map(|&(vertex, delta)| {
+                let normal = mesh.normals[vertex as usize];
+                // The base normal is normalised after placement. Put the delta in the same units.
+                let length = (normals * normal).length().max(f32::MIN_POSITIVE);
+                let moved = Delta {
+                    position: place.transform_vector3(delta.position),
+                    normal: (normals * delta.normal) / length,
+                    tangent: place.transform_vector3(delta.tangent),
+                };
+                (first + vertex, moved)
+            }).collect();
+            let reach = vertices.iter().map(|(_, delta)| delta.position.length()).fold(0.0, f32::max);
+            self.bindings.push(Binding { node, source: short.clone(), name: name.clone(), weight, reach });
+            into.push(Target { name, weight, vertices });
+        }
+    }
 }

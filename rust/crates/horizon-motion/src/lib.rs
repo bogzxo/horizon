@@ -182,6 +182,7 @@ fn seconds_of(tracks: &[(u32, Track)]) -> f32 {
     let last = |track: &Track| match track {
         Track::Translation(keys) | Track::Scale(keys) => keys.times.last().copied(),
         Track::Rotation(keys) => keys.times.last().copied(),
+        Track::Morph { keys, .. } => keys.times.last().copied(),
     };
     tracks.iter().filter_map(|(_, track)| last(track)).fold(0.0, f32::max)
 }

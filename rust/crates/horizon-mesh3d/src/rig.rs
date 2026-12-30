@@ -170,18 +170,27 @@ impl Keys<Vec3> {
     }
 }
 
+impl Keys<f32> {
+    pub fn at_time(&self, time: f32) -> Option<f32> {
+        let curved = |v: [f32; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
+        self.at(time, |a, b, share| a + (b - a) * share, curved)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Track {
     Translation(Keys<Vec3>),
     Rotation(Keys<Quat>),
     Scale(Keys<Vec3>),
+    /// A shape weight on the mesh of the named node, addressed by the shape key name.
+    Morph { name: String, keys: Keys<f32> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub name: String,
     pub seconds: f32,
-    /// Each with the joint it moves.
+    /// Each with the model node it animates.
     pub tracks: Vec<(u32, Track)>,
 }
 
@@ -238,6 +247,9 @@ pub struct Rig {
     /// At most [`MAX_BONES`].
     pub bones: Vec<Bone>,
     pub clips: Vec<Clip>,
+    /// The optional shape-key table. Cooked meshes store it in a separate section.
+    #[serde(skip)]
+    pub morphs: Vec<crate::morph::Binding>,
     /// What else belongs to the bones, for whoever has made them. The file of a cooked mesh keeps it as it is.
     #[serde(skip)]
     pub beside: Vec<u8>,
@@ -257,14 +269,41 @@ pub struct Rig {
 pub type Pose = Vec<Placement>;
 
 impl Rig {
+    pub fn shape_key(&self, name: &str) -> Result<usize, crate::morph::MissingTarget> {
+        self.morphs.iter().position(|target| target.name == name).ok_or_else(|| crate::morph::MissingTarget(name.into()))
+    }
+
+    /// Copies the model defaults, then applies the shape channels of this clip.
+    pub fn sample_shapes(&self, clip: Option<&Clip>, seconds: f32, weights: &mut Vec<f32>) {
+        weights.clear();
+        if self.morphs.is_empty() {
+            return;
+        }
+        weights.extend(self.morphs.iter().map(|morph| morph.weight));
+        for (node, track) in clip.into_iter().flat_map(|clip| &clip.tracks) {
+            let Track::Morph { name, keys } = track else { continue };
+            let target = self.morphs.iter().position(|target| target.node == *node && target.source == *name);
+            if let (Some(target), Some(weight)) = (target, keys.at_time(seconds).filter(|value| value.is_finite())) {
+                weights[target] = weight;
+            }
+        }
+    }
+
     /// Whether all numbers lead somewhere. A rig from a file has to pass before it is used.
     pub fn is_sound(&self) -> bool {
         let joints = self.joints.len();
+        if self.morphs.len() > crate::morph::MAX_TARGETS || self.morphs.iter().any(|target| {
+            target.node as usize >= joints || target.name.is_empty() || target.source.is_empty()
+                || !target.weight.is_finite() || !target.reach.is_finite() || target.reach < 0.0
+        }) {
+            return false;
+        }
         let whole = |track: &Track| match track {
             Track::Translation(keys) | Track::Scale(keys) => {
                 keys.is_whole() && keys.values.iter().all(|value| value.is_finite())
             }
             Track::Rotation(keys) => keys.is_whole() && keys.values.iter().all(|value| value.is_finite()),
+            Track::Morph { name, keys } => !name.is_empty() && keys.is_whole() && keys.values.iter().all(|value| value.is_finite()),
         };
         let soft = &self.soft;
         let is_soft = |region: &SoftRegion| {
@@ -316,6 +355,7 @@ impl Rig {
                     place.translation = keys.at_time(time).unwrap_or(place.translation);
                 }
                 Track::Scale(keys) => place.scale = keys.at_time(time).unwrap_or(place.scale),
+                Track::Morph { .. } => {}
                 Track::Rotation(keys) => {
                     let curved = |v: [Quat; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
                     let turned = keys.at(time, |a, b, share| a.normalize().slerp(b.normalize(), share), curved);

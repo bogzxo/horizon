@@ -118,6 +118,11 @@ fn fill(mesh: &mut TriMesh, crease_cosine: f32) {
                     let next = mesh.positions.len() as u32;
                     let copy = *copies.entry((vertex, wanted)).or_insert(next);
                     if copy == next {
+                        for target in &mut mesh.morphs {
+                            if let Some(delta) = target.delta(vertex) {
+                                target.vertices.push((copy, delta));
+                            }
+                        }
                         mesh.positions.push(mesh.positions[vertex as usize]);
                         mesh.uvs.push(mesh.uvs[vertex as usize]);
                         mesh.normals.push(normal);

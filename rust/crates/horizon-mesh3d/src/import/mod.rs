@@ -10,6 +10,7 @@ use crate::rig::Clip;
 use crate::{MaterialSlot, RasterClass, TriMesh};
 
 mod files;
+mod gltf_morph;
 mod gltf_motion;
 mod gltf_reader;
 mod images;
@@ -68,6 +69,8 @@ pub struct ImportedModel {
     pub skins: Vec<ImportedSkin>,
     /// Their tracks name nodes by their places in `nodes`.
     pub clips: Vec<Clip>,
+    /// Per-node defaults that override the mesh defaults. A node without an override has no entry.
+    pub morph_weights: std::collections::HashMap<usize, Vec<f32>>,
     /// What was read but is worth telling the artist, such as non-manifold edges or a skin.
     pub warnings: Vec<String>,
 }
