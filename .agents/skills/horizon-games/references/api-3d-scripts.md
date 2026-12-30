@@ -139,6 +139,7 @@ How the scene is rendered.
 
 | | Type | |
 | --- | --- | --- |
+| `soft_body_motion` | bool | Whether animated characters use soft motion. Switching off blends back to the plain skinned pose. The initial value comes from the project and defaults to true. |
 | `soft_flashes` | bool | Fades lightning in and out instead of flashing. Fast flashes can trigger seizures in people with photosensitive epilepsy, so offer this as an option to players. |
 | `debug_view` | lit, clusters, culling, triangles, lod, overdraw, normals, roughness_metallic, lighting | What is rendered. |
 | `set_preset(name: choice): bool` |  |  |
