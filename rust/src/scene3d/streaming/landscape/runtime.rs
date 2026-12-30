@@ -19,6 +19,7 @@ pub(crate) struct Live {
     /// What it was started with.
     of: Landscape3D,
     landscape: Landscape,
+    edits: Option<Edits>,
     templates: Vec<EntityId>,
     step: Step,
 }
@@ -112,13 +113,19 @@ pub fn is_template(world: &World, id: EntityId) -> bool {
 /// The result says whether there is one, which `render3d::trial::landscape` has to hear before the next frame. With an error the
 /// world goes on without it.
 pub fn start(world: &mut World, registry: &Registry, assets: &SceneAssets) -> Result<bool, String> {
+    start_with_edits(world, registry, assets, None)
+}
+
+/// Starts a landscape with the editor's live edit store when there is one, so that unsaved strokes are visible in its cells.
+pub fn start_with_edits(world: &mut World, registry: &Registry, assets: &SceneAssets, edits: Option<&Edits>) -> Result<bool, String> {
     let Some(of) = wanted(world).cloned() else {
         stop(world);
         return Ok(false);
     };
-    let read = read(of, registry, assets).inspect_err(|_| stop(world))?;
+    let read = read(of, registry, assets, edits).inspect_err(|_| stop(world))?;
     let is_there = |live: &Live| {
         live.of == read.of && live.landscape == read.landscape && live.templates.iter().all(|id| world.entity(*id).is_some())
+            && edits.is_none_or(|editor| live.edits.as_ref().is_some_and(|store| store.same_store(editor)))
     };
     if world.resources.get::<Live>().is_some_and(is_there) {
         return Ok(true);
@@ -127,21 +134,23 @@ pub fn start(world: &mut World, registry: &Registry, assets: &SceneAssets) -> Re
     let names = read.landscape.names();
     let templates = names.into_iter().zip(&read.landscape.templates).map(|(name, template)| spawn(world, name, template)).collect();
     let (of, landscape) = (read.of.clone(), read.landscape.clone());
-    world.resources.insert(Live { of, landscape, templates, step: Step::New(Box::new(read)) });
+    world.resources.insert(Live { of, landscape, edits: read.edits.clone(), templates, step: Step::New(Box::new(read)) });
     Ok(true)
 }
 
-fn read(of: Landscape3D, registry: &Registry, assets: &SceneAssets) -> Result<Plan, String> {
+fn read(of: Landscape3D, registry: &Registry, assets: &SceneAssets, edits: Option<&Edits>) -> Result<Plan, String> {
     if of.biome.is_empty() {
         return Err("Landscape3D: `biome` is empty. It names the prefab of the plants and the ground".to_owned());
     }
     let prefab = assets.prefab_spec(of.biome.as_str()).map_err(|error| format!("Landscape3D: {error}"))?;
     let landscape = Landscape::read(of.biome.as_str(), &prefab, registry)
         .map_err(|wrong| format!("Landscape3D: the biome `{}` has errors\n{}", of.biome.as_str(), wrong.join("\n")))?;
-    let edits = (!of.edits.is_empty())
-        .then(|| Edits::open(assets.assets().store(), of.edits.as_str()))
-        .transpose()
-        .map_err(|error| format!("Landscape3D: `{}` can't be read: {error}", of.edits.as_str()))?;
+    let edits = if let Some(edits) = edits {
+        Some(edits.clone())
+    } else {
+        (!of.edits.is_empty()).then(|| Edits::open(assets.assets().store(), of.edits.as_str())).transpose()
+            .map_err(|error| format!("Landscape3D: `{}` can't be read: {error}", of.edits.as_str()))?
+    };
     Ok(Plan { landscape, of, edits })
 }
 

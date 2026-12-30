@@ -180,6 +180,25 @@ fn landscape_paint_and_plant_records_arrive_with_their_cells() {
 }
 
 #[test]
+fn visiting_cells_releases_old_payloads_but_keeps_unsaved_edits() {
+    let metadata = [&b"HLND\x01\x00"[..], &13_u32.to_le_bytes()].concat();
+    let paint = [&b"HPNT\x01"[..], &0_u16.to_le_bytes(), &[1], &0.0_f32.to_le_bytes(), &[128]].concat();
+    let tile = [metadata, paint].concat();
+    let entries = (0..=129).map(|x| (format!("changes/{x}_0.tile"), tile.clone()));
+    let source = MemorySource::from_entries(entries).unwrap();
+    let edits = Edits::open(&ContentStore::new(Arc::new(source)), "changes").unwrap();
+    assert_eq!(edits.paint([0, 0]).grass, Some(128));
+    edits.apply(Stroke(vec![Record::Paint { vertex: [0, 0], value: Paint { grass: Some(16), ..Paint::default() } }])).unwrap();
+    for x in 1..=129 {
+        assert_eq!(edits.paint([x * SIDE, 0]).grass, Some(128));
+    }
+    assert_eq!(edits.0.state.read().unwrap().cells.len(), 129);
+    assert!(!edits.0.state.read().unwrap().cells.contains_key(&[1, 0]));
+    assert_eq!(edits.paint([0, 0]).grass, Some(16));
+    assert_eq!(edits.unsaved_cells(), [[0, 0]]);
+}
+
+#[test]
 fn a_failed_stroke_changes_nothing_and_a_drag_undo_reverses_repeated_samples() {
     let e = Edits::open(ContentStore::global(), "").unwrap();
     assert!(e.apply(Stroke(vec![vertex(2.0), vertex(f32::NAN)])).is_err());

@@ -177,7 +177,7 @@ impl Delta {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct State {
     index: BTreeMap<CellKey, files::Contents>,
     recent: VecDeque<CellKey>,
@@ -279,6 +279,39 @@ struct Shared {
 pub struct Edits(Arc<Shared>);
 
 impl Edits {
+    /// Whether two references see the same live changes.
+    pub fn same_store(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Takes on another path after the directory itself was moved.
+    pub fn after_move(&self, directory: &str) -> Self {
+        let _disk = self.0.disk.lock().unwrap();
+        let state = self.0.state.read().unwrap().clone();
+        Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), state: RwLock::new(state), disk: Mutex::new(()) }))
+    }
+
+    /// Prepares a copy of both saved and unsaved cells under another path. The copy is unwritten until it is saved.
+    pub fn fork(&self, directory: &str) -> io::Result<Self> {
+        let _disk = self.0.disk.lock().unwrap();
+        let current = self.0.state.read().unwrap();
+        let keys: BTreeSet<_> = current.index.keys().chain(&current.dirty).copied().collect();
+        let mut state = State::default();
+        for key in keys {
+            let cell = if current.dirty.contains(&key) || current.recent.contains(&key) {
+                current.cells.get(&key).cloned()
+            } else {
+                let cell = files::load(&*self.0.source, &self.0.directory, key)?;
+                (cell != Delta::default()).then(|| Arc::new(cell))
+            };
+            if let Some(cell) = cell {
+                state.cells.insert(key, cell);
+                state.dirty.insert(key);
+            }
+        }
+        Ok(Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), state: RwLock::new(state), disk: Mutex::new(()) })))
+    }
+
     pub(super) fn plants(&self) -> Vec<(CellKey, Arc<Delta>)> {
         let _disk = self.0.disk.lock().unwrap();
         let keys: Vec<_> = self.0.state.read().unwrap().index.iter().filter_map(|(&key, flags)| flags.plants().then_some(key)).collect();
@@ -366,6 +399,25 @@ impl Edits {
         let paint = state.cells.get(&key).and_then(|c| c.paint.get(&i)).copied().unwrap_or_default();
         state.trim();
         paint
+    }
+
+    /// Reads brush samples together so a dab does not reopen the same cell for each vertex.
+    pub fn paint_values(&self, vertices: &[CellKey]) -> io::Result<Vec<Paint>> {
+        let _disk = self.0.disk.lock().unwrap();
+        let keys: BTreeSet<_> = vertices.iter().map(|vertex| vertex_key(*vertex).0).collect();
+        self.cache(&keys.into_iter().collect::<Vec<_>>())?;
+        let mut state = self.0.state.write().unwrap();
+        let paint = vertices.iter().map(|vertex| {
+            let (key, index) = vertex_key(*vertex);
+            state.cells.get(&key).and_then(|cell| cell.paint.get(&index)).copied().unwrap_or_default()
+        }).collect();
+        state.trim();
+        Ok(paint)
+    }
+
+    /// Whether at least one cell differs from what is saved.
+    pub fn is_dirty(&self) -> bool {
+        !self.0.state.read().unwrap().dirty.is_empty()
     }
 
     pub fn unsaved_cells(&self) -> Vec<CellKey> {
