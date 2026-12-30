@@ -10,6 +10,7 @@ pub(crate) const OUTER: u8 = 0;
 pub(crate) const INNER: u8 = 1;
 pub(crate) const FLOOR: u8 = 2;
 pub(crate) const ROOF: u8 = 3;
+pub(crate) const TRIM: u8 = 4;
 
 pub(crate) fn input_precision(largest: f32) -> f32 {
     let scale = largest.max(1.0);
@@ -53,7 +54,7 @@ impl WallFrame {
 
 pub(crate) fn building_mesh() -> TriMesh {
     TriMesh {
-        slots: ["Outer", "Inner", "Floor", "Roof"]
+        slots: ["Outer", "Inner", "Floor", "Roof", "Trim"]
             .map(MaterialSlot::opaque)
             .to_vec(),
         ..TriMesh::default()

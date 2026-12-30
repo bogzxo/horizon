@@ -314,9 +314,9 @@ fn floor_plan() -> ComponentType<FloorPlan3D> {
     let write = |wall: &Vec4| Value::Vector(wall.to_array().to_vec());
     let plan = list(plan, "inner_walls", |c| &mut c.inner_walls, |c| &c.inner_walls, write, |v| read_vec4(v).map(Vec4::from_array));
     let plan = choice!(plan, roof: RoofShape3D { "none" = None, "flat" = Flat, "gable" = Gable, "hip" = Hip });
-    let plan = fields!(plan; float: height, thickness, roof_overhang; angle: roof_pitch; bool: collision;)
+    let plan = fields!(plan; float: height, thickness, roof_overhang, roof_thickness; angle: roof_pitch; bool: collision;)
         .uint("floors", |c| c.floors, |c, v| c.floors = v.clamp(1, MOST_FLOORS));
-    texts!(plan; Asset: outer_material = AssetPath::new, inner_material = AssetPath::new, floor_material = AssetPath::new, roof_material = AssetPath::new)
+    texts!(plan; Asset: outer_material = AssetPath::new, inner_material = AssetPath::new, floor_material = AssetPath::new, roof_material = AssetPath::new, roof_trim_material = AssetPath::new)
 }
 
 fn opening() -> ComponentType<Opening3D> {

@@ -9,6 +9,10 @@ use crate::scene::{Component, Context};
 /// The most floors that a building has.
 pub(super) const MOST_FLOORS: u32 = 64;
 
+const fn roof_thickness() -> f32 {
+    0.18
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoofShape3D {
     /// The highest floor is open to the sky.
@@ -38,6 +42,9 @@ pub struct FloorPlan3D {
     pub roof_pitch: f32,
     /// Metres that the roof stands out beyond the walls.
     pub roof_overhang: f32,
+    /// Vertical depth of the roof at the eaves, in metres.
+    #[serde(default = "roof_thickness")]
+    pub roof_thickness: f32,
     /// The material file of the walls outside.
     pub outer_material: AssetPath,
     /// The material file of the walls inside.
@@ -46,6 +53,9 @@ pub struct FloorPlan3D {
     pub floor_material: AssetPath,
     /// The material file of the roof.
     pub roof_material: AssetPath,
+    /// The material file of the underside and fascia. Empty uses the roof material.
+    #[serde(default)]
+    pub roof_trim_material: AssetPath,
     /// Whether things bump into it.
     pub collision: bool,
 }
@@ -60,12 +70,20 @@ impl Default for FloorPlan3D {
             roof: RoofShape3D::Flat,
             roof_pitch: 35.0,
             roof_overhang: 0.4,
+            roof_thickness: roof_thickness(),
             outer_material: AssetPath::default(),
             inner_material: AssetPath::default(),
             floor_material: AssetPath::default(),
             roof_material: AssetPath::default(),
+            roof_trim_material: AssetPath::default(),
             collision: true,
         }
+    }
+}
+
+impl FloorPlan3D {
+    pub fn roof_trim(&self) -> &AssetPath {
+        if self.roof_trim_material.is_empty() { &self.roof_material } else { &self.roof_trim_material }
     }
 }
 

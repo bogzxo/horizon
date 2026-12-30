@@ -93,6 +93,8 @@ pub enum PlanError {
     RoofPitch,
     #[error("roof_overhang must be from 0 to 20 m")]
     RoofOverhang,
+    #[error("roof_thickness must be from 0.01 to 2 m")]
+    RoofThickness,
     #[error("the plan has more than 256 walls or 512 openings")]
     Limit,
     #[error("inner wall {0} must have distinct endpoints inside the outline")]
@@ -395,6 +397,10 @@ impl FloorPlan {
             (
                 (0.0..=20.0).contains(&self.roof.overhang),
                 PlanError::RoofOverhang,
+            ),
+            (
+                (0.01..=2.0).contains(&self.roof.thickness),
+                PlanError::RoofThickness,
             ),
         ] {
             if !in_range {
@@ -750,6 +756,82 @@ mod tests {
             let solid = plan.solid().unwrap();
             let faces = crate::PolygonMesh::from_triangles(&solid).unwrap();
             faces.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn the_gable_follows_the_wall_plane_and_the_roof_overhang_has_its_own_depth() {
+        let mut plan = plan();
+        plan.inner_walls.clear();
+        plan.outline = vec![Vec2::ZERO, Vec2::new(8.0, 0.0), Vec2::new(8.0, 4.0), Vec2::new(0.0, 4.0)];
+        let height = plan.height * plan.floors as f32;
+        assert_eq!(plan.roof.thickness, 0.18);
+        for style in [RoofStyle::Flat, RoofStyle::Gable, RoofStyle::Hip] {
+            plan.roof.style = style;
+            let building = plan.build().unwrap();
+            assert_eq!(building.roof_fault, None, "{style:?}");
+            let mesh = &building.mesh;
+            let mut hits: Vec<_> = mesh.indices.iter().zip(&mesh.triangle_slots).filter_map(|(triangle, &slot)| {
+                let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
+                let (u, v, ray) = ((b - a).xz(), (c - a).xz(), Vec2::new(3.19, -0.31) - a.xz());
+                let area = u.perp_dot(v);
+                if area.abs() < 1e-7 {
+                    return None;
+                }
+                let (s, t) = (ray.perp_dot(v) / area, u.perp_dot(ray) / area);
+                (s >= 0.0 && t >= 0.0 && s + t <= 1.0).then(|| {
+                    (a.y + s * (b.y - a.y) + t * (c.y - a.y), mesh.slots[slot as usize].name.as_str())
+                })
+            }).collect();
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let [(underside, "Trim"), (top, "Roof")] = hits.as_slice() else {
+                panic!("{style:?} eave has these surfaces: {hits:?}");
+            };
+            assert!((top - underside - plan.roof.thickness).abs() < 0.001, "{style:?}: {hits:?}");
+            let solid = plan.solid().unwrap();
+            if style == RoofStyle::Gable {
+                let mut gable_faces = 0;
+                for (triangle, &slot) in mesh.indices.iter().zip(&mesh.triangle_slots) {
+                    let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
+                    if mesh.slots[slot as usize].name == "Outer" && a.y.max(b.y).max(c.y) > height + 0.4 {
+                        let on_end = |x| [a, b, c].iter().all(|p| (p.x - x).abs() < 0.001);
+                        assert!(on_end(-0.1) || on_end(8.1), "gable wall off the wall plane: {a:?}, {b:?}, {c:?}");
+                        gable_faces += 1;
+                    }
+                }
+                assert!(gable_faces >= 2);
+            }
+            crate::PolygonMesh::from_triangles(&solid).unwrap().validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn pitched_roof_rows_keep_their_spacing_through_valleys_at_every_yaw() {
+        for degrees in [0.0f32, 17.0, 45.0, 90.0] {
+            let mut plan = plan();
+            plan.roof.style = RoofStyle::Gable;
+            let turn = Vec2::from_angle(degrees.to_radians());
+            for point in plan.outline.iter_mut().chain(plan.inner_walls.iter_mut().flatten()) {
+                *point = turn.rotate(*point);
+            }
+            let building = plan.build().unwrap();
+            assert_eq!(building.roof_fault, None, "{degrees} degrees");
+            let mesh = &building.mesh;
+            let eave = plan.height * plan.floors as f32 + plan.slab_depth();
+            let rise = plan.roof.pitch.to_radians().sin();
+            let mut triangles = 0;
+            for (triangle, &slot) in mesh.indices.iter().zip(&mesh.triangle_slots) {
+                if mesh.slots[slot as usize].name != "Roof" {
+                    continue;
+                }
+                triangles += 1;
+                for &index in triangle {
+                    let index = index as usize;
+                    let expected = (mesh.positions[index].y - eave) / rise;
+                    assert!((mesh.uvs[index].y - expected).abs() < 0.001, "{degrees} degrees");
+                }
+            }
+            assert!(triangles > 4, "both arms of the L have slate");
         }
     }
 

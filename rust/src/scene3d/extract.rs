@@ -1897,6 +1897,15 @@ impl Extractor3D {
                 if let Shape::Garment(garment) = &slot.shape {
                     garment.finish(&mut looks);
                 }
+                if building && entity.enabled_components::<crate::components3d::FloorPlan3D>().next().is_some() {
+                    // The roof supplies metre-scaled rows along the eaves. A tile size still
+                    // gives the repeat in metres, but the rows come from the mesh, not the axes.
+                    if let Some(roof) = looks.iter_mut().rfind(|look| look.slot == "Roof").filter(|look| look.tile_size > 0.0) {
+                        let roof = roof.to_mut();
+                        roof.uv_scale = glam::Vec2::splat(roof.tile_size.recip());
+                        roof.tile_size = 0.0;
+                    }
+                }
                 let looks: Vec<&Material3D> = looks.iter().map(|look| &**look).collect();
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);

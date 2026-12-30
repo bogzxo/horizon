@@ -287,7 +287,7 @@ impl MadeMesh {
                 let near = |a: Vec2, b: Vec2| a.distance_squared(b) <= METRE * METRE;
                 a.floors == b.floors && scalar(a.height, b.height) && scalar(a.thickness, b.thickness)
                     && a.roof.style == b.roof.style && scalar(a.roof.pitch, b.roof.pitch)
-                    && scalar(a.roof.overhang, b.roof.overhang)
+                    && scalar(a.roof.overhang, b.roof.overhang) && scalar(a.roof.thickness, b.roof.thickness)
                     && a.outline.len() == b.outline.len()
                     && a.outline.iter().zip(&b.outline).all(|(&a, &b)| near(a, b))
                     && a.inner_walls.len() == b.inner_walls.len()
@@ -309,7 +309,7 @@ impl MadeMesh {
     }
 
     fn exact_collision(&self) -> bool {
-        matches!(self, Self::Road { .. } | Self::Tube { .. } | Self::Junction { .. })
+        matches!(self, Self::Road { .. } | Self::Tube { .. } | Self::Junction { .. } | Self::Building(_))
     }
 
     pub(crate) fn key(&self) -> CookId {

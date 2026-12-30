@@ -451,6 +451,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
             slider("floors", 1.0, 10.0, Unit::NONE),
             slider("roof_pitch", 5.0, 70.0, Unit::DEGREES),
             slider("roof_overhang", 0.0, 2.0, Unit::METRES),
+            slider("roof_thickness", 0.01, 0.6, Unit::CENTIMETRES),
         ],
     ),
     (

@@ -68,6 +68,7 @@ fn plan_geometry(
         },
         pitch: plan.roof_pitch,
         overhang: plan.roof_overhang,
+        thickness: plan.roof_thickness,
     };
     Some(FloorPlan {
         outline,
@@ -233,6 +234,7 @@ pub(crate) fn building_materials(entity: &Entity) -> impl Iterator<Item = Materi
             ("Inner", &plan.inner_material),
             ("Floor", &plan.floor_material),
             ("Roof", &plan.roof_material),
+            ("Trim", plan.roof_trim()),
         ] {
             put(name.into(), path.clone());
         }
@@ -273,7 +275,7 @@ pub(crate) struct Buildings {
 #[derive(Default)]
 struct BuildingLooks {
     block_files: Option<Vec<String>>,
-    plan_files: Option<[AssetPath; 4]>,
+    plan_files: Option<[AssetPath; 5]>,
     materials: Vec<Material3D>,
 }
 
@@ -294,6 +296,7 @@ impl BuildingLooks {
                 &plan.inner_material,
                 &plan.floor_material,
                 &plan.roof_material,
+                &plan.roof_trim_material,
             ]
         });
         if self.block_files.as_deref() != block

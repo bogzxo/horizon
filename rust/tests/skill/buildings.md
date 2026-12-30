@@ -4,7 +4,9 @@ A floor plan uses the `Path3D` of the same entity with `closed: true` and `corne
 
 Add `Opening3D` to a child of the plan. `wall` counts from zero and follows the outline before the inner walls. `along` is the distance from the start of that wall to the middle of the opening. `size` is width and height, `sill` is the height above the floor, and `floor: 0` means the ground floor. The optional `model` is fitted to the opening as fixed trim. The opening entity is placed in the wall whenever the plan updates. For a moving door, leave `model` empty and attach the door as your own child of the opening. An opening with a missing wall stays in the scene and shows a warning.
 
-`roof` can be `none`, `flat`, `gable` or `hip`. All roofs use `roof_overhang`. Gable and hip roofs also use `roof_pitch`. An outline that lacks right angles uses a flat roof. A stair block on a child opens the slab above when the stairs reach it. `outer_material`, `inner_material`, `floor_material` and `roof_material` name material files.
+`roof` can be `none`, `flat`, `gable` or `hip`. `roof_overhang` sets how far it extends beyond the walls. `roof_thickness` sets the height of its edge, 0.18 m by default. Gable and hip roofs also use `roof_pitch`. An outline that lacks right angles uses a flat roof. A stair block on a child opens the slab above when the stairs reach it.
+
+`outer_material`, `inner_material`, `floor_material` and `roof_material` name material files. The gable walls use the exterior wall material. `roof_trim_material` can give the underside and fascia a different material. On the roof surface, a material's `tile_size` gives the repeat in meters along the eaves and up the slope.
 
 ## Edited blocks and kit pieces
 
