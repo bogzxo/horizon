@@ -489,7 +489,7 @@ mod tests {
             draw.line([Vec3::new(-0.12, 0.02, -0.15), Vec3::new(-0.02, 0.02, -0.15)]
                 .map(|position| DebugVertex3D { position, color: Color::WHITE }), DebugOcclusion3D::Hidden);
             let picture = frame(&mut pass, &draw);
-            let red_at = |x| picture[38 * 64 + x] & 1023;
+            let red_at = |x: usize| picture[38 * 64 + x] & 1023;
             assert_eq!(red_at(21), 0, "the wall hides the sheet");
             assert!((505..=520).contains(&red_at(45)), "half-opacity red is over black");
             assert!(picture.iter().any(|pixel| (pixel >> 20) & 1023 > 900), "the triangle that crosses the near plane is clipped and drawn");
