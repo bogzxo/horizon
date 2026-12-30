@@ -157,9 +157,9 @@ Sweeps cables, ropes or pipes along the `Path3D` of the same entity.
 
 A floor plan uses the `Path3D` of the same entity with `closed: true` and `corners: sharp`. Draw the outline in its local XZ plane. `inner_walls` is a list of `(x1, z1, x2, z2)` wall segments. `height` is the distance between floors and `thickness` is the wall thickness in metres.
 
-Add `Opening3D` to a child of the plan. `wall` counts from zero and follows the outline before the inner walls. `along` is the distance from the start of that wall to the middle of the opening. `size` is width and height, `sill` is the height above the floor, and `floor: 0` means the ground floor. The optional `model` is fitted to the opening. An opening with a missing wall stays in the scene and shows a warning.
+Add `Opening3D` to a child of the plan. `wall` counts from zero and follows the outline before the inner walls. `along` is the distance from the start of that wall to the middle of the opening. `size` is width and height, `sill` is the height above the floor, and `floor: 0` means the ground floor. The optional `model` is fitted to the opening as fixed trim. The opening entity is placed in the wall whenever the plan updates. For a moving door, leave `model` empty and attach the door as your own child of the opening. An opening with a missing wall stays in the scene and shows a warning.
 
-`roof` can be `none`, `flat`, `gable` or `hip`. Pitched roofs use `roof_pitch` and `roof_overhang`. An outline that lacks right angles uses a flat roof. A stair block on a child opens the slab above when the stairs reach it. `outer_material`, `inner_material`, `floor_material` and `roof_material` name material files.
+`roof` can be `none`, `flat`, `gable` or `hip`. All roofs use `roof_overhang`. Gable and hip roofs also use `roof_pitch`. An outline that lacks right angles uses a flat roof. A stair block on a child opens the slab above when the stairs reach it. `outer_material`, `inner_material`, `floor_material` and `roof_material` name material files.
 
 ## `BlockMesh3D` and `KitPiece3D`
 
