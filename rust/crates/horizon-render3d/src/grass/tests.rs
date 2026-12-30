@@ -127,7 +127,8 @@ fn streamed_meadow_covers_the_ground() {
         stage.world.environment = day(45.0, 60.0);
         let mut tile = primitives::cuboid(Vec3::ONE);
         tile.colors = Some(vec![[0, 0, 0, 255]; tile.positions.len()]);
-        tile.uvs.fill(Vec2::ZERO);
+        // No trees, and as high above the water as dry land is. At 0 the tile is the wet gravel of a bank.
+        tile.uvs.fill(Vec2::new(0.0, 8.0));
         let mesh = stage.cook(&tile);
         // Place the tile before appending its layer. Stage::place shares
         // the index of the material and of the instance material slot.
