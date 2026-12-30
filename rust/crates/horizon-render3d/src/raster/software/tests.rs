@@ -12,6 +12,7 @@ use crate::resources::{ViewResources, storage_buffer};
 use crate::{Camera, Caps3D, HardwareRaster, Projection3D, RenderWorld3D, View3D};
 
 mod splats;
+mod shape_keys;
 mod timing;
 
 #[test]
