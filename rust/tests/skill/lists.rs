@@ -60,7 +60,7 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "api-3d-plants",
         "3D: plants, scattered models, landscapes and particles",
         &[
-            "PlantField3D", "PlantKind3D", "Scatter3D", "Landscape3D", "TreeStand3D", "GroundCover3D", "ParticleEmitter3D",
+            "PlantField3D", "PlantKind3D", "Scatter3D", "Landscape3D", "TreeStand3D", "GroundCover3D", "Growth3D", "ParticleEmitter3D",
         ],
     ),
     (

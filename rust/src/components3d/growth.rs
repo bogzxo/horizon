@@ -607,6 +607,7 @@ mod tests {
         let asset = AssetPath::new("house.glb");
         world.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
         world.add(id, growth);
+        world.initialize_all();
         provide_collision(&mut world, &asset, &wall());
         let component = world.entity(id).unwrap().component_infos().find(|info| world.component::<Growth3D>(info.id).is_some()).unwrap().id;
         (world, id, component)
