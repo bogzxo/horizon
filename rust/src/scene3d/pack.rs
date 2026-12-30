@@ -603,6 +603,32 @@ entity TestRoad {
     }
 
     #[test]
+    fn publishing_cooks_only_the_referenced_block_shape() {
+        let project = Folder::new("edited-block");
+        let shapes = project.path().join("Blocks.scene.hor.shapes");
+        std::fs::create_dir_all(&shapes).unwrap();
+        let mesh = crate::blockout3d::BlockSpec::default().mesh();
+        let polygon = horizon_build::PolygonMesh::from_triangles(&mesh).unwrap();
+        std::fs::write(shapes.join("used.block.json"), serde_json::to_vec(&polygon).unwrap()).unwrap();
+        std::fs::write(shapes.join("old.block.json"), "a shape that is no longer used").unwrap();
+        let document = "Blocks.scene.hor";
+        std::fs::write(project.path().join(document), r#"scene 3d
+entity Block {
+    BlockMesh3D shape { mesh: "Blocks.scene.hor.shapes/used.block.json" },
+}
+"#).unwrap();
+        let mut service = CookService::new(project.path(), WorkScheduler::new(2));
+        let game = cook_game(&[document.into()], &mut service, &mut |_, _| true).unwrap();
+        assert!(game.problems.is_empty(), "{:?}", game.problems);
+        let index: serde_json::Value = serde_json::from_slice(&game.index.1).unwrap();
+        let generated = index["generated"].as_object().unwrap();
+        assert_eq!(generated.len(), 1);
+        let ready = generated.values().next().unwrap()["mesh"].as_str().unwrap();
+        assert!(game.files.contains_key(&format!("{CACHE_DIRECTORY}/{ready}.hmesh")));
+        assert!(!game.files.keys().any(|file| file.ends_with("old.block.json")));
+    }
+
+    #[test]
     fn publishing_reports_a_cut_that_has_not_been_applied() {
         let project = Folder::new("unapplied-cut");
         let document = "Wall.scene.hor";
