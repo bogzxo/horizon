@@ -50,9 +50,25 @@ fn mean(shot: &Shot, is: impl Fn(Vec3) -> bool) -> Vec3 {
     seen.iter().sum::<Vec3>() / seen.len() as f32
 }
 
+/// Reads the unmodified scene until two consecutive frames agree.
+fn resting_shot(stage: &mut Stage, rig: &Rig, when: &str) -> Shot {
+    const MOST_FRAMES: usize = 12;
+    let mut before = stage.shoot(rig);
+    let mut moved = 0;
+    for _ in 1..MOST_FRAMES {
+        let after = stage.shoot(rig);
+        moved = before.hdr.iter().zip(&after.hdr).filter(|(a, b)| a != b).count();
+        if moved == 0 {
+            return after;
+        }
+        before = after;
+    }
+    panic!("{}: the plain HDR image did not settle {when} after {MOST_FRAMES} frames ({moved} pixels changed in the last pair)", rig.name);
+}
+
 /// A material goes from its own shader to that of a kernel as soon as one of its maps asks for it. That alone must not show, whichever
-/// kernel it is, and with nothing in the scene that needs one, none is made. The shadows can still get finer at any frame, so each
-/// kernel is compared with the frame before it and with the one behind it, and a few pixels at the edge of a shadow may differ.
+/// kernel it is, and with nothing in the scene that needs one, none is made. Both plain images have to settle to separate changes in
+/// lighting from differences in the material.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_kernel_with_nothing_to_do_changes_nothing() {
@@ -63,7 +79,7 @@ fn a_kernel_with_nothing_to_do_changes_nothing() {
         stage.world.lights = three_lights(400.0);
         stage.world.environment = sun(35.0, 60.0);
         stage.settle(&rig);
-        let mut usual = stage.shoot(&rig);
+        let mut usual = resting_shot(&mut stage, &rig, "before the first kernel");
         assert_eq!(stage.passes.material.kernels_made(), [0, 0], "{}", rig.name);
         let materials = stage.world.materials.clone();
         for kernel in KERNELS {
@@ -77,7 +93,7 @@ fn a_kernel_with_nothing_to_do_changes_nothing() {
             stage.world.materials.push(GpuMaterialMore::default().into());
             let shot = stage.shoot(&rig);
             stage.world.materials = materials.clone();
-            let behind = stage.shoot(&rig);
+            let behind = resting_shot(&mut stage, &rig, &format!("after kernel {kernel}"));
             let step = |a: u32, b: u32| a.to_le_bytes().iter().zip(b.to_le_bytes()).map(|(a, b)| a.abs_diff(b)).max().unwrap();
             let bytes = |a: &[u32], b: &[u32]| a.iter().zip(b).map(|(a, b)| step(*a, *b)).max().unwrap();
             let turned = (0..shot.normal.len()).map(|at| (normal(&shot, at) - normal(&usual, at)).length()).fold(0.0, f32::max);
