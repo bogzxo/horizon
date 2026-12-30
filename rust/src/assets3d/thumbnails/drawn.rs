@@ -7,13 +7,16 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use glam::{Affine3, Vec2, Vec3};
+use glam::{Affine3, Affine3A, Vec2, Vec3, Vec4};
 use horizon_graphics::{Filter, Image};
+use rayon::prelude::*;
 
+use super::surface::{Files, Spot, Surface};
 use crate::assets3d::{CookedMesh, TextureFile, flatten};
+use crate::components3d::{GarmentFile, Material3D, Materials3D};
 use crate::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
 use crate::render3d::nanite::mesh3d::import::{
-    FolderFiles, ImportFiles, ImportedImage, ImportedMaterial, import,
+    FolderFiles, ImportFiles, ImportedImage, ImportedMaterial, ImportedModel, import,
 };
 use crate::render3d::nanite::payload::ClusterReader;
 
@@ -95,7 +98,12 @@ struct Paint {
     color: Vec3,
     /// One with a texture has the number of it, where its corners lie on it, and how much has to be there not to be a hole.
     texture: Option<(usize, [Vec2; 3], f32)>,
+    /// Where its corners lie on the texture coordinates of a [`Surface`], which gives the color then.
+    surface: Option<[Vec2; 3]>,
 }
+
+/// No triangle.
+const NONE: u32 = u32::MAX;
 
 /// All that is on one thumbnail: models, as [`Self::of_file`] reads one or [`Self::add_model`] adds them, and shapes of one color.
 pub struct ThumbnailScene {
@@ -105,6 +113,13 @@ pub struct ThumbnailScene {
     /// One for each triangle.
     paints: Vec<Paint>,
     textures: Vec<Texels>,
+    /// With a surface: how the corners are turned, and what it is made of.
+    normals: Vec<Vec3>,
+    surface: Option<Box<Surface>>,
+    /// The way to the eye.
+    back: Vec3,
+    /// Whether a dark one gets more light, so that it can be seen on a dark card.
+    brightens: bool,
 }
 
 /// The files of a project, and which of them a model named.
@@ -136,12 +151,76 @@ impl ThumbnailScene {
             triangles: Vec::new(),
             paints: Vec::new(),
             textures: Vec::new(),
+            normals: Vec::new(),
+            surface: None,
+            back: Vec3::new(0.6, 0.5, 1.0).normalize(),
+            brightens: true,
         }
+    }
+
+    /// A garment from the front, with its fabric on it. With it come the files it was made from, without the garment file itself. The
+    /// fabric needs a material file that `materials` has. Without one the garment looks as its model has it.
+    ///
+    /// # Errors
+    /// A sentence that says why the model can't be read.
+    pub fn of_garment(
+        side: u32,
+        root: &Path,
+        garment: &GarmentFile,
+        materials: &Materials3D,
+    ) -> Result<(Self, Vec<PathBuf>), String> {
+        let fabric = materials.get(&garment.fabric);
+        let (mut shape, mut named) = Self::load(side, root, garment.model.as_str(), fabric.map(|fabric| &**fabric))?;
+        let family = materials.family(&garment.fabric);
+        named.extend(family.map(|path| root.join(path.as_str())));
+        shape.back = (shape.back.with_y(0.0) + Vec3::Y * 0.12).normalize();
+        Ok((shape, named))
+    }
+
+    /// A ball of 30 cm with this material on it, in the light of a room. The material is as it looks, with the fields of its file, see
+    /// [`Materials3D::get`]. With it come the textures it was made from. The weave, brushed metal and a layer aren't drawn.
+    ///
+    /// # Errors
+    /// A sentence, if the folder of the project can't be read.
+    pub fn of_material(side: u32, root: &Path, look: &Material3D) -> Result<(Self, Vec<PathBuf>), String> {
+        const ROUND: u32 = 64;
+        const UP: u32 = 32;
+        const RADIUS: f32 = 0.15;
+        let mut files = Files::new(root)?;
+        let mut shape = Self::new(side);
+        // The texture goes round twice, so a repeat is about square.
+        let metres = std::f32::consts::PI * RADIUS;
+        shape.surface = Some(Box::new(Surface::new(look.clone(), metres, &mut files)));
+        let uv = |x: u32, y: u32| Vec2::new(x as f32 * 2.0 / ROUND as f32, y as f32 / UP as f32);
+        for y in 0..=UP {
+            for x in 0..=ROUND {
+                let (round, down) = (uv(x, y).x * std::f32::consts::PI, uv(x, y).y * std::f32::consts::PI);
+                let normal = Vec3::new(round.sin() * down.sin(), down.cos(), round.cos() * down.sin());
+                shape.normals.push(normal);
+                shape.positions.push((normal * RADIUS).to_array());
+            }
+        }
+        for (x, y) in (0..UP).flat_map(|y| (0..ROUND).map(move |x| (x, y))) {
+            let corner = |right: u32, below: u32| ((y + below) * (ROUND + 1) + x + right, uv(x + right, y + below));
+            for corners in [[corner(0, 0), corner(0, 1), corner(1, 1)], [corner(0, 0), corner(1, 1), corner(1, 0)]] {
+                shape.triangles.push(corners.map(|(at, _)| at));
+                let surface = Some(corners.map(|(_, uv)| uv));
+                shape.paints.push(Paint { color: Vec3::ONE, texture: None, surface });
+            }
+        }
+        shape.back = Vec3::new(0.0, 0.18, 1.0).normalize();
+        shape.brightens = false;
+        Ok((shape, files.named))
     }
 
     /// A model as it is in its file, `name` from the folder of the project. It isn't cooked for that. With it come the files it was
     /// read from.
     pub fn of_file(side: u32, root: &Path, name: &str) -> Result<(Self, Vec<PathBuf>), String> {
+        Self::load(side, root, name, None)
+    }
+
+    /// The same with another material on its first slot.
+    fn load(side: u32, root: &Path, name: &str, on_first: Option<&Material3D>) -> Result<(Self, Vec<PathBuf>), String> {
         let files =
             FolderFiles::in_project(root, name).map_err(|error| format!("{name}: {error}"))?;
         let reader = Reader {
@@ -176,6 +255,21 @@ impl ThumbnailScene {
         };
         let looks: Vec<_> = slots.iter().map(&mut look).collect();
         shape.positions = mesh.positions.iter().map(|at| at.to_array()).collect();
+        let mut named = reader.named.into_inner();
+        if let Some(look) = on_first {
+            let uv = |at: u32| mesh.uvs.get(at as usize).copied().unwrap_or_default();
+            let sizes = mesh.indices.iter().map(|&[a, b, c]| {
+                let [p, q, r] = [a, b, c].map(|at| mesh.positions[at as usize]);
+                ((q - p).cross(r - p).length(), (uv(b) - uv(a)).perp_dot(uv(c) - uv(a)).abs())
+            });
+            let (area, on_texture) = sizes.fold((0.0, 0.0), |all, one| (all.0 + one.0, all.1 + one.1));
+            let metres = if on_texture > 0.0 { (area / on_texture).sqrt() } else { 1.0 };
+            let mut files = Files::new(root)?;
+            shape.surface = Some(Box::new(Surface::new(look.clone(), metres, &mut files)));
+            named.append(&mut files.named);
+            shape.normals = mesh.normals.clone();
+        }
+        shape.back = front_of(&model);
         for (number, triangle) in mesh.indices.iter().enumerate() {
             let corners = triangle.map(|at| at as usize);
             let slot = mesh
@@ -185,12 +279,15 @@ impl ThumbnailScene {
             let (material, texture) = looks.get(slot).copied().flatten().unzip();
             let uvs = corners.map(|at| mesh.uvs.get(at).copied().unwrap_or_default());
             let own = corners.map(|at| mesh.colors.as_ref()?.get(at).copied());
-            shape
-                .paints
-                .push(painted(material, texture.flatten(), uvs, own));
+            let mut paint = painted(material, texture.flatten(), uvs, own);
+            paint.surface = (slot == 0 && on_first.is_some()).then_some(uvs);
+            shape.paints.push(paint);
         }
         shape.triangles = mesh.indices;
-        Ok((shape, reader.named.into_inner()))
+        if on_first.is_none() {
+            shape.back = Self::new(1).back;
+        }
+        Ok((shape, named))
     }
 
     pub fn triangle_count(&self) -> usize {
@@ -227,6 +324,7 @@ impl ThumbnailScene {
         let paint = Paint {
             color: color.into(),
             texture: None,
+            surface: None,
         };
         self.paints.resize(self.triangles.len(), paint);
     }
@@ -314,6 +412,7 @@ impl ThumbnailScene {
                     Some(color) => Paint {
                         color: color.into(),
                         texture: None,
+                        surface: None,
                     },
                     None => {
                         let slot = usize::from(triangle.material_slot);
@@ -346,7 +445,7 @@ impl ThumbnailScene {
     /// Everything from above and from one side, as large as fits. Nothing when there is no surface.
     pub fn draw(&self) -> Option<Image> {
         let (side, positions, triangles) = (self.side, &self.positions, &self.triangles);
-        let back = Vec3::new(0.6, 0.5, 1.0).normalize();
+        let back = self.back;
         let right = Vec3::Y.cross(back).normalize();
         let up = back.cross(right);
         let light = (up * 0.8 + back * 0.6 - right * 0.4).normalize();
@@ -372,7 +471,9 @@ impl ThumbnailScene {
         let from = Vec2::splat(wide as f32 * 0.5) - (low + high).truncate() * 0.5 * scale;
 
         let mut depth = vec![f32::MIN; wide * wide];
-        let mut shade = vec![Vec3::ZERO; wide * wide];
+        let mut shade = vec![Vec4::ZERO; wide * wide];
+        // With a surface: the triangle at each sample, and how near its corners are.
+        let mut hits = vec![(NONE, Vec3::ZERO); if self.surface.is_some() { wide * wide } else { 0 }];
         for (number, triangle) in triangles.iter().enumerate() {
             let [Some(a), Some(b), Some(c)] =
                 triangle.map(|at| seen.get(at as usize).filter(|at| at.is_finite()))
@@ -418,6 +519,12 @@ impl ThumbnailScene {
                     if u < 0.0 || v < 0.0 || w < 0.0 || near <= depth[place] {
                         continue;
                     }
+                    if let (Some(surface), Some([a, b, c])) = (&self.surface, paint.surface) {
+                        if !surface.is_hole(a * u + b * v + c * w) {
+                            (depth[place], hits[place]) = (near, (number as u32, Vec3::new(u, v, w)));
+                        }
+                        continue;
+                    }
                     let mut color = paint.color;
                     if let Some((texture, [a, b, c], cutout)) = paint.texture {
                         let (there, alpha) = self.textures[texture].at(a * u + b * v + c * w);
@@ -426,9 +533,22 @@ impl ThumbnailScene {
                         }
                         color *= there;
                     }
-                    (depth[place], shade[place]) = (near, color * bright);
+                    (depth[place], shade[place]) = (near, (color * bright).extend(1.0));
+                    if let Some(hit) = hits.get_mut(place) {
+                        hit.0 = NONE;
+                    }
                 }
             }
+        }
+        // Only what is seen in the end gets the light of its surface, which takes long.
+        if let Some(surface) = &self.surface {
+            let lamps = [(up * 0.75 + back * 0.65 - right * 0.55).normalize(), (up * 0.25 + back * 0.2 + right).normalize()];
+            let lowest = positions.iter().map(|at| at[1]).fold(f32::INFINITY, f32::min);
+            shade.par_iter_mut().zip(&hits).filter(|(_, (number, _))| *number != NONE).for_each(|(shade, (number, near))| {
+                if let Some(spot) = self.spot(*number as usize, *near, scale.recip(), lowest) {
+                    *shade = surface.seen(&spot, back, lamps);
+                }
+            });
         }
 
         // Dark clothes on a dark card were hardly to be seen, so a dark model gets more light.
@@ -437,28 +557,25 @@ impl ThumbnailScene {
                 .iter()
                 .zip(&shade)
                 .filter(|(near, _)| **near > f32::MIN)
-                .map(|(_, color)| color.max_element())
+                .map(|(_, color)| color.truncate().max_element())
         };
         let mean = drawn().sum::<f32>() / drawn().count().max(1) as f32;
-        let gain = (0.5 / mean.max(0.01)).clamp(1.0, 1.7);
+        let gain = if self.brightens { (0.5 / mean.max(0.01)).clamp(1.0, 1.7) } else { 1.0 };
 
         let mut out = Vec::with_capacity(side * side * 4);
         for place in 0..side * side {
             let (x, y) = (place % side * SAMPLES, place / side * SAMPLES);
             let samples =
                 (0..SAMPLES * SAMPLES).map(|i| (y + i / SAMPLES) * wide + x + i % SAMPLES);
-            let (sum, count) = samples
+            // One that hides less counts less for the color too.
+            let sum = samples
                 .filter(|at| depth[*at] > f32::MIN)
-                .fold((Vec3::ZERO, 0), |(sum, count), at| {
-                    (sum + shade[at], count + 1)
+                .fold(Vec4::ZERO, |sum, at| {
+                    sum + (shade[at].truncate() * shade[at].w).extend(shade[at].w)
                 });
-            let shown = if count == 0 {
-                Vec3::ZERO
-            } else {
-                sum * gain / count as f32
-            };
+            let shown = sum.truncate() * gain / sum.w.max(1e-6);
             out.extend(shown.to_array().map(|part| (part * 255.0) as u8));
-            out.push((count * 255 / (SAMPLES * SAMPLES)) as u8);
+            out.push((sum.w * 255.0 / (SAMPLES * SAMPLES) as f32) as u8);
         }
         out.iter()
             .skip(3)
@@ -467,6 +584,54 @@ impl ThumbnailScene {
             .then_some(())?;
         Image::from_rgba(side as u32, side as u32, out, Filter::Linear).ok()
     }
+
+    /// The place on a triangle with a surface that a sample hit, `near` its corners. `wide` meters lie between two samples.
+    fn spot(&self, number: usize, near: Vec3, wide: f32, lowest: f32) -> Option<Spot> {
+        let triangle = self.triangles.get(number)?;
+        let uvs = self.paints.get(number)?.surface?;
+        let [a, b, c] = triangle.map(|at| self.positions.get(at as usize).map_or(Vec3::ZERO, |at| Vec3::from(*at)));
+        let flat = (b - a).cross(c - a).normalize_or_zero();
+        let turned = triangle.map(|at| self.normals.get(at as usize).copied().unwrap_or(flat));
+        let normal = (turned[0] * near.x + turned[1] * near.y + turned[2] * near.z).normalize_or(flat);
+        let is_inside = flat.dot(self.back) < 0.0;
+        let (right, down) = (uvs[1] - uvs[0], uvs[2] - uvs[0]);
+        let area = right.perp_dot(down);
+        let along = if area.abs() > 1e-12 {
+            [((b - a) * down.y - (c - a) * right.y) / area, ((c - a) * right.x - (b - a) * down.x) / area]
+        } else {
+            [Vec3::ZERO; 2]
+        };
+        let at = a * near.x + b * near.y + c * near.z;
+        Some(Spot {
+            at,
+            normal: if is_inside { -normal } else { normal },
+            uv: uvs[0] * near.x + uvs[1] * near.y + uvs[2] * near.z,
+            along,
+            wide,
+            above: at.y - lowest,
+            is_inside,
+        })
+    }
+}
+
+/// Which way the figure of a model looks, by its bones for the left and the right. One without them looks the way that figures do.
+fn front_of(model: &ImportedModel) -> Vec3 {
+    let mut places: Vec<Affine3A> = Vec::with_capacity(model.nodes.len());
+    let mut sides = Vec3::ZERO;
+    for node in &model.nodes {
+        let parent = node.parent.and_then(|parent| places.get(parent)).copied().unwrap_or(Affine3A::IDENTITY);
+        let place = parent * node.transform;
+        let name = node.name.to_ascii_lowercase();
+        if name.contains("left") || name.ends_with("_l") || name.ends_with(".l") {
+            sides += Vec3::from(place.translation);
+        } else if name.contains("right") || name.ends_with("_r") || name.ends_with(".r") {
+            sides -= Vec3::from(place.translation);
+        }
+        places.push(place);
+    }
+    // The left is at X when it looks along Z.
+    let front = sides.cross(Vec3::Y).with_y(0.0);
+    front.try_normalize().filter(|_| sides.length() > 0.01).unwrap_or(Vec3::NEG_Z)
 }
 
 /// An image as it is if it fits, else averaged down to `side` with its aspect kept.
@@ -536,11 +701,13 @@ fn painted(
             Paint {
                 color,
                 texture: Some((texture, corners.map(|at| at * scale), cutout)),
+                surface: None,
             }
         }
         None => Paint {
             color: color * Vec3::from(GREY),
             texture: None,
+            surface: None,
         },
     }
 }
@@ -565,6 +732,9 @@ mod tests {
 
     use super::super::tests::Folder;
     use super::*;
+    use crate::assets3d::WearKind;
+    use crate::components3d::{WearEffect3D, WearPreset3D};
+    use crate::render3d::nanite::mesh3d::import::ImportedNode;
 
     const SIDE: usize = 184;
 
@@ -674,6 +844,124 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// The mean of what is opaque, and how many pixels that are.
+    fn mean(image: &Image) -> (Vec3, usize) {
+        let pixels = image.rgba();
+        let there = pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255);
+        let (sum, count) = there.fold((Vec3::ZERO, 0), |(sum, count), [r, g, b, _]| (sum + Vec3::new(f32::from(*r), f32::from(*g), f32::from(*b)), count + 1));
+        (sum / count.max(1) as f32, count)
+    }
+
+    #[test]
+    fn a_ball_shows_what_its_material_is() {
+        let folder = Folder::new("ball");
+        let draw = |look: &Material3D| ThumbnailScene::of_material(96, folder.path(), look).unwrap().0.draw().unwrap();
+        let red = Material3D { base_color: Vec4::new(0.6, 0.03, 0.03, 1.0), roughness: 0.6, ..Default::default() };
+        let (color, count) = mean(&draw(&red));
+        // Three quarters of the square is the ball.
+        assert!(color.x > color.y + 40.0 && (5500..8000).contains(&count), "{color} {count}");
+        let brightest = |look: &Material3D| draw(look).rgba().as_chunks::<4>().0.iter().filter(|pixel| pixel[3] == 255).map(|pixel| pixel[1]).max().unwrap();
+        // Something smooth mirrors the lamp, something rough doesn't.
+        let smooth = Material3D { roughness: 0.1, ..red.clone() };
+        assert!(brightest(&smooth) > brightest(&red) + 40, "{} {}", brightest(&smooth), brightest(&red));
+        // One sees through sheer fabric, less at its outline.
+        let mut sheer = red.clone();
+        sheer.sheer.denier = 15.0;
+        let sheer = draw(&sheer).rgba();
+        let middle = sheer[(96 * 48 + 48) * 4 + 3];
+        assert!((40..120).contains(&middle), "{middle}");
+        // Rust takes the place of the color.
+        let mut worn = Material3D { base_color: Vec4::new(0.05, 0.2, 0.6, 1.0), roughness: 0.4, ..Default::default() };
+        let new = mean(&draw(&worn)).0;
+        worn.wear.effects = vec![WearEffect3D::of(WearKind::Rust, WearPreset3D::Old)];
+        let old = mean(&draw(&worn)).0;
+        assert!(old.x > new.x + 10.0 && old.z < new.z - 20.0, "{new} {old}");
+        worn.wear.amount = 0.0;
+        assert_eq!(mean(&draw(&worn)).0, new);
+    }
+
+    /// The model is grey, and its fabric is a material file that builds on another one.
+    #[test]
+    fn a_garment_has_its_fabric_and_names_all_its_files() {
+        let folder = Folder::new("garment");
+        let root = folder.path();
+        std::fs::write(root.join("coat.obj"), "v -1 0 0\nv 1 0 0\nv 1 2 0\nv -1 2 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3\nf 1/1 3/3 4/4\n").unwrap();
+        let paint = crate::desktop::encode_png_rgba(2, 1, &[230, 230, 230, 255, 230, 230, 230, 255]).unwrap();
+        std::fs::write(root.join("weave.png"), paint).unwrap();
+        let texts = [
+            ("wool.material.hor", "material Wool { base_color: 0x208040, maps: { base_color: \"weave.png\" } }"),
+            ("wet.material.hor", "material Wet: materials.wool { roughness: 0.3 }"),
+        ];
+        let documents = texts.map(|(path, _)| path.to_owned());
+        let file = |path: &str| texts.iter().find(|(own, _)| *own == path).map(|(_, text)| (*text).to_owned()).ok_or_else(String::new);
+        let (materials, wrong) = Materials3D::load(&documents, file);
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let garment = GarmentFile::read("let garment = { slot: \"outer\", model: \"coat.obj\", fabric: \"wet.material.hor\" };").unwrap();
+        let (shape, mut files) = ThumbnailScene::of_garment(96, root, &garment, &materials).unwrap();
+        files.sort();
+        files.dedup();
+        assert_eq!(files, ["coat.obj", "weave.png", "wet.material.hor", "wool.material.hor"].map(|name| root.join(name)));
+        let (green, _) = mean(&shape.draw().unwrap());
+        assert!(green.y > green.x + 30.0 && green.y > green.z + 20.0, "{green}");
+        // Without a fabric it is as its model.
+        let bare = GarmentFile { fabric: Default::default(), ..garment };
+        let (grey, _) = mean(&ThumbnailScene::of_garment(96, root, &bare, &materials).unwrap().0.draw().unwrap());
+        assert!((grey.x - grey.y).abs() < 12.0, "{grey}");
+    }
+
+    /// Draws every garment and material of a project into a folder, for whoever changes the light:
+    /// `HORIZON_THUMBNAILS="<project>|<folder>" cargo test -p horizon --lib draws_a_project -- --ignored`.
+    #[test]
+    #[ignore = "it needs a project"]
+    fn draws_a_project() {
+        let told = std::env::var("HORIZON_THUMBNAILS").unwrap();
+        let (root, out) = told.split_once('|').map(|(root, out)| (Path::new(root), Path::new(out))).unwrap();
+        std::fs::create_dir_all(out).unwrap();
+        let mut documents = vec![];
+        let mut folders = vec![root.to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    documents.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let text = |path: &str| std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string());
+        let (materials, wrong) = Materials3D::load(&documents, text);
+        println!("{wrong:?}");
+        let write = |name: &str, (shape, _): (ThumbnailScene, Vec<PathBuf>)| {
+            let started = std::time::Instant::now();
+            let image = shape.draw().unwrap();
+            println!("{name}: {:.0?}", started.elapsed());
+            let png = crate::desktop::encode_png_rgba(image.width(), image.height(), &image.rgba()).unwrap();
+            std::fs::write(out.join(format!("{}.png", name.rsplit('/').next().unwrap())), png).unwrap();
+        };
+        for path in &documents {
+            if let Some(material) = materials.get(&crate::assets3d::AssetPath::new(path)) {
+                write(path, ThumbnailScene::of_material(SIDE as u32, root, material).unwrap());
+            } else if path.ends_with(".garment.hor") {
+                let garment = GarmentFile::read(&text(path).unwrap()).unwrap();
+                write(path, ThumbnailScene::of_garment(SIDE as u32, root, &garment, &materials).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn a_garment_is_seen_from_where_its_figure_looks() {
+        let model = |bones: &[(&str, f32)]| {
+            let node = |(name, x): &(&str, f32)| ImportedNode {
+                name: (*name).to_owned(), parent: None, transform: Affine3A::from_translation(Vec3::new(*x, 1.4, 0.0)), mesh: None, skin: None,
+            };
+            ImportedModel { nodes: bones.iter().map(node).collect(), ..Default::default() }
+        };
+        assert_eq!(front_of(&model(&[("LeftHand", 0.5), ("RightHand", -0.5)])), Vec3::Z);
+        assert_eq!(front_of(&model(&[("hand_l", -0.5), ("hand_r", 0.5)])), Vec3::NEG_Z);
+        assert_eq!(front_of(&model(&[("Hat", 0.0)])), Vec3::NEG_Z);
     }
 
     #[test]

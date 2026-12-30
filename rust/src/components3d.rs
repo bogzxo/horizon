@@ -94,7 +94,7 @@ pub use look::LookFiles3D;
 pub(crate) use look::{LookFile, LookKind, answer_the_storm, gloom, look_files};
 pub use made::made_of;
 pub use material::{
-    Displacement3D, LayerFrom3D, Material3D, MaterialBrushed3D, MaterialCoat3D, MaterialDetail3D, MaterialDisplacement3D, MaterialEmission3D,
+    Displacement3D, LayerFrom3D, Material3D, MaterialField3D, MaterialBrushed3D, MaterialCoat3D, MaterialDetail3D, MaterialDisplacement3D, MaterialEmission3D,
     MaterialFabric3D, MaterialGlass3D, MaterialLayer3D, MaterialMaps3D, MaterialSheer3D, MaterialSkin3D, MaterialWeather3D, Materials3D, Weave3D,
 };
 pub use measures::field_measure;
