@@ -202,11 +202,14 @@ fn is<T: Component>(info: &ComponentInfo) -> bool {
 /// The block that `entity` is, if it is one of its own and not a part of another one.
 fn whole_block<'a>(world: &'a World, entity: &Entity) -> Option<&'a PrototypeBlock3D> {
     let block = first::<PrototypeBlock3D>(world, entity)?;
-    (block.csg == BlockCsg3D::None || parent_block(world, entity).is_none()).then_some(block)
+    (block.csg == BlockCsg3D::None || !parent_block(world, entity)).then_some(block)
 }
 
-fn parent_block<'a>(world: &'a World, entity: &Entity) -> Option<&'a PrototypeBlock3D> {
-    first(world, world.entity(entity.parent()?)?)
+fn parent_block(world: &World, entity: &Entity) -> bool {
+    entity.parent().and_then(|parent| world.entity(parent)).is_some_and(|parent| {
+        first::<PrototypeBlock3D>(world, parent).is_some() ||
+            parent.enabled_components::<super::BlockMesh3D>().any(|block| !block.mesh.is_empty())
+    })
 }
 
 /// The children that act on the block `entity` is, in document order.
@@ -240,19 +243,23 @@ pub fn block_tree(world: &World, id: EntityId) -> Option<BlockTree> {
 /// With `solid` without the parts that are joined on but that nothing collides with.
 fn tree(world: &World, entity: &Entity, block: &PrototypeBlock3D, solid: bool) -> BlockTree {
     let mut tree = BlockTree::new(block.spec(), &block.material);
-    for (_, entity, block, operation) in parts(world, entity) {
+    tree.parts = block_parts(world, entity, solid);
+    tree
+}
+
+pub(super) fn block_parts(world: &World, entity: &Entity, solid: bool) -> Vec<BlockPart> {
+    parts(world, entity).filter_map(|(_, entity, block, operation)| {
         let joined = operation == CsgOperation::Union;
         if solid && joined && !block.collision {
-            continue;
+            return None;
         }
-        tree.parts.push(BlockPart {
+        Some(BlockPart {
             name: entity.name.clone(),
             operation,
             transform: place(entity).matrix().into(),
             block: self::tree(world, entity, block, solid && joined),
-        });
-    }
-    tree
+        })
+    }).collect()
 }
 
 fn place(entity: &Entity) -> Transform3D {

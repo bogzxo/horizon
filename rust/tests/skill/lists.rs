@@ -51,9 +51,10 @@ const PAGES: &[(&str, &str, &[&str])] = &[
     ),
     (
         "api-3d-world",
-        "3D: terrain, water, roads and large scenes",
+        "3D: terrain, water, roads, buildings and large scenes",
         &[
-            "Terrain3D", "TerrainLayer3D", "TerrainHole3D", "Water3D", "Path3D", "River3D", "Road3D", "PathMesh3D", "Tube3D", "Streaming3D", "Area3D",
+            "Terrain3D", "TerrainLayer3D", "TerrainHole3D", "Water3D", "Path3D", "River3D", "Road3D", "PathMesh3D", "Tube3D",
+            "FloorPlan3D", "Opening3D", "BlockMesh3D", "KitPiece3D", "Streaming3D", "Area3D",
         ],
     ),
     (
@@ -130,6 +131,10 @@ pub fn pages(reference: &str) -> BTreeMap<String, String> {
     for (file, title, names) in PAGES {
         let mut page = format!("# {title}\n");
         for name in *names {
+            if *name == "FloorPlan3D" {
+                page += "\n";
+                page += include_str!("buildings.md");
+            }
             let section = sections.remove(*name).unwrap_or_else(|| panic!("the reference has no `{name}` for {file}.md"));
             page += &format!("\n{section}");
         }

@@ -153,6 +153,20 @@ Sweeps cables, ropes or pipes along the `Path3D` of the same entity.
 | `material` | asset | `""` | Tube surface material. |
 | `collision` | bool | `true` | Generates a triangle collider. |
 
+## `FloorPlan3D` and `Opening3D`
+
+A floor plan uses the `Path3D` of the same entity with `closed: true` and `corners: sharp`. Draw the outline in its local XZ plane. `inner_walls` is a list of `(x1, z1, x2, z2)` wall segments. `height` is the distance between floors and `thickness` is the wall thickness in metres.
+
+Add `Opening3D` to a child of the plan. `wall` counts from zero and follows the outline before the inner walls. `along` is the distance from the start of that wall to the middle of the opening. `size` is width and height, `sill` is the height above the floor, and `floor: 0` means the ground floor. The optional `model` is fitted to the opening as fixed trim. The opening entity is placed in the wall whenever the plan updates. For a moving door, leave `model` empty and attach the door as your own child of the opening. An opening with a missing wall stays in the scene and shows a warning.
+
+`roof` can be `none`, `flat`, `gable` or `hip`. All roofs use `roof_overhang`. Gable and hip roofs also use `roof_pitch`. An outline that lacks right angles uses a flat roof. A stair block on a child opens the slab above when the stairs reach it. `outer_material`, `inner_material`, `floor_material` and `roof_material` name material files.
+
+## `BlockMesh3D` and `KitPiece3D`
+
+`BlockMesh3D.mesh` points to a `.block.json` file of vertices, polygon faces and material slots. Hex writes the file when you edit a shape. `materials` applies material files in slot order. Collision follows the cooked triangles. An edited block or a plan can be used with `Breakable3D`.
+
+`KitPiece3D` goes on the root of a 3D prefab. `size` is the extent of the piece in metres. Its `sides` name connections for +X, -X, +Y, -Y, +Z and -Z. Matching names on facing sides snap together. Put the prefab origin at the base, centred along X and Z.
+
 ## `Streaming3D`
 
 How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough.

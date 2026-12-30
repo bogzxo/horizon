@@ -88,16 +88,28 @@ pub(super) fn spread(count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
 }
 
 pub(super) fn source_of(root: &Path, whole: &Whole) -> Result<Source, CookFailure> {
+    let block = |mesh: TriMesh, content| {
+        let materials = mesh.slots.iter().map(|slot| {
+            let (color, metallic, roughness) = crate::scene3d::block_look(&slot.name);
+            ImportedMaterial { name: slot.name.clone(), base_color: Vec4::from(color), metallic, roughness, ..Default::default() }
+        }).collect();
+        Source { mesh, materials, images: vec![], content }
+    };
     let path = match whole {
         Whole::Model(path) => path,
         Whole::Block(tree) => {
             let mesh = tree.mesh()?;
-            let material = |slot: &MaterialSlot| {
-                let (color, metallic, roughness) = crate::scene3d::block_look(&slot.name);
-                ImportedMaterial { name: slot.name.clone(), base_color: Vec4::from(color), metallic, roughness, ..Default::default() }
+            return Ok(block(mesh, digest(format!("{tree:?}").as_bytes())));
+        }
+        Whole::Made(recipe) => {
+            let read = |path: &AssetPath| {
+                FolderFiles::in_project(root, path.as_str()).and_then(|files| files.read(path.as_str()))
+                    .map_err(|why| failure(path.as_str(), why.to_string()))
             };
-            let materials = mesh.slots.iter().map(material).collect();
-            return Ok(Source { mesh, materials, images: vec![], content: digest(format!("{tree:?}").as_bytes()) });
+            let (mesh, _) = super::building::mesh(recipe, true, |path| read(path).map(|bytes| bytes.to_vec()))?;
+            let content = generated_content(recipe, |path| read(path).ok().map(|bytes| bytes.to_vec()))
+                .unwrap_or_else(|| recipe.key());
+            return Ok(block(mesh, content));
         }
     };
     if super::kitchen::is_cooked(path.file()) {
@@ -331,6 +343,10 @@ pub(super) fn digest_of(root: &Path, whole: &Whole) -> Option<CookId> {
             Some(digest(&bytes))
         }
         Whole::Block(tree) => Some(digest(format!("{tree:?}").as_bytes())),
+        Whole::Made(recipe) => generated_content(recipe, |asset| {
+            let path = asset.as_str();
+            FolderFiles::in_project(root, path).and_then(|files| files.read(path)).ok().map(|bytes| bytes.to_vec())
+        }),
     }
 }
 
@@ -341,4 +357,13 @@ pub fn bake_state(root: &Path, pieces: &PiecesOf, file: &AssetPath) -> BakeState
     let content = digest_of(root, &pieces.of);
     let now = PiecesOf { baked: AssetPath::default(), ..pieces.clone() };
     if about.of.is_like(&now) && content == Some(about.content) { BakeState::UpToDate } else { BakeState::Outdated }
+}
+
+fn generated_content(recipe: &super::MadeMesh, read: impl FnOnce(&AssetPath) -> Option<Vec<u8>>) -> Option<CookId> {
+    match recipe {
+        super::MadeMesh::Polygon { file, .. } => read(file).map(|bytes| {
+            super::key::Key::new("edited block contents").part(&recipe.key().0).part(&bytes).finish()
+        }),
+        _ => Some(recipe.key()),
+    }
 }
