@@ -4,7 +4,7 @@
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
 use glam::Vec2;
 
-use crate::erode::erode;
+use crate::erode::{erode, thermal};
 use crate::shape::terrace;
 use crate::{Area, BLOCK, Heights, Patch};
 
@@ -24,6 +24,8 @@ pub enum Tool {
     Terrace,
     /// Lets it rain, which cuts valleys and fills the hollows below them.
     Erode,
+    /// Moves scree downhill where the slope is steeper than [`Brush::talus`].
+    Thermal,
 }
 
 impl Tool {
@@ -33,7 +35,7 @@ impl Tool {
             Self::Raise => Self::Lower,
             Self::Lower => Self::Raise,
             Self::Smooth => Self::Noise,
-            Self::Noise | Self::Terrace | Self::Erode => Self::Smooth,
+            Self::Noise | Self::Terrace | Self::Erode | Self::Thermal => Self::Smooth,
             Self::Flatten => Self::Flatten,
         }
     }
@@ -79,6 +81,8 @@ pub struct Brush {
     pub level: Option<f32>,
     /// Metres from one step of Terrace to the next.
     pub step: f32,
+    /// The angle where scree settles, in degrees.
+    pub talus: f32,
     /// Does the same on the other side of the middle of the terrain, along x and along z.
     pub mirror: [bool; 2],
 }
@@ -92,6 +96,7 @@ impl Default for Brush {
             falloff: Falloff::Soft,
             level: None,
             step: 2.0,
+            talus: 35.0,
             mirror: [false; 2],
         }
     }
@@ -241,6 +246,10 @@ impl Stroke {
             self.smooth.clone_from(&self.around);
             erode(&mut self.smooth, seen.size(), cell, strength * seconds, self.rain);
         }
+        if tool == Tool::Thermal {
+            self.smooth.clone_from(&self.around);
+            thermal(&mut self.smooth, seen.size(), cell, self.brush.talus, strength * seconds * 12.0, &mut self.sums);
+        }
         if tool == Tool::Terrace {
             // By the ground before the stroke, or the steps would wander while the brush rests.
             self.before.read(seen, &mut self.smooth);
@@ -266,7 +275,7 @@ impl Stroke {
                     Tool::Smooth => height + (self.smooth[here] - height) * share(weight),
                     Tool::Flatten => height + (self.level - height) * share(weight),
                     Tool::Terrace => height + (terrace(self.smooth[here], step) - height) * share(weight),
-                    Tool::Erode => height + (self.smooth[here] - height) * weight,
+                    Tool::Erode | Tool::Thermal => height + (self.smooth[here] - height) * weight,
                     Tool::Noise => {
                         let place = Vec2::new(x as f32, (area.min.y + row) as f32) * cell * side;
                         height + self.noise.get_noise_2d(place.x, place.y) * rise * 0.5 * weight

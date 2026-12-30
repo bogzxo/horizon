@@ -4,7 +4,7 @@
 use glam::{Vec2, Vec3};
 
 use crate::brush::round;
-use crate::erode::erode;
+use crate::erode::{erode, thermal};
 use crate::{Area, BLOCK, Brush, Falloff, Heights, Patch, Stroke, Tool};
 
 /// What happens to the land along a line.
@@ -20,6 +20,8 @@ pub enum Shape {
     Terrace(f32),
     /// Rain washes it out, a little at 0 and as after a long time at 1. The same number is the same rain.
     Erode(f32, u64),
+    /// Scree settles on slopes of `talus` degrees or less. `amount` is from 0 to 1.
+    Thermal { amount: f32, talus: f32 },
 }
 
 /// The part of a step that is level.
@@ -64,7 +66,14 @@ impl Heights {
             return self.smooth(line, far, amount.clamp(0.0, 1.0), within);
         }
         if let Shape::Erode(amount, seed) = shape {
-            return self.wash_out(line, reach, (amount, seed), within);
+            if !amount.is_finite() { return None; }
+            return self.wash_out(line, reach, within, |heights, size, cell| erode(heights, size, cell, amount, seed));
+        }
+        if let Shape::Thermal { amount, talus } = shape {
+            if !amount.is_finite() { return None; }
+            return self.wash_out(line, reach, within, |heights, size, cell| {
+                thermal(heights, size, cell, talus, amount.clamp(0.0, 1.0) * PASSES, &mut Vec::new());
+            });
         }
         if matches!(shape, Shape::Terrace(step) if !(step >= 0.01)) {
             return None;
@@ -103,19 +112,19 @@ impl Heights {
         self.patch(&before, touched)
     }
 
-    fn wash_out(&mut self, line: &[Vec3], reach: Reach, (amount, seed): (f32, u64), within: Area) -> Option<Patch> {
+    fn wash_out(&mut self, line: &[Vec3], reach: Reach, within: Area, weather: impl FnOnce(&mut [f32], glam::IVec2, f32)) -> Option<Patch> {
         let cell = self.cell();
         let far = (reach.full + reach.fade).max(1.5 * cell);
         let around = |at: &Vec3| Area::around(Vec2::new(at.x, at.z) / cell, far / cell);
         let touched = line.iter().map(around).fold(Area::EMPTY, |all, one| all.join(&one)).overlap(&within);
-        if touched.is_empty() || !amount.is_finite() {
+        if touched.is_empty() {
             return None;
         }
         let (before, size) = (self.clone(), touched.size());
         let mut heights = Vec::new();
         self.read(touched, &mut heights);
         let mut washed = heights.clone();
-        erode(&mut washed, size, cell, amount, seed);
+        weather(&mut washed, size, cell);
         for (number, (height, new)) in heights.iter_mut().zip(washed).enumerate() {
             let corner = touched.min + glam::IVec2::new(number as i32 % size.x, number as i32 / size.x);
             let weight = reach.weight(nearest(line, corner.as_vec2() * cell).0);
