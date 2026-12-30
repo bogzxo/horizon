@@ -56,9 +56,21 @@ impl HairEdit {
     /// Reads the groom and the model it belongs to. Both are paths in the project. That takes about a second, so a window does it on a
     /// thread of its own.
     pub fn open(root: &Path, model: &str, groom: &str) -> Result<Self, String> {
+        Self::open_with_source(root, model, groom).map(|(edit, _)| edit)
+    }
+
+    /// Also gives the bytes that were read, so a caller can recognize the same version of the file later.
+    pub fn open_with_source(root: &Path, model: &str, groom: &str) -> Result<(Self, Vec<u8>), String> {
         let cannot = |path: &str, why: &dyn std::fmt::Display| format!("Can't read {path}: {why}");
-        let bytes = std::fs::read(root.join(groom)).map_err(|error| cannot(groom, &error))?;
-        let hair = Groom::read(&bytes).map_err(|error| cannot(groom, &error))?;
+        let files = FolderFiles::in_project(root, groom).map_err(|error| cannot(groom, &error))?;
+        let source = files.read(groom).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                format!("{groom} doesn't exist")
+            } else {
+                cannot(groom, &error)
+            }
+        })?;
+        let hair = Groom::read(&source).map_err(|error| cannot(groom, &error))?;
         let files = FolderFiles::in_project(root, model).map_err(|error| cannot(model, &error))?;
         let name = model.rsplit('/').next().unwrap_or(model);
         let name = if files.folder().is_empty() { name.to_owned() } else { format!("{}/{name}", files.folder()) };
@@ -66,7 +78,7 @@ impl HairEdit {
         let model = import(&name, &bytes, &files).map_err(|error| cannot(model, &error))?;
         let (mesh, _) = crate::assets3d::flatten(&model).map_err(|error| cannot(&name, &error))?;
         let head = solid(&mesh, &hair.slot);
-        Ok(Self::new(hair, &head))
+        Ok((Self::new(hair, &head), source))
     }
 
     /// `head` are triangles whose fronts show outward: the skin, and what the figure wears.
@@ -258,6 +270,15 @@ mod tests {
         groom.guide_places = groom.places.clone();
         let [a, b, c, d] = [[-0.1, -0.1], [-0.1, 0.1], [0.1, 0.1], [0.1, -0.1]].map(|[x, z]| Vec3::new(x, 0.05, z));
         HairEdit::new(groom, &[[a, b, c], [a, c, d]])
+    }
+
+    #[test]
+    fn a_groom_must_be_inside_the_project() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (path, why) in [("../outside.groom", "outside the allowed folder"), ("/outside.groom", "isn't a path relative")] {
+            let error = HairEdit::open(root, "model.glb", path).err().unwrap();
+            assert!(error.contains(why), "{error}");
+        }
     }
 
     #[test]
