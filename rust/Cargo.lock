@@ -2684,6 +2684,7 @@ dependencies = [
  "horizon-nature",
  "horizon-scene",
  "horizon-surface",
+ "naga",
  "pollster 1.0.3",
  "rustfft",
  "serde_json",

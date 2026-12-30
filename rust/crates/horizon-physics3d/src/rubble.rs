@@ -1,27 +1,15 @@
 //! Loose pieces that fall once and lie still from then on, such as the rubble below a broken wall. Whoever bakes a scene asks for
 //! it. It is a world of its own, so nothing of a game moves.
 
-use glam::{Affine3A, Quat, Vec3};
-use rapier3d::dynamics::{CoefficientCombineRule, RigidBodyBuilder, RigidBodyHandle};
-use rapier3d::geometry::{ColliderBuilder, SharedShape, TriMeshFlags};
+use glam::{Affine3A, Vec3};
+use rapier3d::dynamics::CoefficientCombineRule;
+use rapier3d::geometry::{ColliderBuilder, SharedShape};
 use rapier3d::parry::shape::ConvexPolyhedron;
 
 use crate::Fragment3D;
-use crate::convert::{quat, vec3, vector};
-use crate::solver::{Sim, rapier};
+use crate::convert::vector;
+use crate::settle::{Piece, Settling, Use};
 
-/// Seconds in one step, and how long it goes on at most.
-const STEP: f32 = 1.0 / 60.0;
-const LONGEST: f32 = 20.0;
-/// It is over once nothing has been faster than this for so many seconds, in metres a second.
-const SLOW: f32 = 0.05;
-const CALM: f32 = 0.5;
-/// What has fallen so many metres below everything that it could lie on is gone.
-const DEEP: f32 = 5.0;
-/// Pieces come out of a wall, so they lie in each other's bumps when they start. Without this limit they would shoot apart.
-const APART: f32 = 1.0;
-const FRICTION: f32 = 0.7;
-const BOUNCE: f32 = 0.05;
 /// Kilograms in a cubic metre. All have the same, so it only matters that it isn't extreme.
 const DENSITY: f32 = 2_000.0;
 /// Metres to take off a cut piece's collider, and the most of its radius that can be lost.
@@ -40,6 +28,13 @@ pub struct Ground3D {
 }
 
 impl Ground3D {
+    /// Makes an indexed mesh from world-space triangles.
+    pub fn from_triangles(triangles: &[[Vec3; 3]]) -> Self {
+        let positions = triangles.iter().flatten().copied().collect();
+        let indices = (0..triangles.len() as u32).map(|at| [at * 3, at * 3 + 1, at * 3 + 2]).collect();
+        Self { positions, indices }
+    }
+
     /// What lies below an area, by its height at places about `step` metres apart. `height` is asked for each x and z, and where it
     /// knows none there is a hole.
     pub fn sampled(low: Vec3, high: Vec3, step: f32, mut height: impl FnMut(f32, f32) -> Option<f32>) -> Self {
@@ -93,26 +88,11 @@ pub fn settle_cut(
 }
 
 fn settle_with(
-    pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, outward: Option<&[Vec3]>, mut goes_on: impl FnMut() -> bool,
+    pieces: &[Fragment3D], place: &Affine3A, grounds: &[Ground3D], gravity: Vec3, outward: Option<&[Vec3]>, goes_on: impl FnMut() -> bool,
 ) -> Vec<Option<Affine3A>> {
-    let mut sim = Sim::default();
-    sim.params.dt = STEP;
-    sim.params.normalized_max_corrective_velocity = APART;
-    let mut lowest = f32::INFINITY;
-    for ground in grounds {
-        let points: Vec<_> = ground.positions.iter().map(|p| vector(*p)).collect();
-        let is_sound = ground.positions.iter().all(|p| p.is_finite()) && ground.indices.iter().flatten().all(|at| (*at as usize) < points.len());
-        if !is_sound || ground.indices.is_empty() {
-            continue;
-        }
-        let shape = SharedShape::trimesh_with_flags(points, ground.indices.clone(), TriMeshFlags::FIX_INTERNAL_EDGES);
-        let Ok(shape) = shape else { continue };
-        lowest = ground.positions.iter().map(|p| p.y).fold(lowest, f32::min);
-        sim.colliders.insert(ColliderBuilder::new(shape).friction(FRICTION).restitution(BOUNCE));
-    }
-
     let mirrored = place.matrix3.determinant() < 0.0;
-    let bodies: Vec<Option<(RigidBodyHandle, Vec3, bool)>> = pieces
+    let (friction, bounce) = Use::Rubble.surface();
+    let bodies = pieces
         .iter()
         .enumerate()
         .map(|(number, piece)| {
@@ -132,78 +112,25 @@ fn settle_with(
             let points: Vec<_> = local().map(|point| vector(point * inset)).collect();
             let hull = ConvexPolyhedron::from_convex_mesh(points.clone(), &sides).or_else(|| ConvexPolyhedron::from_convex_hull(&points))?;
             let direction = outward.and_then(|ways| ways.get(number)).copied().filter(|direction| direction.is_normalized());
-            let delayed = outward.is_some() && direction.is_none();
+            let release = if outward.is_some() && direction.is_none() { RELEASE_INSIDE } else { 0 };
             let velocity = direction.unwrap_or(Vec3::ZERO) * RELEASE_SPEED;
-            let body = sim.bodies.insert(
-                RigidBodyBuilder::dynamic().translation(vector(middle)).linvel(vector(velocity)).ccd_enabled(true).enabled(!delayed),
-            );
             let collider = ColliderBuilder::new(SharedShape::new(hull))
                 .density(DENSITY)
-                .friction(FRICTION)
+                .friction(friction)
                 .friction_combine_rule(CoefficientCombineRule::GeometricMean)
-                .restitution(BOUNCE);
-            sim.colliders.insert_with_parent(collider, body, &mut sim.bodies);
-            Some((body, middle, delayed))
-        })
-        .collect();
-
-    let mut calm = 0.0;
-    let mut inside_released = false;
-    for step in 0..(LONGEST / STEP) as u32 {
-        if calm >= CALM || !goes_on() {
-            break;
-        }
-        if step == RELEASE_INSIDE {
-            for (handle, _, delayed) in bodies.iter().flatten() {
-                if *delayed {
-                    sim.bodies[*handle].set_enabled(true);
-                }
-            }
-            inside_released = true;
-        }
-        rapier(|| {
-            sim.pipeline.step(
-                vector(gravity),
-                &sim.params,
-                &mut sim.islands,
-                &mut sim.broad,
-                &mut sim.narrow,
-                &mut sim.bodies,
-                &mut sim.colliders,
-                &mut sim.joints,
-                &mut sim.multibodies,
-                &mut sim.soft,
-                &mut sim.ccd,
-                &(),
-                &(),
-            );
+                .restitution(bounce);
+            Some(Piece { middle, parts: vec![collider], velocity, release })
         });
-        let mut fastest = 0.0f32;
-        for (handle, _, _) in bodies.iter().flatten() {
-            let Some(body) = sim.bodies.get_mut(*handle).filter(|body| body.is_enabled()) else { continue };
-            if vec3(body.translation()).y < lowest - DEEP || lowest == f32::INFINITY {
-                body.set_enabled(false);
-            } else {
-                fastest = fastest.max(vec3(body.linvel()).length());
-            }
-        }
-        calm = if fastest < SLOW { calm + STEP } else { 0.0 };
-    }
-
-    let way = |(handle, middle, delayed): (RigidBodyHandle, Vec3, bool)| {
-        if delayed && !inside_released {
-            return Some(Affine3A::IDENTITY);
-        }
-        let body = sim.bodies.get(handle).filter(|body| body.is_enabled())?;
-        let (to, turn): (Vec3, Quat) = (vec3(body.translation()), quat(*body.rotation()));
-        let way = Affine3A::from_rotation_translation(turn, to) * Affine3A::from_translation(-middle);
-        way.is_finite().then_some(way)
+    let Ok(mut simulation) = Settling::with_pieces(bodies, grounds, gravity, Use::Rubble) else {
+        return vec![None; pieces.len()];
     };
-    bodies.into_iter().map(|body| body.and_then(way)).collect()
+    simulation.run(goes_on);
+    simulation.moves()
 }
 
 #[cfg(test)]
 mod tests {
+    use glam::Quat;
     use rapier3d::math::Pose;
     use rapier3d::parry::query::contact;
 
@@ -279,6 +206,24 @@ mod tests {
         let brick = [brick(Vec3::new(2.0, 1.0, 1.0), Vec3::splat(0.1))];
         assert!(settle(&brick, &Affine3A::IDENTITY, &[ground], DOWN, || true)[0].is_some());
         assert_eq!(Ground3D::sampled(Vec3::ZERO, Vec3::Y, 1.0, slope), Ground3D::default());
+    }
+
+    #[test]
+    fn cut_pieces_move_out_before_the_inside_starts_to_fall() {
+        let bricks = [brick(Vec3::Y * 2.0, Vec3::splat(0.1)), brick(Vec3::new(1.0, 2.0, 0.0), Vec3::splat(0.1))];
+        let after = |steps| {
+            let mut count = 0;
+            settle_cut(&bricks, &Affine3A::IDENTITY, &[floor(0.0)], DOWN, &[Vec3::X, Vec3::ZERO], || {
+                count += 1;
+                count <= steps
+            })
+        };
+        assert_eq!(after(0), [Some(Affine3A::IDENTITY); 2]);
+        let waiting = after(RELEASE_INSIDE);
+        assert!(waiting[0].unwrap().translation.x > 0.05);
+        assert_eq!(waiting[1], Some(Affine3A::IDENTITY));
+        let released = after(RELEASE_INSIDE + 1);
+        assert!(released[1].unwrap().translation.y < 0.0);
     }
 
     #[test]

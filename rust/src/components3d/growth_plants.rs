@@ -3,6 +3,7 @@
 //! Where they can stand is worked out in the space of the model, on another thread. Only the last step, their places in the world, is
 //! done with the frame, so they go with a model that moves.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use glam::{Affine3, IVec3, Quat, Vec3};
@@ -41,13 +42,50 @@ struct Rows {
     blocks: Vec<(u64, std::ops::Range<usize>)>,
 }
 
-type Coming = Arc<OnceLock<Vec<Rows>>>;
+#[derive(Clone, Debug, PartialEq)]
+enum Placement {
+    Tufts(Sowing),
+    Ivy(Climbing, Vec<Vec3>),
+}
+
+/// Places and the cover bricks that contribute to the sample at each one.
+struct Sites {
+    placement: Placement,
+    mesh: CollisionMesh,
+    cells: Arc<OnceLock<Cells>>,
+    places: Arc<Vec<Place>>,
+    bricks: HashMap<IVec3, Vec<usize>>,
+    /// The same places in drawing order, with the index used for their random numbers.
+    order: Vec<(u64, usize)>,
+    size: f32,
+    metres: f32,
+}
+
+type Picked = Option<(usize, Placed)>;
+
+#[derive(Clone)]
+struct PaintRows {
+    sites: Arc<Sites>,
+    picked: Arc<Vec<Picked>>,
+}
+
+struct Prepared {
+    rows: Arc<Vec<Rows>>,
+    sown: Vec<Arc<Sown>>,
+    matrix: Affine3,
+    paint: Option<PaintRows>,
+}
+
+type Coming = Arc<OnceLock<Prepared>>;
 
 #[derive(Default)]
 pub(super) struct Plants {
     wanted: Option<Wanted>,
-    rows: Option<Coming>,
+    rows: Option<Arc<Vec<Rows>>>,
     coming: Option<(Wanted, Coming)>,
+    paint: Option<PaintRows>,
+    /// The changed cover bricks since the last request. `None` means the whole cover was replaced.
+    changed_bricks: Option<BTreeSet<[i32; 3]>>,
     matrix: Affine3,
     /// The light when the first climbing rows were sown, in the space of their model.
     light: Option<Vec3>,
@@ -60,10 +98,20 @@ impl Plants {
         self.coming.is_some()
     }
 
+    pub fn paint_changed(&mut self, bricks: Vec<IVec3>) {
+        if let Some(changed) = &mut self.changed_bricks {
+            changed.extend(bricks.into_iter().map(|brick| brick.to_array()));
+        }
+    }
+
+    pub fn cover_replaced(&mut self) {
+        self.changed_bricks = None;
+    }
+
     /// Whether any of them is another one now, or stands in another place. `cells` are there as soon as there is a cover.
     pub fn follow(
         &mut self, look: &Growth3D, version: u64, cover: &Arc<Cover>, cells: &Arc<OnceLock<Cells>>, mesh: &CollisionMesh,
-        up: Vec3, matrix: Affine3, light: impl FnOnce() -> Vec3,
+        up: Vec3, matrix: Affine3, painting: bool, light: impl FnOnce() -> Vec3,
     ) -> bool {
         if look.plants.is_empty() || !(look.plant_scale > 0.0) || !matrix.is_finite() {
             return self.clear();
@@ -79,26 +127,57 @@ impl Plants {
             metres,
             seed: look.seed,
         };
+        if !painting {
+            self.paint = None;
+        }
         let mut is_new = false;
-        if let Some((wanted, rows)) = self.coming.take_if(|(_, rows)| rows.get().is_some()) {
-            (self.wanted, self.rows, is_new) = (Some(wanted), Some(rows), true);
+        let mut stood = false;
+        if let Some((wanted, ready)) = self.coming.take_if(|(_, ready)| ready.get().is_some()) {
+            let ready = ready.get().unwrap();
+            self.rows = Some(ready.rows.clone());
+            if painting {
+                self.paint = ready.paint.clone();
+            }
+            self.wanted = Some(wanted);
+            is_new = true;
+            if ready.matrix == matrix {
+                self.sown.clone_from(&ready.sown);
+                self.matrix = matrix;
+                stood = true;
+            }
         }
         // The one that is on its way comes first, or a stroke of a brush would show nothing until it ends.
-        if self.coming.is_none() && self.wanted.as_ref() != Some(&wanted) {
+        let needs_places = painting && self.paint.is_none();
+        if self.coming.is_none() && (self.wanted.as_ref() != Some(&wanted) || needs_places) {
             if wanted.climbing.is_some() && self.light.is_none() {
                 let (_, turn, _) = matrix.to_scale_rotation_translation();
                 self.light = Some(turn.inverse() * light());
             }
             let rows = Coming::default();
             let (to, cover, cells, mesh, of) = (rows.clone(), cover.clone(), cells.clone(), mesh.clone(), wanted.clone());
-            super::growth::on_another_thread(move || _ = to.set(cells.get().map_or_else(Vec::new, |cells| rows_of(&of, &cover, cells, &mesh))));
+            let light = of.climbing.as_ref().and(self.light);
+            let before = self.wanted.clone();
+            let paint = self.paint.clone();
+            let changed = self.changed_bricks.replace(BTreeSet::new());
+            super::growth::on_another_thread(move || {
+                let (rows, paint) = if painting {
+                    let (rows, paint) = painted_rows(&of, &cover, &cells, &mesh, before.as_ref(), paint.as_ref(), changed.as_ref());
+                    (rows, Some(paint))
+                } else {
+                    (cells.get().map_or_else(Vec::new, |cells| rows_of(&of, &cover, cells, &mesh)), None)
+                };
+                _ = to.set(Prepared::new(rows, matrix, light, paint));
+            });
             self.coming = Some((wanted, rows));
+        }
+        if stood {
+            return true;
         }
         if !is_new && self.matrix == matrix {
             return false;
         }
         self.matrix = matrix;
-        let Some(rows) = self.rows.as_ref().and_then(|rows| rows.get()) else { return false };
+        let Some(rows) = self.rows.as_ref() else { return false };
         let light = self.wanted.as_ref().and_then(|wanted| wanted.climbing.as_ref()).and(self.light);
         self.sown = rows.iter().map(|rows| Arc::new(rows.stand(matrix, light))).collect();
         true
@@ -112,7 +191,24 @@ impl Plants {
     }
 }
 
+impl Prepared {
+    fn new(rows: Vec<Rows>, matrix: Affine3, light: Option<Vec3>, paint: Option<PaintRows>) -> Self {
+        let sown = rows.iter().map(|rows| Arc::new(rows.stand(matrix, light))).collect();
+        Self { rows: Arc::new(rows), sown, matrix, paint }
+    }
+}
+
 impl Rows {
+    fn push(&mut self, key: u64, placed: Placed) {
+        let at = self.places.len();
+        if let Some((_, range)) = self.blocks.last_mut().filter(|(last, _)| *last == key) {
+            range.end += 1;
+        } else {
+            self.blocks.push((key, at..at + 1));
+        }
+        self.places.push(placed);
+    }
+
     /// The same plants in the world.
     fn stand(&self, matrix: Affine3, light: Option<Vec3>) -> Sown {
         let (_, turn, _) = matrix.to_scale_rotation_translation();
@@ -150,49 +246,156 @@ fn key_of(block: IVec3) -> u64 {
     along(block.y) << 42 | along(block.z) << 21 | along(block.x)
 }
 
-fn rows_of(wanted: &Wanted, cover: &Cover, cells: &Cells, mesh: &CollisionMesh) -> Vec<Rows> {
-    let apart = |usual: f32| usual * wanted.scale / wanted.metres;
-    let all: Vec<Place> = match &wanted.climbing {
-        Some((roots, length)) => {
-            let climbing = Climbing { length: length.max(0.0) / wanted.metres, spacing: apart(LEAVES_APART), up: wanted.up, seed: wanted.seed, ..Default::default() };
-            climb(cells, roots, &climbing)
+impl Placement {
+    fn of(wanted: &Wanted) -> Self {
+        let apart = |usual: f32| usual * wanted.scale / wanted.metres;
+        match &wanted.climbing {
+            Some((roots, length)) => Self::Ivy(
+                Climbing { length: length.max(0.0) / wanted.metres, spacing: apart(LEAVES_APART), up: wanted.up, seed: wanted.seed, ..Default::default() },
+                roots.clone(),
+            ),
+            None => Self::Tufts(Sowing { spacing: apart(APART), up: wanted.up, seed: wanted.seed, ..Default::default() }),
         }
-        None => {
-            let points: Vec<Vec3> = mesh.positions.iter().map(|at| Vec3::from(*at)).collect();
-            places(&points, &mesh.indices, &Sowing { spacing: apart(APART), up: wanted.up, seed: wanted.seed, ..Default::default() })
-        }
-    };
-    let sum: f32 = wanted.weights.iter().sum();
-    let mut found: Vec<Vec<(u64, Placed)>> = vec![vec![]; wanted.weights.len()];
-    if !(sum > 0.0 && wanted.density > 0.0) {
-        return found.into_iter().map(|_| Rows::default()).collect();
     }
-    for (number, place) in all.into_iter().enumerate() {
-        let much = cover.at(place.at, cells.size());
+
+    fn positions(&self, cells: &Cells, mesh: &CollisionMesh) -> Vec<Place> {
+        match self {
+            Self::Ivy(climbing, roots) => climb(cells, roots, climbing),
+            Self::Tufts(sowing) => {
+                let points: Vec<Vec3> = mesh.positions.iter().map(|at| Vec3::from(*at)).collect();
+                places(&points, &mesh.indices, sowing)
+            }
+        }
+    }
+}
+
+fn drawing_key(at: Vec3, metres: f32) -> u64 {
+    key_of((at * metres / BLOCK).floor().as_ivec3())
+}
+
+impl Sites {
+    fn new(placement: Placement, mesh: CollisionMesh, cells: Arc<OnceLock<Cells>>, places: Arc<Vec<Place>>, size: f32, metres: f32) -> Self {
+        let side = IVec3::splat(Cover::SIDE);
+        let mut bricks: HashMap<IVec3, Vec<usize>> = HashMap::new();
+        let mut order = Vec::with_capacity(places.len());
+        for (number, plant) in places.iter().enumerate() {
+            // Cover::at reads the eight corners around this sample.
+            let low = (plant.at / size - 0.5).floor().as_ivec3();
+            let high = (low + 1).div_euclid(side);
+            let low = low.div_euclid(side);
+            for z in low.z..=high.z {
+                for y in low.y..=high.y {
+                    for x in low.x..=high.x {
+                        bricks.entry(IVec3::new(x, y, z)).or_default().push(number);
+                    }
+                }
+            }
+            order.push((drawing_key(plant.at, metres), number));
+        }
+        order.sort_unstable();
+        Self { placement, mesh, cells, places, bricks, order, size, metres }
+    }
+
+    fn has_positions(&self, placement: &Placement, cells: &Arc<OnceLock<Cells>>, mesh: &CollisionMesh) -> bool {
+        self.placement == *placement
+            && Arc::ptr_eq(&self.mesh.positions, &mesh.positions)
+            && Arc::ptr_eq(&self.mesh.indices, &mesh.indices)
+            && (!matches!(placement, Placement::Ivy(..)) || Arc::ptr_eq(&self.cells, cells))
+    }
+
+    fn affected(&self, changed: &BTreeSet<[i32; 3]>) -> Vec<usize> {
+        let side = IVec3::splat(Cover::SIDE);
+        let mut found: Vec<_> = changed.iter()
+            .filter_map(|first| self.bricks.get(&IVec3::from_array(*first).div_euclid(side)))
+            .flatten().copied().collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+}
+
+fn picker<'a>(wanted: &'a Wanted, cover: &'a Cover, size: f32) -> impl Fn(usize, &Place) -> Picked + 'a {
+    let sum: f32 = wanted.weights.iter().sum();
+    move |number, place| {
+        if !(sum > 0.0 && wanted.density > 0.0) {
+            return None;
+        }
+        let much = cover.at(place.at, size);
         let [chance, own, kind] = shares(number, wanted.seed);
         // A strand ends where less grows than it has come along its way. A tuft stands where more grows than it asks for.
         let share = if wanted.climbing.is_some() {
-            if much <= place.need { continue }
+            if much <= place.need { return None }
             chance / wanted.density
         } else {
             place.need / (much * wanted.density).max(1e-6)
         };
         if share >= MOST_AMOUNT {
-            continue;
+            return None;
         }
         let mut left = kind * sum;
         let kind = wanted.weights.iter().position(|weight| { left -= weight; left < 0.0 }).unwrap_or(0);
         let placed = Placed { at: place.at, rotation: place.rotation, scale: place.scale * wanted.scale, need: share, own };
-        found[kind].push((key_of((place.at * wanted.metres / BLOCK).floor().as_ivec3()), placed));
+        Some((kind, placed))
+    }
+}
+
+fn painted_rows(
+    wanted: &Wanted, cover: &Cover, cells: &Arc<OnceLock<Cells>>, mesh: &CollisionMesh,
+    before: Option<&Wanted>, paint: Option<&PaintRows>, changed: Option<&BTreeSet<[i32; 3]>>,
+) -> (Vec<Rows>, PaintRows) {
+    let ready = cells.get().expect("a cover has its cells");
+    let size = ready.size();
+    let placement = Placement::of(wanted);
+    let matching = paint.filter(|paint| paint.sites.has_positions(&placement, cells, mesh));
+    let sites = match matching.filter(|paint| paint.sites.size == size && paint.sites.metres == wanted.metres) {
+        Some(paint) => paint.sites.clone(),
+        None => {
+            let places = matching.map_or_else(|| Arc::new(placement.positions(ready, mesh)), |paint| paint.sites.places.clone());
+            Arc::new(Sites::new(placement, mesh.clone(), cells.clone(), places, size, wanted.metres))
+        }
+    };
+    let pick = picker(wanted, cover, size);
+    let same_look = before.is_some_and(|old| old.weights == wanted.weights && old.density == wanted.density && old.scale == wanted.scale);
+    let previous = matching.filter(|paint| same_look && Arc::ptr_eq(&paint.sites, &sites));
+    let picked = match previous.zip(changed) {
+        Some((paint, changed)) => {
+            let affected = sites.affected(changed);
+            let mut picked = paint.picked.clone();
+            if !affected.is_empty() {
+                let values = Arc::make_mut(&mut picked);
+                for number in affected {
+                    values[number] = pick(number, &sites.places[number]);
+                }
+            }
+            picked
+        }
+        None => Arc::new(sites.places.iter().enumerate().map(|(number, place)| pick(number, place)).collect()),
+    };
+    let mut rows: Vec<_> = wanted.weights.iter().map(|_| Rows::default()).collect();
+    for &(key, number) in &sites.order {
+        if let Some((kind, plant)) = picked[number] {
+            rows[kind].push(key, plant);
+        }
+    }
+    (rows, PaintRows { sites, picked })
+}
+
+fn rows_of(wanted: &Wanted, cover: &Cover, cells: &Cells, mesh: &CollisionMesh) -> Vec<Rows> {
+    let mut found: Vec<Vec<(u64, Placed)>> = vec![vec![]; wanted.weights.len()];
+    let pick = picker(wanted, cover, cells.size());
+    let all = Placement::of(wanted).positions(cells, mesh);
+    for (number, place) in all.iter().enumerate() {
+        if let Some((kind, placed)) = pick(number, place) {
+            found[kind].push((drawing_key(place.at, wanted.metres), placed));
+        }
     }
     let rows = |mut plants: Vec<(u64, Placed)>| {
         plants.sort_by_key(|(key, _)| *key);
-        let (mut blocks, mut start) = (vec![], 0);
-        for block in plants.chunk_by(|a, b| a.0 == b.0) {
-            blocks.push((block[0].0, start..start + block.len()));
-            start += block.len();
+        let mut rows = Rows { places: Vec::with_capacity(plants.len()), blocks: Vec::new() };
+        for (key, placed) in plants {
+            rows.push(key, placed);
         }
-        Rows { places: plants.into_iter().map(|(_, placed)| placed).collect(), blocks }
+        rows
     };
     found.into_iter().map(rows).collect()
 }
@@ -218,7 +421,7 @@ mod tests {
     use glam::Quat;
 
     use super::*;
-    use crate::surface::{Growth, Paint};
+    use crate::surface::{Brush, Growth, Paint, Patch};
 
     /// A wall 4 metres wide and 3 high.
     fn wall() -> CollisionMesh {
@@ -264,6 +467,30 @@ mod tests {
     }
 
     #[test]
+    fn another_stroke_reuses_the_places_and_chooses_only_nearby_plants() {
+        for climbing in [false, true] {
+            let mesh = wall();
+            let cells = Arc::new(OnceLock::from(cells()));
+            let ready = cells.get().unwrap();
+            let wanted = wanted(climbing);
+            let growth = Growth::default();
+            let mut paint = Paint::default();
+            let mut cover = Cover::new(ready, &growth, &paint);
+            let (_, first) = painted_rows(&wanted, &cover, &cells, &mesh, None, None, None);
+            let at = Vec3::new(0.0, 0.26, 0.0);
+            let brush = Brush { radius: 0.25, strength: 1.0, ..Default::default() };
+            let mut patch = Patch::default();
+            paint.dab(&ready.reach(at, Vec3::Z, brush.radius), &brush, &mut patch);
+            let changed = cover.follow(ready, &growth, &paint, &patch).into_iter().map(|brick| brick.to_array()).collect();
+            let nearby = first.sites.affected(&changed).len();
+            assert!(nearby > 0 && nearby < first.sites.places.len(), "selected {nearby} of {} samples", first.sites.places.len());
+            let (incremental, second) = painted_rows(&wanted, &cover, &cells, &mesh, Some(&wanted), Some(&first), Some(&changed));
+            assert!(Arc::ptr_eq(&first.sites.places, &second.sites.places));
+            assert_eq!(incremental, rows_of(&wanted, &cover, ready, &mesh));
+        }
+    }
+
+    #[test]
     fn ivy_does_not_get_sown_again_when_the_sun_turns() {
         let mesh = wall();
         let cells = Arc::new(OnceLock::from(cells()));
@@ -274,13 +501,14 @@ mod tests {
         };
         let wanted = wanted(true);
         let prepared = rows_of(&wanted, &cover, cells.get().unwrap(), &mesh);
+        let prepared = Prepared::new(prepared, Affine3::IDENTITY, Some(Vec3::Y), None);
         let mut ivy = Plants {
             coming: Some((wanted, Arc::new(OnceLock::from(prepared)))), light: Some(Vec3::Y), ..Default::default()
         };
-        assert!(ivy.follow(&look, 1, &cover, &cells, &mesh, Vec3::Y, Affine3::IDENTITY, || Vec3::Y));
+        assert!(ivy.follow(&look, 1, &cover, &cells, &mesh, Vec3::Y, Affine3::IDENTITY, false, || Vec3::Y));
         let before = ivy.sown[0].clone();
         let turn = Quat::from_rotation_z(30f32.to_radians());
-        assert!(!ivy.follow(&look, 1, &cover, &cells, &mesh, Vec3::Y, Affine3::IDENTITY, || turn * Vec3::Y));
+        assert!(!ivy.follow(&look, 1, &cover, &cells, &mesh, Vec3::Y, Affine3::IDENTITY, false, || turn * Vec3::Y));
         assert!(Arc::ptr_eq(&before, &ivy.sown[0]));
     }
 

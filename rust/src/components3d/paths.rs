@@ -19,6 +19,8 @@ use super::sections::{MadeSection, SectionFamily, show_sections};
 use super::terrain::Grounds;
 use super::{PathMesh3D, PathMeshFit3D, Road3D, TerrainHeights3D, Tube3D};
 
+mod curbs;
+
 const MAX_SECTIONS: usize = 4096;
 const MAX_SAG_CUTS: usize = 4096;
 const SHALLOW: &str = "A crossing angle below 20 degrees leaves the roads separate";
@@ -265,6 +267,7 @@ struct RoadBuild {
     edges: Vec<RoadEdge>,
     mouths: Vec<Range<f32>>,
     patches: Vec<Vec<JunctionShape>>,
+    curbs: Vec<curbs::Run>,
 }
 
 #[derive(Default)]
@@ -315,8 +318,22 @@ fn plan_roads(
             edges: Vec::new(),
             mouths: Vec::new(),
             patches: Vec::new(),
+            curbs: Vec::new(),
         })
         .collect();
+    let curb_meshes: Vec<Vec<_>> = graders
+        .iter()
+        .map(|(id, _)| {
+            world
+                .entity(*id)
+                .unwrap()
+                .enabled_components::<PathMesh3D>()
+                .filter(|mesh| !mesh.model.is_empty() && !mesh.sides().contains(&0.0))
+                .filter(|mesh| mesh.edge_distance.is_finite() && mesh.ground_offset.is_finite())
+                .collect()
+        })
+        .collect();
+    let has_curbs = curb_meshes.iter().any(|meshes| !meshes.is_empty());
     let mut links = Junctions::default();
     for (road, warning) in warnings {
         links.fault(graders[road].0, warning);
@@ -335,6 +352,9 @@ fn plan_roads(
             }
             continue;
         };
+        if has_curbs {
+            curbs::route(&junction, &edges, &shapes, &curb_meshes, &mut plans);
+        }
         plans[junction.winner].patches.push(shapes);
         for (road, range) in junction.ranges {
             plans[road].mouths.push(range);
@@ -648,9 +668,12 @@ fn road_mesh_spans(road: &RoadBuild, mesh: &PathMesh3D, side: f32) -> Vec<Vec<Ve
                 .collect::<Vec<_>>()
         })
         .collect();
-    if side > 0.0 {
-        spans.extend(junction_curbs(road, mesh.edge_distance, mesh.ground_offset));
-    }
+    spans.extend(
+        road.curbs
+            .iter()
+            .filter(|run| run.side == side && run.mesh == *mesh)
+            .map(|run| run.points.clone()),
+    );
     spans
 }
 
@@ -686,43 +709,6 @@ fn bend_span(
         });
     }
     Ok(())
-}
-
-fn junction_curbs(road: &RoadBuild, offset: f32, height: f32) -> Vec<Vec<Vec3>> {
-    let mut spans = Vec::new();
-    for shape in road.patches.iter().flatten() {
-        let Some(outline) = shape.contours.first() else {
-            continue;
-        };
-        let points = outline.len();
-        let Some(mouth) =
-            (0..points).find(|&i| shape.is_opening(outline[i], outline[(i + 1) % points]))
-        else {
-            continue;
-        };
-        let area: f32 = outline
-            .iter()
-            .zip(outline.iter().cycle().skip(1))
-            .map(|(a, b)| a.xz().perp_dot(b.xz()))
-            .sum();
-        let mut span = Vec::new();
-        for step in 1..=points {
-            let index = (mouth + step) % points;
-            let before = outline[(index + points - 1) % points];
-            let at = outline[index];
-            let after = outline[(index + 1) % points];
-            let outward = Vec3::Y.cross(after - before).normalize_or_zero() * area.signum();
-            span.push(at + outward * offset + Vec3::Y * height);
-            if shape.is_opening(at, after) {
-                if span.len() > 1 {
-                    spans.push(std::mem::take(&mut span));
-                } else {
-                    span.clear();
-                }
-            }
-        }
-    }
-    spans
 }
 
 fn tube_sections(
@@ -916,8 +902,7 @@ mod tests {
         assert_ne!(world.get::<MadeSection3D>(*ids.last().unwrap()).unwrap().recipe, last);
     }
 
-    #[test]
-    fn dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads() {
+    fn dragging_crossing_roads(uneven: bool) -> f64 {
         let mut world = World::new();
         let terrain = world.spawn("Village terrain");
         let height_file = AssetPath::new("terrain/village");
@@ -925,7 +910,13 @@ mod tests {
         let area = ground.area().unwrap();
         world.add(terrain, ground);
         let mut heights = crate::terrain::Heights::new(1.0);
-        heights.write(area, &vec![2.0; area.count()]);
+        let points: Vec<_> = (area.min.y..area.max.y).flat_map(|z| {
+            (area.min.x..area.max.x).map(move |x| {
+                let (x, z) = (x as f32, z as f32);
+                if uneven { 2.0 + (x * 0.16).sin() * 0.65 + (z * 0.21).cos() * 0.48 + x * 0.015 } else { 2.0 }
+            })
+        }).collect();
+        heights.write(area, &points);
         world.resources.get_or_default::<TerrainHeights3D>().sculpt(&height_file, &heights, None);
         let mut roads = Vec::new();
         for along in [Vec3::X, Vec3::Z] {
@@ -949,10 +940,152 @@ mod tests {
             *timing = began.elapsed().as_secs_f64() * 1000.0;
         }
         timings.sort_by(f64::total_cmp);
-        let middle_ms = timings[timings.len() / 2];
-        eprintln!("Ten crossing roads totalling 1 km on terrain in {middle_ms:.2} ms per edit (median)");
-        assert!(middle_ms < 8.0, "geometry must leave half a 60 Hz frame for the rest of the editor");
         assert_eq!(road_junctions(&world, dragged).len(), 5);
+        timings[timings.len() / 2]
+    }
+
+    #[test]
+    fn dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads() {
+        let level = dragging_crossing_roads(false);
+        let uneven = dragging_crossing_roads(true);
+        eprintln!("Ten crossing roads totalling 1 km on level ground in {level:.2} ms per edit (median)");
+        eprintln!("Ten crossing roads totalling 1 km on uneven ground in {uneven:.2} ms per edit (median)");
+        assert!(level < 8.0, "geometry must leave half a 60 Hz frame for the rest of the editor");
+    }
+
+    fn road_with_curbs(
+        world: &mut World,
+        from: Vec3,
+        to: Vec3,
+        radius: f32,
+        side: super::super::PathSide3D,
+    ) -> EntityId {
+        let id = world.spawn("Road");
+        world.set_spatial(id, Spatial::D3(Transform3D::default()));
+        world.add(
+            id,
+            Path3D {
+                points: vec![from, to],
+                width: 4.0,
+                ..Default::default()
+            },
+        );
+        world.add(
+            id,
+            Road3D {
+                surface: AssetPath::new("asphalt.material.hor"),
+                follows_terrain: false,
+                corner_radius: radius,
+                ..Default::default()
+            },
+        );
+        world.add(
+            id,
+            PathMesh3D {
+                model: AssetPath::new("curb.obj"),
+                fit: PathMeshFit3D::Bend,
+                side,
+                edge_distance: 0.08,
+                ground_offset: 0.02,
+                ..Default::default()
+            },
+        );
+        id
+    }
+
+    #[test]
+    fn curb_corners_at_a_slanted_crossing_and_a_t_join_the_straight_strips() {
+        let mut world = World::new();
+        let both = super::super::PathSide3D::Both;
+        let roads = [
+            road_with_curbs(&mut world, -Vec3::X * 25.0, Vec3::X * 48.0, 4.0, both),
+            road_with_curbs(
+                &mut world,
+                Vec3::new(-25.0, 0.0, -25.0),
+                Vec3::new(25.0, 0.0, 25.0),
+                4.0,
+                both,
+            ),
+            road_with_curbs(
+                &mut world,
+                Vec3::new(25.0, 0.0, -24.0),
+                Vec3::new(25.0, 0.0, -0.5),
+                4.0,
+                both,
+            ),
+        ];
+        show_path_geometry(&mut world);
+        let data = world.resources.get::<PathGeometry>().unwrap();
+        let mut straight_ends = Vec::new();
+        let mut corner_ends = Vec::new();
+        for id in roads {
+            let road = &data.roads[&id];
+            let mesh = world.get::<PathMesh3D>(id).unwrap();
+            let count = road_intervals(road.edges.last().unwrap().distance, &road.mouths).count();
+            for &side in mesh.sides() {
+                for (i, span) in road_mesh_spans(road, mesh, side).into_iter().enumerate() {
+                    let ends = [span[0], *span.last().unwrap()];
+                    if i < count {
+                        straight_ends.extend(ends);
+                    } else {
+                        corner_ends.extend(ends);
+                    }
+                }
+            }
+        }
+        assert_eq!(corner_ends.len(), 14);
+        for point in corner_ends {
+            assert!(
+                straight_ends.iter().any(|end| end.distance(point) < 0.002),
+                "No road-side seam at {point}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_three_road_island_has_a_closed_curb_only_when_all_inside_edges_have_it() {
+        use super::super::PathSide3D;
+        let p = [Vec3::ZERO, Vec3::X * 13.5, Vec3::new(6.75, 0.0, 11.691_343)];
+        for radius in [2.0, 4.0] {
+            for missing in [false, true] {
+                let mut world = World::new();
+                for i in 0..3 {
+                    let (a, b) = (p[i], p[(i + 1) % 3]);
+                    let along = (b - a).normalize();
+                    let side = if i == 0 && missing {
+                        PathSide3D::Left
+                    } else {
+                        PathSide3D::Both
+                    };
+                    road_with_curbs(&mut world, a - along * 16.0, b + along * 16.0, radius, side);
+                }
+                show_path_geometry(&mut world);
+                let data = world.resources.get::<PathGeometry>().unwrap();
+                let count = data
+                    .roads
+                    .values()
+                    .flat_map(|road| &road.curbs)
+                    .filter(|curb| {
+                        curb.points.len() > 4 && curb.points.first() == curb.points.last()
+                    })
+                    .count();
+                assert_eq!(
+                    count,
+                    usize::from(!missing),
+                    "radius {radius}, curb missing {missing}"
+                );
+                if missing {
+                    let island: Vec<_> = data.roads.values()
+                        .flat_map(|road| road.patches.iter().flatten())
+                        .filter_map(|shape| shape.contours.get(1)).flatten().collect();
+                    let survives = data.roads.values().filter(|road| road.curbs.iter().any(|curb| {
+                        curb.points.first() != curb.points.last() && curb.points.iter()
+                            .any(|point| island.iter().any(|boundary| point.distance(**boundary) < 0.15))
+                    })).count();
+                    assert_eq!(survives, 2, "both remaining roads keep their island curbs");
+                }
+            }
+        }
     }
 
     #[test]

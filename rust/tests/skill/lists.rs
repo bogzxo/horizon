@@ -29,8 +29,8 @@ const PAGES: &[(&str, &str, &[&str])] = &[
         "api-3d-physics",
         "3D: bodies and sound",
         &[
-            "Collider3D", "RigidBody3D", "CharacterBody3D", "Joint3D", "Breakable3D", "Cut3D", "AudioSource3D", "Footsteps3D",
-            "FootstepSound3D", "AudioListener3D",
+            "Collider3D", "RigidBody3D", "CharacterBody3D", "Joint3D", "Breakable3D", "AudioSource3D", "Footsteps3D", "FootstepSound3D",
+            "AudioListener3D",
         ],
     ),
     (

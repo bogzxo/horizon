@@ -290,7 +290,10 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                         let _ = writeln!(out, "  {on}.{name} = {value};");
                     }
                 }
-                use_members(out, &format!("{on}.{name}"), member.members, member.ty);
+                // The list's elements are read by the WearEffect3D entry of the shape table.
+                if member.ty != "list<WearEffect3D>" {
+                    use_members(out, &format!("{on}.{name}"), member.members, member.ty);
+                }
             }
             MemberKind::Method => call(out, &format!("{on}.{name}"), member, shape),
         }
@@ -352,6 +355,7 @@ fn whole_table() -> Files {
             "Pose3D" => "me.pose",
             "Hit3D" => "hit",
             "Ray3D" => "ray",
+            "WearEffect3D" => "scene.HasMaterial3D.part.wear.effects[0]",
             // Only `on_contact`, `on_water` and `on_break` get one, and it takes water or a mask that was read. All have tests of their own.
             "Contact3D" | "GroundUnder" | "Impact3D" | "WaterAt" | "WaterTouch3D" => continue,
             other => panic!("what is a {other}"),
@@ -362,9 +366,11 @@ fn whole_table() -> Files {
     let _ = writeln!(scene, "entity Probe {{ position: (0, 6, 0), tags: [player], Probe probe {{}}, entity Child {{ tags: [crate] }} }}");
     for component in components_here() {
         let name = component.name;
-        let _ = writeln!(scene, "entity Has{name} {{ position: (0, 9, 0), tags: [crate], {name} part {{}} }}");
+        let fields = if name == "Material3D" { "wear: { effects: [{ effect: scuffs, amount: 0.37 }] }" } else { "" };
+        let _ = writeln!(scene, "entity Has{name} {{ position: (0, 9, 0), tags: [crate], {name} part {{ {fields} }} }}");
         use_members(&mut body, &format!("scene.Has{name}.part"), component.members, name);
     }
+    body.push_str("  if (scene.HasMaterial3D.part.wear.effects[0].effect != \"scuffs\") missing = missing + \"WearEffect3D.effect value \";\n");
     let script = format!(
         r#"component Mark {{ }}
 behaviour Probe {{
@@ -777,7 +783,7 @@ fn the_table_and_the_registry_have_the_same_components() {
                 ("float?", PropertyKind::MaybeFloat) | ("int?", PropertyKind::MaybeInt) => true,
                 ("text", PropertyKind::Text) | ("asset", PropertyKind::Asset) | ("color", PropertyKind::Color) => true,
                 ("vec2", PropertyKind::Vec2) | ("vec3", PropertyKind::Vec3) | ("vec4", PropertyKind::Vec4) => true,
-                ("layers" | "list<vec3>" | "list<float>" | "list<text>", PropertyKind::Array) => true,
+                ("layers" | "list<vec3>" | "list<float>" | "list<text>" | "list<WearEffect3D>", PropertyKind::Array) => true,
                 _ => false,
             };
             assert!(fits, "{name}.{whole} is {} here and {kind:?} there", field.ty);
