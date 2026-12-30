@@ -20,13 +20,13 @@ Terrain with up to four materials, each a `TerrainLayer3D` on the same entity. L
 
 ## `TerrainEditLayer3D`
 
-A sparse height difference on the sculpted `Terrain3D` of the same entity. Up to eight layers are summed before rivers, roads and holes are applied.
+`TerrainEditLayer3D` holds height differences for the sculpted `Terrain3D` on the same entity. `TerrainLayer3D` holds a surface material. Up to eight edit layers are summed before rivers, roads and holes are applied.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
 | `heights` | asset | `""` | Folder with height differences in meters at the terrain's grid spacing. |
-| `strength` | float | `1` | How much of the height difference to add, from 0 to 1. Changing it rebuilds the terrain. |
+| `strength` | float | `1` | How much of the height difference to add, from 0 to 1. Set the strength before publishing a web build, which uses terrain geometry cooked at publish time. |
 | `locked` | bool | `false` | Prevents sculpting the layer in Hex. |
 
 ## `TerrainLayer3D`

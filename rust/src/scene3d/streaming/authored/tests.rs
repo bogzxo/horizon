@@ -78,6 +78,34 @@ fn adding_a_height_edit_layer_leaves_the_same_streamed_sections() {
 }
 
 #[test]
+fn the_streamed_proxy_and_runtime_choose_the_same_height_stack() {
+    const BASE: &str = "terrain/Island";
+    let extra = (0..8).map(|index| format!("TerrainEditLayer3D extra_{index} {{ heights: \"terrain/Layer{index}\" }},"))
+        .collect::<Vec<_>>().join("\n");
+    let text = format!(r#"scene 3d
+entity Land {{
+    Terrain3D ground {{ heights: "{BASE}", size: (4096, 4096) }},
+    TerrainEditLayer3D disabled {{ heights: "terrain/Disabled", enabled: false }},
+    TerrainEditLayer3D zero {{ heights: "terrain/Zero", strength: 0 }},
+    TerrainEditLayer3D first {{ heights: "terrain/First", strength: 2 }},
+    {extra}
+}}
+"#);
+    let spec = SceneSpec::parse(&text).unwrap();
+    let mut world = World::new();
+    let report = spec.apply(&mut world, &Registry::standard());
+    assert!(report.is_clean(), "{report:?}");
+    let land = world.find("Land").unwrap();
+    let entity = world.entity(land).unwrap();
+    let runtime = world.get::<crate::components3d::Terrain3D>(land).unwrap().look_for(entity).unwrap();
+    let proxy = proxy::terrain_stack(&spec.entities[0], BASE).unwrap();
+    assert_eq!(proxy.key(), runtime.path);
+    assert_eq!(proxy.layers.len(), 7);
+    assert!(proxy.layers.contains(&(AssetPath::new("terrain/First"), 1.0)));
+    assert!(!proxy.layers.iter().any(|(path, _)| matches!(path.as_str(), "terrain/Disabled" | "terrain/Zero" | "terrain/Layer6" | "terrain/Layer7")));
+}
+
+#[test]
 fn a_wide_object_survives_a_complete_parent_over_the_same_ground() {
     let mut file = scene(4096);
     let gate = &mut Arc::make_mut(&mut file).entities[2];

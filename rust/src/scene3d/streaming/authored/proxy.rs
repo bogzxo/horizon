@@ -38,13 +38,13 @@ pub(super) fn heights(scene: &SceneSpec, files: Option<&TerrainHeights3D>) -> He
     result
 }
 
-fn terrain_stack(entity: &EntitySpec, path: &str) -> Option<TerrainStack> {
+pub(super) fn terrain_stack(entity: &EntitySpec, path: &str) -> Option<TerrainStack> {
     let layers: Vec<_> = entity.components.iter().filter(|c| c.type_name == "TerrainEditLayer3D")
         .filter(|layer| !matches!(field(layer, "enabled"), Some(Value::Bool(false))))
         .take(MAX_TERRAIN_EDIT_LAYERS).filter_map(|layer| {
             let path = field(layer, "heights")?.as_str()?;
-            let strength = number(layer, "strength", 1.0).clamp(0.0, 1.0);
-            (!path.is_empty() && strength > 0.0).then(|| (AssetPath::new(path), strength))
+            let strength = number(layer, "strength", 1.0);
+            (!path.is_empty() && strength.is_finite() && strength > 0.0).then(|| (AssetPath::new(path), strength.min(1.0)))
         }).collect();
     (!path.is_empty() && !layers.is_empty()).then(|| TerrainStack::new(AssetPath::new(path), layers))
 }

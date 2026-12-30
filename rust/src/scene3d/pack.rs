@@ -21,7 +21,7 @@ use crate::assets3d::{
 use crate::components3d::{
     Breakable3D, FieldSet3D, Garments3D, Growth3D, LookFile, LookKind, Material3D, Materials3D, Mesh3D,
     ParticleEmitter3D, PathMesh3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainHeights3D,
-    TerrainLayer3D, TerrainLook, block_tree, has_path_geometry, look_files, pieces_of, show_path_geometry, sites_in,
+    TerrainEditLayer3D, TerrainLayer3D, TerrainLook, block_tree, has_path_geometry, look_files, pieces_of, show_path_geometry, sites_in,
 };
 use crate::content::{ContentStore, DiskSource};
 use crate::hidl::{Value, documents::{PresetKind, read_preset}};
@@ -162,6 +162,8 @@ impl Wanted {
                 if !ground.heights.is_empty() { self.terrain_deltas.insert(ground.heights.clone()); }
                 self.terrains.extend(ground.look_for(entity).filter(|look| !self.terrains.contains(look)));
             }
+            self.terrain_deltas.extend(entity.components::<TerrainEditLayer3D>()
+                .filter(|layer| !layer.heights.is_empty()).map(|layer| layer.heights.clone()));
             for layer in entity.components::<TerrainLayer3D>() {
                 let maps = [
                     (layer.map(&layer.base_color_map), TextureKind::Color),
@@ -781,7 +783,8 @@ entity Land {
   rotation: (0, 20, 0),
   Terrain3D ground { heights: "terrain/Vale", size: (128, 128), cell: 0.5 },
   TerrainEditLayer3D rise { heights: "terrain/Rise", strength: 0.5 },
-  TerrainEditLayer3D off { heights: "terrain/Off", enabled: false }
+  TerrainEditLayer3D off { heights: "terrain/Off", enabled: false },
+  TerrainEditLayer3D zero { heights: "terrain/Zero", strength: 0 }
 }
 entity Valley {
   position: (3, 0, -2), rotation: (0, 37, 4),
@@ -798,7 +801,7 @@ entity Valley {
     #[test]
     fn a_finished_game_has_the_ground_with_the_beds_of_its_rivers() {
         let project = Folder::new("vale");
-        for folder in ["scenes", "terrain", "terrain/Vale", "terrain/Rise", "terrain/Off"] {
+        for folder in ["scenes", "terrain", "terrain/Vale", "terrain/Rise", "terrain/Off", "terrain/Zero"] {
             std::fs::create_dir(project.path().join(folder)).unwrap();
         }
         let hills: Vec<f32> = (0..TILE * TILE).map(|at| 2.0 + ((at % TILE) as f32 * 0.05).sin() * ((at / TILE) as f32 * 0.07).cos()).collect();
@@ -808,13 +811,16 @@ entity Valley {
             std::fs::write(project.path().join("terrain/Rise").join(tile_name(tile)), &rise).unwrap();
         }
         std::fs::write(project.path().join("terrain/Off").join(tile_name(IVec2::ZERO)), &rise).unwrap();
+        std::fs::write(project.path().join("terrain/Zero").join(tile_name(IVec2::ZERO)), &rise).unwrap();
         let documents = ["scenes/Dug.scene.hor", "scenes/Flat.scene.hor"].map(str::to_owned);
         for (path, carves) in documents.iter().zip(["", "carves_terrain: false"]) {
             std::fs::write(project.path().join(path), VALE.replace("CARVES", carves)).unwrap();
         }
         let game = cook_game(&documents, &mut CookService::new(project.path(), WorkScheduler::new(4)), &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
-        assert!(!game.replaced.iter().any(|name| name.starts_with("terrain/Off/")));
+        for path in ["terrain/Off", "terrain/Zero"] {
+            assert!(game.replaced.contains(&format!("{path}/{}", tile_name(IVec2::ZERO))));
+        }
 
         let player = Folder::new("walker");
         let (mut pack, mut places) = (vec![0; 8], vec![]);
@@ -858,6 +864,23 @@ entity Valley {
                 }
                 assert_eq!(service.stats().meshes_cooked, 0, "a piece of {path} isn't in the game");
                 shown.push(pieces);
+            }
+            let layer = |path: &str| world.components_of(ground).find(|&id| {
+                world.component::<TerrainEditLayer3D>(id).is_some_and(|layer| layer.heights.as_str() == path)
+            }).unwrap();
+            let (off, zero) = (layer("terrain/Off"), layer("terrain/Zero"));
+            assert!(world.set_enabled(off, true));
+            world.component_mut::<TerrainEditLayer3D>(zero).unwrap().strength = 0.5;
+            let started = std::time::Instant::now();
+            loop {
+                world.fixed_update(1.0 / 60.0);
+                service.provide_collisions(&mut world);
+                if let Some(grid) = Terrain3D::sculpted_of(&world, ground) {
+                    assert_eq!(grid.height_at(glam::Vec2::ZERO), 10.0);
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "the enabled heights of {path} aren't there");
+                std::thread::sleep(Duration::from_millis(2));
             }
         });
         let [dug, _, flat, _] = &shown[..] else { panic!("{} times all pieces", shown.len()) };

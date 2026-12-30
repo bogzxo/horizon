@@ -70,7 +70,8 @@ impl Default for Terrain3D {
     }
 }
 
-/// A sparse difference to the heights of the terrain on the same entity.
+/// Holds height differences for the sculpted `Terrain3D` on the same entity.
+/// A `TerrainLayer3D` holds a surface material.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerrainEditLayer3D {
