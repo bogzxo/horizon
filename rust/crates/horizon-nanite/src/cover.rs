@@ -392,7 +392,7 @@ mod tests {
             let bare = cover.zones_seen(&bent_arm, zones, BodyZones::ALL);
             assert!(!bare.is_empty(), "pose {pose}: the test sees nothing at all");
         }
-        println!("Coverage in poses {}?{} took {:.2?}", poses.start + 1, poses.end, started.elapsed());
+        println!("Coverage in poses {}-{} took {:.2?}", poses.start + 1, poses.end, started.elapsed());
     }
 
     #[test]
