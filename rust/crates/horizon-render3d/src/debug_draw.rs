@@ -25,22 +25,22 @@ pub enum DebugOcclusion3D {
     #[default]
     Hidden,
     Faint,
+    /// Show hidden lines as faint dashes. The scene still hides filled triangles.
+    Dashed,
 }
 
-impl DebugOcclusion3D {
-    fn visibility(self) -> f32 {
-        match self {
-            Self::Hidden => 0.0,
-            Self::Faint => 0.22,
-        }
-    }
+#[derive(Clone, PartialEq)]
+struct Stroke {
+    ends: [DebugVertex3D; 2],
+    width: f32,
 }
 
-/// Triangles and one-pixel lines to keep on the card until changed or removed.
-#[derive(Default)]
+/// Triangles and lines to keep on the card until changed or removed.
+#[derive(Clone, Default, PartialEq)]
 pub struct DebugGeometry3D {
     triangles: Vec<DebugVertex3D>,
     lines: Vec<DebugVertex3D>,
+    strokes: Vec<Stroke>,
 }
 
 impl DebugGeometry3D {
@@ -50,6 +50,15 @@ impl DebugGeometry3D {
 
     pub fn line(&mut self, vertices: [DebugVertex3D; 2]) {
         self.lines.extend(vertices);
+    }
+
+    /// Adds a line with a width in viewport pixels.
+    pub fn stroke(&mut self, ends: [DebugVertex3D; 2], width: f32) {
+        self.strokes.push(Stroke { ends, width });
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.triangles.is_empty() && self.lines.is_empty() && self.strokes.is_empty()
     }
 
     /// Packs the vertices for upload. It needs no graphics device and can run on a worker.
@@ -72,11 +81,32 @@ struct Vertex {
     position: [f32; 3],
     color: [u8; 4],
     hidden_alpha: f32,
+    direction: [i8; 4],
+    across: f32,
 }
 
 impl Vertex {
     fn from(vertex: DebugVertex3D, occlusion: DebugOcclusion3D) -> Self {
-        Self { position: vertex.position.to_array(), color: vertex.color.to_rgba8(), hidden_alpha: occlusion.visibility() }
+        Self {
+            position: vertex.position.to_array(),
+            color: vertex.color.to_rgba8(),
+            hidden_alpha: if occlusion == DebugOcclusion3D::Faint { 0.22 } else { 0.0 },
+            direction: [0; 4],
+            across: 0.0,
+        }
+    }
+
+    fn line(vertices: [DebugVertex3D; 2], occlusion: DebugOcclusion3D) -> [Self; 2] {
+        let direction = (vertices[1].position - vertices[0].position).normalize_or_zero();
+        let [x, y, z] = direction.to_array().map(|axis| (axis * 127.0).round() as i8);
+        vertices.map(|vertex| {
+            let mut out = Self::from(vertex, occlusion);
+            out.direction = [x, y, z, 0];
+            if occlusion == DebugOcclusion3D::Dashed {
+                out.hidden_alpha = -0.22;
+            }
+            out
+        })
     }
 }
 
@@ -87,8 +117,21 @@ struct Geometry {
 
 impl Geometry {
     fn from(geometry: DebugGeometry3D, occlusion: DebugOcclusion3D) -> Self {
-        let lines_at = geometry.triangles.len() as u32;
-        let vertices = geometry.triangles.into_iter().chain(geometry.lines).map(|vertex| Vertex::from(vertex, occlusion)).collect();
+        let lines_at = (geometry.triangles.len() + geometry.strokes.len() * 6) as u32;
+        let mut vertices = Vec::with_capacity(lines_at as usize + geometry.lines.len());
+        vertices.extend(geometry.triangles.into_iter().map(|vertex| Vertex::from(vertex, occlusion)));
+        for Stroke { ends, width } in geometry.strokes {
+            let [from, to] = Vertex::line(ends, occlusion);
+            let half = width * 0.5;
+            let a = Vertex { across: -half, ..from };
+            let b = Vertex { across: half, ..from };
+            let c = Vertex { across: -half, ..to };
+            let d = Vertex { across: half, ..to };
+            vertices.extend([a, b, c, c, b, d]);
+        }
+        for ends in geometry.lines.chunks_exact(2) {
+            vertices.extend(Vertex::line([ends[0], ends[1]], occlusion));
+        }
         Self { vertices, lines_at }
     }
 }
@@ -136,7 +179,7 @@ impl DebugDraw3D {
     }
 
     pub fn line(&mut self, vertices: [DebugVertex3D; 2], occlusion: DebugOcclusion3D) {
-        Arc::make_mut(self.lines.get_or_insert_with(Arc::default)).extend(vertices.map(|vertex| Vertex::from(vertex, occlusion)));
+        Arc::make_mut(self.lines.get_or_insert_with(Arc::default)).extend(Vertex::line(vertices, occlusion));
         self.revision = next();
     }
 
@@ -164,13 +207,29 @@ struct Point {
     @builtin(position) at: vec4<f32>,
     @location(0) color: vec4<f32>,
     @interpolate(flat) @location(1) hidden_alpha: f32,
+    @interpolate(flat) @location(2) tangent: vec2<f32>,
 }
 
 @vertex
-fn vs_draw(@location(0) world: vec3<f32>, @location(1) color: vec4<f32>, @location(2) hidden_alpha: f32) -> Point {
+fn vs_draw(
+    @location(0) world: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) hidden_alpha: f32,
+    @location(3) direction: vec4<f32>,
+    @location(4) across: f32,
+) -> Point {
     let jittered = view.view_proj * vec4<f32>(world - view.camera_pos, 1.0);
-    let at = vec4<f32>(jittered.xy - view.jitter.xy * jittered.w, jittered.zw);
-    return Point(at, color, hidden_alpha);
+    var xy = jittered.xy - view.jitter.xy * jittered.w;
+    var tangent = vec2<f32>(0.0);
+    if hidden_alpha < 0.0 || across != 0.0 {
+        let change = view.view_proj * vec4<f32>(direction.xyz, 0.0);
+        // Differentiate the perspective divide without dividing by w at a clipped endpoint.
+        let along = (change.xy * jittered.w - jittered.xy * change.w) * view.viewport.xy;
+        tangent = along * inverseSqrt(max(dot(along, along), 1e-20));
+        let normal = vec2<f32>(-tangent.y, tangent.x);
+        xy += normal * (2.0 * across * jittered.w) / view.viewport.xy;
+    }
+    return Point(vec4<f32>(xy, jittered.zw), color, hidden_alpha, tangent);
 }
 
 @fragment
@@ -182,7 +241,12 @@ fn fs_draw(point: Point) -> @location(0) vec4<f32> {
     let front = textureLoad(scene_depth, pixel, 0);
     // A slightly larger reverse-Z value is in front. Use a relative bias to keep distant layers distinct.
     let visible = point.at.z + max(1e-9, abs(point.at.z) * 2e-5) >= front;
-    let alpha = point.color.a * select(point.hidden_alpha, 1.0, visible);
+    if !visible && point.hidden_alpha < 0.0 {
+        let along = dot(point.at.xy, point.tangent * vec2<f32>(1.0, -1.0));
+        let position = along - floor(along / 10.0) * 10.0;
+        if position >= 5.0 { discard; }
+    }
+    let alpha = point.color.a * select(abs(point.hidden_alpha), 1.0, visible);
     if alpha <= 0.0 { discard; }
     return vec4<f32>(point.color.rgb, alpha);
 }
@@ -228,7 +292,7 @@ impl Pipelines {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32, 3 => Snorm8x4, 4 => Float32],
                 })],
             },
             depth_stencil: None,
@@ -509,6 +573,39 @@ mod tests {
             assert!(draw.replace(red, sheet(Color::RED), DebugOcclusion3D::Hidden));
             frame(&mut pass, &draw);
             assert_eq!(pass.uploads, 4);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires HORIZON_GPU_TEST=1 and a graphics adapter"]
+    fn only_the_parts_of_tool_strokes_behind_geometry_are_dashed() {
+        for device in devices(wgpu::Features::empty()) {
+            let gpu = &device.gpu;
+            let targets = targets(gpu, Vec2::new(0.007, -0.008));
+            let wall = wall(gpu);
+            let mut drawing = DebugGeometry3D::default();
+            let ends = |y: f32, z: f32| [-0.85, 0.85].map(|x| DebugVertex3D {
+                position: Vec3::new(x * -z, y * -z, z),
+                color: Color::WHITE,
+            });
+            drawing.stroke(ends(0.0, -1.0), 3.0);
+            drawing.stroke(ends(0.55, -0.2), 3.0);
+            let mut draw = DebugDraw3D::default();
+            draw.keep(drawing, DebugOcclusion3D::Dashed);
+
+            let mut pass = Pass::default();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            clear(&mut encoder, &targets, &wall);
+            pass.render(gpu, &mut encoder, &targets, 0, &draw);
+            gpu.queue.submit([encoder.finish()]);
+            let pixels = gpu.read_texture::<u32>(&targets.layer.texture, 0);
+            let red = |x: usize, y: usize| pixels[y * 64 + x] & 1023;
+            let crossing = |x| (30..34).map(|y| red(x, y)).max().unwrap_or_default();
+            let covered: Vec<_> = (8..28).map(crossing).collect();
+            assert!(covered.iter().any(|value| (210..240).contains(value)), "the wall leaves faint parts of the route");
+            assert!(covered.contains(&0), "the route has gaps behind the wall");
+            assert!((36..57).all(|x| crossing(x) > 900), "the route is solid where the wall ends");
+            assert!((8..57).all(|x| (12..17).any(|y| red(x, y) > 900)), "the line in front is solid from end to end");
         }
     }
 
