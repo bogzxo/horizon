@@ -85,6 +85,16 @@ pub enum HairRegion {
 
 impl HairRegion {
     pub const ALL: [Self; 5] = [Self::Fringe, Self::Crown, Self::Sides, Self::Nape, Self::Tail];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fringe => "Fringe",
+            Self::Crown => "Crown",
+            Self::Sides => "Sides",
+            Self::Nape => "Nape",
+            Self::Tail => "Tail",
+        }
+    }
 }
 
 /// Hairs shorter than so many meters don't fall anywhere.

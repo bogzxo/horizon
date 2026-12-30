@@ -802,6 +802,11 @@ pub struct Stroke {
 }
 
 impl Stroke {
+    /// The indices of the guides whose points or settings changed.
+    pub fn changed_guides(&self) -> impl Iterator<Item = usize> + '_ {
+        self.guides.iter().map(|&(guide, _)| guide as usize)
+    }
+
     /// What differs between two styles of the same groom, or nothing if no guide does.
     pub fn new(before: &HairStyle, after: &HairStyle) -> Option<Self> {
         let count = before.marks.len();

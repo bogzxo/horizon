@@ -85,6 +85,11 @@ struct EditStep {
     stroke: Stroke,
 }
 
+enum StrokeName {
+    Named(String),
+    InRegion(HairTool),
+}
+
 /// The hair of one groom file, and what was changed since it was opened.
 pub struct HairEdit {
     /// As in the file, without a style.
@@ -97,7 +102,7 @@ pub struct HairEdit {
     style: Arc<HairStyle>,
     saved: Arc<HairStyle>,
     /// The hair before the stroke that is being made.
-    held: Option<(Arc<HairStyle>, String)>,
+    held: Option<(Arc<HairStyle>, StrokeName)>,
     undo: Vec<EditStep>,
     redo: Vec<EditStep>,
     /// The quantization left over from each move of a map brush.
@@ -412,7 +417,12 @@ impl HairEdit {
 
     /// Names the stroke when it begins. Its name and the changes are kept together in Undo.
     pub fn begin_named_stroke(&mut self, name: impl Into<String>) {
-        self.held.get_or_insert_with(|| (self.style.clone(), name.into()));
+        self.held.get_or_insert_with(|| (self.style.clone(), StrokeName::Named(name.into())));
+    }
+
+    /// Adds the region with the most changed strands to the brush's history entry when it ends.
+    pub fn begin_region_stroke(&mut self, tool: HairTool) {
+        self.held.get_or_insert_with(|| (self.style.clone(), StrokeName::InRegion(tool)));
     }
 
     /// Moves a brush from one place to another. All moves until [`end_stroke`](Self::end_stroke) are one step of Undo. Says whether
@@ -422,7 +432,7 @@ impl HairEdit {
     }
 
     pub fn stroke_with_reverse(&mut self, tool: HairTool, brush: &Brush, from: Vec3, to: Vec3, reverse: bool) -> bool {
-        let held = self.held.get_or_insert_with(|| (self.style.clone(), tool.name().into())).0.clone();
+        let held = self.held.get_or_insert_with(|| (self.style.clone(), StrokeName::Named(tool.name().into()))).0.clone();
         // The first move copies the hair, which `held` and the scene still have.
         let style = Arc::make_mut(&mut self.style);
         let is_changed = match tool {
@@ -447,12 +457,36 @@ impl HairEdit {
         let Some((before, name)) = self.held.take() else { return };
         self.map_fractions.fill(0.0);
         let Some(stroke) = Stroke::new(&before, &self.style) else { return };
+        let name = match name {
+            StrokeName::Named(name) => name,
+            StrokeName::InRegion(tool) => self.stroke_region(&stroke)
+                .map_or_else(|| tool.name().to_owned(), |region| format!("{} {}", tool.name(), region.name())),
+        };
         if self.undo.len() >= MOST_UNDO {
             self.undo.remove(0);
         }
         self.undo.push(EditStep { name, stroke });
         self.redo.clear();
         self.shade();
+    }
+
+    fn stroke_region(&self, stroke: &Stroke) -> Option<HairRegion> {
+        let mut changed = vec![false; self.regions.len()];
+        for guide in stroke.changed_guides() {
+            changed[guide] = true;
+        }
+        let mut by_region = [0; HairRegion::ALL.len()];
+        for (follow, region) in self.groom.follows.iter().zip(&self.strand_regions) {
+            let [second, third] = follow.shares.map(u32::from);
+            let shares = [255u32.saturating_sub(second + third), second, third];
+            if follow.guides.into_iter().zip(shares).any(|(guide, share)| share != 0 && changed[usize::from(guide)]) {
+                by_region[*region as usize] += 1;
+            }
+        }
+        let most = by_region.iter().copied().max().filter(|&count| count > 0)?;
+        let mut regions = HairRegion::ALL.into_iter().filter(|region| by_region[*region as usize] == most);
+        let first = regions.next()?;
+        regions.next().is_none().then_some(first)
     }
 
     /// Takes back the stroke that is being made, as Escape does.
@@ -905,6 +939,19 @@ mod tests {
         edit.end_stroke();
         assert_eq!(edit.history_names().collect::<Vec<_>>(), ["Comb", "Cut"]);
         assert!(!edit.can_redo());
+    }
+
+    #[test]
+    fn a_brush_history_entry_names_the_region_most_strands_changed_in() {
+        let mut edit = edit();
+        edit.strand_regions.fill(HairRegion::Sides);
+        edit.strand_regions[0] = HairRegion::Fringe;
+        let at = edit.groom.place(3);
+        let brush = Brush { radius: 0.022, is_mirrored: false, ..Brush::default() };
+        edit.begin_region_stroke(HairTool::Comb);
+        assert!(edit.stroke(HairTool::Comb, &brush, at, at + Vec3::Z * 0.012));
+        edit.end_stroke();
+        assert_eq!(edit.history_names().collect::<Vec<_>>(), ["Comb Sides"]);
     }
 
     #[test]
