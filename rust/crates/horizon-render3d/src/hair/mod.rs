@@ -444,9 +444,13 @@ fn follow_words(groom: &Groom) -> impl Iterator<Item = u32> + '_ {
         [u32::from(*a) | u32::from(*b) << 16, u32::from(*c) | u32::from(*second) << 16 | u32::from(*third) << 24, u32::from_le_bytes([*from, *to, 0, 0])]
     })
 }
-/// Two words for each guide: the share of its length, and the rest that a shader reads.
+/// Three words for each guide: the share of its length, its maps, and the variation of its cut ends.
 fn mark_words(style: &HairStyle) -> impl Iterator<Item = u32> + '_ {
-    style.marks.iter().flat_map(|mark| [mark.length.to_bits(), u32::from_le_bytes([mark.density, mark.clump, mark.wave, mark.frizz])])
+    style.marks.iter().flat_map(|mark| [
+        mark.length.to_bits(),
+        u32::from_le_bytes([mark.density, mark.clump, mark.wave, mark.frizz]),
+        u32::from(mark.uneven_ends),
+    ])
 }
 
 impl Follower {
@@ -454,7 +458,7 @@ impl Follower {
         let in_file = storage_buffer(gpu, "groom as in its file", size_of_val(words) as u64);
         gpu.queue.write_buffer(&in_file, 0, bytemuck::cast_slice(words));
         let own: Vec<u32> = follow_words(groom).collect();
-        let follows = storage_buffer(gpu, "hair: guides of strands", size_of_val(&own[..]) as u64 + u64::from(groom.guides()) * 8);
+        let follows = storage_buffer(gpu, "hair: guides of strands", size_of_val(&own[..]) as u64 + u64::from(groom.guides()) * 12);
         gpu.queue.write_buffer(&follows, 0, bytemuck::cast_slice(&own));
         let turns = storage_buffer(gpu, "hair: turns of guides", groom.guide_places.len() as u64 * 32);
         let given = buffer(gpu, "hair that follows", size_of::<GpuFollow>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);

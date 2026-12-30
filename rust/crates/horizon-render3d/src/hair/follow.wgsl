@@ -15,7 +15,7 @@ struct GpuTurn { rotation: vec4<f32>, shift: vec3<f32>, unused: f32 }
 @group(0) @binding(0) var<uniform> given: GpuFollow;
 /// The groom as it is in the file, see `Groom::words`.
 @group(0) @binding(1) var<storage, read> in_file: array<u32>;
-/// Three words for each strand, see `follow_words`, and then two for each guide, see `mark_words`.
+/// Three words for each strand, see `follow_words`, and then three for each guide, see `mark_words`.
 @group(0) @binding(2) var<storage, read> follows: array<u32>;
 /// For each point of each guide.
 @group(0) @binding(3) var<storage, read> turns: array<GpuTurn>;
@@ -103,19 +103,28 @@ fn cs_follow(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
 
     // What its guides say about the whole strand.
     var long = 0.0;
+    var uneven = 0.0;
     var maps = vec4<f32>(0.0);
     // As many strands as there are, with three words each.
     let marks = given.strand_words / given.points;
     for (var i = 0u; i < 3u; i++) {
-        let mark = marks + own.guides[i] * 2u;
+        let mark = marks + own.guides[i] * 3u;
         long += own.shares[i] * bitcast<f32>(follows[mark]);
         maps += own.shares[i] * unpack4x8unorm(follows[mark + 1u]);
+        uneven += own.shares[i] * f32(follows[mark + 2u]) / 255.0;
     }
     let reach = max(own.ends.y - own.ends.x, 1.0 / 255.0);
     // A cut goes through all strands around a guide at the same place, and those that end before it stay as they are.
-    let left = select(clamp((long - own.ends.x) / reach, 0.0, 1.0), 1.0 + (long - 1.0) / max(reach, 0.1), long > 1.0);
-    let density = select(maps.x * 255.0 / 128.0, 0.0, left <= 0.0);
+    var left = select(clamp((long - own.ends.x) / reach, 0.0, 1.0), 1.0 + (long - 1.0) / max(reach, 0.1), long > 1.0);
     let record = given.strand_words + group.x * 4u;
+    if uneven > 0.0 && left > 0.0 && left < 1.0 {
+        let seed = (group.x + 19881u) * 0x9e3779b9u;
+        let hash = (seed ^ (seed >> 15u)) * 0xc2b2ae35u;
+        let fraction = f32((hash ^ (hash >> 13u)) & 0xffffu) / 65536.0;
+        let length = max(0.001, bitcast<f32>(in_file[record + 1u]));
+        left = max(0.0, left - 0.012 * uneven * fraction / length);
+    }
+    let density = select(maps.x * 255.0 / 128.0, 0.0, left <= 0.0);
     changed[record] = in_file[record];
     changed[record + 1u] = in_file[record + 1u];
     changed[record + 2u] = pack2x16float(vec2<f32>(left, density));

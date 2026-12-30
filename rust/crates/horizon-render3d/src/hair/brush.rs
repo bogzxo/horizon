@@ -37,11 +37,13 @@ pub struct Brush {
     pub is_mirrored: bool,
     /// Whether bending keeps the length each guide segment had when the stroke began.
     pub keeps_length: bool,
+    /// How much the ends of a cut may vary between strands, from 0 to 1.
+    pub uneven_ends: f32,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { radius: 0.03, strength: 1.0, falloff: 0.6, is_mirrored: true, keeps_length: true }
+        Self { radius: 0.03, strength: 1.0, falloff: 0.6, is_mirrored: true, keeps_length: true, uneven_ends: 0.0 }
     }
 }
 
@@ -169,6 +171,7 @@ impl Brushes {
         if !self.takes(style, from, to) || !brush.is_one() {
             return false;
         }
+        let uneven = (255.0 * brush.uneven_ends.clamp(0.0, 1.0)).round() as u8;
         let mut is_changed = false;
         for (points, mark) in style.places.chunks_exact(long).zip(&mut style.marks) {
             for (from, to) in brush.sides(from, to) {
@@ -185,6 +188,7 @@ impl Brushes {
                 }
                 if best.1 < mark.length {
                     mark.length = best.1;
+                    mark.uneven_ends = uneven;
                     is_changed = true;
                 }
             }

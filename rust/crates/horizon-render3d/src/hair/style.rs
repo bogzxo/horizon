@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
-use super::{Follows, Groom};
+use super::Groom;
 
 /// How far strands stand around their guides, in meters. The box around changed hair has so much room.
 const AROUND: f32 = 0.04;
@@ -29,6 +29,8 @@ pub const MOST_RINGS: usize = 8;
 pub struct GuideMark {
     /// The share of its length that there is, from 0 to [`LONGEST`]. What is more than 1 goes on straight from the tip.
     pub length: f32,
+    /// How much shorter its cut strands may be than the guide, in 1/255 of 12 mm.
+    pub uneven_ends: u8,
     /// How many of its strands there are: [`DENSE`] for all in the file, 0 for none. More than that makes them wider.
     pub density: u8,
     /// How much these are more than what the figure says, in 1/255.
@@ -49,7 +51,7 @@ pub struct GuideMark {
 
 impl Default for GuideMark {
     fn default() -> Self {
-        Self { length: 1.0, density: DENSE, clump: 0, wave: 0, frizz: 0, side: 0, away: [128, 255], away_share: 0, ring: 0, ring_at: 0 }
+        Self { length: 1.0, uneven_ends: 0, density: DENSE, clump: 0, wave: 0, frizz: 0, side: 0, away: [128, 255], away_share: 0, ring: 0, ring_at: 0 }
     }
 }
 
@@ -181,13 +183,21 @@ impl HairStyle {
 /// How much of a strand its guides leave, as a share of its length in the file, and how many strands there are for each one in the file. The
 /// same as in follow.wgsl.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn left(own: &Follows, style: &HairStyle) -> (f32, f32) {
+pub(crate) fn left(groom: &Groom, strand: usize, style: &HairStyle) -> (f32, f32) {
+    let own = &groom.follows[strand];
     let ([second, third], from, to) = (own.shares.map(|share| f32::from(share) / 255.0), f32::from(own.from) / 255.0, f32::from(own.to) / 255.0);
     let marks = own.guides.map(|guide| style.marks[usize::from(guide)]);
     let mean = |value: &dyn Fn(&GuideMark) -> f32| value(&marks[0]) * (1.0 - second - third) + value(&marks[1]) * second + value(&marks[2]) * third;
     let (long, density) = (mean(&|mark| mark.length), mean(&|mark| f32::from(mark.density)) / f32::from(DENSE));
     let reach = (to - from).max(1.0 / 255.0);
-    let left = if long > 1.0 { 1.0 + (long - 1.0) / reach.max(0.1) } else { ((long - from) / reach).clamp(0.0, 1.0) };
+    let mut left = if long > 1.0 { 1.0 + (long - 1.0) / reach.max(0.1) } else { ((long - from) / reach).clamp(0.0, 1.0) };
+    let uneven = mean(&|mark| f32::from(mark.uneven_ends)) / 255.0;
+    if uneven > 0.0 && left > 0.0 && left < 1.0 {
+        let seed = (strand as u32 + 19_881).wrapping_mul(0x9e3779b9);
+        let hash = (seed ^ (seed >> 15)).wrapping_mul(0xc2b2ae35);
+        let fraction = ((hash ^ (hash >> 13)) & 0xffff) as f32 / 65536.0;
+        left = (left - 0.012 * uneven * fraction / groom.length(strand).max(0.001)).max(0.0);
+    }
     (left, if left <= 0.0 { 0.0 } else { density })
 }
 
