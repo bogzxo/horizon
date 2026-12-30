@@ -2,6 +2,7 @@
 //! beds of rivers, so a road that moves or goes leaves the old ground behind.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
@@ -170,6 +171,20 @@ pub(super) fn laid_roads(
     meshes: bool,
 ) -> LaidRoads {
     let mut profiles: Vec<_> = roads.iter().map(|road| road.laid(&ground)).collect();
+    for ((cuts, _), road) in profiles.iter_mut().zip(roads) {
+        if !road.road.surface.is_empty() && road.line.is_closed()
+            && let Some(last) = cuts.last()
+            && cuts[0].at.y != last.at.y
+        {
+            // The two cuts at the seam are the same place. Keep the slope limit as they meet.
+            let (length, seam) = (last.gone, (cuts[0].at.y + last.at.y) * 0.5);
+            let steep = road.road.slope_limit.clamp(0.1, 80.0).to_radians().tan();
+            for cut in cuts {
+                let rise = cut.gone.min(length - cut.gone) * steep;
+                cut.at.y = cut.at.y.clamp(seam - rise, seam + rise);
+            }
+        }
+    }
     let mut warnings = network.warnings.clone();
     let read_edges = |profiles: &[(Vec<Cut>, Vec<f32>)], warnings: &mut Vec<(usize, String)>| {
         profiles.iter().zip(roads).enumerate().map(|(index, ((cuts, _), road))| {
@@ -207,22 +222,24 @@ pub(super) fn laid_roads(
             distance(a).total_cmp(&distance(b))
         }).unwrap();
         let level = (station.left.y + station.right.y) * 0.5;
-        // The grade is the same across the patch. Fade to each road's own grade beyond the mouth.
-        for (road, range) in junction.ranges {
-            let edge = edge_at(&edges[road], (range.start + range.end) * 0.5);
-            let fade = (edge.right - edge.left).length().max(1.0) * 2.0;
-            ramps[road].push((range, fade, level));
+        // A split range at a closed seam still belongs to one junction and shares one fade.
+        for mouths in junction.ranges.chunk_by(|a, b| a.0 == b.0) {
+            let road = mouths[0].0;
+            let width = mouths.iter().map(|(_, range)| {
+                let edge = edge_at(&edges[road], (range.start + range.end) * 0.5);
+                (edge.right - edge.left).length()
+            }).fold(1.0_f32, f32::max);
+            let ranges = mouths.iter().map(|(_, range)| range.clone()).collect();
+            ramps[road].push(JunctionRamp { ranges, fade: width * 2.0, level });
         }
     }
-    for ((profile, edges), ramps) in profiles.iter_mut().zip(&edges).zip(&ramps) {
+    for (((profile, edges), ramps), road) in profiles.iter_mut().zip(&edges).zip(&ramps).zip(roads) {
+        if ramps.is_empty() {
+            continue;
+        }
+        let circumference = road.line.is_closed().then(|| edges.last().map_or(0.0, |edge| edge.distance));
         for (cut, edge) in profile.0.iter_mut().zip(edges) {
-            let ramp = ramps.iter().map(|(range, fade, level)| {
-                let outside = (range.start - edge.distance).max(edge.distance - range.end).max(0.0);
-                (fading(outside / fade), level)
-            }).max_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((share, level)) = ramp {
-                cut.at.y += (level - (edge.left.y + edge.right.y) * 0.5) * share;
-            }
+            cut.at.y = blend_ramps(cut.at.y, edge.distance, circumference, ramps);
         }
     }
     let edges = if meshes { read_edges(&profiles, &mut warnings) } else { Vec::new() };
@@ -230,6 +247,43 @@ pub(super) fn laid_roads(
     let shallow = mark.into_iter().filter(|crossing| crossing.angle() < 20.0_f32.to_radians())
         .flat_map(|crossing| crossing.mouths.map(|mouth| mouth.road)).collect();
     LaidRoads { profiles, edges, junctions, warnings, shallow }
+}
+
+struct JunctionRamp {
+    ranges: Vec<Range<f32>>,
+    fade: f32,
+    level: f32,
+}
+
+impl JunctionRamp {
+    fn share(&self, station: f32, circumference: Option<f32>) -> f32 {
+        let outside = |range: &Range<f32>, station: f32| (range.start - station).max(station - range.end).max(0.0);
+        let distance = self.ranges.iter().map(|range| match circumference {
+            Some(length) => {
+                let station = if station == length { 0.0 } else { station };
+                outside(range, station).min(outside(range, station - length)).min(outside(range, station + length))
+            }
+            None => outside(range, station),
+        }).fold(f32::INFINITY, f32::min);
+        fading(distance / self.fade)
+    }
+}
+
+fn blend_ramps(grade: f32, station: f32, circumference: Option<f32>, ramps: &[JunctionRamp]) -> f32 {
+    let (mut base, mut weight, mut level) = (1.0, 0.0, 0.0);
+    for ramp in ramps {
+        let share = ramp.share(station, circumference);
+        if share >= 1.0 {
+            return ramp.level;
+        }
+        let remainder = 1.0 - share;
+        base *= remainder;
+        // These are the weights for exactly one ramp to apply, divided by their shared base.
+        let contribution = share / remainder;
+        weight += contribution;
+        level += contribution * ramp.level;
+    }
+    if weight > 0.0 { grade * base + (1.0 - base) * level / weight } else { grade }
 }
 
 /// A road over the mask of a terrain.
@@ -345,6 +399,46 @@ fn profile(gone: &[f32], heights: &[f32], smooths: f32, steep: f32) -> Vec<f32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grader(points: Vec<Vec3>, width: f32, closed: bool) -> Grader {
+        let path = crate::nature::Path3D {
+            points,
+            width,
+            closed,
+            corners: crate::nature::PathCorners3D::Sharp,
+            ..Default::default()
+        };
+        let line = Arc::new(Line::of(&path, glam::Affine3::IDENTITY).unwrap());
+        Grader::new(line, Road3D { surface: AssetPath::new("asphalt.material.hor"), ..Default::default() }, &Waters::default())
+    }
+
+    #[test]
+    fn two_near_junctions_on_a_slope_have_one_continuous_grade_between_them() {
+        let run = grader(vec![Vec3::ZERO, Vec3::X * 60.0], 8.0, false);
+        let [a, b] = [20.0, 40.0].map(|x| grader(vec![Vec3::new(x, 0.0, -20.0), Vec3::new(x, 0.0, 20.0)], 6.0, false));
+        let roads = [&run, &a, &b];
+        let network = road_network(&roads);
+        let laid = laid_roads(&roads, &network, |at| Some(at.x * 0.1), true);
+        assert_eq!(laid.junctions.len(), 2);
+        let steepest = laid.profiles[0].0.windows(2)
+            .map(|pair| (pair[1].at.y - pair[0].at.y).abs() / (pair[1].gone - pair[0].gone))
+            .fold(0.0, f32::max);
+        assert!(steepest < 0.55, "the grade jumped by {steepest:.2} m per metre");
+    }
+
+    #[test]
+    fn the_fade_from_a_junction_reaches_both_cuts_at_a_closed_seam() {
+        let ring = grader(vec![Vec3::ZERO, Vec3::X * 35.0, Vec3::new(35.0, 0.0, 20.0), Vec3::Z * 20.0], 5.0, true);
+        let side = grader(vec![Vec3::new(9.0, 0.0, -15.0), Vec3::new(9.0, 0.0, 11.0)], 4.0, false);
+        let roads = [&ring, &side];
+        let network = road_network(&roads);
+        let laid = laid_roads(&roads, &network, |at| Some(at.x * 0.1 + at.z * 0.03), true);
+        assert_eq!(laid.junctions.len(), 1);
+        let cuts = &laid.profiles[0].0;
+        assert!(cuts[0].at.y > 0.05, "the junction should lift the seam");
+        assert_eq!(cuts[0].at.y, cuts.last().unwrap().at.y);
+        assert_eq!(laid.edges[0][0].left, laid.edges[0].last().unwrap().left);
+    }
 
     #[test]
     fn a_road_has_no_bumps_and_is_never_too_steep() {
