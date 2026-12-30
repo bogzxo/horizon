@@ -1144,9 +1144,22 @@ mod tests {
 
     #[test]
     fn combed_hair_keeps_its_length_and_stays_out_of_the_head() {
-        let (groom, head, brushes) = hairy();
+        let groom = Arc::new(beside_guides(900, 16));
+        let head = Arc::new(HeadField::new(&groom, &ball(0.1)));
         let long = groom.points as usize;
         let plain = HairStyle::new(&groom);
+        // Comb and Smooth bend each guide independently. Give each job a third of the original guides and the
+        // same head field, then reassemble the full style before checking the stroke and its serialized history.
+        let guides_per_job = (groom.guides() as usize).div_ceil(3);
+        let points_per_job = guides_per_job * long;
+        let mut jobs: Vec<_> = groom.guide_places.chunks(points_per_job).map(|guide_places| {
+            let part = Arc::new(Groom {
+                points: groom.points, low: groom.low, high: groom.high, guide_places: guide_places.to_vec(),
+                ..Groom::default()
+            });
+            let style = HairStyle::new(&part);
+            (Brushes::new(part, head.clone()), style)
+        }).collect();
         let (mut style, mut random) = (plain.clone(), Random(3));
         let mut strokes = vec![];
         let mut file = Groom { style: None, ..(*groom).clone() };
@@ -1160,7 +1173,26 @@ mod tests {
             let brush = Brush { is_mirrored: number % 2 == 0, radius: 0.02 + (number % 5) as f32 * 0.01, ..Brush::default() };
             let before = style.clone();
             let to = from.lerp(to, 0.3);
-            let is_changed = if number % 4 == 3 { brushes.smooth(&mut style, &brush, from, to) } else { brushes.comb(&mut style, &brush, from, to) };
+            let is_changed = std::thread::scope(|scope| {
+                let parts = style.places.chunks_mut(points_per_job).zip(style.marks.chunks_mut(guides_per_job));
+                let running: Vec<_> = jobs.iter_mut().zip(parts).map(|((brushes, part), (places, marks))| {
+                    let brush = &brush;
+                    scope.spawn(move || {
+                        part.places.copy_from_slice(places);
+                        part.marks.copy_from_slice(marks);
+                        let changed = if number % 4 == 3 {
+                            brushes.smooth(part, brush, from, to)
+                        } else {
+                            brushes.comb(part, brush, from, to)
+                        };
+                        places.copy_from_slice(&part.places);
+                        marks.copy_from_slice(&part.marks);
+                        assert!(part.partings.is_empty() && part.rings.is_empty() && part.shade.is_none());
+                        changed
+                    })
+                }).collect();
+                running.into_iter().fold(false, |changed, job| job.join().unwrap() | changed)
+            });
             let mut stroke = Stroke::new(&before, &style);
             assert_eq!(stroke.is_some(), is_changed);
             if let Some(stroke) = &mut stroke
