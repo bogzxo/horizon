@@ -1,4 +1,4 @@
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, Vec2, Vec3, Vec3Swizzles};
 use horizon_blockout3d::csg::{self, CsgOperand, CsgOperation};
 use horizon_mesh3d::TriMesh;
 use i_overlay::mesh::float::{
@@ -6,7 +6,7 @@ use i_overlay::mesh::float::{
     style::{LineJoin, OutlineStyle},
 };
 
-use crate::mesh::{self, OUTER, ROOF, Shape, edges, face, inside, point};
+use crate::mesh::{self, OUTER, ROOF, Shape, TRIM, edges, face, inside, point};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RoofStyle {
@@ -22,6 +22,13 @@ pub struct Roof {
     pub style: RoofStyle,
     pub pitch: f32,
     pub overhang: f32,
+    /// Vertical depth at the edge of the roof, in metres.
+    #[serde(default = "default_thickness")]
+    pub thickness: f32,
+}
+
+const fn default_thickness() -> f32 {
+    0.18
 }
 
 impl Default for Roof {
@@ -30,6 +37,7 @@ impl Default for Roof {
             style: RoofStyle::Flat,
             pitch: 35.0,
             overhang: 0.4,
+            thickness: default_thickness(),
         }
     }
 }
@@ -66,21 +74,39 @@ pub(crate) fn build(
         return (mesh::building_mesh(), None);
     }
     let base = base_height(height, thickness, overlap);
-    let eave = height + thickness;
+    let eave = (height + thickness).max(base + spec.thickness + 3.0 * EPS);
     let flat = |fault| {
-        let mut mesh = mesh::building_mesh();
-        let style = OutlineStyle::new(spec.overhang.max(EPS))
-            .line_join(LineJoin::Miter(35_f32.to_radians()));
+        let offset =
+            |distance| OutlineStyle::new(distance).line_join(LineJoin::Miter(35_f32.to_radians()));
+        let mut roof = mesh::building_mesh();
         mesh::extrude(
-            &mut mesh,
-            &footprint.outline(&style),
+            &mut roof,
+            &footprint.outline(&offset(spec.overhang.max(EPS))),
             base,
             eave,
             ROOF,
             texture,
-            |_, _| ROOF,
+            |_, _| TRIM,
         );
-        (mesh, fault)
+        for (triangle, slot) in roof.indices.iter().zip(&mut roof.triangle_slots) {
+            if roof.normals[triangle[0] as usize].y < 0.0 {
+                *slot = TRIM;
+            }
+        }
+        let mut below = mesh::building_mesh();
+        mesh::extrude(
+            &mut below,
+            &footprint.outline(&offset(spec.overhang.max(EPS) + 2.0 * EPS)),
+            base - 2.0 * EPS,
+            eave - spec.thickness,
+            TRIM,
+            texture,
+            |_, _| TRIM,
+        );
+        match recess_eaves(&roof, &below, footprint, texture) {
+            Ok(roof) => (roof, fault),
+            Err(_) => (roof, Some(RoofFault::Join)),
+        }
     };
     if spec.style == RoofStyle::Flat {
         return flat(None);
@@ -96,31 +122,94 @@ pub(crate) fn build(
     let margin = spec.overhang + overlap;
     // Stagger overlapping bottoms for the union without lowering any into openings.
     let stagger = EPS.min(overlap * 0.5 / MAX_SECTIONS as f32);
-    let mut sections = rects.into_iter().enumerate().map(|(index, (low, high))| {
-        let roof = Section {
-            low: low - Vec2::splat(margin),
-            high: high + Vec2::splat(margin),
-            base: base + index as f32 * stagger,
-            eave,
-            pitch,
-        };
-        roof.mesh(spec.style, frame, texture)
-    });
-    let Some(first) = sections.next() else {
+    if rects.is_empty() {
         return flat(Some(RoofFault::Angles));
+    }
+    let pitched = || {
+        let margin = Vec2::splat(margin);
+        let mut sections = rects.iter().enumerate().map(|(index, &(low, high))| {
+            let roof = Section {
+                low: low - margin,
+                high: high + margin,
+                base: base + index as f32 * stagger,
+                eave,
+                pitch,
+            };
+            roof.mesh(spec.style, frame, texture, ROOF)
+        });
+        let first = sections.next().expect("one or more sections");
+        let others: Vec<_> = sections
+            .map(|mesh| operand("roof section", CsgOperation::Union, mesh))
+            .collect();
+        let roof = csg::combine(&first, &others)?;
+        // Both surfaces use the same edge and ridge positions in plan. A second
+        // envelope can leave sliver faces where its boundary crosses the first.
+        let mut below = roof.clone();
+        for point in &mut below.positions {
+            point.y -= spec.thickness;
+        }
+        below.triangle_slots.fill(TRIM);
+        recess_eaves(&roof, &below, footprint, texture)
     };
-    let operands = sections
-        .map(|mesh| CsgOperand {
-            name: "roof section".into(),
-            operation: CsgOperation::Union,
-            mesh,
-            transform: Affine3A::IDENTITY,
-        })
-        .collect::<Vec<_>>();
-    match csg::combine(&first, &operands) {
+    match pitched() {
         Ok(mesh) => (mesh, None),
         Err(_) => flat(Some(RoofFault::Join)),
     }
+}
+
+fn operand(name: &str, operation: CsgOperation, mesh: TriMesh) -> CsgOperand {
+    CsgOperand {
+        name: name.into(),
+        operation,
+        mesh,
+        transform: Affine3A::IDENTITY,
+    }
+}
+
+/// Remove the volume below the overhang outside the wall plane. The footprint that protects the
+/// space inside the wall supplies the exposed gable faces and uses the exterior wall material.
+fn recess_eaves(
+    roof: &TriMesh,
+    below: &TriMesh,
+    footprint: &Shape,
+    texture: &mesh::WallFrame,
+) -> Result<TriMesh, csg::CsgError> {
+    let (low, high) = below
+        .positions
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), vertex| {
+            (low.min(vertex.y), high.max(vertex.y))
+        });
+    let mut walls = mesh::building_mesh();
+    mesh::extrude(
+        &mut walls,
+        &vec![footprint.clone()],
+        low - 1.0,
+        high + 1.0,
+        OUTER,
+        texture,
+        |_, _| OUTER,
+    );
+    let outside = match csg::combine(
+        below,
+        &[operand(
+            "roof inside the walls",
+            CsgOperation::Subtract,
+            walls,
+        )],
+    ) {
+        Ok(outside) => outside,
+        Err(csg::CsgError::NothingLeft { .. }) => return Ok(roof.clone()),
+        Err(why) => return Err(why),
+    };
+    csg::combine(
+        roof,
+        &[operand(
+            "space under the overhang",
+            CsgOperation::Subtract,
+            outside,
+        )],
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -226,7 +315,13 @@ struct Section {
 }
 
 impl Section {
-    fn mesh(&self, style: RoofStyle, frame: Frame, texture: &mesh::WallFrame) -> TriMesh {
+    fn mesh(
+        &self,
+        style: RoofStyle,
+        frame: Frame,
+        texture: &mesh::WallFrame,
+        top_slot: u8,
+    ) -> TriMesh {
         let size = self.high - self.low;
         let ridge_x = size.x >= size.y;
         let width = size.min_element();
@@ -259,7 +354,7 @@ impl Section {
         let ridge = ridge.map(|p| on_frame(p, self.eave + width * 0.5 * self.pitch));
         let face_center = on_frame(center, self.base + (self.eave - self.base) * 0.5);
         let mut mesh = mesh::building_mesh();
-        roof_face(&mut mesh, &bottom, face_center, ROOF, texture);
+        roof_face(&mut mesh, &bottom, face_center, TRIM, self.eave, texture);
         for i in 0..4 {
             let j = (i + 1) % 4;
             let (first, second) = match (ridge_x, i) {
@@ -268,29 +363,37 @@ impl Section {
                 (_, 0) | (true, 3) => (0, 0),
                 _ => (1, 1),
             };
-            let slot = if style == RoofStyle::Gable && first == second {
-                OUTER
-            } else {
-                ROOF
-            };
             roof_face(
                 &mut mesh,
                 &[bottom[i], bottom[j], eaves[j], eaves[i]],
                 face_center,
-                slot,
+                TRIM,
+                self.eave,
                 texture,
             );
             let mut slope = vec![eaves[i], eaves[j], ridge[second]];
             if ridge[first].distance_squared(ridge[second]) > EPS * EPS {
                 slope.push(ridge[first]);
             }
-            roof_face(&mut mesh, &slope, face_center, slot, texture);
+            let slot = if style == RoofStyle::Gable && first == second {
+                TRIM
+            } else {
+                top_slot
+            };
+            roof_face(&mut mesh, &slope, face_center, slot, self.eave, texture);
         }
         mesh
     }
 }
 
-fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3, slot: u8, texture: &mesh::WallFrame) {
+fn roof_face(
+    mesh: &mut TriMesh,
+    points: &[Vec3],
+    inside: Vec3,
+    slot: u8,
+    eave: f32,
+    texture: &mesh::WallFrame,
+) {
     let normal = (points[1] - points[0])
         .cross(points[2] - points[0])
         .normalize_or_zero();
@@ -302,13 +405,20 @@ fn roof_face(mesh: &mut TriMesh, points: &[Vec3], inside: Vec3, slot: u8, textur
     let surface = texture.vector(normal);
     let u = Vec3::Y.cross(surface).try_normalize().unwrap_or(Vec3::X);
     let v = surface.cross(u);
+    let rise = surface.xz().length();
     face(
         mesh,
         points,
         normal,
         |p| {
             let at = texture.position(p);
-            Vec2::new(at.dot(u), at.dot(v))
+            // At a ridge or valley both slopes put the same height on the same row of tiles.
+            let across = if slot == ROOF && rise > EPS {
+                (p.y - eave) / rise
+            } else {
+                at.dot(v)
+            };
+            Vec2::new(at.dot(u), across)
         },
         (2..points.len() as u32).map(|i| [0, i - 1, i]),
         slot,

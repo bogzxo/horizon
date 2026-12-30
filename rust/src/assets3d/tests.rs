@@ -1035,6 +1035,41 @@ fn large_shapes_are_made_beside_a_game_that_waits() {
 }
 
 #[test]
+fn the_house_collider_follows_the_thickness_of_its_eaves() {
+    use crate::components3d::{FloorPlan3D, RoofShape3D};
+    use crate::nature::{Path3D, PathCorners3D};
+
+    let project = Project::new();
+    let mut service = project.service();
+    let mut world = World::new();
+    let house = world.spawn("House");
+    world.add(house, FloorPlan3D { roof: RoofShape3D::Gable, ..FloorPlan3D::default() });
+    world.add(house, Path3D {
+        points: vec![Vec3::ZERO, Vec3::X * 8.0, Vec3::new(8.0, 0.0, 4.0), Vec3::Z * 4.0],
+        closed: true,
+        corners: PathCorners3D::Sharp,
+        ..Path3D::default()
+    });
+    world.initialize_all();
+
+    for thickness in [0.18, 0.31] {
+        world.get_mut::<FloorPlan3D>(house).unwrap().roof_thickness = thickness;
+        wait("the cooked eaves have the new thickness", || {
+            service.provide_collisions(&mut world);
+            world.fixed_update(1.0 / 60.0);
+            let physics = world.resources.get::<Physics3D>()?;
+            let ray = |y, direction| {
+                physics.raycast(Vec3::new(3.19, y, -0.31), direction, 6.0, Filter::default())
+                    .map(|hit| hit.point.y)
+            };
+            let top = ray(6.0, -Vec3::Y)?;
+            let low = ray(1.0, Vec3::Y)?;
+            ((top - low - thickness).abs() < 0.002).then_some(())
+        });
+    }
+}
+
+#[test]
 fn a_cooked_mesh_collides_and_still_does_after_a_recook() {
     let project = Project::new();
     let floor = |y: f32| format!("v 0 {y} 0\nv 1 {y} 0\nv 1 {y} 1\nv 0 {y} 1\nf 1 4 3 2\n");

@@ -14,7 +14,7 @@ use i_overlay::{
 };
 
 use crate::mesh::{self, FLOOR, INNER, OUTER, Shapes, WallFrame, area, edges, inside, point};
-use crate::{Roof, RoofFault, RoofStyle, roof};
+use crate::{EditError, PolygonMesh, Roof, RoofFault, RoofStyle, roof};
 
 const CLEARANCE: f32 = 0.001;
 const MAX_WALLS: usize = 256;
@@ -93,6 +93,8 @@ pub enum PlanError {
     RoofPitch,
     #[error("roof_overhang must be from 0 to 20 m")]
     RoofOverhang,
+    #[error("roof_thickness must be from 0.01 to 2 m")]
+    RoofThickness,
     #[error("the plan has more than 256 walls or 512 openings")]
     Limit,
     #[error("inner wall {0} must have distinct endpoints inside the outline")]
@@ -109,6 +111,41 @@ pub struct Building {
     /// In the same order as the openings in the plan, including the ones with faults.
     pub openings: Vec<Result<OpeningPlacement, OpeningFault>>,
     pub roof_fault: Option<RoofFault>,
+}
+
+/// Closed pieces to edit independently, in the frame of the plan's first wall.
+pub struct EditableBuilding {
+    pub origin: Vec2,
+    /// Rotation about local Y, in radians, for placing the pieces below the house.
+    pub yaw: f32,
+    pub storeys: Vec<PolygonMesh>,
+    pub roof: Option<PolygonMesh>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlanEditError {
+    #[error(transparent)]
+    Plan(#[from] PlanError),
+    #[error("Floor {floor}: {why}")]
+    Storey { floor: u32, why: EditError },
+    #[error("Roof: {0}")]
+    Roof(EditError),
+}
+
+struct BuildingParts {
+    storeys: Vec<[TriMesh; 2]>,
+    roof: TriMesh,
+    openings: Vec<Result<OpeningPlacement, OpeningFault>>,
+    roof_fault: Option<RoofFault>,
+}
+
+fn union_piece(mesh: TriMesh) -> CsgOperand {
+    CsgOperand {
+        name: "floor or roof".into(),
+        operation: CsgOperation::Union,
+        mesh,
+        transform: Affine3A::IDENTITY,
+    }
 }
 
 struct Layout {
@@ -135,12 +172,43 @@ impl FloorPlan {
         Ok(building)
     }
 
-    /// A unified solid for breaking a building into chunks or turning it into editable faces.
+    /// A unified solid for collision and for breaking a building into chunks.
     pub fn solid(&self) -> Result<TriMesh, PlanError> {
         let (frame, local) = self.along_first_wall()?;
         let mut mesh = local.build_inner(true, &frame)?.mesh;
         frame.mesh(&mut mesh);
         Ok(mesh)
+    }
+
+    /// A closed block for each storey and the roof. Intersections between the
+    /// roof and the wall tops do not affect the topology of either block.
+    pub fn editable_parts(&self) -> Result<EditableBuilding, PlanEditError> {
+        let (frame, local) = self.along_first_wall()?;
+        let layout = local.layout()?;
+        let pieces = local.build_parts(&layout, true, &frame);
+        let storeys = pieces.storeys.into_iter().enumerate().map(|(index, [walls, slab])| {
+            let mut floor = csg::combine(&walls, &[union_piece(slab)]).map_err(PlanError::from)?;
+            for point in &mut floor.positions {
+                point.y -= index as f32 * self.height;
+            }
+            PolygonMesh::from_triangles(&floor)
+                .map_err(|why| PlanEditError::Storey { floor: index as u32, why })
+        }).collect::<Result<Vec<_>, _>>()?;
+        let roof = if pieces.roof.is_empty() {
+            None
+        } else {
+            let mut roof = pieces.roof;
+            for point in &mut roof.positions {
+                point.y -= self.height * self.floors as f32;
+            }
+            Some(PolygonMesh::from_triangles(&roof).map_err(PlanEditError::Roof)?)
+        };
+        Ok(EditableBuilding {
+            origin: frame.origin.as_vec2(),
+            yaw: -(frame.axis.y.atan2(frame.axis.x) as f32),
+            storeys,
+            roof,
+        })
     }
 
     fn along_first_wall(&self) -> Result<(WallFrame, Self), PlanError> {
@@ -174,9 +242,28 @@ impl FloorPlan {
 
     fn build_inner(&self, join: bool, frame: &WallFrame) -> Result<Building, PlanError> {
         let layout = self.layout()?;
-        let room_list = room_list(&layout.rooms, self.floors);
+        let parts = self.build_parts(&layout, join, frame);
+        let pieces = parts.storeys.into_iter().flatten().chain([parts.roof]);
         let mut mesh = mesh::building_mesh();
-        let mut pieces = Vec::new();
+        if join {
+            let mut pieces = pieces.filter(|mesh| !mesh.is_empty());
+            let base = pieces.next().ok_or(PlanError::NoRoom)?;
+            mesh = csg::combine(&base, &pieces.map(union_piece).collect::<Vec<_>>())?;
+        } else {
+            for piece in pieces {
+                mesh::append(&mut mesh, piece);
+            }
+        }
+        Ok(Building {
+            mesh,
+            rooms: room_list(&layout.rooms, self.floors),
+            openings: parts.openings,
+            roof_fault: parts.roof_fault,
+        })
+    }
+
+    fn build_parts(&self, layout: &Layout, join: bool, frame: &WallFrame) -> BuildingParts {
+        let mut storeys = Vec::with_capacity(self.floors as usize);
         let mut openings = self
             .openings
             .iter()
@@ -190,8 +277,10 @@ impl FloorPlan {
         for floor in 0..self.floors {
             let bottom = floor as f32 * self.height;
             let top = bottom + self.clear_height(floor);
+            // Join inside the floor slab so the actual floor stays level through a doorway.
+            let wall_bottom = if join { bottom - CLEARANCE * 0.5 } else { bottom };
             let mut walls = mesh::building_mesh();
-            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, frame, |mid, _| {
+            mesh::extrude(&mut walls, &layout.walls, wall_bottom, top, INNER, frame, |mid, _| {
                 if inside(&outline, mid) { INNER } else { OUTER }
             });
             let cutters = self
@@ -219,19 +308,18 @@ impl FloorPlan {
                     }
                 }
             }
-            pieces.push(walls);
-            let slab = self.slab(&layout, floor);
+            let slab = self.slab(layout, floor);
             let mut slab_mesh = mesh::building_mesh();
             mesh::extrude(
                 &mut slab_mesh,
                 &slab,
                 bottom - self.slab_depth() - if join { CLEARANCE } else { 0.0 },
-                bottom + if join { CLEARANCE } else { 0.0 },
+                bottom,
                 FLOOR,
                 frame,
                 |_, exterior| if exterior { OUTER } else { FLOOR },
             );
-            pieces.push(slab_mesh);
+            storeys.push([walls, slab_mesh]);
         }
         let (roof, roof_fault) = roof::build(
             self.roof,
@@ -242,30 +330,7 @@ impl FloorPlan {
             self.roof_overlap(),
             frame,
         );
-        pieces.push(roof);
-        if join {
-            let mut parts = pieces.into_iter().filter(|mesh| !mesh.is_empty());
-            let base = parts.next().ok_or(PlanError::NoRoom)?;
-            let operands = parts
-                .map(|mesh| CsgOperand {
-                    name: "floor or roof".into(),
-                    operation: CsgOperation::Union,
-                    mesh,
-                    transform: Affine3A::IDENTITY,
-                })
-                .collect::<Vec<_>>();
-            mesh = csg::combine(&base, &operands)?;
-        } else {
-            for piece in pieces {
-                mesh::append(&mut mesh, piece);
-            }
-        }
-        Ok(Building {
-            mesh,
-            rooms: room_list,
-            openings,
-            roof_fault,
-        })
+        BuildingParts { storeys, roof, openings, roof_fault }
     }
 
     pub fn rooms(&self) -> Result<Vec<Room>, PlanError> {
@@ -395,6 +460,10 @@ impl FloorPlan {
             (
                 (0.0..=20.0).contains(&self.roof.overhang),
                 PlanError::RoofOverhang,
+            ),
+            (
+                (0.01..=2.0).contains(&self.roof.thickness),
+                PlanError::RoofThickness,
             ),
         ] {
             if !in_range {
@@ -754,6 +823,84 @@ mod tests {
     }
 
     #[test]
+    fn the_gable_follows_the_wall_plane_and_the_roof_overhang_has_its_own_depth() {
+        let mut plan = plan();
+        plan.inner_walls.clear();
+        plan.outline = vec![Vec2::ZERO, Vec2::new(8.0, 0.0), Vec2::new(8.0, 4.0), Vec2::new(0.0, 4.0)];
+        let height = plan.height * plan.floors as f32;
+        assert_eq!(plan.roof.thickness, 0.18);
+        for style in [RoofStyle::Flat, RoofStyle::Gable, RoofStyle::Hip] {
+            plan.roof.style = style;
+            let building = plan.build().unwrap();
+            assert_eq!(building.roof_fault, None, "{style:?}");
+            let mesh = &building.mesh;
+            let mut hits: Vec<_> = mesh.indices.iter().zip(&mesh.triangle_slots).filter_map(|(triangle, &slot)| {
+                let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
+                let (u, v, ray) = ((b - a).xz(), (c - a).xz(), Vec2::new(3.19, -0.31) - a.xz());
+                let area = u.perp_dot(v);
+                if area.abs() < 1e-7 {
+                    return None;
+                }
+                let (s, t) = (ray.perp_dot(v) / area, u.perp_dot(ray) / area);
+                (s >= 0.0 && t >= 0.0 && s + t <= 1.0).then(|| {
+                    (a.y + s * (b.y - a.y) + t * (c.y - a.y), mesh.slots[slot as usize].name.as_str())
+                })
+            }).collect();
+            hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let [(underside, "Trim"), (top, "Roof")] = hits.as_slice() else {
+                panic!("{style:?} eave has these surfaces: {hits:?}");
+            };
+            assert!((top - underside - plan.roof.thickness).abs() < 0.001, "{style:?}: {hits:?}");
+            let solid = plan.solid().unwrap();
+            if style == RoofStyle::Gable {
+                let mut gable_faces = 0;
+                for (triangle, &slot) in mesh.indices.iter().zip(&mesh.triangle_slots) {
+                    let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
+                    if mesh.slots[slot as usize].name == "Outer" && a.y.max(b.y).max(c.y) > height + 0.4 {
+                        let on_end = |x: f32| [a, b, c].iter().all(|p| (p.x - x).abs() < 0.001);
+                        assert!(on_end(-0.1) || on_end(8.1), "gable wall off the wall plane: {a:?}, {b:?}, {c:?}");
+                        gable_faces += 1;
+                    }
+                }
+                assert!(gable_faces >= 2);
+            }
+            solid.validate().unwrap();
+            let editable = plan.editable_parts().unwrap_or_else(|why| panic!("{style:?}: {why}"));
+            editable.roof.unwrap().validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn pitched_roof_rows_keep_their_spacing_through_valleys_at_every_yaw() {
+        for degrees in [0.0f32, 17.0, 45.0, 90.0] {
+            let mut plan = plan();
+            plan.roof.style = RoofStyle::Gable;
+            let turn = Vec2::from_angle(degrees.to_radians());
+            for point in plan.outline.iter_mut().chain(plan.inner_walls.iter_mut().flatten()) {
+                *point = turn.rotate(*point);
+            }
+            let building = plan.build().unwrap();
+            assert_eq!(building.roof_fault, None, "{degrees} degrees");
+            let mesh = &building.mesh;
+            let eave = plan.height * plan.floors as f32 + plan.slab_depth();
+            let rise = plan.roof.pitch.to_radians().sin();
+            let mut triangles = 0;
+            for (triangle, &slot) in mesh.indices.iter().zip(&mesh.triangle_slots) {
+                if mesh.slots[slot as usize].name != "Roof" {
+                    continue;
+                }
+                triangles += 1;
+                for &index in triangle {
+                    let index = index as usize;
+                    let expected = (mesh.positions[index].y - eave) / rise;
+                    assert!((mesh.uvs[index].y - expected).abs() < 0.001, "{degrees} degrees");
+                }
+            }
+            assert!(triangles > 4, "both arms of the L have slate");
+        }
+    }
+
+    #[test]
     fn invalid_opening_keeps_its_index_and_other_openings_keep_working() {
         let mut plan = plan();
         let door = Opening {
@@ -780,10 +927,40 @@ mod tests {
             sill: 0.0,
             floor: 0,
         });
+        plan.solid().unwrap().validate().unwrap();
+        let editable = plan.editable_parts().unwrap();
+        assert_eq!(editable.storeys.len(), plan.floors as usize);
+        for floor in &editable.storeys {
+            floor.validate().unwrap();
+            assert!(!floor.faces.iter().any(|face| floor.materials[face.material as usize] == "Roof"));
+        }
+        let roof = editable.roof.unwrap();
+        roof.validate().unwrap();
+        assert!(roof.faces.iter().any(|face| roof.materials[face.material as usize] == "Roof"));
+    }
+
+    #[test]
+    fn a_door_threshold_and_its_floor_share_one_plane_in_the_solid() {
+        let mut plan = plan();
+        plan.openings.push(Opening {
+            wall: 0, along: 2.0, size: Vec2::new(1.0, 2.0), sill: 0.0, floor: 0,
+        });
         let solid = plan.solid().unwrap();
-        let polygons = crate::PolygonMesh::from_triangles(&solid).unwrap();
-        polygons.validate().unwrap();
-        assert!(polygons.faces.iter().any(|face| polygons.materials[face.material as usize] == "Roof"));
+        let floor = |xz: Vec2| {
+            solid.indices.iter().filter_map(|indices| {
+                let [a, b, c] = indices.map(|i| solid.positions[i as usize]);
+                let (u, v, hit) = ((b - a).xz(), (c - a).xz(), xz - a.xz());
+                let area = u.perp_dot(v);
+                if area.abs() < 1e-8 {
+                    return None;
+                }
+                let (s, t) = (hit.perp_dot(v) / area, u.perp_dot(hit) / area);
+                let height = a.y + s * (b.y - a.y) + t * (c.y - a.y);
+                (s >= 0.0 && t >= 0.0 && s + t <= 1.0 && height < 0.1).then_some(height)
+            }).reduce(f32::max)
+        };
+        assert_eq!(floor(Vec2::new(2.01, -0.031)), Some(0.0));
+        assert_eq!(floor(Vec2::new(2.01, 0.27)), Some(0.0));
     }
 
     fn slanted_plans() -> impl Iterator<Item = (&'static str, Vec2, FloorPlan, Option<RoofFault>)> {
@@ -873,10 +1050,14 @@ mod tests {
     #[test]
     fn slanted_walls_only_convert_to_valid_editable_faces() {
         for (name, offset, plan, _) in slanted_plans() {
-            let solid = plan.solid().unwrap_or_else(|why| panic!("solid for {name} at {offset}: {why}"));
-            match crate::PolygonMesh::from_triangles(&solid) {
-                Ok(polygons) => polygons.validate().unwrap(),
-                Err(why @ (crate::EditError::Intersection | crate::EditError::Face)) => {
+            match plan.editable_parts() {
+                Ok(parts) => {
+                    for part in parts.storeys.iter().chain(parts.roof.iter()) {
+                        part.validate().unwrap();
+                    }
+                }
+                Err(PlanEditError::Roof(why @ (EditError::Intersection | EditError::Face))
+                    | PlanEditError::Storey { why: why @ (EditError::Intersection | EditError::Face), .. }) => {
                     // The rendered surface and collision are still valid. Keep the source plan
                     // if the stricter polygon editor can't represent its faces safely.
                     let must_convert = (name == "17-degree L plan" && offset == Vec2::splat(60.0))

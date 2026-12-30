@@ -8,7 +8,7 @@ mod polygon;
 mod roof;
 
 pub use plan::{
-    Building, FloorPlan, MAX_FLOORS, Opening, OpeningFault, OpeningPlacement, PlanError, Room,
+    Building, EditableBuilding, FloorPlan, MAX_FLOORS, Opening, OpeningFault, OpeningPlacement, PlanEditError, PlanError, Room,
     Stairwell,
 };
 pub use polygon::{EditError, Polygon, PolygonMesh, Selection};
