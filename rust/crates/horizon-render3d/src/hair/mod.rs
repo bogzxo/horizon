@@ -356,6 +356,8 @@ pub struct Strands {
     grooms: Vec<Uploaded>,
     /// For each view and each hair of the world.
     views: Vec<Vec<Option<Figure>>>,
+    /// Which reasons for cards the log has already.
+    told: [bool; 2],
 }
 
 impl Strands {
@@ -370,12 +372,30 @@ impl Strands {
     /// Meters up to which this view shows strands in place of cards, 0 if it has none. `lights` says whether the lighting is ready for
     /// them, and is only asked where there is hair.
     pub fn cards_from(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D, lights: impl FnOnce() -> bool) -> f32 {
-        if world.hair.is_empty() || !shows(&view.settings) {
+        if world.hair.is_empty() {
+            return 0.0;
+        }
+        if !shows(&view.settings) {
+            self.tells(0, "the quality setting has no strands");
             return 0.0;
         }
         // Both begin to be made in the same frame.
         let ready = [self.kit.get(gpu, Kit::new).is_some(), lights()];
-        if ready == [true; 2] { reach(&view.camera, crate::view::render_size(view)[1]) * BOTH } else { 0.0 }
+        if ready == [true; 2] {
+            return reach(&view.camera, crate::view::render_size(view)[1]) * BOTH;
+        }
+        // Behind a cover nobody sees them.
+        if !view.covered {
+            self.tells(1, "the pipelines for strands are still being made");
+        }
+        0.0
+    }
+
+    /// Says once why a view has the hair cards of its figures although their strands are there.
+    fn tells(&mut self, number: usize, why: &str) {
+        if !std::mem::replace(&mut self.told[number], true) {
+            horizon_core::log_info!("Hair cards are drawn in place of strands, because {why}.");
+        }
     }
 
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {

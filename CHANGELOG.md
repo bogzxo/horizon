@@ -42,6 +42,7 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### Fixed
 
+- **Strand hair is ready for the first frame of a film or game.** Figures that enter a film later load their grooms before the next frame. This also fixes a 10-second loading delay that could leave a new game using hair cards.
 - **Textures and models get their full detail while the camera stands still.** Before, some stayed blurred or coarse until the camera moved.
 - **A model that breaks stays whole on screen until its chunks can be drawn.** Before, it could be missing for a moment.
 

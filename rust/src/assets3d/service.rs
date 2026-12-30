@@ -648,8 +648,9 @@ impl CookService {
         }
     }
 
-    /// Reads the tables of colours and the masks for the lens that `world` names, also after a file has changed.
-    fn provide_looks(&mut self, world: &mut World) {
+    /// Reads the color tables, the masks for lenses and the grooms that `world` names, also after a file has changed.
+    /// [`provide_collisions`](Self::provide_collisions) does it too.
+    pub fn provide_looks(&mut self, world: &mut World) {
         let mut files = std::mem::take(world.resources.get_or_default::<LookFiles3D>());
         let (mut is_new, mut grooms_to_come, mut read_grooms) = (false, 0, vec![]);
         for (key, file) in files.wanted(world) {
