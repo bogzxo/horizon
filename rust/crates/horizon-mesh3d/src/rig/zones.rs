@@ -224,6 +224,11 @@ impl BodyZones {
         (0..BodyZone::COUNT).filter_map(move |bit| Self(self.0 & (1 << bit)).single())
     }
 
+    /// Reads the three 24-bit words used in a pose or cluster record.
+    pub fn from_words([low, middle, high]: [f32; 3]) -> Self {
+        Self(low as u64 | (middle as u64) << Self::WORD_BITS | (high as u64) << (Self::WORD_BITS * 2))
+    }
+
     /// Whole numbers below 2^24, which are exact as `f32`, for the graphics card.
     pub fn words(self) -> [f32; 3] {
         let mask = (1 << Self::WORD_BITS) - 1;

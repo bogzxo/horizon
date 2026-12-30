@@ -452,22 +452,32 @@ fn what_clothes_cover_is_left_out() {
         instances[0].pose = 1;
         instances.append(&mut posed);
         let mut rig = with_real_raster(&raster, vec![figure], instances);
-        let mut counts = vec![];
-        for covered in [&[][..], &["belly"], &["buttocks.2", "belly"], &["legs", "buttocks", "belly", "chest"]] {
+        let mut counts = [[0; 3]; 5];
+        let masks = [
+            &[][..],
+            &["belly"],
+            &["buttocks.2", "belly"],
+            &["legs", "buttocks"],
+            &["legs", "buttocks", "belly", "chest"],
+        ];
+        for (covered, views) in masks.into_iter().zip(&mut counts) {
             let covered = covered.iter().fold(BodyZones::NONE, |all, name| all | BodyZones::named(name).unwrap());
             let [low, middle, high] = covered.words();
             rig.world.instances[1].world[2] = [low, middle, 0.0, high];
-            for (step, away) in [4.0, 12.0, 60.0].into_iter().enumerate() {
+            for (step, (away, visible)) in [4.0, 12.0, 60.0].into_iter().zip(views).enumerate() {
                 rig.hardware = PATHS[step % 2];
                 let mut shot = view(facing(Vec3::new(0.0, 0.3, away), Vec3::ZERO));
                 shot.extent = [960, 540];
-                counts.push(check(&mut rig, shot, &format!("{covered:?}, {away} m")).lists.visible.len());
+                *visible = check(&mut rig, shot, &format!("{covered:?}, {away} m")).lists.visible.len();
                 rig.end_frame();
             }
         }
-        println!("{}: {counts:?} clusters", rig.name);
-        assert!(counts[3] < counts[0] && counts[6] < counts[3], "{counts:?}");
-        assert!(counts[0] > 0 && counts[9..].iter().all(|count| *count == 0), "{counts:?}");
+        let [uncovered, belly, belly_and_buttocks, trousers, fully_covered] = counts;
+        let total = |views: [usize; 3]| views.into_iter().sum::<usize>();
+        println!("{}: {counts:?} clusters at 4, 12 and 60 m", rig.name);
+        assert!(total(belly) < total(uncovered) && total(belly_and_buttocks) < total(belly), "{counts:?}");
+        assert!(trousers[0] < uncovered[0], "trousers at 4 m: {counts:?}");
+        assert_eq!(fully_covered, [0; 3], "{counts:?}");
     });
 }
 

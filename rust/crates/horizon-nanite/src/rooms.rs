@@ -113,11 +113,8 @@ fn split(list: f32) -> (usize, usize) {
 
 /// The zones of a body that a cluster lies in.
 pub fn zones_of(table: &[[f32; 4]], cluster: usize) -> BodyZones {
-    unpack_zones(table.get(2 + cluster * OF_A_CLUSTER).copied().unwrap_or_default())
-}
-
-fn unpack_zones([low, middle, high, _]: [f32; 4]) -> BodyZones {
-    BodyZones(low as u64 | (middle as u64) << 24 | (high as u64) << 48)
+    let [low, middle, high, _] = table.get(2 + cluster * OF_A_CLUSTER).copied().unwrap_or_default();
+    BodyZones::from_words([low, middle, high])
 }
 
 fn pack_zones(zones: BodyZones) -> [f32; 4] {

@@ -429,15 +429,33 @@ mod tests {
         assert_eq!(shapes[0].openings.len(), 3);
         let mesh = junction_mesh(&shapes, 1.0).unwrap();
         mesh.validate().unwrap();
-        for [a, b] in &shapes[0].openings {
-            assert!(mesh.positions.contains(a) && mesh.positions.contains(b));
-            assert!((a.y - SURFACE_RISE).abs() < 1e-6);
-            assert!(
-                mesh.positions
-                    .iter()
-                    .filter(|p| p.xz().distance_squared(a.xz()) < 1e-8)
-                    .all(|p| p.y == a.y)
-            );
+        let shape = &shapes[0];
+        let surface = mesh.positions.iter().zip(&mesh.normals)
+            .filter_map(|(position, normal)| (*normal == Vec3::Y).then_some(position));
+        for [left, right] in &shape.openings {
+            assert!(mesh.indices.iter().any(|triangle| {
+                let indexes = triangle.map(|index| index as usize);
+                let points = indexes.map(|index| mesh.positions[index]);
+                mesh.normals[indexes[0]] == Vec3::Y && points.contains(left) && points.contains(right)
+            }), "the patch does not share the opening edge from {left:?} to {right:?}");
+        }
+        for corner in shape.openings.iter().flatten() {
+            assert!((corner.y - SURFACE_RISE).abs() < 1e-6);
+            for point in surface.clone().filter(|point| point.xz().distance_squared(corner.xz()) < 1e-8) {
+                assert_eq!(point.y, corner.y, "surface step at {point:?}, opening corner {corner:?}");
+            }
+        }
+        for triangle in &mesh.indices {
+            let [a, b, c] = triangle.map(|index| index as usize);
+            if mesh.normals[a] == Vec3::Y {
+                continue;
+            }
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                let (from, to) = (mesh.positions[from], mesh.positions[to]);
+                if from.xz() != to.xz() {
+                    assert!(!shape.is_opening(from, to), "skirt across an opening from {from:?} to {to:?}");
+                }
+            }
         }
     }
 
