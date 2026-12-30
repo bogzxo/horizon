@@ -13,7 +13,7 @@ use glam::Vec3;
 
 use crate::components3d::GarmentFile;
 use crate::render3d::StrandAt;
-use crate::render3d::hair::{Brush, Brushes, DENSE, Groom, GuideMap, HairRegion, HairShade, HairStyle, HeadField, LONGEST, Picked, Shading, Stroke};
+use crate::render3d::hair::{Brush, Brushes, DENSE, Groom, GuideMap, HairRegion, HairShade, HairStyle, HeadField, LONGEST, Parting, Picked, Shading, Stroke};
 use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, import};
 use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
 
@@ -232,6 +232,23 @@ impl HairEdit {
         self.begin_named_stroke("Move handle");
         let before = &self.held.as_ref().unwrap().0;
         self.brushes.handle(Arc::make_mut(&mut self.style), before, brush, guide, point, target)
+    }
+
+    /// The strand nearest a parting control, to move the control with the displayed head.
+    pub fn scalp_strand(&self, place: Vec3) -> Option<StrandAt> {
+        let count = self.groom.points as usize;
+        let nearest = self.representative.iter().enumerate().filter_map(|(guide, &strand)| {
+            strand.map(|strand| (self.style.places[guide * count].distance_squared(place), strand))
+        }).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(StrandAt { number: nearest.1, along: 0.0 })
+    }
+
+    /// Adds or moves a parting using the groom from the start of this drag.
+    pub fn set_parting(&mut self, index: usize, points: Vec<Vec3>, reach: f32) -> bool {
+        self.begin_named_stroke("Parting Line");
+        let before = &self.held.as_ref().unwrap().0;
+        let points = points.into_iter().map(|point| self.brushes.keep_above_scalp(point)).collect();
+        self.brushes.part(Arc::make_mut(&mut self.style), before, index, Parting { points, reach })
     }
 
     /// The region of a strand picked from the rendered hair.
@@ -565,6 +582,27 @@ mod tests {
         groom.guide_places = groom.places.clone();
         let [a, b, c, d] = [[-0.1, -0.1], [-0.1, 0.1], [0.1, 0.1], [0.1, -0.1]].map(|[x, z]| Vec3::new(x, 0.05, z));
         HairEdit::new(groom, &[[a, b, c], [a, c, d]])
+    }
+
+    #[test]
+    fn parting_sends_guides_to_both_sides_and_is_one_undo() {
+        let mut edit = edit();
+        let before = edit.style().clone();
+        let points = (-2..=2).map(|step| Vec3::new(-0.002, 0.05, step as f32 * 0.022)).collect::<Vec<_>>();
+        assert!(edit.set_parting(0, points.clone(), 0.06));
+        assert!(edit.set_parting(0, points.iter().map(|at| *at + Vec3::Z * 0.002).collect(), 0.06));
+        edit.end_stroke();
+        let part = edit.style();
+        assert_eq!(part.partings[0].points.len(), 5);
+        assert!(part.marks.iter().any(|mark| mark.side == -1));
+        assert!(part.marks.iter().any(|mark| mark.side == 1));
+        assert_ne!(part.places, before.places);
+        let root = |p: &HairStyle| p.places.iter().step_by(8).copied().collect::<Vec<_>>();
+        assert_eq!(root(part), root(&before));
+        assert!(edit.undo() && !edit.can_undo());
+        assert!(edit.style().partings.is_empty());
+        assert_eq!(edit.style().places, before.places);
+        assert!(edit.redo() && edit.style().partings.len() == 1);
     }
 
     #[test]

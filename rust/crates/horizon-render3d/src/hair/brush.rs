@@ -6,11 +6,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use super::Groom;
 use super::field::{HeadField, each_part};
-use super::style::{GuideMark, HairShade, HairStyle, LONGEST};
+use super::style::{GuideMark, HairShade, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, Parting};
 
 /// Meters that guides keep from the head, because strands stand around them. One that is nearer in the file may stay as near.
 const APART: f32 = 0.003;
@@ -430,6 +430,80 @@ impl Brushes {
         is_changed.into_inner()
     }
 
+    /// Move the guides away from a line on the scalp, with the roots pinned.
+    pub fn part(&self, style: &mut HairStyle, before: &HairStyle, number: usize, line: Parting) -> bool {
+        if !style.fits(&self.groom) || !before.fits(&self.groom) || number > before.partings.len() || number >= MOST_PARTINGS
+            || line.points.len() < 2 || !line.points.iter().all(|point| point.is_finite())
+            || !line.reach.is_finite() || line.reach <= 0.0
+        {
+            return false;
+        }
+        let used: usize = before.partings.iter().enumerate().filter(|(at, _)| *at != number).map(|(_, own)| own.points.len()).sum();
+        if line.points.len() + used > MOST_PARTING_POINTS || style.partings.get(number) == Some(&line) {
+            return false;
+        }
+        let old_line = before.partings.get(number);
+        let current_line = style.partings.get(number).cloned();
+        let count = self.groom.points as usize;
+        let mut candidate = vec![Vec3::ZERO; count];
+        let mut applied = false;
+        for (guide, (points, rest)) in style.places.chunks_exact_mut(count).zip(before.places.chunks_exact(count)).enumerate() {
+            let root = rest[0];
+            let shape = |line: &Parting| part_at(root, line);
+            let (towards, old) = (shape(&line), old_line.and_then(shape));
+            if towards.is_none() && old.is_none() {
+                if current_line.as_ref().and_then(shape).is_some() {
+                    points.copy_from_slice(rest);
+                    style.marks[guide] = before.marks[guide];
+                }
+                continue;
+            }
+            candidate.copy_from_slice(rest);
+            let length = lengths(rest);
+            let fallback = (root - (self.groom.high + self.groom.low) * 0.5).normalize_or(Vec3::Y);
+            let normal = self.head.out(root).normalize_or(fallback);
+            let bend = |path: Option<(Vec3, Vec3, f32)>| path.and_then(|(skips, along, weight)| {
+                let side = normal.cross(along).normalize_or_zero();
+                if side == Vec3::ZERO {
+                    return None;
+                }
+                let sign = if skips.dot(side) < 0.0 { -1 } else { 1 };
+                let direction = side * f32::from(sign);
+                let turn = Quat::from_axis_angle(normal.cross(direction).normalize_or(along), weight * 0.8);
+                Some((sign, direction, turn, weight))
+            });
+            let (old, next) = (bend(old), bend(towards));
+            for (index, place) in candidate.iter_mut().enumerate().skip(1) {
+                let fade = 1.0 - 0.65 * index as f32 / (count - 1) as f32;
+                let previous = old.map_or(Quat::IDENTITY, |(_, _, turn, _)| Quat::IDENTITY.slerp(turn.inverse(), fade));
+                let following = next.map_or(Quat::IDENTITY, |(_, _, turn, _)| Quat::IDENTITY.slerp(turn, fade));
+                *place = root + (following * previous) * (*place - root);
+            }
+            self.hold(guide, &mut candidate, &length);
+            if candidate.iter().skip(1).any(|&place| self.head.distance(place) < -0.0008) {
+                points.copy_from_slice(rest);
+                style.marks[guide] = before.marks[guide];
+                continue;
+            }
+            points.copy_from_slice(&candidate);
+            let mark = &mut style.marks[guide];
+            (mark.side, mark.away, mark.away_share) = next.map_or((0, [128, 255], 0), |(side, way, _, weight)| {
+                (side, oct_direction(way), (weight * 255.0).round() as u8)
+            });
+            applied |= next.is_some();
+        }
+        if number < style.partings.len() {
+            style.partings[number] = line;
+        } else if applied {
+            style.partings.push(line);
+        }
+        number < style.partings.len()
+    }
+
+    pub fn keep_above_scalp(&self, place: Vec3) -> Vec3 {
+        self.head.pushed(place, 0.0)
+    }
+
     pub fn scalp_normal(&self, root: Vec3) -> Vec3 {
         self.head.out(root)
     }
@@ -495,6 +569,26 @@ impl Brushes {
             }
         }
     }
+}
+
+fn part_at(root: Vec3, line: &Parting) -> Option<(Vec3, Vec3, f32)> {
+    line.points.windows(2).filter_map(|ends| {
+        let tangent = ends[1] - ends[0];
+        let along = tangent.try_normalize()?;
+        let fraction = ((root - ends[0]).dot(tangent) / tangent.length_squared()).clamp(0.0, 1.0);
+        let across = root - ends[0].lerp(ends[1], fraction);
+        let weight = 1.0 - across.length() / line.reach;
+        (weight > 0.0).then_some((across, along, weight * weight))
+    }).max_by(|a, b| a.2.total_cmp(&b.2))
+}
+
+fn oct_direction(way: Vec3) -> [u8; 2] {
+    let folded = way / way.abs().element_sum();
+    let [mut x, mut y] = [folded.x, folded.y];
+    if folded.z < 0.0 {
+        (x, y) = ((1.0 - y.abs()) * x.signum(), (1.0 - x.abs()) * y.signum());
+    }
+    [x, y].map(|value| ((value * 0.5 + 0.5) * 255.0).round() as u8)
 }
 
 fn lengths(points: &[Vec3]) -> Vec<f32> {
@@ -598,6 +692,7 @@ fn nearest(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (f32, f32, f32) {
 pub struct Stroke {
     guides: Vec<(u32, GuideMark)>,
     places: Vec<Vec3>,
+    partings: Option<Vec<Parting>>,
     shade: Option<Arc<HairShade>>,
 }
 
@@ -613,7 +708,8 @@ impl Stroke {
         let is_changed: Vec<_> = then.zip(now).zip(before.marks.iter().zip(&after.marks)).map(|((then, now), (mark, new))| then != now || mark != new).collect();
         let guides: Vec<_> = (0..count).filter(|guide| is_changed[*guide]).map(|guide| (guide as u32, before.marks[guide])).collect();
         let places = guides.iter().flat_map(|(guide, _)| &before.places[*guide as usize * long..][..long]).copied().collect();
-        (!guides.is_empty()).then(|| Self { guides, places, shade: before.shade.clone() })
+        let partings = (before.partings != after.partings).then(|| before.partings.clone());
+        (!guides.is_empty() || partings.is_some()).then(|| Self { guides, places, partings, shade: before.shade.clone() })
     }
 
     /// Exchanges what is in the stroke with what is in the style. The first time that takes the stroke back, and the next time it is there
@@ -626,6 +722,9 @@ impl Stroke {
                 std::mem::swap(own, mark);
                 now.swap_with_slice(places);
             }
+        }
+        if let Some(partings) = &mut self.partings {
+            std::mem::swap(partings, &mut style.partings);
         }
         std::mem::swap(&mut style.shade, &mut self.shade);
     }
