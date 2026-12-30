@@ -35,6 +35,7 @@ struct Drawn {
 
 impl Drawn {
     fn new(entity: EntityId, river: &River) -> Self {
+        let _slow = crate::core::diagnostics::SlowRender::scope("a river", "cut into stretches");
         let cuts: Arc<[Stretch]> = river.stretches().collect();
         Self { entity, river: river.clone(), falls: falls(&cuts), cuts, foam: 0.0 }
     }

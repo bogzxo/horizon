@@ -535,9 +535,19 @@ pub(super) fn update(world: &mut World) {
     }
     let Some(mut all) = world.resources.get_mut::<TerrainHeights3D>().map(std::mem::take) else { return };
     #[cfg(not(target_arch = "wasm32"))]
-    all.update_streamed(world);
-    all.dig(world);
-    all.paint_roads(world);
+    {
+        let _slow = crate::core::diagnostics::SlowRender::scope("streamed ground", "take in for physics");
+        all.update_streamed(world);
+    }
+    {
+        let _slow = crate::core::diagnostics::SlowRender::scope("beds of rivers and roads", "dig");
+        all.dig(world);
+    }
+    {
+        let _slow = crate::core::diagnostics::SlowRender::scope("roads on the ground", "paint");
+        all.paint_roads(world);
+    }
+    let _slow = crate::core::diagnostics::SlowRender::scope("terrains in physics", "bring up to date");
     let ids = all.to_look_at(world);
     for id in ids {
         all.follow(world, id);

@@ -324,6 +324,7 @@ pub(super) enum NoGround {
 
 impl NavMeshes3D {
     fn tick(world: &mut World, _: f32) {
+        let _slow = crate::core::diagnostics::SlowRender::scope("navigation meshes", "bring up to date");
         world.resources.get_or_default::<Self>();
         let said = world.with_resource::<Self, _>(|world, ways| ways.go_on(world)).unwrap_or_default();
         if let Some(physics) = world.resources.get_mut::<Physics3D>() {

@@ -26,7 +26,11 @@ pub use plants::{Biome, CrownProfile, Habitat, Member, PlantGroup, Shrub};
 
 /// Lets what the cells of a world need come in from `meshes`. Called in every frame and before every tick.
 pub(crate) fn provide(world: &mut crate::scene::World, meshes: &crate::scene3d::Meshes3D) {
-    authored::provide(world, meshes);
+    {
+        let _slow = crate::core::diagnostics::SlowRender::scope("streamed cells of a scene", "bring up to date");
+        authored::provide(world, meshes);
+    }
+    let _slow = crate::core::diagnostics::SlowRender::scope("a landscape", "bring up to date");
     landscape::provide(world, meshes);
 }
 
@@ -420,9 +424,17 @@ impl<T: Send + 'static> Loader<T> {
                     // Indexed parallel collection preserves request order. No locks or channel sends
                     // occur inside worker jobs, even while a new camera request is pending.
                     for group in changes.chunks(workers * 2) {
+                        let make_cell = |key, detail| {
+                            let cell = {
+                                let _slow = crate::core::diagnostics::SlowRender::scope("a streamed cell", "work out");
+                                source.load_with_understory(key, detail, view.vegetation.understory)
+                            };
+                            let _slow = crate::core::diagnostics::SlowRender::scope("a streamed cell", "make ready for drawing");
+                            prepare(cell)
+                        };
                         let make = |change: &Plan| Change {
                             remove: change.remove.clone(),
-                            add: change.add.iter().map(|&(key, detail)| (key, detail, prepare(source.load_with_understory(key, detail, view.vegetation.understory)))).collect(),
+                            add: change.add.iter().map(|&(key, detail)| (key, detail, make_cell(key, detail))).collect(),
                         };
                         let batch: Vec<_> = match &pool {
                             Some(pool) => pool.install(|| group.par_iter().map(make).collect()),
