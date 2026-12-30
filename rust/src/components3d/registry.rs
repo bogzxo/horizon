@@ -238,6 +238,7 @@ pub fn register(registry: &mut Registry) {
             |c, v| c.layer = v,
         ))
         .register(audio_source())
+        .register(audio_area())
         .register(fog_volume())
         .register(hair())
         .register(garment())
@@ -842,4 +843,17 @@ fn audio_source() -> ComponentType<AudioSource3D> {
     let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
     let source = choice!(source, rolloff: AudioRolloff3D { "linear" = Linear, "logarithmic" = Logarithmic });
     fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, occlusion, reverb; angle: cone_angle; bool: spatialize, autoplay;)
+}
+
+fn audio_area() -> ComponentType<AudioArea3D> {
+    let area = component::<AudioArea3D>("Audio", "AudioArea3D", "Audio")
+        .asset("sound", |c: &AudioArea3D| c.sound.as_str(), |c, v| c.sound = AssetPath::new(v))
+        .bool("loop", |c| c.looping, |c, v| c.looping = v);
+    let area = choice!(area, shape: AudioAreaShape3D { "box" = Box, "sphere" = Sphere });
+    let area = choice!(area, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
+    let area = choice!(area, reverb.preset: AudioReverbPreset3D {
+        "off" = Off, "room" = Room, "hall" = Hall, "cave" = Cave, "valley" = Valley,
+    });
+    let area = fields!(area; vec3: size; float: volume, fade;);
+    group!(area, reverb; float: wet, decay;)
 }

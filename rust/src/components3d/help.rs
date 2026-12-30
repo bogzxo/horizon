@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const SOURCES: [&str; 38] = [
+const SOURCES: &[&str] = &[
     include_str!("wear.rs"),
     include_str!("../components3d.rs"),
+    include_str!("audio_area.rs"),
     include_str!("material.rs"),
     include_str!("outfit.rs"),
     include_str!("environment.rs"),
@@ -48,7 +49,7 @@ const SOURCES: [&str; 38] = [
 /// By the component's name, then by the field's.
 static TEXTS: LazyLock<HashMap<&str, HashMap<&str, String>>> = LazyLock::new(|| {
     let mut texts: HashMap<_, HashMap<_, _>> = HashMap::new();
-    for (component, field, text) in SOURCES.into_iter().flat_map(read) {
+    for (component, field, text) in SOURCES.iter().copied().flat_map(read) {
         texts.entry(component).or_default().insert(field, text);
     }
     texts
@@ -79,7 +80,7 @@ pub fn field_help(component: &str, field: &str) -> Option<&'static str> {
     // The three that a document calls something else than the source does.
     let field = match (component, field) {
         ("AudioSource3D", "audio") => "clip",
-        ("AudioSource3D" | "Animator3D", "loop") => "looping",
+        ("AudioSource3D" | "AudioArea3D" | "Animator3D", "loop") => "looping",
         _ => field,
     };
     TEXTS.get(component)?.get(field).map(String::as_str)

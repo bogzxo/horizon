@@ -219,6 +219,16 @@ const MEASURES: &[(&str, &[Measure])] = &[
         ],
     ),
     (
+        "AudioArea3D",
+        &[
+            only("size", Unit::METRES),
+            slider("volume", 0.0, 2.0, Unit::PERCENT),
+            slider("fade", 0.0, 50.0, Unit::METRES),
+            share("reverb.wet"),
+            slider("reverb.decay", 0.0, 6.0, Unit::SECONDS),
+        ],
+    ),
+    (
         "Animator3D",
         &[
             slider("speed", 0.0, 3.0, Unit::TIMES),

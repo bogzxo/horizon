@@ -70,6 +70,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "block-collider-3d": BlockCollider3D,
         "terrain-collider-3d": TerrainCollider3D,
         "audio-source-3d": AudioSource3D,
+        "audio-area-3d": AudioArea3D,
         "audio-listener-3d": AudioListener3D,
         "footsteps-3d": Footsteps3D,
         "step-sound-3d": FootstepSound3D,
