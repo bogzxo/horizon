@@ -1387,6 +1387,27 @@ mod tests {
     }
 
     #[test]
+    fn sparse_shape_keys_pack_many_overlapping_targets() {
+        use horizon_mesh3d::morph::{Delta, MAX_TARGETS, Target};
+
+        let mut mesh = torus(12, 8, |_| 0.5);
+        mesh.morphs = (0..MAX_TARGETS).map(|key| Target {
+            name: format!("Shape {key}"),
+            weight: 0.0,
+            vertices: (0..mesh.positions.len() as u32).map(|vertex| (vertex, Delta {
+                position: Vec3::X * 0.01,
+                ..Delta::default()
+            })).collect(),
+        }).collect();
+        let mesh = cook(&mesh, &CookOptions { packed: true, ..Default::default() }, &SerialJobs).unwrap();
+        assert!(mesh.pages.len() > 1);
+        assert!(mesh.pages.iter().all(|page| page.bytes <= crate::gpu::PAGE_BYTES as u32));
+        let mut bytes = Vec::new();
+        mesh.write(&mut bytes).unwrap();
+        assert_eq!(NaniteMesh::read(&bytes).unwrap().rig.as_ref().unwrap().morphs.len(), MAX_TARGETS);
+    }
+
+    #[test]
     fn cook_is_byte_identical() {
         for shape in twelve().into_iter().chain(broken()) {
             let serial = cook(&shape.mesh, &CookOptions::default(), &SerialJobs).unwrap();
