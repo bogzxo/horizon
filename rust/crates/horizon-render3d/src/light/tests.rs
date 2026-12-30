@@ -207,6 +207,21 @@ impl Stage {
         panic!("pages are still missing: {:?}", self.passes.stream.stats());
     }
 
+    /// Draws frames until the shadows are at rest as well. A page that was drawn while its geometry was on the way is drawn again within 16
+    /// frames, and in which of them depends on its slot, which the order of the GPU's threads decides.
+    pub fn settle_shadows(&mut self, rig: &Rig) {
+        self.settle(rig);
+        for _ in 0..200 {
+            if !self.passes.shadow.is_waiting() {
+                return;
+            }
+            let encoder = self.record(rig, FRAME, |_, _| ());
+            rig.device.submit(encoder);
+            rig.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        }
+        panic!("the shadows of a still scene never come to rest");
+    }
+
     /// The HDR image of a whole frame, and what lighting has made it from.
     pub fn shoot(&mut self, rig: &Rig) -> Shot {
         let encoder = self.record(rig, FRAME, |_, _| ());
