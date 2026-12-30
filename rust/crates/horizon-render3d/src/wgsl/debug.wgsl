@@ -2,6 +2,7 @@
 // visibility buffer, so nothing is drawn a second time.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
+@group(0) @binding(2) var scene_depth: texture_depth_2d;
 
 const MARKED = 1u;                    // in GpuInstance::user
 
@@ -10,11 +11,17 @@ fn vs_over(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(vec2<f32>(vec2<u32>(i & 1u, i >> 1u)) * 4.0 - 1.0, 0.0, 1.0);
 }
 
-fn is_marked(at: vec2<i32>) -> bool {
+fn instance_at(at: vec2<i32>) -> u32 {
     let size = vec2<i32>(view.viewport.xy);
-    if any(at < vec2<i32>(0)) || any(at >= size) { return false; }
+    if any(at < vec2<i32>(0)) || any(at >= size) { return 0u; }
     let seen = textureLoad(visibility, at, 0).x;
-    return seen != 0u && (instances[visible_clusters[seen - 1u].instance].user & MARKED) != 0u;
+    if seen == 0u { return 0u; }
+    return visible_clusters[seen - 1u].instance + 1u;
+}
+
+fn is_marked(instance: u32) -> bool {
+    if instance == 0u { return false; }
+    return (instances[instance - 1u].user & MARKED) != 0u;
 }
 
 /// How much of the line is on this pixel. The line lies outside of what is marked, so it hides nothing of it, and
@@ -22,12 +29,27 @@ fn is_marked(at: vec2<i32>) -> bool {
 @fragment
 fn fs_outline(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let at = vec2<i32>(position.xy);
-    if is_marked(at) { discard; }
+    let foreground = instance_at(at);
+    if is_marked(foreground) { discard; }
+    let front = textureLoad(scene_depth, at, 0);
     var nearest = 9.0;
     for (var y = -2; y <= 2; y++) {
         for (var x = -2; x <= 2; x++) {
-            let away = length(vec2<f32>(vec2<i32>(x, y)));
-            if away < nearest && is_marked(at + vec2<i32>(x, y)) { nearest = away; }
+            let delta = vec2<i32>(x, y);
+            let away = length(vec2<f32>(delta));
+            let across = at + delta;
+            if away < nearest && is_marked(instance_at(across)) {
+                let selected = textureLoad(scene_depth, across, 0);
+                let limit = selected + max(1e-9, selected * 2e-5);
+                var continued = front;
+                // Reverse-Z depth is affine across a plane in screen space. Compare where the
+                // foreground plane would be at the edge, so a floor meeting the edge doesn't cover it.
+                let behind = at - delta;
+                if front > limit && foreground != 0u && instance_at(behind) == foreground {
+                    continued = front + (front - textureLoad(scene_depth, behind, 0));
+                }
+                if continued <= limit { nearest = away; }
+            }
         }
     }
     let line = clamp(3.0 - nearest, 0.0, 1.0);
