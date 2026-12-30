@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_core::Color;
+use horizon_core::diagnostics::SlowRender;
 
 use crate::frame::FrameContext;
 use crate::pass::{PassDesc, PassKind, texture_depth, uniform};
@@ -148,9 +149,15 @@ pub struct DebugDraw3D {
     kept: Vec<(DebugDrawing3D, Arc<Geometry>)>,
     lines: Option<Arc<Vec<Vertex>>>,
     revision: u64,
+    prewarm: bool,
 }
 
 impl DebugDraw3D {
+    /// A viewport can prepare its guide pipelines before it has any lines to draw.
+    pub fn prepare_pipelines(&mut self) {
+        self.prewarm = true;
+    }
+
     pub fn keep(&mut self, geometry: DebugGeometry3D, occlusion: DebugOcclusion3D) -> DebugDrawing3D {
         self.keep_prepared(geometry.prepare(occlusion))
     }
@@ -274,6 +281,7 @@ struct Pipelines {
 
 impl Pipelines {
     fn new(gpu: &Gpu) -> Self {
+        let _slow = SlowRender::scope("world guide pipelines", "prepare");
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(LABEL),
@@ -325,6 +333,7 @@ impl Mesh {
         }
         let bytes = bytemuck::cast_slice(vertices);
         let size = bytes.len() as u64;
+        let began = SlowRender::start();
         if current.as_ref().is_none_or(|mesh| mesh.buffer.size() < size) {
             let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(LABEL), size, mapped_at_creation: false,
@@ -336,6 +345,7 @@ impl Mesh {
             gpu.queue.write_buffer(&mesh.buffer, 0, bytes);
             mesh.count = vertices.len() as u32;
         }
+        SlowRender::stop(began, format_args!("{size} bytes of world guides"), "upload");
     }
 }
 
@@ -386,6 +396,9 @@ impl Pass {
     }
 
     fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, targets: &ViewResources, view: usize, draw: &DebugDraw3D) {
+        if draw.prewarm {
+            self.pipelines.get_or_insert_with(|| Pipelines::new(gpu));
+        }
         if draw.is_empty() {
             self.kept.clear();
             self.lines = None;
@@ -591,11 +604,13 @@ mod tests {
             drawing.stroke(ends(0.0, -1.0), 3.0);
             drawing.stroke(ends(0.55, -0.2), 3.0);
             let mut draw = DebugDraw3D::default();
-            draw.keep(drawing, DebugOcclusion3D::Dashed);
-
             let mut pass = Pass::default();
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             clear(&mut encoder, &targets, &wall);
+            draw.prepare_pipelines();
+            pass.render(gpu, &mut encoder, &targets, 0, &draw);
+            assert!(pass.pipelines.is_some() && pass.kept.is_empty());
+            draw.keep(drawing, DebugOcclusion3D::Dashed);
             pass.render(gpu, &mut encoder, &targets, 0, &draw);
             gpu.queue.submit([encoder.finish()]);
             let pixels = gpu.read_texture::<u32>(&targets.layer.texture, 0);
