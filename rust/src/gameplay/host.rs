@@ -3345,7 +3345,7 @@ impl GameplayHost {
             };
             for (name, value) in &props {
                 comp.ty.names(name, |names| {
-                    let Ok(value) = convert_prop(heap, value, names.kind) else { return };
+                    let Ok(value) = convert_prop(heap, value, names) else { return };
                     let _ = heap.set_field(comp.handle, &names.shown, value);
                 });
             }
@@ -5594,7 +5594,7 @@ impl CompView {
         for property in written {
             // Often it is what the script wrote.
             let (name, value) = &self.shadow[property];
-            let Ok(value) = ty.names(name, |names| convert_prop(heap, value, names.kind)) else { continue };
+            let Ok(value) = ty.names(name, |names| convert_prop(heap, value, names)) else { continue };
             for (slot, _) in self.fields.iter().enumerate().filter(|(_, field)| field.1 == Some(property)) {
                 let is = heap.get_slot(object, slot);
                 let same = |is: &Value| std::mem::discriminant(is) == std::mem::discriminant(&value) && *is == value;
@@ -5680,7 +5680,7 @@ fn mirror(
     names: &PropertyNames,
     value: &Doc,
 ) -> Result<(), Trap> {
-    let value = convert_prop(heap, value, names.kind)?;
+    let value = convert_prop(heap, value, names)?;
     heap.set_field(object, &names.shown, value)
 }
 
@@ -5819,9 +5819,14 @@ fn install_standard_library(vm: &mut Vm, may_connect: bool) -> Result<(), Gamepl
 fn convert_prop(
     heap: &mut hidl_runtime::Heap,
     value: &Doc,
-    kind: Option<PropertyKind>,
+    names: &PropertyNames,
 ) -> Result<Value, Trap> {
-    Ok(match (value, kind) {
+    #[cfg(feature = "nanite")]
+    if names.name == "wear.effects" && let Doc::Array(effects) = value {
+        let effects = effects.iter().map(crate::components3d::WearEffect3D::for_script).collect();
+        return to_vm(heap, &Doc::Array(effects), None);
+    }
+    Ok(match (value, names.kind) {
         (Doc::Number(n), Some(PropertyKind::Float | PropertyKind::MaybeFloat)) => Value::F32(*n as f32),
         (Doc::Number(n), Some(PropertyKind::Int | PropertyKind::MaybeInt)) => Value::Int(n.round_ties_even() as i64),
         _ => to_vm(heap, value, None)?,

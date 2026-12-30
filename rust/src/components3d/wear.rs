@@ -292,10 +292,29 @@ impl WearEffect3D {
 
     /// Only what isn't as it is anyway.
     pub(super) fn write(&self) -> Value {
+        Value::Object(self.fields(false))
+    }
+
+    /// A script can read every field, including ones the document leaves to the preset.
+    #[cfg(feature = "scripting")]
+    pub(crate) fn for_script(value: &Value) -> Value {
+        let Value::Object(authored) = value else { return value.clone() };
+        let mut fields = Self::default().fields(true);
+        for (field, value) in &mut fields {
+            if let Some((_, own)) = authored.iter().find(|(name, _)| name == field) {
+                *value = own.clone();
+            }
+        }
+        Value::Object(fields)
+    }
+
+    fn fields(&self, all: bool) -> Vec<(String, Value)> {
         let mut fields = vec![("effect".to_owned(), name(self.effect, &KINDS))];
-        let mut put = |field: &str, value: Option<Value>| fields.extend(value.map(|value| (field.to_owned(), value)));
-        put("preset", (self.preset != WearPreset3D::Used).then(|| name(self.preset, &PRESETS)));
-        put("enabled", (!self.enabled).then_some(Value::Bool(false)));
+        let mut put = |field: &str, value: Option<Value>| {
+            fields.extend(value.or(all.then_some(Value::Null)).map(|value| (field.to_owned(), value)));
+        };
+        put("preset", (all || self.preset != WearPreset3D::Used).then(|| name(self.preset, &PRESETS)));
+        put("enabled", (all || !self.enabled).then_some(Value::Bool(self.enabled)));
         put("place", self.place.map(|place| name(place, &PLACES)));
         put("amount", self.amount.map(number_value));
         put("size", self.size.map(number_value));
@@ -307,9 +326,9 @@ impl WearEffect3D {
         put("roughness", self.roughness.map(number_value));
         put("metallic", self.metallic.map(number_value));
         put("opacity", self.opacity.map(number_value));
-        put("seed", (self.seed != 0).then(|| Value::Number(self.seed.into())));
-        put("mask", (!self.mask.is_empty()).then(|| Value::String(self.mask.as_str().into())));
-        Value::Object(fields)
+        put("seed", (all || self.seed != 0).then(|| Value::Number(self.seed.into())));
+        put("mask", (all || !self.mask.is_empty()).then(|| Value::String(self.mask.as_str().into())));
+        fields
     }
 }
 
@@ -330,6 +349,26 @@ impl MaterialWear3D {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "scripting")]
+    #[test]
+    fn a_script_reads_defaults_and_absent_overrides_from_a_compact_effect() {
+        let own = WearEffect3D { amount: Some(0.37), ..WearEffect3D::of(WearKind::Scuffs, WearPreset3D::Used) };
+        let compact = own.write();
+        let Value::Object(saved) = &compact else { panic!("an effect is a record") };
+        assert_eq!(saved.len(), 2);
+        let Value::Object(fields) = WearEffect3D::for_script(&compact) else { panic!("an effect is a record") };
+        assert!(fields.iter().map(|(name, _)| name.as_str()).eq(WearEffect3D::FIELDS.map(|field| field.name)));
+        assert_eq!(fields[0].1, Value::String("scuffs".into()));
+        assert_eq!(fields[1].1, Value::String("used".into()));
+        assert_eq!(fields[2].1, Value::Bool(true));
+        assert_eq!(fields[4].1, number_value(0.37));
+        assert_eq!(fields[3].1, Value::Null);
+        assert!(fields[5..14].iter().all(|(_, value)| *value == Value::Null));
+        assert_eq!(fields[14].1, Value::Number(0.0));
+        assert_eq!(fields[15].1, Value::String(String::new()));
+        assert_eq!(WearEffect3D::read(&Value::Object(fields)), Ok(own));
+    }
 
     #[test]
     fn an_effect_reads_what_it_writes() {
