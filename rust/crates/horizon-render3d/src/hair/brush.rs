@@ -388,6 +388,55 @@ impl Brushes {
         is_changed.into_inner()
     }
 
+    /// One contact per visible guide, in model space. Scalp roots lie on the skin by design.
+    pub fn contacts(&self, style: &HairStyle, surface: Option<&HeadField>) -> Vec<(u32, f32, Vec3)> {
+        let surface = surface.unwrap_or(&self.head);
+        let long = self.groom.points as usize;
+        style.places.chunks_exact(long).zip(&style.marks).enumerate().filter_map(|(guide, (points, mark))| {
+            let (at, place, _) = guide_contact(points, mark, surface)?;
+            Some((guide as u32, at, place))
+        }).collect()
+    }
+
+    /// Tries to bend just the intersecting guides out of the surface, retaining their roots and segment lengths.
+    pub fn clear_contacts(&self, style: &mut HairStyle, surface: Option<&HeadField>) -> bool {
+        let surface = surface.unwrap_or(&self.head);
+        let long = self.groom.points as usize;
+        let mut changed = false;
+        let mut candidate = vec![Vec3::ZERO; long];
+        for (guide, (points, mark)) in style.places.chunks_exact_mut(long).zip(&style.marks).enumerate() {
+            let Some((_, _, depth)) = guide_contact(points, mark, surface) else { continue };
+            candidate.copy_from_slice(points);
+            let first = guide * long;
+            for _ in 0..ROUNDS {
+                if let Some((at, place, _)) = guide_contact(&candidate, mark, surface) {
+                    let nearest = (at * (long - 1) as f32).round() as usize;
+                    let move_by = surface.pushed(place, APART) - place;
+                    for (index, point) in candidate.iter_mut().enumerate().skip(1) {
+                        let weight = 1.0 / (1 + nearest.abs_diff(index)) as f32;
+                        *point += move_by * weight;
+                    }
+                }
+                self.hold(guide, &mut candidate);
+                if let Some(against) = (!std::ptr::eq(surface, &*self.head)).then_some(surface) {
+                    for at in 1..long {
+                        let wanted = against.pushed(candidate[at], APART);
+                        let way = (wanted - candidate[at - 1]).normalize_or(Vec3::Y);
+                        candidate[at] = candidate[at - 1] + self.pieces[first + at] * way;
+                    }
+                }
+            }
+            let changed_depth = guide_contact(&candidate, mark, surface).map_or(0.0, |(_, _, depth)| depth);
+            let old_head = guide_contact(points, mark, &self.head).map_or(0.0, |(_, _, depth)| depth);
+            let new_head = guide_contact(&candidate, mark, &self.head).map_or(0.0, |(_, _, depth)| depth);
+            if changed_depth > depth + 0.0005 && new_head >= old_head.min(0.0) - 0.0005 {
+                points.copy_from_slice(&candidate);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Gives the pieces of a guide their lengths back, from the root on, and keeps it out of the head.
     fn hold(&self, guide: usize, points: &mut [Vec3]) {
         let first = guide * points.len();
@@ -400,6 +449,43 @@ impl Brushes {
             }
         }
     }
+}
+
+/// The deepest visible contact below the narrow band where the voxel field rounds the surface.
+fn guide_contact(points: &[Vec3], mark: &GuideMark, surface: &HeadField) -> Option<(f32, Vec3, f32)> {
+    if mark.density == 0 || mark.length <= 0.0 {
+        return None;
+    }
+    let last = (points.len() - 1) as f32;
+    let end = mark.length * last;
+    let mut contact = None;
+    for (index, segment) in points.windows(2).enumerate().take(end.ceil() as usize) {
+        let share = (end - index as f32).clamp(0.0, 1.0);
+        for step in [share * 0.5, share] {
+            let at = (index as f32 + step) / last;
+            // The attachment point and its first millimetres belong to the skin.
+            if index == 0 && segment[0].distance(segment[1]) * step < APART {
+                continue;
+            }
+            let place = segment[0].lerp(segment[1], step);
+            let depth = surface.distance(place);
+            if depth < -APART && contact.is_none_or(|(_, _, deepest)| depth < deepest) {
+                contact = Some((at, place, depth));
+            }
+        }
+    }
+    if end > last {
+        let extra = points[points.len() - 1] - points[points.len() - 2];
+        let reach = end - last;
+        for over in [reach * 0.5, reach] {
+            let place = points[points.len() - 1] + extra * over;
+            let depth = surface.distance(place);
+            if depth < -APART && contact.is_none_or(|(_, _, deepest)| depth < deepest) {
+                contact = Some(((last + over) / last, place, depth));
+            }
+        }
+    }
+    contact
 }
 
 /// The strongest part of a stroke that touches the visible portion of a guide.

@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
 use glam::Vec3;
 
+use crate::components3d::GarmentFile;
 use crate::render3d::StrandAt;
 use crate::render3d::hair::{Brush, Brushes, DENSE, Groom, GuideMap, HairRegion, HairShade, HairStyle, HeadField, LONGEST, Picked, Shading, Stroke};
 use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, import};
@@ -58,6 +59,20 @@ impl HairTool {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HairHint {
+    Skin,
+    Clothes,
+    Hairline,
+}
+
+/// A guide and one visible point that explains a hint.
+pub struct HairHintMark {
+    pub guide: u32,
+    pub place: Vec3,
+    pub strand: Option<StrandAt>,
+}
+
 struct EditStep {
     name: String,
     stroke: Stroke,
@@ -70,6 +85,7 @@ pub struct HairEdit {
     brushes: Brushes,
     regions: Vec<HairRegion>,
     strand_regions: Vec<HairRegion>,
+    representative: Vec<Option<u32>>,
     shading: Arc<Shading>,
     style: Arc<HairStyle>,
     saved: Arc<HairStyle>,
@@ -128,8 +144,19 @@ impl HairEdit {
         let shading = Arc::new(Shading::new(groom.clone(), head));
         let strand_regions: Vec<_> = groom.regions().into_iter().map(|(region, _)| region).collect();
         let regions = groom.guide_regions(&strand_regions);
+        let mut representative: Vec<Option<u32>> = vec![None; style.marks.len()];
+        for (strand, follow) in groom.follows.iter().enumerate() {
+            if let Some(pick) = representative.get_mut(usize::from(follow.guides[0]))
+                && pick.is_none_or(|old| {
+                    let old = &groom.follows[old as usize];
+                    follow.to - follow.from > old.to - old.from
+                })
+            {
+                *pick = Some(strand as u32);
+            }
+        }
         let map_fractions = vec![0.0; style.marks.len()];
-        Self { groom, brushes, regions, strand_regions, shading, saved: style.clone(), style, held: None, undo: vec![], redo: vec![], map_fractions, shades: None }
+        Self { groom, brushes, regions, strand_regions, representative, shading, saved: style.clone(), style, held: None, undo: vec![], redo: vec![], map_fractions, shades: None }
     }
 
     /// The hair as it is now. It is another `Arc` after each change.
@@ -205,6 +232,74 @@ impl HairEdit {
         strands.step_by(step).map(|(strand, _)| {
             (StrandAt { number: strand as u32, along: 0.0 }, self.groom.place(strand * self.groom.points as usize))
         }).collect()
+    }
+
+    /// Builds a collision field from the fitted models worn in the preview, in figure rest space.
+    /// Callers load this beside the editor because the models may be large.
+    pub fn clothing_field(root: &Path, groom: &Groom, worn: &[GarmentFile]) -> Result<HeadField, String> {
+        let mut triangles = Vec::new();
+        for garment in worn {
+            let name = garment.model.file();
+            let read = || -> Result<TriMesh, String> {
+                let files = FolderFiles::in_project(root, name).map_err(|error| error.to_string())?;
+                let bytes = files.read(name).map_err(|error| error.to_string())?;
+                let model = import(name, &bytes, &files).map_err(|error| error.to_string())?;
+                crate::assets3d::flatten(&model).map(|(mesh, _)| mesh)
+            };
+            let mesh = read().map_err(|error| format!("Can't check hair against {name}: {error}"))?;
+            triangles.extend(solid(&mesh, &groom.slot));
+        }
+        Ok(HeadField::new(groom, &triangles))
+    }
+
+    /// A point on each guide involved in the diagnosed issue.
+    pub fn hints(&self, hint: HairHint, clothes: Option<&HeadField>) -> Vec<HairHintMark> {
+        let contacts = match hint {
+            HairHint::Skin => self.brushes.contacts(&self.style, None),
+            HairHint::Clothes => clothes.map_or_else(Vec::new, |field| self.brushes.contacts(&self.style, Some(field))),
+            HairHint::Hairline => self.regions.iter().zip(&self.style.marks).enumerate().filter(|(_, (region, mark))| {
+                **region == HairRegion::Fringe && mark.density < DENSE / 2
+            }).map(|(guide, _)| {
+                (guide as u32, 0.0, self.style.places[guide * self.groom.points as usize])
+            }).collect(),
+        };
+        contacts.into_iter().map(|(guide, at, place)| {
+            let strand = self.representative[guide as usize].map(|number| {
+                let follow = &self.groom.follows[number as usize];
+                let along = (at * 255.0 - f32::from(follow.from)) / f32::from((follow.to - follow.from).max(1));
+                StrandAt { number, along: along.clamp(0.0, 4.0) }
+            });
+            HairHintMark { guide, place, strand }
+        }).collect()
+    }
+
+    /// Repairs the selected issue in one undoable operation and returns whether any guide could be improved.
+    pub fn fix_hint(&mut self, hint: HairHint, clothes: Option<&HeadField>) -> bool {
+        if hint == HairHint::Clothes && clothes.is_none() {
+            return false;
+        }
+        self.begin_named_stroke(match hint {
+            HairHint::Skin => "Clear hair from skin",
+            HairHint::Clothes => "Clear hair from clothes",
+            HairHint::Hairline => "Fill the hairline",
+        });
+        let style = Arc::make_mut(&mut self.style);
+        let changed = match hint {
+            HairHint::Skin => self.brushes.clear_contacts(style, None),
+            HairHint::Clothes => self.brushes.clear_contacts(style, clothes),
+            HairHint::Hairline => {
+                let mut changed = false;
+                for (region, mark) in self.regions.iter().zip(&mut style.marks) {
+                    if *region == HairRegion::Fringe && mark.density < DENSE / 2 {
+                        mark.density = DENSE;
+                        changed = true;
+                    }
+                }
+                changed
+            }
+        };
+        self.end_stroke();
+        changed
     }
 
     /// Mean length and density of the guides in a region, as multiples of the original file.
@@ -445,6 +540,23 @@ mod tests {
         groom.guide_places = groom.places.clone();
         let [a, b, c, d] = [[-0.1, -0.1], [-0.1, 0.1], [0.1, 0.1], [0.1, -0.1]].map(|[x, z]| Vec3::new(x, 0.05, z));
         HairEdit::new(groom, &[[a, b, c], [a, c, d]])
+    }
+
+    #[test]
+    fn a_contact_hint_repairs_only_the_intersecting_guide_and_undoes_it() {
+        let mut edit = edit();
+        let count = edit.groom.points as usize;
+        let style = Arc::make_mut(&mut edit.style);
+        style.places[count - 1].y = 0.043;
+        let before = edit.style.clone();
+        let hints = edit.hints(HairHint::Skin, None);
+        assert_eq!(hints.iter().map(|mark| mark.guide).collect::<Vec<_>>(), [0]);
+        assert!(edit.fix_hint(HairHint::Skin, None));
+        assert!(edit.hints(HairHint::Skin, None).is_empty());
+        assert_eq!(edit.style.places[0], before.places[0]);
+        assert_eq!(edit.style.places[count..], before.places[count..]);
+        assert!(edit.undo());
+        assert_eq!(edit.style.places, before.places);
     }
 
     #[test]
