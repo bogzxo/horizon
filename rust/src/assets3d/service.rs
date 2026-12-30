@@ -15,14 +15,15 @@ use super::key::part_key;
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 #[cfg(not(target_arch = "wasm32"))]
 use super::spent;
-use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf, Whole};
+use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MadeMesh, MeshSource, PiecesOf, Whole};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{
     GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Pieces3D, Rigs3D, TerrainHeights3D, provide_rig_with, provide_shape,
 };
-use crate::components3d::{ClipEvent3D, lay_path_meshes, provide_events, shape_of_mesh, wanted_of_meshes};
+use crate::components3d::{ClipEvent3D, Collider3D, ColliderShape3D, forget_unused, lay_path_meshes, provide_events, shape_of_mesh, show_path_geometry, wanted_of_meshes};
+use crate::components3d::sections::MadeSection3D;
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
-use crate::physics3d::{ShapeKey, ShapeStore, SharedData};
+use crate::physics3d::{Physics3D, ShapeKey, ShapeStore, SharedData};
 use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::mesh3d::rig::{BodyZones, Rig};
@@ -71,6 +72,7 @@ pub struct CookService {
     look_tickets: BTreeMap<(LookKind, AssetPath), CookTicket>,
     /// What the worlds have that can break, by where it lies in memory. It goes when no world has it any more.
     pieces: HashMap<usize, (Weak<PiecesOf>, CookTicket)>,
+    made: HashMap<usize, MadeCollision>,
     queue: Arc<Queue>,
     kitchen: Arc<Kitchen>,
     /// Keeps the shapes of large colliders. `None` in a browser.
@@ -143,6 +145,12 @@ struct Collision {
     rig: Option<Arc<Rig>>,
     rig_file: Option<Arc<RigFile>>,
     events: Arc<[ClipEvent3D]>,
+}
+
+struct MadeCollision {
+    life: Weak<()>,
+    ticket: CookTicket,
+    geometry: Option<(CookId, ShapeKey, SharedData)>,
 }
 
 /// What physics gets of a model. A worker or the first world makes it, and all worlds share it.
@@ -235,6 +243,7 @@ impl CookService {
             looks: Desk::default(),
             look_tickets: BTreeMap::new(),
             pieces: HashMap::new(),
+            made: HashMap::new(),
             queue: Arc::new(Queue::new(work)),
             shapes: kitchen.shapes(),
             ahead: Ahead::default(),
@@ -330,7 +339,7 @@ impl CookService {
     pub fn replace(&mut self, ticket: CookTicket, source: MeshSource, options: CookOptions, keep: Keep) -> bool {
         let Some(key) = self.meshes.tickets.get(&ticket.0).map(|holder| &holder.key) else { return false };
         // Ground under a brush is another one in the next frame, and its coarser levels take five times as long as the finest.
-        let finest_only = keep == Keep::Passing && matches!(source, MeshSource::Terrain(_));
+        let finest_only = keep == Keep::Passing && matches!(source, MeshSource::Terrain(_) | MeshSource::Made(_));
         let options = as_tried(&source, CookOptions { finest_only, ..options });
         // What is kept already is as good as a passing step.
         if *key == request_key(&source, &options, Keep::Final) || *key == request_key(&source, &options, keep) {
@@ -776,8 +785,75 @@ impl CookService {
                 provide_events(world, asset, &collision.events);
             }
         }
-        if lay_path_meshes(world) {
+        let generated = show_path_geometry(world);
+        let repeated = lay_path_meshes(world);
+        if repeated || generated {
             world.note_given();
+        }
+        self.provide_made_collisions(world);
+    }
+
+    fn made_collision(&mut self, life: &Arc<()>, recipe: &Arc<MadeMesh>) -> &mut MadeCollision {
+        let address = Arc::as_ptr(life) as usize;
+        if !self.made.contains_key(&address) {
+            let ticket = self.request(MeshSource::Made(recipe.clone()), CookOptions::default());
+            self.made.insert(address, MadeCollision { life: Arc::downgrade(life), ticket, geometry: None });
+        }
+        self.made.get_mut(&address).unwrap()
+    }
+
+    fn provide_made_collisions(&mut self, world: &mut World) {
+        let mut ready = Vec::new();
+        for (id, section) in world.query::<MadeSection3D>().filter(|(id, part)| part.collision && world.hierarchy_enabled(*id)) {
+            let address = Arc::as_ptr(&section.life) as usize;
+            let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+            let Some(CookState::Ready(mesh)) = self.meshes.state(ticket) else { continue };
+            if mesh.collision.indices.is_empty() {
+                continue;
+            }
+            let entry = self.made.get_mut(&address).unwrap();
+            let (cooked, key, shape) = entry.geometry.get_or_insert_with(|| {
+                let (key, shape) = shape_of_mesh(&mesh.collision, self.shapes.clone());
+                (mesh.id, key, shape)
+            });
+            if *cooked != mesh.id {
+                (*key, *shape) = shape_of_mesh(&mesh.collision, self.shapes.clone());
+                *cooked = mesh.id;
+            }
+            let collider = world.get::<Collider3D>(id);
+            let old = collider.and_then(|collider| collider.geometry);
+            let inserted = world.resources.get::<Physics3D>().is_some_and(|physics| physics.shapes().get(*key).is_some());
+            if old != Some(*key) || !inserted {
+                ready.push((id, old, *key, shape.clone()));
+            }
+        }
+
+        let mut retired = Vec::new();
+        for (id, old, key, shape) in ready {
+            let shapes = world.resources.get_or_default::<Physics3D>().shapes_mut();
+            if shapes.get(key).is_none() {
+                shapes.insert_shared(key, shape);
+            }
+            if let Some(collider) = world.get_mut::<Collider3D>(id) {
+                collider.geometry = Some(key);
+            } else {
+                world.add(id, Collider3D { shape: ColliderShape3D::Mesh, geometry: Some(key), ..Collider3D::default() });
+            }
+            retired.extend(old.filter(|old| *old != key));
+            world.note_given();
+        }
+        forget_unused(world, &retired);
+
+        let mut gone = Vec::new();
+        self.made.retain(|_, collision| {
+            let live = collision.life.strong_count() > 0;
+            if !live {
+                gone.push(collision.ticket);
+            }
+            live
+        });
+        for ticket in gone {
+            self.release(ticket);
         }
     }
 
@@ -786,12 +862,18 @@ impl CookService {
     /// first time that a game asks at a start.
     pub fn prepare_collisions(&mut self, world: &World, starts: bool) -> usize {
         self.collect();
+        let mut busy = 0;
+        for (id, section) in world.query::<MadeSection3D>() {
+            if section.collision && world.hierarchy_enabled(id) {
+                let ticket = self.made_collision(&section.life, &section.recipe).ticket;
+                busy += usize::from(matches!(self.meshes.state(ticket), Some(CookState::Waiting | CookState::Cooking { .. })));
+            }
+        }
         let large = |collision: &Collision| collision.mesh.indices.len() > SMALL;
         if !self.collisions.values().any(large) {
-            return 0;
+            return busy;
         }
         let mut wanted = wanted_of_meshes(world);
-        let mut busy = 0;
         for (asset, Collision { mesh, solid, asked, .. }) in self.collisions.iter_mut().filter(|(_, collision)| large(collision)) {
             if starts {
                 // The world before this one has taken what was made for it.
@@ -889,6 +971,7 @@ fn as_tried(source: &MeshSource, options: CookOptions) -> CookOptions {
     let last_bricks = options.last_bricks || LAST_BRICKS.on();
     let last_triangles = options.last_triangles || LAST_TRIANGLES.on();
     CookOptions {
+        collision_error: if matches!(source, MeshSource::Made(_)) { 0.0 } else { options.collision_error },
         packed: options.packed || PACKED_MESHES.on(),
         bricks: bricks_of(source, options.plant, options.bricks),
         whole_shells: options.whole_shells || matches!(source, MeshSource::Pieces(_)),
@@ -916,7 +999,7 @@ fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String
         MeshSource::Cut(tree) => format!("{tree:?}"),
         MeshSource::Pieces(pieces) => format!("{pieces:?}"),
         MeshSource::Terrain(part) => part_key(part).to_string(),
-        MeshSource::Made(recipe) => format!("{recipe:?}"),
+        MeshSource::Made(recipe) => recipe.key().to_string(),
     };
     format!("{source} {options:?} {keep:?}")
 }

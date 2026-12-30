@@ -5,10 +5,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
+use horizon_paths::{crossings, edge_at, road_edges};
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, GroundFrame, GroundPart3D, place};
-use crate::nature::{Cut, Line};
+use crate::nature::{Cut, Line, Waters};
 use crate::scene::{Component, Context};
 
 /// Metres along a road over which bumps of the ground are smoothed out, as a multiple of its width.
@@ -31,16 +32,16 @@ pub struct Road3D {
     pub follows_terrain: bool,
     /// How steep it is at most, in degrees.
     pub slope_limit: f32,
-    /// Reserved for the road surface material.
+    /// Material for the generated road surface. Empty leaves terrain grading and paint.
     #[serde(default)]
     pub surface: AssetPath,
-    /// Reserved for the surface repeat length in meters.
+    /// Length of one surface repeat in meters.
     #[serde(default = "usual_surface_length")]
     pub surface_length: f32,
-    /// Reserved for the junction surface material.
+    /// Material for junctions. Empty uses the road surface material.
     #[serde(default)]
     pub junction_surface: AssetPath,
-    /// Reserved for the junction corner radius in meters.
+    /// Junction corner radius in meters.
     #[serde(default = "usual_corner_radius")]
     pub corner_radius: f32,
 }
@@ -94,6 +95,11 @@ impl PartialEq for Grader {
 }
 
 impl Grader {
+    pub fn new(line: Arc<Line>, road: Road3D, waters: &Waters) -> Self {
+        let waters = line.cuts().iter().map(|cut| waters.surface(cut.at)).collect();
+        Self { line, road, waters }
+    }
+
     /// The cuts of the road as high as it lies, and how much of it there is at each: 1 on land and 0 in water. `ground` gives the height of
     /// the ground as somebody has sculpted it.
     pub fn laid(&self, ground: impl Fn(Vec3) -> Option<f32>) -> (Vec<Cut>, Vec<f32>) {
@@ -123,6 +129,38 @@ impl Grader {
     pub fn share(&self, away: f32, half: f32) -> f32 {
         fading((away - half) / self.road.shoulder.max(1.0e-3))
     }
+}
+
+/// Grade the roads together so terrain and generated surfaces use the same junction height.
+pub(super) fn laid_roads(roads: &[&Grader], ground: impl Fn(Vec3) -> Option<f32>) -> Vec<(Vec<Cut>, Vec<f32>)> {
+    let mut profiles: Vec<_> = roads.iter().map(|road| road.laid(&ground)).collect();
+    let edges: Vec<_> = profiles.iter().zip(roads).map(|((cuts, _), road)| {
+        if road.road.surface.is_empty() { Vec::new() } else { road_edges(cuts).unwrap_or_default() }
+    }).collect();
+    let mut ramps = vec![Vec::new(); profiles.len()];
+    let height = |road: usize, distance: f32| {
+        let edge = edge_at(&edges[road], distance);
+        (edge.left.y + edge.right.y) * 0.5
+    };
+    for crossing in crossings(&edges).into_iter().filter(|crossing| crossing.angle() >= 20.0_f32.to_radians()) {
+        let [a, b] = crossing.mouths;
+        let (wide, narrow) = if a.half_width >= b.half_width { (a, b) } else { (b, a) };
+        let delta = height(wide.road, wide.distance) - height(narrow.road, narrow.distance);
+        ramps[narrow.road].push((narrow.distance, narrow.half_width * 4.0, delta));
+    }
+    for ((profile, edges), ramps) in profiles.iter_mut().zip(edges).zip(ramps) {
+        for (cut, edge) in profile.0.iter_mut().zip(edges) {
+            let ramp = ramps.iter().map(|&(center, length, delta)| {
+                let distance = (edge.distance - center).abs();
+                let t = ((length - distance) / (length * 0.875)).clamp(0.0, 1.0);
+                (t, delta * t * t * (3.0 - 2.0 * t))
+            }).max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, offset)) = ramp {
+                cut.at.y += offset;
+            }
+        }
+    }
+    profiles
 }
 
 /// A road over the mask of a terrain.

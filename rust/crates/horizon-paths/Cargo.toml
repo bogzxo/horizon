@@ -11,6 +11,8 @@ serde.workspace = true
 horizon-mesh3d.workspace = true
 horizon-nature.workspace = true
 thiserror = "2"
+earcut.workspace = true
+i_overlay.workspace = true
 
 [lints]
 workspace = true

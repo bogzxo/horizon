@@ -201,10 +201,24 @@ pub enum MeshSource {
 }
 
 /// Input to the generated-mesh cooker. The cuts use the scene's axes and distances in meters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MadeMesh {
     Road {
-        cuts: Vec<crate::nature::Cut>,
+        edges: Vec<horizon_paths::RoadEdge>,
+        surface_length: f32,
+    },
+    Tube {
+        frames: Vec<horizon_paths::Frame>,
+        tube: horizon_paths::Tube,
+    },
+    Bent {
+        model: AssetPath,
+        frames: Vec<horizon_paths::Frame>,
+        length: f32,
+        triangle_budget: usize,
+    },
+    Junction {
+        shapes: Vec<horizon_paths::JunctionShape>,
         surface_length: f32,
     },
 }
@@ -213,7 +227,14 @@ impl MadeMesh {
     fn title(&self) -> &'static str {
         match self {
             Self::Road { .. } => "road surface",
+            Self::Tube { .. } => "tube",
+            Self::Bent { .. } => "bent path model",
+            Self::Junction { .. } => "road junction",
         }
+    }
+
+    pub(crate) fn key(&self) -> CookId {
+        key::Key::new("generated mesh 1").part(format!("{self:?}").as_bytes()).finish()
     }
 }
 
@@ -343,8 +364,8 @@ pub enum CookFailure {
     Stopped,
     #[error("cooking meshes and textures isn't supported on this platform")]
     NotBuilt,
-    #[error("cooking {what} is unavailable")]
-    MadeUnavailable { what: &'static str },
+    #[error("can't generate {what}: {reason}")]
+    Made { what: &'static str, reason: String },
     /// In a browser, where nothing can be cooked.
     #[error("{what} wasn't published with the game. For the browser it must be used in a scene or prefab")]
     NotPacked { what: String },

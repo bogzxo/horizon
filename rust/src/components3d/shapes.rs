@@ -546,7 +546,7 @@ fn apply(world: &mut World, changes: Vec<Change>, missing: Vec<(EntityId, ShapeK
 }
 
 /// Dragging the size of a block makes a new shape at every step, and only the last one is of use.
-fn forget_unused(world: &mut World, old: &[ShapeKey]) {
+pub(crate) fn forget_unused(world: &mut World, old: &[ShapeKey]) {
     if old.is_empty() {
         return;
     }

@@ -20,7 +20,7 @@ use crate::assets3d::{
 };
 use crate::components3d::{
     Breakable3D, FieldSet3D, PathMesh3D, Garments3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
-    pieces_of,
+    TerrainHeights3D, has_path_geometry, pieces_of, show_path_geometry,
 };
 use crate::content::{ContentStore, DiskSource};
 use crate::hidl::{Value, documents::{PresetKind, read_preset}};
@@ -57,6 +57,8 @@ pub(super) struct Wanted {
     terrains: Vec<TerrainLook>,
     /// The rivers and roads of each scene that dig into it, by its folder.
     sites: BTreeMap<AssetPath, Vec<Site>>,
+    /// Authoring worlds retained only when they need terrain to generate their mesh sections.
+    paths: Vec<World>,
     /// Tables of colours and masks for the lens.
     looks: BTreeSet<(LookKind, AssetPath)>,
     /// The material files, for the materials that name one.
@@ -104,8 +106,9 @@ impl Wanted {
             for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
                 self.models.insert((mesh.asset.clone(), mesh.plant(), sky));
             }
-            for fence in entity.components::<PathMesh3D>().filter(|fence| !fence.model.is_empty()) {
-                self.models.insert((fence.model.clone(), None, false));
+            for mesh in entity.components::<PathMesh3D>() {
+                self.models.extend([&mesh.model, &mesh.start_model, &mesh.end_model, &mesh.at_points]
+                    .into_iter().filter(|asset| !asset.is_empty()).map(|asset| (asset.clone(), None, false)));
             }
             for kind in entity.components::<PlantKind3D>().filter(|kind| !kind.asset.is_empty()) {
                 self.models.insert((kind.asset.clone(), kind.mesh().plant(), sky));
@@ -214,7 +217,7 @@ pub fn cook_game(
 ) -> Option<CookedGame> {
     let mut game = CookedGame::default();
     let root = service.root().to_owned();
-    let wanted = read_documents(&root, documents, &mut game.problems);
+    let mut wanted = read_documents(&root, documents, &mut game.problems);
     // Without it every player would wait some minutes for the light. A volume whose light nobody has seen yet has no file.
     let mut index = PackedIndex::new();
     game.add_light(files_of_light(&root, &wanted.light), &mut index);
@@ -228,7 +231,24 @@ pub fn cook_game(
             Err(why) => game.problems.push(format!("{}: {why}", path.as_str())),
         }
     }
-    let ground = pack_terrains(&root, wanted.terrains, &wanted.sites, &mut game, &mut index);
+    let (ground, bases) = pack_terrains(&root, wanted.terrains, &wanted.sites, &mut game, &mut index);
+    for mut world in wanted.paths {
+        let mut heights = TerrainHeights3D::default();
+        for folder in heights.wanted(&world) {
+            if let Some(base) = bases.get(&folder) {
+                heights.sculpt(&folder, base, None);
+            }
+        }
+        heights.dig(&world);
+        world.resources.insert(heights);
+        show_path_geometry(&mut world);
+        for (_, section) in world.query::<crate::components3d::sections::MadeSection3D>() {
+            let mesh = MeshSource::Made(section.recipe.clone());
+            if !wanted.blocks.contains(&mesh) {
+                wanted.blocks.push(mesh);
+            }
+        }
+    }
     let models = wanted.models.into_iter().map(|(path, plant, plant_sky)| {
         (MeshSource::File(path), CookOptions { plant, plant_sky, ..CookOptions::default() })
     });
@@ -332,8 +352,9 @@ fn pack_terrains(
     sites: &BTreeMap<AssetPath, Vec<Site>>,
     game: &mut CookedGame,
     index: &mut PackedIndex,
-) -> Vec<MeshSource> {
+) -> (Vec<MeshSource>, BTreeMap<AssetPath, Heights>) {
     let mut pieces = vec![];
+    let mut bases = BTreeMap::new();
     for look in terrains {
         let mut heights = Heights::new(look.cell);
         let files = std::fs::read_dir(root.join(look.path.as_str())).into_iter().flatten().flatten();
@@ -365,8 +386,9 @@ fn pack_terrains(
                 }
             }
         }
+        bases.insert(look.path, heights);
     }
-    pieces
+    (pieces, bases)
 }
 
 /// Whether the file of a mesh is all right, so that no game gets a page that can't be drawn. Has it cooked again if not.
@@ -461,6 +483,9 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
             if !is_prefab(path) {
                 wanted.light.extend(light_names(&Extractor3D::default().extract(&world, 1.0, &[]), &light));
             }
+            if has_path_geometry(&world) {
+                wanted.paths.push(world);
+            }
         }
         Err(why) => problems.push(why),
     });
@@ -524,6 +549,30 @@ entity Hall {
     impl Drop for Folder {
         fn drop(&mut self) {
             _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn publishing_cooks_road_and_cable_sections_without_model_files() {
+        let project = Folder::new("road-project");
+        let documents = ["Road.scene.hor".to_owned()];
+        std::fs::write(project.path().join(&documents[0]), r#"
+scene 3d
+entity TestRoad {
+    Path3D path { points: [(0, 0, 0), (18, 0, 2), (40, 0, 0)] },
+    Road3D road { surface: "asphalt.material.hor" },
+    Tube3D cable { radius: 0.04, height: 4, sag: 0.05, collision: false },
+}
+"#.trim_start()).unwrap();
+        let mut service = CookService::new(project.path(), WorkScheduler::new(2));
+        let game = cook_game(&documents, &mut service, &mut |_, _| true).unwrap();
+        assert!(game.problems.is_empty(), "{:?}", game.problems);
+        let index: serde_json::Value = serde_json::from_slice(&game.index.1).unwrap();
+        let generated = index["generated"].as_object().unwrap();
+        assert_eq!(generated.len(), 2);
+        for entry in generated.values() {
+            let mesh = entry["mesh"].as_str().unwrap();
+            assert!(game.files.contains_key(&format!("{CACHE_DIRECTORY}/{mesh}.hmesh")));
         }
     }
 

@@ -30,6 +30,68 @@ pub struct Bend {
     pub end: f32,
 }
 
+/// Fill a section of the path with an integral number of model repeats along the whole path.
+pub fn bend_repeated(
+    model: &TriMesh,
+    frames: &[Frame],
+    length: f32,
+    triangle_budget: usize,
+) -> Result<TriMesh, PathError> {
+    let (low, high) = model.bounds().ok_or(PathError::InvalidModel)?;
+    let span = high - low;
+    let (axis, span) = if span.x >= span.z {
+        (ModelAxis::X, span.x)
+    } else {
+        (ModelAxis::Z, span.z)
+    };
+    if !span.is_finite() || span < 0.01 || !length.is_finite() || length <= 0.0 || frames.len() < 2
+    {
+        return Err(PathError::InvalidModel);
+    }
+    let count = (length / span).round().max(1.0) as usize;
+    if count > TRIANGLE_LIMIT {
+        return Err(PathError::TriangleLimit);
+    }
+    let width = length / count as f32;
+    let from = frames[0].distance;
+    let to = frames.last().unwrap().distance;
+    let first = ((from / width).floor() as usize).saturating_sub(1);
+    let last = ((to / width).ceil() as usize + 1).min(count);
+    let mut result = TriMesh {
+        slots: model.slots.clone(),
+        ..TriMesh::default()
+    };
+    for repeat in first..last {
+        let start = repeat as f32 * width;
+        let end = if repeat + 1 == count {
+            length
+        } else {
+            (repeat + 1) as f32 * width
+        };
+        if end < from || start > to {
+            continue;
+        }
+        let part = bend(model, frames, Bend { axis, start, end })?;
+        if result.indices.len() + part.indices.len() > triangle_budget {
+            return Err(PathError::TriangleLimit);
+        }
+        let offset = result.positions.len() as u32;
+        result.positions.extend(part.positions);
+        result.normals.extend(part.normals);
+        result.uvs.extend(part.uvs);
+        result.indices.extend(
+            part.indices
+                .into_iter()
+                .map(|face| face.map(|index| index + offset)),
+        );
+        result.triangle_slots.extend(part.triangle_slots);
+        if let Some(colors) = part.colors {
+            result.colors.get_or_insert_default().extend(colors);
+        }
+    }
+    Ok(result)
+}
+
 /// Bend and clip one repeat to the section covered by `frames`.
 ///
 /// Clipping at each station keeps triangles from bridging across bends. Additional stations

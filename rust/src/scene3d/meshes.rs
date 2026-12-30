@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use glam::{IVec2, Vec3};
 
 use crate::assets3d::{
-    AssetPath, CookId, CookService, CookState, CookTicket, CookedMesh, Keep, MeshSource, PiecesOf, TextureFile, TextureKind,
+    AssetPath, CookId, CookService, CookState, CookTicket, CookedMesh, Keep, MadeMesh, MeshSource, PiecesOf, TextureFile, TextureKind,
     TextureSource,
 };
 use crate::blockout3d::csg::BlockTree;
@@ -363,13 +363,14 @@ enum Key {
     Pieces(CookId),
     /// Each piece of a terrain changes in place too.
     Terrain(ComponentId, IVec2),
+    Made(ComponentId),
 }
 
 impl Key {
     fn plant(&self) -> Option<PlantSway> {
         match self {
             Key::File(_, plant) => *plant,
-            Key::Block(_) | Key::Cut(_) | Key::Pieces(_) | Key::Terrain(..) => None,
+            Key::Block(_) | Key::Cut(_) | Key::Pieces(_) | Key::Terrain(..) | Key::Made(_) => None,
         }
     }
 }
@@ -444,6 +445,7 @@ impl Entry {
                         Key::File(path, _) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
                         Key::Block(_) | Key::Cut(_) => crate::core::log_warning!("A block is not drawn: {why}."),
                         Key::Terrain(..) => crate::core::log_warning!("A piece of a terrain is not drawn: {why}."),
+                        Key::Made(_) => crate::core::log_warning!("Generated mesh is unavailable: {why}"),
                         // Physics gets them from the same place and says so.
                         Key::Pieces(_) => {}
                     }
@@ -509,6 +511,10 @@ impl MeshTable {
     /// The mesh of a piece of a terrain.
     pub fn terrain(&mut self, terrain: ComponentId, piece: IVec2, source: impl FnMut() -> MeshSource) -> Option<MeshHandle> {
         self.own(Key::Terrain(terrain, piece), source)
+    }
+
+    pub fn made(&mut self, section: ComponentId, recipe: &Arc<MadeMesh>) -> Option<MeshHandle> {
+        self.own(Key::Made(section), || MeshSource::Made(recipe.clone()))
     }
 
     /// A mesh that nobody shares and that changes in place.

@@ -2,11 +2,13 @@
 
 mod bend;
 mod frames;
+mod junction;
 mod strip;
 mod sweep;
 
-pub use bend::{Bend, ModelAxis, bend};
+pub use bend::{Bend, ModelAxis, bend, bend_repeated};
 pub use frames::{Frame, Frames};
+pub use junction::{Crossing, JunctionShape, Mouth, crossings, edge_at, junction, junction_mesh};
 pub use strip::{RoadEdge, SKIRT_DEPTH, SURFACE_RISE, road_edges, road_strip};
 pub use sweep::{Tube, sweep};
 
