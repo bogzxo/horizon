@@ -20,7 +20,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{AssetPath, Color, SoftMotion3D};
-use crate::hidl::{HidlDocument, Item, Value};
+use crate::hidl::{HidlDocument, Item, Value, documents::set_declared_field, write_value};
 use crate::render3d::nanite::mesh3d::rig::{BodyRegion, BodyZones};
 use crate::rig3d::{fields, find, only, text_of};
 use crate::scene::{ComponentId, Entity, EntityId, World};
@@ -221,6 +221,44 @@ impl GarmentFile {
             all.push(("support".to_owned(), Value::Object(held)));
         }
         HidlDocument::new().declare(NAME, Item::Value(Value::Object(all)), None).write().map_err(|error| error.message)
+    }
+
+    /// Writes the changes to an existing garment into its source.
+    ///
+    /// # Errors
+    /// The first mistake in the source or in the changes.
+    pub fn write_edits(&self, original: &str) -> Result<String, String> {
+        let before = Self::read(original)?;
+        let mut text = original.to_owned();
+        let set = |text: &mut String, field: &str, value: &str| -> Result<(), String> {
+            *text = set_declared_field(NAME, text, field, value).map_err(|error| error.to_string())?;
+            Ok(())
+        };
+        let quoted = |value: &str| write_value(&Value::String(value.to_owned()));
+        for (field, before, now) in [
+            ("slot", before.slot.name(), self.slot.name()),
+            ("model", before.model.as_str(), self.model.as_str()),
+            ("fabric", before.fabric.as_str(), self.fabric.as_str()),
+        ] {
+            if now != before {
+                set(&mut text, field, &quoted(now))?;
+            }
+        }
+        if self.bone != before.bone || (self.slot != before.slot && !self.bone.is_empty() && Self::read(&text)?.bone != self.bone) {
+            set(&mut text, "bone", &quoted(&self.bone))?;
+        }
+        if self.covers != before.covers {
+            let parts = Value::Array(self.covered().into_iter().map(|part| Value::String(part.to_owned())).collect());
+            set(&mut text, "covers", &write_value(&parts))?;
+        }
+        let (mut before, mut now) = (before.support, self.support);
+        for (name, (before, now)) in Support3D::NAMES.into_iter().zip(before.shares().into_iter().zip(now.shares())) {
+            if now != before {
+                set(&mut text, &format!("support.{name}"), &now.to_string())?;
+            }
+        }
+        Self::read(&text)?;
+        Ok(text)
     }
 }
 
