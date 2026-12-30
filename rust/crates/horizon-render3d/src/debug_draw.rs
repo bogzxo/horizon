@@ -217,11 +217,11 @@ impl Pipelines {
             primitive: wgpu::PrimitiveState { topology, ..Default::default() },
             vertex: wgpu::VertexState {
                 module: &module, entry_point: Some("vs_draw"), compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32],
-                }],
+                })],
             },
             depth_stencil: None,
             multisample: Default::default(),
@@ -472,8 +472,7 @@ mod tests {
                 clear(&mut encoder, &targets, &wall);
                 pass.render(gpu, &mut encoder, &targets, 0, draw);
                 gpu.queue.submit([encoder.finish()]);
-                wait_for(&gpu.device);
-                device.read_texture::<u32>(&targets.layer.texture, 0)
+                gpu.read_texture::<u32>(&targets.layer.texture, 0)
             };
             let mut draw = DebugDraw3D::default();
             frame(&mut pass, &draw);
@@ -566,9 +565,8 @@ mod tests {
             }
             encoder.resolve_query_set(&queries, 0..RUNS * 2, &times, 0);
             gpu.queue.submit([encoder.finish()]);
-            wait_for(&gpu.device);
             let period = f64::from(gpu.queue.get_timestamp_period());
-            let samples = device.read::<u64>(&times, 0, u64::from(RUNS) * 2);
+            let samples = gpu.read::<u64>(&times, 0, u64::from(RUNS) * 2);
             let mut ms: Vec<_> = samples.chunks_exact(2).map(|pair| (pair[1] - pair[0]) as f64 * period / 1e6).collect();
             ms.sort_by(f64::total_cmp);
             println!("{} 100,000 triangles and 150,450 edges at 1920x1080: median {:.3} ms, p95 {:.3} ms, max {:.3} ms",
