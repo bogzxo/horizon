@@ -11,6 +11,12 @@ pub(crate) const INNER: u8 = 1;
 pub(crate) const FLOOR: u8 = 2;
 pub(crate) const ROOF: u8 = 3;
 
+/// Allow a few steps of the input precision without reaching across welded vertices.
+pub(crate) fn coordinate_precision(largest: f32) -> f64 {
+    let scale = largest.max(1.0);
+    f64::from((3.0 * (scale.next_up() - scale)).min(0.000025))
+}
+
 pub(crate) fn building_mesh() -> TriMesh {
     TriMesh {
         slots: ["Outer", "Inner", "Floor", "Roof"]
@@ -109,6 +115,7 @@ fn cap_triangles(points: &mut Vec<[f32; 2]>, indices: &[u32]) -> Vec<[u32; 3]> {
         .flat_map(|[a, b, c]| [(a, b), (b, c), (c, a)])
         .collect();
     let boundary_vertices = points.len();
+    let precision = coordinate_precision(points.iter().flatten().map(|p| p.abs()).fold(0.0, f32::max));
     let mut cap = Vec::with_capacity(indices.len() / 3);
     let mut rim = Vec::new();
     let mut between = Vec::new();
@@ -130,9 +137,9 @@ fn cap_triangles(points: &mut Vec<[f32; 2]>, indices: &[u32]) -> Vec<[u32; 3]> {
             for (i, &point) in points[..boundary_vertices].iter().enumerate() {
                 let offset = Vec2::from_array(point).as_dvec2() - start;
                 let distance = direction.dot(offset);
-                if distance > 1e-7
-                    && distance < length - 1e-7
-                    && direction.perp_dot(offset).abs() <= 1e-7
+                if distance > precision
+                    && distance < length - precision
+                    && direction.perp_dot(offset).abs() <= precision
                 {
                     between.push((distance, i as u32));
                 }

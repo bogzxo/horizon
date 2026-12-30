@@ -739,6 +739,40 @@ mod tests {
     }
 
     #[test]
+    fn slanted_walls_keep_their_openings_and_make_an_editable_solid() {
+        for degrees in [17.0_f32, 45.0] {
+            for offset in [Vec2::ZERO, Vec2::splat(60.0)] {
+                let mut plan = plan();
+                let turn = Vec2::from_angle(degrees.to_radians());
+                for point in plan.outline.iter_mut().chain(plan.inner_walls.iter_mut().flatten()) {
+                    *point = turn.rotate(*point) + offset;
+                }
+                plan.roof.style = RoofStyle::Gable;
+                plan.openings.extend([
+                    Opening { wall: 0, along: 2.0, size: Vec2::new(1.0, 2.0), sill: 0.0, floor: 0 },
+                    Opening { wall: 0, along: 4.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 0 },
+                    Opening { wall: 2, along: 1.5, size: Vec2::new(1.0, 0.9), sill: 0.8, floor: 1 },
+                ]);
+                let build = plan.build().unwrap_or_else(|why| {
+                    panic!("building at {degrees} degrees and {offset}: {why}")
+                });
+                assert!(
+                    build.openings.iter().all(Result::is_ok),
+                    "openings at {degrees} degrees and {offset}: {:?}",
+                    build.openings
+                );
+                let solid = plan.solid().unwrap_or_else(|why| {
+                    panic!("solid at {degrees} degrees and {offset}: {why}")
+                });
+                let polygons = crate::PolygonMesh::from_triangles(&solid).unwrap_or_else(|why| {
+                    panic!("editable solid at {degrees} degrees and {offset}: {why}")
+                });
+                polygons.validate().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn a_three_storey_plan_with_openings_and_a_roof_cooks_within_three_tenths() {
         let mut plan = plan();
         plan.floors = 3;

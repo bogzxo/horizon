@@ -4,7 +4,7 @@ use glam::{DVec3, Vec2, Vec3};
 use horizon_mesh3d::{MaterialSlot, TriMesh};
 use serde::{Deserialize, Serialize};
 
-use crate::mesh::{edges, face};
+use crate::mesh::{coordinate_precision, edges, face};
 
 mod tools;
 
@@ -488,13 +488,16 @@ impl FaceTriangle {
     fn edge_crosses(&self, other: &Self) -> bool {
         // Test actual contact in double precision. The coarser weld tolerance can
         // reach across the empty space next to a thin triangle.
-        const CONTACT: f64 = 1e-7;
+        let scale = self.points.iter().chain(&other.points)
+            .map(|p| p.abs().max_element())
+            .fold(0.0, f32::max);
+        let contact = coordinate_precision(scale);
         let triangle = other.points.map(|p| p.as_dvec3());
         let [a, b, c] = triangle;
         let n = (b - a).cross(c - a).normalize_or_zero();
         let side = |u: DVec3, v: DVec3, p: DVec3| n.dot((v - u).normalize_or_zero().cross(p - u));
         let sides = |p| [(a, b), (b, c), (c, a)].map(|(u, v)| side(u, v, p));
-        let opposite = |p, q| (p < -CONTACT && q > CONTACT) || (p > CONTACT && q < -CONTACT);
+        let opposite = |p, q| (p < -contact && q > contact) || (p > contact && q < -contact);
         for ((&p, &q), (&pi, &qi)) in edges(&self.points).zip(edges(&self.ids)) {
             if other.ids.contains(&pi) && other.ids.contains(&qi) {
                 continue;
@@ -502,25 +505,25 @@ impl FaceTriangle {
             let (p, q) = (p.as_dvec3(), q.as_dvec3());
             let p_side = (p - a).dot(n);
             let q_side = (q - a).dot(n);
-            if p_side.abs() <= CONTACT && q_side.abs() <= CONTACT {
+            if p_side.abs() <= contact && q_side.abs() <= contact {
                 let proper_crossing = edges(&triangle).any(|(&u, &v)| {
                     opposite(side(p, q, u), side(p, q, v))
                         && opposite(side(u, v, p), side(u, v, q))
                 });
-                let inside = |point| sides(point).into_iter().all(|value| value >= -CONTACT);
+                let inside = |point| sides(point).into_iter().all(|value| value >= -contact);
                 if proper_crossing
                     || (!other.ids.contains(&pi) && inside(p))
                     || (!other.ids.contains(&qi) && inside(q))
-                    || sides((p + q) * 0.5).into_iter().all(|value| value > CONTACT)
+                    || sides((p + q) * 0.5).into_iter().all(|value| value > contact)
                 {
                     return true;
                 }
             } else if p_side.signum() != q_side.signum() || p_side == 0.0 || q_side == 0.0 {
                 let hit = p.lerp(q, p_side / (p_side - q_side));
                 let shared = self.ids.iter().zip(self.points).any(|(id, common)| {
-                    other.ids.contains(id) && hit.distance(common.as_dvec3()) <= CONTACT
+                    other.ids.contains(id) && hit.distance(common.as_dvec3()) <= contact
                 });
-                if !shared && sides(hit).into_iter().all(|value| value >= -CONTACT) {
+                if !shared && sides(hit).into_iter().all(|value| value >= -contact) {
                     return true;
                 }
             }
@@ -531,7 +534,7 @@ impl FaceTriangle {
 
 #[cfg(test)]
 mod tests {
-    use glam::{DVec3, Vec2, Vec3};
+    use glam::{Vec2, Vec3};
     use horizon_blockout3d::{BlockShape, BlockSpec};
 
     use super::{PolygonMesh, Selection};
