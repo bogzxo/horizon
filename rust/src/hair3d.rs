@@ -1,0 +1,306 @@
+//! Hair of a figure while somebody changes it: strokes of brushes, with Undo, and what is saved in the `.groom` file.
+//!
+//! [`HairEdit`] needs no window and no graphics card, so tools of agents use it in the same way as an editor. A scene shows the changed
+//! hair when its style is in [`HairStyles3D`](crate::scene3d::HairStyles3D).
+//!
+//! All places are on the figure at rest, in the space of its model, in meters.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+
+use glam::Vec3;
+
+use crate::render3d::hair::{Brush, Brushes, Groom, HairShade, HairStyle, HeadField, Picked, Shading, Stroke};
+use crate::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, import};
+use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
+
+/// So many strokes can be taken back.
+const MOST_UNDO: usize = 200;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HairTool {
+    /// Turns hair in the direction of the stroke.
+    #[default]
+    Comb,
+    /// Takes bends out of hair.
+    Smooth,
+    /// Cuts off what hangs beyond the brush.
+    Cut,
+}
+
+/// The hair of one groom file, and what was changed since it was opened.
+pub struct HairEdit {
+    /// As in the file, without a style.
+    groom: Arc<Groom>,
+    brushes: Brushes,
+    shading: Arc<Shading>,
+    style: Arc<HairStyle>,
+    saved: Arc<HairStyle>,
+    /// The hair before the stroke that is being made.
+    held: Option<Arc<HairStyle>>,
+    undo: Vec<Stroke>,
+    redo: Vec<Stroke>,
+    /// What a thread calculates, and whether the hair has changed again since it began.
+    shades: Option<(Receiver<Option<HairShade>>, bool)>,
+}
+
+/// The triangles that hair stays out of: everything without holes, except for the hair cards.
+fn solid(mesh: &TriMesh, cards: &str) -> Vec<[Vec3; 3]> {
+    let is_solid = |slot: &u8| mesh.slots.get(usize::from(*slot)).is_some_and(|slot| slot.raster == RasterClass::Opaque && slot.name != cards);
+    let corners = |triangle: &[u32; 3]| triangle.map(|vertex| mesh.positions[vertex as usize]);
+    mesh.indices.iter().zip(&mesh.triangle_slots).filter(|(_, slot)| is_solid(slot)).map(|(triangle, _)| corners(triangle)).collect()
+}
+
+impl HairEdit {
+    /// Reads the groom and the model it belongs to. Both are paths in the project. That takes about a second, so a window does it on a
+    /// thread of its own.
+    pub fn open(root: &Path, model: &str, groom: &str) -> Result<Self, String> {
+        let cannot = |path: &str, why: &dyn std::fmt::Display| format!("Can't read {path}: {why}");
+        let bytes = std::fs::read(root.join(groom)).map_err(|error| cannot(groom, &error))?;
+        let hair = Groom::read(&bytes).map_err(|error| cannot(groom, &error))?;
+        let files = FolderFiles::in_project(root, model).map_err(|error| cannot(model, &error))?;
+        let name = model.rsplit('/').next().unwrap_or(model);
+        let name = if files.folder().is_empty() { name.to_owned() } else { format!("{}/{name}", files.folder()) };
+        let bytes = files.read(&name).map_err(|error| cannot(model, &error))?;
+        let model = import(&name, &bytes, &files).map_err(|error| cannot(model, &error))?;
+        let (mesh, _) = crate::assets3d::flatten(&model).map_err(|error| cannot(&name, &error))?;
+        let head = solid(&mesh, &hair.slot);
+        Ok(Self::new(hair, &head))
+    }
+
+    /// `head` are triangles whose fronts show outward: the skin, and what the figure wears.
+    pub fn new(mut groom: Groom, head: &[[Vec3; 3]]) -> Self {
+        let style = groom.style.take().unwrap_or_else(|| Arc::new(HairStyle::new(&groom)));
+        let groom = Arc::new(groom);
+        let head = Arc::new(HeadField::new(&groom, head));
+        let brushes = Brushes::new(groom.clone(), head.clone());
+        let shading = Arc::new(Shading::new(groom.clone(), head));
+        Self { groom, brushes, shading, saved: style.clone(), style, held: None, undo: vec![], redo: vec![], shades: None }
+    }
+
+    /// The hair as it is now. It is another `Arc` after each change.
+    pub fn style(&self) -> &Arc<HairStyle> {
+        &self.style
+    }
+
+    pub fn groom(&self) -> &Arc<Groom> {
+        &self.groom
+    }
+
+    /// The hair that a ray meets first.
+    pub fn pick(&self, from: Vec3, way: Vec3) -> Option<Picked> {
+        self.brushes.pick(&self.style, from, way)
+    }
+
+    /// Moves a brush from one place to another. All moves until [`end_stroke`](Self::end_stroke) are one step of Undo. Says whether
+    /// anything has changed.
+    pub fn stroke(&mut self, tool: HairTool, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        let held = self.held.get_or_insert_with(|| self.style.clone()).clone();
+        // The first move copies the hair, which `held` and the scene still have.
+        let style = Arc::make_mut(&mut self.style);
+        let is_changed = match tool {
+            HairTool::Comb => self.brushes.comb(style, brush, from, to),
+            HairTool::Smooth => self.brushes.smooth(style, brush, from, to),
+            HairTool::Cut => self.brushes.cut(style, brush, from, to),
+        };
+        if !is_changed && *self.style == *held {
+            self.style = held;
+        }
+        is_changed
+    }
+
+    /// Ends the stroke. The normals of the changed hair and the light that arrives there follow with [`poll`](Self::poll).
+    pub fn end_stroke(&mut self) {
+        let Some(before) = self.held.take() else { return };
+        let Some(stroke) = Stroke::new(&before, &self.style) else { return };
+        if self.undo.len() >= MOST_UNDO {
+            self.undo.remove(0);
+        }
+        self.undo.push(stroke);
+        self.redo.clear();
+        self.shade();
+    }
+
+    /// Takes back the stroke that is being made, as Escape does.
+    pub fn cancel_stroke(&mut self) {
+        if let Some(before) = self.held.take() {
+            self.style = before;
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.end_stroke();
+        let Some(mut stroke) = self.undo.pop() else { return false };
+        stroke.swap(Arc::make_mut(&mut self.style));
+        self.redo.push(stroke);
+        self.shade();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.end_stroke();
+        let Some(mut stroke) = self.redo.pop() else { return false };
+        stroke.swap(Arc::make_mut(&mut self.style));
+        self.undo.push(stroke);
+        self.shade();
+        true
+    }
+
+    /// Whether the file has other hair than this.
+    pub fn is_changed(&self) -> bool {
+        // The shade follows from the rest.
+        let (now, then) = (&*self.style, &*self.saved);
+        !Arc::ptr_eq(&self.style, &self.saved) && (now.places != then.places || now.marks != then.marks || now.partings != then.partings || now.rings != then.rings)
+    }
+
+    /// Whether the normals and the light of the last change are still to come.
+    pub fn is_shading(&self) -> bool {
+        self.shades.is_some()
+    }
+
+    fn shade(&mut self) {
+        if let Some((_, is_old)) = &mut self.shades {
+            *is_old = true;
+            return;
+        }
+        let (send, receive) = sync_channel(1);
+        let (shading, style) = (self.shading.clone(), self.style.clone());
+        let work = move || drop(send.send(shading.shade(&style)));
+        // Without a thread the hair keeps its last shade, and the next change tries again.
+        if std::thread::Builder::new().name("hair shade".into()).spawn(work).is_ok() {
+            self.shades = Some((receive, false));
+        }
+    }
+
+    /// Takes over what the thread has calculated. Says whether the hair looks different now. A tool asks in each frame while
+    /// [`is_shading`](Self::is_shading).
+    pub fn poll(&mut self) -> bool {
+        let Some((receive, is_old)) = &self.shades else { return false };
+        let (shade, is_old) = match receive.try_recv() {
+            Ok(shade) => (shade, *is_old),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => (None, *is_old),
+        };
+        self.shades = None;
+        if is_old {
+            self.shade();
+            return false;
+        }
+        let Some(shade) = shade.map(Arc::new) else { return false };
+        // A stroke that began in between is taken back to this one.
+        for style in self.held.iter_mut().chain([&mut self.style]) {
+            Arc::make_mut(style).shade = Some(shade.clone());
+        }
+        true
+    }
+
+    /// The file with the hair as it is now. It has the hair as it was made as well, so that this can always be brought back. Waits for the
+    /// shade, and takes a few tenths of a second.
+    pub fn file(&mut self) -> Vec<u8> {
+        self.end_stroke();
+        while let Some((receive, is_old)) = self.shades.take() {
+            let shade = receive.recv().ok().flatten();
+            if is_old {
+                self.shade();
+            } else if let Some(shade) = shade {
+                Arc::make_mut(&mut self.style).shade = Some(Arc::new(shade));
+            }
+        }
+        Groom { style: Some(self.style.clone()), ..(*self.groom).clone() }.write()
+    }
+
+    /// Says that [`file`](Self::file) is on the disk.
+    pub fn was_saved(&mut self) {
+        self.saved = self.style.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render3d::hair::Follows;
+
+    /// 100 strands of 10 cm that hang beside each other above a square floor, which stands for a head.
+    fn edit() -> HairEdit {
+        let mut groom = Groom {
+            points: 8,
+            low: Vec3::new(-0.1, 0.0, -0.1),
+            high: Vec3::new(0.1, 0.2, 0.1),
+            slot: "hair".into(),
+            bones: vec!["Head".into()],
+            pairs: vec![[0, 0]],
+            ..Default::default()
+        };
+        for strand in 0..100u16 {
+            for point in 0..8u16 {
+                groom.places.push([20_000 + strand % 10 * 2000, 16_384 + point * 4681, 20_000 + strand / 10 * 2000]);
+                groom.normals.push([128, 128]);
+                groom.openness.push(128);
+                groom.widths.push(255);
+                groom.weights.push(0);
+            }
+            groom.follows.push(Follows { guides: [strand; 3], to: 255, ..Follows::default() });
+        }
+        groom.guide_places = groom.places.clone();
+        let [a, b, c, d] = [[-0.1, -0.1], [-0.1, 0.1], [0.1, 0.1], [0.1, -0.1]].map(|[x, z]| Vec3::new(x, 0.05, z));
+        HairEdit::new(groom, &[[a, b, c], [a, c, d]])
+    }
+
+    #[test]
+    fn strokes_are_undone_and_saved() {
+        let mut edit = edit();
+        let (plain, untouched) = (edit.style().clone(), edit.file());
+        assert!(!edit.is_changed() && !edit.can_undo() && !edit.undo());
+        let brush = Brush { radius: 0.04, ..Brush::default() };
+        // Several moves are one step.
+        for at in 0..5 {
+            let from = Vec3::new(0.0, 0.12, at as f32 * 0.01);
+            assert!(edit.stroke(HairTool::Comb, &brush, from, from + Vec3::Z * 0.01));
+        }
+        edit.end_stroke();
+        assert!(edit.is_changed() && edit.is_shading());
+        let combed = edit.file();
+        assert!(!edit.is_shading() && combed != untouched);
+        edit.was_saved();
+        assert!(!edit.is_changed());
+        let back = Groom::read(&combed).unwrap();
+        assert!(back.style.as_ref() == Some(edit.style()) && back.places == edit.groom().places, "the hair as it was made is in the file too");
+
+        assert!(edit.stroke(HairTool::Cut, &brush, Vec3::new(-0.05, 0.1, 0.0), Vec3::new(0.05, 0.1, 0.0)));
+        edit.cancel_stroke();
+        assert!(!edit.is_changed() && edit.undo.len() == 1);
+        assert!(edit.stroke(HairTool::Cut, &brush, Vec3::new(-0.05, 0.1, 0.0), Vec3::new(0.05, 0.1, 0.0)));
+        // Undo ends a stroke that is still held.
+        assert!(edit.undo() && !edit.is_changed() && edit.can_redo());
+        assert!(edit.file() == combed, "Undo doesn't give the same file");
+        assert!(edit.undo() && !edit.can_undo() && edit.style().places == plain.places);
+        assert!(edit.file() == untouched, "Undo of everything doesn't give the file as it was");
+        assert!(edit.redo() && edit.redo() && !edit.redo());
+        assert!(edit.style().marks.iter().any(|mark| mark.length < 1.0));
+        // A move in the air is no step.
+        assert!(!edit.stroke(HairTool::Comb, &brush, Vec3::ONE, Vec3::ONE * 1.1));
+        edit.end_stroke();
+        assert_eq!(edit.undo.len(), 2);
+        // The shade comes by itself while a window asks for it.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while edit.is_shading() {
+            edit.poll();
+            assert!(std::time::Instant::now() < end, "no shade comes");
+            std::thread::yield_now();
+        }
+        assert!(edit.style().shade.is_some());
+        // Hair that is saved with changes goes on from there.
+        let file = edit.file();
+        let mut again = HairEdit::new(Groom::read(&file).unwrap(), &[]);
+        assert!(!again.is_changed() && again.style() == edit.style() && again.file() == file);
+    }
+}

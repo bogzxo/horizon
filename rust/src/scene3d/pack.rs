@@ -19,7 +19,7 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Breakable3D, FieldSet3D, Fence3D, Garments3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
+    Breakable3D, FieldSet3D, Fence3D, Garments3D, Growth3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
@@ -127,10 +127,17 @@ impl Wanted {
                 let sources = Materials3D::resolved(Some(&self.materials), material).sources();
                 sources.into_iter().for_each(|(source, kind)| self.want_source(source, kind));
             }
+            for growth in entity.components::<Growth3D>() {
+                let plants = (0..growth.plants.len()).filter_map(|number| growth.plant(number));
+                self.models.extend(plants.map(|plant| (plant.asset.clone(), plant.mesh().plant(), false)));
+                let from = Material3D { material: growth.material.clone(), ..Material3D::default() };
+                let sources = Materials3D::resolved(Some(&self.materials), &from).sources();
+                sources.into_iter().for_each(|(source, kind)| self.want_source(source, kind));
+            }
             for emitter in entity.components::<ParticleEmitter3D>() {
                 self.want(&emitter.asset, TextureKind::Color);
             }
-            self.looks.extend(look_files(entity).map(|(kind, path)| (kind, path.clone())));
+            self.looks.extend(look_files(entity));
             for ground in entity.components::<Terrain3D>() {
                 self.want(&ground.mask, TextureKind::Data);
                 self.masks.insert(ground.mask.clone());

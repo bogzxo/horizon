@@ -1,4 +1,5 @@
-//! The plants of a [`PlantKind3D`]: one component, and as many instances as have grown.
+//! The plants of a [`PlantKind3D`]: one component, and as many instances as have grown. Those of a [`Growth3D`] are drawn the same way,
+//! and there each of its models has a slot.
 //!
 //! The component has a slot as a mesh has, which finds its materials, but nothing is drawn at the slot's own place. Its plants have
 //! places of their own, without a slot. A block of them is in the list of instances while a camera is near enough to see one of it,
@@ -9,10 +10,11 @@
 //! is. So plants take a share of it and no more. Where there are too many of them around a camera, those far away go first. See
 //! [`Room`].
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::*;
-use crate::components3d::{Block, Placed, Sown};
+use crate::components3d::{Block, Growth3D, Growths3D, Placed, Sown};
 use crate::render3d::shadow::MAX_INSTANCES;
 
 /// The most plants there may be around a camera. The rest of [`QUEUE_CAP`] is for everything else that a scene has.
@@ -245,16 +247,24 @@ impl Extractor3D {
         let grown = world.resources.get::<Plants3D>();
         let crops = std::mem::take(&mut self.crops);
         let nothing = self.nothing_sown.clone();
-        let kinds: Vec<_> = crops
+        let covers = world.resources.get::<Growths3D>();
+        let kinds: Vec<(u32, Cow<PlantKind3D>, &Arc<Sown>)> = crops
             .iter()
             .filter_map(|at| {
                 let slot = self.slots[*at as usize].as_ref()?;
-                let kind = world.component::<PlantKind3D>(slot.component)?;
-                let sown = grown.and_then(|grown| grown.sown(slot.component));
+                let (kind, sown) = match world.component::<PlantKind3D>(slot.component) {
+                    Some(kind) => (Cow::Borrowed(kind), grown.and_then(|grown| grown.sown(slot.component))),
+                    None => {
+                        let number = slot.number as usize;
+                        let kind = world.component::<Growth3D>(slot.component)?.plant(number)?;
+                        (Cow::Owned(kind), covers.and_then(|covers| covers.sown(slot.component, number)))
+                    }
+                };
                 let is_shown = slot.crop.as_ref()?.template.0.flags & INSTANCE_VISIBLE != 0;
                 Some((*at, kind, sown.filter(|_| is_shown).unwrap_or(&nothing)))
             })
             .collect();
+        let kinds: Vec<_> = kinds.iter().map(|(at, kind, sown)| (*at, &**kind, *sown)).collect();
         let room = self.room_around(&kinds);
         // The list never gets shorter. So all that go give their places back before one comes, or a camera that jumps from one forest
         // into another would leave a list with room for both.

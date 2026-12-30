@@ -18,10 +18,11 @@ use crate::{RenderWorld3D, TEXTURE_ARRAYS, TexturePart, Weather3D};
 use crate::capture::view_slots;
 use crate::late::Late;
 use crate::frame::{Commands, FrameContext};
+use crate::growth::Growths;
 use crate::pass::*;
 use crate::resources::*;
 use crate::shaders::{
-    CLASSIFY, CLASSIFY_MOVES, COMMON, COVER, DRIFT, DROPS, DRY, GEOMETRY, GROUND, GUSTS, KERNELS as KERNEL_CODE, MATERIALS, MOVES, PROTOTYPE, PUDDLES, RESOLVE, SHADE,
+    CLASSIFY, CLASSIFY_MOVES, COMMON, COVER, DRIFT, DROPS, DRY, GEOMETRY, GROUND, GROWTH, GUSTS, KERNELS as KERNEL_CODE, MATERIALS, MOVES, PROTOTYPE, PUDDLES, RESOLVE, SHADE,
     TYPES, WET, WIND,
 };
 use crate::trial::CLASSIFY_MOVES as BOTH_AT_ONCE;
@@ -53,7 +54,14 @@ const SHADE_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     MATERIAL_GROUP,
     &map_bindings(C),
 ];
-const MATERIAL_GROUP: &[BindGroupLayoutEntry] = &[storage(0, C), storage(1, C), storage(2, C), uniform::<CrownTable>(3, C)];
+const MATERIAL_GROUP: &[BindGroupLayoutEntry] = &[
+    storage(0, C),
+    storage(1, C),
+    storage(2, C),
+    uniform::<CrownTable>(3, C),
+    texture(4, C, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D3),
+    texture_uint(5, C),
+];
 /// The same with the map of what is under a roof.
 const WET_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     &[
@@ -77,9 +85,9 @@ const MOTION_GROUP: &[BindGroupLayoutEntry] =
 
 const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRY];
 const WET_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET];
-const KERNEL_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRY, KERNEL_CODE];
+const KERNEL_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRY, GROWTH, KERNEL_CODE];
 const WET_KERNEL_SHADER: &[&str] =
-    &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET, KERNEL_CODE];
+    &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET, GROWTH, KERNEL_CODE];
 
 const fn shade_pass(entry: &'static str, shader: &'static [&'static str]) -> PassDesc {
     PassDesc {
@@ -323,6 +331,8 @@ impl Tiles {
 /// Bind groups that hold as long as `SceneResources::generation` and the list of tiles do.
 struct SceneGroups {
     generation: u64,
+    /// Of the textures with what grows.
+    growths: u64,
     geometry: wgpu::BindGroup,
     classify: wgpu::BindGroup,
     shade: wgpu::BindGroup,
@@ -345,6 +355,7 @@ pub struct Material {
     tiles: Tiles,
     crowns: wgpu::Buffer,
     profiles: Option<std::sync::Arc<CrownTable>>,
+    growths: Growths,
     scene: Option<SceneGroups>,
     views: Vec<Option<ViewGroups>>,
     /// With the generation of the maps.
@@ -380,6 +391,7 @@ impl Material {
                 mapped_at_creation: false,
             }),
             profiles: None,
+            growths: Growths::new(gpu),
             scene: None,
             views: vec![],
             maps: None,
@@ -543,7 +555,15 @@ impl Material {
             // All stages describe this group alike, so it serves them all. The same goes for the classes.
             geometry: bind(CLASSIFY_PASS, 1, &geometry),
             classify: bind(CLASSIFY_PASS, 2, &materials),
-            shade: bind(SHADE_PASS, 2, &[materials[0], materials[1], materials[2], &self.crowns]),
+            growths: self.growths.generation,
+            shade: self.stages[SHADE_PASS].bind(gpu, 2, &[
+                (0, materials[0].as_entire_binding()),
+                (1, materials[1].as_entire_binding()),
+                (2, materials[2].as_entire_binding()),
+                (3, self.crowns.as_entire_binding()),
+                (4, BindingResource::TextureView(&self.growths.cells_view)),
+                (5, BindingResource::TextureView(&self.growths.table_view)),
+            ]),
         }
     }
 
@@ -601,7 +621,8 @@ impl Material {
             self.tiles = Tiles::new(ctx.gpu, columns * rows);
             self.scene = None;
         }
-        if self.scene.as_ref().is_none_or(|s| s.generation != ctx.scene.generation()) {
+        self.growths.upload(ctx.gpu, &ctx.world.growths);
+        if self.scene.as_ref().is_none_or(|s| s.generation != ctx.scene.generation() || s.growths != self.growths.generation) {
             self.scene = Some(self.scene_groups(ctx.gpu, ctx.scene));
         }
         let maps = &ctx.scene.material_maps;

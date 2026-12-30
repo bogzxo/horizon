@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::components3d::{Hair3D, HairRegion3D, LookFile, LookFiles3D};
-use crate::render3d::hair::{Follows, Groom};
-use crate::scene3d::HairFault;
+use crate::render3d::hair::{Follows, Groom, HairStyle};
+use crate::scene3d::{HairFault, HairStyles3D};
 
 const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
 
@@ -64,6 +64,13 @@ fn a_figure_with_strands_says_which_cards_they_replace() {
         assert_eq!(now.instances.len(), slot);
         bones::tick(&mut stage, 0.1);
     }
+    // An editor or a game gives one figure another style than the file has.
+    assert!(frame(&mut stage).hair[0].style.is_none());
+    let style = Arc::new(HairStyle::new(&frame(&mut stage).hair[0].groom));
+    stage.world.resources.insert(HairStyles3D([(bald, Arc::default()), (id, style.clone())].into()));
+    assert!(frame(&mut stage).hair[0].style.as_ref().is_some_and(|own| Arc::ptr_eq(own, &style)));
+    stage.world.resources.insert(HairStyles3D::default());
+    assert!(frame(&mut stage).hair[0].style.is_none());
     // One whose instance is written anew says so in the same frame.
     stage.move_to(id, Vec3::Z);
     assert_ne!(instance(&frame(&mut stage), id).1.flags & CARDS, 0);

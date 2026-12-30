@@ -6,7 +6,8 @@ struct GpuFollow {                    // 80 bytes
     size: vec3<f32>, strand_words: u32,
     new_low: vec3<f32>, guide_words: u32,
     new_size: vec3<f32>, guides: u32,
-    unused: vec4<u32>,
+    is_shaded: u32,                   // whether `shades` holds something
+    unused_a: u32, unused_b: u32, unused_c: u32,
 }
 /// How a point of a guide got to where it is. The rotation is a quaternion.
 struct GpuTurn { rotation: vec4<f32>, shift: vec3<f32>, unused: f32 }
@@ -19,6 +20,8 @@ struct GpuTurn { rotation: vec4<f32>, shift: vec3<f32>, unused: f32 }
 /// For each point of each guide.
 @group(0) @binding(3) var<storage, read> turns: array<GpuTurn>;
 @group(0) @binding(4) var<storage, read_write> changed: array<u32>;
+/// For each point its normal and the light that arrives there, as in the third word of `in_file`, after an earlier change.
+@group(0) @binding(5) var<storage, read> shades: array<u32>;
 
 /// From the root on, the share of a strand on which its root is brought back to the skin.
 const ROOTED = 0.4;
@@ -89,7 +92,9 @@ fn cs_follow(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     changed[at] = shares.x | (shares.y << 16u);
     changed[at + 1u] = shares.z | (in_file[at + 1u] & 0xffff0000u);
     var word = last;
-    if any(now.normal != vec3<f32>(0.0)) {
+    if given.is_shaded != 0u {
+        word = (last & 0xff000000u) | (shades[group.x * given.points + point] & 0x00ffffffu);
+    } else if any(now.normal != vec3<f32>(0.0)) {
         let flat = fold(normalize(normal + now.normal + vec3<f32>(0.0, 1.0e-9, 0.0))) * 0.5 + 0.5;
         word = (last & 0xffff0000u) | pack4x8unorm(vec4<f32>(flat, 0.0, 0.0));
     }

@@ -75,6 +75,7 @@ pub use horizon_physics3d as physics3d;
 pub use horizon_render3d as render3d;
 pub use horizon_scene as scene;
 pub use horizon_scatter as scatter;
+pub use horizon_surface as surface;
 #[cfg(feature = "editor")]
 pub use horizon_syntax as syntax;
 #[cfg(feature = "editor")]
@@ -107,6 +108,8 @@ mod even;
 mod film_sound;
 mod frame_log;
 pub mod graphics_menu;
+#[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+pub mod hair3d;
 pub mod inspect2d;
 mod keys;
 #[cfg(feature = "assets")]

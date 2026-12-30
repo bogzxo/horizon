@@ -269,6 +269,25 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             seed: 99,
             placed: "0123abcd".into(),
         },
+        Growth3D {
+            material: AssetPath::new("materials/moss.material.hor"),
+            plants: vec!["assets/plants/tuft.glb".into(), "assets/plants/fern.glb".into()],
+            weights: vec![0.75, 0.25],
+            plant_density: 0.25,
+            plant_scale: 1.5,
+            amount: 0.75,
+            max_height: 3.0,
+            joints: 0.25,
+            top_faces: 0.75,
+            damp_side: 0.25,
+            patch_size: 1.5,
+            climbs: true,
+            roots: vec![Vec3::new(1.0, 0.0, 2.0), Vec3::new(-1.0, 0.0, 2.0)],
+            length: 6.0,
+            draw_distance: 30.0,
+            seed: 7,
+            painted: "growth/Yard_House.growth#moss".into(),
+        },
         PlantKind3D {
             asset: AssetPath::new("assets/plants/fern.glb"),
             density: 0.25,
@@ -569,7 +588,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, Garment3D, Outfit3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, Fence3D, Scatter3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, Fence3D, Scatter3D, Growth3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);
     }
     out
 }
