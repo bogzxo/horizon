@@ -807,7 +807,11 @@ struct HairPoint { tangent: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, col
 fn hair_strand(color: vec3<f32>) -> vec3<f32> { return sqrt(color); }
 /// The part of `color` that the light needs many strands for. The three lobes give the rest, which is this much on average.
 fn hair_many(color: vec3<f32>) -> vec3<f32> {
-    return max(color - 0.006 - 0.07 * pow(color, vec3<f32>(0.6)), 0.3 * color) * 1.1;
+    let peak = max(color.r, max(color.g, color.b));
+    let diffuse = max(peak - 0.006 - 0.07 * pow(peak, 0.6), 0.3 * peak);
+    let tinted = color * (1.1 * diffuse / max(peak, 1.0e-4));
+    // Take the reflected share from the whole color. Repeated scattering also softens its saturation.
+    return mix(tinted, vec3<f32>(dot(tinted, LUMA)), 0.18);
 }
 /// How many layers of strands the light of a color feels, where dark brown hair has one. Blond hair is lit deep into it, and what comes
 /// from there is warm.
@@ -852,7 +856,12 @@ fn hair_answer(h: HairPoint, l: vec3<f32>, spread: f32, inside: f32) -> vec3<f32
 
     let wrapped = clamp((dot(h.normal, l) + 0.4) / 1.4, 0.0, 1.0);
     let many = hair_many(h.color) * wrapped * wrapped / PI;
-    return ((HAIR_LOBES.x * h.glint * first + HAIR_LOBES.y * second) * behind * facing + HAIR_LOBES.z * third * facing + HAIR_LOBES.w * many) * pow(vec3<f32>(max(inside, 1.0e-3)), h.layers);
+    let filtered = pow(vec3<f32>(max(inside, 1.0e-3)), h.layers);
+    let open = dot(filtered, LUMA);
+    // Soften the neutral cuticle reflection. The other lobes take on the color of the fibers they pass through.
+    let surface = (HAIR_LOBES.x * h.glint * 0.58 * first * behind * facing + HAIR_LOBES.w * many) * open;
+    let through = (HAIR_LOBES.y * second * behind + HAIR_LOBES.z * third) * facing * filtered;
+    return surface + through;
 }
 
 fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
