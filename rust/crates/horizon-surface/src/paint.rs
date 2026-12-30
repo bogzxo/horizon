@@ -157,6 +157,15 @@ impl Paint {
         all.map(|cell| f32::from(self.get(cell))).sum::<f32>() / 27.0
     }
 
+    /// Restores every painted cell to neutral and keeps what they had for undo.
+    pub fn clear(&mut self, patch: &mut Patch) -> bool {
+        let changed = !self.bricks.is_empty();
+        for (key, brick) in std::mem::take(&mut self.bricks) {
+            patch.bricks.entry(key).or_insert(Some(brick));
+        }
+        changed
+    }
+
     /// Goes back to what `patch` has, which then has what was here. The same call again goes forward.
     pub fn swap(&mut self, patch: &mut Patch) {
         for (key, brick) in &mut patch.bricks {

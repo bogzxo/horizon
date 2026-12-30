@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use glam::{Quat, Vec3};
 use horizon_terrain::Part;
 use rapier3d::math::Pose;
+use rapier3d::parry::query::{Ray, RayCast};
 use rapier3d::parry::shape::{
     ConvexPolyhedron, HeightField, HeightFieldCellStatus, HeightFieldFlags, SharedShape, TriMesh, TriMeshFlags,
 };
 use rapier3d::parry::utils::Array2;
 
-use crate::convert::{pose, vector};
+use crate::convert::{pose, vec3, vector};
 use crate::scaled::Scaled;
 
 /// The content hash of a static shape. Equal shapes share one key.
@@ -441,6 +442,30 @@ fn next() -> u64 {
     LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// Rays against the original triangles of a model in its own space, without putting a body in a scene.
+#[derive(Clone)]
+pub struct MeshRay(SharedData);
+
+impl MeshRay {
+    /// Makes the ray accelerator if a collider has not needed it. Do this on a worker.
+    pub fn prepare(&self) {
+        _ = self.0.triangles(Vec3::ONE, false, false);
+    }
+
+    /// Whether preparing the accelerator has ended, including meshes with no usable triangles.
+    pub fn ready(&self) -> bool {
+        self.0.worked_out.mesh.get().is_some()
+    }
+
+    /// The point and its face normal at the first triangle along the ray. The length of `along` is counted in `reach`.
+    pub fn cast(&self, from: Vec3, along: Vec3, reach: f32) -> Option<(Vec3, Vec3)> {
+        let mesh = self.0.worked_out.mesh.get()?.as_ref()?;
+        let ray = Ray::new(vector(from), vector(along));
+        let hit = mesh.cast_local_ray_and_get_normal(&ray, reach, true)?;
+        Some((from + along * hit.time_of_impact, vec3(hit.normal)))
+    }
+}
+
 impl ShapeRegistry {
     pub fn insert(&mut self, key: ShapeKey, shape: impl Into<Arc<ShapeData>>) {
         self.insert_shared(key, SharedData::new(shape));
@@ -452,6 +477,12 @@ impl ShapeRegistry {
     pub fn get(&self, key: ShapeKey) -> Option<&Arc<ShapeData>> {
         self.shapes.get(&key).map(|shape| &shape.data)
     }
+    /// Rays for a registered triangle mesh, using the same accelerator as its collider.
+    pub fn mesh_ray(&self, key: ShapeKey) -> Option<MeshRay> {
+        let shape = self.shared(key)?;
+        matches!(&*shape.data, ShapeData::Mesh { .. }).then(|| MeshRay(shape.clone()))
+    }
+
     pub(crate) fn shared(&self, key: ShapeKey) -> Option<&SharedData> {
         self.shapes.get(&key)
     }
