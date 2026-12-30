@@ -2984,7 +2984,7 @@ mod tests {
             for (name, eye) in [("from near the floor", Vec3::new(0.0, 2.0, 10.0)), ("from above", Vec3::new(0.0, 8.0, 3.0))] {
                 let camera = Camera {
                     position: eye,
-                    rotation: glam::Mat4::look_at_rh(eye, Vec3::Y * 0.5, Vec3::Y).inverse().to_scale_rotation_translation().1,
+                    rotation: glam::Quat::from_mat4(&glam::camera::rh::view::look_at_mat4(eye, Vec3::Y * 0.5, Vec3::Y)).conjugate(),
                     ..Default::default()
                 };
                 rig.world.views[0].camera = camera;
