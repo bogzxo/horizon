@@ -139,7 +139,7 @@ impl Courses {
         let slots = stock.slots();
         let (low, high) = stock.bounds();
         let boxes = self.boxes(low, high, wanted, seed).ok_or(PiecesError::Torn)?;
-        let interior = Arc::new(vec![MaterialSlot::opaque(\"masonry joint\")]);
+        let interior = Arc::new(vec![MaterialSlot::opaque("masonry joint")]);
         let pieces = each(run, boxes.len(), move |index| -> Result<Vec<Piece>, PiecesError> {
             let (low, high) = boxes[index];
             let mut body = TriMesh { slots: (*interior).clone(), ..TriMesh::default() };
