@@ -144,7 +144,7 @@ pub use steps::{Footsteps3D, FootstepSound3D, Steps3D};
 pub use streaming::{Area3D, Streaming3D};
 pub use wear::{MOST_EFFECTS, MaterialWear3D, WearEffect3D, WearPreset3D};
 pub use landscape::{CoverKind3D, GroundCover3D, Landscape3D, StandHabitat3D, TreeStand3D};
-pub use terrain::TerrainHeights3D;
+pub use terrain::{HeightLayerInputs, PreparedHeightLayer, TerrainHeights3D};
 pub(crate) use terrain::{Site, TerrainLook, TerrainStack, sites_in};
 pub use volume::{EnvironmentPresets3D, EnvironmentVolume3D};
 pub(crate) use volume::{VolumeNow, with_volumes};
