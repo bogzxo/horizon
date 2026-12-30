@@ -1373,11 +1373,14 @@ mod tests {
         };
         settle(&mut draw, &mut renderer, &world);
 
+        let line = || {
+            let mut geometry = DebugGeometry3D::default();
+            geometry.line([Vec3::new(-0.5, 0.0, -2.0), Vec3::new(0.5, 0.0, -2.0)]
+                .map(|position| DebugVertex3D { position, color: Color::WHITE }));
+            geometry
+        };
         let mut drawing = DebugDraw3D::default();
-        let mut geometry = DebugGeometry3D::default();
-        geometry.line([Vec3::new(-0.5, 0.0, -2.0), Vec3::new(0.5, 0.0, -2.0)]
-            .map(|position| DebugVertex3D { position, color: Color::WHITE }));
-        let handle = drawing.keep(geometry, DebugOcclusion3D::Hidden);
+        let handle = drawing.keep(line(), DebugOcclusion3D::Hidden);
         world.resources.insert(drawing);
         assert!(draw(&mut renderer, &world), "adding a drawing must wake the settled camera");
         assert_ne!(renderer.debug_drawings, 0);
@@ -1386,6 +1389,14 @@ mod tests {
         assert!(world.resources.get_mut::<DebugDraw3D>().unwrap().remove(handle));
         assert!(draw(&mut renderer, &world), "removing the drawing must wake the settled camera");
         assert_eq!(renderer.debug_drawings, 0);
+        settle(&mut draw, &mut renderer, &world);
+
+        world.resources.get_mut::<DebugDraw3D>().unwrap().keep(line(), DebugOcclusion3D::Hidden);
+        settle(&mut draw, &mut renderer, &world);
+        assert_ne!(renderer.debug_drawings, 0);
+        world.resources.remove::<DebugDraw3D>().expect("the draw resource");
+        assert!(draw(&mut renderer, &world), "removing the resource must wake the settled camera");
+        assert_eq!(renderer.debug_drawings, 0, "the reused frame must forget the old geometry");
         settle(&mut draw, &mut renderer, &world);
     }
 

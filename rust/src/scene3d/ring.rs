@@ -113,6 +113,7 @@ impl Ring {
             world.textures.clear();
             world.sharper.clear();
             world.environment = Default::default();
+            world.debug_draw = Default::default();
             world.epoch = self.epoch;
             fill(world);
         }
