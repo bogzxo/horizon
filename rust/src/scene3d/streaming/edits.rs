@@ -131,6 +131,11 @@ impl Stroke {
         self.0.extend(next.0);
         self
     }
+
+    /// The tiles written by this stroke.
+    pub fn cells(&self) -> BTreeSet<CellKey> {
+        self.0.iter().map(Record::cell).collect()
+    }
 }
 
 const SIDE: i32 = 64;
@@ -705,24 +710,39 @@ impl Edits {
     }
 
     pub fn apply(&self, stroke: Stroke) -> io::Result<Stroke> {
-        self.apply_as(stroke, None, None).map(|(inverse, _)| inverse)
+        self.apply_as(stroke, None, None, None).map(|(inverse, _)| inverse)
     }
 
     pub fn apply_from(&self, scene: &std::path::Path, stroke: Stroke, history_since: Option<u64>) -> io::Result<(Stroke, u64)> {
-        self.apply_as(stroke, Some(scene), history_since)
+        self.apply_as(stroke, Some(scene), history_since, None)
     }
 
-    fn apply_as(&self, stroke: Stroke, scene: Option<&std::path::Path>, history_since: Option<u64>) -> io::Result<(Stroke, u64)> {
+    /// Checks who may paint and gets the version to use when committing a prepared stroke.
+    pub fn revision_for(&self, scene: &std::path::Path) -> io::Result<u64> {
+        let state = self.0.state.read().unwrap();
+        state.admit(scene)?;
+        Ok(state.revision)
+    }
+
+    /// Commits records read off the editor thread if they still have the same starting point.
+    pub fn apply_at_revision(&self, scene: &std::path::Path, stroke: Stroke, revision: u64) -> io::Result<(Stroke, u64)> {
+        self.apply_as(stroke, Some(scene), None, Some(revision))
+    }
+
+    fn apply_as(&self, stroke: Stroke, scene: Option<&std::path::Path>, history_since: Option<u64>, expected: Option<u64>) -> io::Result<(Stroke, u64)> {
         if !stroke.0.iter().all(Record::valid) {
             return Err(invalid());
         }
-        let keys: BTreeSet<_> = stroke.0.iter().map(Record::cell).collect();
+        let keys = stroke.cells();
         let mut state = self.hold_cells(&keys.iter().copied().collect::<Vec<_>>())?;
         if let Some(scene) = scene {
             if history_since.is_some_and(|since| state.edited_elsewhere(&keys, scene, since)) {
                 return Err(io::Error::other("Another scene or program has edited a tile in this stroke since it was made."));
             }
             state.admit(scene)?;
+            if expected.is_some_and(|revision| revision != state.revision) {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "The landscape changed while the stroke was being prepared."));
+            }
             state.owner = Some(scene.to_owned());
         }
         let mut next = BTreeMap::new();
