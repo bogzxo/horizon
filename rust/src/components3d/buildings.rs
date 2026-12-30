@@ -369,6 +369,14 @@ pub fn show_buildings(world: &mut World) -> bool {
     changed
 }
 
+/// Whether the world needs a building recipe before simulation starts.
+pub fn has_buildings(world: &World) -> bool {
+    world.resources.get::<Buildings>().map_or_else(
+        || world.iter().any(|(_, entity)| is_building(entity)),
+        |buildings| !buildings.owners.is_empty(),
+    )
+}
+
 fn is_building(entity: &Entity) -> bool {
     entity.components::<FloorPlan3D>().next().is_some()
         || entity.components::<BlockMesh3D>().next().is_some()

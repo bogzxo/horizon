@@ -119,7 +119,7 @@ pub use holes::{HoleShape3D, TerrainHole3D};
 pub use tubes::Tube3D;
 pub use floor_plan::{FloorPlan3D, Opening3D, RoofShape3D};
 pub use block_mesh::BlockMesh3D;
-pub use buildings::{end_building_preview, floor_plan, invalid_openings, preview_block, preview_plan, stairs_in, show_buildings};
+pub use buildings::{end_building_preview, floor_plan, has_buildings, invalid_openings, preview_block, preview_plan, stairs_in, show_buildings};
 pub(crate) use buildings::{BuildingCollider3D, BuildingPart3D, building_materials, building_recipe, previews_building};
 pub use kit::KitPiece3D;
 pub use roads::Road3D;
