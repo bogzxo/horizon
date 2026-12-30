@@ -104,6 +104,12 @@ pub fn swatches(
     }).collect()
 }
 
+/// Draws a value that can only be read, with its name on the left and the value at the end of the row.
+pub fn readout(ctx: &mut Paint<'_>, row: Rect, name: &str, value: &str) {
+    parts::word(ctx.canvas, ctx.font, row, name, text::SMALL, ctx.theme.quiet());
+    parts::word_at_end(ctx.canvas, ctx.font, row, value, text::SMALL, ctx.theme.ink());
+}
+
 /// Brief progress text pinned beside the panel actions.
 pub fn progress_label(ctx: &mut Paint<'_>, row: Rect, said: &str) {
     parts::word(ctx.canvas, ctx.font, row, said, text::SMALL, ctx.theme.ink());
