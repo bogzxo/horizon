@@ -39,7 +39,7 @@ use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
 use super::materials::{
-    GroundLook, MaterialTable, RunId, block_material, dry_until, dyed, ground, imported, keeps_holes, made, raster_flags, soaking, textured,
+    GroundLook, MaterialTable, RunId, block_material, dry_until, dyed, ground, grown, imported, keeps_holes, made, raster_flags, soaking, textured,
 };
 use super::meshes::{MeshTable, Meshes3D, ReadyMesh3D};
 use super::ring::Ring;
@@ -221,6 +221,8 @@ struct Slot {
     dye: Option<[[f32; 3]; 2]>,
     /// What the collider said when the materials were made.
     made_of: Option<SurfaceType>,
+    /// The number of what grows on it, 0 for nothing.
+    growth: u32,
     materials: Option<RunId>,
     /// What the materials took from the texture table, and its version then.
     textures: Option<UsesId>,
@@ -1679,6 +1681,7 @@ impl Extractor3D {
             ground: None,
             dye: None,
             made_of: None,
+            growth: 0,
             materials: None,
             textures: None,
             texture_version: 0,
@@ -1759,6 +1762,9 @@ impl Extractor3D {
                         && slot.made_of == collider_made_of(entity)
             }
         };
+        // The plants of a growth stand on it and have nothing on themselves.
+        let growth = if is_crop || !matches!(slot.shape, Shape::Mesh(_)) { 0 } else { self.overgrown.number(slot.component.owner) };
+        let overgrown = std::mem::replace(&mut slot.growth, growth) != growth;
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
             && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
@@ -1766,7 +1772,7 @@ impl Extractor3D {
         let files_version = files.map_or(0, Materials3D::version);
         let rewritten = slot.files_version != files_version && slot.overrides.iter().any(|m| !(m.material.is_empty() && m.layer.material.is_empty()));
         slot.files_version = files_version;
-        if slot.version != version || !same || retouched || rewritten || rides != slot.rides {
+        if slot.version != version || !same || retouched || rewritten || overgrown || rides != slot.rides {
             slot.version = version;
             slot.made_for = None;
             // Given back when the new materials have theirs, so that a texture in both stays where it is.
@@ -1857,7 +1863,7 @@ impl Extractor3D {
                     if let Some((color, is_painted)) = slot.dye.and_then(|dye| hair::dye_for(name, own, dye)) {
                         dressed = dyed(dressed, color, is_painted);
                     }
-                    dry_until(dressed, dry)
+                    grown(dry_until(dressed, dry), growth)
                 }));
                 slot.materials = Some(run);
                 slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);

@@ -18,7 +18,8 @@ use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{Component, ComponentId, Context, Entity, EntityId, Holders, World};
 use crate::surface::{Cells, Cover, Growth, Paint, Patch};
 
-/// One kind of growth on the [`Mesh3D`] beside it. Several of them may be there.
+/// One kind of growth on the [`Mesh3D`] beside it. Several of them may be there. Glass, leaves, ground and materials without shading
+/// stay bare.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Growth3D {
     /// The material file of what covers the surface.

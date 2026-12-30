@@ -24,7 +24,7 @@ fn growth_word(at: u32) -> vec4<u32> {
 }
 
 fn growth_random(cell: vec3<i32>) -> f32 {
-    var n = u32(cell.x) * 0x9e3779b1u ^ u32(cell.y) * 0x85ebca77u ^ u32(cell.z) * 0xc2b2ae3du;
+    var n = (u32(cell.x) * 0x9e3779b1u) ^ (u32(cell.y) * 0x85ebca77u) ^ (u32(cell.z) * 0xc2b2ae3du);
     n = (n ^ (n >> 15u)) * 0x2c1b3c6du;
     n = (n ^ (n >> 12u)) * 0x297a2d39u;
     return f32((n ^ (n >> 15u)) >> 8u) / 16777216.0;
