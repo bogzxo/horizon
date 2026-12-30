@@ -29,7 +29,7 @@ use horizon_mesh3d::{MaterialSlot, TriMesh};
 use crate::csg::{CsgError, Stock};
 use cells::Cell;
 pub use hull::Hull;
-pub use region::{Carved, DEFAULT_SUPPORT_WIDTH, Region, RegionShape, Removed, carve};
+pub use region::{Carved, DEFAULT_SUPPORT_WIDTH, Region, RegionShape, Removed, carve, carve_upright};
 pub use repair::open_edges;
 
 /// Nothing is cut into more.

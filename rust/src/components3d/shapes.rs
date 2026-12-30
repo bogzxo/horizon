@@ -395,7 +395,7 @@ fn find(world: &World, known: &mut MeshShapes3D, ids: &[EntityId]) -> Found {
         if known.cuts.is_empty() && !entity.component_infos().any(matters) {
             continue;
         }
-        let block = first::<PrototypeBlock3D>(world, entity);
+        let block = first::<PrototypeBlock3D>(world, entity).filter(|_| !super::cut_replaces_block(entity));
         let whole = block.and_then(|_| whole_block(world, entity));
         let mut own = None;
         let mut shaped = false;

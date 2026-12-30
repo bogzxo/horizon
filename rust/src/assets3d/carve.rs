@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bake::{Source, append, digest_of, failure, fragment, source_of, spread, used_images};
 use super::{AssetPath, Bake, BakeState, CookFailure, CookId, Whole};
-use crate::blockout3d::pieces::{Carved, INTERIOR, Region, carve};
+use crate::blockout3d::pieces::{Carved, INTERIOR, Region, carve_upright};
 use crate::physics3d::{Fragment3D, Ground3D, settle};
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::export::{Export, extras_of, glb_with};
@@ -41,7 +41,12 @@ pub struct CutsOf {
     pub repair: Option<f32>,
     /// How large the model is in the world.
     pub scale: Vec3,
+    /// Opposite gravity in the space of the scaled model.
+    #[serde(default = "level_up")]
+    pub support_up: Vec3,
 }
+
+fn level_up() -> Vec3 { Vec3::Y }
 
 /// What a file says besides its meshes.
 #[derive(Serialize, Deserialize)]
@@ -80,7 +85,7 @@ impl CutModel {
                 Region { slot: slot_name(at), ..cut.region.clone() }
             })
             .collect();
-        let carved = carve(&source.mesh, &regions, of.repair, of.scale, &spread)?;
+        let carved = carve_upright(&source.mesh, &regions, of.repair, of.scale, of.support_up, &spread)?;
 
         let mut images = source.images.clone();
         let mut looks = Vec::with_capacity(textures.len());
@@ -111,6 +116,11 @@ impl CutModel {
     /// Parts of the model that a cut reaches and that couldn't be cut. They are still whole.
     pub fn whole(&self) -> usize {
         self.carved.whole
+    }
+
+    /// Shells where a support check couldn't be completed, even though the region cut succeeded.
+    pub fn unchecked_support(&self) -> usize {
+        self.carved.unchecked_support
     }
 
     /// Pieces of rubble that are there.
@@ -220,7 +230,20 @@ fn about_of(bytes: &[u8]) -> Option<About> {
 pub fn cut_state(root: &Path, cuts: &CutsOf, file: &AssetPath) -> BakeState {
     let bytes = FolderFiles::in_project(root, file.as_str()).and_then(|files| files.read(file.as_str())).ok();
     let Some(about) = bytes.and_then(|bytes| about_of(&bytes)) else { return BakeState::Missing };
-    if about.of == *cuts && digest_of(root, &cuts.of) == Some(about.content) { BakeState::UpToDate } else { BakeState::Outdated }
+    if same_recipe(&about.of, cuts) && digest_of(root, &cuts.of) == Some(about.content) { BakeState::UpToDate } else { BakeState::Outdated }
+}
+
+fn same_recipe(a: &CutsOf, b: &CutsOf) -> bool {
+    a.of == b.of && a.repair == b.repair && a.scale == b.scale && a.support_up.abs_diff_eq(b.support_up, 1e-6)
+        && a.cuts.len() == b.cuts.len() && a.cuts.iter().zip(&b.cuts).all(|(a, b)| {
+        let (turn_a, turn_b) = (a.region.rotation, b.region.rotation);
+        if a.interior != b.interior || !(turn_a.abs_diff_eq(turn_b, 1e-6) || turn_a.abs_diff_eq(-turn_b, 1e-6)) {
+            return false;
+        }
+        let mut region = a.region.clone();
+        region.rotation = turn_b;
+        region == b.region
+    })
 }
 
 #[cfg(test)]
@@ -237,7 +260,7 @@ mod tests {
     fn cuts() -> CutsOf {
         let wall = BlockTree::new(BlockSpec { shape: BlockShape::Box, size: Vec3::new(3.0, 2.0, 0.3) }, "brick");
         let region = Region { center: Vec3::new(1.5, 1.0, 0.0), size: Vec3::splat(1.4), seed: 4, removed: Removed::Rubble { pieces: 12 }, ..Region::default() };
-        CutsOf { of: Whole::Block(wall), cuts: vec![Cut { region, ..Cut::default() }], repair: None, scale: Vec3::ONE }
+        CutsOf { of: Whole::Block(wall), cuts: vec![Cut { region, ..Cut::default() }], repair: None, scale: Vec3::ONE, support_up: Vec3::Y }
     }
 
     fn floor() -> Ground3D {
@@ -288,6 +311,9 @@ mod tests {
         std::fs::write(folder.join(file.as_str()), baked.bytes).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "baking cannot write the original");
         assert_eq!(cut_state(&folder, &recipe, &file), BakeState::UpToDate);
+        let mut equivalent = recipe.clone();
+        equivalent.cuts[0].region.rotation = -equivalent.cuts[0].region.rotation;
+        assert_eq!(cut_state(&folder, &equivalent, &file), BakeState::UpToDate);
         let mut other = recipe;
         other.cuts[0].region.seed += 1;
         assert_eq!(cut_state(&folder, &other, &file), BakeState::Outdated);

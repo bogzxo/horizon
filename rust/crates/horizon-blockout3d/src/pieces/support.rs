@@ -13,31 +13,44 @@ use super::repair::{self, Face};
 use super::volume;
 use crate::csg::{Carving, GRID};
 
-pub(super) const FLOOR_SLOP: f32 = 0.001;
+const FLOOR_SLOP: f32 = 0.001;
 const NEAR_CUT: f32 = 0.5;
 const SUPPORT_SHARE: f32 = 1.0 / 3.0;
 const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const DIRECTIONS: [Vec2; 4] = [Vec2::X, Vec2::Y, Vec2::splat(DIAGONAL), Vec2::new(DIAGONAL, -DIAGONAL)];
+
+#[derive(Clone, Copy)]
+pub(super) struct Base {
+    pub up: Vec3,
+    pub height: f32,
+}
+
+impl Base {
+    fn touches(self, point: Vec3) -> bool { point.dot(self.up) <= self.height + FLOOR_SLOP }
+}
 
 pub(super) struct Shell {
     triangles: Vec<u32>,
     low: Vec3,
     high: Vec3,
     volume: f64,
+    grounded: bool,
 }
 
 impl Shell {
-    fn new(faces: Vec<Face>, positions: &[Vec3]) -> Self {
+    fn new(faces: Vec<Face>, positions: &[Vec3], base: Base) -> Self {
         let points = |face: &Face| face.places.map(|at| positions[at as usize]);
         let mut volume = Volume::from(points(&faces[0])[0].as_dvec3());
         let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        let mut grounded = false;
         for face in &faces {
             let points = points(face);
             volume.add(points.map(|point| point.as_dvec3()));
             low = low.min(points[0]).min(points[1]).min(points[2]);
             high = high.max(points[0]).max(points[1]).max(points[2]);
+            grounded |= points.into_iter().any(|point| base.touches(point));
         }
-        Self { triangles: faces.into_iter().map(|face| face.from).collect(), low, high, volume: volume.finish().0 }
+        Self { triangles: faces.into_iter().map(|face| face.from).collect(), low, high, volume: volume.finish().0, grounded }
     }
 
     fn contains(&self, shell: &Self) -> bool {
@@ -45,33 +58,33 @@ impl Shell {
     }
 }
 
-pub(super) fn solids(mesh: &TriMesh) -> Option<Vec<Shell>> {
+fn solids(mesh: &TriMesh, base: Base) -> Result<Vec<Shell>, ()> {
     let (positions, faces) = repair::weld(mesh, GRID * 2.0);
     let shells = repair::shells(faces);
     if shells.iter().any(|shell| !repair::open(shell).is_empty()) {
-        return None;
+        return Err(());
     }
     let (mut solids, voids): (Vec<Shell>, Vec<Shell>) = shells
         .into_iter()
-        .map(|faces| Shell::new(faces, &positions))
+        .map(|faces| Shell::new(faces, &positions, base))
         .partition(|shell| shell.volume > 0.0);
     for cavity in voids {
         // An inner wall has negative signed volume and belongs with its outer wall.
-        let solid = solids.iter_mut().filter(|solid| solid.contains(&cavity)).min_by(|a, b| a.volume.total_cmp(&b.volume))?;
+        let solid = solids.iter_mut().filter(|solid| solid.contains(&cavity)).min_by(|a, b| a.volume.total_cmp(&b.volume)).ok_or(())?;
         solid.triangles.extend(cavity.triangles);
         solid.volume += cavity.volume;
     }
-    Some(solids)
+    Ok(solids)
 }
 
 /// A part still touching the old base stays. If none does, use the largest part as the anchor. This also lets a cut work
 /// on a wall or trim high above the scene's ground. Originally separate shells are examined independently by the caller.
-pub(super) fn detached(mesh: &TriMesh, floor: f32) -> Option<(Vec<u32>, Vec<Shell>)> {
-    let solids = solids(mesh)?;
+pub(super) fn detached(mesh: &TriMesh, base: Base) -> Result<Option<(Vec<u32>, Vec<Shell>)>, ()> {
+    let solids = solids(mesh, base)?;
     if solids.len() < 2 {
-        return None;
+        return Ok(None);
     }
-    let grounded = |shell: &Shell| shell.low.y <= floor + FLOOR_SLOP;
+    let grounded = |shell: &Shell| shell.grounded;
     let anchor = (!solids.iter().any(grounded))
         .then(|| solids.iter().enumerate().max_by(|(_, a), (_, b)| a.volume.total_cmp(&b.volume)).map(|(at, _)| at))
         .flatten();
@@ -84,7 +97,7 @@ pub(super) fn detached(mesh: &TriMesh, floor: f32) -> Option<(Vec<u32>, Vec<Shel
         }
     }
     kept.sort_unstable();
-    (!loose.is_empty()).then_some((kept, loose))
+    Ok((!loose.is_empty()).then_some((kept, loose)))
 }
 
 impl Shell {
@@ -242,11 +255,11 @@ pub(super) fn necks(original: &TriMesh, rest: &TriMesh, low: Vec3, high: Vec3, w
 
 /// Tests the chosen section on the closed solid. Keep the base, or the larger part if this shell is above the base.
 pub(super) fn part_at_neck(
-    mesh: &TriMesh, numbers: &[u32], look: &MaterialSlot, neck: &Neck, floor: f32,
-) -> Option<((TriMesh, Vec<u32>), TriMesh, f32)> {
+    mesh: &TriMesh, numbers: &[u32], look: &MaterialSlot, neck: &Neck, base: Base,
+) -> Result<Option<((TriMesh, Vec<u32>), TriMesh, f32)>, ()> {
     let [low, high] = bounds(mesh.positions.iter().copied());
     if !(low[neck.axis] < neck.at && neck.at < high[neck.axis]) {
-        return None;
+        return Ok(None);
     }
     let margin = Vec3::splat(0.01);
     let before = volume(mesh.positions.iter().map(|point| point.as_dvec3()), &mesh.indices).0;
@@ -262,36 +275,38 @@ pub(super) fn part_at_neck(
             from[neck.axis] = neck.at;
         }
         let body = clip_box(from, to, look);
-        let mut trial = Carving::new(mesh, numbers).ok()?;
-        let Some(side) = trial.take(&body, true).ok().flatten() else { continue };
-        let Some(parts) = solids(&side) else { continue };
+        let mut trial = Carving::new(mesh, numbers).map_err(|_| ())?;
+        let Some(side) = trial.take(&body, true).map_err(|_| ())? else { continue };
+        let parts = solids(&side, base)?;
         let split = parts.len() > 1;
         for (triangles, amount) in parts.into_iter().map(Shell::into_part) {
             let loose = super::part_of(&side, triangles.into_iter());
-            let holds_from_above = neck.axis == 1 && keep_high;
-            if amount <= LEAST || loose.positions.iter().any(|point| point.y <= floor + FLOOR_SLOP)
+            let upward = base.up[neck.axis] * if keep_high { 1.0 } else { -1.0 };
+            let holds_from_above = upward > 0.9;
+            if amount <= LEAST || loose.positions.iter().any(|point| base.touches(*point))
                 || !neck.gives_way(&loose, look, [from, to], holds_from_above)
             {
                 continue;
             }
             let rest = if split || bounded {
-                let mut single = Carving::new(mesh, numbers).ok()?;
-                single.take(&loose, false).ok()?;
-                single.finish().ok().flatten()?
+                let mut single = Carving::new(mesh, numbers).map_err(|_| ())?;
+                single.take(&loose, false).map_err(|_| ())?;
+                single.finish().map_err(|_| ())?.ok_or(())?
             } else {
-                trial.finish().ok().flatten()?
+                trial.finish().map_err(|_| ())?.ok_or(())?
             };
-            let rests_on_base = rest.0.positions.iter().any(|point| point.y <= floor + FLOOR_SLOP);
+            let rests_on_base = rest.0.positions.iter().any(|point| base.touches(*point));
             if !rests_on_base && f64::from(amount) * 2.0 >= before {
                 continue;
             }
             let kept_volume = volume(rest.0.positions.iter().map(|point| point.as_dvec3()), &rest.0.indices).0;
             if (kept_volume + f64::from(amount) - before).abs() <= before * 0.002 {
-                return Some((rest, loose, amount));
+                return Ok(Some((rest, loose, amount)));
             }
+            return Err(());
         }
     }
-    None
+    Ok(None)
 }
 
 fn clip_box(from: Vec3, to: Vec3, look: &MaterialSlot) -> TriMesh {
@@ -308,18 +323,16 @@ fn clip_box(from: Vec3, to: Vec3, look: &MaterialSlot) -> TriMesh {
 /// With no plane across a remnant, look at small cells beside the broken face. A cell can fall if most of the original
 /// solid around it went away in the cut. Test all cells against the same solid so the effect can't spread along a wall.
 pub(super) fn cut_exposed(
-    original: &TriMesh, rest: &TriMesh, numbers: &[u32], [low, high]: [Vec3; 2], look: &MaterialSlot, width: f32, floor: f32,
-) -> Option<((TriMesh, Vec<u32>), Vec<TriMesh>, f32)> {
+    original: &TriMesh, rest: &TriMesh, numbers: &[u32], [low, high]: [Vec3; 2], look: &MaterialSlot, width: f32, base: Base,
+) -> Result<Option<((TriMesh, Vec<u32>), Vec<TriMesh>, f32)>, ()> {
     if width <= 0.0 {
-        return None;
+        return Ok(None);
     }
-    let cell = (width * 0.5).clamp(0.035, 0.25);
     let from = low - Vec3::splat(NEAR_CUT.min(width));
     let to = high + Vec3::splat(NEAR_CUT.min(width));
-    let count = ((to - from) / cell).floor().as_ivec3();
-    if count.max_element() > 48 || count.min_element() <= 0 {
-        return None;
-    }
+    let wanted_cell = (width * 0.5).clamp(0.035, 0.25);
+    let count = ((to - from) / wanted_cell).ceil().as_ivec3().clamp(IVec3::ONE, IVec3::splat(48));
+    let cell = (to - from) / count.as_vec3();
     let mesh_of = |mesh: &TriMesh| Faces::new(mesh.positions.iter().map(|point| point.as_dvec3()).collect(), mesh.indices.clone());
     let original_points = mesh_of(original);
     let kept_points = mesh_of(rest);
@@ -330,14 +343,12 @@ pub(super) fn cut_exposed(
         (original_points.contains(at), kept_points.contains(at))
     });
     let mut loose = BTreeSet::new();
+    let foot = base.up.signum() * cell * 0.5;
     for z in 0..count.z {
         for y in 0..count.y {
-            if where_is(IVec3::new(0, y, 0)).y - cell * 0.5 <= floor + FLOOR_SLOP {
-                continue;
-            }
             for x in 0..count.x {
                 let at = IVec3::new(x, y, z);
-                if occupied(at) != (true, true) {
+                if base.touches(where_is(at) - foot) || occupied(at) != (true, true) {
                     continue;
                 }
                 let mut beside = [IVec3::X, IVec3::Y, IVec3::Z].into_iter().flat_map(|axis| [axis, -axis]);
@@ -362,9 +373,9 @@ pub(super) fn cut_exposed(
         }
     }
     if loose.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let mut carving = Carving::new(rest, numbers).ok()?;
+    let mut carving = Carving::new(rest, numbers).map_err(|_| ())?;
     let mut dropped = Vec::new();
     let mut removed = 0.0;
     // Neighbouring cells on a course can be cut together.
@@ -376,14 +387,16 @@ pub(super) fn cut_exposed(
         let low = from + IVec3::new(x, y, z).as_vec3() * cell;
         let high = from + IVec3::new(end, y + 1, z + 1).as_vec3() * cell;
         let probe = clip_box(low, high, look);
-        if let Ok(Some(piece)) = carving.take(&probe, true) {
+        if let Some(piece) = carving.take(&probe, true).map_err(|_| ())? {
             removed += volume(piece.positions.iter().map(|point| point.as_dvec3()), &piece.indices).0;
             dropped.push(piece);
         }
     }
-    let remainder = carving.finish().ok().flatten()?;
+    let remainder = carving.finish().map_err(|_| ())?.ok_or(())?;
     let before = volume(rest.positions.iter().map(|point| point.as_dvec3()), &rest.indices).0;
     let after = volume(remainder.0.positions.iter().map(|point| point.as_dvec3()), &remainder.0.indices).0;
-    (removed > f64::from(LEAST) && (before - after - removed).abs() <= before * 0.002)
-        .then_some((remainder, dropped, removed as f32))
+    if (before - after - removed).abs() > before * 0.002 {
+        return Err(());
+    }
+    Ok((removed > f64::from(LEAST)).then_some((remainder, dropped, removed as f32)))
 }

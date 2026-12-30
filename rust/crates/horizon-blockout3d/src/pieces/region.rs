@@ -103,11 +103,18 @@ pub struct Carved {
     pub taken: Vec<f32>,
     /// Shells that a region reaches and that couldn't be cut, so they are still whole.
     pub whole: usize,
+    /// Shells left in place because some part of the support check couldn't be completed.
+    pub unchecked_support: usize,
 }
 
 /// Takes the regions out of a model that stands in the world at `scale`. `repair` is the thickness in metres that sheets get.
 /// Without it a model has to be closed where it is cut. The result doesn't depend on how `run` shares out the work.
 pub fn carve(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, scale: Vec3, run: &Run) -> Result<Carved, PiecesError> {
+    carve_upright(mesh, regions, repair, scale, Vec3::Y, run)
+}
+
+/// The same cut with an explicit direction opposite gravity in the scaled model's space.
+pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, scale: Vec3, up: Vec3, run: &Run) -> Result<Carved, PiecesError> {
     if mesh.rig.is_some() || !mesh.influences.is_empty() {
         return Err(PiecesError::Bones);
     }
@@ -146,10 +153,11 @@ pub fn carve(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, scale: Vec
             _ => region.support_width.filter(|width| width.is_finite()).map(|width| width.clamp(0.0, 10.0)),
         })
         .collect();
-    let floor = mesh.positions.iter().map(|point| point.y * scale.y).fold(f32::INFINITY, f32::min);
+    let up = up.normalize_or(Vec3::Y);
+    let base = support::Base { up, height: mesh.positions.iter().map(|point| (*point * scale).dot(up)).fold(f32::INFINITY, f32::min) };
     let done = each(run, groups.len(), {
         let (groups, bodies) = (groups.clone(), bodies.clone());
-        move |at| groups[at].carve(&bodies, &wants, &support_widths, floor, how)
+        move |at| groups[at].carve(&bodies, &wants, &support_widths, base, how)
     })?;
 
     let mut keeps = vec![true; mesh.indices.len()];
@@ -158,11 +166,12 @@ pub fn carve(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, scale: Vec
         let corners = mesh.indices[triangle as usize].map(|corner| mesh.positions[corner as usize] * scale);
         keeps[triangle as usize] = !bodies.iter().any(|body| body.reaches(bounds(corners.into_iter())));
     }
-    let (mut whole, mut why, mut parts, mut taken) = (0, None, Vec::new(), vec![0.0; regions.len()]);
+    let (mut whole, mut unchecked_support, mut why, mut parts, mut taken) = (0, 0, None, Vec::new(), vec![0.0; regions.len()]);
     let mut inside: Vec<(usize, TriMesh, f32)> = Vec::new();
     for (group, done) in groups.iter().zip(done) {
         match done {
             Ok(Some(done)) => {
+                unchecked_support += usize::from(done.unchecked_support);
                 group.faces.iter().for_each(|face| keeps[face.from as usize] = false);
                 done.kept.iter().for_each(|triangle| keeps[*triangle as usize] = true);
                 parts.push(done.new);
@@ -217,7 +226,7 @@ pub fn carve(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, scale: Vec
             piece
         }));
     }
-    Ok(Carved { rest: rest.mesh, rubble, taken, whole })
+    Ok(Carved { rest: rest.mesh, rubble, taken, whole, unchecked_support })
 }
 
 pub(super) fn bounds(points: impl Iterator<Item = Vec3>) -> [Vec3; 2] {
@@ -498,12 +507,13 @@ struct Done {
     /// By region, at real size.
     inside: Vec<(usize, TriMesh)>,
     taken: Vec<f32>,
+    unchecked_support: bool,
 }
 
 impl Group {
     /// `None` if nothing changes.
     fn carve(
-        &self, bodies: &[Body], wants: &[bool], support_widths: &[Option<f32>], floor: f32, (thick, slots, colors): (Option<f32>, usize, bool),
+        &self, bodies: &[Body], wants: &[bool], support_widths: &[Option<f32>], base: support::Base, (thick, slots, colors): (Option<f32>, usize, bool),
     ) -> Result<Option<Done>, PiecesError> {
         let mut places = self.places.clone();
         let mut faces: Vec<Face> = Vec::new();
@@ -543,7 +553,7 @@ impl Group {
             match Self::take(&mesh, &numbers, &near, wants, support_widths, go, whole) {
                 Ok((mut cut, supports)) => {
                     if !supports.is_empty() {
-                        cut.drop_unsupported(&mesh, &supports, floor, wants);
+                        cut.drop_unsupported(&mesh, &supports, base, wants);
                     }
                     return Ok(self.read(cut, &faces, &places, &numbers));
                 }
@@ -571,7 +581,7 @@ impl Group {
             taken[body.region] += removed;
             before = left;
         }
-        Ok((Cut { left: carving.finish()?, inside, taken }, supports))
+        Ok((Cut { left: carving.finish()?, inside, taken, unchecked_support: false }, supports))
     }
 
     /// Finds out what is still as it was. Each triangle that is left knows which one it was a part of.
@@ -618,7 +628,7 @@ impl Group {
             return None;
         }
         news.extend(parts.get(&0).into_iter().flatten().map(|part| new(*part, &|_| None)));
-        Some(Done { kept, new: news, inside: cut.inside, taken: cut.taken })
+        Some(Done { kept, new: news, inside: cut.inside, taken: cut.taken, unchecked_support: cut.unchecked_support })
     }
 }
 
@@ -626,22 +636,33 @@ struct Cut {
     left: Option<(TriMesh, Vec<u32>)>,
     inside: Vec<(usize, TriMesh)>,
     taken: Vec<f32>,
+    unchecked_support: bool,
 }
 
 impl Cut {
-    fn drop_unsupported(&mut self, original: &TriMesh, bodies: &[(&Body, f32)], floor: f32, wants: &[bool]) {
+    fn drop_unsupported(&mut self, original: &TriMesh, bodies: &[(&Body, f32)], base: support::Base, wants: &[bool]) {
         let Some((left, numbers)) = &mut self.left else { return };
         let mut dropped = Dropped { taken: &mut self.taken, inside: &mut self.inside, wants };
-        dropped.detach(left, numbers, bodies, floor);
+        self.unchecked_support |= dropped.detach(left, numbers, bodies, base).is_err();
         let mut changed = false;
         for (body, width) in bodies {
             let cap = &body.tries[0];
             let look = &cap.slots[usize::from(cap.triangle_slots[0])];
             let neck = support::necks(original, left, body.low, body.high, *width).into_iter().take(12)
-                .find_map(|neck| support::part_at_neck(left, numbers, look, &neck, floor))
+                .find_map(|neck| match support::part_at_neck(left, numbers, look, &neck, base) {
+                    Ok(found) => found,
+                    Err(()) => {
+                        self.unchecked_support = true;
+                        None
+                    }
+                })
                 .map(|(rest, loose, amount)| (rest, vec![loose], amount));
-            let Some((rest, loose, amount)) = neck.or_else(|| {
-                support::cut_exposed(original, left, numbers, [body.low, body.high], look, *width, floor)
+            let Some((rest, loose, amount)) = neck.or_else(|| match support::cut_exposed(original, left, numbers, [body.low, body.high], look, *width, base) {
+                Ok(found) => found,
+                Err(()) => {
+                    self.unchecked_support = true;
+                    None
+                }
             }) else { continue };
             (*left, *numbers) = rest;
             dropped.taken[body.region] += amount;
@@ -651,7 +672,7 @@ impl Cut {
             changed = true;
         }
         if changed {
-            dropped.detach(left, numbers, bodies, floor);
+            self.unchecked_support |= dropped.detach(left, numbers, bodies, base).is_err();
         }
     }
 }
@@ -663,8 +684,8 @@ struct Dropped<'a> {
 }
 
 impl Dropped<'_> {
-    fn detach(&mut self, mesh: &mut TriMesh, numbers: &mut Vec<u32>, bodies: &[(&Body, f32)], floor: f32) {
-        let Some((kept, loose)) = support::detached(mesh, floor) else { return };
+    fn detach(&mut self, mesh: &mut TriMesh, numbers: &mut Vec<u32>, bodies: &[(&Body, f32)], base: support::Base) -> Result<(), ()> {
+        let Some((kept, loose)) = support::detached(mesh, base)? else { return Ok(()) };
         for shell in loose {
             let region = bodies.iter().map(|(body, _)| (body.region, shell.distance_to(body.low, body.high)))
                 .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map_or(bodies[0].0.region, |closest| closest.0);
@@ -676,6 +697,7 @@ impl Dropped<'_> {
         }
         *mesh = super::part_of(mesh, kept.iter().copied());
         *numbers = kept.into_iter().map(|triangle| numbers[triangle as usize]).collect();
+        Ok(())
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use glam::{Affine3A, Quat, Vec3};
 use horizon_mesh3d::{TriMesh, primitives};
 
-use super::{Carved, Region, RegionShape, Removed, carve};
+use super::{Carved, Region, RegionShape, Removed, carve, carve_upright};
 use super::tests::{hollow, is_closed};
 use super::{INTERIOR, PiecesError, serial};
 
@@ -241,6 +241,26 @@ fn a_neck_narrowed_by_the_cut_gives_way_when_support_is_enabled() {
         assert!(is_closed(&weak.rest));
         assert!((volume(&mesh) - volume(&weak.rest) - weak.taken.iter().sum::<f32>()).abs() < 0.003);
     }
+}
+
+#[test]
+fn a_model_turns_its_direction_of_support_with_gravity() {
+    let mesh = wall(Vec3::new(4.0, 2.0, 0.4), [1, 1, 1], Vec3::ZERO);
+    let region = Region {
+        shape: RegionShape::Box,
+        center: Vec3::X * 0.65,
+        size: Vec3::new(0.24, 2.4, 0.8),
+        jaggedness: 0.0,
+        support_width: Some(0.0),
+        ..Region::default()
+    };
+    let level = carve(&mesh, &[region.clone()], None, Vec3::ONE, &serial).unwrap();
+    assert!(level.rest.positions.iter().any(|point| point.x > 1.9));
+    let tilted = carve_upright(&mesh, &[region], None, Vec3::ONE, Vec3::X, &serial).unwrap();
+    assert!(tilted.rest.positions.iter().all(|point| point.x < 0.54));
+    assert!(tilted.rest.positions.iter().any(|point| point.x < -1.9));
+    assert_eq!(tilted.unchecked_support, 0);
+    assert!((volume(&mesh) - volume(&tilted.rest) - tilted.taken[0]).abs() < 0.003);
 }
 
 #[test]
