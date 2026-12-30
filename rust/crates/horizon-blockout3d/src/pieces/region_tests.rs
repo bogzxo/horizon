@@ -7,7 +7,7 @@ use horizon_mesh3d::{TriMesh, primitives};
 
 use super::{Carved, Region, RegionShape, Removed, carve, carve_upright};
 use super::tests::{hollow, is_closed};
-use super::{INTERIOR, PiecesError, serial};
+use super::{INTERIOR, Masonry, PiecesError, serial};
 
 type Bits = Vec<[u32; 3]>;
 
@@ -112,6 +112,52 @@ fn a_corner_comes_off_and_the_rest_stays_to_the_last_bit() {
     assert!((carved.taken[0] / quarter - 1.0).abs() < 0.4, "{} of {quarter}", carved.taken[0]);
     let slots: HashSet<_> = carved.rest.triangle_slots.iter().map(|slot| carved.rest.slots[usize::from(*slot)].name.as_str()).collect();
     assert!(slots.contains(INTERIOR) && slots.len() == 2, "{slots:?}");
+}
+
+#[test]
+fn masonry_follows_the_courses_and_makes_rubble_of_different_sizes() {
+    let mesh = wall(Vec3::new(4.0, 3.0, 0.19), [24, 24, 2], Vec3::new(0.0, 1.5, 0.0));
+    let origin = Vec3::new(0.019, 0.02, -0.17);
+    let unit = Vec3::new(0.2, 0.08, 0.2);
+    let region = Region {
+        center: Vec3::new(1.8, 2.85, 0.03), size: Vec3::splat(1.45),
+        masonry: Some(Masonry { unit, origin }),
+        removed: Removed::Rubble { pieces: 24 },
+        slot: "broken brick".into(),
+        ..Region::default()
+    };
+    let result = carved(&mesh, &[region], None);
+    assert!(is_closed(&result.rest));
+    assert!(check_untouched(&mesh, &result.rest, |p| p.x > 0.9 && p.y > 1.9) > mesh.indices.len() / 2);
+
+    let mut beds = 0;
+    let mut heads = 0;
+    for (tri, slot) in result.rest.indices.iter().zip(&result.rest.triangle_slots) {
+        if result.rest.slots[usize::from(*slot)].name != "broken brick" {
+            continue;
+        }
+        let [a, b, c] = tri.map(|vertex| result.rest.positions[vertex as usize]);
+        let normal = (b - a).cross(c - a).normalize_or_zero().abs();
+        if normal.y > 0.99 {
+            let course = (a.y - origin.y) / unit.y;
+            assert!((course - course.round()).abs() < 0.002);
+            beds += 1;
+        } else if normal.x > 0.99 {
+            let y = ((a.y + b.y + c.y) / 3.0 - origin.y) / unit.y;
+            let phase = (y.floor() as i32).rem_euclid(2) as f32 * 0.5;
+            let joint = (a.x - origin.x) / unit.x - phase;
+            assert!((joint - joint.round()).abs() < 0.002);
+            heads += 1;
+        }
+    }
+    assert!(beds > 0 && heads > 0);
+
+    let rubble_volume: f32 = result.rubble.iter().map(|piece| piece.volume).sum();
+    assert!((rubble_volume - result.taken[0]).abs() < result.taken[0] * 0.015);
+    assert!(result.rubble.iter().all(|piece| piece.length < 0.61 && is_closed(&piece.mesh)));
+    assert!(result.rubble.iter().any(|piece| piece.length < 0.25));
+    assert!(result.rubble.iter().any(|piece| piece.length > 0.32));
+    assert!(result.rubble.iter().any(|piece| piece.mesh.triangle_slots.iter().any(|slot| piece.mesh.slots[usize::from(*slot)].name == "broken brick")));
 }
 
 #[test]

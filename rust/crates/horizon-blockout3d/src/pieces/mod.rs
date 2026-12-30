@@ -11,6 +11,7 @@
 
 mod cells;
 mod hull;
+mod masonry;
 mod region;
 #[cfg(test)]
 mod region_tests;
@@ -29,6 +30,7 @@ use horizon_mesh3d::{MaterialSlot, TriMesh};
 use crate::csg::{CsgError, Stock};
 use cells::Cell;
 pub use hull::Hull;
+pub use masonry::Masonry;
 pub use region::{Carved, DEFAULT_SUPPORT_WIDTH, Region, RegionShape, Removed, carve, carve_upright};
 pub use repair::open_edges;
 

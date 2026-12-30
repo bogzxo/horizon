@@ -13,8 +13,9 @@ use glam::{Affine3A, DQuat, DVec3, Mat3A, Quat, Vec2, Vec3};
 use horizon_mesh3d::{MaterialSlot, TriMesh};
 
 use super::repair::{self, Corner, Face, NEW};
+use super::masonry::Courses;
 use super::rough::noise;
-use super::{Cutting, INTERIOR, Pattern, Piece, PiecesError, Run, cut_closed, each, serial, support, volume};
+use super::{Cutting, INTERIOR, Masonry, Pattern, Piece, Pieces, PiecesError, Run, cut_closed, each, serial, support, volume};
 use crate::csg::{Carving, CsgError, GRID, snapped};
 
 /// Corners of a region's surface along the shorter half of it, and the most and the least metres between two of them.
@@ -74,6 +75,9 @@ pub struct Region {
     /// give way if it carries too much of the remnant. Zero checks separation alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_width: Option<f32>,
+    /// A joint grid in metres. When omitted, the cut keeps the usual rough fracture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masonry: Option<Masonry>,
 }
 
 impl Default for Region {
@@ -89,6 +93,7 @@ impl Default for Region {
             removed: Removed::Vanish,
             slot: INTERIOR.into(),
             support_width: None,
+            masonry: None,
         }
     }
 }
@@ -139,8 +144,14 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
     if slots.len() >= 256 {
         return Err(PiecesError::TooManySlots(mesh.slots.len()));
     }
-    let places = regions.iter().zip(&slot_of).enumerate();
-    let bodies: Vec<Body> = places.flat_map(|(at, (region, slot))| bodies(at, region, *slot, slots.len(), scale)).collect();
+    let up = up.normalize_or(Vec3::Y);
+    let courses: Vec<_> = regions.iter().map(|region| {
+        let aligned = region.shape != RegionShape::Stroke && (region.rotation * Vec3::Y).dot(up) > 0.9999;
+        region.masonry.filter(|_| aligned).and_then(|masonry| Courses::new(masonry, scale, region.rotation * Vec3::X, up))
+            .filter(|courses| courses.fits((region.center * scale).as_dvec3(), (region.size.abs() * 0.5).as_dvec3()))
+    }).collect();
+    let places = regions.iter().zip(&slot_of).zip(&courses).enumerate();
+    let bodies: Vec<Body> = places.flat_map(|(at, ((region, slot), courses))| bodies(at, region, *slot, slots.len(), scale, *courses)).collect();
 
     let (groups, lone) = groups(mesh, &bodies, scale);
     let (groups, bodies) = (Arc::new(groups), Arc::new(bodies));
@@ -153,7 +164,6 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
             _ => region.support_width.filter(|width| width.is_finite()).map(|width| width.clamp(0.0, 10.0)),
         })
         .collect();
-    let up = up.normalize_or(Vec3::Y);
     let base = support::Base { up, height: mesh.positions.iter().map(|point| (*point * scale).dot(up)).fold(f32::INFINITY, f32::min) };
     let done = each(run, groups.len(), {
         let (groups, bodies) = (groups.clone(), bodies.clone());
@@ -212,16 +222,23 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
         })
         .collect();
     let of: Vec<u8> = falls.iter().map(|(region, ..)| slot_of[*region]).collect();
+    let mortar: Vec<_> = falls.iter().map(|(region, ..)| courses[*region]).collect();
     let falls: Vec<TriMesh> = falls.into_iter().map(|(_, part, ..)| part).collect();
     let broken = match falls.as_slice() {
-        [part] => vec![cut_closed(part, &cuttings[0], Vec3::ONE, run)],
-        _ => each(run, falls.len(), move |at| cut_closed(&falls[at], &cuttings[at], Vec3::ONE, &serial))?,
+        [part] => vec![split_rubble(part, &cuttings[0], mortar[0], run)],
+        _ => {
+            let mortar = mortar.clone();
+            each(run, falls.len(), move |at| split_rubble(&falls[at], &cuttings[at], mortar[at], &serial))?
+        }
     };
     let mut rubble = Vec::new();
-    for (pieces, slot) in broken.into_iter().zip(of) {
+    for ((pieces, slot), masonry) in broken.into_iter().zip(of).zip(mortar) {
         // A splinter that can't be cut isn't missed.
         if matches!(pieces, Err(PiecesError::Cancelled)) {
             return Err(PiecesError::Cancelled);
+        }
+        if masonry.is_some() && let Err(error) = &pieces {
+            return Err(error.clone());
         }
         let Ok(mut pieces) = pieces else { continue };
         pieces.stretch(scale.recip());
@@ -233,6 +250,14 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
         }));
     }
     Ok(Carved { rest: rest.mesh, rubble, taken, whole, unchecked_support })
+}
+
+fn split_rubble(part: &TriMesh, cutting: &Cutting, masonry: Option<Courses>, run: &Run) -> Result<Pieces, PiecesError> {
+    if let Some(masonry) = masonry {
+        masonry.break_out(part, cutting.pieces, cutting.seed, run).map(|pieces| Pieces { pieces, ..Pieces::default() })
+    } else {
+        cut_closed(part, cutting, Vec3::ONE, run)
+    }
 }
 
 pub(super) fn bounds(points: impl Iterator<Item = Vec3>) -> [Vec3; 2] {
@@ -294,7 +319,7 @@ impl Form {
     }
 }
 
-fn bodies(at: usize, region: &Region, slot: u8, slots: usize, scale: Vec3) -> Vec<Body> {
+fn bodies(at: usize, region: &Region, slot: u8, slots: usize, scale: Vec3, courses: Option<Courses>) -> Vec<Body> {
     let size = region.size.abs().as_dvec3() * 0.5;
     let turned = region.rotation.as_dquat();
     let real = |p: Vec3| (p * scale).as_dvec3();
@@ -317,7 +342,11 @@ fn bodies(at: usize, region: &Region, slot: u8, slots: usize, scale: Vec3) -> Ve
     };
     let body = |(form, center, turned): (Form, DVec3, DQuat)| {
         let is_one = form.half().is_finite() && form.half().min_element() > 4.0 / GRID && center.is_finite() && turned.is_normalized();
-        let surface = |go| surface(&form, center, turned, region, go, slot, slots);
+        let surface = |go| {
+            courses.map(|courses| courses.envelope(
+                center, form.half(), matches!(form, Form::Sphere(_)), region.jaggedness, region.seed.wrapping_add(go), slot, numbered(slots),
+            )).unwrap_or_else(|| surface(&form, center, turned, region, go, slot, slots))
+        };
         let tries: Vec<TriMesh> = if is_one { (0..TRIES).map(surface).collect() } else { return None };
         let [low, high] = bounds(tries.iter().flat_map(|mesh| mesh.positions.iter().copied()));
         Some(Body { region: at, tries, low, high })

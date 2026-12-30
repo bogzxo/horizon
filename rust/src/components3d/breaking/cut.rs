@@ -29,6 +29,12 @@ pub struct Cut3D {
     pub thickness: f32,
     /// Minimum width in metres for support at the break. Zero still detaches disconnected pieces.
     pub support_width: f32,
+    /// The repeating masonry joint spacing in metres along x, y (course height), and z. Zero keeps a rough cut.
+    #[serde(default)]
+    pub masonry: Vec3,
+    /// The start of an even course in model space, used to align the fracture with the visible joint pattern.
+    #[serde(default)]
+    pub masonry_origin: Vec3,
     /// What becomes of the part that was cut out.
     pub removed: CutRemoved3D,
     /// About how many pieces of rubble.
@@ -62,6 +68,8 @@ impl Default for Cut3D {
             interior: AssetPath::default(),
             thickness: 0.2,
             support_width: DEFAULT_SUPPORT_WIDTH,
+            masonry: Vec3::ZERO,
+            masonry_origin: Vec3::ZERO,
             removed: CutRemoved3D::Vanish,
             chunks: 24,
             seed: 0,
@@ -84,7 +92,7 @@ impl Component for Cut3D {
 impl Cut3D {
     /// The same for the cutter.
     pub fn cut(&self) -> Cut {
-        use crate::blockout3d::pieces::{Region, Removed};
+        use crate::blockout3d::pieces::{Masonry, Region, Removed};
         let finite = |at: Vec3| if at.is_finite() { at } else { Vec3::ZERO };
         let turn = finite(self.rotation).map(f32::to_radians);
         let pieces = self.chunks.clamp(2, MOST_PIECES as u32);
@@ -96,6 +104,10 @@ impl Cut3D {
             points: self.points.iter().copied().filter(|p| p.is_finite()).collect(),
             jaggedness: self.jaggedness,
             support_width: Some(if self.support_width.is_finite() { self.support_width.max(0.0) } else { DEFAULT_SUPPORT_WIDTH }),
+            masonry: (self.masonry.min_element() > 0.0 && self.masonry.is_finite()).then(|| Masonry {
+                unit: self.masonry,
+                origin: finite(self.masonry_origin),
+            }),
             seed: self.seed,
             removed: if self.removed == CutRemoved3D::Rubble { Removed::Rubble { pieces } } else { Removed::Vanish },
             ..Region::default()
