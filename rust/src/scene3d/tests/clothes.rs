@@ -1,0 +1,128 @@
+//! Garments on a figure whose hand goes along x, a metre a second.
+
+use glam::Affine3A;
+
+use super::*;
+use crate::components3d::{Garment3D, GarmentFile, Garments3D};
+use crate::render3d::nanite::mesh3d::rig::{Bone, Joint, Placement, Rig};
+
+/// A model with these joints, each below the one before it and a metre above it, and a bone for each.
+fn model(joints: &[&str]) -> ReadyMesh3D {
+    let up = Placement { translation: Vec3::Y, ..Placement::IDENTITY };
+    let joint = |(at, name): (usize, &&str)| Joint { name: (*name).into(), parent: at.checked_sub(1).map(|at| at as u32), rest: if at > 0 { up } else { Placement::IDENTITY } };
+    let bone = |joint: usize| Bone { joint: joint as u32, bind: Affine3A::IDENTITY, low: Vec3::ZERO, high: Vec3::ONE };
+    let rig = Rig { joints: joints.iter().enumerate().map(joint).collect(), bones: (0..joints.len()).map(bone).collect(), ..Default::default() };
+    let mut mesh = fixtures::three_levels();
+    mesh.rig = (!joints.is_empty()).then(|| Arc::new(rig));
+    ready(Arc::new(mesh))
+}
+
+fn stage() -> (Stage, EntityId) {
+    let mut stage = bones::stage(2);
+    let mut shelf = stage.shelf.lock().unwrap();
+    shelf.others.insert("glove.glb", model(&["Ada:hand", "zip"]));
+    shelf.others.insert("mitten.glb", model(&["hip", "hand"]));
+    shelf.others.insert("saddle.glb", model(&["back"]));
+    shelf.others.insert("ring.glb", model(&[]));
+    drop(shelf);
+    let file = |(name, slot, more): (&str, &str, &str)| {
+        let text = format!("let garment = {{ slot: \"{slot}\", model: \"{name}.glb\", {more} }};");
+        (path(name), GarmentFile::read(&text).unwrap())
+    };
+    let all = [("glove", "hands", ""), ("mitten", "hands", ""), ("saddle", "outer", ""), ("ring", "neck", "bone: \"hand\""), ("box", "top", "bone: \"tail\"")];
+    Garments3D::new(all.map(file)).provide(&mut stage.world);
+    let id = bones::animated(&mut stage, Vec3::ZERO);
+    (stage, id)
+}
+
+fn path(name: &str) -> AssetPath {
+    AssetPath::new(&format!("{name}.garment.hor"))
+}
+
+fn put_on(stage: &mut Stage, id: EntityId, name: &str) -> crate::scene::ComponentId {
+    stage.world.add(id, Garment3D { garment: path(name), ..Default::default() }).unwrap()
+}
+
+/// What is drawn of an entity.
+fn drawn(frame: &WorldFrame3D, id: EntityId) -> Vec<GpuInstance> {
+    let is = |one: &&GpuInstance| one.flags & INSTANCE_VISIBLE != 0 && one.entity == id.index() as u32;
+    frame.instances.iter().filter(is).copied().collect()
+}
+
+fn place_of(rows: [[f32; 4]; 3]) -> Vec3 {
+    Vec3::new(rows[0][3], rows[1][3], rows[2][3])
+}
+
+#[test]
+fn the_bones_of_a_garment_go_where_those_of_its_figure_go() {
+    let (mut stage, id) = stage();
+    put_on(&mut stage, id, "glove");
+    let mut renderer = FakeRenderer::default();
+    let mut frame = |stage: &mut Stage| {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        assert_eq!(renderer.instances, frame.instances, "all that moves is sent");
+        frame
+    };
+    frame(&mut stage);
+    for second in [1.0, 2.0] {
+        bones::tick(&mut stage, 1.0);
+        let now = frame(&mut stage);
+        let both = drawn(&now, id);
+        assert_eq!(both.len(), 2);
+        assert_ne!(both[0].pose, both[1].pose, "each has a pose of its own");
+        // Only the garment has a bone that isn't at the height of its figure.
+        let poses: Vec<Vec<Vec3>> = both.iter().map(|one| (1..=2).map(|bone| place_of(now.instances[one.pose as usize + bone].world)).collect()).collect();
+        let glove = poses.iter().find(|bones| bones[1].y > 0.0).unwrap();
+        assert_eq!(glove[..], [Vec3::X * second, Vec3::new(second, 1.0, 0.0)], "the zip hangs on the hand");
+    }
+    assert!(stage.extractor.garment_faults().is_empty());
+}
+
+#[test]
+fn what_is_taken_off_is_not_drawn_and_what_is_below_is() {
+    let (mut stage, id) = stage();
+    let glove = put_on(&mut stage, id, "glove");
+    let mitten = put_on(&mut stage, id, "mitten");
+    let meshes = |stage: &mut Stage| -> Vec<u32> { drawn(&stage.frame(), id).iter().map(|one| one.mesh).collect() };
+    let second = meshes(&mut stage);
+    assert_eq!(second.len(), 2, "one garment for the hands");
+    stage.world.set_enabled(mitten, false);
+    let first = meshes(&mut stage);
+    assert!(first.len() == 2 && first != second);
+    stage.world.set_enabled(glove, false);
+    assert_eq!(meshes(&mut stage).len(), 1);
+    stage.world.set_enabled(mitten, true);
+    assert_eq!(meshes(&mut stage), second, "it was kept");
+    stage.world.get_mut::<Mesh3D>(id).unwrap().visible = false;
+    assert!(meshes(&mut stage).is_empty(), "the clothes go with the figure");
+    stage.world.destroy(id);
+    assert!(meshes(&mut stage).is_empty());
+}
+
+#[test]
+fn a_stiff_garment_goes_with_one_bone() {
+    let (mut stage, id) = stage();
+    put_on(&mut stage, id, "ring");
+    stage.move_to(id, Vec3::Z);
+    stage.frame();
+    bones::tick(&mut stage, 1.0);
+    let now = stage.frame();
+    let ring: Vec<_> = drawn(&now, id).into_iter().filter(|one| one.pose == 0).map(|one| place_of(one.world)).collect();
+    assert_eq!(ring, [Vec3::new(1.0, 0.0, 1.0)]);
+}
+
+#[test]
+fn a_garment_that_cannot_be_worn_says_why() {
+    let (mut stage, id) = stage();
+    for name in ["saddle", "box", "scarf"] {
+        put_on(&mut stage, id, name);
+    }
+    stage.shelf.lock().unwrap().others.insert("box.glb", model(&[]));
+    assert_eq!(drawn(&stage.frame(), id).len(), 1, "only the figure");
+    let said = stage.extractor.garment_faults();
+    for why in ["saddle.glb, because their models have no bone with the same name", "the figure has no bone `tail`", "the project has no such garment"] {
+        assert!(said.iter().any(|fault| fault.contains(why)), "{why}: {said:?}");
+    }
+    assert_eq!(said.len(), 3);
+}

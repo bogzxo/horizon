@@ -289,6 +289,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
         "Hair3D",
         hair!("fringe", "crown", "sides", "nape", "tail"),
     ),
+    ("Garment3D", &[slider("denier", 0.0, 120.0, Unit::NONE)]),
     (
         "Terrain3D",
         &[

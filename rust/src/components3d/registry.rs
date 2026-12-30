@@ -231,6 +231,8 @@ pub fn register(registry: &mut Registry) {
         .register(audio_source())
         .register(fog_volume())
         .register(hair())
+        .register(garment())
+        .register(fields!(component::<Outfit3D>("Rendering", "Outfit3D", "Rendering"); bool: hide_covered;))
         .register(fields!(component::<Streaming3D>("Rendering", "Streaming3D", "Rendering"); float: distance;))
         .register(texts!(component::<Area3D>("Rendering", "Area3D", "Rendering"); Asset: scene = AssetPath::new))
         .register(landscape())
@@ -636,6 +638,11 @@ fn hair() -> ComponentType<Hair3D> {
     let hair = group!(hair, sides; float: density, length;);
     let hair = group!(hair, nape; float: density, length;);
     group!(hair, tail; float: density, length;)
+}
+
+fn garment() -> ComponentType<Garment3D> {
+    let garment = texts!(component::<Garment3D>("Rendering", "Garment3D", "Rendering"); Asset: garment = AssetPath::new);
+    fields!(garment; color: tint; float: denier;)
 }
 
 fn camera() -> ComponentType<Camera3D> {

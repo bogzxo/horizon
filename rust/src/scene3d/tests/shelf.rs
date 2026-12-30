@@ -22,6 +22,8 @@ pub(super) struct Shelf {
     /// Goes up when the file on disk changes.
     pub(super) edition: u64,
     pub(super) files: HashMap<u64, ReadyMesh3D>,
+    /// Models that are something else than `files`.
+    pub(super) others: HashMap<&'static str, ReadyMesh3D>,
     pub(super) blocks: Mutex<HashMap<BlockKey, ReadyMesh3D>>,
     pub(super) pieces: Mutex<HashMap<CookId, ReadyMesh3D>>,
     /// What tickets had before their last replacement, while `slow` is on.
@@ -49,6 +51,7 @@ impl MeshLibrary3D for Shelf {
         match &self.tickets[ticket.0 as usize - 1] {
             None => MeshState3D::Failed("released".into()),
             Some(MeshSource::File(path)) if path.as_str() == "missing.glb" => MeshState3D::Failed("no file".into()),
+            Some(MeshSource::File(path)) if self.others.contains_key(path.as_str()) => MeshState3D::Ready(self.others[path.as_str()].clone()),
             Some(MeshSource::File(_) | MeshSource::Terrain(_)) => MeshState3D::Ready(self.files[&self.edition].clone()),
             Some(MeshSource::Block(spec)) => {
                 let mut blocks = self.blocks.lock().unwrap();

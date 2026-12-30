@@ -19,7 +19,7 @@ use crate::assets3d::{
     TextureSource,
 };
 use crate::components3d::{
-    Breakable3D, FieldSet3D, Fence3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
+    Breakable3D, FieldSet3D, Fence3D, Garments3D, LookFile, LookKind, Materials3D, Material3D, Mesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainLayer3D, TerrainLook, sites_in, block_tree, look_files,
     pieces_of,
 };
 use crate::content::{ContentStore, DiskSource};
@@ -79,14 +79,18 @@ impl Wanted {
         }
     }
 
-    /// What the material files of the project read. A script may give any of them to anything.
-    fn read_materials(&mut self, root: &Path, documents: &[String], problems: &mut Vec<String>) {
+    /// What the material files and the garments of the project read. A script may give any of them to anything.
+    fn read_files(&mut self, root: &Path, documents: &[String], problems: &mut Vec<String>) {
         let (files, wrong) = Materials3D::load(documents, |path| std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string()));
         problems.extend(wrong);
         for material in files.all() {
             material.sources().into_iter().for_each(|(source, kind)| self.want_source(source, kind));
         }
         self.materials = files;
+        // The clothes too: a scene names their files, and a script puts on what it likes.
+        let (garments, wrong) = Garments3D::load(documents, |path| std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string()));
+        problems.extend(wrong);
+        self.models.extend(garments.all().map(|(_, garment)| (garment.model.clone(), None, false)));
     }
 
     /// `path` is that of the document.
@@ -450,7 +454,7 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
             Err(why) => problems.push(format!("{path}: {why}")),
         }
     }
-    wanted.read_materials(root, documents, problems);
+    wanted.read_files(root, documents, problems);
     each_document(root, documents, |path, world| match world {
         Ok(world) => {
             wanted.read(path, &world);

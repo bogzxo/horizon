@@ -1,4 +1,4 @@
-# 3D: hair and secondary motion
+# 3D: hair, clothes and secondary motion
 
 ## `Hair3D`
 
@@ -35,6 +35,28 @@ Hair beside or over the face and the short hairs above the forehead. The same fi
 | --- | --- | --- | --- |
 | `density` | float | `1` | Amount of hair in this region, from 0 to 2. Multiplied by the `density` of the component. |
 | `length` | float | `1` | Length in this region, from 0.1 to 1.5. Multiplied by the `length` of the component. Hair tied into a ponytail can't be longer than in the file. |
+
+## `Garment3D`
+
+A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two are for the same slot, the last one is worn.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `garment` | asset | `""` | The garment, for example `clothes/jacket.garment.hor`. The file names the model, the slot and the material. |
+| `tint` | color | `0xffffff` | Color multiplied with that of the fabric. |
+| `denier` | float | `0` | Density of a sheer fabric, from 5 to 100. 0 uses the value of the material. |
+
+## `Outfit3D`
+
+Lets scripts change the clothes of a figure, on the entity with its `Mesh3D` and `Animator3D`.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `hide_covered` | bool | `true` | Whether the parts of the body that the clothes cover are not drawn, so they can't come through the clothes. |
+| `wear(garment: asset, tint?: color, denier?: float)` |  | | Puts on a garment, for example `me.outfit.wear(garments.jacket, tint: 0x443322)`. Replaces what is worn in the same slot. A garment in the slot `full` also replaces `top` and `legs`. |
+| `take_off(slot: choice)` |  | | Takes off the garment in a slot. |
 
 ## `SoftMotion3D`
 

@@ -2572,6 +2572,50 @@ fn scripts_change_the_environment_and_the_renderer() {
     }
 }
 
+#[test]
+fn a_script_changes_what_a_figure_wears() {
+    const SCRIPT: &str = "behaviour Probe { var tick: int = 0; on fixed_tick(dt) {
+        this.tick += 1;
+        let outfit = nodes.Ada.outfit;
+        if this.tick == 1 { outfit.wear(garments.dress, tint: 0xff0000); outfit.wear(\"clothes/tights.garment.hor\", denier: 40); }
+        if this.tick == 2 { outfit.take_off(skin); outfit.wear(garments.shirt); outfit.wear(\"scarf\"); }
+    } }";
+    let scene = "scene 3d
+entity Probe { Probe probe {}, entity Ada {
+    Mesh3D mesh { asset: \"ada.glb\" }, Animator3D animator {}, Outfit3D outfit {}, Garment3D shirt { garment: \"clothes/shirt.garment.hor\" },
+} }";
+    let garment = |slot: &str| format!("let garment = {{ slot: \"{slot}\", model: \"clothes/{slot}.glb\" }};");
+    let [dress, tights, shirt] = ["full", "skin", "top"].map(garment);
+    let files = Files::new(&[
+        ("scripts/Probe.hor", SCRIPT),
+        ("scenes/Main.scene.hor", scene),
+        ("clothes/dress.garment.hor", &dress),
+        ("clothes/tights.garment.hor", &tights),
+        ("clothes/shirt.garment.hor", &shirt),
+        ("clothes/wrong.garment.hor", "let garment = { slot: \"top\" };"),
+    ]);
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    game.host.record_history(20);
+    let wears = |game: &Game| -> Vec<(String, f32)> {
+        let entity = game.world.entity(game.entity("Ada")).unwrap();
+        horizon::components3d::worn(&game.world, entity).map(|(_, own, _)| (own.garment.as_str().to_owned(), own.denier)).collect()
+    };
+    let named = |name: &str, denier: f32| (format!("clothes/{name}.garment.hor"), denier);
+    let expected = [vec![named("dress", 0.0), named("tights", 40.0)], vec![named("shirt", 0.0)]];
+    game.step();
+    assert_eq!(wears(&game), expected[0]);
+    game.step();
+    assert_eq!(wears(&game), expected[1]);
+    let said = game.host.take_output();
+    for why in ["clothes/wrong.garment.hor: model is missing", "`wear` has no effect: garment `scarf` not found"] {
+        assert!(said.contains(why), "{why}: {said}");
+    }
+    game.host.rewind_to_tick(&mut game.world, 1).unwrap();
+    assert_eq!(wears(&game), expected[0]);
+    game.step();
+    assert_eq!(wears(&game), expected[1]);
+}
+
 // ---- the character controller ---------------------------------------------------------------
 
 const COURSE: &str = "scenes/Course.scene.hor";

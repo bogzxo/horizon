@@ -273,14 +273,14 @@ fn key_of(joint: u32, rig: &Rig, anatomy: &Anatomy) -> Option<String> {
     (joint_of(&key, rig, anatomy) == Some(joint)).then_some(key)
 }
 
-fn fields<'a>(value: &'a Value, what: &str) -> Result<&'a [(String, Value)], String> {
+pub(crate) fn fields<'a>(value: &'a Value, what: &str) -> Result<&'a [(String, Value)], String> {
     match value {
         Value::Object(fields) => Ok(fields),
         _ => Err(format!("{what} must be in braces")),
     }
 }
 
-fn find<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+pub(crate) fn find<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
     fields.iter().find(|(key, _)| key == name).map(|(_, value)| value)
 }
 
@@ -289,14 +289,14 @@ fn part<'a>(all: &'a [(String, Value)], name: &str, what: &str) -> Result<&'a [(
     find(all, name).map_or(Ok(&[]), |value| fields(value, &format!("{what}: {name}")))
 }
 
-fn text_of(value: &Value, what: &str) -> Result<String, String> {
+pub(crate) fn text_of(value: &Value, what: &str) -> Result<String, String> {
     match value {
         Value::String(text) => Ok(text.clone()),
         _ => Err(format!("{what} must be text in quotes")),
     }
 }
 
-fn only(fields: &[(String, Value)], known: &[&str], what: &str) -> Result<(), String> {
+pub(crate) fn only(fields: &[(String, Value)], known: &[&str], what: &str) -> Result<(), String> {
     match fields.iter().find(|(key, _)| !known.contains(&key.as_str())) {
         Some((key, _)) => Err(format!("{what}: unknown field {key}. Available: {}", known.join(", "))),
         None => Ok(()),

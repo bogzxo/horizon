@@ -43,6 +43,8 @@ enum Mover<'w> {
     Animator(&'w Animator3D),
     /// Something that is broken, and where it is.
     Breaks(&'w Breakable3D, Affine3A),
+    /// The figure that wears it. Its bones have been found already.
+    Figure(&'w [Affine3A]),
 }
 
 impl Mover<'_> {
@@ -50,6 +52,8 @@ impl Mover<'_> {
         match self {
             Self::Animator(animator) => animator.is_moving(),
             Self::Breaks(breaks, _) => breaks.is_moving(),
+            // The next frame comes by for the figure.
+            Self::Figure(_) => false,
         }
     }
 }
@@ -64,6 +68,10 @@ impl Places {
             Mover::Breaks(breaks, matrix) => {
                 breaks.joints(rig, &matrix, alpha, &mut poses.places);
                 rig.bones_into(&poses.places, &mut self.places);
+            }
+            Mover::Figure(bones) => {
+                self.places.clear();
+                self.places.extend_from_slice(bones);
             }
         }
         self.room = room_of(rig, &self.places);
@@ -142,6 +150,15 @@ impl Extractor3D {
 
     /// Brings the bones of a slot up to date. Its run goes with the animator or with the mesh.
     pub(super) fn pose(&mut self, walk: &Walk, entity: &Entity, at: usize) -> Posed {
+        let on_figure = self.bones_on_figure(at);
+        let posed = self.pose_with(walk, entity, at, on_figure.as_deref());
+        if let Some(room) = on_figure {
+            self.clothes.places = room;
+        }
+        posed
+    }
+
+    fn pose_with(&mut self, walk: &Walk, entity: &Entity, at: usize, on_figure: Option<&[Affine3A]>) -> Posed {
         let Some(slot) = &mut self.slots[at] else { return Posed::default() };
         let rig = || self.meshes.get(slot.mesh?).1?.mesh.rig().cloned();
         let found = match slot.shape {
@@ -150,6 +167,7 @@ impl Extractor3D {
                 let breaks = walk.world.component::<Breakable3D>(slot.component).filter(|breaks| breaks.is_broken());
                 breaks.zip(walk.matrix(slot.component.owner)).map(|(breaks, matrix)| Mover::Breaks(breaks, matrix.into()))
             }
+            Shape::Garment(_) => on_figure.map(Mover::Figure),
             Shape::Block(_) | Shape::Cut(_) | Shape::Terrain(_) => None,
         };
         let Some((mover, rig)) = found.and_then(|mover| Some((mover, rig()?))) else {

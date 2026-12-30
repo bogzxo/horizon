@@ -115,6 +115,8 @@ mod blends;
 #[cfg(feature = "nanite")]
 mod breaking;
 #[cfg(feature = "nanite")]
+mod outfits;
+#[cfg(feature = "nanite")]
 mod locomotion;
 #[cfg(feature = "nanite")]
 mod weather;
@@ -768,6 +770,9 @@ pub struct GameplayHost {
     /// The material files of the project.
     #[cfg(feature = "nanite")]
     materials: Vec<(String, String)>,
+    /// The clothes of the project.
+    #[cfg(feature = "nanite")]
+    garments: Vec<(String, String)>,
     assets: Option<SceneAssets>,
     codecs: Option<SnapshotCodecs>,
     globals: Globals,
@@ -1065,8 +1070,8 @@ fn add_named(known: &mut Vec<(String, String)>, found: Vec<(String, String)>) {
     }
 }
 
-/// `prefabs.guest` is the file of the prefab, `environments.storm` that of a preset and `materials.brick` that of a material. A name
-/// with capitals has a second one without.
+/// `prefabs.guest` is the file of the prefab, `environments.storm` that of a preset, `materials.brick` that of a material and
+/// `garments.jacket` that of something to wear. A name with capitals has a second one without.
 fn name_files(heap: &mut Heap, table: Handle<Object>, files: &[(String, String)]) -> Result<(), Trap> {
     let small = files.iter().map(|(name, path)| (name.to_ascii_lowercase(), path));
     for (name, path) in files.iter().map(|(name, path)| (name.clone(), path)).chain(small) {
@@ -1513,7 +1518,7 @@ impl GameplayHost {
     ) -> Result<Self, GameplayError> {
         let rules = Rules::of(&project)?;
         #[cfg(feature = "nanite")]
-        let (environments, materials) = (project.environments.clone(), project.materials.clone());
+        let (environments, materials, garments) = (project.environments.clone(), project.materials.clone(), project.garments.clone());
         let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, saves, manifest, seed, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project requires an engine with the feature `nanite`".into()));
@@ -1569,7 +1574,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         if is_3d {
             let heap = vm.heap_mut();
-            for (word, files) in [("environments", &environments), ("materials", &materials)] {
+            for (word, files) in [("environments", &environments), ("materials", &materials), ("garments", &garments)] {
                 let table = heap.alloc_object()?;
                 name_files(heap, table, files)?;
                 close(heap, table, word)?;
@@ -1594,6 +1599,8 @@ impl GameplayHost {
             environments,
             #[cfg(feature = "nanite")]
             materials,
+            #[cfg(feature = "nanite")]
+            garments,
             assets,
             codecs: Some(codecs),
             globals,
@@ -3071,16 +3078,21 @@ impl GameplayHost {
             heap.set_field(self.globals.input, "_capture", Value::Null)?;
             self.space.capture_mouse = Some(on);
         }
+        let mut wrong = vec![];
         for &id in changed {
             let Some(view) = self.state.views.get(&id) else { continue };
             for comp in &view.comps {
                 if let Some(kind) = comp.ty.kind3d
                     && world.contains(id)
                 {
+                    if kind == Kind3D::Outfit {
+                        outfits::change(heap, comp.handle, world, id, &mut wrong)?;
+                    }
                     physics3d::carry_out(kind, heap, comp.handle, world, id, &mut self.sounds)?;
                 }
             }
         }
+        wrong.into_iter().for_each(|why| self.say(why));
         Ok(())
     }
 
@@ -3430,6 +3442,7 @@ impl GameplayHost {
             }
             self.provide_presets(world);
             self.provide_materials(world);
+            self.provide_garments(world);
         }
     }
 
@@ -3846,6 +3859,7 @@ impl GameplayHost {
                     ("prefabs", get("prefabs")),
                     ("environments", get("environments")),
                     ("materials", get("materials")),
+                    ("garments", get("garments")),
                     ("layers", get("layers")),
                     ("tags", get("tags")),
                     ("actions", get("actions")),
@@ -5176,7 +5190,7 @@ impl GameplayHost {
         }
         let mut step = Step::new("old values");
         // Going back to before a fault may have brought back other scripts than those it was compiled for.
-        let Made { prepared, sources, noted, scenes, prefabs, environments, materials, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
+        let Made { prepared, sources, noted, scenes, prefabs, environments, materials, garments, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
             Some(made) => made,
             None => self.order(edits).make()?,
         };
@@ -5226,16 +5240,17 @@ impl GameplayHost {
         // The history has this tick with the scripts before.
         world.resources.insert(crate::scene2d::EditedByHand);
         let heap = self.vm.heap_mut();
-        for (word, files) in [("prefabs", &prefabs), ("environments", &environments), ("materials", &materials)] {
+        for (word, files) in [("prefabs", &prefabs), ("environments", &environments), ("materials", &materials), ("garments", &garments)] {
             if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get(word).cloned() {
                 name_files(heap, table, files)?;
             }
         }
         #[cfg(feature = "nanite")]
         {
-            (self.environments, self.materials) = (environments, materials);
+            (self.environments, self.materials, self.garments) = (environments, materials, garments);
             self.provide_presets(world);
             self.provide_materials(world);
+            self.provide_garments(world);
         }
         self.refresh_hooks();
         step.next("objects");

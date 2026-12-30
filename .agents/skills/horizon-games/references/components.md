@@ -62,11 +62,13 @@ What an entity can have, with the page of its fields. A component of your own is
 | `NavMesh3D` | The walkable area for every `NavMeshAgent3D` in this box. The entity is the center of the box, which doesn't rotate with it. Static colliders are ground, and bodies at rest are obstacles. Paths update when walls break, doors open or water rises. Agents larger than `radius` and `height` require their own `NavMesh3D`. |
 | `NavMeshAgent3D` | Moves a figure to a target along a path of its `NavMesh3D`. Belongs on the entity of the `CharacterBody3D`, whose `velocity` it sets while moving. Without a body, it is moved over the ground directly, which is faster but has no collisions or falling. |
 
-## [3D: hair and secondary motion](api-3d-hair.md)
+## [3D: hair, clothes and secondary motion](api-3d-hair.md)
 
 | Component | |
 | --- | --- |
 | `Hair3D` | Hair as strands on the head of a figure, on the entity with its `Mesh3D` and `Animator3D`. Replaces the hair cards of the model up to about 30 m from the camera. With the quality `performance` and in browsers, the hair cards are drawn. |
+| `Garment3D` | A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two are for the same slot, the last one is worn. |
+| `Outfit3D` | Lets scripts change the clothes of a figure, on the entity with its `Mesh3D` and `Animator3D`. |
 | `SoftMotion3D` | Adjusts the secondary motion of a character: follow-through of trunk, head and arms, landing, breathing, soft tissue, hair and skirts. Every `Mesh3D` with an `Animator3D` and a known skeleton has it by default, so add this only to change it. Feet and aim stay exact. |
 
 ## [3D: camera, light and environment](api-3d-light.md)

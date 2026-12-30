@@ -43,6 +43,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "environment-volume-3d": EnvironmentVolume3D,
         "fog-volume-3d": FogVolume3D,
         "hair-3d": Hair3D,
+        "garment-3d": Garment3D,
+        "outfit-3d": Outfit3D,
         "plant-field-3d": PlantField3D,
         "plant-kind-3d": PlantKind3D,
         "scatter-3d": Scatter3D,
@@ -113,6 +115,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<super::LookFiles3D>();
     codecs.host_resource::<super::EnvironmentPresets3D>();
     codecs.host_resource::<super::Materials3D>();
+    codecs.host_resource::<super::Garments3D>();
     // Worked out from the scene. What is broken is in the components and in physics.
     codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.

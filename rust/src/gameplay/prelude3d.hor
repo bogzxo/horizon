@@ -196,7 +196,18 @@ class PathView3D { public:
     func position_at(distance: dynamic): dynamic => __path_position(this._entity, distance);
     func distance_at(position: dynamic): dynamic => __path_distance(this._entity, position);
 }
+class OutfitView3D { public:
+    // The last one first.
+    var _changes: dynamic = null;
+    func wear(garment: dynamic, tint: dynamic = null, denier: dynamic = null) {
+        this._changes = new { wear: garment, tint: tint, denier: denier, before: this._changes };
+    }
+    func take_off(slot: text) {
+        this._changes = new { take_off: slot, before: this._changes };
+    }
+}
 func make_path_view3d(): PathView3D => PathView3D();
+func make_outfit_view3d(): OutfitView3D => OutfitView3D();
 func make_ground_view3d(): GroundView3D => GroundView3D();
 func make_camera_view3d(): CameraView3D => CameraView3D();
 func make_animator_view3d(): AnimatorView3D => AnimatorView3D();
