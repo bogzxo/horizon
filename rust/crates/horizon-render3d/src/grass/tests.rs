@@ -203,8 +203,8 @@ fn streamed_meadow_covers_the_ground() {
             keep(&format!("{}_meadow_from_{height}_m", rig.name), &frame.hdr, 4_000.0);
         }
         let luma = colors.map(|color| color.dot(Vec3::new(0.2126, 0.7152, 0.0722)));
-        let low = luma.into_iter().fold(f32::INFINITY, f32::min);
-        let high = luma.into_iter().fold(0.0, f32::max);
+        let [near, middle, far] = luma;
+        let (low, high) = (middle.min(far), middle.max(far));
         println!("{} grass from 2, 10 and 30 m: {colors:.1?} luminance {luma:.1?}", rig.name);
         // Inspect just the terrain under the blades. Use the colour buffer
         // so the sun cannot impose its direction on the spectrum.
@@ -235,6 +235,9 @@ fn streamed_meadow_covers_the_ground() {
         // narrower than a pixel, and is 0.745 with it.
         assert!(coverage >= 0.74);
         assert!(low > 0.0 && high <= 1.05 * low);
+        // The view from 2 m looks flat across blades in the sun, and the other two look down between them. That makes it 18 % brighter. At
+        // the same angle it isn't: from 45 degrees it is the darkest of the three.
+        assert!(near <= 1.2 * low && high <= 1.2 * near);
     });
 }
 
