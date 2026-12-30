@@ -267,18 +267,17 @@ pub(crate) struct Buildings {
     preview: Option<Preview>,
     preview_changed: BTreeSet<EntityId>,
     faults: BTreeSet<EntityId>,
-    materials: HashMap<EntityId, BuildingLooks>,
 }
 
 #[derive(Default)]
-struct BuildingLooks {
+pub(crate) struct BuildingLooks {
     block_files: Option<Vec<String>>,
     plan_files: Option<[AssetPath; 4]>,
     materials: Vec<Material3D>,
 }
 
 impl BuildingLooks {
-    fn refresh(&mut self, entity: &Entity) {
+    pub(crate) fn refresh(&mut self, entity: &Entity) -> &[Material3D] {
         let block = entity
             .enabled_components::<BlockMesh3D>()
             .find(|block| !block.mesh.is_empty());
@@ -303,15 +302,8 @@ impl BuildingLooks {
             self.plan_files = plan.map(|files| files.map(AssetPath::clone));
             self.materials = building_materials(entity).collect();
         }
+        &self.materials
     }
-}
-
-pub(crate) fn cached_building_materials(world: &World, owner: EntityId) -> &[Material3D] {
-    world
-        .resources
-        .get::<Buildings>()
-        .and_then(|state| state.materials.get(&owner))
-        .map_or(&[], |looks| looks.materials.as_slice())
 }
 
 pub(super) fn watch_building(ctx: &mut Context<'_>) {
@@ -427,7 +419,6 @@ pub fn show_buildings(world: &mut World) -> bool {
         state.children.retain(|_, owner| *owner != id);
         if let Some(entity) = world.entity(id).filter(|entity| is_building(entity)) {
             state.owners.insert(id);
-            state.materials.entry(id).or_default().refresh(entity);
             let mut nodes = world.children_of(id).unwrap_or_default().to_vec();
             while let Some(child) = nodes.pop() {
                 state.children.insert(child.index(), id);
@@ -435,7 +426,6 @@ pub fn show_buildings(world: &mut World) -> bool {
             }
         } else {
             state.owners.remove(&id);
-            state.materials.remove(&id);
         }
         if let Some(why) = invalid_plan(world, id) {
             if state.faults.insert(id) {
