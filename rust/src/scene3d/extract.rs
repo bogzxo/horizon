@@ -13,7 +13,7 @@ use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D, Garment3D, Garments3D, Hair3D,
+    AudioArea3D, AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, CameraFade3D, CastShadows3D, DirectionalLight3D, Exposure3D, FogShape3D, FogVolume3D, Garment3D, Garments3D, Hair3D,
     Terrain3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, Materials3D, Mesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Growth3D, Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, Environment3D, EnvironmentPresets3D, EnvironmentVolume3D,
@@ -937,6 +937,9 @@ impl Extractor3D {
         let _slow = SlowRender::scope("3D scene", "write down the frame");
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
+            if let Some(drawings) = world.resources.get::<crate::render3d::DebugDraw3D>() {
+                out.debug_draw.clone_from(drawings);
+            }
             out.lights.extend_from_slice(&self.lights);
             out.light_ids.extend_from_slice(&self.light_ids);
             out.probes.extend_from_slice(&self.probes);
@@ -1562,7 +1565,9 @@ impl Extractor3D {
                 if let (true, Some(matrix)) = place() {
                     self.flows.listed.push((info.id, matrix));
                 }
-            } else if kind == TypeId::of::<AudioSource3D>() && walk.world.hierarchy_enabled(id) {
+            } else if (kind == TypeId::of::<AudioSource3D>() || kind == TypeId::of::<AudioArea3D>())
+                && walk.world.hierarchy_enabled(id)
+            {
                 if let Some(matrix) = place().1 {
                     self.sounds.push((info.id, matrix));
                 }

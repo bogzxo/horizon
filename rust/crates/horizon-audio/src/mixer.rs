@@ -359,6 +359,11 @@ impl AudioMixer {
         self.notes().metres = Some(metres);
     }
 
+    /// Blends the automatic room size with a decay specified in seconds.
+    pub fn blend_room_decay(&self, metres: f32, seconds: f32, weight: f32) {
+        self.set_room(metres + (Room::metres_for_seconds(seconds) - metres) * weight.clamp(0.0, 1.0));
+    }
+
     /// How far the head of whoever listens is under water, from 0 to 1. Everything but the interface is dull then, on top of what
     /// [`set_bus_filter`](Self::set_bus_filter) does.
     pub fn set_under_water(&self, share: f32) {

@@ -13,6 +13,8 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### New
 
+- **3D debug drawing.** A `DebugDraw3D` world resource displays colored triangles and lines after tone mapping. It keeps drawings on the GPU, supports temporary lines, and can hide or fade the parts behind scene geometry.
+- **Horizon UI** supports labels anchored to scene points and lists whose height is limited to a given number of rows.
 - **Fixed-update catch-up has a time budget.** Set `fixed_update_budget_share` in `project.hor` to the portion of the frame interval available for fixed ticks. The default is 50 percent. If the budget runs out, the game drops the remaining catch-up ticks and simulation runs slower than real time. Set it to 0 to disable the budget.
 - **Paths carry roads, curved models, and tubes.** `Road3D::surface` gives the road a mesh and connects crossing roads at junctions. `PathMesh3D::fit` can bend a static model around corners. `Tube3D` makes cables, ropes and pipes. Scene streaming counts the extent of the path's control points.
 - **Hair follows its guides.** `HairStyle` holds where the guides of a groom are now, the length of each, density, clumps, waves and frizz per guide, partings and hair ties. Strands move once per change, so hair with a style costs as much per frame as hair without. Partings and hair ties are stored and don't move hair yet.

@@ -86,7 +86,7 @@ mod play {
     use super::SoundRequests3D;
     use crate::assets2d::SceneAssets;
     use crate::assets3d::AssetPath;
-    use crate::components3d::{AudioBus3D, AudioRolloff3D, AudioSource3D};
+    use crate::components3d::{AudioArea3D, AudioBus3D, AudioRolloff3D, AudioSource3D};
     use crate::content::ContentStore;
     use crate::nature::Waters;
     use crate::physics3d::{BodyKind3D, CharacterBody3D, Filter, Physics3D, RigidBody3D};
@@ -341,6 +341,8 @@ mod play {
         hidden: Hidden,
         /// The frame that last came by.
         seen: u32,
+        /// Whether the listener was within the last audible boundary of an audio area.
+        in_area: bool,
     }
 
     /// A sound at a place that belongs to nobody.
@@ -360,6 +362,7 @@ mod play {
         sunk: f32,
         /// How loud the room sends a sound back.
         closed: f32,
+        area_wet: f32,
         mixer: &'a AudioMixer,
         now: f64,
     }
@@ -367,9 +370,9 @@ mod play {
     impl Source {
         /// Starts it if it is time, and tells the mixer how it is heard now.
         fn hear(&mut self, from: &AudioSource3D, place: &Affine3, hearing: &Hearing) {
-            let &Hearing { ref walls, waters, ref ears, sunk: under, closed, mixer, now } = hearing;
+            let &Hearing { ref walls, waters, ref ears, sunk: under, closed, area_wet, mixer, now } = hearing;
             let (mut volume, side) = heard(from, place, ears);
-            let mut space = VoiceSpace::default();
+            let mut space = VoiceSpace { echo: area_wet * from.reverb.clamp(0.0, 1.0), ..VoiceSpace::default() };
             if from.spatialize && volume > 0.0 && (self.wanted || self.voice.is_some()) {
                 if let Some(walls) = walls.as_ref().filter(|_| from.occlusion > 0.0 && SOUND_WALLS.on()) {
                     let hidden = self.hidden.look(walls, ears.translation.into(), place.translation.into());
@@ -377,7 +380,8 @@ mod play {
                 }
                 // A room is full of a sound also where its source is far or behind a corner, so the echo goes down with the
                 // root of the distance only.
-                space.echo = closed * from.reverb.clamp(0.0, 1.0) * (from.volume / volume).clamp(1.0, 16.0).sqrt();
+                let reflected = closed * from.reverb.clamp(0.0, 1.0) * (from.volume / volume).clamp(1.0, 16.0).sqrt();
+                space.echo = space.echo.max(reflected);
                 volume *= 1.0 - TAKEN * space.muffled;
                 // What is dull for ears under water is so for all sounds together, see `AudioMixer::set_under_water`.
                 let below = sunk(waters, place.translation.into());
@@ -463,7 +467,11 @@ mod play {
             }
             self.frames = self.frames.wrapping_add(1);
             for (id, _) in places {
-                self.meet(world, *id, mixer);
+                if let Some(from) = world.component::<AudioSource3D>(*id) {
+                    self.meet(world, *id, mixer, &from.clip, from.autoplay);
+                } else if let Some(area) = world.component::<AudioArea3D>(*id) {
+                    self.meet(world, *id, mixer, &area.sound, false);
+                }
             }
             let frames = self.frames;
             self.sources.retain(|id, source| {
@@ -472,16 +480,16 @@ mod play {
                     let loops = source.wanted || source.voice.as_ref().is_some_and(|voice| voice.told.looping);
                     source.stop(mixer, LET_GO);
                     source.wanted = loops;
+                    source.in_area = false;
                 }
-                source.seen == frames || world.component::<AudioSource3D>(*id).is_some()
+                source.seen == frames || world.component::<AudioSource3D>(*id).is_some() || world.component::<AudioArea3D>(*id).is_some()
             });
-            if let Some(requests) = world.resources.get_mut::<SoundRequests3D>() {
-                for (entity, play) in requests.asked.drain(..) {
-                    let Some((id, _)) = places.iter().find(|(id, _)| id.owner == entity) else { continue };
-                    let Some(source) = self.sources.get_mut(id) else { continue };
-                    source.stop(mixer, 0.0);
-                    source.wanted = play;
-                }
+            let requests = world.resources.get_mut::<SoundRequests3D>().map_or_else(Vec::new, |requests| std::mem::take(&mut requests.asked));
+            for (entity, play) in requests {
+                let Some((id, _)) = places.iter().find(|(id, _)| id.owner == entity && world.component::<AudioSource3D>(*id).is_some()) else { continue };
+                let Some(source) = self.sources.get_mut(id) else { continue };
+                source.stop(mixer, 0.0);
+                source.wanted = play;
             }
             let seconds = (now - std::mem::replace(&mut self.last, now)).clamp(0.0, 1.0) as f32;
             let walls = Walls::new(world, listener);
@@ -490,13 +498,58 @@ mod play {
             if let Some(walls) = walls.as_ref().filter(|_| SOUND_ROOMS.on()) {
                 self.around.look(walls, head, seconds);
                 closed = self.around.closed * SENT_BACK;
+            }
+            let areas: Vec<_> = places.iter().filter_map(|(id, place)| {
+                let area = world.component::<AudioArea3D>(*id)?;
+                Some((*id, area, area.weight(*place, head)))
+            }).collect();
+            let (wet, decay, covers) = areas.iter().fold((0.0_f32, 0.0_f32, 0.0_f32), |(wet, decay, covers), (_, area, weight)| {
+                let preset = area.reverb.preset.decay();
+                if preset == 0.0 || !area.reverb.wet.is_finite() {
+                    return (wet, decay, covers);
+                }
+                let share = weight * area.reverb.wet.clamp(0.0, 1.0);
+                if share == 0.0 {
+                    return (wet, decay, covers);
+                }
+                let seconds = if area.reverb.decay.is_finite() && area.reverb.decay > 0.0 {
+                    area.reverb.decay.clamp(0.25, 6.0)
+                } else {
+                    preset
+                };
+                (wet + share, decay + seconds * share, covers.max(*weight))
+            });
+            if wet > 0.0 {
+                mixer.blend_room_decay(self.around.metres, decay / wet, covers);
+                closed *= 1.0 - covers;
+            } else {
                 mixer.set_room(self.around.metres);
             }
             let waters = world.resources.get::<Waters>();
-            let hearing = Hearing { walls, waters, ears, sunk: sunk(waters, head), closed, mixer, now };
+            let hearing = Hearing { walls, waters, ears, sunk: sunk(waters, head), closed, area_wet: wet.min(1.0), mixer, now };
             for (id, place) in places {
                 if let (Some(from), Some(source)) = (world.component::<AudioSource3D>(*id), self.sources.get_mut(id)) {
                     source.hear(from, place, &hearing);
+                }
+            }
+            for (id, area, weight) in areas {
+                let Some(source) = self.sources.get_mut(&id) else { continue };
+                let inside = weight > 0.0;
+                if inside && !source.in_area {
+                    source.wanted = true;
+                } else if !inside && source.in_area {
+                    source.stop(mixer, LET_GO);
+                }
+                source.in_area = inside;
+                if inside {
+                    let from = AudioSource3D {
+                        volume: area.volume * weight,
+                        looping: area.looping,
+                        bus: area.bus,
+                        spatialize: false,
+                        ..Default::default()
+                    };
+                    source.hear(&from, &ears, &hearing);
                 }
             }
             for one in &mut self.placed {
@@ -525,6 +578,7 @@ mod play {
                     voice: None,
                     hidden: Hidden::default(),
                     seen: 0,
+                    in_area: false,
                 };
                 self.placed.push(Placed { from, place: Affine3::from_translation(at), source, since: now });
             }
@@ -549,29 +603,29 @@ mod play {
         }
 
         /// Makes sure that a source is known, and that its clip is on its way.
-        fn meet(&mut self, world: &World, id: ComponentId, mixer: &AudioMixer) {
-            let Some(from) = world.component::<AudioSource3D>(id) else { return };
+        fn meet(&mut self, world: &World, id: ComponentId, mixer: &AudioMixer, path: &AssetPath, autoplay: bool) {
             if let Some(source) = self.sources.get_mut(&id)
-                && source.path == from.clip
+                && source.path == *path
             {
                 source.seen = self.frames;
                 return;
             }
-            let clip = self.clip(world, &from.clip);
+            let clip = self.clip(world, path);
             let source = self.sources.entry(id).or_insert_with(|| Source {
-                path: from.clip.clone(),
+                path: path.clone(),
                 clip: clip.clone(),
-                wanted: from.autoplay,
+                wanted: autoplay,
                 voice: None,
                 hidden: Hidden::default(),
                 seen: 0,
+                in_area: false,
             });
             source.seen = self.frames;
-            if source.path != from.clip {
+            if source.path != *path {
                 // Somebody chose another file while it played.
                 let plays = source.wanted || source.voice.is_some();
                 source.stop(mixer, LET_GO);
-                (source.path, source.clip, source.wanted) = (from.clip.clone(), clip, plays);
+                (source.path, source.clip, source.wanted) = (path.clone(), clip, plays);
             }
         }
 
@@ -779,6 +833,34 @@ mod play {
             stage.ask(true);
             let heard = (0..20).take_while(|_| stage.frame() != [0.0; 2]).count();
             assert!((9..=11).contains(&heard), "a second of sound was heard for {heard} tenths");
+        }
+
+        #[test]
+        fn an_audio_area_starts_and_fades_without_a_script() {
+            let mut stage = Stage::new(AudioSource3D::default());
+            let area = stage.world.spawn("Wind");
+            stage.world.set_spatial(area, crate::scene::Spatial::D3(Transform3D {
+                position: Vec3::new(8.0, 0.0, 4.0),
+                ..Default::default()
+            }));
+            stage.world.add(area, AudioArea3D {
+                size: Vec3::splat(2.0),
+                sound: AssetPath::new("horn.ogg"),
+                fade: 2.0,
+                ..Default::default()
+            });
+            assert_eq!(stage.frame(), [0.0; 2]);
+            let mut hears_at = |x| {
+                stage.world.entity_mut(area).unwrap().transform3d_mut().unwrap().position.x = x;
+                let _ = stage.frame();
+                stage.frame()
+            };
+            let full = hears_at(0.0);
+            let half = hears_at(2.0);
+            let silent = hears_at(3.5);
+            assert!(full.iter().all(|sample| (*sample - 0.5).abs() < 0.01), "{full:?}");
+            assert!(half.iter().all(|sample| (*sample - 0.25).abs() < 0.01), "{half:?}");
+            assert_eq!(silent, [0.0; 2]);
         }
 
         /// The sounds of a scene that goes, first while it still draws and then without it.
