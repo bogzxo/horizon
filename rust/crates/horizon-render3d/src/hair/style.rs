@@ -4,12 +4,17 @@
 //! and a strand point goes along with the points of its three guides beside it, see follow.wgsl. So many small changes don't add up to
 //! an error, the shape that a strand has around its guides stays, and without changes it is exactly the one of the file.
 
+use std::sync::Arc;
+
 use glam::{Quat, Vec3};
 
-use super::Groom;
+use super::{Follows, Groom};
 
 /// How far strands stand around their guides, in meters. The box around changed hair has so much room.
 const AROUND: f32 = 0.04;
+/// From the root on, the share of a strand on which its root is brought back to the skin, as in follow.wgsl.
+#[cfg(not(target_arch = "wasm32"))]
+const ROOTED: f32 = 0.4;
 /// How long a guide may be, as a share of itself in the file.
 pub const LONGEST: f32 = 4.0;
 /// The number in [`GuideMark::density`] for as many strands as in the file.
@@ -65,6 +70,15 @@ pub struct HairRing {
     pub radius: f32,
 }
 
+/// Which way the hair faces at each point of its strands, and how much light arrives there, after a change. It is calculated once after a
+/// change, see `Shading`, and kept in the file, so a game has nothing to calculate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HairShade {
+    /// Octahedral, as the normals of a groom.
+    pub normals: Vec<[u8; 2]>,
+    pub openness: Vec<u8>,
+}
+
 /// Changes to a groom. It has as many guides, with as many points, as the groom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HairStyle {
@@ -74,6 +88,8 @@ pub struct HairStyle {
     pub marks: Vec<GuideMark>,
     pub partings: Vec<Parting>,
     pub rings: Vec<HairRing>,
+    /// Without it, normals turn along with the guides, and the light that arrives is that in the file.
+    pub shade: Option<Arc<HairShade>>,
 }
 
 /// What a view has to know of a style before it draws.
@@ -131,7 +147,9 @@ impl HairStyle {
 
     /// Whether it was made for this groom.
     pub fn fits(&self, groom: &Groom) -> bool {
-        self.places.len() == groom.guide_places.len() && self.marks.len() == groom.guides() as usize
+        let points = groom.places.len();
+        let is_shade = |shade: &Arc<HairShade>| shade.normals.len() == points && shade.openness.len() == points;
+        self.places.len() == groom.guide_places.len() && self.marks.len() == groom.guides() as usize && self.shade.as_ref().is_none_or(is_shade)
     }
 
     /// The turn of each guide point. Each one turns on from the point before it by as little as there is, so that hair around a guide
@@ -158,4 +176,55 @@ impl HairStyle {
         }
         turns
     }
+}
+
+/// How much of a strand its guides leave, as a share of its length in the file, and how many strands there are for each one in the file. The
+/// same as in follow.wgsl.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn left(own: &Follows, style: &HairStyle) -> (f32, f32) {
+    let ([second, third], from, to) = (own.shares.map(|share| f32::from(share) / 255.0), f32::from(own.from) / 255.0, f32::from(own.to) / 255.0);
+    let marks = own.guides.map(|guide| style.marks[usize::from(guide)]);
+    let mean = |value: &dyn Fn(&GuideMark) -> f32| value(&marks[0]) * (1.0 - second - third) + value(&marks[1]) * second + value(&marks[2]) * third;
+    let (long, density) = (mean(&|mark| mark.length), mean(&|mark| f32::from(mark.density)) / f32::from(DENSE));
+    let reach = (to - from).max(1.0 / 255.0);
+    let left = if long > 1.0 { 1.0 + (long - 1.0) / reach.max(0.1) } else { ((long - from) / reach).clamp(0.0, 1.0) };
+    (left, if left <= 0.0 { 0.0 } else { density })
+}
+
+/// Where each point of each strand is in a style, on the figure at rest. The same as follow.wgsl calculates on the graphics card.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn follow(groom: &Groom, style: &HairStyle) -> Vec<Vec3> {
+    let long = groom.points as usize;
+    let turns = style.turns(groom);
+    let mut places = vec![Vec3::ZERO; groom.places.len()];
+    super::field::each_part(&mut places, long, |strand, places| {
+        let own = &groom.follows[strand];
+        let ([second, third], from, to) = (own.shares.map(|share| f32::from(share) / 255.0), f32::from(own.from) / 255.0, f32::from(own.to) / 255.0);
+        let shares = [1.0 - second - third, second, third];
+        let gone = |share: f32, place: Vec3| {
+            let along = (from + (to - from) * share) * (long - 1) as f32;
+            let first = (along as usize).min(long - 2);
+            let part = (along - first as f32).min(1.0);
+            let mut off = Vec3::ZERO;
+            for (guide, share) in own.guides.into_iter().zip(shares) {
+                for (at, weight) in [(first, share * (1.0 - part)), (first + 1, share * part)] {
+                    let point = usize::from(guide) * long + at;
+                    let turn = &turns[point];
+                    // Nothing at all where nothing is changed, and no rounding either.
+                    if weight > 0.0 && *turn != Turn::NONE {
+                        let beside = place - groom.guide_place(point);
+                        off += weight * (turn.rotation * beside - beside + turn.shift);
+                    }
+                }
+            }
+            off
+        };
+        let root = gone(0.0, groom.place(strand * long));
+        for (at, to) in places.iter_mut().enumerate() {
+            let (share, place) = (at as f32 / (long - 1) as f32, groom.place(strand * long + at));
+            let part = (share / ROOTED).min(1.0);
+            *to = place + gone(share, place) - root * (1.0 - part * part * (3.0 - 2.0 * part));
+        }
+    });
+    places
 }

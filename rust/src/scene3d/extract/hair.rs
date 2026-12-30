@@ -6,7 +6,7 @@
 use super::*;
 use crate::components3d::Hair3D;
 use crate::components3d::HairRegion3D;
-use crate::render3d::hair::{Groom, Hair, HairPart};
+use crate::render3d::hair::{Groom, Hair, HairPart, HairStyle};
 
 /// The slot of the cards, and one more, has six bits in the flags.
 const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
@@ -23,6 +23,11 @@ pub struct HairFault {
     /// The file itself can't be read. Otherwise it doesn't fit the model.
     pub is_unreadable: bool,
 }
+
+/// A resource of a world: the hair of single figures in place of the style in their `.groom` file, while an editor changes it, or after a
+/// haircut in a game. The figure is the entity with the [`Hair3D`]. A style that was made for another groom changes nothing.
+#[derive(Clone, Debug, Default)]
+pub struct HairStyles3D(pub HashMap<EntityId, Arc<HairStyle>>);
 
 /// How a groom sits on a mesh.
 pub(super) struct Fit {
@@ -108,6 +113,7 @@ impl Extractor3D {
         hairs.out.clear();
         let mut dressed = Vec::with_capacity(hairs.listed.len());
         let files = world.resources.get::<LookFiles3D>();
+        let styles = world.resources.get::<HairStyles3D>();
         hairs.is_loading = files.is_some_and(|files| files.grooms_to_come > 0);
         for id in &hairs.listed {
             let Some(hair) = world.component::<Hair3D>(*id) else { continue };
@@ -139,7 +145,7 @@ impl Extractor3D {
             self.write(at as usize, GpuInstance { flags: now.flags & !CARDS | flags, ..now });
             dressed.push(at);
             hairs.out.push(Hair {
-                style: groom.style.clone(),
+                style: styles.and_then(|styles| styles.0.get(&id.owner)).or(groom.style.as_ref()).cloned(),
                 groom,
                 instance: at,
                 bones: bones.clone(),

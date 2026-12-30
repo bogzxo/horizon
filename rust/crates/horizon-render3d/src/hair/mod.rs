@@ -12,7 +12,13 @@
 //!
 //! How many strands there are goes by the height of the hair on the screen, so a view from afar costs next to nothing.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod brush;
+#[cfg(not(target_arch = "wasm32"))]
+mod field;
 mod groom;
+#[cfg(not(target_arch = "wasm32"))]
+mod shade;
 mod style;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -24,8 +30,14 @@ use glam::{Mat3, Vec3};
 use horizon_nanite::gpu::{GpuInstance, GpuView, INSTANCE_VISIBLE};
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use brush::{Brush, Brushes, Picked, Stroke};
+#[cfg(not(target_arch = "wasm32"))]
+pub use field::HeadField;
 pub use groom::{Follows, Groom, GroomError, Hair, HairPart, HairRegion, MOST_PAIRS};
-pub use style::{DENSE, GuideMark, HairRing, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shade::Shading;
+pub use style::{DENSE, GuideMark, HairRing, HairShade, HairStyle, LONGEST, MOST_PARTING_POINTS, MOST_PARTINGS, MOST_RINGS, Parting};
 use style::Extent;
 
 use crate::api::{Camera, Projection3D, RenderWorld3D, Settings3D, View3D};
@@ -58,9 +70,9 @@ pub const PASSES: &[PassDesc] = &[
         entry: "cs_follow",
         also: &[],
         kind: PassKind::Compute,
-        max_storage: 4,
+        max_storage: 5,
         shader: &[COMMON, include_str!("follow.wgsl")],
-        groups: &[&[uniform::<GpuFollow>(0, C), storage(1, C), storage(2, C), storage(3, C), storage_mut(4, C)]],
+        groups: &[&[uniform::<GpuFollow>(0, C), storage(1, C), storage(2, C), storage(3, C), storage_mut(4, C), storage(5, C)]],
     },
 ];
 const POSE: usize = 0;
@@ -130,7 +142,8 @@ struct GpuFollow {
     guide_words: u32,
     new_size: [f32; 3],
     guides: u32,
-    unused: [u32; 4],
+    is_shaded: u32,
+    unused: [u32; 3],
 }
 
 /// The number that code has set, within what makes sense, or `usual` for one that is none.
@@ -374,6 +387,10 @@ struct Follower {
     given: wgpu::Buffer,
     follows: wgpu::Buffer,
     turns: wgpu::Buffer,
+    /// A word for each point: its normal and the light that arrives there.
+    shades: wgpu::Buffer,
+    /// What is in `shades`.
+    shade: Option<Arc<HairShade>>,
     group: wgpu::BindGroup,
     /// The last frame in which something changed.
     used: u32,
@@ -399,14 +416,15 @@ impl Follower {
         gpu.queue.write_buffer(&follows, 0, bytemuck::cast_slice(&own));
         let turns = storage_buffer(gpu, "hair: turns of guides", groom.guide_places.len() as u64 * 32);
         let given = buffer(gpu, "hair that follows", size_of::<GpuFollow>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        let all = [&given, &in_file, &follows, &turns, points];
+        let shades = storage_buffer(gpu, "hair: normals after a change", groom.places.len() as u64 * 4);
+        let all = [&given, &in_file, &follows, &turns, points, &shades];
         let all: Vec<_> = all.iter().enumerate().map(|(at, buffer)| (at as u32, buffer.as_entire_binding())).collect();
         let group = bind(gpu, "strands that follow", &kit.layouts[0], &all);
-        Self { given, follows, turns, group, used: 0 }
+        Self { given, follows, turns, shades, shade: None, group, used: 0 }
     }
 
     /// Hands over where the guides are now. They are also written into `points`, where clumps are drawn to them.
-    fn write(&self, gpu: &Gpu, groom: &Groom, style: &HairStyle, extent: Extent, points: &wgpu::Buffer) {
+    fn write(&mut self, gpu: &Gpu, groom: &Groom, style: &HairStyle, extent: Extent, points: &wgpu::Buffer) {
         let strand_words = groom.strands() * groom.points * 3;
         let size = extent.high - extent.low;
         let given = GpuFollow {
@@ -419,7 +437,8 @@ impl Follower {
             // A box may be flat.
             new_size: size.max(Vec3::splat(1.0e-6)).into(),
             guides: groom.guides(),
-            unused: [0; 4],
+            is_shaded: style.shade.is_some().into(),
+            unused: [0; 3],
         };
         gpu.queue.write_buffer(&self.given, 0, bytemuck::bytes_of(&given));
         let marks: Vec<u32> = mark_words(style).collect();
@@ -429,6 +448,12 @@ impl Follower {
             [x, y, z, w, a, b, c, 0.0]
         }).collect();
         gpu.queue.write_buffer(&self.turns, 0, bytemuck::cast_slice(&turns));
+        // It stays the same while somebody combs.
+        if let Some(shade) = style.shade.as_ref().filter(|shade| self.shade.as_ref().is_none_or(|known| !Arc::ptr_eq(known, shade))) {
+            let words: Vec<u32> = shade.normals.iter().zip(&shade.openness).map(|([u, v], open)| u32::from_le_bytes([*u, *v, *open, 0])).collect();
+            gpu.queue.write_buffer(&self.shades, 0, bytemuck::cast_slice(&words));
+            self.shade = Some(shade.clone());
+        }
         let in_box = |place: &Vec3| ((*place - extent.low) / Vec3::from(given.new_size)).clamp(Vec3::ZERO, Vec3::ONE) * 65535.0;
         let guides: Vec<u32> = style.places.iter().flat_map(|place| {
             let [x, y, z] = in_box(place).round().to_array().map(|value| value as u32);

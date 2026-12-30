@@ -52,7 +52,7 @@ struct Triangles {
 
 /// A tree in which every node has eight children. The nodes of a level lie behind each other, so the children of
 /// node `n` are the eight from `8 * n` on, one level further down.
-pub(crate) struct Near {
+pub struct Near {
     /// The root first. The last level has the boxes of the `leaves`.
     levels: Vec<Vec<Boxes>>,
     leaves: Vec<Triangles>,
@@ -60,8 +60,9 @@ pub(crate) struct Near {
 
 /// What is nearest to a place.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Found {
+pub struct Found {
     pub away: f64,
+    /// The number of the triangle.
     pub face: u32,
 }
 

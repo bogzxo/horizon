@@ -45,6 +45,8 @@ mod stack;
 mod wind;
 
 pub use jobs::{Jobs, SerialJobs};
+#[cfg(not(target_arch = "wasm32"))]
+pub use near::{Found, Near};
 
 use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPage, NONE, PAGE_BYTES, PAGE_WORDS};
 

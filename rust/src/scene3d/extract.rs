@@ -57,7 +57,7 @@ mod streaming;
 mod falls;
 mod flash;
 mod hair;
-pub use hair::HairFault;
+pub use hair::{HairFault, HairStyles3D};
 mod particles;
 mod places;
 mod plants;
