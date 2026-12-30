@@ -244,6 +244,56 @@ fn a_neck_narrowed_by_the_cut_gives_way_when_support_is_enabled() {
 }
 
 #[test]
+fn a_notch_leaves_the_wall_above_its_open_end() {
+    const HEIGHT: f32 = 0.3;
+    for thickness in [0.05, 0.08, 0.1, 0.15, 0.2, 0.3] {
+        for yaw in [0.0f32, 37.0] {
+            let turn = Quat::from_rotation_y(yaw.to_radians());
+            let mut mesh = wall(Vec3::new(8.0, 4.0, thickness), [80, 20, 1], Vec3::ZERO);
+            mesh.positions.iter_mut().chain(&mut mesh.normals).for_each(|point| *point = turn * *point);
+            let above = turn * Vec3::new(3.9, 0.4, thickness * 0.5);
+            for depth in [0.6, 1.4] {
+                let cut = Region {
+                    shape: RegionShape::Box,
+                    center: turn * (Vec3::X * 4.0),
+                    size: Vec3::new(depth * 2.0, HEIGHT, 0.8),
+                    rotation: turn,
+                    jaggedness: 0.0,
+                    support_width: Some(0.25),
+                    ..Region::default()
+                };
+                let held = carved(&mesh, &[cut], None);
+                let expected = depth * HEIGHT * thickness;
+                let actual = held.taken[0];
+                assert!((actual / expected - 1.0).abs() <= 0.05,
+                    "{thickness} m wall at {yaw} degrees, {depth} m notch: {actual} m³ removed, expected {expected} m³");
+                assert!(held.rest.positions.iter().any(|point| point.abs_diff_eq(above, 2e-4)), "wall above the notch fell");
+                assert!(is_closed(&held.rest));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_thin_wall_still_loses_a_panel_on_a_narrow_neck() {
+    let mesh = wall(Vec3::new(2.0, 4.0, 0.05), [14, 20, 1], Vec3::ZERO);
+    let cut = |side: f32, support_width| Region {
+        shape: RegionShape::Box,
+        center: Vec3::new(0.58 * side, 0.65, 0.0),
+        size: Vec3::new(1.1, 0.24, 0.8),
+        jaggedness: 0.0,
+        support_width,
+        ..Region::default()
+    };
+    let held = carved(&mesh, &[cut(-1.0, None), cut(1.0, None)], None);
+    let dropped = carved(&mesh, &[cut(-1.0, Some(0.25)), cut(1.0, Some(0.25))], None);
+    assert!(held.rest.positions.iter().any(|point| point.y > 1.9));
+    assert!(dropped.rest.positions.iter().all(|point| point.y < 0.79));
+    assert_eq!(dropped.unchecked_support, 0);
+    assert!(is_closed(&dropped.rest));
+}
+
+#[test]
 fn a_model_turns_its_direction_of_support_with_gravity() {
     let mesh = wall(Vec3::new(4.0, 2.0, 0.4), [1, 1, 1], Vec3::ZERO);
     let region = Region {

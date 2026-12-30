@@ -134,7 +134,7 @@ impl Neck {
         if !contact.is_finite() {
             return false;
         }
-        let (mut contact_area, mut all_contacts, mut projection, mut met_the_cut) = (0.0, 0.0, Vec3::ZERO, false);
+        let (mut contact_area, mut contacts, mut projection, mut met_the_cut) = (0.0, Vec3::ZERO, Vec3::ZERO, false);
         let plane_slop = 2.0 / GRID as f32;
         for (corners, slot) in mesh.indices.iter().zip(&mesh.triangle_slots) {
             let [a, b, c] = corners.map(|corner| mesh.positions[corner as usize]);
@@ -144,7 +144,7 @@ impl Neck {
                 clip.iter().any(|edge| [a, b, c].into_iter().all(|point| (point[axis] - edge[axis]).abs() <= plane_slop))
             });
             if let Some(axis) = clip_face {
-                all_contacts += double_area[axis] * 0.5;
+                contacts[axis] += double_area[axis] * 0.5;
             } else if mesh.slots.get(usize::from(*slot)) == Some(look) {
                 met_the_cut = true;
             }
@@ -157,9 +157,11 @@ impl Neck {
         }
         let narrow = contact < self.limit
             && projected_width(mesh.positions.iter().copied(), u, v, self.direction) >= self.limit.max(contact * 1.25);
-        // The two sides of the solid each contribute the same projected area on an axis.
-        let weak = all_contacts < projection.max_element() * 0.25 * SUPPORT_SHARE;
-        let one_connection = all_contacts <= contact_area * 1.05;
+        // Compare each clip face to the solid's projection in that same direction. The two sides of the
+        // solid each contribute the same projected area on an axis, and `projection` counts double areas.
+        let face_areas = (projection * 0.25).max(Vec3::splat(f32::EPSILON));
+        let weak = (contacts / face_areas).element_sum() < SUPPORT_SHARE;
+        let one_connection = contacts.element_sum() <= contact_area * 1.05;
         weak || one_connection && (narrow || holds_from_above)
     }
 }
