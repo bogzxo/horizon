@@ -185,7 +185,10 @@ mod change {
         let Some(top) = block(text, 0) else { return new };
         let (group, field) = name.split_once('.').unwrap_or(("", name));
         let (group_at, inside) = match top.entries.iter().find(|entry| !group.is_empty() && entry.key == group) {
-            Some(entry) => (Some(entry), block(text, entry.value.start)),
+            Some(entry) => {
+                let inside = text[entry.value.clone()].starts_with('{').then(|| block(text, entry.value.start)).flatten();
+                (Some(entry), inside)
+            }
             None => (None, None),
         };
         let is_grouped = !group.is_empty();
@@ -201,7 +204,10 @@ mod change {
             (None, None) => {}
             (None, Some(value)) => match within {
                 Some(block) => put_in(&mut new, block, &format!("{field}: {value}"), !is_grouped),
-                None => put_in(&mut new, &top, &format!("{group}: {{ {field}: {value} }}"), true),
+                None => match group_at {
+                    Some(entry) => new.replace_range(entry.value.clone(), &format!("{{ {field}: {value} }}")),
+                    None => put_in(&mut new, &top, &format!("{group}: {{ {field}: {value} }}"), true),
+                },
             },
         }
         new
@@ -294,6 +300,9 @@ mod tests {
         assert_eq!(set("material Dry { unlit: true, roughness: 1 }", "unlit", None), "material Dry { roughness: 1 }");
         let lines = "material Dry {\r\n    unlit: true\r\n}\r\n";
         assert_eq!(set(lines, "roughness", Some("1")), "material Dry {\r\n    unlit: true,\r\n    roughness: 1,\r\n}\r\n");
+        let null_group = "material Dry { coat: null, detail: { strength: 1 } }";
+        assert_eq!(set(null_group, "coat.strength", Some("0.4")), null_group.replace("null", "{ strength: 0.4 }"));
+        assert_eq!(set(null_group, "coat.strength", None), null_group);
         let list = "material Old { wear: { effects: [{ effect: rust, amount: 0.5 }, { effect: dust }], amount: 1 } }";
         assert_eq!(set(list, "wear.amount", Some("0.5")), list.replace("amount: 1 }", "amount: 0.5 }"));
         assert_eq!(set(list, "wear.effects", Some("[]")), "material Old { wear: { effects: [], amount: 1 } }");

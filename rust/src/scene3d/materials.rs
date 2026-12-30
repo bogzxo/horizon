@@ -8,6 +8,7 @@
 //! it is. So nobody has to look at the thousands of trees that have it, and an instance only counts as changed, for shadows
 //! and light, when it really looks like something else.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -474,7 +475,13 @@ fn more(from: &Material3D, class: u32, files: Option<&Materials3D>, metres: f32,
     };
     let wear = recipe.map(|recipe| worn(&from.wear, recipe.into(), wide, textures, uses));
     // The layer has no layer of its own, so nothing goes round in a circle.
-    let on_top = on_top.map(|over| soaking(made(textured(over, None, None, metres, textures, uses), Some(over.surface)), over));
+    let on_top = on_top.map(|over| {
+        let mut look = Cow::Borrowed(over.as_ref());
+        if !look.wear.effects.is_empty() {
+            look.to_mut().wear = MaterialWear3D::default();
+        }
+        soaking(made(textured(&look, None, None, metres, textures, uses), Some(over.surface)), over)
+    });
     let pictures = maps.map(|map| textures.shown(map?));
     let has_layer = on_top.is_some() || wear.is_some();
     Some(More { kernel: kernel_of(relief, fine, has_layer), response, entry, pictures, layer: on_top, wear })
