@@ -243,6 +243,10 @@ horizon-terrain = { workspace = true, optional = true }
 rstar = { version = "0.13.1", optional = true }
 horizon-motion = { workspace = true, optional = true }
 
+[dev-dependencies]
+# Checks which contacts actually support the rubble of a cut.
+rapier3d.workspace = true
+
 # Loads and makes NativeAOT images of scripts, see src/gameplay/native.rs, and compiles the scripts of a
 # game that is being worked on, while they run. Phones do not allow it.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
