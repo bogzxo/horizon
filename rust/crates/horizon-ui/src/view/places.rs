@@ -56,7 +56,7 @@ fn gap(above: Option<&Kind>, below: &Kind) -> f32 {
         (None, Kind::Tools) | (Some(_), Kind::Tools) | (Some(Kind::Tools), Kind::List) => {
             space::HAIR
         }
-        (None | Some(Kind::Head(..)), Kind::List | Kind::Own(_) | Kind::Head(..)) => 0.0,
+        (None | Some(Kind::Head(..)), Kind::List | Kind::ShortList(_) | Kind::Own(_) | Kind::Head(..)) => 0.0,
         (None | Some(Kind::Head(..)), Kind::Cards) => space::NEAR,
         (Some(Kind::Head(..)), Kind::Row | Kind::Message(..) | Kind::Buttons) => 0.0,
         (Some(Kind::Message(..)), Kind::Buttons) => space::INNER,
@@ -205,6 +205,14 @@ fn place(part: &Part, bounds: Rect, y: f32, rest: f32, keyboard: Option<Spot>) -
         }
         Kind::List | Kind::Details => {
             let whole = Rect::new(bounds.x, y, bounds.width, rest);
+            (whole, vec![whole])
+        }
+        Kind::ShortList(most) => {
+            let high = match part.hosted.first() {
+                Some(Hosted::List(list)) => list.height_with(*most),
+                _ => 0.0,
+            };
+            let whole = Rect::new(bounds.x, y, bounds.width, high.min(bounds.height * AREA_SHARE));
             (whole, vec![whole])
         }
         Kind::Cards => {
