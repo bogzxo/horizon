@@ -36,3 +36,18 @@ struct GpuEnvironment {               // 112 bytes, uniform
     gi_mode: u32, tone_map: u32, flags: u32, probe_count: u32,
     stars: vec4<f32>,                 // how they are turned, zeros for none
 }
+
+/// Whether a response is one that lighting.wgsl lights in a draw of its own.
+fn has_own_light(kind: u32) -> bool { return kind - CLASS_FABRIC < 3u; }
+/// One direction in a surface with this normal, the same wherever the normal is the same (Duff et al. 2017).
+fn grain_frame(n: vec3<f32>) -> vec3<f32> {
+    let side = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (side + n.z);
+    return vec3<f32>(1.0 + side * n.x * n.x * a, side * n.x * n.y * a, -side * n.x);
+}
+/// The unit vector of two octahedral numbers.
+fn unfolded(p: vec2<f32>) -> vec3<f32> {
+    var n = vec3<f32>(p, 1.0 - abs(p.x) - abs(p.y));
+    n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
+    return normalize(n);
+}

@@ -7,6 +7,7 @@
 //   gb_params  roughness, occlusion, clearcoat (of foliage, how much light comes through), and `class | coat roughness << 4` in the 8 bits
 //              of alpha (of foliage, how much of what it mirrors is lost in the shade of other leaves)
 //   hdr        emissive light, and all of the light of an unlit surface. 0 for the sky
+// Fabric, skin and brushed metal have other numbers in the places of metallic, clearcoat and coat roughness, see kernels.wgsl.
 // An unlit surface with MATERIAL_SHOWN has 1 for its coat roughness, and shown.wgsl adds its light once the exposure is known.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;

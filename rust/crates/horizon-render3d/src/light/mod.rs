@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2};
 use horizon_graphics::own_shader;
-use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, INSTANCE_SWAYS, LIGHT_SPOT, SUN_SHADOWS};
+use horizon_nanite::gpu::{CLASS_FABRIC, GpuEnvironment, GpuFroxelView, GpuLight, GpuView, INSTANCE_SWAYS, LIGHT_SPOT, SUN_SHADOWS};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 use crate::at_once::{array_at_once, join};
@@ -36,6 +36,8 @@ pub const FROXEL_GRID: &str = include_str!("froxels.wgsl");
 pub const ARRIVING: &str = include_str!("arriving.wgsl");
 /// The answer of a surface to light, without bindings.
 pub const BRDF: &str = include_str!("brdf.wgsl");
+/// The answers of fabric, skin and brushed metal. Goes after `BRDF` and in front of `LIGHTING`.
+pub const RESPONSES: &str = include_str!("responses.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
 const TILE_REACH: &str = include_str!("tile_reach.wgsl");
 const HIDDEN: &str = include_str!("hidden.wgsl");
@@ -114,7 +116,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &["fs_lighting"],
         kind: PassKind::Draw,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, RESPONSES, SKY_LIGHT, CLOUDS, LIGHTING],
         groups: &[
             &[
                 uniform::<GpuView>(0, F),
@@ -227,7 +229,8 @@ pub(crate) struct LightingInputs {
     pub capture: u32,
     /// 1 if plain pixels are left to [`Light::plain`].
     pub split: u32,
-    pub pad: u32,
+    /// 1 if fabric, skin and brushed metal are left to [`Light::responses`].
+    pub own_light: u32,
 }
 
 /// Skies of which the bind groups are kept: that of the views, and those of the faces.
@@ -447,6 +450,14 @@ const DAY: &[(&str, f64)] = &[("DAY_VIEW", 1.0), ("LEAVE_OUT", 12.0)];
 /// Lights the pixels of strands of hair, which the others leave out.
 const HAIR: &[(&str, f64)] = &[("HAIR", 1.0)];
 
+/// Lights fabric, skin and brushed metal, which the others leave out. A scene without any doesn't draw it.
+const OWN_LIGHT: &[(&str, f64)] = &[("RESPONSES", 1.0)];
+
+/// Whether a material of this world has a response that needs [`OWN_LIGHT`].
+fn has_own_light(world: &RenderWorld3D) -> bool {
+    crate::trial::RESPONSES.on() && crate::trial::KERNELS.on() && world.materials.iter().any(|material| material.has_kernel() && material.response() >= CLASS_FABRIC)
+}
+
 /// What reads shadows.
 struct Shadowed {
     lit: wgpu::RenderPipeline,
@@ -527,6 +538,8 @@ pub struct Light {
     daylight: Late<wgpu::RenderPipeline>,
     /// See [`HAIR`].
     hair: Late<wgpu::RenderPipeline>,
+    /// See [`OWN_LIGHT`].
+    responses: Late<wgpu::RenderPipeline>,
     still: Shadowed,
     /// The same with the shadows of plants that sway.
     swaying: Late<Shadowed>,
@@ -584,6 +597,7 @@ impl Light {
             still,
             daylight: Late::default(),
             hair: Late::default(),
+            responses: Late::default(),
             swaying: Late::default(),
             tried: None,
             apart: Apart::default(),
@@ -608,11 +622,12 @@ impl Light {
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
         (self.apart.window, self.apart.any) = (true, always);
-        let Self { atmosphere, swaying, daylight, hair, layouts, .. } = self;
+        let Self { atmosphere, swaying, daylight, hair, responses, layouts, .. } = self;
         daylight.prepare(crate::trial::DAY_DRAW.get() == 2.0, || lit(gpu, layouts, DAY));
         let plants = || swaying.prepare(always || sways, || Shadowed::new(gpu, layouts, WITH_PLANTS));
         let strands = || hair.prepare(!world.hair.is_empty(), || lit(gpu, layouts, HAIR));
-        join(plants, || join(strands, || atmosphere.make(gpu)));
+        let own = || responses.prepare(has_own_light(world), || lit(gpu, layouts, OWN_LIGHT));
+        join(plants, || join(|| join(strands, own), || atmosphere.make(gpu)));
     }
 
     /// Whether strands of hair can be lit. If not, what they need is made beside the picture.
@@ -622,7 +637,7 @@ impl Light {
     }
 
     pub fn is_making(&self) -> bool {
-        self.swaying.is_making() || self.daylight.is_making() || self.hair.is_making()
+        self.swaying.is_making() || self.daylight.is_making() || self.hair.is_making() || self.responses.is_making()
     }
 
     fn view_group(&self, ctx: &FrameContext<'_>) -> ViewGroup {
@@ -792,7 +807,15 @@ impl Light {
             None
         };
         let split = capture == 0 && !single && !WHOLE.load(Relaxed);
-        let inputs = LightingInputs { gi, capture, split: split.into(), pad: 0 };
+        // Probes keep only the color of what they see. Until the pipeline is there, a surface with a response of its own is lit like
+        // any other.
+        let own_light = if capture == 0 && has_own_light(ctx.world) {
+            let layouts = self.layouts.clone();
+            self.responses.get(ctx.gpu, move |gpu| lit(gpu, &layouts, OWN_LIGHT)).map(|pipeline| &*pipeline)
+        } else {
+            None
+        };
+        let inputs = LightingInputs { gi, capture, split: split.into(), own_light: own_light.is_some().into() };
         ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
         let (mut shadowed, mut plain) = (&self.still, &self.plain);
         ctx.scene.finds_plants &= crate::trial::PLANT_SHADOWS.on();
@@ -869,7 +892,7 @@ impl Light {
         pass.set_bind_group(2, sky, &[]);
         pass.set_bind_group(3, &scene.shadows, &[]);
         // Each pixel is lit by one of them and left as it is by the other.
-        for pipeline in split.then_some(plain).into_iter().chain([daylight.unwrap_or(&shadowed.lit)]) {
+        for pipeline in split.then_some(plain).into_iter().chain([daylight.unwrap_or(&shadowed.lit)]).chain(own_light) {
             pass.set_pipeline(pipeline);
             pass.draw(0..3, 0..1);
         }
