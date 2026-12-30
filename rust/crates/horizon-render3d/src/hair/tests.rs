@@ -492,7 +492,9 @@ fn strands_follow_their_guides() {
             assert!(is_hair.iter().zip(&shot.hdr).all(|(is_hair, light)| !is_hair || light.is_finite()));
             let there: Vec<_> = (0..is_hair.len()).filter(|pixel| is_hair[*pixel]).collect();
             let far = there.iter().map(|pixel| (*pixel as f32 % 320.0 - 160.0).hypot((*pixel / 320) as f32 - 120.0)).fold(0.0, f32::max);
-            (shot.color, shot.depth, is_hair, there.len(), far)
+            // Nothing clears the G-buffer, so where nothing is drawn it still has the colors of an earlier frame.
+            let color: Vec<_> = shot.color.iter().zip(&shot.depth).map(|(color, depth)| if *depth > 0.0 { *color } else { 0 }).collect();
+            (color, shot.depth, is_hair, there.len(), far)
         };
         let plain = look(groom.clone(), None);
         // A style that changes nothing goes through the pass, and every pixel is as it was.
@@ -529,7 +531,9 @@ fn strands_follow_their_guides() {
         assert!(count(&wavy.2, &plain.2) * 20 > plain.3 && wavy.4 < plain.4 * 1.25, "{} {}", wavy.4, plain.4);
         // One that was made for another groom changes nothing.
         let other = look(groom.clone(), Some(HairStyle::new(&ball(10, 8))));
-        assert!((other.0, other.1) == (plain.0, plain.1));
+        let differ = |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        assert_eq!((count(&other.2, &plain.2), differ(&other.0, &plain.0)), (0, 0), "pixels of hair and colors that a style for another groom changes");
+        assert!(other.1 == plain.1, "a style for another groom changes the depth");
         let back = look(groom.clone(), Some(twisted));
         assert!((back.0, back.1) == (theirs.0, theirs.1), "a style that comes back is another one");
     });
