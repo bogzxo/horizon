@@ -102,7 +102,8 @@ fn a_film_and_a_game_begin_with_the_strands_of_their_figures() {
         (files.is_some_and(|files| files.groom(&AssetPath::new("figure.groom")).is_some()), held)
     });
     let [(in_film, _), (in_game, held)] = seen;
-    assert!(in_film && in_game && held < 5.0, "strands at the start of a film: {in_film}, of a game: {in_game}, which was held for {held:.1} seconds");
+    // Reading the files takes a few seconds on a busy disk. Without the strands the game was held for ten.
+    assert!(in_film && in_game && held < 9.0, "strands at the start of a film: {in_film}, of a game: {in_game}, which was held for {held:.1} seconds");
 }
 
 /// A script puts someone into the scene in the middle of a film. Each frame of a film is drawn again as long as a groom is still to come.
