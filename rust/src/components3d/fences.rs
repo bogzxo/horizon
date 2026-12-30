@@ -152,6 +152,7 @@ pub(crate) fn update(world: &mut World) -> bool {
     let Some(mut fences) = world.resources.get_mut::<Fences>().map(std::mem::take) else { return false };
     let mut is_new = false;
     if fences.look(world) {
+        let _slow = crate::core::diagnostics::SlowRender::scope("fences", "lay");
         let grounds = Grounds::of(world);
         for id in &fences.all {
             is_new |= lay(world, *id, &grounds);
