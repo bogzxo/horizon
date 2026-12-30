@@ -1543,7 +1543,11 @@ fn cs_classify(@builtin(workgroup_id) tile: vec3<u32>, @builtin(global_invocatio
 | 2 | `Clearcoat` | Standard and a second specular lobe |
 | 3 | `Unlit` | Base colour and emissive |
 | 4 | `Glass` | Written by the glass pass (section 7.8) |
-| 5..15 | Reserved | Later, `pipeline3d` custom surfaces |
+| 5..8 | `Foliage`, `Ground`, hair, plain tiles | Plants, terrain layers, strands of hair, standard surfaces without anything special |
+| 9..14 | Kernels | One shader in six forms: any of relief, detail or weave, and a layer on top |
+| 15 | Reserved | |
+
+What a kernel shades has its response in the G-buffer beside its list: standard, clearcoat, unlit, or one of fabric (9), skin (10) and brushed metal (11), which are lit in a draw of their own. Kernels are compiled when a material first needs them.
 
 A tile with one material costs one dispatch of 64 invocations. Adding a hundredth `Standard` material costs nothing, because materials are data and classes are pipelines.
 
@@ -1625,18 +1629,17 @@ Motion is `r32uint` with two packed half floats, written by its own pass. Pixels
 
 ### 6.6 Material component
 
-```rust
-pub struct Material3D {
-    pub base_color: Vec4, pub metallic: f32, pub roughness: f32,
-    pub emissive: Vec3, pub emissive_strength: f32,
-    pub normal_strength: f32, pub occlusion: f32,
-    pub clearcoat: f32, pub clearcoat_roughness: f32,
-    pub opacity: f32, pub ior: f32, pub alpha_cutout: f32,
-    pub two_sided: bool, pub unlit: bool,
-    pub uv_scale: Vec2, pub triplanar: bool,
-    pub base_color_map: AssetPath, pub normal_map: AssetPath, pub orm_map: AssetPath, pub emissive_map: AssetPath,
+```hidl
+material Pavement: materials.stone {
+    roughness: 0.8,
+    tile_size: 2,                       // meters a repeat, from three sides; uv_scale tiles the UVs instead
+    maps: { base_color: "…", normal: "…", occlusion: "…", roughness: "…", height: "…" },
+    displacement: { depth: 0.03 },
+    layer: { material: "materials/moss.material.hor", from: above, amount: 0.4 },
 }
 ```
+
+The groups are `maps`, `displacement`, `emission`, `coat`, `glass`, `detail`, `layer`, `fabric`, `sheer`, `skin`, `brushed` and `weather`. A material has one of the responses `fabric`, `skin` and `brushed` at most. `Material3D.material` names a file of kind `material`, and the fields written in the component go on top.
 
 A mesh's slots have names from its source file. A `Material3D` on the entity replaces slot 0, and `slot: "Trim"` makes it replace that slot.
 
@@ -2035,7 +2038,7 @@ entity Statue {
     base_color: 0xb08050
     metallic: 1
     roughness: 0.35
-    normal_map: "assets/textures/bronze_n.png"
+    maps: { normal: "assets/textures/bronze_n.png" }
   }
   Collider3D hull { shape: mesh }
 }
