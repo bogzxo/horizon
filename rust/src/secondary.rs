@@ -1342,11 +1342,12 @@ impl SecondaryWindowRegistry {
         for win in &mut self.windows {
             // Release the old swap chain before binding the same native window.
             win.presenter.suspend();
-            match Presenter::with_device(
+            match Presenter::with_device_on(
                 instance.clone(),
                 gpu.clone(),
                 win.window.clone(),
                 win.vsync,
+                win.presenter.surface_factory.clone(),
             ) {
                 Ok(mut presenter) => {
                     if let Some(signal) = &self.host_loss {
@@ -1497,8 +1498,13 @@ impl SecondaryWindowRegistry {
         } else if request.maximized && !request.decorations {
             crate::desktop::bounds::set_maximized(&window, true);
         }
-        let mut presenter =
-            Presenter::with_device(instance.clone(), gpu.clone(), window.clone(), request.vsync)?;
+        let mut presenter = Presenter::with_device_on(
+            instance.clone(),
+            gpu.clone(),
+            window.clone(),
+            request.vsync,
+            events.surface_factory(),
+        )?;
         if let Some(renderer) = self.renderer.take_if(|_| request.takes_renderer_3d) {
             presenter.take_renderer_3d(renderer);
         }
