@@ -51,8 +51,9 @@ fn mean(shot: &Shot, is: impl Fn(Vec3) -> bool) -> Vec3 {
 }
 
 /// A material goes from its own shader to that of a kernel as soon as one of its maps asks for it. That alone must not show, whichever
-/// kernel it is, and with nothing in the scene that needs one, none is made. The shadows can still get finer at any frame, so each
-/// kernel is compared with the frame before it and with the one behind it, and a few pixels at the edge of a shadow may differ.
+/// kernel it is, and with nothing in the scene that needs one, none is made. The shadows are at rest first, or two of their pages that
+/// get finer one frame after the other would count as what the kernel does. Each kernel is compared with the frame before it and with the
+/// one behind it, and a few pixels at the edge of a shadow may differ.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_kernel_with_nothing_to_do_changes_nothing() {
@@ -62,7 +63,7 @@ fn a_kernel_with_nothing_to_do_changes_nothing() {
         set_scene(&mut stage);
         stage.world.lights = three_lights(400.0);
         stage.world.environment = sun(35.0, 60.0);
-        stage.settle(&rig);
+        stage.settle_shadows(&rig);
         let mut usual = stage.shoot(&rig);
         assert_eq!(stage.passes.material.kernels_made(), [0, 0], "{}", rig.name);
         let materials = stage.world.materials.clone();
