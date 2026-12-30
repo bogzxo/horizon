@@ -533,6 +533,15 @@ mod tests {
                         vertex(x(column), y(row + 1)), vertex(x(column + 1), y(row + 1))];
                     geometry.triangle([a, b, c]);
                     geometry.triangle([c, b, d]);
+                    geometry.line([a, b]);
+                    geometry.line([a, c]);
+                    geometry.line([b, c]);
+                    if row + 1 == high {
+                        geometry.line([c, d]);
+                    }
+                    if column + 1 == wide {
+                        geometry.line([b, d]);
+                    }
                 }
             }
             let mut draw = DebugDraw3D::default();
@@ -562,7 +571,7 @@ mod tests {
             let samples = device.read::<u64>(&times, 0, u64::from(RUNS) * 2);
             let mut ms: Vec<_> = samples.chunks_exact(2).map(|pair| (pair[1] - pair[0]) as f64 * period / 1e6).collect();
             ms.sort_by(f64::total_cmp);
-            println!("{} 100,000 triangles at 1920x1080: median {:.3} ms, p95 {:.3} ms, max {:.3} ms",
+            println!("{} 100,000 triangles and 150,450 edges at 1920x1080: median {:.3} ms, p95 {:.3} ms, max {:.3} ms",
                 device.name, ms[ms.len() / 2], ms[(ms.len() * 95).div_ceil(100) - 1], ms.last().unwrap());
             assert_eq!(pass.uploads, 1, "the kept geometry is uploaded just once");
         }
