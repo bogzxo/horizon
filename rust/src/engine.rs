@@ -2715,7 +2715,7 @@ impl GameEngine {
             };
             let share = self.config.fixed_update_budget_share.clamp(0.0, 1.0);
             let fixed_budget = if steps > 1 && !is_ahead && self.capture.options().frame_time.is_none() && share > 0.0 {
-                Duration::try_from_secs_f64(f64::from(real) * f64::from(share)).ok()
+                Duration::try_from_secs_f64(f64::from(real.min(self.config.max_delta)) * f64::from(share)).ok()
             } else {
                 None
             };
@@ -3365,13 +3365,13 @@ mod transition_tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn fixed_ticks_keep_up_at_30_fps_and_drop_expensive_debt() {
+    fn fixed_ticks_keep_up_and_drop_expensive_debt() {
         struct Cheap;
         impl Scene for Cheap {}
-        let frame = 1.0 / 30.0;
         let mut cheap = GameEngine::default();
         cheap.start(Cheap);
-        assert_eq!((0..30).map(|_| { cheap.tick(frame); cheap.last_steps }).sum::<usize>(), 60);
+        assert_eq!((0..10).map(|_| { cheap.tick(0.1); cheap.last_steps }).sum::<usize>(), 60);
+        let frame = 1.0 / 30.0;
 
         struct Slow;
         impl Scene for Slow {
