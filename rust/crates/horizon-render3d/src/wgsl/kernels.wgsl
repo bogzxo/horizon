@@ -5,7 +5,7 @@
 //
 // What the free bits of the G-buffer hold, beside what shade.wgsl says:
 //             metallic of gb_color                    clearcoat of gb_params          coat roughness, 4 bits
-//   fabric    direction of threads 5, skin seen 3     fuzz 4, its tint 4              how much longer the highlight is
+//   fabric    direction of threads 8                  skin seen 3, fuzz 3, its tint 2 how much longer the highlight is
 //   skin      how deep light goes                     how much comes through          oil
 //   brushed   metallic                                direction of the grain 8        how much longer the highlight is
 // Directions are half turns in the frame that `grain_frame` in types.wgsl makes from the normal.
@@ -242,11 +242,10 @@ fn with_response(filled: Made, material: GpuMaterial, skin_seen: f32) -> Made {
             made.coat = material.clearcoat_roughness;
         }
         case CLASS_FABRIC: {
-            let fuzz = u32(clamp(more.fuzz, 0.0, 1.0) * 15.0 + 0.5) | (u32(clamp(more.fuzz_tint, 0.0, 1.0) * 15.0 + 0.5) << 4u);
-            let turn = u32(grain_turn(made.g.normal, made.along) * 32.0 + 0.5) & 31u;
-            made.z = f32(fuzz) / 255.0;
+            // The highlight of satin is only a few degrees wide along the threads, so coarser steps would tear its edges.
+            made.metal = f32(u32(grain_turn(made.g.normal, made.along) * 256.0 + 0.5) & 255u) / 255.0;
             made.coat = more.stretch;
-            made.metal = f32(turn | (u32(clamp(skin_seen, 0.0, 1.0) * 7.0 + 0.5) << 5u)) / 255.0;
+            made.z = f32(u32(clamp(skin_seen, 0.0, 1.0) * 7.0 + 0.5) | (u32(clamp(more.fuzz, 0.0, 1.0) * 7.0 + 0.5) << 3u) | (u32(clamp(more.fuzz_tint, 0.0, 1.0) * 3.0 + 0.5) << 6u)) / 255.0;
         }
         case CLASS_SKIN: {
             made.z = more.through;
