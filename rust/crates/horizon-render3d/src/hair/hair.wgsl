@@ -65,9 +65,9 @@ struct Whole {
 fn whole(strand: u32) -> Whole {
     let at = hair.strand_words + strand * 2u;
     let word = groom[at];
-    let region = hair.regions[min(word >> 16u & 7u, 4u)];
-    let is_tied = (word >> 19u & 1u) != 0u;
-    return Whole(word & 0xffffu, bitcast<f32>(groom[at + 1u]), region.x, select(region.y, region.z, is_tied), is_tied || (word >> 16u & 7u) == 4u);
+    let region = hair.regions[min((word >> 16u) & 7u, 4u)];
+    let is_tied = ((word >> 19u) & 1u) != 0u;
+    return Whole(word & 0xffffu, bitcast<f32>(groom[at + 1u]), region.x, select(region.y, region.z, is_tied), is_tied || ((word >> 16u) & 7u) == 4u);
 }
 fn guide_place(guide: u32, point: u32) -> vec3<f32> {
     let at = hair.guide_words + (guide * hair.points + point) * 2u;
