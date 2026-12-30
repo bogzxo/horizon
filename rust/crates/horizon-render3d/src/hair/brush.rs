@@ -77,13 +77,17 @@ pub enum GuideMap {
 }
 
 impl GuideMap {
-    fn value(self, mark: &mut GuideMark) -> &mut u8 {
+    pub fn value(self, mark: &mut GuideMark) -> &mut u8 {
         match self {
             Self::Density => &mut mark.density,
             Self::Frizz => &mut mark.frizz,
             Self::Wave => &mut mark.wave,
             Self::Clump => &mut mark.clump,
         }
+    }
+
+    pub fn amount(self, mut mark: GuideMark) -> u8 {
+        *self.value(&mut mark)
     }
 }
 

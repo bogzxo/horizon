@@ -390,6 +390,36 @@ impl HairEdit {
         (count > 0).then(|| (sum / count as f32, density / (count as f32 * f32::from(DENSE))))
     }
 
+    pub fn region_map(&self, region: HairRegion, map: GuideMap) -> Option<f32> {
+        self.region_map_at(region, map, &self.style)
+    }
+
+    fn region_map_at(&self, region: HairRegion, map: GuideMap, style: &HairStyle) -> Option<f32> {
+        let (sum, count) = self.regions.iter().zip(&style.marks).filter(|(own, _)| **own == region)
+            .fold((0.0, 0), |(sum, count), (_, &mark)| (sum + f32::from(map.amount(mark)), count + 1));
+        (count > 0).then(|| sum / (count as f32 * 255.0))
+    }
+
+    /// Adjusts the guides together from the start of the stroke, retaining differences between them.
+    pub fn set_region_map(&mut self, region: HairRegion, map: GuideMap, value: f32) -> bool {
+        if !value.is_finite() { return false }
+        let start = self.held.as_ref().map_or(&self.style, |(style, _)| style).clone();
+        let Some(before) = self.region_map_at(region, map, &start) else { return false };
+        let change = (value.clamp(0.0, 1.0) - before) * 255.0;
+        self.begin_named_stroke("Edit region");
+        let style = Arc::make_mut(&mut self.style);
+        let mut changed = false;
+        for (&own, (&before, mark)) in self.regions.iter().zip(start.marks.iter().zip(&mut style.marks)) {
+            if own == region {
+                let at = map.value(mark);
+                let next = (f32::from(map.amount(before)) + change).round().clamp(0.0, 255.0) as u8;
+                changed |= *at != next;
+                *at = next;
+            }
+        }
+        changed
+    }
+
     /// Changes the region's guide lengths or densities together. Call `end_stroke` to make the adjustment one step of Undo.
     pub fn set_region(&mut self, region: HairRegion, length: Option<f32>, density: Option<f32>) -> bool {
         let start = self.held.as_ref().map_or(&self.style, |(style, _)| style).clone();
