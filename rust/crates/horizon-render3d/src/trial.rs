@@ -645,6 +645,13 @@ pub static ROUGH_HALF: Switch = Switch::new(
     0.0,
     "TRIAL_ROUGH_HALF",
 );
+pub static SOFT_REFLECTIONS: Switch = Switch::new(
+    "soft_reflections",
+    "Reflections. 1 spreads the edge between what the rays found and where they found nothing over as many pixels as the surface is rough, 0 leaves it sharp. Not together with rough_half or reflect_turns",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SOFT_REFLECTIONS",
+);
 pub static SHOW_TURNS: Switch = Switch::new(
     "show_turns",
     "Only for looking. Draws a map over the picture of what goes on with older answers, in green over grey. 1 shadows of lamps, the greener the more of a tile's lamps can wait, 2 the light, 3 reflections. 0 draws none. It shows what shadow_turns, light_turns or reflect_turns do, so one of them has to be on",
@@ -1786,7 +1793,7 @@ pub static ALL: &[&Switch] = &[
     &UPRIGHT_PLANTS, &CASTER_SHADOW_REST, &CASTER_PARTS, &UNDER_WAITS, &UNDER_PLACES, &SHADOW_WORK_PART, &PLANT_MARKS, &DEBRIS_SHADOW_PIXELS, &SHADOW_REDRAW_PAGES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
-    &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &PAIR_ROOM, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
+    &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &SOFT_REFLECTIONS, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &PAIR_ROOM, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &POSE_ROOMS, &BODY_ZONES, &PACKED_MESHES, &MIXED_BRICKS, &BRICK_STEPS, &BRICK_OFFSETS, &BRICK_FINE, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &PLANT_TILES,
     &WIND_MOTION,

@@ -42,6 +42,7 @@ const NEXT: usize = 1;
 const BLUR: usize = 2;
 const REFLECTED: usize = 3;
 const IN_TURNS: usize = 7;
+const SOFTEN: usize = 8;
 
 /// How many levels of the pyramid a dispatch makes.
 const LEVELS_AT_ONCE: usize = 4;
@@ -64,6 +65,7 @@ const REFLECTED_GROUP: &[wgpu::BindGroupLayoutEntry] = &[
     texture_smooth(11, C, FLAT),
     texture_load(12, C),
     texture_load(13, C),
+    storage_texture(14, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
     bindings()[0],
     bindings()[1],
 ];
@@ -106,6 +108,24 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[COMMON, TRACE, LOOKUP, REFLECT, KEPT, include_str!("turns.wgsl")],
         groups: &[REFLECTED_GROUP, turns::HISTORY],
     },
+    // This one only with `trial::SOFT_REFLECTIONS`.
+    PassDesc {
+        entry: "cs_soften",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 0,
+        shader: &[COMMON, include_str!("soften.wgsl")],
+        groups: &[&[
+            uniform::<GpuView>(0, C),
+            texture_depth(1, C),
+            texture_uint(2, C),
+            texture_load(3, C),
+            texture_load(4, C),
+            texture_smooth(5, C, FLAT),
+            filtering(6, C),
+            storage_texture(7, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+        ]],
+    },
 ];
 
 struct Stage {
@@ -124,6 +144,8 @@ struct Kit {
     stages: Vec<Stage>,
     /// Made with the first view that takes turns.
     in_turns: Option<TurnStage>,
+    /// Made with the first view that softens the edges.
+    soften: Option<Stage>,
     sampler: wgpu::Sampler,
     /// Stands for the last picture where there is none.
     black: wgpu::TextureView,
@@ -143,6 +165,10 @@ struct Mirrored {
     /// The first level of the pyramid as it was in the last frame.
     near: Target,
     smaller: Target,
+    /// `spreads` of reflect.wgsl.
+    spreads: Target,
+    /// What the rays found, before `cs_soften` leaves it in `target`.
+    sharp: Option<(Target, wgpu::BindGroup)>,
 }
 
 /// What reads one picture of the last frame. TAA has two, which take turns.
@@ -193,7 +219,7 @@ impl Kit {
             Stage { layout, pipeline }
         };
         let black = Target::new(gpu, "no last picture", [1; 2], 1, HDR_FORMAT, TextureUsages::empty()).view;
-        Self { stages: at_once(REFLECTED + 1, |at| stage(&PASSES[at])), sampler: linear_sampler(gpu), black, in_turns: None }
+        Self { stages: at_once(REFLECTED + 1, |at| stage(&PASSES[at])), sampler: linear_sampler(gpu), black, in_turns: None, soften: None }
     }
 
     /// The pass in which pixels take turns. It has the first group of the one in which they don't.
@@ -206,6 +232,30 @@ impl Kit {
             let [_, history] = layouts;
             TurnStage { history, pipeline }
         })
+    }
+
+    /// What the rays leave their light in while the edges are softened, and what `cs_soften` reads.
+    fn sharp(&mut self, ctx: &FrameContext<'_>, target: &wgpu::TextureView, spreads: &wgpu::TextureView) -> (Target, wgpu::BindGroup) {
+        use BindingResource::{Sampler, TextureView};
+        let pass = &PASSES[SOFTEN];
+        let stage = self.soften.get_or_insert_with(|| {
+            let layouts = pass.bind_group_layouts(&ctx.gpu.device);
+            let pipeline = compile(ctx.gpu, pass, &layouts);
+            let [layout] = layouts.try_into().expect("the pass has one group");
+            Stage { layout, pipeline }
+        });
+        let sharp = Target::new(ctx.gpu, "reflections with sharp edges", ctx.targets.size, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING);
+        let group = bind(ctx.gpu, pass.entry, &stage.layout, &[
+            (0, ctx.targets.uniform.as_entire_binding()),
+            (1, TextureView(&ctx.targets.depth.view)),
+            (2, TextureView(&ctx.targets.gb_normal.view)),
+            (3, TextureView(&ctx.targets.gb_params.view)),
+            (4, TextureView(&sharp.view)),
+            (5, TextureView(spreads)),
+            (6, Sampler(&self.sampler)),
+            (7, TextureView(target)),
+        ]);
+        (sharp, group)
     }
 
     fn group(&self, gpu: &Gpu, stage: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
@@ -256,10 +306,11 @@ impl Kit {
             (7, TextureView(last)),
             (8, TextureView(&mirrored.smaller.view)),
             (9, Sampler(&self.sampler)),
-            (10, TextureView(&mirrored.target.view)),
+            (10, TextureView(mirrored.sharp.as_ref().map_or(&mirrored.target.view, |(sharp, _)| &sharp.view))),
             (11, TextureView(&targets.occlusion)),
             (12, TextureView(&mirrored.near.view)),
             (13, TextureView(indirect)),
+            (14, TextureView(&mirrored.spreads.view)),
             boxes.clone(),
             images.clone(),
         ]));
@@ -348,10 +399,16 @@ impl Probe {
             let usage = TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_DST;
             let mut target = Target::new(ctx.gpu, "reflections", size, behind, HDR_FORMAT, usage);
             target.view = level(&target.texture, 0);
+            let tiles = size.map(|v| v.div_ceil(8));
+            let spreads = Target::new(ctx.gpu, "spread of reflections", tiles, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING);
+            let softens = rays && crate::trial::SOFT_REFLECTIONS.on() && !crate::trial::ROUGH_HALF.on() && !turns::Turns::wanted(ctx);
+            let sharp = softens.then(|| kit.sharp(ctx, &target.view, &spreads.view));
             let mirrored = Mirrored {
                 near: Target::new(ctx.gpu, "nearest depths of the last frame", near_size, 1, HZB_FORMAT, TextureUsages::COPY_DST),
                 target,
                 smaller: Target::new(ctx.gpu, "last picture, smaller", half, levels, HDR_FORMAT, TextureUsages::STORAGE_BINDING),
+                spreads,
+                sharp,
             };
             // Glass follows rays of its own wherever this has more than a texel.
             let none = || Target::new(ctx.gpu, "no nearest depths", [1; 2], 1, HZB_FORMAT, TextureUsages::empty()).view;
@@ -412,6 +469,12 @@ impl Probe {
             } else {
                 let pass = ctx.encoder.compute("reflections");
                 kit.run(pass, REFLECTED, group, ctx.targets.size);
+                if let (Some((_, group)), Some(stage)) = (&mirrored.sharp, &kit.soften) {
+                    let [width, height] = ctx.targets.size;
+                    pass.set_pipeline(&stage.pipeline);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+                }
             }
         }
         if rays {
