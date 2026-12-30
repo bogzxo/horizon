@@ -2,7 +2,7 @@
 
 use glam::{Quat, Vec2, Vec3};
 use horizon_core::{Color, Rect};
-use horizon_graphics::Font;
+use horizon_graphics::{Font, Image};
 
 use super::{Handle, Handles, Shapes, Sight, Signs, frame, note_beside, spot};
 use crate::accessibility::{AccessNode, Role};
@@ -289,6 +289,25 @@ impl<Id: Copy + PartialEq> SceneOverlay<Id> {
         nodes.extend(axes);
         nodes.extend(plates.chain(notices));
         nodes
+    }
+}
+
+/// A translucent reference with its name and opacity in the lower left of the viewport.
+pub fn paint_reference(ctx: &mut Paint<'_>, area: Rect, image: &Image, name: &str, opacity: f32) {
+    let edge = (area.width * 0.22).min(area.height * 0.42).min(240.0);
+    if edge <= 24.0 {
+        return;
+    }
+    let caption = Plate::new(PlateCorner::BottomLeft).line(format!("{name} \u{b7} {:.0}%", opacity * 100.0));
+    let caption_size = caption.size(ctx.font);
+    let left = area.x + AWAY;
+    let bottom = area.bottom() - AWAY;
+    let place = Rect::new(left, bottom - caption_size.y, caption_size.x.min(area.width - AWAY * 2.0), caption_size.y);
+    let size = image.size() * (edge / image.size().max_element());
+    let picture = Rect::from_min_size(Vec2::new(left, place.y - space::NEAR - size.y), size);
+    if picture.y >= area.y {
+        ctx.canvas.image(image, picture, Color::WHITE.with_alpha(opacity));
+        caption.paint(ctx, place);
     }
 }
 

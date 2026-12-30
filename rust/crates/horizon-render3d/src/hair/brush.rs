@@ -34,7 +34,7 @@ pub struct Brush {
     pub falloff: f32,
     /// Whether the other side of the head gets the same stroke.
     pub is_mirrored: bool,
-    /// Whether bending restores the original length of every guide segment.
+    /// Whether bending keeps the length each guide segment had when the stroke began.
     pub keeps_length: bool,
 }
 
@@ -100,26 +100,25 @@ pub struct Picked {
 pub struct Brushes {
     groom: Arc<Groom>,
     head: Arc<HeadField>,
-    /// Meters from each guide point to the one before it.
-    pieces: Vec<f32>,
     /// Meters that each guide point has to stay away from the head.
     apart: Vec<f32>,
 }
 
 impl Brushes {
     pub fn new(groom: Arc<Groom>, head: Arc<HeadField>) -> Self {
-        let long = groom.points as usize;
-        let all = 0..groom.guide_places.len();
-        let pieces = all.clone().map(|at| if at % long == 0 { 0.0 } else { groom.guide_place(at).distance(groom.guide_place(at - 1)) }).collect();
-        let apart = all.map(|at| head.distance(groom.guide_place(at)).clamp(0.0, APART)).collect();
-        Self { groom, head, pieces, apart }
+        let apart = (0..groom.guide_places.len()).map(|at| head.distance(groom.guide_place(at)).clamp(0.0, APART)).collect();
+        Self { groom, head, apart }
     }
 
     /// Moves the hair under the brush from one place to another. Says whether anything has changed.
     pub fn comb(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        self.comb_from(style, None, brush, from, to)
+    }
+
+    pub fn comb_from(&self, style: &mut HairStyle, before: Option<&HairStyle>, brush: &Brush, from: Vec3, to: Vec3) -> bool {
         let steps = steps(brush, from, to);
         let way = |(from, to): (Vec3, Vec3)| (to - from) / steps as f32;
-        self.bend(style, brush, from, to, |step, side, mark, points, moves| {
+        self.bend(style, before, brush, [from, to], |step, side, mark, points, moves| {
             let drag = way(side);
             let middle = side.0 + drag * (step as f32 + 0.5);
             let last = last_point(mark, points.len());
@@ -131,16 +130,30 @@ impl Brushes {
                 }
                 *more += drag * weight;
             }
+            if let Some((tip, end)) = grown_tip(points, mark) {
+                let extra = brush.weight(nearest(tip, end, middle, middle).2);
+                let last = points.len() - 1;
+                let additional = drag * (extra - weight).max(0.0);
+                moves[last - 1] += additional * 0.5;
+                moves[last] += additional;
+            }
         })
     }
 
     /// Takes bends out of the hair under the brush.
     pub fn smooth(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        self.smooth_from(style, None, brush, from, to)
+    }
+
+    pub fn smooth_from(&self, style: &mut HairStyle, before: Option<&HairStyle>, brush: &Brush, from: Vec3, to: Vec3) -> bool {
         let steps = steps(brush, from, to);
-        self.bend(style, brush, from, to, |step, (from, to), _, points, moves| {
+        self.bend(style, before, brush, [from, to], |step, (from, to), mark, points, moves| {
             let middle = from.lerp(to, (step as f32 + 0.5) / steps as f32);
-            for at in 1..points.len() - 1 {
-                moves[at] += ((points[at - 1] + points[at + 1]) * 0.5 - points[at]) * (0.5 * brush.weight(points[at].distance(middle)));
+            let grown = grown_tip(points, mark).map_or(0.0, |(tip, end)| brush.weight(nearest(tip, end, middle, middle).2));
+            let last = last_point(mark, points.len()).min(points.len() - 2);
+            for at in 1..=last {
+                let weight = brush.weight(points[at].distance(middle)).max(if at == last { grown } else { 0.0 });
+                moves[at] += ((points[at - 1] + points[at + 1]) * 0.5 - points[at]) * (0.5 * weight);
             }
         })
     }
@@ -154,16 +167,17 @@ impl Brushes {
         let mut is_changed = false;
         for (points, mark) in style.places.chunks_exact(long).zip(&mut style.marks) {
             for (from, to) in brush.sides(from, to) {
-                let mut best = (brush.radius, 1.0);
-                for (at, ends) in points.windows(2).enumerate() {
-                    let (on, _, away) = nearest(ends[0], ends[1], from, to);
-                    let share = (at as f32 + on) / (long - 1) as f32;
+                let mut best = (brush.radius, mark.length);
+                // Keep checking the original guide after a cut so repeat passes do not shorten it further.
+                let original = points.windows(2).enumerate()
+                    .map(|(at, pair)| (pair[0], pair[1], at as f32 / (long - 1) as f32, 1.0 / (long - 1) as f32));
+                let extended = grown_tip(points, mark).map(|(tip, end)| (tip, end, 1.0, mark.length - 1.0));
+                for (first, last, at, share) in original.chain(extended) {
+                    let (on, _, away) = nearest(first, last, from, to);
                     if away < best.0 {
-                        best = (away, share);
+                        best = (away, at + on * share);
                     }
                 }
-                // Use the full strand to find the cut. Searching only
-                // the remaining hair would move the cut on every pass.
                 if best.1 < mark.length {
                     mark.length = best.1;
                     is_changed = true;
@@ -175,28 +189,36 @@ impl Brushes {
 
     /// Adds length along the guide's existing course and then along its last segment.
     pub fn grow(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3) -> bool {
+        self.resize(style, brush, from, to, true)
+    }
+
+    pub fn resize(&self, style: &mut HairStyle, brush: &Brush, from: Vec3, to: Vec3, grows: bool) -> bool {
         let travel = from.distance(to);
         if !self.takes(style, from, to) || !brush.is_one() || travel == 0.0 || !travel.is_finite() {
             return false;
         }
         let long = self.groom.points as usize;
+        let steps = steps(brush, from, to);
+        let span = travel / steps as f32 * if grows { 1.0 } else { -1.0 };
         let mut changed = false;
-        for (guide, (points, mark)) in style.places.chunks_exact(long).zip(&mut style.marks).enumerate() {
-            if mark.length >= LONGEST || mark.density == 0 {
+        for (points, mark) in style.places.chunks_exact(long).zip(&mut style.marks) {
+            if (grows && mark.length >= LONGEST) || mark.density == 0 || weight_on_guide(points, mark, brush, from, to) == 0.0 {
                 continue;
             }
-            let weight = weight_on_guide(points, mark, brush, from, to);
-            if weight == 0.0 {
-                continue;
-            }
-            let meters = self.pieces[guide * long..(guide + 1) * long].iter().sum::<f32>();
+            let meters = points.windows(2).map(|pair| pair[0].distance(pair[1])).sum::<f32>();
             if meters <= 1.0e-5 {
                 continue;
             }
-            let length = (mark.length + travel * weight / meters).min(LONGEST);
-            let length = self.growth_that_fits(points, mark.length, length);
-            changed |= length > mark.length;
-            mark.length = length;
+            for at in 0..steps {
+                let middle = from.lerp(to, (at as f32 + 0.5) / steps as f32);
+                let weight = weight_on_guide(points, mark, brush, middle, middle);
+                if weight > 0.0 {
+                    let wanted = (mark.length + span * weight / meters).clamp(0.0, LONGEST);
+                    let length = if grows { self.growth_that_fits(points, mark.length, wanted) } else { wanted };
+                    changed |= length != mark.length;
+                    mark.length = length;
+                }
+            }
         }
         changed
     }
@@ -229,13 +251,17 @@ impl Brushes {
         if !self.takes(style, from, to) || !brush.is_one() || !travel.is_finite() || travel == 0.0 || fractions.len() != style.marks.len() {
             return false;
         }
-        let rate = (travel / brush.radius).min(2.0) * if increases { 40.0 } else { -40.0 };
+        let steps = steps(brush, from, to);
+        let rate = travel / (steps as f32 * brush.radius) * if increases { 40.0 } else { -40.0 };
         let mut changed = false;
         for ((points, mark), fraction) in style.places.chunks_exact(self.groom.points as usize).zip(&mut style.marks).zip(fractions) {
-            let weight = self.map_weight(map, points, mark, brush, from, to);
-            if weight == 0.0 {
+            if self.map_weight(map, points, mark, brush, from, to) == 0.0 {
                 continue;
             }
+            let weight = (0..steps).map(|at| {
+                let middle = from.lerp(to, (at as f32 + 0.5) / steps as f32);
+                self.map_weight(map, points, mark, brush, middle, middle)
+            }).sum::<f32>();
             let channel = map.value(mark);
             let wanted = (f32::from(*channel) + *fraction + rate * weight).clamp(0.0, 255.0);
             let rounded = wanted.round();
@@ -256,51 +282,55 @@ impl Brushes {
         }
     }
 
-    /// Moves a guide control point while keeping its root pinned and its segment lengths fixed.
-    pub fn handle(&self, style: &mut HairStyle, brush: &Brush, guide: u32, point: usize, target: Vec3) -> bool {
+    /// Moves a guide control point while keeping the roots and segment lengths from the start of the drag.
+    pub fn handle(&self, style: &mut HairStyle, before: &HairStyle, brush: &Brush, guide: u32, point: usize, target: Vec3) -> bool {
         let long = self.groom.points as usize;
-        if point == 0 || point >= long || !style.fits(&self.groom) || !brush.is_one() || !target.is_finite() {
+        if point == 0 || point >= long || !style.fits(&self.groom) || !before.fits(&self.groom) || !brush.is_one() || !target.is_finite() {
             return false;
         }
-        let Some(&center) = style.places.get(guide as usize * long + point) else { return false };
+        let Some(&center) = before.places.get(guide as usize * long + point) else { return false };
         let delta = target - center;
-        if delta.length_squared() < 1.0e-12 {
-            return false;
-        }
         let other = center.with_x(-center.x);
         let mut changed = false;
-        for (guide, points) in style.places.chunks_exact_mut(long).enumerate() {
-            let weight = brush.weight(points[point].distance(center));
-            let mirror = if brush.is_mirrored { brush.weight(points[point].distance(other)) } else { 0.0 };
-            let shift = if weight >= mirror { delta * weight } else { delta.with_x(-delta.x) * mirror };
-            if shift.length_squared() < 1.0e-12 {
+        let mut candidate = vec![Vec3::ZERO; long];
+        for (index, (points, start)) in style.places.chunks_exact_mut(long).zip(before.places.chunks_exact(long)).enumerate() {
+            let weight = if index == guide as usize { 1.0 } else { brush.weight(start[point].distance(center)) };
+            let mirror = if brush.is_mirrored { brush.weight(start[point].distance(other)) } else { 0.0 };
+            if weight == 0.0 && mirror == 0.0 {
                 continue;
             }
-            self.move_handle(guide, points, point, shift);
-            changed = true;
+            let shift = if weight >= mirror { delta * weight } else { delta.with_x(-delta.x) * mirror };
+            candidate.copy_from_slice(start);
+            if shift.length_squared() >= 1.0e-12 {
+                self.move_handle(index, &mut candidate, point, shift);
+            }
+            if &*points != candidate.as_slice() {
+                points.copy_from_slice(&candidate);
+                changed = true;
+            }
         }
         changed
     }
 
     fn move_handle(&self, guide: usize, points: &mut [Vec3], at: usize, shift: Vec3) {
         let first = guide * points.len();
-        let length = &self.pieces[first..first + points.len()];
+        let length = lengths(points);
         let apart = &self.apart[first..first + points.len()];
         let (root, before) = (points[0], points[at]);
         let target = self.head.pushed(before + shift, apart[at]);
-        let reach = length[1..=at].iter().sum();
+        let reach = length[..at].iter().sum();
         let target = root + (target - root).clamp_length_max(reach);
         for _ in 0..(ROUNDS * 3) {
             points[at] = target;
             for point in (0..at).rev() {
                 let way = (points[point] - points[point + 1]).normalize_or(Vec3::NEG_Y);
-                points[point] = points[point + 1] + way * length[point + 1];
+                points[point] = points[point + 1] + way * length[point];
             }
             points[0] = root;
             for point in 1..=at {
                 let wanted = self.head.pushed(points[point], apart[point]);
                 let way = (wanted - points[point - 1]).normalize_or(Vec3::Y);
-                points[point] = points[point - 1] + way * length[point];
+                points[point] = points[point - 1] + way * length[point - 1];
             }
             if points[at].distance_squared(target) < 1.0e-8 {
                 break;
@@ -310,7 +340,7 @@ impl Brushes {
         for point in at + 1..points.len() {
             let wanted = self.head.pushed(points[point] + moved, apart[point]);
             let way = (wanted - points[point - 1]).normalize_or(Vec3::Y);
-            points[point] = points[point - 1] + way * length[point];
+            points[point] = points[point - 1] + way * length[point - 1];
         }
     }
 
@@ -328,16 +358,22 @@ impl Brushes {
             if mark.density == 0 {
                 continue;
             }
-            for (at, ends) in points.windows(2).enumerate().take(last_point(mark, long)) {
-                let beside = ends[0] - from;
-                if (beside - way * beside.dot(way)).length() > REACH + ends[0].distance(ends[1]) {
+            let visible = mark.length * (long - 1) as f32;
+            let original = points.windows(2).enumerate().take(last_point(mark, long)).map(|(at, pair)| {
+                let share = (visible - at as f32).clamp(0.0, 1.0);
+                (pair[0], pair[0].lerp(pair[1], share), at as f32 / (long - 1) as f32, share / (long - 1) as f32)
+            });
+            let extended = grown_tip(points, mark).map(|(tip, end)| (tip, end, 1.0, mark.length - 1.0));
+            for (first, end, at, share) in original.chain(extended) {
+                let beside = first - from;
+                if (beside - way * beside.dot(way)).length() > REACH + first.distance(end) {
                     continue;
                 }
-                let (on, along, away) = nearest(ends[0], ends[1], from, from + way * far);
+                let (on, along, away) = nearest(first, end, from, from + way * far);
                 let score = along * far + away * RATHER;
                 if away < REACH && best.is_none_or(|(least, _)| score < least) {
-                    let at = ((at as f32 + on) / (long - 1) as f32).min(mark.length);
-                    best = Some((score, Picked { guide: guide as u32, at, place: ends[0].lerp(ends[1], on) }));
+                    let at = at + on * share;
+                    best = Some((score, Picked { guide: guide as u32, at, place: first.lerp(end, on) }));
                 }
             }
         }
@@ -353,9 +389,9 @@ impl Brushes {
     fn bend(
         &self,
         style: &mut HairStyle,
+        before: Option<&HairStyle>,
         brush: &Brush,
-        from: Vec3,
-        to: Vec3,
+        [from, to]: [Vec3; 2],
         push: impl Fn(usize, (Vec3, Vec3), &GuideMark, &[Vec3], &mut [Vec3]) + Sync,
     ) -> bool {
         if !self.takes(style, from, to) || !brush.is_one() {
@@ -368,15 +404,21 @@ impl Brushes {
         // No guide touches another one, so each of them takes all steps by itself.
         each_part(&mut style.places, long, |guide, points| {
             let mut moves = vec![Vec3::ZERO; long];
+            let mut length = None;
             for step in 0..steps {
                 moves.fill(Vec3::ZERO);
                 sides.clone().for_each(|side| push(step, side, &marks[guide], points, &mut moves));
                 if moves.iter().all(|more| *more == Vec3::ZERO) {
                     continue;
                 }
+                if brush.keeps_length && length.is_none() {
+                    let first = guide * long;
+                    let previous = before.and_then(|before| before.places.get(first..first + long));
+                    length = Some(lengths(previous.unwrap_or(points)));
+                }
                 points.iter_mut().zip(&moves).for_each(|(point, more)| *point += *more);
-                if brush.keeps_length {
-                    self.hold(guide, points);
+                if let Some(length) = &length {
+                    self.hold(guide, points, length);
                 } else {
                     for (point, place) in points.iter_mut().enumerate().skip(1) {
                         *place = self.head.pushed(*place, self.apart[guide * long + point]);
@@ -386,6 +428,10 @@ impl Brushes {
             }
         });
         is_changed.into_inner()
+    }
+
+    pub fn scalp_normal(&self, root: Vec3) -> Vec3 {
+        self.head.out(root)
     }
 
     /// One contact per visible guide, in model space. Scalp roots lie on the skin by design.
@@ -407,7 +453,7 @@ impl Brushes {
         for (guide, (points, mark)) in style.places.chunks_exact_mut(long).zip(&style.marks).enumerate() {
             let Some((_, _, depth)) = guide_contact(points, mark, surface) else { continue };
             candidate.copy_from_slice(points);
-            let first = guide * long;
+            let length = lengths(points);
             for _ in 0..ROUNDS {
                 if let Some((at, place, _)) = guide_contact(&candidate, mark, surface) {
                     let nearest = (at * (long - 1) as f32).round() as usize;
@@ -417,12 +463,12 @@ impl Brushes {
                         *point += move_by * weight;
                     }
                 }
-                self.hold(guide, &mut candidate);
+                self.hold(guide, &mut candidate, &length);
                 if let Some(against) = (!std::ptr::eq(surface, &*self.head)).then_some(surface) {
                     for at in 1..long {
                         let wanted = against.pushed(candidate[at], APART);
                         let way = (wanted - candidate[at - 1]).normalize_or(Vec3::Y);
-                        candidate[at] = candidate[at - 1] + self.pieces[first + at] * way;
+                        candidate[at] = candidate[at - 1] + length[at - 1] * way;
                     }
                 }
             }
@@ -438,17 +484,31 @@ impl Brushes {
     }
 
     /// Gives the pieces of a guide their lengths back, from the root on, and keeps it out of the head.
-    fn hold(&self, guide: usize, points: &mut [Vec3]) {
+    fn hold(&self, guide: usize, points: &mut [Vec3], length: &[f32]) {
         let first = guide * points.len();
         for _ in 0..ROUNDS {
             let mut way = Vec3::Y;
             for at in 1..points.len() {
                 let wanted = self.head.pushed(points[at], self.apart[first + at]);
                 way = (wanted - points[at - 1]).normalize_or(way);
-                points[at] = points[at - 1] + way * self.pieces[first + at];
+                points[at] = points[at - 1] + way * length[at - 1];
             }
         }
     }
+}
+
+fn lengths(points: &[Vec3]) -> Vec<f32> {
+    points.windows(2).map(|pair| pair[0].distance(pair[1])).collect()
+}
+
+/// The straight extension from the last control of a guide that has been grown.
+fn grown_tip(points: &[Vec3], mark: &GuideMark) -> Option<(Vec3, Vec3)> {
+    if mark.length <= 1.0 {
+        return None;
+    }
+    let tip = points[points.len() - 1];
+    let way = tip - points[points.len() - 2];
+    Some((tip, tip + way * ((mark.length - 1.0) * (points.len() - 1) as f32)))
 }
 
 /// The deepest visible contact below the narrow band where the voxel field rounds the surface.
@@ -492,15 +552,14 @@ fn guide_contact(points: &[Vec3], mark: &GuideMark, surface: &HeadField) -> Opti
 fn weight_on_guide(points: &[Vec3], mark: &GuideMark, brush: &Brush, from: Vec3, to: Vec3) -> f32 {
     let high = points.len() - 1;
     let shown = mark.length * high as f32;
-    let tip = points[high];
-    let extra = tip + (tip - points[high - 1]) * (shown - high as f32).max(0.0);
+    let grown = grown_tip(points, mark);
     let distance = |from, to| {
         let mut nearest_distance = nearest(points[0], points[0], from, to).2;
         for (at, ends) in points.windows(2).enumerate().take(last_point(mark, points.len())) {
             let end = ends[0].lerp(ends[1], (shown - at as f32).clamp(0.0, 1.0));
             nearest_distance = nearest_distance.min(nearest(ends[0], end, from, to).2);
         }
-        if extra != tip {
+        if let Some((tip, extra)) = grown {
             nearest_distance = nearest_distance.min(nearest(tip, extra, from, to).2);
         }
         nearest_distance

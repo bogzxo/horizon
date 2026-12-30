@@ -73,6 +73,13 @@ pub struct HairHintMark {
     pub strand: Option<StrandAt>,
 }
 
+pub struct HairRegionRoot {
+    pub strand: StrandAt,
+    pub place: Vec3,
+    pub normal: Vec3,
+    pub separate_side: bool,
+}
+
 struct EditStep {
     name: String,
     stroke: Stroke,
@@ -195,8 +202,12 @@ impl HairEdit {
 
     /// The root of the guide a drawn strand follows most strongly.
     pub fn strand_root(&self, strand: u32) -> Option<Vec3> {
-        let guide = usize::from(self.groom.follows.get(strand as usize)?.guides[0]);
-        self.style.places.get(guide * self.groom.points as usize).copied()
+        self.strand_root_of(strand).map(|(_, root)| root)
+    }
+
+    pub fn strand_root_of(&self, strand: u32) -> Option<(u32, Vec3)> {
+        let guide = u32::from(self.groom.follows.get(strand as usize)?.guides[0]);
+        self.style.places.get(guide as usize * self.groom.points as usize).map(|&root| (guide, root))
     }
 
     /// The control points of the guide a drawn strand follows most strongly.
@@ -207,7 +218,9 @@ impl HairEdit {
         let first = guide as usize * points;
         let from = f32::from(follows.from) / 255.0;
         let reach = (f32::from(follows.to) / 255.0 - from).max(1.0 / 255.0);
-        let handles = self.style.places.get(first..first + points)?.iter().copied().enumerate().skip(1).map(move |(index, place)| {
+        let last = (self.style.marks[guide as usize].length * (points - 1) as f32).floor() as usize;
+        let handles = self.style.places.get(first..first + points)?.iter().copied().enumerate()
+            .take(last + 1).skip(1).map(move |(index, place)| {
             let share = index as f32 / (points - 1) as f32;
             (index, StrandAt { number: strand, along: ((share - from) / reach).clamp(0.0, 1.0) }, place)
         });
@@ -217,7 +230,8 @@ impl HairEdit {
     /// Moves one control and the points inside the brush's reach. The root of each guide stays in place.
     pub fn move_handle(&mut self, brush: &Brush, guide: u32, point: usize, target: Vec3) -> bool {
         self.begin_named_stroke("Move handle");
-        self.brushes.handle(Arc::make_mut(&mut self.style), brush, guide, point, target)
+        let before = &self.held.as_ref().unwrap().0;
+        self.brushes.handle(Arc::make_mut(&mut self.style), before, brush, guide, point, target)
     }
 
     /// The region of a strand picked from the rendered hair.
@@ -226,11 +240,18 @@ impl HairEdit {
     }
 
     /// A sample of the scalp roots used to draw the selected region in the viewport.
-    pub fn region_roots(&self, region: HairRegion) -> Vec<(StrandAt, Vec3)> {
+    pub fn region_roots(&self, region: HairRegion) -> Vec<HairRegionRoot> {
         let strands = self.strand_regions.iter().enumerate().filter(|(_, which)| **which == region);
         let step = strands.clone().count().div_ceil(96).max(1);
         strands.step_by(step).map(|(strand, _)| {
-            (StrandAt { number: strand as u32, along: 0.0 }, self.groom.place(strand * self.groom.points as usize))
+            let place = self.groom.place(strand * self.groom.points as usize);
+            let fallback = (place - (self.groom.high + self.groom.low) * 0.5).normalize_or(Vec3::Y);
+            HairRegionRoot {
+                strand: StrandAt { number: strand as u32, along: 0.0 },
+                place,
+                normal: self.brushes.scalp_normal(place).normalize_or(fallback),
+                separate_side: region == HairRegion::Sides && place.x < 0.0,
+            }
         }).collect()
     }
 
@@ -267,7 +288,7 @@ impl HairEdit {
             let strand = self.representative[guide as usize].map(|number| {
                 let follow = &self.groom.follows[number as usize];
                 let along = (at * 255.0 - f32::from(follow.from)) / f32::from((follow.to - follow.from).max(1));
-                StrandAt { number, along: along.clamp(0.0, 4.0) }
+                StrandAt { number, along: along.max(0.0) }
             });
             HairHintMark { guide, place, strand }
         }).collect()
@@ -304,7 +325,11 @@ impl HairEdit {
 
     /// Mean length and density of the guides in a region, as multiples of the original file.
     pub fn region_amounts(&self, region: HairRegion) -> Option<(f32, f32)> {
-        let (sum, density, count) = self.regions.iter().zip(&self.style.marks)
+        self.region_amounts_at(region, &self.style)
+    }
+
+    fn region_amounts_at(&self, region: HairRegion, style: &HairStyle) -> Option<(f32, f32)> {
+        let (sum, density, count) = self.regions.iter().zip(&style.marks)
             .filter(|(which, _)| **which == region)
             .fold((0.0, 0.0, 0), |(sum, density, count), (_, mark)| {
                 (sum + mark.length, density + f32::from(mark.density), count + 1)
@@ -314,25 +339,25 @@ impl HairEdit {
 
     /// Changes the region's guide lengths or densities together. Call `end_stroke` to make the adjustment one step of Undo.
     pub fn set_region(&mut self, region: HairRegion, length: Option<f32>, density: Option<f32>) -> bool {
-        let Some((old_length, old_density)) = self.region_amounts(region) else { return false };
+        let start = self.held.as_ref().map_or(&self.style, |(style, _)| style).clone();
+        let Some((old_length, old_density)) = self.region_amounts_at(region, &start) else { return false };
         let length = length.filter(|value| value.is_finite()).map(|value| value.clamp(0.0, LONGEST));
         let density = density.filter(|value| value.is_finite()).map(|value| value.clamp(0.0, f32::from(u8::MAX) / f32::from(DENSE)));
-        if length.is_none_or(|value| (value - old_length).abs() < 1.0e-6)
-            && density.is_none_or(|value| (value - old_density).abs() < 1.0e-6)
-        {
+        if length.is_none() && density.is_none() {
             return false;
         }
         self.begin_named_stroke("Edit region");
         let mut changed = false;
         let style = Arc::make_mut(&mut self.style);
-        for (_, mark) in self.regions.iter().zip(&mut style.marks).filter(|(which, _)| **which == region) {
+        let guides = self.regions.iter().zip(start.marks.iter().zip(&mut style.marks));
+        for (_, (before, mark)) in guides.filter(|(which, _)| **which == region) {
             if let Some(length) = length {
-                let next = if old_length > 0.0 { (mark.length * length / old_length).min(LONGEST) } else { length };
+                let next = if old_length > 0.0 { (before.length * (length / old_length)).min(LONGEST) } else { length };
                 changed |= next != mark.length;
                 mark.length = next;
             }
             if let Some(density) = density {
-                let next = if old_density > 0.0 { f32::from(mark.density) * density / old_density } else { density * f32::from(DENSE) };
+                let next = if old_density > 0.0 { f32::from(before.density) * (density / old_density) } else { density * f32::from(DENSE) };
                 let next = next.round().clamp(0.0, f32::from(u8::MAX)) as u8;
                 changed |= next != mark.density;
                 mark.density = next;
@@ -357,10 +382,10 @@ impl HairEdit {
         // The first move copies the hair, which `held` and the scene still have.
         let style = Arc::make_mut(&mut self.style);
         let is_changed = match tool {
-            HairTool::Comb => self.brushes.comb(style, brush, from, to),
-            HairTool::Smooth => self.brushes.smooth(style, brush, from, to),
+            HairTool::Comb => self.brushes.comb_from(style, Some(&held), brush, from, to),
+            HairTool::Smooth => self.brushes.smooth_from(style, Some(&held), brush, from, to),
             HairTool::Cut => self.brushes.cut(style, brush, from, to),
-            HairTool::Grow => self.brushes.grow(style, brush, from, to),
+            HairTool::Grow => self.brushes.resize(style, brush, from, to, !reverse),
             HairTool::Thicken => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, !reverse, &mut self.map_fractions),
             HairTool::ThinOut => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, reverse, &mut self.map_fractions),
             HairTool::Frizz => self.brushes.paint_map(style, brush, [from, to], GuideMap::Frizz, !reverse, &mut self.map_fractions),
@@ -599,6 +624,63 @@ mod tests {
         }
         assert!(stretched && edit.undo());
         assert_eq!(edit.style().places, before.places);
+    }
+
+    #[test]
+    fn locking_length_preserves_a_previously_stretched_guide() {
+        let mut edit = edit();
+        let brush = Brush { radius: 0.04, is_mirrored: false, ..Brush::default() };
+        let at = Vec3::new(0.0, 0.12, 0.0);
+        assert!(edit.stroke(HairTool::Comb, &Brush { keeps_length: false, ..brush }, at, at + Vec3::X * 0.024));
+        edit.end_stroke();
+        let original = edit.style().clone();
+        assert!(edit.stroke(HairTool::Comb, &brush, at, at + Vec3::Z * 0.01));
+        assert!(edit.stroke(HairTool::Smooth, &brush, at, at + Vec3::Z * 0.015));
+        edit.end_stroke();
+        let count = edit.groom.points as usize;
+        for (before, after) in original.places.chunks_exact(count).zip(edit.style().places.chunks_exact(count)) {
+            for (a, b) in before.windows(2).zip(after.windows(2)) {
+                assert!((a[0].distance(a[1]) - b[0].distance(b[1])).abs() < 0.00001);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_in_the_grown_end_does_not_cut_to_the_original_tip() {
+        let mut edit = edit();
+        let brush = Brush { radius: 0.008, is_mirrored: false, ..Brush::default() };
+        let last = edit.groom.points as usize - 1;
+        let tip = edit.style.places[last];
+        let above = tip + Vec3::Y * 0.04;
+        assert!(edit.stroke(HairTool::Grow, &brush, tip - Vec3::Y * 0.02, above));
+        edit.end_stroke();
+        let grown = edit.style.marks[0].length;
+        assert!(grown > 1.08, "{grown}");
+        let at = tip + Vec3::Y * ((grown - 1.0) * 0.05);
+        assert!(edit.stroke(HairTool::Cut, &brush, at - Vec3::Z * 0.006, at + Vec3::Z * 0.006));
+        edit.end_stroke();
+        let shortened = edit.style.marks[0].length;
+        assert!(shortened > 1.0 && shortened < grown, "{shortened} / {grown}");
+    }
+
+    #[test]
+    fn brush_travel_is_independent_of_pointer_event_rate() {
+        for tool in [HairTool::Grow, HairTool::Thicken, HairTool::Frizz, HairTool::Clump, HairTool::Wave] {
+            let (mut fast, mut slow) = (edit(), edit());
+            let brush = Brush { radius: 0.024, is_mirrored: false, ..Brush::default() };
+            let middle = if tool == HairTool::Thicken { slow.strand_root(55).unwrap() } else { Vec3::new(0.0, 0.12, 0.0) };
+            let from = middle - Vec3::X * 0.06;
+            let to = middle + Vec3::X * 0.06;
+            assert!(fast.stroke(tool, &brush, from, to));
+            for at in 0..20 {
+                slow.stroke(tool, &brush, from.lerp(to, at as f32 / 20.0), from.lerp(to, (at + 1) as f32 / 20.0));
+            }
+            for (a, b) in fast.style().marks.iter().zip(&slow.style().marks) {
+                assert!((a.length - b.length).abs() < 0.02, "{} {}", a.length, b.length);
+                assert!(a.density.abs_diff(b.density) <= 1 && a.frizz.abs_diff(b.frizz) <= 1
+                    && a.clump.abs_diff(b.clump) <= 1 && a.wave.abs_diff(b.wave) <= 1);
+            }
+        }
     }
 
     #[test]

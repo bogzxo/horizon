@@ -1840,7 +1840,10 @@ impl PickSlot {
                     normal: pick.normal.into(),
                     strand: (pick.strand != 0).then(|| StrandAt {
                         number: (pick.strand & 0xffff) - 1,
-                        along: (pick.strand >> 16) as f32 * (crate::hair::LONGEST / 65535.0),
+                        along: {
+                            let code = (pick.strand >> 16).min(65534) as f32;
+                            code / (65535.0 - code)
+                        },
                     }),
                 }),
             }

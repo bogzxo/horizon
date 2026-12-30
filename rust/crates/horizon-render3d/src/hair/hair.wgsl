@@ -352,7 +352,10 @@ fn left_out(pixel: vec2<f32>, chance: f32) -> f32 {
 fn fs_hair_pick(in: Ribbon) -> @location(0) vec2<u32> {
     if in.along.y < 1.0 && left_out(floor(in.clip.xy), in.chance) >= in.along.y { discard; }
     // The groom's length can be up to four times the original.
-    let along = u32(round(clamp(in.in_file / 4.0, 0.0, 1.0) * 65535.0));
+    // A short strand can follow only a small part of a guide. Keep precision near the root
+    // and still represent the large shares produced when that strand is grown.
+    let share = max(0.0, in.in_file);
+    let along = min(65534u, u32(round(share / (1.0 + share) * 65535.0)));
     return vec2<u32>(hair.instance, (along << 16u) | (in.number + 1u));
 }
 
