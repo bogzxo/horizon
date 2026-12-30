@@ -213,10 +213,16 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
         .collect();
     let of: Vec<u8> = falls.iter().map(|(region, ..)| slot_of[*region]).collect();
     let falls: Vec<TriMesh> = falls.into_iter().map(|(_, part, ..)| part).collect();
-    let broken = each(run, falls.len(), move |at| cut_closed(&falls[at], &cuttings[at], Vec3::ONE, &serial))?;
+    let broken = match falls.as_slice() {
+        [part] => vec![cut_closed(part, &cuttings[0], Vec3::ONE, run)],
+        _ => each(run, falls.len(), move |at| cut_closed(&falls[at], &cuttings[at], Vec3::ONE, &serial))?,
+    };
     let mut rubble = Vec::new();
     for (pieces, slot) in broken.into_iter().zip(of) {
         // A splinter that can't be cut isn't missed.
+        if matches!(pieces, Err(PiecesError::Cancelled)) {
+            return Err(PiecesError::Cancelled);
+        }
         let Ok(mut pieces) = pieces else { continue };
         pieces.stretch(scale.recip());
         rubble.extend(pieces.pieces.into_iter().map(|mut piece| {
@@ -551,9 +557,9 @@ impl Group {
         let mut last = PiecesError::Tangled;
         for go in 0..TRIES as usize {
             match Self::take(&mesh, &numbers, &near, wants, support_widths, go, whole) {
-                Ok((mut cut, supports)) => {
+                Ok((mut cut, supports, carving)) => {
                     if !supports.is_empty() {
-                        cut.drop_unsupported(&mesh, &supports, base, wants);
+                        cut.drop_unsupported(&mesh, &supports, base, wants, carving);
                     }
                     return Ok(self.read(cut, &faces, &places, &numbers));
                 }
@@ -567,21 +573,26 @@ impl Group {
 
     fn take<'a>(
         mesh: &TriMesh, numbers: &[u32], near: &[&'a Body], wants: &[bool], support_widths: &[Option<f32>], go: usize, whole: f64,
-    ) -> Result<(Cut, Vec<(&'a Body, f32)>), CsgError> {
+    ) -> Result<(Cut, Vec<(&'a Body, f32)>, Carving), CsgError> {
         let mut carving = Carving::new(mesh, numbers)?;
         let (mut inside, mut taken, mut supports, mut before) = (Vec::new(), vec![0.0; wants.len()], Vec::new(), whole);
+        let mut left = None;
         for &body in near {
             let part = carving.take(&body.tries[go], wants[body.region])?;
             inside.extend(part.map(|part| (body.region, part)));
-            let left = carving.finish()?.map_or(0.0, |(mesh, _)| volume(mesh.positions.iter().map(|p| p.as_dvec3()), &mesh.indices).0);
-            let removed = (before - left) as f32;
+            left = carving.finish()?;
+            let remaining = left.as_ref().map_or(0.0, |(mesh, _)| volume(mesh.positions.iter().map(|p| p.as_dvec3()), &mesh.indices).0);
+            let removed = (before - remaining) as f32;
             if let Some(width) = support_widths[body.region].filter(|_| removed > LEAST) {
                 supports.push((body, width));
             }
             taken[body.region] += removed;
-            before = left;
+            before = remaining;
         }
-        Ok((Cut { left: carving.finish()?, inside, taken, unchecked_support: false }, supports))
+        if near.is_empty() {
+            left = carving.finish()?;
+        }
+        Ok((Cut { left, inside, taken, unchecked_support: false }, supports, carving))
     }
 
     /// Finds out what is still as it was. Each triangle that is left knows which one it was a part of.
@@ -640,10 +651,14 @@ struct Cut {
 }
 
 impl Cut {
-    fn drop_unsupported(&mut self, original: &TriMesh, bodies: &[(&Body, f32)], base: support::Base, wants: &[bool]) {
+    fn drop_unsupported(&mut self, original: &TriMesh, bodies: &[(&Body, f32)], base: support::Base, wants: &[bool], carving: Carving) {
         let Some((left, numbers)) = &mut self.left else { return };
         let mut dropped = Dropped { taken: &mut self.taken, inside: &mut self.inside, wants };
-        self.unchecked_support |= dropped.detach(left, numbers, bodies, base).is_err();
+        let mut one_shell = carving.one_shell();
+        let mut previous = one_shell.then_some(carving);
+        if !one_shell {
+            self.unchecked_support |= dropped.detach(left, numbers, bodies, base).is_err();
+        }
         let mut changed = false;
         for (body, width) in bodies {
             let cap = &body.tries[0];
@@ -656,8 +671,13 @@ impl Cut {
                         None
                     }
                 })
-                .map(|(rest, loose, amount)| (rest, vec![loose], amount));
-            let Some((rest, loose, amount)) = neck.or_else(|| match support::cut_exposed(original, left, numbers, [body.low, body.high], look, *width, base) {
+                .map(|(rest, loose, amount)| (rest, vec![loose], amount, false));
+            if neck.is_some() {
+                previous = None;
+            }
+            let Some((rest, loose, amount, connected)) = neck.or_else(|| match support::cut_exposed(
+                original, left, numbers, [body.low, body.high], look, *width, base, wants[body.region], &mut previous,
+            ) {
                 Ok(found) => found,
                 Err(()) => {
                     self.unchecked_support = true;
@@ -665,13 +685,14 @@ impl Cut {
                 }
             }) else { continue };
             (*left, *numbers) = rest;
+            one_shell = connected;
             dropped.taken[body.region] += amount;
             if dropped.wants[body.region] {
                 dropped.inside.extend(loose.into_iter().map(|piece| (body.region, piece)));
             }
             changed = true;
         }
-        if changed {
+        if changed && !one_shell {
             self.unchecked_support |= dropped.detach(left, numbers, bodies, base).is_err();
         }
     }

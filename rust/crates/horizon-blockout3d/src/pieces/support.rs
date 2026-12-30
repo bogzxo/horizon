@@ -170,33 +170,39 @@ fn projected_width(points: impl Iterator<Item = Vec3>, u: usize, v: usize, direc
     high - low
 }
 
-/// Widths of a planar section, along the cardinal and diagonal directions of that plane. A thin wall can still have a
-/// substantial connection along its length, so the neck has to narrow in a direction that was wide before the cut.
-fn section(mesh: &TriMesh, axis: usize, at: f32, window: Option<[Vec3; 2]>) -> Option<[f32; 4]> {
+/// Widths along four directions in each plane. A face only contributes to the planes that cross it.
+fn sections(mesh: &TriMesh, axis: usize, depths: &[f32], window: Option<[Vec3; 2]>) -> Vec<Option<[f32; 4]>> {
     let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-    let mut low = [f32::INFINITY; 4];
-    let mut high = [f32::NEG_INFINITY; 4];
+    let mut planes: Vec<_> = depths.iter().copied().enumerate().collect();
+    planes.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut widths = vec![([f32::INFINITY; 4], [f32::NEG_INFINITY; 4]); depths.len()];
     for corners in &mesh.indices {
         let [a, b, c] = corners.map(|corner| mesh.positions[corner as usize]);
-        let mut crossed = [(a, b), (b, c), (c, a)].into_iter()
-            .filter(|(a, b)| (a[axis] < at) != (b[axis] < at))
-            .map(|(a, b)| a.lerp(b, (at - a[axis]) / (b[axis] - a[axis])));
-        let Some((a, b)) = crossed.next().zip(crossed.next()) else { continue };
-        let segment = [a, b];
-        let clipped = match window {
-            Some(window) => clip_segment(segment, window, [u, v]),
-            None => Some(segment),
-        };
-        for p in clipped.into_iter().flatten() {
-            let p = Vec2::new(p[u], p[v]);
-            for (index, direction) in DIRECTIONS.into_iter().enumerate() {
-                let along = p.dot(direction);
-                low[index] = low[index].min(along);
-                high[index] = high[index].max(along);
+        let low = a[axis].min(b[axis]).min(c[axis]);
+        let high = a[axis].max(b[axis]).max(c[axis]);
+        let first = planes.partition_point(|(_, plane)| *plane <= low);
+        for &(number, at) in planes[first..].iter().take_while(|(_, plane)| *plane <= high) {
+            let mut crossed = [(a, b), (b, c), (c, a)].into_iter()
+                .filter(|(a, b)| (a[axis] < at) != (b[axis] < at))
+                .map(|(a, b)| a.lerp(b, (at - a[axis]) / (b[axis] - a[axis])));
+            let Some((a, b)) = crossed.next().zip(crossed.next()) else { continue };
+            let segment = [a, b];
+            let clipped = match window {
+                Some(window) => clip_segment(segment, window, [u, v]),
+                None => Some(segment),
+            };
+            let (low, high) = &mut widths[number];
+            for p in clipped.into_iter().flatten() {
+                let p = Vec2::new(p[u], p[v]);
+                for (index, direction) in DIRECTIONS.into_iter().enumerate() {
+                    let along = p.dot(direction);
+                    low[index] = low[index].min(along);
+                    high[index] = high[index].max(along);
+                }
             }
         }
     }
-    low[0].is_finite().then(|| std::array::from_fn(|at| high[at] - low[at]))
+    widths.into_iter().map(|(low, high)| low[0].is_finite().then(|| std::array::from_fn(|at| high[at] - low[at]))).collect()
 }
 
 fn clip_segment([a, b]: [Vec3; 2], [low, high]: [Vec3; 2], axes: [usize; 2]) -> Option<[Vec3; 2]> {
@@ -227,22 +233,31 @@ pub(super) fn necks(original: &TriMesh, rest: &TriMesh, low: Vec3, high: Vec3, w
     let window = Some([low - Vec3::splat(width), high + Vec3::splat(width)]);
     for axis in 0..3 {
         let count = ((high[axis] - low[axis]) / (width * 0.25)).ceil().clamp(1.0, 64.0) as usize;
-        for step in 0..count {
+        let depths: Vec<_> = (0..count).map(|step| {
             let along = (step as f32 + 0.5) / count as f32;
-            let at = low[axis] + (high[axis] - low[axis]) * along;
-            let Some(now) = section(rest, axis, at, window) else { continue };
-            let Some(before) = section(original, axis, at, window) else { continue };
-            let narrows = |i: usize| before[i] >= width && now[i] < before[i] * 0.75;
-            if !(0..4).any(narrows) {
-                continue;
-            }
-            let flares = |side: f32| {
-                [0.5, 1.0, 2.0].into_iter().filter_map(|step| section(rest, axis, at + side * step * width, None))
-                    .fold([0.0f32; 4], |prev, spans| std::array::from_fn(|i| prev[i].max(spans[i])))
-            };
-            let (left, right) = (flares(-1.0), flares(1.0));
+            low[axis] + (high[axis] - low[axis]) * along
+        }).collect();
+        let now = sections(rest, axis, &depths, window);
+        let before = sections(original, axis, &depths, window);
+        let narrows = |before: f32, now: f32| before >= width && now < before * 0.75;
+        let narrower: Vec<_> = depths.into_iter().zip(before.into_iter().zip(now)).filter_map(|(at, (before, now))| {
+            let (before, now) = (before?, now?);
+            (0..4).any(|i| narrows(before[i], now[i])).then_some((at, before, now))
+        }).collect();
+        if narrower.is_empty() {
+            continue;
+        }
+        let flanks: Vec<_> = narrower.iter().flat_map(|(at, ..)| {
+            [-1.0, 1.0].into_iter().flat_map(move |side| [0.5, 1.0, 2.0].map(|step| at + side * step * width))
+        }).collect();
+        let flanks = sections(rest, axis, &flanks, window);
+        let widest = |side: &[Option<[f32; 4]>]| {
+            side.iter().flatten().fold([0.0f32; 4], |prev, spans| std::array::from_fn(|i| prev[i].max(spans[i])))
+        };
+        for ((at, before, now), spans) in narrower.into_iter().zip(flanks.chunks_exact(6)) {
+            let (left, right) = (widest(&spans[..3]), widest(&spans[3..]));
             if let Some(direction) = (0..4)
-                .filter(|&i| narrows(i) && left[i].min(right[i]) >= width.max(now[i] * 1.25))
+                .filter(|&i| narrows(before[i], now[i]) && left[i].min(right[i]) >= width.max(now[i] * 1.25))
                 .min_by(|&i, &j| (now[i] / before[i]).total_cmp(&(now[j] / before[j])))
             {
                 cuts.push(Neck { axis, at, relative_width: now[direction] / before[direction], limit: width, direction: DIRECTIONS[direction], local });
@@ -323,8 +338,9 @@ fn clip_box(from: Vec3, to: Vec3, look: &MaterialSlot) -> TriMesh {
 /// With no plane across a remnant, look at small cells beside the broken face. A cell can fall if most of the original
 /// solid around it went away in the cut. Test all cells against the same solid so the effect can't spread along a wall.
 pub(super) fn cut_exposed(
-    original: &TriMesh, rest: &TriMesh, numbers: &[u32], [low, high]: [Vec3; 2], look: &MaterialSlot, width: f32, base: Base,
-) -> Result<Option<((TriMesh, Vec<u32>), Vec<TriMesh>, f32)>, ()> {
+    original: &TriMesh, rest: &TriMesh, numbers: &[u32], [low, high]: [Vec3; 2], look: &MaterialSlot, width: f32, base: Base, wants: bool,
+    previous: &mut Option<Carving>,
+) -> Result<Option<((TriMesh, Vec<u32>), Vec<TriMesh>, f32, bool)>, ()> {
     if width <= 0.0 {
         return Ok(None);
     }
@@ -340,7 +356,8 @@ pub(super) fn cut_exposed(
     let mut sample = HashMap::new();
     let mut occupied = |index| *sample.entry(index).or_insert_with(|| {
         let at = where_is(index).as_dvec3();
-        (original_points.contains(at), kept_points.contains(at))
+        let was = original_points.contains(at);
+        (was, was && kept_points.contains(at))
     });
     let mut loose = BTreeSet::new();
     let foot = base.up.signum() * cell * 0.5;
@@ -375,7 +392,12 @@ pub(super) fn cut_exposed(
     if loose.is_empty() {
         return Ok(None);
     }
-    let mut carving = Carving::new(rest, numbers).map_err(|_| ())?;
+    // Keep the snapped mesh as the source of separate pieces. If nothing is kept from the break, the same solid can
+    // go through the next subtraction without being exported and rebuilt.
+    let mut carving = match if wants { None } else { previous.take() } {
+        Some(carving) => carving,
+        None => Carving::new(rest, numbers).map_err(|_| ())?,
+    };
     let mut dropped = Vec::new();
     let mut removed = 0.0;
     // Neighbouring cells on a course can be cut together.
@@ -387,7 +409,7 @@ pub(super) fn cut_exposed(
         let low = from + IVec3::new(x, y, z).as_vec3() * cell;
         let high = from + IVec3::new(end, y + 1, z + 1).as_vec3() * cell;
         let probe = clip_box(low, high, look);
-        if let Some(piece) = carving.take(&probe, true).map_err(|_| ())? {
+        if let Some(piece) = carving.take(&probe, wants).map_err(|_| ())? {
             removed += volume(piece.positions.iter().map(|point| point.as_dvec3()), &piece.indices).0;
             dropped.push(piece);
         }
@@ -395,8 +417,15 @@ pub(super) fn cut_exposed(
     let remainder = carving.finish().map_err(|_| ())?.ok_or(())?;
     let before = volume(rest.positions.iter().map(|point| point.as_dvec3()), &rest.indices).0;
     let after = volume(remainder.0.positions.iter().map(|point| point.as_dvec3()), &remainder.0.indices).0;
-    if (before - after - removed).abs() > before * 0.002 {
+    if !wants {
+        removed = before - after;
+    } else if (before - after - removed).abs() > before * 0.002 {
         return Err(());
     }
-    Ok((removed > f64::from(LEAST)).then_some((remainder, dropped, removed as f32)))
+    if removed <= f64::from(LEAST) {
+        return Ok(None);
+    }
+    let one_shell = carving.one_shell();
+    *previous = (!wants).then_some(carving);
+    Ok(Some((remainder, dropped, removed as f32, one_shell)))
 }

@@ -99,6 +99,7 @@ pub struct Faces {
     places: Vec<DVec3>,
     indices: Vec<[u32; 3]>,
     boxes: Vec<(DVec3, DVec3)>,
+    bounds: (DVec3, DVec3),
     /// Twice the area of all triangles up to each one.
     areas: Vec<f64>,
 }
@@ -109,7 +110,8 @@ impl Faces {
             let corners = some.iter().flatten().map(|corner| places[*corner as usize]);
             corners.fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| (low.min(p), high.max(p)))
         };
-        let boxes = indices.chunks(TOGETHER).map(around).collect();
+        let boxes: Vec<_> = indices.chunks(TOGETHER).map(around).collect();
+        let bounds = boxes.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), (from, to)| (low.min(*from), high.max(*to)));
         let mut sum = 0.0;
         let area = |corners: &[u32; 3]| {
             let [a, b, c] = corners.map(|corner| places[corner as usize]);
@@ -117,7 +119,7 @@ impl Faces {
             sum
         };
         let areas = indices.iter().map(area).collect();
-        Self { places, indices, boxes, areas }
+        Self { places, indices, boxes, bounds, areas }
     }
 
     fn corners(&self, triangle: usize) -> [DVec3; 3] {
@@ -126,6 +128,9 @@ impl Faces {
 
     /// Tests a point against the nearest oriented crossing of a closed mesh.
     pub(super) fn contains(&self, point: DVec3) -> bool {
+        if point.cmplt(self.bounds.0).any() || point.cmpgt(self.bounds.1).any() {
+            return false;
+        }
         let direction = DVec3::new(1.0, 0.173_628, 0.386_24);
         let (mut nearest, mut inside) = (f64::INFINITY, false);
         for (number, (low, high)) in self.boxes.iter().enumerate() {
