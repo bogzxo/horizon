@@ -114,9 +114,13 @@ struct Holes {
 fn registered(
     records: &BTreeMap<EntityId, Record>,
     breakables: &BTreeMap<EntityId, crate::pieces::Breakable>,
+    colliders: &ColliderSet,
 ) -> BTreeMap<(u32, u32), Built> {
     let own = records.values().flat_map(|r| &r.colliders).filter_map(|c| Some((c.handle?, c.built?)));
-    let pieces = breakables.values().flat_map(|thing| thing.colliders());
+    let pieces = breakables.values().flat_map(|thing| thing.colliders()).filter(|(handle, _)| {
+        // A temporary box is part of the recorded state even when its hull has since finished.
+        colliders.get(*handle).is_some_and(|collider| collider.shape().as_compound().is_none())
+    });
     own.chain(pieces).map(|(handle, built)| (handle.into_raw_parts(), built)).collect()
 }
 
@@ -174,7 +178,7 @@ fn put_back(colliders: &mut ColliderSet, shapes: Vec<(ColliderHandle, SharedShap
 }
 
 pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
-    let registered = registered(&state.records, &state.breakables);
+    let registered = registered(&state.records, &state.breakables, &state.sim.colliders);
     let shapes = state.sim.colliders.iter().map(|(h, _)| registered.get(&h.into_raw_parts()).copied()).collect();
     let mut writer = Writer { shapes, ..Default::default() };
     let change = |c: &Contact3D| (c.phase == ContactPhase3D::Began, c.a, c.b, c.sensor, c.point, c.normal);
@@ -268,7 +272,8 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     let shape_of = |((index, generation), built): ((u32, u32), Built)| {
         Some((ColliderHandle::from_raw_parts(index, generation), shared.get(&built.order())?.clone()))
     };
-    put_back(&mut read.colliders, registered(&read.records, &read.breakables).into_iter().filter_map(shape_of).collect());
+    let registered = registered(&read.records, &read.breakables, &read.colliders);
+    put_back(&mut read.colliders, registered.into_iter().filter_map(shape_of).collect());
     let change = |(began, a, b, sensor, point, normal): Change| Contact3D {
         phase: if began { ContactPhase3D::Began } else { ContactPhase3D::Ended },
         a,

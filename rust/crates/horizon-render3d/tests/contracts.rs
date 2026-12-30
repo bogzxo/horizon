@@ -280,7 +280,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 147] = [
+    const LOOPS: &[&str] = &[
         // At most sixteen BVH levels and one entry per physical shadow slot.
         "for (var level = 0u; level < 16u; level++) {",
         "for (var i = 0u; i < batch; i++) {",
@@ -464,6 +464,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < MOST_SLOTS / 32u; i++) {",
         "for (var word = 0u; word < AIM_WORDS; word++) {",
         "for (var word = 0u; word < 8u",
+        "for (var i = 0; i < 8; i++) {",
+        "for (var i = 0u; i < min(size.w, GROWTH_KINDS); i++) {",
         "for (var bin = 0u; bin < 4u; bin++) {",
         "for (var bin = 2u; bin < 4u; bin++) {",
         "for (var list = 0u; list < 4u; list++) {",

@@ -177,7 +177,7 @@ impl Extractor3D {
                 breaks.zip(walk.matrix(slot.component.owner)).map(|(breaks, matrix)| Mover::Breaks(breaks, matrix.into()))
             }
             Shape::Garment(_) => on_figure.map(Mover::Figure),
-            Shape::Block(_) | Shape::Cut(_) | Shape::Terrain(_) => None,
+            Shape::Block(_) | Shape::Cut(_) | Shape::Terrain(_) | Shape::Made(_) => None,
         };
         let Some((mover, rig)) = found.and_then(|mover| Some((mover, rig()?))) else {
             let Some(run) = slot.run.take() else { return Posed::default() };

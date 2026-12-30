@@ -362,6 +362,22 @@ impl SurfaceRecovery {
 #[cfg(feature = "nanite")]
 const LIGHT_MS: f32 = 3.5;
 
+#[derive(Clone, Default)]
+pub(crate) struct SurfaceFactory {
+    #[cfg(any(windows, target_os = "linux"))]
+    owner: Option<apart::SurfaceOwner>,
+}
+
+impl SurfaceFactory {
+    fn create(&self, instance: &wgpu::Instance, window: Arc<Window>) -> Result<wgpu::Surface<'static>, RunError> {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(owner) = &self.owner {
+            return owner.create(instance.clone(), window);
+        }
+        Ok(instance.create_surface(window)?)
+    }
+}
+
 /// A window surface and the 2D pipeline that presents a [`Frame`] onto it.
 pub struct Presenter {
     hdr_override: Option<String>,
@@ -373,6 +389,7 @@ pub struct Presenter {
     probe: Option<gpu_probe::Probe>,
     // The surface drops before the window it was created from.
     pub(crate) instance: wgpu::Instance,
+    pub(crate) surface_factory: SurfaceFactory,
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     configured: bool,
@@ -487,26 +504,31 @@ impl Presenter {
         vsync: bool,
         enabled: bool,
     ) -> Result<Self, RunError> {
-        Self::create(window, vsync, enabled, None).await
+        Self::create(window, vsync, enabled, None, SurfaceFactory::default()).await
     }
     async fn create(
         window: Arc<Window>,
         vsync: bool,
         enabled: bool,
         wake: Option<Box<dyn Fn() + Send + Sync>>,
+        surface_factory: SurfaceFactory,
     ) -> Result<Self, RunError> {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         if let Some((instance, gpu)) = early::take() {
-            let surface = instance.create_surface(window.clone())?;
+            let surface = surface_factory.create(&instance, window.clone())?;
             // Made without knowing the window, so it can be a card that doesn't reach its screen.
             if gpu.adapter.is_surface_supported(&surface) {
-                return Self::on_device(instance, Some((surface, window)), gpu, vsync, enabled, wake);
+                let mut presenter = Self::on_device(instance, Some((surface, window)), gpu, vsync, enabled, wake)?;
+                presenter.surface_factory = surface_factory;
+                return Ok(presenter);
             }
         }
         let instance = Self::device_instance();
         StartupTrace::mark("graphics backends found");
-        let surface = instance.create_surface(window.clone())?;
-        Self::create_for_surface(instance, surface, window, vsync, enabled, wake).await
+        let surface = surface_factory.create(&instance, window.clone())?;
+        let mut presenter = Self::create_for_surface(instance, surface, window, vsync, enabled, wake).await?;
+        presenter.surface_factory = surface_factory;
+        Ok(presenter)
     }
 
     /// What [`create_for_surface`](Self::create_for_surface) needs to find the device for its scenes.
@@ -618,8 +640,20 @@ impl Presenter {
         window: Arc<Window>,
         vsync: bool,
     ) -> Result<Self, RunError> {
-        let surface = instance.create_surface(window.clone())?;
-        Self::configure(instance, Some((surface, window)), gpu, vsync, Default::default())
+        Self::with_device_on(instance, gpu, window, vsync, SurfaceFactory::default())
+    }
+
+    pub(crate) fn with_device_on(
+        instance: wgpu::Instance,
+        gpu: GraphicsDevice,
+        window: Arc<Window>,
+        vsync: bool,
+        surface_factory: SurfaceFactory,
+    ) -> Result<Self, RunError> {
+        let surface = surface_factory.create(&instance, window.clone())?;
+        let mut presenter = Self::configure(instance, Some((surface, window)), gpu, vsync, Default::default())?;
+        presenter.surface_factory = surface_factory;
+        Ok(presenter)
     }
     fn configure(
         instance: wgpu::Instance,
@@ -669,6 +703,7 @@ impl Presenter {
             color_report: crate::desktop::DisplayColorInfo::SDR,
             hdr_override: std::env::var("HORIZON_HDR").ok(),
             instance,
+            surface_factory: SurfaceFactory::default(),
             surface,
             config,
             configured: false,
@@ -759,7 +794,7 @@ impl Presenter {
         if alpha_changed && self.configured && !self.detached && self.surface.is_some()
             && let Some(window) = &self.window
         {
-            if let Ok(surface) = self.instance.create_surface(window.clone()) {
+            if let Ok(surface) = self.surface_factory.create(&self.instance, window.clone()) {
                 let _ = self.replace_surface(surface);
                 self.reconfigure();
                 return;
@@ -830,7 +865,7 @@ impl Presenter {
             self.window = Some(window);
             return Ok(());
         }
-        self.replace_surface(self.instance.create_surface(window.clone())?)?;
+        self.replace_surface(self.surface_factory.create(&self.instance, window.clone())?)?;
         let size = crate::mobile::surface_size(&window);
         self.window = Some(window);
         self.resize([size.width, size.height]);
@@ -929,8 +964,8 @@ impl Presenter {
             }
             SurfaceCommand::Reattach if self.detached => {
                 let surface = self
-                    .instance
-                    .create_surface(window.clone())
+                    .surface_factory
+                    .create(&self.instance, window.clone())
                     .map_err(|e| e.to_string())?;
                 let size = crate::mobile::surface_size(window);
                 self.replace_surface(surface).map_err(|e| e.to_string())?;
@@ -1190,9 +1225,8 @@ impl Presenter {
             // Only recreate the lost surface. Initial startup, validation and
             // device errors follow their normal paths, including fatal errors.
             let replacement = self
-                .instance
-                .create_surface(window.clone())
-                .map_err(RunError::Surface)
+                .surface_factory
+                .create(&self.instance, window.clone())
                 .and_then(|surface| self.replace_surface(surface));
             match replacement {
                 Ok(()) => self.reconfigure(),
@@ -2739,6 +2773,14 @@ impl<'a> WindowLoop<'a> {
         }
     }
 
+    pub(crate) fn surface_factory(&self) -> SurfaceFactory {
+        match self.0 {
+            Reached::Here(_) => SurfaceFactory::default(),
+            #[cfg(any(windows, target_os = "linux"))]
+            Reached::Apart(line) => SurfaceFactory { owner: Some(line.surface_owner()) },
+        }
+    }
+
     /// The monitors there are, and the primary one.
     #[must_use]
     pub fn monitors(&self) -> (Vec<MonitorHandle>, Option<MonitorHandle>) {
@@ -3395,6 +3437,7 @@ impl<S: Scene> Host<S> {
                     wake.map(|handle| {
                         Box::new(move || handle.wake()) as Box<dyn Fn() + Send + Sync>
                     }),
+                    events.surface_factory(),
                 )),
             );
         }

@@ -76,6 +76,7 @@ pub struct Rows {
     pub(super) wrong: Option<String>,
     pub(super) offers: Option<&'static str>,
     pub(super) columns: (&'static str, Vec<LineColumn>),
+    pub(super) at_most: Option<usize>,
 }
 
 impl Rows {
@@ -92,7 +93,15 @@ impl Rows {
             wrong: None,
             offers: None,
             columns: ("", Vec::new()),
+            at_most: None,
         }
+    }
+
+    /// Reserve only enough height for this many rows. The remaining rows can be scrolled into view.
+    #[must_use]
+    pub const fn at_most(mut self, count: usize) -> Self {
+        self.at_most = Some(count);
+        self
     }
 
     /// Columns after the names with what [`ListLine::cells`](crate::lists::ListLine::cells) has for them. `names` is the title of the
@@ -277,6 +286,7 @@ pub(super) enum Kind {
     Message(String, usize),
     Card(String),
     List,
+    ShortList(usize),
     Cards,
     Details,
     /// What comes after it stands in the line of what is before it. It has the width that it takes by itself, or one between
@@ -345,6 +355,8 @@ pub(super) enum Ground {
     Behind,
     /// The ground of what opens over the rest.
     Popup,
+    /// A plate over a scene or a picture, as large as [`View::plate_size`](super::View::plate_size) says.
+    Plate,
 }
 
 /// Where a [`ViewModel`](super::ViewModel) puts its parts, from top to bottom.
@@ -572,7 +584,7 @@ impl Parts<'_> {
     /// A list, which has the room that is left. Several share it.
     pub fn list(&mut self, name: &'static str, rows: Rows) {
         let code = self.code.clone();
-        let part = self.put(name, Kind::List, || {
+        let part = self.put(name, rows.at_most.map_or(Kind::List, Kind::ShortList), || {
             let mut list = LineList::new("");
             list.set_code_font(code);
             vec![Hosted::List(Box::new(list))]
@@ -707,6 +719,11 @@ impl Parts<'_> {
     /// It opens over the rest, as a dialog does.
     pub const fn stands_over_the_rest(&mut self) {
         self.ground = Ground::Popup;
+    }
+
+    /// It is a row of buttons on a plate over a scene or a picture. [`View::plate_size`](super::View::plate_size) says how large it is.
+    pub const fn on_a_plate(&mut self) {
+        self.ground = Ground::Plate;
     }
 
     /// Tab goes round the fields while one of them has the keyboard, and to the buttons after the list.

@@ -11,6 +11,9 @@
 
 mod cells;
 mod hull;
+mod region;
+#[cfg(test)]
+mod region_tests;
 mod repair;
 mod rough;
 #[cfg(test)]
@@ -25,6 +28,7 @@ use horizon_mesh3d::{MaterialSlot, TriMesh};
 use crate::csg::{CsgError, Stock};
 use cells::Cell;
 pub use hull::Hull;
+pub use region::{Carved, Region, RegionShape, Removed, carve};
 pub use repair::open_edges;
 
 /// Nothing is cut into more.

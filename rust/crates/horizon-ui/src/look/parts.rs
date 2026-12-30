@@ -344,10 +344,12 @@ impl Variant {
         }
     }
 
-    /// The fill of a button and the ink on it. One that is off has those of rest, and [`OFF`] of their strength.
+    /// The fill of a button and the ink on it. One that is off has those of rest, and [`OFF`] of their strength. A strong one looks
+    /// like the others then, as its bold text on a faint accent can't be read.
     #[must_use]
     pub fn colors(self, t: &Theme, state: State) -> (Option<Color>, Color) {
-        match self {
+        let shown = if state == State::Off && self.is_strong() { Self::Secondary } else { self };
+        match shown {
             Self::Primary => (strong(t, t.accent, state).0, t.on_accent_for()),
             Self::Go => strong(t, t.success, state),
             Self::Danger => strong(t, t.danger, state),
@@ -1224,6 +1226,23 @@ pub fn plate(canvas: &mut Canvas, t: &Theme, area: Rect) {
     );
 }
 
+/// Where something that is dragged can be let go: a line of dashes around it.
+pub fn dashed_rect(canvas: &mut Canvas, area: Rect, ink: Color) {
+    const DASH: f32 = 5.0;
+    const STEP: f32 = 8.0;
+    let along = |length: f32| (0..(length / STEP).ceil() as usize).map(move |at| (at as f32 * STEP, DASH.min(length - at as f32 * STEP)));
+    for (from, long) in along(area.width) {
+        for y in [area.y, area.bottom() - line::THIN] {
+            canvas.fill_rect(Rect::new(area.x + from, y, long, line::THIN), ink);
+        }
+    }
+    for (from, long) in along(area.height) {
+        for x in [area.x, area.right() - line::THIN] {
+            canvas.fill_rect(Rect::new(x, area.y + from, line::THIN, long), ink);
+        }
+    }
+}
+
 /// The ground of what opens over the rest, such as a menu.
 pub fn popup(canvas: &mut Canvas, t: &Theme, area: Rect) {
     lifted(
@@ -1351,10 +1370,15 @@ pub fn row(canvas: &mut Canvas, t: &Theme, area: Rect, is_chosen: bool, glow: f3
 
 /// A small text on a ground of its own, such as the number of maps on the thumbnail of a model. Answers with its area.
 pub fn badge(canvas: &mut Canvas, font: &Font, t: &Theme, right: f32, y: f32, said: &str) -> Rect {
+    badge_in(canvas, font, t, right, y, (said, t.ink()))
+}
+
+/// The same in an ink that says how something is, such as amber for what is missing.
+pub fn badge_in(canvas: &mut Canvas, font: &Font, t: &Theme, right: f32, y: f32, (said, ink): (&str, Color)) -> Rect {
     let wide = font.measure(said, text::SMALL).x + space::NEAR * 2.0;
     let area = Rect::new(right - wide, y, wide, height::BADGE);
     canvas.rounded_rect(area, t.radius(corner::FIELD), t.window().with_alpha(0.8));
-    word_in_middle(canvas, font, area, said, text::SMALL, t.ink());
+    word_in_middle(canvas, font, area, said, text::SMALL, ink);
     area
 }
 

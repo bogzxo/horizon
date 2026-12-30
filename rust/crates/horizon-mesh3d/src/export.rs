@@ -77,14 +77,8 @@ impl File {
     }
 }
 
-/// The bytes of a `.glb` file with one mesh. If it has a rig, each of its bones is a node, with the names of the joints.
-pub fn glb(export: &Export<'_>) -> Result<Vec<u8>, ExportError> {
-    let Export { name, mesh, materials, images, extras } = *export;
-    mesh.validate()?;
-    if materials.len() != mesh.slots.len() {
-        return Err(ExportError::Materials { slots: mesh.slots.len(), materials: materials.len() });
-    }
-    let mut file = File::default();
+/// What the vertices and triangles of a mesh are in the file, one part for each of its materials.
+fn primitives(file: &mut File, mesh: &TriMesh) -> Vec<Value> {
     let count = mesh.positions.len();
     let (low, high) = mesh.bounds().unwrap_or_default();
     let mut attributes = Map::new();
@@ -119,6 +113,32 @@ pub fn glb(export: &Export<'_>) -> Result<Vec<u8>, ExportError> {
         let indices = file.accessor(&bytes, Some(INDICES), about);
         primitives.push(json!({ "attributes": attributes, "indices": indices, "material": slot }));
     }
+    primitives
+}
+
+/// The bytes of a `.glb` file with one mesh. If it has a rig, each of its bones is a node, with the names of the joints.
+pub fn glb(export: &Export<'_>) -> Result<Vec<u8>, ExportError> {
+    glb_with(export, &[])
+}
+
+/// The same with more meshes, each in a node of its own that has its name. They have the slots of the first one, and don't move.
+pub fn glb_with(export: &Export<'_>, others: &[(&str, &TriMesh)]) -> Result<Vec<u8>, ExportError> {
+    let Export { name, mesh, materials, images, extras } = *export;
+    mesh.validate()?;
+    if materials.len() != mesh.slots.len() {
+        return Err(ExportError::Materials { slots: mesh.slots.len(), materials: materials.len() });
+    }
+    for (_, beside) in others {
+        beside.validate()?;
+        if beside.slots.len() != mesh.slots.len() {
+            return Err(ExportError::Materials { slots: beside.slots.len(), materials: materials.len() });
+        }
+    }
+    let mut file = File::default();
+    let mut meshes = vec![json!({ "name": name, "primitives": primitives(&mut file, mesh) })];
+    for (name, beside) in others {
+        meshes.push(json!({ "name": name, "primitives": primitives(&mut file, beside) }));
+    }
 
     let mut written = Vec::with_capacity(images.len());
     for image in images {
@@ -129,6 +149,7 @@ pub fn glb(export: &Export<'_>) -> Result<Vec<u8>, ExportError> {
 
     let mut nodes: Vec<Value> = Vec::new();
     let mut root = json!({ "name": name, "mesh": 0 });
+    let rig = mesh.rig.as_ref().filter(|_| !mesh.influences.is_empty());
     let mut skins = Vec::new();
     let mut top = Vec::new();
     if let Some(rig) = rig {
@@ -165,6 +186,10 @@ pub fn glb(export: &Export<'_>) -> Result<Vec<u8>, ExportError> {
     }
     top.push(nodes.len());
     nodes.push(root);
+    for (number, (name, _)) in (1..).zip(others) {
+        top.push(nodes.len());
+        nodes.push(json!({ "name": name, "mesh": number }));
+    }
 
     if u32::try_from(file.bytes.len()).is_err() {
         return Err(ExportError::TooLarge);
@@ -178,7 +203,7 @@ pub fn glb(export: &Export<'_>) -> Result<Vec<u8>, ExportError> {
         "scene": 0,
         "scenes": [{ "nodes": top }],
         "nodes": nodes,
-        "meshes": [{ "name": name, "primitives": primitives }],
+        "meshes": meshes,
         "materials": materials,
         "accessors": file.accessors,
         "bufferViews": file.views,
@@ -384,6 +409,23 @@ mod tests {
         assert_eq!(names, ["a", "b"]);
         assert!(model.skins[0].joints[1].1.abs_diff_eq(Affine3A::from_translation(Vec3::Y), 1e-6));
         assert_eq!(model.meshes[0].mesh.influences.iter().filter(|one| one.bones[0] == 1).count() > 4, true);
+    }
+
+    #[test]
+    fn more_meshes_have_nodes_of_their_own() {
+        let (mesh, materials, images) = painted();
+        let mut beside = mesh.clone();
+        beside.positions.iter_mut().for_each(|p| *p += Vec3::X * 3.0);
+        beside.indices.truncate(4);
+        beside.triangle_slots.truncate(4);
+        let export = Export { name: "wall", mesh: &mesh, materials: &materials, images: &images, extras: None };
+        let model = import("wall.glb", &glb_with(&export, &[("rubble", &beside)]).unwrap(), &NoFiles).unwrap();
+        assert_eq!(model.warnings, Vec::<String>::new());
+        let seen: Vec<_> = model.nodes.iter().map(|node| (node.name.as_str(), model.meshes[node.mesh.unwrap()].mesh.indices.len())).collect();
+        assert_eq!(seen, [("wall", mesh.indices.len()), ("rubble", 4)]);
+        beside.slots.pop();
+        beside.triangle_slots.fill(0);
+        assert!(matches!(glb_with(&export, &[("rubble", &beside)]), Err(ExportError::Materials { .. })));
     }
 
     #[test]

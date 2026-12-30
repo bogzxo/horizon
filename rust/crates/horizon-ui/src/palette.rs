@@ -26,7 +26,8 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, Pointer, ScrollUnit};
 
 pub use answer::{Answer, answer};
-pub use side::PaletteSide;
+pub use side::{PaletteSecret, PaletteSide};
+use side::Part;
 
 use crate::accessibility::{AccessNode, Role};
 use crate::commands::{Choice, RecentList, match_spans, rank_choices};
@@ -269,8 +270,11 @@ pub struct CommandPalette {
     /// The head of a group stays in sight as long as its rows are.
     keeps_heads: bool,
     side: Option<PaletteSide>,
-    /// The button of the side that Tab went to.
-    at_button: Option<usize>,
+    /// The part of the side that Tab went to.
+    at: Option<Part>,
+    /// The line of the side for a secret, and the check below it.
+    secret: TextBox,
+    keeps: bool,
     wide: f32,
     most_rows: usize,
     is_open: bool,
@@ -318,6 +322,9 @@ impl CommandPalette {
         field.set_max_length(LONGEST);
         field.set_text_scale(text::HEAD / text::NAME);
         field.set_placeholder(hint);
+        let mut secret = TextBox::new("");
+        secret.set_max_length(LONGEST);
+        secret.set_secret(true);
         let keys = [("\u{2191}\u{2193}", "move"), ("Enter", "take")];
         Self {
             rows: Vec::new(),
@@ -338,7 +345,9 @@ impl CommandPalette {
             keeps_height: false,
             keeps_heads: false,
             side: None,
-            at_button: None,
+            at: None,
+            secret,
+            keeps: false,
             wide: width::PALETTE,
             most_rows: MOST_ROWS,
             is_open: true,
@@ -391,17 +400,9 @@ impl CommandPalette {
         self
     }
 
-    /// What is typed is a password: a bullet for each letter, never copied and never read aloud. The rows are what can be done with it.
-    #[must_use]
-    pub fn that_hides_text(mut self) -> Self {
-        self.field.set_secret(true);
-        self.answers = false;
-        self
-    }
-
     /// Whether it answers a calculation, which it does unless a program says otherwise.
     pub fn set_answers(&mut self, answers: bool) {
-        self.answers = answers && !self.takes_text && !self.field.is_secret();
+        self.answers = answers && !self.takes_text;
     }
 
     /// The words in the empty line.
@@ -523,7 +524,7 @@ impl CommandPalette {
         if self.rows.get(at).is_some_and(PaletteRow::can_be_taken) {
             self.chosen = Some(at);
             self.is_theirs = true;
-            self.at_button = None;
+            self.at = None;
             self.bring_into_sight(at);
         }
     }
@@ -598,6 +599,7 @@ impl CommandPalette {
     /// It takes nothing more and fades. [`Ui::dismiss`](crate::Ui::dismiss) does that and takes it out of the window afterwards.
     pub fn close(&mut self) {
         self.is_open = false;
+        self.wipe_secret();
     }
 
     /// Looks again at what is typed.
@@ -719,8 +721,12 @@ impl CommandPalette {
         let is_empty = self.field.text().is_empty();
         let was = self.chosen;
         match key {
-            Key::Tab => self.step_button(event.modifiers.shift),
+            Key::Tab => self.step_part(event.modifiers.shift),
             Key::Enter | Key::KeypadEnter if self.press_button(ctx) => {}
+            Key::Space if self.at == Some(Part::Keeps) => self.keeps = !self.keeps,
+            // The rows stay where they are while a secret is typed.
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown if self.at == Some(Part::Secret) => {}
+            _ if self.at == Some(Part::Secret) && key != Key::Escape => return self.ask_secret(ctx, event),
             Key::Left | Key::Right
                 if !is_primary && !event.modifiers.shift && self.step_side(ctx, if key == Key::Left { -1 } else { 1 }) => {}
             Key::Up | Key::Down if is_primary => self.step_group(key == Key::Down),
@@ -744,7 +750,21 @@ impl CommandPalette {
         }
     }
 
-    /// Hands an event to the line. Whether it took it.
+    /// Hands an event to the line that has the keyboard. Whether it took it.
+    fn ask_line(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        match &event.event {
+            InputEvent::Modifiers(_) | InputEvent::Focus(_) => {
+                let took_it = self.ask_secret(ctx, event);
+                self.ask_field(ctx, event) || took_it
+            }
+            // The key has checked or unchecked it already.
+            InputEvent::Text(typed) if typed == " " && self.at == Some(Part::Keeps) => true,
+            _ if self.at == Some(Part::Secret) => self.ask_secret(ctx, event),
+            _ => self.ask_field(ctx, event),
+        }
+    }
+
+    /// Hands an event to the line above the rows. Whether it took it.
     fn ask_field(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
         let area = self.places(ctx.bounds).field;
         let mut child = ctx.nested(area);
@@ -753,7 +773,7 @@ impl CommandPalette {
         let took_it = child.consumed();
         ctx.absorb(child);
         if is_other {
-            self.at_button = None;
+            self.at = None;
             self.look();
             ctx.emit(Action::Changed);
         }
@@ -779,7 +799,13 @@ impl CommandPalette {
             Phase::Down if !places.card.contains(at) => self.dismiss(ctx),
             Phase::Down if places.head.contains(at) => {
                 ctx.focus();
+                self.at = None;
                 self.ask_field(ctx, event);
+            }
+            Phase::Down if self.secret_place(places.side).contains(at) => {
+                ctx.focus();
+                self.at = Some(Part::Secret);
+                self.ask_secret(ctx, event);
             }
             Phase::Down if places.side.contains(at) => {
                 if pointer.button == MouseButton::Left {
@@ -805,7 +831,7 @@ impl CommandPalette {
                     let way = (places.list.height - thumb.height).max(1.0);
                     self.scroll = ((at.y - held - places.list.y) / way).clamp(0.0, 1.0) * self.most();
                 } else {
-                    self.ask_field(ctx, event);
+                    self.ask_line(ctx, event);
                 }
                 ctx.redraw();
                 return false;
@@ -814,7 +840,7 @@ impl CommandPalette {
                 if self.held.take().is_some() {
                     ctx.release();
                 } else {
-                    return self.ask_field(ctx, event);
+                    return self.ask_line(ctx, event);
                 }
             }
             Phase::Down => {}
@@ -837,11 +863,7 @@ impl CommandPalette {
 impl Widget for CommandPalette {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let places = self.places(bounds);
-        let field = if self.field.is_secret() {
-            AccessNode::new(Role::PasswordInput, self.hint(), places.field)
-        } else {
-            AccessNode::new(Role::SearchInput, self.hint(), places.field).with_value(self.query())
-        };
+        let field = AccessNode::new(Role::SearchInput, self.hint(), places.field).with_value(self.query());
         let taken = self.rows.iter().filter(|row| !row.is_head).count();
         let mut at = 0;
         let rows = self.rows.iter().enumerate().filter_map(|(row, shown)| {
@@ -876,6 +898,7 @@ impl Widget for CommandPalette {
 
     fn theme_changed(&mut self, theme: &Theme) {
         self.field.theme_changed(theme);
+        self.secret.theme_changed(theme);
         if self.line != theme.rows() {
             self.line = theme.rows();
             self.place_rows();
@@ -921,7 +944,7 @@ impl Widget for CommandPalette {
                 true
             }
             InputEvent::Key { key, down: true, .. } => self.on_key(ctx, event, *key),
-            _ => self.ask_field(ctx, event),
+            _ => self.ask_line(ctx, event),
         };
         if took_it {
             ctx.consume();
@@ -936,7 +959,12 @@ impl Widget for CommandPalette {
             self.pointer = None;
         }
         if self.is_open {
-            ctx.forward(places.field, |child| self.field.tick(child, dt));
+            let is_secret = self.at == Some(Part::Secret);
+            ctx.forward_to(places.field, !is_secret, |child| self.field.tick(child, dt));
+            if self.secret().is_some() {
+                let area = self.secret_place(places.side);
+                ctx.forward_to(area, is_secret, |child| self.secret.tick(child, dt));
+            }
         }
         let (age, of) = if self.is_open {
             (&mut self.age, COMES)
@@ -972,7 +1000,7 @@ impl Widget for CommandPalette {
 
     /// Only where Tab has somewhere to go.
     fn wants_tab(&self) -> bool {
-        self.is_open && self.side.as_ref().is_some_and(|side| !side.buttons.is_empty())
+        self.is_open && self.has_stops()
     }
 
     fn accepts_scroll(&self) -> bool {
@@ -985,6 +1013,9 @@ impl Widget for CommandPalette {
             return self.field.cursor(places.field, point);
         }
         if places.side.contains(point) {
+            if self.side_part_at(places.side, point) == Some(Part::Secret) {
+                return self.secret.cursor(self.secret_place(places.side), point);
+            }
             return self.side_is_pressable(places.side, point).then_some(Cursor::Pointer);
         }
         let row = self.row_at(places.list, point).filter(|_| !self.takes_text)?;
@@ -992,15 +1023,26 @@ impl Widget for CommandPalette {
     }
 
     fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
-        let field = self.places(bounds).field;
-        if field.contains(point) {
-            self.field.context_menu_at(field, point)
+        let places = self.places(bounds);
+        let secret = self.secret_place(places.side);
+        if places.field.contains(point) {
+            self.field.context_menu_at(places.field, point)
+        } else if secret.contains(point) {
+            self.secret.context_menu_at(secret, point)
         } else {
             Vec::new()
         }
     }
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        if self.at == Some(Part::Secret) {
+            let secret = self.secret_place(self.places(ctx.bounds).side);
+            let mut child = ctx.nested(secret);
+            let did_it = self.secret.on_context_menu_action(id, &mut child);
+            let _ = child.take_actions();
+            ctx.absorb(child);
+            return did_it;
+        }
         let was = self.field.text().to_owned();
         let field = self.places(ctx.bounds).field;
         let mut child = ctx.nested(field);

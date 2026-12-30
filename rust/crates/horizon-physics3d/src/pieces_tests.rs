@@ -12,6 +12,27 @@ const DT: f32 = 1.0 / 60.0;
 const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
 const STONE: f32 = 1500.0;
 
+#[test]
+fn a_debris_budget_releases_pending_chunks_in_later_ticks() {
+    let mut yard = Yard::new();
+    let wall = yard.breakable(Vec3::Y * 4.0, Vec3::splat(2.0), Vec3::ONE, 20, Pattern::Lumps);
+    yard.physics.sync(&yard.world);
+    yard.physics.shatter(wall, None, None);
+    let state = yard.physics.state_mut();
+    let before = state.sim.bodies.len();
+    state.break_things_with_limit(DT, GRAVITY, Some(2));
+    let first = state.sim.bodies.len();
+    assert_eq!(first - before, 2);
+    state.break_things_with_limit(DT, GRAVITY, Some(2));
+    assert_eq!(state.sim.bodies.len() - first, 2);
+    for _ in 0..20 {
+        let before = state.sim.bodies.len();
+        state.break_things_with_limit(DT, GRAVITY, Some(2));
+        assert!(state.sim.bodies.len() - before <= 2);
+    }
+    assert!(state.sim.bodies.len() > first + 2);
+}
+
 #[derive(Default)]
 struct Yard {
     world: World,

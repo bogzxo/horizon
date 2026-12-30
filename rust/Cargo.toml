@@ -47,7 +47,9 @@ horizon-tooling = { path = "crates/horizon-tooling" }
 horizon-agent = { path = "crates/horizon-agent" }
 horizon-scene = { path = "crates/horizon-scene" }
 horizon-nature = { path = "crates/horizon-nature" }
+horizon-paths = { path = "crates/horizon-paths" }
 horizon-scatter = { path = "crates/horizon-scatter" }
+horizon-surface = { path = "crates/horizon-surface" }
 horizon-bridge = { path = "crates/horizon-bridge" }
 horizon-mesh3d = { path = "crates/horizon-mesh3d" }
 horizon-motion = { path = "crates/horizon-motion" }
@@ -64,6 +66,7 @@ rapier3d = { version = "=0.36.1", features = ["enhanced-determinism", "serde-ser
 # Without `ahash`, which wants a source of random numbers that browsers have to be set up for.
 tobj = { version = "=4.0.5", default-features = false }
 earcut = "=0.4.12"
+i_overlay = { version = "=9.5.0", default-features = false }
 
 # Asks `horizon-graphics` for a shader before it compiles one for DX12, see `shader_store.rs` there. Whatever else uses
 # the engine needs the same lines, or its 3D starts seconds later.
@@ -174,7 +177,8 @@ gamepad = ["horizon-input/hardware"]
 # The views of a tool, with fields, buttons and long lists. No game needs them, so nothing else turns them on.
 tool-controls = ["horizon-ui/tool-controls"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
-nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-walk", "dep:horizon-blockout3d", "dep:horizon-terrain", "dep:rstar", "dep:horizon-motion", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-walk", "dep:horizon-blockout3d", "dep:horizon-terrain", "dep:horizon-paths", "dep:rstar", "dep:horizon-motion", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
+physics-tick-profile = ["nanite", "horizon-physics3d/tick-profile"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 
@@ -212,7 +216,9 @@ horizon-content = { workspace = true, optional = true }
 horizon-tween = { workspace = true, optional = true }
 horizon-camera.workspace = true
 horizon-nature.workspace = true
+horizon-paths = { workspace = true, optional = true }
 horizon-scatter.workspace = true
+horizon-surface.workspace = true
 horizon-tilemap = { workspace = true, optional = true }
 horizon-particles = { workspace = true, optional = true }
 horizon-text.workspace = true

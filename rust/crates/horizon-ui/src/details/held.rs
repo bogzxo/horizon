@@ -233,6 +233,7 @@ impl Gathered<'_> {
                 | Block::Section { .. }
                 | Block::Code { .. }
                 | Block::Output(_)
+                | Block::Picture(_)
                 | Block::Progress { .. } => {}
             }
         }

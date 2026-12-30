@@ -68,18 +68,19 @@ A lake, pool or pond with waves created by the wind. The entity is at the center
 
 ## `Path3D`
 
-A curve through the scene, for example for a river, a patrol or a moving platform. Only one per entity.
+A path through the scene, for example for a river, a patrol or a moving platform. One per entity.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
-| `points` | list<vec3> | `[(-10, 0, 0), (10, 0, 0)]` | The points of the path relative to the entity, from start to end, connected by a smooth curve. |
+| `points` | list<vec3> | `[(-10, 0, 0), (10, 0, 0)]` | Control points in local coordinates, from start to end. |
 | `widths` | list<float> | `[]` | Width at each of the `points` in meters, for example `[4, 2.5]`. Points without a value use `width`. |
 | `width` | float | `4` | Width in meters where `widths` has no value. |
 | `closed` | bool | `false` | Connects the last point to the first. Requires three points. |
-| `length` | float | | Only to read. Length of the curve in meters. 0 if the points don't form a curve. |
-| `position_at(distance: float): vec3?` |  | | World position at a distance from the start in meters, for example `me.path.position_at(this.moved)`. Limited to the ends, or repeating for a `closed` path. `null` if the points don't form a curve. |
-| `distance_at(position: vec3): float?` |  | | Distance from the start to the point of the curve nearest to a world position, in meters. `null` if the points don't form a curve. |
+| `corners` | smooth, sharp | `smooth` | Smooth interpolates a curve. Sharp connects points with straight segments. |
+| `length` | float | | Only to read. Path length in meters. 0 if the points don't form a path. |
+| `position_at(distance: float): vec3?` |  | | World position at a distance from the start in meters, for example `me.path.position_at(this.moved)`. Limited to the ends, or repeating for a `closed` path. `null` if the points don't form a path. |
+| `distance_at(position: vec3): float?` |  | | Distance from the start to the nearest point on the path, in meters. `null` if the points don't form a path. |
 
 ## `River3D`
 
@@ -110,10 +111,14 @@ A road along the `Path3D` of the same entity, as wide as the path. Levels and pa
 | `shapes_terrain` | bool | `true` | Levels the terrain below the road. It stays as it is below lakes and rivers. |
 | `follows_terrain` | bool | `true` | Whether the road is at the smoothed height of the terrain. If `false`, it is at the height of the path, for example for an embankment. |
 | `slope_limit` | angle | `10deg` | Maximum slope along the road, if it follows the terrain. |
+| `surface` | asset | `""` | Material for the generated road surface. Empty leaves terrain grading and paint. |
+| `surface_length` | float | `1` | Length of one surface repeat in meters. |
+| `junction_surface` | asset | `""` | Material for junctions. Empty uses the road surface material. |
+| `corner_radius` | float | `2` | Junction corner radius in meters. |
 
-## `Fence3D`
+## `PathMesh3D`
 
-Repeats a model along the `Path3D` of the same entity, for example a fence, a wall or street lamps. The models follow the path and stand on the ground. The entity doesn't need a `Road3D`.
+Places models along the `Path3D` of the same entity. Add several path meshes for curbs, walls or posts.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
@@ -125,6 +130,28 @@ Repeats a model along the `Path3D` of the same entity, for example a fence, a wa
 | `ground_offset` | float | `0` | Height above the ground in meters. Negative values sink the models into it. |
 | `follow_slope` | bool | `true` | Whether the models tilt with the ground. If `false`, they stay upright. |
 | `collision` | bool | `true` | Whether objects collide with the models. |
+| `fit` | repeat, bend | `repeat` | Repeat places instances. Bend deforms a static model along the path. |
+| `start_model` | asset | `""` | Optional model at the start of an open path. |
+| `end_model` | asset | `""` | Optional model at the end of an open path. |
+| `at_points` | asset | `""` | Optional model at each control point. |
+
+## `Tube3D`
+
+Sweeps cables, ropes or pipes along the `Path3D` of the same entity.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `radius` | float | `0.05` | Tube radius in meters. |
+| `sag` | float | `0` | Sag as a fraction of the distance between supports. |
+| `count` | int | `1` | Number of parallel tubes. |
+| `spacing` | float | `0.3` | Center-to-center spacing in meters. |
+| `height` | float | `0` | Height offset in meters. |
+| `follows_terrain` | bool | `false` | Measures the height offset from the terrain at each support. |
+| `bend_radius` | float | `0` | Bend radius at sharp corners in meters. |
+| `sides` | int | `12` | Number of sides around the tube. |
+| `material` | asset | `""` | Tube surface material. |
+| `collision` | bool | `true` | Generates a triangle collider. |
 
 ## `Streaming3D`
 

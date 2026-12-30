@@ -192,6 +192,8 @@ pub enum Block {
     Command { text: String, tools: Vec<Tool> },
     /// What a tool said, in quiet code.
     Output(String),
+    /// A thumbnail over the whole width.
+    Picture(PagePicture),
     /// How much of something is done. With `None` nobody knows it.
     Progress { says: String, share: Option<f32> },
     Tools(Vec<Tool>),
@@ -245,6 +247,29 @@ impl PartialEq for PageImage {
     /// Another image of the same size counts as the same one. The [id](Page::id) of a page says whose it is.
     fn eq(&self, other: &Self) -> bool {
         self.side == other.side && self.image.size() == other.image.size()
+    }
+}
+
+/// A thumbnail over the whole width of a [`Page`], with two lines of words in its lower corner.
+#[derive(Clone, Debug, Default)]
+pub struct PagePicture {
+    /// `None` while it is still to come, which leaves its place as it is.
+    pub image: Option<Image>,
+    pub high: f32,
+    pub name: String,
+    /// The quiet line below the name.
+    pub says: String,
+}
+
+impl PartialEq for PagePicture {
+    fn eq(&self, other: &Self) -> bool {
+        let is_same = match (&self.image, &other.image) {
+            (Some(own), Some(other)) => own.is_same(other),
+            (own, other) => own.is_none() && other.is_none(),
+        };
+        is_same
+            && self.high == other.high
+            && (&self.name, &self.says) == (&other.name, &other.says)
     }
 }
 

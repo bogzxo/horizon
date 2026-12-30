@@ -16,7 +16,7 @@ use super::limbs::{self, Aim, Limbs, smooth};
 use super::locomotion::Bearing;
 use super::ragdoll::Fall;
 use super::soft_motion::{self, SoftPlan, Softness};
-use super::{Mesh3D, place};
+use super::{Garment3D, Mesh3D, place};
 
 /// More clips than this are never mixed. The oldest go first.
 const MOST_LAYERS: usize = 4;
@@ -79,13 +79,17 @@ pub fn provide_rig_with(world: &mut World, asset: &AssetPath, rig: Option<&Arc<R
     if rigs.models.get(asset).is_some_and(|before| rig.is_none_or(|rig| rig.joints != before.rig.joints)) {
         rigs.previews.remove(asset);
     }
-    match rig {
+    let changed = match rig {
         Some(rig) => {
             let anatomy = anatomy(rig);
             let soft = Arc::new(SoftPlan::of(rig, &anatomy));
             drop(rigs.models.insert(asset.clone(), Model { rig: rig.clone(), anatomy, soft }));
+            true
         }
-        None => drop(rigs.models.remove(asset)),
+        None => rigs.models.remove(asset).is_some(),
+    };
+    if changed {
+        revisit_clothes(world, asset);
     }
 }
 
@@ -101,9 +105,25 @@ pub fn provide_events(world: &mut World, asset: &AssetPath, events: &Arc<[ClipEv
 pub fn preview_rig(world: &mut World, asset: &AssetPath, anatomy: Option<Arc<Anatomy>>) {
     world.note_given();
     let previews = &mut world.resources.get_or_default::<Rigs3D>().previews;
-    match anatomy {
-        Some(anatomy) => drop(previews.insert(asset.clone(), anatomy)),
-        None => drop(previews.remove(asset)),
+    let changed = match anatomy {
+        Some(anatomy) => previews.insert(asset.clone(), anatomy.clone()).is_none_or(|old| !Arc::ptr_eq(&old, &anatomy)),
+        None => previews.remove(asset).is_some(),
+    };
+    if changed {
+        revisit_clothes(world, asset);
+    }
+}
+
+/// An attachment reads the anatomy while its owner is extracted. Mark the dressed figures so a
+/// still frame will look at them again when that resource changes independently of the mesh.
+fn revisit_clothes(world: &mut World, asset: &AssetPath) {
+    let figures: Vec<_> = world
+        .query2::<Garment3D, Mesh3D>()
+        .filter(|(_, _, mesh)| &mesh.asset == asset)
+        .map(|(id, _, _)| id)
+        .collect();
+    for id in figures {
+        world.get_mut::<Garment3D>(id);
     }
 }
 

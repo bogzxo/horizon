@@ -355,6 +355,12 @@ impl<T: Component> ComponentType<T> {
         self.properties.iter().find(|property| property.info.name == name).map(|property| (property.get)(component))
     }
 
+    /// Every property with its value, for code that has a component and no world around it.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn with_values(&self, component: &T) -> impl Iterator<Item = (PropertyInfo, Value)> {
+        self.properties.iter().map(|property| (property.info, (property.get)(component)))
+    }
+
     /// Notes for each property whether somebody has set it: a bit in the order in which they were added. Setting the value that is
     /// there already counts too.
     #[cfg(feature = "nanite")]

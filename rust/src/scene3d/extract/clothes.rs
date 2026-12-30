@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use glam::Affine3A;
+use horizon_motion::Role;
 
 use super::*;
 use crate::components3d::{Garment3D, GarmentFile, GarmentSlot, Rigs3D, worn};
@@ -47,13 +48,14 @@ impl Garment {
 
     /// The fabric in the color and the density of this garment.
     pub fn finish(&self, looks: &mut [Cow<Material3D>]) {
-        let (tint, denier) = (self.own.tint, self.own.denier);
-        for look in looks.iter_mut().filter(|_| tint != Color::WHITE || denier > 0.0) {
+        let (tint, denier, wear) = (self.own.tint, self.own.denier, self.own.wear);
+        for look in looks.iter_mut().filter(|_| tint != Color::WHITE || denier > 0.0 || wear != 1.0) {
             let look = look.to_mut();
             look.base_color *= Vec4::new(tint.r, tint.g, tint.b, tint.a);
             if denier > 0.0 {
                 look.sheer.denier = denier;
             }
+            look.wear.amount *= wear.clamp(0.0, 1.0);
         }
     }
 }
@@ -154,6 +156,14 @@ impl Extractor3D {
         self.clothes.faults.values().cloned().collect()
     }
 
+    /// The [`Garment3D`] that a [`pick`](Self::pick) hit, on the entity that [`entity_at`](Self::entity_at) says. `None` for the body
+    /// itself and for everything that nobody wears.
+    pub fn garment_at(&self, pick: &Pick3D) -> Option<ComponentId> {
+        let slot = self.trunk(pick.instance)?;
+        let is_there = slot.component.owner.index() as u32 == pick.entity && matches!(slot.shape, Shape::Garment(_));
+        is_there.then_some(slot.component)
+    }
+
     /// The slot with the model of a figure, whose pose the garments and the hair of its entity go by.
     pub(super) fn figure_of(&self, owner: EntityId) -> Option<usize> {
         let mut at = self.heads.get(owner.index()).copied().unwrap_or(NONE);
@@ -223,6 +233,9 @@ impl Extractor3D {
                     // Without a pose the figure is at rest, and the garment lies as it was made.
                     Some(bone) => (Some(start.map_or(Affine3A::IDENTITY, |start| matrix_of(self.instances[start + 1 + bone].world))), None),
                     None if file.bone.is_empty() => (None, lacks("it has no bones and its file names no `bone` to go with")),
+                    // The skinned mesh can be drawn before the rig's anatomy is provided. A role may resolve to a
+                    // differently named joint once the mapping is available.
+                    None if anatomy.is_none() && !whose.bones.is_empty() && Role::of_id(&file.bone).is_some() => (None, None),
                     None => (None, lacks(&format!("the figure has no bone `{}`", file.bone))),
                 }
             }

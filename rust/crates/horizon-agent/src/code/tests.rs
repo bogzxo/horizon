@@ -368,7 +368,8 @@ fn every_tool_for_code_is_offered_as_it_reads_its_arguments() {
         let fields = tool.input["properties"].as_object().expect("properties");
         // A field that isn't known is named together with all that are.
         let why = refused(&desk, name, json!({"nobody": 1}));
-        for field in fields.keys() {
+        // A program with databases answers a call with `sql` itself.
+        for field in fields.keys().filter(|field| (name, field.as_str()) != ("read_file", "sql")) {
             assert!(why.contains(&format!("`{field}`")), "{name} doesn't take {field}: {why}");
         }
     }

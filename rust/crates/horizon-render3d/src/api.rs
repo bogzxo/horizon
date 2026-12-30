@@ -107,6 +107,8 @@ pub struct RenderWorld3D {
     pub epoch: u64,
     /// Usually one. Hex has one a pane.
     pub views: Vec<View3D>,
+    /// World-space lines and triangles drawn after the 3D image is finished.
+    pub debug_draw: crate::DebugDraw3D,
     /// Dense, with a stable index while an entity lives. `GpuInstance::mesh` is a [`MeshHandle`]'s number.
     pub instances: Vec<GpuInstance>,
     /// Merged ranges of `instances`, the only part that is uploaded.
@@ -135,6 +137,8 @@ pub struct RenderWorld3D {
     /// Height samples from the same published cells as the meshes.
     pub sun_ground: Option<Arc<crate::shadow::SunGround>>,
     pub crowns: Option<Arc<crate::material::CrownTable>>,
+    /// What grows on models. Materials name one by its place here, counted from 1.
+    pub growths: Vec<crate::growth::GrowthSet>,
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
     /// An emitter may come at any moment and is over soon, as when something breaks. So the particle pipelines are made ahead.
@@ -179,6 +183,7 @@ impl RenderWorld3D {
     /// Empties it for the next frame and keeps every allocation. `epoch` stays.
     pub fn clear(&mut self) {
         self.views.clear();
+        self.debug_draw = crate::DebugDraw3D::default();
         self.instances.clear();
         self.moved.clear();
         self.only_marks = false;
@@ -195,6 +200,7 @@ impl RenderWorld3D {
         self.hair.clear();
         self.sun_ground = None;
         self.crowns = None;
+        self.growths.clear();
         self.emitters.clear();
         self.bursts = false;
         self.waters.clear();

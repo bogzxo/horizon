@@ -8,7 +8,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::water::place;
 
-/// A smooth line from its first point to its last one. By itself it draws nothing.
+/// How a path goes through its points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PathCorners3D {
+    /// In a curve.
+    #[default]
+    Smooth,
+    /// Straight from one to the next, with a corner at each.
+    Sharp,
+}
+
+/// A line from its first point to its last one. By itself it draws nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Path3D {
     /// The places it goes through, seen from the entity.
@@ -19,11 +29,14 @@ pub struct Path3D {
     pub width: f32,
     /// Whether it goes on from the last point to the first one.
     pub closed: bool,
+    /// Whether it goes through its points in a curve, or straight from one to the next.
+    #[serde(default)]
+    pub corners: PathCorners3D,
 }
 
 impl Default for Path3D {
     fn default() -> Self {
-        Self { points: vec![Vec3::new(-10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)], widths: vec![], width: 4.0, closed: false }
+        Self { points: vec![Vec3::new(-10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0)], widths: vec![], width: 4.0, closed: false, corners: PathCorners3D::Smooth }
     }
 }
 
@@ -94,6 +107,8 @@ pub(crate) struct Laid {
     pub(crate) widths: Vec<f32>,
     pub(crate) width: f32,
     pub(crate) closed: bool,
+    #[serde(default)]
+    pub(crate) corners: PathCorners3D,
     pub(crate) place: Affine3,
 }
 
@@ -104,6 +119,7 @@ pub struct Line {
     pub(crate) laid: Laid,
     cuts: Vec<Cut>,
     places: Arc<[Vec3]>,
+    control_cuts: Vec<usize>,
 }
 
 /// Two are the same if they were laid the same.
@@ -131,8 +147,8 @@ impl TryFrom<Laid> for Line {
 impl Line {
     /// Of a path whose entity stands there. `None` for one without a length.
     pub fn of(path: &Path3D, place: Affine3) -> Option<Self> {
-        let Path3D { points, widths, width, closed } = path.clone();
-        Self::new(Laid { points, widths, width, closed, place })
+        let Path3D { points, widths, width, closed, corners } = path.clone();
+        Self::new(Laid { points, widths, width, closed, corners, place })
     }
 
     pub(crate) fn is_of(&self, path: &Path3D, place: Affine3) -> bool {
@@ -140,6 +156,7 @@ impl Line {
         laid.place == place
             && laid.width == path.width
             && laid.closed == path.closed
+            && laid.corners == path.corners
             && laid.points == path.points
             && laid.widths == path.widths
     }
@@ -175,7 +192,9 @@ impl Line {
         // A bend of a brook is as round as one of a river.
         let least = straight * 1.5 / (MOST_CUTS - many.min(MOST_CUTS / 2)) as f32;
         let usual = (full * 0.25).clamp(0.25, 1.0);
+        let is_sharp = laid.corners == PathCorners3D::Sharp;
         let mut cuts = vec![Cut { at: points[0].0, along: Vec2::ZERO, half: points[0].1, gone: 0.0 }];
+        let mut control_cuts = vec![0];
         for number in 0..ends {
             let ((from, wide), (to, next)) = (point(number), point(number + 1));
             // Beyond the ends of an open line it goes straight on.
@@ -187,7 +206,11 @@ impl Line {
             let pieces = (from.distance(to) / step).ceil().max(1.0) as usize;
             for piece in 1..=pieces {
                 let part = piece as f32 / pieces as f32;
-                let mut at = if piece == pieces { to } else { curve([before, from, to, after], part) };
+                let mut at = match piece {
+                    _ if piece == pieces => to,
+                    _ if is_sharp => from.lerp(to, part),
+                    _ => curve([before, from, to, after], part),
+                };
                 // It would swing past them and come back, and water doesn't flow up.
                 let last = cuts[cuts.len() - 1];
                 at.y = at.y.clamp(last.at.y.min(to.y), last.at.y.max(to.y));
@@ -195,6 +218,7 @@ impl Line {
                 let half = wide + (next - wide) * part * part * (3.0 - 2.0 * part);
                 cuts.push(Cut { at, along: Vec2::ZERO, half, gone });
             }
+            control_cuts.push(cuts.len() - 1);
         }
         let flat = |at: Vec3| Vec2::new(at.x, at.z);
         let (mut last, end) = (Vec2::ZERO, cuts.len() - 1);
@@ -203,7 +227,16 @@ impl Line {
             let before = if number == 0 && laid.closed { end - 1 } else { number.saturating_sub(1) };
             let after = if number == end && laid.closed { 1 } else { (number + 1).min(end) };
             // Where it goes straight up or down it goes on as before.
-            let way = flat(cuts[after].at) - flat(cuts[before].at);
+            let way = if is_sharp {
+                // Halfway between the two directions at a corner, however long the steps on both sides are.
+                let to = |from: usize, to: usize| {
+                    let way = flat(cuts[to].at) - flat(cuts[from].at);
+                    if way.length() > UPRIGHT { way.normalize() } else { Vec2::ZERO }
+                };
+                to(before, number) + to(number, after)
+            } else {
+                flat(cuts[after].at) - flat(cuts[before].at)
+            };
             last = if way.length() > UPRIGHT { way.normalize() } else { last };
             cuts[number].along = last;
         }
@@ -211,7 +244,12 @@ impl Line {
             cuts.iter_mut().take_while(|cut| cut.along == Vec2::ZERO).for_each(|cut| cut.along = first);
         }
         let places = cuts.iter().map(|cut| cut.at).collect();
-        Some(Self { laid, cuts, places })
+        Some(Self { laid, cuts, places, control_cuts })
+    }
+
+    /// The cuts at authored points, including the closing cut of a closed path.
+    pub fn control_cuts(&self) -> impl ExactSizeIterator<Item = &Cut> + '_ {
+        self.control_cuts.iter().map(|&index| &self.cuts[index])
     }
 
     pub fn cuts(&self) -> &[Cut] {
@@ -317,6 +355,28 @@ mod tests {
         let mut twice = round();
         twice.points.push(twice.points[0]);
         assert_eq!(Line::of(&twice, Affine3::IDENTITY).unwrap().places(), closed.places());
+    }
+
+    #[test]
+    fn sharp_corners_are_joined_by_straight_lines() {
+        for closed in [false, true] {
+            let path = Path3D { closed, corners: PathCorners3D::Sharp, ..round() };
+            let line = Line::of(&path, Affine3::IDENTITY).unwrap();
+            let count = path.points.len();
+            let ends = if closed { count } else { count - 1 };
+            let long: f32 = (0..ends).map(|at| path.points[at].distance(path.points[(at + 1) % count])).sum();
+            assert!((line.length() - long).abs() < 1.0e-3, "{} for {long}, closed {closed}", line.length());
+            for point in &path.points {
+                assert!(line.places().iter().any(|at| at.distance(*point) < 1.0e-4), "{point}");
+            }
+            // A corner looks halfway, and next to it the line goes straight.
+            let at = |point: Vec3| line.cuts().iter().position(|cut| cut.at.distance(point) < 1.0e-4).unwrap();
+            let corner = at(Vec3::new(10.0, 0.0, 0.0));
+            let along = |number: usize| line.cuts()[number].along;
+            assert!(along(corner).distance(Vec2::ONE.normalize()) < 1.0e-4, "{}", along(corner));
+            assert!(along(corner - 1).distance(Vec2::X) < 1.0e-4 && along(corner + 1).distance(Vec2::Y) < 1.0e-4);
+        }
+        assert!(Line::of(&round(), Affine3::IDENTITY).unwrap().length() > 40.5, "a curve is longer than the way straight on");
     }
 
     #[test]

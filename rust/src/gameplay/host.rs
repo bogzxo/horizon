@@ -3345,7 +3345,7 @@ impl GameplayHost {
             };
             for (name, value) in &props {
                 comp.ty.names(name, |names| {
-                    let Ok(value) = convert_prop(heap, value, names.kind) else { return };
+                    let Ok(value) = convert_prop(heap, value, names) else { return };
                     let _ = heap.set_field(comp.handle, &names.shown, value);
                 });
             }
@@ -3446,9 +3446,7 @@ impl GameplayHost {
             if self.named.space.weather {
                 weather::ensure_weather(world);
             }
-            self.provide_presets(world);
-            self.provide_materials(world);
-            self.provide_garments(world);
+            self.provide_looks(world);
         }
     }
 
@@ -5254,9 +5252,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             (self.environments, self.materials, self.garments) = (environments, materials, garments);
-            self.provide_presets(world);
-            self.provide_materials(world);
-            self.provide_garments(world);
+            self.provide_looks(world);
         }
         self.refresh_hooks();
         step.next("objects");
@@ -5598,7 +5594,7 @@ impl CompView {
         for property in written {
             // Often it is what the script wrote.
             let (name, value) = &self.shadow[property];
-            let Ok(value) = ty.names(name, |names| convert_prop(heap, value, names.kind)) else { continue };
+            let Ok(value) = ty.names(name, |names| convert_prop(heap, value, names)) else { continue };
             for (slot, _) in self.fields.iter().enumerate().filter(|(_, field)| field.1 == Some(property)) {
                 let is = heap.get_slot(object, slot);
                 let same = |is: &Value| std::mem::discriminant(is) == std::mem::discriminant(&value) && *is == value;
@@ -5684,7 +5680,7 @@ fn mirror(
     names: &PropertyNames,
     value: &Doc,
 ) -> Result<(), Trap> {
-    let value = convert_prop(heap, value, names.kind)?;
+    let value = convert_prop(heap, value, names)?;
     heap.set_field(object, &names.shown, value)
 }
 
@@ -5823,11 +5819,34 @@ fn install_standard_library(vm: &mut Vm, may_connect: bool) -> Result<(), Gamepl
 fn convert_prop(
     heap: &mut hidl_runtime::Heap,
     value: &Doc,
-    kind: Option<PropertyKind>,
+    names: &PropertyNames,
 ) -> Result<Value, Trap> {
-    Ok(match (value, kind) {
+    #[cfg(feature = "nanite")]
+    if names.name == "wear.effects" && let Doc::Array(effects) = value {
+        return convert_wear_effects(heap, effects);
+    }
+    Ok(match (value, names.kind) {
         (Doc::Number(n), Some(PropertyKind::Float | PropertyKind::MaybeFloat)) => Value::F32(*n as f32),
         (Doc::Number(n), Some(PropertyKind::Int | PropertyKind::MaybeInt)) => Value::Int(n.round_ties_even() as i64),
         _ => to_vm(heap, value, None)?,
     })
+}
+
+/// The types of the fields inside the list are given by the HIDL shape.
+#[cfg(feature = "nanite")]
+fn convert_wear_effects(heap: &mut Heap, effects: &[Doc]) -> Result<Value, Trap> {
+    let shape = schema::D3.shapes.iter().find(|shape| shape.name == "WearEffect3D").expect("the wear effect shape is registered");
+    let effects = effects.iter().map(|effect| {
+        let Doc::Object(fields) = crate::components3d::WearEffect3D::for_script(effect) else {
+            return to_vm(heap, effect, None);
+        };
+        let object = heap.alloc_object()?;
+        for (name, field) in fields {
+            let ty = shape.members.iter().find(|member| member.name == name).map(|member| member.ty);
+            let value = to_vm(heap, &field, ty)?;
+            heap.set_field(object, &name, value)?;
+        }
+        Ok(Value::Object(object))
+    }).collect::<Result<Vec<_>, _>>()?;
+    heap.list_from(effects).map(Value::List)
 }

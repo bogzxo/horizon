@@ -81,6 +81,21 @@ fn the_bones_of_a_garment_go_where_those_of_its_figure_go() {
 }
 
 #[test]
+fn a_pick_says_which_garment_it_hit() {
+    let (mut stage, id) = stage();
+    let glove = put_on(&mut stage, id, "glove");
+    let frame = stage.frame();
+    let is_seen = |one: &GpuInstance| one.flags & INSTANCE_VISIBLE != 0 && one.entity == id.index() as u32;
+    let seen: Vec<_> = frame.instances.iter().enumerate().filter(|(_, one)| is_seen(one)).map(|(at, _)| at as u32).collect();
+    let hit = |entity: u32| seen.iter().map(|instance| Pick3D { entity, instance: *instance, position: Vec3::ZERO, normal: Vec3::Y }).collect::<Vec<_>>();
+    let mut garments: Vec<_> = hit(id.index() as u32).iter().map(|pick| (stage.extractor.entity_at(pick), stage.extractor.garment_at(pick))).collect();
+    garments.sort_by_key(|(_, garment)| garment.is_some());
+    assert_eq!(garments, [(Some(id), None), (Some(id), Some(glove))], "the body and what it wears");
+    // Another entity has the place by now.
+    assert!(hit(id.index() as u32 + 1).iter().all(|pick| stage.extractor.garment_at(pick).is_none()));
+}
+
+#[test]
 fn what_is_taken_off_is_not_drawn_and_what_is_below_is() {
     let (mut stage, id) = stage();
     let glove = put_on(&mut stage, id, "glove");
@@ -133,6 +148,45 @@ fn a_stiff_garment_goes_with_one_bone() {
     let now = stage.frame();
     let ring: Vec<_> = drawn(&now, id).into_iter().filter(|one| one.pose == 0).map(|one| place_of(one.world)).collect();
     assert_eq!(ring, [Vec3::new(1.0, 0.0, 1.0)]);
+}
+
+#[test]
+fn a_garment_waits_for_the_anatomy_before_reporting_a_missing_role() {
+    use crate::components3d::{Anatomy, preview_rig, provide_rig, provide_rig_with};
+    use crate::rig3d::RigFile;
+
+    let (mut stage, id) = stage();
+    let file = GarmentFile::read(r#"let garment = { slot: "hat", model: "ring.glb", bone: "head" };"#).unwrap();
+    Garments3D::new([(path("hat"), file)]).provide(&mut stage.world);
+    let rig = Arc::new(bones::rig(2));
+    let asset = stage.world.get::<Mesh3D>(id).unwrap().asset.clone();
+    put_on(&mut stage, id, "hat");
+
+    assert_eq!(drawn(&stage.frame(), id).len(), 1);
+    assert!(stage.extractor.garment_faults().is_empty());
+
+    provide_rig(&mut stage.world, &asset, Some(&rig));
+    assert_eq!(drawn(&stage.frame(), id).len(), 1);
+    assert!(stage.extractor.garment_faults().iter().any(|fault| fault.contains("no bone `head`")));
+
+    let anatomy = RigFile::read(r#"let rig = { bones: { head: "hand" } };"#).unwrap();
+    provide_rig_with(&mut stage.world, &asset, Some(&rig), Some(&anatomy));
+    assert_eq!(drawn(&stage.frame(), id).len(), 2);
+    assert!(stage.extractor.garment_faults().is_empty());
+
+    preview_rig(&mut stage.world, &asset, Some(Arc::new(Anatomy::of(&rig))));
+    assert_eq!(drawn(&stage.frame(), id).len(), 1);
+    assert!(stage.extractor.garment_faults().iter().any(|fault| fault.contains("no bone `head`")));
+    preview_rig(&mut stage.world, &asset, None);
+    assert_eq!(drawn(&stage.frame(), id).len(), 2);
+    assert!(stage.extractor.garment_faults().is_empty());
+
+    stage.shelf.lock().unwrap().others.insert("unrigged.glb", model(&[]));
+    let unrigged = stage.mesh(Vec3::X);
+    stage.world.get_mut::<Mesh3D>(unrigged).unwrap().asset = AssetPath::new("unrigged.glb");
+    put_on(&mut stage, unrigged, "hat");
+    assert_eq!(drawn(&stage.frame(), unrigged).len(), 1);
+    assert!(stage.extractor.garment_faults().iter().any(|fault| fault.contains("its own model has no bones")));
 }
 
 #[test]

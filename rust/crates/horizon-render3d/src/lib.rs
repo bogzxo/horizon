@@ -24,6 +24,7 @@ mod commands;
 pub mod cover;
 pub mod cull;
 pub mod debug;
+pub mod debug_draw;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod every_shader;
 pub mod fog;
@@ -33,6 +34,7 @@ mod fresh;
 pub mod gi;
 pub mod glass;
 pub mod grass;
+pub mod growth;
 pub mod hair;
 pub mod particles;
 mod inputs;
@@ -70,6 +72,7 @@ pub mod weather;
 pub mod wind;
 
 pub use api::*;
+pub use debug_draw::{DebugDraw3D, DebugDrawing3D, DebugGeometry3D, DebugOcclusion3D, DebugVertex3D, PreparedDebugGeometry3D};
 pub use gi::FrameTime;
 pub use look::{ColorTable, DirtMask, Lens3D, Look3D, Mask, TableError, TableShare, mix_kelvin};
 pub use weather::Weather3D;
