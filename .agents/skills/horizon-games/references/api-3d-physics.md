@@ -102,28 +102,6 @@ Breaks the model or block of the same entity into chunks on a strong impact. The
 | `broken` | float | | Only to read. Fraction that has broken off, from 0 (intact) to 1. The largest part of a `RigidBody3D` counts as remaining, so check for `broken > 0.5` instead of 1. |
 | `shatter(at?: vec3, impulse?: float)` |  | | Breaks it. Without `impulse`, it breaks completely. With `impulse` in newton seconds, it breaks like after an impact of that strength at `at`, possibly not at all. The default for `at` is its center. |
 
-## `Cut3D`
-
-Removes a part of the model or block of the same entity, for example a corner of a wall. Hex applies the cut and stores the result in a file, so it has no cost in the game. An entity can have several.
-
-| | Type | Without it | |
-| --- | --- | --- | --- |
-| `enabled` | bool | `true` | Whether it is active. |
-| `shape` | sphere, box, stroke | `sphere` | Shape of the region. `stroke` follows `points`. |
-| `center` | vec3 | `(0, 0, 0)` | Center of the region in the space of the model. |
-| `size` | vec3 | `(1, 1, 1)` | Size of the region in meters. A stroke only uses x, its width. |
-| `rotation` | vec3 | `(0, 0, 0)` | Pitch, yaw and roll of the region in degrees. |
-| `points` | list<vec3> | `[]` | Points of a stroke in the space of the model. |
-| `jaggedness` | float | `0.5` | Roughness of the fracture surface, from 0 (smooth) to 1. |
-| `interior` | asset | `""` | Texture of the fracture surface, repeated every meter. A file with the same name and the ending `_normal` adds relief. By default, the look of the model. |
-| `thickness` | float | `0.2` | Thickness in meters of walls that are modeled as flat surfaces. |
-| `support_width` | float | `0.25` | Minimum width in meters of a connection at the cut. Zero leaves any piece that is still connected. |
-| `removed` | vanish, rubble | `vanish` | What happens to the removed part. `rubble` leaves it on the ground in pieces. |
-| `chunks` | int | `24` | Approximate number of pieces with `removed: rubble`. |
-| `seed` | int | `0` | Random seed for the fracture surface and the pieces. |
-| `model` | asset | `""` | The model before the first cut. Set by Hex. |
-| `baked` | asset | `""` | The model after all cuts (`.glb`). Set by Hex. |
-
 ## `AudioSource3D`
 
 A sound with a position.
