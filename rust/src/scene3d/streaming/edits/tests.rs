@@ -164,6 +164,35 @@ fn a_shared_landscape_sees_replaced_new_and_removed_tiles() {
 }
 
 #[test]
+fn moving_or_copying_a_landscape_keeps_its_folder_listing_current() {
+    let root = std::env::temp_dir().join(format!(
+        "landscape-moved-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let store = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+    let edits = Edits::open_shared(&store, "changes").unwrap();
+    let tiles = (0..129).map(|tile| Record::Paint {
+        vertex: [tile * 64, 0],
+        value: Paint { grass: Some(50), ..Paint::default() },
+    }).collect();
+    edits.apply(Stroke(tiles)).unwrap();
+    assert_eq!(edits.save().unwrap().len(), 129);
+    edits.0.state.write().unwrap().trim();
+    assert!(edits.0.state.read().unwrap().is_cold([0, 0]));
+
+    std::fs::rename(root.join("changes"), root.join("moved")).unwrap();
+    let moved = edits.after_move("moved");
+    assert!(!moved.refresh().unwrap().changed);
+    assert!(moved.0.state.read().unwrap().is_cold([0, 0]));
+
+    let copy = moved.fork("copy", &root.join("Copy.scene.hor")).unwrap();
+    assert_eq!(copy.save().unwrap().len(), 129);
+    assert!(!copy.refresh().unwrap().changed);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_save_refuses_to_replace_an_external_tile_without_a_decision() {
     let root = std::env::temp_dir().join(format!("landscape-conflicts-{}", std::process::id()));
     let disk = ContentStore::new(Arc::new(DiskSource::with_root(&root)));

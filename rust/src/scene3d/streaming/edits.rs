@@ -525,13 +525,28 @@ impl Edits {
         state.trim();
     }
 
+    /// Renames the scene that owns or previously wrote strokes in this landscape.
+    pub fn rename_scene(&self, old: &std::path::Path, new: &std::path::Path) {
+        let mut state = self.0.state.write().unwrap();
+        if state.owner.as_deref() == Some(old) {
+            state.owner = Some(new.to_owned());
+        }
+        for (scene, _) in state.writers.values_mut().flatten() {
+            if scene.as_deref() == Some(old) {
+                *scene = Some(new.to_owned());
+            }
+        }
+    }
+
     /// Takes on another path after the directory itself was moved.
     pub fn after_move(&self, directory: &str) -> Self {
         let _saving = self.0.saving.lock().unwrap();
         let _disk = self.0.disk.lock().unwrap();
         let mut state = self.0.state.read().unwrap().clone();
         state.writing.clear();
-        let moved = Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_files: self.0.old_files.clone(), state: RwLock::new(state), disk: Mutex::new(()), saving: Mutex::new(()), watched: Mutex::default(), unread: Mutex::default() }));
+        let watched = self.0.watched.lock().unwrap().clone();
+        let unread = self.0.unread.lock().unwrap().clone();
+        let moved = Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_files: self.0.old_files.clone(), state: RwLock::new(state), disk: Mutex::new(()), saving: Mutex::new(()), watched: Mutex::new(watched), unread: Mutex::new(unread) }));
         moved.register();
         moved
     }
@@ -555,7 +570,7 @@ impl Edits {
                 state.dirty.insert(key);
             }
         }
-        let copy = Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_files: vec![], state: RwLock::new(state), disk: Mutex::new(()), saving: Mutex::new(()), watched: Mutex::default(), unread: Mutex::default() }));
+        let copy = Self(Arc::new(Shared { source: self.0.source.clone(), directory: directory.into(), old_files: vec![], state: RwLock::new(state), disk: Mutex::new(()), saving: Mutex::new(()), watched: Mutex::new(Some(files::Stamps::new())), unread: Mutex::default() }));
         copy.register();
         Ok(copy)
     }
