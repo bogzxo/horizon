@@ -32,6 +32,7 @@ use horizon_motion::{Body, Carry, Mapping, Motion, Way, carry_over, moved_bones}
 
 use crate::components3d::ClipEvent3D;
 use crate::render3d::nanite::mesh3d::import::{ImportFiles, ImportedModel};
+use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Keys, Rig, Track};
 use crate::rig3d::{self, RigFile};
 
 /// Goes up when clips are carried over in another way, so that a model with a list is cooked anew. In 2 hands are held on the
@@ -257,12 +258,26 @@ pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, fi
         let made = motion.as_ref().map_err(Clone::clone).and_then(|(motion, body)| {
             let from = motion.rig.clips.iter().find(|from| clip.from.is_empty() || from.name == clip.from);
             let from = from.ok_or_else(|| format!("{} has no clip {}", clip.file, clip.from))?;
-            let made = carry_over(motion, body, from, &to, &own, &clip.how).map_err(|error| error.to_string())?;
-            Ok((made, moved_bones(motion, body, from, &to, &own).says(usize::MAX)))
+            let shapes_only = !from.tracks.is_empty() && from.tracks.iter().all(|(_, track)| matches!(track, Track::Morph { .. }));
+            let [start, end] = clip.how.part.map_or([0.0, from.seconds], |part| part.map(|t| t.clamp(0.0, from.seconds)));
+            let mut made = if shapes_only {
+                Clip { name: from.name.clone(), seconds: (end - start).abs(), tracks: vec![] }
+            } else {
+                carry_over(motion, body, from, &to, &own, &clip.how).map_err(|error| error.to_string())?
+            };
+            if clip.how.part.is_some() && made.seconds <= 0.0 {
+                return Err("the selected range contains no animation".into());
+            }
+            let lost = carry_shapes(model, &motion.rig, from, &mut made, clip.how.part.map(|_| [start, end]));
+            if shapes_only && made.tracks.is_empty() {
+                return Err(lost.join(", "));
+            }
+            let bones = (!shapes_only).then(|| moved_bones(motion, body, from, &to, &own).says(usize::MAX));
+            Ok((made, bones, lost))
         });
         match made {
-            Ok((mut made, lost)) => {
-                model.warnings.extend(lost.map(|lost| format!("The clip {} from {}: {lost}.", clip.name, clip.file)));
+            Ok((mut made, bones, lost)) => {
+                model.warnings.extend(bones.into_iter().flatten().chain(lost).map(|lost| format!("The clip {} from {}: {lost}.", clip.name, clip.file)));
                 made.name.clone_from(&clip.name);
                 // One of the list counts for more than one of the model.
                 model.clips.retain(|own| own.name != made.name);
@@ -292,9 +307,101 @@ pub(super) fn add_clips(model: &mut ImportedModel, rig: &RigFile, list: &str, fi
     events
 }
 
+/// Shape channels follow a named target, independent of the skeleton's retargeting map.
+fn carry_shapes(model: &ImportedModel, source: &Rig, from: &Clip, into: &mut Clip, range: Option<[f32; 2]>) -> Vec<String> {
+    let mut lost = Vec::new();
+    for (joint, track) in &from.tracks {
+        let Track::Morph { name, keys } = track else { continue };
+        let from_name = source.joints.get(*joint as usize).map(|joint| joint.name.as_str());
+        let mut matching = model.nodes.iter().enumerate().filter(|(_, node)| {
+            node.mesh.and_then(|mesh| model.meshes.get(mesh)).is_some_and(|mesh| mesh.mesh.morphs.iter().any(|key| key.name == *name))
+        });
+        let Some(first) = matching.next() else {
+            lost.push(format!("the model has no shape key {name:?}"));
+            continue;
+        };
+        let mut matching = std::iter::once(first).chain(matching);
+        let mut same_name = matching.clone().filter(|(_, node)| Some(node.name.as_str()) == from_name);
+        let exact = same_name.next().filter(|_| same_name.next().is_none());
+        let Some((node, _)) = exact.or_else(|| matching.next().filter(|_| matching.next().is_none())) else {
+            lost.push(format!("shape key {name:?} matches several nodes"));
+            continue;
+        };
+        let node = node as u32;
+        if into.tracks.iter().any(|(part, key)| *part == node && matches!(key, Track::Morph { name: own, .. } if own == name)) {
+            lost.push(format!("more than one channel matches shape key {name:?} on {}", model.nodes[node as usize].name));
+            continue;
+        }
+        let keys = range.map_or_else(|| keys.clone(), |range| cut_shapes(keys, range));
+        into.tracks.push((node, Track::Morph { name: name.clone(), keys }));
+    }
+    lost
+}
+
+fn cut_shapes(keys: &Keys<f32>, [start, end]: [f32; 2]) -> Keys<f32> {
+    let (low, high) = (start.min(end), start.max(end));
+    let mut moments = vec![low];
+    moments.extend(keys.times.iter().copied().filter(|time| *time > low && *time < high));
+    moments.push(high);
+    let reversed = start > end;
+    if reversed {
+        moments.reverse();
+    }
+    let times = moments.iter().map(|time| (time - start).abs()).collect();
+    let values = moments.iter().enumerate().flat_map(|(number, &time)| {
+        let sample = if keys.between == Between::Step && reversed {
+            moments.get(number + 1).map_or(time, |next| (time + next) * 0.5)
+        } else {
+            time
+        };
+        let value = keys.at_time(sample).unwrap_or(0.0);
+        if keys.between == Between::Cubic {
+            let direction = if reversed { -1.0 } else { 1.0 };
+            [
+                tangent_at(keys, time, !reversed) * direction,
+                value,
+                tangent_at(keys, time, reversed) * direction,
+            ].into_iter().take(3)
+        } else {
+            [value, 0.0, 0.0].into_iter().take(1)
+        }
+    }).collect();
+    Keys { between: keys.between, times, values }
+}
+
+/// Derivative at a cut through a Hermite segment, or the appropriate incoming or outgoing tangent at a key.
+fn tangent_at(keys: &Keys<f32>, time: f32, arriving: bool) -> f32 {
+    let next = keys.times.partition_point(|key| *key < time || (!arriving && *key == time));
+    let Some(before) = next.checked_sub(1).filter(|_| next < keys.times.len()) else { return 0.0 };
+    let duration = keys.times[next] - keys.times[before];
+    let t = (time - keys.times[before]) / duration;
+    let a = keys.values[before * 3 + 1];
+    let b = keys.values[next * 3 + 1];
+    let leaving = keys.values[before * 3 + 2];
+    let reaching = keys.values[next * 3];
+    let t2 = t * t;
+    (6.0 * t2 - 6.0 * t) * (a - b) / duration + (3.0 * t2 - 4.0 * t + 1.0) * leaving + (3.0 * t2 - 2.0 * t) * reaching
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reversing_a_cut_shape_curve_keeps_the_cubic_values() {
+        let keys = Keys {
+            between: Between::Cubic,
+            times: vec![0.0, 1.0, 2.0],
+            values: vec![0.0, 0.0, 1.25, -0.5, 1.0, 0.25, -1.0, -0.5, 0.0],
+        };
+        let cut = cut_shapes(&keys, [1.75, 0.25]);
+        assert_eq!(cut.times, [0.0, 0.75, 1.5]);
+        for step in 0..=24 {
+            let time = step as f32 / 16.0;
+            let expected = keys.at_time(1.75 - time).unwrap();
+            assert!((cut.at_time(time).unwrap() - expected).abs() <= 2e-6);
+        }
+    }
 
     #[test]
     fn a_list_is_written_and_read() {
