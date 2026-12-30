@@ -13,14 +13,25 @@ const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
 /// Grooms and meshes that nobody shows any more are forgotten when there are so many.
 const MOST_FITS: usize = 32;
 
+/// Why the hair of a figure isn't as its [`Hair3D`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HairFault {
+    /// The `.groom` file.
+    pub path: AssetPath,
+    /// One sentence without a full stop.
+    pub message: String,
+    /// The file itself can't be read. Otherwise it doesn't fit the model.
+    pub is_unreadable: bool,
+}
+
 /// How a groom sits on a mesh.
 pub(super) struct Fit {
     mesh: (MeshHandle, u32),
     groom: Arc<Groom>,
     /// The flags of the instance, and for each bone of the groom that of the mesh. `None` if the mesh has none of them.
     is: Option<(u32, Vec<u32>)>,
-    /// One sentence about what doesn't fit.
-    pub fault: Option<String>,
+    /// What doesn't fit.
+    pub fault: Option<HairFault>,
 }
 
 #[derive(Default)]
@@ -37,7 +48,7 @@ pub(super) struct Hairs {
 
 impl Fit {
     /// `path` and `name` are those of the file and of the figure.
-    fn new(mesh: (MeshHandle, u32), ready: &ReadyMesh3D, groom: &Arc<Groom>, path: &str, name: &str) -> Self {
+    fn new(mesh: (MeshHandle, u32), ready: &ReadyMesh3D, groom: &Arc<Groom>, path: &AssetPath, name: &str) -> Self {
         let find = |rig: &crate::render3d::nanite::mesh3d::rig::Rig| {
             let number = |name: &String| rig.bones.iter().position(|bone| rig.joints.get(bone.joint as usize).is_some_and(|joint| joint.name == *name));
             let bones: Vec<_> = groom.bones.iter().map(number).collect();
@@ -49,12 +60,13 @@ impl Fit {
         let slot = ready.slots.iter().position(|name| *name == groom.slot).filter(|slot| *slot < 63);
         let flags = slot.map_or(0, |slot| (slot as u32 + 1) << INSTANCE_STRANDS_SHIFT);
         let fault = if bones.is_none() {
-            Some(format!("The hair cards of {name} are drawn, because its model has no bone `{}` for the strands of {path}", groom.bones[0]))
+            Some(format!("The hair cards of {name} are drawn, because its model has no bone `{}` for the strands of {}", groom.bones[0], path.as_str()))
         } else if slot.is_none() {
-            Some(format!("The strands of {path} are drawn together with the own hair of {name}, because its model has no material `{}`", groom.slot))
+            Some(format!("The strands of {} are drawn together with the own hair of {name}, because its model has no material `{}`", path.as_str(), groom.slot))
         } else {
             None
         };
+        let fault = fault.map(|message| HairFault { path: path.clone(), message, is_unreadable: false });
         Self { mesh, groom: groom.clone(), is: bones.map(|bones| (flags, bones)), fault }
     }
 }
@@ -82,11 +94,12 @@ pub(super) fn dye_for(name: &str, own: Option<&ImportedMaterial>, [cards, scalp]
 }
 
 impl Extractor3D {
-    /// What is wrong with the strands of hair in `world`, one sentence for each file that can't be read and each model that it doesn't
-    /// fit. The figures keep their hair cards.
-    pub fn hair_faults(&self, world: &World) -> Vec<String> {
-        let lost = world.resources.get::<LookFiles3D>().into_iter().flat_map(|files| files.lost_grooms.values());
-        lost.chain(self.hairs.fits.iter().filter_map(|fit| fit.fault.as_ref())).cloned().collect()
+    /// What is wrong with the strands of hair in `world`, one for each file that can't be read and each model that it doesn't fit. The
+    /// figures keep their hair cards.
+    pub fn hair_faults(&self, world: &World) -> Vec<HairFault> {
+        let lost = world.resources.get::<LookFiles3D>().into_iter().flat_map(|files| &files.lost_grooms);
+        let lost = lost.map(|(path, message)| HairFault { path: path.clone(), message: message.clone(), is_unreadable: true });
+        lost.chain(self.hairs.fits.iter().filter_map(|fit| fit.fault.clone())).collect()
     }
 
     /// Has the hair of this frame ready. It comes after all instances and their bones are where they belong.
@@ -117,9 +130,9 @@ impl Extractor3D {
                     hairs.fits.clear();
                 }
                 let name = world.entity(id.owner).map_or("", |entity| &entity.name);
-                let fit = Fit::new(key, ready, &groom, hair.groom.as_str(), name);
+                let fit = Fit::new(key, ready, &groom, &hair.groom, name);
                 if let Some(fault) = &fit.fault {
-                    crate::core::log_warning!("{fault}.");
+                    crate::core::log_warning!("{}.", fault.message);
                 }
                 hairs.fits.push(fit);
                 hairs.fits.len() - 1

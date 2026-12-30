@@ -6,7 +6,7 @@ What a game or a program has to change when it takes a new version of the engine
 
 ### What a game or a program has to change
 
-- **`.groom` files have version 2.** Each strand names three guides, and a file can hold a changed style. Files of version 1 are refused; make them again with `make_groom.py`. In Rust, `Groom::guides` is now `Groom::follows`, and `Hair` has a `style`.
+- **`.groom` files have version 2.** Each strand names three guides, and a file can hold a changed style. Files of version 1 are refused, and the figure shows its hair cards; make them again with `make_groom.py`. In Rust, `Groom::guides` is now `Groom::follows`, and `Hair` has a `style`.
 
 ### New
 

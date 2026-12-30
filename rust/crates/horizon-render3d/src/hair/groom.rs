@@ -58,7 +58,7 @@ pub const MOST_PAIRS: usize = 16;
 pub enum GroomError {
     #[error("this is no .groom file")]
     NoGroom,
-    #[error("this .groom file has version {0}, and only version 2 can be read")]
+    #[error("this .groom file has version {0}, and only version 2 can be read: take the file of the same name from a new 3D project, or make it again from its source")]
     Version(u8),
     #[error("the .groom file ends too early")]
     TooShort,

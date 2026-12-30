@@ -3,6 +3,7 @@
 use super::*;
 use crate::components3d::{Hair3D, HairRegion3D, LookFile, LookFiles3D};
 use crate::render3d::hair::{Follows, Groom};
+use crate::scene3d::HairFault;
 
 const CARDS: u32 = 63 << INSTANCE_STRANDS_SHIFT;
 
@@ -93,12 +94,12 @@ fn strands_for_another_model_are_left_out() {
     assert!(now.hair.is_empty() && instance(&now, id).1.flags & CARDS == 0, "it has no such bone");
     let faults = |stage: &Stage| stage.extractor.hair_faults(&stage.world);
     let [fault] = &faults(&stage)[..] else { panic!("{:?}", faults(&stage)) };
-    assert!(fault.contains("no bone `Head` for the strands of a.groom"), "{fault}");
+    assert!(fault.message.contains("no bone `Head` for the strands of a.groom") && !fault.is_unreadable, "{fault:?}");
     // Without the cards there is nothing to leave out, and the strands are drawn beside the model.
     give(&mut stage, &groom("no such slot", &["hand"]));
     let now = stage.frame();
     assert_eq!((now.hair.len(), instance(&now, id).1.flags & CARDS), (1, 0));
-    assert!(faults(&stage)[1].contains("no material `no such slot`"), "{:?}", faults(&stage));
+    assert!(faults(&stage)[1].message.contains("no material `no such slot`"), "{:?}", faults(&stage));
 }
 
 #[test]
@@ -108,6 +109,10 @@ fn a_groom_that_cannot_be_read_leaves_the_cards_and_says_why() {
     let path = AssetPath::new("a.groom");
     stage.world.add(id, Hair3D { groom: path.clone(), ..Default::default() });
     let file = groom("left", &["hand"]).write();
+    // One of an older version says what to do.
+    let old = [b"GROOM\0\0\x01", &file[8..]].concat();
+    let advice = LookFile::read(&old, crate::components3d::LookKind::Groom).unwrap_err();
+    assert!(advice.contains("version 1") && advice.contains("a new 3D project") && advice.contains("from its source"), "{advice}");
     let why = LookFile::read(&file[..file.len() - 9], crate::components3d::LookKind::Groom).unwrap_err();
     let mut files = LookFiles3D::default();
     assert_eq!(files.wanted(&stage.world).count(), 1);
@@ -117,7 +122,7 @@ fn a_groom_that_cannot_be_read_leaves_the_cards_and_says_why() {
     stage.world.resources.insert(files);
     let now = stage.frame();
     assert!(now.hair.is_empty() && instance(&now, id).1.flags & CARDS == 0);
-    assert_eq!(stage.extractor.hair_faults(&stage.world), [said]);
+    assert_eq!(stage.extractor.hair_faults(&stage.world), [HairFault { path: path.clone(), message: said, is_unreadable: true }]);
     // Repaired while the scene is open.
     let mut files = std::mem::take(stage.world.resources.get_mut::<LookFiles3D>().unwrap());
     files.note_groom(&path, None);
