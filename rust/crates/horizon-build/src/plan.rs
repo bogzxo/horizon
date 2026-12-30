@@ -13,7 +13,7 @@ use i_overlay::{
     },
 };
 
-use crate::mesh::{self, FLOOR, INNER, OUTER, Shapes, area, edges, inside, point};
+use crate::mesh::{self, FLOOR, INNER, OUTER, Shapes, WallFrame, area, edges, inside, point};
 use crate::{Roof, RoofFault, RoofStyle, roof};
 
 const CLEARANCE: f32 = 0.001;
@@ -117,36 +117,10 @@ struct Layout {
     rooms: Shapes,
 }
 
-struct WallFrame {
-    origin: DVec2,
-    axis: DVec2,
-}
-
-impl WallFrame {
-    fn point(&self, p: Vec2) -> Vec2 {
-        (self.origin + self.axis.rotate(p.as_dvec2())).as_vec2()
-    }
-
-    fn position(&self, p: Vec3) -> Vec3 {
-        let at = self.point(p.xz());
-        Vec3::new(at.x, p.y, at.y)
-    }
-
-    fn mesh(&self, mesh: &mut TriMesh) {
-        for p in &mut mesh.positions {
-            *p = self.position(*p);
-        }
-        for normal in &mut mesh.normals {
-            let at = self.axis.rotate(normal.xz().as_dvec2()).as_vec2();
-            *normal = Vec3::new(at.x, normal.y, at.y);
-        }
-    }
-}
-
 impl FloorPlan {
     pub fn build(&self) -> Result<Building, PlanError> {
         let (frame, local) = self.along_first_wall()?;
-        let mut building = local.build_inner(false)?;
+        let mut building = local.build_inner(false, &frame)?;
         frame.mesh(&mut building.mesh);
         for room in &mut building.rooms {
             for point in room.outline.iter_mut().chain(room.holes.iter_mut().flatten()) {
@@ -164,7 +138,7 @@ impl FloorPlan {
     /// A unified solid for breaking a building into chunks or turning it into editable faces.
     pub fn solid(&self) -> Result<TriMesh, PlanError> {
         let (frame, local) = self.along_first_wall()?;
-        let mut mesh = local.build_inner(true)?.mesh;
+        let mut mesh = local.build_inner(true, &frame)?.mesh;
         frame.mesh(&mut mesh);
         Ok(mesh)
     }
@@ -198,7 +172,7 @@ impl FloorPlan {
         Ok((WallFrame { origin, axis }, local))
     }
 
-    fn build_inner(&self, join: bool) -> Result<Building, PlanError> {
+    fn build_inner(&self, join: bool, frame: &WallFrame) -> Result<Building, PlanError> {
         let layout = self.layout()?;
         let room_list = room_list(&layout.rooms, self.floors);
         let mut mesh = mesh::building_mesh();
@@ -217,7 +191,7 @@ impl FloorPlan {
             let bottom = floor as f32 * self.height;
             let top = bottom + self.clear_height(floor);
             let mut walls = mesh::building_mesh();
-            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, |mid, _| {
+            mesh::extrude(&mut walls, &layout.walls, bottom, top, INNER, frame, |mid, _| {
                 if inside(&outline, mid) { INNER } else { OUTER }
             });
             let cutters = self
@@ -254,6 +228,7 @@ impl FloorPlan {
                 bottom - self.slab_depth() - if join { CLEARANCE } else { 0.0 },
                 bottom + if join { CLEARANCE } else { 0.0 },
                 FLOOR,
+                frame,
                 |_, exterior| if exterior { OUTER } else { FLOOR },
             );
             pieces.push(slab_mesh);
@@ -265,6 +240,7 @@ impl FloorPlan {
             self.height * self.floors as f32,
             self.slab_depth(),
             self.roof_overlap(),
+            frame,
         );
         pieces.push(roof);
         if join {
@@ -862,7 +838,7 @@ mod tests {
         for (name, offset, plan, roof_fault) in slanted_plans() {
             let built = plan.build().unwrap_or_else(|why| panic!("building for {name} at {offset}: {why}"));
             assert_eq!(built.roof_fault, roof_fault, "{name} at {offset}");
-            assert!(built.mesh.triangle_slots.contains(&ROOF), "{name} at {offset} has a roof");
+            assert!(built.mesh.triangle_slots.contains(&mesh::ROOF), "{name} at {offset} has a roof");
             let solid = plan.solid().unwrap_or_else(|why| panic!("solid for {name} at {offset}: {why}"));
             solid.validate().unwrap();
             let hits = |center: Vec3, normal: Vec3| {
@@ -902,6 +878,31 @@ mod tests {
             });
             polygons.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn moving_the_first_corner_keeps_the_floor_texture_in_the_plan_frame() {
+        let tiled = |building: Building| {
+            let mesh = building.mesh;
+            mesh.indices.iter().zip(&mesh.triangle_slots)
+                .filter(|(_, slot)| **slot == FLOOR)
+                .flat_map(|(triangle, _)| triangle)
+                .map(|&index| index as usize)
+                .filter(|&i| mesh.normals[i].y.abs() > 0.9)
+                .map(|i| (mesh.positions[i], mesh.uvs[i]))
+                .collect::<Vec<_>>()
+        };
+        let mut plan = plan();
+        plan.inner_walls.clear();
+        let before = tiled(plan.build().unwrap());
+        plan.outline[0] = Vec2::new(0.5, 0.25);
+        let after = tiled(plan.build().unwrap());
+        assert!(before.iter().chain(&after).all(|(p, uv)| uv.abs_diff_eq(p.xz(), 1e-5)));
+        let shared = before.iter().filter_map(|(p, uv)| {
+            after.iter().find(|(new, _)| new.abs_diff_eq(*p, 1e-4)).map(|(_, new_uv)| (uv, new_uv))
+        }).collect::<Vec<_>>();
+        assert!(!shared.is_empty(), "some floor corners are unchanged");
+        assert!(shared.into_iter().all(|(uv, new_uv)| uv.abs_diff_eq(*new_uv, 1e-4)));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use glam::{Vec2, Vec3};
+use glam::{DVec2, Vec2, Vec3, Vec3Swizzles};
 use horizon_mesh3d::{MaterialSlot, TriMesh};
 
 pub(crate) type Shape = Vec<Vec<[f32; 2]>>;
@@ -19,6 +19,36 @@ pub(crate) fn input_precision(largest: f32) -> f32 {
 /// Allow for the input precision without reaching across welded vertices.
 pub(crate) fn coordinate_precision(largest: f32) -> f64 {
     f64::from(input_precision(largest).min(0.000025))
+}
+
+pub(crate) struct WallFrame {
+    pub(crate) origin: DVec2,
+    pub(crate) axis: DVec2,
+}
+
+impl WallFrame {
+    pub(crate) fn point(&self, p: Vec2) -> Vec2 {
+        (self.origin + self.axis.rotate(p.as_dvec2())).as_vec2()
+    }
+
+    pub(crate) fn position(&self, p: Vec3) -> Vec3 {
+        let at = self.point(p.xz());
+        Vec3::new(at.x, p.y, at.y)
+    }
+
+    pub(crate) fn vector(&self, p: Vec3) -> Vec3 {
+        let at = self.axis.rotate(p.xz().as_dvec2()).as_vec2();
+        Vec3::new(at.x, p.y, at.y)
+    }
+
+    pub(crate) fn mesh(&self, mesh: &mut TriMesh) {
+        for p in &mut mesh.positions {
+            *p = self.position(*p);
+        }
+        for normal in &mut mesh.normals {
+            *normal = self.vector(*normal);
+        }
+    }
 }
 
 pub(crate) fn building_mesh() -> TriMesh {
@@ -173,9 +203,10 @@ pub(crate) fn extrude(
     low: f32,
     high: f32,
     cap_slot: u8,
+    frame: &WallFrame,
     side_slot: impl Fn(Vec2, bool) -> u8,
 ) {
-    let uv = |p: Vec3| Vec2::new(p.x, p.z);
+    let uv = |p: Vec3| frame.point(p.xz());
     let mut earcut = earcut::Earcut::new();
     let mut triangles = Vec::<u32>::new();
     for shape in shapes {
@@ -209,8 +240,8 @@ pub(crate) fn extrude(
                 let along = point(b, low) - point(a, low);
                 let normal = along.cross(Vec3::Y).normalize_or_zero()
                     * if solid_on_left { -1.0 } else { 1.0 };
-                let along = along.normalize_or_zero();
-                let uv = |p: Vec3| Vec2::new(p.dot(along), p.y);
+                let along = frame.vector(along.normalize_or_zero());
+                let uv = |p: Vec3| Vec2::new(frame.position(p).dot(along), p.y);
                 let middle = (Vec2::from_array(a) + Vec2::from_array(b)) * 0.5;
                 face(
                     mesh,
