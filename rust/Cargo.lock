@@ -2282,6 +2282,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "png",
  "pollster 1.0.3",
+ "rapier3d",
  "rayon",
  "rstar",
  "scoped-tls",
