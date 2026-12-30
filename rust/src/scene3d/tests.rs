@@ -556,7 +556,7 @@ fn an_instance_keeps_its_place_while_it_lives() {
     for (id, place) in things.iter().zip(&places).filter(|(id, _)| **id != things[2]) {
         assert_eq!(instance(&frame, *id).0, *place);
     }
-    let pick = Pick3D { entity: new.index() as u32, instance: 2, position: Vec3::ZERO, normal: Vec3::Y };
+    let pick = Pick3D { entity: new.index() as u32, instance: 2, position: Vec3::ZERO, normal: Vec3::Y, strand: None };
     assert_eq!(stage.extractor.entity_at(&pick), Some(new));
     assert_eq!(stage.extractor.entity_at(&Pick3D { instance: 3, ..pick }), None);
 }
@@ -1265,7 +1265,7 @@ fn a_tree_is_drawn_in_parts_near_by() {
     let mut places: Vec<f32> = parts.iter().map(|(_, part)| x_of(part.world)).collect();
     places.sort_by(f32::total_cmp);
     assert_eq!(places, [3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
-    let hit = |at: usize| Pick3D { entity: id.index() as u32, instance: at as u32, position: Vec3::ZERO, normal: Vec3::Y };
+    let hit = |at: usize| Pick3D { entity: id.index() as u32, instance: at as u32, position: Vec3::ZERO, normal: Vec3::Y, strand: None };
     assert_eq!(stage.extractor.entity_at(&hit(parts[5].0)), Some(id));
     drop(frame);
 

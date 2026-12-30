@@ -279,7 +279,8 @@ impl Presenter {
         #[cfg(feature = "nanite")]
         let stats3d = self.scene3d.as_mut().and_then(|scene| {
             let render = scene.render_mut();
-            render.time_steps(recorded.time_steps);
+            let hair_editor = recorded.frame.world3d.as_ref().is_some_and(|world| world.views.iter().any(|view| view.pick_strands));
+            render.time_steps(recorded.time_steps || hair_editor);
             recorded.wants_stats.then(|| Box::new(render.stats().clone()))
         });
         Ok(Shown {

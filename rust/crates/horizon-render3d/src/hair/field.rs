@@ -141,6 +141,24 @@ impl HeadField {
         across(first) + (across(first + x) - across(first)) * part.x
     }
 
+    /// Whether the scalp hides a sample looked at from the given rest-space direction.
+    pub fn hides(&self, place: Vec3, towards: Vec3) -> bool {
+        let Some(towards) = towards.try_normalize() else { return false };
+        let mut at = place + towards * CELL;
+        // The field has no more than 513 cells on an axis. Even its diagonal fits in a thousand steps.
+        for _ in 0..1024 {
+            if self.away.cell(at).is_none() {
+                return false;
+            }
+            let away = self.distance(at);
+            if away < -CELL * 0.5 {
+                return true;
+            }
+            at += towards * away.max(CELL);
+        }
+        false
+    }
+
     /// The way out of the head, or nothing where there is none near.
     pub fn out(&self, place: Vec3) -> Vec3 {
         let step = CELL * 0.5;

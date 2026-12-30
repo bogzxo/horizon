@@ -142,6 +142,7 @@ pub struct ViewRequest3D {
     pub count_culling: bool,
     /// The colour of the line round what is [marked](Extractor3D::mark), in sRGB from 0 to 1.
     pub outline: Option<[f32; 3]>,
+    pub pick_strands: bool,
 }
 
 impl Default for ViewRequest3D {
@@ -160,6 +161,7 @@ impl Default for ViewRequest3D {
             freeze_culling: false,
             count_culling: false,
             outline: None,
+            pick_strands: false,
         }
     }
 }
@@ -1042,6 +1044,7 @@ impl Extractor3D {
                     freeze_culling: request.freeze_culling,
                     count_culling: request.count_culling,
                     outline: request.outline.filter(|_| !self.marked.is_empty()),
+                    pick_strands: request.pick_strands,
                 });
             }
             out.environment = environment;

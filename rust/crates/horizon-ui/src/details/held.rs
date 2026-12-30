@@ -270,6 +270,14 @@ impl Gathered<'_> {
                         fold.show(title, note, *is_open);
                     }
                 }
+                Block::Fields { rows, .. } => {
+                    for (tool, fields) in rows {
+                        self.tools(std::slice::from_ref(tool));
+                        for field in fields {
+                            self.row(field);
+                        }
+                    }
+                }
                 Block::Card { tools, .. } | Block::Command { tools, .. } | Block::Tools(tools) => self.tools(tools),
                 Block::PictureChoices(pictures) => {
                     for PictureChoice { id, names, chosen, .. } in pictures {

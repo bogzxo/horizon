@@ -36,8 +36,8 @@ struct GpuHair {                      // 256 bytes
 /// direction out of the hair in the upper half of the last one.
 const POSED_WORDS = 6u;
 const MOST_STEPS = 32u;
-/// The least share of its pixels that a strand covers, see `hair_solid` in trial.rs.
-const TRIAL_HAIR_SOLID = 0.0;
+/// The least share of its pixels that a strand tip covers.
+const TIP_COVERAGE = 0.35;
 
 fn fold(n: vec3<f32>) -> vec2<f32> {
     let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-9);
@@ -255,6 +255,8 @@ struct Ribbon {
     @location(5) @interpolate(flat, first) chance: f32,
     /// How light the strand is and how much it mirrors, from 0 to 1. It is much the same for all strands of a lock.
     @location(6) @interpolate(flat, first) tone: f32,
+    @location(7) @interpolate(flat, first) number: u32,
+    @location(8) in_file: f32,
 }
 
 fn chance_of(strand: u32) -> f32 {
@@ -275,13 +277,15 @@ fn tone_of(strand: u32) -> f32 {
 /// The share of its pixels that a strand covers where it is thinner than them. A pixel that is hit in every tenth frame is a dot that
 /// comes and goes. So of ten strands that each cover a tenth, three cover a third and the others have ended, each at a place of its own.
 /// Together they cover the same.
-fn covers(share: f32, strand: u32) -> f32 {
-    if TRIAL_HAIR_SOLID <= 0.0 || share >= TRIAL_HAIR_SOLID { return share; }
-    let stay = share / max(TRIAL_HAIR_SOLID, 0.01);
+fn covers(share: f32, strand: u32, along: f32) -> f32 {
+    // Keep the fine roots as they were. Away from the scalp, favor fewer continuous tips at the same mean coverage.
+    let solid = TIP_COVERAGE * smoothstep(0.18, 0.62, along);
+    if solid <= 0.0 || share >= solid { return share; }
+    let stay = share / max(solid, 0.01);
     // Those next to the border between the ones that end and the ones that stay are in between, so that none goes in one step as the
     // camera comes closer.
     let between = max(0.4 * min(stay, 1.0 - stay), 1.0e-4);
-    return TRIAL_HAIR_SOLID * clamp((stay - hashed(strand + 1313u)) / between + 0.5, 0.0, 1.0);
+    return solid * clamp((stay - hashed(strand + 1313u)) / between + 0.5, 0.0, 1.0);
 }
 
 @vertex
@@ -319,9 +323,11 @@ fn vs_hair(@builtin(vertex_index) vertex: u32, @builtin(instance_index) number: 
     out.normal = unfold(unpack4x8unorm(last >> 16u).xy * 2.0 - 1.0);
     out.tangent = tangent;
     out.came = vec3<f32>(unpack2x16float(posed_hair[at + 4u]), unpack2x16float(last).x);
-    out.along = vec3<f32>(along, covers(real / wide, number), kept.z);
+    out.along = vec3<f32>(along, covers(real / wide, number, along), kept.z);
     out.chance = chance_of(number);
     out.tone = tone_of(number);
+    out.number = number;
+    out.in_file = along * own.length;
     return out;
 }
 
@@ -341,6 +347,18 @@ fn left_out(pixel: vec2<f32>, chance: f32) -> f32 {
     let turn = select(0u, view.frame & 31u, hair.changes != 0u);
     let step = (((turn & 1u) << 2u) | (turn & 2u) | ((turn >> 2u) & 1u)) + (((turn >> 3u) & 1u) << 2u) + ((turn >> 4u) << 1u);
     return fract(even + chance + f32(step) * 0.125);
+}
+
+/// The same ribbon and coverage as the color pass, at the depth it wrote.
+@fragment
+fn fs_hair_pick(in: Ribbon) -> @location(0) vec2<u32> {
+    if in.along.y < 1.0 && left_out(floor(in.clip.xy), in.chance) >= in.along.y { discard; }
+    // The groom's length can be up to four times the original.
+    // A short strand can follow only a small part of a guide. Keep precision near the root
+    // and still represent the large shares produced when that strand is grown.
+    let share = max(0.0, in.in_file);
+    let along = min(65534u, u32(round(share / (1.0 + share) * 65535.0)));
+    return vec2<u32>(hair.instance, (along << 16u) | (in.number + 1u));
 }
 
 /// The layout of the G-buffer is that of shade.wgsl. For `CLASS_HAIR` the metallic value and the clearcoat hold the tangent, and the

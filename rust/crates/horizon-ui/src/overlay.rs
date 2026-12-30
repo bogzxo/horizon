@@ -27,7 +27,7 @@ mod snap;
 pub use handles::{Handle, HandleForm, Handles, Knob, Tip};
 pub use marks::{frame, guide, note, note_beside, spot};
 pub use pull::{Pull, PullKeys, PullStep};
-pub use scene::{AWAY, Notice, OnScene, Plate, PlateCorner, PlateSign, SceneLabel, SceneOverlay};
+pub use scene::{AWAY, Notice, OnScene, Plate, PlateCorner, PlateSign, SceneLabel, SceneOverlay, paint_reference};
 pub use shapes::{Clicks, Form, Shape, Shapes};
 pub use sight::{FlatSight, Sight, line_meets, plane_meets};
 pub use signs::{Sign, SignPlace, Signs};

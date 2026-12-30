@@ -196,6 +196,8 @@ pub enum Block {
     Picture(PagePicture),
     /// Pictures that open choices, placed beside each other.
     PictureChoices(Vec<PictureChoice>),
+    /// Two columns of compact fields, each row named by a button on its left.
+    Fields { title: String, columns: [&'static str; 2], rows: Vec<(Tool, [PageRow; 2])> },
     /// How much of something is done. With `None` nobody knows it.
     Progress { says: String, share: Option<f32> },
     Tools(Vec<Tool>),

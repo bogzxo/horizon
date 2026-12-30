@@ -3192,6 +3192,7 @@ impl GameEngine {
             freeze_culling: pipeline.freeze_culling || asked.freeze_culling.is_some_and(|from| layer.time >= from),
             count_culling: pipeline.count_culling || asked.count_culling,
             outline: None,
+            pick_strands: false,
         };
         // Ahead of the first tick too, or a film would begin with the hair cards of its figures.
         if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {

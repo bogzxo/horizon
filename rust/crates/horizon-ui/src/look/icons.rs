@@ -46,6 +46,9 @@ icons! {
         ENTITY "entity", SCRIPT "script", MATERIAL "material", CLOUD "cloud", SELECT "select", MOVE "move", ROTATE "rotate",
         SCALE "scale", HAND "hand", FRAME "frame", TRANSFORM "transform", BRUSH "brush", SNAP "snap", MARKER "marker",
         MEASURE "measure", CHART "chart", EYE "eye", EYE_OFF "eye_off", LOCK "lock",
+        HAIR_COMB "hair_comb", HAIR_CUT "hair_cut", HAIR_GROW "hair_grow", HAIR_THICKEN "hair_thicken", HAIR_THIN "hair_thin",
+        HAIR_CLUMP "hair_clump", HAIR_WAVE "hair_wave", HAIR_FRIZZ "hair_frizz", HAIR_SMOOTH "hair_smooth",
+        HAIR_HANDLES "hair_handles", HAIR_PART "hair_part", HAIR_TIE "hair_tie",
     }
     usual {
         DOWN "chevron_down", RIGHT "chevron_right", LEFT "chevron_left", SEARCH "search", ADD "add", CLOSE "close", CHECK "check", PLAY "play",

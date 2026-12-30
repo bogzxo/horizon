@@ -76,6 +76,7 @@ pub struct Rows {
     pub(super) wrong: Option<String>,
     pub(super) offers: Option<&'static str>,
     pub(super) columns: (&'static str, Vec<LineColumn>),
+    pub(super) is_compact: bool,
     pub(super) at_most: Option<usize>,
 }
 
@@ -93,6 +94,7 @@ impl Rows {
             wrong: None,
             offers: None,
             columns: ("", Vec::new()),
+            is_compact: false,
             at_most: None,
         }
     }
@@ -115,6 +117,13 @@ impl Rows {
     #[must_use]
     pub const fn chosen(mut self, at: Option<usize>) -> Self {
         self.chosen = at;
+        self
+    }
+
+    /// Takes the height of its own rows before the remaining space is shared.
+    #[must_use]
+    pub const fn compact(mut self) -> Self {
+        self.is_compact = true;
         self
     }
 
@@ -285,7 +294,7 @@ pub(super) enum Kind {
     /// With the most lines that it has.
     Message(String, usize),
     Card(String),
-    List,
+    List { is_compact: bool },
     ShortList(usize),
     Cards,
     Details,
@@ -584,7 +593,8 @@ impl Parts<'_> {
     /// A list, which has the room that is left. Several share it.
     pub fn list(&mut self, name: &'static str, rows: Rows) {
         let code = self.code.clone();
-        let part = self.put(name, rows.at_most.map_or(Kind::List, Kind::ShortList), || {
+        let kind = rows.at_most.map_or(Kind::List { is_compact: rows.is_compact }, Kind::ShortList);
+        let part = self.put(name, kind, || {
             let mut list = LineList::new("");
             list.set_code_font(code);
             vec![Hosted::List(Box::new(list))]
