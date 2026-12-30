@@ -61,12 +61,20 @@ impl Cover {
 
     /// The zones that needn't be drawn. `body` is at rest, as its bones are bound.
     pub fn zones(&self, body: &TriMesh) -> BodyZones {
+        self.zones_until(body, || false).unwrap_or_default()
+    }
+
+    /// Returns no result if the authoring job was cancelled.
+    pub fn zones_until(&self, body: &TriMesh, cancelled: impl Fn() -> bool) -> Option<BodyZones> {
+        if cancelled() {
+            return None;
+        }
         let zones = zones_of_faces(body);
         let present = BodyZones(zones.iter().fold(0, |all, zones| all | zones.0) & BodyZones::ALL.0);
         let mut hidden = present;
         // A part that is drawn after all can hide others, and one that isn't drawn can't, so this goes on until nothing changes.
         while !hidden.is_empty() {
-            let seen = self.seen(body, &zones, hidden, true, false);
+            let seen = self.seen(body, &zones, hidden, true, false, &cancelled)?;
             if seen.is_empty() {
                 break;
             }
@@ -76,26 +84,34 @@ impl Cover {
         // Try discarded bands again with those triangles present. Retest the full mask each time.
         for band in BodyZones(present.0 & !hidden.0).bands() {
             let added = hidden.with(band);
-            if self.seen(body, &zones, added, true, true).is_empty() {
+            if self.seen(body, &zones, added, true, true, &cancelled)?.is_empty() {
                 hidden = added;
             }
         }
-        hidden
+        Some(hidden)
     }
 
     /// Which of the hidden zones can be seen after all, for a body and clothes in some pose. `zones` are those of its faces at rest.
     pub fn zones_seen(&self, body: &TriMesh, zones: &[BodyZones], hidden: BodyZones) -> BodyZones {
-        self.seen(body, zones, hidden, false, false)
+        self.seen(body, zones, hidden, false, false, &|| false).unwrap_or_default()
     }
 
-    fn seen(&self, body: &TriMesh, zones: &[BodyZones], hidden: BodyZones, clear_of_hems: bool, stop_at_first: bool) -> BodyZones {
-        let Some((low, high)) = body.bounds() else { return BodyZones::NONE };
+    fn seen(
+        &self, body: &TriMesh, zones: &[BodyZones], hidden: BodyZones, clear_of_hems: bool, stop_at_first: bool, cancelled: &impl Fn() -> bool,
+    ) -> Option<BodyZones> {
+        if cancelled() {
+            return None;
+        }
+        let Some((low, high)) = body.bounds() else { return Some(BodyZones::NONE) };
         let size = (high - low).max_element();
         let is_left_out = |zones: &BodyZones| !zones.is_empty() && zones.are_in(hidden);
         let drawn: Vec<[u32; 3]> = body.indices.iter().zip(zones).filter(|(_, zones)| !is_left_out(zones)).map(|(face, _)| *face).collect();
         let drawn = Shape::new(body.positions.iter().map(|place| Vector::from(place.to_array())).collect(), drawn).ok();
         let mut seen = BodyZones::NONE;
         for (face, own) in body.indices.iter().zip(zones).filter(|(_, zones)| is_left_out(zones)) {
+            if cancelled() {
+                return None;
+            }
             // All of its zones are open already.
             if own.are_in(seen) {
                 continue;
@@ -110,7 +126,7 @@ impl Cover {
                 }
             }
         }
-        seen
+        Some(seen)
     }
 
     fn is_seen(&self, drawn: Option<&Shape>, place: Vec3, normal: Vec3, size: f32) -> bool {

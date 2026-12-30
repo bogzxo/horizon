@@ -117,7 +117,9 @@ fn read_cover_list(value: &Value, field: &str) -> Result<BodyZones, String> {
     let Value::Array(parts) = value else { return Err(format!("{field} must be a list of body zones")) };
     parts.iter().try_fold(BodyZones::NONE, |all, part| {
         let part = text_of(part, field)?;
-        BodyZones::named(&part).map(|zones| all | zones).ok_or_else(|| format!("{field}: unknown part {part}"))
+        BodyZones::named(&part).map(|zones| all | zones).ok_or_else(|| {
+            format!("{field}: unknown part {part}. Available: {}", words_for_parts().collect::<Vec<_>>().join(", "))
+        })
     })
 }
 

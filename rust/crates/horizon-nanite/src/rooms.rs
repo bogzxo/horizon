@@ -23,7 +23,7 @@ use bytemuck::Zeroable;
 use glam::{Affine3A, Mat4, Vec3, Vec4};
 
 use crate::gpu::{CLUSTER_BONES, CLUSTER_ROOMS, GpuClusterHeader};
-use crate::mesh3d::rig::{BodyRegion, BodyZone, BodyZones};
+use crate::mesh3d::rig::BodyZones;
 
 /// The longest list. What goes with more bones is large, and the box of the whole is no worse.
 pub const MOST: usize = 24;
@@ -123,27 +123,6 @@ fn unpack_zones([low, middle, high, _]: [f32; 4]) -> BodyZones {
 fn pack_zones(zones: BodyZones) -> [f32; 4] {
     let [low, middle, high] = zones.words();
     [low, middle, high, 0.0]
-}
-
-/// Old cooked meshes require the whole part to be covered where a band has since changed shape.
-pub(crate) fn expand_legacy_bands(table: &mut [[f32; 4]], clusters: usize) {
-    for entry in table.iter_mut().skip(2).step_by(OF_A_CLUSTER).take(clusters) {
-        let mut zones = unpack_zones(*entry);
-        for region in [BodyRegion::Hips, BodyRegion::Buttocks] {
-            if zones.has(BodyZone::new(region, true, 0)) {
-                zones = zones | BodyZones::of(region);
-            }
-        }
-        for region in [BodyRegion::Forearms, BodyRegion::Calves] {
-            for left in [true, false] {
-                let side = (0..region.bands()).fold(BodyZones::NONE, |all, band| all.with(BodyZone::new(region, left, band)));
-                if zones.0 & side.0 != 0 {
-                    zones = zones | side;
-                }
-            }
-        }
-        *entry = pack_zones(zones);
-    }
 }
 
 /// A list of a cluster. Empty if there is none.
@@ -311,17 +290,6 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_legacy_hip_cluster_needs_the_whole_hip_covered() {
-        let zone = BodyZones::named("buttocks.1").unwrap();
-        let mut table = [[0.0; 4], [0.0; 4], pack_zones(zone)];
-        expand_legacy_bands(&mut table, 1);
-        let cluster = zones_of(&table, 0);
-        assert_eq!(cluster, BodyZones::named("buttocks").unwrap());
-        assert!(!cluster.are_in(zone));
-        assert!(table[2][2] > 0.0);
-    }
 
     #[test]
     fn a_room_is_the_same_after_packing() {

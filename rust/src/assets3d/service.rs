@@ -27,7 +27,7 @@ use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{Physics3D, ShapeKey, ShapeStore, SharedData};
 use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
-use crate::render3d::nanite::mesh3d::rig::{BodyZones, Rig};
+use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::rig3d::RigFile;
 use crate::render3d::nanite::{BrickOptions, CollisionMesh, CookOptions, Jobs, PlantKind, PlantSway};
 use crate::render3d::trial::KEEP_SCENE;
@@ -47,6 +47,37 @@ pub struct CookStats {
     pub textures_cooked: usize,
     /// Meshes and textures that were in the cache already.
     pub hits: usize,
+}
+
+/// Counts body and garment comparisons, including pairs that can be skipped.
+#[derive(Default)]
+pub struct CoverProgress {
+    cancelled: AtomicBool,
+    completed: AtomicUsize,
+}
+
+impl CoverProgress {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn completed(&self) -> usize {
+        self.completed.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn advance(&self, count: usize) {
+        self.completed.fetch_add(count, Ordering::Relaxed);
+    }
+}
+
+/// An outer model and the lower models to check separately against it.
+pub struct CoverRequest {
+    pub garment: AssetPath,
+    pub under: Vec<AssetPath>,
 }
 
 /// Cooks on the workers and never makes the caller wait.
@@ -322,19 +353,19 @@ impl CookService {
         self.kitchen.outline(path)
     }
 
-    /// Finds the parts of `body` that nobody sees below `garment`, for `covers` of its file. The garment has to be made for this body.
-    /// It takes seconds, so the work is what comes back, for a thread of whoever asks.
+    /// Measures the outfit on the available cook lanes. The returned work belongs on a background thread.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn covered_by(&self, body: &AssetPath, garment: &AssetPath) -> impl FnOnce() -> Result<BodyZones, String> + Send + use<> {
-        let work = self.covered_over(body, garment, &[]);
-        move || work().map(|found| found.skin)
-    }
-
-    /// Finds zones that the outer garment covers on the body and on the models worn under it.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn covered_over(&self, body: &AssetPath, garment: &AssetPath, under: &[AssetPath]) -> impl FnOnce() -> Result<GarmentCoverage, String> + Send + use<> {
-        let (kitchen, body, garment, under) = (self.kitchen.clone(), body.clone(), garment.clone(), under.to_vec());
-        move || kitchen.covered_over(&body, &garment, &under)
+    pub fn outfit_coverage(&self, body: &AssetPath, requests: Vec<CoverRequest>, progress: Arc<CoverProgress>)
+        -> impl FnOnce() -> Result<Vec<Result<GarmentCoverage, String>>, String> + Send + use<>
+    {
+        let (kitchen, queue, body) = (self.kitchen.clone(), self.queue.clone(), body.clone());
+        move || {
+            let pairs = requests.iter().map(|outer| 1 + outer.under.len()).sum::<usize>();
+            let workers = queue.lanes().min(pairs).max(1);
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).thread_name(|at| format!("cover-{at}"))
+                .build().map_err(|why| why.to_string())?;
+            pool.install(|| kitchen.outfit_coverage(&body, &requests, &progress))
+        }
     }
 
     /// Lets a ticket stand for something else, such as a block that is being dragged. Until that is ready, and for

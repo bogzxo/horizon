@@ -247,8 +247,6 @@ pub enum BandLayout {
     Cuff { fraction: f32 },
     /// Vertical bands centred at the hip. The first bands are in front, the rest behind.
     Hip { step: Vec3 },
-    /// Equal bands read from a mesh cooked before hips and cuffs were split.
-    LegacyEven,
 }
 
 /// The zones that a bone goes through.
@@ -267,7 +265,7 @@ impl BoneZones {
         let last = self.zones.len().checked_sub(1)?;
         let along = (place - self.from).dot(self.way) / self.way.length_squared().max(f32::MIN_POSITIVE);
         let band = match self.layout {
-            BandLayout::Even | BandLayout::LegacyEven => along * self.zones.len() as f32,
+            BandLayout::Even => along * self.zones.len() as f32,
             BandLayout::Cuff { fraction } => {
                 let cuff = 1.0 - 2.0 * fraction;
                 if along < cuff { along * 2.0 / cuff } else { 2.0 + (along - cuff) / fraction }
@@ -284,7 +282,7 @@ impl BoneZones {
 
     pub(super) fn is_sound(&self) -> bool {
         let layout_is_sound = match self.layout {
-            BandLayout::Even | BandLayout::LegacyEven => true,
+            BandLayout::Even => true,
             BandLayout::Cuff { fraction } => self.zones.len() == 4 && fraction > 0.0 && fraction < 0.5,
             BandLayout::Hip { step } => self.zones.len() == 8 && step.is_finite() && step.length_squared() > 0.0,
         };
@@ -293,11 +291,6 @@ impl BoneZones {
 }
 
 impl Rig {
-    /// A source model can be cooked again if its cached body zones use the older layout.
-    pub fn has_legacy_zones(&self) -> bool {
-        self.zones.first().is_some_and(|bone| bone.layout == BandLayout::LegacyEven)
-    }
-
     /// The zone of a vertex at rest: that of the joint which holds the most of it. `None` if it belongs to none.
     pub fn zone_of(&self, influence: Influence, place: Vec3) -> Option<BodyZone> {
         let mut sums = [(0, 0, 0u32); 4];

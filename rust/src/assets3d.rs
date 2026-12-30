@@ -81,7 +81,7 @@ pub use packed::PACKED_INDEX;
 pub use pieces::{PiecesOf, Whole};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use service::step_back;
-pub use service::{AheadLeft, CookAhead, CookService, CookStats};
+pub use service::{AheadLeft, CookAhead, CookService, CookStats, CoverProgress, CoverRequest};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shipped::ship;
 pub(crate) use texture::{Lost, size_for};

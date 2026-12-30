@@ -15,7 +15,7 @@ const BAND_WIDTH: f32 = 0.04;
 
 /// Of the way from the hips to the shoulders, in eighths from below.
 const TRUNK: [(BodyRegion, u8); 8] = [
-    (BodyRegion::Hips, 0),
+    (BodyRegion::Hips, 3),
     (BodyRegion::Belly, 0),
     (BodyRegion::Belly, 0),
     (BodyRegion::Belly, 1),

@@ -2040,6 +2040,41 @@ fn a_model_goes_by_the_rig_file_beside_it() {
     assert_eq!((again.rig_file, again.warnings.len()), (None, 0));
 }
 
+#[test]
+fn cached_models_with_old_body_zones_are_cooked_again() {
+    let project = Project::new();
+    write_somebody(&project, "art/figure");
+    let source = || file("art/figure.gltf");
+    let current = cook(&mut project.service(), source()).unwrap();
+    let mut old = NaniteMesh::read(&std::fs::read(&current.file).unwrap()).unwrap();
+    let rig = Arc::make_mut(old.rig.as_mut().unwrap());
+    assert!(!rig.zones.is_empty() && !rig.rooms.is_empty());
+    rig.zones.clear();
+    rig.rooms.clear();
+    rig.beside = b"body zones 1".to_vec();
+    let mut bytes = Vec::new();
+    old.write(&mut bytes).unwrap();
+    assert!(NaniteMesh::read(&bytes).unwrap().rig.unwrap().rooms.is_empty());
+
+    let old_id = CookId([52; 32]);
+    let old_file = current.file.with_file_name(format!("{old_id}.hmesh"));
+    std::fs::write(old_file, bytes).unwrap();
+    std::fs::remove_file(&current.file).unwrap();
+    let records = project.cached("json");
+    assert_eq!(records.len(), 1);
+    let json = super::key::opened(std::fs::read(&records[0]).unwrap()).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    record["mesh"] = serde_json::to_value(old_id).unwrap();
+    std::fs::write(&records[0], sealed(serde_json::to_vec(&record).unwrap())).unwrap();
+
+    let mut service = project.service();
+    let ready = cook(&mut service, source()).unwrap();
+    assert_eq!(ready.id, current.id);
+    let rig = ready.mesh.rig().unwrap();
+    assert!(!rig.zones.is_empty() && !rig.rooms.is_empty());
+    assert_eq!(service.stats().meshes_cooked, 1);
+}
+
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.
 fn windows(count: usize, up: f32) -> MeshSource {
     let block = |size: [f32; 3]| BlockSpec { shape: BlockShape::Box, size: Vec3::from_array(size) };

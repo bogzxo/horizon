@@ -20,7 +20,7 @@ use super::light::LightCache;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::bake;
 use super::pieces::{self, PIECES_VERSION, PiecesOf, Whole};
-use super::service::{CookStats, Lanes, Live, locked};
+use super::service::{CookStats, CoverProgress, CoverRequest, Lanes, Live, locked};
 use super::spent::{self, Work};
 use super::texture::{self, Lost, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
@@ -604,12 +604,34 @@ impl Kitchen {
         Ok(mesh)
     }
 
-    /// See [`CookService::covered_over`](super::CookService::covered_over).
-    pub fn covered_over(&self, body: &AssetPath, garment: &AssetPath, under: &[AssetPath]) -> Result<GarmentCoverage, String> {
-        let read = |path| self.as_made(path).map_err(|failure| failure.to_string());
-        let (body, clothes) = (read(body)?, read(garment)?);
-        let under = under.iter().map(|path| Ok((path.clone(), read(path)?))).collect::<Result<Vec<_>, String>>()?;
-        super::covers::covered(&body, &clothes, &under).map_err(|why| format!("{}: {why}", garment.as_str()))
+    /// The meshes are shared by every comparison in this outfit.
+    pub fn outfit_coverage(
+        &self, body: &AssetPath, requests: &[CoverRequest], progress: &CoverProgress,
+    ) -> Result<Vec<Result<GarmentCoverage, String>>, String> {
+        use rayon::prelude::*;
+
+        let mut meshes = HashMap::new();
+        let paths = std::iter::once(body).chain(requests.iter().flat_map(|one| std::iter::once(&one.garment).chain(&one.under)));
+        for path in paths {
+            if progress.is_cancelled() {
+                return Err("Coverage detection canceled".into());
+            }
+            meshes.entry(path).or_insert_with(|| self.as_made(path).map_err(|why| why.to_string()));
+        }
+        let read = |path: &AssetPath| meshes[path].as_ref().map_err(String::clone);
+        let body = read(body)?;
+        Ok(requests.par_iter().map(|one| {
+            let measure = || {
+                let clothes = read(&one.garment)?;
+                let under = one.under.iter().map(|path| Ok((path.clone(), read(path)?))).collect::<Result<Vec<_>, String>>()?;
+                super::covers::covered(body, clothes, &under, progress).map_err(|why| format!("{}: {why}", one.garment.as_str()))
+            };
+            let found = measure();
+            if found.is_err() {
+                progress.advance(1 + one.under.len());
+            }
+            found
+        }).collect())
     }
 
     /// See [`CookService::effort`](super::CookService::effort). What a game was published with is only read, and all of it is
@@ -897,7 +919,7 @@ impl Kitchen {
         // Only what has bones is made anew for soft parts.
         let recorded = recorded.filter(|(record, mesh)| {
             // The same goes for the boxes of its clusters that follow the bones.
-            mesh.rig().is_none_or(|rig| (record.softened == SOFTENED || cut.is_some()) && !rig.rooms.is_empty() && !rig.has_legacy_zones())
+            mesh.rig().is_none_or(|rig| (record.softened == SOFTENED || cut.is_some()) && !rig.rooms.is_empty())
         });
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
