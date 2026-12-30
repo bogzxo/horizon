@@ -238,8 +238,11 @@ const MEASURES: &[(&str, &[Measure])] = &[
     (
         "Cut3D",
         &[
+            only("size", Unit::METRES),
+            only("rotation", Unit::DEGREES),
             share("jaggedness"),
             slider("thickness", 0.002, 1.0, Unit::METRES),
+            slider("support_width", 0.0, 2.0, Unit::METRES),
             slider("chunks", 2.0, 256.0, Unit::NONE),
         ],
     ),
