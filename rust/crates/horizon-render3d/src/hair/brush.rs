@@ -68,6 +68,7 @@ impl Brush {
 #[derive(Clone, Copy)]
 pub enum GuideMap {
     Density,
+    Frizz,
     Wave,
     Clump,
 }
@@ -76,6 +77,7 @@ impl GuideMap {
     fn value(self, mark: &mut GuideMark) -> &mut u8 {
         match self {
             Self::Density => &mut mark.density,
+            Self::Frizz => &mut mark.frizz,
             Self::Wave => &mut mark.wave,
             Self::Clump => &mut mark.clump,
         }

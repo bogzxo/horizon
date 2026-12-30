@@ -34,6 +34,8 @@ pub enum HairTool {
     Thicken,
     /// Reduces the density of hair at the roots under the brush.
     ThinOut,
+    /// Paints the frizz map on the guides under the brush.
+    Frizz,
     /// Paints the wave map on the guides under the brush.
     Wave,
     /// Paints the clump map on the guides under the brush.
@@ -49,6 +51,7 @@ impl HairTool {
             Self::Grow => "Grow",
             Self::Thicken => "Thicken",
             Self::ThinOut => "Thin Out",
+            Self::Frizz => "Frizz",
             Self::Wave => "Wave",
             Self::Clump => "Clump",
         }
@@ -265,6 +268,7 @@ impl HairEdit {
             HairTool::Grow => self.brushes.grow(style, brush, from, to),
             HairTool::Thicken => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, !reverse, &mut self.map_fractions),
             HairTool::ThinOut => self.brushes.paint_map(style, brush, [from, to], GuideMap::Density, reverse, &mut self.map_fractions),
+            HairTool::Frizz => self.brushes.paint_map(style, brush, [from, to], GuideMap::Frizz, !reverse, &mut self.map_fractions),
             HairTool::Wave => self.brushes.paint_map(style, brush, [from, to], GuideMap::Wave, !reverse, &mut self.map_fractions),
             HairTool::Clump => self.brushes.paint_map(style, brush, [from, to], GuideMap::Clump, !reverse, &mut self.map_fractions),
         };
@@ -473,6 +477,11 @@ mod tests {
     #[test]
     fn wave_is_painted_on_guides_and_undoes_in_one_step() {
         paints_and_undoes_a_guide_map(HairTool::Wave, |mark| mark.wave);
+    }
+
+    #[test]
+    fn frizz_is_painted_on_guides_and_undoes_in_one_step() {
+        paints_and_undoes_a_guide_map(HairTool::Frizz, |mark| mark.frizz);
     }
 
     #[test]
