@@ -60,6 +60,24 @@ fn four_kilometres_use_one_owner_per_piece() {
 }
 
 #[test]
+fn adding_a_height_edit_layer_leaves_the_same_streamed_sections() {
+    let file = scene(4096);
+    let plain = plan(&file, &ScriptUses::default());
+    let mut layered = (*file).clone();
+    layered.entities[1].components.push(ComponentSpec {
+        name: "crater".into(), type_name: "TerrainEditLayer3D".into(),
+        properties: vec![("heights".into(), Value::String("terrain/Crater".into()))], quoted: vec![],
+    });
+    let layered = plan(&layered, &ScriptUses::default());
+    assert!(layered.streamed);
+    assert_eq!(layered.decision(&[1]).unwrap().loading, plain.decision(&[1]).unwrap().loading);
+    assert_eq!(layered.keys(&[1]), plain.keys(&[1]));
+    for &key in plain.keys(&[1]) {
+        assert_eq!(layered.sections(&[1], key).collect::<Vec<_>>(), plain.sections(&[1], key).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn a_wide_object_survives_a_complete_parent_over_the_same_ground() {
     let mut file = scene(4096);
     let gate = &mut Arc::make_mut(&mut file).entities[2];

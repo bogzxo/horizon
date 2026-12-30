@@ -290,6 +290,7 @@ pub fn apply(
         .map(|group| group.entity(scene))
         .flat_map(|e| &e.components)
         .filter(|c| matches!(c.type_name.as_str(), "Terrain3D" | "TerrainEditLayer3D"))
+        .filter(|c| !matches!(field(c, "enabled"), Some(Value::Bool(false))))
         .filter_map(|c| field(c, "heights").and_then(Value::as_str))
         .filter(|s| !s.is_empty())
         .map(crate::assets3d::AssetPath::new)

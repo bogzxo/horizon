@@ -80,13 +80,11 @@ pub struct TerrainEditLayer3D {
     pub strength: f32,
     /// Prevents the editor from sculpting this layer.
     pub locked: bool,
-    /// Includes the layer in the terrain shown and played.
-    pub visible: bool,
 }
 
 impl Default for TerrainEditLayer3D {
     fn default() -> Self {
-        Self { heights: AssetPath::default(), strength: 1.0, locked: false, visible: true }
+        Self { heights: AssetPath::default(), strength: 1.0, locked: false }
     }
 }
 

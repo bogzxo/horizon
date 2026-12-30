@@ -44,14 +44,13 @@ fn terrain_stack(entity: &EntitySpec, path: &str) -> Option<TerrainStack> {
         .take(MAX_TERRAIN_EDIT_LAYERS).filter_map(|layer| {
             let path = field(layer, "heights")?.as_str()?;
             let strength = number(layer, "strength", 1.0).clamp(0.0, 1.0);
-            let visible = !matches!(field(layer, "visible"), Some(Value::Bool(false)));
-            (visible && !path.is_empty() && strength > 0.0).then(|| (AssetPath::new(path), strength))
+            (!path.is_empty() && strength > 0.0).then(|| (AssetPath::new(path), strength))
         }).collect();
     (!path.is_empty() && !layers.is_empty()).then(|| TerrainStack::new(AssetPath::new(path), layers))
 }
 
 /// Looks up an entity's terrain in a snapshot made by [`height_grids`].
-pub fn terrain_grid<'a>(entity: &EntitySpec, files: &'a HeightsByPath) -> Option<&'a crate::terrain::Heights> {
+pub fn terrain_grid<'a>(entity: &EntitySpec, files: &'a HashMap<String, crate::terrain::Heights>) -> Option<&'a crate::terrain::Heights> {
     let terrain = entity.components.iter().find(|c| c.type_name == "Terrain3D")?;
     grid_for(entity, terrain, files)
 }

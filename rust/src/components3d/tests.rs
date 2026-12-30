@@ -141,7 +141,9 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             vertex_colors: true,
             heights: AssetPath::new("terrain/Island"),
             cell: 0.25,
+            base_locked: true,
         },
+        TerrainEditLayer3D { heights: AssetPath::new("terrain/Crater"), strength: 0.5, locked: true },
         TerrainLayer3D {
             paint: GroundPart3D::Green,
             base_color: Vec4::new(0.4, 0.3, 0.2, 1.0),
@@ -659,7 +661,7 @@ fn state(world: &World) -> Vec<(String, String)> {
     }
     for (_id, entity) in world.iter() {
         add!(_id, entity; Mesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Terrain3D,
-            TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
+            TerrainEditLayer3D, TerrainLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             Environment3D, ReflectionProbe3D, LightProbeVolume3D, EnvironmentVolume3D, FogVolume3D, Hair3D, Garment3D, Outfit3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D, TerrainCollider3D,
             BlockCollider3D, AudioSource3D, AudioArea3D, AudioListener3D, Footsteps3D, FootstepSound3D, Ragdoll3D, Locomotion3D, SoftMotion3D, Water3D, Path3D, River3D, Road3D, TerrainHole3D, PathMesh3D, Tube3D, FloorPlan3D, Opening3D, BlockMesh3D, KitPiece3D, Scatter3D, Growth3D, NavMesh3D, NavMeshAgent3D, Streaming3D, Landscape3D, TreeStand3D, GroundCover3D, Area3D);

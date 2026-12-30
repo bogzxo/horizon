@@ -228,7 +228,7 @@ impl TerrainHeights3D {
             for terrain in entity.components::<Terrain3D>().filter(|terrain| !terrain.heights.is_empty()) {
                 self.all.entry(terrain.heights.clone()).or_default();
             }
-            for layer in entity.components::<TerrainEditLayer3D>() {
+            for layer in entity.enabled_components::<TerrainEditLayer3D>().take(MAX_TERRAIN_EDIT_LAYERS) {
                 if !layer.heights.is_empty() {
                     self.all.entry(layer.heights.clone()).or_default();
                 }
@@ -627,7 +627,7 @@ impl Terrain3D {
     pub(crate) fn look_for(&self, entity: &Entity) -> Option<TerrainLook> {
         let mut look = self.look()?;
         let layers: Vec<_> = entity.enabled_components::<TerrainEditLayer3D>().take(MAX_TERRAIN_EDIT_LAYERS)
-            .filter(|layer| layer.visible && !layer.heights.is_empty() && layer.strength.is_finite() && layer.strength > 0.0)
+            .filter(|layer| !layer.heights.is_empty() && layer.strength.is_finite() && layer.strength > 0.0)
             .map(|layer| (layer.heights.clone(), layer.strength.min(1.0))).collect();
         if !layers.is_empty() {
             let stack = TerrainStack::new(self.heights.clone(), layers);
@@ -1215,9 +1215,36 @@ mod tests {
         assert_eq!(now.heights.height_at(Vec2::ZERO), 8.0);
         assert!(Arc::ptr_eq(now.heights.tile(other).unwrap(), base.tile(other).unwrap()));
 
-        world.component_mut::<TerrainEditLayer3D>(layer).unwrap().visible = false;
+        world.set_enabled(layer, false);
         files.dig(&world);
         assert_eq!(whole_terrain(&world, yard).unwrap().path, folder());
         assert!(files.get(&path).is_none());
+    }
+
+    #[test]
+    fn changing_layer_strength_rebuilds_the_dense_sum() {
+        use crate::terrain::TILE;
+
+        let mut world = World::new();
+        let land = world.spawn("Land");
+        world.add(land, Terrain3D { size: Vec2::splat(1024.0), ..terrain() });
+        let layers = [AssetPath::new("terrain/First"), AssetPath::new("terrain/Second")];
+        let ids = layers.each_ref().map(|heights| world.add(land, TerrainEditLayer3D { heights: heights.clone(), ..Default::default() }).unwrap());
+        let mut heights = Heights::default();
+        let tile = vec![1.0; (TILE * TILE) as usize];
+        for at in Area::new(IVec2::splat(-1024), IVec2::splat(1024)).squares(TILE) {
+            heights.put_tile(at, tile.clone());
+        }
+        let mut files = TerrainHeights3D::default();
+        for path in [folder(), layers[0].clone(), layers[1].clone()] {
+            files.sculpt(&path, &heights, None);
+        }
+        assert!(files.dig(&world));
+        world.component_mut::<TerrainEditLayer3D>(ids[0]).unwrap().strength = 0.5;
+        let start = std::time::Instant::now();
+        assert!(files.dig(&world));
+        eprintln!("2048 × 2048 terrain, two dense layers: strength change took {:?} in dig", start.elapsed());
+        let path = whole_terrain(&world, land).unwrap().path;
+        assert_eq!(files.get(&path).unwrap().height_at(Vec2::ZERO), 2.5);
     }
 }

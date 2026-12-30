@@ -26,9 +26,8 @@ A sparse height difference on the sculpted `Terrain3D` of the same entity. Up to
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
 | `heights` | asset | `""` | Folder with height differences in meters at the terrain's grid spacing. |
-| `strength` | float | `1` | How much of the height difference to add, from 0 to 1. |
+| `strength` | float | `1` | How much of the height difference to add, from 0 to 1. Changing it rebuilds the terrain. |
 | `locked` | bool | `false` | Prevents sculpting the layer in Hex. |
-| `visible` | bool | `true` | Includes the layer in the terrain shown and played. |
 
 ## `TerrainLayer3D`
 

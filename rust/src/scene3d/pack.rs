@@ -21,7 +21,7 @@ use crate::assets3d::{
 use crate::components3d::{
     Breakable3D, FieldSet3D, Garments3D, Growth3D, LookFile, LookKind, Material3D, Materials3D, Mesh3D,
     ParticleEmitter3D, PathMesh3D, PlantKind3D, PrototypeBlock3D, Site, Terrain3D, TerrainHeights3D,
-    TerrainEditLayer3D, TerrainLayer3D, TerrainLook, block_tree, has_path_geometry, look_files, pieces_of, show_path_geometry, sites_in,
+    TerrainLayer3D, TerrainLook, block_tree, has_path_geometry, look_files, pieces_of, show_path_geometry, sites_in,
 };
 use crate::content::{ContentStore, DiskSource};
 use crate::hidl::{Value, documents::{PresetKind, read_preset}};
@@ -162,7 +162,6 @@ impl Wanted {
                 if !ground.heights.is_empty() { self.terrain_deltas.insert(ground.heights.clone()); }
                 self.terrains.extend(ground.look_for(entity).filter(|look| !self.terrains.contains(look)));
             }
-            self.terrain_deltas.extend(entity.components::<TerrainEditLayer3D>().filter(|layer| !layer.heights.is_empty()).map(|layer| layer.heights.clone()));
             for layer in entity.components::<TerrainLayer3D>() {
                 let maps = [
                     (layer.map(&layer.base_color_map), TextureKind::Color),
@@ -381,6 +380,7 @@ fn pack_terrains(
     let mut pieces = vec![];
     let mut bases = BTreeMap::new();
     folders.extend(terrains.iter().filter(|look| look.stack.is_none()).map(|look| look.path.clone()));
+    folders.extend(terrains.iter().filter_map(|look| look.stack.as_ref()).flat_map(|stack| stack.paths().cloned()));
     for path in folders {
         let mut heights = Heights::default();
         let files = std::fs::read_dir(root.join(path.as_str())).into_iter().flatten().flatten();
@@ -777,7 +777,12 @@ entity Wall {
     }
 
     const VALE: &str = r#"scene 3d
-entity Land { rotation: (0, 20, 0), Terrain3D ground { heights: "terrain/Vale", size: (128, 128), cell: 0.5 } }
+entity Land {
+  rotation: (0, 20, 0),
+  Terrain3D ground { heights: "terrain/Vale", size: (128, 128), cell: 0.5 },
+  TerrainEditLayer3D rise { heights: "terrain/Rise", strength: 0.5 },
+  TerrainEditLayer3D off { heights: "terrain/Off", enabled: false }
+}
 entity Valley {
   position: (3, 0, -2), rotation: (0, 37, 4),
   entity Brook {
@@ -793,19 +798,23 @@ entity Valley {
     #[test]
     fn a_finished_game_has_the_ground_with_the_beds_of_its_rivers() {
         let project = Folder::new("vale");
-        for folder in ["scenes", "terrain", "terrain/Vale"] {
+        for folder in ["scenes", "terrain", "terrain/Vale", "terrain/Rise", "terrain/Off"] {
             std::fs::create_dir(project.path().join(folder)).unwrap();
         }
         let hills: Vec<f32> = (0..TILE * TILE).map(|at| 2.0 + ((at % TILE) as f32 * 0.05).sin() * ((at / TILE) as f32 * 0.07).cos()).collect();
+        let rise = write_tile(&vec![4.0; (TILE * TILE) as usize]).unwrap();
         for tile in [IVec2::NEG_ONE, IVec2::new(0, -1), IVec2::new(-1, 0), IVec2::ZERO] {
             std::fs::write(project.path().join("terrain/Vale").join(tile_name(tile)), write_tile(&hills).unwrap()).unwrap();
+            std::fs::write(project.path().join("terrain/Rise").join(tile_name(tile)), &rise).unwrap();
         }
+        std::fs::write(project.path().join("terrain/Off").join(tile_name(IVec2::ZERO)), &rise).unwrap();
         let documents = ["scenes/Dug.scene.hor", "scenes/Flat.scene.hor"].map(str::to_owned);
         for (path, carves) in documents.iter().zip(["", "carves_terrain: false"]) {
             std::fs::write(project.path().join(path), VALE.replace("CARVES", carves)).unwrap();
         }
         let game = cook_game(&documents, &mut CookService::new(project.path(), WorkScheduler::new(4)), &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
+        assert!(!game.replaced.iter().any(|name| name.starts_with("terrain/Off/")));
 
         let player = Folder::new("walker");
         let (mut pack, mut places) = (vec![0; 8], vec![]);
@@ -833,6 +842,8 @@ entity Valley {
                 assert!(started.elapsed() < Duration::from_secs(20), "the heights of {path} aren't there");
                 std::thread::sleep(Duration::from_millis(2));
             };
+            let authored = Terrain3D::sculpted_of(&world, ground).unwrap();
+            assert_eq!(authored.height_at(glam::Vec2::ZERO), 4.0);
             // As another processor may work them out.
             let mut nearly = heights.clone();
             let (area, mut all) = (terrain.area().unwrap(), vec![]);

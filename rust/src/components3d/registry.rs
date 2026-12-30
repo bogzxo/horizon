@@ -520,7 +520,7 @@ fn ground() -> ComponentType<Terrain3D> {
 
 fn ground_edits() -> ComponentType<TerrainEditLayer3D> {
     let layer = component::<TerrainEditLayer3D>("Rendering", "TerrainEditLayer3D", "Rendering");
-    fields!(texts!(layer; Asset: heights = AssetPath::new); float: strength; bool: locked, visible;)
+    fields!(texts!(layer; Asset: heights = AssetPath::new); float: strength; bool: locked;)
 }
 
 fn ground_layer() -> ComponentType<TerrainLayer3D> {

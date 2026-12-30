@@ -337,7 +337,7 @@ fn keep_alone(e: &EntitySpec, uses: &ScriptUses, names: &HashMap<String, Why>) -
         match name.as_str() {
             "Mesh3D" | "Material3D" | "PrototypeBlock3D" | "Collider3D" | "BlockCollider3D"
             | "OmniLight3D" | "SpotLight3D" | "ReflectionProbe3D" | "LightProbeVolume3D"
-            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "Scatter3D" | "Streaming3D"
+            | "PlantField3D" | "PlantKind3D" | "Terrain3D" | "TerrainLayer3D" | "TerrainEditLayer3D" | "Scatter3D" | "Streaming3D"
             | "FogVolume3D" | "Hair3D" | "Garment3D" => {}
             "AudioArea3D" if !e.nowhere => {}
             "AudioSource3D"
@@ -415,7 +415,7 @@ fn sections(e: &EntitySpec) -> Option<(Area, f32)> {
         || e.components.iter().any(|c| {
             !matches!(
                 c.type_name.as_str(),
-                "Terrain3D" | "TerrainLayer3D" | "Streaming3D"
+                "Terrain3D" | "TerrainLayer3D" | "TerrainEditLayer3D" | "Streaming3D"
             )
         })
         || field(t, "heights")
