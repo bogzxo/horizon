@@ -149,7 +149,9 @@ pub use platform::{Unseen, UnseenFrame, UnseenTimes, UnseenTrial};
 pub use platform::prepare_3d;
 #[cfg(all(target_os = "macos", feature = "tools"))]
 pub use platform::run_stock_player;
-pub use platform::{Presenter, RunError, SurfaceRecovery, WakeHandle};
+#[cfg(any(windows, target_os = "linux"))]
+pub use platform::{GameThread, game_threads, on_game_thread};
+pub use platform::{Presenter, RunError, SurfaceRecovery, WakeHandle, WindowLoop};
 pub use refused::TellsReasons;
 pub use winit::window::CursorIcon;
 

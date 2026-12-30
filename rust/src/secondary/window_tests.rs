@@ -4,7 +4,7 @@
 
 use glam::Vec3;
 use winit::application::ApplicationHandler;
-use winit::event_loop::EventLoop;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::platform::windows::EventLoopBuilderExtWindows;
 
 use super::*;
@@ -56,7 +56,7 @@ struct Show {
 }
 
 impl Show {
-    fn run(&mut self, events: &ActiveEventLoop, window: Arc<Window>) {
+    fn run(&mut self, events: &WindowLoop<'_>, window: Arc<Window>) {
         let mut host = pollster::block_on(Presenter::new(window.clone(), true)).expect("a graphics card");
         let mut engine = GameEngine::new(EngineConfig::default());
         engine.start(Block);
@@ -119,7 +119,7 @@ impl Show {
 impl ApplicationHandler for Show {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         let attributes = Window::default_attributes().with_title("Horizon window test").with_visible(false).with_active(false);
-        self.run(events, Arc::new(events.create_window(attributes).expect("a window")));
+        self.run(&WindowLoop::here(events), Arc::new(events.create_window(attributes).expect("a window")));
         events.exit();
     }
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}

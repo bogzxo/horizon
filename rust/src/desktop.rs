@@ -137,7 +137,7 @@ pub use crate::ui::platform::{
 };
 
 use crate::core::Color;
-use crate::{GameEngine, WakeHandle};
+use crate::{GameEngine, WakeHandle, WindowLoop};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -145,7 +145,6 @@ use web_time::Instant;
 use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{InnerSizeWriter, WindowEvent},
-    event_loop::ActiveEventLoop,
     window::{Theme, Window, WindowAttributes},
 };
 
@@ -535,8 +534,8 @@ impl DesktopServices {
         attrs
     }
 
-    /// Enumerates monitors before window creation from an [`ActiveEventLoop`].
-    pub fn refresh_monitors_in_loop(&mut self, event_loop: &ActiveEventLoop) -> &[MonitorInfo] {
+    /// Enumerates monitors before window creation from a [`WindowLoop`].
+    pub fn refresh_monitors_in_loop(&mut self, event_loop: &WindowLoop<'_>) -> &[MonitorInfo] {
         self.monitors = enumerate_monitors_in_loop(event_loop);
         &self.monitors
     }
