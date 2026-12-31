@@ -498,7 +498,7 @@ fn fall(distance: f32, radius: f32) -> f32 {
     near * near
 }
 
-fn piece_of(collider: &Collider) -> Option<u16> {
+pub(crate) fn piece_of(collider: &Collider) -> Option<u16> {
     ((collider.user_data >> PIECE) as u32).checked_sub(1).map(|piece| piece as u16)
 }
 

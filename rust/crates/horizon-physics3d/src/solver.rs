@@ -396,7 +396,7 @@ impl State {
         self.note_lying();
         #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
         if let Some(profile) = profile {
-            profile.report();
+            profile.report(self);
         }
     }
 
