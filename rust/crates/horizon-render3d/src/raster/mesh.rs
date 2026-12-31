@@ -74,7 +74,7 @@ mod tests {
     use crate::raster::hardware::rig::*;
     use crate::{Camera, HardwareRaster, Projection3D, View3D};
 
-    const CULLED: &str = ".cull = invisible(v);";
+    const CULLED: &str = ".cull = invisible(v)";
 
     /// Drops no triangle in the shader first, and then draws nothing but the triangles that it drops.
     #[test]
@@ -99,10 +99,10 @@ mod tests {
                         rig.draw(&mut loaded, view, HardwareRaster::MeshShaders)
                     };
                     let culled = draw(None, one_sided);
-                    let whole = draw(Some((CULLED, ".cull = false;")), one_sided);
-                    let dropped = draw(Some((CULLED, ".cull = !invisible(v);")), one_sided);
+                    let whole = draw(Some((CULLED, ".cull = false")), one_sided);
+                    let dropped = draw(Some((CULLED, ".cull = !invisible(v)")), one_sided);
                     // Without the hardware's own face culling, the backs that the shader drops can be seen.
-                    let backs = draw(Some((CULLED, ".cull = !invisible(v);")), |_| Default::default());
+                    let backs = draw(Some((CULLED, ".cull = !invisible(v)")), |_| Default::default());
                     let differ = culled.difference(&whole);
                     println!(
                         "{} {count} clusters, {} px covered: {differ} differ, {} px in dropped triangles, {} px in backs",
