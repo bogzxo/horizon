@@ -9,6 +9,7 @@ mod chance;
 mod climb;
 mod cover;
 mod grow;
+mod hash;
 mod paint;
 mod places;
 

@@ -53,27 +53,35 @@ impl Growth {
             return 0.0;
         }
         let rises = cell.normal.dot(self.up);
-        let height = cell.at.dot(self.up) - self.foot;
-        // It climbs higher in some places than in others, and highest where it is damp. The upper half of that gets thinner. So
-        // it ends in no line around a house.
-        let beside = (cell.at - self.up * (0.6 * cell.at.dot(self.up))) / (1.5 * self.patch_size.max(0.4));
-        let tongue = smooth(0.2, 0.8, 0.7 * noise(beside, self.seed ^ 0x9d) + 0.3 * noise(beside * 3.1, self.seed ^ 0x2f));
-        let highest = self.max_height.max(1e-3) * (0.3 + 0.7 * tongue.max(cell.nook));
-        let low = 1.0 - ((height / highest - 0.5) * 2.0).clamp(0.0, 1.0);
+        let low = if self.max_height.is_finite() {
+            let up_dot = cell.at.dot(self.up);
+            let height = up_dot - self.foot;
+            // It climbs higher in some places than in others, and highest where it is damp. The upper half of that gets thinner. So
+            // it ends in no line around a house.
+            let beside = (cell.at - self.up * (0.6 * up_dot)) / (1.5 * self.patch_size.max(0.4));
+            let tongue = smooth(0.2, 0.8, 0.7 * noise(beside, self.seed ^ 0x9d) + 0.3 * noise(beside * 3.1, self.seed ^ 0x2f));
+            let highest = self.max_height.max(1e-3) * (0.3 + 0.7 * tongue.max(cell.nook));
+            1.0 - ((height / highest - 0.5) * 2.0).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let top = smooth(0.3, 0.8, rises) * self.top_faces.clamp(0.0, 1.0);
         // Nothing falls on what faces down.
         let likes = low.max(top) * (1.0 - 0.7 * smooth(0.3, 0.9, -rises));
         let likes = likes + (1.0 - likes) * 0.6 * cell.nook * low.sqrt();
         let away = 1.0 - self.damp_side.clamp(0.0, 1.0) * (0.5 - 0.5 * cell.normal.dot(self.damp));
+        // With the full amount everything is covered where it likes to be, with little of it only the best places are.
+        let wants = likes * away;
+        if wants <= 0.0 {
+            return 0.0;
+        }
         let patches = if self.patch_size > 0.0 {
             let at = cell.at / self.patch_size;
             0.65 * noise(at, self.seed) + 0.35 * noise(at * 2.7, self.seed ^ 0x51)
         } else {
             0.5
         };
-        // With the full amount everything is covered where it likes to be, with little of it only the best places are.
-        let wants = likes * away;
-        if wants <= 0.0 { 0.0 } else { smooth(-0.12, 0.12, patches * 0.76 + 0.12 - (1.0 - amount * wants.sqrt())) }
+        smooth(-0.12, 0.12, patches * 0.76 + 0.12 - (1.0 - amount * wants.sqrt()))
     }
 
     /// The same with what somebody has painted.
@@ -94,13 +102,13 @@ fn noise(at: Vec3, seed: u32) -> f32 {
     let low = at.floor();
     let part = at - low;
     let part = part * part * (3.0 - 2.0 * part);
-    let corner = |x: i32, y: i32, z: i32| {
-        let cell = low.as_ivec3() + IVec3::new(x, y, z);
-        let item = (cell.x as u32).wrapping_mul(0x9e37_79b1) ^ (cell.y as u32).wrapping_mul(0x85eb_ca77) ^ (cell.z as u32).wrapping_mul(0xc2b2_ae3d);
-        Chance::of(seed, 7, item).share()
-    };
-    let along = |y: i32, z: i32| corner(0, y, z) + (corner(1, y, z) - corner(0, y, z)) * part.x;
-    let level = |z: i32| along(0, z) + (along(1, z) - along(0, z)) * part.y;
+    let base = low.as_ivec3();
+    let x = [(base.x as u32).wrapping_mul(0x9e37_79b1), (base.x.wrapping_add(1) as u32).wrapping_mul(0x9e37_79b1)];
+    let y = [(base.y as u32).wrapping_mul(0x85eb_ca77), (base.y.wrapping_add(1) as u32).wrapping_mul(0x85eb_ca77)];
+    let z = [(base.z as u32).wrapping_mul(0xc2b2_ae3d), (base.z.wrapping_add(1) as u32).wrapping_mul(0xc2b2_ae3d)];
+    let corner = |ix: usize, iy: usize, iz: usize| Chance::of(seed, 7, x[ix] ^ y[iy] ^ z[iz]).share();
+    let along = |iy: usize, iz: usize| corner(0, iy, iz) + (corner(1, iy, iz) - corner(0, iy, iz)) * part.x;
+    let level = |iz: usize| along(0, iz) + (along(1, iz) - along(0, iz)) * part.y;
     level(0) + (level(1) - level(0)) * part.z
 }
 
