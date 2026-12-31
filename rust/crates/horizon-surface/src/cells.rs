@@ -70,7 +70,7 @@ impl Cells {
         for (_, corners) in triangles(points, faces) {
             let cross = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
             let len = cross.length();
-            let normal = if len > 0.0 { cross / len } else { Vec3::ZERO };
+            let normal = cross.normalize_or_zero();
             sample(corners, len * 0.5, step, |at, share| {
                 let cell = cells.entry(surface_cell(at, normal, size)).or_insert(Cell { at: Vec3::ZERO, normal: Vec3::ZERO, area: 0.0, nook: 0.0 });
                 cell.at += at * share;
