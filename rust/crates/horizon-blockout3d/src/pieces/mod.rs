@@ -11,6 +11,7 @@
 
 mod cells;
 mod hull;
+mod masonry;
 mod region;
 #[cfg(test)]
 mod region_tests;
@@ -29,7 +30,8 @@ use horizon_mesh3d::{MaterialSlot, TriMesh};
 use crate::csg::{CsgError, Stock};
 use cells::Cell;
 pub use hull::Hull;
-pub use region::{Carved, DEFAULT_SUPPORT_WIDTH, Region, RegionShape, Removed, carve, carve_upright};
+pub use masonry::{MASONRY_MAX, MASONRY_MIN, Masonry};
+pub use region::{Carved, DEFAULT_SUPPORT_WIDTH, MasonrySkipped, Region, RegionShape, Removed, carve, carve_upright};
 pub use repair::open_edges;
 
 /// Nothing is cut into more.
@@ -184,6 +186,8 @@ pub enum PiecesError {
     Volume(i32),
     #[error("can't break the model: one of the pieces isn't closed")]
     Torn,
+    #[error("can't break masonry rubble: the {:.2} x {:.2} x {:.2} m region with {:.3} x {:.3} x {:.3} m bricks exceeds the 4,096-brick limit. Increase the brick size or shrink the cut region", size.x, size.y, size.z, unit.x, unit.y, unit.z)]
+    TooManyBricks { unit: Vec3, size: Vec3 },
     #[error("canceled")]
     Cancelled,
 }

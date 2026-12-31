@@ -9,8 +9,9 @@ use crate::assets3d::pieces::broken_up;
 use crate::assets3d::{AssetPath, CookId, CookTicket, Keep, MeshSource, Whole};
 use crate::blockout3d::BlockKey;
 use crate::blockout3d::shape::canonical_spec;
+use crate::components3d::provide_collision;
 use crate::render3d::nanite::mesh3d::import::{ImportedNode, ModelOutline};
-use crate::render3d::nanite::{CookOptions, MeshAsset, PlantSway, SerialJobs, cook, fixtures};
+use crate::render3d::nanite::{CollisionMesh, CookOptions, MeshAsset, PlantSway, SerialJobs, cook, fixtures};
 use crate::scene::{EntityId, Spatial, Transform3D, World};
 use crate::scene3d::meshes::{MeshLibrary3D, MeshState3D, ReadyMesh3D};
 
@@ -24,6 +25,8 @@ pub(super) struct Shelf {
     pub(super) files: HashMap<u64, ReadyMesh3D>,
     /// Models that are something else than `files`.
     pub(super) others: HashMap<&'static str, ReadyMesh3D>,
+    /// Collision triangles provided once `slow` is off.
+    pub(super) collisions: HashMap<AssetPath, CollisionMesh>,
     pub(super) blocks: Mutex<HashMap<BlockKey, ReadyMesh3D>>,
     pub(super) pieces: Mutex<HashMap<CookId, ReadyMesh3D>>,
     /// What tickets had before their last replacement, while `slow` is on.
@@ -113,6 +116,16 @@ impl MeshLibrary3D for Shelf {
     }
     fn release(&mut self, ticket: CookTicket) {
         self.tickets[ticket.0 as usize - 1] = None;
+    }
+    fn provide_collisions(&mut self, world: &mut World) {
+        if self.slow {
+            return;
+        }
+        for (asset, mesh) in &self.collisions {
+            if world.resources.get::<crate::components3d::MeshShapes3D>().and_then(|shapes| shapes.get(asset)).is_none() {
+                provide_collision(world, asset, mesh);
+            }
+        }
     }
 }
 

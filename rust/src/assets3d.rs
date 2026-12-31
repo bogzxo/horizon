@@ -230,6 +230,8 @@ pub enum MadeMesh {
     BlockDraft(horizon_build::PolygonMesh),
     #[cfg(not(target_arch = "wasm32"))]
     CutDraft(Box<CutsOf>),
+    #[cfg(not(target_arch = "wasm32"))]
+    RuinDraft(Box<(CutsOf, crate::components3d::Ruin3D)>),
     Polygon { file: AssetPath, parts: Vec<crate::blockout3d::csg::BlockPart> },
     Junction {
         shapes: Vec<horizon_paths::JunctionShape>,
@@ -248,6 +250,8 @@ impl MadeMesh {
             Self::BlockDraft(_) => "edited block preview",
             #[cfg(not(target_arch = "wasm32"))]
             Self::CutDraft(_) => "cut region preview",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::RuinDraft(_) => "ruin preview",
             Self::Polygon { .. } => "edited block",
         }
     }

@@ -13,8 +13,9 @@ use glam::{Affine3A, DQuat, DVec3, Mat3A, Quat, Vec2, Vec3};
 use horizon_mesh3d::{MaterialSlot, TriMesh};
 
 use super::repair::{self, Corner, Face, NEW};
+use super::masonry::Courses;
 use super::rough::noise;
-use super::{Cutting, INTERIOR, Pattern, Piece, PiecesError, Run, cut_closed, each, serial, support, volume};
+use super::{Cutting, INTERIOR, Masonry, Pattern, Piece, Pieces, PiecesError, Run, cut_closed, each, serial, support, volume};
 use crate::csg::{Carving, CsgError, GRID, snapped};
 
 /// Corners of a region's surface along the shorter half of it, and the most and the least metres between two of them.
@@ -74,6 +75,9 @@ pub struct Region {
     /// give way if it carries too much of the remnant. Zero checks separation alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub support_width: Option<f32>,
+    /// A joint grid in metres. When omitted, the cut keeps the usual rough fracture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masonry: Option<Masonry>,
 }
 
 impl Default for Region {
@@ -89,6 +93,36 @@ impl Default for Region {
             removed: Removed::Vanish,
             slot: INTERIOR.into(),
             support_width: None,
+            masonry: None,
+        }
+    }
+}
+
+/// Why a region requested masonry courses but fell back to the rough fracture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MasonrySkipped {
+    /// Strokes cannot follow a brick course grid.
+    Stroke,
+    /// The region or its entity is tilted away from gravity.
+    Tilted,
+    /// Brick dimensions lie outside `0.025..=0.6` m or the origin is not finite.
+    UnitRange,
+    /// The region spans more than 64 courses or 150,000 brick grid cells.
+    GridTooLarge,
+}
+
+impl std::fmt::Display for MasonrySkipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stroke => write!(f, "Follow Bricks requires a Sphere or Box region; used rough fracture."),
+            Self::Tilted => write!(f, "Follow Bricks requires an upright region aligned with gravity; used rough fracture."),
+            Self::UnitRange => write!(
+                f,
+                "Follow Bricks requires brick dimensions between {} and {} m; used rough fracture.",
+                super::MASONRY_MIN,
+                super::MASONRY_MAX
+            ),
+            Self::GridTooLarge => write!(f, "Follow Bricks exceeds the grid size limit for this cut region; used rough fracture."),
         }
     }
 }
@@ -105,6 +139,8 @@ pub struct Carved {
     pub whole: usize,
     /// Shells left in place because some part of the support check couldn't be completed.
     pub unchecked_support: usize,
+    /// Regions where masonry was requested but fell back to the rough fracture, with the reason.
+    pub masonry_skipped: Vec<(usize, MasonrySkipped)>,
 }
 
 /// Takes the regions out of a model that stands in the world at `scale`. `repair` is the thickness in metres that sheets get.
@@ -139,8 +175,34 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
     if slots.len() >= 256 {
         return Err(PiecesError::TooManySlots(mesh.slots.len()));
     }
-    let places = regions.iter().zip(&slot_of).enumerate();
-    let bodies: Vec<Body> = places.flat_map(|(at, (region, slot))| bodies(at, region, *slot, slots.len(), scale)).collect();
+    let up = up.normalize_or(Vec3::Y);
+    let mut masonry_skipped = Vec::new();
+    let courses: Vec<_> = regions
+        .iter()
+        .enumerate()
+        .map(|(at, region)| {
+            let masonry = region.masonry?;
+            if region.shape == RegionShape::Stroke {
+                masonry_skipped.push((at, MasonrySkipped::Stroke));
+                return None;
+            }
+            if (region.rotation * Vec3::Y).dot(up) <= 0.9999 {
+                masonry_skipped.push((at, MasonrySkipped::Tilted));
+                return None;
+            }
+            let Some(courses) = Courses::new(masonry, scale, region.rotation * Vec3::X, up) else {
+                masonry_skipped.push((at, MasonrySkipped::UnitRange));
+                return None;
+            };
+            if !courses.fits((region.center * scale).as_dvec3(), (region.size.abs() * 0.5).as_dvec3()) {
+                masonry_skipped.push((at, MasonrySkipped::GridTooLarge));
+                return None;
+            }
+            Some(courses)
+        })
+        .collect();
+    let places = regions.iter().zip(&slot_of).zip(&courses).enumerate();
+    let bodies: Vec<Body> = places.flat_map(|(at, ((region, slot), courses))| bodies(at, region, *slot, slots.len(), scale, *courses)).collect();
 
     let (groups, lone) = groups(mesh, &bodies, scale);
     let (groups, bodies) = (Arc::new(groups), Arc::new(bodies));
@@ -153,7 +215,6 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
             _ => region.support_width.filter(|width| width.is_finite()).map(|width| width.clamp(0.0, 10.0)),
         })
         .collect();
-    let up = up.normalize_or(Vec3::Y);
     let base = support::Base { up, height: mesh.positions.iter().map(|point| (*point * scale).dot(up)).fold(f32::INFINITY, f32::min) };
     let done = each(run, groups.len(), {
         let (groups, bodies) = (groups.clone(), bodies.clone());
@@ -212,18 +273,39 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
         })
         .collect();
     let of: Vec<u8> = falls.iter().map(|(region, ..)| slot_of[*region]).collect();
+    let mortar: Vec<_> = falls.iter().map(|(region, ..)| courses[*region]).collect();
     let falls: Vec<TriMesh> = falls.into_iter().map(|(_, part, ..)| part).collect();
     let broken = match falls.as_slice() {
-        [part] => vec![cut_closed(part, &cuttings[0], Vec3::ONE, run)],
-        _ => each(run, falls.len(), move |at| cut_closed(&falls[at], &cuttings[at], Vec3::ONE, &serial))?,
+        [part] => vec![split_rubble(part, &cuttings[0], mortar[0], run)],
+        _ => {
+            let mortar = mortar.clone();
+            each(run, falls.len(), move |at| split_rubble(&falls[at], &cuttings[at], mortar[at], &serial))?
+        }
     };
     let mut rubble = Vec::new();
-    for (pieces, slot) in broken.into_iter().zip(of) {
-        // A splinter that can't be cut isn't missed.
+    let mut masonry_error = None;
+    let mut masonry_parts = 0usize;
+    let mut masonry_broken = 0usize;
+    for ((pieces, slot), masonry) in broken.into_iter().zip(of).zip(mortar) {
         if matches!(pieces, Err(PiecesError::Cancelled)) {
             return Err(PiecesError::Cancelled);
         }
-        let Ok(mut pieces) = pieces else { continue };
+        if matches!(pieces, Err(PiecesError::TooManyBricks { .. })) {
+            return Err(pieces.unwrap_err());
+        }
+        if masonry.is_some() {
+            masonry_parts += 1;
+        }
+        // A splinter that can't be cut isn't missed; fail masonry only if none of its parts could be broken.
+        let Ok(mut pieces) = pieces else {
+            if masonry.is_some() {
+                masonry_error = masonry_error.or_else(|| pieces.err());
+            }
+            continue;
+        };
+        if masonry.is_some() && !pieces.pieces.is_empty() {
+            masonry_broken += 1;
+        }
         pieces.stretch(scale.recip());
         rubble.extend(pieces.pieces.into_iter().map(|mut piece| {
             let cracks = piece.mesh.slots.len() as u8 - 1;
@@ -232,7 +314,20 @@ pub fn carve_upright(mesh: &TriMesh, regions: &[Region], repair: Option<f32>, sc
             piece
         }));
     }
-    Ok(Carved { rest: rest.mesh, rubble, taken, whole, unchecked_support })
+    if masonry_parts > 0 && masonry_broken == 0
+        && let Some(error) = masonry_error
+    {
+        return Err(error);
+    }
+    Ok(Carved { rest: rest.mesh, rubble, taken, whole, unchecked_support, masonry_skipped })
+}
+
+fn split_rubble(part: &TriMesh, cutting: &Cutting, masonry: Option<Courses>, run: &Run) -> Result<Pieces, PiecesError> {
+    if let Some(masonry) = masonry {
+        masonry.break_out(part, cutting.pieces, cutting.seed, run).map(|pieces| Pieces { pieces, ..Pieces::default() })
+    } else {
+        cut_closed(part, cutting, Vec3::ONE, run)
+    }
 }
 
 pub(super) fn bounds(points: impl Iterator<Item = Vec3>) -> [Vec3; 2] {
@@ -294,7 +389,7 @@ impl Form {
     }
 }
 
-fn bodies(at: usize, region: &Region, slot: u8, slots: usize, scale: Vec3) -> Vec<Body> {
+fn bodies(at: usize, region: &Region, slot: u8, slots: usize, scale: Vec3, courses: Option<Courses>) -> Vec<Body> {
     let size = region.size.abs().as_dvec3() * 0.5;
     let turned = region.rotation.as_dquat();
     let real = |p: Vec3| (p * scale).as_dvec3();
@@ -317,7 +412,11 @@ fn bodies(at: usize, region: &Region, slot: u8, slots: usize, scale: Vec3) -> Ve
     };
     let body = |(form, center, turned): (Form, DVec3, DQuat)| {
         let is_one = form.half().is_finite() && form.half().min_element() > 4.0 / GRID && center.is_finite() && turned.is_normalized();
-        let surface = |go| surface(&form, center, turned, region, go, slot, slots);
+        let surface = |go| {
+            courses.map(|courses| courses.envelope(
+                center, form.half(), matches!(form, Form::Sphere(_)), region.jaggedness, region.seed.wrapping_add(go), slot, numbered(slots),
+            )).unwrap_or_else(|| surface(&form, center, turned, region, go, slot, slots))
+        };
         let tries: Vec<TriMesh> = if is_one { (0..TRIES).map(surface).collect() } else { return None };
         let [low, high] = bounds(tries.iter().flat_map(|mesh| mesh.positions.iter().copied()));
         Some(Body { region: at, tries, low, high })

@@ -7,7 +7,7 @@ use horizon_mesh3d::{TriMesh, primitives};
 
 use super::{Carved, Region, RegionShape, Removed, carve, carve_upright};
 use super::tests::{hollow, is_closed};
-use super::{INTERIOR, PiecesError, serial};
+use super::{INTERIOR, Masonry, PiecesError, serial};
 
 type Bits = Vec<[u32; 3]>;
 
@@ -112,6 +112,151 @@ fn a_corner_comes_off_and_the_rest_stays_to_the_last_bit() {
     assert!((carved.taken[0] / quarter - 1.0).abs() < 0.4, "{} of {quarter}", carved.taken[0]);
     let slots: HashSet<_> = carved.rest.triangle_slots.iter().map(|slot| carved.rest.slots[usize::from(*slot)].name.as_str()).collect();
     assert!(slots.contains(INTERIOR) && slots.len() == 2, "{slots:?}");
+}
+
+#[test]
+fn masonry_follows_the_courses_and_makes_rubble_of_different_sizes() {
+    let mesh = wall(Vec3::new(4.0, 3.0, 0.19), [24, 24, 2], Vec3::new(0.0, 1.5, 0.0));
+    let origin = Vec3::new(0.019, 0.02, -0.17);
+    let unit = Vec3::new(0.2, 0.08, 0.2);
+    let region = Region {
+        center: Vec3::new(1.8, 2.85, 0.03), size: Vec3::splat(1.45),
+        masonry: Some(Masonry { unit, origin }),
+        removed: Removed::Rubble { pieces: 24 },
+        slot: "broken brick".into(),
+        ..Region::default()
+    };
+    let result = carved(&mesh, &[region], None);
+    assert!(is_closed(&result.rest));
+    assert!(check_untouched(&mesh, &result.rest, |p| p.x > 0.9 && p.y > 1.9) > mesh.indices.len() / 2);
+
+    let mut beds = 0;
+    let mut heads = 0;
+    for (tri, slot) in result.rest.indices.iter().zip(&result.rest.triangle_slots) {
+        if result.rest.slots[usize::from(*slot)].name != "broken brick" {
+            continue;
+        }
+        let [a, b, c] = tri.map(|vertex| result.rest.positions[vertex as usize]);
+        let normal = (b - a).cross(c - a).normalize_or_zero().abs();
+        if normal.y > 0.99 {
+            let course = (a.y - origin.y) / unit.y;
+            assert!((course - course.round()).abs() < 0.002);
+            beds += 1;
+        } else if normal.x > 0.99 {
+            let y = ((a.y + b.y + c.y) / 3.0 - origin.y) / unit.y;
+            let phase = (y.floor() as i32).rem_euclid(2) as f32 * 0.5;
+            let joint = (a.x - origin.x) / unit.x - phase;
+            assert!((joint - joint.round()).abs() < 0.002);
+            heads += 1;
+        }
+    }
+    assert!(beds > 0 && heads > 0);
+
+    let rubble_volume: f32 = result.rubble.iter().map(|piece| piece.volume).sum();
+    assert!((rubble_volume - result.taken[0]).abs() < result.taken[0] * 0.015);
+    assert!(result.rubble.iter().all(|piece| piece.length < 0.61 && is_closed(&piece.mesh)));
+    assert!(result.rubble.iter().any(|piece| piece.length < 0.25));
+    assert!(result.rubble.iter().any(|piece| piece.length > 0.32));
+    assert!(result.rubble.iter().any(|piece| piece.mesh.triangle_slots.iter().any(|slot| piece.mesh.slots[usize::from(*slot)].name == "broken brick")));
+    assert!(result.masonry_skipped.is_empty());
+}
+
+#[test]
+fn masonry_accepts_exact_limits_and_reports_all_four_fallback_reasons() {
+    use super::{MASONRY_MAX, MASONRY_MIN, MasonrySkipped};
+
+    let mesh = wall(Vec3::new(3.0, 2.0, 0.2), [12, 8, 2], Vec3::new(0.0, 1.0, 0.0));
+    // Exact lower and upper unit limits both succeed without falling back.
+    for unit in [Vec3::splat(MASONRY_MIN), Vec3::splat(MASONRY_MAX)] {
+        let region = Region {
+            center: Vec3::new(1.3, 1.8, 0.0),
+            size: Vec3::splat(0.45),
+            masonry: Some(Masonry { unit, origin: Vec3::ZERO }),
+            removed: Removed::Vanish,
+            ..Region::default()
+        };
+        let done = carve(&mesh, &[region], None, Vec3::ONE, &serial).unwrap();
+        assert!(done.masonry_skipped.is_empty(), "exact limit {unit} should not skip: {:?}", done.masonry_skipped);
+    }
+
+    // 1. Stroke cannot use masonry.
+    let stroke = Region {
+        shape: RegionShape::Stroke,
+        points: vec![Vec3::new(-0.5, 1.0, 0.0), Vec3::new(0.5, 1.0, 0.0)],
+        size: Vec3::splat(0.3),
+        masonry: Some(Masonry { unit: Vec3::new(0.2, 0.08, 0.2), origin: Vec3::ZERO }),
+        ..Region::default()
+    };
+    let done = carve(&mesh, &[stroke], None, Vec3::ONE, &serial).unwrap();
+    assert_eq!(done.masonry_skipped, vec![(0, MasonrySkipped::Stroke)]);
+
+    // 2. Tilted region falls back with Tilted.
+    let tilted = Region {
+        center: Vec3::new(1.2, 1.5, 0.0),
+        size: Vec3::splat(0.8),
+        rotation: Quat::from_rotation_x(0.3),
+        masonry: Some(Masonry { unit: Vec3::new(0.2, 0.08, 0.2), origin: Vec3::ZERO }),
+        ..Region::default()
+    };
+    let done = carve(&mesh, &[tilted], None, Vec3::ONE, &serial).unwrap();
+    assert_eq!(done.masonry_skipped, vec![(0, MasonrySkipped::Tilted)]);
+
+    // 3. Out-of-range brick size falls back with UnitRange.
+    let bad_unit = Region {
+        center: Vec3::new(1.2, 1.5, 0.0),
+        size: Vec3::splat(0.8),
+        masonry: Some(Masonry { unit: Vec3::new(0.7, 0.08, 0.2), origin: Vec3::ZERO }),
+        ..Region::default()
+    };
+    let done = carve(&mesh, &[bad_unit], None, Vec3::ONE, &serial).unwrap();
+    assert_eq!(done.masonry_skipped, vec![(0, MasonrySkipped::UnitRange)]);
+
+    // 4. Region exceeding 64 courses falls back with GridTooLarge.
+    let too_tall = Region {
+        center: Vec3::new(0.0, 1.0, 0.0),
+        size: Vec3::new(0.6, 4.0, 0.6),
+        masonry: Some(Masonry { unit: Vec3::splat(0.03), origin: Vec3::ZERO }),
+        ..Region::default()
+    };
+    let done = carve(&mesh, &[too_tall], None, Vec3::ONE, &serial).unwrap();
+    assert_eq!(done.masonry_skipped, vec![(0, MasonrySkipped::GridTooLarge)]);
+}
+
+#[test]
+fn masonry_too_many_bricks_reports_brick_and_region_sizes() {
+    // 0.04 m bricks inside a 1.1 m box intersecting a 1.2 m cube corner produces > 4,096 brick boxes.
+    let cube = wall(Vec3::splat(1.2), [4, 4, 4], Vec3::ZERO);
+    let region = Region {
+        shape: RegionShape::Box,
+        center: Vec3::splat(0.1),
+        size: Vec3::splat(1.1),
+        masonry: Some(Masonry { unit: Vec3::splat(0.04), origin: Vec3::ZERO }),
+        removed: Removed::Rubble { pieces: 24 },
+        ..Region::default()
+    };
+    let err = carve(&cube, &[region], None, Vec3::ONE, &serial).unwrap_err();
+    assert!(matches!(err, PiecesError::TooManyBricks { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(text.contains("0.040") && text.contains("4,096"), "{text}");
+}
+
+#[test]
+fn masonry_supports_box_rotated_region_and_scaled_model() {
+    let mesh = wall(Vec3::new(2.0, 1.5, 0.2), [10, 8, 2], Vec3::new(0.0, 0.75, 0.0));
+    let scale = Vec3::new(2.0, 2.0, 1.0);
+    let region = Region {
+        shape: RegionShape::Box,
+        center: Vec3::new(0.8, 1.2, 0.0),
+        size: Vec3::new(1.0, 0.8, 0.6),
+        rotation: Quat::from_rotation_y(30f32.to_radians()),
+        masonry: Some(Masonry { unit: Vec3::new(0.24, 0.08, 0.24), origin: Vec3::ZERO }),
+        removed: Removed::Rubble { pieces: 12 },
+        ..Region::default()
+    };
+    let done = carve(&mesh, &[region], None, scale, &serial).unwrap();
+    assert!(done.masonry_skipped.is_empty());
+    assert!(is_closed(&done.rest));
+    assert!(done.taken[0] > 0.02 && !done.rubble.is_empty());
 }
 
 #[test]
