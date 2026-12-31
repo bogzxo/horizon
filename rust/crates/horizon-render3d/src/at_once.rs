@@ -71,6 +71,7 @@ mod threads {
         std::thread::scope(|scope| {
             let run = |at| {
                 scope.spawn(move || {
+                    crate::priority::behind();
                     let _place = Place::take();
                     make(at)
                 })
@@ -91,7 +92,10 @@ mod threads {
             return (a(), b());
         }
         std::thread::scope(|scope| {
-            let a = scope.spawn(a);
+            let a = scope.spawn(|| {
+                crate::priority::behind();
+                a()
+            });
             let b = b();
             (a.join().unwrap_or_else(|panic| resume_unwind(panic)), b)
         })
@@ -109,6 +113,17 @@ mod tests {
         assert_eq!((few, other), (vec![0, 1, 2], (1..=50).collect()));
         assert!(at_once(0, |i| i).is_empty());
         assert_eq!(array_at_once(|i| i * 3), [0, 3, 6]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn those_that_compile_come_after_the_window() {
+        use thread_priority::{ThreadPriority, WinAPIThreadPriority as Of, get_current_thread_priority as now};
+        let window = now().unwrap();
+        let behind = ThreadPriority::Os(Of::BelowNormal.into());
+        assert_eq!(at_once(2, |_| now().unwrap()), [behind; 2]);
+        assert_eq!(join(|| now().unwrap(), || now().unwrap()), (behind, window));
+        assert_eq!(now().unwrap(), window);
     }
 
     #[test]

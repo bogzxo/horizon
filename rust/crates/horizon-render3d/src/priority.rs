@@ -1,4 +1,5 @@
-//! Lets the thread that draws come before the ones that load, see [`DRAW_FIRST`](crate::trial::DRAW_FIRST).
+//! Which threads come first when the computer is busy: the one that draws before the ones that load, see
+//! [`DRAW_FIRST`](crate::trial::DRAW_FIRST), and those that compile after all of them.
 
 /// Gives the calling thread the priority that the switch says, when that has changed. Both are of the ordinary kind. The
 /// threads of the sound are before them, and one thread that comes first leaves all other cores to those that load.
@@ -19,5 +20,16 @@ pub(crate) fn follow() {
                 horizon_core::log_warning!("The thread that draws keeps its priority: {why:?}.");
             }
         }
+    }
+}
+
+/// For a thread that compiles. All cores but two do so for seconds when nothing is compiled yet, and the window has to answer
+/// meanwhile. Linux and macOS share the cores out by themselves, so it only counts on Windows.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn behind() {
+    #[cfg(windows)]
+    if crate::trial::COMPILE_BEHIND.on() {
+        use thread_priority::{ThreadPriority, WinAPIThreadPriority, set_current_thread_priority};
+        _ = set_current_thread_priority(ThreadPriority::Os(WinAPIThreadPriority::BelowNormal.into()));
     }
 }

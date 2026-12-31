@@ -98,6 +98,7 @@ impl<T: Send + 'static> Late<T> {
             None if self.beside => {
                 let new = || {
                     crate::at_once::one_by_one();
+                    crate::priority::behind();
                     new()
                 };
                 self.making = std::thread::Builder::new().name("3D pipelines".into()).spawn(new).ok();
