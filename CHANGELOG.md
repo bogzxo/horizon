@@ -37,6 +37,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **Terrain has edit layers.** Up to eight `TerrainEditLayer3D` hold height differences on top of the sculpted terrain, each with a strength. Scripts can switch them on and off. Terrain also has thermal erosion and reads and writes heights as EXR.
 - **Sounds for areas.** `AudioArea3D` plays a sound within a box or an ellipsoid, with a fade and reverb.
 - **Soft motion can be switched off.** `soft_motion` in `project.hor` sets it for all animated characters, and the graphics settings of a game change it while it runs. The default is on.
+- **Shape keys of glTF models.** The clips of a model move its shape keys, and a script sets a weight with `set_shape_weight`. A scene can't store a weight yet. A model can have up to 128 shape keys. If they can't be used, it is imported without them, and a warning names the reason.
 
 ### Faster
 
