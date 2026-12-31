@@ -388,18 +388,30 @@ mod tests {
         let model = CutModel::with_ruin(&std::env::temp_dir(), &base, &ruin, false).unwrap();
         let taken: f32 = model.taken().iter().sum();
         assert!(taken > 0.0 && model.pieces() > 0, "ruin should carve and produce rubble (taken={taken}, pieces={})", model.pieces());
-        // With support_width enabled, every connected shell remaining in `rest` touches the base (no floating remnant).
+        // With support_width enabled, every position-connected shell remaining in `rest` touches the base (no floating remnant).
         let rest = model.rest();
         let (base_low, _) = mesh.bounds().unwrap();
-        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); rest.positions.len()];
+        let mut by_pos: std::collections::HashMap<[i32; 3], usize> = std::collections::HashMap::new();
+        let mut weld_y: Vec<f32> = Vec::new();
+        let mut vert_to_weld: Vec<usize> = Vec::with_capacity(rest.positions.len());
+        for &p in &rest.positions {
+            let key = (p * 1000.0).round().as_ivec3().to_array();
+            let id = *by_pos.entry(key).or_insert_with(|| {
+                let next = weld_y.len();
+                weld_y.push(p.y);
+                next
+            });
+            vert_to_weld.push(id);
+        }
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); weld_y.len()];
         for &[a, b, c] in &rest.indices {
-            let (a, b, c) = (a as usize, b as usize, c as usize);
+            let (a, b, c) = (vert_to_weld[a as usize], vert_to_weld[b as usize], vert_to_weld[c as usize]);
             adj[a].extend([b, c]);
             adj[b].extend([a, c]);
             adj[c].extend([a, b]);
         }
-        let mut seen = vec![false; rest.positions.len()];
-        for start in 0..rest.positions.len() {
+        let mut seen = vec![false; weld_y.len()];
+        for start in 0..weld_y.len() {
             if seen[start] || adj[start].is_empty() {
                 continue;
             }
@@ -407,7 +419,7 @@ mod tests {
             let mut stack = vec![start];
             seen[start] = true;
             while let Some(v) = stack.pop() {
-                min_y = min_y.min(rest.positions[v].y);
+                min_y = min_y.min(weld_y[v]);
                 for &n in &adj[v] {
                     if !seen[n] {
                         seen[n] = true;
