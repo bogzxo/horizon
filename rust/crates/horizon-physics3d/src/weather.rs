@@ -19,8 +19,15 @@ const PRESSURE: f32 = 0.6;
 const TAKES: f32 = 0.5;
 /// The same for what hangs on a joint. A sign swings in a breeze.
 const SWINGS: f32 = 0.05;
-/// Of the loose pieces that sleep, one in so many is asked in each step whether the wind takes it. A gust lasts longer.
+/// Of all that sleeps, one in so many is asked in each step whether the wind takes it. A gust lasts longer.
 const ASKED: usize = 8;
+/// Seconds for which the wind pushes something that doesn't move, until that counts as standing firm.
+const TRIES: f32 = 0.5;
+/// What stands firm is pushed again by a wind that is by so much stronger than the one it has withstood. Each time that it stands firm
+/// again this doubles, because then something is in its way.
+const STRONGER: f32 = 0.1;
+/// Into so many directions a quarter turn is divided, for how much of the wind gets to a place.
+const WAYS: f32 = 8.0;
 /// Metres and radians a second below which something lies still.
 const STILL: f32 = 0.05;
 /// Metres behind a wall after which the wind is as strong as anywhere.
@@ -48,6 +55,93 @@ impl Grip {
     pub fn of(&self, friction: f32) -> f32 {
         friction * (1.0 + self.more)
     }
+}
+
+/// What a body knows of the wind at its place. Finding out takes rays, and what leans against a wall would be kept awake by a wind that
+/// can't move it. So it is asked again when the body has moved, when something that stands still has changed near it, or when the wind
+/// is stronger than any before.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Lee {
+    at: Vec3,
+    /// How much of the wind gets there, by the number of its direction.
+    shares: Vec<(u8, f32)>,
+    /// Seconds for which it has been pushed and didn't move.
+    tried: f32,
+    firm: Vec<Firm>,
+}
+
+/// How firm something stands when it is pushed in about one direction, in newtons.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Firm {
+    number: u8,
+    /// The strongest push since `tried` is counted, and the one up to which it doesn't move.
+    pushed: f32,
+    stands: f32,
+    /// How often it has withstood one.
+    times: u8,
+}
+
+impl Lee {
+    fn forget(&mut self) {
+        self.tried = 0.0;
+        self.shares.clear();
+        self.firm.clear();
+    }
+
+    /// Forgets what it knew of another place.
+    fn is_at(&mut self, at: Vec3) {
+        if self.at.distance_squared(at) >= MOVED * MOVED {
+            self.at = at;
+            self.forget();
+        }
+    }
+
+    /// It moves, so it stands firm no more.
+    fn gives_way(&mut self) {
+        self.tried = 0.0;
+        self.firm.clear();
+    }
+
+    fn share(&mut self, wind: Vec3, find: impl FnOnce() -> f32) -> f32 {
+        let number = (turn_of(wind) * WAYS) as u8;
+        if let Some((_, share)) = self.shares.iter().find(|(known, _)| *known == number) {
+            return *share;
+        }
+        let share = find();
+        self.shares.push((number, share));
+        share
+    }
+
+    /// It lies still and is pushed with so many newtons for `dt` seconds. Whether that is worth doing, since it might move.
+    fn may_move(&mut self, along: Vec3, push: f32, dt: f32) -> bool {
+        // An eighth of a turn each, with the axes in the middle.
+        let number = (turn_of(along) * 2.0 + 0.5) as u8 % 8;
+        let at = self.firm.iter().position(|firm| firm.number == number).unwrap_or_else(|| {
+            self.firm.push(Firm { number, ..Firm::default() });
+            self.firm.len() - 1
+        });
+        let firm = &mut self.firm[at];
+        if push <= firm.stands {
+            return false;
+        }
+        firm.pushed = firm.pushed.max(push);
+        self.tried += dt;
+        if self.tried >= TRIES {
+            self.tried = 0.0;
+            for firm in self.firm.iter_mut().filter(|firm| firm.pushed > 0.0) {
+                firm.stands = firm.stands.max(firm.pushed * (1.0 + STRONGER * f32::from(1_u8 << firm.times)));
+                (firm.pushed, firm.times) = (0.0, (firm.times + 1).min(7));
+            }
+        }
+        true
+    }
+}
+
+/// A direction on the ground, from 0 to 4 for a whole turn. It goes round a square in place of a circle, which is the same on every
+/// computer.
+fn turn_of(along: Vec3) -> f32 {
+    let part = along.x / (along.x.abs() + along.z.abs()).max(f32::MIN_POSITIVE);
+    if along.z >= 0.0 { 1.0 - part } else { 3.0 + part }
 }
 
 /// What the wind has to know of a body.
@@ -80,11 +174,18 @@ impl State {
         }
         if let Some(now) = now.filter(|now| now.blowing().blows()) {
             // One that the wind takes along is found by rapier as any other that is woken.
-            ids.extend(self.resting.iter());
+            let turn = self.syncs as usize;
+            ids.extend(self.resting.iter().filter(|id| turn.wrapping_add(id.index()).is_multiple_of(ASKED)));
             // Which of them sleep is forgotten when a world goes back, and rapier must hear of them in the same order again.
             ids.sort_unstable();
             for id in &ids {
-                let Some(push) = self.records.get(id).and_then(|record| self.push_on(record, now, gravity.length(), dt)) else { continue };
+                let Some(record) = self.records.get_mut(id) else { continue };
+                let mut lee = std::mem::take(&mut record.lee);
+                let push = self.records.get(id).and_then(|record| self.push_on(record, &mut lee, now, gravity.length(), dt));
+                if let Some(record) = self.records.get_mut(id) {
+                    record.lee = lee;
+                }
+                let Some(push) = push else { continue };
                 if let Some(body) = self.sim.bodies.get_mut(push.body) {
                     body.apply_impulse(vector(push.force * dt), true);
                 }
@@ -97,10 +198,13 @@ impl State {
     /// The same for the parts of what is broken. A splinter flies away where a crate stays.
     fn blow_on_pieces(&mut self, now: &WeatherNow, gravity: f32, dt: f32) {
         let mut pushes = Vec::new();
-        for (id, thing) in &self.breakables {
+        // The wind asks the ground and the bodies, and nothing of this.
+        let mut breakables = std::mem::take(&mut self.breakables);
+        for (id, thing) in &mut breakables {
             let rigid = self.records.get(id).and_then(|record| record.rigid.as_ref());
             let wind = rigid.map_or(1.0, |rigid| rigid.wind);
-            for (number, body, half) in thing.sails() {
+            let least = TAKES * thing.friction();
+            for (number, body, half, lee) in thing.sails() {
                 let Some(there) = self.sim.bodies.get(body) else { continue };
                 if there.is_sleeping() && !(self.syncs as usize).wrapping_add(number).is_multiple_of(ASKED) {
                     continue;
@@ -108,10 +212,11 @@ impl State {
                 let turn = quat(*there.rotation());
                 // All pieces of a part lie in the space of its body.
                 let area = |along: Vec3| across_box(half, turn.inverse() * along);
-                let sail = Sail { body, wind, least: TAKES * thing.friction(), falls: there.gravity_scale() };
-                pushes.extend(self.blown(&sail, area, now, gravity, dt));
+                let sail = Sail { body, wind, least, falls: there.gravity_scale() };
+                pushes.extend(self.blown(&sail, lee, area, now, gravity, dt));
             }
         }
+        self.breakables = breakables;
         for push in pushes {
             if let Some(body) = self.sim.bodies.get_mut(push.body) {
                 body.apply_impulse(vector(push.force * dt), true);
@@ -119,7 +224,24 @@ impl State {
         }
     }
 
-    fn push_on(&self, record: &Record, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
+    /// After a step: what has a wall or a roof near it that came, went or changed has to find out anew how much wind it gets.
+    pub fn feel_changes(&mut self) {
+        let boxes = self.ground.untold();
+        if boxes.as_ref().is_some_and(Vec::is_empty) {
+            return;
+        }
+        let near = |at: Vec3| {
+            let is_in = |(low, high): &(Vec3, Vec3)| at.cmpge(*low - ROOM).all() && at.cmple(*high + ROOM).all();
+            boxes.as_ref().is_none_or(|boxes| boxes.iter().any(is_in))
+        };
+        let own = self.records.values_mut().map(|record| &mut record.lee);
+        let pieces = self.breakables.values_mut().flat_map(|thing| thing.sails()).map(|(.., lee)| lee);
+        for lee in own.chain(pieces).filter(|lee| !lee.shares.is_empty() && near(lee.at)) {
+            lee.forget();
+        }
+    }
+
+    fn push_on(&self, record: &Record, lee: &mut Lee, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
         let (body, rigid) = (record.body?, record.rigid.as_ref()?);
         let least = if record.joint.is_some() { SWINGS } else { TAKES * record.colliders.first().map_or(0.0, |own| record.friction_of(own)) };
         let sail = Sail { body, wind: rigid.wind, least, falls: rigid.gravity_scale };
@@ -127,11 +249,11 @@ impl State {
             let solid = record.colliders.iter().filter_map(|c| self.sim.colliders.get(c.handle?)).filter(|c| !c.is_sensor());
             solid.map(|collider| across(collider, along)).sum()
         };
-        self.blown(&sail, area, now, gravity, dt)
+        self.blown(&sail, lee, area, now, gravity, dt)
     }
 
     /// `area` says how many square metres it has across a direction.
-    fn blown(&self, sail: &Sail, area: impl Fn(Vec3) -> f32, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
+    fn blown(&self, sail: &Sail, lee: &mut Lee, area: impl Fn(Vec3) -> f32, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
         let body = self.sim.bodies.get(sail.body).filter(|body| body.is_dynamic() && body.mass() > 0.0)?;
         let (at, moves) = (vec3(body.center_of_mass()), vec3(body.linvel()));
         let wind = now.wind_at(at);
@@ -141,16 +263,19 @@ impl State {
             return None;
         }
         let along = air / speed;
-        let mut force = PRESSURE * area(along) * speed * speed * sail.wind.max(0.0);
+        let open = PRESSURE * area(along) * speed * speed * sail.wind.max(0.0);
 
         let lies = body.is_sleeping() || moves.length() < STILL && vec3(body.angvel()).length() < STILL;
         let hold = sail.least * body.mass() * gravity * sail.falls.abs();
-        if lies && force <= hold {
+        lee.is_at(at);
+        if !lies {
+            lee.gives_way();
+        } else if open <= hold {
             return None;
         }
         // Only now, because it takes rays.
-        force *= self.share_of_wind(at, wind);
-        if lies && force <= hold {
+        let force = open * lee.share(wind, || self.share_of_wind(at, wind));
+        if lies && (force <= hold || !lee.may_move(along, force, dt)) {
             return None;
         }
         // Paper gets as fast as the air, and never faster.
@@ -160,6 +285,8 @@ impl State {
 
     /// How much of the wind gets to a place, from 0 behind a wall and in a room to 1.
     fn share_of_wind(&self, at: Vec3, wind: Vec3) -> f32 {
+        #[cfg(test)]
+        tests::RAYS.set(tests::RAYS.get() + 1);
         let Some(from) = (-wind.with_y(0.0)).try_normalize() else { return 1.0 };
         let Some(wall) = self.still_thing(at, from, ROOM, ALL_LAYERS) else { return 1.0 };
         if self.is_below(at, ROOM) {
@@ -240,6 +367,8 @@ pub fn kind_of(world: &World, kinds: Option<Kinds3D>, id: EntityId, own: Surface
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use horizon_nature::Weather;
     use horizon_scene::{Spatial, Transform3D};
 
@@ -247,6 +376,11 @@ mod tests {
     use crate::{Collider3D, Physics3D, RigidBody3D};
 
     const DT: f32 = 1.0 / 60.0;
+
+    thread_local! {
+        /// How often it was looked up how much of the wind gets to a place.
+        pub static RAYS: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn put(world: &mut World, name: &str, at: Vec3, collider: Collider3D) -> EntityId {
         let id = world.spawn(name);
@@ -308,6 +442,57 @@ mod tests {
         assert!(sleeps(&world, id));
         let sky = world.spawn("Sky");
         world.add(sky, gale());
+        go_on(&mut world, 4.0);
+        assert!(place(&world, id).x > 2.0, "{}", place(&world, id));
+    }
+
+    /// The wind can take the crate along, but there is a wall in its way and one on each side.
+    #[test]
+    fn what_leans_against_a_wall_sleeps_in_the_wind_until_the_wall_is_gone() {
+        let run = |saved: bool| {
+            let mut world = yard(Some(gale()));
+            let wall = put(&mut world, "Wall", Vec3::new(1.0, 1.0, 0.0), Collider3D { size: Vec3::new(0.8, 2.0, 4.0), ..Default::default() });
+            for side in [-0.6, 0.6] {
+                put(&mut world, "Side", Vec3::new(0.0, 0.5, side), Collider3D { size: Vec3::new(1.0, 1.0, 0.1), ..Default::default() });
+            }
+            let id = crate_of(&mut world, Vec3::ZERO, 5.0);
+            go_on(&mut world, 1.0);
+            if saved {
+                let physics = world.resources.get_mut::<Physics3D>().unwrap();
+                let (mut bytes, shapes) = (Vec::new(), physics.shapes().clone());
+                physics.encode(&mut bytes);
+                physics.decode(&bytes, &shapes).unwrap();
+            }
+            go_on(&mut world, 9.0);
+            let asleep = (0..600).filter(|_| {
+                world.fixed_update(DT);
+                sleeps(&world, id)
+            });
+            let asleep = asleep.count();
+            assert!(asleep > 400, "the wind keeps it awake although it can't move it, asleep in {asleep} of 600 steps");
+            assert!(place(&world, id).x.abs() < 0.2, "{}", place(&world, id));
+            world.destroy(wall);
+            go_on(&mut world, 4.0);
+            assert!(place(&world, id).x > 2.0, "{}", place(&world, id));
+            place(&world, id).to_array().map(f32::to_bits)
+        };
+        assert_eq!(run(false), run(true), "it goes on in another way after it was saved");
+    }
+
+    #[test]
+    fn what_lies_still_asks_for_its_shelter_once() {
+        let mut world = yard(Some(gale()));
+        let wall = put(&mut world, "Wall", Vec3::new(-1.0, 2.0, 0.0), Collider3D { size: Vec3::new(0.2, 4.0, 10.0), ..Default::default() });
+        let id = crate_of(&mut world, Vec3::ZERO, 5.0);
+        go_on(&mut world, 4.0);
+        RAYS.set(0);
+        go_on(&mut world, 10.0);
+        assert!(sleeps(&world, id) && RAYS.get() <= WAYS as usize, "{} times", RAYS.get());
+        // Far away nothing changes for it, and without its wall everything does.
+        put(&mut world, "Shed", Vec3::X * 90.0, Collider3D::default());
+        go_on(&mut world, 1.0);
+        assert!(RAYS.get() <= WAYS as usize, "{} times", RAYS.get());
+        world.destroy(wall);
         go_on(&mut world, 4.0);
         assert!(place(&world, id).x > 2.0, "{}", place(&world, id));
     }

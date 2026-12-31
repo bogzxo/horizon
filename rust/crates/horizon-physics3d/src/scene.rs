@@ -61,6 +61,7 @@ impl Physics3D {
             state.tell_blows(world, kinds);
             state.tell_splashes(world);
             state.tell_breaks(world, kinds);
+            state.feel_changes();
             state.ground.end_tick();
             state.laid.end_tick();
             #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]

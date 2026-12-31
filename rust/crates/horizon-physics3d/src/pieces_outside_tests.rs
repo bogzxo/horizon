@@ -49,8 +49,9 @@ fn go_on(world: &mut World, seconds: f32) {
 
 /// The middles of all parts that are bodies, and how heavy each is.
 fn parts(world: &mut World, id: EntityId) -> Vec<(Vec3, f32)> {
-    let state = physics(world).state();
-    let bodies = state.breakables[&id].sails().map(|(_, body, _)| &state.sim.bodies[body]);
+    let state = &mut **physics(world).state.as_mut().expect("no step is under way");
+    let (breakables, sim) = (&mut state.breakables, &state.sim);
+    let bodies = breakables.get_mut(&id).expect("it can break").sails().map(|(_, body, ..)| &sim.bodies[body]);
     bodies.map(|body| (convert::vec3(body.center_of_mass()), body.mass())).collect()
 }
 
@@ -117,6 +118,24 @@ fn what_is_left_of_a_crate_stays_in_the_water() {
         let highest = parts(&mut world, id).iter().map(|(place, _)| place.y).fold(f32::MIN, f32::max);
         assert!(highest < 1.2, "a board is {highest} m high");
     }
+}
+
+/// Behind it a crate lies in the lee, and nothing but the wind can take it far.
+#[test]
+fn the_wind_comes_through_a_wall_that_broke() {
+    let mut world = World::new();
+    let sky = world.spawn("Sky");
+    world.add(sky, Weather { wind: 1.0, ..Default::default() });
+    still(&mut world, "Floor", Vec3::NEG_Y * 0.5, Vec3::new(200.0, 1.0, 200.0));
+    let wall = breakable(&mut world, Vec3::new(-1.5, 1.5, 0.0), Vec3::new(0.2, 3.0, 8.0), SurfaceType::Glass, 800.0);
+    let id = still(&mut world, "Crate", Vec3::Y * 0.5, Vec3::ONE);
+    world.add(id, RigidBody3D { mass: Some(10.0), ..Default::default() });
+    go_on(&mut world, 5.0);
+    let before = place(&world, id);
+    assert!(before.x.abs() < 0.05 && !physics(&mut world).is_broken(wall), "{before}");
+    physics(&mut world).shatter(wall, None, None);
+    go_on(&mut world, 5.0);
+    assert!(place(&world, id).x > 5.0, "{}", place(&world, id));
 }
 
 #[test]
