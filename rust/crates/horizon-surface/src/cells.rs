@@ -5,8 +5,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use glam::{IVec3, Vec3};
-
-use crate::hash::{GridBuildHasher, GridMap};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 /// Samples of the surface to the length of a cell.
 const FINE: f32 = 2.0;
@@ -42,7 +41,7 @@ pub struct Reached {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cells {
     size: f32,
-    cells: GridMap<Cell>,
+    cells: FxHashMap<IVec3, Cell>,
 }
 
 /// Square metres of a triangle.
@@ -65,28 +64,23 @@ impl Cells {
     pub fn new(points: &[Vec3], faces: &[[u32; 3]], size: f32) -> Self {
         let whole: f32 = triangles(points, faces).map(|(_, corners)| area(corners)).sum();
         let size = size.max(1e-3).max((whole / MOST).sqrt());
-        let inv_size = 1.0 / size;
-        let expected = ((whole * inv_size * inv_size) * 1.5).min(MOST) as usize;
-        let mut cells: GridMap<Cell> = GridMap::with_capacity_and_hasher(expected, GridBuildHasher);
+        let expected = ((whole / (size * size)) * 1.5).min(MOST) as usize;
+        let mut cells: FxHashMap<IVec3, Cell> = FxHashMap::with_capacity_and_hasher(expected, FxBuildHasher);
         let step = size / FINE;
-        let offset_scale = size * 0.002;
         for (_, corners) in triangles(points, faces) {
             let cross = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
             let len = cross.length();
             let normal = if len > 0.0 { cross / len } else { Vec3::ZERO };
-            let offset = normal * offset_scale;
             sample(corners, len * 0.5, step, |at, share| {
-                let key = ((at - offset) * inv_size).floor().as_ivec3();
-                let cell = cells.entry(key).or_insert(Cell { at: Vec3::ZERO, normal: Vec3::ZERO, area: 0.0, nook: 0.0 });
+                let cell = cells.entry(surface_cell(at, normal, size)).or_insert(Cell { at: Vec3::ZERO, normal: Vec3::ZERO, area: 0.0, nook: 0.0 });
                 cell.at += at * share;
                 cell.normal += normal * share;
                 cell.area += share;
             });
         }
         for cell in cells.values_mut() {
-            let inv_area = 1.0 / cell.area;
-            cell.at *= inv_area;
-            cell.normal = if cell.normal.length_squared() < (THIN * cell.area).powi(2) {
+            cell.at /= cell.area;
+            cell.normal = if cell.normal.length() < THIN * cell.area {
                 Vec3::ZERO
             } else {
                 cell.normal.normalize_or_zero()
@@ -175,7 +169,7 @@ impl Cells {
     #[must_use]
     pub fn reach(&self, at: Vec3, normal: Vec3, radius: f32) -> Vec<Reached> {
         let Some(start) = self.nearest(at, normal) else { return Vec::new() };
-        let mut best = GridMap::default();
+        let mut best = FxHashMap::default();
         let first = self.cells[&start].at.distance(at);
         best.insert(start, first);
         let mut next = BinaryHeap::from([Next(first, start)]);
@@ -270,20 +264,16 @@ fn sample(corners: [Vec3; 3], whole: f32, step: f32, mut each: impl FnMut(Vec3, 
     let side = (0..3).max_by(|a, b| long(*a).total_cmp(&long(*b))).unwrap_or(0);
     let [a, b, c] = [0, 1, 2].map(|corner| corners[(side + corner) % 3]);
     let high = 2.0 * whole / a.distance(b);
-    let inv_step = 1.0 / step;
-    let rows = (high * inv_step).ceil().max(1.0);
-    let inv_rows = 1.0 / rows;
+    let rows = (high / step).ceil().max(1.0);
     for row in 0..rows as u32 {
-        let r = row as f32;
-        let low = 1.0 - r * inv_rows;
-        let middle = 1.0 - (r + 0.5) * inv_rows;
-        let up = 1.0 - (r + 1.0) * inv_rows;
+        let low = 1.0 - row as f32 / rows;
+        let middle = 1.0 - (row as f32 + 0.5) / rows;
+        let up = 1.0 - (row as f32 + 1.0) / rows;
         let (from, to) = (c.lerp(a, middle), c.lerp(b, middle));
-        let count = (from.distance(to) * inv_step).ceil().max(1.0);
-        let inv_count = 1.0 / count;
-        let share = whole * (low * low - up * up) * inv_count;
+        let count = (from.distance(to) / step).ceil().max(1.0);
+        let share = whole * (low * low - up * up) / count;
         for place in 0..count as u32 {
-            each(from.lerp(to, (place as f32 + 0.5) * inv_count), share);
+            each(from.lerp(to, (place as f32 + 0.5) / count), share);
         }
     }
 }

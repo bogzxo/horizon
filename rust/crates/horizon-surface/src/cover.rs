@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::{IVec3, Vec3};
+use rustc_hash::FxHashMap;
 
 use crate::cells::{Cells, NEIGHBORS, around};
 use crate::grow::Growth;
-use crate::hash::GridMap;
 use crate::paint::{CELLS, Paint, Patch, SIDE, key_of};
 
 /// A brick with one cell more on each side, as its outermost cells look there.
@@ -41,7 +41,7 @@ impl Cover {
         }
         let has_paint = !paint.is_empty();
         // Evaluate each occupied cell once and scatter it into the 1..8 bricks whose WIDE window sees it.
-        let mut buckets: GridMap<(bool, Vec<(u16, f32)>)> = GridMap::default();
+        let mut buckets: FxHashMap<IVec3, (bool, Vec<(u16, f32)>)> = FxHashMap::default();
         for (number, cell) in cells.iter() {
             let base = growth.at(cell);
             let amount = if has_paint { (base + paint.more(number)).clamp(0.0, 1.0) } else { base.clamp(0.0, 1.0) };
@@ -377,5 +377,6 @@ mod tests {
             total.as_secs_f64() * 1000.0,
         );
         assert!(!moss_cover.is_empty() && !ivy_cover.is_empty() && !tufts.is_empty() && !strands.is_empty());
+        assert!(total < std::time::Duration::from_secs(2), "768-tri house growth took {:.1} ms (limit 2000 ms)", total.as_secs_f64() * 1000.0);
     }
 }

@@ -90,8 +90,6 @@ pub struct CookService {
     /// The model of each ticket that has one, oldest first.
     models: BTreeMap<u64, AssetPath>,
     collisions: BTreeMap<AssetPath, Collision>,
-    /// Models whose cook failed without another live ticket, so growth stops waiting for them.
-    failed_models: BTreeMap<AssetPath, String>,
     /// How many jobs had ended when `collisions` was put together. `None` if tickets have changed since.
     collected: Option<u64>,
     meshes: Desk<CookedMesh>,
@@ -269,7 +267,6 @@ impl CookService {
             tickets: 0,
             models: BTreeMap::new(),
             collisions: BTreeMap::new(),
-            failed_models: BTreeMap::new(),
             collected: None,
             meshes: Desk::default(),
             textures: Desk::default(),
@@ -893,12 +890,6 @@ impl CookService {
         self.provide_pieces(world);
         self.collect();
         let store = &self.shapes;
-        if !self.failed_models.is_empty() {
-            let shapes = world.resources.get_or_default::<MeshShapes3D>();
-            for (asset, why) in &self.failed_models {
-                shapes.fail_mesh(asset, why.clone());
-            }
-        }
         for (asset, collision) in &mut self.collisions {
             let shape = |world: &World| world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.get(asset));
             if collision.shape.is_none() || shape(world) != collision.shape {
@@ -1096,36 +1087,24 @@ impl CookService {
         if self.collected != Some(ended) {
             self.collected = Some(ended);
             let mut before = std::mem::take(&mut self.collisions);
-            self.failed_models.clear();
-            let mut active = std::collections::BTreeSet::new();
             for (ticket, asset) in &self.models {
-                match self.meshes.state(CookTicket(*ticket)) {
-                    Some(CookState::Ready(cooked)) => {
-                        active.insert(asset.clone());
-                        if self.collisions.contains_key(asset) {
-                            continue;
-                        }
-                        let old = before.remove(asset).filter(|old| old.id == cooked.id);
-                        let (shape, solid, asked) = old.map_or_else(Default::default, |old| {
-                            let same = Arc::ptr_eq(&old.growth_materials.0, &cooked.slots) && Arc::ptr_eq(&old.growth_materials.1, &cooked.materials);
-                            (old.shape.filter(|_| same), old.solid, old.asked)
-                        });
-                        let rig = cooked.mesh.rig().cloned();
-                        let (rig_file, events) = (cooked.rig_file.clone(), cooked.events.clone());
-                        let growth_materials = (cooked.slots, cooked.materials);
-                        let collision = Collision { id: cooked.id, mesh: cooked.collision, growth_materials, shape, solid, asked, rig, rig_file, events };
-                        self.collisions.insert(asset.clone(), collision);
-                    }
-                    Some(CookState::Waiting | CookState::Cooking { .. }) => {
-                        active.insert(asset.clone());
-                    }
-                    Some(CookState::Failed(why)) if !matches!(why, CookFailure::Cancelled) => {
-                        self.failed_models.entry(asset.clone()).or_insert_with(|| why.to_string());
-                    }
-                    _ => {}
+                let Some(CookState::Ready(cooked)) = self.meshes.state(CookTicket(*ticket)) else {
+                    continue;
+                };
+                if self.collisions.contains_key(asset) {
+                    continue;
                 }
+                let old = before.remove(asset).filter(|old| old.id == cooked.id);
+                let (shape, solid, asked) = old.map_or_else(Default::default, |old| {
+                    let same = Arc::ptr_eq(&old.growth_materials.0, &cooked.slots) && Arc::ptr_eq(&old.growth_materials.1, &cooked.materials);
+                    (old.shape.filter(|_| same), old.solid, old.asked)
+                });
+                let rig = cooked.mesh.rig().cloned();
+                let (rig_file, events) = (cooked.rig_file.clone(), cooked.events.clone());
+                let growth_materials = (cooked.slots, cooked.materials);
+                let collision = Collision { id: cooked.id, mesh: cooked.collision, growth_materials, shape, solid, asked, rig, rig_file, events };
+                self.collisions.insert(asset.clone(), collision);
             }
-            self.failed_models.retain(|asset, _| !active.contains(asset));
         }
     }
 }

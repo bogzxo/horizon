@@ -93,11 +93,6 @@ impl MeshShapes3D {
         }
     }
 
-    /// Clears a recorded load failure when a model starts loading again.
-    pub fn clear_failed(&mut self, asset: &AssetPath) {
-        self.failed.remove(asset);
-    }
-
     /// Why a model failed to load, if it did.
     #[must_use]
     pub fn failed(&self, asset: &AssetPath) -> Option<&str> {

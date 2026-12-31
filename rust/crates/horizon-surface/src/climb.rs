@@ -4,10 +4,10 @@
 use std::collections::BinaryHeap;
 
 use glam::{IVec3, Quat, Vec3};
+use rustc_hash::FxHashMap;
 
 use crate::cells::{Cells, NEIGHBORS, NEIGHBORS_WITH_SELF, order};
 use crate::chance::Chance;
-use crate::hash::GridMap;
 use crate::places::{MOST, Place};
 
 /// How they climb. All lengths and directions are in the space of the model.
@@ -76,7 +76,7 @@ pub fn climb(cells: &Cells, roots: &[Vec3], climbing: &Climbing) -> Vec<Place> {
     let spacing = climbing.spacing.max(0.01);
     let length = climbing.length.max(spacing);
     let mut leaves: Vec<Place> = Vec::new();
-    let mut taken: GridMap<Vec<usize>> = GridMap::default();
+    let mut taken: FxHashMap<IVec3, Vec<usize>> = FxHashMap::default();
     let mut tips = BinaryHeap::new();
     for (number, cell) in rooted(cells, roots, up, length).into_iter().enumerate() {
         if let Some(root) = cells.get(cell) {
@@ -84,7 +84,6 @@ pub fn climb(cells: &Cells, roots: &[Vec3], climbing: &Climbing) -> Vec<Place> {
             tips.push(Tip { away: 0.0, number: number as u32, cell, at: root.at, along });
         }
     }
-    let inv_spacing = 1.0 / spacing;
     let min_dist_sq = (0.8 * spacing).powi(2);
     let mut number = tips.len() as u32;
     while let Some(tip) = tips.pop() {
@@ -93,7 +92,7 @@ pub fn climb(cells: &Cells, roots: &[Vec3], climbing: &Climbing) -> Vec<Place> {
         }
         let Some(here) = cells.get(tip.cell) else { continue };
         let mut chance = Chance::of(climbing.seed, 2, tip.number);
-        let tip_key = (tip.at * inv_spacing).floor().as_ivec3();
+        let tip_key = (tip.at / spacing).floor().as_ivec3();
         let is_near = |leaf: &usize| leaves[*leaf].at.distance_squared(tip.at) < min_dist_sq && leaves[*leaf].normal.dot(here.normal) > 0.0;
         let is_crowded = NEIGHBORS_WITH_SELF.iter().any(|beside| taken.get(&(tip_key + *beside)).is_some_and(|all| all.iter().any(is_near)));
         if is_crowded {

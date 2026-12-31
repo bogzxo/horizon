@@ -1832,25 +1832,22 @@ fn start_waits_for_surface_growth_before_showing_the_scene() {
     }
     assert!(engine.scenes.world().unwrap().resources.get::<Growths3D>().unwrap().awaits_models());
 
-    // Once the model arrives, startup keeps waiting until cover and climbing plants are extracted into the frame.
+    // Once the model arrives, startup keeps waiting until cover and climbing plants are extracted into the first uncovered frame.
     shelf.lock().unwrap().slow = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let mut shown_growth = false;
+    let mut first_uncovered_growth = None;
     while engine.resources.contains::<StartWithRenderer3D>() {
         assert!(std::time::Instant::now() < deadline, "startup with growth never finished");
         let frame = engine.tick(1.0 / 60.0);
         let world = frame.world3d.as_ref().unwrap();
         renderer.draw(world);
         world.link.drew(false);
-        if !world.views[0].covered {
-            shown_growth = world.growths.iter().any(|set| set.kinds.iter().any(|kind| !kind.cover.is_empty()));
+        if !world.views[0].covered && first_uncovered_growth.is_none() {
+            first_uncovered_growth = Some(world.growths.iter().any(|set| set.kinds.iter().any(|kind| !kind.cover.is_empty())));
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let frame = engine.tick(1.0 / 60.0);
-    let world = frame.world3d.as_ref().unwrap();
-    let has_cover = shown_growth || world.growths.iter().any(|set| set.kinds.iter().any(|kind| !kind.cover.is_empty()));
-    assert!(has_cover, "first shown frame must already contain growth cover");
+    assert_eq!(first_uncovered_growth, Some(true), "first uncovered frame alone must already contain growth cover");
     let growths = engine.scenes.world().unwrap().resources.get::<Growths3D>().unwrap();
     assert!(!growths.awaits_models() && !growths.is_growing());
 }
@@ -1876,6 +1873,24 @@ fn start_does_not_hang_on_a_missing_growth_model_and_logs_its_name() {
     assert!(ticks < 40, "missing model took too many ticks ({ticks})");
     let growths = engine.scenes.world().unwrap().resources.get::<Growths3D>().unwrap();
     assert!(!growths.awaits_models());
+    let growth_id = engine
+        .scenes
+        .world()
+        .unwrap()
+        .query::<Growth3D>()
+        .next()
+        .and_then(|(id, _)| {
+            engine
+                .scenes
+                .world()
+                .unwrap()
+                .entity(id)?
+                .component_infos()
+                .find(|info| engine.scenes.world().unwrap().component::<Growth3D>(info.id).is_some())
+                .map(|info| info.id)
+        })
+        .unwrap();
+    assert!(matches!(growths.status(growth_id), GrowthStatus::ModelFailed(_)), "got {:?}", growths.status(growth_id));
     let logged = crate::core::logging::logger()
         .buffer()
         .snapshot()

@@ -1457,7 +1457,7 @@ pub struct GameEngine {
     /// Whether the last frame was held because its 3D scene isn't whole yet.
     pub(crate) waited: bool,
     /// Pending surface growth / plant jobs from the last 3D extraction, and whether a worker is computing them.
-    #[cfg(feature = "nanite")]
+    #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
     preparing_3d: (u32, bool),
     /// The loading screen of a 3D scene that is whole now, and for how many more seconds it fades out over it.
     #[cfg(feature = "nanite")]
@@ -1581,7 +1581,7 @@ impl GameEngine {
             slept_until_asked: false,
             only_looks: false,
             waited: false,
-            #[cfg(feature = "nanite")]
+            #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
             preparing_3d: (0, false),
             ahead: 0.,
             unseen: false,
@@ -3054,8 +3054,10 @@ impl GameEngine {
         let ([pages, missing], works, lights) = (scene.pages(), scene.is_at_work(), scene.waits_for_light());
         let goes_without = scene.goes_without_pages();
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
+        let growth = start.growth;
         // Without its collision shapes or surface growth a model isn't there yet, and each that is made is a reason to wait on.
-        left.0 += start.shapes.unwrap_or(0) + start.growth;
+        let meshes_left = left.0 + start.shapes.unwrap_or(0);
+        left.0 = meshes_left + growth;
         left.1 += grooms;
         let works = works || start.growth_works;
         start.forgives(if lights { elapsed } else { elapsed - elapsed.min(crate::scene3d::STANDS_STILL) });
@@ -3070,7 +3072,7 @@ impl GameEngine {
         }
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
-            let (held, (meshes, textures)) = (start.held, left);
+            let (held, textures) = (start.held, left.1);
             let begun = start.begun.map_or(String::new(), |after| format!(" First tick after {after:.1} s."));
             if drawn && whole && goes_without {
                 crate::core::log_warning!(
@@ -3079,8 +3081,9 @@ impl GameEngine {
             } else if drawn && whole {
                 crate::core::log_info!("[Startup] 3D scene fully loaded after {held:.1} s.{begun}");
             } else {
+                let growth_note = if growth > 0 { format!(", {growth} growths") } else { String::new() };
                 crate::core::log_warning!(
-                    "Showing the 3D scene after {held:.1} s although loading isn't finished. The renderer {}. Still loading: {meshes} meshes, {textures} textures. Missing geometry pages: {missing}, loaded: {pages}. Waiting for {}.{begun}",
+                    "Showing the 3D scene after {held:.1} s although loading isn't finished. The renderer {}. Still loading: {meshes_left} meshes{growth_note}, {textures} textures. Missing geometry pages: {missing}, loaded: {pages}. Waiting for {}.{begun}",
                     if drawn { "has drawn a frame" } else { "hasn't drawn a frame" }, scene.waiting_for(),
                 );
             }
@@ -3270,14 +3273,15 @@ impl GameEngine {
         if shapes.is_some_and(|models| models > 0) {
             layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::from_millis(10));
-        } else if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
-            && (awaits_growth
-                || (has_growth && (starts || !layer.scene3d.was_drawn()))
-                || (starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground())))
-        {
-            // Physics rests until the game goes on, and without it no field has a ground and growth has no model triangles.
-            meshes.provide_collisions(&mut layer.world);
-            if starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground()) {
+        } else {
+            let needs_ground = starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground());
+            if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
+                && (awaits_growth || (has_growth && (starts || !layer.scene3d.was_drawn())) || needs_ground)
+            {
+                // Physics rests until the game goes on, and without it no field has a ground and growth has no model triangles.
+                meshes.provide_collisions(&mut layer.world);
+            }
+            if needs_ground {
                 crate::components3d::Plants3D::find_ground(&mut layer.world);
             }
         }
@@ -3305,7 +3309,10 @@ impl GameEngine {
         let grows = plants_changed || plants_working;
         let pending_total = growth_pending + usize::from(growth_changed || grows);
         let preparing_works = growth_working || plants_working;
-        self.preparing_3d = (pending_total as u32, preparing_works);
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+        {
+            self.preparing_3d = (pending_total as u32, preparing_works);
+        }
         if let Some(start) = self.resources.get_mut::<crate::scene3d::StartWithRenderer3D>() {
             start.growth = pending_total;
             start.growth_works = preparing_works;

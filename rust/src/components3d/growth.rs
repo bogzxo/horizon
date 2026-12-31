@@ -173,7 +173,7 @@ impl PartialEq for Wanted {
 }
 
 /// State of a [`Growth3D`] component's surface cover.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrowthStatus {
     /// The surface grid and cover are ready.
     Ready,
@@ -185,6 +185,8 @@ pub enum GrowthStatus {
     Disabled,
     /// The entity has no enabled `Mesh3D` with an asset path.
     NoMesh,
+    /// The model referenced by `Mesh3D` failed to load, with the failure reason.
+    ModelFailed(Arc<str>),
     /// The entity's world transform has zero or non-finite scale.
     InvalidScale,
     /// The model has no triangles.
@@ -272,7 +274,7 @@ impl Growths3D {
     /// Whether a [`Growth3D`]'s surface grid is ready, being prepared, or cannot grow on its model.
     #[must_use]
     pub fn status(&self, growth: ComponentId) -> GrowthStatus {
-        self.grown.get(&growth).map_or(GrowthStatus::Disabled, |grown| grown.status)
+        self.grown.get(&growth).map_or(GrowthStatus::Disabled, |grown| grown.status.clone())
     }
 
     /// Whether any [`Growth3D`] is still waiting for its model's cooked triangles.
@@ -423,7 +425,7 @@ impl Growths3D {
                 );
                 self.logged_missing.insert(component, asset);
             }
-            return Err(GrowthStatus::NoMesh);
+            return Err(GrowthStatus::ModelFailed(Arc::from(why)));
         }
         self.logged_missing.remove(&component);
         let mesh = shapes.mesh(&asset).ok_or(GrowthStatus::WaitingForModel)?.clone();
@@ -953,6 +955,13 @@ mod tests {
         provide_collision(&mut world, &AssetPath::new("house.glb"), &CollisionMesh::default());
         Growths3D::grow(&mut world);
         assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::EmptyMesh);
+
+        // A model that failed to load reports ModelFailed with the reason.
+        let broken = AssetPath::new("broken.glb");
+        world.get_mut::<Mesh3D>(id).unwrap().asset = broken.clone();
+        world.resources.get_or_default::<MeshShapes3D>().fail_mesh(&broken, "file not found");
+        Growths3D::grow(&mut world);
+        assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::ModelFailed(Arc::from("file not found")));
 
         // Empty asset path reports NoMesh.
         world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::default();
