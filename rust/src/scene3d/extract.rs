@@ -520,6 +520,14 @@ impl Extractor3D {
         self.meshes.is_at_work()
     }
 
+    pub(crate) fn has_library(&self) -> bool {
+        self.meshes.has_library()
+    }
+
+    pub(crate) fn failed_files(&self) -> impl Iterator<Item = (&AssetPath, &str)> {
+        self.meshes.failed_files()
+    }
+
     /// How much work the meshes are that aren't there yet, and all meshes of the scene. A large model counts for many small ones,
     /// and one that is cooked for as much as is left of it.
     pub fn work_to_load(&mut self) -> [f32; 2] {

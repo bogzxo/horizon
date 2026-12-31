@@ -386,7 +386,7 @@ struct Entry {
     version: u32,
     /// The epoch in which the mesh was first sent.
     announced: u64,
-    failed: bool,
+    failed: Option<String>,
     /// Its mesh is being replaced.
     replacing: bool,
     /// What it has is from another library, and this one hasn't answered yet.
@@ -398,7 +398,7 @@ struct Entry {
 impl Entry {
     /// It has to be asked for in every frame until there is an answer.
     fn waits(&self) -> bool {
-        (self.ready.is_none() || self.outdated) && !self.failed
+        (self.ready.is_none() || self.outdated) && self.failed.is_none()
     }
 
     /// Whether an instance has no mesh yet, or still the old one.
@@ -421,7 +421,7 @@ impl Entry {
                 if !same_mesh && self.waits() && !arrivals.mesh(&*ready.mesh) {
                     return false;
                 }
-                (self.failed, self.outdated) = (false, false);
+                (self.failed, self.outdated) = (None, false);
                 let same = self.ready.as_ref().is_some_and(|old| {
                     same_mesh && Arc::ptr_eq(&old.slots, &ready.slots)
                         && old.materials == ready.materials
@@ -440,7 +440,7 @@ impl Entry {
             MeshState3D::Waiting => {}
             MeshState3D::Failed(why) => {
                 self.outdated = false;
-                if !std::mem::replace(&mut self.failed, true) {
+                if self.failed.replace(why.clone()).is_none() {
                     match &self.key {
                         Key::File(path, _) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
                         Key::Block(_) | Key::Cut(_) => crate::core::log_warning!("A block is not drawn: {why}."),
@@ -482,7 +482,7 @@ impl MeshTable {
         self.release_all();
         self.library = library.cloned();
         for entry in &mut self.entries {
-            (entry.failed, entry.outdated) = (false, entry.ready.is_some());
+            (entry.failed, entry.outdated) = (None, entry.ready.is_some());
         }
         true
     }
@@ -540,7 +540,7 @@ impl MeshTable {
                 return false;
             }
             entry.replacing = true;
-            entry.failed = false;
+            entry.failed = None;
         }
         entry.source = source;
         true
@@ -560,7 +560,7 @@ impl MeshTable {
             users: 1,
             version,
             announced: 0,
-            failed: false,
+            failed: None,
             replacing: false,
             outdated: false,
             effort: None,
@@ -623,7 +623,7 @@ impl MeshTable {
         entry.users -= 1;
         if entry.users == 0 {
             entry.ready = None;
-            (entry.failed, entry.replacing, entry.outdated) = (false, false, false);
+            (entry.failed, entry.replacing, entry.outdated) = (None, false, false);
             entry.version += 1;
             if let (Some(ticket), Some(library)) = (entry.ticket.take(), &self.library) {
                 library.lock().release(ticket);
@@ -687,6 +687,15 @@ impl MeshTable {
 
     pub fn has_library(&self) -> bool {
         self.library.is_some()
+    }
+
+    /// Model files currently used by the scene that failed to load, with their error message.
+    pub fn failed_files(&self) -> impl Iterator<Item = (&AssetPath, &str)> {
+        self.entries.iter().filter(|entry| entry.users > 0).filter_map(|entry| {
+            let Key::File(path, _) = &entry.key else { return None };
+            let why = entry.failed.as_deref()?;
+            Some((path, why))
+        })
     }
 
     /// Whether an instance waits for its mesh.

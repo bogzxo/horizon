@@ -231,6 +231,8 @@ pub struct Growths3D {
     /// What is painted now, by [`Growth3D::painted`], with the size of its cells. It goes before the files.
     hands: BTreeMap<String, (f32, Arc<Paint>)>,
     grown: HashMap<ComponentId, Grown>,
+    /// Components that have already logged a missing model path, so the warning is emitted once.
+    logged_missing: HashMap<ComponentId, AssetPath>,
     nothing: Arc<Paint>,
     version: u64,
 }
@@ -277,6 +279,20 @@ impl Growths3D {
     #[must_use]
     pub fn awaits_models(&self) -> bool {
         self.grown.values().any(|grown| grown.status == GrowthStatus::WaitingForModel)
+    }
+
+    /// How many [`Growth3D`] components are still waiting or preparing, and whether a worker is actively building them.
+    pub(crate) fn pending(&self, has_library: bool) -> (usize, bool) {
+        let mut waiting = 0;
+        let mut working = false;
+        for grown in self.grown.values() {
+            let active = grown.coming.is_some() || grown.plants.is_growing();
+            working |= active;
+            if active || (has_library && grown.status == GrowthStatus::WaitingForModel) {
+                waiting += 1;
+            }
+        }
+        (waiting, working)
     }
 
     /// What is painted for a [`Growth3D`], fitted to the cells that the brush uses now.
@@ -336,13 +352,14 @@ impl Growths3D {
         self.holders = holders;
         let before = self.grown.len();
         self.grown.retain(|_, grown| grown.seen);
+        self.logged_missing.retain(|component, _| self.grown.contains_key(component));
         self.slots.retain(|_, slots| slots.seen);
         changed | (before != self.grown.len())
     }
 
     fn follow_one(&mut self, world: &World, id: EntityId, entity: &Entity, component: ComponentId, look: &Growth3D, light: impl FnOnce() -> Vec3) -> bool {
         let before = self.grown.get(&component).and_then(|grown| grown.of.as_ref().or(grown.coming.as_ref().map(|(of, _)| of))).cloned();
-        let wanted = self.wanted(world, id, entity, look, before.as_ref());
+        let wanted = self.wanted(world, id, entity, component, look, before.as_ref());
         let grown = self.grown.entry(component).or_insert_with(|| Grown {
             painted: String::new(), shown: None, of: None, coming: None, status: GrowthStatus::WaitingForModel, plants: Plants::default(), seen: true,
         });
@@ -390,12 +407,25 @@ impl Growths3D {
     }
 
     /// What a component asks for now, or why it cannot grow yet.
-    fn wanted(&mut self, world: &World, id: EntityId, entity: &Entity, look: &Growth3D, before: Option<&Wanted>) -> Result<Wanted, GrowthStatus> {
+    fn wanted(&mut self, world: &World, id: EntityId, entity: &Entity, component: ComponentId, look: &Growth3D, before: Option<&Wanted>) -> Result<Wanted, GrowthStatus> {
         let asset = mesh_of(entity);
         if asset.is_empty() {
+            self.logged_missing.remove(&component);
             return Err(GrowthStatus::NoMesh);
         }
         let shapes = world.resources.get::<MeshShapes3D>().ok_or(GrowthStatus::WaitingForModel)?;
+        if let Some(why) = shapes.failed(&asset) {
+            if self.logged_missing.get(&component) != Some(&asset) {
+                crate::core::log_warning!(
+                    "Growth on '{}' skipped: model '{}' could not be loaded ({why}).",
+                    entity.name,
+                    asset.as_str()
+                );
+                self.logged_missing.insert(component, asset);
+            }
+            return Err(GrowthStatus::NoMesh);
+        }
+        self.logged_missing.remove(&component);
         let mesh = shapes.mesh(&asset).ok_or(GrowthStatus::WaitingForModel)?.clone();
         let matrix = world.world_matrix(id).ok_or(GrowthStatus::InvalidScale)?;
         let det = matrix.matrix3.determinant();

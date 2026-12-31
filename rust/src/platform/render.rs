@@ -247,6 +247,7 @@ impl Film<'_> {
         #[cfg(feature = "nanite")]
         {
             let waited = self.engine.waited;
+            let (preparing, preparing_works) = self.engine.preparing_3d();
             let stats = self.engine.resources.get::<crate::render3d::Stats3D>().cloned().unwrap_or_default();
             let scene = self.engine.seen_3d()?;
             let (meshes, textures) = scene.left_to_load();
@@ -254,13 +255,23 @@ impl Film<'_> {
             let loading = (meshes + textures.max(scene.left_to_sharpen()) + scene.grooms_to_load()) as u32;
             let (pages, share) = (stats.pages_missing, stats.light_probe_share);
             // A figure that comes in the middle of a film has its strands of hair in its first frame.
-            let held = waited || scene.lacks_pipelines();
-            let mut lack = Lack { held, loading, pages, light: 0, steps: 0, share, shadows: false, works: scene.is_at_work() };
+            let held = waited || scene.lacks_pipelines() || preparing > 0;
+            let mut lack = Lack {
+                held,
+                loading,
+                preparing,
+                pages,
+                light: 0,
+                steps: 0,
+                share,
+                shadows: false,
+                works: scene.is_at_work() || preparing_works,
+            };
             if until == Until::Whole {
                 (lack.light, lack.steps, lack.shadows) = (stats.light_probes_left, stats.light_probe_steps, stats.shadows_waiting);
                 lack.held |= !scene.is_whole() || scene.is_sharpening();
             }
-            (lack.held || lack.loading > 0 || lack.pages > 0 || lack.light > 0 || lack.shadows).then_some(lack)
+            (lack.held || lack.loading > 0 || lack.preparing > 0 || lack.pages > 0 || lack.light > 0 || lack.shadows).then_some(lack)
         }
     }
 
@@ -315,14 +326,14 @@ impl Film<'_> {
                 (*best, *since, shaders) = (lack, Instant::now(), compiled());
             }
             let is_drawn = self.engine.seen_3d().is_some_and(|scene| scene.was_drawn());
-            let is_only_shadows = !lack.held && lack.loading == 0 && lack.pages == 0;
+            let is_only_shadows = !lack.held && lack.loading == 0 && lack.preparing == 0 && lack.pages == 0;
             only_shadows = only_shadows.or(Some(Instant::now())).filter(|_| is_only_shadows);
             let patience = match lack {
                 _ if !is_drawn => PATIENCE_FOR_SHADERS,
-                Lack { works: true, loading: 1.., .. } => MODELS_FOR_ONE[hurry],
+                Lack { works: true, loading: 1.., .. } | Lack { works: true, preparing: 1.., .. } => MODELS_FOR_ONE[hurry],
                 _ => PATIENCE_FOR_ONE,
             };
-            let is_late = is_drawn && lack.loading > 0 && began.elapsed() > MODELS_FOR_ONE[hurry];
+            let is_late = is_drawn && (lack.loading > 0 || lack.preparing > 0) && began.elapsed() > MODELS_FOR_ONE[hurry];
             if since.elapsed() > patience || is_late || only_shadows.is_some_and(|since| since.elapsed() > SHADOWS_FOR_ONE) {
                 if !is_drawn {
                     self.engine.still_faces = Faces::Usual;
@@ -332,7 +343,7 @@ impl Film<'_> {
                 self.missing = Some(lack);
                 break;
             }
-            if !is_drawn || lack.loading > 0 {
+            if !is_drawn || lack.loading > 0 || lack.preparing > 0 {
                 // Whoever loads or compiles needs the processor more than a frame that nobody sees.
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -355,7 +366,7 @@ impl Film<'_> {
         }
         self.engine.still_faces = Faces::Just(0);
         if let Some(share) = self.light().filter(|share| *share < 1.0) {
-            let lack = self.missing.get_or_insert(Lack { held: false, loading: 0, pages: 0, light: 0, steps: 0, share, shadows: false, works: false });
+            let lack = self.missing.get_or_insert(Lack { held: false, loading: 0, preparing: 0, pages: 0, light: 0, steps: 0, share, shadows: false, works: false });
             (lack.light, lack.share) = (1, share);
         }
         log_debug!(
@@ -397,19 +408,14 @@ impl Film<'_> {
             if way.goes_on(&lack, crate::graphics::pipeline_store::compiled()) {
                 since = Instant::now();
             }
-            let is_only_light = !lack.held && lack.loading == 0 && lack.pages == 0;
-            let patience = match (until, lack) {
-                _ if self.hurries => PATIENCE_BETWEEN / 20,
-                (_, Lack { works: true, loading: 1.., .. }) => PATIENCE_AT_WORK,
-                (Until::Sharp, _) => PATIENCE_BETWEEN,
-                _ if is_only_light && !lack.shadows => PATIENCE_FOR_LIGHT,
-                _ => PATIENCE,
-            };
+            let is_only_light = !lack.held && lack.loading == 0 && lack.preparing == 0 && lack.pages == 0;
+            let patience = Self::patience(until, lack, self.hurries, is_only_light);
             if since.elapsed() > patience {
                 if !self.hurries {
                     log_warning!(
-                        "Rendering continues without {} models and textures, {} geometry pages and {} light probes. Nothing was loaded for {:.0} s.",
+                        "Rendering continues without {} models and textures, {} surface growths, {} geometry pages and {} light probes. Nothing was loaded for {:.0} s.",
                         lack.loading,
+                        lack.preparing,
                         lack.pages,
                         lack.light,
                         patience.as_secs_f32()
@@ -422,7 +428,7 @@ impl Film<'_> {
                 }
                 return Ok(());
             }
-            if lack.loading > 0 {
+            if lack.loading > 0 || lack.preparing > 0 {
                 // Whoever loads needs the processor more than a frame that nobody sees.
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -439,6 +445,17 @@ impl Film<'_> {
         self.hurries = false;
         log_debug!("[Render] Nothing is missing after {:.2} s and {draws} draws.", began.elapsed().as_secs_f32());
         Ok(())
+    }
+
+    /// How long a film frame waits for what is missing before continuing.
+    fn patience(until: Until, lack: Lack, hurries: bool, is_only_light: bool) -> Duration {
+        match (until, lack) {
+            _ if hurries => PATIENCE_BETWEEN / 20,
+            (_, Lack { works: true, loading: 1.., .. } | Lack { works: true, preparing: 1.., .. }) => PATIENCE_AT_WORK,
+            (Until::Sharp, _) => PATIENCE_BETWEEN,
+            _ if is_only_light && !lack.shadows => PATIENCE_FOR_LIGHT,
+            _ => PATIENCE,
+        }
     }
 
     /// How many faces of light probes the next frames draw at least, 0 for as many as usual.
@@ -474,6 +491,8 @@ pub(super) struct Lack {
     held: bool,
     /// Meshes and textures.
     loading: u32,
+    /// Surface growth or plant preparation still waiting or computing.
+    preparing: u32,
     /// Pages of geometry.
     pages: u32,
     /// Light probes without their final light, how often they are still drawn at most, and how far all of their light is, from 0 to 1.
@@ -482,7 +501,7 @@ pub(super) struct Lack {
     share: f32,
     /// Shadows are still being drawn.
     shadows: bool,
-    /// A worker is busy with a model.
+    /// A worker is busy with a model or surface growth.
     works: bool,
 }
 
@@ -514,8 +533,8 @@ impl Way {
 
 impl Lack {
     /// Pages come and go while the probes are drawn, so they count only when nothing else gets any further.
-    fn order(&self) -> (u32, u32, u32, bool, bool) {
-        (self.loading, self.light, self.pages, self.held, self.shadows)
+    fn order(&self) -> (u32, u32, u32, u32, bool, bool) {
+        (self.loading, self.preparing, self.light, self.pages, self.held, self.shadows)
     }
 
     /// What is missing, for whoever looks at the frame.
@@ -527,6 +546,7 @@ impl Lack {
         };
         let parts = [
             count(self.loading, "model or texture", "models or textures"),
+            count(self.preparing, "surface growth", "surface growths"),
             count(self.pages, "page of geometry", "pages of geometry"),
             (self.light > 0).then(|| format!("a part of the bounced light, which is at {:.0} %", (self.share * 100.0).min(99.0))),
             self.shadows.then(|| "a part of the shadows".to_owned()),
@@ -644,7 +664,7 @@ mod tests {
     /// until the last round.
     #[test]
     fn a_film_waits_as_long_as_its_light_gets_further() {
-        let lack = |loading, light, steps| Lack { held: true, loading, pages: 0, light, steps, share: 0.0, shadows: light > 0, works: false };
+        let lack = |loading, light, steps| Lack { held: true, loading, preparing: 0, pages: 0, light, steps, share: 0.0, shadows: light > 0, works: false };
         let mut way = Way::default();
         assert!(way.goes_on(&lack(2, 0, 0), 0));
         assert!(way.goes_on(&lack(0, 0, 0), 0), "the models are there");
@@ -658,6 +678,14 @@ mod tests {
         assert!(way.goes_on(&lack(0, 196, 39), 0));
         assert!(way.goes_on(&lack(0, 196, 39), 1), "a pipeline is compiled");
         assert!(!way.goes_on(&lack(0, 196, 39), 1));
+    }
+
+    #[test]
+    fn a_film_does_not_give_up_after_five_seconds_while_growth_is_working() {
+        let growing = Lack { held: true, loading: 0, preparing: 1, pages: 0, light: 0, steps: 0, share: 0.0, shadows: false, works: true };
+        assert_eq!(Film::patience(Until::Sharp, growing, false, false), PATIENCE_AT_WORK);
+        assert_eq!(Film::patience(Until::Whole, growing, false, false), PATIENCE_AT_WORK);
+        assert!(growing.says().contains("surface growth"), "{}", growing.says());
     }
 
     #[test]

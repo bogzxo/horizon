@@ -1453,6 +1453,9 @@ pub struct GameEngine {
     only_looks: bool,
     /// Whether the last frame was held because its 3D scene isn't whole yet.
     pub(crate) waited: bool,
+    /// Pending surface growth / plant jobs from the last 3D extraction, and whether a worker is computing them.
+    #[cfg(feature = "nanite")]
+    preparing_3d: (u32, bool),
     /// The loading screen of a 3D scene that is whole now, and for how many more seconds it fades out over it.
     #[cfg(feature = "nanite")]
     loading_ends: Option<(Box<crate::loading::progress::Progress>, f32)>,
@@ -1573,6 +1576,8 @@ impl GameEngine {
             slept_until_asked: false,
             only_looks: false,
             waited: false,
+            #[cfg(feature = "nanite")]
+            preparing_3d: (0, false),
             ahead: 0.,
             unseen: false,
             #[cfg(all(feature = "nanite", feature = "audio"))]
@@ -2538,6 +2543,12 @@ impl GameEngine {
         Some(&self.scenes.layers[layer].scene3d)
     }
 
+    /// Pending surface growth or plant preparation from the last 3D extraction, and whether a worker is actively running.
+    #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+    pub(crate) fn preparing_3d(&self) -> (u32, bool) {
+        self.preparing_3d
+    }
+
     /// Puts the files that were changed while the game stands still into its scenes. A world gets them ahead of a tick otherwise, and
     /// shows what was there before until then. Whether some are still being read.
     #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
@@ -3038,9 +3049,10 @@ impl GameEngine {
         let ([pages, missing], works, lights) = (scene.pages(), scene.is_at_work(), scene.waits_for_light());
         let goes_without = scene.goes_without_pages();
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
-        // Without its collision shapes a model isn't there yet, and each that is made is a reason to wait on.
-        left.0 += start.shapes.unwrap_or(0);
+        // Without its collision shapes or surface growth a model isn't there yet, and each that is made is a reason to wait on.
+        left.0 += start.shapes.unwrap_or(0) + start.growth;
         left.1 += grooms;
+        let works = works || start.growth_works;
         start.forgives(if lights { elapsed } else { elapsed - elapsed.min(crate::scene3d::STANDS_STILL) });
         let waits = start.waits(drawn, left, pages, whole, works, elapsed);
         let (cooks, shapes, pages_of) = (start.cooks(), start.shapes.unwrap_or(0), [pages, missing]);
@@ -3243,21 +3255,55 @@ impl GameEngine {
         if let Some(start) = self.resources.get_mut::<crate::scene3d::StartWithRenderer3D>() {
             start.shapes = shapes;
         }
+        let has_growth = layer.world.resources.contains::<crate::components3d::Growths3D>();
+        let awaits_growth = layer
+            .world
+            .resources
+            .get::<crate::components3d::Growths3D>()
+            .is_some_and(crate::components3d::Growths3D::awaits_models);
         if shapes.is_some_and(|models| models > 0) {
             layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::from_millis(10));
-        } else if starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground()) {
-            // Physics rests until the game goes on, and without it no field has a ground.
-            if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
-                meshes.provide_collisions(&mut layer.world);
+        } else if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>()
+            && (awaits_growth
+                || (has_growth && (starts || !layer.scene3d.was_drawn()))
+                || (starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground())))
+        {
+            // Physics rests until the game goes on, and without it no field has a ground and growth has no model triangles.
+            meshes.provide_collisions(&mut layer.world);
+            if starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground()) {
+                crate::components3d::Plants3D::find_ground(&mut layer.world);
             }
-            crate::components3d::Plants3D::find_ground(&mut layer.world);
+        }
+        // Let growth distinguish a missing/failed model from one that is still cooking.
+        {
+            let failed: Vec<_> = layer.scene3d.failed_files().map(|(path, why)| (path.clone(), why.to_owned())).collect();
+            if !failed.is_empty() {
+                let shapes = layer.world.resources.get_or_default::<crate::components3d::MeshShapes3D>();
+                for (path, why) in failed {
+                    shapes.fail_mesh(&path, why);
+                }
+            }
         }
         // The next frame shows what has grown.
-        let covers = crate::components3d::Growths3D::grow(&mut layer.world)
-            || layer.world.resources.get::<crate::components3d::Growths3D>().is_some_and(|growths| growths.is_growing());
-        let grows = crate::components3d::Plants3D::grow(&mut layer.world, layer.scene3d.grass())
-            || layer.world.resources.get::<crate::components3d::Plants3D>().is_some_and(|grass| grass.is_growing());
+        let has_library = layer.scene3d.has_library();
+        let growth_changed = crate::components3d::Growths3D::grow(&mut layer.world);
+        let (growth_pending, growth_working) = layer
+            .world
+            .resources
+            .get::<crate::components3d::Growths3D>()
+            .map_or((0, false), |growths| growths.pending(has_library));
+        let covers = growth_changed || growth_pending > 0;
+        let plants_changed = crate::components3d::Plants3D::grow(&mut layer.world, layer.scene3d.grass());
+        let plants_working = layer.world.resources.get::<crate::components3d::Plants3D>().is_some_and(|grass| grass.is_growing());
+        let grows = plants_changed || plants_working;
+        let pending_total = growth_pending + usize::from(growth_changed || grows);
+        let preparing_works = growth_working || plants_working;
+        self.preparing_3d = (pending_total as u32, preparing_works);
+        if let Some(start) = self.resources.get_mut::<crate::scene3d::StartWithRenderer3D>() {
+            start.growth = pending_total;
+            start.growth_works = preparing_works;
+        }
         if covers || grows {
             layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::ZERO);
