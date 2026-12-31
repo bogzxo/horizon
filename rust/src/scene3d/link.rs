@@ -808,6 +808,29 @@ impl Making3D {
     }
 }
 
+/// The renderer for a program that draws the frames of a [`GameEngine`](crate::GameEngine) itself. It is made like that of a window, beside the
+/// frames, and a scene is missing from them until then.
+#[derive(Default)]
+pub struct Scenes3D {
+    made: Option<Box<SceneRenderer3D>>,
+    making: Option<Making3D>,
+}
+
+impl Scenes3D {
+    /// `None` while it is made. Ask again with the next frame.
+    pub fn get(&mut self, device: &GraphicsDevice, frame: &WorldFrame3D) -> Option<&mut SceneRenderer3D> {
+        if self.made.is_none() {
+            self.made = SceneRenderer3D::ready(device, frame, &mut self.making).map(Box::new);
+        }
+        self.made.as_deref_mut()
+    }
+
+    /// Whether a scene waits for it.
+    pub fn is_making(&self) -> bool {
+        self.making.as_ref().is_some_and(Making3D::is_awaited)
+    }
+}
+
 /// Frames without a change after which every page has arrived.
 const QUIET: u32 = 8;
 /// And after which the antialiasing has the 40 frames it takes the mean of.
