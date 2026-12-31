@@ -117,7 +117,7 @@ impl Cells {
         let limit_sq = (self.size * 2.5).powi(2);
         let mut best = 0.0f32;
         for scale in [1, 2] {
-            for beside in AROUND {
+            for beside in NEIGHBORS {
                 let Some(other) = self.cells.get(&(number + beside * scale)) else { continue };
                 let along = other.at - cell.at;
                 let dist_sq = along.length_squared();
@@ -228,7 +228,7 @@ pub(crate) fn surface_cell(at: Vec3, normal: Vec3, size: f32) -> IVec3 {
 }
 
 /// The 26 cells around one, in exact `x` fastest, `z` slowest order.
-pub(crate) const AROUND: [IVec3; 26] = [
+pub(crate) const NEIGHBORS: [IVec3; 26] = [
     IVec3::new(-1, -1, -1), IVec3::new(0, -1, -1), IVec3::new(1, -1, -1),
     IVec3::new(-1, 0, -1),  IVec3::new(0, 0, -1),  IVec3::new(1, 0, -1),
     IVec3::new(-1, 1, -1),  IVec3::new(0, 1, -1),  IVec3::new(1, 1, -1),
@@ -241,7 +241,7 @@ pub(crate) const AROUND: [IVec3; 26] = [
 ];
 
 /// The cell itself followed by its 26 neighbours.
-pub(crate) const AROUND_WITH_SELF: [IVec3; 27] = [
+pub(crate) const NEIGHBORS_WITH_SELF: [IVec3; 27] = [
     IVec3::ZERO,
     IVec3::new(-1, -1, -1), IVec3::new(0, -1, -1), IVec3::new(1, -1, -1),
     IVec3::new(-1, 0, -1),  IVec3::new(0, 0, -1),  IVec3::new(1, 0, -1),
@@ -256,7 +256,7 @@ pub(crate) const AROUND_WITH_SELF: [IVec3; 27] = [
 
 /// The 26 cells around one.
 pub(crate) fn around() -> impl Iterator<Item = IVec3> {
-    AROUND.into_iter()
+    NEIGHBORS.into_iter()
 }
 
 pub(crate) fn order(a: IVec3, b: IVec3) -> Ordering {

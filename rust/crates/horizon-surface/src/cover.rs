@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::{IVec3, Vec3};
 
-use crate::cells::{AROUND, Cells, around};
+use crate::cells::{Cells, NEIGHBORS, around};
 use crate::grow::Growth;
 use crate::hash::GridMap;
 use crate::paint::{CELLS, Paint, Patch, SIDE, key_of};
@@ -83,7 +83,7 @@ impl Cover {
 
     fn renew(&mut self, cells: &Cells, growth: &Growth, paint: &Paint, touched: BTreeSet<[i32; 3]>) -> Vec<IVec3> {
         // The cells at the edge of a brick count for those beside it.
-        let beside = |key: &[i32; 3]| AROUND.into_iter().chain([IVec3::ZERO]).map(|beside| (IVec3::from_array(*key) + beside).to_array()).collect::<Vec<_>>();
+        let beside = |key: &[i32; 3]| NEIGHBORS.into_iter().chain([IVec3::ZERO]).map(|beside| (IVec3::from_array(*key) + beside).to_array()).collect::<Vec<_>>();
         let keys: BTreeSet<_> = touched.iter().flat_map(beside).collect();
         let mut changed = Vec::new();
         for key in keys {

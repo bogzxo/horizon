@@ -3,7 +3,7 @@
 
 use glam::{IVec3, Quat, Vec3};
 
-use crate::cells::{AROUND_WITH_SELF, area, triangles};
+use crate::cells::{NEIGHBORS_WITH_SELF, area, triangles};
 use crate::chance::Chance;
 use crate::hash::{GridBuildHasher, GridMap};
 
@@ -68,7 +68,7 @@ pub fn places(points: &[Vec3], faces: &[[u32; 3]], sowing: &Sowing) -> Vec<Place
         let cell = (at * inv_spacing).floor().as_ivec3();
         // Those on the other side of a thin wall don't stand in the way.
         let is_near = |other: &usize| places[*other].at.distance_squared(at) < square && places[*other].normal.dot(normal) > -0.5;
-        if AROUND_WITH_SELF.iter().any(|beside| taken.get(&(cell + *beside)).is_some_and(|others| others.iter().any(is_near))) {
+        if NEIGHBORS_WITH_SELF.iter().any(|beside| taken.get(&(cell + *beside)).is_some_and(|others| others.iter().any(is_near))) {
             return;
         }
         let mut chance = Chance::of(sowing.seed, stream, (number as u32).wrapping_mul(0x9e37_79b1).wrapping_add(item));

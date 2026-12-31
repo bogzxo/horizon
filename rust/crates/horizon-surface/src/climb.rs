@@ -5,7 +5,7 @@ use std::collections::BinaryHeap;
 
 use glam::{IVec3, Quat, Vec3};
 
-use crate::cells::{AROUND, AROUND_WITH_SELF, Cells, order};
+use crate::cells::{Cells, NEIGHBORS, NEIGHBORS_WITH_SELF, order};
 use crate::chance::Chance;
 use crate::hash::GridMap;
 use crate::places::{MOST, Place};
@@ -95,7 +95,7 @@ pub fn climb(cells: &Cells, roots: &[Vec3], climbing: &Climbing) -> Vec<Place> {
         let mut chance = Chance::of(climbing.seed, 2, tip.number);
         let tip_key = (tip.at * inv_spacing).floor().as_ivec3();
         let is_near = |leaf: &usize| leaves[*leaf].at.distance_squared(tip.at) < min_dist_sq && leaves[*leaf].normal.dot(here.normal) > 0.0;
-        let is_crowded = AROUND_WITH_SELF.iter().any(|beside| taken.get(&(tip_key + *beside)).is_some_and(|all| all.iter().any(is_near)));
+        let is_crowded = NEIGHBORS_WITH_SELF.iter().any(|beside| taken.get(&(tip_key + *beside)).is_some_and(|all| all.iter().any(is_near)));
         if is_crowded {
             continue;
         }
@@ -136,7 +136,7 @@ fn step(cells: &Cells, mut cell: IVec3, at: Vec3, way: Vec3, spacing: f32) -> Op
     let spacing_sq = spacing * spacing;
     for _ in 0..=(spacing / cells.size()).ceil() as u32 * 2 {
         let mut best: Option<(f32, IVec3, Vec3, &crate::cells::Cell)> = None;
-        for beside in AROUND {
+        for beside in NEIGHBORS {
             let number = cell + beside;
             if number == before {
                 continue;
