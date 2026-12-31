@@ -125,6 +125,14 @@ mod tests {
     use crate::render3d::nanite::mesh3d::morph::Binding;
 
     #[test]
+    fn the_shaders_read_the_same_bits() {
+        for (name, bit) in [("SHAPES_NOW", SHAPES_NOW), ("SHAPES_BEFORE", SHAPES_BEFORE), ("SHAPES_AT_REST", SHAPES_AT_REST)] {
+            let line = format!("const {name} = {bit}u;");
+            assert!(crate::render3d::shaders::COMMON.contains(&line), "common.wgsl has no `{line}`");
+        }
+    }
+
+    #[test]
     fn shape_records_use_only_the_three_free_fields() {
         let old = GpuInstance { entity: 5, material_base: 4, max_scale: 0.2, user: 21, ..GpuInstance::zeroed() };
         let mut head = old;

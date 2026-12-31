@@ -141,7 +141,7 @@ class AnimatorView3D { public:
     var shape_names: dynamic = [];
     var shape_weights: dynamic = [];
     var _shapes: dynamic = null;
-    func set_shape_weight(name: text, weight: f32) {
+    func set_shape_weight(name: text, weight: dynamic) {
         this._shapes = new { name: name, weight: weight, before: this._shapes };
     }
     func clear_shape_weight(name: text) {

@@ -570,12 +570,46 @@ fn a_whole_wear_amount_is_a_float_in_every_script_tier() {
     }
 }
 
+/// A weight that changes over time comes out of a field, a sum or a parameter, not out of a constant.
+#[test]
+fn a_script_sets_a_shape_weight_with_any_number() {
+    let files = Files::scene(
+        r#"behaviour Probe {
+            var strength: float = 0.5;
+            var done: int = 0;
+            func smile(of: Animator3D, how: float) { of.set_shape_weight("Smile", how); }
+            on fixed_tick(dt) {
+                let half = this.strength;
+                let of = scene.Figure.part;
+                of.set_shape_weight("Smile", 1);
+                of.set_shape_weight("Smile", 0.5);
+                of.set_shape_weight("Smile", this.strength);
+                of.set_shape_weight("Smile", half);
+                of.set_shape_weight("Smile", 0.5 + 0.4 * this.strength);
+                of.set_shape_weight("Smile", dt);
+                this.smile(of, this.strength);
+                this.done += 1;
+            }
+        }"#,
+        "entity Probe { Probe probe {} }\nentity Figure { Animator3D part {} }\n",
+    );
+    for (tier, mut game) in script_engines(&files) {
+        game.step();
+        game.step();
+        assert_eq!((game.number("done"), game.host.take_output().as_str()), (2.0, ""), "{tier}");
+    }
+}
+
 /// Write values for each float list and read those same properties from a script.
 fn float_lists(members: &[Member], on: &str, probe: &mut String) -> String {
     let mut fields = BTreeMap::new();
     for member in members {
         let field = member.name;
         if member.ty == "list<float>" {
+            // A scene can't set what only the engine writes.
+            if !member.writable {
+                continue;
+            }
             if let Some(source) = members.iter().find(|field| field.name == member.belongs_to) {
                 let values = match source.ty {
                     "list<text>" => "[\"models/one.glb\", \"models/two.glb\"]",

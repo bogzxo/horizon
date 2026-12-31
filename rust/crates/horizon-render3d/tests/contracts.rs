@@ -136,7 +136,13 @@ fn gpu_constants_match_wgsl() {
         C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, C_CLUSTERS, C_VISIBLE, C_RASTER, C_RASTER_P1, C_OVERFLOW,
         C_REQUESTS, C_TRIANGLES, C_CUBES, C_GROVE_SKIPPED, C_GROVE_PRIOR, C_CAMERA_REQUESTS, C_VEGETATION, BIN_OPAQUE, BIN_MASKED, BIN_SOFTWARE,
     ];
-    assert_eq!(wgsl, HashMap::from(rust));
+    let mut rust = HashMap::from(rust);
+    rust.insert("CLUSTER_SHAPES", horizon_render3d::nanite::payload::SHAPES_BIT);
+    // The records of the shape weights are written where the scene is extracted, and a test there compares these.
+    for name in ["SHAPES_NOW", "SHAPES_BEFORE", "SHAPES_AT_REST"] {
+        assert!(wgsl.remove(name).is_some(), "{name}");
+    }
+    assert_eq!(wgsl, rust);
 }
 
 /// The cook leaves as many cells empty as makes up for the size the shader draws the full ones in.
@@ -306,6 +312,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < found.count; i++) {",
         // At most one node from each of the 64 invocations.
         "for (var first = 0u; first < count; first += 8u) {",
+        // The rows of one vertex, whose count has 8 bits.
+        "for (var at = first; at < end; at += SHAPE_WORDS) {",
         // Both counts are 8 bits of the header.
         "for (var index = local; index < vertices; index += 32u) {",
         "for (var index = local; index < triangles; index += 32u) {",
