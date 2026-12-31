@@ -616,6 +616,53 @@ entity TestRoad {
         }
     }
 
+    /// In a program of its own, since other tests open files as well.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_game_that_is_cooked_leaves_no_file_open() {
+        const CHILD: &str = "HORIZON_TEST_COOKED_FILES";
+        const MODELS: usize = 60;
+        if std::env::var_os(CHILD).is_none() {
+            let name = "scene3d::pack::tests::a_game_that_is_cooked_leaves_no_file_open";
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let run = child.args([name, "--exact", "--nocapture"]).env(CHILD, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&run.stderr));
+            return;
+        }
+        let project = Folder::new("many-models");
+        let mut scene = "scene 3d\n".to_owned();
+        for at in 1..=MODELS {
+            scene += &format!("entity Part{at} {{ Mesh3D mesh {{ asset: \"{at}.obj\" }} }}\n");
+        }
+        let documents = ["Many.scene.hor".to_owned()];
+        std::fs::write(project.path().join(&documents[0]), scene).unwrap();
+        let open = || std::fs::read_dir(if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" }).unwrap().count();
+        let before = open();
+        for (round, is_stopped) in [false, false, true, true].into_iter().enumerate() {
+            // Other models each time, so that the cache has none of them.
+            for at in 1..=MODELS {
+                let text = format!("v 0 0 0\nv {at} 0 0\nv 0 {} 0\nf 1 2 3\n", round + 2);
+                std::fs::write(project.path().join(format!("{at}.obj")), text).unwrap();
+            }
+            let mut service = CookService::new(project.path(), WorkScheduler::new(3));
+            // A stop finds some models done, some being cooked and the others waiting.
+            match cook_game(&documents, &mut service, &mut |done, _| !is_stopped || done < MODELS / 4) {
+                Some(game) => {
+                    assert!(!is_stopped && game.problems.is_empty() && game.files.len() >= MODELS, "{:?}", game.problems);
+                }
+                None => assert!(is_stopped),
+            }
+            drop(service);
+            // The last worker may still be on its way out.
+            let began = std::time::Instant::now();
+            while open() > before + MODELS / 10 {
+                assert!(began.elapsed().as_secs() < 10, "round {round}: {} files are open, {before} were before", open());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
     #[test]
     fn publishing_cooks_only_the_referenced_block_shape() {
         let project = Folder::new("edited-block");

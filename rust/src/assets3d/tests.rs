@@ -807,6 +807,54 @@ fn requests_share_a_cook_until_the_last_one_gives_up() {
 }
 
 #[test]
+fn nothing_keeps_a_mesh_that_nobody_has_any_more() {
+    let project = Project::new();
+    project.write("a.obj", field(4, 0.1, ""));
+    project.write("b.obj", field(5, 0.1, ""));
+    let mut service = project.service();
+    let ticket = service.request(file("a.obj"), CookOptions::default());
+    let first = Arc::downgrade(&cooked(&service, ticket).unwrap().mesh);
+    let other = Arc::downgrade(&cook(&mut service, file("b.obj")).unwrap().mesh);
+    assert!(first.upgrade().is_some() && other.upgrade().is_some());
+
+    // Nobody pumps the scheduler. The service keeps the version before the newest one, so the model is made anew twice.
+    for cells in [6, 7] {
+        project.write("a.obj", field(cells, 0.2, ""));
+        service.changed(&AssetPath::new("a.obj"));
+        wait("cooking again", || (!service.is_renewing()).then_some(()));
+    }
+    let newest = Arc::downgrade(&cooked(&service, ticket).unwrap().mesh);
+    wait("letting go of the first one", || first.upgrade().is_none().then_some(()));
+    assert!(newest.upgrade().is_some());
+
+    let work = Arc::downgrade(service.work());
+    drop(service);
+    wait("letting go of all", || (newest.upgrade().is_none() && other.upgrade().is_none() && work.upgrade().is_none()).then_some(()));
+}
+
+#[test]
+fn a_service_that_goes_while_it_cooks_leaves_nothing() {
+    let project = Project::new();
+    let mut service = project.service();
+    project.write("done.obj", field(4, 0.1, ""));
+    let done = Arc::downgrade(&cook(&mut service, file("done.obj")).unwrap().mesh);
+    let tickets: Vec<_> = (0..12)
+        .map(|at| {
+            let name = format!("{at}.obj");
+            project.write(&name, field(100 + at, 0.1, ""));
+            service.request(file(&name), CookOptions::default())
+        })
+        .collect();
+    let is_cooking = |ticket: &CookTicket| matches!(service.state(*ticket), Some(CookState::Cooking { .. }));
+    wait("the first cook", || tickets.iter().any(is_cooking).then_some(()));
+    assert!(matches!(service.state(tickets[11]), Some(CookState::Waiting)));
+
+    let work = Arc::downgrade(service.work());
+    drop(service);
+    wait("letting go of all", || (done.upgrade().is_none() && work.upgrade().is_none()).then_some(()));
+}
+
+#[test]
 fn many_cooks_get_along_with_one_worker() {
     let project = Project::new();
     let mut service = CookService::new(&project.0, WorkScheduler::new(1));

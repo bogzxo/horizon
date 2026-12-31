@@ -1732,12 +1732,16 @@ fn work<T: Clone + Send + 'static>(
     title: String,
     run: impl FnOnce(&Arc<Live>, &Arc<Queue>) -> Result<T, CookFailure> + Send + 'static,
 ) {
-    let (queue, scheduler) = (queue.clone(), queue.work.clone());
-    let in_worker = (queue.clone(), cooked.clone());
+    // The scheduler keeps `done` until it is pumped, and most services have nobody who does that. So the worker takes
+    // the job out of here, or its result would stay for good, with its memory and its open file. `done` only finds a
+    // job that never ran.
+    let unstarted = Arc::new(Mutex::new(Some(cooked)));
+    let (scheduler, in_worker, never_ran) = (queue.work.clone(), queue.clone(), unstarted.clone());
     let worker = move |context: WorkContext| {
+        let Some(cooked) = locked(&unstarted).take() else { return Ok(()) };
         // Made here and not outside: a scheduler that drops work it never ran holds its own lock, and ending
-        // the job starts the next. `done` ends a job that never ran.
-        let running = Running(in_worker.0, in_worker.1);
+        // the job starts the next.
+        let running = Running(in_worker, cooked);
         let Running(queue, job) = &running;
         _ = job.live.context.set(context);
         *locked(&job.state) = CookState::Cooking { progress: 0.0 };
@@ -1757,7 +1761,14 @@ fn work<T: Clone + Send + 'static>(
         drop(running);
         answer
     };
-    let done = move |_| queue.end(&cooked, CookFailure::Cancelled);
+    // The queue has the scheduler, so nothing in there may have the queue.
+    let queue = Arc::downgrade(queue);
+    let done = move |_| {
+        let cooked = locked(&never_ran).take();
+        if let (Some(queue), Some(cooked)) = (queue.upgrade(), cooked) {
+            queue.end(&cooked, CookFailure::Cancelled);
+        }
+    };
     scheduler.start(key, title, worker, Some(Box::new(done)), true);
 }
 
