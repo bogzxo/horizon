@@ -9,6 +9,7 @@ What a game or a program has to change when it takes a new version of the engine
 - **`.groom` files have version 2.** Each strand names three guides, and a file can hold a changed style. Files of version 1 are refused, and the figure shows its hair cards; make them again with `make_groom.py`. In Rust, `Groom::guides` is now `Groom::follows`, and `Hair` has a `style`.
 - **The fields of `Material3D` are in groups:** `maps`, `emission`, `coat`, `glass` and the new ones below. `tile_size` in meters replaces `triplanar`.
 - **`Fence3D` is now `PathMesh3D`**, and `FenceSide3D` is `PathSide3D`. Scenes with the old name are refused. The fields keep their names.
+- **Painted edits of a `Landscape3D` have a new format.** Files of 5.1 are named in a warning and not loaded.
 - **`SecondaryWindowRegistry` and `DesktopServices::refresh_monitors_in_loop` take a `WindowLoop`** in place of winit's `ActiveEventLoop`. `WindowLoop::here(events)` makes one.
 
 ### New
@@ -40,6 +41,7 @@ What a game or a program has to change when it takes a new version of the engine
 ### Faster
 
 - **Shadows:** a part of a shadow map in which something moves keeps the depth of what stands still. Before, everything in it was drawn again.
+- **Loading:** a scene shows its first frame before all of its models are loaded, and a covered window draws less.
 - **Animated characters:** parts of a character that aren't visible are left out, and distant parts are drawn with less detail. Models with bones are cooked again once.
 
 ### Fixed
