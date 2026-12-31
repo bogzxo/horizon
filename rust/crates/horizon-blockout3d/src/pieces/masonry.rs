@@ -18,7 +18,11 @@ pub struct Masonry {
     pub origin: Vec3,
 }
 
-const LONGEST: f64 = 0.6;
+/// Minimum brick dimension in metres along any axis.
+pub const MASONRY_MIN: f32 = 0.025;
+/// Maximum brick dimension in metres along any axis.
+pub const MASONRY_MAX: f32 = 0.6;
+const LONGEST: f64 = MASONRY_MAX as f64;
 const MOST_COURSES: i64 = 64;
 const MOST_GRID_CELLS: f64 = 150_000.0;
 
@@ -27,18 +31,23 @@ pub(super) struct Courses {
     origin: DVec3,
     axes: DMat3,
     joint: DVec3,
+    unit: Vec3,
 }
 
 impl Courses {
     pub(super) fn new(masonry: Masonry, scale: Vec3, along: Vec3, up: Vec3) -> Option<Self> {
-        let unit = masonry.unit.as_dvec3();
-        if !unit.is_finite() || unit.min_element() < 0.025 || unit.max_element() > LONGEST || !masonry.origin.is_finite() {
+        if !masonry.unit.is_finite()
+            || masonry.unit.min_element() < MASONRY_MIN
+            || masonry.unit.max_element() > MASONRY_MAX
+            || !masonry.origin.is_finite()
+        {
             return None;
         }
+        let unit = masonry.unit.as_dvec3();
         let x = along.reject_from_normalized(up).try_normalize()?;
         let axes = DMat3::from_cols(x.as_dvec3(), up.as_dvec3(), x.cross(up).as_dvec3());
         let joint = unit * DVec3::new(0.5, 1.0, 0.5);
-        Some(Self { origin: (masonry.origin * scale).as_dvec3(), axes, joint })
+        Some(Self { origin: (masonry.origin * scale).as_dvec3(), axes, joint, unit: masonry.unit })
     }
 
     fn into_courses(self, at: DVec3) -> DVec3 {
@@ -138,7 +147,7 @@ impl Courses {
         let stock = Arc::new(Stock::new(&mesh, &Affine3A::IDENTITY).map_err(|_| PiecesError::Torn)?);
         let slots = stock.slots();
         let (low, high) = stock.bounds();
-        let boxes = self.boxes(low, high, wanted, seed).ok_or(PiecesError::Torn)?;
+        let boxes = self.boxes(low, high, wanted, seed)?;
         let interior = Arc::new(vec![MaterialSlot::opaque("masonry joint")]);
         let pieces = each(run, boxes.len(), move |index| -> Result<Vec<Piece>, PiecesError> {
             let (low, high) = boxes[index];
@@ -172,11 +181,12 @@ impl Courses {
         Ok(rubble)
     }
 
-    fn boxes(self, low: DVec3, high: DVec3, wanted: u32, seed: u32) -> Option<Vec<(DVec3, DVec3)>> {
+    fn boxes(self, low: DVec3, high: DVec3, wanted: u32, seed: u32) -> Result<Vec<(DVec3, DVec3)>, PiecesError> {
+        let size = (high - low).abs().as_vec3();
         let low = low / self.joint;
         let high = high / self.joint;
         if low.abs().max_element().max(high.abs().max_element()) > 1e7 || (high - low).max_element() > 512.0 {
-            return None;
+            return Err(PiecesError::TooManyBricks { unit: self.unit, size });
         }
         let first = low.y.floor() as i64;
         let last = high.y.ceil() as i64;
@@ -203,14 +213,14 @@ impl Courses {
                     (a.y, b.y) = (course as f64, (course + 1) as f64);
                     boxes.push((a * self.joint, b * self.joint));
                     if boxes.len() > 4096 {
-                        return None;
+                        return Err(PiecesError::TooManyBricks { unit: self.unit, size });
                     }
                     from = to;
                 }
                 across += 2;
             }
         }
-        Some(boxes)
+        Ok(boxes)
     }
 }
 

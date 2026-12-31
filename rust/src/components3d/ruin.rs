@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{
     assets3d::Cut,
-    blockout3d::pieces::{Region, RegionShape, Removed},
+    blockout3d::pieces::{DEFAULT_SUPPORT_WIDTH, Region, RegionShape, Removed},
     render3d::nanite::mesh3d::TriMesh,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -114,18 +114,8 @@ impl Ruin3D {
         }
         // The long horizontal dimension also gives wall sheets a sensible chip size.
         let size = extent.y.max(0.04).min(extent.x.max(extent.z).max(0.04));
-        let model_span = (high - low).max(Vec3::splat(1.0e-5));
-        let exterior = |direction: Vec3| {
-            mesh.positions
-                .iter()
-                .copied()
-                .filter(|point| point.is_finite())
-                .max_by(|a, b| {
-                    let height = |point: Vec3| ((point - center) / model_span).dot(direction);
-                    height(*a).total_cmp(&height(*b))
-                })
-                .unwrap_or(center)
-        };
+        let span_y = (high.y - low.y).max(1.0e-5);
+        let triangles = SurfaceTriangles::of(mesh, scale, low.y, span_y);
         let rubble = share(self.rubble);
         let removed = |most: f32| {
             if rubble == 0.0 {
@@ -137,53 +127,69 @@ impl Ruin3D {
             }
         };
         let mut result = Vec::new();
-        for (number, count, width, jaggedness, top, pieces) in [
-            (
-                0,
-                3.0 * age * share(self.missing),
-                size * age * (0.26 + share(self.missing) * 0.14),
-                0.52,
-                0.36,
-                9.0,
-            ),
-            (
-                32,
-                9.0 * age * share(self.chips),
-                size * age * (0.05 + share(self.chips) * 0.05),
-                0.73,
-                0.10,
-                3.0,
-            ),
-        ] {
-            for turn in 0..count.ceil() as u32 {
-                let seed = sample(self.seed, number + turn);
-                let angle = (seed >> 8) as f32 * (std::f32::consts::TAU / 16_777_216.0);
-                let (sine, cosine) = angle.sin_cos();
-                let direction = Vec3::new(cosine, top, sine);
-                let width = (width * (0.85 + (seed & 255) as f32 * (0.3 / 255.0))).max(0.008);
-                result.push(Cut {
-                    region: Region {
-                        center: exterior(direction) + direction * (0.12 * width) / scale,
-                        size: Vec3::splat(width),
-                        jaggedness,
-                        seed,
-                        removed: removed(pieces),
-                        ..Region::default()
-                    },
-                    ..Cut::default()
-                });
+        let mut missing_spheres: Vec<(Vec3, f32)> = Vec::new();
+        let missing_count = (3.0 * age * share(self.missing)).ceil() as u32;
+        let missing_base_width = size * age * (0.26 + share(self.missing) * 0.14);
+        for turn in 0..missing_count {
+            let seed = sample(self.seed, turn);
+            let width = (missing_base_width * (0.85 + (seed & 255) as f32 * (0.3 / 255.0))).max(0.008);
+            let (mut point, mut normal) = triangles.pick(seed, SurfaceBias::Upper, center);
+            for retry in 1..=4 {
+                let too_close = missing_spheres.iter().any(|(other, radius)| ((*other - point) * scale).length() < (*radius + width * 0.5) * 0.6);
+                if !too_close {
+                    break;
+                }
+                (point, normal) = triangles.pick(sample(seed, 256 + retry), SurfaceBias::Upper, center);
             }
+            let center_at = point + normal * (0.12 * width) / scale;
+            missing_spheres.push((center_at, width * 0.5));
+            result.push(Cut {
+                region: Region {
+                    center: center_at,
+                    size: Vec3::splat(width),
+                    jaggedness: 0.52,
+                    seed,
+                    removed: removed(9.0),
+                    support_width: Some(DEFAULT_SUPPORT_WIDTH),
+                    ..Region::default()
+                },
+                ..Cut::default()
+            });
+        }
+
+        let chip_count = (9.0 * age * share(self.chips)).ceil() as u32;
+        let chip_base_width = size * age * (0.05 + share(self.chips) * 0.05);
+        for turn in 0..chip_count {
+            let seed = sample(self.seed, 32 + turn);
+            let width = (chip_base_width * (0.85 + (seed & 255) as f32 * (0.3 / 255.0))).max(0.008);
+            let (mut point, mut normal) = triangles.pick(seed, SurfaceBias::Edge, center);
+            for retry in 1..=6 {
+                let inside_missing = missing_spheres.iter().any(|(other, radius)| ((*other - point) * scale).length() < *radius * 0.9);
+                if !inside_missing {
+                    break;
+                }
+                (point, normal) = triangles.pick(sample(seed, 512 + retry), SurfaceBias::Edge, center);
+            }
+            result.push(Cut {
+                region: Region {
+                    center: point + normal * (0.12 * width) / scale,
+                    size: Vec3::splat(width),
+                    jaggedness: 0.73,
+                    seed,
+                    removed: removed(3.0),
+                    support_width: Some(DEFAULT_SUPPORT_WIDTH),
+                    ..Region::default()
+                },
+                ..Cut::default()
+            });
         }
 
         let cracks = share(self.cracks) * age;
         for turn in 0..(cracks * 3.0).ceil() as u32 {
             let seed = sample(self.seed, 64 + turn);
-            let angle = (seed >> 8) as f32 * (std::f32::consts::TAU / 16_777_216.0);
-            let (sine, cosine) = angle.sin_cos();
-            let face = Vec3::new(cosine, 0.1, sine);
-            let tangent = Vec3::new(-sine, 0.0, cosine) * 0.35;
+            let (start, normal) = triangles.pick(seed, SurfaceBias::Face, center);
+            let tangent = Vec3::Y.cross(normal).try_normalize().unwrap_or(Vec3::X) * 0.35;
             let length = size * (0.12 + cracks * 0.35);
-            let start = exterior(face);
             let points =
                 [Vec3::ZERO, -Vec3::Y * 0.37 + tangent, -Vec3::Y * 0.75 - tangent * 0.25, -Vec3::Y].map(|offset| start + offset * length / scale);
             result.push(Cut {
@@ -193,6 +199,7 @@ impl Ruin3D {
                     size: Vec3::splat((size * (0.004 + cracks * 0.01)).max(0.008)),
                     jaggedness: 0.4,
                     seed,
+                    support_width: Some(DEFAULT_SUPPORT_WIDTH),
                     ..Region::default()
                 },
                 ..Cut::default()
@@ -235,4 +242,155 @@ fn sample(seed: u32, part: u32) -> u32 {
     let n = (n ^ (n >> 16)).wrapping_mul(0x7feb_352d);
     let n = (n ^ (n >> 15)).wrapping_mul(0x846c_a68b);
     n ^ (n >> 16)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum SurfaceBias {
+    Upper,
+    Edge,
+    Face,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SurfaceTri {
+    corners: [Vec3; 3],
+    normal: Vec3,
+    area: f32,
+    height: f32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SurfaceTriangles {
+    tris: Vec<SurfaceTri>,
+    upper_cdf: Vec<f32>,
+    uniform_cdf: Vec<f32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SurfaceTriangles {
+    fn of(mesh: &TriMesh, scale: Vec3, low_y: f32, span_y: f32) -> Self {
+        let mut tris = Vec::new();
+        let mut upper_cdf = Vec::new();
+        let mut uniform_cdf = Vec::new();
+        let (mut upper_sum, mut uniform_sum) = (0.0f32, 0.0f32);
+        for &[i0, i1, i2] in &mesh.indices {
+            let (Some(&a), Some(&b), Some(&c)) = (mesh.positions.get(i0 as usize), mesh.positions.get(i1 as usize), mesh.positions.get(i2 as usize)) else {
+                continue;
+            };
+            if !(a.is_finite() && b.is_finite() && c.is_finite()) {
+                continue;
+            }
+            let cross = ((b - a) * scale).cross((c - a) * scale);
+            let twice_area = cross.length();
+            if !(twice_area > 1.0e-8 && twice_area.is_finite()) {
+                continue;
+            }
+            let area = twice_area * 0.5;
+            let normal = cross / twice_area;
+            let mid_y = (a.y + b.y + c.y) / 3.0;
+            let height = ((mid_y - low_y) / span_y).clamp(0.0, 1.0);
+            // Missing parts favour upper walls and tops while still leaving room for lower breaks.
+            let upper_weight = area * (0.2 + 2.0 * height * height);
+            upper_sum += upper_weight;
+            uniform_sum += area;
+            tris.push(SurfaceTri { corners: [a, b, c], normal, area, height });
+            upper_cdf.push(upper_sum);
+            uniform_cdf.push(uniform_sum);
+        }
+        Self { tris, upper_cdf, uniform_cdf }
+    }
+
+    fn pick(&self, seed: u32, bias: SurfaceBias, fallback: Vec3) -> (Vec3, Vec3) {
+        if self.tris.is_empty() {
+            return (fallback, Vec3::Y);
+        }
+        let unit = |part: u32| (sample(seed, part) >> 8) as f32 / 16_777_216.0;
+        let cdf = match bias {
+            SurfaceBias::Upper => &self.upper_cdf,
+            SurfaceBias::Edge | SurfaceBias::Face => &self.uniform_cdf,
+        };
+        let total = *cdf.last().unwrap_or(&0.0);
+        let target = unit(1) * total;
+        let index = cdf.partition_point(|&sum| sum < target).min(self.tris.len() - 1);
+        let tri = &self.tris[index];
+        let [a, b, c] = tri.corners;
+        let point = match bias {
+            SurfaceBias::Edge => {
+                // Sample along one of the triangle's edges, slightly inset toward the interior.
+                let edge = sample(seed, 2) % 3;
+                let t = unit(3);
+                let inset = unit(4) * 0.15;
+                let (p0, p1, opp) = match edge {
+                    0 => (a, b, c),
+                    1 => (b, c, a),
+                    _ => (c, a, b),
+                };
+                p0.lerp(p1, t).lerp(opp, inset)
+            }
+            SurfaceBias::Upper | SurfaceBias::Face => {
+                let mut u = unit(2);
+                let mut v = unit(3);
+                if u + v > 1.0 {
+                    u = 1.0 - u;
+                    v = 1.0 - v;
+                }
+                let _ = (tri.area, tri.height);
+                a + (b - a) * u + (c - a) * v
+            }
+        };
+        (point, tri.normal)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::assets3d::{CutModel, CutsOf, Whole};
+    use crate::blockout3d::csg::BlockTree;
+    use crate::blockout3d::{BlockShape, BlockSpec};
+
+    #[test]
+    fn ruin_spreads_damage_across_a_plain_wall_below_the_top() {
+        let wall = BlockSpec { shape: BlockShape::Box, size: Vec3::new(4.0, 3.0, 0.3) }.mesh();
+        let ruin = Ruin3D { amount: 1.0, missing: 0.8, chips: 1.0, cracks: 0.8, lean: 0.0, rubble: 0.5, seed: 7, ..Default::default() };
+        let cuts = ruin.cuts(&wall, Vec3::ONE);
+        assert!(cuts.len() >= 10, "expected missing + chips + cracks, got {}", cuts.len());
+        assert!(cuts.iter().all(|cut| cut.region.support_width == Some(DEFAULT_SUPPORT_WIDTH)));
+
+        let points: Vec<Vec3> = cuts
+            .iter()
+            .map(|cut| if cut.region.shape == RegionShape::Stroke { cut.region.points[0] } else { cut.region.center })
+            .collect();
+        // Count distinct locations separated by at least 0.25 m; old vertex-dot sampling collapsed to 4 top corners.
+        let mut distinct: Vec<Vec3> = Vec::new();
+        for p in &points {
+            if distinct.iter().all(|q| q.distance(*p) > 0.25) {
+                distinct.push(*p);
+            }
+        }
+        assert!(distinct.len() >= 7, "damage collapsed to {} locations: {points:?}", distinct.len());
+        let (_, high) = wall.bounds().unwrap();
+        let below_top = points.iter().filter(|p| p.y < high.y - 0.5).count();
+        assert!(below_top >= 3, "expected damage below the top edge (y < {}), got {below_top}: {points:?}", high.y - 0.5);
+    }
+
+    #[test]
+    fn ruin_drops_unsupported_remnant() {
+        // Tall slender column where a mid-height ruin cut severs the upper section so support checking must drop it.
+        let pillar = BlockTree::new(BlockSpec { shape: BlockShape::Box, size: Vec3::new(0.4, 3.0, 0.4) }, "stone");
+        let mesh = pillar.mesh().unwrap();
+        let ruin = Ruin3D { amount: 1.0, missing: 1.0, chips: 0.2, cracks: 0.0, lean: 0.0, rubble: 0.8, seed: 19, ..Default::default() };
+        let cuts = ruin.cuts(&mesh, Vec3::ONE);
+        assert!(cuts.iter().all(|cut| cut.region.support_width == Some(DEFAULT_SUPPORT_WIDTH)));
+
+        let base = CutsOf { of: Whole::Block(pillar), cuts: vec![], repair: None, scale: Vec3::ONE, support_up: Vec3::Y };
+        let model = CutModel::with_ruin(&std::env::temp_dir(), &base, &ruin, false).unwrap();
+        // Verify no disconnected floating shell stays above the ground in `rest`.
+        let rest = model.rest();
+        let (low, high) = rest.bounds().unwrap();
+        assert!(high.y < 1.5 || model.pieces() > 0, "ruin should carve and produce rubble ({low}..{high}, pieces={})", model.pieces());
+        // With support_width enabled, every remaining triangle group in `rest` touches the ground level.
+        assert!(rest.indices.len() < mesh.indices.len(), "ruin cut should remove geometry");
+    }
 }

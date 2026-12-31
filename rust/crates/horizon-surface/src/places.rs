@@ -1,7 +1,7 @@
 //! Places for plants all over a surface. They are worked out from the mesh alone, and which of them have a plant is decided afterwards
 //! by what grows there. So a stroke of a brush adds plants and takes them away, and leaves all others where they stand.
 
-use glam::{IVec3, Quat, Vec3};
+use glam::{Quat, Vec3};
 
 use crate::cells::{NEIGHBORS_WITH_SELF, area, triangles};
 use crate::chance::Chance;

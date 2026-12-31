@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bake::{Source, append, digest_of, failure, fragment, source_of, spread, used_images};
 use super::{AssetPath, Bake, BakeState, CookFailure, CookId, Whole};
-use crate::blockout3d::pieces::{Carved, INTERIOR, Region, Removed, Run, carve_upright};
+use crate::blockout3d::pieces::{Carved, INTERIOR, MasonrySkipped, Region, Removed, Run, carve_upright};
 use crate::components3d::Ruin3D;
 use crate::physics3d::{Fragment3D, Ground3D, settle_cut};
 use crate::render3d::nanite::mesh3d::TriMesh;
@@ -153,6 +153,11 @@ impl CutModel {
     /// Shells where a support check couldn't be completed, even though the region cut succeeded.
     pub fn unchecked_support(&self) -> usize {
         self.carved.unchecked_support
+    }
+
+    /// Regions where masonry was requested but fell back to the rough fracture, with the reason.
+    pub fn masonry_skipped(&self) -> &[(usize, MasonrySkipped)] {
+        &self.carved.masonry_skipped
     }
 
     /// Pieces of rubble that are there.
@@ -411,7 +416,7 @@ mod tests {
         assert_eq!(&final_build.of.cuts[..base.cuts.len()], &base.cuts);
         assert!(final_build.of.cuts.iter().any(|cut| matches!(cut.region.removed, Removed::Moved(_))));
         assert_eq!(final_build.taken(), preview.taken());
-        assert!(preview.pieces() <= final_build.pieces());
+        assert!(preview.pieces() < final_build.pieces(), "preview {} should be fewer than final {}", preview.pieces(), final_build.pieces());
         assert_eq!(final_build.of, CutModel::with_ruin(&root, &base, &ruin, false).unwrap().of);
         assert_ne!(final_build.of, CutModel::with_ruin(&root, &base, &Ruin3D { seed: 22, ..ruin.clone() }, false).unwrap().of);
         assert_eq!(ruin.growth(Default::default()).unwrap().amount, 0.6);
