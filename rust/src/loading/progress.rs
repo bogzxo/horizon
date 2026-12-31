@@ -266,7 +266,7 @@ impl Progress {
                 // Where there are more than ever before nobody knows how many it will be.
                 Some(all) if seen.compiled > all => ("Compiling shaders", seen.compiled.to_string()),
                 Some(all) if seen.compiled > 0 => ("Compiling shaders", format!("{} of {all}", seen.compiled)),
-                None if seen.compiled == self.before => ("Rendering first frame", String::new()),
+                None if seen.compiled == self.before && !seen.makes => ("Rendering first frame", String::new()),
                 _ => ("Compiling shaders", String::new()),
             },
             Step::Geometry => ("Loading geometry", of(seen.pages[1], pages)),
