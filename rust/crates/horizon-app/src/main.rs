@@ -21,6 +21,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     horizon::graphics::cpu_vulkan::limit_vector_width();
+    horizon::core::allow_many_open_files();
     hidl_std::ui::set_host(Some(Box::new(desk::Desk::new())));
     let code = match hidl_cli::run_bundled_self() {
         Some(Ok(code)) => code,
