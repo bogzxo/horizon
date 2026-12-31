@@ -6,10 +6,10 @@
 //! first start has them as well: [`recent`] gives them to whoever publishes, and [`ship`] takes them back in the game.
 //! A program can have them in a file beside it too, [`BESIDE`], for its own first start on a computer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use wgpu::hal::dx12::{SHADER_STORE, ShaderRequest, ShaderStore};
@@ -37,6 +37,7 @@ type Shaders = HashMap<Hash, Vec<u8>>;
 
 struct Store {
     folder: PathBuf,
+    writer: &'static Writer,
     /// Which `dxcompiler.dll` it is, as part of every name.
     compiler: Hash,
 }
@@ -50,6 +51,85 @@ static BROUGHT: LazyLock<Shaders> = LazyLock::new(|| {
     file.map(|bytes| taken_apart(&bytes)).unwrap_or_default()
 });
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+static WRITER: Writer = Writer::new(write);
+
+/// Writes files on a thread of its own, one after the other, so that no pipeline waits for the disk. The thread ends when there is
+/// nothing left to write.
+struct Writer {
+    write: fn(&Path, &[u8]),
+    waiting: Mutex<Waiting>,
+    is_done: Condvar,
+}
+
+struct Waiting {
+    /// Each stays here until it is on the disk, for a pipeline that wants the same shader meanwhile.
+    files: BTreeMap<PathBuf, Arc<[u8]>>,
+    is_writing: bool,
+}
+
+impl Writer {
+    const fn new(write: fn(&Path, &[u8])) -> Self {
+        Self { write, waiting: Mutex::new(Waiting { files: BTreeMap::new(), is_writing: false }), is_done: Condvar::new() }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&'static self, path: PathBuf, file: Vec<u8>) {
+        let mut waiting = self.lock();
+        waiting.files.insert(path, file.into());
+        if std::mem::replace(&mut waiting.is_writing, true) {
+            return;
+        }
+        drop(waiting);
+        // Without a thread to be had it is written here.
+        if std::thread::Builder::new().name("Keep shaders".into()).spawn(|| self.write_all()).is_err() {
+            self.write_all();
+        }
+    }
+
+    fn write_all(&self) {
+        let mut waiting = self.lock();
+        while let Some((path, file)) = waiting.files.first_key_value().map(|(path, file)| (path.clone(), file.clone())) {
+            drop(waiting);
+            (self.write)(&path, &file);
+            waiting = self.lock();
+            waiting.files.remove(&path);
+        }
+        waiting.is_writing = false;
+        self.is_done.notify_all();
+    }
+
+    fn get(&self, path: &Path) -> Option<Arc<[u8]>> {
+        self.lock().files.get(path).cloned()
+    }
+
+    fn finish(&self) {
+        let mut waiting = self.lock();
+        while waiting.is_writing {
+            waiting = self.is_done.wait(waiting).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Waits with the last handle of a device until every shader is on the disk.
+#[derive(Debug)]
+pub(crate) struct Finish;
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        WRITER.finish();
+    }
+}
+
+fn write(path: &Path, file: &[u8]) {
+    // Two programs may write the same one at the same time. Each has a name of its own until the file is whole.
+    let new = path.with_extension(format!("{}.tmp", std::process::id()));
+    if fs::write(&new, file).and_then(|()| fs::rename(&new, path)).is_err() {
+        _ = fs::remove_file(new);
+    }
+}
 
 /// From here on compiled shaders are kept in `folder`, or in the one that `HORIZON_SHADERS` names. Only the first call of a
 /// program counts.
@@ -63,7 +143,7 @@ pub fn keep_in(folder: PathBuf) {
     let compiler = *blake3::Hasher::new().update(VERSION).update(&length.to_le_bytes()).finalize().as_bytes();
     let tidied = folder.clone();
     _ = std::thread::Builder::new().name("Old shaders".into()).spawn(move || remove_old(&tidied));
-    _ = SHADER_STORE.set(Box::new(Store { folder, compiler }));
+    _ = SHADER_STORE.set(Box::new(Store { folder, writer: &WRITER, compiler }));
 }
 
 /// Takes the shaders that came with a game, as [`recent`] put them together.
@@ -87,6 +167,7 @@ fn taken_apart(bytes: &[u8]) -> Shaders {
 /// The shaders that programs of the engine used on this computer in the last days, for a game that is published, and
 /// after them those beside this program, which a game needs that nobody has drawn here yet.
 pub fn recent() -> Vec<u8> {
+    WRITER.finish();
     recent_in(FOLDER.get().map(PathBuf::as_path), &BROUGHT)
 }
 
@@ -164,17 +245,10 @@ impl Store {
     fn brought(&self, name: &blake3::Hash, brought: &Shaders) -> Option<Vec<u8>> {
         let file = brought.get(name.as_bytes())?;
         let shader = shader_of(file)?;
-        self.write(&self.path(name), file);
+        self.writer.add(self.path(name), file.clone());
         Some(shader.to_vec())
     }
 
-    fn write(&self, path: &Path, file: &[u8]) {
-        // Two programs may write the same one at the same time. Each has a name of its own until the file is whole.
-        let new = path.with_extension(format!("{}.tmp", std::process::id()));
-        if fs::write(&new, file).and_then(|()| fs::rename(&new, path)).is_err() {
-            _ = fs::remove_file(new);
-        }
-    }
 }
 
 impl ShaderStore for Store {
@@ -190,6 +264,9 @@ impl ShaderStore for Store {
             }
             return Some(shader.to_vec());
         }
+        if let Some(shader) = self.writer.get(&path).and_then(|file| shader_of(&file).map(<[u8]>::to_vec)) {
+            return Some(shader);
+        }
         let shipped = SHIPPED.lock().unwrap_or_else(PoisonError::into_inner);
         let file = shipped.as_ref().and_then(|shipped| shipped.get(name.as_bytes()));
         if let Some(shader) = file.and_then(|file| shader_of(file)) {
@@ -202,7 +279,7 @@ impl ShaderStore for Store {
     fn save(&self, request: &ShaderRequest<'_>, shader: &[u8]) {
         let mut file = blake3::hash(shader).as_bytes().to_vec();
         file.extend_from_slice(shader);
-        self.write(&self.path(&self.name(request)), &file);
+        self.writer.add(self.path(&self.name(request)), file);
     }
 }
 
@@ -218,13 +295,14 @@ mod tests {
     fn a_shader_is_kept_and_a_damaged_one_is_not_used() {
         let folder = std::env::temp_dir().join(format!("horizon-shaders-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
-        let store = Store { folder: folder.clone(), compiler: [1; HASH] };
+        let store = Store { folder: folder.clone(), writer: &WRITER, compiler: [1; HASH] };
         assert_eq!(store.load(&request("a")), None);
         store.save(&request("a"), b"compiled a");
         store.save(&request("b"), b"compiled b");
+        WRITER.finish();
         assert_eq!(store.load(&request("a")).as_deref(), Some(&b"compiled a"[..]));
         assert_eq!(store.load(&ShaderRequest { switches: "fxc", ..request("a") }), None);
-        assert_eq!(Store { folder: folder.clone(), compiler: [2; HASH] }.load(&request("a")), None);
+        assert_eq!(Store { folder: folder.clone(), writer: &WRITER, compiler: [2; HASH] }.load(&request("a")), None);
 
         // Half a file, as after the power went.
         let path = store.path(&store.name(&request("b")));
@@ -259,9 +337,40 @@ mod tests {
         assert_eq!(store.brought(&name, &taken_apart(&taken[..taken.len() - 1])), None);
         assert_eq!(store.brought(&name, &taken_apart(&taken)).as_deref(), Some(&b"compiled a"[..]));
         assert_eq!(store.load(&request("a")).as_deref(), Some(&b"compiled a"[..]));
+        WRITER.finish();
         assert_eq!(recent_in(Some(&folder), &none), taken);
         // One that is in both comes along once.
         assert_eq!(recent_in(Some(&folder), &beside), taken);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The disk takes its time, and the pipeline that wanted the shader goes on.
+    #[test]
+    fn no_pipeline_waits_until_its_shader_is_on_the_disk() {
+        static DISK: Mutex<()> = Mutex::new(());
+        static SLOW: Writer = Writer::new(|path, file| {
+            drop(DISK.lock().unwrap());
+            write(path, file);
+        });
+        let folder = std::env::temp_dir().join(format!("horizon-slow-shaders-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let store = || Store { folder: folder.clone(), writer: &SLOW, compiler: [1; HASH] };
+        let busy = DISK.lock().unwrap();
+        let (done, is_done) = std::sync::mpsc::channel();
+        let saves = store();
+        let pipeline = std::thread::spawn(move || {
+            saves.save(&request("a"), b"compiled a");
+            saves.save(&request("b"), b"compiled b");
+            done.send(saves.load(&request("a"))).unwrap();
+        });
+        let shader = is_done.recv_timeout(Duration::from_secs(20));
+        let written = files(&folder).len();
+        drop(busy);
+        pipeline.join().unwrap();
+        SLOW.finish();
+        assert_eq!(shader.expect("it waits for the disk").as_deref(), Some(&b"compiled a"[..]));
+        assert_eq!((written, files(&folder).len()), (0, 2));
+        assert_eq!(store().load(&request("b")).as_deref(), Some(&b"compiled b"[..]));
         fs::remove_dir_all(folder).unwrap();
     }
 }

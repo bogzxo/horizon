@@ -22,10 +22,14 @@ impl Physics3D {
     ///
     /// `World::fixed_update` does this by itself after every component has had its turn.
     pub fn tick(world: &mut World, dt: f32) {
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        let mut parts = crate::tick_profile::Parts::begin();
         let Some(physics) = world.resources.get_mut::<Self>() else { return };
         if let Some(prepare) = physics.prepare {
             prepare(world);
         }
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        parts.was("shapes");
         let Some(physics) = world.resources.get_mut::<Self>() else { return };
         // Only its box is taken out. `World::with_resource` would make a new one each time.
         let Some(mut state) = physics.state.take() else { return };
@@ -33,23 +37,38 @@ impl Physics3D {
         let (gravity, kinds) = (physics.gravity, physics.kinds);
         let out = catch_unwind(AssertUnwindSafe(|| {
             state.sync(world, &shapes, kinds);
+            #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+            parts.was("sync");
             if dt > 0.0 {
                 // Without a painted ground and without weather every floor has the grip its collider has.
                 if kinds.is_some() || world.resources.contains::<WeatherNow>() {
                     state.feel_weather(world, kinds, gravity, dt);
                 }
+                #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+                parts.was("weather");
                 state.feel_water(world, gravity, dt);
+                #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+                parts.was("water");
                 state.step(dt, gravity);
+                #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+                parts.was("step");
             } else {
                 state.settle();
             }
             state.write_back(world);
+            #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+            parts.was("write");
             state.tell_blows(world, kinds);
             state.tell_splashes(world);
             state.tell_breaks(world, kinds);
+            state.feel_changes();
             state.ground.end_tick();
             state.laid.end_tick();
+            #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+            parts.was("tell");
         }));
+        #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
+        parts.report();
         if let Some(physics) = world.resources.get_mut::<Self>() {
             physics.state = Some(state);
             physics.shapes = shapes;

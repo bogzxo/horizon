@@ -22,7 +22,7 @@ use wgpu::{BindGroupLayoutEntry, ShaderStages};
 use crate::api::{Camera, Projection3D, RenderWorld3D};
 use crate::at_once::{array_at_once, join};
 use crate::frame::FrameContext;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::inputs::Input;
@@ -1202,10 +1202,15 @@ impl Grass {
     }
 
     /// The pipelines, ahead of the first frame, if it has grass or `always`.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
         let grows = world.grass.iter().any(|field| field.grows());
-        self.kit.prepare(always || grows, || Kit::new(gpu));
-        self.wet.prepare(grows && world.weather.as_ref().is_some_and(Weather3D::gets_wet), || Brushes::wet(gpu));
+        self.kit.prepare(first.needs_or_may(grows), || Kit::new(gpu));
+        self.wet.prepare(first.needs(grows && world.weather.as_ref().is_some_and(Weather3D::gets_wet)), || Brushes::wet(gpu));
+    }
+
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu) {
+        self.kit.ahead(gpu, Kit::new);
     }
 
     /// Has what draws wet grass made again from new shaders.
@@ -1214,6 +1219,10 @@ impl Grass {
         self.views.iter_mut().flatten().flatten().for_each(|patch| patch.groups = None);
     }
 
+    #[cfg(test)]
+    pub fn is_there(&self) -> bool {
+        self.kit.is_there()
+    }
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.kit.is_made()

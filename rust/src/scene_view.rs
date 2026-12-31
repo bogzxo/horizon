@@ -381,11 +381,13 @@ impl SceneView {
             landscape: awaits_landscape(world) || self.extractor.awaits_cells(),
             compiled: crate::graphics::pipeline_store::compiled(),
             drawn: self.extractor.was_drawn(),
+            makes: self.extractor.lacks_pipelines(),
             // Somebody works in it before the last of these is there.
             light: 1.0,
             ..Seen::default()
         };
         self.loading.next(seen, Instant::now());
+        frame.loads |= self.loading.is_going();
         if let Some(next) = self.next_frame() {
             wake(frame, next);
         }

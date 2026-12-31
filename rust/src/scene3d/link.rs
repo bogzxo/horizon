@@ -409,6 +409,8 @@ pub struct SceneRenderer3D {
     /// What the last picture was to have ready.
     soon: Vec<Soon>,
     debug_drawings: u64,
+    /// Whether the pipelines that only a later scene may need are still to be ordered, once the first scene is whole.
+    ahead: bool,
     drawn: Stopwatch,
 }
 
@@ -754,7 +756,17 @@ pub(crate) struct Making3D {
     thread: std::thread::JoinHandle<SceneRenderer3D>,
     /// Takes the first frame. Without it only what every scene needs is made.
     first: Option<std::sync::mpsc::Sender<WorldFrame3D>>,
+    /// The newest one, with all that has loaded meanwhile.
+    newest: Arc<Mutex<Option<WorldFrame3D>>>,
 }
+
+/// So many frames at most are drawn on the thread that makes a renderer, until one brings little. The first has most of the meshes and
+/// textures of a scene, which takes a second or longer.
+#[cfg(not(target_arch = "wasm32"))]
+const CATCH_UP: usize = 8;
+/// Seconds that a frame may take in a window.
+#[cfg(not(target_arch = "wasm32"))]
+const LITTLE: f32 = 0.02;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Making3D {
@@ -762,16 +774,24 @@ impl Making3D {
     pub fn begin(device: &GraphicsDevice) -> Option<Self> {
         let (first, frame) = std::sync::mpsc::channel::<WorldFrame3D>();
         let device = device.clone();
+        let newest = Arc::new(Mutex::new(None::<WorldFrame3D>));
+        let given = newest.clone();
         let make = move || {
             let mut made = SceneRenderer3D::on(&device);
             let started = Stopwatch::start();
+            made.render.starts();
             made.render.begin();
             let begun = started.elapsed();
             let Ok(frame) = frame.recv() else { return made };
             let asked = started.elapsed();
-            // Only an editor's view rests, and there a scene with glass may be opened after one without. A game gets
-            // the pipelines of its glass on another thread when its first pane is there.
-            made.render.make(&frame, frame.link.rests.load(Ordering::Acquire));
+            // Only an editor's view rests. Somebody works in it, and it shows the scene as soon as it can.
+            // A scene with glass may be opened after one without. A game gets the pipelines of its glass when its first pane is there.
+            made.ahead = frame.link.rests.load(Ordering::Acquire);
+            if made.ahead {
+                made.render.make_least(&frame);
+            } else {
+                made.render.make(&frame, false);
+            }
             let pipelines = started.elapsed();
             // Some drivers go on compiling when something is first drawn.
             let mut encoder = device.encoder("The first 3D frame");
@@ -786,10 +806,20 @@ impl Making3D {
                 (recorded - pipelines) * 1000.0,
                 (started.elapsed() - recorded) * 1000.0
             );
+            for _ in 0..CATCH_UP {
+                let Some(frame) = given.lock().unwrap_or_else(PoisonError::into_inner).take() else { break };
+                let began = Stopwatch::start();
+                let mut encoder = device.encoder("A 3D frame before the first");
+                made.draw(&mut encoder, &frame);
+                device.submit(encoder);
+                if began.elapsed() < LITTLE {
+                    break;
+                }
+            }
             made
         };
         let thread = std::thread::Builder::new().name("3D renderer".into()).spawn(make).ok()?;
-        Some(Self { thread, first: Some(first) })
+        Some(Self { thread, first: Some(first), newest })
     }
 
     /// Whether it is being made for a scene that waits for it.
@@ -805,6 +835,29 @@ pub(crate) struct Making3D(crate::render3d::Rehearsal, WorldFrame3D, Stopwatch);
 impl Making3D {
     pub fn is_awaited(&self) -> bool {
         true
+    }
+}
+
+/// The renderer for a program that draws the frames of a [`GameEngine`](crate::GameEngine) itself. It is made like that of a window, beside the
+/// frames, and a scene is missing from them until then.
+#[derive(Default)]
+pub struct Scenes3D {
+    made: Option<Box<SceneRenderer3D>>,
+    making: Option<Making3D>,
+}
+
+impl Scenes3D {
+    /// `None` while it is made. Ask again with the next frame.
+    pub fn get(&mut self, device: &GraphicsDevice, frame: &WorldFrame3D) -> Option<&mut SceneRenderer3D> {
+        if self.made.is_none() {
+            self.made = SceneRenderer3D::ready(device, frame, &mut self.making).map(Box::new);
+        }
+        self.made.as_deref_mut()
+    }
+
+    /// Whether a scene waits for it, or for a part of its pipelines. A picture taken before lacks what those draw.
+    pub fn is_making(&self) -> bool {
+        self.making.as_ref().is_some_and(Making3D::is_awaited) || self.made.as_ref().is_some_and(|made| made.render.is_making())
     }
 }
 
@@ -855,6 +908,7 @@ impl SceneRenderer3D {
             outstanding: Outstanding::default(),
             soon: vec![],
             debug_drawings: 0,
+            ahead: false,
             drawn: Stopwatch::start(),
         }
     }
@@ -888,6 +942,8 @@ impl SceneRenderer3D {
             frame.link.will_read(device);
             // If the thread has ended by a fault that is seen below.
             _ = coming.first.take().map(|first| first.send(frame.clone()));
+        } else if !frame.views.is_empty() {
+            *coming.newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame.clone());
         }
         if !coming.thread.is_finished() {
             *making = Some(coming);
@@ -991,6 +1047,10 @@ impl SceneRenderer3D {
             self.render.receive_picks();
             self.pass_on_picks(&frame.link);
             rests = self.render.touch_up(encoder, frame, &mut self.layers);
+        }
+        if self.ahead && (rests || self.render.has_started()) {
+            self.ahead = false;
+            self.render.make_ahead();
         }
         let was_making = self.render.is_making();
         if !rests {

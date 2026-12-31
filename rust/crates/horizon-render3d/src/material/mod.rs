@@ -16,7 +16,7 @@ use self::textures::{MapArrays, MapError, map_bindings};
 use crate::at_once::{at_once, join};
 use crate::{RenderWorld3D, TEXTURE_ARRAYS, TexturePart, Weather3D};
 use crate::capture::view_slots;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::frame::{Commands, FrameContext};
 use crate::growth::Growths;
 use crate::pass::*;
@@ -379,9 +379,10 @@ impl Material {
     }
 
     fn with_sun(gpu: &Gpu, sun: bool) -> Self {
+        let (stages, classify_moves) = Self::both(gpu, sun);
         Self {
-            stages: Self::stages(gpu, sun),
-            classify_moves: BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu)),
+            stages,
+            classify_moves,
             arrays: MapArrays::new(gpu),
             tiles: Tiles::new(gpu, 1),
             crowns: gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -404,17 +405,17 @@ impl Material {
 
     /// The pipelines for wet surfaces, ahead of the first frame, if this world needs them. An editor doesn't have them ready
     /// either: they are as much work as all others here, and few scenes have rain.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
         let needed = world.weather.as_ref().is_some_and(Weather3D::gets_wet);
         let Self { wet, kernels, wet_kernels, .. } = self;
         let used = kernels_of(&world.materials);
         let each = |kernels: &mut [Late<Stage>], needed: bool, pass: usize| {
             for (list, kernel) in KERNELS.into_iter().zip(kernels) {
-                kernel.prepare(needed && used >> list & 1 != 0, || Self::kernel(gpu, pass, list));
+                kernel.prepare(first.needs(needed && used >> list & 1 != 0), || Self::kernel(gpu, pass, list));
             }
         };
         let extra = || each(&mut wet_kernels[..], needed, WET_KERNEL_PASS);
-        join(|| wet.prepare(needed, || Self::wet_stages(gpu)), || join(|| each(&mut kernels[..], true, KERNEL_PASS), extra));
+        join(|| wet.prepare(first.needs(needed), || Self::wet_stages(gpu)), || join(|| each(&mut kernels[..], true, KERNEL_PASS), extra));
     }
 
     /// The lists of tiles whose kernels are ready among those that `materials` need, one bit each. The others are started. Until
@@ -459,13 +460,17 @@ impl Material {
 
     /// Makes the pipelines again from new shaders. The textures stay.
     pub(crate) fn renew(&mut self, gpu: &Gpu) {
-        self.stages = Self::stages(gpu, FIXED_SUN);
-        self.classify_moves = BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu));
+        (self.stages, self.classify_moves) = Self::both(gpu, FIXED_SUN);
         (self.scene, self.maps) = (None, None);
         self.wet = Late::default();
         (self.kernels, self.wet_kernels) = (Box::default(), Box::default());
         self.views.clear();
         self.wet_views.clear();
+    }
+
+    /// What every frame needs.
+    fn both(gpu: &Gpu, sun: bool) -> (Vec<Stage>, Option<Stage>) {
+        join(|| Self::stages(gpu, sun), || BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu)))
     }
 
     fn classify_moves(gpu: &Gpu) -> Stage {

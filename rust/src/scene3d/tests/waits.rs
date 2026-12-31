@@ -11,7 +11,7 @@ use crate::assets3d::CookTicket;
 use crate::graphics::GraphicsDevice;
 use crate::render3d::Stats3D;
 use crate::render3d::nanite::{Coarsest, NaniteMesh, PageSource, PlantSway};
-use crate::scene3d::link::SceneRenderer3D;
+use crate::scene3d::link::{Scenes3D, SceneRenderer3D};
 use crate::scene3d::meshes::{MeshLibrary3D, MeshState3D};
 
 /// What the disk does that the stones lie on.
@@ -180,6 +180,40 @@ fn a_loading_screen_waits_for_a_slow_disk_but_not_for_a_full_memory() {
     assert!(full.after_the_last < 6.0, "nothing more could come for {} seconds", full.after_the_last);
     // The stones are there at their coarsest level.
     assert!(damaged.goes_without && damaged.missing > 0 && damaged.seconds < 6.0);
+}
+
+/// A scene goes on loading while the pipelines are compiled, and all of that came with the first frame of the window, which then stood still.
+#[test]
+#[ignore = "needs a GPU"]
+fn what_has_loaded_while_the_renderer_is_made_is_taken_in_beside_the_window() {
+    let (device, _) = pollster::block_on(GraphicsDevice::request_3d(&GraphicsDevice::instance_3d(), None)).unwrap();
+    let (mesh, asked) = (Arc::new(boulder()), Arc::new(OnceLock::new()));
+    let stone = move || ready(Arc::new(Stone { mesh: mesh.clone(), disk: Disk::Quick, asked: asked.clone() }));
+    let library = Meshes3D::shared(Arc::new(Mutex::new(Stones(vec![], Box::new(stone)))));
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&library));
+    stage.extractor.wait_for_renderer(true);
+    stage.move_to(stage.camera, Vec3::new(0.0, 0.0, 13.0));
+    let view = ViewRequest3D { extent: [1280, 720], ..Default::default() };
+    let (mut scenes, mut epochs, started) = (Scenes3D::default(), vec![], Instant::now());
+    let taken = loop {
+        // One more with each frame, until there are sixty.
+        let i = epochs.len();
+        if i < 60 {
+            let id = stage.mesh(Vec3::new((i % 10) as f32 * 2.2 - 9.9, (i / 10) as f32 * 2.2 - 5.5, 0.0));
+            stage.world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::new(&format!("stone{i}.glb"));
+        }
+        let frame = stage.extractor.extract(&stage.world, 1.0, &[view.clone()]);
+        if scenes.get(&device, &frame).is_some() {
+            break frame.link.taken();
+        }
+        epochs.push(frame.epoch);
+        assert!(started.elapsed() < Duration::from_secs(120), "the renderer isn't there after two minutes");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    println!("{} frames meanwhile, up to epoch {taken} was taken in", epochs.len());
+    assert!(epochs.len() > 60, "it was there before the scene was, so this says nothing");
+    assert!(taken >= epochs[59], "the window would have to take in what came after epoch {taken} of {}", epochs[59]);
 }
 
 /// Sixty stones in front of the place to which the first step puts the camera. In the file of the scene it looks the other way.

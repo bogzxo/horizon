@@ -21,7 +21,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 use crate::at_once::{array_at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
@@ -619,15 +619,22 @@ impl Light {
     }
 
     /// What the sky needs, ahead of the first frame with one, and what plants need if there are some or `always`.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
-        (self.apart.window, self.apart.any) = (true, always);
+        (self.apart.window, self.apart.any) = (true, first == First::Any);
         let Self { atmosphere, swaying, daylight, hair, responses, layouts, .. } = self;
-        daylight.prepare(crate::trial::DAY_DRAW.get() == 2.0, || lit(gpu, layouts, DAY));
-        let plants = || swaying.prepare(always || sways, || Shadowed::new(gpu, layouts, WITH_PLANTS));
-        let strands = || hair.prepare(!world.hair.is_empty(), || lit(gpu, layouts, HAIR));
-        let own = || responses.prepare(has_own_light(world), || lit(gpu, layouts, OWN_LIGHT));
+        daylight.prepare(first.needs(crate::trial::DAY_DRAW.get() == 2.0), || lit(gpu, layouts, DAY));
+        let plants = || swaying.prepare(first.needs_or_may(sways), || Shadowed::new(gpu, layouts, WITH_PLANTS));
+        let strands = || hair.prepare(first.needs(!world.hair.is_empty()), || lit(gpu, layouts, HAIR));
+        let own = || responses.prepare(first.needs(has_own_light(world)), || lit(gpu, layouts, OWN_LIGHT));
         join(plants, || join(|| join(strands, own), || atmosphere.make(gpu)));
+    }
+
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu) {
+        self.apart.any = true;
+        let layouts = self.layouts.clone();
+        self.swaying.ahead(gpu, move |gpu| Shadowed::new(gpu, &layouts, WITH_PLANTS));
     }
 
     /// Whether strands of hair can be lit. If not, what they need is made beside the picture.

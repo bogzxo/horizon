@@ -75,7 +75,7 @@ pub fn devices(extra: wgpu::Features) -> Vec<Device> {
             }))
             .expect(name);
             println!("{name}: {} ({:?})", info.name, info.backend);
-            Device { name: name.into(), gpu: Gpu { device, queue, caps: Caps3D::default(), inputs: Default::default() } }
+            Device { name: name.into(), gpu: Gpu { device, queue, caps: Caps3D::default(), inputs: Default::default(), start: Default::default() } }
         })
         .collect()
 }

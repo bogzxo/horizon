@@ -50,11 +50,12 @@ fn block_at(world: &mut World, at: Vec3) -> EntityId {
 fn draw_whole(view: &mut SceneView, world: &World, frame: &mut Frame) {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
-        frame.wake_after = None;
+        (frame.wake_after, frame.loads) = (None, false);
         view.draw(world, AREA, &[], None, frame);
         if !view.extractor.is_loading() {
             return;
         }
+        assert!(frame.loads, "a window that is covered would hold the scene up");
         assert_eq!(frame.wake_after, Some(LOADING), "nobody would look again whether it is ready");
         assert!(Instant::now() < until, "the block never comes");
         std::thread::sleep(Duration::from_millis(5));
@@ -68,7 +69,7 @@ fn a_world_that_no_document_made_is_drawn_and_seen_whole() {
     let mut view = viewport(Steering::NONE);
     let mut frame = Frame { scale_factor: 1.5, ..Frame::default() };
     draw_whole(&mut view, &world, &mut frame);
-    assert_eq!(frame.wake_after, Some(LOADING), "the renderer hasn't drawn it yet");
+    assert_eq!((frame.wake_after, frame.loads), (Some(LOADING), true), "the renderer hasn't drawn it yet");
     let shown = frame.world3d.as_ref().unwrap();
     assert_eq!(shown.views.len(), 1);
     let drawn = &shown.views[0];
@@ -83,7 +84,7 @@ fn a_world_that_no_document_made_is_drawn_and_seen_whole() {
     let (mut renderer, until) = (FakeRenderer::default(), Instant::now() + Duration::from_secs(20));
     loop {
         renderer.draw(frame.world3d.as_ref().unwrap());
-        frame.wake_after = None;
+        (frame.wake_after, frame.loads) = (None, false);
         view.draw(&world, AREA, &[], None, &mut frame);
         if !view.loading.is_ending() {
             break;
@@ -91,7 +92,7 @@ fn a_world_that_no_document_made_is_drawn_and_seen_whole() {
         assert!(Instant::now() < until, "the loading screen never goes");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(frame.wake_after, None, "nothing moves in it");
+    assert_eq!((frame.wake_after, frame.loads), (None, false), "nothing moves in it");
 
     // Somebody else wants a frame sooner, and what is still doesn't put that off.
     frame.wake_after = Some(0.01);

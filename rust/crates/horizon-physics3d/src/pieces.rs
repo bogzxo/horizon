@@ -246,6 +246,7 @@ struct Group {
     half: Vec3,
     /// Set while it is in water.
     afloat: Option<Afloat>,
+    lee: crate::weather::Lee,
     /// Seconds for which it has been asleep.
     calm: f32,
     /// Seconds for which it has been loose.
@@ -336,9 +337,9 @@ impl Breakable {
     }
 
     /// Every part with a body and half of the box around it, for the wind. The first one is what is left of the thing.
-    pub fn sails(&self) -> impl Iterator<Item = (usize, RigidBodyHandle, Vec3)> + '_ {
-        let groups = self.broken.iter().flat_map(|broken| broken.groups.iter().enumerate());
-        groups.filter_map(|(number, group)| Some((number, group.body?, group.half)))
+    pub fn sails(&mut self) -> impl Iterator<Item = (usize, RigidBodyHandle, Vec3, &mut crate::weather::Lee)> + '_ {
+        let groups = self.broken.iter_mut().flat_map(|broken| broken.groups.iter_mut().enumerate());
+        groups.filter_map(|(number, group)| Some((number, group.body?, group.half, &mut group.lee)))
     }
 
     pub fn friction(&self) -> f32 {
@@ -498,7 +499,7 @@ fn fall(distance: f32, radius: f32) -> f32 {
     near * near
 }
 
-fn piece_of(collider: &Collider) -> Option<u16> {
+pub(crate) fn piece_of(collider: &Collider) -> Option<u16> {
     ((collider.user_data >> PIECE) as u32).checked_sub(1).map(|piece| piece as u16)
 }
 

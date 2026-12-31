@@ -37,7 +37,7 @@ use self::work::{Tools, Work};
 use crate::at_once::join;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
@@ -466,12 +466,12 @@ impl Gi {
 
     /// The pipelines, ahead of the first frame of a world with probes. A later one that is the first with some gets them beside its
     /// picture, see [`waits`](Self::waits).
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        let wanted = is_wanted(world);
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
+        let wanted = first.needs(is_wanted(world));
         let Self { asks, tools, settled, .. } = self;
         let ask = || {
             asks.prepare(wanted, || Asks::new(gpu));
-            let turns = asks.made().filter(|_| wanted && always).and_then(|asks| asks.turns.as_ref());
+            let turns = asks.made().filter(|_| wanted && first == First::Any).and_then(|asks| asks.turns.as_ref());
             let layouts = turns.map(|stage| stage.layouts.clone());
             settled.prepare(layouts.is_some(), || Stage::with(gpu, &PASSES[TURNS], layouts.unwrap_or_default(), SETTLED));
         };

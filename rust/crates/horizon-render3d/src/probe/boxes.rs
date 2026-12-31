@@ -13,7 +13,7 @@ use crate::at_once::at_once;
 use crate::capture::{Capture, FACES, Lit, Studio};
 use crate::gi::shares::{Factors, Held};
 use crate::frame::Passes;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT, SceneResources, uniform_buffer};
@@ -326,8 +326,8 @@ impl Boxes {
     }
 
     /// The pipelines, ahead of the first box if there are any.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
-        self.stages.prepare(!world.probes.is_empty(), || Stages::new(gpu));
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
+        self.stages.prepare(first.needs(!world.probes.is_empty()), || Stages::new(gpu));
     }
 
     pub fn is_making(&self) -> bool {

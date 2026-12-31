@@ -32,6 +32,7 @@ use crate::budget::Budget;
 use crate::closing::Closing;
 use crate::forecast::Forecast;
 use crate::frame::{self, Commands, FRAME, FrameContext, Passes, Step};
+use crate::late::First;
 use crate::parts::{self, Parts, mark};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
@@ -113,6 +114,8 @@ pub struct Render3D {
     firsts: Vec<(usize, Budget)>,
     generations: u64,
     frame: u32,
+    /// Frames since one brought something or lacked pipelines, until the first scene is whole.
+    calm: u32,
     pressure: Pressure,
     logged_pool: Option<u32>,
     forest: Box<ForestPressure>,
@@ -143,12 +146,16 @@ fn new_scene(gpu: &Gpu, capacity: Capacity) -> Box<SceneResources> {
 fn new_passes(gpu: &Gpu) -> Box<Passes> {
     Box::new(Passes::new(gpu))
 }
+#[inline(never)]
+fn begun_passes(gpu: &Gpu) -> Box<Passes> {
+    Box::new(Passes::begin(gpu))
+}
 
 impl Render3D {
     pub fn new(device: &GraphicsDevice, caps: Caps3D, jobs: Arc<dyn PageJobs>) -> Self {
         crate::trial::begins_on(device.adapter.get_info().backend);
         Self {
-            gpu: Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default() },
+            gpu: Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default(), start: Default::default() },
             jobs,
             scene: None,
             begun: None,
@@ -157,6 +164,7 @@ impl Render3D {
             firsts: vec![],
             generations: 0,
             frame: 0,
+            calm: 0,
             pressure: Pressure::default(),
             logged_pool: (std::env::var("HORIZON_LOG_MEMORY").as_deref() == Ok("2")).then_some(0),
             forest: Default::default(),
@@ -209,12 +217,7 @@ impl Render3D {
             painter.get_or_insert_with(|| Painter::new(gpu));
             picks.get_or_insert_with(|| PickPipeline::new(gpu));
         };
-        let passes = || {
-            let mut passes = new_passes(gpu);
-            passes.begin(gpu);
-            passes
-        };
-        self.begun = Some(crate::at_once::join(own, passes).1);
+        self.begun = Some(crate::at_once::join(own, || begun_passes(gpu)).1);
     }
 
     /// Makes every pipeline and buffer that would else be made when something is first drawn, for a world like this
@@ -223,6 +226,27 @@ impl Render3D {
     /// has none, for an editor, where any scene may come next. Without it they are made on a thread when a later world
     /// needs them, and are missing from its picture until then.
     pub fn make(&mut self, world: &RenderWorld3D, all: bool) {
+        self.make_first(world, if all { First::Any } else { First::World });
+    }
+
+    /// Makes only what a first frame of this world can't do without: its surfaces with sun, sky and shadows. All else that it needs, like fog
+    /// and glass, comes in by itself while frames are drawn, and [`is_making`](Self::is_making) until then. For a view in which somebody
+    /// works, who sees the scene seconds earlier.
+    pub fn make_least(&mut self, world: &RenderWorld3D) {
+        self.make_first(world, First::Least);
+    }
+
+    /// Somebody waits for the first scene from here on. Until it is whole its pipelines are compiled on all cores.
+    pub fn starts(&mut self) {
+        self.gpu.start.begins();
+    }
+
+    /// Whether the first scene is whole, or nobody has said that somebody waits for one.
+    pub fn has_started(&self) -> bool {
+        self.gpu.start.is_over()
+    }
+
+    fn make_first(&mut self, world: &RenderWorld3D, first: First) {
         let Some(view) = world.views.first() else { return };
         self.try_out();
         let gpu = &self.gpu;
@@ -236,7 +260,15 @@ impl Render3D {
             painter.get_or_insert_with(|| Painter::new(gpu));
             picks.get_or_insert_with(|| PickPipeline::new(gpu));
         };
-        crate::at_once::join(own, || passes.make(gpu, scene, world, view, all));
+        crate::at_once::join(own, || passes.make(gpu, scene, world, view, first));
+    }
+
+    /// Makes what [`make`](Self::make) has left out because the world doesn't need it, for a program in which any scene may come next. It
+    /// returns at once. All of it is made beside the window, one pass after the other, and no picture waits for it.
+    pub fn make_ahead(&mut self) {
+        if let Some((scene, passes)) = &mut self.scene {
+            passes.ahead(&self.gpu, &scene.sky.sampler);
+        }
     }
 
     /// Takes in new meshes and what moved. Call it once a frame, before [`encode`](Self::encode). A world
@@ -720,6 +752,8 @@ impl Render3D {
         self.stats.instances = world.instances.len() as u32;
         self.stats.error_px = error_px;
         self.stats.left_out = passes.cull.left_out().and_then(|left_out| left_out.counted());
+        let brings = !world.meshes.is_empty() || !world.textures.is_empty();
+        self.gpu.start.goes_on(&mut self.calm, brings, passes.is_making());
         self.closing.submit(&self.gpu, encoder);
     }
 
@@ -2702,6 +2736,70 @@ mod tests {
             assert_eq!(made(&rig), [false, false, true, false, false]);
             rig.render.make(&rig.world, true);
             assert_eq!(made(&rig), [true; 5]);
+        }
+
+        /// An editor shows the scene before its last pipelines are there. The exposure doesn't follow what comes in, and it is over by itself.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn a_scene_is_shown_before_all_of_its_pipelines_are_there() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = true;
+            rig.world.environment.fog_density = 0.1;
+            let made = |rig: &Rig| {
+                let passes = &rig.render.scene.as_ref().unwrap().1;
+                [passes.probe.is_made(), passes.fog.is_made()]
+            };
+            rig.render.starts();
+            rig.render.make_least(&rig.world);
+            assert_eq!((made(&rig), rig.render.has_started()), ([false; 2], false));
+            rig.draw();
+            assert!(rig.render.is_making(), "the first frame has ordered them");
+            rig.world.meshes.clear();
+            rig.world.epoch += 1;
+            rig.draw();
+            assert!(rig.render.gpu.start.lacks_pipelines() || !rig.render.is_making());
+            let mut left = 0;
+            for _ in 0..3000 {
+                if rig.render.has_started() {
+                    break;
+                }
+                left += u32::from(made(&rig) == [true; 2]);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                rig.world.epoch += 1;
+                rig.draw();
+            }
+            assert_eq!((made(&rig), rig.render.is_making(), rig.render.has_started()), ([true; 2], false, true));
+            assert!(left > 0, "it isn't over before they are there");
+        }
+
+        /// The editor made all of these before it showed its first scene, which mostly needs none of them.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn what_a_later_scene_may_need_is_made_while_the_first_one_is_shown() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = false;
+            rig.world.environment.fog_density = 0.0;
+            rig.render.make(&rig.world, false);
+            rig.render.make_ahead();
+            let there = |rig: &Rig| {
+                let passes = &rig.render.scene.as_ref().unwrap().1;
+                [passes.glass.is_there(), passes.probe.is_there(), passes.fog.is_there(), passes.grass.is_there(), passes.particles.is_there()]
+            };
+            rig.draw();
+            assert!(!rig.render.is_making(), "the first picture is whole without them");
+            for _ in 0..6000 {
+                if there(&rig) == [true; 5] {
+                    break;
+                }
+                assert!(!rig.render.is_making());
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(there(&rig), [true; 5]);
+            rig.world.environment.fog_density = 0.1;
+            rig.world.epoch += 1;
+            rig.draw();
+            let made = |rig: &Rig| rig.render.scene.as_ref().unwrap().1.fog.is_made();
+            assert_eq!((rig.render.is_making(), made(&rig)), (false, true), "the scene with fog has it in its first frame");
         }
 
         /// The published street stood still for a second when its first window pane arrived.

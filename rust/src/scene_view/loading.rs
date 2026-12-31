@@ -54,7 +54,7 @@ impl Loading {
             self.ends = None;
         }
         let covered = self.covers();
-        if seen.models == 0 && seen.textures == 0 && !seen.landscape && seen.drawn {
+        if seen.models == 0 && seen.textures == 0 && !seen.landscape && seen.drawn && !seen.makes {
             if let Some(mut going) = self.going.take() {
                 going.progress.next(seen, 0.0);
                 going.progress.ends();
@@ -181,6 +181,13 @@ mod tests {
         assert!(loading.is_going() && !loading.is_ending());
         loading.next(Seen { drawn: true, ..Seen::default() }, at(1200));
         assert!(!loading.is_going() && !loading.is_ending() && loading.read_out().is_empty());
+
+        // One that is seen before the pipelines of its fog and glass are there.
+        loading.next(Seen { drawn: true, makes: true, ..Seen::default() }, at(1300));
+        assert!(loading.is_going() && !loading.covers());
+        assert!(loading.read_out().starts_with("Compiling shaders"), "{}", loading.read_out());
+        loading.next(Seen { drawn: true, ..Seen::default() }, at(1400));
+        assert!(!loading.is_going());
 
         // One that is whole with its first frame.
         loading.next(reads, at(2000));

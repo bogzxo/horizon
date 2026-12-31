@@ -151,6 +151,8 @@ pub struct Record {
     /// The mass of a dynamic body that no collider has.
     pub bare: f32,
     pub grip: crate::weather::Grip,
+    /// What it knows of the wind where it lies.
+    pub lee: crate::weather::Lee,
     /// The box in which its body is at rest.
     pub lies: Option<(Vec3, Vec3)>,
     /// How many more steps a platform has to stand until it is at rest.
@@ -396,7 +398,7 @@ impl State {
         self.note_lying();
         #[cfg(all(feature = "tick-profile", not(target_arch = "wasm32")))]
         if let Some(profile) = profile {
-            profile.report();
+            profile.report(self);
         }
     }
 

@@ -752,7 +752,7 @@ pub(crate) mod rig {
         }
 
         pub fn on(name: &'static str, device: GraphicsDevice, caps: Caps3D) -> Self {
-            let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default() };
+            let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default(), start: Default::default() };
             Self { name, hardware: Hardware::new(&gpu), material: None, weather: None, device, gpu, generations: 0, targets: None }
         }
 

@@ -104,6 +104,9 @@ pub struct GraphicsDevice {
     /// Its compiled pipelines, where we keep them ourselves. Written once more with the last of the device's handles.
     #[cfg(not(target_arch = "wasm32"))]
     pipelines: Option<Arc<crate::pipeline_store::Kept>>,
+    /// And its shaders on DX12, which are written beside the work.
+    #[cfg(target_os = "windows")]
+    _shaders: Arc<crate::shader_store::Finish>,
 }
 
 /// Holds the adapters of a new instance until one of them is chosen, and lets go of those before.
@@ -428,6 +431,8 @@ impl GraphicsDevice {
             canvas: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             pipelines,
+            #[cfg(target_os = "windows")]
+            _shaders: Arc::new(crate::shader_store::Finish),
         })
     }
     pub fn encoder(&self, label: &str) -> wgpu::CommandEncoder {

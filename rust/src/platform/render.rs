@@ -259,9 +259,11 @@ impl Film<'_> {
             let loading = (meshes + textures.max(scene.left_to_sharpen()) + scene.grooms_to_load()) as u32;
             let (pages, share) = (stats.pages_missing, stats.light_probe_share);
             // A figure that comes in the middle of a film has its strands of hair in its first frame.
-            let held = waited || scene.lacks_pipelines() || preparing > 0;
+            let shaders = scene.lacks_pipelines();
+            let held = waited || shaders || preparing > 0;
             let mut lack = Lack {
                 held,
+                shaders,
                 loading,
                 preparing,
                 pages,
@@ -370,7 +372,7 @@ impl Film<'_> {
         }
         self.engine.still_faces = Faces::Just(0);
         if let Some(share) = self.light().filter(|share| *share < 1.0) {
-            let lack = self.missing.get_or_insert(Lack { held: false, loading: 0, preparing: 0, pages: 0, light: 0, steps: 0, share, shadows: false, works: false });
+            let lack = self.missing.get_or_insert(Lack { held: false, shaders: false, loading: 0, preparing: 0, pages: 0, light: 0, steps: 0, share, shadows: false, works: false });
             (lack.light, lack.share) = (1, share);
         }
         log_debug!(
@@ -417,11 +419,8 @@ impl Film<'_> {
             if since.elapsed() > patience {
                 if !self.hurries {
                     log_warning!(
-                        "Rendering continues without {} models and textures, {} surface growths, {} geometry pages and {} light probes. Nothing was loaded for {:.0} s.",
-                        lack.loading,
-                        lack.preparing,
-                        lack.pages,
-                        lack.light,
+                        "Rendering continues without {}. Nothing was loaded for {:.0} s.",
+                        lack.says(),
                         patience.as_secs_f32()
                     );
                 }
@@ -505,6 +504,8 @@ impl Film<'_> {
 pub(super) struct Lack {
     /// The scene has never been whole, or something of it is still being made.
     held: bool,
+    /// Something isn't drawn because its shaders are still being compiled.
+    shaders: bool,
     /// Meshes and textures.
     loading: u32,
     /// Surface growth or plant preparation still waiting or computing.
@@ -561,6 +562,7 @@ impl Lack {
             _ => Some(format!("{count} {many}")),
         };
         let parts = [
+            self.shaders.then(|| "effects whose shaders are still being compiled".to_owned()),
             count(self.loading, "model or texture", "models or textures"),
             count(self.preparing, "surface growth", "surface growths"),
             count(self.pages, "page of geometry", "pages of geometry"),
@@ -680,7 +682,7 @@ mod tests {
     /// until the last round.
     #[test]
     fn a_film_waits_as_long_as_its_light_gets_further() {
-        let lack = |loading, light, steps| Lack { held: true, loading, preparing: 0, pages: 0, light, steps, share: 0.0, shadows: light > 0, works: false };
+        let lack = |loading, light, steps| Lack { held: true, shaders: false, loading, preparing: 0, pages: 0, light, steps, share: 0.0, shadows: light > 0, works: false };
         let mut way = Way::default();
         assert!(way.goes_on(&lack(2, 0, 0), 0));
         assert!(way.goes_on(&lack(0, 0, 0), 0), "the models are there");
@@ -698,7 +700,7 @@ mod tests {
 
     #[test]
     fn a_film_does_not_give_up_after_five_seconds_while_growth_is_working() {
-        let growing = Lack { held: true, loading: 0, preparing: 1, pages: 0, light: 0, steps: 0, share: 0.0, shadows: false, works: true };
+        let growing = Lack { held: true, shaders: false, loading: 0, preparing: 1, pages: 0, light: 0, steps: 0, share: 0.0, shadows: false, works: true };
         assert_eq!(Film::patience(Until::Sharp, growing, false, false), PATIENCE_AT_WORK);
         assert_eq!(Film::patience(Until::Whole, growing, false, false), PATIENCE_AT_WORK);
         assert!(growing.says().contains("surface growth"), "{}", growing.says());

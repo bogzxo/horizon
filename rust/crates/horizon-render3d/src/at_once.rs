@@ -4,6 +4,16 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub use threads::{array_at_once, at_once, join, one_by_one};
 
+/// What another thread can take over. In the browser there is none, and nothing of the graphics card could go to it.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait Movable: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send> Movable for T {}
+#[cfg(target_arch = "wasm32")]
+pub trait Movable {}
+#[cfg(target_arch = "wasm32")]
+impl<T> Movable for T {}
+
 /// `make` for every number below `count`, in this order.
 #[cfg(target_arch = "wasm32")]
 pub fn at_once<T>(count: usize, make: impl Fn(usize) -> T) -> Vec<T> {
@@ -71,6 +81,7 @@ mod threads {
         std::thread::scope(|scope| {
             let run = |at| {
                 scope.spawn(move || {
+                    crate::priority::behind(false);
                     let _place = Place::take();
                     make(at)
                 })
@@ -91,7 +102,10 @@ mod threads {
             return (a(), b());
         }
         std::thread::scope(|scope| {
-            let a = scope.spawn(a);
+            let a = scope.spawn(|| {
+                crate::priority::behind(false);
+                a()
+            });
             let b = b();
             (a.join().unwrap_or_else(|panic| resume_unwind(panic)), b)
         })
@@ -109,6 +123,21 @@ mod tests {
         assert_eq!((few, other), (vec![0, 1, 2], (1..=50).collect()));
         assert!(at_once(0, |i| i).is_empty());
         assert_eq!(array_at_once(|i| i * 3), [0, 3, 6]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn those_that_compile_for_a_later_scene_come_after_the_window() {
+        use thread_priority::{ThreadPriority, WinAPIThreadPriority as Of, get_current_thread_priority as now};
+        let window = now().unwrap();
+        assert_eq!(at_once(2, |_| now().unwrap()), [window; 2]);
+        assert_eq!(join(|| now().unwrap(), || now().unwrap()), (window, window));
+        let ahead = std::thread::spawn(|| {
+            crate::priority::behind(true);
+            now().unwrap()
+        });
+        assert_eq!(ahead.join().unwrap(), ThreadPriority::Os(Of::BelowNormal.into()));
+        assert_eq!(now().unwrap(), window);
     }
 
     #[test]

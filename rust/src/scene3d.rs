@@ -41,7 +41,7 @@ pub mod window_test;
 
 pub(crate) use extract::Faces;
 pub use extract::{Detail3D, Extractor3D, HairFault, HairStyles3D, ViewRequest3D, instance_of};
-pub use link::{SceneRenderer3D, WorldFrame3D};
+pub use link::{Scenes3D, SceneRenderer3D, WorldFrame3D};
 #[cfg(test)]
 pub(crate) use link::FakeRenderer;
 pub(crate) use link::{Making3D, STANDS_STILL};
