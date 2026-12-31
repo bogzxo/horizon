@@ -180,21 +180,44 @@ fn glb_imports_sparse_named_shapes_and_animated_weights() {
     }
 }
 
-#[test]
-fn glb_names_the_shape_key_with_invalid_deltas() {
-    let (mut doc, binary) = face_shapes("LINEAR");
-    doc["accessors"][3]["count"] = json!(3);
-    let error = load(&doc, &binary).unwrap_err().to_string();
-    assert!(error.contains("Upper Lid") && error.contains("deltas"), "{error}");
+/// The model as it was before there were shape keys, and a warning that says why they are missing.
+#[track_caller]
+fn stands_without_shapes(doc: &Value, binary: &[u8], says: [&str; 2]) {
+    let model = load(doc, binary).unwrap();
+    check(&model);
+    let mesh = &model.meshes[0].mesh;
+    assert_eq!((mesh.positions.len(), mesh.morphs.len()), (4, 0));
+    let warned = model.warnings.iter().any(|warning| says.iter().all(|part| warning.contains(part)));
+    assert!(warned, "{:?}", model.warnings);
 }
 
 #[test]
-fn glb_refuses_more_than_the_supported_number_of_shape_keys() {
+fn a_mesh_with_invalid_shape_deltas_is_imported_without_them() {
+    let (mut doc, binary) = face_shapes("LINEAR");
+    doc["accessors"][3]["count"] = json!(3);
+    stands_without_shapes(&doc, &binary, ["Upper Lid", "deltas"]);
+    // Packed deltas, as KHR_mesh_quantization allows.
+    let (mut doc, binary) = face_shapes("LINEAR");
+    doc["accessors"][4]["componentType"] = json!(5122);
+    stands_without_shapes(&doc, &binary, ["Smile", "floating point"]);
+}
+
+#[test]
+fn a_clip_with_unusable_shape_weights_keeps_the_rest_of_the_model() {
+    let (mut doc, binary) = face_shapes("LINEAR");
+    doc["accessors"][6]["count"] = json!(3);
+    let model = load(&doc, &binary).unwrap();
+    assert_eq!(model.meshes[0].mesh.morphs.len(), 2);
+    assert!(model.clips[0].tracks.is_empty());
+    assert!(model.warnings.iter().any(|warning| warning.contains("Expression") && warning.contains("not animated")), "{:?}", model.warnings);
+}
+
+#[test]
+fn a_mesh_with_too_many_shape_keys_is_imported_without_them() {
     let (mut doc, binary) = face_shapes("LINEAR");
     let limit = crate::morph::MAX_TARGETS;
     doc["meshes"][0]["primitives"][0]["targets"] = json!(vec![json!({"POSITION": 3}); limit + 1]);
-    let error = load(&doc, &binary).unwrap_err().to_string();
-    assert!(error.contains(&format!("{limit}")) && error.contains(&format!("{}", limit + 1)), "{error}");
+    stands_without_shapes(&doc, &binary, [&limit.to_string(), &(limit + 1).to_string()]);
 }
 
 fn load(json: &Value, blob: &[u8]) -> Result<ImportedModel, ImportError> {

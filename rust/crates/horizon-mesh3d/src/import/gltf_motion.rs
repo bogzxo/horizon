@@ -104,14 +104,20 @@ pub(super) fn read_clips(file: &File<'_>, places: &HashMap<usize, usize>) -> Res
             let times: Vec<f32> = (0..input.count).map(|at| input.floats::<1>(at)[0]).collect();
             let last = times.last().copied().unwrap_or(0.0);
             if path == Property::MorphTargetWeights {
-                let node = get(&file.root.nodes, &channel.target.node, "shape key node")?;
-                let mesh = node.mesh.as_ref().ok_or_else(|| format!("clip {:?} animates shape keys on a node without a mesh", clip.name))?;
-                let mesh = get(&file.root.meshes, mesh, "shape key mesh")?;
-                let names = gltf_morph::names(mesh)?;
-                let tracks = gltf_morph::tracks(file, &sampler.output, names, &times, between)
-                    .map_err(|error| format!("clip {:?}: {error}", clip.name))?;
-                clip.seconds = clip.seconds.max(last);
-                clip.tracks.extend(tracks.into_iter().map(|track| (*joint as u32, track)));
+                let read = || {
+                    let node = get(&file.root.nodes, &channel.target.node, "shape key node")?;
+                    let mesh = node.mesh.as_ref().ok_or("the node has no mesh")?;
+                    let names = gltf_morph::names(get(&file.root.meshes, mesh, "shape key mesh")?)?;
+                    gltf_morph::tracks(file, &sampler.output, names, &times, between)
+                };
+                match read() {
+                    Ok(tracks) => {
+                        clip.seconds = clip.seconds.max(last);
+                        clip.tracks.extend(tracks.into_iter().map(|track| (*joint as u32, track)));
+                    }
+                    // The rest of the clip still plays.
+                    Err(message) => warnings.push(format!("Clip {}: the shape keys are not animated: {message}.", clip.name)),
+                }
                 continue;
             }
             let track = match path {

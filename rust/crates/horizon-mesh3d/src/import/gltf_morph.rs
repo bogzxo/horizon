@@ -11,6 +11,19 @@ use super::gltf_reader::{File, Result, get, valid};
 use crate::morph::{Delta, MAX_TARGETS, Target};
 use crate::rig::{Between, Keys, Track};
 
+/// The shape keys of a mesh without their deltas. A mesh is still imported when its keys can't be used, and then this says why
+/// they are missing.
+pub(super) fn targets(mesh: &json::Mesh) -> (Vec<Target>, Option<String>) {
+    let read = names(mesh).and_then(|names| Ok((weights(mesh.weights.as_deref(), names.len())?, names)));
+    match read {
+        Ok((weights, names)) => {
+            let target = |(name, weight)| Target { name, weight, vertices: Vec::new() };
+            (names.into_iter().zip(weights).map(target).collect(), None)
+        }
+        Err(message) => (Vec::new(), Some(message)),
+    }
+}
+
 /// Blender writes names in mesh extras. Name unnamed targets by their places in the file.
 pub(super) fn names(mesh: &json::Mesh) -> Result<Vec<String>> {
     let count = mesh.primitives.first().and_then(|part| part.targets.as_ref()).map_or(0, Vec::len);

@@ -280,9 +280,10 @@ impl Package {
             if count == 0 {
                 continue;
             }
-            let weights = gltf_morph::weights(Some(weights), count)
-                .map_err(|message| self.damaged(format!("{}: {message}", nodes[place].name)))?;
-            model.morph_weights.insert(place, weights);
+            match gltf_morph::weights(Some(weights), count) {
+                Ok(weights) => _ = model.morph_weights.insert(place, weights),
+                Err(message) => model.warnings.push(format!("{}: {message}. The weights of the mesh are used.", nodes[place].name)),
+            }
         }
         model.skins = gltf_motion::read_skins(&file, &places).map_err(|message| self.damaged(message))?;
         let clips = gltf_motion::read_clips(&file, &places).map_err(|message| self.damaged(message))?;
@@ -490,7 +491,7 @@ pub(super) struct Elements<'a> {
 
 impl<'a> File<'a> {
     /// The glTF crate decodes shape accessors after the same range checks used for the rest of a mesh.
-    pub(super) fn morph_values<T: gltf::accessor::Item>(
+    pub(super) fn morph_values<T: gltf::accessor::Item + 'static>(
         &self, index: &Index<json::Accessor>, kind: Type,
     ) -> Result<impl Iterator<Item = T> + '_> {
         let declared = get(&self.root.accessors, index, "shape accessor")?;
@@ -868,12 +869,8 @@ fn read_mesh(
     transforms: &[UvTransform],
     triangles: &mut u64,
 ) -> Result<ImportedMesh> {
-    let names = gltf_morph::names(mesh)?;
-    let weights = gltf_morph::weights(mesh.weights.as_deref(), names.len())?;
-    let mut whole = TriMesh {
-        morphs: names.into_iter().zip(weights).map(|(name, weight)| Target { name, weight, vertices: Vec::new() }).collect(),
-        ..TriMesh::default()
-    };
+    let (morphs, mut unshaped) = gltf_morph::targets(mesh);
+    let mut whole = TriMesh { morphs, ..TriMesh::default() };
     let mut slots = Slots::default();
     let (mut tangents, mut other_modes) = (false, false);
     for primitive in &mesh.primitives {
@@ -891,8 +888,14 @@ fn read_mesh(
             .transpose()?;
         let slot = slots.of(material)?;
         let transform = material.map_or(UvTransform::PLAIN, |m| transforms[m]);
-        let part = read_primitive(file, primitive, mode, transform, triangles, &whole.morphs)?;
+        let part = read_primitive(file, primitive, mode, transform, triangles, &whole.morphs, &mut unshaped)?;
+        if unshaped.is_some() {
+            whole.morphs.clear();
+        }
         append(&mut whole, part, slot)?;
+    }
+    if let Some(message) = unshaped {
+        model.warnings.push(format!("{name} is imported without its shape keys: {message}."));
     }
     if whole.influences.iter().any(|influence| influence.weights == [0; 4]) {
         if whole.influences.iter().any(|influence| *influence == TOO_FAR) {
@@ -939,6 +942,7 @@ fn read_primitive(
     transform: UvTransform,
     budget: &mut u64,
     targets: &[Target],
+    unshaped: &mut Option<String>,
 ) -> Result<TriMesh> {
     let attribute = |semantic: Semantic, types: &[Type]| {
         let accessor = primitive.attributes.get(&Checked::Valid(semantic));
@@ -998,8 +1002,11 @@ fn read_primitive(
     if mesh.positions.iter().any(|p| !p.is_finite()) {
         return Err("a position isn't finite".into());
     }
-    if let Some(morphs) = &primitive.targets {
-        mesh.morphs = gltf_morph::deltas(file, targets, morphs, positions.count, &places)?;
+    if let Some(morphs) = primitive.targets.as_ref().filter(|_| !targets.is_empty()) {
+        match gltf_morph::deltas(file, targets, morphs, positions.count, &places) {
+            Ok(morphs) => mesh.morphs = morphs,
+            Err(message) => *unshaped = Some(message),
+        }
     }
     match normals {
         // glTF asks for flat faces when a mesh has no normals. A few damaged ones are only repaired.

@@ -55,7 +55,6 @@ impl Bones<'_> {
         });
         at.min(MAX_BONES - 1) as u8
     }
-
 }
 
 fn rig_of(model: &ImportedModel, bones: Vec<Bone>, morphs: Vec<Binding>) -> Rig {
@@ -65,6 +64,28 @@ fn rig_of(model: &ImportedModel, bones: Vec<Bone>, morphs: Vec<Binding>) -> Rig 
         rest: Placement::of(&node.transform),
     }).collect();
     Rig { joints, bones, clips: model.clips.clone(), morphs, ..Default::default() }
+}
+
+/// The nodes whose shape keys still fit into [`MAX_TARGETS`], in their order. A head with the lids, the teeth and the lashes as nodes
+/// of their own easily has more, and the model is drawn all the same.
+fn shaped(model: &ImportedModel) -> HashSet<usize> {
+    let mut room = MAX_TARGETS;
+    let count = |node: &ImportedNode| node.mesh.and_then(|mesh| model.meshes.get(mesh)).map_or(0, |mesh| mesh.mesh.morphs.len());
+    let nodes = model.nodes.iter().map(count).enumerate().filter(|(_, count)| *count != 0);
+    nodes.filter(|(_, count)| room.checked_sub(*count).map(|left| room = left).is_some()).map(|(at, _)| at).collect()
+}
+
+/// Why some shape keys of the model aren't in the mesh that [`flatten`] makes of it.
+pub fn unshaped(model: &ImportedModel, mesh: &TriMesh) -> Option<String> {
+    let shaped = shaped(model);
+    let has_keys = |node: &ImportedNode| node.mesh.and_then(|mesh| model.meshes.get(mesh)).is_some_and(|mesh| !mesh.mesh.morphs.is_empty());
+    let left = model.nodes.iter().enumerate().filter(|(at, node)| has_keys(node) && !shaped.contains(at));
+    let left: Vec<_> = left.map(|(_, node)| node.name.as_str()).collect();
+    if !left.is_empty() {
+        return Some(format!("A model can have {MAX_TARGETS} shape keys. Those of {} are left out.", left.join(", ")));
+    }
+    (!shaped.is_empty() && mesh.morphs.is_empty() && !mesh.is_empty())
+        .then(|| format!("The model requires more than {MAX_BONES} bones. Its shape keys are left out."))
 }
 
 /// The mesh, and the material of each of its slots. Nodes that use one material share its slot. A model with clips or skins
@@ -98,16 +119,16 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         ..TriMesh::default()
     };
     let mut shapes = ShapeNames::default();
-    for (_, _, mesh) in placed() {
+    let shaped = shaped(model);
+    for (_, _, mesh) in placed().filter(|(at, ..)| shaped.contains(at)) {
         for target in &mesh.mesh.morphs {
             *shapes.repeated.entry(target.name.as_str()).or_default() += 1;
         }
     }
-    let shape_count: usize = shapes.repeated.values().sum();
-    if shape_count > MAX_TARGETS {
-        return Err(format!("the model has {shape_count} shape keys, but the maximum is {MAX_TARGETS}"));
-    }
-    let moves_nodes = model.clips.iter().flat_map(|clip| &clip.tracks).any(|(_, track)| !matches!(track, Track::Morph { .. }));
+    // A clip that only changes shapes needs no bones. Models without shapes keep what they had.
+    let moves_nodes = model.clips.iter().any(|clip| {
+        shaped.is_empty() || clip.tracks.iter().any(|(_, track)| !matches!(track, Track::Morph { .. }))
+    });
     let moves = moves_nodes || model.nodes.iter().any(|node| node.skin.is_some());
     let mut bones = moves.then(|| Bones { model, places: &places, all: vec![] });
     let mut materials: Vec<Option<usize>> = vec![];
@@ -147,8 +168,10 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         all.positions.extend(mesh.positions.iter().map(|p| place.transform_point3(*p)));
         all.normals.extend(mesh.normals.iter().map(|n| (normals * *n).try_normalize().unwrap_or(Vec3::Y)));
         all.uvs.extend(&mesh.uvs);
-        let defaults = model.morph_weights.get(&at).map(Vec::as_slice);
-        shapes.place(&mut all.morphs, mesh, at as u32, &node.name, defaults, first, place, normals);
+        if shaped.contains(&at) {
+            let defaults = model.morph_weights.get(&at).map(Vec::as_slice);
+            shapes.place(&mut all.morphs, mesh, at as u32, &node.name, defaults, first, place, normals);
+        }
         if bones.is_some() {
             let known = |bone: u8| numbers.get(usize::from(bone)).copied().unwrap_or(0);
             match numbers.len() {
@@ -178,9 +201,6 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         return Err("the scale of the nodes is out of range".into());
     }
     let bones = bones.map_or_else(Vec::new, |bones| bones.all);
-    if bones.len() > MAX_BONES && !shapes.bindings.is_empty() {
-        return Err(format!("the animated model has {} bones, but the maximum with shape keys is {MAX_BONES}", bones.len()));
-    }
     match bones.len() {
         count if count <= MAX_BONES && (count != 0 || !shapes.bindings.is_empty()) && !all.indices.is_empty() => {
             let rig = rig_of(model, bones, shapes.bindings);
@@ -189,7 +209,10 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
             }
             all.rig = Some(Arc::new(rig));
         }
-        _ => all.influences.clear(),
+        _ => {
+            all.influences.clear();
+            all.morphs.clear();
+        }
     }
     Ok((all, materials))
 }
