@@ -2,22 +2,23 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
-## Release 5.2
+## Release 5.2, 31 December 2026
 
 ### What a game or a program has to change
 
 - **`.groom` files have version 2.** Each strand names three guides, and a file can hold a changed style. Files of version 1 are refused, and the figure shows its hair cards; make them again with `make_groom.py`. In Rust, `Groom::guides` is now `Groom::follows`, and `Hair` has a `style`.
 - **The fields of `Material3D` are in groups:** `maps`, `emission`, `coat`, `glass` and the new ones below. `tile_size` in meters replaces `triplanar`.
-- **`Fence3D` is now `PathMesh3D`**, and `FenceSide3D` is `PathSide3D`. Scenes with the old name are refused. The fields keep their names.
+- **`Fence3D` is now `PathMesh3D`**, and `FenceSide3D` is `PathSide3D`. Scenes with the old name are refused, and Convert All in Project doesn't rename it. The fields keep their names.
+- **Painted edits of a `Landscape3D` have a new format.** Files of 5.1 are named in a warning and not loaded.
 - **`SecondaryWindowRegistry` and `DesktopServices::refresh_monitors_in_loop` take a `WindowLoop`** in place of winit's `ActiveEventLoop`. `WindowLoop::here(events)` makes one.
 
 ### New
 
 - **3D debug drawing.** A `DebugDraw3D` world resource displays colored triangles and lines after tone mapping. It keeps drawings on the GPU, supports temporary lines, and can hide or fade the parts behind scene geometry.
 - **Horizon UI** supports labels anchored to scene points and lists whose height is limited to a given number of rows.
-- **Fixed-update catch-up has a time budget.** Set `fixed_update_budget_share` in `project.hor` to the portion of the frame interval available for fixed ticks. The default is 50 percent. If the budget runs out, the game drops the remaining catch-up ticks and simulation runs slower than real time. Set it to 0 to disable the budget.
+- **Fixed-update catch-up has a time budget.** Set `fixed_update_budget_share` in `project.hor` to the portion of the frame interval available for fixed ticks. The default is 50 percent. If the budget runs out, the game drops the remaining catch-up ticks and simulation runs slower than real time. The default also applies to existing projects. Set it to 0 to disable the budget.
 - **Paths carry roads, curved models, and tubes.** `Road3D::surface` gives the road a mesh and connects crossing roads at junctions. `PathMesh3D::fit` can bend a static model around corners. `Tube3D` makes cables, ropes and pipes. Scene streaming counts the extent of the path's control points.
-- **Hair follows its guides.** `HairStyle` holds where the guides of a groom are now, the length of each, density, clumps, waves and frizz per guide, partings and hair ties. Strands move once per change, so hair with a style costs as much per frame as hair without. Partings and hair ties are stored and don't move hair yet.
+- **Hair follows its guides.** `HairStyle` holds where the guides of a groom are now, the length of each, density, clumps, waves and frizz per guide, partings and hair ties. Strands move once per change, so hair with a style costs as much per frame as hair without. A parting turns the guides away from a line on the scalp, and a hair tie gathers the guides near it.
 - **Materials come from files.** `Materials3D` holds the `.material.hor` files of a project, and `Material3D::material` names one. Fields that are set in the component override those of the file.
 - **More of a surface.** `Material3D` has height maps with parallax, detail textures, a second material as a layer, fabric with weave, uneven yarn and fuzz, sheer fabric, skin and brushed metal. Occlusion, roughness and metallic can be textures of their own.
 - **Materials wear.** `MaterialWear3D` is a list of effects: scratches, scuffs, worn edges, creases, cracks, stains, dust, rust and peeling paint, each with three presets. They are baked into three textures that repeat, so any number of effects costs one read of each. `amount` says how worn an object is and changes no texture.
@@ -25,12 +26,32 @@ What a game or a program has to change when it takes a new version of the engine
 - **Editors can show materials and clothes.** `Materials3D::fields` gives each field of a material file with its value, the value of its base and whether the file sets it, and `hidl::documents::set_preset_field` changes or removes one in the text. `ThumbnailScene::of_garment` and `of_material` draw thumbnails without the GPU. `Extractor3D::garment_at` says which garment a pick hit.
 - **Figures wear clothes.** A `Garment3D` beside the `Mesh3D` and `Animator3D` of a figure draws a model that follows the bones of the figure by their names. A `.garment.hor` file names the model, the slot, the material and how much the garment holds the soft motion of the body. `components3d::wear` and `take_off` change the clothes while a game runs, and scripts do so with an `Outfit3D`.
 - **Games can use full screen from project and script.** `fullscreen: true` in `project.hor` starts a game in full screen, and `set_fullscreen(on)` and `is_fullscreen()` switch and read it while the game runs. In Rust, `SceneCommands::is_fullscreen` returns the state of the window, whoever changed it, and `TickInput::fullscreen` gives it to the scripts of a tick.
-- **Hair can be combed and cut.** `hair3d::HairEdit` opens a groom with its model and takes strokes of a brush (`Comb`, `Smooth`, `Cut`), with mirroring, picking, Undo and the finished `.groom` file. Hair keeps its length and stays out of the head. The normals and the light between the strands are calculated in the background after each stroke. It needs no window, so scripts and agents use it too.
+- **Hair can be combed and cut.** `hair3d::HairEdit` opens a groom with its model and takes strokes of a brush (`Comb`, `Smooth`, `Cut`, `Grow`, `Thicken`, `ThinOut`, `Clump`, `Wave`, `Frizz`), with mirroring, picking, Undo and the finished `.groom` file. Hair keeps its length and stays out of the head. The normals and the light between the strands are calculated in the background after each stroke. It needs no window, so scripts and agents use it too.
 - **One figure can have hair of its own.** The resource `HairStyles3D` gives a figure another style than its file, for example after a haircut in the game.
 - **Paths can have sharp corners.** `corners: sharp` in a `Path3D` joins its points with straight lines.
 - **Games can run on three threads on Windows and Linux.** With `HORIZON_THREADS=3`, `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns. Games in Rust use `on_game_thread` in place of `GameEngine::run`. With `2`, the renderer stays with the simulation. The player defaults to one thread.
 - **Buildings come from floor plans.** A `FloorPlan3D` uses a sharp closed path, interior walls and child openings. It produces rooms, floor slabs and a roof, as well as collision.
 - **Blocks keep editable polygon faces.** A `BlockMesh3D` draws the corners and faces in its shape file. Plans and edited blocks cook for publishing and can be used with `Breakable3D`.
+- **Regions can be cut out of models.** A `Cut3D` removes a sphere, box or stroke from the model or block of its entity. The edge can follow the courses of a brick wall. The result is stored as a model, so a cut costs nothing in the game.
+- **Ruins.** A `Ruin3D` holds the recipe with which an editor damages a building. The result is stored in files too.
+- **Terrain has edit layers.** Up to eight `TerrainEditLayer3D` hold height differences on top of the sculpted terrain, each with a strength. Scripts can switch them on and off. Terrain also has thermal erosion and reads and writes heights as EXR.
+- **Sounds for areas.** `AudioArea3D` plays a sound within a box or an ellipsoid, with a fade and reverb.
+- **Soft motion can be switched off.** `soft_motion` in `project.hor` sets it for all animated characters, and the graphics settings of a game change it while it runs. The default is on.
+
+### Faster
+
+- **Shadows:** a part of a shadow map in which something moves keeps the depth of what stands still. Before, everything in it was drawn again.
+- **Loading:** a scene shows its first frame before all of its models are loaded, and a covered window draws less.
+- **Animated characters:** parts of a character that aren't visible are left out, and distant parts are drawn with less detail. Models with bones are cooked again once.
+
+### Fixed
+
+- Rain that the wind carries no longer falls inside houses.
+- A lamp in front of a window no longer draws a white bar across the glass.
+- A lamp no longer shines through its own housing for a frame when many things move at once.
+- In films, a frame that has to be drawn again no longer changes its edges or loses its motion blur.
+- When many things break at once, the oldest dust fades out. Before, it vanished between two frames.
+- A breakable model no longer disappears for a moment when it breaks before its details are loaded.
 
 ## Release 5.1.1, 30 December 2026
 
