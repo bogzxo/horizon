@@ -386,11 +386,36 @@ mod tests {
 
         let base = CutsOf { of: Whole::Block(pillar), cuts: vec![], repair: None, scale: Vec3::ONE, support_up: Vec3::Y };
         let model = CutModel::with_ruin(&std::env::temp_dir(), &base, &ruin, false).unwrap();
-        // Verify no disconnected floating shell stays above the ground in `rest`.
+        let taken: f32 = model.taken().iter().sum();
+        assert!(taken > 0.01 && model.pieces() > 0, "ruin should carve and produce rubble (taken={taken}, pieces={})", model.pieces());
+        // With support_width enabled, every connected shell remaining in `rest` touches the base (no floating remnant).
         let rest = model.rest();
-        let (low, high) = rest.bounds().unwrap();
-        assert!(high.y < 1.5 || model.pieces() > 0, "ruin should carve and produce rubble ({low}..{high}, pieces={})", model.pieces());
-        // With support_width enabled, every remaining triangle group in `rest` touches the ground level.
-        assert!(rest.indices.len() < mesh.indices.len(), "ruin cut should remove geometry");
+        let (base_low, _) = mesh.bounds().unwrap();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); rest.positions.len()];
+        for &[a, b, c] in &rest.indices {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            adj[a].extend([b, c]);
+            adj[b].extend([a, c]);
+            adj[c].extend([a, b]);
+        }
+        let mut seen = vec![false; rest.positions.len()];
+        for start in 0..rest.positions.len() {
+            if seen[start] || adj[start].is_empty() {
+                continue;
+            }
+            let mut min_y = f32::INFINITY;
+            let mut stack = vec![start];
+            seen[start] = true;
+            while let Some(v) = stack.pop() {
+                min_y = min_y.min(rest.positions[v].y);
+                for &n in &adj[v] {
+                    if !seen[n] {
+                        seen[n] = true;
+                        stack.push(n);
+                    }
+                }
+            }
+            assert!(min_y <= base_low.y + 0.05, "found floating remnant in rest starting at y={min_y} (base={})", base_low.y);
+        }
     }
 }
