@@ -1408,6 +1408,59 @@ mod tests {
         assert_eq!(NaniteMesh::read(&bytes).unwrap().rig.as_ref().unwrap().morphs.len(), MAX_TARGETS);
     }
 
+    /// A plate is flat at rest, so two triangles are as good as thousands there. A key that lifts its middle needs more.
+    #[test]
+    fn coarser_levels_know_what_the_shape_keys_do() {
+        use horizon_mesh3d::morph::{Delta, Target};
+
+        const SIDE: u32 = 48;
+        let at = |i: u32| Vec3::new((i % (SIDE + 1)) as f32, 0.0, (i / (SIDE + 1)) as f32) / SIDE as f32;
+        let lift = |p: Vec3| 0.4 * (-(p - Vec3::new(0.5, 0.0, 0.5)).length_squared() / 0.02).exp();
+        let count = (SIDE + 1) * (SIDE + 1);
+        let corner = |x: u32, z: u32| z * (SIDE + 1) + x;
+        let square = |(x, z)| {
+            let [a, b, c, d] = [corner(x, z), corner(x, z + 1), corner(x + 1, z), corner(x + 1, z + 1)];
+            [[a, b, c], [c, b, d]]
+        };
+        let indices: Vec<[u32; 3]> = (0..SIDE).flat_map(|z| (0..SIDE).map(move |x| (x, z))).flat_map(square).collect();
+        let mesh = TriMesh {
+            positions: (0..count).map(at).collect(),
+            normals: vec![Vec3::Y; count as usize],
+            uvs: vec![Vec2::ZERO; count as usize],
+            triangle_slots: vec![0; indices.len()],
+            indices,
+            slots: vec![horizon_mesh3d::MaterialSlot::opaque("Plate")],
+            morphs: vec![Target {
+                name: "Lift".into(),
+                weight: 0.0,
+                vertices: (0..count).map(|v| (v, Delta { position: Vec3::Y * lift(at(v)), ..Delta::default() })).collect(),
+            }],
+            ..TriMesh::default()
+        };
+        let (surface, faces) = crate::cluster::weld(&mesh, &CookOptions::default(), &SerialJobs).unwrap();
+        let (surface, dag) = crate::dag::build(surface, faces, &CookOptions::default(), &SerialJobs).unwrap();
+        let (mut coarser, mut worst) = (0, 0.0f32);
+        for node in dag.nodes.iter().filter(|node| node.level > 0) {
+            coarser += 1;
+            let mut off = 0.0f32;
+            for face in node.faces.iter() {
+                let [a, b, c] = face.map(|v| surface.decoded(v));
+                let area = (b - a).cross(c - a).y;
+                for p in (0..count).map(at) {
+                    let share = |from: Vec3, to: Vec3| (to - from).cross(p - from).y / area;
+                    let shares = [share(b, c), share(c, a), share(a, b)];
+                    if shares.iter().all(|share| *share >= 0.0) {
+                        let lifted: f32 = shares.iter().zip([a, b, c]).map(|(share, corner)| share * lift(corner)).sum();
+                        off = off.max((lifted - lift(p)).abs());
+                    }
+                }
+            }
+            assert!(off <= node.self_error + 1.0e-3, "level {} is off by {off} and says {}", node.level, node.self_error);
+            worst = worst.max(off);
+        }
+        assert!(coarser > 5 && worst > 0.05, "{coarser} coarser clusters, off by {worst} at most");
+    }
+
     #[test]
     fn cook_is_byte_identical() {
         for shape in twelve().into_iter().chain(broken()) {

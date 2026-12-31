@@ -7,10 +7,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
-use glam::{Vec2, Vec3};
+use glam::{DVec3, IVec3, Vec2, Vec3};
 use meshopt::{SimplifyOptions, SimplifyVertex, simplify_with_attributes_and_locks};
 
 use crate::cluster::{Face, Surface, Vertex, adapter, edge_key, edge_keys, own_numbers};
@@ -374,11 +374,15 @@ pub(crate) struct Sample {
 
 /// The mesh as it came. Every level is measured against it and not against the level below. Adding up
 /// the steps from level to level would count every movement there and back.
-pub(crate) struct Source(Near);
+pub(crate) struct Source {
+    near: Near,
+    /// Only for a mesh with shape keys.
+    shaped: Option<Shaped>,
+}
 
 impl Source {
-    pub fn new(tree: Near) -> Self {
-        Self(tree)
+    pub fn new(near: Near, surface: &Arc<Surface>) -> Self {
+        Self { near, shaped: Shaped::new(surface) }
     }
 
     /// How far some leaves are from the source, in grid steps.
@@ -386,7 +390,7 @@ impl Source {
         let mut mean = Mean::default();
         for triangle in triangles {
             let (places, weight) = probes(*triangle);
-            places.iter().for_each(|p| mean.add(self.0.find(*p, f32::MAX).away, weight));
+            places.iter().for_each(|p| mean.add(self.near.find(*p, f32::MAX).away, weight));
         }
         mean
     }
@@ -410,7 +414,7 @@ impl Source {
                     Some((place, away)) => place.distance(middle) + away as f32,
                     None => reaches.into_iter().fold(f32::MAX, f32::min),
                 };
-                let away = self.0.find(middle, known).away;
+                let away = self.near.find(middle, known).away;
                 farthest = farthest.max(away);
                 let reach = f64::from(reaches.into_iter().fold(0.0, f32::max));
                 let order = open.len();
@@ -430,6 +434,70 @@ impl Source {
             }
         }
     }
+}
+
+/// The source of a mesh with shape keys. A coarser face that lies on the source at rest can be far from it once a key moves
+/// the vertices that were left out, so each level is measured with the keys as well.
+struct Shaped {
+    surface: Arc<Surface>,
+    /// By place on the source: a vertex there, or `None` where a key parts vertices that lie together at rest, as lips do.
+    vertices: HashMap<[u32; 3], Option<u32>>,
+}
+
+impl Shaped {
+    fn new(surface: &Arc<Surface>) -> Option<Self> {
+        if surface.morphs.is_empty() {
+            return None;
+        }
+        let mut vertices = HashMap::with_capacity(surface.places.len());
+        for (v, place) in (0..).zip(&surface.places) {
+            let there = vertices.entry(place.map(f32::to_bits)).or_insert(Some(v));
+            // Vertices that are welded move alike.
+            *there = there.filter(|other| surface.welded[*other as usize] == surface.welded[v as usize]);
+        }
+        Some(Self { surface: surface.clone(), vertices })
+    }
+
+    /// How far a place on the source and the place nearest to it on a coarser face are moved apart, in grid steps, by the
+    /// key that does it most.
+    fn apart(&self, place: Vec3, face: &Face) -> f64 {
+        let Some(Some(vertex)) = self.vertices.get(&place.to_array().map(f32::to_bits)) else { return 0.0 };
+        let shares = shares(place.as_dvec3(), face.map(|v| self.surface.at(v)));
+        let mut moved: Vec<(u32, DVec3)> = vec![];
+        for (v, share) in std::iter::once((*vertex, -1.0)).chain(face.iter().copied().zip(shares)) {
+            for &[key, x, y, z, ..] in self.surface.shapes_at(v) {
+                let way = IVec3::new(x as i32, y as i32, z as i32).as_dvec3() * share;
+                match moved.iter_mut().find(|(other, _)| *other == key) {
+                    Some((_, sum)) => *sum += way,
+                    None => moved.push((key, way)),
+                }
+            }
+        }
+        moved.iter().map(|(_, way)| way.length()).fold(0.0, f64::max)
+    }
+}
+
+/// How much each corner of a triangle has of the place on it that is nearest to `place`.
+fn shares(place: DVec3, corners: [DVec3; 3]) -> [f64; 3] {
+    let [a, b, c] = corners;
+    let normal = (b - a).cross(c - a);
+    let size = normal.length_squared();
+    if size > 0.0 {
+        let share = |from: DVec3, to: DVec3| (to - from).cross(place - from).dot(normal) / size;
+        let inside = [share(b, c), share(c, a), share(a, b)];
+        if inside.iter().all(|share| *share >= 0.0) {
+            return inside;
+        }
+    }
+    let edge = |i: usize| {
+        let j = (i + 1) % 3;
+        let way = corners[j] - corners[i];
+        let along = ((place - corners[i]).dot(way) / way.length_squared().max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+        let mut shares = [0.0; 3];
+        (shares[i], shares[j]) = (1.0 - along, along);
+        ((corners[i] + way * along).distance_squared(place), shares)
+    };
+    [edge(0), edge(1), edge(2)].into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
 }
 
 /// What a job needs only while it runs, and the next one uses again. Their lists are so large that each new one would
@@ -489,6 +557,8 @@ pub(crate) struct Coarse {
     pub leaves: Vec<[Vec3; 3]>,
     /// By triangle: which of the clusters has it, and where.
     owner: Vec<(u32, u32)>,
+    /// By triangle: its vertices. Empty for a mesh without shape keys.
+    faces: Vec<Face>,
     pub clusters: usize,
     /// The samples of the group before, whose faces are still those before.
     pub samples: Vec<Sample>,
@@ -524,6 +594,7 @@ impl Coarse {
             triangles: rigid,
             leaves,
             owner: (0..).zip(clusters).flat_map(faces_of).collect(),
+            faces: if surface.morphs.is_empty() { vec![] } else { clusters.iter().flatten().copied().collect() },
             clusters: clusters.len(),
             samples,
             gone: faces.iter().map(|f| gone(surface.shell(f))).collect(),
@@ -544,7 +615,7 @@ impl Coarse {
     ///
     /// `before` keeps the last sample and its answer. The next one is mostly close to that, and so is its answer,
     /// which makes the search shorter.
-    pub fn follow(&self, sample: &Sample, before: &mut Option<(Vec3, f64)>) -> (f64, Option<(u32, Sample)>) {
+    pub fn follow(&self, source: &Source, sample: &Sample, before: &mut Option<(Vec3, f64)>) -> (f64, Option<(u32, Sample)>) {
         let known = before.map_or(f32::MAX, |(place, away)| place.distance(sample.place) + away as f32);
         let Found { away, face: triangle } = self.mesh.find(sample.place - self.origin, known);
         *before = Some((sample.place, away));
@@ -554,7 +625,9 @@ impl Coarse {
             return (most, None);
         }
         let (cluster, face) = self.owner[triangle as usize];
-        (away, Some((cluster, Sample { face, ..*sample })))
+        let shaped = source.shaped.as_ref();
+        let apart = shaped.map_or(0.0, |shaped| shaped.apart(sample.place, &self.faces[triangle as usize]));
+        (away + apart, Some((cluster, Sample { face, ..*sample })))
     }
 }
 
