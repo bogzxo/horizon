@@ -291,7 +291,8 @@ pub struct Poses {
     covered: Vec<bool>,
 }
 
-/// Named instance overrides. Only entities with explicitly set shape weights need this component.
+/// The weights that a script has set, by the names of the shape keys. A document can't have them, so they aren't in the registry. A
+/// snapshot of a running game keeps them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ShapeOverrides3D {
     pub(super) weights: Vec<(String, f32)>,
