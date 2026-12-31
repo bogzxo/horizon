@@ -484,7 +484,7 @@ impl Rig {
         marks.chunks(MARKS as usize).map(|m| [between(m, 0, 3), between(m, 0, 1), between(m, 1, 2), between(m, 2, 3)]).collect()
     }
     /// The number a page has when every level of the sun is in its own table. Levels change tables when the sun moves.
-    fn by_level(&self, page: u32) -> u32 {
+    pub fn by_level(&self, page: u32) -> u32 {
         let (camera, table) = (page / CAMERA_PAGES, page % CAMERA_PAGES / LEVEL_PAGES);
         let Some(clip) = self.shadow.cameras.get(camera as usize).filter(|_| page < LOCAL_PAGES).map(|c| &c.clip) else {
             return page;

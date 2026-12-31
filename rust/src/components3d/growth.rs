@@ -172,6 +172,27 @@ impl PartialEq for Wanted {
     }
 }
 
+/// State of a [`Growth3D`] component's surface cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrowthStatus {
+    /// The surface grid and cover are ready.
+    Ready,
+    /// Waiting for the model's cooked triangles to be provided.
+    WaitingForModel,
+    /// Building the surface grid and cover on a worker thread.
+    PreparingCover,
+    /// The component is disabled or has not been processed yet.
+    Disabled,
+    /// The entity has no enabled `Mesh3D` with an asset path.
+    NoMesh,
+    /// The entity's world transform has zero or non-finite scale.
+    InvalidScale,
+    /// The model has no triangles.
+    EmptyMesh,
+    /// Every material slot on the model is excluded from growth.
+    NoGrowableSurfaces,
+}
+
 /// What has grown of one component.
 struct Grown {
     painted: String,
@@ -179,6 +200,7 @@ struct Grown {
     /// What `shown` was made from.
     of: Option<Wanted>,
     coming: Option<(Wanted, Arc<OnceLock<Display>>)>,
+    status: GrowthStatus,
     plants: Plants,
     seen: bool,
 }
@@ -245,6 +267,18 @@ impl Growths3D {
         self.grown.get(&growth)?.of.as_ref()?.cells.get()
     }
 
+    /// Whether a [`Growth3D`]'s surface grid is ready, being prepared, or cannot grow on its model.
+    #[must_use]
+    pub fn status(&self, growth: ComponentId) -> GrowthStatus {
+        self.grown.get(&growth).map_or(GrowthStatus::Disabled, |grown| grown.status)
+    }
+
+    /// Whether any [`Growth3D`] is still waiting for its model's cooked triangles.
+    #[must_use]
+    pub fn awaits_models(&self) -> bool {
+        self.grown.values().any(|grown| grown.status == GrowthStatus::WaitingForModel)
+    }
+
     /// What is painted for a [`Growth3D`], fitted to the cells that the brush uses now.
     #[must_use]
     pub fn painted(&self, growth: ComponentId) -> Option<&Arc<Paint>> {
@@ -309,7 +343,9 @@ impl Growths3D {
     fn follow_one(&mut self, world: &World, id: EntityId, entity: &Entity, component: ComponentId, look: &Growth3D, light: impl FnOnce() -> Vec3) -> bool {
         let before = self.grown.get(&component).and_then(|grown| grown.of.as_ref().or(grown.coming.as_ref().map(|(of, _)| of))).cloned();
         let wanted = self.wanted(world, id, entity, look, before.as_ref());
-        let grown = self.grown.entry(component).or_insert_with(|| Grown { painted: String::new(), shown: None, of: None, coming: None, plants: Plants::default(), seen: true });
+        let grown = self.grown.entry(component).or_insert_with(|| Grown {
+            painted: String::new(), shown: None, of: None, coming: None, status: GrowthStatus::WaitingForModel, plants: Plants::default(), seen: true,
+        });
         grown.seen = true;
         if grown.painted != look.painted {
             grown.painted.clone_from(&look.painted);
@@ -324,17 +360,26 @@ impl Growths3D {
             grown.plants.cover_replaced();
             changed = true;
         }
-        let Some(wanted) = wanted else {
-            // No model, or it isn't there yet.
-            grown.of = None;
-            grown.plants.clear();
-            return grown.shown.take().is_some() || changed;
+        let wanted = match wanted {
+            Ok(wanted) => wanted,
+            Err(status) => {
+                // No model, or it isn't there yet.
+                grown.status = status;
+                grown.of = None;
+                grown.plants.clear();
+                return grown.shown.take().is_some() || changed;
+            }
         };
         // The one that is on its way comes first, or somebody who drags a slider sees nothing until they stop.
         if grown.coming.is_none() && grown.of.as_ref() != Some(&wanted) {
             let mesh = &self.models[&mesh_of(entity)].mesh;
             grown.coming = Some((wanted.clone(), start(wanted, mesh.clone())));
         }
+        grown.status = if grown.of.as_ref().and_then(|of| of.cells.get()).is_some() {
+            GrowthStatus::Ready
+        } else {
+            GrowthStatus::PreparingCover
+        };
         if let (Some(of), Some(display), Some(matrix)) = (&grown.of, &grown.shown, world.world_matrix(id)) {
             let mesh = CollisionMesh { indices: of.triangles.clone(), ..self.models[&mesh_of(entity)].mesh.clone() };
             let shown = &display.shown;
@@ -344,15 +389,26 @@ impl Growths3D {
         changed
     }
 
-    /// What a component asks for now. `None` without a model.
-    fn wanted(&mut self, world: &World, id: EntityId, entity: &Entity, look: &Growth3D, before: Option<&Wanted>) -> Option<Wanted> {
+    /// What a component asks for now, or why it cannot grow yet.
+    fn wanted(&mut self, world: &World, id: EntityId, entity: &Entity, look: &Growth3D, before: Option<&Wanted>) -> Result<Wanted, GrowthStatus> {
         let asset = mesh_of(entity);
-        let shapes = world.resources.get::<MeshShapes3D>()?;
-        let mesh = shapes.mesh(&asset)?.clone();
-        let (scale, rotation, _) = world.world_matrix(id)?.to_scale_rotation_translation();
+        if asset.is_empty() {
+            return Err(GrowthStatus::NoMesh);
+        }
+        let shapes = world.resources.get::<MeshShapes3D>().ok_or(GrowthStatus::WaitingForModel)?;
+        let mesh = shapes.mesh(&asset).ok_or(GrowthStatus::WaitingForModel)?.clone();
+        let matrix = world.world_matrix(id).ok_or(GrowthStatus::InvalidScale)?;
+        let det = matrix.matrix3.determinant();
+        if !(det.abs() > 1e-12 && det.is_finite()) {
+            return Err(GrowthStatus::InvalidScale);
+        }
+        let (scale, rotation, _) = matrix.to_scale_rotation_translation();
         let scale = scale.abs().element_product().cbrt();
         if !(scale > 1e-4 && scale.is_finite()) {
-            return None;
+            return Err(GrowthStatus::InvalidScale);
+        }
+        if mesh.indices.is_empty() {
+            return Err(GrowthStatus::EmptyMesh);
         }
         let (size, paint) = self.paint_of(world, &look.painted).unwrap_or_else(|| {
             let across = shapes.bounds(&asset);
@@ -378,7 +434,7 @@ impl Growths3D {
             }
         };
         if triangles.is_empty() {
-            return None;
+            return Err(GrowthStatus::NoGrowableSurfaces);
         }
         let mut growth = look.growth(scale, rotation);
         if let Some(before) = before {
@@ -393,7 +449,7 @@ impl Growths3D {
             Some(before) => before.growth.foot,
             None => foot(&mesh),
         };
-        Some(Wanted { cells, triangles, size, growth, paint })
+        Ok(Wanted { cells, triangles, size, growth, paint })
     }
 
     fn paint_of(&self, world: &World, painted: &str) -> Option<(f32, Arc<Paint>)> {
@@ -792,5 +848,90 @@ mod tests {
         }
         wait(&mut world);
         assert!(points.into_iter().all(|point| at(&world, growth, point) > 0.9));
+    }
+
+    #[test]
+    fn registry_growth_prepares_cover_without_initializing_world() {
+        use crate::assets2d::{Registry, SpawnContext, SpawnReport};
+        use crate::hidl::Value;
+
+        let registry = Registry::standard();
+        let mut world = World::new();
+        let id = world.spawn("House");
+        let mut ctx = SpawnContext::new(None);
+        let mut report = SpawnReport::default();
+        registry.add_component(
+            &mut world,
+            id,
+            &mut ctx,
+            "Mesh3D",
+            &[("asset".into(), Value::String("house.glb".into()))],
+            &mut report,
+        );
+        registry.add_component(
+            &mut world,
+            id,
+            &mut ctx,
+            "Growth3D",
+            &[
+                ("amount".into(), Value::Number(1.0)),
+                ("max_height".into(), Value::Number(0.0)),
+                ("damp_side".into(), Value::Number(0.0)),
+                ("patch_size".into(), Value::Number(0.0)),
+            ],
+            &mut report,
+        );
+        assert!(report.is_clean(), "{:?}", report.failures);
+        assert!(world.resources.contains::<Growths3D>(), "attaching Growth3D must register Growths3D for editor worlds");
+
+        let growth = world.entity(id).unwrap().component_infos().find(|info| world.component::<Growth3D>(info.id).is_some()).unwrap().id;
+        Growths3D::grow(&mut world);
+        let growths = world.resources.get::<Growths3D>().unwrap();
+        assert_eq!(growths.status(growth), GrowthStatus::WaitingForModel);
+        assert!(growths.awaits_models());
+
+        provide_collision(&mut world, &AssetPath::new("house.glb"), &wall());
+        assert!(wait(&mut world));
+        let growths = world.resources.get::<Growths3D>().unwrap();
+        assert_eq!(growths.status(growth), GrowthStatus::Ready);
+        assert!(!growths.awaits_models());
+        assert!(growths.cells(growth).is_some());
+        assert!(at(&world, growth, Vec3::new(0.0, 1.5, 0.2)) > 0.5);
+    }
+
+    #[test]
+    fn growth_status_reports_why_a_surface_cannot_grow() {
+        let (mut world, id, growth) = scene(all_over());
+        wait(&mut world);
+        assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::Ready);
+
+        // Excluded material slots leave no growable triangles.
+        let excluded = (Arc::from([String::from("FrontDoor")]), Arc::from([None]));
+        world.resources.get_or_default::<MeshShapes3D>().give_growth_materials(&AssetPath::new("house.glb"), &excluded);
+        Growths3D::grow(&mut world);
+        assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::NoGrowableSurfaces);
+
+        // Restore growable slot and test zero scale.
+        let wall_slot = (Arc::from([String::from("Wall")]), Arc::from([None]));
+        world.resources.get_or_default::<MeshShapes3D>().give_growth_materials(&AssetPath::new("house.glb"), &wall_slot);
+        world.set_world_matrix(id, Affine3::from_scale(Vec3::ZERO));
+        Growths3D::grow(&mut world);
+        assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::InvalidScale);
+
+        // Restore scale and test empty collision mesh.
+        world.set_world_matrix(id, Affine3::IDENTITY);
+        provide_collision(&mut world, &AssetPath::new("house.glb"), &CollisionMesh::default());
+        Growths3D::grow(&mut world);
+        assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::EmptyMesh);
+
+        // Empty asset path reports NoMesh.
+        world.get_mut::<Mesh3D>(id).unwrap().asset = AssetPath::default();
+        Growths3D::grow(&mut world);
+        assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::NoMesh);
+
+        // Disabling the Growth3D component reports Disabled.
+        world.set_enabled(growth, false);
+        Growths3D::grow(&mut world);
+        assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::Disabled);
     }
 }

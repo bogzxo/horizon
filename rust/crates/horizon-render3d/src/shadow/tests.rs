@@ -1430,6 +1430,45 @@ fn pages_that_wait_for_their_turn_keep_what_is_still() {
     });
 }
 
+/// However many pages wait and however few are drawn, each has its turn. Everything moves in every frame here, so a page that has been
+/// drawn gets in line again at once.
+#[test]
+#[ignore = "needs a GPU"]
+fn no_page_is_passed_over_while_others_have_turn_after_turn() {
+    use crate::trial::LONG_WAITS;
+    each("no_page_is_passed_over_while_others_have_turn_after_turn", |name, gpu| {
+        let play = |long_first: f32| {
+            LONG_WAITS.set(long_first);
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), RenderWorld3D { lights: lamps(), ..yard([1280, 720], POOL) });
+            rig.draw();
+            rig.world.views[0].cut = false;
+            (0..super::OPENS_IN + 200).for_each(|_| rig.draw());
+            rig.world.views[0].settings.shadow_work_limit = 40;
+            let movers: Vec<_> = (1..60).collect();
+            let (mut longest, mut line) = (0, 0);
+            for step in 0..400u32 {
+                shift(&mut rig, &movers, Vec3::new(0.02, 0.0, 0.01) * if step % 40 < 20 { 1.0 } else { -1.0 });
+                rig.draw();
+                let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+                // The spare table of the sun, which nobody reads yet, comes behind all others however long it waits.
+                let is_read = |page: u32| page > LOCAL_PAGES || rig.by_level(page - 1) % CAMERA_PAGES / super::LEVEL_PAGES != super::SPARE as u32;
+                let waiting = slots.iter().filter(|[page, used, _, state]| *page != 0 && *used == rig.shadow.clock && state >> 16 != 0 && is_read(*page));
+                let frames: Vec<u32> = waiting.map(|slot| slot[3] >> 16).collect();
+                line = line.max(frames.len() as u32);
+                longest = longest.max(frames.into_iter().max().unwrap_or(0));
+            }
+            [line, longest]
+        };
+        let found = [play(0.0), play(1.0)];
+        LONG_WAITS.set(LONG_WAITS.usual);
+        println!("{name}: pages in line and the longest wait in frames, all equal at the front and long waits first, {found:?}");
+        // Two to three pages are drawn a frame. In turn, the last of the line waits for about 70 frames.
+        let [line, longest] = found[1];
+        assert!(line > 30 && longest < 96, "{name}: {found:?}");
+        assert!(longest < found[0][1], "{name}: {found:?}");
+    });
+}
+
 /// What `Balanced` and `Performance` have fits a card with 4 GB, so it takes no more there. Half of an atlas is the most.
 #[test]
 fn only_a_large_atlas_has_more_room_under_movers() {

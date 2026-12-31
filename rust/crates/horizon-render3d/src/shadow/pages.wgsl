@@ -411,6 +411,20 @@ const SPARE_RANK = RANKS - 1u;
 const NEXT_RANK = 9u;
 /// Of pages that stand in for finer ones and only lack their movers.
 const BEHIND_RANK = 23u;
+/// `long_waits` in trial.rs.
+const TRIAL_LONG_WAITS = 1u;
+/// So many places are in front of all ranks, for pages that have waited long.
+const LONG_RANKS = 3u;
+/// The place of a page that began at `rank` and comes one nearer with each frame. At the front all would be equal, and those with the
+/// first slots would get their turn again before the others had one. So whoever has waited longer goes on from there, and a page with
+/// nothing to show is as far as one with an old shadow is after 48 frames.
+fn come_nearer(rank: u32, waited: u32, shows: bool) -> u32 {
+    if waited < rank { return LONG_RANKS + rank - waited; }
+    if TRIAL_LONG_WAITS == 0u { return LONG_RANKS; }
+    if waited > 96u { return 0u; }
+    if waited > 48u || !shows { return 1u; }
+    return select(3u, 2u, waited > 24u);
+}
 /// Whether a page is for a lamp that has moved and whose turn has not come (`later` in local.rs). It doesn't move up while it
 /// waits, or the turns would mix and each of them take longer.
 fn comes_later(page: u32) -> bool {
@@ -425,11 +439,11 @@ fn rank_of(slot: Slot, at: u32) -> u32 {
     if view_of(slot.page - 1u) == SPARE { return SPARE_RANK; }
     let shows = pages[slot.page - 1u] != 0u;
     // What stands in for finer pages is read where a lamp gives little light. With only its movers to draw it comes after what gives more.
-    if shows && only_movers(slot) && priority_in(slot) < 10u { return BEHIND_RANK - min(BEHIND_RANK, slot.state >> 16u); }
+    if shows && only_movers(slot) && priority_in(slot) < 10u { return come_nearer(BEHIND_RANK, slot.state >> 16u, true); }
     let soon = !shows || only_movers(slot);
     let comes_first = soon && view_of(slot.page - 1u) - shadows.next_view < shadows.next_count;
-    let rank = min(priority_in(slot) + select(6u, 0u, soon), select(SPARE_RANK - 1u, NEXT_RANK, comes_first));
-    return rank - min(rank, slot.state >> 16u);
+    let rank = min(priority_in(slot) + select(6u, 0u, soon), select(SPARE_RANK - 1u - LONG_RANKS, NEXT_RANK, comes_first));
+    return come_nearer(rank, slot.state >> 16u, shows);
 }
 // Eviction is over. Borrow the top bit of the bucket until cs_slots rebuilds it.
 // Read the page table here, after eviction and before cs_collect publishes any

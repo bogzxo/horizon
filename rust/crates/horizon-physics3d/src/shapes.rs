@@ -457,6 +457,11 @@ impl MeshRay {
         self.0.worked_out.mesh.get().is_some()
     }
 
+    /// Whether the prepared accelerator has triangles that rays can hit.
+    pub fn has_triangles(&self) -> bool {
+        self.0.worked_out.mesh.get().is_some_and(Option::is_some)
+    }
+
     /// The point and its face normal at the first triangle along the ray. The length of `along` is counted in `reach`.
     pub fn cast(&self, from: Vec3, along: Vec3, reach: f32) -> Option<(Vec3, Vec3)> {
         let mesh = self.0.worked_out.mesh.get()?.as_ref()?;

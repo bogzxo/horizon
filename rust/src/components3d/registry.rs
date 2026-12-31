@@ -376,7 +376,10 @@ fn growth() -> ComponentType<Growth3D> {
         bool: climbs;
     );
     let growth = growth.uint("seed", |c| c.seed, |c, v| c.seed = v);
-    texts!(growth; Text: painted = str::to_owned)
+    texts!(growth; Text: painted = str::to_owned).attach(|world, id, _| {
+        pose::ensure(world, id);
+        world.resources.get_or_default::<Growths3D>();
+    })
 }
 
 /// A list of values that are read and written one by one.
