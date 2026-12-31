@@ -1,7 +1,7 @@
 //! A ruin is a seeded recipe for the regular region cutter and surface growth.
 
-use crate::components3d::{AssetPath, Growth3D};
-use crate::scene::Component;
+use crate::components3d::{AssetPath, Growth3D, place};
+use crate::scene::{Component, Context};
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -24,13 +24,21 @@ pub struct RuinSummary {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// A recipe for an editor to apply to an original model and keep beside the baked result.
 pub struct Ruin3D {
+    /// How far the decay has gone, from 0 for the undamaged model to 1. It scales all the others.
     pub amount: f32,
+    /// How many large parts are missing and how big they are, from 0 to 1.
     pub missing: f32,
+    /// How many small chips are broken off the edges and how big they are, from 0 to 1.
     pub chips: f32,
+    /// How many cracks are cut into the faces and how long they are, from 0 to 1.
     pub cracks: f32,
+    /// How far the upper part leans, from 0 to 1.
     pub lean: f32,
+    /// How many pieces of each broken part lie around the model, from 0 for none to 1.
     pub rubble: f32,
+    /// How much of the surface is overgrown, from 0 to 1.
     pub growth: f32,
+    /// Another number breaks other places.
     pub seed: u32,
     /// The original model. Empty when the ruin is made from a procedural block.
     pub model: AssetPath,
@@ -56,6 +64,9 @@ impl Default for Ruin3D {
 }
 
 impl Component for Ruin3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+    }
     fn stays_as_it_is(&self) -> bool {
         true
     }
