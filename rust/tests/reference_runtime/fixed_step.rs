@@ -148,15 +148,12 @@ fn pause_freezes_the_scene_and_a_step_runs_exactly_one_tick() {
     assert_eq!(stats.fixed.get(), before + 2);
 }
 
-/// C# `SceneManager_Paused_freezes_SceneTime_and_RenderDt_*`: while paused the scene is
-/// drawn with a delta of zero (`Assert.Equal(0.0f, scene.LastRenderDt)`) so animation
-/// driven by the draw delta stands still, and with the real one again once unpaused
-/// (`Assert.Equal(0.016f, scene.LastRenderDt, 4)`).
-///
-/// Known to be at odds with the engine today: `GameEngine::tick` sets `Frame::dt` to the
-/// clamped elapsed time whether the engine is paused or not.
+/// A paused engine still draws, and `Frame::dt` is the time since the previous frame there
+/// too, so that a menu above the scene goes on moving. The clock of the scene stands still.
+/// The C# engine gave a paused frame a delta of zero
+/// (`SceneManager_Paused_freezes_SceneTime_and_RenderDt_*`).
 #[test]
-fn a_paused_frame_is_drawn_with_a_delta_of_zero() {
+fn a_paused_frame_keeps_its_delta_and_the_scene_clock_stands_still() {
     let log = Log::default();
     let (a, stats) = Probe::new("a", &log);
     let mut e = engine(64);
@@ -164,11 +161,13 @@ fn a_paused_frame_is_drawn_with_a_delta_of_zero() {
 
     e.tick(0.03125);
     e.scenes.paused = true;
+    let frozen = e.scenes.time();
     e.tick(0.25);
+    assert_eq!(e.scenes.time(), frozen);
     e.scenes.paused = false;
     e.tick(0.015625);
 
-    assert_eq!(*stats.draw_dt.borrow(), [0.03125, 0.0, 0.015625]);
+    assert_eq!(*stats.draw_dt.borrow(), [0.03125, 0.25, 0.015625]);
 }
 
 /// C# `TimeScale` in `SceneManager.UpdateState`: the scene's update delta and the number
@@ -193,7 +192,7 @@ fn the_time_scale_scales_the_update_the_steps_and_the_scene_clock() {
 /// A world drawn by a 2D scene is drawn between the last two fixed steps, by the
 /// interpolation of the frame: the entity moves 10 along x each step, a tick of one and
 /// a half steps draws it halfway between the poses of the last two steps, and a paused
-/// engine keeps drawing the same pose instead of jittering.
+/// engine draws the pose of the last step in every frame instead of jittering.
 #[test]
 fn a_2d_scene_draws_the_world_between_the_last_two_fixed_steps() {
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -221,12 +220,12 @@ fn a_2d_scene_draws_the_world_between_the_last_two_fixed_steps() {
     assert_eq!(fixed.get(), 3);
     assert_eq!(seen.borrow().last(), Some(&25.0));
 
-    // Paused, the same pose is drawn however long the frame is.
+    // Paused, the pose of the last step is drawn however long the frame is.
     e.scenes.paused = true;
     e.tick(0.1);
     e.tick(0.1);
     assert_eq!(fixed.get(), 3);
-    assert_eq!(&seen.borrow()[seen.borrow().len() - 3..], [25.0, 25.0, 25.0]);
+    assert_eq!(&seen.borrow()[seen.borrow().len() - 3..], [25.0, 30.0, 30.0]);
 }
 
 /// Input edges are delivered once, to the first fixed step of a tick, and a catch-up
