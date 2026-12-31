@@ -224,12 +224,12 @@ fn masonry_accepts_exact_limits_and_reports_all_four_fallback_reasons() {
 
 #[test]
 fn masonry_too_many_bricks_reports_brick_and_region_sizes() {
-    // 0.04 m bricks inside a 1.0 x 1.0 x 1.0 m solid cube produces > 4,096 brick boxes.
+    // 0.04 m bricks inside a 1.1 m box intersecting a 1.2 m cube corner produces > 4,096 brick boxes.
     let cube = wall(Vec3::splat(1.2), [4, 4, 4], Vec3::ZERO);
     let region = Region {
         shape: RegionShape::Box,
-        center: Vec3::ZERO,
-        size: Vec3::splat(1.0),
+        center: Vec3::splat(0.1),
+        size: Vec3::splat(1.1),
         masonry: Some(Masonry { unit: Vec3::splat(0.04), origin: Vec3::ZERO }),
         removed: Removed::Rubble { pieces: 24 },
         ..Region::default()
