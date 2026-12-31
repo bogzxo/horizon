@@ -398,6 +398,12 @@ pub struct Presenter {
     readbacks: Readbacks,
     stats: Pipeline2DStats,
     detached: bool,
+    /// The scene of the last frame was still on its way.
+    pub(crate) loads: bool,
+    /// Its frames go to an image of its own instead of the window, because that is minimized and its scene is still on its way.
+    pub(crate) unseen: bool,
+    /// The work of the last such frame, for which the next one waits. No display holds it back.
+    unseen_work: Option<wgpu::SubmissionIndex>,
     recovery: SurfaceRecovery,
     detached_target: Option<wgpu::Texture>,
     capture_target: Option<CaptureTarget>,
@@ -711,6 +717,9 @@ impl Presenter {
             readbacks: Readbacks::default(),
             stats: Pipeline2DStats::default(),
             detached,
+            loads: false,
+            unseen: false,
+            unseen_work: None,
             recovery: SurfaceRecovery::default(),
             detached_target: None,
             capture_target: None,
@@ -1150,6 +1159,7 @@ impl Presenter {
         if self.scene3d.is_none() && engine.frame().world3d.as_ref().is_some_and(|world| !world.rests()) {
             self.gpu.can_draw_3d()?;
         }
+        self.loads = engine.frame().loads;
         let errors = self.errors.count();
         let result = self.present_capturing(engine.frame(), captures);
         // wgpu checks a submission before it gives back, so what this frame got wrong is known now.
@@ -1274,6 +1284,7 @@ impl Presenter {
         let acquired = self
             .surface
             .as_ref()
+            .filter(|_| !self.unseen)
             .map(|surface| surface.get_current_texture());
         #[cfg(feature = "nanite")]
         {
@@ -1451,6 +1462,15 @@ impl Presenter {
                 self.waited += since.elapsed();
                 self.showed = true;
             }
+        }
+        if self.unseen {
+            let work = self.gpu.queue.submit([]);
+            if let Some(before) = std::mem::replace(&mut self.unseen_work, work) {
+                let timeout = Some(Duration::from_secs(1));
+                _ = crate::graphics::poll(&self.gpu.device, wgpu::PollType::Wait { submission_index: Some(before), timeout });
+            }
+        } else {
+            (self.unseen_work, self.detached_target) = (None, self.detached_target.take().filter(|_| self.detached));
         }
         if suboptimal {
             self.resize(self.size())
@@ -3368,6 +3388,13 @@ impl<S: Scene> Host<S> {
         }
         if let (Some(w), Some(p)) = (&self.window, &mut self.presenter) {
             let s = crate::mobile::surface_size(w);
+            // The scene goes on in the size it had.
+            if [s.width, s.height].contains(&0) && p.loads && !p.detached {
+                self.minimized = true;
+                self.last = None;
+                self.sync_audio_pause();
+                return;
+            }
             self.engine
                 .scenes
                 .commands
@@ -3487,6 +3514,22 @@ impl<S: Scene> Host<S> {
             || self.minimized
             || self.surface_size().is_none_or(|size| size.contains(&0))
     }
+    /// Whether the scene in this window is still on its way. Each frame brings it further, so whoever looks at something else meanwhile
+    /// finds it as far as if they had waited in front of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn loads(&self) -> bool {
+        let loads = self.presenter.as_ref().is_some_and(|p| p.loads && !p.is_suspended() && !p.is_detached() && !p.size().contains(&0));
+        loads && !self.suspended && !self.hidden_for_exit && !self.ahead.is_running()
+    }
+    /// A browser asks a page that isn't seen for no frames.
+    #[cfg(target_arch = "wasm32")]
+    fn loads(&self) -> bool {
+        false
+    }
+    /// Whether no frame is drawn before somebody sees the window again.
+    fn rests_hidden(&self) -> bool {
+        self.hidden() && !self.loads()
+    }
     /// `None` while there is no surface.
     fn surface_size(&self) -> Option<[u32; 2]> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -3581,14 +3624,16 @@ impl<S: Scene> Host<S> {
             }
             self.bring_back();
         }
+        let (unseen, loads) = (self.hidden(), self.loads());
         let Some(p) = &mut self.presenter else { return };
         if self.hidden_for_exit {
             return;
         }
-        if p.is_suspended() || self.page_hidden || self.occluded || p.size().contains(&0) {
+        if !loads && (p.is_suspended() || self.page_hidden || self.occluded || p.size().contains(&0)) {
             self.last = None;
             return;
         }
+        p.unseen = unseen && loads;
         let now = Instant::now();
         self.look_at_display(now);
         let SinceLast { raw: raw_elapsed, waited, counts: elapsed } = self.since_last(now);
@@ -3738,7 +3783,7 @@ impl<S: Scene> Host<S> {
     #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
     fn go_on_covered(&mut self, events: &WindowLoop<'_>, now: Instant) -> Option<Instant> {
         const EVERY: Duration = Duration::from_micros(16_667);
-        let goes_on = self.hidden()
+        let goes_on = self.rests_hidden()
             && !self.suspended
             && !self.hidden_for_exit
             && self.surface_size().is_some()
@@ -4286,10 +4331,13 @@ impl<S: Scene> Host<S> {
             let is_measured = test_level() == Some(WindowLevel::AlwaysOnTop);
             let due = self.secondary.about_to_wait_beside(events, self.focused, is_measured);
             let is_in_front = self.secondary.leaves_the_host_waiting();
+            // Windows lets a window that is covered show four frames a second, and whoever waits for its display then waits so long.
+            // Nobody knows whether it is covered, only that another one is in use.
+            let loads_behind = self.loads() && !self.focused && !is_measured;
             if let Some(p) = &mut self.presenter {
-                p.wait_for_display(self.engine.config.window.vsync && is_in_front);
+                p.wait_for_display(self.engine.config.window.vsync && is_in_front && !loads_behind);
             }
-            self.pacer.set_beside(!is_in_front);
+            self.pacer.set_beside(!is_in_front || loads_behind);
             due
         };
         #[cfg(target_arch = "wasm32")]
@@ -4325,7 +4373,7 @@ impl<S: Scene> Host<S> {
         }
         due = due.into_iter().chain(self.next_device.at).min();
         self.pacer.sync_policy(&self.engine);
-        let hidden = self.hidden();
+        let hidden = self.rests_hidden();
         if let Some(p) = &mut self.presenter {
             due = due
                 .into_iter()
@@ -4355,7 +4403,7 @@ impl<S: Scene> Host<S> {
         }
         // Somebody who types in one window of the program watches the others beside it.
         #[cfg(not(target_arch = "wasm32"))]
-        let in_use = self.focused || self.secondary.has_keyboard() || test_level() == Some(WindowLevel::AlwaysOnTop);
+        let in_use = self.focused || self.secondary.has_keyboard() || self.loads() || test_level() == Some(WindowLevel::AlwaysOnTop);
         #[cfg(target_arch = "wasm32")]
         let in_use = self.focused;
         #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
@@ -4372,18 +4420,18 @@ impl<S: Scene> Host<S> {
         let is_busy = self.awaits_frame();
         #[cfg(target_arch = "wasm32")]
         let is_busy = false;
-        let mut wake = if is_busy { Wake::Idle } else { self.pacer.schedule(now, in_use, self.hidden()) };
+        let mut wake = if is_busy { Wake::Idle } else { self.pacer.schedule(now, in_use, self.rests_hidden()) };
         let rests = matches!(wake, Wake::Idle | Wake::At(_)) && !self.hidden() && self.presenter.is_some();
         if let Some(at) = self.looks.next(self.last).filter(|_| rests) {
             if at <= now {
                 self.look(now);
-                wake = self.pacer.schedule(now, in_use, self.hidden());
+                wake = self.pacer.schedule(now, in_use, self.rests_hidden());
             }
             due = due.into_iter().chain(self.looks.next(self.last)).min();
         }
         match wake {
             Wake::Now | Wake::Poll
-                if self.pacer.mode() == RunMode::Game && !self.engine.config.window.visible =>
+                if self.pacer.mode() == RunMode::Game && !self.engine.config.window.visible || self.hidden() && self.loads() =>
             {
                 events.set_control_flow(ControlFlow::Poll);
                 self.draw(events);

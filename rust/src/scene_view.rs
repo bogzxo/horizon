@@ -387,6 +387,7 @@ impl SceneView {
             ..Seen::default()
         };
         self.loading.next(seen, Instant::now());
+        frame.loads |= self.loading.is_going();
         if let Some(next) = self.next_frame() {
             wake(frame, next);
         }

@@ -158,6 +158,9 @@ pub struct Frame {
     /// The soonest next frame a UI asked for while it was drawn into this one.
     #[doc(hidden)]
     pub wake_after: Option<f32>,
+    /// A scene in it is still on its way. It gets further with each frame, so a window goes on with them although nobody sees it.
+    #[doc(hidden)]
+    pub loads: bool,
 }
 impl std::ops::Deref for Frame {
     type Target = Canvas;
@@ -195,6 +198,7 @@ impl Frame {
             #[cfg(feature = "nanite")]
             world3d,
             wake_after: _,
+            loads: _,
         } = self;
         Self {
             canvas: canvas.clone(),
@@ -213,6 +217,7 @@ impl Frame {
             #[cfg(feature = "nanite")]
             world3d: world3d.clone(),
             wake_after: None,
+            loads: false,
         }
     }
     /// Draws a UI tree into the screen-space overlay, and its panes of glass into
@@ -2848,6 +2853,7 @@ impl GameEngine {
         frame.canvas.clear();
         frame.ui_canvas.clear();
         frame.wake_after = None;
+        frame.loads = false;
         // Before the next one is made, which may then use its memory again.
         #[cfg(feature = "nanite")]
         {
@@ -2924,6 +2930,10 @@ impl GameEngine {
         }
         #[cfg(feature = "nanite")]
         self.draw_loading_3d(&mut frame, waits, real);
+        #[cfg(feature = "nanite")]
+        {
+            frame.loads |= waits;
+        }
         self.after_draw(dt, waits);
         if let Some(after) = frame.wake_after {
             self.scenes
