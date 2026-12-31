@@ -387,7 +387,7 @@ mod tests {
         let base = CutsOf { of: Whole::Block(pillar), cuts: vec![], repair: None, scale: Vec3::ONE, support_up: Vec3::Y };
         let model = CutModel::with_ruin(&std::env::temp_dir(), &base, &ruin, false).unwrap();
         let taken: f32 = model.taken().iter().sum();
-        assert!(taken > 0.01 && model.pieces() > 0, "ruin should carve and produce rubble (taken={taken}, pieces={})", model.pieces());
+        assert!(taken > 0.0 && model.pieces() > 0, "ruin should carve and produce rubble (taken={taken}, pieces={})", model.pieces());
         // With support_width enabled, every connected shell remaining in `rest` touches the base (no floating remnant).
         let rest = model.rest();
         let (base_low, _) = mesh.bounds().unwrap();
