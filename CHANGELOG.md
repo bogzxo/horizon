@@ -2,7 +2,7 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
-## Release 5.2
+## Release 5.2, 31 December 2026
 
 ### What a game or a program has to change
 
@@ -31,6 +31,25 @@ What a game or a program has to change when it takes a new version of the engine
 - **Games can run on three threads on Windows and Linux.** With `HORIZON_THREADS=3`, `horizon-player` uses one thread each for the window, the simulation and the renderer. The window responds while a scene loads, and the game keeps running while the window is dragged or resized. Without `simulate_ahead`, simulation and rendering still take turns. Games in Rust use `on_game_thread` in place of `GameEngine::run`. With `2`, the renderer stays with the simulation. The player defaults to one thread.
 - **Buildings come from floor plans.** A `FloorPlan3D` uses a sharp closed path, interior walls and child openings. It produces rooms, floor slabs and a roof, as well as collision.
 - **Blocks keep editable polygon faces.** A `BlockMesh3D` draws the corners and faces in its shape file. Plans and edited blocks cook for publishing and can be used with `Breakable3D`.
+- **Regions can be cut out of models.** A `Cut3D` removes a sphere, box or stroke from the model or block of its entity. The edge can follow the courses of a brick wall. The result is stored as a model, so a cut costs nothing in the game.
+- **Ruins.** A `Ruin3D` holds the recipe with which an editor damages a building. The result is stored in files too.
+- **Terrain has edit layers.** Up to eight `TerrainEditLayer3D` hold height differences on top of the sculpted terrain, each with a strength. Scripts can switch them on and off. Terrain also has thermal erosion and reads and writes heights as EXR.
+- **Sounds for areas.** `AudioArea3D` plays a sound within a box or an ellipsoid, with a fade and reverb.
+- **Soft motion can be switched off.** `soft_motion` in `project.hor` sets it for all animated characters, and the graphics settings of a game change it while it runs. The default is on.
+
+### Faster
+
+- **Shadows:** a part of a shadow map in which something moves keeps the depth of what stands still. Before, everything in it was drawn again.
+- **Animated characters:** parts of a character that aren't visible are left out, and distant parts are drawn with less detail. Models with bones are cooked again once.
+
+### Fixed
+
+- Rain that the wind carries no longer falls inside houses.
+- A lamp in front of a window no longer draws a white bar across the glass.
+- A lamp no longer shines through its own housing for a frame when many things move at once.
+- In films, a frame that has to be drawn again no longer changes its edges or loses its motion blur.
+- When many things break at once, the oldest dust fades out. Before, it vanished between two frames.
+- A breakable model no longer disappears for a moment when it breaks before its details are loaded.
 
 ## Release 5.1.1, 30 December 2026
 
