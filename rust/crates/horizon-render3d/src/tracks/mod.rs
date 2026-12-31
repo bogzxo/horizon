@@ -19,7 +19,7 @@ use crate::commands::Commands;
 use crate::frame::FrameContext;
 use crate::glass::{make_texture, part};
 use crate::inputs::Input;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::pass::*;
 use crate::resources::Gpu;
 use crate::sky::bind;
@@ -280,8 +280,8 @@ pub struct Tracks {
 
 impl Tracks {
     /// The pipeline, ahead of the first frame, if the world has ground that remembers or `always`.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        self.kit.prepare(always || world.ground.remembers, || Box::new(Kit::new(gpu)));
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
+        self.kit.prepare(first.needs_or_may(world.ground.remembers), || Box::new(Kit::new(gpu)));
     }
 
     /// For a later scene, see [`Late::ahead`].

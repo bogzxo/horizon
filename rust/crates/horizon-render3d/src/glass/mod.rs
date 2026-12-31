@@ -19,7 +19,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, T
 use crate::api::RenderWorld3D;
 use crate::at_once::{array_at_once, join};
 use crate::frame::{Commands, FrameContext};
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs, RESPONSES};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
@@ -660,10 +660,10 @@ impl Glass {
     }
 
     /// The pipelines, ahead of the first frame, if it has glass or `always`.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        let glass = always || world.materials.iter().any(is_glass);
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
+        let glass = first.needs_or_may(world.materials.iter().any(is_glass));
         let Self { kit, swaying, .. } = self;
-        let sways = always || world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
+        let sways = first.needs_or_may(world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0));
         let layouts = || PASSES[OVER_STAGE].bind_group_layouts(&gpu.device);
         let plants = || swaying.prepare(glass && sways, || over(gpu, &layouts(), WITH_PLANTS));
         join(plants, || kit.prepare(glass, || Kit::new(gpu)));

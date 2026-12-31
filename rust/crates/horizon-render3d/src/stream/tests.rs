@@ -225,7 +225,7 @@ mod on_the_gpu {
         fn new(change: impl FnOnce(&mut Capacity)) -> Self {
             assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
             let device = pollster::block_on(GraphicsDevice::headless()).unwrap();
-            let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps: Caps3D::default(), inputs: Default::default() };
+            let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps: Caps3D::default(), inputs: Default::default(), start: Default::default() };
             let mut capacity = Capacity::new(&Settings3D::low(), &gpu.caps);
             change(&mut capacity);
             let world = RenderWorld3D { views: vec![View3D::default()], ..Default::default() };

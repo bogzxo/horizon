@@ -297,25 +297,30 @@ impl Passes {
     }
 
     pub fn new(gpu: &Gpu) -> Self {
+        Self::beside(gpu, || (raster::Raster::new(gpu), debug::Debug::new(gpu)))
+    }
+
+    /// Makes `first` at the same time as what compiles much.
+    fn beside(gpu: &Gpu, first: impl FnOnce() -> (raster::Raster, debug::Debug) + Send) -> Self {
         // Read before anything compiles. The scene that loads meanwhile may set a switch, and then a part of the passes has the
         // shaders from before.
         let (prints, fixed) = (RENEWED.map(crate::trial::print), Self::fixed());
         // Those that compile much.
-        let ((cull, light), (material, post)) = join(
-            || join(|| cull::Cull::new(gpu), || light::Light::new(gpu)),
-            || join(|| material::Material::new(gpu), || post::Post::new(gpu)),
-        );
+        let lit = || join(|| light::Light::new(gpu), || sky::Sky::new(gpu));
+        let shaded = || join(|| material::Material::new(gpu), || post::Post::new(gpu));
+        let (((raster, debug), cull), ((light, sky), (material, post))) =
+            join(|| join(first, || cull::Cull::new(gpu)), || join(lit, shaded));
         Self {
             stream: stream::Stream::new(gpu),
             cull,
-            raster: raster::Raster::new(gpu),
+            raster,
             shadow: shadow::Shadow::new(gpu),
             light,
             material,
             post,
             gi: gi::Gi::new(gpu),
             probe: probe::Probe::new(gpu),
-            sky: sky::Sky::new(gpu),
+            sky,
             fog: fog::Fog::new(gpu),
             water: Box::new(water::Lakes::new(gpu)),
             glass: glass::Glass::new(gpu),
@@ -323,7 +328,7 @@ impl Passes {
             strands: Default::default(),
             tracks: Default::default(),
             particles: particles::Particles::new(gpu),
-            debug: debug::Debug::new(gpu),
+            debug,
             drawings: Default::default(),
             prints,
             fixed,
@@ -343,38 +348,40 @@ impl Passes {
 
     /// Makes what nearly every world draws with on this card, before there is one. The settings of a world can still ask for
     /// others.
-    pub fn begin(&mut self, gpu: &Gpu) {
-        let choice = self.raster.software.choose(&Settings3D::default(), [1920, 1080]);
-        let (raster, debug) = (&mut self.raster, &mut self.debug);
-        let draw = || {
-            join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
-            raster.merge.make(gpu, choice.software);
-        };
-        join(draw, || debug.make(gpu));
+    pub fn begin(gpu: &Gpu) -> Self {
+        Self::beside(gpu, || {
+            let (mut raster, mut debug) = (raster::Raster::new(gpu), debug::Debug::new(gpu));
+            let choice = raster.software.choose(&Settings3D::default(), [1920, 1080]);
+            let raster::Raster { hardware, software, merge } = &mut raster;
+            let software = || join(|| software.make(gpu, choice.software), || merge.make(gpu, choice.software));
+            join(|| join(|| hardware.make(gpu, choice.hardware), software), || debug.make(gpu));
+            (raster, debug)
+        })
     }
 
     /// Makes now what the passes would else make when they are first used, see
     /// [`Render3D::make`](crate::Render3D::make). Every pass that puts something off like that has a line here.
-    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D, all: bool) {
+    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D, first: crate::late::First) {
         let sampler = scene.sky.sampler.clone();
         let choice = self.raster.software.choose(&view.settings, crate::view::render_size(view));
         let (raster, cull) = (&mut self.raster, &mut self.cull);
-        let captures = gi::is_wanted(world) || !world.probes.is_empty();
+        let captures = first.needs(gi::is_wanted(world) || !world.probes.is_empty());
         let one = || {
-            join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
-            raster.merge.make(gpu, choice.software);
+            let raster::Raster { hardware, software, merge } = raster;
+            let software = || join(|| software.make(gpu, choice.software), || merge.make(gpu, choice.software));
+            join(|| hardware.make(gpu, choice.hardware), software);
             // Light probes and reflection probes draw with pipelines of their own, already in the first frame.
-            raster.hardware.make_captures(gpu, captures);
+            hardware.make_captures(gpu, captures);
         };
-        let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
-        let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world, all));
+        let two = || join(|| self.light.make(gpu, world, first), || self.debug.make(gpu));
+        let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world, first));
         let (glass, water) = (&mut self.glass, &mut self.water);
-        let clear = || join(|| glass.make(gpu, world, all), || water.make(gpu, world, all));
-        let four = || join(clear, || self.probe.make(gpu, world, view, all));
-        let five = || join(|| self.fog.make(gpu, &sampler, world, all), || join(|| self.grass.make(gpu, world, all), || self.strands.make(gpu, world)));
-        let ground = || join(|| self.tracks.make(gpu, world, all), || self.material.make(gpu, world));
-        let six = || join(|| self.particles.make(gpu, &sampler, world, all), ground);
-        let seven = || join(|| cull.make_captures(gpu, captures), || self.post.make(gpu, world, view));
+        let clear = || join(|| glass.make(gpu, world, first), || water.make(gpu, world, first));
+        let four = || join(clear, || self.probe.make(gpu, world, view, first));
+        let five = || join(|| self.fog.make(gpu, &sampler, world, first), || join(|| self.grass.make(gpu, world, first), || self.strands.make(gpu, world, first)));
+        let ground = || join(|| self.tracks.make(gpu, world, first), || self.material.make(gpu, world, first));
+        let six = || join(|| self.particles.make(gpu, &sampler, world, first), ground);
+        let seven = || join(|| cull.make_captures(gpu, captures), || self.post.make(gpu, world, view, first));
         join(one, || join(two, || join(three, || join(four, || join(five, || join(six, seven))))));
     }
 

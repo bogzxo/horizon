@@ -27,7 +27,7 @@ use crate::at_once::{array_at_once, at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::gi::{Gi, probe_bindings};
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::light::{ARRIVING, FROXEL_GRID};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
@@ -520,8 +520,8 @@ impl Particles {
     }
 
     /// The pipelines, ahead of the first frame, if it has an emitter, may get one at any moment, or `always`.
-    pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, always: bool) {
-        self.kit.prepare(always || world.bursts || !world.emitters.is_empty(), || Kit::new(gpu, sampler));
+    pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, first: First) {
+        self.kit.prepare(first.needs_or_may(world.bursts || !world.emitters.is_empty()), || Kit::new(gpu, sampler));
     }
 
     /// For a later scene, see [`Late::ahead`].

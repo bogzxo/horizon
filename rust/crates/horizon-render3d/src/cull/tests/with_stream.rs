@@ -212,7 +212,7 @@ fn streaming_settles_on_the_reference_cut_and_leaves_no_holes() {
     for Device { name, gpu } in no_features() {
         let device = || Device {
             name: name.clone(),
-            gpu: Gpu { device: gpu.device.clone(), queue: gpu.queue.clone(), caps: Default::default(), inputs: Default::default() },
+            gpu: Gpu { device: gpu.device.clone(), queue: gpu.queue.clone(), caps: Default::default(), inputs: Default::default(), start: Default::default() },
         };
         let mut full = Rig::new(device(), meshes.iter().map(|mesh| (mesh.clone(), EVERYTHING)).collect(), places());
         gpu.queue.write_buffer(&full.scene.instances, 0, bytemuck::cast_slice(&full.world.instances));
@@ -340,7 +340,7 @@ fn a_new_plant_is_seen_once_it_is_good_enough_where_it_stands() {
         // A disk that takes its time, and nothing hidden behind something else.
         for (away, what) in [(-6.0, "near by"), (-400.0, "far away"), (-6.0, "behind the camera")] {
             let disk = Arc::new(Disk { after: 6, state: Default::default() });
-            let gpu = Gpu { device: gpu.device.clone(), queue: gpu.queue.clone(), caps: Default::default(), inputs: Default::default() };
+            let gpu = Gpu { device: gpu.device.clone(), queue: gpu.queue.clone(), caps: Default::default(), inputs: Default::default(), start: Default::default() };
             let device = Device { name: name.clone(), gpu };
             let mut rig = Rig::streaming(device, std::slice::from_ref(&bush), row(away), 256, disk.clone());
             rig.adjust = Some(|uniform| uniform.flags |= VIEW_NO_OCCLUSION);

@@ -1259,7 +1259,7 @@ fn no_frame_waits_for_a_pipeline_after_the_first_one() {
         };
         let mut waited = vec![];
         // In an editor any scene may come next, and a game only makes what it has.
-        for (who, any) in [("an editor", true), ("a game", false)] {
+        for (who, first) in [("an editor", First::Any), ("a game", First::World)] {
             let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
             let mut stage = Stage::new(&rig, gi_view([320, 180], eye, GiMode::Off));
             set_scene(&mut stage);
@@ -1271,8 +1271,8 @@ fn no_frame_waits_for_a_pipeline_after_the_first_one() {
                 flags: SUN_SHADOWS,
                 ..Default::default()
             };
-            stage.passes.begin(&rig.gpu);
-            stage.passes.make(&rig.gpu, &mut stage.scene, &stage.world, &stage.world.views[0], any);
+            stage.passes = Passes::begin(&rig.gpu);
+            stage.passes.make(&rig.gpu, &mut stage.scene, &stage.world, &stage.world.views[0], first);
             let before = compiled_here();
             stage.shoot(&rig);
             println!("{}: the first frame of {who} compiled {} itself", rig.name, compiled_here() - before);

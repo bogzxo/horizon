@@ -35,7 +35,7 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::glass::{ON_TILES, TILE, TILES, TILES_HEAD, brdf_table, make_texture, part, whole};
 use crate::inputs::Input;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs, RESPONSES};
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
@@ -1162,10 +1162,11 @@ impl Lakes {
     }
 
     /// The pipelines, ahead of the first frame, if the world has water or `always`.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
         let Self { kit, lights, .. } = self;
+        let always = first == First::Any;
         let needs = Needs::at_load(world, always);
-        let water = needs.is_some();
+        let water = first.needs(needs.is_some());
         let sways = needs.is_some_and(|n| n.plants);
         let rivers = needs.is_some_and(|n| n.rivers);
         let layouts = || PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect::<Vec<_>>();

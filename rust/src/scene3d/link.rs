@@ -409,6 +409,8 @@ pub struct SceneRenderer3D {
     /// What the last picture was to have ready.
     soon: Vec<Soon>,
     debug_drawings: u64,
+    /// Whether the pipelines that only a later scene may need are still to be ordered, once the first scene is whole.
+    ahead: bool,
     drawn: Stopwatch,
 }
 
@@ -777,11 +779,19 @@ impl Making3D {
         let make = move || {
             let mut made = SceneRenderer3D::on(&device);
             let started = Stopwatch::start();
+            made.render.starts();
             made.render.begin();
             let begun = started.elapsed();
             let Ok(frame) = frame.recv() else { return made };
             let asked = started.elapsed();
-            made.render.make(&frame, false);
+            // Only an editor's view rests. Somebody works in it, and it shows the scene as soon as it can.
+            // A scene with glass may be opened after one without. A game gets the pipelines of its glass when its first pane is there.
+            made.ahead = frame.link.rests.load(Ordering::Acquire);
+            if made.ahead {
+                made.render.make_least(&frame);
+            } else {
+                made.render.make(&frame, false);
+            }
             let pipelines = started.elapsed();
             // Some drivers go on compiling when something is first drawn.
             let mut encoder = device.encoder("The first 3D frame");
@@ -805,11 +815,6 @@ impl Making3D {
                 if began.elapsed() < LITTLE {
                     break;
                 }
-            }
-            // Only an editor's view rests, and there a scene with glass may be opened after one without. A game gets
-            // the pipelines of its glass when its first pane is there.
-            if frame.link.rests.load(Ordering::Acquire) {
-                made.render.make_ahead();
             }
             made
         };
@@ -850,9 +855,9 @@ impl Scenes3D {
         self.made.as_deref_mut()
     }
 
-    /// Whether a scene waits for it.
+    /// Whether a scene waits for it, or for a part of its pipelines. A picture taken before lacks what those draw.
     pub fn is_making(&self) -> bool {
-        self.making.as_ref().is_some_and(Making3D::is_awaited)
+        self.making.as_ref().is_some_and(Making3D::is_awaited) || self.made.as_ref().is_some_and(|made| made.render.is_making())
     }
 }
 
@@ -903,6 +908,7 @@ impl SceneRenderer3D {
             outstanding: Outstanding::default(),
             soon: vec![],
             debug_drawings: 0,
+            ahead: false,
             drawn: Stopwatch::start(),
         }
     }
@@ -1041,6 +1047,10 @@ impl SceneRenderer3D {
             self.render.receive_picks();
             self.pass_on_picks(&frame.link);
             rests = self.render.touch_up(encoder, frame, &mut self.layers);
+        }
+        if self.ahead && (rests || self.render.has_started()) {
+            self.ahead = false;
+            self.render.make_ahead();
         }
         let was_making = self.render.is_making();
         if !rests {

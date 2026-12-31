@@ -57,6 +57,8 @@ pub(crate) struct Seen {
     pub compiled: u32,
     /// Whether the renderer has drawn the scene.
     pub drawn: bool,
+    /// Whether something was missing in its last frame because its pipelines are still being made.
+    pub makes: bool,
     /// How many pages of geometry it holds and how many it lacks.
     pub pages: [u32; 2],
     /// How much of the light that is waited for is there, from 0 to 1.
@@ -166,7 +168,7 @@ impl Progress {
             // Nothing of it is planned before its models are there.
             Step::Landscape if seen.landscape && seen.models > 0 => Way::Ahead,
             Step::Landscape => Way::At(if seen.landscape { 0.0 } else { 1.0 }),
-            Step::Shaders if seen.drawn => Way::At(1.0),
+            Step::Shaders if seen.drawn && !seen.makes => Way::At(1.0),
             Step::Shaders => Way::At(self.expected.map_or(0.0, |all| (seen.compiled as f32 / all.max(1) as f32).min(0.98))),
             Step::Geometry | Step::Lighting if !seen.drawn => Way::Ahead,
             Step::Geometry => of(seen.pages[1], pages),
@@ -402,6 +404,13 @@ mod tests {
         assert_eq!(says(Seen { drawn: true, pages: [60, 20], ..Seen::default() }), "Loading geometry, 60 of 80");
         assert_eq!(says(Seen { drawn: true, pages: [80, 0], ..Seen::default() }), "Computing lighting, 0 %");
         assert_eq!(says(Seen { drawn: true, pages: [80, 0], light: 1.0, ..Seen::default() }), "Rendering first frame");
+        // An editor shows it before the last ones are there.
+        let seen = Seen { drawn: true, makes: true, compiled: 60, ..Seen::default() };
+        let mut early = first();
+        early.next(seen, 1.0);
+        assert_eq!(early.says().whole(), "Compiling shaders, 60 of 100");
+        early.next(Seen { makes: false, compiled: 97, ..seen }, 1.0);
+        assert_ne!(early.says().step, "Compiling shaders");
         // A later scene in the same program has its shaders already, or needs a few more.
         let mut later = Progress::with(None, None, LATER, 130);
         later.next(Seen { compiled: 130, ..Seen::default() }, 1.0);

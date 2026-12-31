@@ -18,7 +18,7 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::gi::shares::Factors;
 use crate::gi::{Gi, probe_bindings};
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::light::{ARRIVING, FROXEL_GRID, froxel_view};
 use crate::pass::*;
 use crate::inputs::Input;
@@ -323,8 +323,8 @@ impl Fog {
     }
 
     /// The pipelines, ahead of the first frame, if it has fog or `always`.
-    pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, always: bool) {
-        self.tools.prepare(always || places::needed(world), || Tools::new(gpu, sampler));
+    pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, first: First) {
+        self.tools.prepare(first.needs_or_may(places::needed(world)), || Tools::new(gpu, sampler));
     }
 
     /// For a later scene, see [`Late::ahead`].

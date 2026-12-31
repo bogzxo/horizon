@@ -1126,8 +1126,8 @@ pub static CELL_BUDGET: Switch = Switch::new(
 );
 pub static COMPILE_BEHIND: Switch = Switch::new(
     "compile_behind",
-    "On Windows, threads that compile pipelines come after ordinary threads, so that a window answers meanwhile",
-    [0.0, 1.0, 1.0],
+    "On Windows, 1 lets threads that compile pipelines for a later scene come after ordinary threads, 2 all that compile",
+    [0.0, 2.0, 1.0],
     1.0,
     "",
 );

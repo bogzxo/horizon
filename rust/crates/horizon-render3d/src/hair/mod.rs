@@ -44,7 +44,7 @@ use crate::api::{Camera, Projection3D, RenderWorld3D, Settings3D, View3D};
 use crate::at_once::join;
 use crate::frame::FrameContext;
 use crate::inputs::Input;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::pass::*;
 use crate::resources::*;
 use crate::shaders::{COMMON, GEOMETRY, GUSTS, RESOLVE, TYPES, WIND};
@@ -582,9 +582,9 @@ pub struct Strands {
 }
 
 impl Strands {
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
-        self.kit.prepare(!world.hair.is_empty(), || Kit::new(gpu));
-        self.follow.prepare(has_style(world), || FollowKit::new(gpu));
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
+        self.kit.prepare(first.needs(!world.hair.is_empty()), || Kit::new(gpu));
+        self.follow.prepare(first.needs(has_style(world)), || FollowKit::new(gpu));
         if let Some(kit) = self.kit.made() {
             self.pick.prepare(world.views.iter().any(|view| view.pick_strands), || {
                 strand_pick_pipeline(gpu, kit.layouts[DRAW][0].clone(), kit.module.clone())

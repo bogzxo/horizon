@@ -29,7 +29,7 @@ use self::shown::{Shown, ShownGroups};
 use crate::at_once::at_once;
 use crate::frame::FrameContext;
 use crate::inputs::Input;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, MOTION_FORMAT, Target, storage_buffer};
 use crate::sky::atmosphere::linear_sampler;
@@ -301,10 +301,10 @@ impl Post {
     }
 
     /// Makes ahead of the first frame what the look and the lens of this view need, and the unlit materials of the world.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D) {
-        self.shown.prepare(shown::is_wanted(world), || Box::new(Shown::new(gpu)));
-        self.lens.prepare(focuses(view) || blurs(view), || lens::stages(gpu));
-        self.graded.prepare(graded::is_wanted(&view.settings), || Box::new(Graded::new(gpu)));
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D, first: First) {
+        self.shown.prepare(first.needs(shown::is_wanted(world)), || Box::new(Shown::new(gpu)));
+        self.lens.prepare(first.needs(focuses(view) || blurs(view)), || lens::stages(gpu));
+        self.graded.prepare(first.needs(graded::is_wanted(&view.settings)), || Box::new(Graded::new(gpu)));
     }
 
     pub fn is_making(&self) -> bool {
@@ -371,7 +371,8 @@ impl Post {
         let keeps_history = if view.is_again(ctx) { view.went_on } else { view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1) };
         view.went_on = keeps_history;
         let inputs = PostInputs {
-            seconds: ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST),
+            // While fog and the like come in one after the other the exposure stays, or it would go up and down with them.
+            seconds: if ctx.gpu.start.lacks_pipelines() { 0.0 } else { ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST) },
             bias: environment.exposure_bias,
             automatic: if daylight.is_some() { 2 } else { settings.auto_exposure.into() },
             cut: view.cuts.into(),

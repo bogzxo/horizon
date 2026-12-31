@@ -81,7 +81,7 @@ pub fn device(name: &str) -> Gpu {
     }))
     .expect(name);
     println!("{name}: {} ({:?})", info.name, info.backend);
-    Gpu { device, queue, caps: Caps3D::default(), inputs: Default::default() }
+    Gpu { device, queue, caps: Caps3D::default(), inputs: Default::default(), start: Default::default() }
 }
 
 pub fn read<T: Pod>(gpu: &Gpu, buffer: &wgpu::Buffer, first: u64, count: u64) -> Vec<T> {

@@ -17,6 +17,7 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pub caps: Caps3D,
     pub inputs: crate::inputs::Inputs,
+    pub start: crate::late::Start,
 }
 
 pub const VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;

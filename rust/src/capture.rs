@@ -342,6 +342,8 @@ pub(crate) struct Schedule {
     options: CaptureOptions,
     taken: u32,
     next_at: f64,
+    /// Since when a picture is due that waits for shaders.
+    late_since: Option<f64>,
     /// The picture of this frame belongs to the film, whether it is saved or lies between two that are.
     is_filmed: bool,
     /// The film hasn't begun yet. Whoever renders the frames without a window says when.
@@ -354,6 +356,7 @@ impl Schedule {
             options,
             taken: 0,
             next_at,
+            late_since: None,
             is_filmed: false,
             is_before: false,
         }
@@ -389,9 +392,20 @@ impl Schedule {
     pub(crate) fn awaits_pictures(&self) -> bool {
         self.options.screenshots.as_ref().is_some_and(|plan| self.taken < plan.count)
     }
-    /// Asks for what is due at `runtime` seconds into the run.
-    pub(crate) fn advance(&mut self, runtime: f64, commands: &mut SceneCommands) {
+    /// Asks for what is due at `runtime` seconds into the run. A picture waits while the scene `lacks` things whose shaders are still being
+    /// compiled, or it would show a scene without its fog or glass. In a film each frame has its time, and whoever writes it waits.
+    pub(crate) fn advance(&mut self, runtime: f64, lacks: bool, commands: &mut SceneCommands) {
+        const PATIENCE: f64 = 60.;
         let is_over = self.has_all_pictures();
+        if lacks && !is_over && runtime >= self.next_at && self.options.frame_time.is_none() {
+            let since = *self.late_since.get_or_insert(runtime);
+            if runtime - since < PATIENCE {
+                self.next_at = runtime;
+                return commands.request_redraw();
+            }
+            log(&format!("[Capture] After {PATIENCE:.0} s this image is taken without effects whose shaders are still being compiled."));
+        }
+        self.late_since = None;
         if let Some(plan) = &self.options.screenshots
             && self.taken < plan.count
             && runtime >= self.next_at
@@ -748,18 +762,31 @@ mod tests {
         });
         let mut c = SceneCommands::default();
         c.request_redraw_after(Duration::from_secs(1));
-        s.advance(0., &mut c);
+        s.advance(0., false, &mut c);
         assert_eq!(c.next_frame.take(), Some(Duration::from_secs(1)));
-        s.advance(1., &mut c);
+        s.advance(1., false, &mut c);
         assert_eq!(c.next_frame.take(), Some(Duration::from_secs(1)));
         for (now, delay, count) in [(2., 3, 1), (5., 2, 2)] {
-            s.advance(now, &mut c);
+            s.advance(now, false, &mut c);
             assert_eq!(c.next_frame.take(), Some(Duration::from_secs(delay)));
             assert_eq!(c.captures.len(), count);
         }
         assert_eq!(s.deadline(), Some(7.));
-        s.advance(7., &mut c);
+        s.advance(7., false, &mut c);
         assert!(c.exit);
+    }
+    #[test]
+    fn a_picture_waits_for_shaders_but_not_for_ever() {
+        let shots = |at: &str| Schedule::new(CaptureOptions { screenshots: Some(ShotPlan::parse(at)), ..Default::default() });
+        let (mut s, mut c) = (shots("a.png@2+2x3"), SceneCommands::default());
+        let mut taken = |s: &mut Schedule, now, lacks| {
+            s.advance(now, lacks, &mut c);
+            c.captures.len()
+        };
+        assert_eq!([(1., true), (2., true), (9., true), (9.5, false)].map(|(now, lacks)| taken(&mut s, now, lacks)), [0, 0, 0, 1]);
+        assert_eq!([(10., false), (12.5, false)].map(|(now, lacks)| taken(&mut s, now, lacks)), [1, 2], "the next one comes three seconds after it");
+        let mut s = shots("b.png@2");
+        assert_eq!([(2., true), (61., true), (62., true)].map(|(now, lacks)| taken(&mut s, now, lacks)), [2, 2, 3]);
     }
     #[test]
     fn quit_before_shot_and_same_frame_shot_use_unclamped_elapsed() {

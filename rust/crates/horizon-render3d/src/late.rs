@@ -7,6 +7,61 @@ use std::sync::{Arc, Mutex, TryLockError};
 
 use crate::resources::Gpu;
 
+/// What is made before the first frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    /// Only what no frame can do without. The rest comes in beside the window as soon as a frame asks for it.
+    Least,
+    /// All that the world needs.
+    World,
+    /// Also what a later world may need.
+    Any,
+}
+
+impl First {
+    /// For a part that is made ahead only if the world `needs` it.
+    pub fn needs(self, needs: bool) -> bool {
+        needs && self != Self::Least
+    }
+
+    /// For a part that any later world may need.
+    pub fn needs_or_may(self, needs: bool) -> bool {
+        self == Self::Any || self.needs(needs)
+    }
+}
+
+/// The time from when a renderer is made beside a window until its first scene is whole. Somebody waits for that scene, so its pipelines are
+/// compiled on all cores and not one by one.
+#[derive(Clone, Debug, Default)]
+pub struct Start(std::sync::Arc<std::sync::atomic::AtomicU8>);
+
+impl Start {
+    const OVER: u8 = 0;
+    const LOADS: u8 = 1;
+    const LACKS: u8 = 2;
+
+    pub fn begins(&self) {
+        self.0.store(Self::LOADS, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn is_over(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed) == Self::OVER
+    }
+    /// Whether nothing but pipelines was missing in the last frame. The scene is all there, and what they draw comes in piece by piece.
+    pub fn lacks_pipelines(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed) == Self::LACKS
+    }
+    /// After each frame. It is over after some in which nothing came and nothing was missing.
+    pub fn goes_on(&self, calm: &mut u32, brings: bool, is_making: bool) {
+        const CALM: u32 = 30;
+        if self.is_over() {
+            return;
+        }
+        *calm = if brings || is_making { 0 } else { *calm + 1 };
+        let now = if *calm >= CALM { Self::OVER } else if is_making && !brings { Self::LACKS } else { Self::LOADS };
+        self.0.store(now, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Pipelines and what goes with them. Compiling them takes up to a second, so while a window goes on they are made on a
 /// thread of their own, in a browser with a [`Rehearsal`](crate::Rehearsal), and what they draw is missing from the
 /// picture until then. A tool or a test, which nobody watches, waits for them and has everything in its first frame.
@@ -107,7 +162,8 @@ impl<T: Send + 'static> Late<T> {
     pub fn get(&mut self, gpu: &Gpu, new: impl FnOnce(&Gpu) -> T + Send + 'static) -> Option<&mut T> {
         if self.made.is_none() {
             let gpu = gpu.clone();
-            self.start(move || new(&gpu));
+            let alone = gpu.start.is_over();
+            self.start_as(alone, move || new(&gpu));
         }
         self.made.as_mut()
     }
@@ -140,13 +196,19 @@ impl<T: Send + 'static> Late<T> {
                 }
             };
             crate::at_once::one_by_one();
-            crate::priority::behind();
+            crate::priority::behind(true);
             Some(new())
         };
         self.making = std::thread::Builder::new().name("3D pipelines".into()).spawn(new).ok();
     }
 
+    #[cfg(test)]
     fn start(&mut self, new: impl FnOnce() -> T + Send + 'static) {
+        self.start_as(true, new);
+    }
+
+    /// `alone` it takes no other core.
+    fn start_as(&mut self, alone: bool, new: impl FnOnce() -> T + Send + 'static) {
         self.asked.store(true, Ordering::Relaxed);
         match self.making.take() {
             Some(thread) if thread.is_finished() => {
@@ -155,9 +217,11 @@ impl<T: Send + 'static> Late<T> {
             Some(thread) => self.making = Some(thread),
             // Without a thread to be had, the next frame asks for one again.
             None if self.beside => {
-                let new = || {
-                    crate::at_once::one_by_one();
-                    crate::priority::behind();
+                let new = move || {
+                    if alone {
+                        crate::at_once::one_by_one();
+                    }
+                    crate::priority::behind(false);
                     Some(new())
                 };
                 self.making = std::thread::Builder::new().name("3D pipelines".into()).spawn(new).ok();
@@ -239,11 +303,48 @@ mod tests {
         assert_eq!(first.made, Some(1));
     }
 
+    /// A note that says that something is still being made would else stay for ever.
+    #[test]
+    fn one_that_fails_is_waited_for_no_longer() {
+        let mut late: Late<i32> = Late::default();
+        late.prepare(false, || unreachable!());
+        late.start_as(false, || panic!("the driver refuses it"));
+        while late.is_making() {
+            std::thread::yield_now();
+        }
+        let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| late.start(|| unreachable!("it is ordered already"))));
+        assert_eq!(said.unwrap_err().downcast_ref::<&str>(), Some(&"the driver refuses it"));
+        assert!(!late.is_making());
+    }
+
+    #[test]
+    fn a_first_scene_is_whole_after_some_frames_that_lack_nothing() {
+        let (start, mut calm) = (Start::default(), 0);
+        start.goes_on(&mut calm, true, true);
+        assert!(start.is_over(), "nobody waits for one");
+        start.begins();
+        let mut look = |brings, is_making| {
+            start.goes_on(&mut calm, brings, is_making);
+            (start.is_over(), start.lacks_pipelines())
+        };
+        assert_eq!([look(true, true), look(false, true), look(true, false), look(false, false)], [(false, false), (false, true), (false, false), (false, false)]);
+        assert_eq!((0..40).filter(|_| !look(false, false).0).count(), 28);
+        assert_eq!(look(false, true), (true, false), "a later scene compiles its pipelines one by one");
+    }
+
     #[test]
     fn what_the_first_scene_needs_is_there_at_once() {
         let mut late = Late::default();
         late.prepare(true, || 1);
         late.prepare(true, || unreachable!("it is made once"));
         assert_eq!(late.made, Some(1));
+        let mut later = Late::default();
+        later.prepare(First::Least.needs(true), || 1);
+        assert!(!later.is_made());
+        assert_eq!([First::Least, First::World, First::Any].map(|first| [first.needs(true), first.needs(false), first.needs_or_may(false)]), [
+            [false; 3],
+            [true, false, false],
+            [true, false, true],
+        ]);
     }
 }

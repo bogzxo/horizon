@@ -19,7 +19,7 @@ use crate::api::{RenderWorld3D, View3D};
 use crate::at_once::{at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
-use crate::late::Late;
+use crate::late::{First, Late};
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, HZB_FORMAT, Target};
 use crate::shaders::{COMMON, KEPT, REFLECT};
@@ -334,10 +334,10 @@ impl Probe {
     }
 
     /// The pipelines, ahead of the first frame, if it has reflections or `always`, and those of the boxes if there are any.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D, always: bool) {
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D, first: First) {
         let Self { boxes, kit, .. } = self;
-        let rays = || kit.prepare(always || view.settings.reflections, || Kit::new(gpu));
-        join(rays, || boxes.make(gpu, world));
+        let rays = || kit.prepare(first.needs_or_may(view.settings.reflections), || Kit::new(gpu));
+        join(rays, || boxes.make(gpu, world, first));
     }
 
     /// For a later scene, see [`Late::ahead`].
