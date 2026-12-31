@@ -13,6 +13,7 @@
 //! The C# loop ticks at 100/120 Hz; here the engine's fixed rate is 64 or 128 Hz so that
 //! every time in a test is exact in binary floating point and nothing depends on rounding.
 use crate::fixtures::*;
+use horizon::input::Scroll;
 use horizon::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
