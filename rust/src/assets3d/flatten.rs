@@ -1,13 +1,14 @@
 //! One triangle mesh out of all nodes of a model, and the bones it moves with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{Affine3A, Mat3A, Vec3};
 
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{ImportedMesh, ImportedModel, ImportedNode};
-use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, MAX_BONES, Placement, Rig};
+use crate::render3d::nanite::mesh3d::morph::{Binding, Delta, MAX_TARGETS, Target};
+use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, MAX_BONES, Placement, Rig, Track};
 
 /// A few nodes can repeat a mesh often enough to fill the memory. 50 million triangles take about 6 GB to cook.
 pub(super) const MOST_TRIANGLES: usize = 50_000_000;
@@ -54,16 +55,37 @@ impl Bones<'_> {
         });
         at.min(MAX_BONES - 1) as u8
     }
+}
 
-    fn rig(self) -> Rig {
-        let joint = |node: &ImportedNode| Joint {
-            name: node.name.clone(),
-            parent: node.parent.map(|parent| parent as u32),
-            rest: Placement::of(&node.transform),
-        };
-        let joints = self.model.nodes.iter().map(joint).collect();
-        Rig { joints, bones: self.all, clips: self.model.clips.clone(), ..Default::default() }
+fn rig_of(model: &ImportedModel, bones: Vec<Bone>, morphs: Vec<Binding>) -> Rig {
+    let joints = model.nodes.iter().map(|node| Joint {
+        name: node.name.clone(),
+        parent: node.parent.map(|parent| parent as u32),
+        rest: Placement::of(&node.transform),
+    }).collect();
+    Rig { joints, bones, clips: model.clips.clone(), morphs, ..Default::default() }
+}
+
+/// The nodes whose shape keys still fit into [`MAX_TARGETS`], in their order. A head with the lids, the teeth and the lashes as nodes
+/// of their own easily has more, and the model is drawn all the same.
+fn shaped(model: &ImportedModel) -> HashSet<usize> {
+    let mut room = MAX_TARGETS;
+    let count = |node: &ImportedNode| node.mesh.and_then(|mesh| model.meshes.get(mesh)).map_or(0, |mesh| mesh.mesh.morphs.len());
+    let nodes = model.nodes.iter().map(count).enumerate().filter(|(_, count)| *count != 0);
+    nodes.filter(|(_, count)| room.checked_sub(*count).map(|left| room = left).is_some()).map(|(at, _)| at).collect()
+}
+
+/// Why some shape keys of the model aren't in the mesh that [`flatten`] makes of it.
+pub fn unshaped(model: &ImportedModel, mesh: &TriMesh) -> Option<String> {
+    let shaped = shaped(model);
+    let has_keys = |node: &ImportedNode| node.mesh.and_then(|mesh| model.meshes.get(mesh)).is_some_and(|mesh| !mesh.mesh.morphs.is_empty());
+    let left = model.nodes.iter().enumerate().filter(|(at, node)| has_keys(node) && !shaped.contains(at));
+    let left: Vec<_> = left.map(|(_, node)| node.name.as_str()).collect();
+    if !left.is_empty() {
+        return Some(format!("A model can have {MAX_TARGETS} shape keys. Those of {} are left out.", left.join(", ")));
     }
+    (!shaped.is_empty() && mesh.morphs.is_empty() && !mesh.is_empty())
+        .then(|| format!("The model requires more than {MAX_BONES} bones. Its shape keys are left out."))
 }
 
 /// The mesh, and the material of each of its slots. Nodes that use one material share its slot. A model with clips or skins
@@ -96,7 +118,18 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         slots: vec![],
         ..TriMesh::default()
     };
-    let moves = !model.clips.is_empty() || model.nodes.iter().any(|node| node.skin.is_some());
+    let mut shapes = ShapeNames::default();
+    let shaped = shaped(model);
+    for (_, _, mesh) in placed().filter(|(at, ..)| shaped.contains(at)) {
+        for target in &mesh.mesh.morphs {
+            *shapes.repeated.entry(target.name.as_str()).or_default() += 1;
+        }
+    }
+    // A clip that only changes shapes needs no bones. Models without shapes keep what they had.
+    let moves_nodes = model.clips.iter().any(|clip| {
+        shaped.is_empty() || clip.tracks.iter().any(|(_, track)| !matches!(track, Track::Morph { .. }))
+    });
+    let moves = moves_nodes || model.nodes.iter().any(|node| node.skin.is_some());
     let mut bones = moves.then(|| Bones { model, places: &places, all: vec![] });
     let mut materials: Vec<Option<usize>> = vec![];
     let mut slot_of: HashMap<Option<usize>, u8> = HashMap::new();
@@ -135,6 +168,10 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
         all.positions.extend(mesh.positions.iter().map(|p| place.transform_point3(*p)));
         all.normals.extend(mesh.normals.iter().map(|n| (normals * *n).try_normalize().unwrap_or(Vec3::Y)));
         all.uvs.extend(&mesh.uvs);
+        if shaped.contains(&at) {
+            let defaults = model.morph_weights.get(&at).map(Vec::as_slice);
+            shapes.place(&mut all.morphs, mesh, at as u32, &node.name, defaults, first, place, normals);
+        }
         if bones.is_some() {
             let known = |bone: u8| numbers.get(usize::from(bone)).copied().unwrap_or(0);
             match numbers.len() {
@@ -163,15 +200,66 @@ pub fn flatten(model: &ImportedModel) -> Result<(TriMesh, Vec<Option<usize>>), S
     if !all.positions.iter().all(|p| p.is_finite()) {
         return Err("the scale of the nodes is out of range".into());
     }
-    match bones {
-        Some(bones) if bones.all.len() <= MAX_BONES && !all.indices.is_empty() => {
-            let rig = bones.rig();
+    let bones = bones.map_or_else(Vec::new, |bones| bones.all);
+    match bones.len() {
+        count if count <= MAX_BONES && (count != 0 || !shapes.bindings.is_empty()) && !all.indices.is_empty() => {
+            let rig = rig_of(model, bones, shapes.bindings);
             if !rig.is_sound() {
                 return Err("bones or clips contain values that aren't finite".into());
             }
             all.rig = Some(Arc::new(rig));
         }
-        _ => all.influences.clear(),
+        _ => {
+            all.influences.clear();
+            all.morphs.clear();
+        }
     }
     Ok((all, materials))
+}
+
+/// Public names stay short unless several different model nodes have a target with the same name.
+#[derive(Default)]
+struct ShapeNames<'a> {
+    repeated: HashMap<&'a str, usize>,
+    used: HashSet<String>,
+    bindings: Vec<Binding>,
+}
+
+impl ShapeNames<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn place(
+        &mut self, into: &mut Vec<Target>, mesh: &TriMesh, node: u32, part: &str, defaults: Option<&[f32]>,
+        first: u32, place: Affine3A, normals: Mat3A,
+    ) {
+        for (index, target) in mesh.morphs.iter().enumerate() {
+            let short = &target.name;
+            let base = if self.repeated.get(short.as_str()).copied().unwrap_or(0) > 1 {
+                format!("{part}.{short}")
+            } else {
+                short.clone()
+            };
+            let mut name = base.clone();
+            for suffix in 2.. {
+                if self.used.insert(name.clone()) {
+                    break;
+                }
+                name = format!("{base} ({suffix})");
+            }
+            let weight = defaults.and_then(|known| known.get(index)).copied().unwrap_or(target.weight);
+            let vertices: Vec<_> = target.vertices.iter().map(|&(vertex, delta)| {
+                let normal = mesh.normals[vertex as usize];
+                // The base normal is normalised after placement. Put the delta in the same units.
+                let length = (normals * normal).length().max(f32::MIN_POSITIVE);
+                let moved = Delta {
+                    position: place.transform_vector3(delta.position),
+                    normal: (normals * delta.normal) / length,
+                    tangent: place.transform_vector3(delta.tangent),
+                };
+                (first + vertex, moved)
+            }).collect();
+            let reach = vertices.iter().map(|(_, delta)| delta.position.length()).fold(0.0, f32::max);
+            self.bindings.push(Binding { node, source: short.clone(), name: name.clone(), weight, reach, room: None });
+            into.push(Target { name, weight, vertices });
+        }
+    }
 }

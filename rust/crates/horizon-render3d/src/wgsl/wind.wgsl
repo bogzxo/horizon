@@ -69,15 +69,15 @@ fn sway_steps(word: u32, instance: u32, sway: u32, gust: vec2<i32>, before: bool
 /// Where the wind or its bones have a vertex in this frame, or had it in the last one, in the space of its mesh.
 fn bent(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> vec3<f32> {
     if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, before); }
+    if !sways(cluster, instance) { return shaped_position(cluster, data, vertex, instance, before); }
     let place = grid_place(cluster, data, vertex);
-    if !sways(cluster, instance) { return on_grid(data, vec3<f32>(place)); }
     return swayed(cluster, data, vertex, place, instance, gust_of(instance, before), before);
 }
 /// `bent` for one of several vertices of the same plant, whose gust is known.
 fn bent_by(cluster: u32, data: u32, vertex: u32, instance: u32, gust: vec2<i32>, before: bool) -> vec3<f32> {
     if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, before); }
+    if !sways(cluster, instance) { return shaped_position(cluster, data, vertex, instance, before); }
     let place = grid_place(cluster, data, vertex);
-    if !sways(cluster, instance) { return on_grid(data, vec3<f32>(place)); }
     return swayed(cluster, data, vertex, place, instance, gust, before);
 }
 fn swayed(cluster: u32, data: u32, vertex: u32, place: vec3<u32>, instance: u32, gust: vec2<i32>, before: bool) -> vec3<f32> {

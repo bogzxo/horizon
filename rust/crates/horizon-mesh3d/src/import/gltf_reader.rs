@@ -1,6 +1,7 @@
-//! glTF 2.0, as text or as `.glb`. The `gltf` crate gives the types of the JSON part. Its own readers
-//! trust counts and offsets, so accessors are read here.
+//! glTF 2.0, as text or as `.glb`. The `gltf` crate gives the types of the JSON part. Check counts and
+//! offsets before decoding any accessor, including those read by the crate's shape-key iterator.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use json::mesh::{Mode, Semantic};
 use json::validation::Checked;
 
 use super::files::{inside, percent_decoded};
+use super::gltf_morph;
 use super::gltf_motion::{self, Bones};
 use super::images::Images;
 use super::packed::{self, Unpacked};
@@ -20,6 +22,7 @@ use super::{
     ModelOutline, Slots, name_or,
 };
 use crate::TriMesh;
+use crate::morph::Target;
 use crate::rig::{Influence, MAX_BONES};
 use crate::weld::{fill_flat_normals, fill_normals};
 
@@ -154,7 +157,7 @@ impl Package {
     }
 
     fn file(&self) -> File<'_> {
-        File { root: &self.root, buffers: &self.buffers, unpacked: &self.unpacked }
+        File { root: &self.root, buffers: &self.buffers, unpacked: &self.unpacked, morph_accessors: OnceCell::new() }
     }
 
     /// The number of the mesh with this name.
@@ -269,6 +272,19 @@ impl Package {
         let file = self.file();
         let (nodes, order) = read_nodes(&self.root).map_err(|message| self.damaged(message))?;
         let places = order.iter().enumerate().map(|(place, node)| (*node, place)).collect();
+        for (place, &original) in order.iter().enumerate() {
+            let node = &file.root.nodes[original];
+            let (Some(weights), Some(mesh)) = (&node.weights, node.mesh.as_ref()) else { continue };
+            let mesh = get(&file.root.meshes, mesh, "mesh").map_err(|message| self.damaged(message))?;
+            let count = mesh.primitives.first().and_then(|part| part.targets.as_ref()).map_or(0, Vec::len);
+            if count == 0 {
+                continue;
+            }
+            match gltf_morph::weights(Some(weights), count) {
+                Ok(weights) => _ = model.morph_weights.insert(place, weights),
+                Err(message) => model.warnings.push(format!("{}: {message}. The weights of the mesh are used.", nodes[place].name)),
+            }
+        }
         model.skins = gltf_motion::read_skins(&file, &places).map_err(|message| self.damaged(message))?;
         let clips = gltf_motion::read_clips(&file, &places).map_err(|message| self.damaged(message))?;
         model.clips = clips.0;
@@ -387,6 +403,12 @@ pub(super) struct File<'a> {
     pub(super) root: &'a json::Root,
     buffers: &'a [Arc<[u8]>],
     unpacked: &'a [Option<Arc<[u8]>>],
+    morph_accessors: OnceCell<MorphAccessors<'a>>,
+}
+
+struct MorphAccessors<'a> {
+    document: gltf::Document,
+    buffers: Vec<&'a [u8]>,
 }
 
 pub(super) fn get<'a, T>(list: &'a [T], index: &Index<T>, kind: &str) -> Result<&'a T> {
@@ -468,6 +490,48 @@ pub(super) struct Elements<'a> {
 }
 
 impl<'a> File<'a> {
+    /// The glTF crate decodes shape accessors after the same range checks used for the rest of a mesh.
+    pub(super) fn morph_values<T: gltf::accessor::Item + 'static>(
+        &self, index: &Index<json::Accessor>, kind: Type,
+    ) -> Result<impl Iterator<Item = T> + '_> {
+        let declared = get(&self.root.accessors, index, "shape accessor")?;
+        let checked = self.elements(index, &[kind])?;
+        if checked.count == 0 || declared.sparse.as_ref().is_some_and(|sparse| sparse.count.0 == 0) {
+            return Err("a shape accessor has no elements".into());
+        }
+        let data = self.morph_accessors.get_or_init(|| {
+            let mut root = json::Root {
+                accessors: self.root.accessors.clone(),
+                buffers: self.root.buffers.clone(),
+                buffer_views: self.root.buffer_views.clone(),
+                ..json::Root::default()
+            };
+            let mut buffers: Vec<&[u8]> = self.buffers.iter().map(AsRef::as_ref).collect();
+            for (view, decoded) in root.buffer_views.iter_mut().zip(self.unpacked) {
+                let Some(decoded) = decoded else { continue };
+                view.buffer = Index::new(buffers.len() as u32);
+                view.byte_offset = None;
+                root.buffers.push(json::Buffer {
+                    byte_length: json::validation::USize64(decoded.len() as u64),
+                    name: None,
+                    uri: None,
+                    extensions: None,
+                    extras: Default::default(),
+                });
+                buffers.push(decoded);
+            }
+            MorphAccessors { document: gltf::Document::from_json_without_validation(root), buffers }
+        });
+        let accessor = data.document.accessors().nth(index.value()).ok_or("a shape accessor is missing")?;
+        let values = gltf::accessor::Iter::new(accessor, |buffer| data.buffers.get(buffer.index()).copied());
+        if values.is_none() && (declared.buffer_view.is_some() || declared.sparse.is_some()) {
+            return Err("the shape accessor is unreadable".into());
+        }
+        // An omitted base with no sparse replacements is an all-zero accessor.
+        let zeros = if values.is_none() { checked.count } else { 0 };
+        Ok(values.into_iter().flatten().chain(std::iter::repeat_with(T::zero).take(zeros)))
+    }
+
     fn view(&self, view: &Index<json::buffer::View>) -> Result<&'a [u8]> {
         if let Some(Some(bytes)) = self.unpacked.get(view.value()) {
             return Ok(bytes);
@@ -571,6 +635,7 @@ impl Elements<'_> {
     pub(super) fn is_float(&self) -> bool {
         self.rows.or(self.sparse.map(|s| s.2)).is_some_and(|r| r.component == ComponentType::F32)
     }
+
 }
 
 /// How a material's textures lie on the mesh.
@@ -804,13 +869,13 @@ fn read_mesh(
     transforms: &[UvTransform],
     triangles: &mut u64,
 ) -> Result<ImportedMesh> {
-    let mut whole = TriMesh::default();
+    let (morphs, mut unshaped) = gltf_morph::targets(mesh);
+    let mut whole = TriMesh { morphs, ..TriMesh::default() };
     let mut slots = Slots::default();
-    let (mut tangents, mut targets, mut other_modes) = (false, false, false);
+    let (mut tangents, mut other_modes) = (false, false);
     for primitive in &mesh.primitives {
         let has = |semantic| primitive.attributes.contains_key(&Checked::Valid(semantic));
         tangents |= has(Semantic::Tangents);
-        targets |= primitive.targets.as_ref().is_some_and(|t| !t.is_empty());
         let mode = valid(&primitive.mode, "mode")?;
         if !matches!(mode, Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan) {
             other_modes = true;
@@ -823,8 +888,14 @@ fn read_mesh(
             .transpose()?;
         let slot = slots.of(material)?;
         let transform = material.map_or(UvTransform::PLAIN, |m| transforms[m]);
-        let part = read_primitive(file, primitive, mode, transform, triangles)?;
+        let part = read_primitive(file, primitive, mode, transform, triangles, &whole.morphs, &mut unshaped)?;
+        if unshaped.is_some() {
+            whole.morphs.clear();
+        }
         append(&mut whole, part, slot)?;
+    }
+    if let Some(message) = unshaped {
+        model.warnings.push(format!("{name} is imported without its shape keys: {message}."));
     }
     if whole.influences.iter().any(|influence| influence.weights == [0; 4]) {
         if whole.influences.iter().any(|influence| *influence == TOO_FAR) {
@@ -841,7 +912,6 @@ fn read_mesh(
             tangents,
             "has its own tangents. They are recalculated from the UVs. Normal maps can differ slightly at mirrored UVs",
         ),
-        (targets, "has morph targets, which aren't supported"),
         (other_modes, "has points or lines, which aren't supported"),
     ] {
         if found {
@@ -871,6 +941,8 @@ fn read_primitive(
     mode: Mode,
     transform: UvTransform,
     budget: &mut u64,
+    targets: &[Target],
+    unshaped: &mut Option<String>,
 ) -> Result<TriMesh> {
     let attribute = |semantic: Semantic, types: &[Type]| {
         let accessor = primitive.attributes.get(&Checked::Valid(semantic));
@@ -930,6 +1002,12 @@ fn read_primitive(
     if mesh.positions.iter().any(|p| !p.is_finite()) {
         return Err("a position isn't finite".into());
     }
+    if let Some(morphs) = primitive.targets.as_ref().filter(|_| !targets.is_empty()) {
+        match gltf_morph::deltas(file, targets, morphs, positions.count, &places) {
+            Ok(morphs) => mesh.morphs = morphs,
+            Err(message) => *unshaped = Some(message),
+        }
+    }
     match normals {
         // glTF asks for flat faces when a mesh has no normals. A few damaged ones are only repaired.
         None => fill_flat_normals(&mut mesh),
@@ -957,6 +1035,9 @@ fn append(whole: &mut TriMesh, part: TriMesh, slot: u8) -> Result<()> {
         whole.influences.resize(whole.positions.len(), Influence::default());
         whole.influences.extend(part.influences);
         whole.influences.resize(whole.positions.len() + part.positions.len(), Influence::default());
+    }
+    for (whole, own) in whole.morphs.iter_mut().zip(part.morphs) {
+        whole.vertices.extend(own.vertices.into_iter().map(|(index, delta)| (index + first, delta)));
     }
     whole.triangle_slots.resize(whole.triangle_slots.len() + part.indices.len(), slot);
     whole.indices.extend(part.indices.iter().map(|face| face.map(|v| v + first)));

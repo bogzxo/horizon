@@ -21,7 +21,7 @@ pub const DETAIL: &str = include_str!("wgsl/detail.wgsl");
 pub const CULL: &str = include_str!("wgsl/cull.wgsl");
 pub const ARGS: &str = include_str!("wgsl/args.wgsl");
 pub const HZB: &str = include_str!("wgsl/hzb.wgsl");
-pub const GEOMETRY: &str = include_str!("wgsl/geometry.wgsl");
+pub const GEOMETRY: &str = concat!(include_str!("wgsl/geometry.wgsl"), "\n", include_str!("wgsl/shape_keys.wgsl"));
 /// The clouds and their shadows. Goes into modules with the light of the sun that have a `view`.
 pub const CLOUDS: &str = include_str!("wgsl/clouds.wgsl");
 /// The wind over the land. Goes in front of `WIND`.

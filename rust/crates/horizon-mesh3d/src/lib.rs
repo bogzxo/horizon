@@ -16,6 +16,7 @@ pub mod convex;
 pub mod export;
 pub mod generate;
 pub mod import;
+pub mod morph;
 pub mod primitives;
 pub mod rig;
 pub mod weld;
@@ -58,6 +59,8 @@ pub struct TriMesh {
     pub influences: Vec<rig::Influence>,
     /// What `influences` name, and how it can move.
     pub rig: Option<Arc<rig::Rig>>,
+    /// Authored shape keys. Empty when only the base vertices are drawn.
+    pub morphs: Vec<morph::Target>,
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -70,6 +73,8 @@ pub enum MeshError {
     Index { triangle: usize, vertex: u32, count: usize },
     #[error("triangle {triangle} uses material slot {slot}, but the mesh has {count}")]
     Slot { triangle: usize, slot: u8, count: usize },
+    #[error("shape key {name:?} has invalid weights or vertex deltas")]
+    BadShapeKey { name: String },
     #[error("the position of vertex {vertex} isn't a finite number")]
     NotFinite { vertex: usize },
 }
@@ -97,6 +102,11 @@ impl TriMesh {
         let bones = if self.influences.is_empty() { positions } else { self.influences.len() };
         if bones != positions {
             return Err(MeshError::AttributeCount { what: "influences", positions, count: bones });
+        }
+        for target in &self.morphs {
+            if !target.is_valid(positions) {
+                return Err(MeshError::BadShapeKey { name: target.name.clone() });
+            }
         }
         if self.triangle_slots.len() != self.indices.len() {
             return Err(MeshError::SlotCount { triangles: self.indices.len(), slots: self.triangle_slots.len() });

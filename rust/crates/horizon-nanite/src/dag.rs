@@ -217,7 +217,7 @@ pub(crate) fn build(
         }
     }
     jobs.reached(0.1);
-    let source = Source::new(pieces.join(shares).ok_or(CookError::Empty)?);
+    let source = Source::new(pieces.join(shares).ok_or(CookError::Empty)?, &surface);
     drop(pieces);
     // Every vertex counts for the first cluster that has it.
     let mut seen = vec![false; surface.vertices.len()];
@@ -781,7 +781,7 @@ fn measure_part(source: &Source, coarse: &Coarse, part: Range<usize>, scratch: &
     let (all, mut counts) = (&mut scratch.onto, vec![0; coarse.clusters]);
     all.clear();
     for sample in &coarse.samples[part] {
-        let (away, onto) = coarse.follow(sample, &mut before);
+        let (away, onto) = coarse.follow(source, sample, &mut before);
         if coarse.is_leaf(sample) {
             leaves[1].add(away, 1.0)
         } else {

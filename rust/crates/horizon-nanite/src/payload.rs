@@ -14,6 +14,35 @@ pub const PREFIX_WORDS: usize = 8;
 /// The largest coordinate on a mesh's grid, 21 bits.
 pub const GRID_MAX: u32 = (1 << 21) - 1;
 
+/// Marks shape deltas in the cluster or named shapes in the mesh. For plants this bit belongs to the wind scale.
+pub const SHAPES_BIT: u32 = 1 << 25;
+/// In a shaped cluster, the high twelve bits of the on-disk group hold the number of sparse deltas.
+pub(crate) const SHAPE_COUNT_SHIFT: u32 = 20;
+/// Target index, position in signed grid steps, then the floating point normal and tangent deltas.
+pub(crate) const SHAPE_WORDS: usize = 10;
+pub(crate) type ShapeDelta = [u32; SHAPE_WORDS];
+
+/// Which of the three attributes a row can change, starting with position.
+pub(crate) fn shape_columns(row: &[ShapeDelta]) -> u32 {
+    let mut columns = 0;
+    for delta in row {
+        for (part, values) in delta[1..].as_chunks::<3>().0.iter().enumerate() {
+            if *values != [0; 3] {
+                columns |= 1 << part;
+            }
+        }
+    }
+    columns
+}
+
+pub const fn has_shapes(layout: u32) -> bool {
+    layout & (SHAPES_BIT | CLUSTER_SWAYS) == SHAPES_BIT
+}
+
+pub(crate) const fn shape_words(vertices: usize, deltas: usize) -> usize {
+    if deltas == 0 { 0 } else { vertices + deltas * SHAPE_WORDS }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PayloadVertex {
     /// Steps from the mesh's grid origin, each at most [`GRID_MAX`].
@@ -167,14 +196,46 @@ pub(crate) const fn brick_cluster_words(bricks: usize, attributes: u32) -> usize
     cluster_words(bricks * 4, bricks * BRICK_TRIANGLES, attributes) + LATTICE_WORDS + bricks * BRICK_WORDS
 }
 
-/// Words a cluster takes in its page, with bricks or without.
+/// Words a cluster takes in its page, using the original on-disk header.
 pub const fn words_of(header: &GpuClusterHeader) -> usize {
     let [vertices, triangles, ..] = header.counts;
     if header.layout_bits & CLUSTER_BRICKS == 0 {
         cluster_words(vertices as usize, triangles as usize, header.layout_bits)
+            + if has_shapes(header.layout_bits) {
+                shape_words(vertices as usize, (header.group >> SHAPE_COUNT_SHIFT) as usize)
+            } else {
+                0
+            }
     } else {
         brick_cluster_words(vertices as usize / 4, header.layout_bits & 255)
     }
+}
+
+/// Verify that every vertex's directory entry leads to its distinct targets in the cluster's own payload.
+pub(crate) fn shape_rows_are_sound(words: &[u32], header: &GpuClusterHeader, targets: usize) -> bool {
+    let [vertices, triangles, ..] = header.counts.map(usize::from);
+    let base = cluster_words(vertices, triangles, header.layout_bits);
+    let count = (header.group >> SHAPE_COUNT_SHIFT) as usize;
+    let Some(tail) = words.get(base..base + shape_words(vertices, count)).filter(|_| count != 0 && targets != 0) else {
+        return false;
+    };
+    let (directory, data) = tail.split_at(vertices);
+    let (deltas, _) = data.as_chunks::<SHAPE_WORDS>();
+    let mut next = 0;
+    for &row in directory {
+        let first = (row & 0xffff) as usize;
+        let end = first + ((row >> 16) & 255) as usize;
+        let Some(deltas) = deltas.get(first..end).filter(|_| first == next) else {
+            return false;
+        };
+        if row >> 24 != shape_columns(deltas) || !deltas.is_sorted_by(|a, b| a[0] < b[0])
+            || deltas.iter().any(|entry| entry[0] as usize >= targets || !entry[4..].iter().all(|n| f32::from_bits(*n).is_finite()))
+        {
+            return false;
+        }
+        next = end;
+    }
+    next == count
 }
 
 /// The part of `GpuClusterHeader::layout_bits` that says what a vertex has. Bits 0 to 7 are its attribute words.

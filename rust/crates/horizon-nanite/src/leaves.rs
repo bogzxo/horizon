@@ -207,6 +207,9 @@ impl Surface {
             if !self.sways.is_empty() {
                 self.sways.push(self.sways[from]);
             }
+            if !self.morphs.is_empty() {
+                self.morphs.push(self.morphs[from].clone());
+            }
             self.shells.push(self.shells[from]);
             self.seams.iter_mut().for_each(|s| s.push(s[from]));
             self.welded.push(own[&self.welded[from]]);

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cache::{self, Digests, PICTURE, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
 use super::clips;
-use super::flatten::{MOST_TRIANGLES, flatten};
+use super::flatten::{MOST_TRIANGLES, flatten, unshaped};
 use super::ground;
 use super::key::{BC5, BC7, Key, opened, shipped_look, shipped_mask, shipped_tile};
 use super::light::LightCache;
@@ -221,6 +221,13 @@ struct Record {
     /// How the soft parts of a body were found. Records from before there were any have 0.
     #[serde(default)]
     softened: u32,
+}
+
+impl Record {
+    /// Whether it was written by a version that couldn't read the shape keys of the model yet. That one always said so.
+    fn lacks_shapes(&self) -> bool {
+        self.warnings.iter().any(|warning| warning.contains("morph targets") && warning.contains("aren't supported"))
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -976,16 +983,22 @@ impl Kitchen {
         // What somebody changed about its rig.
         let rig = part.is_none().then(|| rig3d::file_of(&name)).filter(|file| reader.content(file).is_some());
         let plant_sky = options.plant_sky;
-        let record_file_of = |content: CookId| {
+        let record_file_of = |content: CookId, shapes: bool| {
             let key = Key::new(RECORD).cooker(options).number(brick_version(options)).part(name.as_bytes()).part(&content.0);
             let key = if plant_sky { key.part(b"plant sky 1") } else { key };
             let key = if list.is_some() { key.number(clips::CARRIED) } else { key };
             let key = if rig.is_some() { key.part(b"rig").number(rig3d::RIGGED) } else { key };
+            let key = if shapes { key.part(b"shape keys 1") } else { key };
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes()));
             let key = cut.into_iter().fold(key, of_pieces).finish();
             self.cache_file(&format!("{key}.json"))
         };
-        let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
+        // Models with shape keys have records of their own. All others keep those that they had before there were any, or the first start
+        // of a new version would cook every model of a project anew.
+        let recorded = reader.content(&name).and_then(|content| {
+            let plain = self.recorded(&record_file_of(content, false), &reader).filter(|(record, _)| !record.lacks_shapes());
+            plain.or_else(|| self.recorded(&record_file_of(content, true), &reader))
+        });
         // A list or a rig that was written after the model was cooked.
         let recorded = recorded.filter(|(record, _)| {
             [&list, &rig].into_iter().flatten().all(|wanted| record.files.iter().any(|(file, _)| file == wanted))
@@ -993,7 +1006,7 @@ impl Kitchen {
         // Only what has bones is made anew for soft parts.
         let recorded = recorded.filter(|(record, mesh)| {
             // The same goes for the boxes of its clusters that follow the bones.
-            mesh.rig().is_none_or(|rig| (record.softened == SOFTENED || cut.is_some()) && !rig.rooms.is_empty())
+            mesh.rig().is_none_or(|rig| rig.bones.is_empty() || (record.softened == SOFTENED || cut.is_some()) && !rig.rooms.is_empty())
         });
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
@@ -1002,8 +1015,6 @@ impl Kitchen {
         live.check()?;
         let read = self.read_model(path, &name, [&list, &rig], live, jobs)?;
         let ReadModel { content, mut files, mesh, mut materials, textures, mut warnings, rig_file, events } = read;
-        // The file may be another one by now.
-        let record_file = record_file_of(content);
         let mut mesh = match cut {
             None => {
                 let mut mesh = mesh;
@@ -1022,6 +1033,8 @@ impl Kitchen {
                 pieces
             }
         };
+        // The file may be another one by now.
+        let record_file = record_file_of(content, !mesh.morphs.is_empty());
         live.report(TEXTURES);
 
         let source = name.rsplit('/').next().unwrap_or_default();
@@ -1119,6 +1132,7 @@ impl Kitchen {
             }
         }
         let mut warnings = std::mem::take(&mut model.warnings);
+        warnings.extend(unshaped(&model, &mesh));
         if mesh.rig.is_none() && !model.clips.is_empty() {
             warnings.push(format!("The model requires more than {MAX_BONES} bones. It isn't animated."));
         }
@@ -1410,7 +1424,8 @@ impl Kitchen {
         }
         live.check()?;
         let started = Instant::now();
-        let outlined = if options.cut_leaves { self.cut_leaves(&mesh, &seen_through.holes)? } else { None };
+        // The outlines have corners that no shape key knows.
+        let outlined = if options.cut_leaves && mesh.morphs.is_empty() { self.cut_leaves(&mesh, &seen_through.holes)? } else { None };
         let mesh = Arc::new(outlined.unwrap_or(mesh));
         let leaves = started.elapsed();
         live.check()?;
@@ -1722,6 +1737,21 @@ fn has_bricks(mesh: &TriMesh, options: &CookOptions, seen_through: &SeenThrough)
     leaves && mesh.rig.is_none() && !seen_through.glass
 }
 
+/// All that is cooked of the shape keys of a mesh. Without any it keeps the name it had.
+fn shapes_in(key: Key, mesh: &TriMesh) -> Key {
+    let key = mesh.morphs.iter().fold(key, |key, target| {
+        let words: Vec<u32> = target.vertices.iter().flat_map(|(vertex, delta)| {
+            let [[a, b, c], [d, e, f], [g, h, i]] = [delta.position, delta.normal, delta.tangent].map(|by| by.to_array().map(f32::to_bits));
+            [*vertex, a, b, c, d, e, f, g, h, i]
+        }).collect();
+        key.part(b"shape key 1").part(target.name.as_bytes()).number(target.weight.to_bits()).part(bytemuck::cast_slice(&words))
+    });
+    let bindings = mesh.rig.iter().flat_map(|rig| &rig.morphs);
+    bindings.fold(key, |key, binding| {
+        key.number(binding.node).part(binding.source.as_bytes()).part(binding.name.as_bytes()).number(binding.weight.to_bits())
+    })
+}
+
 /// What a mesh is called when it is cooked with these options.
 fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, seen_through: &SeenThrough) -> CookId {
     let key = Key::new("mesh")
@@ -1745,6 +1775,7 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, seen_through
             if rig.zones.is_empty() { key } else { key.part(&serde_json::to_vec(&rig.zones).unwrap_or_default()) }
         }
     };
+    let key = shapes_in(key, mesh);
     let key = if has_bricks(mesh, options, seen_through) {
         let SeenThrough { holes, empty, glass: _ } = seen_through;
         let key = holes.iter().fold(key.number(brick_version(options)), |key, HolesOf { slot, texture, cutout, uv_scale }| {

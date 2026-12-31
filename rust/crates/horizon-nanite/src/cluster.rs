@@ -9,8 +9,9 @@ use glam::{DVec3, Vec2, Vec3};
 use horizon_mesh3d::{RasterClass, TriMesh};
 use meshopt::{SimplifyVertex, VertexDataAdapter};
 
-use crate::gpu::{MAX_TRIANGLES, MAX_VERTICES};
-use crate::payload::{GRID_MAX, bone_words, from_octahedral, octahedral};
+use crate::gpu::{MAX_TRIANGLES, MAX_VERTICES, PAGE_WORDS};
+use crate::group::MAX_GROUP;
+use crate::payload::{GRID_MAX, SHAPE_WORDS, ShapeDelta, bone_words, from_octahedral, octahedral};
 use crate::stack::ready;
 use crate::{CookError, CookOptions, Jobs, MIN_GRID_STEP, leaves, same};
 
@@ -73,6 +74,8 @@ pub(crate) struct Surface {
     pub leaves: Option<Vec<bool>>,
     /// By vertex: how the wind moves it, see [`sway_word`](crate::payload::sway_word). Empty if it is no plant.
     pub sways: Vec<u32>,
+    /// Sparse shape deltas by vertex. The table itself is empty for ordinary meshes.
+    pub morphs: Vec<Vec<ShapeDelta>>,
     /// The two corners of the box around the source, in grid steps. No level leaves it.
     pub room: [DVec3; 2],
 }
@@ -92,6 +95,10 @@ impl Surface {
     /// In metres, with the arithmetic of `ClusterReader::position` and of the shaders.
     pub fn decoded(&self, vertex: u32) -> Vec3 {
         self.origin + Vec3::from(self.places[vertex as usize]) * self.step
+    }
+
+    pub fn shapes_at(&self, vertex: u32) -> &[ShapeDelta] {
+        self.morphs.get(vertex as usize).map_or(&[], Vec::as_slice)
     }
 
     pub fn is_masked(&self, face: &Face) -> bool {
@@ -150,7 +157,41 @@ pub(crate) fn split(surface: &Surface, faces: &[Face]) -> Vec<Vec<Face>> {
             split_flat(surface, faces, &mut clusters);
         }
     }
-    clusters
+    if surface.morphs.is_empty() {
+        clusters
+    } else {
+        clusters.into_iter().flat_map(|faces| fit_shapes_in_page(surface, faces)).collect()
+    }
+}
+
+/// Keep even dense shape rows within the page shared by all the clusters of a refinement group.
+fn fit_shapes_in_page(surface: &Surface, faces: Vec<Face>) -> Vec<Vec<Face>> {
+    let budget = PAGE_WORDS as usize / MAX_GROUP;
+    let mut fit = Vec::new();
+    let mut cluster = Vec::new();
+    let mut vertices = Vec::with_capacity(MAX_VERTICES as usize);
+    let mut words = 0;
+    for face in faces {
+        // Two words for the place, at most five attributes, and one directory entry.
+        let vertex_words = |vertex: u32| 8 + surface.shapes_at(vertex).len() * SHAPE_WORDS;
+        let extra: usize = face.iter().copied().filter(|v| !vertices.contains(v)).map(vertex_words).sum();
+        if 8 + cluster.len() + 1 + words + extra > budget {
+            fit.push(std::mem::take(&mut cluster));
+            vertices.clear();
+            words = 0;
+        }
+        for vertex in face {
+            if !vertices.contains(&vertex) {
+                vertices.push(vertex);
+                words += vertex_words(vertex);
+            }
+        }
+        cluster.push(face);
+    }
+    if !cluster.is_empty() {
+        fit.push(cluster);
+    }
+    fit
 }
 
 /// For flat shading, where triangles share hardly any vertices. meshoptimizer would see loose pieces and
@@ -243,6 +284,41 @@ fn grid_for(lo: Vec3, hi: Vec3, finest: f32) -> Result<(Vec3, f32), CookError> {
     }
 }
 
+fn shape_rows(mesh: &TriMesh, step: f32) -> Result<Vec<Vec<ShapeDelta>>, CookError> {
+    if mesh.morphs.is_empty() {
+        return Ok(Vec::new());
+    }
+    if mesh.morphs.len() > horizon_mesh3d::morph::MAX_TARGETS {
+        return Err(CookError::TooLarge { what: format!("{} shape keys", mesh.morphs.len()) });
+    }
+    let mut rows = vec![Vec::new(); mesh.positions.len()];
+    for (target, shape) in mesh.morphs.iter().enumerate() {
+        for &(vertex, delta) in &shape.vertices {
+            let grid = (delta.position.as_dvec3() / f64::from(step)).round();
+            if grid.abs().max_element() > f64::from(i32::MAX) {
+                return Err(CookError::TooLarge { what: format!("shape key {:?} exceeds the signed mesh grid", shape.name) });
+            }
+            let [x, y, z] = grid.to_array().map(|part| part as i32 as u32);
+            let [nx, ny, nz] = delta.normal.to_array().map(|part| (part + 0.0).to_bits());
+            let [tx, ty, tz] = delta.tangent.to_array().map(|part| (part + 0.0).to_bits());
+            if [x, y, z, nx, ny, nz, tx, ty, tz] != [0; 9] {
+                rows[vertex as usize].push([target as u32, x, y, z, nx, ny, nz, tx, ty, tz]);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// Equal rows must agree before either shading-preserving or position-only welds.
+fn shape_ids<const N: usize>(rows: &[Vec<ShapeDelta>], key: impl Fn(&ShapeDelta) -> Option<[u32; N]>) -> Vec<u32> {
+    let mut names = HashMap::new();
+    rows.iter().map(|row| {
+        let row: Vec<_> = row.iter().filter_map(&key).collect();
+        let next = names.len() as u32;
+        *names.entry(row).or_insert(next)
+    }).collect()
+}
+
 /// Snaps a mesh to its grid, joins equal vertices, and leaves out the triangles that have nothing to show.
 pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<(Surface, Vec<Face>), CookError> {
     if mesh.is_empty() {
@@ -253,6 +329,9 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Re
     let (origin, step) = grid_for(lo, hi, options.min_grid_step)?;
 
     const UNUSED: u32 = u32::MAX;
+    let shapes = shape_rows(mesh, step)?;
+    let shape_ids_by_source = shape_ids(&shapes, |delta| Some(*delta));
+    let mut source: Vec<_> = (0..shapes.len()).collect();
     let mut vertices = vec![Vertex { slot: UNUSED, ..Vertex::zeroed() }; mesh.positions.len()];
     // A vertex that several materials share gets a copy for each.
     let mut copies: HashMap<(u32, u32), u32> = HashMap::new();
@@ -280,28 +359,52 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Re
             } else {
                 *corner = *copies.entry((*corner, slot)).or_insert_with(|| {
                     vertices.push(vertex);
+                    if !source.is_empty() {
+                        source.push(v);
+                    }
                     vertices.len() as u32 - 1
                 });
             }
         }
     }
     // Each vertex once, in the order in which the faces need them.
-    let firsts =
-        same::firsts(vertices.iter().map(|v| bytemuck::cast::<Vertex, [u32; VERTEX_WORDS]>(*v)).collect(), jobs)?;
+    let vertex_words = |vertex| bytemuck::cast::<Vertex, [u32; VERTEX_WORDS]>(vertex);
+    let firsts = if source.is_empty() {
+        same::firsts(vertices.iter().copied().map(vertex_words).collect(), jobs)?
+    } else {
+        same::firsts(vertices.iter().copied().zip(&source).map(|(vertex, source)| {
+            let mut words = [0; VERTEX_WORDS + 1];
+            words[..VERTEX_WORDS].copy_from_slice(&vertex_words(vertex));
+            words[VERTEX_WORDS] = shape_ids_by_source[*source];
+            words
+        }).collect(), jobs)?
+    };
     let mut numbers = vec![UNUSED; vertices.len()];
     let mut needed = Vec::with_capacity(vertices.len());
+    let mut morphs = Vec::new();
     for corner in faces.as_flattened_mut() {
         let first = firsts[*corner as usize] as usize;
         if numbers[first] == UNUSED {
             numbers[first] = needed.len() as u32;
             needed.push(vertices[first]);
+            if !source.is_empty() {
+                morphs.push(shapes[source[first]].clone());
+            }
         }
         *corner = numbers[first];
     }
     let vertices = needed;
 
     // Faces with two corners at one place, and second copies of a face in the same material.
-    let alike = same::firsts(vertices.iter().map(|v| [v.grid[0], v.grid[1], v.grid[2], v.slot]).collect(), jobs)?;
+    let by_position = shape_ids(&morphs, |delta| {
+        let [target, x, y, z, ..] = *delta;
+        ([x, y, z] != [0; 3]).then_some([target, x, y, z])
+    });
+    let alike = if by_position.is_empty() {
+        same::firsts(vertices.iter().map(|v| [v.grid[0], v.grid[1], v.grid[2], v.slot]).collect(), jobs)?
+    } else {
+        same::firsts(vertices.iter().zip(&by_position).map(|(v, &id)| [v.grid[0], v.grid[1], v.grid[2], v.slot, id]).collect(), jobs)?
+    };
     faces.retain(|f| {
         let [a, b, c] = f.map(|v| alike[v as usize]);
         a != b && b != c && c != a
@@ -317,7 +420,11 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Re
     faces.retain(|_| copies.next().is_none_or(|(face, first): (u32, u32)| face == first));
 
     let places: Vec<[f32; 3]> = vertices.iter().map(|v| v.grid.map(|g| g as f32)).collect();
-    let welded = same::firsts(vertices.iter().map(|v| v.grid).collect(), jobs)?;
+    let welded = if by_position.is_empty() {
+        same::firsts(vertices.iter().map(|v| v.grid).collect(), jobs)?
+    } else {
+        same::firsts(vertices.iter().zip(&by_position).map(|(v, &id)| [v.grid[0], v.grid[1], v.grid[2], id]).collect(), jobs)?
+    };
     let seams = [true, false].map(|uvs| {
         let mut protect = vec![SimplifyVertex::None; vertices.len()];
         for (vertex, first) in vertices.iter().zip(&welded) {
@@ -345,6 +452,7 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Re
         shell_sizes,
         leaves: None,
         sways: vec![],
+        morphs,
         room: [DVec3::ZERO; 2],
     };
     let faces = without_loose_slivers(&surface, faces);

@@ -1,14 +1,15 @@
 //! The pose of an instance whose mesh has bones and whose entity an [`Animator3D`]. It has a run of places of its own in the
 //! list of instances: one for the box round the posed mesh, and one for each bone, see [`GpuInstance::pose`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use glam::Affine3A;
 
+use super::shape_keys as shapes;
 use super::worn::Worn;
 use super::*;
-use crate::components3d::{Animator3D, Breakable3D, Poses};
+use crate::components3d::{Animator3D, Breakable3D, Poses, ShapeOverrides3D, ShapePose};
 use crate::render3d::nanite::mesh3d::rig::{Bone, Rig};
 use crate::render3d::trial::{CASTER_SHADOW_REST, POSES_AT_ONCE};
 
@@ -23,12 +24,21 @@ const HANDFUL: usize = 8;
 pub(super) struct Run {
     pub start: u32,
     bones: u32,
+    shapes: u32,
+    shape_rig: Option<Arc<Rig>>,
     /// The box round the mesh in its pose, in the space of the mesh.
     pub room: (Vec3, Vec3),
     /// Where [`Bones::ahead`] has its pose, and the walk it was made for.
     ahead: Option<(u32, usize)>,
     /// Where the bones were when [`Bones::number`] last counted, with [`CASTER_SHADOW_REST`].
     counted: Vec<Affine3A>,
+    counted_shapes: Vec<f32>,
+}
+
+impl Run {
+    fn length(&self) -> u32 {
+        self.bones + shapes::records(self.shapes)
+    }
 }
 
 /// Where the bones of a figure are.
@@ -40,25 +50,28 @@ struct Places {
     room: (Vec3, Vec3),
     /// The most that a bone makes the mesh larger.
     stretch: f32,
+    shapes: ShapePose,
 }
 
 /// Who says where the bones are.
 #[derive(Clone, Copy)]
 enum Mover<'w> {
-    Animator(&'w Animator3D),
+    Animator(&'w Animator3D, Option<&'w ShapeOverrides3D>),
     /// Something that is broken, and where it is.
     Breaks(&'w Breakable3D, Affine3A),
     /// The figure that wears it. Its bones have been found already.
     Figure(&'w [Affine3A]),
+    /// The model stands at the base vertices, with any authored default shape weights.
+    Rest(Option<&'w ShapeOverrides3D>),
 }
 
 impl Mover<'_> {
     fn is_moving(self) -> bool {
         match self {
-            Self::Animator(animator) => animator.is_moving(),
+            Self::Animator(animator, _) => animator.is_moving(),
             Self::Breaks(breaks, _) => breaks.is_moving(),
             // The next frame comes by for the figure.
-            Self::Figure(_) => false,
+            Self::Figure(_) | Self::Rest(_) => false,
         }
     }
 }
@@ -66,9 +79,14 @@ impl Mover<'_> {
 impl Places {
     fn make(&mut self, mover: Mover<'_>, rig: &Rig, alpha: f32, poses: &mut Poses) {
         match mover {
-            Mover::Animator(animator) => {
-                animator.pose(rig, alpha, poses);
-                animator.bones(rig, alpha, poses, &mut self.places);
+            Mover::Animator(animator, overrides) => {
+                if rig.bones.is_empty() {
+                    self.places.clear();
+                } else {
+                    animator.pose(rig, alpha, poses);
+                    animator.bones(rig, alpha, poses, &mut self.places);
+                }
+                animator.shape_pose(rig, alpha, overrides, &mut self.shapes);
             }
             Mover::Breaks(breaks, matrix) => {
                 breaks.joints(rig, &matrix, alpha, &mut poses.places);
@@ -78,9 +96,23 @@ impl Places {
                 self.places.clear();
                 self.places.extend_from_slice(bones);
             }
+            Mover::Rest(_) => {
+                self.places.clear();
+                self.places.resize(rig.bones.len(), Affine3A::IDENTITY);
+            }
+        }
+        if !matches!(mover, Mover::Animator(..)) {
+            rig.sample_shapes(None, 0.0, &mut self.shapes.weights);
+            if let Mover::Rest(Some(overrides)) = mover {
+                overrides.apply(rig, &mut self.shapes.weights);
+            }
         }
         self.room = room_of(rig, &self.places);
-        self.stretch = self.places.iter().map(|place| largest_scale(&Affine3::from(*place))).fold(0.0, f32::max);
+        self.stretch = if self.places.is_empty() {
+            1.0
+        } else {
+            self.places.iter().map(|place| largest_scale(&Affine3::from(*place))).fold(0.0, f32::max)
+        };
     }
 }
 
@@ -88,6 +120,8 @@ impl Places {
 #[derive(Default)]
 pub(super) struct Bones {
     free: HashMap<u32, Vec<u32>>,
+    shape_owners: BTreeMap<u32, EntityId>,
+    shape_views: Vec<shapes::ShapeView>,
     /// Counts poses, so that shadows see that one has changed.
     number: u32,
     poses: Poses,
@@ -122,9 +156,34 @@ impl Bones {
             None => &mut self.places,
         }
     }
+
+    fn release(&mut self, run: Run) {
+        if run.shapes != 0 {
+            self.shape_owners.remove(&run.start);
+        }
+        self.free.entry(run.length()).or_default().push(run.start);
+    }
 }
 
 impl Extractor3D {
+    /// A different projection can fade otherwise settled keys. Only their owners need to be revisited.
+    pub(super) fn shape_views_changed(&mut self, walk: &Walk) {
+        if self.bones.shape_owners.is_empty() {
+            self.bones.shape_views.clear();
+            return;
+        }
+        let current = || walk.views.iter().filter_map(|view| shapes::ShapeView::of(view, walk.camera));
+        if current().ne(self.bones.shape_views.iter().copied()) {
+            self.bones.shape_views.clear();
+            self.bones.shape_views.extend(current());
+            if !walk.all {
+                for &owner in self.bones.shape_owners.values() {
+                    self.visits.now(owner);
+                }
+            }
+        }
+    }
+
     /// Makes the poses of all who moved in the last frame, on several threads. [`pose`](Self::pose) makes those that are
     /// missing, so nothing depends on this but time.
     pub(super) fn pose_ahead(&mut self, walk: &Walk) {
@@ -142,7 +201,9 @@ impl Extractor3D {
                 let rig = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1?.mesh.rig().cloned());
                 if let (Some((_, animator)), Some(rig), Some(run)) = (animator, rig, &mut slot.run) {
                     run.ahead = Some((self.walks, asked.len()));
-                    asked.push((animator, rig));
+                    let overrides = (!rig.morphs.is_empty()).then(|| entity.and_then(|entity| component::<ShapeOverrides3D>(walk.world, entity)))
+                        .flatten().map(|(_, value)| value);
+                    asked.push((Mover::Animator(animator, overrides), rig));
                 }
             }
             let Bones { ahead, hands, .. } = &mut self.bones;
@@ -169,9 +230,22 @@ impl Extractor3D {
 
     fn pose_with(&mut self, walk: &Walk, entity: &Entity, at: usize, on_figure: Option<&[Affine3A]>, worn: Worn) -> Posed {
         let Some(slot) = &mut self.slots[at] else { return Posed::default() };
-        let rig = || self.meshes.get(slot.mesh?).1?.mesh.rig().cloned();
+        let model = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1);
+        let rig = model.and_then(|model| model.mesh.rig()).cloned();
+        let rest_box = model.map(|model| {
+            let header = model.mesh.header();
+            (Vec3::from(header.bounds_min), Vec3::from(header.bounds_max))
+        });
         let found = match slot.shape {
-            Shape::Mesh(_) => component::<Animator3D>(walk.world, entity).map(|(_, animator)| Mover::Animator(animator)),
+            Shape::Mesh(_) => {
+                let overrides = rig.as_ref().filter(|rig| !rig.morphs.is_empty())
+                    .and_then(|_| component::<ShapeOverrides3D>(walk.world, entity)).map(|(_, value)| value);
+                let animated = component::<Animator3D>(walk.world, entity).map(|(_, animator)| Mover::Animator(animator, overrides));
+                animated.or_else(|| {
+                    rig.as_ref().filter(|rig| overrides.is_some() || rig.morphs.iter().any(|shape| shape.weight != 0.0))
+                        .map(|_| Mover::Rest(overrides))
+                })
+            }
             Shape::Pieces(_) => {
                 let breaks = walk.world.component::<Breakable3D>(slot.component).filter(|breaks| breaks.is_broken());
                 breaks.zip(walk.matrix(slot.component.owner)).map(|(breaks, matrix)| Mover::Breaks(breaks, matrix.into()))
@@ -179,20 +253,30 @@ impl Extractor3D {
             Shape::Garment(_) => on_figure.map(Mover::Figure),
             Shape::Block(_) | Shape::Cut(_) | Shape::Terrain(_) | Shape::Made(_) => None,
         };
-        let Some((mover, rig)) = found.and_then(|mover| Some((mover, rig()?))) else {
+        let Some((mover, rig)) = found.zip(rig) else {
             let Some(run) = slot.run.take() else { return Posed::default() };
-            self.bones.free.entry(run.bones).or_default().push(run.start);
+            self.bones.release(run);
             return Posed { changed: true, ..Default::default() };
         };
         let bones = rig.bones.len() as u32;
+        let keys = rig.morphs.len() as u32;
+        let length = bones + shapes::records(keys);
         let mut old = slot.run.take();
-        if let Some(run) = old.take_if(|run| run.bones != bones) {
-            self.bones.free.entry(run.bones).or_default().push(run.start);
+        if let Some(run) = old.take_if(|run| {
+            run.bones != bones || run.shapes != keys || run.shape_rig.as_ref().is_some_and(|old| !Arc::ptr_eq(old, &rig))
+        }) {
+            self.bones.release(run);
         }
         let is_new = old.is_none();
         let made = old.as_ref().and_then(|run| run.ahead).filter(|(walk, _)| *walk == self.walks);
-        let (start, mut counted) = old.map_or_else(|| (self.run(bones), Vec::new()), |run| (run.start, run.counted));
+        let (start, mut counted, mut counted_shapes) = old.map_or_else(
+            || (self.run(length), Vec::new(), Vec::new()),
+            |run| (run.start, run.counted, run.counted_shapes),
+        );
         let owner = self.slots[at].as_ref().map(|slot| slot.component.owner);
+        if is_new && keys != 0 && let Some(owner) = owner {
+            self.bones.shape_owners.insert(start, owner);
+        }
 
         let is_of_rig = |made: &Places| made.rig.as_ref().is_some_and(|with| Arc::ptr_eq(with, &rig));
         let made = made.map(|(_, number)| number).filter(|number| self.bones.ahead.get(*number).is_some_and(is_of_rig));
@@ -205,7 +289,21 @@ impl Extractor3D {
         {
             self.bones.taken += usize::from(made.is_some());
         }
-        let Places { places, room, stretch, .. } = &posed;
+        let Places { places, room, stretch, shapes: shape_pose, .. } = &mut posed;
+        let rest = matches!(mover, Mover::Rest(_));
+        if bones == 0 || rest {
+            *room = rest_box.unwrap_or_default();
+        }
+        let mut shape_reach = 0.0;
+        if keys != 0 {
+            let world = owner.and_then(|owner| walk.matrix(owner)).unwrap_or(Affine3::IDENTITY);
+            shapes::fade(&rig, &mut shape_pose.weights, &world, walk.views, walk.camera);
+            shape_reach = shapes::reach(&rig, &shape_pose.weights, &[]);
+            if !shape_reach.is_finite() || !shape_pose.weights.iter().all(|weight| weight.is_finite()) {
+                shape_pose.weights.fill(0.0);
+                shape_reach = 0.0;
+            }
+        }
 
         // As in `instance`: what was on the screen last.
         let fresh = walk.fresh || is_new;
@@ -215,7 +313,7 @@ impl Extractor3D {
             (false, false) => old.prev_world,
         };
         let (mut changed, mut settled) = (is_new, true);
-        for (place, matrix) in (start as usize + 1..).zip(places) {
+        for (place, matrix) in (start as usize + 1..).zip(places.iter()) {
             // A track with absurd numbers must not reach the card.
             let matrix = if matrix.is_finite() { *matrix } else { Affine3A::IDENTITY };
             let old = self.instances[place];
@@ -226,8 +324,20 @@ impl Extractor3D {
             self.write(place, now);
         }
         let old = self.instances[start as usize];
+        let first_shape = start + bones + 1;
+        for (place, weights) in (first_shape as usize..).zip(shapes::rows(&shape_pose.weights)) {
+            let old = self.instances[place];
+            let mut now = shapes::weight_record(weights);
+            now.prev_world = before(&old, &now);
+            changed |= now.world != old.world;
+            settled &= now.world == now.prev_world;
+            self.write(place, now);
+        }
+        let active = shape_pose.weights.iter().any(|weight| *weight != 0.0);
+        let was_active = if fresh { active } else { shapes::was_active(old, walk.drawn) };
         let about = worn.row();
-        let is_other = is_new || about != old.world[2];
+        let hiding = about[0] != 0.0 || about[1] != 0.0 || about[3] != 0.0;
+        let is_other = is_new || about != old.world[2] || (hiding && keys != 0 && active != shapes::was_active(old, true));
         changed |= is_other;
         // Someone who only breathes moves by hundredths of a millimetre in a frame, and hardly any shadow shows that. So the head says how
         // far a vertex may have moved since the number before, and casters.wgsl adds that up for each size of texel.
@@ -237,19 +347,29 @@ impl Extractor3D {
         let rests = self.bones.rests.unwrap_or(rests);
         if rests && changed {
             let scale = owner.and_then(|owner| walk.matrix(owner)).map_or(1.0, |matrix| largest_scale(&matrix));
-            let now = if is_other || counted.len() != places.len() { f32::INFINITY } else { farthest(&rig, &counted, places) * scale };
+            let now = if is_other || counted.len() != places.len() {
+                f32::INFINITY
+            } else {
+                let envelope = shape_reach.max(shapes::reach(&rig, &counted_shapes, &[]));
+                let bone_motion = farthest(&rig, &counted, places, envelope);
+                let weight_motion = shapes::reach(&rig, &shape_pose.weights, &counted_shapes) * stretch.max(1.0);
+                (bone_motion + weight_motion) * scale
+            };
             // Nobody rests with an absurd number.
             counts = now.is_nan() || now > REST_FINEST;
             if counts {
                 went = if now.is_finite() { now } else { 1.0e30 };
                 counted.clear();
                 counted.extend_from_slice(places);
+                counted_shapes.clear();
+                counted_shapes.extend_from_slice(&shape_pose.weights);
             }
         }
         if counts {
             self.bones.number = self.bones.number.wrapping_add(1);
         }
-        let (middle, half) = ((room.0 + room.1) * 0.5, (room.1 - room.0) * 0.5);
+        let reach = Vec3::splat(shape_reach * stretch.max(1.0));
+        let (middle, half) = ((room.0 + room.1) * 0.5, (room.1 - room.0) * 0.5 + reach);
         let mut now = GpuInstance {
             world: [middle.extend(half.length()).into(), half.extend(*stretch).into(), about],
             entity: if counts { self.bones.number } else { old.entity },
@@ -260,27 +380,31 @@ impl Extractor3D {
             user: bones.max(1) - 1,
             ..GpuInstance::zeroed()
         };
+        shapes::set_head(&mut now, first_shape, keys, active, was_active, rest);
         now.prev_world = before(&old, &now);
         self.write(start as usize, now);
         if let Some(slot) = &mut self.slots[at] {
-            slot.run = Some(Run { start, bones, room: *room, ahead: None, counted });
+            slot.run = Some(Run {
+                start, bones, shapes: keys, shape_rig: (keys != 0).then_some(rig),
+                room: (room.0 - reach, room.1 + reach), ahead: None, counted, counted_shapes,
+            });
         }
         posed.rig = None;
         *self.bones.places_of(made) = posed;
         let moving = !settled || mover.is_moving();
-        if moving && matches!(mover, Mover::Animator(_)) {
+        if moving && matches!(mover, Mover::Animator(..)) {
             self.bones.expected.push(at);
         }
         Posed { start, changed, moving }
     }
 
     /// Places for the box and the bones, side by side. An instance stands before them, so they never start at 0.
-    fn run(&mut self, bones: u32) -> u32 {
-        if let Some(start) = self.bones.free.get_mut(&bones).and_then(Vec::pop) {
+    fn run(&mut self, length: u32) -> u32 {
+        if let Some(start) = self.bones.free.get_mut(&length).and_then(Vec::pop) {
             return start;
         }
         let start = self.slots.len();
-        let end = start + bones as usize + 1;
+        let end = start + length as usize + 1;
         self.slots.resize_with(end, || None);
         self.has.resize_with(end, Has::default);
         self.sights.resize(end, None);
@@ -302,25 +426,25 @@ impl Extractor3D {
     }
 
     pub(super) fn drop_run(&mut self, run: Run) {
-        self.bones.free.entry(run.bones).or_default().push(run.start);
+        self.bones.release(run);
     }
 }
 
 /// Without threads nothing is made here, and each figure is posed when it is visited.
 #[cfg(not(target_arch = "wasm32"))]
-fn make_at_once(asked: &[(&Animator3D, Arc<Rig>)], into: &mut [Places], hands: &mut [Poses], alpha: f32) {
+fn make_at_once(asked: &[(Mover<'_>, Arc<Rig>)], into: &mut [Places], hands: &mut [Poses], alpha: f32) {
     use rayon::prelude::*;
     let Some(pool) = crate::threads::pool() else { return };
-    let make = |((asked, into), poses): ((&[(&Animator3D, Arc<Rig>)], &mut [Places]), &mut Poses)| {
-        for ((animator, rig), places) in asked.iter().zip(into) {
-            places.make(Mover::Animator(animator), rig, alpha, poses);
+    let make = |((asked, into), poses): ((&[(Mover<'_>, Arc<Rig>)], &mut [Places]), &mut Poses)| {
+        for ((mover, rig), places) in asked.iter().zip(into) {
+            places.make(*mover, rig, alpha, poses);
             places.rig = Some(rig.clone());
         }
     };
     pool.install(|| asked.par_chunks(HANDFUL).zip(into.par_chunks_mut(HANDFUL)).zip(hands).for_each(make));
 }
 #[cfg(target_arch = "wasm32")]
-fn make_at_once(_: &[(&Animator3D, Arc<Rig>)], _: &mut [Places], _: &mut [Poses], _: f32) {}
+fn make_at_once(_: &[(Mover<'_>, Arc<Rig>)], _: &mut [Places], _: &mut [Poses], _: f32) {}
 
 /// A little larger than its bones say, because the card adds up in another order.
 fn room_of(rig: &Rig, places: &[Affine3A]) -> (Vec3, Vec3) {
@@ -331,11 +455,11 @@ fn room_of(rig: &Rig, places: &[Affine3A]) -> (Vec3, Vec3) {
 }
 
 /// The farthest that a vertex may have moved, in the space of the mesh. None moves farther than the corners of the boxes of its bones.
-fn farthest(rig: &Rig, before: &[Affine3A], now: &[Affine3A]) -> f32 {
+fn farthest(rig: &Rig, before: &[Affine3A], now: &[Affine3A], shapes: f32) -> f32 {
     let has_vertices = |bone: &Bone| bone.low.cmple(bone.high).all();
     let mut most = 0.0;
     for (bone, (before, now)) in rig.bones.iter().zip(before.iter().zip(now)).filter(|(bone, _)| has_vertices(bone)) {
-        let (middle, half) = ((bone.low + bone.high) * 0.5, (bone.high - bone.low) * 0.5);
+        let (middle, half) = ((bone.low + bone.high) * 0.5, (bone.high - bone.low) * 0.5 + Vec3::splat(shapes));
         let by = (now.transform_point3(middle) - before.transform_point3(middle)).abs();
         let turned = now.matrix3 - before.matrix3;
         let more = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;

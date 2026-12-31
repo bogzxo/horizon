@@ -2897,6 +2897,7 @@ impl GameplayHost {
                     && let Some(animator) = world.get::<Animator3D>(id)
                 {
                     physics3d::show_animation(heap, comp.handle, &mut comp.time, animator)?;
+                    physics3d::show_shapes(heap, comp.handle, world, id, animator)?;
                 }
                 #[cfg(feature = "nanite")]
                 if self.is_3d
