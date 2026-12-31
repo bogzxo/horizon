@@ -313,7 +313,7 @@ impl Extractor3D {
             (false, false) => old.prev_world,
         };
         let (mut changed, mut settled) = (is_new, true);
-        for (place, matrix) in (start as usize + 1..).zip(places) {
+        for (place, matrix) in (start as usize + 1..).zip(places.iter()) {
             // A track with absurd numbers must not reach the card.
             let matrix = if matrix.is_finite() { *matrix } else { Affine3A::IDENTITY };
             let old = self.instances[place];
