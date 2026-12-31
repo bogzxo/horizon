@@ -2,7 +2,7 @@
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::Image;
+use horizon_graphics::{Font, Image};
 
 use super::parts::{self, Face, Variant};
 use super::{Icon, State, height, space, text};
@@ -57,23 +57,33 @@ pub fn compact_slider(ctx: &mut Paint<'_>, area: Rect, value: &str, share: f32, 
     track
 }
 
+/// Height of the bar drawn by [`progress_row`].
+const PROGRESS_BAR: f32 = 5.0;
+/// Height of one line of wrapped warning text drawn by [`warning_lines`].
+const WARNING_LINE: f32 = 16.0;
+
 /// Draws a label above a progress bar using [`parts::progress`].
 pub fn progress_row(ctx: &mut Paint<'_>, area: Rect, label: &str, share: Option<f32>, beat: f32) {
     let heading = Rect::new(area.x, area.y, area.width, height::BADGE);
     parts::word(ctx.canvas, ctx.font, heading, label, text::NAME, ctx.theme.ink());
-    let track = Rect::new(area.x, area.y + heading.height + space::INNER, area.width, 5.0);
+    let track = Rect::new(area.x, area.y + heading.height + space::INNER, area.width, PROGRESS_BAR);
     parts::progress(ctx.canvas, ctx.theme, track, share, beat);
+}
+
+/// Height needed by [`warning_lines`] for `said` wrapped to `width`.
+#[must_use]
+pub fn warning_height(font: &Font, width: f32, said: &str) -> f32 {
+    parts::wrap(font, said, text::SMALL, width).len() as f32 * WARNING_LINE
 }
 
 /// Draws a wrapped warning message in small warning ink and returns the height used.
 pub fn warning_lines(ctx: &mut Paint<'_>, area: Rect, said: &str) -> f32 {
-    const LINE_HEIGHT: f32 = 16.0;
     let lines = parts::wrap(ctx.font, said, text::SMALL, area.width);
     for (at, line) in lines.iter().enumerate() {
-        let row = Rect::new(area.x, area.y + at as f32 * LINE_HEIGHT, area.width, LINE_HEIGHT);
+        let row = Rect::new(area.x, area.y + at as f32 * WARNING_LINE, area.width, WARNING_LINE);
         parts::word(ctx.canvas, ctx.font, row, line, text::SMALL, ctx.theme.warning());
     }
-    lines.len() as f32 * LINE_HEIGHT
+    lines.len() as f32 * WARNING_LINE
 }
 
 /// Draws a number with a slider and returns the slider and field hit areas.
@@ -254,12 +264,16 @@ mod tests {
         let mut wide_h = 0.0;
         let image = Image::from_rgba(4, 2, vec![255; 4 * 2 * 4], Filter::Linear).unwrap();
         let canvas = paint_with(|ctx| {
+            let expected_narrow = warning_height(ctx.font, 120.0, message);
+            let expected_wide = warning_height(ctx.font, 600.0, message);
             narrow_h = warning_lines(ctx, Rect::new(0.0, 0.0, 120.0, 80.0), message);
             wide_h = warning_lines(ctx, Rect::new(0.0, 100.0, 600.0, 40.0), message);
+            assert_eq!(narrow_h, expected_narrow);
+            assert_eq!(wide_h, expected_wide);
             preview(ctx, Rect::new(0.0, 140.0, 100.0, 60.0), &image);
         });
         assert!(narrow_h > wide_h, "narrow warning should wrap into more lines: {narrow_h} vs {wide_h}");
-        assert!(wide_h >= 16.0);
+        assert!(wide_h >= WARNING_LINE);
         assert!(!canvas.is_empty());
     }
 }
