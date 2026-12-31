@@ -31,6 +31,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "soft-motion-3d": SoftMotion3D,
         "breakable-3d": Breakable3D,
         "cut-3d": Cut3D,
+        "ruin-3d": Ruin3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Terrain3D,
@@ -116,6 +117,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<NavMeshAgents3D>();
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<SoftMotions3D>();
+    // `pipeline3d.soft_motion` decides it, and that goes back with the scripts.
+    codecs.host_resource::<super::SoftBodyMotion3D>();
     codecs.host_resource::<Ragdolls3D>();
     // Nothing but sounds depends on it.
     codecs.host_resource::<super::Steps3D>();

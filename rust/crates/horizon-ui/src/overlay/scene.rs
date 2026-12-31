@@ -501,4 +501,16 @@ mod tests {
         let has = |role, name: &str| nodes.iter().any(|node| node.role == role && node.name == name);
         assert!(has(Role::Button, "Lamp") && has(Role::Slider, "Corner") && has(Role::Toolbar, "Look from") && has(Role::Label, "12 triangles"));
     }
+
+    #[test]
+    fn long_plate_stays_inside_narrow_viewport() {
+        let mut overlay: SceneOverlay<u8> = SceneOverlay::default();
+        let long = "Can't read models/very/long/nested/directory/HouseWithVeryLongAssetName.gltf: the file does not exist or could not be opened on disk.";
+        overlay.plates.push(Plate::new(PlateCorner::BottomLeft).line(long));
+        let narrow = Rect::new(10.0, 20.0, 260.0, 180.0);
+        overlay.lay(&Font::ui(), narrow);
+        let place = overlay.places[0].expect("plate should be placed in a 260px viewport");
+        assert!(place.x >= narrow.x && place.right() <= narrow.right(), "horizontal overflow: {place:?} vs {narrow:?}");
+        assert!(place.y >= narrow.y && place.bottom() <= narrow.bottom(), "vertical overflow: {place:?} vs {narrow:?}");
+    }
 }

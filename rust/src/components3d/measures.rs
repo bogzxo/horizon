@@ -243,7 +243,20 @@ const MEASURES: &[(&str, &[Measure])] = &[
             share("jaggedness"),
             slider("thickness", 0.002, 1.0, Unit::METRES),
             slider("support_width", 0.0, 2.0, Unit::METRES),
+            only("masonry", Unit::METRES),
             slider("chunks", 2.0, 256.0, Unit::NONE),
+        ],
+    ),
+    (
+        "Ruin3D",
+        &[
+            share("amount"),
+            share("missing"),
+            share("chips"),
+            share("cracks"),
+            share("lean"),
+            share("rubble"),
+            share("growth"),
         ],
     ),
     (

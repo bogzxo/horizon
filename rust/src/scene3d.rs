@@ -87,6 +87,10 @@ pub struct StartWithRenderer3D {
     pages: u32,
     /// How many models workers still make collision shapes of, once they were asked.
     pub(crate) shapes: Option<usize>,
+    /// How many surface growths or plant fields are still waiting or computing.
+    pub(crate) growth: usize,
+    /// Whether a worker thread is actively computing growth or plants.
+    pub(crate) growth_works: bool,
     /// After how many seconds the first step of the game was made, behind the cover.
     pub(crate) begun: Option<f32>,
     /// What the loading screen shows, from the first frame on.

@@ -1,11 +1,10 @@
 //! Places for plants all over a surface. They are worked out from the mesh alone, and which of them have a plant is decided afterwards
 //! by what grows there. So a stroke of a brush adds plants and takes them away, and leaves all others where they stand.
 
-use std::collections::HashMap;
-
 use glam::{IVec3, Quat, Vec3};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use crate::cells::{area, around, triangles};
+use crate::cells::{NEIGHBORS_WITH_SELF, area, triangles};
 use crate::chance::Chance;
 
 /// The most places on one model.
@@ -53,7 +52,8 @@ pub fn places(points: &[Vec3], faces: &[[u32; 3]], sowing: &Sowing) -> Vec<Place
     let whole: f32 = triangles(points, faces).map(|(_, corners)| area(corners)).sum();
     let spacing = sowing.spacing.max(0.01).max((whole / MOST as f32).sqrt());
     let square = spacing * spacing;
-    let mut tried = Vec::new();
+    let estimated = ((whole / square).min(MOST as f32)) as usize;
+    let mut tried = Vec::with_capacity(((whole / square) * TRIES) as usize);
     for (number, corners) in triangles(points, faces) {
         proposals(corners, area(corners) / square * TRIES, Chance::of(sowing.seed, 0, number as u32), |item, at, normal, priority| {
             tried.push((priority, number, item, at, normal));
@@ -61,13 +61,13 @@ pub fn places(points: &[Vec3], faces: &[[u32; 3]], sowing: &Sowing) -> Vec<Place
     }
     // Give the first proposals a shared order across all triangles.
     tried.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-    let mut taken: HashMap<IVec3, Vec<usize>> = HashMap::new();
-    let mut places: Vec<Place> = Vec::new();
+    let mut taken: FxHashMap<IVec3, Vec<usize>> = FxHashMap::with_capacity_and_hasher(estimated, FxBuildHasher);
+    let mut places: Vec<Place> = Vec::with_capacity(estimated);
     let mut plant = |number: usize, item: u32, at: Vec3, normal: Vec3, stream| {
         let cell = (at / spacing).floor().as_ivec3();
         // Those on the other side of a thin wall don't stand in the way.
         let is_near = |other: &usize| places[*other].at.distance_squared(at) < square && places[*other].normal.dot(normal) > -0.5;
-        if std::iter::once(IVec3::ZERO).chain(around()).any(|beside| taken.get(&(cell + beside)).is_some_and(|others| others.iter().any(is_near))) {
+        if NEIGHBORS_WITH_SELF.iter().any(|beside| taken.get(&(cell + *beside)).is_some_and(|others| others.iter().any(is_near))) {
             return;
         }
         let mut chance = Chance::of(sowing.seed, stream, (number as u32).wrapping_mul(0x9e37_79b1).wrapping_add(item));

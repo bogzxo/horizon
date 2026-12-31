@@ -31,6 +31,8 @@ pub struct MeshShapes3D {
     meshes: BTreeMap<AssetPath, ShapeKey>,
     /// The triangles of each model, for what grows on them.
     triangles: BTreeMap<AssetPath, CollisionMesh>,
+    /// Models that failed to load, with the reason, so surface growth stops waiting for them.
+    failed: BTreeMap<AssetPath, String>,
     /// Material metadata used by growth alongside the collision triangles.
     growth_materials: BTreeMap<AssetPath, GrowthMaterials>,
     /// Those whose vertices have colours, which a ground can ask for its layers.
@@ -82,6 +84,19 @@ impl MeshShapes3D {
 
     pub(super) fn mesh(&self, asset: &AssetPath) -> Option<&CollisionMesh> {
         self.triangles.get(asset)
+    }
+
+    /// Records that a model failed to load so surface growth stops waiting for it.
+    pub fn fail_mesh(&mut self, asset: &AssetPath, why: impl Into<String>) {
+        if !self.triangles.contains_key(asset) {
+            self.failed.entry(asset.clone()).or_insert_with(|| why.into());
+        }
+    }
+
+    /// Why a model failed to load, if it did.
+    #[must_use]
+    pub fn failed(&self, asset: &AssetPath) -> Option<&str> {
+        self.failed.get(asset).map(String::as_str)
     }
 
     pub(crate) fn give_growth_materials(&mut self, asset: &AssetPath, materials: &GrowthMaterials) {
@@ -167,6 +182,7 @@ pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &Collisi
     if let Some([low, high]) = corners.map(|at| [at, at]).reduce(|[low, high], [at, _]| [low.min(at), high.max(at)]) {
         shapes.bounds.insert(asset.clone(), [low, high]);
     }
+    shapes.failed.remove(asset);
     shapes.triangles.insert(asset.clone(), mesh.clone());
     if mesh.colors.is_empty() {
         shapes.painted.remove(asset);

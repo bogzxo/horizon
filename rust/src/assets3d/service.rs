@@ -1088,10 +1088,12 @@ impl CookService {
             self.collected = Some(ended);
             let mut before = std::mem::take(&mut self.collisions);
             for (ticket, asset) in &self.models {
+                let Some(CookState::Ready(cooked)) = self.meshes.state(CookTicket(*ticket)) else {
+                    continue;
+                };
                 if self.collisions.contains_key(asset) {
                     continue;
                 }
-                let Some(CookState::Ready(cooked)) = self.meshes.state(CookTicket(*ticket)) else { continue };
                 let old = before.remove(asset).filter(|old| old.id == cooked.id);
                 let (shape, solid, asked) = old.map_or_else(Default::default, |old| {
                     let same = Arc::ptr_eq(&old.growth_materials.0, &cooked.slots) && Arc::ptr_eq(&old.growth_materials.1, &cooked.materials);
