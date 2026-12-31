@@ -2,6 +2,12 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 5.2.1, 31 December 2026
+
+### New
+
+- `horizon_core::allow_many_open_files()` raises the limit of open files on macOS and Linux, up to 10,240. `horizon-player` calls it when it starts. A program of your own calls it before it opens anything.
+
 ## Release 5.2, 31 December 2026
 
 ### What a game or a program has to change
