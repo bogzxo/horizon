@@ -946,12 +946,12 @@ mod tests {
         // Restore growable slot and test zero scale.
         let wall_slot = (Arc::from([String::from("Wall")]), Arc::from([None]));
         world.resources.get_or_default::<MeshShapes3D>().give_growth_materials(&AssetPath::new("house.glb"), &wall_slot);
-        world.set_world_matrix(id, Affine3::from_scale(Vec3::ZERO));
+        world.set_spatial(id, crate::scene::Spatial::D3(crate::scene::Transform3D { scale: Vec3::ZERO, ..Default::default() }));
         Growths3D::grow(&mut world);
         assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::InvalidScale);
 
         // Restore scale and test empty collision mesh.
-        world.set_world_matrix(id, Affine3::IDENTITY);
+        world.set_spatial(id, crate::scene::Spatial::D3(crate::scene::Transform3D::default()));
         provide_collision(&mut world, &AssetPath::new("house.glb"), &CollisionMesh::default());
         Growths3D::grow(&mut world);
         assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::EmptyMesh);
