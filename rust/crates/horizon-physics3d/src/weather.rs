@@ -27,7 +27,9 @@ const TRIES: f32 = 0.5;
 /// again this doubles, because then something is in its way.
 const STRONGER: f32 = 0.1;
 /// Into so many directions a quarter turn is divided, for how much of the wind gets to a place.
-const WAYS: f32 = 8.0;
+const WAYS: f32 = 32.0;
+/// Metres something moves until it is asked anew how much of the wind gets there. The end of a wall is a matter of centimetres.
+const STEP: f32 = 0.05;
 /// Metres and radians a second below which something lies still.
 const STILL: f32 = 0.05;
 /// Metres behind a wall after which the wind is as strong as anywhere.
@@ -90,7 +92,7 @@ impl Lee {
 
     /// Forgets what it knew of another place.
     fn is_at(&mut self, at: Vec3) {
-        if self.at.distance_squared(at) >= MOVED * MOVED {
+        if self.at.distance_squared(at) >= STEP * STEP {
             self.at = at;
             self.forget();
         }
@@ -268,6 +270,10 @@ impl State {
         let lies = body.is_sleeping() || moves.length() < STILL && vec3(body.angvel()).length() < STILL;
         let hold = sail.least * body.mass() * gravity * sail.falls.abs();
         lee.is_at(at);
+        #[cfg(test)]
+        if tests::ANEW.get() {
+            lee.forget();
+        }
         if !lies {
             lee.gives_way();
         } else if open <= hold {
@@ -380,6 +386,8 @@ mod tests {
     thread_local! {
         /// How often it was looked up how much of the wind gets to a place.
         pub static RAYS: Cell<usize> = const { Cell::new(0) };
+        /// Asks for the wind in every step, to compare with.
+        pub static ANEW: Cell<bool> = const { Cell::new(false) };
     }
 
     fn put(world: &mut World, name: &str, at: Vec3, collider: Collider3D) -> EntityId {
@@ -495,6 +503,27 @@ mod tests {
         world.destroy(wall);
         go_on(&mut world, 4.0);
         assert!(place(&world, id).x > 2.0, "{}", place(&world, id));
+    }
+
+    /// Crates slide out from behind a wall, each a little further on than the one before it.
+    #[test]
+    fn what_slides_has_the_wind_of_its_place() {
+        let run = |anew: bool| {
+            ANEW.set(anew);
+            let mut world = yard(Some(gale()));
+            put(&mut world, "Wall", Vec3::new(-1.0, 2.0, 0.0), Collider3D { size: Vec3::new(0.2, 4.0, 10.0), ..Default::default() });
+            let ids: Vec<_> = (0..6).map(|n| crate_of(&mut world, Vec3::new(n as f32 * 3.0, 0.0, 2.0 + n as f32 * 0.07), 8.0)).collect();
+            go_on(&mut world, 0.5);
+            for id in &ids {
+                world.get_mut::<RigidBody3D>(*id).unwrap().velocity = Vec3::Z * 5.0;
+            }
+            go_on(&mut world, 3.0);
+            ANEW.set(false);
+            ids.iter().map(|id| place(&world, *id)).collect::<Vec<_>>()
+        };
+        let (kept, anew) = (run(false), run(true));
+        let off: Vec<f32> = kept.iter().zip(&anew).map(|(a, b)| a.distance(*b)).collect();
+        assert!(off.iter().all(|off| *off < 0.05), "{off:?}");
     }
 
     #[test]
