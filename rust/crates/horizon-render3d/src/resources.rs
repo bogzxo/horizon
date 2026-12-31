@@ -466,7 +466,7 @@ impl ViewResources {
             gb_normal: target("G-buffer normal", GB_NORMAL_FORMAT, surface),
             gb_params,
             hdr: target("HDR colour", HDR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
-            motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
+            motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST),
             layer: target("3D layer", LAYER_FORMAT, U::RENDER_ATTACHMENT),
             lined: None,
             occlusion: input("occlusion", flat),

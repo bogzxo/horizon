@@ -172,6 +172,10 @@ impl Film<'_> {
         let before = (job.after * job.fps).round() as u32;
         let (mut done, mut said) = (Rendered::default(), Instant::now());
         let mut retried = 0;
+        #[cfg(feature = "nanite")]
+        {
+            self.engine.redraw = crate::render3d::Redraw::May;
+        }
         for number in 0..before + job.frames {
             self.engine.capture.is_before = number < before;
             self.engine.tick(self.step);
@@ -433,7 +437,19 @@ impl Film<'_> {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let drawn = Instant::now();
+            // Between two frames of a film the draws of the same moment take each other's place, or edges would be smoothed further in
+            // this frame than in the ones around it, which is seen as a jump.
+            #[cfg(feature = "nanite")]
+            let usual = self.engine.redraw;
+            #[cfg(feature = "nanite")]
+            if until == Until::Sharp && usual == crate::render3d::Redraw::May {
+                self.engine.redraw = crate::render3d::Redraw::Again;
+            }
             self.engine.tick_still();
+            #[cfg(feature = "nanite")]
+            {
+                self.engine.redraw = usual;
+            }
             self.present(&mut capture())?;
             draws += 1;
             if until == Until::Whole {

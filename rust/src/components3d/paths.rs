@@ -902,7 +902,8 @@ mod tests {
         assert_ne!(world.get::<MadeSection3D>(*ids.last().unwrap()).unwrap().recipe, last);
     }
 
-    fn dragging_crossing_roads(uneven: bool) -> f64 {
+    /// Ten roads of 100 metres that cross each other, the first with its end `aside` of where it would be.
+    fn crossing_roads(uneven: bool, aside: f32) -> (World, Vec<EntityId>) {
         let mut world = World::new();
         let terrain = world.spawn("Village terrain");
         let height_file = AssetPath::new("terrain/village");
@@ -929,9 +930,43 @@ mod tests {
                 roads.push(id);
             }
         }
-        let dragged = roads[0];
+        world.get_mut::<Path3D>(roads[0]).unwrap().points[1].z += aside;
         assert!(show_path_geometry(&mut world));
-        assert_eq!(road_junctions(&world, dragged).len(), 5);
+        (world, roads)
+    }
+
+    #[test]
+    fn a_dragged_road_updates_the_junctions_in_a_kilometre_of_roads() {
+        let made = |world: &World, road: EntityId| {
+            let mut parts: Vec<_> = world.children_of(road).unwrap().iter()
+                .map(|&id| world.get::<MadeSection3D>(id).unwrap())
+                .map(|part| (part.number, part.recipe.clone()))
+                .collect();
+            parts.sort_by_key(|(number, _)| *number);
+            parts
+        };
+        for uneven in [false, true] {
+            let (mut world, roads) = crossing_roads(uneven, 0.0);
+            let before: Vec<_> = roads.iter().map(|&road| made(&world, road)).collect();
+            for _ in 0..4 {
+                world.get_mut::<Path3D>(roads[0]).unwrap().points[1].z += 0.25;
+                assert!(show_path_geometry(&mut world));
+            }
+            assert_eq!(road_junctions(&world, roads[0]), &roads[5..], "uneven {uneven}");
+            assert!(made(&world, roads[0]) != before[0], "the dragged road stayed as it was, uneven {uneven}");
+            for across in 5..10 {
+                assert!(made(&world, roads[across]) != before[across], "road {across} kept its old junction, uneven {uneven}");
+            }
+            let (fresh, same) = crossing_roads(uneven, 1.0);
+            for (number, (&road, &other)) in roads.iter().zip(&same).enumerate() {
+                assert!(made(&world, road) == made(&fresh, other), "road {number} isn't what a new one would be, uneven {uneven}");
+            }
+        }
+    }
+
+    fn dragging_crossing_roads(uneven: bool) -> f64 {
+        let (mut world, roads) = crossing_roads(uneven, 0.0);
+        let dragged = roads[0];
         let mut timings = [0.0_f64; 7];
         for (step, timing) in timings.iter_mut().enumerate() {
             world.get_mut::<Path3D>(dragged).unwrap().points[1].z += 0.2 + step as f32 * 0.01;
@@ -940,12 +975,11 @@ mod tests {
             *timing = began.elapsed().as_secs_f64() * 1000.0;
         }
         timings.sort_by(f64::total_cmp);
-        assert_eq!(road_junctions(&world, dragged).len(), 5);
         timings[timings.len() / 2]
     }
 
     #[test]
-    fn dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads() {
+    fn dragging_a_road_takes_under_8_ms_in_a_kilometre_of_roads() {
         let level = dragging_crossing_roads(false);
         let uneven = dragging_crossing_roads(true);
         eprintln!("Ten crossing roads totalling 1 km on level ground in {level:.2} ms per edit (median)");

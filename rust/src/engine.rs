@@ -1444,6 +1444,9 @@ pub struct GameEngine {
     /// Faces of light probes that such a frame draws. With [`Just`](crate::scene3d::Faces::Just) a scene that begins has no cover either.
     #[cfg(feature = "nanite")]
     pub(crate) still_faces: crate::scene3d::Faces,
+    /// Whether a frame may be drawn again, as in a film.
+    #[cfg(feature = "nanite")]
+    pub(crate) redraw: crate::render3d::Redraw,
     /// A file was changed since the last [`takes_new_files`](Self::takes_new_files).
     #[cfg(feature = "nanite")]
     has_new_files: bool,
@@ -1569,6 +1572,8 @@ impl GameEngine {
             loaded_time: 0.0,
             #[cfg(feature = "nanite")]
             still_faces: Default::default(),
+            #[cfg(feature = "nanite")]
+            redraw: Default::default(),
             #[cfg(feature = "nanite")]
             has_new_files: false,
             #[cfg(feature = "nanite")]
@@ -3177,6 +3182,7 @@ impl GameEngine {
         // Behind a cover a scene first gets a good part of its light, for which nobody waits in a single frame.
         layer.scene3d.cover(starts && !matches!(self.still_faces, crate::scene3d::Faces::Just(_)));
         layer.scene3d.light_with(self.still_faces);
+        layer.scene3d.redraw(self.redraw);
         #[cfg(feature = "scripting")]
         let (quality, debug, soft_flashes) = {
             let asked = layer.world.resources.get::<crate::gameplay::Pipeline3D>().copied().unwrap_or_default();
