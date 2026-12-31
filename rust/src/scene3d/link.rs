@@ -754,7 +754,17 @@ pub(crate) struct Making3D {
     thread: std::thread::JoinHandle<SceneRenderer3D>,
     /// Takes the first frame. Without it only what every scene needs is made.
     first: Option<std::sync::mpsc::Sender<WorldFrame3D>>,
+    /// The newest one, with all that has loaded meanwhile.
+    newest: Arc<Mutex<Option<WorldFrame3D>>>,
 }
+
+/// So many frames at most are drawn on the thread that makes a renderer, until one brings little. The first has most of the meshes and
+/// textures of a scene, which takes a second or longer.
+#[cfg(not(target_arch = "wasm32"))]
+const CATCH_UP: usize = 8;
+/// Seconds that a frame may take in a window.
+#[cfg(not(target_arch = "wasm32"))]
+const LITTLE: f32 = 0.02;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Making3D {
@@ -762,6 +772,8 @@ impl Making3D {
     pub fn begin(device: &GraphicsDevice) -> Option<Self> {
         let (first, frame) = std::sync::mpsc::channel::<WorldFrame3D>();
         let device = device.clone();
+        let newest = Arc::new(Mutex::new(None::<WorldFrame3D>));
+        let given = newest.clone();
         let make = move || {
             let mut made = SceneRenderer3D::on(&device);
             let started = Stopwatch::start();
@@ -786,10 +798,20 @@ impl Making3D {
                 (recorded - pipelines) * 1000.0,
                 (started.elapsed() - recorded) * 1000.0
             );
+            for _ in 0..CATCH_UP {
+                let Some(frame) = given.lock().unwrap_or_else(PoisonError::into_inner).take() else { break };
+                let began = Stopwatch::start();
+                let mut encoder = device.encoder("A 3D frame before the first");
+                made.draw(&mut encoder, &frame);
+                device.submit(encoder);
+                if began.elapsed() < LITTLE {
+                    break;
+                }
+            }
             made
         };
         let thread = std::thread::Builder::new().name("3D renderer".into()).spawn(make).ok()?;
-        Some(Self { thread, first: Some(first) })
+        Some(Self { thread, first: Some(first), newest })
     }
 
     /// Whether it is being made for a scene that waits for it.
@@ -911,6 +933,8 @@ impl SceneRenderer3D {
             frame.link.will_read(device);
             // If the thread has ended by a fault that is seen below.
             _ = coming.first.take().map(|first| first.send(frame.clone()));
+        } else if !frame.views.is_empty() {
+            *coming.newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame.clone());
         }
         if !coming.thread.is_finished() {
             *making = Some(coming);

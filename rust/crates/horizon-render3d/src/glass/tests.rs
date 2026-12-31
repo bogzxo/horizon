@@ -321,8 +321,17 @@ fn glass_takes_the_place_of_what_is_lit() {
             stage.settle(&rig);
             let last = stage.shoot(&rig).hdr;
             let state = stage.passes.glass.views[0].as_ref().unwrap();
-            let shares = state.behind == *stage.targets.reflections.texture();
-            (last, shares, state.levels)
+            let shares = state.images.behind == *stage.targets.reflections.texture();
+            let (levels, number, images) = (state.levels, state.number, [&state.images.depth, &state.images.data, &state.images.around].map(Clone::clone));
+            // A buffer of the scene grows, as it does again and again while one loads.
+            stage.scene.changed();
+            let after = stage.shoot(&rig).hdr;
+            let state = stage.passes.glass.views[0].as_ref().unwrap();
+            assert_ne!(state.number, number, "{}: nothing was made again, so this says nothing", rig.name);
+            assert!([&state.images.depth, &state.images.data, &state.images.around].into_iter().eq(&images), "{}: its images were made again", rig.name);
+            let most = last.iter().zip(&after).map(|(a, b)| (*a - *b).abs().max_element()).fold(0.0, f32::max);
+            assert!(most < 1.0e-3, "{}: {most} between before and after", rig.name);
+            (last, shares, levels)
         };
         for roughness in [0.0, 0.4] {
             let (two, shares, levels) = film(2, true, roughness);

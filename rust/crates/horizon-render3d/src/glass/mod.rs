@@ -238,6 +238,16 @@ pub fn levels_behind(ctx: &FrameContext<'_>) -> u32 {
     if rough { BLUR_LEVELS.min(width.max(height).ilog2() + 1) } else { 1 }
 }
 
+/// The large textures of a view. While a scene loads its buffers grow again and again, and these stay then.
+struct Images {
+    depth: wgpu::Texture,
+    color: wgpu::Texture,
+    data: wgpu::Texture,
+    /// In its first level come the pixels with glass, and in the others is what is behind them, smaller and smaller.
+    behind: wgpu::Texture,
+    around: wgpu::Texture,
+}
+
 /// What has to be made again when a buffer or texture behind it was replaced.
 struct ViewState {
     /// Of the scene, the view, the maps and the sky.
@@ -253,9 +263,7 @@ struct ViewState {
     blurs_it: bool,
     inputs: Input,
     visibility: wgpu::TextureView,
-    /// In its first level come the pixels with glass, and in the others is what is behind them, smaller and smaller.
-    #[cfg(test)]
-    behind: wgpu::Texture,
+    images: Images,
     /// By layer: the depth to draw into, the inputs of the draw, and those of the surface.
     depths: Vec<wgpu::TextureView>,
     draws: Vec<wgpu::BindGroup>,
@@ -440,7 +448,35 @@ impl Kit {
         }
     }
 
-    fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 4], layers: u32, levels: u32) -> ViewState {
+    fn images(&self, ctx: &FrameContext<'_>, layers: u32, levels: u32) -> Images {
+        use wgpu::TextureUsages as U;
+        let (gpu, targets) = (ctx.gpu, &*ctx.targets);
+        let size = targets.size;
+        // Everything opaque is lit, so what it is made of and what it mirrors isn't needed any more.
+        let color = &targets.gb_color.texture;
+        let color = match color.depth_or_array_layers() >= layers {
+            true => color.clone(),
+            false => make_texture(gpu, "glass colour", size, [layers, 1], COLOR_FORMAT, U::STORAGE_BINDING),
+        };
+        let mirrored = targets.reflections.texture();
+        // Without reflections it is a single texel.
+        let behind = match [mirrored.width(), mirrored.height()] == size && mirrored.mip_level_count() >= levels {
+            true => mirrored.clone(),
+            false => make_texture(gpu, "behind the glass", size, [1, levels], HDR_FORMAT, U::STORAGE_BINDING),
+        };
+        // One texel stands for no probes.
+        let [around_size, around_layers] =
+            if targets.probes.is_some() { [size.map(|v| v.div_ceil(2)), [layers, 1]] } else { [[1; 2], [1; 2]] };
+        Images {
+            depth: make_texture(gpu, "glass depth", size, [layers, 1], DEPTH_FORMAT, U::RENDER_ATTACHMENT),
+            color,
+            data: make_texture(gpu, "glass data", size, [layers, 1], DATA_FORMAT, U::STORAGE_BINDING),
+            behind,
+            around: make_texture(gpu, "around the glass", around_size, around_layers, HDR_FORMAT, U::STORAGE_BINDING),
+        }
+    }
+
+    fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 4], layers: u32, levels: u32, images: Images) -> ViewState {
         use BindingResource::{Sampler, TextureView};
         use wgpu::TextureUsages as U;
         let (gpu, scene, targets) = (ctx.gpu, &*ctx.scene, &*ctx.targets);
@@ -453,25 +489,12 @@ impl Kit {
         };
 
         let size = targets.size;
-        let depth = make_texture(gpu, "glass depth", size, [layers, 1], DEPTH_FORMAT, U::RENDER_ATTACHMENT);
-        // Everything opaque is lit, so what it is made of and what it mirrors isn't needed any more.
-        let color = &targets.gb_color.texture;
-        let color = match color.depth_or_array_layers() >= layers {
-            true => color.clone(),
-            false => make_texture(gpu, "glass colour", size, [layers, 1], COLOR_FORMAT, U::STORAGE_BINDING),
-        };
-        let data = make_texture(gpu, "glass data", size, [layers, 1], DATA_FORMAT, U::STORAGE_BINDING);
-        let mirrored = targets.reflections.texture();
-        // Without reflections it is a single texel.
-        let behind = match [mirrored.width(), mirrored.height()] == size && mirrored.mip_level_count() >= levels {
-            true => mirrored.clone(),
-            false => make_texture(gpu, "behind the glass", size, [1, levels], HDR_FORMAT, U::STORAGE_BINDING),
-        };
+        let Images { depth, color, data, behind, around: around_image } = &images;
         // The lamps in it are done with.
         let visibility = targets.reaching.view.clone();
         let uniform = || (0, targets.uniform.as_entire_binding());
 
-        let depths: Vec<_> = (0..layers).map(|layer| part(&depth, layer, 0)).collect();
+        let depths: Vec<_> = (0..layers).map(|layer| part(depth, layer, 0)).collect();
         let draws = (0..layers as usize).map(|layer| {
             let before = if layer == 0 { &self.no_layer } else { &depths[layer - 1] };
             group(DRAW_STAGE, 0, &[uniform(), (1, TextureView(&targets.depth.view)), (2, TextureView(before))])
@@ -498,7 +521,7 @@ impl Kit {
         let no_motion = make_texture(gpu, "motion of further glass", [1; 2], [1; 2], MOTION_FORMAT, U::STORAGE_BINDING);
         let no_motion = no_motion.create_view(&Default::default());
         let surfaces = (0..layers).map(|layer| {
-            let (color, data) = (part(&color, layer, 0), part(&data, layer, 0));
+            let (color, data) = (part(color, layer, 0), part(data, layer, 0));
             let entries = [
                 uniform(),
                 (1, TextureView(&visibility)),
@@ -511,18 +534,14 @@ impl Kit {
         });
         let blurs = (1..levels).map(|level| {
             // The first one is the picture itself.
-            let larger = if level == 1 { targets.hdr.view.clone() } else { part(&behind, 0, level - 1) };
-            let smaller = part(&behind, 0, level);
+            let larger = if level == 1 { targets.hdr.view.clone() } else { part(behind, 0, level - 1) };
+            let smaller = part(behind, 0, level);
             let entries = [(0, TextureView(&larger)), (1, TextureView(&smaller)), (2, Sampler(&self.sampler))];
             (group(BLUR_STAGE, 0, &entries), size.map(|v| (v >> level).max(1).div_ceil(8)))
         });
 
-        // One texel stands for no probes.
-        let probes = targets.probes.is_some();
-        let [around_size, around_layers] = if probes { [size.map(|v| v.div_ceil(2)), [layers, 1]] } else { [[1; 2], [1; 2]] };
-        let around_image = make_texture(gpu, "around the glass", around_size, around_layers, HDR_FORMAT, U::STORAGE_BINDING);
-        let around = (0..if probes { layers } else { 0 }).map(|layer| {
-            let (data, image) = (part(&data, layer, 0), part(&around_image, layer, 0));
+        let around = (0..if targets.probes.is_some() { layers } else { 0 }).map(|layer| {
+            let (data, image) = (part(data, layer, 0), part(around_image, layer, 0));
             let entries = [
                 uniform(),
                 (1, TextureView(&depths[layer as usize])),
@@ -535,13 +554,13 @@ impl Kit {
         });
 
         let inputs = Input::of::<LightingInputs>(gpu);
-        let (all_depths, all_colors, all_data) = (whole(&depth), whole(&color), whole(&data));
-        let all_around = whole(&around_image);
+        let (all_depths, all_colors, all_data) = (whole(depth), whole(color), whole(data));
+        let all_around = whole(around_image);
         let behind_smaller = match levels {
             0 | 1 => self.no_smaller.clone(),
             _ => behind.create_view(&wgpu::TextureViewDescriptor { base_mip_level: 1, mip_level_count: Some(levels - 1), ..Default::default() }),
         };
-        let with_glass = part(&behind, 0, 0);
+        let with_glass = part(behind, 0, 0);
         let [boxes, box_images] = crate::probe::entries(&targets.boxes);
         let over = [0, 1].map(|frame: usize| {
             group(
@@ -627,8 +646,7 @@ impl Kit {
             maps: scene.material_maps.bind_group(gpu, &self.layouts[SURFACE_STAGE][3]),
             inputs,
             visibility,
-            #[cfg(test)]
-            behind,
+            images,
             depths,
             tiles,
             finds,
@@ -686,14 +704,17 @@ impl Glass {
         let made_for =
             [scene.generation(), ctx.targets.generation(), scene.material_maps.generation(), scene.sky.generation()];
         let state = &mut self.views[ctx.view_index];
+        let mut images = None;
         if state.as_ref().is_none_or(|s| s.made_for != made_for || s.layers != layers || s.levels != levels) {
-            // The old textures go first, so that two sets of them never exist at once.
-            *state = None;
+            // The old textures go first, so that two sets of them never exist at once, or they stay.
+            let keeps = |s: &ViewState| s.made_for[1] == made_for[1] && s.layers == layers && s.levels == levels;
+            images = state.take().filter(keeps).map(|state| state.images);
         }
         let made = &mut self.made;
         let state = state.get_or_insert_with(|| {
             *made += 1;
-            ViewState { number: *made, ..kit.view_state(ctx, made_for, layers, levels) }
+            let images = images.unwrap_or_else(|| kit.images(ctx, layers, levels));
+            ViewState { number: *made, ..kit.view_state(ctx, made_for, layers, levels, images) }
         });
         // The textures stay, so that a pane that comes into view has nothing to wait for.
         state.is_drawn = !crate::trial::GLASS_SEEN.on() || ctx.scene.glass_seen.is_in(ctx.world, ctx.view, ctx.targets.size);
