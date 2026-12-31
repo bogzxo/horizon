@@ -13,6 +13,7 @@ const SOURCES: &[&str] = &[
     include_str!("environment.rs"),
     include_str!("breaking.rs"),
     include_str!("breaking/cut.rs"),
+    include_str!("ruin.rs"),
     include_str!("plant_field.rs"),
     include_str!("plant_kind.rs"),
     include_str!("ground.rs"),

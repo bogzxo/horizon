@@ -112,6 +112,10 @@ opt-level = 2
 [profile.dev.package.horizon-nature]
 opt-level = 2
 
+# Surface growth samples and averages tens of thousands of cells per house.
+[profile.dev.package.horizon-surface]
+opt-level = 2
+
 # Three tests that cut blocks out of each other and into pieces ran for more than a minute on a busy PC. Their checks stay on.
 [profile.dev.package.horizon-blockout3d]
 opt-level = 2

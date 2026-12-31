@@ -2,9 +2,9 @@
 
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::assets3d::{Cut, CutsOf};
+use crate::assets3d::{Cut, CutModel, CutsOf};
 use crate::blockout3d::pieces::{DEFAULT_SUPPORT_WIDTH, RegionShape};
-use crate::components3d::PrototypeBlock3D;
+use crate::components3d::{PrototypeBlock3D, Ruin3D};
 use crate::scene::Entity;
 
 /// Takes a part out of the model or block beside it. Whoever builds the scene cuts it once and stores what is left in a file, so
@@ -29,6 +29,12 @@ pub struct Cut3D {
     pub thickness: f32,
     /// Minimum width in metres for support at the break. Zero still detaches disconnected pieces.
     pub support_width: f32,
+    /// The repeating masonry joint spacing in metres along x, y (course height), and z. Zero keeps a rough cut.
+    #[serde(default)]
+    pub masonry: Vec3,
+    /// The start of an even course in model space, used to align the fracture with the visible joint pattern.
+    #[serde(default)]
+    pub masonry_origin: Vec3,
     /// What becomes of the part that was cut out.
     pub removed: CutRemoved3D,
     /// About how many pieces of rubble.
@@ -62,6 +68,8 @@ impl Default for Cut3D {
             interior: AssetPath::default(),
             thickness: 0.2,
             support_width: DEFAULT_SUPPORT_WIDTH,
+            masonry: Vec3::ZERO,
+            masonry_origin: Vec3::ZERO,
             removed: CutRemoved3D::Vanish,
             chunks: 24,
             seed: 0,
@@ -84,7 +92,7 @@ impl Component for Cut3D {
 impl Cut3D {
     /// The same for the cutter.
     pub fn cut(&self) -> Cut {
-        use crate::blockout3d::pieces::{Region, Removed};
+        use crate::blockout3d::pieces::{Masonry, Region, Removed};
         let finite = |at: Vec3| if at.is_finite() { at } else { Vec3::ZERO };
         let turn = finite(self.rotation).map(f32::to_radians);
         let pieces = self.chunks.clamp(2, MOST_PIECES as u32);
@@ -96,6 +104,10 @@ impl Cut3D {
             points: self.points.iter().copied().filter(|p| p.is_finite()).collect(),
             jaggedness: self.jaggedness,
             support_width: Some(if self.support_width.is_finite() { self.support_width.max(0.0) } else { DEFAULT_SUPPORT_WIDTH }),
+            masonry: (self.masonry != Vec3::ZERO && self.masonry.is_finite()).then(|| Masonry {
+                unit: self.masonry,
+                origin: finite(self.masonry_origin),
+            }),
             seed: self.seed,
             removed: if self.removed == CutRemoved3D::Rubble { Removed::Rubble { pieces } } else { Removed::Vanish },
             ..Region::default()
@@ -125,21 +137,42 @@ pub fn cuts_of(world: &World, id: EntityId) -> Option<CutsOf> {
     if cuts.is_empty() {
         return None;
     }
+    base_cuts_of(world, id, entity, &cuts)
+}
+
+/// The base cut recipe and active [`Ruin3D`] of an entity, including any manual cuts on it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ruin_of(world: &World, id: EntityId) -> Option<(CutsOf, Ruin3D)> {
+    let entity = world.entity(id)?;
+    let ruin = entity.enabled_components::<Ruin3D>().next()?.clone();
+    let cuts: Vec<&Cut3D> = entity.enabled_components::<Cut3D>().collect();
+    let base = base_cuts_of(world, id, entity, &cuts)?;
+    Some((base, ruin))
+}
+
+/// Builds the base [`CutsOf`] from the entity's original geometry and any active manual cuts.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn base_cuts_of(world: &World, id: EntityId, entity: &Entity, cuts: &[&Cut3D]) -> Option<CutsOf> {
     let of = match source_mesh(entity) {
         Some(shown) if !cut_replaces_block(entity) => {
-            let all = entity.components::<Cut3D>().map(|cut| (&cut.model, &cut.baked));
-            Whole::Model(model_before_cuts(shown, all)?.clone())
+            let cut_pairs = entity.components::<Cut3D>().map(|cut| (&cut.model, &cut.baked));
+            let ruin_pairs = entity.components::<Ruin3D>().map(|ruin| (&ruin.model, &ruin.baked));
+            Whole::Model(model_before_cuts(shown, cut_pairs.chain(ruin_pairs))?.clone())
         }
         _ => Whole::Block(block_tree(world, id)?),
     };
-    let thick = cuts.iter().map(|cut| cut.thickness).filter(|thick| thick.is_finite()).fold(0.001, f32::max);
+    let thick = if cuts.is_empty() {
+        0.2
+    } else {
+        cuts.iter().map(|cut| cut.thickness).filter(|thick| thick.is_finite()).fold(0.001, f32::max)
+    };
     // As for what breaks: the last digits are noise.
     let pose = world_pose(world, id)?;
     let scale = pose.scale.abs().map(|along| (along * 1e3).round().max(1.0) / 1e3);
     let world_up = world.resources.get::<Physics3D>().and_then(|physics| (-physics.gravity()).try_normalize()).unwrap_or(Vec3::Y);
     let matrix = world.world_matrix(id)?;
     let support_up = ((matrix.matrix3.transpose() * world_up) / scale).normalize_or(Vec3::Y);
-    Some(CutsOf { of, cuts: cuts.into_iter().map(Cut3D::cut).collect(), repair: Some(thick.min(10.0)), scale, support_up })
+    Some(CutsOf { of, cuts: cuts.iter().copied().map(Cut3D::cut).collect(), repair: Some(thick.min(10.0)), scale, support_up })
 }
 
 fn source_mesh(entity: &Entity) -> Option<&AssetPath> {
@@ -153,17 +186,35 @@ pub fn cut_replaces_block(entity: &Entity) -> bool {
     }
     source_mesh(entity).is_some_and(|asset| {
         entity.enabled_components::<Cut3D>().any(|cut| cut.model.is_empty() && cut.baked == *asset)
+            || entity.enabled_components::<Ruin3D>().any(|ruin| ruin.model.is_empty() && ruin.baked == *asset)
     })
 }
 
-/// Why the model that an entity shows isn't what its cuts give, for whoever publishes the game. `None` if all is well. It reads the
+/// Why the model that an entity shows isn't what its cuts or ruin give, for whoever publishes the game. `None` if all is well. It reads the
 /// model and the bake.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn cut_problem(root: &std::path::Path, world: &World, id: EntityId) -> Option<String> {
     use crate::assets3d::{BakeState, cut_state};
     let entity = world.entity(id)?;
-    let cut = entity.enabled_components::<Cut3D>().next()?;
     let name = &entity.name;
+    if entity.enabled_components::<Ruin3D>().next().is_some() {
+        let Some((base, ruin)) = ruin_of(world, id) else {
+            return Some(format!("the ruin of `{name}` has no model to cut. Set its original model again"));
+        };
+        let shows = entity.enabled_components::<Mesh3D>().any(|mesh| !ruin.baked.is_empty() && mesh.asset == ruin.baked);
+        let state = if shows {
+            CutModel::ruin_cuts_of(root, &base, &ruin)
+                .map_or(BakeState::Missing, |complete| cut_state(root, &complete, &ruin.baked))
+        } else {
+            BakeState::Missing
+        };
+        return match state {
+            BakeState::UpToDate => None,
+            BakeState::Outdated => Some(format!("`{name}` or its ruin has changed since `{}` was baked. Apply the ruin again", ruin.baked.as_str())),
+            BakeState::Missing => Some(format!("the ruin of `{name}` isn't applied. Apply it, or remove the `Ruin3D`")),
+        };
+    }
+    let cut = entity.enabled_components::<Cut3D>().next()?;
     let Some(cuts) = cuts_of(world, id) else {
         return Some(format!("the cuts of `{name}` have no model to cut. Set its original model again"));
     };
@@ -239,5 +290,31 @@ mod tests {
         world.get_mut::<Mesh3D>(wall).unwrap().asset = AssetPath::new("models/tower.glb");
         assert_eq!(cuts_of(&world, wall).unwrap().of, Whole::Model(AssetPath::new("models/tower.glb")));
         assert!(cut_problem(&std::env::temp_dir(), &world, wall).unwrap().contains("aren't applied"));
+    }
+
+    #[test]
+    fn a_ruin_shares_original_model_tracking_and_checks_its_bake() {
+        let folder = std::env::temp_dir().join(format!("horizon-ruin-check-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut world = World::new();
+        let pillar = world.spawn("Pillar");
+        world.set_spatial(pillar, Spatial::D3(Transform3D::default()));
+        world.add(pillar, PrototypeBlock3D::default());
+        world.add(pillar, Ruin3D { amount: 0.65, seed: 7, ..Default::default() });
+        assert!(cut_problem(&folder, &world, pillar).unwrap().contains("isn't applied"));
+
+        let (base, ruin) = ruin_of(&world, pillar).unwrap();
+        let baked = CutModel::with_ruin(&folder, &base, &ruin, false).unwrap().bake().unwrap();
+        let file = AssetPath::new("ruins/Square_Pillar.glb");
+        std::fs::create_dir_all(folder.join("ruins")).unwrap();
+        std::fs::write(folder.join(file.as_str()), baked.bytes).unwrap();
+        world.add(pillar, Mesh3D { asset: file.clone(), ..Default::default() });
+        world.get_mut::<Ruin3D>(pillar).unwrap().baked = file;
+        assert!(cut_replaces_block(world.entity(pillar).unwrap()));
+        assert_eq!(cut_problem(&folder, &world, pillar), None);
+
+        world.get_mut::<Ruin3D>(pillar).unwrap().seed = 8;
+        assert!(cut_problem(&folder, &world, pillar).unwrap().contains("has changed"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

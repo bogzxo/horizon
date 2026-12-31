@@ -2,9 +2,10 @@
 //! triangles of an imported model hang together.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 
 use glam::{IVec3, Vec3};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 /// Samples of the surface to the length of a cell.
 const FINE: f32 = 2.0;
@@ -40,7 +41,7 @@ pub struct Reached {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cells {
     size: f32,
-    cells: HashMap<IVec3, Cell>,
+    cells: FxHashMap<IVec3, Cell>,
 }
 
 /// Square metres of a triangle.
@@ -63,10 +64,14 @@ impl Cells {
     pub fn new(points: &[Vec3], faces: &[[u32; 3]], size: f32) -> Self {
         let whole: f32 = triangles(points, faces).map(|(_, corners)| area(corners)).sum();
         let size = size.max(1e-3).max((whole / MOST).sqrt());
-        let mut cells: HashMap<IVec3, Cell> = HashMap::new();
+        let expected = ((whole / (size * size)) * 1.5).min(MOST) as usize;
+        let mut cells: FxHashMap<IVec3, Cell> = FxHashMap::with_capacity_and_hasher(expected, FxBuildHasher);
+        let step = size / FINE;
         for (_, corners) in triangles(points, faces) {
-            let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]).normalize_or_zero();
-            sample(corners, size / FINE, |at, share| {
+            let cross = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+            let len = cross.length();
+            let normal = cross.normalize_or_zero();
+            sample(corners, len * 0.5, step, |at, share| {
                 let cell = cells.entry(surface_cell(at, normal, size)).or_insert(Cell { at: Vec3::ZERO, normal: Vec3::ZERO, area: 0.0, nook: 0.0 });
                 cell.at += at * share;
                 cell.normal += normal * share;
@@ -75,10 +80,21 @@ impl Cells {
         }
         for cell in cells.values_mut() {
             cell.at /= cell.area;
-            cell.normal = if cell.normal.length() < THIN * cell.area { Vec3::ZERO } else { cell.normal.normalize_or_zero() };
+            cell.normal = if cell.normal.length() < THIN * cell.area {
+                Vec3::ZERO
+            } else {
+                cell.normal.normalize_or_zero()
+            };
         }
         let mut whole = Self { size, cells };
-        let nooks: Vec<_> = whole.cells.iter().map(|(number, cell)| (*number, whole.nook(*number, cell))).collect();
+        let nooks: Vec<_> = whole
+            .cells
+            .iter()
+            .filter_map(|(number, cell)| {
+                let nook = whole.nook(*number, cell);
+                (nook > 0.0).then_some((*number, nook))
+            })
+            .collect();
         for (number, nook) in nooks {
             if let Some(cell) = whole.cells.get_mut(&number) {
                 cell.nook = nook;
@@ -89,15 +105,31 @@ impl Cells {
 
     /// Looks two cells away for surface that rises in front of this one.
     fn nook(&self, number: IVec3, cell: &Cell) -> f32 {
-        around().chain(around().map(|beside| beside * 2))
-            .filter_map(|beside| self.cells.get(&(number + beside)))
-            .filter_map(|other| {
+        if cell.normal == Vec3::ZERO {
+            return 0.0;
+        }
+        let limit_sq = (self.size * 2.5).powi(2);
+        let mut best = 0.0f32;
+        for scale in [1, 2] {
+            for beside in NEIGHBORS {
+                let Some(other) = self.cells.get(&(number + beside * scale)) else { continue };
                 let along = other.at - cell.at;
-                (along.length_squared() <= (self.size * 2.5).powi(2)).then_some((along.normalize_or_zero(), other.normal))
-            })
-            .map(|(toward, facing)| cell.normal.dot(toward).max(0.0) * facing.dot(-toward).max(0.0))
-            .fold(0.0, f32::max)
-            .sqrt()
+                let dist_sq = along.length_squared();
+                if dist_sq <= 0.0 || dist_sq > limit_sq {
+                    continue;
+                }
+                let toward = cell.normal.dot(along);
+                if toward <= 0.0 {
+                    continue;
+                }
+                let facing = other.normal.dot(-along);
+                if facing <= 0.0 {
+                    continue;
+                }
+                best = best.max((toward * facing) / dist_sq);
+            }
+        }
+        best.sqrt()
     }
 
     /// Metres from one side of a cell to the other.
@@ -137,8 +169,10 @@ impl Cells {
     #[must_use]
     pub fn reach(&self, at: Vec3, normal: Vec3, radius: f32) -> Vec<Reached> {
         let Some(start) = self.nearest(at, normal) else { return Vec::new() };
-        let mut best = HashMap::from([(start, self.cells[&start].at.distance(at))]);
-        let mut next = BinaryHeap::from([Next(best[&start], start)]);
+        let mut best = FxHashMap::default();
+        let first = self.cells[&start].at.distance(at);
+        best.insert(start, first);
+        let mut next = BinaryHeap::from([Next(first, start)]);
         let mut reached = Vec::new();
         while let Some(Next(away, number)) = next.pop() {
             if best[&number] < away {
@@ -187,9 +221,36 @@ pub(crate) fn surface_cell(at: Vec3, normal: Vec3, size: f32) -> IVec3 {
     cell_of(at - normal * (size * 0.002), size)
 }
 
+/// The 26 cells around one, in exact `x` fastest, `z` slowest order.
+pub(crate) const NEIGHBORS: [IVec3; 26] = [
+    IVec3::new(-1, -1, -1), IVec3::new(0, -1, -1), IVec3::new(1, -1, -1),
+    IVec3::new(-1, 0, -1),  IVec3::new(0, 0, -1),  IVec3::new(1, 0, -1),
+    IVec3::new(-1, 1, -1),  IVec3::new(0, 1, -1),  IVec3::new(1, 1, -1),
+    IVec3::new(-1, -1, 0),  IVec3::new(0, -1, 0),  IVec3::new(1, -1, 0),
+    IVec3::new(-1, 0, 0),                          IVec3::new(1, 0, 0),
+    IVec3::new(-1, 1, 0),   IVec3::new(0, 1, 0),   IVec3::new(1, 1, 0),
+    IVec3::new(-1, -1, 1),  IVec3::new(0, -1, 1),  IVec3::new(1, -1, 1),
+    IVec3::new(-1, 0, 1),   IVec3::new(0, 0, 1),   IVec3::new(1, 0, 1),
+    IVec3::new(-1, 1, 1),   IVec3::new(0, 1, 1),   IVec3::new(1, 1, 1),
+];
+
+/// The cell itself followed by its 26 neighbours.
+pub(crate) const NEIGHBORS_WITH_SELF: [IVec3; 27] = [
+    IVec3::ZERO,
+    IVec3::new(-1, -1, -1), IVec3::new(0, -1, -1), IVec3::new(1, -1, -1),
+    IVec3::new(-1, 0, -1),  IVec3::new(0, 0, -1),  IVec3::new(1, 0, -1),
+    IVec3::new(-1, 1, -1),  IVec3::new(0, 1, -1),  IVec3::new(1, 1, -1),
+    IVec3::new(-1, -1, 0),  IVec3::new(0, -1, 0),  IVec3::new(1, -1, 0),
+    IVec3::new(-1, 0, 0),                          IVec3::new(1, 0, 0),
+    IVec3::new(-1, 1, 0),   IVec3::new(0, 1, 0),   IVec3::new(1, 1, 0),
+    IVec3::new(-1, -1, 1),  IVec3::new(0, -1, 1),  IVec3::new(1, -1, 1),
+    IVec3::new(-1, 0, 1),   IVec3::new(0, 0, 1),   IVec3::new(1, 0, 1),
+    IVec3::new(-1, 1, 1),   IVec3::new(0, 1, 1),   IVec3::new(1, 1, 1),
+];
+
 /// The 26 cells around one.
 pub(crate) fn around() -> impl Iterator<Item = IVec3> {
-    (0..27).filter(|number| *number != 13).map(|number| IVec3::new(number % 3, number / 3 % 3, number / 9) - 1)
+    NEIGHBORS.into_iter()
 }
 
 pub(crate) fn order(a: IVec3, b: IVec3) -> Ordering {
@@ -198,15 +259,16 @@ pub(crate) fn order(a: IVec3, b: IVec3) -> Ordering {
 
 /// Places all over a triangle that are at most `step` apart, each with the square metres that it stands for. They lie in rows along
 /// the longest side, so a long and thin triangle has no more of them than its area needs.
-fn sample(corners: [Vec3; 3], step: f32, mut each: impl FnMut(Vec3, f32)) {
+fn sample(corners: [Vec3; 3], whole: f32, step: f32, mut each: impl FnMut(Vec3, f32)) {
     let long = |side: usize| corners[side].distance_squared(corners[(side + 1) % 3]);
     let side = (0..3).max_by(|a, b| long(*a).total_cmp(&long(*b))).unwrap_or(0);
     let [a, b, c] = [0, 1, 2].map(|corner| corners[(side + corner) % 3]);
-    let whole = area(corners);
     let high = 2.0 * whole / a.distance(b);
     let rows = (high / step).ceil().max(1.0);
     for row in 0..rows as u32 {
-        let [low, middle, up] = [0.0, 0.5, 1.0].map(|part| 1.0 - (row as f32 + part) / rows);
+        let low = 1.0 - row as f32 / rows;
+        let middle = 1.0 - (row as f32 + 0.5) / rows;
+        let up = 1.0 - (row as f32 + 1.0) / rows;
         let (from, to) = (c.lerp(a, middle), c.lerp(b, middle));
         let count = (from.distance(to) / step).ceil().max(1.0);
         let share = whole * (low * low - up * up) / count;

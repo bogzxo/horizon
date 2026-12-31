@@ -169,6 +169,7 @@ pub fn register(registry: &mut Registry) {
         .register(locomotion())
         .register(breakable())
         .register(cut())
+        .register(ruin())
         .register(nav_mesh())
         .register(nav_mesh_agent())
         .register(block())
@@ -785,7 +786,12 @@ fn cut() -> ComponentType<Cut3D> {
     let cut = choice!(cut, shape: RegionShape { "sphere" = Sphere, "box" = Box, "stroke" = Stroke });
     let cut = choice!(cut, removed: CutRemoved3D { "vanish" = Vanish, "rubble" = Rubble });
     let cut = list(cut, "points", |c| &mut c.points, |c| &c.points, |place| vec3_value(*place), read_vec3);
-    fields!(cut; uint: chunks, seed; float: jaggedness, thickness, support_width; vec3: center, size, rotation;)
+    fields!(cut; uint: chunks, seed; float: jaggedness, thickness, support_width; vec3: center, size, rotation, masonry, masonry_origin;)
+}
+
+fn ruin() -> ComponentType<Ruin3D> {
+    let ruin = texts!(component::<Ruin3D>("Physics", "Ruin3D", "Physics"); Asset: model = AssetPath::new, baked = AssetPath::new);
+    fields!(ruin; uint: seed; float: amount, missing, chips, cracks, lean, rubble, growth;)
 }
 
 fn nav_mesh() -> ComponentType<NavMesh3D> {

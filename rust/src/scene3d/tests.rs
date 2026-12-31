@@ -1775,3 +1775,162 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     flat.tick(1.0 / 60.0);
     assert!(flat.total_time > 0.0);
 }
+
+struct GrownHouse {
+    asset: &'static str,
+    climbs: bool,
+}
+
+impl Scene for GrownHouse {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        let camera = place(ctx.world, Vec3::new(0.0, 1.5, 6.0));
+        ctx.world.add(camera, Camera3D::default());
+        let house = place(ctx.world, Vec3::ZERO);
+        ctx.world.add(house, Mesh3D { asset: AssetPath::new(self.asset), ..Default::default() });
+        ctx.world.add(
+            house,
+            Growth3D {
+                amount: 0.9,
+                max_height: 0.0,
+                damp_side: 0.0,
+                patch_size: 0.0,
+                climbs: self.climbs,
+                plants: if self.climbs { vec!["ivy.glb".into()] } else { vec![] },
+                plant_density: 1.0,
+                ..Default::default()
+            },
+        );
+    }
+    fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+}
+
+fn house_collision() -> crate::render3d::nanite::CollisionMesh {
+    let side = |z: f32| [[-2.0, 0.0, z], [2.0, 0.0, z], [2.0, 3.0, z], [-2.0, 3.0, z]];
+    let positions: Vec<[f32; 3]> = side(0.2).into_iter().chain(side(-0.2)).collect();
+    let indices = vec![[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]];
+    crate::render3d::nanite::CollisionMesh { positions: positions.into(), indices: indices.into(), ..Default::default() }
+}
+
+#[test]
+fn start_waits_for_surface_growth_before_showing_the_scene() {
+    let shelf = Arc::new(Mutex::new(Shelf { slow: true, ..Default::default() }));
+    shelf.lock().unwrap().collisions.insert(AssetPath::new("house.glb"), house_collision());
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(Meshes3D::shared(shelf.clone()));
+    engine.resources.insert(StartWithRenderer3D::default());
+    engine.start(GrownHouse { asset: "house.glb", climbs: true });
+    let mut renderer = FakeRenderer::default();
+
+    // While the house model is still loading, startup stays held and growth awaits its model.
+    for _ in 0..12 {
+        let frame = engine.tick(1.0 / 60.0);
+        let world = frame.world3d.as_ref().unwrap();
+        renderer.draw(world);
+        world.link.drew(false);
+        assert!(engine.resources.contains::<StartWithRenderer3D>(), "must hold while growth waits for its model");
+        assert_eq!(engine.total_time, 0.0);
+    }
+    assert!(engine.scenes.world().unwrap().resources.get::<Growths3D>().unwrap().awaits_models());
+
+    // Once the model arrives, startup keeps waiting until cover and climbing plants are extracted into the first uncovered frame.
+    shelf.lock().unwrap().slow = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut first_uncovered_growth = None;
+    while engine.resources.contains::<StartWithRenderer3D>() {
+        assert!(std::time::Instant::now() < deadline, "startup with growth never finished");
+        let frame = engine.tick(1.0 / 60.0);
+        let world = frame.world3d.as_ref().unwrap();
+        renderer.draw(world);
+        world.link.drew(false);
+        if !world.views[0].covered && first_uncovered_growth.is_none() {
+            first_uncovered_growth = Some(world.growths.iter().any(|set| set.kinds.iter().any(|kind| !kind.cover.is_empty())));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(first_uncovered_growth, Some(true), "first uncovered frame alone must already contain growth cover");
+    let growths = engine.scenes.world().unwrap().resources.get::<Growths3D>().unwrap();
+    assert!(!growths.awaits_models() && !growths.is_growing());
+}
+
+#[test]
+fn start_does_not_hang_on_a_missing_growth_model_and_logs_its_name() {
+    let shelf = Arc::new(Mutex::new(Shelf::default()));
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(Meshes3D::shared(shelf));
+    engine.resources.insert(StartWithRenderer3D::default());
+    engine.start(GrownHouse { asset: "missing.glb", climbs: false });
+    let mut renderer = FakeRenderer::default();
+
+    let mut ticks = 0;
+    while engine.resources.contains::<StartWithRenderer3D>() && ticks < 40 {
+        let frame = engine.tick(1.0 / 60.0);
+        let world = frame.world3d.as_ref().unwrap();
+        renderer.draw(world);
+        world.link.drew(false);
+        ticks += 1;
+    }
+    assert!(!engine.resources.contains::<StartWithRenderer3D>(), "missing model held startup for {ticks} ticks");
+    assert!(ticks < 40, "missing model took too many ticks ({ticks})");
+    let growths = engine.scenes.world().unwrap().resources.get::<Growths3D>().unwrap();
+    assert!(!growths.awaits_models());
+    let growth_id = engine
+        .scenes
+        .world()
+        .unwrap()
+        .query::<Growth3D>()
+        .next()
+        .and_then(|(id, _)| {
+            engine
+                .scenes
+                .world()
+                .unwrap()
+                .entity(id)?
+                .component_infos()
+                .find(|info| engine.scenes.world().unwrap().component::<Growth3D>(info.id).is_some())
+                .map(|info| info.id)
+        })
+        .unwrap();
+    assert!(matches!(growths.status(growth_id), GrowthStatus::ModelFailed(_)), "got {:?}", growths.status(growth_id));
+    let logged = crate::core::logging::logger()
+        .buffer()
+        .snapshot()
+        .into_iter()
+        .any(|record| record.message.contains("missing.glb"));
+    assert!(logged, "missing growth model name must be logged");
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+#[test]
+fn single_frame_render_waits_for_and_contains_growth() {
+    let shelf = Arc::new(Mutex::new(Shelf::default()));
+    shelf.lock().unwrap().collisions.insert(AssetPath::new("house.glb"), house_collision());
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(Meshes3D::shared(shelf));
+    engine.start(GrownHouse { asset: "house.glb", climbs: false });
+    let mut renderer = FakeRenderer::default();
+
+    // First tick starts the frame just as GameEngine::render does (no StartWithRenderer3D).
+    let frame = engine.tick(1.0 / 60.0);
+    let world = frame.world3d.as_ref().unwrap();
+    renderer.draw(world);
+    world.link.drew(false);
+
+    // Repeat tick_still until neither preparing_3d nor is_whole lacks anything.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut final_has_growth = false;
+    loop {
+        assert!(std::time::Instant::now() < deadline, "single-frame render never settled");
+        let (preparing, _) = engine.preparing_3d();
+        let whole = engine.seen_3d().is_some_and(|scene| scene.is_whole());
+        if preparing == 0 && whole {
+            break;
+        }
+        let frame = engine.tick_still();
+        let world = frame.world3d.as_ref().unwrap();
+        renderer.draw(world);
+        world.link.drew(false);
+        final_has_growth = world.growths.iter().any(|set| set.kinds.iter().any(|kind| !kind.cover.is_empty()));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(final_has_growth, "settled single-frame render must contain growth cover");
+}
