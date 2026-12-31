@@ -158,12 +158,12 @@ fn dropping_the_engine_lets_go_of_every_scene_exactly_once() {
     e.start(kept.kept());
     e.tick(0.);
 
-    // Resetting leaves the kept scene behind, still alive for a restore.
+    // Resetting leaves the kept scene behind, still alive for a restore. It leaves once the new one is shown.
     e.scenes.commands.reset_to(a);
     e.tick(0.);
     assert_eq!(
         take(&log),
-        ["kept:initialize", "kept:shown", "kept:left", "a:initialize", "a:shown"]
+        ["kept:initialize", "kept:shown", "a:initialize", "a:shown", "kept:left"]
     );
     e.scenes.commands.push(b, SceneBelow::Suspended);
     e.tick(0.);
