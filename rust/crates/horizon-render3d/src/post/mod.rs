@@ -31,12 +31,12 @@ use crate::frame::FrameContext;
 use crate::inputs::Input;
 use crate::late::Late;
 use crate::pass::PassDesc;
-use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, Target, storage_buffer};
+use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, MOTION_FORMAT, Target, storage_buffer};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::bind;
 use crate::trial::GLOW_KEPT;
 use crate::view::ORTHO_FAR;
-use crate::{Camera, Projection3D, RenderWorld3D, Settings3D, View3D};
+use crate::{Camera, Projection3D, Redraw, RenderWorld3D, Settings3D, View3D};
 
 /// Meter a grey card in open daylight. Allow seven stops of adaptation
 /// below it, so a handful of bright gaps cannot turn the floor white.
@@ -116,6 +116,10 @@ struct View {
     /// The frame that wrote the newest history, and which one that is.
     resolved: Option<u32>,
     newest: usize,
+    /// Whether that frame went on from the history before it.
+    went_on: bool,
+    /// The motion of a frame that may be drawn again, see [`Redraw`], and the last frame that had it. In the next draw nothing moves.
+    motion: Option<(Target, u32)>,
     /// The same for the occlusion.
     closed: Option<u32>,
     newest_closed: usize,
@@ -146,6 +150,8 @@ impl View {
             frame: None,
             resolved: None,
             newest: 0,
+            went_on: false,
+            motion: None,
             closed: None,
             newest_closed: 0,
             measured: None,
@@ -157,6 +163,30 @@ impl View {
             shown: None,
             cuts: false,
         }
+    }
+
+    /// Whether this frame takes the place of the last one in the antialiasing.
+    fn is_again(&self, ctx: &FrameContext<'_>) -> bool {
+        ctx.view.redraw == Redraw::Again && self.resolved.is_some_and(|last| ctx.frame.wrapping_sub(last) == 1)
+    }
+
+    /// Keeps the motion of a frame that may be drawn again, and gives it to the one that shows the same moment. A window draws no
+    /// frame twice and keeps none.
+    fn keep_motion(&mut self, ctx: &mut FrameContext<'_>) {
+        if ctx.view.redraw == Redraw::No {
+            self.motion = None;
+            return;
+        }
+        let now = &ctx.targets.motion.texture;
+        let kept = self.motion.take().filter(|(kept, _)| kept.texture.size() == now.size());
+        let again = ctx.view.redraw == Redraw::Again && kept.as_ref().is_some_and(|(_, last)| ctx.frame.wrapping_sub(*last) == 1);
+        let kept = kept.map_or_else(
+            || Target::new(ctx.gpu, "motion of a frame that may be drawn again", ctx.targets.size, 1, MOTION_FORMAT, TextureUsages::COPY_SRC | TextureUsages::COPY_DST),
+            |(kept, _)| kept,
+        );
+        let [from, to] = if again { [&kept.texture, now] } else { [now, &kept.texture] };
+        ctx.encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
+        self.motion = Some((kept, ctx.frame));
     }
 }
 
@@ -338,12 +368,14 @@ impl Post {
             // the unattenuated light so the weather only enters once.
             daylight = daylight_meter(environment.sun_color, -environment.sun_direction[1], ctx.closed());
         }
+        let keeps_history = if view.is_again(ctx) { view.went_on } else { view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1) };
+        view.went_on = keeps_history;
         let inputs = PostInputs {
             seconds: ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST),
             bias: environment.exposure_bias,
             automatic: if daylight.is_some() { 2 } else { settings.auto_exposure.into() },
             cut: view.cuts.into(),
-            keep_history: (view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1)).into(),
+            keep_history: keeps_history.into(),
             stride: stride(shortest),
             threshold: settings.bloom_threshold.max(0.0),
             bloom_intensity: if switches[2] { settings.bloom_intensity / GLOW_IN_ALL } else { 0.0 },
@@ -525,8 +557,10 @@ impl Post {
 
     pub fn taa(&mut self, ctx: &mut FrameContext<'_>) {
         self.prepare(ctx);
+        self.views[ctx.view_index].keep_motion(ctx);
         let Some((view, images, groups)) = self.ready(ctx) else { return };
-        let written = 1 - view.newest;
+        // One that takes the place of the last frame writes over what that one has left, and reads what was there before it.
+        let written = if view.is_again(ctx) { view.newest } else { 1 - view.newest };
         let Some(group) = groups.resolve.get(written) else { return self.keep(ctx) };
         self.run(ctx.encoder.compute("TAA"), RESOLVE, group, ctx.targets.size);
         ctx.targets.last = images.history.as_ref().map(|h| (ctx.frame, h[written].view.clone()));

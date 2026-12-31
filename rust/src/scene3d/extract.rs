@@ -31,7 +31,7 @@ use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
     Camera, DebugView, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
-    Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D, Weather3D,
+    Projection3D, Redraw, ReflectionProbe, Settings3D, Stats3D, View3D, Weather3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World};
 
@@ -399,6 +399,8 @@ pub struct Extractor3D {
     covered: bool,
     /// See [`light_with`](Self::light_with).
     faces: Faces,
+    /// See [`redraw`](Self::redraw).
+    redraw: Redraw,
     /// Instances that the wind moves.
     swaying: usize,
     /// See [`sways`](Self::sways).
@@ -469,6 +471,11 @@ impl Extractor3D {
     /// there. The few of a game that runs would take minutes for that.
     pub(crate) fn light_with(&mut self, faces: Faces) {
         self.faces = faces;
+    }
+
+    /// Whether the next frames may be drawn again, or are drawn again, see [`Redraw`].
+    pub(crate) fn redraw(&mut self, redraw: Redraw) {
+        self.redraw = redraw;
     }
 
     /// Whether the last frame had particles, waves, or wind and something that moves in it. An editor that rests as long as nothing happens
@@ -1038,6 +1045,7 @@ impl Extractor3D {
                     camera,
                     previous,
                     cut: last.is_none(),
+                    redraw: self.redraw,
                     seconds: self.frame_time,
                     covered: self.covered,
                     settings,

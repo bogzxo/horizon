@@ -352,6 +352,18 @@ impl Default for Camera {
     }
 }
 
+/// Whether the same moment is drawn more than once, as for a film that waits until nothing is missing in a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Redraw {
+    #[default]
+    No,
+    /// The next frame may show the same moment as this one. The renderer keeps the motion of this one for it.
+    May,
+    /// The same moment as in the last frame, which this one takes the place of. The antialiasing goes on from the frame before that one, so
+    /// each moment counts once in it, and what moves keeps its motion.
+    Again,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct View3D {
     pub layer: GpuLayer,
@@ -362,6 +374,7 @@ pub struct View3D {
     pub previous: Camera,
     /// The camera jumped, or time did: history and the last HZB are not used.
     pub cut: bool,
+    pub redraw: Redraw,
     /// Since the last frame, for the exposure, which gets used to a new light over time. Without it the renderer looks at the
     /// clock, and what a picture shows depends on how fast it was drawn. More than a tenth counts as a tenth.
     pub seconds: Option<f32>,
@@ -398,6 +411,7 @@ impl Default for View3D {
             camera: Camera::default(),
             previous: Camera::default(),
             cut: true,
+            redraw: Redraw::No,
             seconds: None,
             covered: false,
             settings: Settings3D::default(),
