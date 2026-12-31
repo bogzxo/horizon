@@ -221,29 +221,30 @@ mod tests {
     }
 
     #[test]
-    fn title_quiet_line_and_progress_row_emit_draw_commands() {
-        let area = Rect::new(10.0, 10.0, 200.0, 40.0);
-        let canvas = paint_with(|ctx| {
+    fn title_quiet_line_and_progress_row_each_draw() {
+        paint_with(|ctx| {
+            let mut drawn = 0;
+            let mut grows = |ctx: &Paint<'_>, what| {
+                assert!(ctx.canvas.len() > drawn, "{what} draws nothing");
+                drawn = ctx.canvas.len();
+            };
             title(ctx, Rect::new(10.0, 10.0, 200.0, 20.0), "Import Height Map");
+            grows(ctx, "a title");
             quiet_line(ctx, Rect::new(10.0, 32.0, 200.0, 18.0), "terrain.exr · 512 × 512 pixels");
-            progress_row(ctx, Rect::new(10.0, 60.0, 200.0, 40.0), "Eroding terrain · 45%", Some(0.45), 0.0);
-            let _ = area;
+            grows(ctx, "a quiet line");
+            progress_row(ctx, Rect::new(10.0, 60.0, 200.0, 40.0), "", Some(0.45), 0.0);
+            grows(ctx, "a progress bar without a label");
         });
-        assert!(canvas.draw_list().commands.len() >= 4);
     }
 
     #[test]
-    fn icon_toggle_more_button_and_compact_slider_return_expected_geometry() {
-        let row = Rect::new(12.0, 20.0, 60.0, 24.0);
+    fn an_active_toggle_looks_different_and_a_compact_slider_returns_its_track() {
+        let toggle = |active| paint_with(|ctx| icon_toggle(ctx, Rect::new(0.0, 0.0, 24.0, 24.0), Icon::EYE, active, State::Rest));
+        assert!(!toggle(false).is_empty() && !toggle(true).draws_the_same(&toggle(false)), "an active toggle looks like an inactive one");
         let mut track = Rect::ZERO;
-        let canvas = paint_with(|ctx| {
-            icon_toggle(ctx, Rect::new(0.0, 0.0, 24.0, 24.0), Icon::EYE, true, State::Rest);
-            icon_toggle(ctx, Rect::new(28.0, 0.0, 24.0, 24.0), Icon::LOCK, false, State::Rest);
-            more_button(ctx, Rect::new(56.0, 0.0, 24.0, 24.0), State::Over);
-            track = compact_slider(ctx, row, "75%", 0.75, State::Rest);
-        });
+        let slider = paint_with(|ctx| track = compact_slider(ctx, Rect::new(12.0, 20.0, 60.0, 24.0), "75%", 0.75, State::Rest));
         assert_eq!(track, Rect::new(12.0, 32.0, 60.0, 12.0));
-        assert!(!canvas.draw_list().commands.is_empty());
+        assert!(!slider.is_empty());
     }
 
     #[test]
@@ -259,6 +260,6 @@ mod tests {
         });
         assert!(narrow_h > wide_h, "narrow warning should wrap into more lines: {narrow_h} vs {wide_h}");
         assert!(wide_h >= 16.0);
-        assert!(!canvas.draw_list().commands.is_empty());
+        assert!(!canvas.is_empty());
     }
 }
