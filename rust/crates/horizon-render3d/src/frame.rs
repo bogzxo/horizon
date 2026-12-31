@@ -4,7 +4,7 @@
 use horizon_core::diagnostics::SlowRender;
 use horizon_nanite::gpu::GpuEnvironment;
 
-use crate::at_once::join;
+use crate::at_once::{Movable, join};
 pub use crate::commands::Commands;
 use crate::inputs::Input;
 use crate::pass::PassDesc;
@@ -301,7 +301,7 @@ impl Passes {
     }
 
     /// Makes `first` at the same time as what compiles much.
-    fn beside(gpu: &Gpu, first: impl FnOnce() -> (raster::Raster, debug::Debug) + Send) -> Self {
+    fn beside(gpu: &Gpu, first: impl FnOnce() -> (raster::Raster, debug::Debug) + Movable) -> Self {
         // Read before anything compiles. The scene that loads meanwhile may set a switch, and then a part of the passes has the
         // shaders from before.
         let (prints, fixed) = (RENEWED.map(crate::trial::print), Self::fixed());

@@ -4,6 +4,16 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub use threads::{array_at_once, at_once, join, one_by_one};
 
+/// What another thread can take over. In the browser there is none, and nothing of the graphics card could go to it.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait Movable: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send> Movable for T {}
+#[cfg(target_arch = "wasm32")]
+pub trait Movable {}
+#[cfg(target_arch = "wasm32")]
+impl<T> Movable for T {}
+
 /// `make` for every number below `count`, in this order.
 #[cfg(target_arch = "wasm32")]
 pub fn at_once<T>(count: usize, make: impl Fn(usize) -> T) -> Vec<T> {
