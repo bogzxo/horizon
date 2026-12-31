@@ -327,6 +327,16 @@ impl Fog {
         self.tools.prepare(always || places::needed(world), || Tools::new(gpu, sampler));
     }
 
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler) {
+        let sampler = sampler.clone();
+        self.tools.ahead(gpu, move |gpu| Tools::new(gpu, &sampler));
+    }
+
+    #[cfg(test)]
+    pub fn is_there(&self) -> bool {
+        self.tools.is_there()
+    }
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.tools.is_made()

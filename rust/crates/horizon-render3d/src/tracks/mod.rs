@@ -284,6 +284,11 @@ impl Tracks {
         self.kit.prepare(always || world.ground.remembers, || Box::new(Kit::new(gpu)));
     }
 
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu) {
+        self.kit.ahead(gpu, |gpu| Box::new(Kit::new(gpu)));
+    }
+
     pub fn is_making(&self) -> bool {
         self.kit.is_making()
     }

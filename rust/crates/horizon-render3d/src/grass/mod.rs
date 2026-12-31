@@ -1208,12 +1208,21 @@ impl Grass {
         self.wet.prepare(grows && world.weather.as_ref().is_some_and(Weather3D::gets_wet), || Brushes::wet(gpu));
     }
 
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu) {
+        self.kit.ahead(gpu, Kit::new);
+    }
+
     /// Has what draws wet grass made again from new shaders.
     pub(crate) fn renew(&mut self) {
         self.wet = Late::default();
         self.views.iter_mut().flatten().flatten().for_each(|patch| patch.groups = None);
     }
 
+    #[cfg(test)]
+    pub fn is_there(&self) -> bool {
+        self.kit.is_there()
+    }
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.kit.is_made()

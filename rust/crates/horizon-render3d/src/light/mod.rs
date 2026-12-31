@@ -630,6 +630,13 @@ impl Light {
         join(plants, || join(|| join(strands, own), || atmosphere.make(gpu)));
     }
 
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu) {
+        self.apart.any = true;
+        let layouts = self.layouts.clone();
+        self.swaying.ahead(gpu, move |gpu| Shadowed::new(gpu, &layouts, WITH_PLANTS));
+    }
+
     /// Whether strands of hair can be lit. If not, what they need is made beside the picture.
     pub fn lights_hair(&mut self, gpu: &Gpu) -> bool {
         let layouts = self.layouts.clone();

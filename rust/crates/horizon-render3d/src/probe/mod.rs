@@ -340,12 +340,21 @@ impl Probe {
         join(rays, || boxes.make(gpu, world));
     }
 
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu) {
+        self.kit.ahead(gpu, Kit::new);
+    }
+
     /// Makes the pipelines again from new shaders. The pictures of the boxes stay.
     pub(crate) fn renew(&mut self) {
         self.kit = Late::default();
         self.views.clear();
     }
 
+    #[cfg(test)]
+    pub fn is_there(&self) -> bool {
+        self.kit.is_there()
+    }
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.kit.is_made()

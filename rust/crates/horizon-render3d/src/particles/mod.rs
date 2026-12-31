@@ -524,11 +524,21 @@ impl Particles {
         self.kit.prepare(always || world.bursts || !world.emitters.is_empty(), || Kit::new(gpu, sampler));
     }
 
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler) {
+        let sampler = sampler.clone();
+        self.kit.ahead(gpu, move |gpu| Kit::new(gpu, &sampler));
+    }
+
     /// The next world is another one, whose emitters may have the same numbers.
     pub fn forget(&mut self) {
         self.pool.forget();
     }
 
+    #[cfg(test)]
+    pub fn is_there(&self) -> bool {
+        self.kit.is_there()
+    }
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.kit.is_made()

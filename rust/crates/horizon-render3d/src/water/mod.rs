@@ -1177,6 +1177,17 @@ impl Lakes {
         join(light, || kit.prepare(water, || Kit::new(gpu)));
     }
 
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu) {
+        self.kit.ahead(gpu, Kit::new);
+        for plants in [false, true] {
+            let needs = Needs { rivers: true, plants };
+            self.lights.of(needs).ahead(gpu, move |gpu| {
+                needs.pipelines(gpu, &PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect::<Vec<_>>())
+            });
+        }
+    }
+
     /// Makes the pipelines again from new shaders.
     pub(crate) fn renew(&mut self) {
         *self = Self { made: self.made, ..Default::default() };

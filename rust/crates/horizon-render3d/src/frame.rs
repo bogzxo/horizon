@@ -378,6 +378,18 @@ impl Passes {
         join(one, || join(two, || join(three, || join(four, || join(five, || join(six, seven))))));
     }
 
+    /// Has the pipelines made that the scene doesn't need but a later one may, beside the window and one pass after the other.
+    pub fn ahead(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler) {
+        self.light.ahead(gpu);
+        self.glass.ahead(gpu);
+        self.probe.ahead(gpu);
+        self.fog.ahead(gpu, sampler);
+        self.grass.ahead(gpu);
+        self.water.ahead(gpu);
+        self.particles.ahead(gpu, sampler);
+        self.tracks.ahead(gpu);
+    }
+
     /// Makes the passes again whose shaders are others than they were, see [`trial`](crate::trial). The other passes take new
     /// shaders only when the program starts.
     pub(crate) fn renew(&mut self, gpu: &Gpu) {

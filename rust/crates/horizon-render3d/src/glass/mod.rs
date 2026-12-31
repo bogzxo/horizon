@@ -669,12 +669,22 @@ impl Glass {
         join(plants, || kit.prepare(glass, || Kit::new(gpu)));
     }
 
+    /// For a later scene, see [`Late::ahead`].
+    pub fn ahead(&mut self, gpu: &Gpu) {
+        self.kit.ahead(gpu, Kit::new);
+        self.swaying.ahead(gpu, |gpu| over(gpu, &PASSES[OVER_STAGE].bind_group_layouts(&gpu.device), WITH_PLANTS));
+    }
+
     /// Makes the pipelines again from new shaders.
     pub(crate) fn renew(&mut self) {
         (self.kit, self.swaying) = (Late::default(), Late::default());
         self.views.clear();
     }
 
+    #[cfg(test)]
+    pub fn is_there(&self) -> bool {
+        self.kit.is_there()
+    }
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.kit.is_made()

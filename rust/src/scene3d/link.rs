@@ -781,9 +781,7 @@ impl Making3D {
             let begun = started.elapsed();
             let Ok(frame) = frame.recv() else { return made };
             let asked = started.elapsed();
-            // Only an editor's view rests, and there a scene with glass may be opened after one without. A game gets
-            // the pipelines of its glass on another thread when its first pane is there.
-            made.render.make(&frame, frame.link.rests.load(Ordering::Acquire));
+            made.render.make(&frame, false);
             let pipelines = started.elapsed();
             // Some drivers go on compiling when something is first drawn.
             let mut encoder = device.encoder("The first 3D frame");
@@ -807,6 +805,11 @@ impl Making3D {
                 if began.elapsed() < LITTLE {
                     break;
                 }
+            }
+            // Only an editor's view rests, and there a scene with glass may be opened after one without. A game gets
+            // the pipelines of its glass when its first pane is there.
+            if frame.link.rests.load(Ordering::Acquire) {
+                made.render.make_ahead();
             }
             made
         };

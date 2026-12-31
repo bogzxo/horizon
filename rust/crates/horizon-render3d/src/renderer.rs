@@ -239,6 +239,14 @@ impl Render3D {
         crate::at_once::join(own, || passes.make(gpu, scene, world, view, all));
     }
 
+    /// Makes what [`make`](Self::make) has left out because the world doesn't need it, for a program in which any scene may come next. It
+    /// returns at once. All of it is made beside the window, one pass after the other, and no picture waits for it.
+    pub fn make_ahead(&mut self) {
+        if let Some((scene, passes)) = &mut self.scene {
+            passes.ahead(&self.gpu, &scene.sky.sampler);
+        }
+    }
+
     /// Takes in new meshes and what moved. Call it once a frame, before [`encode`](Self::encode). A world
     /// without a view is passed over whole, and so are its new meshes.
     pub fn prepare(&mut self, world: &RenderWorld3D) {
@@ -2702,6 +2710,36 @@ mod tests {
             assert_eq!(made(&rig), [false, false, true, false, false]);
             rig.render.make(&rig.world, true);
             assert_eq!(made(&rig), [true; 5]);
+        }
+
+        /// The editor made all of these before it showed its first scene, which mostly needs none of them.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn what_a_later_scene_may_need_is_made_while_the_first_one_is_shown() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = false;
+            rig.world.environment.fog_density = 0.0;
+            rig.render.make(&rig.world, false);
+            rig.render.make_ahead();
+            let there = |rig: &Rig| {
+                let passes = &rig.render.scene.as_ref().unwrap().1;
+                [passes.glass.is_there(), passes.probe.is_there(), passes.fog.is_there(), passes.grass.is_there(), passes.particles.is_there()]
+            };
+            rig.draw();
+            assert!(!rig.render.is_making(), "the first picture is whole without them");
+            for _ in 0..6000 {
+                if there(&rig) == [true; 5] {
+                    break;
+                }
+                assert!(!rig.render.is_making());
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(there(&rig), [true; 5]);
+            rig.world.environment.fog_density = 0.1;
+            rig.world.epoch += 1;
+            rig.draw();
+            let made = |rig: &Rig| rig.render.scene.as_ref().unwrap().1.fog.is_made();
+            assert_eq!((rig.render.is_making(), made(&rig)), (false, true), "the scene with fog has it in its first frame");
         }
 
         /// The published street stood still for a second when its first window pane arrived.
