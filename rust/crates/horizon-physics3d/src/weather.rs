@@ -155,6 +155,8 @@ struct Sail {
     least: f32,
     /// How strongly it falls.
     falls: f32,
+    /// On a joint. The wind can hold it at any angle, so it never stands firm.
+    hangs: bool,
 }
 
 /// How strongly the wind pushes a body, in newtons.
@@ -214,7 +216,7 @@ impl State {
                 let turn = quat(*there.rotation());
                 // All pieces of a part lie in the space of its body.
                 let area = |along: Vec3| across_box(half, turn.inverse() * along);
-                let sail = Sail { body, wind, least, falls: there.gravity_scale() };
+                let sail = Sail { body, wind, least, falls: there.gravity_scale(), hangs: false };
                 pushes.extend(self.blown(&sail, lee, area, now, gravity, dt));
             }
         }
@@ -246,7 +248,7 @@ impl State {
     fn push_on(&self, record: &Record, lee: &mut Lee, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
         let (body, rigid) = (record.body?, record.rigid.as_ref()?);
         let least = if record.joint.is_some() { SWINGS } else { TAKES * record.colliders.first().map_or(0.0, |own| record.friction_of(own)) };
-        let sail = Sail { body, wind: rigid.wind, least, falls: rigid.gravity_scale };
+        let sail = Sail { body, wind: rigid.wind, least, falls: rigid.gravity_scale, hangs: record.joint.is_some() };
         let area = |along| {
             let solid = record.colliders.iter().filter_map(|c| self.sim.colliders.get(c.handle?)).filter(|c| !c.is_sensor());
             solid.map(|collider| across(collider, along)).sum()
@@ -281,7 +283,7 @@ impl State {
         }
         // Only now, because it takes rays.
         let force = open * lee.share(wind, || self.share_of_wind(at, wind));
-        if lies && (force <= hold || !lee.may_move(along, force, dt)) {
+        if lies && (force <= hold || !sail.hangs && !lee.may_move(along, force, dt)) {
             return None;
         }
         // Paper gets as fast as the air, and never faster.
@@ -524,6 +526,66 @@ mod tests {
         let (kept, anew) = (run(false), run(true));
         let off: Vec<f32> = kept.iter().zip(&anew).map(|(a, b)| a.distance(*b)).collect();
         assert!(off.iter().all(|off| *off < 0.05), "{off:?}");
+    }
+
+    /// Signs that hang on a hinge, light and heavy, in gusts and in a wind that never changes. That one holds them at an angle.
+    #[test]
+    fn a_sign_hangs_in_the_wind_as_if_it_asked_in_every_step() {
+        let run = |anew: bool, weather: Weather, mass: f32| {
+            ANEW.set(anew);
+            let mut world = yard(Some(weather));
+            let sign = Collider3D { size: Vec3::new(0.04, 0.6, 0.8), ..Default::default() };
+            let id = put(&mut world, "Sign", Vec3::Y * 3.0, sign);
+            world.add(id, RigidBody3D { mass: Some(mass), ..Default::default() });
+            world.add(id, crate::Joint3D { anchor: Vec3::Y * 0.3, axis: Vec3::Z, damping: 0.4 * mass, ..Default::default() });
+            go_on(&mut world, 5.0);
+            // How far out it hangs, in each step of 20 seconds.
+            let out: Vec<f32> = (0..1200)
+                .map(|_| {
+                    world.fixed_update(DT);
+                    place(&world, id).x
+                })
+                .collect();
+            ANEW.set(false);
+            let mean = out.iter().sum::<f32>() / out.len() as f32;
+            let way: f32 = out.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum();
+            (mean, way)
+        };
+        for (name, weather) in [("gusts", Weather { wind: 0.4, ..Default::default() }), ("steady", Weather { wind: 0.4, gusts: 0.0, ..Default::default() })] {
+            for mass in [2.0, 6.0, 20.0] {
+                let (kept, anew) = (run(false, weather.clone(), mass), run(true, weather.clone(), mass));
+                assert!((kept.0 - anew.0).abs() < 0.01 && (kept.1 - anew.1).abs() < 0.02 + 0.1 * anew.1, "{name}, {mass} kg: {kept:?} and {anew:?}");
+            }
+        }
+    }
+
+    /// Sheets that the wind presses against a wall, a metre above the ground.
+    #[test]
+    fn paper_at_a_wall_slips_down_as_if_it_asked_in_every_step() {
+        let run = |anew: bool, weather: Weather, friction: f32| {
+            ANEW.set(anew);
+            let mut world = yard(Some(weather));
+            let wall = Collider3D { size: Vec3::new(1.0, 4.0, 10.0), ..Default::default() };
+            put(&mut world, "Wall", Vec3::new(0.5, 2.0, 0.0), wall);
+            let sheet = Collider3D { size: Vec3::new(0.02, 0.3, 0.3), ..Default::default() };
+            let ids: Vec<_> = (0..3)
+                .map(|n| {
+                    let id = put(&mut world, "Sheet", Vec3::new(-0.011, 1.5, n as f32 * 2.0 - 2.0), sheet.clone());
+                    world.add(id, RigidBody3D { mass: Some(0.05 + n as f32 * 0.05), friction: Some(friction), ..Default::default() });
+                    id
+                })
+                .collect();
+            go_on(&mut world, 21.0);
+            ANEW.set(false);
+            ids.iter().map(|id| place(&world, *id).y).collect::<Vec<_>>()
+        };
+        for (wind, gusts) in [(0.6, 0.0), (0.6, 1.0), (0.9, 0.0)] {
+            for friction in [0.5, 0.9] {
+                let weather = Weather { wind, gusts, ..Default::default() };
+                let (kept, anew) = (run(false, weather.clone(), friction), run(true, weather, friction));
+                assert!(kept.iter().zip(&anew).all(|(a, b)| (a - b).abs() < 0.01), "{wind} {gusts} {friction}: {kept:?} and {anew:?}");
+            }
+        }
     }
 
     #[test]
