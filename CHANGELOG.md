@@ -2,6 +2,17 @@
 
 What a game or a program has to change when it takes a new version of the engine.
 
+## Release 5.2.2, 31 December 2026
+
+### New
+
+- `horizon_core::allow_many_open_files()` raises the limit of open files on macOS and Linux, up to 10,240. `horizon-player` calls it when it starts. A program of your own calls it before it opens anything.
+
+### Fixed
+
+- A cooked model is freed when nothing uses it any more, and its open file with it. Before, every publish kept the files of all its models open until the program ended.
+- Models no longer keep a file open each. On macOS and Linux the 128 files that were read last stay open, on Windows up to 4,096, and all models of a pack read through one file.
+
 ## Release 5.2, 31 December 2026
 
 ### What a game or a program has to change
