@@ -137,7 +137,8 @@ mod native {
                 bvh_node_count: bvh.len() as u32,
                 page_count: pages.len() as u32,
                 material_slot_count: mesh.slots.len() as u32,
-                flags: sway | (words & !(255 | CLUSTER_COLORS)) | if mesh.morphs.is_empty() { 0 } else { SHAPES_BIT },
+                flags: if words & CLUSTER_BONES != 0 { words & !(255 | CLUSTER_COLORS) } else { sway }
+                    | if mesh.morphs.is_empty() { 0 } else { SHAPES_BIT },
                 source_triangles: mesh.indices.len() as u64,
                 ..Zeroable::zeroed()
             },

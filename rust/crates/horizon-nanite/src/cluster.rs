@@ -173,8 +173,8 @@ fn fit_shapes_in_page(surface: &Surface, faces: Vec<Face>) -> Vec<Vec<Face>> {
     let mut words = 0;
     for face in faces {
         // Two words for the place, at most five attributes, and one directory entry.
-        let vertex_words = |vertex| 8 + surface.shapes_at(vertex).len() * SHAPE_WORDS;
-        let extra: usize = face.iter().filter(|v| !vertices.contains(v)).map(|v| vertex_words(*v)).sum();
+        let vertex_words = |vertex: u32| 8 + surface.shapes_at(vertex).len() * SHAPE_WORDS;
+        let extra: usize = face.iter().copied().filter(|v| !vertices.contains(v)).map(vertex_words).sum();
         if 8 + cluster.len() + 1 + words + extra > budget {
             fit.push(std::mem::take(&mut cluster));
             vertices.clear();

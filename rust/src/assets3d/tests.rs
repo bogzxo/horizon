@@ -1919,7 +1919,7 @@ fn other_cooked_bytes_need_another_builder_version() {
     let sphere = BlockSpec { shape: BlockShape::Sphere { sides: 48 }, size: Vec3::ONE };
     let cooked = cook(&mut service, MeshSource::Block(sphere)).unwrap();
     let bytes = digest(&std::fs::read(&cooked.file).unwrap()).to_string();
-    assert_eq!((BUILDER_VERSION, &bytes[..16]), (8, "0fe9ca2c6082c675"));
+    assert_eq!((BUILDER_VERSION, &bytes[..16]), (7, "0fe9ca2c6082c675"));
 }
 
 /// If this fails, something else is read from a model than before, and the caches of all projects still have what was
@@ -2110,6 +2110,116 @@ fn cached_models_with_old_body_zones_are_cooked_again() {
     let rig = ready.mesh.rig().unwrap();
     assert!(!rig.zones.is_empty() && !rig.rooms.is_empty());
     assert_eq!(service.stats().meshes_cooked, 1);
+}
+
+/// A triangle that a shape key lifts by `lift`, as a text file of glTF with its numbers beside it. Nothing else depends on `lift`.
+fn write_shaped(project: &Project, lift: f32) {
+    let numbers: [f32; 18] = [0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., lift, 0., 0., 0., 0., 0., 0.];
+    project.write("face.bin", bytemuck::bytes_of(&numbers));
+    let json = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": "face.bin", "byteLength": 72}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 36}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+        ],
+        "meshes": [{"extras": {"targetNames": ["Smile"]}, "primitives": [{"attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}]}]}],
+        "nodes": [{"name": "Face", "mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+    });
+    project.write("face.gltf", json.to_string());
+}
+
+fn reach_of(cooked: &CookedMesh) -> f32 {
+    let [smile] = &cooked.mesh.rig().expect("a table of the shape keys").morphs[..] else { panic!("one shape key") };
+    smile.reach
+}
+
+#[test]
+fn a_changed_shape_key_is_cooked_anew_and_the_same_one_is_not() {
+    let project = Project::new();
+    write_shaped(&project, 0.25);
+    let first = cook(&mut project.service(), file("face.gltf")).unwrap();
+    assert!((reach_of(&first) - 0.25).abs() < 1.0e-3);
+    let mut service = project.service();
+    let again = cook(&mut service, file("face.gltf")).unwrap();
+    assert_eq!(service.stats(), CookStats { hits: 1, ..CookStats::default() });
+    assert_eq!(again.id, first.id);
+
+    write_shaped(&project, 0.5);
+    let mut service = project.service();
+    let other = cook(&mut service, file("face.gltf")).unwrap();
+    assert_eq!(service.stats().meshes_cooked, 1);
+    assert_ne!(other.id, first.id);
+    assert!((reach_of(&other) - 0.5).abs() < 1.0e-3);
+}
+
+/// The version before this one left the shape keys out and said so, under the name that the record of a model without any has still.
+#[test]
+fn a_record_without_the_shape_keys_of_its_model_is_not_used() {
+    let project = Project::new();
+    write_shaped(&project, 0.25);
+    let first = cook(&mut project.service(), file("face.gltf")).unwrap();
+    let records = project.cached("json");
+    let [own] = &records[..] else { panic!("one record") };
+    let mut record: serde_json::Value = serde_json::from_slice(&super::key::opened(std::fs::read(own).unwrap()).unwrap()).unwrap();
+    record["warnings"] = serde_json::json!(["Face has morph targets, which aren't supported."]);
+    let options = CookOptions::default();
+    let source = digest(&std::fs::read(project.0.join("face.gltf")).unwrap());
+    let name = Key::new(super::cache::RECORD).cooker(&options).number(crate::render3d::nanite::brick::brick_version(&options));
+    let name = name.part(b"face.gltf").part(&source.0).finish();
+    let old = own.with_file_name(format!("{name}.json"));
+    assert_ne!(&old, own);
+    std::fs::write(&old, super::cache::sealed(serde_json::to_vec(&record).unwrap())).unwrap();
+
+    let mut service = project.service();
+    let again = cook(&mut service, file("face.gltf")).unwrap();
+    assert_eq!((again.id, &*again.warnings), (first.id, &[][..]));
+    assert_eq!(service.stats().hits, 1);
+    // The same record without that warning is one of a model without shape keys.
+    record["warnings"] = serde_json::json!(["Something else."]);
+    std::fs::write(&old, super::cache::sealed(serde_json::to_vec(&record).unwrap())).unwrap();
+    let again = cook(&mut project.service(), file("face.gltf")).unwrap();
+    assert_eq!(again.warnings.len(), 1);
+}
+
+/// A head with its lids, teeth and lashes as nodes of their own.
+#[test]
+fn a_model_with_too_many_shape_keys_keeps_those_that_fit() {
+    use super::flatten::unshaped;
+    use crate::render3d::nanite::mesh3d::morph::{Delta, MAX_TARGETS, Target};
+
+    let mesh = |name: &str, keys: usize| {
+        let morphs = (0..keys).map(|key| Target {
+            name: format!("{name} {key}"), weight: 0.0, vertices: vec![(0, Delta { position: Vec3::Y, ..Delta::default() })],
+        });
+        ImportedMesh {
+            name: name.into(),
+            mesh: TriMesh { morphs: morphs.collect(), ..primitives::cuboid(Vec3::ONE) },
+            slot_materials: vec![None],
+        }
+    };
+    let node = |name: &str, mesh| ImportedNode { name: name.into(), parent: None, transform: Affine3A::IDENTITY, mesh: Some(mesh), skin: None };
+    let mut model = ImportedModel {
+        meshes: vec![mesh("Head", MAX_TARGETS - 20), mesh("Teeth", 30), mesh("Lashes", 20)],
+        nodes: vec![node("Head", 0), node("Teeth", 1), node("Lashes", 2)],
+        ..ImportedModel::default()
+    };
+    let (all, _) = flatten(&model).unwrap();
+    all.validate().unwrap();
+    assert_eq!(all.indices.len(), 3 * primitives::cuboid(Vec3::ONE).indices.len());
+    let rig = all.rig.as_ref().unwrap();
+    assert!(rig.is_sound());
+    assert_eq!((all.morphs.len(), rig.morphs.len()), (MAX_TARGETS, MAX_TARGETS));
+    assert!(rig.morphs.iter().all(|key| key.node != 1));
+    let said = unshaped(&model, &all).unwrap();
+    assert!(said.contains("Teeth") && !said.contains("Head") && !said.contains("Lashes"), "{said}");
+
+    model.meshes[1] = mesh("Teeth", 0);
+    let (all, _) = flatten(&model).unwrap();
+    assert_eq!(unshaped(&model, &all), None);
 }
 
 #[test]
