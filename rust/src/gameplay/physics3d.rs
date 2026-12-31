@@ -22,7 +22,7 @@ use super::{
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Breakable3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, Locomotion3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted, up_at},
+    components3d::{Animator3D, Mesh3D, Rigs3D, ShapeOverrides3D, ShapePose, Breakable3D, Camera3D, Terrain3D, GroundAsked, GroundMasks3D, Locomotion3D, ParticleEmitter3D, Ragdoll3D, NavMeshAgent3D, NavMeshes3D, behind_the_pivot, made_of_painted, up_at},
     assets2d::SceneSpec,
     hidl::Value as Doc,
     nature::{Line, Path3D, SurfaceType, Waters, WeatherNow},
@@ -686,6 +686,106 @@ fn move_bones(heap: &mut Heap, view: Handle<Object>, world: &mut World, entity: 
     Ok(())
 }
 
+fn rig_of(world: &World, entity: EntityId) -> Option<&Arc<crate::render3d::nanite::mesh3d::rig::Rig>> {
+    let mesh = world.get::<Mesh3D>(entity)?;
+    world.resources.get::<Rigs3D>()?.get(&mesh.asset)
+}
+
+/// Shows the ordered shape keys and their current effective weights to a script.
+pub(super) fn show_shapes(
+    heap: &mut Heap, view: Handle<Object>, world: &World, entity: EntityId, animator: &Animator3D,
+) -> Result<(), Trap> {
+    let Some(rig) = rig_of(world, entity).filter(|rig| !rig.morphs.is_empty()) else {
+        for field in ["shape_names", "shape_weights"] {
+            if matches!(heap.object(view)?.get(field), Some(Value::List(list)) if !heap.list(*list)?.is_empty()) {
+                let empty = heap.alloc_list()?;
+                heap.set_field(view, field, Value::List(empty))?;
+            }
+        }
+        return Ok(());
+    };
+
+    let names = heap.object(view)?.get("shape_names").and_then(|value| match value {
+        Value::List(list) => Some(*list),
+        _ => None,
+    });
+    let same = |items: &[Value]| {
+        items.len() == rig.morphs.len() && items.iter().zip(&rig.morphs)
+            .all(|(value, shape)| matches!(value, Value::Text(name) if name.as_str() == shape.name))
+    };
+    if !names.and_then(|list| heap.list(list).ok()).is_some_and(same) {
+        let list = heap.alloc_list()?;
+        for shape in &rig.morphs {
+            heap.push(list, Value::Text(shape.name.as_str().into()))?;
+        }
+        heap.set_field(view, "shape_names", Value::List(list))?;
+    }
+
+    let mut pose = ShapePose::default();
+    animator.shape_pose(rig, 1.0, world.get::<ShapeOverrides3D>(entity), &mut pose);
+    let old = heap.object(view)?.get("shape_weights").and_then(|value| match value {
+        Value::List(list) => Some(*list),
+        _ => None,
+    });
+    if let Some(list) = old.filter(|list| heap.list(*list).is_ok_and(|items| items.len() == pose.weights.len())) {
+        for (at, weight) in pose.weights.into_iter().enumerate() {
+            if heap.list(list)?.get(at).and_then(read_f32) != Some(weight) {
+                heap.list_set(list, at, Value::F32(weight))?;
+            }
+        }
+    } else {
+        let list = heap.alloc_list()?;
+        for weight in pose.weights {
+            heap.push(list, Value::F32(weight))?;
+        }
+        heap.set_field(view, "shape_weights", Value::List(list))?;
+    }
+    Ok(())
+}
+
+/// Applies shape weight overrides in the order requested during the tick.
+fn move_shapes(heap: &mut Heap, view: Handle<Object>, world: &mut World, entity: EntityId) -> Result<(), Trap> {
+    let mut last = heap.object(view)?.get("_shapes").cloned().unwrap_or(Value::Null);
+    if !matches!(last, Value::Object(_)) {
+        return Ok(());
+    }
+    let mut asked = Vec::new();
+    while let Value::Object(one) = last {
+        let fields = heap.object(one)?;
+        if let Some(Value::Text(name)) = fields.get("name") {
+            match fields.get("weight") {
+                Some(Value::Null) => asked.push((name.as_str().to_owned(), None)),
+                Some(weight) => {
+                    if let Some(weight) = read_f32(weight) {
+                        asked.push((name.as_str().to_owned(), Some(weight)));
+                    }
+                }
+                None => {}
+            }
+        }
+        last = fields.get("before").cloned().unwrap_or(Value::Null);
+    }
+    heap.set_field(view, "_shapes", Value::Null)?;
+    let Some(rig) = rig_of(world, entity).cloned() else {
+        for (name, _) in asked {
+            horizon_core::log_warning!("shape key {name:?} is unavailable because this model has no loaded rig");
+        }
+        return Ok(());
+    };
+    let mut overrides = world.get::<ShapeOverrides3D>(entity).cloned().unwrap_or_default();
+    for (name, weight) in asked.into_iter().rev() {
+        if let Err(error) = overrides.set(&rig, &name, weight) {
+            horizon_core::log_warning!("{error}");
+        }
+    }
+    if let Some(there) = world.get_mut::<ShapeOverrides3D>(entity) {
+        *there = overrides;
+    } else if !overrides.is_empty() {
+        let _ = world.add(entity, overrides);
+    }
+    Ok(())
+}
+
 /// Starts the clip a script asked for with `play`, and moves to the time it set. Gives the clip. It comes before the
 /// fields of the component are written, so that one written after `play` wins, as in the script.
 pub(super) fn animate(
@@ -696,6 +796,7 @@ pub(super) fn animate(
     entity: EntityId,
 ) -> Result<Option<String>, Trap> {
     move_bones(heap, view, world, entity)?;
+    move_shapes(heap, view, world, entity)?;
     let fields = heap.object(view)?;
     let asked = match fields.get("_asked") {
         Some(Value::Object(asked)) => {

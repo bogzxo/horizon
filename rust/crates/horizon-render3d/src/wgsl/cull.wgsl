@@ -133,6 +133,11 @@ fn joined_room(instance: u32, c: GpuClusterHeader, which: u32, before: bool) -> 
 }
 /// Where the triangles of a cluster of a posed instance may be. Without a list they may be anywhere in the box of the whole.
 fn posed_room(instance: u32, c: GpuClusterHeader, before: bool) -> Room {
+    let pose = instances[instance].pose;
+    if pose != 0u && shape_layout(c.layout_bits) && shape_activity(instances[pose].tint, before) {
+        return whole_pose(instance, before);
+    }
+    if (c.layout_bits & CLUSTER_BONES) == 0u { return Room(c.cull_center, c.half_extent); }
     if has_rooms(c, instance) {
         let room = joined_room(instance, c, OWN_ROOMS, before);
         if room.extent.x >= 0.0 { return room; }
@@ -148,6 +153,7 @@ fn whole_pose(instance: u32, before: bool) -> Room {
 fn is_covered(c: GpuClusterHeader, instance: u32) -> bool {
     let pose = instances[instance].pose;
     if pose == 0u || (c.layout_bits & (CLUSTER_BONES | CLUSTER_ROOMS)) != (CLUSTER_BONES | CLUSTER_ROOMS) { return false; }
+    if shape_layout(c.layout_bits) && shape_activity(instances[pose].tint, false) { return false; }
     let covered = vec3<u32>(instances[pose].world[2].xyw);
     if all(covered == vec3<u32>(0u)) { return false; }
     let zones = vec3<u32>(room_entry(c.group + 1u).xyz);
@@ -172,6 +178,10 @@ fn group_distance(instance: u32, c: GpuClusterHeader, which: u32) -> f32 {
 /// The same for the group a cluster was simplified into and the one it came from. 0 where only the sphere counts.
 fn group_distances(instance: u32, c: GpuClusterHeader) -> vec2<f32> {
     if TRIAL_POSE_ROOMS < 2u || fixed_cut() || !has_rooms(c, instance) { return vec2<f32>(0.0); }
+    // Group room lists only include bone motion. Keep their lower bound out of the cut while keys
+    // can move a vertex closer, also on the other side of a group boundary.
+    let pose = instances[instance].pose;
+    if pose != 0u && shape_activity(instances[pose].tint, false) { return vec2<f32>(0.0); }
     return vec2<f32>(group_distance(instance, c, INTO_ROOMS), group_distance(instance, c, FROM_ROOMS));
 }
 

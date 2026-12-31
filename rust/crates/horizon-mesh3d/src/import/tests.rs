@@ -88,6 +88,115 @@ fn square() -> (Value, Vec<u8>) {
     (json, blob)
 }
 
+/// A small GLB kept in memory: a sparse lid displacement, a dense smile and an animated pair of weights.
+fn face_shapes(interpolation: &str) -> (Value, Vec<u8>) {
+    let (mut doc, mut bytes) = square();
+    let mut view = |data: &[u8]| {
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        let start = bytes.len();
+        bytes.extend_from_slice(data);
+        let views = doc["bufferViews"].as_array_mut().unwrap();
+        let index = views.len();
+        views.push(json!({"buffer": 0, "byteOffset": start, "byteLength": data.len()}));
+        index
+    };
+    let sparse_indices = view(&[2]);
+    let sparse_values = view(&floats(&[0.0, 0.0, 0.2]));
+    let smile = view(&floats(&[0.0, 0.1, 0.0].repeat(4)));
+    let times = view(&floats(&[0.0, 2.0]));
+    let values: &[f32] = if interpolation == "CUBICSPLINE" {
+        // The incoming tangents, values and outgoing tangents of each key.
+        &[0.0, 0.0, -0.25, 0.5, 0.0, 0.0, 0.0, 0.0, 1.25, -0.5, 0.0, 0.0]
+    } else {
+        &[-0.25, 0.5, 1.25, -0.5]
+    };
+    let weights = view(&floats(values));
+    doc["buffers"][0]["byteLength"] = json!(bytes.len());
+    doc["accessors"].as_array_mut().unwrap().extend([
+        json!({"componentType": 5126, "count": 4, "type": "VEC3",
+            "sparse": {"count": 1, "indices": {"bufferView": sparse_indices, "componentType": 5121},
+                "values": {"bufferView": sparse_values}}}),
+        json!({"bufferView": smile, "componentType": 5126, "count": 4, "type": "VEC3"}),
+        json!({"bufferView": times, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [2]}),
+        json!({"bufferView": weights, "componentType": 5126, "count": values.len(), "type": "SCALAR"}),
+    ]);
+    doc["meshes"][0]["extras"]["targetNames"] = json!(["Upper Lid", "Smile"]);
+    doc["meshes"][0]["weights"] = json!([0.1, 0.0]);
+    doc["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION": 3}, {"POSITION": 4}]);
+    doc["nodes"][0]["weights"] = json!([0.3, 0.2]);
+    doc["animations"] = json!([{
+        "name": "Expression",
+        "samplers": [{"input": 5, "output": 6, "interpolation": interpolation}],
+        "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}],
+    }]);
+    (doc, bytes)
+}
+
+#[test]
+fn glb_imports_sparse_named_shapes_and_animated_weights() {
+    for interpolation in ["STEP", "LINEAR", "CUBICSPLINE"] {
+        let (doc, binary) = face_shapes(interpolation);
+        let model = load(&doc, &binary).unwrap();
+        check(&model);
+        let targets = &model.meshes[0].mesh.morphs;
+        assert_eq!(targets.iter().map(|target| target.name.as_str()).collect::<Vec<_>>(), ["Upper Lid", "Smile"]);
+        assert_eq!(targets[0].weight, 0.1);
+        assert_eq!(targets[0].vertices.len(), 1);
+        assert_eq!(targets[0].delta(2).unwrap().position, Vec3::Z * 0.2);
+        assert_eq!(targets[0].delta(0), None);
+        assert_eq!(targets[1].vertices.len(), 4);
+        assert_eq!(model.morph_weights.get(&0).unwrap(), &[0.3, 0.2]);
+
+        let [clip] = &model.clips[..] else { panic!("expected one animation"); };
+        assert_eq!((clip.name.as_str(), clip.seconds), ("Expression", 2.0));
+        let [(0, rig::Track::Morph { name: lid, keys: first }), (0, rig::Track::Morph { name: smile, keys: second })] =
+            &clip.tracks[..] else { panic!("expected one scalar track per target"); };
+        assert_eq!((lid.as_str(), smile.as_str()), ("Upper Lid", "Smile"));
+        let middle = if interpolation == "STEP" { [-0.25, 0.5] } else { [0.5, 0.0] };
+        assert_eq!([first.at_time(1.0).unwrap(), second.at_time(1.0).unwrap()], middle);
+        assert_eq!(first.at_time(2.0), Some(1.25));
+
+        let defaults = &model.morph_weights[&0];
+        let rig = rig::Rig {
+            joints: vec![rig::Joint { name: "Face".into(), parent: None, rest: rig::Placement::IDENTITY }],
+            clips: model.clips.clone(),
+            morphs: targets.iter().zip(defaults).map(|(target, &weight)| crate::morph::Binding {
+                node: 0, name: target.name.clone(), source: target.name.clone(), weight, reach: 0.2, room: None,
+            }).collect(),
+            ..rig::Rig::default()
+        };
+        assert!(rig.is_sound());
+        let mut weights = Vec::new();
+        rig.sample_shapes(None, 0.0, &mut weights);
+        assert_eq!(weights, [0.3, 0.2]);
+        rig.sample_shapes(Some(clip), 1.0, &mut weights);
+        assert_eq!(weights, middle);
+        assert_eq!(rig.shape_key("Smile"), Ok(1));
+        assert_eq!(rig.shape_key("Missing Brow").unwrap_err().to_string(), "this model has no shape key \"Missing Brow\"");
+
+        let motion = import_motion("face.glb", &glb(&doc, &binary), &NoFiles).unwrap();
+        assert!(motion.meshes.is_empty());
+        assert_eq!(motion.clips, model.clips);
+    }
+}
+
+#[test]
+fn glb_names_the_shape_key_with_invalid_deltas() {
+    let (mut doc, binary) = face_shapes("LINEAR");
+    doc["accessors"][3]["count"] = json!(3);
+    let error = load(&doc, &binary).unwrap_err().to_string();
+    assert!(error.contains("Upper Lid") && error.contains("deltas"), "{error}");
+}
+
+#[test]
+fn glb_refuses_more_than_the_supported_number_of_shape_keys() {
+    let (mut doc, binary) = face_shapes("LINEAR");
+    let limit = crate::morph::MAX_TARGETS;
+    doc["meshes"][0]["primitives"][0]["targets"] = json!(vec![json!({"POSITION": 3}); limit + 1]);
+    let error = load(&doc, &binary).unwrap_err().to_string();
+    assert!(error.contains(&format!("{limit}")) && error.contains(&format!("{}", limit + 1)), "{error}");
+}
+
 fn load(json: &Value, blob: &[u8]) -> Result<ImportedModel, ImportError> {
     import("a.glb", &glb(json, blob), &NoFiles)
 }
@@ -1012,6 +1121,7 @@ fn broken_skins_and_clips_give_errors_or_stand_still() {
                 let whole = match track {
                     rig::Track::Rotation(keys) => keys.is_whole(),
                     rig::Track::Translation(keys) | rig::Track::Scale(keys) => keys.is_whole(),
+                    rig::Track::Morph { keys, .. } => keys.is_whole(),
                 };
                 assert!(whole, "{path}");
             }

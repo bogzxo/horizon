@@ -10,6 +10,7 @@ use json::animation::{Interpolation, Property};
 use json::mesh::Semantic;
 use json::validation::Checked;
 
+use super::gltf_morph;
 use super::gltf_reader::{Elements, File, Result, get, valid};
 use super::{ImportedSkin, name_or};
 use crate::rig::{Between, Clip, Influence, Keys, Track};
@@ -88,14 +89,10 @@ pub(super) fn read_clips(file: &File<'_>, places: &HashMap<usize, usize>) -> Res
             name = format!("{wanted} ({more})");
         }
         let mut clip = Clip { name, seconds: 0.0, tracks: vec![] };
-        let (mut shapes, mut broken) = (false, false);
+        let mut broken = false;
         for channel in &animation.channels {
             let sampler = get(&animation.samplers, &channel.sampler, "sampler")?;
             let path = valid(&channel.target.path, "path")?;
-            if path == Property::MorphTargetWeights {
-                shapes = true;
-                continue;
-            }
             // Nodes outside of the scene show nothing.
             let Some(joint) = places.get(&channel.target.node.value()) else { continue };
             let between = match valid(&sampler.interpolation, "interpolation")? {
@@ -106,6 +103,17 @@ pub(super) fn read_clips(file: &File<'_>, places: &HashMap<usize, usize>) -> Res
             let input = file.elements(&sampler.input, &[Type::Scalar])?;
             let times: Vec<f32> = (0..input.count).map(|at| input.floats::<1>(at)[0]).collect();
             let last = times.last().copied().unwrap_or(0.0);
+            if path == Property::MorphTargetWeights {
+                let node = get(&file.root.nodes, &channel.target.node, "shape key node")?;
+                let mesh = node.mesh.as_ref().ok_or_else(|| format!("clip {:?} animates shape keys on a node without a mesh", clip.name))?;
+                let mesh = get(&file.root.meshes, mesh, "shape key mesh")?;
+                let names = gltf_morph::names(mesh)?;
+                let tracks = gltf_morph::tracks(file, &sampler.output, names, &times, between)
+                    .map_err(|error| format!("clip {:?}: {error}", clip.name))?;
+                clip.seconds = clip.seconds.max(last);
+                clip.tracks.extend(tracks.into_iter().map(|track| (*joint as u32, track)));
+                continue;
+            }
             let track = match path {
                 Property::Rotation => {
                     let values = values(file, &sampler.output, Type::Vec4, Quat::from_array)?;
@@ -127,9 +135,6 @@ pub(super) fn read_clips(file: &File<'_>, places: &HashMap<usize, usize>) -> Res
                 }
                 None => broken = true,
             }
-        }
-        if shapes {
-            warnings.push(format!("Clip {}: morph targets aren't supported and were skipped.", clip.name));
         }
         if broken {
             warnings.push(format!(

@@ -291,6 +291,53 @@ pub struct Poses {
     covered: Vec<bool>,
 }
 
+/// Named instance overrides. Only entities with explicitly set shape weights need this component.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ShapeOverrides3D {
+    pub(super) weights: Vec<(String, f32)>,
+}
+
+impl ShapeOverrides3D {
+    /// Sets or clears the weight overriding the animation for a named shape.
+    pub fn set(&mut self, rig: &Rig, name: &str, weight: Option<f32>) -> Result<(), String> {
+        rig.shape_key(name).map_err(|error| error.to_string())?;
+        if weight.is_some_and(|weight| !weight.is_finite()) {
+            return Err(format!("the weight of shape key {name:?} must be finite"));
+        }
+        match (weight, self.weights.iter().position(|(known, _)| known == name)) {
+            (Some(weight), Some(index)) => self.weights[index].1 = weight,
+            (Some(weight), None) => self.weights.push((name.into(), weight)),
+            (None, Some(index)) => { self.weights.remove(index); }
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.weights.is_empty()
+    }
+
+    pub(crate) fn apply(&self, rig: &Rig, weights: &mut [f32]) {
+        for (name, weight) in &self.weights {
+            // A different model can be assigned after the override was entered.
+            if let Ok(index) = rig.shape_key(name) {
+                weights[index] = *weight;
+            }
+        }
+    }
+}
+
+impl Component for ShapeOverrides3D {}
+
+/// Reuses memory when sampling per-frame shape weights.
+#[derive(Default)]
+pub struct ShapePose {
+    pub weights: Vec<f32>,
+    layer: Vec<f32>,
+    other: Vec<f32>,
+    covered: Vec<bool>,
+}
+
 /// Whether a clip that doesn't loop has come to its end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum End {
@@ -700,6 +747,54 @@ impl Animator3D {
         }
     }
 
+    /// The animated and overridden weights, in the rig's shape-key order.
+    pub(crate) fn shape_pose(&self, rig: &Rig, alpha: f32, overrides: Option<&ShapeOverrides3D>, into: &mut ShapePose) {
+        let ShapePose { weights, layer, other, covered } = into;
+        if rig.morphs.is_empty() {
+            weights.clear();
+            return;
+        }
+
+        if let Some(clip) = &self.tries {
+            let time = self.top().map_or(0.0, |layer| between64(layer.time, alpha));
+            rig.sample_shapes(Some(clip), inside(time, clip.seconds, true), weights);
+        } else {
+            let first;
+            let layers = if self.top().is_some() {
+                &self.layers[..]
+            } else {
+                first = self.layer(1.0, 0.0);
+                std::slice::from_ref(&first)
+            };
+            for (number, own) in layers.iter().enumerate() {
+                let target = if number == 0 { &mut *weights } else { &mut *layer };
+                own.sample_shapes(rig, alpha, target, other);
+                if number > 0 {
+                    mix_shapes(weights, layer, smooth(between(own.share, alpha)));
+                }
+            }
+            for part in &self.parts {
+                let Some(top) = rig.joints.iter().position(|joint| joint.name == part.bone) else { continue };
+                let Some(clip) = rig.clip(&part.clip) else { continue };
+                rig.sample_shapes(Some(clip), inside(between64(part.time, alpha), clip.seconds, part.looping), layer);
+                let share = smooth(between(part.share, alpha));
+                covered.clear();
+                for (at, joint) in rig.joints.iter().enumerate() {
+                    let applies = at == top || joint.parent.is_some_and(|parent| covered[parent as usize]);
+                    covered.push(applies);
+                }
+                for (index, target) in rig.morphs.iter().enumerate() {
+                    if covered[target.node as usize] {
+                        weights[index] = weights[index] * (1.0 - share) + layer[index] * share;
+                    }
+                }
+            }
+        }
+        if let Some(overrides) = overrides {
+            overrides.apply(rig, weights);
+        }
+    }
+
     /// What each bone does to the vertices of the mesh in the pose that is in `made`.
     pub fn bones(&self, rig: &Rig, alpha: f32, made: &Poses, bones: &mut Vec<Affine3A>) {
         rig.bones_into(&made.places, bones);
@@ -828,7 +923,42 @@ impl Animator3D {
     }
 }
 
+fn mix_shapes(into: &mut [f32], other: &[f32], share: f32) {
+    for (own, other) in into.iter_mut().zip(other) {
+        *own = *own * (1.0 - share) + *other * share;
+    }
+}
+
 impl Layer {
+    fn sample_shapes(&self, rig: &Rig, alpha: f32, into: &mut Vec<f32>, other: &mut Vec<f32>) {
+        let time = between64(self.time, alpha);
+        if !self.steps.is_empty() {
+            let mut whole = 0.0;
+            for step in &self.steps {
+                let share = between(step.share, alpha);
+                let Some(clip) = rig.clip(&step.clip).filter(|_| share > 1.0e-3) else { continue };
+                let target = if whole > 0.0 { &mut *other } else { &mut *into };
+                rig.sample_shapes(Some(clip), step.at(time, alpha), target);
+                if whole > 0.0 {
+                    mix_shapes(into, other, share / (whole + share));
+                }
+                whole += share;
+            }
+            if whole <= 0.0 {
+                rig.sample_shapes(None, 0.0, into);
+            }
+            return;
+        }
+
+        let clip = rig.clip(&self.clip);
+        let at = clip.map_or(0.0, |clip| inside(time, clip.seconds, self.looping));
+        rig.sample_shapes(clip, at, into);
+        if let Some((blend, time)) = self.other(rig, clip, time) {
+            rig.sample_shapes(Some(blend), inside(time, blend.seconds, self.looping), other);
+            mix_shapes(into, other, between(self.blend_weight, alpha));
+        }
+    }
+
     /// One tick of the clips of a walk.
     fn walk_on(&mut self, seconds: f32) {
         let near = 1.0 - (-seconds / CHANGES).exp();
@@ -1089,6 +1219,38 @@ mod tests {
             clips: vec![clip("walk", 1.0), clip("run", 10.0)],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn named_shape_keys_follow_blends_and_can_be_overridden() {
+        use crate::render3d::nanite::mesh3d::morph::Binding;
+
+        let mut rig = rig();
+        rig.morphs.push(Binding { node: 0, source: "Smile".into(), name: "Smile".into(), weight: 0.25, reach: 0.02, room: None });
+        rig.clips[0].tracks.push((0, Track::Morph {
+            name: "Smile".into(),
+            keys: Keys { between: Between::Linear, times: vec![0.0, 2.0], values: vec![0.0, 1.0] },
+        }));
+        let mut animator = Animator3D { blend: "run".into(), blend_weight: 0.5, ..Animator3D::new("walk") };
+        animator.go_on(1.0, |clip| Some(rig.clip(clip)?.seconds));
+        let mut shapes = ShapePose::default();
+        let mut overrides = ShapeOverrides3D::default();
+        animator.shape_pose(&rig, 1.0, Some(&overrides), &mut shapes);
+        assert_eq!(shapes.weights, [0.375]);
+
+        let unknown = overrides.set(&rig, "Missing Lid", Some(1.0)).unwrap_err();
+        assert!(unknown.contains("Missing Lid"));
+        assert!(overrides.is_empty());
+        overrides.set(&rig, "Smile", Some(-0.5)).unwrap();
+        animator.shape_pose(&rig, 1.0, Some(&overrides), &mut shapes);
+        assert_eq!(shapes.weights, [-0.5]);
+
+        overrides.set(&rig, "Smile", None).unwrap();
+        animator.shape_pose(&rig, 1.0, Some(&overrides), &mut shapes);
+        assert_eq!(shapes.weights, [0.375]);
+        rig.morphs.clear();
+        animator.shape_pose(&rig, 1.0, Some(&overrides), &mut shapes);
+        assert!(shapes.weights.is_empty());
     }
 
     fn x(animator: &Animator3D, alpha: f32) -> f32 {

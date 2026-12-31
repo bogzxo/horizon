@@ -104,7 +104,8 @@ fn normal_of(cluster: u32, data: u32, vertex: u32) -> vec3<f32> {
 }
 // Bones. An instance with a pose names a place in `instances`: `world` there is the middle and the radius of the posed mesh,
 // then half its size and the most a bone stretches it, and `prev_world` the same of the last frame. `user` is the number of
-// its last bone. The bones follow, whose matrices go from the mesh at rest to the posed mesh. `flags` is 0 in all of these.
+// its last bone. The bones follow, whose matrices go from the mesh at rest to the posed mesh, then the shape weights if needed.
+// `flags` is zero on every record. On the head, `pose`, `mesh` and `tint` locate and describe the shape weights.
 /// The bones a vertex goes with, as places in `instances`, and how much, which adds up to 255.
 struct Influence { bones: vec4<u32>, weights: vec4<f32> }
 fn influence_of(cluster: u32, data: u32, vertex: u32, pose: u32) -> Influence {
@@ -116,7 +117,9 @@ fn influence_of(cluster: u32, data: u32, vertex: u32, pose: u32) -> Influence {
     return Influence(min(bones, vec4<u32>(instances[pose].user)) + pose + 1u, vec4<f32>((vec4<u32>(geometry_heap[at + 1u]) >> bytes) & vec4<u32>(255u)));
 }
 fn is_posed(cluster: u32, instance: u32) -> bool {
-    return !PLAIN_ONLY && instances[instance].pose != 0u && (headers[cluster].layout_bits & CLUSTER_BONES) != 0u;
+    if PLAIN_ONLY || (headers[cluster].layout_bits & CLUSTER_BONES) == 0u { return false; }
+    let pose = instances[instance].pose;
+    return pose != 0u && (instances[pose].tint & SHAPES_AT_REST) == 0u;
 }
 /// A sum of products that comes out the same in every shader. A compiler may turn `a * b + c` into one operation that rounds
 /// once, and it decides that anew at every place. That the flags of a bone are 0 is something it can't know.
@@ -137,7 +140,11 @@ fn on_bone(bone: u32, p: vec4<f32>, before: bool) -> vec3<f32> {
 /// Where the bones of an instance put a vertex, in the space of its mesh, now or in the last frame.
 fn posed(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> vec3<f32> {
     let by = influence_of(cluster, data, vertex, instances[instance].pose);
-    let p = vec4<f32>(position(cluster, data, vertex), 1.0);
+    let p = vec4<f32>(shaped_position(cluster, data, vertex, instance, before), 1.0);
+    return skin_vector(by, p, before);
+}
+/// The skin's affine transform for a point, or only its linear part for a direction.
+fn skin_vector(by: Influence, p: vec4<f32>, before: bool) -> vec3<f32> {
     let places = transpose(mat4x3<f32>(on_bone(by.bones.x, p, before), on_bone(by.bones.y, p, before),
         on_bone(by.bones.z, p, before), on_bone(by.bones.w, p, before)));
     let shares = by.weights / 255.0;
@@ -147,11 +154,11 @@ fn posed(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> v
 /// Where a vertex is without the wind, for whoever has no use for that.
 fn placed(cluster: u32, data: u32, vertex: u32, instance: u32) -> vec3<f32> {
     if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, false); }
-    return position(cluster, data, vertex);
+    return shaped_position(cluster, data, vertex, instance, false);
 }
 /// The normal of a vertex as the bones turn it, in the space of its mesh.
 fn posed_normal(cluster: u32, data: u32, vertex: u32, instance: u32) -> vec3<f32> {
-    let n = normal_of(cluster, data, vertex);
+    let n = shaped_normal(cluster, data, vertex, instance);
     if !is_posed(cluster, instance) { return n; }
     let by = influence_of(cluster, data, vertex, instances[instance].pose);
     let m = instances[by.bones.x].world * by.weights.x + instances[by.bones.y].world * by.weights.y

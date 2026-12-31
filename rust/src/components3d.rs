@@ -82,6 +82,7 @@ mod nav_mesh_agent;
 
 pub use anatomy::Anatomy;
 pub use audio_area::{AudioArea3D, AudioAreaReverb3D, AudioAreaShape3D, AudioReverbPreset3D};
+pub(crate) use animator::{ShapeOverrides3D, ShapePose};
 pub use animator::{
     AnimationEnds3D, AnimationEvents3D, Animator3D, ClipEvent3D, Poses, Rigs3D, preview_rig, provide_events, provide_rig, provide_rig_with,
 };

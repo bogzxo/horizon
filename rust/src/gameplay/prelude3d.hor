@@ -138,6 +138,15 @@ class AnimatorView3D { public:
     var _asked: dynamic = null;
     // What single bones are to do, the last first.
     var _bones: dynamic = null;
+    var shape_names: dynamic = [];
+    var shape_weights: dynamic = [];
+    var _shapes: dynamic = null;
+    func set_shape_weight(name: text, weight: f32) {
+        this._shapes = new { name: name, weight: weight, before: this._shapes };
+    }
+    func clear_shape_weight(name: text) {
+        this._shapes = new { name: name, weight: null, before: this._shapes };
+    }
     func animation_event(name: text): dynamic => wait_for_animation_event(this._entity, name);
     // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
     func play(clip: text, fade: dynamic = null, sync: dynamic = null) {

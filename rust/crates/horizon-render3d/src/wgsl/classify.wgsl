@@ -35,6 +35,7 @@ fn add_classes(pixel: vec2<u32>, visible: vec2<u32>) {
     if TRIAL_PLAIN_TILES != 0u && shader == 0u {
         let has = headers[item.cluster].layout_bits;
         let plain = (has & (CLUSTER_BRICKS | CLUSTER_SWAYS | CLUSTER_BONES)) == 0u && (has & 255u) == 2u
+            && !uses_shapes(item.cluster, item.instance, false) && !uses_shapes(item.cluster, item.instance, true)
             && (materials[material].flags & 2u) == 0u;                          // MATERIAL_TRIPLANAR
         bits |= select(NOT_PLAIN, 0u, plain);
     }

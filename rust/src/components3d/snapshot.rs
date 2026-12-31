@@ -24,6 +24,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     components!(
         "nanite-mesh-3d": Mesh3D,
         "animator-3d": Animator3D,
+        "shape-overrides-3d": ShapeOverrides3D,
         "bone-attachment-3d": BoneAttachment3D,
         "foot-placement-3d": FootPlacement3D,
         "ragdoll-3d": Ragdoll3D,

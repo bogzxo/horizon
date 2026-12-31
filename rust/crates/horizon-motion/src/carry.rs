@@ -359,6 +359,7 @@ impl Others<'_> {
         let (between, keys) = match track {
             Track::Translation(keys) | Track::Scale(keys) => (keys.between, &keys.times),
             Track::Rotation(keys) => (keys.between, &keys.times),
+            Track::Morph { .. } => return None,
         };
         // A rig of this joint alone, so that not all others are put to rest for every key.
         let alone = Rig { joints: vec![Joint { name: String::new(), parent: None, rest: their_rest }], ..Rig::default() };
@@ -499,6 +500,7 @@ fn leaves(track: &Track, pose: &Placement) -> bool {
         Track::Rotation(keys) => values(keys).any(|turn| turn.normalize().angle_between(pose.rotation) > NEAR_TURN),
         Track::Translation(keys) => values(keys).any(|place| differs(place, pose.translation)),
         Track::Scale(keys) => values(keys).any(|size| differs(size, pose.scale)),
+        Track::Morph { .. } => false,
     }
 }
 
@@ -511,6 +513,7 @@ fn is_an_end(joints: &[Joint], clip: &Clip, number: usize) -> bool {
             Track::Rotation(keys) => first.rotation = values(keys).next().unwrap_or(first.rotation).normalize(),
             Track::Translation(keys) => first.translation = values(keys).next().unwrap_or(first.translation),
             Track::Scale(keys) => first.scale = values(keys).next().unwrap_or(first.scale),
+            Track::Morph { .. } => {}
         }
         !leaves(track, &first)
     };

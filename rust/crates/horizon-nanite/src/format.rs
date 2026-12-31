@@ -34,7 +34,10 @@ use crate::gpu::{CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_ONE_SLOT, CLUSTER_SWAYS,
 use crate::mesh3d::RasterClass;
 use crate::mesh3d::rig::Rig;
 use crate::page::is_root;
-use crate::payload::{BRICK_TRIANGLES, BRICK_WORDS, ClusterReader, bone_layout, bones_of, vertex_layout, words_of};
+use crate::payload::{
+    BRICK_TRIANGLES, BRICK_WORDS, ClusterReader, SHAPE_COUNT_SHIFT, bone_layout, bones_of, has_shapes,
+    shape_rows_are_sound, vertex_layout, words_of,
+};
 use crate::{
     Coarsest, CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, MeshAsset, NaniteMesh,
     ROOT_ERROR, SdfVolume, rooms,
@@ -136,6 +139,10 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
             bytes.extend((rig.rooms.len() as u32).to_le_bytes());
             bytes.extend(bytemuck::cast_slice::<_, u8>(&rig.rooms));
         }
+        if !rig.morphs.is_empty() {
+            bytes.extend(MORPHS);
+            bytes.extend(bincode::serialize(&rig.morphs).map_err(io::Error::other)?);
+        }
         bytes.extend(&rig.beside);
         push(&mut file, &[bytes.len() as u32]);
         file.extend(&bytes);
@@ -182,8 +189,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<NaniteMesh, HMeshError> {
         source,
         rig,
     };
+    let targets = target_count(&mesh);
     for (id, header) in mesh.clusters.iter().enumerate() {
-        check_payload(mesh.cluster_words(id as u32), header, mesh.header.material_slot_count)
+        check_payload(mesh.cluster_words(id as u32), header, mesh.header.material_slot_count, targets)
             .map_err(|what| damaged("pages", format!("cluster {id} {what}")))?;
     }
     Ok(mesh)
@@ -192,7 +200,14 @@ pub(crate) fn read(bytes: &[u8]) -> Result<NaniteMesh, HMeshError> {
 /// Whether the tables of a mesh lead only to places that are there. The renderer asks this of every mesh it takes,
 /// also of those that never were in a file, because its shaders look nothing up twice.
 pub fn check_tables(asset: &dyn MeshAsset) -> Result<(), HMeshError> {
+    if has_shapes(asset.header().flags) != (target_count(asset) != 0) {
+        return Err(damaged("shape keys", "names do not match the mesh layout"));
+    }
     check(asset.header(), asset.clusters(), asset.bvh(), asset.pages(), asset.page_parents())
+}
+
+fn target_count(asset: &dyn MeshAsset) -> usize {
+    asset.rig().map_or(0, |rig| rig.morphs.len())
 }
 
 /// Whether a page's 128 KiB are the ones that were cooked, and its triangles use only what their clusters have.
@@ -204,19 +219,21 @@ pub fn page_is_sound(asset: &dyn MeshAsset, page: u32, bytes: &[u8]) -> bool {
     }
     let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect();
     let own = record.first_cluster as usize..record.first_cluster as usize + record.cluster_count as usize;
+    let targets = target_count(asset);
     asset.clusters()[own].iter().all(|cluster| {
         let words = words.get(cluster.data_offset as usize..).unwrap_or_default();
-        check_payload(words, cluster, asset.header().material_slot_count).is_ok()
+        check_payload(words, cluster, asset.header().material_slot_count, targets).is_ok()
     })
 }
 
 /// The same for the coarsest level that [`MeshAsset::coarsest`] gives, except for the hash, which is that of a whole
 /// page. Whoever reads the page checks it.
 pub fn coarsest_is_sound(asset: &dyn MeshAsset, coarsest: Coarsest<'_>) -> bool {
+    let targets = target_count(asset);
     asset.clusters().iter().filter(|cluster| is_root(cluster)).all(|cluster| {
         let at = cluster.data_offset.checked_sub(coarsest.start).map(|at| at as usize);
         let words = at.and_then(|at| coarsest.words.get(at..at + words_of(cluster)));
-        words.is_some_and(|words| check_payload(words, cluster, asset.header().material_slot_count).is_ok())
+        words.is_some_and(|words| check_payload(words, cluster, asset.header().material_slot_count, targets).is_ok())
     })
 }
 
@@ -297,10 +314,12 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
         slots.push(CookedSlot { name: from.text("names")?, raster, texture_metres });
     }
     let source = from.text("names")?;
-    let rig = match bones_of(header.flags) {
-        0 => None,
-        bones => Some(read_rig(&mut from, bones, header.cluster_count)?),
-    };
+    let bones = bones_of(header.flags);
+    let shapes = has_shapes(header.flags);
+    let rig = (bones != 0 || shapes).then(|| read_rig(&mut from, bones, header.cluster_count)).transpose()?;
+    if shapes != rig.as_ref().is_some_and(|rig| !rig.morphs.is_empty()) {
+        return Err(damaged("shape keys", "names do not match the mesh layout"));
+    }
 
     let written = &from.bytes[..from.at];
     if from.take(DIGEST_BYTES, "names")? != blake3::hash(written).as_bytes() {
@@ -319,6 +338,8 @@ const SOFT: &[u8] = b"soft body 1\0";
 const ZONES: &[u8] = b"body zones 2";
 /// Stands in front of the number of entries and the table of [`rooms`], behind the zones.
 const ROOMS: &[u8] = b"bone rooms 2";
+/// Names, defaults and bounds of the shape keys, behind the pose rooms.
+const MORPHS: &[u8] = b"shape keys 1";
 
 fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, HMeshError> {
     const SECTION: &str = "bones";
@@ -340,6 +361,16 @@ fn read_rig(from: &mut Sections, bones: u32, clusters: u32) -> Result<Arc<Rig>, 
         let table = size.and_then(|size| rest.get(..size)).ok_or_else(|| damaged(SECTION, "their boxes are incomplete"))?;
         rig.rooms = table.as_chunks::<16>().0.iter().map(|entry| bytemuck::pod_read_unaligned(entry)).collect();
         bytes = &rest[table.len()..];
+    }
+    if let Some(mut morphs) = bytes.strip_prefix(MORPHS) {
+        const SHAPES: &str = "shape keys";
+        let count = morphs.first_chunk::<8>().map(|bytes| u64::from_le_bytes(*bytes))
+            .ok_or_else(|| damaged(SHAPES, "the count is incomplete"))?;
+        if count > crate::mesh3d::morph::MAX_TARGETS as u64 {
+            return Err(damaged(SHAPES, "too many shape keys"));
+        }
+        rig.morphs = options.deserialize_from(&mut morphs).map_err(|e| damaged(SHAPES, e.to_string()))?;
+        bytes = morphs;
     }
     // Whatever comes after the rig is not for this crate to judge.
     rig.beside = bytes.to_vec();
@@ -410,7 +441,7 @@ fn check(
         return Err(damaged("header", "no clusters, or too many"));
     }
     check_pages(clusters.len(), pages, page_parents)?;
-    check_clusters(clusters, pages, page_parents)?;
+    check_clusters(clusters, pages, page_parents, has_shapes(header.flags))?;
     check_bvh(bvh, clusters.len())
 }
 
@@ -447,7 +478,7 @@ fn check_pages(clusters: usize, pages: &[HMeshPage], page_parents: &[u32]) -> Re
     Ok(())
 }
 
-fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_parents: &[u32]) -> Result<(), HMeshError> {
+fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_parents: &[u32], shapes: bool) -> Result<(), HMeshError> {
     for (page_id, page) in pages.iter().enumerate() {
         let page_id = page_id as u32;
         for id in page.first_cluster..page.first_cluster + page.cluster_count {
@@ -476,6 +507,11 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
             let whole = usize::from(vertices) == bricks * 4 && usize::from(triangles) == bricks * BRICK_TRIANGLES;
             if c.layout_bits & CLUSTER_BRICKS != 0 && !whole {
                 return wrong("has incomplete bricks");
+            }
+            if has_shapes(c.layout_bits)
+                && (!shapes || c.layout_bits & CLUSTER_BRICKS != 0 || c.group >> SHAPE_COUNT_SHIFT == 0)
+            {
+                return wrong("has an invalid shape layout");
             }
             if (u64::from(c.data_offset) + words_of(c) as u64) * 4 > u64::from(page.bytes) {
                 return wrong("exceeds its page");
@@ -541,7 +577,7 @@ fn check_bvh(bvh: &[GpuBvhNode], clusters: usize) -> Result<(), HMeshError> {
 }
 
 /// The indices inside a cluster. The header has been checked already.
-fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result<(), &'static str> {
+fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32, targets: usize) -> Result<(), &'static str> {
     let cluster = ClusterReader::new(words, header).ok_or("exceeds its page")?;
     if !cluster.has_places() {
         return Err("has a vertex outside the grid of its mesh");
@@ -550,6 +586,9 @@ fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result
     let wrong = |vertex| cluster.influence(vertex).is_some_and(|i| i.bones.iter().any(|b| u32::from(*b) >= bones));
     if (0..cluster.vertex_count()).any(wrong) {
         return Err("has a vertex with a missing bone");
+    }
+    if has_shapes(header.layout_bits) && !shape_rows_are_sound(words, header, targets) {
+        return Err("has invalid shape deltas");
     }
     for triangle in (0..cluster.triangle_count()).map(|t| cluster.triangle(t)) {
         if triangle.vertices.iter().any(|v| usize::from(*v) >= cluster.vertex_count()) {
