@@ -25,7 +25,7 @@ use super::*;
 use crate::frame::{FRAME, Step};
 use crate::light::tests::{Shot, Stage, gi_view, halves, lamp, looking, set_scene, sun_from, three_lights};
 use crate::raster::hardware::rig::Rig;
-use crate::{Camera, GiMode};
+use crate::{Camera, GiMode, Redraw};
 
 /// The eight places of the renderer's jitter, in pixels from the middle.
 pub fn jitter(frame: u32) -> Vec2 {
@@ -999,6 +999,52 @@ fn fewer_reads_leave_the_picture_as_it_is() {
         println!("{every} and {asking} with tiles, and {blind} where nothing is found to have left");
         assert_eq!([again, every, asking], [0; 3], "{}", rig.name);
         assert!(blind > 0, "{}: nothing leaves a pixel here", rig.name);
+    });
+}
+
+/// A film draws a moment again until nothing is missing in it. Each moment counts once in the antialiasing however often it is drawn, also
+/// while the camera moves, and the frames after it are those of a film that had nothing to wait for.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_moment_that_is_drawn_again_counts_once() {
+    Rig::each(module_path!(), "a_moment_that_is_drawn_again_counts_once", |rig| {
+        let from = picture_camera();
+        let mut stage = Stage::new(&rig, gi_view([960, 540], from, GiMode::Sky));
+        // They and the ambient occlusion have a mean of their own over the frames.
+        (stage.world.views[0].settings.reflections, stage.world.views[0].settings.gtao) = (false, false);
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[0]);
+        let exposure = 0.18 / 4100.0;
+        expose(&mut stage, exposure);
+        stage.settle(&rig);
+        // The camera walks until frame 20. One moment on the way and one after it are drawn five times more, as `redraw` says.
+        let mut run = |redraw: Option<Redraw>| {
+            stage.passes.post.views.clear();
+            let mut pictures = vec![];
+            for frame in 0..30u32 {
+                let camera = Camera { position: from.position + Vec3::new(0.03, 0.0, -0.02) * frame.min(20) as f32, ..from };
+                stage.world.views[0].redraw = Redraw::May;
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+                let more = redraw.filter(|_| [12, 24].contains(&frame));
+                for draw in 0..more.map_or(0, |_| 5) {
+                    stage.world.views[0].redraw = more.unwrap();
+                    // The renderer holds the jitter for one that takes the place of another.
+                    let place = if more == Some(Redraw::Again) { frame } else { frame + draw + 1 };
+                    film(&rig, &mut stage, camera, jitter(place), false);
+                }
+                if [12, 13, 24, 25, 29].contains(&frame) {
+                    pictures.push(resolved(&rig, &stage).into_iter().map(|c| shown(c, exposure)).collect::<Vec<_>>());
+                }
+            }
+            pictures
+        };
+        let once = run(None);
+        let [again, more] = [Redraw::Again, Redraw::May].map(|redraw| run(Some(redraw)));
+        let far = |than: &[Vec<Vec3>]| -> Vec<[f32; 3]> { once.iter().zip(than).map(|(a, b)| difference(a, b)).collect() };
+        let [again, more] = [far(&again), far(&more)];
+        println!("{}: rms, 99.9% and largest beside a film without repeats, in place of each other {again:.4?}, beside each other {more:.4?}", rig.name);
+        assert!(again.iter().all(|[rms, most, _]| *rms < 0.001 && *most < 0.01), "{}: {again:?}", rig.name);
+        assert!(more[0][1] > 0.02 && more[2][1] > 0.02, "{}: the repeats don't show without it, {more:?}", rig.name);
     });
 }
 
