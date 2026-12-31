@@ -914,7 +914,7 @@ mod tests {
         // Restore growable slot and test zero scale.
         let wall_slot = (Arc::from([String::from("Wall")]), Arc::from([None]));
         world.resources.get_or_default::<MeshShapes3D>().give_growth_materials(&AssetPath::new("house.glb"), &wall_slot);
-        world.set_world_matrix(id, Affine3::from_scale(Vec3::ZERO));
+        world.entity_mut(id).unwrap().transform3d_mut().unwrap().scale = Vec3::ZERO;
         Growths3D::grow(&mut world);
         assert_eq!(world.resources.get::<Growths3D>().unwrap().status(growth), GrowthStatus::InvalidScale);
 

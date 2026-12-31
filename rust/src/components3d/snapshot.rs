@@ -116,6 +116,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<NavMeshAgents3D>();
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<SoftMotions3D>();
+    // `pipeline3d.soft_motion` decides it, and that goes back with the scripts.
+    codecs.host_resource::<super::SoftBodyMotion3D>();
     codecs.host_resource::<Ragdolls3D>();
     // Nothing but sounds depends on it.
     codecs.host_resource::<super::Steps3D>();
