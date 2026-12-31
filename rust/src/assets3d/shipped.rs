@@ -5,18 +5,19 @@
 //! first, which is how a damaged one gets replaced. Many are squeezed there, see [`squeezed`](crate::content::squeezed).
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use super::CACHE_DIRECTORY;
 use crate::content::squeezed::Squeezed;
 use crate::render3d::nanite::HMeshError;
 use crate::render3d::nanite::page::{ByteRange, FileRange, StreamedMesh};
+use crate::render3d::nanite::shared_file::SharedFile;
 
 struct Shipped {
-    pack: PathBuf,
+    /// All files in it are read through this one, however many there are.
+    pack: Arc<SharedFile>,
     /// Where each file begins, and how long it is there, by its name without a folder.
     files: BTreeMap<String, (u64, u64)>,
 }
@@ -33,11 +34,11 @@ pub fn ship<'a>(root: &Path, pack: &Path, files: impl IntoIterator<Item = (&'a s
     };
     // The program may go to another folder while it runs.
     let pack = std::path::absolute(pack).unwrap_or_else(|_| pack.into());
-    let shipped = Shipped { pack, files: files.into_iter().filter_map(cooked).collect() };
+    let shipped = Shipped { pack: SharedFile::new(pack), files: files.into_iter().filter_map(cooked).collect() };
     SHIPPED.write().unwrap_or_else(PoisonError::into_inner).insert(root.join(CACHE_DIRECTORY), shipped);
 }
 
-fn find(file: &Path) -> Option<(PathBuf, u64, u64)> {
+fn find(file: &Path) -> Option<(Arc<SharedFile>, u64, u64)> {
     let all = SHIPPED.read().unwrap_or_else(PoisonError::into_inner);
     let shipped = all.get(file.parent()?)?;
     let (start, size) = shipped.files.get(file.file_name()?.to_str()?)?;
@@ -70,10 +71,10 @@ pub fn open(file: &Path) -> io::Result<Box<dyn ByteRange>> {
     match FileRange::open(file) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => {
             let (pack, start, size) = find(file).ok_or(why)?;
-            let there = FileRange::part(File::open(&pack)?, start, size)?;
+            let there = FileRange::part(&pack, start, size)?;
             Ok(match Squeezed::open(size, move |at, into: &mut [u8]| there.read_at(at, into))? {
                 Ok(squeezed) => Box::new(Unsqueezed(squeezed)),
-                Err(_) => Box::new(FileRange::part(File::open(pack)?, start, size)?),
+                Err(_) => Box::new(FileRange::part(&pack, start, size)?),
             })
         }
         opened => Ok(Box::new(opened?)),

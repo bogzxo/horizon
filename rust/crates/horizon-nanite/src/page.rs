@@ -1,7 +1,6 @@
 //! Meshes whose pages stay in a file until they are needed (plan section 4.7).
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -11,6 +10,7 @@ use horizon_mesh3d::rig::Rig;
 use crate::format::{self, HEADER_BYTES, Tables, page_is_sound};
 use crate::gpu::{GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, PAGE_BYTES};
 use crate::payload::words_of;
+use crate::shared_file::SharedFile;
 use crate::{Coarsest, CollisionMesh, CookedSlot, HMeshError, Landing, MeshAsset, PageSource, ROOT_ERROR, SdfVolume};
 
 /// Bytes that can be read from any place, by several threads at once: a file, an entry of a pack, or HTTP
@@ -31,27 +31,27 @@ pub trait ByteRange: Send + Sync {
     }
 }
 
-/// A file, or a part of one.
+/// A file, or a part of one. It holds no file open between two reads, see [`SharedFile`].
 pub struct FileRange {
-    file: Mutex<File>,
+    file: Arc<SharedFile>,
     start: u64,
     size: u64,
 }
 
 impl FileRange {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
-        let size = file.metadata()?.len();
-        Ok(Self { file: Mutex::new(file), start: 0, size })
+        let file = SharedFile::new(path);
+        let size = file.size()?;
+        Ok(Self { file, start: 0, size })
     }
 
     /// The `size` bytes from `start` on, for a mesh inside a larger file.
-    pub fn part(file: File, start: u64, size: u64) -> io::Result<Self> {
-        let all = file.metadata()?.len();
+    pub fn part(file: &Arc<SharedFile>, start: u64, size: u64) -> io::Result<Self> {
+        let all = file.size()?;
         if start.checked_add(size).is_none_or(|end| end > all) {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        Ok(Self { file: Mutex::new(file), start, size })
+        Ok(Self { file: file.clone(), start, size })
     }
 }
 
@@ -63,10 +63,7 @@ impl ByteRange for FileRange {
         if at.checked_add(into.len() as u64).is_none_or(|end| end > self.size) {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        // Every read seeks first, so a reader that panicked left nothing behind that matters.
-        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        file.seek(SeekFrom::Start(self.start + at))?;
-        file.read_exact(into)
+        self.file.read_at(self.start + at, into)
     }
 }
 
@@ -297,8 +294,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("horizon-page-test-{}.hmesh", std::process::id()));
         // In front of the mesh is something else, as in a pack.
         std::fs::write(&path, [&b"0123456"[..], &bytes].concat()).unwrap();
-        let part = FileRange::part(File::open(&path).unwrap(), 7, bytes.len() as u64).unwrap();
-        let too_long = FileRange::part(File::open(&path).unwrap(), 8, bytes.len() as u64);
+        let part = FileRange::part(&SharedFile::new(&path), 7, bytes.len() as u64).unwrap();
+        let too_long = FileRange::part(&SharedFile::new(&path), 8, bytes.len() as u64);
         let not_a_mesh = StreamedMesh::open(&path);
         let mesh = StreamedMesh::new(Box::new(part)).unwrap();
         let mut buffers = [vec![1; PAGE_BYTES], vec![2; PAGE_BYTES]];
@@ -313,6 +310,37 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(too_long.is_err());
         assert!(matches!(not_a_mesh, Err(HMeshError::Magic)));
+    }
+
+    /// In a program of its own, since the limit counts for all tests.
+    #[cfg(unix)]
+    #[test]
+    fn more_meshes_than_the_system_allows_open_files_are_read() {
+        const CHILD: &str = "HORIZON_TEST_MANY_MESHES";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "page::tests::more_meshes_than_the_system_allows_open_files_are_read";
+            let mut child = std::process::Command::new("sh");
+            child.args(["-c", "ulimit -n 200 && exec \"$0\" \"$@\""]).arg(std::env::current_exe().unwrap());
+            let run = child.args([name, "--exact", "--nocapture"]).env(CHILD, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&run.stderr));
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("horizon-many-meshes-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let bytes = file();
+        let open = |number: u32| {
+            let path = folder.join(number.to_string());
+            std::fs::write(&path, &bytes).unwrap();
+            StreamedMesh::open(&path).unwrap()
+        };
+        let meshes: Vec<_> = (0..300).map(open).collect();
+        for _ in 0..2 {
+            for mesh in &meshes {
+                (0..mesh.pages().len() as u32).for_each(|page| assert!(mesh.sound_page(page).is_ok()));
+            }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

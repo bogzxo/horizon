@@ -40,6 +40,7 @@ pub mod reference;
 pub mod rooms;
 mod same;
 pub mod sdf;
+pub mod shared_file;
 pub mod simplify;
 mod stack;
 mod wind;
