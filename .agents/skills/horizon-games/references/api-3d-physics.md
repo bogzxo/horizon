@@ -118,11 +118,31 @@ Removes a part of the model or block of the same entity, for example a corner of
 | `interior` | asset | `""` | Texture of the fracture surface, repeated every meter. A file with the same name and the ending `_normal` adds relief. By default, the look of the model. |
 | `thickness` | float | `0.2` | Thickness in meters of walls that are modeled as flat surfaces. |
 | `support_width` | float | `0.25` | Minimum width in meters of a connection at the cut. Zero leaves any piece that is still connected. |
+| `masonry` | vec3 | `(0, 0, 0)` | Repeating joint spacing in world meters along x, y (course height), and z, each between 0.025 and 0.6 m. For an upright sphere or box, this follows a running bond aligned with the region's rotation, with alternate courses offset by half a unit. With masonry on, `chunks` shifts how many bricks stay joined per rubble piece (up to 256 pieces). Zero uses the rough fracture. |
+| `masonry_origin` | vec3 | `(0, 0, 0)` | The starting joint of an even course in model space. Match it to the brick or stone pattern on the wall. |
 | `removed` | vanish, rubble | `vanish` | What happens to the removed part. `rubble` leaves it on the ground in pieces. |
 | `chunks` | int | `24` | Approximate number of pieces with `removed: rubble`. |
 | `seed` | int | `0` | Random seed for the fracture surface and the pieces. |
 | `model` | asset | `""` | The model before the first cut. Set by Hex. |
 | `baked` | asset | `""` | The model after all cuts (`.glb`). Set by Hex. |
+
+## `Ruin3D`
+
+A recipe for turning the model or block beside it into a ruin. Hex applies the recipe and stores the result in a file.
+
+| | Type | Without it | |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Whether it is active. |
+| `amount` | float | `0.5` | Overall degree of damage, from 0 to 1. |
+| `missing` | float | `0.5` | Amount of large missing parts, from 0 to 1. |
+| `chips` | float | `0.5` | Amount of chipped edges, from 0 to 1. |
+| `cracks` | float | `0.3` | Amount of cracks across the surface, from 0 to 1. |
+| `lean` | float | `0` | How far a broken section leans, from 0 to 1. |
+| `rubble` | float | `0.5` | Amount of settled rubble, from 0 to 1. |
+| `growth` | float | `0.4` | Amount of growth where a preset is chosen in Hex, from 0 to 1. |
+| `seed` | int | `1` | Random seed of the ruin. |
+| `model` | asset | `""` | The original model. Set by Hex. |
+| `baked` | asset | `""` | The model after the ruin is applied (`.glb`). Set by Hex. |
 
 ## `AudioSource3D`
 

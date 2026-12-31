@@ -25,6 +25,10 @@ Plays animations of the model in the mesh of the same entity.
 | `look_at(bone: text, place: vec3, weight?: float)` |  | | Rotates a bone, for example the head, towards a world position within natural limits. `weight` is 0 to 1. Call it again when the position changes. |
 | `ik_to(bone: text, place: vec3, ik_weight?: float)` |  | | Holds a bone, for example a hand, at a world position. The two bones above it bend accordingly. Call it again when the position changes. |
 | `release_bone(bone: text)` |  | | Ends `rotate_bone`, `look_at` and `ik_to` of a bone, with a short blend. |
+| `shape_names` | list<text> | | Only to read. Names of the shape keys in the current model, in the order of `shape_weights`. |
+| `shape_weights` | list<float> | | Only to read. Current weights of the named shape keys, after animation and overrides. |
+| `set_shape_weight(name: text, weight: float)` |  | | Overrides a shape key by its name in the model. The value can be negative or greater than one. An unknown name is reported without changing any weights. |
+| `clear_shape_weight(name: text)` |  | | Returns a named shape key to its animated value or the default from the model. |
 
 ## `Locomotion3D`
 

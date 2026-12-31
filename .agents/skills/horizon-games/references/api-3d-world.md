@@ -197,10 +197,12 @@ Builds a house from the closed, sharp-cornered Path3D on the same entity.
 | `roof` | none, flat, gable, hip | `flat` | Roof shape. Pitched roofs use a flat roof when the outline has non-right angles. |
 | `roof_pitch` | angle | `35deg` | Pitch of a gable or hip roof. |
 | `roof_overhang` | float | `0.4` | Overhang beyond the walls in meters. |
+| `roof_thickness` | float | `0.18` | Vertical depth at the eaves in meters, from 0.01 to 2. |
 | `outer_material` | asset | `""` | Exterior wall material. |
 | `inner_material` | asset | `""` | Interior wall material. |
 | `floor_material` | asset | `""` | Floor material. |
-| `roof_material` | asset | `""` | Roof material. |
+| `roof_material` | asset | `""` | Roof surface material. Its tile size gives the repeat distance along the eaves and up the slope. |
+| `roof_trim_material` | asset | `""` | Underside and fascia material. Empty uses the roof material. |
 | `collision` | bool | `true` | Generates a triangle collider. |
 
 ## `Opening3D`

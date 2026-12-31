@@ -46,6 +46,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | `Joint3D` | Connects the body to another one or to the world, in their current position. |
 | `Breakable3D` | Breaks the model or block of the same entity into chunks on a strong impact. The shape of the chunks depends on the surface type: lumps for stone and brick, splinters for wood, shards for glass, clay and ice. |
 | `Cut3D` | Removes a part of the model or block of the same entity, for example a corner of a wall. Hex applies the cut and stores the result in a file, so it has no cost in the game. An entity can have several. |
+| `Ruin3D` | A recipe for turning the model or block beside it into a ruin. Hex applies the recipe and stores the result in a file. |
 | `AudioSource3D` | A sound with a position. |
 | `Footsteps3D` | Footstep sounds for a `CharacterBody3D` or anything else that moves on the ground. With an `Animator3D` below it, steps follow the feet of the model, otherwise the distance moved. Add a `FootstepSound3D` for each surface type. |
 | `FootstepSound3D` | The sound of `Footsteps3D` for a surface type. Several for the same type alternate. |
