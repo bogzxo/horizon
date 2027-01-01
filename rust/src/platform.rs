@@ -465,7 +465,12 @@ impl CaptureTarget {
         });
         Self {
             texture,
+            #[cfg(target_arch = "wasm32")]
             blitter: horizon_gpu::util::TextureBlitter::new(&gpu.device, format),
+            #[cfg(not(target_arch = "wasm32"))]
+            blitter: horizon_gpu::util::TextureBlitter::with_cache(
+                &gpu.device, format, horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+            ),
         }
     }
     fn matches(&self, [width, height]: [u32; 2], format: horizon_gpu::TextureFormat) -> bool {

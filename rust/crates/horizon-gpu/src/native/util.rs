@@ -105,6 +105,9 @@ impl DownloadBuffer {
 pub struct TextureBlitter(RenderPipeline);
 impl TextureBlitter {
     pub fn new(device: &Device, format: TextureFormat) -> Self {
+        Self::with_cache(device, format, None)
+    }
+    pub fn with_cache(device: &Device, format: TextureFormat, cache: Option<&PipelineCache>) -> Self {
         let label = Some("Horizon captured presentation");
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label,
@@ -142,7 +145,7 @@ impl TextureBlitter {
                 targets: &[Some(format.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache,
         }))
     }
     pub fn copy(&self, device: &Device, encoder: &mut CommandEncoder, source: &TextureView, target: &TextureView) {
