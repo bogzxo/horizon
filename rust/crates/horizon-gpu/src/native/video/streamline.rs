@@ -31,7 +31,7 @@ unsafe extern "C" {
     fn hz_sl_close(session: Ptr);
     fn hz_sl_upgrade(session: Ptr, factory: *mut Ptr) -> i32;
     fn hz_sl_attach(session: Ptr, device: Ptr, features: *mut i32) -> i32;
-    fn hz_sl_optimal(session: Ptr, quality: u32, width: u32, height: u32, size: *mut u32) -> i32;
+    fn hz_sl_optimal(session: Ptr, quality: u32, width: u32, height: u32, rays: u32, size: *mut u32) -> i32;
     fn hz_sl_reflex(session: Ptr, mode: u32, limit: u32) -> i32;
     fn hz_sl_camera(
         session: Ptr,
@@ -55,6 +55,8 @@ unsafe extern "C" {
         motion: Ptr,
         output: Ptr,
         generate: u32,
+        model: u32,
+        guides: *const Ptr,
     ) -> i32;
     fn hz_sl_generation(session: Ptr, view: u32, extra: u32) -> i32;
     fn hz_sl_display(session: Ptr, frame: u32, view: u32, list: Ptr, color: Ptr, ui: Ptr) -> i32;
@@ -133,17 +135,17 @@ impl Session {
     }
     pub fn attach(&mut self, device: &dyn driver::DynDevice) -> VideoResult<VideoSupport> {
         let dx = device.as_any().downcast_ref::<driver::dx12::Device>().ok_or(VideoError::Backend)?;
-        let mut features = [-4i32; 5];
+        let mut features = [-4i32; 6];
         // SAFETY: Context keeps this device alive longer than the session.
-        // The bridge writes exactly five signed feature results.
+        // The bridge writes exactly six signed feature results.
         result(unsafe { hz_sl_attach(self.0.as_ptr(), dx.raw_device().as_raw(), features.as_mut_ptr()) })?;
-        let [dlss, reflex, frame_generation, reflex_camera, frame_warp] = features.map(result);
-        Ok(VideoSupport { dlss, reflex, frame_generation, reflex_camera, frame_warp })
+        let [dlss, reflex, frame_generation, reflex_camera, frame_warp, ray_reconstruction] = features.map(result);
+        Ok(VideoSupport { dlss, reflex, frame_generation, reflex_camera, frame_warp, ray_reconstruction })
     }
-    pub fn optimal(&mut self, mode: DlssMode, [width, height]: [u32; 2]) -> VideoResult<[u32; 2]> {
+    pub fn optimal(&mut self, mode: DlssMode, [width, height]: [u32; 2], rays: bool) -> VideoResult<[u32; 2]> {
         let mut size = [0; 2];
         // SAFETY: the session is exclusive and the output holds both dimensions.
-        result(unsafe { hz_sl_optimal(self.0.as_ptr(), mode as u32, width, height, size.as_mut_ptr()) })?;
+        result(unsafe { hz_sl_optimal(self.0.as_ptr(), mode as u32, width, height, rays.into(), size.as_mut_ptr()) })?;
         if size.contains(&0) || size[0] > width || size[1] > height {
             return Err(VideoError::InvalidInput);
         }
@@ -240,6 +242,7 @@ impl Session {
     pub fn evaluate(&mut self, raw: &dyn driver::DynCommandEncoder, f: &Reconstruction) -> VideoResult<()> {
         let dx = raw.as_any().downcast_ref::<driver::dx12::CommandEncoder>().ok_or(VideoError::Backend)?;
         let [color, depth, motion, output] = f.textures.each_ref().map(resource);
+        let guides = f.guides.as_ref().map(|g| g.each_ref().map(resource));
         // SAFETY: this is an open list, outside any pass. Streamline borrows
         // it only during evaluation and restores the tagged resource states.
         let list = unsafe { dx.external_list().as_raw() };
@@ -258,6 +261,8 @@ impl Session {
                 motion,
                 output,
                 f.for_generation.into(),
+                f.model,
+                guides.as_ref().map_or(std::ptr::null(), |g| g.as_ptr()),
             )
         })
     }

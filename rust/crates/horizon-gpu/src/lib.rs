@@ -1,6 +1,9 @@
 //! Horizon GPU devices. Desktop builds talk to the native drivers.
 //! Only a browser uses WebGPU at run time.
 
+mod models;
+pub use models::{DlssModel, RayModel};
+
 #[cfg(target_arch = "wasm32")]
 pub use wgpu::*;
 

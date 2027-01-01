@@ -38,6 +38,8 @@ pub(super) enum Row {
     Warp,
     ViewWarp,
     WarpLimit,
+    Denoise,
+    Model,
 }
 
 use Row::*;
@@ -45,14 +47,14 @@ pub(super) const SECTIONS: [(&str, &[Row]); 4] = [
     ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
     ("Ray tracing", &[Sun, RtxGi, RayReflections, Reach, Geometry, Cache, History, Cells]),
-    ("Display", &[Reconstruction, Latency, Limit, Generation, Warp, WarpLimit]),
+    ("Display", &[Reconstruction, Latency, Limit, Generation, Warp, WarpLimit, Denoise, Model]),
 ];
 
 pub(super) const VIEWPORT: [(&str, &[Row]); 4] = [
     ("Quality", &[Detail, Textures, Shadows, Foliage, Fog]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom]),
     SECTIONS[2],
-    ("Camera", &[Reconstruction, Scale, Aa, ViewWarp, WarpLimit]),
+    ("Camera", &[Reconstruction, Scale, Aa, ViewWarp, WarpLimit, Denoise, Model]),
 ];
 
 pub(super) fn step<T: Copy + PartialEq>(value: &mut T, choices: &[(T, &'static str)], delta: i32) -> &'static str {
@@ -95,6 +97,8 @@ impl Row {
             Generation => "Frame generation",
             Warp | ViewWarp => "Camera warp",
             WarpLimit => "Maximum turn",
+            Denoise => "Ray Reconstruction",
+            Model => "DLSS model",
         }
     }
 
@@ -135,6 +139,10 @@ impl Row {
                 "Reduces queued work before display. Boost also requests higher GPU clocks and may use more power."
             }
             Limit => "Caps real frames through Reflex. Generated frames are counted separately.",
+            Denoise => "Reconstruct noisy light and reflections using surface data. Requires DLSS or DLAA.",
+            Model => {
+                "Auto lets the driver choose a model. Ray Reconstruction and Super Resolution use different models."
+            }
             ViewWarp => {
                 "Use the latest mouse position while looking around with the right button. Picking stays exact."
             }
@@ -158,6 +166,8 @@ impl Row {
             }
             Sun | RayReflections | Reach | Geometry => caps.rays,
             RtxGi | Cache | History | Cells => caps.gi,
+            Denoise if caps.ray_reconstruction.is_some() => caps.ray_reconstruction,
+            Denoise | Model if !has_dlss => Some("Select DLSS or DLAA under Upscaling first."),
             Latency | Limit => caps.reflex,
             ViewWarp if !cfg!(any(target_os = "windows", target_os = "macos")) => {
                 Some("Late viewport input requires Windows or macOS.")
@@ -329,6 +339,19 @@ impl Row {
                 }
                 label
             }
+            Denoise => step(&mut v.ray_reconstruction, modes, delta),
+            Model if v.ray_reconstruction == Switch3D::On && caps.ray_reconstruction.is_none() => {
+                use crate::render3d::RayModel as M;
+                step(&mut v.ray_model, &[(M::Automatic, "Auto"), (M::D, "RR D"), (M::E, "RR E"), (M::F, "RR F")], delta)
+            }
+            Model => {
+                use crate::render3d::DlssModel as M;
+                step(
+                    &mut v.dlss_model,
+                    &[(M::Automatic, "Auto"), (M::J, "J"), (M::K, "K"), (M::L, "L"), (M::M, "M")],
+                    delta,
+                )
+            }
             Warp | ViewWarp => {
                 let choices = [
                     (None, "Auto"),
@@ -408,7 +431,8 @@ impl Row {
                 Reconstruction3D::Dlss(DlssQuality::Dlaa) => "DLAA".into(),
                 Reconstruction3D::Dlss(_) => "DLSS".into(),
             },
-            Latency | Limit | Generation | ViewWarp | Warp | WarpLimit => return None,
+            Denoise => on(view.dlss.ray_reconstruction && view.reconstruction != Reconstruction3D::Native),
+            Model | Latency | Limit | Generation | ViewWarp | Warp | WarpLimit => return None,
         };
         Some(format!("Auto  /  {value}"))
     }

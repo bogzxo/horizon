@@ -9,6 +9,13 @@
 @group(0) @binding(5) var distances: texture_2d<f32>;
 @group(0) @binding(6) var resolved: texture_storage_2d<rgba16float,write>;
 
+struct Settings {
+    sun: vec3<f32>, reach: f32,
+    sunlight: vec3<f32>, count: u32,
+    ambient: vec3<f32>, neural: u32,
+}
+@group(0) @binding(7) var<uniform> settings: Settings;
+
 const SIDE = 12u;
 var<workgroup> light: array<vec4<f32>,144>;
 var<workgroup> planes: array<vec4<f32>,144>;
@@ -31,6 +38,33 @@ fn read_surface(i:u32, group:vec2<u32>) {
     spread[i] = textureLoad(material,pixel,0).x;
 }
 
+// A single ray that found a tiny emitter represents much less than the
+// whole lobe. Remove just these outliers before neural reconstruction.
+// Keep the original ray, hue, alpha and hit distance everywhere else.
+fn guard_ray(centre:u32, own:vec4<f32>, f:vec4<f32>) -> vec4<f32> {
+    let luma = vec3<f32>(0.2126,0.7152,0.0722);
+    let y = dot(own.rgb,luma);
+    if y < 0.25 { return own; }
+    var near = 0u;
+    var high = 0.0;
+    var second = 0.0;
+    for (var j=0u; j<3u; j++) {
+        for (var i=0u; i<3u; i++) {
+            let k = centre + i + j*SIDE - SIDE - 1u;
+            let g = planes[k];
+            if k == centre || abs(g.w-f.w)>0.045*f.w || dot(f.xyz,g.xyz)<0.83
+                || abs(spread[k]-spread[centre])>0.12 { continue; }
+            let neighbour = dot(light[k].rgb,luma);
+            second = max(second,min(neighbour,high));
+            high = max(high,neighbour);
+            near++;
+        }
+    }
+    if near < 3u { return own; }
+    let ceiling = max(0.25, 3.0 * second);
+    return vec4<f32>(own.rgb * min(1.0,ceiling/y),own.a);
+}
+
 fn integrate(pixel:vec2<u32>, centre:u32) -> vec4<f32> {
     let own = light[centre];
     let f = planes[centre];
@@ -41,6 +75,7 @@ fn integrate(pixel:vec2<u32>, centre:u32) -> vec4<f32> {
     let cone = r * r * view.viewport.y * ray / max(eye + ray,0.001);
     let share = smoothstep(0.3, 1.8, cone);
     if share <= 0.0 { return own; }
+    if settings.neural != 0u { return mix(own,guard_ray(centre,own,f),share); }
     var sum = vec4<f32>(0.0);
     var total = 0.0;
     let extent = select(1u,2u,cone > 1.0);

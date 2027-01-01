@@ -13,6 +13,7 @@
 #include <sl_security.h>
 #include <sl_dlss.h>
 #include <sl_dlss_g.h>
+#include <sl_dlss_d.h>
 #include <sl_pcl.h>
 #include <sl_reflex.h>
 #ifdef HZ_NGX_WARP
@@ -57,6 +58,8 @@ struct Session {
     CORE(slUpgradeInterface);
     CORE(slDLSSGetOptimalSettings);
     CORE(slDLSSSetOptions);
+    CORE(slDLSSDGetOptimalSettings);
+    CORE(slDLSSDSetOptions);
     CORE(slDLSSGGetState);
     CORE(slDLSSGSetOptions);
     CORE(slReflexGetState);
@@ -96,7 +99,8 @@ struct Session {
         #undef IMPORT
         using Flags = sl::PreferenceFlags;
         static constexpr sl::Feature features[] = {
-            sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS_G
+            sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS_G,
+            sl::kFeatureDLSS_RR
         };
         sl::Preferences pref{};
         pref.showConsole = false;
@@ -149,6 +153,9 @@ struct Session {
         results[3] = results[1];
         if (!results[3] && !(FEATURE(Reflex, slReflexSetCameraData) &&
                              FEATURE(Reflex, slReflexGetPredictedCameraData))) results[3] = fail_api;
+        results[5] = supported(sl::kFeatureDLSS_RR, adapter);
+        if (!results[5] && !(FEATURE(DLSS_RR, slDLSSDGetOptimalSettings) &&
+                             FEATURE(DLSS_RR, slDLSSDSetOptions))) results[5] = fail_api;
         #undef FEATURE
     }
 };
@@ -167,6 +174,20 @@ sl::DLSSOptions options(uint32_t quality, uint32_t width, uint32_t height) {
     o.outputHeight = height;
     o.colorBuffersHDR = sl::Boolean::eTrue;
     o.useAutoExposure = sl::Boolean::eTrue;
+    return o;
+}
+template<class T, class Model> void select_model(T& o, Model model) {
+    o.dlaaPreset = o.qualityPreset = o.balancedPreset = o.performancePreset =
+        o.ultraPerformancePreset = model;
+}
+
+sl::DLSSDOptions ray_options(uint32_t quality, uint32_t width, uint32_t height) {
+    sl::DLSSDOptions o{};
+    o.mode = options(quality,width,height).mode;
+    o.outputWidth = width;
+    o.outputHeight = height;
+    o.colorBuffersHDR = sl::Boolean::eTrue;
+    o.normalRoughnessMode = sl::DLSSDNormalRoughnessMode::ePacked;
     return o;
 }
 } // namespace
@@ -192,7 +213,17 @@ extern "C" int hz_sl_attach(Session* s, ID3D12Device* device, int* results) noex
     return 0;
 } catch (...) { return bridge_exception; }
 
-extern "C" int hz_sl_optimal(Session* s, uint32_t quality, uint32_t w, uint32_t h, uint32_t* size) noexcept try {
+extern "C" int hz_sl_optimal(Session* s, uint32_t quality, uint32_t w, uint32_t h, uint32_t rays,
+                             uint32_t* size) noexcept try {
+    if (rays) {
+        if (!s->slDLSSDGetOptimalSettings) return unavailable;
+        sl::DLSSDOptimalSettings answer{};
+        auto result = s->slDLSSDGetOptimalSettings(ray_options(quality,w,h), answer);
+        if (!ok(result)) return code(result);
+        size[0] = answer.optimalRenderWidth;
+        size[1] = answer.optimalRenderHeight;
+        return 0;
+    }
     if (!s->slDLSSGetOptimalSettings) return unavailable;
     sl::DLSSOptimalSettings answer{};
     auto result = s->slDLSSGetOptimalSettings(options(quality,w,h), answer);
@@ -311,16 +342,39 @@ static sl::Constants constants(const Camera& in) {
 
 constexpr uint32_t sampled = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+static void ray_camera(sl::DLSSDOptions& o, const Camera& c) {
+    // Row-vector matrices. View space looks down -Z. Surface normals and
+    // hit distances are in world space, and the origin is not rebased.
+    const auto r = c.right, u = c.up, f = c.forward, p = c.position;
+    auto dot = [p](const float* a) { return p[0]*a[0] + p[1]*a[1] + p[2]*a[2]; };
+    for (int i=0; i<3; ++i) o.worldToCameraView.setRow(i,{r[i], u[i], -f[i], 0});
+    o.worldToCameraView.setRow(3,{-dot(r), -dot(u), dot(f), 1});
+    o.cameraViewToWorld.setRow(0,{r[0],r[1],r[2],0});
+    o.cameraViewToWorld.setRow(1,{u[0],u[1],u[2],0});
+    o.cameraViewToWorld.setRow(2,{-f[0],-f[1],-f[2],0});
+    o.cameraViewToWorld.setRow(3,{p[0],p[1],p[2],1});
+}
+
 extern "C" int hz_sl_evaluate(Session* s, uint32_t frame, uint32_t view, uint32_t quality, const Camera* camera,
     ID3D12GraphicsCommandList* cmd, ID3D12Resource* input, ID3D12Resource* depth, ID3D12Resource* motion,
-    ID3D12Resource* output, uint32_t for_generation) noexcept try {
-    if (!s->slDLSSSetOptions) return unavailable;
+    ID3D12Resource* output, uint32_t for_generation, uint32_t model, ID3D12Resource* const* guides) noexcept try {
+    if (guides ? !s->slDLSSDSetOptions : !s->slDLSSSetOptions) return unavailable;
     if (auto failure = frame_token(s,frame)) return failure;
     const sl::ViewportHandle viewport{view};
     const auto src = input->GetDesc(), dst = output->GetDesc();
     const sl::Extent from{0,0,static_cast<uint32_t>(src.Width),src.Height};
     const sl::Extent to{0,0,static_cast<uint32_t>(dst.Width),dst.Height};
-    auto result = s->slDLSSSetOptions(viewport, options(quality,to.width,to.height));
+    Result result;
+    if (guides) {
+        auto o = ray_options(quality,to.width,to.height);
+        select_model(o, static_cast<sl::DLSSDPreset>(model));
+        ray_camera(o,*camera);
+        result = s->slDLSSDSetOptions(viewport,o);
+    } else {
+        auto o = options(quality,to.width,to.height);
+        select_model(o, static_cast<sl::DLSSPreset>(model));
+        result = s->slDLSSSetOptions(viewport,o);
+    }
     if (!ok(result)) return code(result);
     result = s->slSetConstants(constants(*camera),*s->frame,viewport);
     if (!ok(result)) return code(result);
@@ -340,7 +394,20 @@ extern "C" int hz_sl_evaluate(Session* s, uint32_t frame, uint32_t view, uint32_
     result = s->slSetTagForFrame(*s->frame, viewport, tags, uint32_t(std::size(tags)), cmd);
     if (!ok(result)) return code(result);
     const sl::BaseStructure* inputs[] = { &viewport };
-    return code(s->slEvaluateFeature(sl::kFeatureDLSS, *s->frame, inputs, 1, cmd));
+    if (!guides) return code(s->slEvaluateFeature(sl::kFeatureDLSS, *s->frame, inputs, 1, cmd));
+    sl::Resource diffuse{Type::eTex2d,guides[0],sampled};
+    sl::Resource specular{Type::eTex2d,guides[1],sampled};
+    sl::Resource surface{Type::eTex2d,guides[2],sampled};
+    sl::Resource distance{Type::eTex2d,guides[3],sampled};
+    sl::ResourceTag ray_tags[] = {
+        {&diffuse,sl::kBufferTypeAlbedo,Life::eValidUntilEvaluate,&from},
+        {&specular,sl::kBufferTypeSpecularAlbedo,Life::eValidUntilEvaluate,&from},
+        {&surface,sl::kBufferTypeNormalRoughness,Life::eValidUntilEvaluate,&from},
+        {&distance,sl::kBufferTypeSpecularHitDistance,Life::eValidUntilEvaluate,&from},
+    };
+    result = s->slSetTagForFrame(*s->frame, viewport, ray_tags, uint32_t(std::size(ray_tags)), cmd);
+    if (!ok(result)) return code(result);
+    return code(s->slEvaluateFeature(sl::kFeatureDLSS_RR, *s->frame, inputs, 1, cmd));
 } catch (...) { return bridge_exception; }
 
 extern "C" int hz_sl_free(Session* s, uint32_t view) noexcept try {

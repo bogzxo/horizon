@@ -502,12 +502,26 @@ pub enum DlssQuality {
     UltraPerformance,
 }
 
+pub use horizon_gpu::{DlssModel, RayModel};
+
+/// Model choices for a DLSS view. The default follows the installed driver.
+/// Ray Reconstruction replaces the scaling pass and needs noisy lighting,
+/// per-pixel surface data and specular hit distances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DlssOptions3D {
+    pub model: DlssModel,
+    pub ray_reconstruction: bool,
+    pub ray_model: RayModel,
+}
+
 /// The primary view. An active provider has actually recorded a frame.
 /// The first frame and a switch of mode may still be awaiting evaluation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReconstructionStats {
     pub requested: Reconstruction3D,
     pub active: Reconstruction3D,
+    /// True only after the device accepted the guided neural reconstruction.
+    pub ray_reconstruction: bool,
     pub rendered: [u32; 2],
     pub output: [u32; 2],
     pub fallback: Option<std::sync::Arc<str>>,
@@ -535,6 +549,7 @@ pub struct Settings3D {
     pub coarser_leaves: bool,
     pub render_scale: f32,
     pub reconstruction: Reconstruction3D,
+    pub dlss: DlssOptions3D,
     /// Texels of the shadow atlas. Its width counts as the power of two below it.
     pub shadow_pool: [u32; 2],
     /// Pages of the shadow atlas a view may draw in one frame, 0 for no limit. The others show their old shadow for a few
@@ -625,6 +640,7 @@ impl Default for Settings3D {
             coarser_leaves: false,
             render_scale: 1.0,
             reconstruction: Reconstruction3D::Native,
+            dlss: DlssOptions3D::default(),
             shadow_pool: [4096, 4096],
             shadow_page_limit: 256,
             shadow_work_limit: 12_000,

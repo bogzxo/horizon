@@ -37,6 +37,14 @@ fn query_real_provider_and_mark_a_frame() {
     for mode in
         [DlssMode::Dlaa, DlssMode::Quality, DlssMode::Balanced, DlssMode::Performance, DlssMode::UltraPerformance]
     {
+        let rr = device.dlss_rr_input_size(mode, [1920, 1080]);
+        if let Err(why) = services.ray_reconstruction {
+            assert_eq!(rr, Err(why));
+        } else {
+            let [w, h] = rr.unwrap();
+            assert!(w > 0 && h > 0 && w <= 1920 && h <= 1080);
+            eprintln!("Ray Reconstruction {mode:?} {w}x{h}");
+        }
         let size = device.dlss_input_size(mode, [1920, 1080]);
         if let Err(why) = services.dlss {
             assert_eq!(size, Err(why));
@@ -135,13 +143,26 @@ fn camera() -> ReconstructionCamera {
 #[test]
 #[ignore = "native NVIDIA DLSS integration"]
 fn dlss_reconstructs_a_two_color_hdr_frame() {
+    reconstruct(false);
+}
+
+#[test]
+#[ignore = "native NVIDIA DLSS Ray Reconstruction integration"]
+fn ray_reconstruction_accepts_materials_normals_and_hit_distance() {
+    reconstruct(true);
+}
+
+fn reconstruct(rays: bool) {
     use TextureFormat::*;
     use TextureUsages as U;
     let (device, queue) = open();
-    if let Err(why) = device.video_support().dlss {
+    let services = device.video_support();
+    if let Err(why) = if rays { services.ray_reconstruction } else { services.dlss } {
         eprintln!("DLSS unavailable: {why}");
         assert!(
-            !cfg!(horizon_streamline)
+            rays && !std::env::var_os("HORIZON_STREAMLINE")
+                .is_some_and(|p| std::path::PathBuf::from(p).join("sl.dlss_d.dll").exists())
+                || !cfg!(horizon_streamline)
                 || std::env::var_os("HORIZON_STREAMLINE").is_none()
                 || device.adapter_info().backend != Backend::Dx12
                 || !device.adapter_info().name.contains("RTX 3060")
@@ -150,7 +171,9 @@ fn dlss_reconstructs_a_two_color_hdr_frame() {
     }
     let mode = DlssMode::Quality;
     let output_size = [1920, 1080];
-    let [w, h] = device.dlss_input_size(mode, output_size).unwrap();
+    let [w, h] =
+        if rays { device.dlss_rr_input_size(mode, output_size) } else { device.dlss_input_size(mode, output_size) }
+            .unwrap();
     let make = |[width, height]: [u32; 2], format, usage| {
         device.create_texture(&TextureDescriptor {
             label: Some("DLSS proof"),
@@ -185,6 +208,19 @@ fn dlss_reconstructs_a_two_color_hdr_frame() {
     upload(&color, bytemuck::cast_slice(&pixels), w * 8);
     upload(&depth, bytemuck::cast_slice(&vec![0.25f32; (w * h) as usize]), w * 4);
     upload(&motion, &vec![0; (w * h * 4) as usize], w * 4);
+    let guides = rays.then(|| {
+        let diffuse = make([w, h], Rgba16Float, source);
+        let specular = make([w, h], Rgba16Float, source);
+        let normal = make([w, h], Rgba16Float, source);
+        let distance = make([w, h], R32Float, source);
+        upload(&diffuse, bytemuck::cast_slice(&pixels), w * 8);
+        pixels.fill([0x291f, 0x291f, 0x291f, 0x3c00]);
+        upload(&specular, bytemuck::cast_slice(&pixels), w * 8);
+        pixels.fill([0, 0, 0x3c00, 0x3800]);
+        upload(&normal, bytemuck::cast_slice(&pixels), w * 8);
+        upload(&distance, bytemuck::cast_slice(&vec![2.0f32; (w * h) as usize]), w * 4);
+        [diffuse, specular, normal, distance]
+    });
     let readback = device.create_buffer(&BufferDescriptor {
         label: Some("DLSS output"),
         size: 1920 * 8,
@@ -194,7 +230,7 @@ fn dlss_reconstructs_a_two_color_hdr_frame() {
     for frame in 1..=3 {
         let mut encoder = device.create_command_encoder(&Default::default());
         let fallback = device.create_command_encoder(&Default::default()).finish();
-        let request = DlssFrame {
+        let request = || DlssFrame {
             frame,
             view: 0,
             mode,
@@ -205,7 +241,23 @@ fn dlss_reconstructs_a_two_color_hdr_frame() {
             output: &output,
             for_generation: false,
         };
-        let status = encoder.dlss(request, fallback).unwrap();
+        let status = if let Some([diffuse, specular, normal, distance]) = &guides {
+            let packet = |hit| RayGuides {
+                diffuse_albedo: diffuse,
+                specular_albedo: specular,
+                normal_roughness: normal,
+                specular_hit_distance: hit,
+            };
+            let empty = device.create_command_encoder(&Default::default()).finish();
+            assert_eq!(
+                encoder.dlss_ray_reconstruction(request(), packet(&depth), RayModel::Automatic, empty).unwrap_err(),
+                VideoError::InvalidInput
+            );
+            encoder.dlss_ray_reconstruction(request(), packet(distance), RayModel::F, fallback)
+        } else {
+            encoder.dlss_with_model(request(), DlssModel::K, fallback)
+        }
+        .unwrap();
         assert_eq!(status.result(), None);
         encoder.copy_texture_to_buffer(
             TexelCopyTextureInfo { origin: Origin3d { x: 0, y: 540, z: 0 }, ..output.as_image_copy() },

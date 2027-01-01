@@ -11,6 +11,7 @@ fn window() -> GraphicsWindow3D {
         adapter: "Test".to_string(),
         backend: "Test".to_string(),
         dlss: None,
+        ray_reconstruction: None,
         rays: None,
         gi: None,
         reflex: None,
@@ -229,4 +230,36 @@ fn camera_controls_are_specific_to_the_host_and_respect_the_driver() {
         w.revert();
         assert_eq!(w.preview.current().warp_limit_mdeg, None);
     }
+}
+
+#[test]
+fn model_choices_follow_the_effective_reconstruction_without_overwriting_inheritance() {
+    use crate::render3d::{DlssModel, DlssQuality, RayModel, Reconstruction3D};
+    let mut w = window();
+    w.section(3);
+    let edit = |w: &mut GraphicsWindow3D, row| {
+        let i = w.rows().iter().position(|r| *r == row).unwrap();
+        w.change(Target::Row(i, 1), 1);
+    };
+    assert!(w.disabled(Row::Denoise).is_some());
+    let mut view = Quality3D::Quality.settings().unwrap();
+    view.reconstruction = Reconstruction3D::Dlss(DlssQuality::Quality);
+    view.dlss.ray_reconstruction = true;
+    w.observe(&view);
+    edit(&mut w, Row::Model);
+    let graphics = w.preview.current().graphics;
+    assert_eq!(graphics.ray_model, RayModel::D);
+    assert_eq!(graphics.ray_reconstruction, Switch3D::Auto);
+    assert_eq!(graphics.dlss_model, DlssModel::Automatic);
+    edit(&mut w, Row::Denoise);
+    edit(&mut w, Row::Denoise);
+    edit(&mut w, Row::Model);
+    let graphics = w.preview.current().graphics;
+    assert_eq!(graphics.ray_model, RayModel::D);
+    assert_eq!(graphics.dlss_model, DlssModel::J);
+    graphics.apply(&mut view);
+    assert!(!view.dlss.ray_reconstruction);
+    assert_eq!(view.dlss.model, DlssModel::J);
+    w.support.ray_reconstruction = Some("No RR");
+    assert_eq!(w.disabled(Row::Denoise), Some("No RR"));
 }

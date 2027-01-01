@@ -11,6 +11,97 @@ pub(super) struct Reconstruct {
     pub output: Target,
     inputs: Draw,
     fallback: Draw,
+    guides: Option<Box<Guides>>,
+}
+
+/// Kept only while the active view uses neural ray reconstruction.
+/// A cleared miss image covers the first frame before the TLAS is ready,
+/// or a diffuse-only scene with no specular rays.
+struct Guides {
+    input: Draw,
+    diffuse: Target,
+    specular: Target,
+    surface: Target,
+    misses: Option<Target>,
+    captured: u32,
+}
+
+impl Guides {
+    fn new(ctx: &FrameContext<'_>, table: &gpu::TextureView, linear: &gpu::Sampler) -> Self {
+        use BindingResource::{Sampler, TextureView as Texture};
+        let device = ctx.gpu;
+        let t = &*ctx.targets;
+        let target = |name| Target::new(device, name, t.size, 1, F::Rgba16Float, TextureUsages::RENDER_ATTACHMENT);
+        let shader = device.device.create_shader_module(gpu::include_wgsl!("guides.wgsl"));
+        let input = Draw::new(
+            device,
+            &shader,
+            "capture_guides",
+            &[F::Rgba16Float; 3],
+            &[
+                (0, t.uniform.as_entire_binding()),
+                (1, Texture(&t.depth.view)),
+                (2, Texture(&t.gb_color.view)),
+                (3, Texture(&t.gb_normal.view)),
+                (4, Texture(&t.gb_params.view)),
+                (5, Texture(table)),
+                (6, Sampler(linear)),
+            ],
+        );
+        Self {
+            input,
+            diffuse: target("Diffuse albedo"),
+            specular: target("Specular albedo"),
+            surface: target("Normal and roughness"),
+            misses: None,
+            captured: ctx.frame,
+        }
+    }
+
+    fn capture(&mut self, ctx: &mut FrameContext<'_>) {
+        self.captured = ctx.frame;
+        self.input.draw(&mut ctx.encoder, [&self.diffuse, &self.specular, &self.surface], "Ray reconstruction guides");
+        if ctx.targets.specular_hit.is_none() && self.misses.is_none() {
+            let blank = Target::new(
+                ctx.gpu,
+                "No specular hit",
+                ctx.targets.size,
+                1,
+                F::R32Float,
+                TextureUsages::RENDER_ATTACHMENT,
+            );
+            drop(ctx.encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Clear specular misses"),
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: &blank.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                        store: gpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            }));
+            self.misses = Some(blank);
+        } else if ctx.targets.specular_hit.is_some() {
+            self.misses = None;
+        }
+    }
+
+    fn inputs<'a>(&'a self, frame: u32, t: &'a ViewResources) -> Option<gpu::RayGuides<'a>> {
+        if self.captured != frame {
+            return None;
+        }
+        let distance =
+            t.specular_hit.as_ref().map(|v| v.texture()).or_else(|| self.misses.as_ref().map(|t| &t.texture))?;
+        Some(gpu::RayGuides {
+            diffuse_albedo: &self.diffuse.texture,
+            specular_albedo: &self.specular.texture,
+            normal_roughness: &self.surface.texture,
+            specular_hit_distance: distance,
+        })
+    }
 }
 
 struct Draw {
@@ -101,7 +192,11 @@ impl Reconstruct {
             &[HDR_FORMAT],
             &[(2, Texture(&targets.hdr.view)), (3, Sampler(linear))],
         );
-        Self { depth, motion, output, inputs, fallback }
+        Self { depth, motion, output, inputs, fallback, guides: None }
+    }
+
+    pub fn capture(&mut self, ctx: &mut FrameContext<'_>, table: &gpu::TextureView, linear: &gpu::Sampler) {
+        self.guides.get_or_insert_with(|| Box::new(Guides::new(ctx, table, linear))).capture(ctx);
     }
 
     pub fn record(&self, ctx: &mut FrameContext<'_>, reset: bool) {
@@ -120,7 +215,16 @@ impl Reconstruct {
             output: &self.output.texture,
             for_generation: ctx.targets.video.1,
         };
-        let evaluation = ctx.encoder.dlss(request, fallback.finish());
+        let options = ctx.targets.resolution.dlss;
+        let evaluation = if options.ray_reconstruction {
+            if let Some(inputs) = self.guides.as_ref().and_then(|g| g.inputs(ctx.frame, ctx.targets)) {
+                ctx.encoder.dlss_ray_reconstruction(request, inputs, options.ray_model, fallback.finish())
+            } else {
+                Err(gpu::VideoError::InvalidInput)
+            }
+        } else {
+            ctx.encoder.dlss_with_model(request, options.model, fallback.finish())
+        };
         if evaluation.is_err() {
             self.fallback.draw(&mut ctx.encoder, [&self.output], "Invalid reconstruction inputs");
         }

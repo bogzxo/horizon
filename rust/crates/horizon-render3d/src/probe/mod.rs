@@ -434,7 +434,7 @@ impl Probe {
             target.view = level(&target.texture, 0);
             let tiles = size.map(|v| v.div_ceil(8));
             let spreads = Target::new(ctx.gpu, "spread of reflections", tiles, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING);
-            let softens = rays && crate::trial::SOFT_REFLECTIONS.on() && !crate::trial::ROUGH_HALF.on() && !turns::Turns::wanted(ctx);
+            let softens = rays && !ctx.targets.resolution.dlss.ray_reconstruction && crate::trial::SOFT_REFLECTIONS.on() && !crate::trial::ROUGH_HALF.on() && !turns::Turns::wanted(ctx);
             let sharp = softens.then(|| kit.sharp(ctx, &target.view, &spreads.view));
             let mirrored = Mirrored {
                 near: Target::new(ctx.gpu, "nearest depths of the last frame", near_size, 1, HZB_FORMAT, TextureUsages::COPY_DST),

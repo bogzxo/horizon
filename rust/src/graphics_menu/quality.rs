@@ -217,6 +217,20 @@ impl GraphicsWindow3D {
     fn selected(&self) -> usize {
         PRESETS.iter().position(|(q, _)| *q == self.preview.selected).unwrap_or_default()
     }
+    fn edit_row(&self, row: Row, current: &mut Preset3D, by: i32) -> &'static str {
+        let saved = current.graphics.ray_reconstruction;
+        if row == Row::Model
+            && saved == crate::components3d::Switch3D::Auto
+            && self.observed.as_ref().is_some_and(|s| s.dlss.ray_reconstruction)
+        {
+            current.graphics.ray_reconstruction = crate::components3d::Switch3D::On;
+        }
+        let label = row.change(current, &self.support, by);
+        if row == Row::Model {
+            current.graphics.ray_reconstruction = saved;
+        }
+        label
+    }
     fn disabled(&self, row: Row) -> Option<&'static str> {
         let mut current = self.preview.current();
         if current.graphics.upscaling == crate::components3d::Upscaling3D::Auto
@@ -257,7 +271,7 @@ impl GraphicsWindow3D {
                     return;
                 }
                 let mut current = self.preview.current();
-                row.change(&mut current, &self.support, if dir != 0 { dir } else { by });
+                self.edit_row(row, &mut current, if dir != 0 { dir } else { by });
                 self.preview.set_current(current);
             }
             Target::Grip => {}

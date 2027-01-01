@@ -2493,6 +2493,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "pollster 1.0.3",
  "raw-window-handle",
+ "serde",
  "smallvec",
  "thiserror 2.0.21",
  "wgpu",

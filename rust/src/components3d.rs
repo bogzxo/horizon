@@ -683,6 +683,9 @@ pub struct ByHand3D {
     pub ray_reflections: Switch3D,
     pub rtxgi: Switch3D,
     pub upscaling: Upscaling3D,
+    pub ray_reconstruction: Switch3D,
+    pub dlss_model: crate::render3d::DlssModel,
+    pub ray_model: crate::render3d::RayModel,
     pub ray_distance: Option<f32>,
     pub ray_geometry_mib: Option<u32>,
     pub ray_cache_mib: Option<u32>,
@@ -709,6 +712,9 @@ impl ByHand3D {
         settings.rays.reflections = self.ray_reflections.or(settings.rays.reflections);
         if self.ray_reflections == Switch3D::On && self.reflections != Switch3D::Off { settings.reflections = true; }
         self.upscaling.apply(settings);
+        settings.dlss.ray_reconstruction = self.ray_reconstruction.or(settings.dlss.ray_reconstruction);
+        if self.dlss_model != Default::default() { settings.dlss.model = self.dlss_model; }
+        if self.ray_model != Default::default() { settings.dlss.ray_model = self.ray_model; }
         if let Some(distance) = self.ray_distance { settings.rays.distance = distance; }
         if let Some(limit) = self.ray_geometry_mib { settings.rays.geometry_mib = limit; }
         if let Some(limit) = self.ray_cache_mib { settings.rays.cache_mib = limit; }

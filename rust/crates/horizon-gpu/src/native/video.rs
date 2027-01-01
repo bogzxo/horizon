@@ -1,6 +1,7 @@
 //! Native reconstruction and low-latency services. An unsupported provider
 //! is explicit and never changes simulation timing or selects another vendor.
 use super::*;
+use crate::{DlssModel, RayModel};
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +125,8 @@ pub type VideoResult<T> = Result<T, VideoError>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoSupport {
     pub dlss: VideoResult<()>,
+    /// Ray Reconstruction is a separate neural model and runtime.
+    pub ray_reconstruction: VideoResult<()>,
     pub reflex: VideoResult<()>,
     /// Camera submission and prediction. Independent of presentation warp.
     pub reflex_camera: VideoResult<()>,
@@ -134,7 +137,14 @@ pub struct VideoSupport {
 
 impl VideoSupport {
     fn unavailable(e: VideoError) -> Self {
-        Self { dlss: Err(e), reflex: Err(e), reflex_camera: Err(e), frame_warp: Err(e), frame_generation: Err(e) }
+        Self {
+            dlss: Err(e),
+            ray_reconstruction: Err(e),
+            reflex: Err(e),
+            reflex_camera: Err(e),
+            frame_warp: Err(e),
+            frame_generation: Err(e),
+        }
     }
 }
 
@@ -236,14 +246,23 @@ impl Device {
     /// The provider chooses the render dimensions. Cache the answer until the mode or output size changes.
     pub fn dlss_input_size(&self, mode: DlssMode, size: [u32; 2]) -> VideoResult<[u32; 2]> {
         self.video_support().dlss?;
+        self.optimal_input(mode, size, false)
+    }
+    /// Query the Ray Reconstruction plugin independently. Its supported
+    /// sizes may differ from those for ordinary Super Resolution.
+    pub fn dlss_rr_input_size(&self, mode: DlssMode, size: [u32; 2]) -> VideoResult<[u32; 2]> {
+        self.video_support().ray_reconstruction?;
+        self.optimal_input(mode, size, true)
+    }
+    fn optimal_input(&self, mode: DlssMode, size: [u32; 2], rays: bool) -> VideoResult<[u32; 2]> {
         if size.contains(&0) {
             return Err(VideoError::InvalidInput);
         }
         #[cfg(horizon_streamline)]
         if let Some(s) = &self.0.ctx.video.session {
-            return s.lock().optimal(mode, size);
+            return s.lock().optimal(mode, size, rays);
         }
-        let _ = mode;
+        let _ = (mode, rays);
         Err(VideoError::NotBuilt)
     }
     pub fn set_reflex(&self, mode: ReflexMode, frame_limit_us: u32) -> VideoResult<()> {
@@ -337,6 +356,17 @@ mod warp;
 pub(super) use warp::WarpDispatch;
 pub use warp::{FrameWarp, WarpInputs};
 
+/// All guides are at the input color resolution and match its jitter.
+/// The three material buffers are linear RGBA16F and distance is R32F.
+pub struct RayGuides<'a> {
+    pub diffuse_albedo: &'a Texture,
+    pub specular_albedo: &'a Texture,
+    /// World-space shading normal in xyz and perceptual roughness in w.
+    pub normal_roughness: &'a Texture,
+    /// World units from the primary surface. Zero means no specular hit.
+    pub specular_hit_distance: &'a Texture,
+}
+
 /// The four images are complete, non-aliased, single-sample 2D allocations.
 /// Color is scene-linear HDR, depth reversed and velocity unjittered.
 pub struct DlssFrame<'a> {
@@ -370,6 +400,8 @@ pub(super) struct Reconstruction {
     mode: DlssMode,
     camera: ReconstructionCamera,
     textures: [Texture; 4],
+    model: u32,
+    guides: Option<Box<[Texture; 4]>>,
     for_generation: bool,
     evaluation: Evaluation,
     fallback: CommandBuffer,
@@ -380,8 +412,41 @@ impl CommandEncoder {
     /// submission, execute the supplied replacement commands in its place.
     /// Validation errors are returned immediately without recording any work.
     pub fn dlss(&mut self, request: DlssFrame<'_>, fallback: CommandBuffer) -> VideoResult<Evaluation> {
+        self.dlss_with_model(request, DlssModel::Automatic, fallback)
+    }
+
+    /// Super Resolution and DLAA with a specific model preference.
+    pub fn dlss_with_model(
+        &mut self,
+        request: DlssFrame<'_>,
+        model: DlssModel,
+        fallback: CommandBuffer,
+    ) -> VideoResult<Evaluation> {
+        self.stream.ctx.video.support.dlss?;
+        self.reconstruct_frame(request, model as u32, None, fallback)
+    }
+
+    /// Reconstruct the noisy lighting and upscale in one provider evaluation.
+    /// Never stack a second SR dispatch on the reconstructed output.
+    pub fn dlss_ray_reconstruction(
+        &mut self,
+        request: DlssFrame<'_>,
+        guides: RayGuides<'_>,
+        model: RayModel,
+        fallback: CommandBuffer,
+    ) -> VideoResult<Evaluation> {
+        self.stream.ctx.video.support.ray_reconstruction?;
+        self.reconstruct_frame(request, model as u32, Some(guides), fallback)
+    }
+
+    fn reconstruct_frame(
+        &mut self,
+        request: DlssFrame<'_>,
+        model: u32,
+        guides: Option<RayGuides<'_>>,
+        fallback: CommandBuffer,
+    ) -> VideoResult<Evaluation> {
         let ctx = &self.stream.ctx;
-        ctx.video.support.dlss?;
         if request.for_generation {
             ctx.video.support.frame_generation?;
         }
@@ -413,6 +478,22 @@ impl CommandEncoder {
         {
             return Err(VideoError::InvalidInput);
         }
+        let guides = if let Some(g) = guides {
+            let images = [g.diffuse_albedo, g.specular_albedo, g.normal_roughness, g.specular_hit_distance];
+            for (i, t) in images.iter().copied().enumerate() {
+                let format = if i < 3 { TextureFormat::Rgba16Float } else { TextureFormat::R32Float };
+                if !valid(t, format, sampled)
+                    || t.size() != color.size()
+                    || [color, depth, motion, output].contains(&t)
+                    || images[..i].contains(&t)
+                {
+                    return Err(VideoError::InvalidInput);
+                }
+            }
+            Some(Box::new(images.map(Clone::clone)))
+        } else {
+            None
+        };
         let evaluation = Evaluation::default();
         let textures = [color, depth, motion, output].map(Clone::clone);
         self.push(Command::Reconstruct(Box::new(Reconstruction {
@@ -421,6 +502,8 @@ impl CommandEncoder {
             mode,
             camera,
             textures,
+            model,
+            guides,
             for_generation,
             evaluation: evaluation.clone(),
             fallback,
@@ -435,6 +518,11 @@ impl<'a> Batch<'a> {
         for texture in &frame.textures[..3] {
             self.texture(texture, whole(), Tu::RESOURCE);
         }
+        if let Some(guides) = &frame.guides {
+            for image in guides.iter() {
+                self.texture(image, whole(), Tu::RESOURCE);
+            }
+        }
         self.texture(&frame.textures[3], whole(), Tu::STORAGE_WRITE_ONLY);
         #[cfg(horizon_streamline)]
         let status = self
@@ -446,7 +534,7 @@ impl<'a> Batch<'a> {
             .and_then(|s| s.lock().evaluate(self.raw, frame));
         #[cfg(not(horizon_streamline))]
         let status = {
-            let _ = (frame.frame, frame.view, frame.mode, &frame.camera, frame.for_generation);
+            let _ = (frame.frame, frame.view, frame.mode, frame.model, &frame.camera, frame.for_generation);
             Err(VideoError::NotBuilt)
         };
         #[cfg(horizon_streamline)]

@@ -344,7 +344,7 @@ impl GraphicsWindow3D {
                 let disabled = self.disabled(row).is_some();
                 let value = l.value(i);
                 let mut value_copy = current;
-                let modified = row.change(&mut value_copy, &self.support, 0);
+                let modified = self.edit_row(row, &mut value_copy, 0);
                 let observed =
                     if modified == "Auto" { self.observed.as_ref().and_then(|v| row.effective(v)) } else { None };
                 if i != 0 {
@@ -372,6 +372,12 @@ impl GraphicsWindow3D {
                 if disabled {
                     let reason = match row {
                         Row::Scale | Row::Aa => "Set by DLSS",
+                        Row::Denoise | Row::Model
+                            if self.support.dlss.is_none()
+                                && (row != Row::Denoise || self.support.ray_reconstruction.is_none()) =>
+                        {
+                            "Choose DLSS first"
+                        }
                         Row::RayReflections if current.graphics.reflections == crate::components3d::Switch3D::Off => {
                             "Reflections off"
                         }
@@ -491,6 +497,7 @@ impl GraphicsWindow3D {
         use crate::render3d::{DlssQuality, Reconstruction3D};
         let provider = match r.active {
             Reconstruction3D::Native => "Native",
+            Reconstruction3D::Dlss(_) if r.ray_reconstruction => "DLSS RR",
             Reconstruction3D::Dlss(DlssQuality::Dlaa) => "DLAA",
             Reconstruction3D::Dlss(_) => "DLSS",
         };

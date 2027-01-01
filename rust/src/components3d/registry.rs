@@ -680,6 +680,18 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
         "auto" = Auto, "native" = Native, "dlaa" = Dlaa, "dlss_quality" = DlssQuality, "dlss_balanced" = DlssBalanced,
         "dlss_performance" = DlssPerformance, "dlss_ultra_performance" = DlssUltraPerformance,
     });
+    use crate::render3d::{DlssModel as S, RayModel as R};
+    // SDK model numbers are sparse and cannot index a dense document choice.
+    let world = world.choice(
+        "dlss_model", &["auto", "j", "k", "l", "m"],
+        |c| match c.dlss_model { S::Automatic => 0, S::J => 1, S::K => 2, S::L => 3, S::M => 4 },
+        |c, i| c.dlss_model = [S::Automatic, S::J, S::K, S::L, S::M][i],
+    ).choice(
+        "ray_model", &["auto", "d", "e", "f"],
+        |c| match c.ray_model { R::Automatic => 0, R::D => 1, R::E => 2, R::F => 3 },
+        |c, i| c.ray_model = [R::Automatic, R::D, R::E, R::F][i],
+    );
+    let world = choice!(world, ray_reconstruction: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, ray_reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, rtxgi: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });

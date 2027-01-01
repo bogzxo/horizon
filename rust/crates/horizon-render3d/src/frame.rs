@@ -504,7 +504,13 @@ impl Passes {
             Reflections => self.probe.record(ctx,
                 #[cfg(not(target_arch = "wasm32"))] &mut self.light.rays,
             ),
-            Lighting => self.light.lighting(ctx),
+            Lighting => {
+                self.light.lighting(ctx);
+                #[cfg(not(target_arch = "wasm32"))]
+                if ctx.targets.resolution.dlss.ray_reconstruction {
+                    self.post.capture_guides(ctx, &self.light.table);
+                }
+            }
             Sky => self.sky.record(ctx),
             Unlit => self.post.shown(ctx),
             Fog => self.fog.record(ctx, &self.gi),

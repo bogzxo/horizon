@@ -3,7 +3,7 @@
 struct ReflectedLight {
     sun: vec3<f32>, reach: f32,
     sunlight: vec3<f32>, count: u32,
-    ambient: vec3<f32>, padding: u32,
+    ambient: vec3<f32>, neural: u32,
 }
 @group(1) @binding(0) var geometry: acceleration_structure;
 @group(1) @binding(1) var<uniform> reflected_light: ReflectedLight;

@@ -566,7 +566,7 @@ pub struct Light {
     sorting: sorting::Sorting,
     counts: counts::Counts,
     slots: LampSlots,
-    table: horizon_gpu::TextureView,
+    pub(crate) table: horizon_gpu::TextureView,
     /// Fills the table, once.
     make_table: Option<(horizon_gpu::ComputePipeline, horizon_gpu::BindGroup)>,
     sampler: horizon_gpu::Sampler,

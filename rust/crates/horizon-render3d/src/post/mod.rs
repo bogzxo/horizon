@@ -561,6 +561,16 @@ impl Post {
         (view.newest_closed, view.closed) = (written, Some(ctx.frame));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn capture_guides(&mut self, ctx: &mut FrameContext<'_>, table: &horizon_gpu::TextureView) {
+        self.prepare(ctx);
+        if let Some(images) = &mut self.views[ctx.view_index].images
+            && let Some(reconstruct) = &mut images.reconstruct
+        {
+            reconstruct.capture(ctx, table, &self.sampler);
+        }
+    }
+
     pub fn taa(&mut self, ctx: &mut FrameContext<'_>) {
         self.prepare(ctx);
         // The native resolver can redo a sample against an older history

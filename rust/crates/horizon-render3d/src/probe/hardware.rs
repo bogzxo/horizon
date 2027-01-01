@@ -15,7 +15,7 @@ struct Lighting {
     sunlight: [f32; 3],
     count: u32,
     ambient: [f32; 3],
-    padding: u32,
+    neural: u32,
 }
 
 const MAPS: [horizon_gpu::BindGroupLayoutEntry; 14] = crate::material::textures::map_bindings(C);
@@ -69,6 +69,7 @@ const FILTER: PassDesc = PassDesc {
         texture_load(4, C),
         texture_load(5, C),
         storage_texture(6, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+        uniform::<Lighting>(7, C),
     ]],
 };
 
@@ -129,6 +130,7 @@ impl Resources {
                 (4, TextureView(&raw)),
                 (5, TextureView(&distance)),
                 (6, TextureView(&t.reflections)),
+                (7, light.binding()),
             ],
         );
         let group = bind(
@@ -208,7 +210,7 @@ pub(super) fn prepare<'a>(
         sunlight: env.sun_color,
         count: ctx.scene.lamps.now(ctx.world).len() as u32,
         ambient: env.ambient,
-        padding: 0,
+        neural: u32::from(ctx.targets.resolution.dlss.ray_reconstruction),
     };
     ctx.give(&resources.light, bytemuck::bytes_of(&light));
     Some((p, resources))

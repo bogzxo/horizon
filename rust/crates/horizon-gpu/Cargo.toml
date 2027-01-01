@@ -6,6 +6,9 @@ publish.workspace = true
 license.workspace = true
 description = "Horizon graphics devices, resources, commands and presentation"
 
+[dependencies]
+serde.workspace = true
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "webgpu", "wgsl"] }
 
