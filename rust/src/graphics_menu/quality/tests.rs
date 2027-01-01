@@ -140,6 +140,23 @@ fn saved_edits_are_per_game_and_never_clobber_another_edit() {
 }
 
 #[test]
+fn ray_controls_never_stop_on_a_fragment_of_the_next_row() {
+    let n = SECTIONS[2].1.len();
+    for height in [240., 430., 532., 670., 690., 770., 1080.] {
+        let area = Rect::new(18., 45., 1076., height);
+        for scroll in [0., 0.5, 18., 37., 57., 75., 94., 800.] {
+            let l = Layout::new(area, n, None, scroll, true);
+            for i in 0..n {
+                let r = l.row(i);
+                if r.bottom() > l.body.y + 0.01 && r.y < l.body.bottom() - 0.01 {
+                    assert!(l.body.expand(0.01).contains_rect(r), "height {height}, scroll {scroll}, row {i}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn pointer_hits_and_focus_follow_rows_at_small_and_large_sizes() {
     for area in
         [GAME, Rect::new(55., 87., 509., 405.), Rect::new(0., 0., 320., 240.), Rect::new(90., 20., 2350., 1350.)]

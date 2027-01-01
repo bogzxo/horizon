@@ -45,10 +45,13 @@ impl Layout {
             panel.width - 34. * s,
             (panel.height - (top + bottom) * s).max(0.),
         );
-        // At normal viewport heights the full ray budget list fits without a partial last row.
-        let row_height = (body.height / n as f32).clamp(35. * s, 58. * s);
-        let max_scroll = (n as f32 * row_height - body.height).max(0.);
-        Self { panel, body, scroll: scroll.clamp(0., max_scroll), max_scroll, row_height, n, s, compact }
+        // Divide the page into whole rows. Keep fractional wheel travel
+        // in the window so fine trackpads can still advance one row.
+        let visible = (body.height / (35. * s)).floor().min(n as f32).max(1.);
+        let row_height = (body.height / visible).min(58. * s).max(s);
+        let max_scroll = (n as f32 - visible).max(0.) * row_height;
+        let scroll = (scroll / row_height).round().clamp(0., (n as f32 - visible).max(0.)) * row_height;
+        Self { panel, body, scroll, max_scroll, row_height, n, s, compact }
     }
     fn close(&self) -> Rect {
         Rect::new(self.panel.right() - 58. * self.s, self.panel.y + 12. * self.s, 40. * self.s, 40. * self.s)

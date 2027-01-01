@@ -397,7 +397,7 @@ impl GraphicsWindow3D {
             InputEvent::Scroll(s) => {
                 let layout = self.layout(area);
                 if layout.panel.contains(event.mouse) {
-                    self.scroll = (layout.scroll - s.pixels(layout.body.size()).y).clamp(0., layout.max_scroll);
+                    self.scroll = (self.scroll.min(layout.max_scroll) - s.pixels(layout.body.size()).y).clamp(0., layout.max_scroll);
                     self.hover = self.layout(area).hit(event.mouse);
                     self.keyboard = false;
                 }
@@ -489,7 +489,7 @@ impl GraphicsWindow3D {
         if !self.keyboard {
             self.hover = self.pointer.and_then(|p| layout.hit(p));
         }
-        self.scroll = layout.scroll;
+        self.scroll = self.scroll.clamp(0., layout.max_scroll);
         self.paint(canvas, &layout, stats, video);
     }
 }
