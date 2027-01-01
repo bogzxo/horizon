@@ -13,7 +13,7 @@ use rapier3d::math::Pose;
 use rapier3d::parry::shape::SharedShape;
 use rapier3d::pipeline::ActiveEvents;
 use std::any::TypeId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::character::Character;
 use crate::convert::{pose, vector};
@@ -410,6 +410,7 @@ impl State {
         self.sync_body(id, &mut record, &wanted, moved);
 
         let mut slot = 0;
+        let mut pieces = None;
         for info in entity.component_infos().filter(|c| c.enabled) {
             let source = if info.type_id == TypeId::of::<Collider3D>() {
                 world.component(info.id).map(Asked::Collider)
@@ -421,6 +422,25 @@ impl State {
                 None
             };
             let Some(source) = source else { continue };
+            // Streaming out one cell shifts the following components. Keep each surviving tile's
+            // handle, including the floor a character stands on. The ordinary path needs no map.
+            if let Asked::Terrain(tile) = source
+                && let Some(old) = record.colliders.get(slot)
+                && !matches!(&old.source, Source::Terrain(t) if t.piece == tile.piece)
+            {
+                let indices = pieces.get_or_insert_with(|| {
+                    record.colliders.iter().enumerate().skip(slot).filter_map(|(i, c)| match &c.source {
+                        Source::Terrain(t) => Some((t.piece.to_array(), i)),
+                        _ => None,
+                    }).collect::<BTreeMap<_, _>>()
+                });
+                if let Some(other) = indices.remove(&tile.piece.to_array()).filter(|&i| i > slot) {
+                    if let Source::Terrain(displaced) = &old.source {
+                        indices.insert(displaced.piece.to_array(), other);
+                    }
+                    record.colliders.swap(slot, other);
+                }
+            }
             self.sync_collider(world, id, &mut record, slot, source, scaled, moved, known);
             slot += 1;
         }
@@ -543,7 +563,19 @@ impl State {
         self.note_risen(record.lies.take());
         // Something that grows asks for another shape in every tick, and nobody else may want the last one.
         self.outgrown |= old.is_some_and(|old| old.built.is_some());
-        let (source, handle) = (asked.source(), old.and_then(|old| old.handle));
+        let (source, mut handle) = (asked.source(), old.and_then(|old| old.handle));
+        // An obstacle batch may reuse a piece number at another location. Reusing its handle too
+        // would tell the character controller that its platform had just travelled that distance.
+        if let Some(old) = old {
+            let exchanged = match (&old.source, &source) {
+                (Source::Terrain(a), Source::Terrain(b)) => a.piece != b.piece || a.offset != b.offset,
+                (Source::Terrain(_), _) | (_, Source::Terrain(_)) => true,
+                _ => false,
+            };
+            if exchanged {
+                self.remove_collider(id, handle.take(), record.carried);
+            }
+        }
         let shape =
             if on { self.shape(&source, record.place.scale, record.kind, record.carried, shapes) } else { None };
         let mut next = ColliderRecord { source, handle: None, built: None, weight: 0.0, friction: USUAL_FRICTION, volume: 0.0, reach: 0.0 };

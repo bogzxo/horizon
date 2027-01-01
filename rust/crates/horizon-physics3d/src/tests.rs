@@ -230,6 +230,62 @@ fn slope_46_walks_and_47_slides() {
     }
 }
 
+fn streamed_ground(scene: &mut Scene) -> (EntityId, impl Fn(i32) -> TerrainCollider3D + use<>) {
+    let ground = scene.entity("streamed landscape", at(Vec3::ZERO));
+    let geometry = scene.key(ShapeData::Pieces(vec![ShapePiece::Box {
+        center: -Vec3::Y * 0.5,
+        rotation: Quat::IDENTITY,
+        half_extent: Vec3::new(64.0, 0.5, 64.0),
+    }]));
+    (ground, move |z| TerrainCollider3D {
+        geometry,
+        offset: Vec3::Z * (128.0 * z as f32),
+        piece: glam::IVec2::new(0, z),
+        layer: 1,
+    })
+}
+
+#[test]
+fn replacing_a_streamed_tile_is_not_a_platform_launch() {
+    let mut scene = Scene::default();
+    let (land, tile) = streamed_ground(&mut scene);
+    let old = scene.world.add(land, tile(-1)).unwrap();
+    scene.world.add(land, tile(0)).unwrap();
+    scene.world.add(land, tile(1)).unwrap();
+    let player = scene.character(Vec3::Y * 0.05);
+    for _ in 0..30 {
+        scene.walk(player, Vec3::ZERO);
+    }
+    assert!(scene.state(player).on_floor);
+    let before = scene.feet(player);
+    assert!(scene.world.remove(old));
+    scene.world.add(land, tile(2)).unwrap();
+    let state = scene.walk(player, Vec3::X * 3.0);
+    let delta = scene.feet(player) - before;
+    assert!(state.on_floor && state.platform_velocity.length() < 0.001, "{state:?}, displacement {delta:?}");
+    assert!(delta.distance(Vec3::X * (3.0 * DT)) < 0.01, "{delta:?}");
+}
+
+#[test]
+fn reusing_a_terrain_piece_number_does_not_carry_the_walker() {
+    let mut scene = Scene::default();
+    let (land, tile) = streamed_ground(&mut scene);
+    let old = scene.world.add(land, tile(0)).unwrap();
+    let player = scene.character(Vec3::Y * 0.05);
+    for _ in 0..30 {
+        scene.walk(player, Vec3::ZERO);
+    }
+    assert!(scene.state(player).on_floor);
+    let before = scene.feet(player);
+    // Obstacle batches are numbered independently of where they land.
+    scene.world.component_mut::<TerrainCollider3D>(old).unwrap().offset += Vec3::Z * 128.0;
+    scene.world.add(land, TerrainCollider3D { piece: glam::IVec2::X, ..tile(0) }).unwrap();
+    let state = scene.walk(player, Vec3::ZERO);
+    let delta = scene.feet(player) - before;
+    assert!(state.on_floor && state.platform_velocity.length() < 0.001, "{state:?}, displacement {delta:?}");
+    assert!(delta.length() < 0.01, "{delta:?}");
+}
+
 #[test]
 fn platform_velocity_is_inherited_once() {
     let mut scene = Scene::default();
