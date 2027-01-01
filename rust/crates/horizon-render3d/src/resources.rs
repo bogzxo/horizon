@@ -361,6 +361,8 @@ pub struct ViewResources {
     generation: u64,
     /// Rendered pixels.
     pub size: [u32; 2],
+    /// Exact jittered camera transform used to rasterise depth this frame.
+    pub view_projection: glam::Mat4,
     /// One [`GpuView`], written before the frame is recorded.
     pub uniform: horizon_gpu::Buffer,
     /// `(visible cluster + 1, triangle)`, 0 for the sky.
@@ -457,6 +459,7 @@ impl ViewResources {
         Self {
             generation,
             size,
+            view_projection: glam::Mat4::IDENTITY,
             uniform: uniform_buffer(gpu, "view", size_of::<GpuView>() as u64),
             visibility: target("visibility", VISIBILITY_FORMAT, U::RENDER_ATTACHMENT),
             reaching: target("lights that reach a pixel", VISIBILITY_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),

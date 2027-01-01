@@ -2453,6 +2453,7 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
         .apply(settings);
     let switch = |wanted: Switch3D, now: bool| wanted.or(now) && (is_free || now);
     settings.gtao = switch(look.ambient_occlusion, settings.gtao);
+    settings.contact_shadows = look.contact_shadows.or(settings.contact_shadows);
     settings.reflections = switch(look.reflections, settings.reflections);
     if let Some(wanted) = look.gi.mode.mode() {
         settings.gi = if is_free { wanted } else { wanted.min(settings.gi) };

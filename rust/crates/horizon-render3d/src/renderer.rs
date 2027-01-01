@@ -608,6 +608,7 @@ impl Render3D {
             // After a cut nothing has moved.
             let before = if view.cut || state.age == 0 { wind } else { wind_before };
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
+            state.resources.view_projection = glam::Mat4::from_cols_array_2d(&uniform.view_proj);
             uniform.glow[0] = world.shares.glow();
             uniform.clouds = clouds;
             let light = &mut passes.light;

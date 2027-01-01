@@ -160,7 +160,11 @@ impl Job {
             let _ = device.create_render_pipeline(&horizon_gpu::RenderPipelineDescriptor {
                 label: Some(name),
                 layout: Some(&layout),
-                vertex: horizon_gpu::VertexState { module: &module, entry_point: Some(name), compilation_options: options(), buffers: &[] },
+                vertex: horizon_gpu::VertexState {
+                    module: &module, entry_point: Some(name), compilation_options: options(),
+                    // All other passes fetch vertices from storage or use the vertex index.
+                    buffers: if name == "vs_draw" { crate::debug_draw::VERTICES } else { &[] },
+                },
                 primitive: Default::default(),
                 depth_stencil: Some(depth_state()),
                 multisample: Default::default(),

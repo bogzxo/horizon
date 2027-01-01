@@ -149,6 +149,9 @@ pub struct Environment3D {
     pub foliage_amount: f32,
     /// Darkens corners and gaps where little light gets.
     pub ambient_occlusion: Switch3D,
+    /// Bend screen-space contact shadows from the sun. Off by default.
+    #[serde(default)]
+    pub contact_shadows: Switch3D,
     /// Smooths edges with the help of earlier frames.
     pub antialiasing: bool,
     /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
@@ -225,6 +228,7 @@ impl Default for Environment3D {
             foliage: Quality3D::Auto,
             foliage_amount: 1.0,
             ambient_occlusion: Switch3D::Auto,
+            contact_shadows: Switch3D::Auto,
             antialiasing: true,
             reflections: Switch3D::Auto,
         }

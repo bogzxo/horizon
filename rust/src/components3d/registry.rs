@@ -674,6 +674,7 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
         "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
     });
     let world = choice!(world, ambient_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
+    let world = choice!(world, contact_shadows: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     fields!(world; float: foliage_amount; bool: antialiasing;)
         .maybe_float("lod_error", 0.0, |c| c.lod_error, |c, v| c.lod_error = v)

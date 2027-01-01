@@ -272,6 +272,11 @@ const DRAW: PassDesc = PassDesc {
     ]],
 };
 pub(crate) const PASSES: &[PassDesc] = &[DRAW];
+pub(crate) const VERTICES: &[Option<horizon_gpu::VertexBufferLayout<'static>>] = &[Some(horizon_gpu::VertexBufferLayout {
+    array_stride: size_of::<Vertex>() as u64,
+    step_mode: horizon_gpu::VertexStepMode::Vertex,
+    attributes: &horizon_gpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32, 3 => Snorm8x4, 4 => Float32],
+})];
 
 struct Pipelines {
     layout: horizon_gpu::BindGroupLayout,
@@ -297,11 +302,7 @@ impl Pipelines {
             primitive: horizon_gpu::PrimitiveState { topology, ..Default::default() },
             vertex: horizon_gpu::VertexState {
                 module: &module, entry_point: Some(DRAW.entry), compilation_options: Default::default(),
-                buffers: &[Some(horizon_gpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: horizon_gpu::VertexStepMode::Vertex,
-                    attributes: &horizon_gpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4, 2 => Float32, 3 => Snorm8x4, 4 => Float32],
-                })],
+                buffers: VERTICES,
             },
             depth_stencil: None,
             multisample: Default::default(),

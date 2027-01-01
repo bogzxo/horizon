@@ -527,6 +527,9 @@ pub struct Settings3D {
     pub view_culling: bool,
     /// Meshes hidden behind others are left out.
     pub occlusion_culling: bool,
+    /// Short-range detail in direct sunlight using Bend Studio's screen-space shadows.
+    /// This works independently of ray tracing and ambient occlusion.
+    pub contact_shadows: bool,
     pub gtao: bool,
     pub taa: bool,
     /// TAA lets go of what was there when a pixel hasn't stood out from the ones around it for all eight places of the jitter.
@@ -595,6 +598,7 @@ impl Default for Settings3D {
             software_raster: None,
             view_culling: true,
             occlusion_culling: true,
+            contact_shadows: false,
             gtao: true,
             taa: true,
             taa_memory: true,

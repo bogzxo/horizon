@@ -4,7 +4,7 @@
 /// `capture` is 1 for a face of a cube, 2 for one of a light probe.
 /// With `split` a shader with `PLAIN` lights all pixels that have no other layer and no lamp without a slot, and one without it the rest.
 /// With `own_light` a draw with `RESPONSES` lights fabric, skin and brushed metal. Without it they are lit as an ordinary surface.
-struct LightingInputs { gi: u32, capture: u32, split: u32, own_light: u32 }
+struct LightingInputs { gi: u32, capture: u32, split: u32, own_light: u32, contact: u32, reserved0: u32, reserved1: u32, reserved2: u32 }
 override PLAIN: bool = false;
 // Outdoor main view with no local lights or active probe map.
 override DAY_VIEW: bool = false;
@@ -23,6 +23,7 @@ override RESPONSES: bool = false;
 @group(0) @binding(8) var occlusion_map: texture_2d<f32>;
 @group(0) @binding(9) var indirect_map: texture_2d<f32>;
 @group(0) @binding(10) var reflection_map: texture_2d<f32>;
+@group(0) @binding(11) var sun_contacts: texture_2d<f32>;
 @group(0) @binding(13) var shadow_bits: texture_2d<u32>;             // see shadow_bits.wgsl
 @group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // a bit for each lamp of 8 x 8 pixels, see tile_bits.wgsl
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
@@ -207,7 +208,7 @@ fn point_at(pixel: vec2<u32>, grass: ptr<function, f32>) -> Point {
 struct Count { low: vec4<u32>, all: u32 }
 /// The two words of `cs_tile_bits`, counted, and how many pixels that was. `whole` is 1 for each 2 x 2 pixels around that lie on the
 /// surface all four.
-struct Seen { first: Count, second: Count, pixels: f32, whole: vec4<f32>, rim: vec2<f32> }
+struct Seen { first: Count, second: Count, pixels: f32, whole: vec4<f32>, rim: vec2<f32>, contact: f32 }
 
 /// Adds three numbers of one bit for each of the 32 lights: the sums, and what is carried.
 fn add_bits(a: u32, b: u32, c: u32) -> vec2<u32> {
@@ -316,13 +317,19 @@ fn open_to(seen: Seen, slot: u32) -> f32 {
     return f32(count_of(seen.first, slot)) / max(seen.pixels, 1.0);
 }
 
+fn contact_at(pixel: vec2<u32>) -> f32 {
+    if inputs.contact == 0u { return 1.0; }
+    return textureLoad(sun_contacts, pixel, 0).x;
+}
+
 /// The part of the sun that arrives.
 fn sun_open(seen: Seen) -> f32 {
     // Sum the four bit planes of the solar samples before normalising.
     let mask = ((1u << SUN_BITS) - 1u) << LAMP_SUN;
     let planes = countOneBits(seen.first.low & vec4<u32>(mask));
     let hits = dot(planes, vec4<u32>(1u, 2u, 4u, 8u)) + 16u * countOneBits(seen.first.all & mask);
-    return (f32(hits) / f32(SUN_BITS) + seen.rim.x) / max(seen.pixels + seen.rim.y, 1.0);
+    let mapped = (f32(hits) / f32(SUN_BITS) + seen.rim.x) / max(seen.pixels + seen.rim.y, 1.0);
+    return min(mapped, seen.contact);
 }
 
 /// How much of the sun reaches the other side of a leaf.
@@ -898,7 +905,8 @@ fn lit_hair(pixel: vec2<u32>, place: vec2<f32>) -> vec4<f32> {
     // From all around, too, more light comes out of the depth of lighter hair.
     p.lit.diffuse = max(h.color - p.lit.reflected, 0.3 * h.color) * pow(vec3<f32>(max(p.occlusion, 0.02)), h.layers - 1.0);
 
-    let seen = seen_around(pixel, z, 0.0);
+    var seen = seen_around(pixel, z, 0.0);
+    seen.contact = contact_at(pixel);
     var light = vec3<f32>(0.0);
     if !is_left_out(LEFT_AMBIENT) { light = ambient(p, place, vec4<f32>(0.0), 0.0); }
     // The shadow maps know only the outside of the hair. Further in less light arrives.
@@ -983,10 +991,11 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     if is_left_out(LEFT_NEIGHBOURS) {
         // What the pixel says of itself.
         let bits = textureLoad(shadow_bits, pixel, 0);
-        seen = Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0, vec4<f32>(0.0), vec2<f32>(0.0));
+        seen = Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0, vec4<f32>(0.0), vec2<f32>(0.0), 1.0);
     } else {
         seen = seen_around(pixel, textureLoad(depth, pixel, 0), stand * (1.0 - smoothstep(16.0, 32.0, length(p.position))));
     }
+    seen.contact = contact_at(pixel);
     var around = vec3<f32>(0.0);
     if !is_left_out(LEFT_AMBIENT) {
         around = ambient(p, at.xy * view.viewport.zw, seen.whole, stand);

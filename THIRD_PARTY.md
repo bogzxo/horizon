@@ -59,6 +59,8 @@ The indexes of cells and road segments in a 3D scene use [rstar](https://crates.
 
 Polygon operations use [i_overlay](https://crates.io/crates/i_overlay) 9.5.0 (MIT or Apache-2.0), with [i_float](https://crates.io/crates/i_float) 5.1.0, [i_shape](https://crates.io/crates/i_shape) 5.0.0, [i_key_sort](https://crates.io/crates/i_key_sort) 0.12.0 and [i_tree](https://crates.io/crates/i_tree) 0.20.0 (MIT). These crates are by Nail Sharipov.
 
+The contact shadow pass adapts [Bend Studio's screen space shadows](https://www.bendstudio.com/blog/inside-bend-screen-space-shadows/) by Sony Interactive Entertainment, copyright 2023, under the [Apache License 2.0](rust/vendor/horizon-drivers/LICENSE.APACHE). The Rust and WGSL versions in `rust/crates/horizon-render3d/src/light/bend.*` combine the dispatches, use Horizon's reverse depth convention and handle missing screen samples explicitly.
+
 The programs are built with crates from [crates.io](https://crates.io). They aren't part of this repository and keep their own licences: MIT, Apache-2.0 (also with the LLVM exception), BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0, Unlicense, MIT-0, CC0-1.0, Unicode-3.0 and, for `boolmesh` and `nucleo-matcher`, MPL-2.0. Where a crate offers several licences, one of these is taken. None of them is linked under the GPL or the AGPL.
 
 This lists each crate with its version and licence:

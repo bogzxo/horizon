@@ -299,6 +299,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 5u; i++) {",
         "for (var i = 0u; i < 8u; i++) {",
         "for (var i = 1u; i < 8u; i++) {",
+        // Bend samples 48 middle depths, four at a time.
+        "for (var i = 5u; i <= 49u; i += 4u) {",
         "for (var i = 1u; i < 10u; i++) {",
         "for (var side = 0u; side < 2u; side++) {",
         "for (var i = 0u; i < 12u; i++) {",

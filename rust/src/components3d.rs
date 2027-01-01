@@ -639,6 +639,7 @@ pub struct ByHand3D {
     pub gi: Gi3D,
     pub reflections: Switch3D,
     pub ambient_occlusion: Switch3D,
+    pub contact_shadows: Switch3D,
     pub antialiasing: Switch3D,
     pub bloom: Switch3D,
 }
@@ -654,6 +655,7 @@ impl ByHand3D {
         settings.gi = self.gi.mode().unwrap_or(settings.gi);
         settings.reflections = self.reflections.or(settings.reflections);
         settings.gtao = self.ambient_occlusion.or(settings.gtao);
+        settings.contact_shadows = self.contact_shadows.or(settings.contact_shadows);
         settings.taa = self.antialiasing.or(settings.taa);
         settings.bloom = self.bloom.or(settings.bloom);
     }
