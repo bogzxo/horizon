@@ -1,0 +1,185 @@
+use super::*;
+use crate::components3d::{Switch3D, Upscaling3D};
+use crate::desktop::{MemoryStorage, StorageBackend};
+use std::{path::PathBuf, sync::Arc};
+
+const GAME: Rect = Rect::new(0., 0., 1440., 900.);
+
+fn window() -> GraphicsWindow3D {
+    let mut w = GraphicsWindow3D::default();
+    w.set_support(GraphicsSupport3D {
+        adapter: "Test".to_string(),
+        backend: "Test".to_string(),
+        dlss: None,
+        rays: None,
+        gi: None,
+        reflex: None,
+        generation: None,
+        extra: 3,
+    });
+    w.open();
+    w
+}
+
+fn key(w: &mut GraphicsWindow3D, k: Key) {
+    assert!(w.event(
+        GAME,
+        &Event { time: 0., event: InputEvent::key(k, true), modifiers: Default::default(), mouse: Vec2::ZERO }
+    ));
+}
+
+#[test]
+fn switching_and_reverting_restore_every_preset_and_the_authors_values() {
+    let mut w = window();
+    key(&mut w, Key::Right);
+    assert_eq!(w.preview().selected, Quality3D::Performance);
+    key(&mut w, Key::Down);
+    key(&mut w, Key::Down);
+    key(&mut w, Key::Left);
+    assert_eq!(w.preview().current().graphics.render_scale, Some(1.));
+    w.choose(Quality3D::Cinematic);
+    assert_eq!(w.preview().current(), Preset3D::default());
+    w.change(Target::Row(3, 1), 1);
+    w.apply().unwrap();
+    assert!(w.take_applied());
+    assert!(!w.take_applied());
+    w.change(Target::Reset, 1);
+    assert!(w.changed());
+    w.choose(Quality3D::Auto);
+    w.change(Target::Row(0, 1), 1);
+    key(&mut w, Key::Escape);
+    assert!(!w.is_open());
+    assert!(!w.changed());
+    assert_eq!(w.preview().selected, Quality3D::Cinematic);
+    assert_eq!(w.preview().current().graphics.shadows, Quality3D::Performance);
+    let base = ByHand3D { bloom: Switch3D::Off, detail: Quality3D::Quality, ..Default::default() };
+    let (asked, values) = w.applied().resolve(Quality3D::Auto, base);
+    assert_eq!(asked, Quality3D::Cinematic);
+    assert_eq!(values.bloom, Switch3D::Off);
+    assert_eq!(values.detail, Quality3D::Quality);
+    assert_eq!(GraphicsProfiles3D::default().resolve(Quality3D::Quality, base), (Quality3D::Quality, base));
+    w.open();
+    w.choose(Quality3D::Performance);
+    assert_eq!(w.preview().current().graphics.render_scale, Some(1.));
+    w.change(Target::Reset, 1);
+    assert_eq!(w.preview().presets.len(), 1);
+}
+
+#[test]
+fn only_supported_modes_are_selectable_and_dlaa_owns_antialiasing() {
+    let mut w = window();
+    w.section(3);
+    w.change(Target::Row(0, 1), 1);
+    w.change(Target::Row(0, 1), 1);
+    assert_eq!(w.preview().current().graphics.upscaling, Upscaling3D::Dlaa);
+    assert!(w.disabled(Row::Aa).is_some());
+    assert!(w.disabled(Row::Scale).is_some());
+    assert!(w.disabled(Row::Generation).is_none());
+    w.change(Target::Row(3, -1), -1);
+    assert_eq!(w.preview().current().extra_frames, Some(3));
+    w.change(Target::Row(0, -1), -1);
+    assert_eq!(w.preview().current().extra_frames, Some(0));
+    assert!(w.disabled(Row::Generation).is_some());
+    w.support = Support::default();
+    for _ in 0..10 {
+        w.change(Target::Row(0, 1), 1);
+        assert!(matches!(w.preview().current().graphics.upscaling, Upscaling3D::Native | Upscaling3D::Auto));
+    }
+    w.section(2);
+    for i in 0..w.rows().len() {
+        w.change(Target::Row(i, 1), 1);
+    }
+    assert_eq!(w.preview().current().graphics.rtxgi, Switch3D::Auto);
+    assert_eq!(w.preview().current().graphics.ray_history, None);
+}
+
+#[test]
+fn saved_edits_are_per_game_and_never_clobber_another_edit() {
+    let storage: Arc<dyn StorageBackend> = Arc::new(Arc::new(MemoryStorage::new()));
+    let path = PathBuf::from("/horizon/test/settings.json");
+    let load = || profiles::File::load(storage.clone(), path.clone());
+    let mut w = window();
+    let (a, _) = load().unwrap();
+    w.file = Some(a);
+    w.choose(Quality3D::Balanced);
+    w.section(2);
+    w.change(Target::Row(4, 1), 1);
+    w.choose(Quality3D::Quality);
+    w.section(3);
+    w.change(Target::Row(0, -1), 1);
+    w.change(Target::Row(1, -1), 1);
+    assert!(!storage.exists(&path));
+    w.apply().unwrap();
+    let (_, saved) = load().unwrap();
+    assert_eq!(&saved, w.preview());
+    assert_eq!(saved.presets[&Quality3D::Balanced].graphics.ray_cache_mib, Some(10));
+    assert_eq!(saved.current().graphics.upscaling, Upscaling3D::DlssUltraPerformance);
+    assert_eq!(saved.current().latency, Some(Latency::Boost));
+    w.change(Target::Reset, 1);
+    for bad in [
+        "broken",
+        r#"{"version":2,"profiles":{"selected":"Auto","presets":{}}}"#,
+        r#"{"version":1,"profiles":{"selected":"Auto","presets":{"Auto":{"graphics":{"render_scale":-1.0}}}}}"#,
+    ] {
+        super::super::prefs::write_text(storage.as_ref(), &path, bad).unwrap();
+        assert!(w.apply().is_err());
+        assert!(load().is_err());
+        assert!(w.changed());
+        assert_eq!(storage.read(&path).unwrap(), bad.as_bytes());
+        assert_eq!(&saved, w.applied());
+    }
+}
+
+#[test]
+fn pointer_hits_and_focus_follow_rows_at_small_and_large_sizes() {
+    for area in
+        [GAME, Rect::new(55., 87., 509., 405.), Rect::new(0., 0., 320., 240.), Rect::new(90., 20., 2350., 1350.)]
+    {
+        let mut w = window();
+        w.section(2);
+        let l = w.layout(area);
+        assert!(area.expand(0.01).contains_rect(l.panel));
+        assert!(l.panel.contains_rect(l.body));
+        let r = l.row(0);
+        let p = Vec2::new(r.right() - 25. * (area.width / 508.).min(1.), r.center().y);
+        assert_eq!(l.hit(p), Some(Target::Row(0, 1)));
+        let e = Event {
+            time: 0.,
+            event: InputEvent::mouse(MouseButton::Left, true, p),
+            modifiers: Default::default(),
+            mouse: p,
+        };
+        w.event(area, &e);
+        assert_eq!(w.preview().current().graphics.ray_shadows, Switch3D::On);
+        for _ in 1..w.rows().len() {
+            w.key(Key::Down, false, area);
+        }
+        let l = w.layout(area);
+        let last = l.row(w.rows().len() - 1);
+        assert!(l.body.expand(0.1).contains_rect(last));
+        let right = Vec2::new(last.right() - 25. * (area.width / 508.).min(1.), last.center().y);
+        assert_eq!(l.hit(right), Some(Target::Row(w.rows().len() - 1, 1)));
+        w.draw(&mut Canvas::default(), area, 1. / 60., None, None);
+    }
+}
+
+#[test]
+fn closing_the_menu_consumes_the_hold_and_release_without_waiting_for_movement_keys() {
+    let mut w = window();
+    let mut i = InputState::default();
+    i.push(InputEvent::Focus(true));
+    i.push(InputEvent::key(Key::W, true));
+    i.push(InputEvent::key(Key::Escape, true));
+    assert!(w.input(GAME, &i));
+    assert!(!w.is_open());
+    i.end_frame();
+    assert!(w.input(GAME, &i));
+    i.push(InputEvent::key(Key::Escape, false));
+    assert!(w.input(GAME, &i));
+    i.end_frame();
+    assert!(!w.input(GAME, &i));
+    assert!(i.down(Key::W));
+    i.push(InputEvent::key(Key::F2, true));
+    assert!(w.input(GAME, &i));
+    assert!(w.is_open());
+}

@@ -1424,6 +1424,8 @@ pub struct GameEngine {
     pub config: EngineConfig,
     pub scenes: SceneManager,
     pub input: InputState,
+    #[cfg(feature = "nanite")]
+    graphics_window: Option<Box<crate::graphics_menu::quality::GraphicsWindow3D>>,
     haptics: haptics::Gestures,
     control_click: crate::keys::ControlClick,
     past_edge: crate::keys::PastEdge,
@@ -1557,6 +1559,8 @@ impl GameEngine {
             config,
             scenes: SceneManager::default(),
             input: InputState::default(),
+            #[cfg(feature = "nanite")]
+            graphics_window: None,
             haptics: haptics::Gestures::new(),
             control_click: Default::default(),
             past_edge: Default::default(),
@@ -2628,6 +2632,71 @@ impl GameEngine {
         }
     }
 
+    /// Install an optional in-game graphics window. Hosts that provide their
+    /// own settings keep all shortcuts and inputs unless they opt in.
+    #[cfg(feature = "nanite")]
+    pub fn set_graphics_window(&mut self, window: Option<crate::graphics_menu::quality::GraphicsWindow3D>) {
+        self.release_graphics_input();
+        self.graphics_window = window.map(Box::new);
+        self.scenes.commands.request_redraw();
+    }
+
+    #[cfg(feature = "nanite")]
+    pub fn graphics_window(&mut self) -> Option<&mut crate::graphics_menu::quality::GraphicsWindow3D> {
+        self.graphics_window.as_deref_mut()
+    }
+
+    /// What the next real frame will request from the presentation device.
+    pub fn video_settings(&self) -> crate::video::VideoSettings {
+        let base = self.resources.get::<crate::video::VideoSettings>().copied().unwrap_or_default();
+        #[cfg(feature = "nanite")]
+        if let Some(window) = &self.graphics_window {
+            return window.preview().current().video(base);
+        }
+        base
+    }
+
+    #[cfg(feature = "nanite")]
+    fn release_graphics_input(&mut self) {
+        if let Some(window) = &mut self.graphics_window {
+            if let Some(restore) = window.restore_grab.take() {
+                self.scenes.commands.grab_pointer(restore);
+            }
+            if std::mem::take(&mut window.added_stats) {
+                self.resources.remove::<crate::render3d::Stats3D>();
+            }
+        }
+    }
+
+    #[cfg(feature = "nanite")]
+    fn graphics_input(&mut self) -> Option<InputState> {
+        let window = self.graphics_window.as_mut()?;
+        let modal = window.input(self.viewport, &self.input);
+        if window.is_open() {
+            if window.restore_grab.is_none() {
+                window.restore_grab = Some(self.scenes.commands.grab.unwrap_or(self.scenes.commands.has_pointer()));
+                if !self.resources.contains::<crate::render3d::Stats3D>() {
+                    self.resources.insert(crate::render3d::Stats3D::default());
+                    window.added_stats = true;
+                }
+            }
+            if let Some(support) = self.resources.get::<crate::graphics_menu::quality::GraphicsSupport3D>()
+                && window.support() != support
+            {
+                window.set_support(support.clone());
+            }
+        } else {
+            self.release_graphics_input();
+        }
+        if modal {
+            let held = std::mem::take(&mut self.input);
+            self.input.focused = false;
+            Some(held)
+        } else {
+            None
+        }
+    }
+
     fn tick_frame(&mut self, elapsed: f32) -> &Frame {
         self.apply_interface_scale();
         let diagnostics = std::sync::Arc::clone(&self.diagnostics);
@@ -2640,6 +2709,8 @@ impl GameEngine {
         let dt = elapsed.min(most);
         let _gesture = haptics::Scope::enter(false);
         stages.time(FrameStage::Input, || self.drive_input(elapsed));
+        #[cfg(feature = "nanite")]
+        let menu_input = self.graphics_input();
         self.haptics.activate(&self.input);
         stages.time(FrameStage::Pump, || {
             // Re-arm before taking the batch so a nested post wakes the next tick.
@@ -2868,6 +2939,10 @@ impl GameEngine {
         self.update_us = parts;
         drop(updating);
         if std::mem::take(&mut self.only_looks) {
+            #[cfg(feature = "nanite")]
+            if let Some(input) = menu_input {
+                self.input = input;
+            }
             self.scenes.commands.forget_ended_drag(&self.input);
             self.input.end_frame();
             return &self.frame;
@@ -2972,6 +3047,18 @@ impl GameEngine {
             }
             loading.draw(&mut frame);
         }
+        #[cfg(feature = "nanite")]
+        if let Some(window) = &mut self.graphics_window && window.is_open() {
+            if let Some(view) = frame.world3d.as_ref().and_then(|world| world.views.first()) {
+                window.observe(&view.settings);
+            }
+            let elapsed = if self.capture.options().frame_time.is_some() || self.stands_still { 0. } else { real };
+            window.draw(&mut frame.ui_canvas, frame.viewport, elapsed, self.resources.get(), self.resources.get());
+            self.scenes.commands.grab_pointer(false);
+            self.scenes.commands.set_cursor(winit::window::CursorIcon::Default);
+            self.scenes.commands.request_smooth();
+            self.scenes.commands.request_redraw();
+        }
         // Over the loading screen too, which would wait for a scene that can't be drawn.
         let words = self.resources.get::<RefusedFrames>().and_then(|refused| refused.says(self.resources.get::<TellsReasons>()));
         if let Some(words) = words {
@@ -3009,6 +3096,10 @@ impl GameEngine {
             if self.capture.has_all_pictures() {
                 film.end();
             }
+        }
+        #[cfg(feature = "nanite")]
+        if let Some(input) = menu_input {
+            self.input = input;
         }
         self.scenes.commands.forget_ended_drag(&self.input);
         self.input.end_frame();
@@ -3203,7 +3294,10 @@ impl GameEngine {
         let card = self.resources.get::<crate::graphics::Card>();
         let mesh_room = card.map_or(0, Quality3D::mesh_room);
         let for_card = card.filter(|_| pipeline.is_none()).map_or(Quality3D::Auto, Quality3D::for_card);
-        let pipeline = pipeline.unwrap_or_default();
+        let mut pipeline = pipeline.unwrap_or_default();
+        if let Some(window) = &self.graphics_window {
+            (pipeline.quality, pipeline.by_hand) = window.preview().resolve(pipeline.quality, pipeline.by_hand);
+        }
         let layer = &mut self.scenes.layers[i];
         layer.scene3d.set_library(self.resources.get::<crate::scene3d::Meshes3D>());
         let starts = self.resources.contains::<crate::scene3d::StartWithRenderer3D>();

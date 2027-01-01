@@ -946,7 +946,16 @@ impl Presenter {
     pub(crate) fn publish_status(&self, engine: &mut GameEngine) {
         engine.resources.insert(self.recovery.clone());
         #[cfg(feature = "nanite")]
-        engine.resources.insert(crate::graphics::Card::of(&self.gpu.adapter));
+        {
+            use crate::graphics_menu::quality::GraphicsSupport3D;
+            let card = crate::graphics::Card::of(&self.gpu.adapter);
+            if engine.resources.get::<SurfaceStatus>().is_none_or(|prev| prev.device_id != self.device_id())
+                || !engine.resources.contains::<GraphicsSupport3D>()
+            {
+                engine.resources.insert(GraphicsSupport3D::inspect(&self.gpu, Some(&card)));
+            }
+            engine.resources.insert(card);
+        }
         let prev = engine.resources.get::<SurfaceStatus>();
         engine.resources.insert(SurfaceStatus {
             state: if self.detached {

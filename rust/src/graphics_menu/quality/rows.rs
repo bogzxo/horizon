@@ -1,0 +1,336 @@
+use super::*;
+use crate::components3d::{Gi3D, Switch3D, Upscaling3D};
+
+pub(super) const PRESETS: [(Quality3D, &str); 5] = [
+    (Quality3D::Auto, "Auto"),
+    (Quality3D::Performance, "Performance"),
+    (Quality3D::Balanced, "Balanced"),
+    (Quality3D::Quality, "Quality"),
+    (Quality3D::Cinematic, "Cinematic"),
+];
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub(super) enum Row {
+    Scale,
+    Detail,
+    Textures,
+    Shadows,
+    Foliage,
+    Fog,
+    Gi,
+    Reflections,
+    Contact,
+    Ambient,
+    Bloom,
+    Aa,
+    Sun,
+    RtxGi,
+    Reach,
+    Geometry,
+    Cache,
+    History,
+    Cells,
+    Reconstruction,
+    Latency,
+    Limit,
+    Generation,
+}
+
+use Row::*;
+pub(super) const SECTIONS: [(&str, &[Row]); 4] = [
+    ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
+    ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
+    ("Ray tracing", &[Sun, RtxGi, Reach, Geometry, Cache, History, Cells]),
+    ("Display", &[Reconstruction, Latency, Limit, Generation]),
+];
+
+pub(super) fn step<T: Copy + PartialEq>(value: &mut T, choices: &[(T, &'static str)], delta: i32) -> &'static str {
+    let at = choices.iter().position(|&(v, _)| v == *value);
+    if delta == 0 {
+        return at.map_or("Custom", |i| choices[i].1);
+    }
+    let next = (at.map_or(if delta > 0 { -1 } else { 0 }, |i| i as i32) + delta).rem_euclid(choices.len() as i32);
+    let (v, s) = choices[next as usize];
+    *value = v;
+    s
+}
+
+impl Row {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Scale => "Render scale",
+            Detail => "Geometry",
+            Textures => "Textures",
+            Shadows => "Shadow maps",
+            Foliage => "Foliage",
+            Fog => "Volumetric fog",
+            Gi => "Indirect lighting",
+            Reflections => "Reflections",
+            Contact => "Contact shadows",
+            Ambient => "Ambient occlusion",
+            Bloom => "Bloom",
+            Aa => "Temporal AA",
+            Sun => "Ray-traced sun",
+            RtxGi => "NVIDIA RTXGI",
+            Reach => "Ray distance",
+            Geometry => "Geometry budget",
+            Cache => "Radiance cache",
+            History => "Light history",
+            Cells => "Cache detail",
+            Reconstruction => "Upscaling",
+            Latency => "NVIDIA Reflex",
+            Limit => "Reflex frame cap",
+            Generation => "Frame generation",
+        }
+    }
+
+    pub(super) fn help(self) -> &'static str {
+        match self {
+            Scale => "Sets the resolution of the 3D scene. Menus stay at full resolution.",
+            Detail => "Higher levels keep more small triangles visible at a distance.",
+            Textures => {
+                "Raises the memory available for sharp materials. Reduce this if moving through the scene causes stalls."
+            }
+            Shadows => "Controls the resolution and update budget for shadow maps.",
+            Foliage => "Changes the density of grass, leaves and other vegetation.",
+            Fog => "Sets the resolution of fog, light shafts and local mist.",
+            Gi => "Sky uses ambient light. Probes also capture nearby surfaces. RTXGI can add traced bounce light.",
+            Reflections => "Adds reflected light to glossy surfaces, water and wet pavement.",
+            Contact => {
+                "Darkens small gaps under objects from visible depth. Works alongside shadow maps and ray tracing."
+            }
+            Ambient => "Shades recessed areas using nearby depth and surface normals.",
+            Bloom => "Spreads highlights around bright lights and emissive surfaces.",
+            Aa => "Combines earlier samples to reduce shimmer on fine edges.",
+            Sun => "Traces direct sunlight against opaque meshes, including casters outside the camera view.",
+            RtxGi => {
+                "Traces diffuse bounce light and keeps radiance in a spatial cache. Uses additional GPU time and memory."
+            }
+            Reach => "Limits how far from the camera meshes can enter the ray scene.",
+            Geometry => {
+                "Limits the GPU memory used by ray-tracing geometry. Small budgets may leave out distant objects."
+            }
+            Cache => "Memory per view for indirect light. More space can reduce flicker in large scenes.",
+            History => "More frames smooth the light. Fewer frames respond faster when lights move.",
+            Cells => "Higher detail uses smaller cells to separate light on nearby surfaces.",
+            Reconstruction => "DLSS reconstructs output from fewer pixels. DLAA improves edges at full resolution.",
+            Latency => {
+                "Reduces queued work before display. Boost also requests higher GPU clocks and may use more power."
+            }
+            Limit => "Caps real frames through Reflex. Generated frames are counted separately.",
+            Generation => {
+                "Adds frames between real updates in a full-window game. Requires DLSS or DLAA and enables Reflex."
+            }
+        }
+    }
+
+    pub(super) fn disabled(self, caps: &Support, current: &Preset3D) -> Option<&'static str> {
+        use Upscaling3D::*;
+        let has_dlss = caps.dlss.is_none() && !matches!(current.graphics.upscaling, Auto | Native);
+        match self {
+            Scale | Aa if has_dlss => {
+                Some("DLSS controls render scale and anti-aliasing. Select Native in Display to adjust them here.")
+            }
+            Sun | Reach | Geometry => caps.rays,
+            RtxGi | Cache | History | Cells => caps.gi,
+            Latency | Limit => caps.reflex,
+            Generation if caps.generation.is_some() => caps.generation,
+            Generation if !has_dlss && current.extra_frames.unwrap_or(0) == 0 => {
+                Some("Select DLSS or DLAA first. Frame generation also turns on Reflex.")
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn change(self, preset: &mut Preset3D, caps: &Support, delta: i32) -> &'static str {
+        let v = &mut preset.graphics;
+        let modes = &[(Switch3D::Auto, "Auto"), (Switch3D::On, "On"), (Switch3D::Off, "Off")];
+        match self {
+            Scale => step(
+                &mut v.render_scale,
+                &[
+                    (None, "Auto"),
+                    (Some(0.25), "25%"),
+                    (Some(0.33), "33%"),
+                    (Some(0.5), "50%"),
+                    (Some(0.58), "58%"),
+                    (Some(2. / 3.), "67%"),
+                    (Some(0.75), "75%"),
+                    (Some(0.85), "85%"),
+                    (Some(0.9), "90%"),
+                    (Some(1.), "100%"),
+                ],
+                delta,
+            ),
+            Detail => step(&mut v.detail, &PRESETS, delta),
+            Textures => step(&mut v.textures, &PRESETS, delta),
+            Shadows => step(&mut v.shadows, &PRESETS, delta),
+            Foliage => step(&mut v.foliage, &PRESETS, delta),
+            Fog => step(&mut v.fog, &PRESETS, delta),
+            Gi => step(
+                &mut v.gi,
+                &[(Gi3D::Auto, "Auto"), (Gi3D::Off, "Off"), (Gi3D::Sky, "Sky"), (Gi3D::Probes, "Probes")],
+                delta,
+            ),
+            Reflections => step(&mut v.reflections, modes, delta),
+            Contact => step(&mut v.contact_shadows, modes, delta),
+            Ambient => step(&mut v.ambient_occlusion, modes, delta),
+            Bloom => step(&mut v.bloom, modes, delta),
+            Aa => step(&mut v.antialiasing, modes, delta),
+            Sun => step(&mut v.ray_shadows, modes, delta),
+            RtxGi => step(&mut v.rtxgi, modes, delta),
+            Reach => step(
+                &mut v.ray_distance,
+                &[
+                    (None, "Auto"),
+                    (Some(32.), "32 m"),
+                    (Some(64.), "64 m"),
+                    (Some(96.), "96 m"),
+                    (Some(128.), "128 m"),
+                    (Some(192.), "192 m"),
+                    (Some(256.), "256 m"),
+                    (Some(512.), "512 m"),
+                ],
+                delta,
+            ),
+            Geometry => step(
+                &mut v.ray_geometry_mib,
+                &[
+                    (None, "Auto"),
+                    (Some(48), "48 MiB"),
+                    (Some(96), "96 MiB"),
+                    (Some(128), "128 MiB"),
+                    (Some(192), "192 MiB"),
+                    (Some(256), "256 MiB"),
+                    (Some(384), "384 MiB"),
+                    (Some(512), "512 MiB"),
+                    (Some(1024), "1024 MiB"),
+                ],
+                delta,
+            ),
+            Cache => step(
+                &mut v.ray_cache_mib,
+                &[
+                    (None, "Auto"),
+                    (Some(10), "10 MiB"),
+                    (Some(20), "20 MiB"),
+                    (Some(40), "40 MiB"),
+                    (Some(80), "80 MiB"),
+                    (Some(160), "160 MiB"),
+                ],
+                delta,
+            ),
+            History => step(
+                &mut v.ray_history,
+                &[
+                    (None, "Auto"),
+                    (Some(4), "4 frames"),
+                    (Some(8), "8 frames"),
+                    (Some(12), "12 frames"),
+                    (Some(16), "16 frames"),
+                    (Some(24), "24 frames"),
+                    (Some(32), "32 frames"),
+                ],
+                delta,
+            ),
+            Cells => step(
+                &mut v.ray_scene_scale,
+                &[(None, "Auto"), (Some(8.), "Low"), (Some(16.), "Medium"), (Some(32.), "High"), (Some(64.), "Ultra")],
+                delta,
+            ),
+            Reconstruction => {
+                use Upscaling3D::*;
+                let choices = [
+                    (Auto, "Auto"),
+                    (Native, "Native"),
+                    (Dlaa, "DLAA"),
+                    (DlssQuality, "DLSS Quality"),
+                    (DlssBalanced, "DLSS Balanced"),
+                    (DlssPerformance, "DLSS Performance"),
+                    (DlssUltraPerformance, "DLSS Ultra Perf."),
+                ];
+                let available = if caps.dlss.is_some() && delta != 0 { &choices[..2] } else { &choices };
+                let label = step(&mut v.upscaling, available, delta);
+                if delta != 0 && matches!(v.upscaling, Auto | Native) && preset.extra_frames.is_some_and(|f| f != 0) {
+                    preset.extra_frames = Some(0);
+                }
+                label
+            }
+            Latency => step(
+                &mut preset.latency,
+                &[
+                    (None, "Auto"),
+                    (Some(super::Latency::Off), "Off"),
+                    (Some(super::Latency::On), "On"),
+                    (Some(super::Latency::Boost), "On + Boost"),
+                ],
+                delta,
+            ),
+            Limit => step(
+                &mut preset.interval_us,
+                &[
+                    (None, "Auto"),
+                    (Some(0), "Uncapped"),
+                    (Some(33333), "30 FPS"),
+                    (Some(22222), "45 FPS"),
+                    (Some(16667), "60 FPS"),
+                    (Some(11111), "90 FPS"),
+                    (Some(8333), "120 FPS"),
+                    (Some(6944), "144 FPS"),
+                    (Some(6061), "165 FPS"),
+                    (Some(4167), "240 FPS"),
+                ],
+                delta,
+            ),
+            Generation => {
+                let choices = [
+                    (None, "Auto"),
+                    (Some(0), "Off"),
+                    (Some(1), "2x"),
+                    (Some(2), "3x"),
+                    (Some(3), "4x"),
+                    (Some(4), "5x"),
+                    (Some(5), "6x"),
+                ];
+                let end = if delta == 0 { choices.len() } else { 2 + caps.extra.min(5) as usize };
+                step(&mut preset.extra_frames, &choices[..end], delta)
+            }
+        }
+    }
+}
+
+impl Row {
+    pub(super) fn effective(self, view: &crate::render3d::Settings3D) -> Option<String> {
+        use crate::render3d::{DlssQuality, Reconstruction3D};
+        let on = |enabled| if enabled { "On".to_owned() } else { "Off".to_owned() };
+        let rays = view.rays;
+        let value = match self {
+            Scale => format!("{:.0}%", view.render_scale * 100.),
+            Detail => format!("{:.1} px", view.threshold_px),
+            Textures => format!("{} MiB", view.texture_budget_bytes >> 20),
+            Shadows => format!("{} x {}", view.shadow_pool[0], view.shadow_pool[1]),
+            Foliage => format!("{:.0}%", 100. * view.foliage),
+            Fog => format!("{} x {} x {}", view.fog_size[0], view.fog_size[1], view.fog_size[2]),
+            Gi => format!("{:?}", view.gi),
+            Reflections => on(view.reflections),
+            Contact => on(view.contact_shadows),
+            Ambient => on(view.gtao),
+            Bloom => on(view.bloom),
+            Aa => on(view.taa),
+            Sun => on(rays.sun_shadows),
+            RtxGi => on(rays.rtxgi),
+            Reach => format!("{:.0} m", rays.reach()),
+            Geometry => format!("{} MiB", rays.geometry_mib),
+            Cache => format!("{} MiB", rays.cache_mib),
+            History => format!("{} frames", rays.history),
+            Cells => format!("{:.0}", rays.scene_scale),
+            Reconstruction => match view.reconstruction {
+                Reconstruction3D::Native => "Native".into(),
+                Reconstruction3D::Dlss(DlssQuality::Dlaa) => "DLAA".into(),
+                Reconstruction3D::Dlss(_) => "DLSS".into(),
+            },
+            Latency | Limit | Generation => return None,
+        };
+        Some(format!("Auto  /  {value}"))
+    }
+}

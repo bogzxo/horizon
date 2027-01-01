@@ -3,7 +3,7 @@
 
 /// Latency requests are separate from reconstruction and remain usable at
 /// native resolution. Boost asks the driver to keep higher GPU clocks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Latency {
     #[default]
     Off,
@@ -60,7 +60,7 @@ mod native {
             let support = device.video_support();
             support.reflex.ok()?;
             let generation_supported = support.frame_generation.is_ok();
-            let settings = engine.resources.get::<VideoSettings>().copied().unwrap_or_default();
+            let settings = engine.video_settings();
             let latency = settings.available_latency(generation_supported);
             let mode = match latency {
                 Latency::Off => ReflexMode::Off,

@@ -662,7 +662,8 @@ impl Quality3D {
 
 /// Single values that go before the quality, for a menu in which a player sets them one by one. Everything is `Auto` or
 /// `None` at first, which leaves it to the quality.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ByHand3D {
     /// How finely meshes are drawn: as finely as this quality does.
     pub detail: Quality3D,

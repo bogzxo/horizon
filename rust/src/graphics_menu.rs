@@ -26,6 +26,8 @@
 #[cfg(feature = "assets")]
 pub mod launch;
 pub mod model;
+#[cfg(feature = "nanite")]
+pub mod quality;
 #[cfg(feature = "assets")]
 pub mod prefs;
 pub mod rows;

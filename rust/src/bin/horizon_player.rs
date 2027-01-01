@@ -1414,6 +1414,20 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     let (title, scope, config) = (read.title.clone(), read.assets.clone(), read.config.clone());
     let dt = 1.0 / config.physics_hz as f32;
     let mut engine = GameEngine::new(config.clone());
+    #[cfg(feature = "nanite")]
+    if read.is_3d && options.draws() {
+        use horizon::graphics_menu::quality::GraphicsWindow3D;
+        // A film or a replay must not depend on the machine's saved preset.
+        let menu = if options.has_window() {
+            GraphicsWindow3D::for_game(&title).unwrap_or_else(|why| {
+                eprintln!("Graphics settings will only apply for this session. {why}");
+                GraphicsWindow3D::default()
+            })
+        } else {
+            GraphicsWindow3D::default()
+        };
+        engine.set_graphics_window(Some(menu));
+    }
     // Without it a 3D scene has its sky and lights and nothing else.
     #[cfg(feature = "nanite")]
     if let Some(models) = &models {
