@@ -16,6 +16,7 @@ fn check(root: &Path, dir: &Path) {
         "native/pipeline.rs",
         "native/queue.rs",
         "native/rays.rs",
+        "native/rtxgi.rs",
         "native/shader.rs",
         "native/surface.rs",
         "native/texture.rs",

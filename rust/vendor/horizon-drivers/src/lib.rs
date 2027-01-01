@@ -2342,6 +2342,8 @@ pub struct BufferBinding<'a, B: DynBuffer + ?Sized, S> {
 
     /// The size of the region bound, in bytes.
     pub size: S,
+    /// Structured UAV element width in bytes. Zero selects a raw view.
+    pub structure_stride: u32,
 }
 
 // We must implement this manually because `B` is not necessarily `Clone`.
@@ -2351,6 +2353,7 @@ impl<B: DynBuffer + ?Sized, S: Copy> Clone for BufferBinding<'_, B, S> {
             buffer: self.buffer,
             offset: self.offset,
             size: self.size,
+            structure_stride: self.structure_stride,
         }
     }
 }
@@ -2373,6 +2376,7 @@ impl<'a, B: DynBuffer + ?Sized, S> BufferBinding<'a, B, S> {
             buffer,
             offset,
             size,
+            structure_stride: 0,
         }
     }
 

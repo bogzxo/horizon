@@ -1718,16 +1718,26 @@ impl crate::Device for super::Device {
                                 };
                             }
                             wgt::BufferBindingType::Storage { read_only: false } => {
+                                let stride = data.structure_stride;
+                                let width = if stride == 0 { 4 } else { stride };
                                 let raw_desc = Direct3D12::D3D12_UNORDERED_ACCESS_VIEW_DESC {
-                                    Format: Dxgi::Common::DXGI_FORMAT_R32_TYPELESS,
+                                    Format: if stride == 0 {
+                                        Dxgi::Common::DXGI_FORMAT_R32_TYPELESS
+                                    } else {
+                                        Dxgi::Common::DXGI_FORMAT_UNKNOWN
+                                    },
                                     ViewDimension: Direct3D12::D3D12_UAV_DIMENSION_BUFFER,
                                     Anonymous: Direct3D12::D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                                         Buffer: Direct3D12::D3D12_BUFFER_UAV {
-                                            FirstElement: data.offset / 4,
-                                            NumElements: size / 4,
-                                            StructureByteStride: 0,
+                                            FirstElement: data.offset / u64::from(width),
+                                            NumElements: size / width,
+                                            StructureByteStride: stride,
                                             CounterOffsetInBytes: 0,
-                                            Flags: Direct3D12::D3D12_BUFFER_UAV_FLAG_RAW,
+                                            Flags: if stride == 0 {
+                                                Direct3D12::D3D12_BUFFER_UAV_FLAG_RAW
+                                            } else {
+                                                Direct3D12::D3D12_BUFFER_UAV_FLAG_NONE
+                                            },
                                         },
                                     },
                                 };

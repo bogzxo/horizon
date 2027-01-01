@@ -55,6 +55,7 @@ impl Buffer {
 pub(super) struct TableLayout {
     pub raw: Owned<dyn driver::DynBindGroupLayout>,
     pub entries: Box<[BindGroupLayoutEntry]>,
+    structured: &'static [(u32, u32)],
 }
 pub(super) struct Signature {
     pub raw: Owned<dyn driver::DynPipelineLayout>,
@@ -84,12 +85,19 @@ impl Table {
 }
 impl BindGroupLayout {
     pub(super) fn compatible(&self, other: &Self) -> bool {
-        self == other || self.0.entries == other.0.entries
+        self == other || (self.0.entries == other.0.entries && self.0.structured == other.0.structured)
     }
 }
 
 impl Device {
     pub fn create_bind_group_layout(&self, desc: &BindGroupLayoutDescriptor<'_>) -> BindGroupLayout {
+        self.table_layout(desc, &[])
+    }
+    pub(super) fn table_layout(
+        &self,
+        desc: &BindGroupLayoutDescriptor<'_>,
+        structured: &'static [(u32, u32)],
+    ) -> BindGroupLayout {
         let ctx = &self.0.ctx;
         let mut entries = desc.entries.to_vec();
         entries.sort_unstable_by_key(|e| e.binding);
@@ -117,6 +125,7 @@ impl Device {
         BindGroupLayout(Arc::new(TableLayout {
             raw: owned!(ctx, raw, destroy_bind_group_layout),
             entries: entries.into(),
+            structured,
         }))
     }
     pub fn create_pipeline_layout(&self, desc: &PipelineLayoutDescriptor<'_>) -> PipelineLayout {
@@ -194,7 +203,12 @@ impl Device {
                         dynamic.push((alignment, remaining - size.get()));
                     }
                     let index = buffers.len();
-                    buffers.push(driver::BufferBinding::new_unchecked(&*b.buffer.0.raw, b.offset, size));
+                    let mut native = driver::BufferBinding::new_unchecked(&*b.buffer.0.raw, b.offset, size);
+                    if let Some(&(_, stride)) = layout.structured.iter().find(|&&(slot, _)| slot == binding) {
+                        assert!(b.offset.is_multiple_of(stride as u64) && size.get().is_multiple_of(stride as u64));
+                        native.structure_stride = stride;
+                    }
+                    buffers.push(native);
                     keep_buffers.push((b.buffer.clone(), state));
                     index
                 }

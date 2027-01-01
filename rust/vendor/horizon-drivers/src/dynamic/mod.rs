@@ -123,6 +123,7 @@ impl<'a, S> BufferBinding<'a, dyn DynBuffer, S> {
             buffer: self.buffer.expect_downcast_ref(),
             offset: self.offset,
             size: self.size,
+            structure_stride: self.structure_stride,
         }
     }
 }

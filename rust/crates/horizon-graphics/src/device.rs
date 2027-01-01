@@ -351,6 +351,10 @@ impl GraphicsDevice {
         let mut caps = Caps3D::offered(adapter.features(), &supported)
             .that_work_on(info.backend, info.device_type)
             .and(wanted);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut sharc = horizon_gpu::RTXGI_COMPILED && caps.ray_queries
+            && matches!(info.backend, horizon_gpu::Backend::Dx12 | horizon_gpu::Backend::Vulkan)
+            && adapter.features().contains(horizon_gpu::RTXGI_FEATURES);
         while caps != Caps3D::default() {
             let supported = adapter.limits();
             let limits = caps.limits(required_limits(&supported), &supported);
@@ -359,7 +363,10 @@ impl GraphicsDevice {
             } else {
                 horizon_gpu::ExperimentalFeatures::disabled()
             };
-            match Self::open(adapter, caps.features(), limits, experimental).await {
+            let features = caps.features();
+            #[cfg(not(target_arch = "wasm32"))]
+            let features = if sharc { features | horizon_gpu::RTXGI_FEATURES } else { features };
+            match Self::open(adapter, features, limits, experimental).await {
                 Ok(gpu) => {
                     log_3d(&gpu, caps);
                     return Ok((gpu, caps));
@@ -368,6 +375,15 @@ impl GraphicsDevice {
                     // A browser hands out one device per adapter. On desktop
                     // keep the existing raster tier if ray queries were refused.
                     adapter = Self::adapter(instance, surface).await?;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if sharc {
+                        horizon_core::log_warning!("device refused, trying without SHaRC: {error}");
+                        sharc = false;
+                        let info = adapter.get_info();
+                        caps = caps.and(Caps3D::offered(adapter.features(), &adapter.limits())
+                            .that_work_on(info.backend, info.device_type));
+                        continue;
+                    }
                     if caps.ray_queries {
                         horizon_core::log_warning!("device refused, trying without ray queries: {error}");
                         caps.ray_queries = false;

@@ -92,3 +92,141 @@ fn one_mesh_two_instances_and_a_refit_reach_the_shader() {
     let stats = gpu.queue.stats();
     assert_eq!((stats.ray_mesh_builds, stats.ray_scene_builds, stats.ray_scene_updates), (1, 1, 1));
 }
+
+#[test]
+#[ignore = "requires a native ray query device, with or without the SHaRC SDK"]
+fn rtxgi_resolves_and_reuses_an_emissive_surface() {
+    use gpu::*;
+    let instance = GraphicsDevice::instance_3d();
+    let (gpu, _) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).unwrap();
+    let d = &gpu.device;
+    eprintln!("RTXGI on {:?} {}", d.adapter_info().backend, d.adapter_info().name);
+    if !RTXGI_COMPILED {
+        assert_eq!(d.rtxgi_support(), Err("Built without NVIDIA SHaRC"));
+        assert!(d.create_rtxgi(None).is_err());
+        return;
+    }
+    let kernels = d.create_rtxgi(None).unwrap();
+    assert!(kernels.create_cache(d, 65537).is_err());
+    let cache = kernels.create_cache(d, 65536).unwrap();
+    assert_eq!(cache.size(), 40 * 65536);
+    let mesh = d.create_ray_mesh(&[[-100., -100., 1.], [100., -100., 1.], [0., 100., 1.]], &[0, 1, 2]).unwrap();
+    let scene = d.create_ray_scene(&[mesh], &[RayPose::default()]).unwrap();
+    let upload = |usage, words: &[u32]| {
+        let buffer = d.create_buffer(&BufferDescriptor {
+            label: None,
+            size: size_of_val(words) as u64,
+            usage: usage | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(words));
+        buffer
+    };
+    let mut camera = [0f32; 80];
+    camera[31] = 1.; // Every primary point at the origin.
+    camera[76..].copy_from_slice(&[64., 64., 1. / 64., 1. / 64.]);
+    let view = upload(BufferUsages::UNIFORM, bytemuck::cast_slice(&camera));
+    let sky = upload(BufferUsages::UNIFORM, &[0; 48]);
+    let hits = upload(BufferUsages::STORAGE, &[1, 0, 0, 0]);
+    let zero = upload(BufferUsages::STORAGE, &[0; 32]);
+    let mut red = [0u32; 32];
+    red[4] = 1f32.to_bits();
+    let materials = upload(BufferUsages::STORAGE, &red);
+    let image = |format, side, usage| {
+        d.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING | usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default())
+    };
+    let depth = image(TextureFormat::Depth32Float, 64, TextureUsages::RENDER_ATTACHMENT);
+    let normals = image(TextureFormat::R32Uint, 64, TextureUsages::COPY_DST);
+    let black = image(TextureFormat::Rgba8Unorm, 64, TextureUsages::COPY_DST);
+    for texture in [normals.texture(), black.texture()] {
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            &[0; 64 * 64 * 4],
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None },
+            texture.size(),
+        );
+    }
+    let out = image(TextureFormat::Rgba16Float, 32, TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC);
+    let bindings = kernels.bind(
+        d,
+        &cache,
+        RtxGiInputs {
+            view: &view,
+            sky: &sky,
+            scene: &scene,
+            depth: &depth,
+            normals: &normals,
+            sky_map: &black,
+            hits: &hits,
+            instances: &zero,
+            slots: &zero,
+            materials: &materials,
+            lamps: &zero,
+            samples: &out,
+        },
+    );
+    let read = d.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 8192,
+        usage: BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    for phase in 0..4 {
+        cache.prepare(
+            &gpu.queue,
+            RtxGiFrame {
+                to_sun: [0., 1., 0.],
+                reach: 100.,
+                phase,
+                lights: 0,
+                scale: 10.,
+                ambient: [0.; 3],
+                history: 8,
+            },
+        );
+        let mut enc = gpu.encoder("RTXGI room");
+        if phase == 0 {
+            cache.clear(&mut enc);
+            drop(enc.begin_render_pass(&RenderPassDescriptor {
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(Operations { load: LoadOp::Clear(1.), store: StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            }));
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            kernels.update(&mut pass, &bindings);
+            kernels.resolve(&mut pass, &bindings);
+            kernels.query(&mut pass, &bindings);
+        }
+        enc.copy_texture_to_buffer(
+            out.texture().as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &read,
+                layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None },
+            },
+            out.texture().size(),
+        );
+        gpu.queue.submit([enc.finish()]).unwrap();
+    }
+    let bytes = pollster::block_on(gpu.read_buffer(&read, 0, 8192)).unwrap();
+    let pixels = bytemuck::pod_collect_to_vec::<_, [u16; 4]>(&bytes);
+    let cached = pixels.iter().filter(|p| p[3] == 0x4000).count();
+    let red = pixels.iter().filter(|p| (0x4246..=0x424a).contains(&p[0]) && p[1] == 0 && p[2] == 0).count();
+    eprintln!("1024 diffuse queries, {cached} reused radiance, {red} red, first {:?}", &pixels[..4]);
+    assert!(cached > 32 && red > 1000);
+}

@@ -136,7 +136,7 @@ impl Device {
     }
 }
 impl Context {
-    fn cache<'a>(&self, cache: Option<&'a PipelineCache>) -> Option<&'a dyn driver::DynPipelineCache> {
+    pub(super) fn cache<'a>(&self, cache: Option<&'a PipelineCache>) -> Option<&'a dyn driver::DynPipelineCache> {
         cache.map(|c| {
             self.check(&c.0.raw.ctx);
             &*c.0.raw
