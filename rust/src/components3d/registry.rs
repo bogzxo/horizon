@@ -683,11 +683,11 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
     let world = choice!(world, rtxgi: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     fields!(world; float: foliage_amount; bool: antialiasing;)
-        .maybe_float("ray_distance", 128.0, |c| c.ray_distance, |c, v| c.ray_distance = v)
-        .maybe_uint("ray_geometry_mib", 192, |c| c.ray_geometry_mib, |c, v| c.ray_geometry_mib = v)
-        .maybe_uint("ray_cache_mib", 40, |c| c.ray_cache_mib, |c, v| c.ray_cache_mib = v)
-        .maybe_uint("ray_history", 16, |c| c.ray_history, |c, v| c.ray_history = v)
-        .maybe_float("ray_scene_scale", 32.0, |c| c.ray_scene_scale, |c, v| c.ray_scene_scale = v)
+        .maybe_float("ray_distance", 0.0, |c| c.ray_distance, |c, v| c.ray_distance = v)
+        .maybe_uint("ray_geometry_mib", 0, |c| c.ray_geometry_mib, |c, v| c.ray_geometry_mib = v)
+        .maybe_uint("ray_cache_mib", 0, |c| c.ray_cache_mib, |c, v| c.ray_cache_mib = v)
+        .maybe_uint("ray_history", 0, |c| c.ray_history, |c, v| c.ray_history = v)
+        .maybe_float("ray_scene_scale", 0.0, |c| c.ray_scene_scale, |c, v| c.ray_scene_scale = v)
         .maybe_float("lod_error", 0.0, |c| c.lod_error, |c, v| c.lod_error = v)
         .maybe_uint("triangle_budget", 0, |c| c.triangle_budget, |c, v| c.triangle_budget = v)
         .maybe_float("lod_distance", 0.0, |c| c.lod_distance, |c, v| c.lod_distance = v)
