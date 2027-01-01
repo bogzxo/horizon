@@ -12,6 +12,7 @@ struct SunTrace {
 @group(0) @binding(4) var normals: texture_2d<u32>;
 @group(0) @binding(5) var contacts: texture_2d<f32>;
 @group(0) @binding(6) var visibility: texture_storage_2d<r32float, write>;
+@group(0) @binding(7) var surface: texture_2d<f32>;
 
 fn sample_sun(pixel: vec2<u32>) -> vec3<f32> {
     let d = sun.to_sun;
@@ -41,10 +42,17 @@ fn openness(pixel: vec2<u32>) -> f32 {
     let folded = unpack2x16snorm(textureLoad(normals,pixel,0).x);
     var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
     n -= vec3<f32>(select(vec2<f32>(-1.0),vec2<f32>(1.0),n.xy>=vec2<f32>(0.0))*max(-n.z,0.0),0.);
+    n = normalize(n);
+    // Match the map receiver margin. A leaf, a strand and translucent skin
+    // can respond to the sun on the back face. An unlit surface cannot.
+    let material = textureLoad(surface,pixel,0);
+    let kind = u32(material.a * 255.0 + 0.5) & 15u;
+    let transmits = kind == CLASS_HAIR || ((kind == 5u || kind == CLASS_SKIN) && material.z > 0.);
+    if kind == 3u || (!transmits && dot(n, sun.to_sun) <= -0.35) { return contact; }
     let ray = sample_sun(pixel);
     let side = select(-1.0,1.0,dot(n,ray)>0.);
     let bias = max(0.0005,0.4*distance*camera.viewport.w);
-    let origin = camera.camera_pos + (relative + normalize(n)*side*bias);
+    let origin = camera.camera_pos + (relative + n*side*bias);
     var query: ray_query;
     // Force opaque, accept the first hit and terminate traversal.
     rayQueryInitialize(&query,scene,RayDesc(5u,1u,bias, sun.reach,origin,ray));

@@ -947,7 +947,7 @@ impl Light {
             self.counts.begin(&mut ctx.encoder);
         }
         let [width, height] = ctx.targets.size;
-        let asks = (sun && left & LEFT_SUN_SHADOW == 0) || (self.slots.any && left & LEFT_LAMP_SHADOWS == 0) || list || counting;
+        let asks = has_sun || (self.slots.any && left & LEFT_LAMP_SHADOWS == 0) || list || counting;
         if asks && sorts {
             let shared = sorting::Shared { sort_lights: &scene.sort_lights, lights: &scene.sorted_lights, shadows: &scene.sorted_shadows };
             // Again, because the steps since the masks may have replaced an image.

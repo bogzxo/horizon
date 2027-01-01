@@ -64,7 +64,9 @@ pub fn device(name: &str) -> Gpu {
         _ => horizon_gpu::Backends::DX12,
     };
     if name.ends_with("DXC") {
-        let dxc_path = std::env::var("HORIZON_DXC").expect("HORIZON_DXC names a dxcompiler.dll");
+        let path = std::path::PathBuf::from(std::env::var_os("HORIZON_DXC").expect("HORIZON_DXC names a dxcompiler.dll"));
+        let path = if path.is_dir() { path.join("dxcompiler.dll") } else { path };
+        let dxc_path = path.into_os_string().into_string().expect("a UTF-8 path to DXC");
         description.backend_options.dx12.shader_compiler = horizon_gpu::Dx12Compiler::DynamicDxc { dxc_path };
     }
     let instance = horizon_gpu::Instance::new(description);

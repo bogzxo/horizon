@@ -43,7 +43,7 @@ impl Still {
     /// Takes in what a frame looks at, and says whether it is the same as before.
     pub fn same(&mut self, world: &RenderWorld3D, places: u32) -> bool {
         let views = world.views.iter().map(|view| (view.camera, crate::view::render_size(view)));
-        let sun = (world.environment.sun_direction, world.environment.flags & SUN_SHADOWS != 0);
+        let sun = (world.environment.sun_direction, world.environment.flags & SUN_SHADOWS != 0 && world.shares.direct_sun());
         let same = !self.views.is_empty() && self.views.iter().copied().eq(views.clone()) && self.lights == world.lights && self.places == places && self.sun == sun;
         if !same {
             self.views.clear();

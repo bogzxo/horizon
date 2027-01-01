@@ -53,6 +53,12 @@ impl LightShares {
         let of = |light: [f32; 3], share: [f32; 3]| [0, 1, 2].map(|i| light[i] * share[i].max(0.0));
         GpuEnvironment { sun_color: of(environment.sun_color, self.sun), ambient: of(environment.ambient, self.sky), ..*environment }
     }
+    /// When the sky closes, no direct beam reaches the view. Captures use
+    /// ALL so the contributions of the clear sky can still be reused.
+    pub(crate) fn direct_sun(&self) -> bool {
+        self.sun.iter().any(|&s| s > 0.)
+    }
+
     pub(crate) fn of_lamp(&self, lamp: &GpuLight) -> [f32; 3] {
         lamp.color.map(|light| light * self.glow())
     }

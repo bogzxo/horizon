@@ -219,7 +219,8 @@ impl RayWorld {
         let effects = || world.views.iter().map(|v| v.settings.rays);
         let sun = effects().any(|s| s.sun_shadows)
             && world.environment.flags & SUN_SHADOWS != 0
-            && world.environment.sun_color.iter().any(|&x| x > 0.);
+            && world.shares.on(&world.environment).sun_color.iter().any(|&x| x > 0.)
+            && Vec3::from_array(world.environment.sun_direction).try_normalize().is_some();
         let gi = effects().any(|s| s.rtxgi);
         let requested = sun || gi;
         let supported = gpu.caps.ray_queries && requested;

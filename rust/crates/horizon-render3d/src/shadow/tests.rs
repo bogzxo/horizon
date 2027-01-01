@@ -1838,6 +1838,36 @@ fn sun_pages(rig: &Rig) -> Vec<u32> {
     pages
 }
 
+/// A closed sky has no direct beam. The lamps keep their own views and a
+/// returning sun must see changes made while only the lamps cast shadows.
+#[test]
+#[ignore = "needs a GPU"]
+fn complete_cloud_cover_spares_sun_pages_and_keeps_local_lights() {
+    each("complete_cloud_cover_spares_sun_pages_and_keeps_local_lights", |name, gpu| {
+        let mut world = yard([640, 360], POOL);
+        world.lights = lamps();
+        world.environment.sun_color = [1000.0; 3];
+        world.shares.sun = [0.; 3];
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.world.views[0].cut = false;
+        (0..12).for_each(|_| rig.draw());
+        assert!(!rig.pages().is_empty(), "{name}: local light pages missing");
+        assert!(sun_pages(&rig).is_empty(), "{name}: directional pages in overcast scene");
+        for i in 0..2 {
+            rig.world.shares.sun = [0., 0.1, 0.];
+            rig.draw();
+            assert!(!sun_pages(&rig).is_empty(), "{name}: sun missing on return {i}");
+            assert_eq!(rig.hidden(), 0, "{name}: missing pages on return {i}");
+            same_as_drawn_from_nothing(&mut rig, "on return from cloud cover");
+            rig.world.shares.sun = [0.; 3];
+            rig.draw();
+            shift(&mut rig, &[5, 13, 21], Vec3::new(0.8, 0.0, 0.0));
+            (0..40).for_each(|_| rig.draw());
+        }
+    });
+}
+
 /// Lamps have filled the atlas when the sun comes out. All of its pages have a place in that frame, because lamps can be
 /// asked for coarser ones and the sun can't.
 #[test]

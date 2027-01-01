@@ -974,7 +974,9 @@ impl Shadow {
         for camera in &mut self.cameras {
             camera.groups.take_if(|(made_for, _)| made_for[0] != ctx.scene.generation());
         }
-        let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;
+        // Probe faces need the undimmed sun even under solid cloud cover.
+        // Keep the shared atlas available for those views and local lamps.
+        let sun = wants_sun(ctx.world) && (ctx.targets.capture || ctx.shares().direct_sun()) && ctx.view_index < CAMERAS;
         let any = wants_sun(ctx.world) || ctx.world.lights.iter().any(|l| l.shadow != 0);
         if !any {
             self.hide(ctx);
@@ -1130,7 +1132,7 @@ impl Shadow {
             && !ctx.targets.capture
             // The first view of the frame is the one that has the wind blow.
             && self.cameras.get(ctx.view_index).is_some_and(|camera| camera.groups.is_some())
-            && self.cameras.iter().all(|camera| !wants_sun(world) || camera.clip.is_settled())
+            && (!world.shares.direct_sun() || !wants_sun(world) || self.cameras.iter().all(|camera| camera.clip.is_settled()))
             && self.cameras.iter().all(|camera| camera.stands(self.clock))
             && world.moved.is_empty()
             && world.epoch <= self.epoch.saturating_add(1)

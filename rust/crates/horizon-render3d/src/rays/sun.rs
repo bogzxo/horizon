@@ -43,6 +43,8 @@ impl RayWorld {
         if ctx.targets.capture
             || !ctx.view.settings.rays.sun_shadows
             || !self.stats.sun_shadows
+            || ctx.environment().flags & SUN_SHADOWS == 0
+            || !ctx.seen_environment().sun_color.iter().any(|&v| v > 0.)
             || self.sun.as_ref().is_some_and(|program| !program.is_valid())
             || Vec3::from_array(ctx.seen_environment().sun_direction).try_normalize().is_none()
         {
@@ -91,6 +93,7 @@ impl RaySun {
                 (4, TextureView(&ctx.targets.gb_normal.view)),
                 (5, TextureView(bend.unwrap_or(&ctx.targets.gb_params.view))),
                 (6, TextureView(&visibility.view)),
+                (7, TextureView(&ctx.targets.gb_params.view)),
             ],
         );
         Self { scene: scene.clone(), visibility, input, group }
