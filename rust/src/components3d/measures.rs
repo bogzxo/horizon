@@ -307,6 +307,7 @@ const MEASURES: &[(&str, &[Measure])] = &[
             share("grading.lut_intensity"),
             share("grading.storm_response"),
             only("lod_distance", Unit::METRES),
+            only("ray_distance", Unit::METRES),
             share("foliage_amount"),
         ],
     ),

@@ -173,8 +173,10 @@ pub struct Environment3D {
     /// Replace the ordinary DLSS pass with guided reconstruction.
     #[serde(default)]
     pub ray_reconstruction: Switch3D,
+    /// Model for DLSS Super Resolution and DLAA. Auto follows the driver recommendation.
     #[serde(default)]
     pub dlss_model: crate::render3d::DlssModel,
+    /// Model for DLSS Ray Reconstruction. Auto follows the driver recommendation.
     #[serde(default)]
     pub ray_model: crate::render3d::RayModel,
     /// NVIDIA Image Scaling sharpening, from zero to one.
