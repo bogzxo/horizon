@@ -124,9 +124,16 @@ impl Device {
         assert!(caps.flags.sample_count_supported(desc.sample_count), "unsupported sample count");
         assert!(desc.view_formats.iter().all(|f| f.remove_srgb_suffix() == format.remove_srgb_suffix()));
         let mut usage = texture_flags(desc.usage, format);
-        if desc.sample_count == 1 && !format.is_depth_stencil_format() {
+        let transient = desc.usage.contains(TextureUsages::TRANSIENT_ATTACHMENT);
+        if transient {
+            assert_eq!(desc.usage, crate::transient_attachment_usage(), "transient attachments cannot be read back");
+            assert!(dim == TextureDimension::D2 && mips == 1 && size.depth_or_array_layers == 1);
+            assert!(desc.view_formats.iter().all(|f| *f == format), "transient attachment cannot be aliased");
+        } else if desc.sample_count == 1 && !format.is_depth_stencil_format() {
             usage |= Tu::COPY_DST;
         }
+        let on_chip = transient && ctx.adapter.0.raw.info.transient_saves_memory == Some(true);
+        usage.set(Tu::TRANSIENT, on_chip);
         let view_formats: Vec<_> = desc.view_formats.iter().copied().filter(|f| *f != format).collect();
         let native = driver::TextureDescriptor {
             label: desc.label,
@@ -136,7 +143,7 @@ impl Device {
             dimension: dim,
             format,
             usage,
-            memory_flags: driver::MemoryFlags::empty(),
+            memory_flags: if on_chip { driver::MemoryFlags::TRANSIENT } else { driver::MemoryFlags::empty() },
             texture_binding_view_dimension: desc.texture_binding_view_dimension,
             view_formats,
         };
@@ -234,6 +241,9 @@ impl Texture {
             TextureDimension::D3 => V::D3,
         });
         assert_eq!(dimension.compatible_texture_dimension(), image.dimension);
+        if image.usage.contains(TextureUsages::TRANSIENT_ATTACHMENT) {
+            assert!(dimension == V::D2 && format == image.format && desc.aspect == TextureAspect::All);
+        }
         let usage = desc.usage.unwrap_or(image.usage);
         assert!(image.usage.contains(usage));
         assert!(desc.base_mip_level < image.mips && desc.base_array_layer < image.layers);

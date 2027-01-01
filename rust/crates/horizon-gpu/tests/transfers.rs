@@ -364,3 +364,38 @@ fn an_unused_group_survives_pipeline_switches_in_the_same_pass() {
     queue.submit([enc.finish()]).unwrap();
     assert_eq!(read(&device, &answer), 33u32.to_le_bytes());
 }
+
+#[test]
+#[ignore = "native GPU"]
+fn tile_only_targets_can_be_cleared_and_discarded_in_consecutive_passes() {
+    let (device, queue) = open();
+    let make = |format| {
+        device.create_texture(&TextureDescriptor {
+            label: Some("tile attachment"),
+            size: Extent3d { width: 127, height: 67, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
+            format, usage: transient_attachment_usage(), view_formats: &[], texture_binding_view_dimension: None,
+        }).create_view(&Default::default())
+    };
+    let stencil = make(TextureFormat::Stencil8);
+    let color = make(TextureFormat::Rg32Uint);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    for value in [3, 0] {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("clear tile attachments"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &color, depth_slice: None, resolve_target: None,
+                ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Discard },
+            })],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &stencil, depth_ops: None,
+                stencil_ops: Some(Operations { load: LoadOp::Clear(value), store: StoreOp::Discard }),
+            }),
+            ..Default::default()
+        });
+        assert_eq!(pass.set_shading_rate(ShadingRate::Quad), device.shading_rates().is_some());
+        // Ending the pass must reset an active rate even without a draw.
+    }
+    queue.submit([encoder.finish()]);
+    device.poll(PollType::wait_indefinitely()).unwrap();
+}

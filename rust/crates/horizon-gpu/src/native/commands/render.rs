@@ -91,6 +91,11 @@ enum Kind {
     Mesh,
 }
 
+fn transient_ops<V>(ops: &Operations<V>) {
+    assert!(!matches!(ops.load, LoadOp::Load), "transient attachment has no prior contents");
+    assert_eq!(ops.store, StoreOp::Discard, "transient attachment cannot be stored");
+}
+
 impl CommandEncoder {
     pub fn begin_render_pass<'e>(&'e mut self, desc: &RenderPassDescriptor<'_>) -> RenderPass<'e> {
         assert_eq!(Arc::strong_count(&self.stream.list), 1, "finish the current pass");
@@ -124,8 +129,12 @@ impl CommandEncoder {
                 c.as_ref().map(|a| {
                     check(a.view, false);
                     assert!(!a.view.0.format.is_depth_stencil_format());
+                    if a.view.texture().usage().contains(TextureUsages::TRANSIENT_ATTACHMENT) {
+                        transient_ops(&a.ops);
+                    }
                     if let Some(target) = a.resolve_target {
                         check(target, true);
+                        assert!(!target.texture().usage().contains(TextureUsages::TRANSIENT_ATTACHMENT));
                         assert!(samples > 1 && a.view.0.format == target.0.format);
                     }
                     if a.view.0.dimension == TextureViewDimension::D3 {
@@ -145,6 +154,14 @@ impl CommandEncoder {
         let depth = desc.depth_stencil_attachment.as_ref().map(|d| {
             check(d.view, false);
             assert!(d.view.0.format.is_depth_stencil_format());
+            if d.view.texture().usage().contains(TextureUsages::TRANSIENT_ATTACHMENT) {
+                if d.view.0.format.has_depth_aspect() {
+                    transient_ops(d.depth_ops.as_ref().expect("transient depth must be cleared"));
+                }
+                if d.view.0.format.has_stencil_aspect() {
+                    transient_ops(d.stencil_ops.as_ref().expect("transient stencil must be cleared"));
+                }
+            }
             assert!(d.depth_ops.is_none() || d.view.0.format.has_depth_aspect());
             assert!(d.stencil_ops.is_none() || d.view.0.format.has_stencil_aspect());
             Depth { view: d.view.clone(), depth: d.depth_ops, stencil: d.stencil_ops }

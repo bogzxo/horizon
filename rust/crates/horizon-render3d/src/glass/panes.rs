@@ -74,9 +74,15 @@ impl Panes {
             let usage = B::STORAGE | B::INDIRECT;
             gpu.device.create_buffer(&horizon_gpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
         };
-        let image = |label, format| {
-            make_texture(gpu, label, [side; 2], [1; 2], format, U::RENDER_ATTACHMENT).create_view(&Default::default())
-        };
+        // The depth is sampled by later passes. The visibility attachment
+        // only satisfies the output signature of this raster pipeline.
+        let visibility = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
+            label: Some("pane visibility"),
+            size: horizon_gpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: horizon_gpu::TextureDimension::D2,
+            format: VISIBILITY_FORMAT, usage: horizon_gpu::transient_attachment_usage(), view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
         Self {
             stages: stages.clone(),
             buffers: [
@@ -84,8 +90,8 @@ impl Panes {
                 arguments("pane list arguments"),
                 arguments("pane draw arguments"),
             ],
-            visibility: image("pane visibility", VISIBILITY_FORMAT),
-            depth: image("pane depth", DEPTH_FORMAT),
+            visibility: visibility.create_view(&Default::default()),
+            depth: make_texture(gpu, "pane depth", [side; 2], [1; 2], DEPTH_FORMAT, U::RENDER_ATTACHMENT).create_view(&Default::default()),
             no_layer: no_depth(gpu),
             groups: None,
         }

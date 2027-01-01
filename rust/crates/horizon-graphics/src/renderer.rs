@@ -882,7 +882,7 @@ impl Renderer2D {
                         sample_count: 1,
                         dimension: horizon_gpu::TextureDimension::D2,
                         format: TextureFormat::Stencil8,
-                        usage: horizon_gpu::TextureUsages::RENDER_ATTACHMENT,
+                        usage: horizon_gpu::transient_attachment_usage(),
                         view_formats: &[],
                         texture_binding_view_dimension: None,
                     });
