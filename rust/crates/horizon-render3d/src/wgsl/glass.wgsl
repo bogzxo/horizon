@@ -144,7 +144,11 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
         let found = trace(p.position + p.lit.normal * (0.002 + 0.002 * length(p.position)), way);
         // Without probes nobody knows more of what the screen hides than that it isn't the sky, which would stand as bright shreds
         // between the parts of a mirrored room. So what hides it stands for it, where no box with a reflection probe knows more.
-        let guess = select(0.0, max(found.hidden - found.share, 0.0) * (1.0 - boxed.a), textureDimensions(glass_around).x <= 1u);
+        // An occluder can stand in for a wall behind the glass only on a ray
+        // heading into the scene. A ray returning to the eye crosses its own
+        // frame in screen space and would project the mullions over the sky.
+        let confidence = 1.0 - smoothstep(-0.15, 0.2, dot(way, p.to_eye));
+        let guess = select(0.0, max(found.hidden - found.share, 0.0) * (1.0 - boxed.a) * confidence, textureDimensions(glass_around).x <= 1u);
         if max(found.share, guess) > 0.0 {
             let distance = metres_of(textureLoad(depth, vec2<u32>(found.pixel), 0));
             // The smaller levels are only made for glass that is this rough.

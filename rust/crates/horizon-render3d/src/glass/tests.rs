@@ -593,3 +593,35 @@ fn a_filled_ball_is_darkest_in_its_middle() {
         assert!((middle - out).abs().max_element() < 0.03, "{}: a pane has no way through it, {:?}", rig.name, shots[1]);
     });
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_pane_does_not_project_an_unrelated_foreground_edge_across_the_sky() {
+    Rig::each(module_path!(), "a_pane_does_not_project_an_unrelated_foreground_edge_across_the_sky", |rig| {
+        // The dark pillar is on the camera side at X=1.37. It stands to the right on
+        // the screen but behind every reflected ray we measure, which starts at X>1.6
+        // and travels to increasing X. It cannot physically be in the reflection.
+        let [open, hidden] = [false, true].map(|pillar| {
+            let (mut stage, cube) = stage(&rig, 2);
+            stage.world.views[0].settings = Settings3D {
+                glass_layers: 2, taa: false, gtao: false, bloom: false, ..Default::default()
+            };
+            put(&mut stage, cube, [-6.0, -4.0, -1.15], [6.0, 4.0, -1.0], unlit([0.005; 3]));
+            put(&mut stage, cube, [-3.6, -2.3, -0.02], [3.6, 2.3, 0.0], glass([1.0; 3], 0.0));
+            if pillar {
+                put(&mut stage, cube, [1.37, -3.0, 1.99], [1.52, 3.0, 3.75], unlit([0.002; 3]));
+            }
+            stage.settle(&rig);
+            stage.shoot(&rig)
+        });
+        let mut worst = 0.0f32;
+        for y in 60..140 {
+            for x in 219..236 {
+                let i = y * SIZE[0] as usize + x;
+                worst = worst.max((open.hdr[i] - hidden.hdr[i]).abs().max_element());
+            }
+        }
+        println!("{} pillar changed the sky on the window by {worst:.4}", rig.name);
+        assert!(worst < 0.01, "A foreground silhouette covered the sky by {worst}");
+    });
+}
