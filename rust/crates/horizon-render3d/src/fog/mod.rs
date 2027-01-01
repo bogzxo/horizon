@@ -433,12 +433,16 @@ impl Fog {
         pass.set_bind_group(3, &groups.shadows, &[]);
         let [width, height, depth] = size;
         pass.dispatch_workgroups(width.div_ceil(4), height.div_ceil(4), depth.div_ceil(4));
+        ctx.part("fog: light");
+        let pass = ctx.encoder.compute("fog integration");
         pass.set_pipeline(&tools.sum);
         pass.set_bind_group(0, &groups.sum[to], &[]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        ctx.part("fog: integrate");
         let pass = ctx.encoder.over_hdr(ctx.targets, "fog");
         pass.set_pipeline(&tools.draw);
         pass.set_bind_group(0, &groups.draw[to], &[]);
         pass.draw(0..3, 0..1);
+        ctx.part("fog: draw");
     }
 }

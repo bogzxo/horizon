@@ -774,6 +774,7 @@ impl Driver {
                     "gpuMs": times.gpu.map(three),
                     "cpuMs": three(times.cpu),
                     "steps": times.steps.iter().map(|(name, ms)| json!([name, ms])).collect::<Vec<_>>(),
+                    "parts": times.parts,
                     "counts": counts,
                     "drawCalls": times.draw_calls,
                 })

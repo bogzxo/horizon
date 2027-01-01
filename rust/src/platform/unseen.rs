@@ -57,6 +57,8 @@ pub struct UnseenTimes {
     pub cpu: [f32; 3],
     /// Milliseconds of each step, on average, the longest first.
     pub steps: Vec<(String, f32)>,
+    /// Times within each step. These overlap the step totals and must be kept separate.
+    pub parts: Vec<(String, f32)>,
     /// What was drawn, by its name.
     pub counts: Vec<(&'static str, u32)>,
     pub draw_calls: u32,
@@ -322,7 +324,10 @@ impl GameEngine {
                 // The 3D renderer times its own steps. Without one a frame is timed from its first command to its last.
                 film.presenter.probe = Some(gpu_probe::Probe::of_trial(&film.presenter.gpu));
                 let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
-                let mut steps = std::collections::BTreeMap::<String, f32>::new();
+                #[allow(unused_mut)]
+                let mut steps = std::collections::BTreeMap::<&'static str, f32>::new();
+                #[allow(unused_mut)]
+                let mut parts = std::collections::BTreeMap::<&'static str, f32>::new();
                 for _ in 0..frames {
                     film.engine.tick_still();
                     let began = Instant::now();
@@ -338,7 +343,10 @@ impl GameEngine {
                     if let Some(stats) = film.engine.resources.get::<crate::render3d::Stats3D>().filter(|stats| !stats.gpu_ms.is_empty()) {
                         gpu.push(stats.gpu_ms.iter().map(|(_, ms)| ms).sum());
                         for (name, ms) in &stats.gpu_ms {
-                            *steps.entry((*name).to_owned()).or_default() += ms;
+                            *steps.entry(*name).or_default() += ms;
+                        }
+                        for (name, ms) in &stats.gpu_parts {
+                            *parts.entry(*name).or_default() += ms;
                         }
                         continue;
                     }
@@ -346,11 +354,26 @@ impl GameEngine {
                 }
                 film.presenter.probe = None;
                 let measured = gpu.len().max(1) as f32;
-                let mut steps: Vec<_> = steps.into_iter().map(|(name, ms)| (name, ms / measured)).collect();
-                steps.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let average = |totals: std::collections::BTreeMap<&str, f32>| {
+                    let mut times: Vec<_> = totals.into_iter().map(|(name, ms)| (name.to_owned(), ms / measured)).collect();
+                    times.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    times
+                };
+                let steps = average(steps);
+                let parts = average(parts);
                 #[cfg(feature = "nanite")]
                 let counts = film.engine.resources.get::<crate::render3d::Stats3D>().map(|stats| {
                     let mut counts = stats.culled().to_vec();
+                    if stats.rays.instances != 0 {
+                        counts.extend([
+                            ("ray instances", stats.rays.instances),
+                            ("ray triangles", stats.rays.triangles.min(u32::MAX as u64) as u32),
+                            ("ray meshes pending", stats.rays.pending),
+                            ("ray meshes skipped", stats.rays.skipped),
+                            ("RTXGI cache entries", stats.rays.gi_entries),
+                            ("RTXGI query budget", stats.rays.gi_queries.min(u32::MAX as u64) as u32),
+                        ]);
+                    }
                     counts.extend([("loaded geometry pages", stats.pages_resident), ("missing geometry pages", stats.pages_missing), ("light probes", stats.light_probes)]);
                     counts
                 });
@@ -358,7 +381,7 @@ impl GameEngine {
                 let counts: Option<Vec<_>> = None;
                 let drawn = &film.presenter.stats;
                 let draw_calls = (drawn.world_draws.draw_calls + drawn.ui_draws.draw_calls) as u32;
-                Ok(UnseenTimes { gpu: spread(gpu), cpu: spread(cpu).unwrap_or_default(), steps, counts: counts.unwrap_or_default(), draw_calls })
+                Ok(UnseenTimes { gpu: spread(gpu), cpu: spread(cpu).unwrap_or_default(), steps, parts, counts: counts.unwrap_or_default(), draw_calls })
             },
         );
         #[cfg(feature = "nanite")]
