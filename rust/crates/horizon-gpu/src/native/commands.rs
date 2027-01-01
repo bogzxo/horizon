@@ -43,6 +43,7 @@ pub(super) enum Command {
     Download(Region, Buffer, TexelCopyBufferLayout, Extent3d),
     Blit(Region, Region, Extent3d),
     Build(Box<RayBuild>),
+    Reconstruct(Box<Reconstruction>),
     Compute(Box<Compute>),
     Render(Box<Render>),
     Time(QuerySet, u32),
@@ -109,6 +110,7 @@ impl<'a> Batch<'a> {
                     Command::Download(src, dst, layout, size) => self.copy_image(dst, src, *layout, *size, false),
                     Command::Blit(src, dst, size) => self.blit(src, dst, *size),
                     Command::Build(build) => self.build_rays(build),
+                    Command::Reconstruct(frame) => self.reconstruct(frame)?,
                     Command::Compute(pass) => self.compute(pass),
                     Command::Render(pass) => self.render(pass)?,
                     Command::Time(set, index) => self.timestamp(set, *index),
@@ -260,7 +262,7 @@ impl<'a> Batch<'a> {
     }
 }
 
-fn whole() -> ImageSubresourceRange {
+pub(super) fn whole() -> ImageSubresourceRange {
     ImageSubresourceRange {
         aspect: TextureAspect::All,
         base_mip_level: 0,

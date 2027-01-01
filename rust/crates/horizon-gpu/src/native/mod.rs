@@ -115,6 +115,7 @@ mod shader;
 mod surface;
 mod texture;
 pub mod util;
+mod video;
 
 pub use adapter::*;
 pub use bindings::*;
@@ -129,3 +130,4 @@ pub use rtxgi::*;
 pub use shader::*;
 pub use surface::*;
 pub use texture::*;
+pub use video::*;

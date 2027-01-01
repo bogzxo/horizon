@@ -10,6 +10,8 @@ pub struct RequestAdapterError(String);
 pub struct RequestDeviceError(pub(super) String);
 
 pub(super) struct Driver {
+    #[cfg(horizon_streamline)]
+    pub video: Mutex<Video>,
     pub backend: Backend,
     pub raw: Box<dyn driver::DynInstance>,
 }
@@ -40,12 +42,17 @@ impl Instance {
         macro_rules! start {
             ($name:ident, $module:ident) => {
                 if desc.backends.contains(Backend::$name.into()) {
+                    #[cfg(horizon_streamline)]
+                    let video = Mutex::new(Video::open(Backend::$name));
                     // SAFETY: this creates a fresh driver. No pointers or native
                     // handles from the caller are retained in the descriptor.
                     match unsafe { driver::$module::Instance::init(&init) } {
-                        Ok(instance) => {
-                            factory.drivers.push(Arc::new(Driver { backend: Backend::$name, raw: Box::new(instance) }))
-                        }
+                        Ok(instance) => factory.drivers.push(Arc::new(Driver {
+                            #[cfg(horizon_streamline)]
+                            video,
+                            backend: Backend::$name,
+                            raw: Box::new(instance),
+                        })),
                         Err(error) => factory.errors.push(format!("{:?}: {error}", Backend::$name)),
                     }
                 }
@@ -184,9 +191,13 @@ impl Adapter {
     /// A snapshot, not a reservation or the machine's installed RAM.
     pub fn unified_memory_budget(&self) -> Option<(u64, u64)> {
         #[cfg(target_vendor = "apple")]
-        { self.0.raw.adapter.as_any().downcast_ref::<driver::metal::Adapter>()?.unified_memory_budget() }
+        {
+            self.0.raw.adapter.as_any().downcast_ref::<driver::metal::Adapter>()?.unified_memory_budget()
+        }
         #[cfg(not(target_vendor = "apple"))]
-        { None }
+        {
+            None
+        }
     }
 
     /// Dedicated memory, excluding small CPU-visible windows into the same heap.

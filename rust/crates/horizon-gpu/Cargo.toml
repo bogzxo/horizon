@@ -20,6 +20,7 @@ parking_lot = "0.12"
 bytemuck.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
 horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["dx12", "vulkan"] }
 
 [target.'cfg(all(not(windows), not(target_arch = "wasm32"), not(target_vendor = "apple")))'.dependencies]
@@ -27,6 +28,9 @@ horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["vulkan"]
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 horizon-drivers = { path = "../../vendor/horizon-drivers", features = ["metal"] }
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 pollster = "1"

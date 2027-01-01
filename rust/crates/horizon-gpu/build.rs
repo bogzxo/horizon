@@ -7,6 +7,25 @@ use std::{
 };
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(horizon_streamline)");
+    println!("cargo:rerun-if-env-changed=HORIZON_STREAMLINE_SDK");
+    println!("cargo:rerun-if-changed=src/native/streamline.cpp");
+    if env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc")
+        && let Some(sdk) = env::var_os("HORIZON_STREAMLINE_SDK").filter(|s| !s.is_empty())
+    {
+        let root = PathBuf::from(sdk);
+        let include = if root.join("sl.h").is_file() { root } else { root.join("include") };
+        assert!(include.join("sl.h").is_file(), "HORIZON_STREAMLINE_SDK must point at the Streamline SDK");
+        println!("cargo:rerun-if-changed={}", include.display());
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .flag("/EHsc")
+            .include(include)
+            .file("src/native/streamline.cpp")
+            .compile("horizon_streamline");
+        println!("cargo:rustc-cfg=horizon_streamline");
+    }
     println!("cargo:rustc-check-cfg=cfg(horizon_sharc)");
     println!("cargo:rerun-if-env-changed=HORIZON_SHARC_SDK");
     println!("cargo:rerun-if-env-changed=HORIZON_DXC_EXE");

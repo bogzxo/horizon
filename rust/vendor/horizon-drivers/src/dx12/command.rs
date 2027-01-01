@@ -88,6 +88,15 @@ impl Drop for super::CommandEncoder {
 }
 
 impl super::CommandEncoder {
+    /// Borrow the current command list for an external compute operation.
+    ///
+    /// # Safety
+    /// The encoder must be recording, outside a pass. The operation must
+    /// restore resource states and may not close, reset or retain the list.
+    pub unsafe fn external_list(&self) -> &Direct3D12::ID3D12GraphicsCommandList {
+        self.list.as_ref().expect("open command list")
+    }
+
     /// # Safety
     /// Call on an open single-sample raster pass on a Tier 1 or Tier 2 device.
     pub unsafe fn set_fragment_size(&self, size: [u32; 2]) {

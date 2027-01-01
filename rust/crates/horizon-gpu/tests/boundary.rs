@@ -21,6 +21,7 @@ fn check(root: &Path, dir: &Path) {
         "native/shader.rs",
         "native/surface.rs",
         "native/texture.rs",
+        "native/video/streamline.rs",
     ];
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();

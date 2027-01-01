@@ -1,0 +1,175 @@
+//! Streamline's process-wide plugin manager must outlive every call. It can
+//! serve only one presentation device. A second device stays independent.
+use super::*;
+use std::{
+    ffi::{c_char, c_void},
+    os::windows::ffi::OsStrExt,
+    path::PathBuf,
+    ptr::NonNull,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use windows_core::Interface;
+
+type Ptr = *mut c_void;
+
+// SAFETY: signatures mirror streamline.cpp. No SDK virtual type, COM reference
+// or Rust reference is passed by value across the ABI.
+unsafe extern "C" {
+    fn hz_sl_open(path: *const u16, project: *const c_char, api: u32, session: *mut Ptr) -> i32;
+    fn hz_sl_close(session: Ptr);
+    fn hz_sl_attach(session: Ptr, device: Ptr, features: *mut i32) -> i32;
+    fn hz_sl_optimal(session: Ptr, quality: u32, width: u32, height: u32, size: *mut u32) -> i32;
+    fn hz_sl_reflex(session: Ptr, mode: u32, limit: u32) -> i32;
+    fn hz_sl_marker(session: Ptr, frame: u32, marker: u32) -> i32;
+    fn hz_sl_evaluate(
+        session: Ptr,
+        frame: u32,
+        view: u32,
+        mode: u32,
+        camera: *const ReconstructionCamera,
+        list: Ptr,
+        color: Ptr,
+        depth: Ptr,
+        motion: Ptr,
+        output: Ptr,
+        generate: u32,
+    ) -> i32;
+    fn hz_sl_generation_state(session: Ptr, view: u32, out: *mut GenerationState) -> i32;
+}
+
+fn result(code: i32) -> VideoResult<()> {
+    Err(match code {
+        0 => return Ok(()),
+        -1 => VideoError::Load,
+        -2 => VideoError::Signature,
+        -3 | 28 | 30 => VideoError::Interface,
+        -4 | 6 | 7 | 32 => VideoError::Adapter,
+        -5 | 20 | 25 => VideoError::InvalidInput,
+        2 => VideoError::Driver,
+        4 => VideoError::Scheduling,
+        8 | 31 => VideoError::NotInstalled,
+        17 => VideoError::Presentation,
+        other => VideoError::Provider(other),
+    })
+}
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(in crate::native) struct Session(NonNull<c_void>);
+
+// SAFETY: the SDK can run on different threads. The owning mutex serializes
+// all calls and Drop takes exclusive ownership before shutting it down.
+unsafe impl Send for Session {}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // SAFETY: load returned this unique pointer. No submission or marker
+        // can access the context after this last reference has gone.
+        unsafe { hz_sl_close(self.0.as_ptr()) }
+        ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+impl Session {
+    pub fn load() -> VideoResult<Self> {
+        let path = match std::env::var_os("HORIZON_STREAMLINE") {
+            Some(dir) if dir.is_empty() => return Err(VideoError::NotInstalled),
+            Some(dir) => PathBuf::from(dir),
+            None => std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|dir| dir.join("streamline")))
+                .ok_or(VideoError::Location)?,
+        };
+        if !path.is_absolute() {
+            return Err(VideoError::Location);
+        }
+        if !path.join("sl.interposer.dll").is_file() {
+            return Err(VideoError::NotInstalled);
+        }
+        let path = path.canonicalize().map_err(|_| VideoError::Location)?;
+        // Streamline joins plugin names with a forward slash. A Windows
+        // verbatim path would treat that slash as part of the filename.
+        let mut path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        if path.starts_with(&[92, 92, 63, 92]) && path.get(5) == Some(&58) {
+            path.drain(..4);
+        }
+        ACTIVE.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).map_err(|_| VideoError::Busy)?;
+        let mut session = std::ptr::null_mut();
+        let project = c"1677cc2a-eaa3-46e3-9f67-22ccb3c923d1";
+        // SAFETY: both strings are terminated, the bridge owns the path copy,
+        // and the session out pointer remains valid until this call returns.
+        let status = unsafe { hz_sl_open(path.as_ptr(), project.as_ptr(), 0, &mut session) };
+        let loaded = result(status).and_then(|()| NonNull::new(session).map(Self).ok_or(VideoError::Load));
+        if loaded.is_err() {
+            ACTIVE.store(false, Ordering::Release);
+        }
+        loaded
+    }
+    pub fn attach(&mut self, device: &dyn driver::DynDevice) -> VideoResult<VideoSupport> {
+        let dx = device.as_any().downcast_ref::<driver::dx12::Device>().ok_or(VideoError::Backend)?;
+        let mut features = [-4i32; 3];
+        // SAFETY: Context keeps this device alive longer than the session.
+        // The bridge writes exactly three signed feature results.
+        result(unsafe { hz_sl_attach(self.0.as_ptr(), dx.raw_device().as_raw(), features.as_mut_ptr()) })?;
+        let [dlss, reflex, frame_generation] = features.map(result);
+        Ok(VideoSupport { dlss, reflex, frame_generation })
+    }
+    pub fn optimal(&mut self, mode: DlssMode, [width, height]: [u32; 2]) -> VideoResult<[u32; 2]> {
+        let mut size = [0; 2];
+        // SAFETY: the session is exclusive and the output holds both dimensions.
+        result(unsafe { hz_sl_optimal(self.0.as_ptr(), mode as u32, width, height, size.as_mut_ptr()) })?;
+        if size.contains(&0) || size[0] > width || size[1] > height {
+            return Err(VideoError::InvalidInput);
+        }
+        Ok(size)
+    }
+    pub fn reflex(&mut self, mode: ReflexMode, limit: u32) -> VideoResult<()> {
+        // SAFETY: the session is exclusive and mode is a checked enum.
+        result(unsafe { hz_sl_reflex(self.0.as_ptr(), mode as u32, limit) })
+    }
+    pub fn marker(&mut self, frame: u32, marker: LatencyMarker) -> VideoResult<()> {
+        // SAFETY: the frame token is acquired and retained inside the bridge.
+        result(unsafe { hz_sl_marker(self.0.as_ptr(), frame, marker as u32) })
+    }
+    pub fn generation_state(&mut self, view: u32) -> VideoResult<GenerationState> {
+        let mut out = GenerationState::default();
+        // SAFETY: the output has exactly the C bridge's five u32 fields.
+        result(unsafe { hz_sl_generation_state(self.0.as_ptr(), view, &mut out) })?;
+        Ok(out)
+    }
+}
+
+fn resource(t: &Texture) -> Ptr {
+    t.0.with(|image| {
+        let dx = image.as_any().downcast_ref::<driver::dx12::Texture>().expect("DX12 texture");
+        // SAFETY: only private device textures can enter the command. Flight
+        // owns each allocation at least until its command list has retired.
+        unsafe { dx.raw_resource().as_raw() }
+    })
+}
+
+impl Session {
+    pub fn evaluate(&mut self, raw: &dyn driver::DynCommandEncoder, f: &Reconstruction) -> VideoResult<()> {
+        let dx = raw.as_any().downcast_ref::<driver::dx12::CommandEncoder>().ok_or(VideoError::Backend)?;
+        let [color, depth, motion, output] = f.textures.each_ref().map(resource);
+        // SAFETY: this is an open list, outside any pass. Streamline borrows
+        // it only during evaluation and restores the tagged resource states.
+        let list = unsafe { dx.external_list().as_raw() };
+        // SAFETY: the ABI layout is asserted on both sides. The command retains
+        // its textures, constants and device, and the session lock covers all calls.
+        result(unsafe {
+            hz_sl_evaluate(
+                self.0.as_ptr(),
+                f.frame,
+                f.view,
+                f.mode as u32,
+                &f.camera,
+                list,
+                color,
+                depth,
+                motion,
+                output,
+                f.for_generation.into(),
+            )
+        })
+    }
+}

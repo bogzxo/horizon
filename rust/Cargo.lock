@@ -2487,6 +2487,7 @@ name = "horizon-gpu"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "cc",
  "horizon-drivers",
  "naga",
  "parking_lot 0.12.5",
@@ -2497,6 +2498,7 @@ dependencies = [
  "wgpu",
  "wgpu-naga-bridge",
  "wgpu-types",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

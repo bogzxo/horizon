@@ -6,6 +6,7 @@ handle!(Queue, Runtime);
 /// Resources only retain this portion of the device. The queue is destroyed
 /// before the device, which in turn is destroyed before the adapter.
 pub(super) struct Context {
+    pub video: Video,
     fence: Option<Box<dyn driver::DynFence>>,
     pub zeros: std::sync::OnceLock<Box<dyn driver::DynBuffer>>,
     pub queue: Box<dyn driver::DynQueue>,
@@ -97,6 +98,7 @@ impl Device {
         // SAFETY: a new fence belongs to the just-created device.
         let fence = unsafe { raw.device.create_fence() }.map_err(|e| RequestDeviceError(e.to_string()))?;
         let ctx = Arc::new(Context {
+            video: Video::attach(&adapter, &*raw.device),
             rates: ShadingRateSupport::query(&*raw.device),
             fence: Some(fence),
             zeros: Default::default(),
