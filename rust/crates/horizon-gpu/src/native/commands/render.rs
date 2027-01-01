@@ -373,7 +373,7 @@ impl<'a> Batch<'a> {
         let mut vertices = 0u32;
         let mut indices = None;
         let mut rate = ShadingRate::Full;
-        let set_rate = |raw: &dyn driver::DynCommandEncoder, rate: ShadingRate| {
+        let set_rate = |raw: &dyn driver::DynCommandEncoder, rate: ShadingRate| -> () {
             #[cfg(windows)]
             if let Some(dx) = raw.as_any().downcast_ref::<driver::dx12::CommandEncoder>() {
                 // SAFETY: set_shading_rate validated the sample count and support.

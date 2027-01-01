@@ -1,7 +1,9 @@
 //! Keep the provider's exact (sometimes odd) dimensions all the way from
 //! visibility and picking through reconstruction to the final display layer.
+#[cfg(not(target_arch = "wasm32"))]
+use crate::MetalFxQuality;
 use crate::{
-    DlssOptions3D, MetalFxMode, MetalFxQuality, Reconstruction3D, ReconstructionStats, View3D,
+    DlssOptions3D, MetalFxMode, Reconstruction3D, ReconstructionStats, View3D,
     resources::{Gpu, ViewResources},
     view,
 };
