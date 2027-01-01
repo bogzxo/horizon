@@ -48,6 +48,19 @@ pub(crate) struct Quad {
     style: [f32; 4],
 }
 
+impl Quad {
+    /// GPU layers always have white tint and full texture coordinates. Reuse
+    /// those instance fields for the late projection, leaving the common
+    /// vertex stride and all fragment inputs unchanged.
+    pub(crate) fn project(mut self, transform: glam::Mat3) -> Self {
+        self.start = transform.x_axis.extend(0.).to_array();
+        self.end = transform.y_axis.extend(0.).to_array();
+        self.uv = transform.z_axis.extend(0.).to_array();
+        self.style = [0., 0., (1u32 << 19) as f32, 0.];
+        self
+    }
+}
+
 /// A colored/textured vertex for arbitrary triangle mesh drawing.
 /// Keep in sync with the mesh vertex layout in canvas.wgsl.
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]

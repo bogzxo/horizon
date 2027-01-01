@@ -25,10 +25,13 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub fn new(area: Rect, n: usize, offset: Option<Vec2>, scroll: f32) -> Self {
+    pub fn new(area: Rect, n: usize, offset: Option<Vec2>, scroll: f32, editor: bool) -> Self {
         let s = (area.width / 508.).min(area.height / 424.).clamp(0.001, 1.);
         let gap = (area.width * 0.022).min(area.height * 0.032).min(32.);
-        let size = Vec2::new((area.width - 2. * gap).min(570. * s), (area.height - 2. * gap).min(694. * s));
+        let size = Vec2::new(
+            (area.width - 2. * gap).min(if editor { 508. * s } else { 570. * s }),
+            (area.height - 2. * gap).min(694. * s),
+        );
         let at = offset
             .unwrap_or(Vec2::new(gap, ((area.height - size.y) * 0.5).round()))
             .clamp(Vec2::ZERO, (area.size() - size).max(Vec2::ZERO));
@@ -42,7 +45,8 @@ impl Layout {
             panel.width - 34. * s,
             (panel.height - (top + bottom) * s).max(0.),
         );
-        let row_height = (body.height / n as f32).clamp(43. * s, 58. * s);
+        // At normal viewport heights the full ray budget list fits without a partial last row.
+        let row_height = (body.height / n as f32).clamp(35. * s, 58. * s);
         let max_scroll = (n as f32 * row_height - body.height).max(0.);
         Self { panel, body, scroll: scroll.clamp(0., max_scroll), max_scroll, row_height, n, s, compact }
     }
@@ -81,7 +85,8 @@ impl Layout {
     fn value(&self, i: usize) -> Rect {
         let r = self.row(i);
         let width = r.width * 0.487;
-        Rect::new(r.right() - width - 10. * self.s, r.center().y - 17. * self.s, width, 34. * self.s)
+        let h = (r.height - 6. * self.s).min(34. * self.s);
+        Rect::new(r.right() - width - 10. * self.s, r.center().y - 0.5 * h, width, h)
     }
     pub fn hit(&self, p: Vec2) -> Option<Target> {
         if !self.panel.contains(p) {
@@ -120,15 +125,38 @@ impl Layout {
     }
 }
 
-const PANEL: Color = Color::rgba8(17, 21, 28, 249);
-const SURFACE: Color = Color::rgb8(33, 40, 51);
-const HOVER: Color = Color::rgb8(44, 55, 69);
-const HAIR: Color = Color::rgb8(53, 63, 76);
+struct Palette {
+    accent: Color,
+    ink: Color,
+    panel: Color,
+    surface: Color,
+    hover: Color,
+    hair: Color,
+    bright: Color,
+}
+const PLAYER: Palette = Palette {
+    accent: Color::rgb8(119, 220, 207),
+    ink: Color::rgb8(9, 32, 34),
+    panel: Color::rgba8(17, 21, 28, 249),
+    surface: Color::rgb8(33, 40, 51),
+    hover: Color::rgb8(44, 55, 69),
+    hair: Color::rgb8(53, 63, 76),
+    bright: Color::rgb8(156, 236, 226),
+};
+const EDITOR: Palette = Palette {
+    accent: Color::rgb8(255, 163, 102),
+    ink: Color::rgb8(45, 23, 12),
+    panel: Color::rgba8(31, 30, 40, 255),
+    surface: Color::rgb8(48, 47, 61),
+    hover: Color::rgb8(62, 59, 74),
+    hair: Color::rgb8(56, 54, 67),
+    bright: Color::rgb8(255, 188, 140),
+};
+
 const TEXT: Color = Color::rgb8(242, 245, 251);
 const SOFT: Color = Color::rgb8(171, 184, 202);
 const DIM: Color = Color::rgb8(131, 146, 166);
-const ACCENT: Color = Color::rgb8(119, 220, 207);
-const INK: Color = Color::rgb8(9, 32, 34);
+
 const WARNING: Color = Color::rgb8(255, 192, 125);
 
 fn label(c: &mut Canvas, font: &Font, value: &str, area: Rect, size: f32, color: Color, align: f32) {
@@ -167,9 +195,12 @@ impl GraphicsWindow3D {
             (active, t) => active == Some(t),
         }
     }
+    fn palette(&self) -> &'static Palette {
+        if self.editor { &EDITOR } else { &PLAYER }
+    }
     fn outline(&self, c: &mut Canvas, l: &Layout, t: Target, r: Rect) {
         if self.keyboard && self.highlight(t) {
-            c.stroke_rect(r.expand(2. * l.s), 6. * l.s, 1.6 * l.s, ACCENT);
+            c.stroke_rect(r.expand(2. * l.s), 6. * l.s, 1.6 * l.s, self.palette().accent);
         }
     }
     pub(super) fn paint(
@@ -183,30 +214,31 @@ impl GraphicsWindow3D {
         let s = l.s;
         let left = p.x + 22. * s;
         let width = p.width - 44. * s;
-        c.shadow(p.translate(Vec2::new(0., 8. * s)), 13. * s, 26. * s, Color::rgba8(0, 0, 0, 123));
-        c.rounded_rect(p, 13. * s, PANEL);
-        c.stroke_rect(p, 13. * s, 1. * s, Color::rgba8(171, 202, 222, 55));
+        let radius = if self.editor { 8. * s } else { 13. * s };
+        c.shadow(p.translate(Vec2::new(0., 8. * s)), radius, 26. * s, Color::rgba8(0, 0, 0, 123));
+        c.rounded_rect(p, radius, self.palette().panel);
+        c.stroke_rect(p, radius, 1. * s, Color::rgba8(171, 202, 222, 55));
         // Native vector sliders stay sharp at non-integer display scale.
         let center = Vec2::new(left + 14. * s, p.y + 34. * s);
         for (i, x) in [-4., 4., -2.].into_iter().enumerate() {
             let y = center.y + (i as f32 - 1.) * 7. * s;
-            c.line(Vec2::new(center.x - 11. * s, y), Vec2::new(center.x + 11. * s, y), 1.65 * s, ACCENT);
+            c.line(Vec2::new(center.x - 11. * s, y), Vec2::new(center.x + 11. * s, y), 1.65 * s, self.palette().accent);
             let dot = Vec2::new(center.x + x * s, y);
-            c.circle(dot, 3.85 * s, PANEL);
-            c.circle(dot, 2.68 * s, ACCENT);
+            c.circle(dot, 3.85 * s, self.palette().panel);
+            c.circle(dot, 2.68 * s, self.palette().accent);
         }
         label(
             c,
             &self.bold,
-            "Graphics",
+            if self.editor { "Viewport renderer" } else { "Graphics" },
             Rect::new(left + 36. * s, p.y + 10. * s, width - 193. * s, 46. * s),
-            29. * s,
+            if self.editor { 23. * s } else { 29. * s },
             TEXT,
             0.,
         );
         let close = l.close();
         if self.highlight(Target::Close) {
-            c.rounded_rect(close, 6. * s, HOVER);
+            c.rounded_rect(close, 6. * s, self.palette().hover);
         }
         for dir in [-1., 1.] {
             let v = Vec2::new(6. * s, 6. * s * dir);
@@ -216,7 +248,7 @@ impl GraphicsWindow3D {
         let fps = if let Some(fps) = self.timing.fps {
             format!("{:.0} FPS", fps)
         } else if self.editor {
-            "Viewport".to_owned()
+            self.support.backend.clone()
         } else {
             "Live preview".to_owned()
         };
@@ -226,11 +258,13 @@ impl GraphicsWindow3D {
             &fps,
             Rect::new(close.x - 128. * s, p.y + 11. * s, 110. * s, 43. * s),
             14. * s,
-            ACCENT,
+            self.palette().accent,
             1.,
         );
         let adapter = if self.support.adapter.is_empty() {
             "Graphics device pending".to_owned()
+        } else if self.editor && self.timing.fps.is_none() {
+            self.support.adapter.clone()
         } else {
             format!("{}   /   {}", self.support.adapter, self.support.backend)
         };
@@ -238,13 +272,13 @@ impl GraphicsWindow3D {
             label(c, &self.font, &adapter, Rect::new(left, p.y + 52. * s, width, 24. * s), 14. * s, SOFT, 0.);
         }
         let first = l.tabs(true, 0);
-        c.rounded_rect(Rect::new(left, first.y, width, first.height), 6. * s, SURFACE);
+        c.rounded_rect(Rect::new(left, first.y, width, first.height), 6. * s, self.palette().surface);
         for (i, &(quality, name)) in PRESETS.iter().enumerate() {
             let r = l.tabs(true, i);
             let t = Target::Preset(i);
             let selected = self.preview.selected == quality;
             if selected || self.highlight(t) {
-                c.rounded_rect(r, 6. * s, if selected { ACCENT } else { HOVER });
+                c.rounded_rect(r, 6. * s, if selected { self.palette().accent } else { self.palette().hover });
             }
             label(
                 c,
@@ -252,24 +286,28 @@ impl GraphicsWindow3D {
                 name,
                 r.expand(-4. * s),
                 14. * s,
-                if selected { INK } else { TEXT },
+                if selected { self.palette().ink } else { TEXT },
                 0.5,
             );
             if self.preview.presets.contains_key(&quality) {
-                c.circle(Vec2::new(r.center().x, r.bottom() - 4. * s), 1.6 * s, if selected { INK } else { ACCENT });
+                c.circle(
+                    Vec2::new(r.center().x, r.bottom() - 4. * s),
+                    1.6 * s,
+                    if selected { self.palette().ink } else { self.palette().accent },
+                );
             }
             if selected && self.keyboard && self.highlight(t) {
-                c.stroke_rect(r.expand(-2.5 * s), 4. * s, 1.3 * s, INK.with_alpha(0.65));
+                c.stroke_rect(r.expand(-2.5 * s), 4. * s, 1.3 * s, self.palette().ink.with_alpha(0.65));
             }
         }
         let line = l.tabs(false, 0).bottom();
-        c.fill_rect(Rect::new(left, line, width, s), HAIR);
-        for (i, (name, _)) in SECTIONS.iter().enumerate() {
+        c.fill_rect(Rect::new(left, line, width, s), self.palette().hair);
+        for (i, (name, _)) in self.sections().iter().enumerate() {
             let r = l.tabs(false, i);
             let t = Target::Section(i);
             let selected = i == self.section;
             if selected {
-                c.fill_rect(Rect::new(r.x, line - 2. * s, r.width, 3. * s), ACCENT);
+                c.fill_rect(Rect::new(r.x, line - 2. * s, r.width, 3. * s), self.palette().accent);
             }
             label(
                 c,
@@ -278,7 +316,7 @@ impl GraphicsWindow3D {
                 r,
                 14.5 * s,
                 if selected {
-                    ACCENT
+                    self.palette().accent
                 } else if self.highlight(t) {
                     TEXT
                 } else {
@@ -316,7 +354,7 @@ impl GraphicsWindow3D {
                     );
                 }
                 if over {
-                    c.rounded_rect(area.expand(-2. * s), 7. * s, SURFACE);
+                    c.rounded_rect(area.expand(-2. * s), 7. * s, self.palette().surface);
                 }
                 let name = Rect::new(area.x + 9. * s, area.y, value.x - area.x - 22. * s, area.height);
                 label(c, &self.font, row.name(), name, 16. * s, if disabled { DIM } else { TEXT }, 0.);
@@ -324,17 +362,24 @@ impl GraphicsWindow3D {
                     value,
                     5. * s,
                     if disabled {
-                        SURFACE.with_alpha(0.53)
+                        self.palette().surface.with_alpha(0.53)
                     } else if over {
-                        HOVER
+                        self.palette().hover
                     } else {
-                        SURFACE
+                        self.palette().surface
                     },
                 );
                 if disabled {
-                    label(c, &self.font, "Unavailable", value, 14. * s, DIM, 0.5);
+                    let reason = match row {
+                        Row::Scale | Row::Aa => "Set by DLSS",
+                        Row::RayReflections if current.graphics.reflections == crate::components3d::Switch3D::Off => {
+                            "Reflections off"
+                        }
+                        _ => "Unavailable",
+                    };
+                    label(c, &self.font, reason, value, 14. * s, DIM, 0.5);
                 } else {
-                    let color = if modified == "Auto" { SOFT } else { ACCENT };
+                    let color = if modified == "Auto" { SOFT } else { self.palette().accent };
                     let safe = Rect::new(value.x + 31. * s, value.y, value.width - 62. * s, value.height);
                     label(c, &self.bold, observed.as_deref().unwrap_or(modified), safe, 14.5 * s, color, 0.5);
                     for sign in [-1., 1.] {
@@ -356,7 +401,7 @@ impl GraphicsWindow3D {
             return (why, WARNING);
         }
         if let Some((info, bad)) = self.last_event {
-            return (info, if bad { WARNING } else { ACCENT });
+            return (info, if bad { WARNING } else { self.palette().accent });
         }
         let t = if self.keyboard { Some(self.focus) } else { self.hover };
         let info = match t {
@@ -369,6 +414,23 @@ impl GraphicsWindow3D {
                     && let Some(why) = self.support.dlss
                 {
                     return (why, WARNING);
+                }
+                if row == Row::Warp {
+                    let settings = self.preview.current();
+                    if settings.warp == Some(WarpMode::ReflexPrediction) {
+                        return (
+                            self.support.frame_warp.unwrap_or(
+                                "Reflex predicts camera motion. Horizon applies that rotation before display.",
+                            ),
+                            SOFT,
+                        );
+                    }
+                    if settings.warp == Some(WarpMode::Reflex2) {
+                        return (
+                            "NVIDIA Frame Warp uses late mouse motion with depth. Needs a separate input thread.",
+                            SOFT,
+                        );
+                    }
                 }
                 row.help()
             }
@@ -386,6 +448,9 @@ impl GraphicsWindow3D {
                 Quality3D::Quality => "Favors fine surfaces, detailed shadows and dense foliage.",
                 Quality3D::Cinematic => "Maximum detail for stills and films. Large scenes may run more slowly.",
             },
+            Some(Target::Section(3)) if self.editor => {
+                "Choose how Hex renders the scene while you work. These settings stay in the editor."
+            }
             _ if self.changed() => "Previewing changes. Apply to keep them or Revert to restore all presets.",
             _ => "Select a preset to customize it. Auto values follow the preset and the scene.",
         };
@@ -437,6 +502,9 @@ impl GraphicsWindow3D {
             if v.latency != Latency::Off {
                 info += if v.latency == Latency::Boost { "   /   Reflex Boost" } else { "   /   Reflex" };
             }
+            if v.warp_active != WarpMode::Off {
+                info += &format!("   /   {:.2}° warp", v.rotation_millidegrees as f32 * 0.001);
+            }
             if let Some(shown) = v.presented {
                 info += &format!("   /   {shown} displayed");
             } else if let Some(us) = v.simulation_to_gpu_us.filter(|_| v.latency != Latency::Off) {
@@ -451,7 +519,7 @@ impl GraphicsWindow3D {
         let left = p.x + 22. * s;
         let width = p.width - 44. * s;
         let (help, color) = self.description();
-        c.fill_rect(Rect::new(left, l.body.bottom(), width, s), HAIR);
+        c.fill_rect(Rect::new(left, l.body.bottom(), width, s), self.palette().hair);
         let top = l.body.bottom() + 9. * s;
         let size = 13.6 * s;
         for (i, range) in self.font.wrap(help, size, width).into_iter().take(2).enumerate() {
@@ -477,7 +545,7 @@ impl GraphicsWindow3D {
                     "Unsaved",
                     Rect::new(bar.right(), bar.y, 98. * s, bar.height),
                     13. * s,
-                    ACCENT,
+                    self.palette().accent,
                     1.,
                 );
             }
@@ -490,16 +558,16 @@ impl GraphicsWindow3D {
                 _ => self.changed(),
             };
             if t == Target::Apply && enabled {
-                c.rounded_rect(r, 6. * s, if hi { Color::rgb8(156, 236, 226) } else { ACCENT });
+                c.rounded_rect(r, 6. * s, if hi { self.palette().bright } else { self.palette().accent });
             } else if hi && enabled {
-                c.rounded_rect(r, 6. * s, HOVER);
+                c.rounded_rect(r, 6. * s, self.palette().hover);
             } else if t != Target::Reset {
-                c.rounded_rect(r, 6. * s, SURFACE);
+                c.rounded_rect(r, 6. * s, self.palette().surface);
             }
             let color = if !enabled {
                 DIM
             } else if t == Target::Apply {
-                INK
+                self.palette().ink
             } else {
                 TEXT
             };

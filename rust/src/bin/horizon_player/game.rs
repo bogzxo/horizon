@@ -77,7 +77,7 @@ pub struct Game {
     registry: Registry,
     #[cfg(feature = "scripting")]
     pub actions: Vec<String>,
-    #[cfg(feature = "scripting")]
+    #[cfg(any(feature = "scripting", feature = "nanite"))]
     pub is_3d: bool,
     /// Who plays a game that nobody hears.
     #[cfg(feature = "scripting")]
@@ -158,6 +158,8 @@ impl Game {
         }
         #[cfg(feature = "scripting")]
         let is_3d = files.scripts.is_3d;
+        #[cfg(all(feature = "nanite", not(feature = "scripting")))]
+        let is_3d = scene.is_3d();
         #[cfg(feature = "scripting")]
         let scripts = if files.scripts.scripts.is_empty() {
             None
@@ -180,7 +182,7 @@ impl Game {
             registry,
             #[cfg(feature = "scripting")]
             actions: files.actions,
-            #[cfg(feature = "scripting")]
+            #[cfg(any(feature = "scripting", feature = "nanite"))]
             is_3d,
             #[cfg(feature = "scripting")]
             made_up: None,
@@ -537,11 +539,11 @@ impl Scene2DApp for Player {
         #[cfg(all(feature = "nanite", feature = "scripting"))]
         horizon::gameplay::set_scene_gravity(ctx.world, &self.scene);
         // The rest of the scene is there, as after a `change_scene`.
-        #[cfg(feature = "gameplay")]
+        #[cfg(feature = "scripting")]
         for problem in horizon::gameplay::scene_problems(&report) {
             complain(&problem);
         }
-        #[cfg(not(feature = "gameplay"))]
+        #[cfg(not(feature = "scripting"))]
         if !report.is_clean() {
             complain(&format!("{report:?}"));
         }

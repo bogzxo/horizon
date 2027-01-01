@@ -2,7 +2,8 @@
 //! HUD in a separate premultiplied plane. The presenter retains both planes
 //! until the next frame, including when a readback needs a mirror of its own.
 use super::*;
-use crate::video::{PresentationReport, RealFrame};
+use crate::video::{PresentationReport, RealFrame, WarpMode};
+mod warp;
 use horizon_gpu as gpu;
 use horizon_graphics::GpuLayers;
 
@@ -10,6 +11,7 @@ use horizon_graphics::GpuLayers;
 pub(super) struct Generation {
     active: Option<Active>,
     layers: Option<Layers>,
+    warp: Option<warp::Resources>,
     pub report: PresentationReport,
 }
 
@@ -39,6 +41,11 @@ fn eligible(state: gpu::GenerationState, size: [u32; 2], extra: u32, vsync: bool
 
 impl Generation {
     pub fn reset(&mut self) {
+        self.warp = None;
+        self.disable_generation();
+    }
+
+    fn disable_generation(&mut self) {
         self.active = None;
         self.layers = None;
         self.report.extra_configured = 0;
@@ -64,18 +71,22 @@ impl Generation {
             return false;
         };
         let extra = real.settings.extra_frames;
+        let sample =
+            if real.reflex && real.id.is_multiple_of(30) { gpu.device.latency_sample().ok().flatten() } else { None };
         self.report = PresentationReport {
             latency: real.latency,
             extra_requested: extra,
-            simulation_to_gpu_us: if real.id.is_multiple_of(30) {
-                gpu.device.latency_sample().ok().flatten().and_then(|s| s.simulation_to_gpu_us())
-            } else {
-                self.report.simulation_to_gpu_us
-            },
+            simulation_to_gpu_us: sample.map_or(self.report.simulation_to_gpu_us, |s| s.simulation_to_gpu_us()),
+            camera_to_gpu_us: sample.map_or(self.report.camera_to_gpu_us, |s| s.camera_to_gpu_us()),
+            render_queue_us: sample.map_or(self.report.render_queue_us, |s| s.render_queue_us()),
+            warp_requested: real.settings.warp,
             ..Default::default()
         };
+        if real.settings.warp != WarpMode::Reflex2 {
+            self.warp = None;
+        }
         if extra == 0 {
-            self.reset();
+            self.disable_generation();
             return false;
         }
         let supported = || -> Result<gpu::GenerationState, &'static str> {
@@ -285,6 +296,7 @@ mod tests {
                 id: id as u32,
                 settings: Default::default(),
                 generation_supported: false,
+                reflex: false,
                 latency: Default::default(),
             };
             generation.render(&gpu, &mut p, layered.view(), [65, 17], 1., input(), None, frame).unwrap();

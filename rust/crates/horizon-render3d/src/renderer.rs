@@ -461,6 +461,14 @@ impl Render3D {
         })
     }
 
+    /// Reverse-Z depth for a presentation service. Refuse views retained
+    /// from another frame, including a cached editor redraw or a loading tick.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn presentation_depth(&self, frame: u32) -> Option<&horizon_gpu::TextureView> {
+        let resources = &self.views.first()?.resources;
+        (self.video.0 == Some(frame) && resources.video == self.video).then_some(&resources.depth.view)
+    }
+
     /// Match the real frame's simulation, reconstruction and presentation.
     pub fn set_video_frame(&mut self, id: Option<u32>, for_generation: bool) {
         self.video = (id, for_generation);

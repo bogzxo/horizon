@@ -10,6 +10,46 @@ use std::{
 use horizon_input::{Event, InputEvent, InputState};
 
 use super::ahead::Flight;
+use crate::frame_log::{FrameLog, Happened};
+#[cfg(feature = "nanite")]
+use crate::{graphics::Card, graphics_menu::quality::GraphicsSupport3D, render3d::Stats3D, video::PresentationReport};
+
+// Only plain reports cross back. No device handle or synchronous query on the simulation thread.
+// The number of frames in flight bounds the queue, including while the window is occluded.
+#[cfg(feature = "nanite")]
+enum Feedback {
+    Device(Box<(Card, GraphicsSupport3D)>),
+    Stats(Box<Stats3D>),
+    Video(PresentationReport),
+}
+
+#[cfg(feature = "nanite")]
+impl Feedback {
+    fn device(presenter: &Presenter) -> Self {
+        let card = Card::of(&presenter.gpu.adapter);
+        let support = GraphicsSupport3D::inspect(&presenter.gpu, Some(&card));
+        Self::Device(Box::new((card, support)))
+    }
+
+    fn apply(self, engine: &mut GameEngine) {
+        match self {
+            Self::Device(info) => {
+                let (card, support) = *info;
+                engine.resources.insert(card);
+                engine.resources.insert(support);
+                engine.resources.remove::<PresentationReport>();
+            }
+            Self::Stats(stats) => {
+                if let Some(into) = engine.resources.get_mut::<Stats3D>() {
+                    *into = *stats;
+                }
+            }
+            Self::Video(report) => {
+                engine.resources.insert(report);
+            }
+        }
+    }
+}
 use super::stock_messages::{Arrivals, Tick, WindowUpdate, pictures};
 use super::*;
 
@@ -23,7 +63,9 @@ enum EventLoopMessage {
     /// A frame came to the display, which gave an image for it at this time.
     Presented(Instant),
     /// A tick had no frame, or that was left out because it shows an older moment.
-    NoFrame { taken: bool },
+    NoFrame {
+        taken: bool,
+    },
     /// The render thread's device is gone and it waits for a [`Display`] to go on with.
     DeviceLost,
     Done(Result<(), RunError>),
@@ -44,6 +86,10 @@ const MOST_LOSSES: u32 = 3;
 
 struct Recorded {
     frame: Frame,
+    #[cfg(feature = "nanite")]
+    wants_stats: bool,
+    #[cfg(feature = "nanite")]
+    time_steps: bool,
     extent: [u32; 2],
     captures: Vec<Sink>,
     /// See [`GameEngine::moment`].
@@ -54,6 +100,7 @@ fn simulation(
     make: impl FnOnce([u32; 2], f32) -> Result<GameEngine, String>,
     ticks: Receiver<Tick>,
     render: SyncSender<Recorded>,
+    #[cfg(feature = "nanite")] reports: Receiver<Feedback>,
     newest: &AtomicU64,
     proxy: &EventLoopProxy<EventLoopMessage>,
 ) -> Result<(), RunError> {
@@ -68,10 +115,22 @@ fn simulation(
             let _ = proxy.send_event(EventLoopMessage::Wake);
         }));
     }
+    let capture = engine.capture_options();
+    let mut log = FrameLog::new(capture.frame_log.clone(), capture.time_steps);
+    if let Some(hook) = log.hook() {
+        engine.diagnostics.frames.add_hook(hook);
+    }
     let mut arrivals = Arrivals::default();
     #[cfg(feature = "gamepad")]
     let mut gamepad = GamepadHost::new();
     for mut tick in std::iter::once(first).chain(ticks) {
+        let diagnostics = Arc::clone(&engine.diagnostics);
+        diagnostics.frames.begin_frame();
+        let _open = OpenFrame(diagnostics);
+        #[cfg(feature = "nanite")]
+        for report in reports.try_iter() {
+            report.apply(&mut engine);
+        }
         let drawable = tick.drawable;
         arrivals.take_in(&mut engine, &mut tick, |input| {
             #[cfg(feature = "gamepad")]
@@ -84,16 +143,49 @@ fn simulation(
         if tick.close && engine.close_requested() {
             break;
         }
-        let frame = engine.tick(tick.elapsed);
+        // On Metal the device lives with presentation. The simulation
+        // passes along just the input snapshot and real frame identity.
+        let video = drawable.then(|| crate::video::RealFrame::begin(&engine)).flatten();
+        engine.tick(tick.elapsed);
+        engine.simulated(video);
+        let frame = engine.frame();
         let held = drawable.then(|| {
             let mut copy = frame.hold();
             copy.dt = frame.dt;
+            copy.loads = frame.loads;
+            copy.video = frame.video;
+            #[cfg(feature = "nanite")]
+            {
+                copy.late_view = frame.late_view.clone();
+            }
             copy
         });
         let captures = pictures(&mut engine, drawable);
         let moment = engine.moment();
         newest.store(moment, Ordering::Release);
-        let recorded = held.map(|frame| Recorded { frame, extent: tick.extent, captures, moment });
+        let recorded = held.map(|frame| Recorded {
+            frame,
+            extent: tick.extent,
+            captures,
+            moment,
+            #[cfg(feature = "nanite")]
+            wants_stats: engine.resources.contains::<Stats3D>(),
+            #[cfg(feature = "nanite")]
+            time_steps: engine.times_steps(),
+        });
+        let slow = engine.diagnostics.frames.slow_frame_ms();
+        if log.is_on(slow) {
+            let words = log.note(Happened {
+                step: tick.elapsed.into(),
+                later: engine.last_later,
+                ticks: engine.last_steps,
+                update_us: engine.update_us,
+                ..Default::default()
+            });
+            if slow > 0.0 {
+                engine.diagnostics.frames.tell(&words);
+            }
+        }
         engine.process_close_request();
         if engine.exiting() {
             // Whoever leaves with a picture gets it first.
@@ -114,6 +206,7 @@ fn simulation(
             break;
         }
     }
+    log.write();
     engine.finish_scenes();
     Ok(())
 }
@@ -124,13 +217,28 @@ fn presentation(
     make: impl Fn(Display) -> Result<Presenter, RunError>,
     displays: Receiver<Display>,
     frames: Receiver<Recorded>,
+    #[cfg(feature = "nanite")] reports: mpsc::Sender<Feedback>,
     newest: &AtomicU64,
     proxy: &EventLoopProxy<EventLoopMessage>,
 ) -> Result<(), RunError> {
     let Ok(first) = displays.recv() else {
         return Ok(());
     };
+    // Submission may overlap simulation. Keep separate clocks and row numbers, and
+    // omit both the additional profiler and the per-frame statistics when unrequested.
+    let asked = crate::CaptureOptions::from_env();
+    let mut log = FrameLog::new(asked.frame_log.map(|path| path.with_extension("render.csv")), asked.time_steps);
+    let profile = log.hook().map(|hook| {
+        let d = Arc::new(EngineDiagnostics::new(60.));
+        d.frames.add_hook(hook);
+        d
+    });
     let mut presenter = make(first)?;
+    presenter.set_diagnostics(profile.clone());
+    #[cfg(feature = "nanite")]
+    let mut last_report = None;
+    #[cfg(feature = "nanite")]
+    let _ = reports.send(Feedback::device(&presenter));
     if proxy.send_event(EventLoopMessage::Ready).is_err() {
         return Ok(());
     }
@@ -147,7 +255,17 @@ fn presentation(
             }
             continue;
         }
+        let _open = profile.as_ref().map(|d| {
+            d.frames.begin_frame();
+            OpenFrame(Arc::clone(d))
+        });
+        let logging = profile.is_some() && log.is_on(0.);
         presenter.acquired = None;
+        presenter.loads = recorded.frame.loads;
+        #[cfg(feature = "nanite")]
+        if let Some(scene) = &mut presenter.scene3d {
+            scene.render_mut().time_steps(recorded.time_steps);
+        }
         if presenter.size() != recorded.extent {
             presenter.resize(recorded.extent);
         }
@@ -171,14 +289,44 @@ fn presentation(
                     return Ok(());
                 };
                 presenter = make(display)?;
+                presenter.set_diagnostics(profile.clone());
+                #[cfg(feature = "nanite")]
+                {
+                    last_report = None;
+                    let _ = reports.send(Feedback::device(&presenter));
+                }
             }
             Err(error) => return Err(error),
+        }
+        #[cfg_attr(not(feature = "nanite"), allow(unused_mut))]
+        let mut happened = Happened::default();
+        #[cfg(feature = "nanite")]
+        {
+            let video = presenter.generation.report;
+            if last_report != Some(video) {
+                last_report = Some(video);
+                let _ = reports.send(Feedback::Video(video));
+            }
+            if let Some(scene) = &presenter.scene3d {
+                let stats = scene.render().stats();
+                if recorded.wants_stats {
+                    let _ = reports.send(Feedback::Stats(Box::new(stats.clone())));
+                }
+                if logging {
+                    log.note_3d(&mut happened, stats);
+                }
+            }
+        }
+        if logging {
+            log.note(happened);
         }
         let at = presenter.acquired.unwrap_or_else(Instant::now);
         if proxy.send_event(EventLoopMessage::Presented(at)).is_err() {
             break;
         }
     }
+    log.write();
+    presenter.write_light();
     presenter.finish_captures();
     Ok(())
 }
@@ -194,6 +342,8 @@ struct Host<F> {
     presentation: Option<JoinHandle<()>>,
     input: InputState,
     events: Vec<Event>,
+    #[cfg(feature = "nanite")]
+    motion: crate::video::Motion,
     start: Instant,
     last: Option<Instant>,
     flight: Flight,
@@ -222,7 +372,9 @@ impl<F> Host<F> {
 
     /// The next tick may start now. A hidden window only wants one if there is a reason.
     fn go_on(&mut self, events: &ActiveEventLoop) {
-        if !self.hidden {
+        if !self.config.visible {
+            self.tick(events);
+        } else if !self.hidden {
             self.request();
         } else if self.close || self.pending_wake || !self.told_hidden || !self.events.is_empty() {
             self.tick(events);
@@ -247,6 +399,8 @@ impl<F> Host<F> {
         let drawable = !self.hidden && size.width > 0 && size.height > 0;
         let tick = Tick {
             input: std::mem::take(&mut self.events),
+            #[cfg(feature = "nanite")]
+            motion: self.motion.clone(),
             extent: [size.width, size.height],
             scale: scale as f32,
             elapsed: if drawable { elapsed } else { 0.0 },
@@ -264,9 +418,7 @@ impl<F> Host<F> {
                 self.told_hidden = self.hidden;
             }
             Err(error) => {
-                self.error = Some(RunError::StockPlayer(format!(
-                    "simulation queue closed: {error}"
-                )));
+                self.error = Some(RunError::StockPlayer(format!("simulation queue closed: {error}")));
                 events.exit();
             }
         }
@@ -287,6 +439,8 @@ where
             let render_window = window.clone();
             let vsync = self.config.vsync;
             let (render, frames) = mpsc::sync_channel(1);
+            #[cfg(feature = "nanite")]
+            let (reports, feedback) = mpsc::channel();
             let (ticks, requests) = mpsc::sync_channel(1);
             let newest = Arc::new(AtomicU64::new(0));
             let made = newest.clone();
@@ -306,7 +460,15 @@ where
                                     None,
                                 ))
                             };
-                            presentation(make, given, frames, &newest, &proxy)
+                            presentation(
+                                make,
+                                given,
+                                frames,
+                                #[cfg(feature = "nanite")]
+                                reports,
+                                &newest,
+                                &proxy,
+                            )
                         });
                         if result.is_err() {
                             let _ = proxy.send_event(EventLoopMessage::Done(result));
@@ -319,7 +481,17 @@ where
                 thread::Builder::new()
                     .name("horizon-simulation".into())
                     .spawn(move || {
-                        let result = run_worker(|| simulation(make, requests, render, &made, &proxy));
+                        let result = run_worker(|| {
+                            simulation(
+                                make,
+                                requests,
+                                render,
+                                #[cfg(feature = "nanite")]
+                                feedback,
+                                &made,
+                                &proxy,
+                            )
+                        });
                         let _ = proxy.send_event(EventLoopMessage::Done(result));
                     })
                     .map_err(|error| RunError::StockPlayer(error.to_string()))?,
@@ -400,6 +572,8 @@ where
             && self.input.focused
             && self.commands.counts_motion()
         {
+            #[cfg(feature = "nanite")]
+            self.motion.add(x, y);
             self.events.push(Event {
                 time: self.start.elapsed().as_secs_f64(),
                 event: InputEvent::MouseMotion(glam::Vec2::new(x as f32, y as f32)),
@@ -436,16 +610,12 @@ where
                 self.request();
             }
             other => {
+                #[cfg(target_os = "macos")]
                 if matches!(other, WindowEvent::Focused(_)) {
                     self.commands.settle_pointer(window);
                 }
                 let time = self.start.elapsed().as_secs_f64();
-                let routed = crate::keys::route_input(
-                    &other,
-                    window.scale_factor() as f32,
-                    &mut self.input,
-                    time,
-                );
+                let routed = crate::keys::route_input(&other, window.scale_factor() as f32, &mut self.input, time);
                 if routed.paste
                     && let Some(text) = self.clipboard.text()
                 {
@@ -473,6 +643,10 @@ pub fn run_stock_player(
 ) -> Result<(), RunError> {
     let asked = crate::CaptureOptions::from_env();
     config.size = asked.window_size.unwrap_or(config.size);
+    #[cfg(windows)]
+    if std::env::var("HORIZON_WINDOW").as_deref() == Ok("hidden") {
+        config.visible = false;
+    }
     config.vsync = asked.vsync.unwrap_or(config.vsync);
     let event_loop = EventLoop::<EventLoopMessage>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
@@ -487,6 +661,8 @@ pub fn run_stock_player(
         presentation: None,
         input: InputState::default(),
         events: Vec::new(),
+        #[cfg(feature = "nanite")]
+        motion: Default::default(),
         start: Instant::now(),
         last: None,
         flight: Flight::default(),
@@ -520,4 +696,31 @@ pub fn run_stock_player(
 fn run_worker(run: impl FnOnce() -> Result<(), RunError>) -> Result<(), RunError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
         .unwrap_or_else(|_| Err(RunError::StockPlayer("worker panicked".into())))
+}
+
+#[cfg(all(test, feature = "nanite"))]
+#[test]
+fn simulation_receives_device_changes_without_enabling_unrequested_counters() {
+    let mut game = GameEngine::new(Default::default());
+    let support = GraphicsSupport3D { adapter: "Test GPU".into(), ..Default::default() };
+    let card = Card {
+        name: support.adapter.clone(),
+        kind: horizon_gpu::DeviceType::IntegratedGpu,
+        backend: horizon_gpu::Backend::Metal,
+        memory: None,
+        unified: None,
+    };
+    Feedback::Video(PresentationReport { extra_requested: 1, ..Default::default() }).apply(&mut game);
+    assert_eq!(game.resources.get::<PresentationReport>().unwrap().extra_requested, 1);
+    Feedback::Device(Box::new((card.clone(), support.clone()))).apply(&mut game);
+    assert_eq!(game.resources.get::<GraphicsSupport3D>(), Some(&support));
+    assert_eq!(game.resources.get::<Card>(), Some(&card));
+    assert!(!game.resources.contains::<PresentationReport>());
+    Feedback::Stats(Box::default()).apply(&mut game);
+    assert!(!game.resources.contains::<Stats3D>());
+    game.resources.insert(Stats3D::default());
+    let mut stats = Box::<Stats3D>::default();
+    stats.reconstruction.rendered = [1600, 900];
+    Feedback::Stats(stats).apply(&mut game);
+    assert_eq!(game.resources.get::<Stats3D>().unwrap().reconstruction.rendered, [1600, 900]);
 }

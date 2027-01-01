@@ -1,6 +1,27 @@
 //! Device-independent preferences for the primary game window. Simulation,
 //! animation and input advance once per real frame regardless of presentation.
 
+#[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+mod late;
+#[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+pub(crate) use late::{Correction, Motion};
+#[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+pub use late::{LateLook, LateView};
+
+/// How to correct the displayed camera between simulation and presentation.
+/// This never changes the simulated camera or the next frame's history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WarpMode {
+    #[default]
+    Off,
+    /// Late rotation in the existing view draw. No additional render target.
+    Horizon,
+    /// NVIDIA camera prediction, presented by Horizon's rotational projection.
+    ReflexPrediction,
+    /// Requires the separate NVIDIA Frame Warp runtime and fresh input.
+    Reflex2,
+}
+
 /// Latency requests are separate from reconstruction and remain usable at
 /// native resolution. Boost asks the driver to keep higher GPU clocks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -16,6 +37,10 @@ pub enum Latency {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VideoSettings {
     pub latency: Latency,
+    pub warp: WarpMode,
+    /// Maximum angle in thousandths of a degree, capped at 2000.
+    /// Zero uses the application's LateLook calibration.
+    pub warp_limit_mdeg: u32,
     /// An optional driver frame interval in microseconds. Zero is uncapped.
     pub interval_us: u32,
     pub extra_frames: u32,
@@ -28,7 +53,10 @@ impl VideoSettings {
     }
 
     fn available_latency(self, generation_supported: bool) -> Latency {
-        if generation_supported && self.extra_frames > 0 && self.latency == Latency::Off {
+        if self.latency == Latency::Off
+            && (generation_supported && self.extra_frames > 0
+                || matches!(self.warp, WarpMode::ReflexPrediction | WarpMode::Reflex2))
+        {
             Latency::On
         } else {
             self.latency
@@ -43,6 +71,7 @@ pub struct RealFrame {
     pub(crate) settings: VideoSettings,
     pub(crate) latency: Latency,
     pub(crate) generation_supported: bool,
+    pub(crate) reflex: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,12 +85,26 @@ mod native {
 
     impl RealFrame {
         pub(crate) fn begin(engine: &GameEngine) -> Option<Self> {
-            let device = &engine.resources.get::<GraphicsDevice>()?.device;
-            let support = device.video_support();
-            support.reflex.ok()?;
-            let generation_supported = support.frame_generation.is_ok();
             let settings = engine.video_settings();
-            let latency = settings.available_latency(generation_supported);
+            let device = engine.resources.get::<GraphicsDevice>().map(|gpu| &gpu.device);
+            let support = device.map(Device::video_support);
+            let generation_supported = support.is_some_and(|s| s.frame_generation.is_ok());
+            let Some(device) = device.filter(|_| support.is_some_and(|s| s.reflex.is_ok())) else {
+                return (settings.warp != WarpMode::Off).then(|| Self {
+                    id: NEXT.fetch_add(1, Ordering::Relaxed),
+                    settings,
+                    latency: Latency::Off,
+                    generation_supported: false,
+                    reflex: false,
+                });
+            };
+            let mut effective = settings;
+            if let Some(s) = support
+                && (s.reflex_camera.is_err() || (settings.warp == WarpMode::Reflex2 && s.frame_warp.is_err()))
+            {
+                effective.warp = WarpMode::Off;
+            }
+            let latency = effective.available_latency(generation_supported);
             let mode = match latency {
                 Latency::Off => ReflexMode::Off,
                 Latency::On => ReflexMode::On,
@@ -71,17 +114,25 @@ mod native {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             device.latency_marker(id, Marker::Sleep).ok()?;
             device.latency_marker(id, Marker::SimulationStart).ok()?;
-            Some(Self { id, settings, latency, generation_supported })
+            let _ = device.latency_marker(id, Marker::DeltaCalculation);
+            let _ = device.latency_marker(id, Marker::ControllerInputSample);
+            Some(Self { id, settings, latency, generation_supported, reflex: true })
         }
 
         pub(crate) fn simulated(self, engine: &GameEngine) {
-            if let Some(gpu) = engine.resources.get::<GraphicsDevice>() {
+            if self.reflex
+                && let Some(gpu) = engine.resources.get::<GraphicsDevice>()
+            {
                 let _ = gpu.device.latency_marker(self.id, Marker::SimulationEnd);
             }
         }
 
         pub(crate) fn submission(self, device: &Device) -> EndMarker {
             EndMarker::new(device, self.id, Marker::SubmitStart, Marker::SubmitEnd)
+        }
+        #[cfg(feature = "nanite")]
+        pub(crate) fn warp_present(self, device: &Device) -> EndMarker {
+            EndMarker::new(device, self.id, Marker::LateWarpPresentStart, Marker::LateWarpPresentEnd)
         }
         pub(crate) fn present(self, device: &Device) -> EndMarker {
             EndMarker::new(device, self.id, Marker::PresentStart, Marker::PresentEnd)
@@ -136,4 +187,11 @@ pub struct PresentationReport {
     pub status_flags: u32,
     pub unavailable: Option<&'static str>,
     pub simulation_to_gpu_us: Option<u64>,
+    pub camera_to_gpu_us: Option<u64>,
+    pub render_queue_us: Option<u64>,
+    pub warp_requested: WarpMode,
+    /// Actual operation for this frame, including stationary frames.
+    pub warp_active: WarpMode,
+    pub warp_reason: Option<&'static str>,
+    pub rotation_millidegrees: u32,
 }

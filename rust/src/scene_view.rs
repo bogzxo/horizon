@@ -562,6 +562,20 @@ impl SceneView {
         matches!(self.hold, Some((Hold::Look, _)))
     }
 
+    /// Opt in after drawing the stage. Orbit, pan, selection and handle
+    /// manipulation keep the exact camera used to hit-test the viewport.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn late_look(&self, frame: &mut Frame, maximum_degrees: f32) {
+        let Some((Hold::Look, pointer)) = self.hold else {return;};
+        let Some(view) = frame.world3d.as_ref().and_then(|world| world.views.first()) else {return;};
+        if view.layer != self.layer() || self.pressed.is_some() { return; }
+        frame.late_view = crate::video::LateView::viewport(view, pointer, crate::video::LateLook {
+            degrees_per_count: Vec2::splat(camera::TURN.to_degrees()),
+            pitch_limit_degrees: camera::STEEPEST.to_degrees(),
+            maximum_degrees,
+        });
+    }
+
     pub fn let_go(&mut self) {
         (self.hold, self.keys, self.pressed) = (None, FlyKeys::default(), None);
     }

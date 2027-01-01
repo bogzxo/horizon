@@ -6,6 +6,8 @@ use crate::input::{Event, InputState};
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "the tests read only a part of it"))]
 pub(super) struct Tick {
     pub input: Vec<Event>,
+    #[cfg(feature = "nanite")]
+    pub motion: crate::video::Motion,
     pub extent: [u32; 2],
     pub scale: f32,
     pub elapsed: f32,
@@ -28,6 +30,8 @@ impl Arrivals {
     /// Hands `tick` to the engine. `pads` puts what the gamepads do behind the other input, and runs their motors.
     pub fn take_in(&mut self, engine: &mut GameEngine, tick: &mut Tick, pads: impl FnOnce(&mut InputState)) {
         engine.resize(tick.extent, tick.scale);
+        #[cfg(feature = "nanite")]
+        engine.resources.insert(tick.motion.clone());
         engine.scenes.commands.window_status = tick.window_status;
         engine.scenes.commands.has_pointer = tick.has_pointer;
         engine.scenes.commands.is_fullscreen = tick.is_fullscreen;
@@ -130,6 +134,8 @@ mod tests {
     fn tick(hidden: bool) -> Tick {
         Tick {
             input: Vec::new(),
+            #[cfg(feature = "nanite")]
+            motion: Default::default(),
             extent: [640, 400],
             scale: 1.,
             elapsed: 0.,

@@ -131,6 +131,10 @@ pub struct Frame {
     /// Real game-frame identity, shared with the presentation thread.
     #[doc(hidden)]
     pub video: Option<crate::video::RealFrame>,
+    /// Fresh motion is for one presentation only. Replays and captures
+    /// reproduce the original simulation pose.
+    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+    pub late_view: Option<crate::video::LateView>,
     pub canvas: Canvas,
     /// Screen-space overlay presented over the world, in logical pixels.
     pub ui_canvas: Canvas,
@@ -203,9 +207,13 @@ impl Frame {
             wake_after: _,
             loads: _,
             video: _,
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            late_view: _,
         } = self;
         Self {
             video: None,
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            late_view: None,
             canvas: canvas.clone(),
             ui_canvas: ui_canvas.clone(),
             clear_color: *clear_color,
@@ -2498,6 +2506,12 @@ impl GameEngine {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn simulated(&mut self, video: Option<crate::video::RealFrame>) {
         if let Some(frame) = video {
+            #[cfg(feature = "nanite")]
+            if frame.settings.warp != crate::video::WarpMode::Off && self.frame.late_view.is_none()
+                && self.graphics_window.as_ref().is_none_or(|window| !window.is_open())
+                && self.scenes.commands.has_pointer() && self.input.focused {
+                self.frame.late_view = crate::video::LateView::game(self, frame);
+            }
             frame.simulated(self);
         }
         self.frame.video = video;
@@ -2950,6 +2964,8 @@ impl GameEngine {
         let drawing = stages.stage(FrameStage::Draw);
         let mut frame = std::mem::take(&mut self.frame);
         frame.video = None;
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        { frame.late_view = None; }
         frame.canvas.clear();
         frame.ui_canvas.clear();
         frame.wake_after = None;

@@ -6,13 +6,13 @@ use horizon_core::Rect;
 use crate::render3d::{Camera, Projection3D};
 
 /// Radians for each logical pixel the pointer moves while looking around.
-const TURN: f32 = 0.0045;
+pub(super) const TURN: f32 = 0.0045;
 const FASTER: f32 = 4.0;
 /// How quickly it gets to the speed that is asked for, and to a place it was sent to, in 1/s.
 const EAGER: f32 = 16.0;
 const GLIDE: f32 = 11.0;
 /// Straight up and down have no heading.
-const STEEPEST: f32 = 1.55;
+pub(super) const STEEPEST: f32 = 1.55;
 const SPEEDS: (f32, f32) = (0.05, 500.0);
 /// The nearest and farthest the point it turns about can be.
 const REACH: (f32, f32) = (0.05, 20_000.0);

@@ -12,6 +12,8 @@ pub struct GraphicsSupport3D {
     pub gi: Option<&'static str>,
     pub dlss: Option<&'static str>,
     pub reflex: Option<&'static str>,
+    pub camera: Option<&'static str>,
+    pub frame_warp: Option<&'static str>,
     pub generation: Option<&'static str>,
     pub extra: u32,
 }
@@ -26,6 +28,8 @@ impl Default for GraphicsSupport3D {
             gi: wait,
             dlss: wait,
             reflex: wait,
+            camera: wait,
+            frame_warp: wait,
             generation: wait,
             extra: 0,
         }
@@ -52,6 +56,8 @@ impl GraphicsSupport3D {
             use horizon_gpu::VideoError;
             fn why(error: VideoError) -> &'static str {
                 match error {
+                    VideoError::WarpMissing => "NVIDIA Frame Warp needs the signed NGX late warp runtime.",
+                    VideoError::WarpNotBuilt => "This build does not include NVIDIA Frame Warp.",
                     VideoError::NotBuilt => "This build does not include NVIDIA Streamline.",
                     VideoError::NotInstalled | VideoError::Location => {
                         "Install the NVIDIA Streamline runtime with the game."
@@ -82,6 +88,8 @@ impl GraphicsSupport3D {
                 gi: device.rtxgi_support().err(),
                 dlss: services.dlss.err().map(why),
                 reflex: services.reflex.err().map(why),
+                camera: services.reflex_camera.err().map(why),
+                frame_warp: services.frame_warp.err().map(why),
                 generation,
                 extra,
             }
@@ -89,7 +97,18 @@ impl GraphicsSupport3D {
         #[cfg(target_arch = "wasm32")]
         {
             let why = Some("Requires a native graphics backend.");
-            Self { adapter, backend, rays: why, gi: why, dlss: why, reflex: why, generation: why, extra: 0 }
+            Self {
+                adapter,
+                backend,
+                rays: why,
+                gi: why,
+                dlss: why,
+                reflex: why,
+                camera: why,
+                frame_warp: why,
+                generation: why,
+                extra: 0,
+            }
         }
     }
 }

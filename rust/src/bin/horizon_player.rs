@@ -33,7 +33,7 @@ use std::{
 };
 
 use horizon::{
-    EngineConfig, GameEngine, LocalBridge, RenderJob,
+    GameEngine, LocalBridge, RenderJob,
     assets2d::{SceneAssets, standard_snapshot_codecs},
     bridge::{self, BridgeMessage, HelloMessage},
     content::{DiskSource, OverlaySource},
@@ -1195,9 +1195,15 @@ fn scene_in(project: &std::path::Path, scene: &str) -> Result<String, Box<dyn st
     Ok(relative.to_str().ok_or("the scene path must be UTF-8")?.replace('\\', "/"))
 }
 
-/// The device is made while the project is read. On a Mac the window makes its own.
+/// The stock presentation thread makes the window's device.
+fn stock_player() -> bool {
+    cfg!(target_os = "macos")
+        || cfg!(windows) && std::env::var("HORIZON_TEST_STOCK_PLAYER").as_deref() == Ok("1")
+}
+
+/// The ordinary desktop host can start device creation while the project is read.
 fn begin_graphics(options: &Options) {
-    if options.render.is_some() || options.has_window() && cfg!(not(target_os = "macos")) {
+    if options.render.is_some() || options.has_window() && !stock_player() {
         horizon::prepare_graphics();
     }
 }
@@ -1304,7 +1310,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         Files { source: Arc::new(DiskSource::with_root(project)), scene, name: None }
     };
     #[cfg(all(feature = "nanite", feature = "scripting", not(target_os = "macos")))]
-    if files.scripts.is_3d && options.draws() {
+    if files.scripts.is_3d && options.draws() && !(options.has_window() && stock_player()) {
         horizon::prepare_3d();
     }
     #[cfg(feature = "scripting")]
@@ -1410,6 +1416,10 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     if options.headless_ticks.is_some() {
         read.config.max_catch_up = 1;
         read.config.max_delta = (1.0 / read.config.physics_hz as f32).next_up();
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::var("HORIZON_WINDOW").as_deref() == Ok("hidden") {
+        read.config.window.visible = false;
     }
     let (title, scope, config) = (read.title.clone(), read.assets.clone(), read.config.clone());
     let dt = 1.0 / config.physics_hz as f32;
@@ -1681,9 +1691,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(output) = &options.emit_hni {
         return emit_hni(&options, output);
     }
-    #[cfg(target_os = "macos")]
-    if options.has_window() {
-        let window = EngineConfig::new("Horizon Player", 1280, 720).window;
+    #[cfg(any(target_os = "macos", windows))]
+    if options.has_window() && stock_player() {
+        let window = horizon::EngineConfig::new("Horizon Player", 1280, 720).window;
         horizon::run_stock_player(window, move |extent, scale| {
             let Loaded {
                 mut engine,

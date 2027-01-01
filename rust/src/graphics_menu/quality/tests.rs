@@ -14,6 +14,8 @@ fn window() -> GraphicsWindow3D {
         rays: None,
         gi: None,
         reflex: None,
+        camera: None,
+        frame_warp: None,
         generation: None,
         extra: 3,
     });
@@ -187,4 +189,44 @@ fn closing_the_menu_consumes_the_hold_and_release_without_waiting_for_movement_k
     i.push(InputEvent::key(Key::F2, true));
     assert!(w.input(GAME, &i));
     assert!(w.is_open());
+}
+
+#[test]
+fn camera_controls_are_specific_to_the_host_and_respect_the_driver() {
+    let mut w = window();
+    w.section(3);
+    let index = |w: &GraphicsWindow3D, row| w.rows().iter().position(|r| *r == row).unwrap();
+    let change = |w: &mut GraphicsWindow3D, row, dir| w.change(Target::Row(index(w, row), dir), dir);
+    change(&mut w, Row::Reconstruction, -1);
+    change(&mut w, Row::Generation, -1);
+    assert_eq!(w.preview.current().warp, Some(WarpMode::Off));
+    change(&mut w, Row::Warp, -1); // Off to Auto
+    change(&mut w, Row::Warp, -1);
+    let settings = w.preview.current().video(Default::default());
+    assert_eq!(settings.warp, WarpMode::Reflex2);
+    assert_eq!(settings.extra_frames, 0);
+    assert_eq!(settings.effective_latency(), Latency::On);
+    change(&mut w, Row::Generation, 1);
+    assert_eq!(w.preview.current().warp, Some(WarpMode::Off));
+    w.support.frame_warp = Some("No runtime");
+    change(&mut w, Row::Warp, -1);
+    change(&mut w, Row::Warp, -1);
+    assert_eq!(w.preview.current().warp, Some(WarpMode::ReflexPrediction));
+    w.support.camera = Some("No camera");
+    change(&mut w, Row::Warp, -1);
+    assert_eq!(w.preview.current().warp, Some(WarpMode::Horizon));
+    w.change(Target::Reset, 1);
+    let mut w = w.in_editor();
+    assert!(!w.rows().contains(&Row::Generation));
+    assert!(!w.rows().contains(&Row::Latency));
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
+        change(&mut w, Row::ViewWarp, 1);
+        change(&mut w, Row::WarpLimit, -1);
+        assert_eq!(w.preview.current().warp, Some(WarpMode::Horizon));
+        assert_eq!(w.preview.current().warp_limit_mdeg, Some(2000));
+        change(&mut w, Row::ViewWarp, 1);
+        assert_eq!(w.preview.current().warp, None);
+        w.revert();
+        assert_eq!(w.preview.current().warp_limit_mdeg, None);
+    }
 }

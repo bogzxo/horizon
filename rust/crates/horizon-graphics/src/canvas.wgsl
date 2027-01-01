@@ -22,6 +22,8 @@ struct Screen {
 //   16384: a shadow caster
 //   32768, 65536, 131072: which auxiliary pass
 //   262144: grayscale glyph coverage
+//   524288: project a GPU layer using a newer camera pose
+const PROJECT_LAYER: u32 = 524288u;
 const HORIZONTAL: u32 = 1u;
 const SMOOTH_EDGE: u32 = 2u;
 const SDF_FIELD: u32 = 4u;
@@ -62,6 +64,18 @@ struct Fragment {
     out.color = mix(start, end, along);
     out.style = style;
     out.texels = texels;
+    if (flags & PROJECT_LAYER) != 0u {
+        // The perspective divider interpolates (source.xy, source.z) across
+        // both triangles. Keep the displayed corners fixed in clip space.
+        let source = mat3x3f(start.xyz, end.xyz, texels.xyz) * vec3f(unit, 1.);
+        out.position = out.position / source.z;
+        out.unit = source.xy / source.z;
+        out.color = vec4f(1.);
+        out.texels = vec4f(0., 0., 1., 1.);
+        out.style = vec4f(0.);
+        out.tangent = vec4f(1., 0., 0., 1.);
+        return out;
+    }
     out.tangent = vec4f(origin_x.zw / across.x * sign(texels.z-texels.x),
                        y_size.xy / across.y * sign(texels.w-texels.y));
     return out;

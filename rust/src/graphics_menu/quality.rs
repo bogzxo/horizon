@@ -7,7 +7,7 @@ use crate::components3d::{ByHand3D, Quality3D};
 use crate::graphics::{Canvas, Card, Font, GraphicsDevice};
 use crate::input::{Event, GamepadInput, InputEvent, InputState, Key, MouseButton, Phase};
 use crate::render3d::Stats3D;
-use crate::video::{Latency, PresentationReport, VideoSettings};
+use crate::video::{Latency, PresentationReport, VideoSettings, WarpMode};
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 
@@ -208,16 +208,16 @@ impl GraphicsWindow3D {
         Ok(())
     }
 
+    fn sections(&self) -> &'static [(&'static str, &'static [Row]); 4] {
+        if self.editor { &rows::VIEWPORT } else { &SECTIONS }
+    }
     fn rows(&self) -> &'static [Row] {
-        SECTIONS[self.section].1
+        self.sections()[self.section].1
     }
     fn selected(&self) -> usize {
         PRESETS.iter().position(|(q, _)| *q == self.preview.selected).unwrap_or_default()
     }
     fn disabled(&self, row: Row) -> Option<&'static str> {
-        if self.editor && matches!(row, Row::Latency | Row::Limit | Row::Generation) {
-            return Some("Open Display in the running game. A docked viewport shares the editor's window.");
-        }
         let mut current = self.preview.current();
         if current.graphics.upscaling == crate::components3d::Upscaling3D::Auto
             && self
@@ -264,7 +264,7 @@ impl GraphicsWindow3D {
         }
     }
     fn layout(&self, area: Rect) -> Layout {
-        Layout::new(area, self.rows().len(), self.offset, self.scroll)
+        Layout::new(area, self.rows().len(), self.offset, self.scroll, self.editor)
     }
 
     fn key(&mut self, key: Key, shift: bool, area: Rect) {

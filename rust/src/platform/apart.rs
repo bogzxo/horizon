@@ -33,7 +33,7 @@ pub fn game_threads() -> u32 {
 pub(super) enum Arrived {
     Resumed,
     Window(WindowId, WindowEvent),
-    Motion(DeviceEvent),
+    Motion(DeviceEvent, #[cfg(feature = "nanite")] u64),
     /// Not from the window, but from a thread that works for the host.
     Host(HostEvent),
 }
@@ -143,7 +143,7 @@ fn wait_until<T>(come: &Receiver<T>, at: Instant) -> Result<Option<T>, Closed> {
 }
 
 /// The window's thread.
-struct Relay(Sender<Arrived>);
+struct Relay(Sender<Arrived>, #[cfg(feature = "nanite")] crate::video::Motion);
 
 impl Relay {
     fn pass_on(&self, arrived: Arrived) {
@@ -169,8 +169,10 @@ impl ApplicationHandler<ToWindow> for Relay {
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
-        if matches!(event, DeviceEvent::MouseMotion { .. }) {
-            self.pass_on(Arrived::Motion(event));
+        if let DeviceEvent::MouseMotion { delta: (_x, _y) } = event {
+            #[cfg(feature = "nanite")]
+            let at = self.1.add(_x, _y);
+            self.pass_on(Arrived::Motion(event, #[cfg(feature = "nanite")] at));
         }
     }
 }
@@ -189,12 +191,20 @@ pub struct GameThread {
     window: EventLoopProxy<ToWindow>,
     tell: Sender<Arrived>,
     come: Receiver<Arrived>,
+    #[cfg(feature = "nanite")]
+    motion: crate::video::Motion,
 }
 
 impl GameThread {
     /// [`GameEngine::run`] with the window on the program's first thread and the renderer on a third one.
     pub fn run<S: Scene>(self, engine: GameEngine, scene: S) -> Result<(), RunError> {
-        let Self { window, tell, come } = self;
+        let Self { window, tell, come, #[cfg(feature = "nanite")] motion } = self;
+        #[cfg(feature = "nanite")]
+        let engine = {
+            let mut engine = engine;
+            engine.resources.insert(motion);
+            engine
+        };
         let line = Line { window, flow: Cell::new(ControlFlow::Wait), exits: Cell::new(false) };
         let events = WindowLoop(Reached::Apart(&line));
         let mut host = engine.host(HostProxy::Game(tell), scene);
@@ -240,6 +250,14 @@ impl<S: Scene> Host<S> {
                 self.redraw();
             }
             Arrived::Window(id, event) => self.window_event(events, id, event),
+            #[cfg(feature = "nanite")]
+            Arrived::Motion(event, at) => {
+                if let Some(motion) = self.engine.resources.get_mut::<crate::video::Motion>() {
+                    motion.consumed(at);
+                }
+                self.device_event(event);
+            }
+            #[cfg(not(feature = "nanite"))]
             Arrived::Motion(event) => self.device_event(event),
             Arrived::Host(event) => self.user_event(events, event),
         }
@@ -266,7 +284,12 @@ pub fn on_game_thread<T: Send + 'static>(game: impl FnOnce(GameThread) -> T + Se
     let events = event_loop::<ToWindow>()?;
     events.set_control_flow(ControlFlow::Wait);
     let (tell, come) = mpsc::channel();
-    let (thread, end) = (GameThread { window: events.create_proxy(), tell: tell.clone(), come }, AtTheEnd(events.create_proxy()));
+    #[cfg(feature = "nanite")]
+    let motion = crate::video::Motion::default();
+    let (thread, end) = (GameThread { window: events.create_proxy(), tell: tell.clone(), come,
+        #[cfg(feature = "nanite")]
+        motion: motion.clone(),
+    }, AtTheEnd(events.create_proxy()));
     let game = std::thread::Builder::new()
         .name("horizon-simulation".into())
         .stack_size(STACK)
@@ -275,7 +298,7 @@ pub fn on_game_thread<T: Send + 'static>(game: impl FnOnce(GameThread) -> T + Se
             game(thread)
         })
         .map_err(|error| RunError::StockPlayer(format!("can't start the game's thread: {error}")))?;
-    let mut relay = Relay(tell);
+    let mut relay = Relay(tell, #[cfg(feature = "nanite")] motion);
     let ended = events.run_app(&mut relay);
     // The game may still wait for an event if the display has gone.
     drop(relay);

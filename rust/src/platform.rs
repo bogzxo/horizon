@@ -80,11 +80,11 @@ pub use early::prepare_3d;
 mod gpu_probe;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod pointer_lock;
-#[cfg(any(all(target_os = "macos", feature = "tools"), test))]
+#[cfg(any(all(any(target_os = "macos", windows), feature = "tools"), test))]
 mod stock_messages;
-#[cfg(all(target_os = "macos", feature = "tools"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "tools"))]
 mod stock_player;
-#[cfg(all(target_os = "macos", feature = "tools"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "tools"))]
 pub use stock_player::run_stock_player;
 
 // A skipped or failed acquire must not publish a new frame or consume a scale plan.
@@ -1303,7 +1303,7 @@ impl Presenter {
             && frame.presentation.render_scale.policy
                 != crate::presentation::RenderScalePolicy2D::Adaptive;
         #[cfg(not(target_arch = "wasm32"))]
-        let rendering = frame.video.map(|v| v.submission(&self.gpu.device));
+        let rendering = frame.video.filter(|v| v.reflex).map(|v| v.submission(&self.gpu.device));
         #[cfg(feature = "nanite")]
         if ahead {
             let _submitting = stage(FrameStage::Submit);
@@ -1452,6 +1452,11 @@ impl Presenter {
         } else {
             generate
         };
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        if let Some(scene) = &mut self.scene3d {
+            self.generation.correct_view(&self.gpu, frame, scene, self.window.as_deref(),
+                has_surface && !self.unseen && captures.is_empty() && !generate);
+        }
         #[cfg(feature = "nanite")]
         if let (Some(_), Some(scene)) = (&frame.world3d, &self.scene3d) {
             input = input.with_layers(scene.layers());
@@ -1507,8 +1512,13 @@ impl Presenter {
             #[cfg(feature = "nanite")]
             let since = Instant::now();
             #[cfg(not(target_arch = "wasm32"))]
-            let latency = frame.video.map(|v| v.present(&self.gpu.device));
+            let latency = frame.video.filter(|v| v.reflex).map(|v| v.present(&self.gpu.device));
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            let warp_latency = frame.video.filter(|v| v.reflex && self.generation.report.warp_active == crate::video::WarpMode::Reflex2)
+                .map(|v| v.warp_present(&self.gpu.device));
             self.gpu.queue.present(texture);
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            drop(warp_latency);
             #[cfg(not(target_arch = "wasm32"))]
             drop(latency);
             #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
@@ -1618,7 +1628,7 @@ pub(crate) struct Renderer3D {
 /// that is covered, and the time between two frames then says nothing.
 pub(crate) fn test_level() -> Option<WindowLevel> {
     match std::env::var("HORIZON_WINDOW").ok()?.as_str() {
-        "background" => Some(WindowLevel::AlwaysOnBottom),
+        "background" | "hidden" => Some(WindowLevel::AlwaysOnBottom),
         "front" => Some(WindowLevel::AlwaysOnTop),
         _ => None,
     }
@@ -3905,27 +3915,7 @@ impl<S: Scene> Host<S> {
         if self.engine.frame().world3d.is_some()
             && let Some(stats) = own
         {
-            happened.pages_resident = stats.pages_resident;
-            happened.pages_missing = stats.pages_missing;
-            happened.shadows_waiting = stats.shadows_waiting;
-            happened.triangles = stats.triangles;
-            happened.overflow = stats.overflow;
-            happened.shadow_overflow = stats.shadow_overflow;
-            happened.clusters = stats.clusters_hardware + stats.clusters_software;
-            happened.brick_triangles = stats.triangles_of_cubes;
-            happened.shadow_pages_drawn = stats.shadow_pages_drawn;
-            happened.shadow_geometry_missing = stats.shadow_geometry_missing;
-            happened.forest_cut = stats.forest_cut;
-            happened.vegetation = stats.vegetation_clusters;
-            let water = stats.water;
-            happened.water = [water.visible, water.omitted, water.wave_layers, water.unsimulated, water.ring_limit];
-            happened.probe_faces = stats.light_probe_faces;
-            happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
-            self.frame_log.note_passes(&stats.gpu_ms, &stats.gpu_parts);
-            self.frame_log.note_light(&stats.light_counts);
-            if let Some(left_out) = &stats.left_out {
-                self.frame_log.note_culling(left_out, stats.culling_ms());
-            }
+            self.frame_log.note_3d(&mut happened, stats);
         }
         let words = self.frame_log.note(happened);
         if slow > 0. {
@@ -4466,7 +4456,9 @@ impl<S: Scene> Host<S> {
         }
         // Somebody who types in one window of the program watches the others beside it.
         #[cfg(not(target_arch = "wasm32"))]
-        let in_use = self.focused || self.secondary.has_keyboard() || self.loads() || test_level() == Some(WindowLevel::AlwaysOnTop);
+        let in_use = self.focused || self.secondary.has_keyboard() || self.loads()
+            || test_level() == Some(WindowLevel::AlwaysOnTop)
+            || (!self.engine.config.window.visible && std::env::var("HORIZON_WINDOW").as_deref() == Ok("hidden"));
         #[cfg(target_arch = "wasm32")]
         let in_use = self.focused;
         #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]

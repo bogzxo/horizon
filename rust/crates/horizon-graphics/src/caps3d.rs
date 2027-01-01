@@ -128,7 +128,11 @@ impl Caps3D {
     /// On Metal mesh shaders and 64-bit atomics are off until the renderer of today has run with them on a Mac.
     /// `HORIZON_METAL_MESH=1` turns them on.
     pub fn that_work_on(self, backend: horizon_gpu::Backend, kind: horizon_gpu::DeviceType) -> Self {
-        self.that_work_with(backend, kind, std::env::var("HORIZON_METAL_MESH").is_ok_and(|on| on == "1"))
+        let mut caps = self.that_work_with(backend, kind, std::env::var("HORIZON_METAL_MESH").is_ok_and(|on| on == "1"));
+        if std::env::var("HORIZON_TEST_VERTEX_ONLY").is_ok_and(|on| on == "1") {
+            (caps.mesh_shaders, caps.int64_buffer, caps.int64_texture) = (false, false, false);
+        }
+        caps
     }
 
     fn that_work_with(mut self, backend: horizon_gpu::Backend, kind: horizon_gpu::DeviceType, metal_mesh: bool) -> Self {

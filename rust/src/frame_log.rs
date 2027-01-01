@@ -118,6 +118,32 @@ impl FrameLog {
         words(&happened)
     }
 
+    /// The renderer reports a previous completed frame, once it has the GPU counters.
+    #[cfg(feature = "nanite")]
+    pub(crate) fn note_3d(&mut self, happened: &mut Happened, stats: &crate::render3d::Stats3D) {
+        happened.pages_resident = stats.pages_resident;
+        happened.pages_missing = stats.pages_missing;
+        happened.shadows_waiting = stats.shadows_waiting;
+        happened.triangles = stats.triangles;
+        happened.overflow = stats.overflow;
+        happened.shadow_overflow = stats.shadow_overflow;
+        happened.clusters = stats.clusters_hardware + stats.clusters_software;
+        happened.brick_triangles = stats.triangles_of_cubes;
+        happened.shadow_pages_drawn = stats.shadow_pages_drawn;
+        happened.shadow_geometry_missing = stats.shadow_geometry_missing;
+        happened.forest_cut = stats.forest_cut;
+        happened.vegetation = stats.vegetation_clusters;
+        let water = stats.water;
+        happened.water = [water.visible, water.omitted, water.wave_layers, water.unsimulated, water.ring_limit];
+        happened.probe_faces = stats.light_probe_faces;
+        happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
+        self.note_passes(&stats.gpu_ms, &stats.gpu_parts);
+        self.note_light(&stats.light_counts);
+        if let Some(left_out) = &stats.left_out {
+            self.note_culling(left_out, stats.culling_ms());
+        }
+    }
+
     /// Takes in the GPU time of each pass, for a table of its own.
     #[cfg_attr(not(feature = "nanite"), allow(dead_code))]
     pub(crate) fn note_passes(&mut self, passes: &[(&'static str, f32)], parts: &[(&'static str, f32)]) {

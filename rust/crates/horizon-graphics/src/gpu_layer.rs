@@ -59,10 +59,37 @@ impl Drop for Number {
 pub struct GpuLayers {
     /// By the number of the layer, so numbers should be small.
     views: Vec<Option<horizon_gpu::TextureView>>,
+    pub(crate) warp: Option<(GpuLayer, glam::Mat3)>,
 }
 
 impl GpuLayers {
+    /// Reproject one layer at presentation without changing the recorded canvas,
+    /// pointer coordinates, other panes or the simulation's view. The matrix
+    /// maps normalized top-left display UVs to homogeneous source UVs.
+    /// Replacing or clearing the layer always removes its old transform.
+    pub fn reproject(&mut self, layer: GpuLayer, matrix: glam::Mat3) -> bool {
+        self.warp = None;
+        if self.get(layer).is_none()
+            || !matrix.is_finite()
+            || ![glam::Vec2::ZERO, glam::Vec2::X, glam::Vec2::Y, glam::Vec2::ONE].into_iter().all(|p| {
+                let target = matrix * p.extend(1.);
+                target.is_finite() && target.z > 0.01 && (target.truncate() / target.z - p).abs().max_element() <= 0.25
+            })
+        {
+            return false;
+        }
+        self.warp = Some((layer, matrix));
+        true
+    }
+
+    pub fn clear_reprojection(&mut self) {
+        self.warp = None;
+    }
+
     pub fn set(&mut self, layer: GpuLayer, view: horizon_gpu::TextureView) {
+        if self.warp.is_some_and(|(name, _)| name == layer) {
+            self.warp = None;
+        }
         let at = layer.0 as usize;
         if self.views.len() <= at {
             self.views.resize(at + 1, None);
@@ -75,6 +102,7 @@ impl GpuLayers {
     /// Forgets every layer and keeps the memory for the next frame.
     pub fn clear(&mut self) {
         self.views.clear();
+        self.warp = None;
     }
 }
 
@@ -164,8 +192,7 @@ mod tests {
 
     /// An 8 by 4 picture in which every texel has a colour of its own.
     fn picture(gpu: &GraphicsDevice, blue: u8) -> (horizon_gpu::TextureView, Vec<[u8; 4]>) {
-        let texels: Vec<[u8; 4]> =
-            (0..32).map(|i| [(i % 8) as u8 * 30, (i / 8) as u8 * 60, blue, 255]).collect();
+        let texels: Vec<[u8; 4]> = (0..32).map(|i| [(i % 8) as u8 * 30, (i / 8) as u8 * 60, blue, 255]).collect();
         let size = horizon_gpu::Extent3d { width: 8, height: 4, depth_or_array_layers: 1 };
         let texture = gpu.device.create_texture(&horizon_gpu::TextureDescriptor {
             label: Some("layer test"),
@@ -181,11 +208,7 @@ mod tests {
         gpu.queue.write_texture(
             texture.as_image_copy(),
             texels.as_flattened(),
-            horizon_gpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(32),
-                rows_per_image: None,
-            },
+            horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(32), rows_per_image: None },
             size,
         );
         (texture.create_view(&Default::default()), texels)
@@ -235,6 +258,41 @@ mod tests {
                     assert_eq!(pixel, expected, "at {x},{y}");
                 }
             }
+
+            // A late camera pose moves only the layer. Check both sides of
+            // its diagonal against the projected source at each pixel center.
+            let layer = GpuLayer(1);
+            assert!(!layers.reproject(layer, glam::Mat3::ZERO));
+            assert!(!layers.reproject(GpuLayer(8), glam::Mat3::IDENTITY));
+            let projection = glam::Mat3::from_cols(glam::vec3(1., 0., 0.06), glam::Vec3::Y, glam::vec3(0.125, 0., 1.));
+            assert!(layers.reproject(layer, projection));
+            let stats =
+                renderer.draw_with_layers(target.view(), [12, 6], 1., &canvas, Some(Color::BLACK), &layers).unwrap();
+            assert_eq!(stats.draw_calls, 4);
+            let pixels = target.read_rgba(&gpu).await.unwrap();
+            for (at, pixel) in pixels.chunks_exact(4).enumerate() {
+                let (x, y) = (at % 12, at / 12);
+                match (x, y) {
+                    (4..6, 2..4) => assert_eq!(pixel, BLUE),
+                    (2..=10, 1..5) => {
+                        let left = if x == 10 { 4 } else { 2 };
+                        let uv = projection * glam::vec3(((x - left) as f32 + 0.5) / 8., (y as f32 - 0.5) / 4., 1.);
+                        let expected = [
+                            (uv.x / uv.z * 8. - 0.5).clamp(0., 7.) * 30.,
+                            (uv.y / uv.z * 4. - 0.5).clamp(0., 3.) * 60.,
+                        ];
+                        for (byte, value) in pixel.iter().zip(expected) {
+                            assert!(
+                                (f32::from(*byte) - value).abs() <= 1.1,
+                                "at {x},{y} got {pixel:?}, wanted {expected:?}"
+                            );
+                        }
+                    }
+                    _ => assert_eq!(pixel, RED),
+                }
+            }
+            layers.set(layer, layers.get(layer).unwrap().clone());
+            assert!(layers.warp.is_none());
 
             // Without layers the canvas draws what is left, and nothing of the last frame.
             let stats = renderer.render(&target, &canvas, Some(Color::BLACK)).unwrap();

@@ -35,6 +35,9 @@ pub(super) enum Row {
     Latency,
     Limit,
     Generation,
+    Warp,
+    ViewWarp,
+    WarpLimit,
 }
 
 use Row::*;
@@ -42,7 +45,14 @@ pub(super) const SECTIONS: [(&str, &[Row]); 4] = [
     ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
     ("Ray tracing", &[Sun, RtxGi, RayReflections, Reach, Geometry, Cache, History, Cells]),
-    ("Display", &[Reconstruction, Latency, Limit, Generation]),
+    ("Display", &[Reconstruction, Latency, Limit, Generation, Warp, WarpLimit]),
+];
+
+pub(super) const VIEWPORT: [(&str, &[Row]); 4] = [
+    ("Quality", &[Detail, Textures, Shadows, Foliage, Fog]),
+    ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom]),
+    SECTIONS[2],
+    ("Camera", &[Reconstruction, Scale, Aa, ViewWarp, WarpLimit]),
 ];
 
 pub(super) fn step<T: Copy + PartialEq>(value: &mut T, choices: &[(T, &'static str)], delta: i32) -> &'static str {
@@ -83,6 +93,8 @@ impl Row {
             Latency => "NVIDIA Reflex",
             Limit => "Reflex frame cap",
             Generation => "Frame generation",
+            Warp | ViewWarp => "Camera warp",
+            WarpLimit => "Maximum turn",
         }
     }
 
@@ -105,7 +117,9 @@ impl Row {
             Bloom => "Spreads highlights around bright lights and emissive surfaces.",
             Aa => "Combines earlier samples to reduce shimmer on fine edges.",
             Sun => "Traces direct sunlight against opaque meshes, including casters outside the camera view.",
-            RayReflections => "Reflects off-screen objects in mirrors and glossy surfaces. Requires Reflections in Lighting.",
+            RayReflections => {
+                "Reflects off-screen objects in mirrors and glossy surfaces. Requires Reflections in Lighting."
+            }
             RtxGi => {
                 "Traces diffuse bounce light and keeps radiance in a spatial cache. Uses additional GPU time and memory."
             }
@@ -121,6 +135,11 @@ impl Row {
                 "Reduces queued work before display. Boost also requests higher GPU clocks and may use more power."
             }
             Limit => "Caps real frames through Reflex. Generated frames are counted separately.",
+            ViewWarp => {
+                "Use the latest mouse position while looking around with the right button. Picking stays exact."
+            }
+            Warp => "Update the view just before display. Horizon uses late mouse input or predicts a small turn.",
+            WarpLimit => "Limits the change per frame. Smaller angles stretch fewer pixels at the edges.",
             Generation => {
                 "Adds frames between real updates in a full-window game. Requires DLSS or DLAA and enables Reflex."
             }
@@ -132,12 +151,18 @@ impl Row {
         let has_dlss = caps.dlss.is_none() && !matches!(current.graphics.upscaling, Auto | Native);
         match self {
             Scale | Aa if has_dlss => {
-                Some("DLSS controls render scale and anti-aliasing. Select Native in Display to adjust them here.")
+                Some("DLSS controls render scale and anti-aliasing. Choose Native under Upscaling to adjust them.")
             }
-            RayReflections if current.graphics.reflections == Switch3D::Off => Some("Enable Reflections in Lighting first."),
+            RayReflections if current.graphics.reflections == Switch3D::Off => {
+                Some("Enable Reflections in Lighting first.")
+            }
             Sun | RayReflections | Reach | Geometry => caps.rays,
             RtxGi | Cache | History | Cells => caps.gi,
             Latency | Limit => caps.reflex,
+            ViewWarp if !cfg!(any(target_os = "windows", target_os = "macos")) => {
+                Some("Late viewport input requires Windows or macOS.")
+            }
+            Warp if cfg!(target_arch = "wasm32") => Some("Camera warp requires a native player."),
             Generation if caps.generation.is_some() => caps.generation,
             Generation if !has_dlss && current.extra_frames.unwrap_or(0) == 0 => {
                 Some("Select DLSS or DLAA first. Frame generation also turns on Reflex.")
@@ -298,8 +323,56 @@ impl Row {
                     (Some(5), "6x"),
                 ];
                 let end = if delta == 0 { choices.len() } else { 2 + caps.extra.min(5) as usize };
-                step(&mut preset.extra_frames, &choices[..end], delta)
+                let label = step(&mut preset.extra_frames, &choices[..end], delta);
+                if delta != 0 && preset.extra_frames.unwrap_or(0) > 0 {
+                    preset.warp = Some(WarpMode::Off);
+                }
+                label
             }
+            Warp | ViewWarp => {
+                let choices = [
+                    (None, "Auto"),
+                    (Some(WarpMode::Off), "Off"),
+                    (Some(WarpMode::Horizon), "Horizon"),
+                    (Some(WarpMode::ReflexPrediction), "Reflex prediction"),
+                    (Some(WarpMode::Reflex2), "Reflex 2"),
+                ];
+                let end = if delta == 0 {
+                    choices.len()
+                } else if self == ViewWarp || caps.reflex.is_some() || caps.camera.is_some() {
+                    3
+                } else if caps.frame_warp.is_some() {
+                    4
+                } else {
+                    5
+                };
+                let first = usize::from(self == ViewWarp);
+                if self == ViewWarp && preset.warp.is_none() && delta != 0 {
+                    preset.warp = Some(WarpMode::Off);
+                }
+                let label = step(&mut preset.warp, &choices[first..end], delta);
+                if delta != 0 && self == Warp && preset.warp.unwrap_or_default() != WarpMode::Off {
+                    preset.extra_frames = Some(0);
+                }
+                if self == ViewWarp && matches!(preset.warp, None | Some(WarpMode::Off)) {
+                    preset.warp = None;
+                    return "Off";
+                }
+                label
+            }
+            WarpLimit => step(
+                &mut preset.warp_limit_mdeg,
+                &[
+                    (None, "Default"),
+                    (Some(500), "0.5°"),
+                    (Some(750), "0.75°"),
+                    (Some(1000), "1°"),
+                    (Some(1250), "1.25°"),
+                    (Some(1500), "1.5°"),
+                    (Some(2000), "2°"),
+                ],
+                delta,
+            ),
         }
     }
 }
@@ -335,7 +408,7 @@ impl Row {
                 Reconstruction3D::Dlss(DlssQuality::Dlaa) => "DLAA".into(),
                 Reconstruction3D::Dlss(_) => "DLSS".into(),
             },
-            Latency | Limit | Generation => return None,
+            Latency | Limit | Generation | ViewWarp | Warp | WarpLimit => return None,
         };
         Some(format!("Auto  /  {value}"))
     }

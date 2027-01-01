@@ -414,7 +414,9 @@ impl<S: Scene> Host<S> {
             self.captures.push(sink);
         }
         let mut frame = self.engine.frame().hold();
-        frame.video = video;
+        frame.video = self.engine.frame().video;
+        #[cfg(feature = "nanite")]
+        { frame.late_view = self.engine.frame().late_view.clone(); }
         frame.dt = self.engine.frame().dt;
         self.engine.clear_scale_sample();
         let resources = &self.engine.resources;

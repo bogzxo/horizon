@@ -153,7 +153,7 @@ pub use platform::{RenderJob, Rendered, prepare_graphics};
 pub use platform::{Unseen, UnseenFrame, UnseenTimes, UnseenTrial};
 #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
 pub use platform::prepare_3d;
-#[cfg(all(target_os = "macos", feature = "tools"))]
+#[cfg(all(any(target_os = "macos", windows), feature = "tools"))]
 pub use platform::run_stock_player;
 #[cfg(any(windows, target_os = "linux"))]
 pub use platform::{GameThread, game_threads, on_game_thread};

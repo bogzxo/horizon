@@ -984,6 +984,8 @@ impl SceneRenderer3D {
     /// Records every view of the frame. Submit `encoder` before the canvas that shows the
     /// [`layers`](Self::layers) is drawn.
     pub fn draw(&mut self, encoder: &mut horizon_gpu::CommandEncoder, frame: &WorldFrame3D) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.layers.clear_reprojection();
         if let Some(card) = &mut self.card {
             card.frame(&frame.link, &self.render);
         }
@@ -1190,6 +1192,11 @@ impl SceneRenderer3D {
 
     pub fn layers(&self) -> &GpuLayers {
         &self.layers
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn presentation_layers(&mut self) -> &mut GpuLayers {
+        &mut self.layers
     }
 
     /// For statistics and picks.

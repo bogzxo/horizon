@@ -726,6 +726,22 @@ impl Renderer2D {
             upload_bytes: quad_bytes.len() as u64 + mesh_bytes.len() as u64 + 16,
             ..Default::default()
         };
+        // Patch just the layer instance in the streaming buffer. This costs
+        // one small upload during a turn, with no additional pass or texture.
+        if let Some((target, warp)) = layers.warp
+            && let Some(buffer) = &self.instances
+        {
+            for batch in &canvas.batches {
+                if batch.layer == Some(target) && let Draw::Quads(range) = &batch.draw {
+                    for index in range.clone() {
+                        let quad = canvas.quads[index as usize].project(warp);
+                        let bytes = bytemuck::bytes_of(&quad);
+                        gpu.queue.write_buffer(buffer, u64::from(index) * bytes.len() as u64, bytes);
+                        stats.upload_bytes += bytes.len() as u64;
+                    }
+                }
+            }
+        }
         self.draws += 1;
         let draw = self.draws;
         self.images
