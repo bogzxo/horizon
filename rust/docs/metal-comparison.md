@@ -18,4 +18,23 @@ Across twelve fixed-step captures the mean absolute difference between release a
 
 ## Test results
 
-All seven native command tests passed. The ray test recorded unsupported hardware. Four of eighteen renderer checks passed. The other fourteen stopped before drawing because the test harness required mesh shaders even when the player used vertex pulling. The check now belongs only to tests of the mesh path. Fog and Bend accept the device capabilities selected by the renderer. Set `HORIZON_TEST_VERTEX_ONLY=1` for those tests to exercise vertex pulling without either 64-bit raster path or GPU times. All eighteen passed with that restriction on DX12 and Vulkan. Metal needs a repeat with the corrected test harness on its next run.
+All seven native command tests passed. The ray test recorded unsupported hardware. Four of eighteen renderer checks passed. The other fourteen stopped before drawing because the test harness required mesh shaders even when the player used vertex pulling. The check now belongs only to tests of the mesh path. Fog and Bend accept the device capabilities selected by the renderer. Set `HORIZON_TEST_VERTEX_ONLY=1` for those tests to exercise vertex pulling without either 64-bit raster path or GPU times. All eighteen passed with that restriction on DX12 and Vulkan. The follow-up below used the corrected harness on Metal.
+
+## 5.5 player measurements
+
+The follow-up used a five-core arm64 guest with macOS 26.7.3, 14 GiB of memory and Apple Paravirtual graphics. The corrected harness passed 21 renderer tests and 12 command, feature and image checks. Three MetalFX Spatial frames went from 1280 × 720 to 1920 × 1080. The middle row classified all 1920 pixels correctly in each frame. The guest reports no temporal scaling, ray tracing, frame interpolation or GPU timestamps. The Forest traversal ran for 960 simulation ticks. No grounded step exceeded 0.12 m. These results cover this virtual device and do not establish performance on a physical Apple GPU.
+
+### Last coin and gate
+
+The stock player records and presents on separate threads. The presenter never reported frame time to the light probe scheduler. During initial lighting it could submit 24 probe faces every frame. Waiting for those submissions made the next player update start late. Timing the two fixed-update calls separately showed that the door animation itself took little CPU time. One exploratory run had a 741 ms frame near the last pickup, with 634 ms waiting to present and 1.5 ms in the fixed update. That outlier did not recur during the controlled comparison.
+
+The comparison used a single build, a test-only switch that omitted the stock presenter's timing call and independent caches for each scheduler. The test moved five coins to the player at tick 181 to trigger the ordinary contact and pickup code. The gate moved from tick 184 to tick 291. The table covers ticks 181–291, using frame numbers to join the simulation log to the render log. The intervals include presentation waits at 720 × 400 with VSync off.
+
+| Run | Frames | Median interval | Longest interval | Probe faces per frame |
+| --- | ---: | ---: | ---: | ---: |
+| Cold, fixed budget | 14 | 143.52 ms | 189.59 ms | 24 |
+| Cold, paced | 138 | 12.32 ms | 26.88 ms | 1–2 |
+| Warm, fixed budget | 14 | 159.92 ms | 171.75 ms | 24 |
+| Warm, paced | 151 | 10.97 ms | 25.34 ms | 1–2 |
+
+When GPU timestamps are unavailable, two late presentations reduce the face budget. Sustained on-time frames let it increase again. Each probe keeps its incomplete faces across frames. On a slow device a lighting change may take longer to settle. Offline renders retain their fixed counts. For an interactive comparison record both player CSVs, include a stationary gate control and keep the device, window size and camera fixed.
