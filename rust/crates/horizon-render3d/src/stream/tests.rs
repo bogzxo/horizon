@@ -567,6 +567,7 @@ mod on_the_gpu {
     fn the_heap_grows_and_keeps_its_pages() {
         let mut bench = Bench::new(|c| c.heap_pages = 1);
         bench.scene.most_heap_pages = 100;
+        bench.world.views[0].covered = true;
         let mesh = three_levels();
         bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
         for _ in 0..5 {
@@ -583,7 +584,6 @@ mod on_the_gpu {
     fn a_heap_made_ahead_takes_over_in_a_later_frame_with_all_pages() {
         let mut bench = Bench::new(|c| c.heap_pages = 1);
         bench.scene.most_heap_pages = 100;
-        bench.stream.ahead = true;
         let mesh = three_levels();
         bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
         bench.frame(&[2, 3]);
@@ -593,6 +593,25 @@ mod on_the_gpu {
         }
         assert_eq!(bench.scene.capacity.heap_pages, 100);
         assert_eq!(bench.present(0, &mesh), [true; 4], "growing loses no page");
+        bench.coarsest(0, &mesh);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_preset_change_rejects_an_oversized_heap_in_flight() {
+        let mut bench = Bench::new(|c| c.heap_pages = 1);
+        bench.scene.most_heap_pages = 100;
+        let mesh = three_levels();
+        bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
+        bench.frame(&[2, 3]);
+        assert!(bench.stream.larger.is_some());
+        bench.stream.allow(&bench.gpu, &mut bench.scene, 5);
+        for _ in 0..8 {
+            bench.frame(&[2, 3]);
+            assert!(bench.scene.capacity.heap_pages <= 5);
+        }
+        assert_eq!(bench.scene.capacity.heap_pages, 5);
+        assert_eq!(bench.present(0, &mesh), [true; 4]);
         bench.coarsest(0, &mesh);
     }
 

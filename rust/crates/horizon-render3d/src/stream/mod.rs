@@ -212,8 +212,6 @@ pub struct Stream {
     preset: u32,
     /// [`RESERVE`], and less in tests of a heap that is too small.
     pub(crate) reserve: u32,
-    /// As if [`HEAP_AHEAD`](crate::trial::HEAP_AHEAD) were on, for tests.
-    pub(crate) ahead: bool,
     /// The larger geometry heap that another thread makes, and its pages.
     larger: Option<(u32, mpsc::Receiver<horizon_gpu::Buffer>)>,
     /// Pages that may go to the GPU in this frame.
@@ -263,7 +261,6 @@ impl Stream {
             pinned: 0,
             preset: 0,
             reserve: RESERVE,
-            ahead: false,
             larger: None,
             uploads: UPLOADS,
             residency: None,
@@ -421,7 +418,7 @@ impl Stream {
     /// Makes the geometry heap larger, by a quarter at least, when what is in use and what is asked for doesn't fit.
     ///
     /// The driver may take several milliseconds to make so large a buffer. With `jobs` and
-    /// [`HEAP_AHEAD`](crate::trial::HEAP_AHEAD) it does so on another thread, and starts while an eighth is still free. In a
+    /// [`HEAP_AHEAD`](crate::trial::HEAP_AHEAD) a worker starts before the last batch of reads consumes the free slots. In a
     /// browser nothing of the card can go to another thread, so it is always made here.
     fn make_room(&mut self, gpu: &Gpu, scene: &mut SceneResources, jobs: Option<&Arc<dyn PageJobs>>) {
         let Some(residency) = &mut self.residency else { return };
@@ -442,7 +439,7 @@ impl Stream {
                 _ => self.larger = None,
             }
         }
-        let jobs = jobs.filter(|_| cfg!(not(target_arch = "wasm32")) && (self.ahead || crate::trial::HEAP_AHEAD.on()));
+        let jobs = jobs.filter(|_| cfg!(not(target_arch = "wasm32")) && crate::trial::HEAP_AHEAD.on());
         if now >= most || self.pending.is_empty() && self.requests.is_empty() {
             return;
         }
@@ -454,7 +451,9 @@ impl Stream {
         }
         absent += waiting.div_ceil(PAGE_WORDS as usize);
         let needed = {
-            let spare = if jobs.is_some() { now as usize / 8 } else { 0 };
+            // One extra batch buys the allocator time without reserving a growing fraction of
+            // unified memory. During the loading screen we can allocate synchronously.
+            let spare = if jobs.is_some() { (now as usize / 8).min(residency::MAX_READS) } else { 0 };
             let others = absent + residency::MAX_READS + spare;
             residency.needed(self.frame, (now as usize).saturating_sub(others)) + others
         };

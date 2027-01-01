@@ -1271,9 +1271,9 @@ pub static TRACKS: Switch = Switch::new(
 
 pub static HEAP_AHEAD: Switch = Switch::new(
     "heap_ahead",
-    "1 has another thread make the larger memory for shapes before the one there is full. 0 makes it within the frame that needs it",
+    "1 grows the geometry heap on a worker during play. 0 makes the renderer allocate it within the frame that needs it.",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "",
 );
 pub static PROBE_FRONT: Switch = Switch::new(
