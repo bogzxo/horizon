@@ -187,6 +187,16 @@ impl Adapter {
         TextureFormatFeatures { allowed_usages, flags }
     }
 
+    /// Suitable for the engine's real-time ray effects. Metal can also
+    /// support the query API on older families using shader traversal.
+    pub fn accelerated_ray_queries(&self) -> bool {
+        #[cfg(target_vendor = "apple")]
+        if let Some(adapter) = self.0.raw.adapter.as_any().downcast_ref::<driver::metal::Adapter>() {
+            return self.features().contains(Features::EXPERIMENTAL_RAY_QUERY) && adapter.accelerated_ray_queries();
+        }
+        self.features().contains(Features::EXPERIMENTAL_RAY_QUERY) && self.0.raw.info.device_type != DeviceType::Cpu
+    }
+
     /// Allocated GPU resources and the recommended total on a unified Metal device.
     /// A snapshot, not a reservation or the machine's installed RAM.
     pub fn unified_memory_budget(&self) -> Option<(u64, u64)> {

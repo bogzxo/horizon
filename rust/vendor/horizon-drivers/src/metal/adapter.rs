@@ -110,6 +110,13 @@ impl super::Adapter {
         &self.shared.device
     }
 
+    /// Apple6 through Apple8 can advertise ray queries with shader traversal.
+    /// Real-time effects need the intersection hardware introduced in Apple9.
+    pub fn accelerated_ray_queries(&self) -> bool {
+        available!(macos = 14.0, ios = 17.0, tvos = 17.0, visionos = 1.0)
+            && self.raw_device().supportsFamily(MTLGPUFamily::Apple9)
+    }
+
     /// Snapshot of unified allocations and the recommended working set, in bytes.
     /// Do not include a discrete Mac adapter's private memory in the UMA policy.
     pub fn unified_memory_budget(&self) -> Option<(u64, u64)> {

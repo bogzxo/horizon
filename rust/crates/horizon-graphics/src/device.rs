@@ -351,6 +351,13 @@ impl GraphicsDevice {
         let mut caps = Caps3D::offered(adapter.features(), &supported)
             .that_work_on(info.backend, info.device_type)
             .and(wanted);
+        // Do not turn a scene's ordinary reflections into shader-based
+        // BVH traversal on pre-M3 Apple devices. Developers can still opt
+        // into software queries explicitly for comparison and debugging.
+        #[cfg(target_vendor = "apple")]
+        if !adapter.accelerated_ray_queries() && std::env::var_os("HORIZON_SOFTWARE_RAYS").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            caps.ray_queries = false;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let mut sharc = horizon_gpu::RTXGI_COMPILED && caps.ray_queries
             && matches!(info.backend, horizon_gpu::Backend::Dx12 | horizon_gpu::Backend::Vulkan)
