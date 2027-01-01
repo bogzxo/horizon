@@ -1446,7 +1446,14 @@ impl Presenter {
             Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, self.frame_time, &self.errors, generate);
         }
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
-        let generate = if generate && !self.scene3d.as_mut().is_some_and(|s| s.render_mut().generation_ready()) {
+        let generate = if generate && !self.scene3d.as_ref().is_some_and(|s| {
+            let render = s.render();
+            if self.gpu.device.metal_fx_support().interpolation {
+                render.interpolation_motion(frame.video.unwrap().id).is_some()
+            } else {
+                render.generation_ready()
+            }
+        }) {
             self.generation.skip("Waiting for the first reconstructed frame");
             false
         } else {
@@ -1465,7 +1472,10 @@ impl Presenter {
         #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
         {
             self.stats = if generate {
-                self.generation.render(&self.gpu, &mut self.pipeline, &view, size, frame.scale_factor, input, completed_ms, frame.video.unwrap())?
+                let video = frame.video.unwrap();
+                let motion = self.scene3d.as_ref().and_then(|s| s.render().interpolation_motion(video.id));
+                self.generation.render(&self.gpu, &mut self.pipeline, &view, size, frame.scale_factor, input,
+                    completed_ms, video, motion.map(|m| (m, frame.time)))?
             } else {
                 self.pipeline.render_frame(&view, size, frame.scale_factor, input, has_surface, completed_ms)?
             };
@@ -1516,6 +1526,37 @@ impl Presenter {
             #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
             let warp_latency = frame.video.filter(|v| v.reflex && self.generation.report.warp_active == crate::video::WarpMode::Reflex2)
                 .map(|v| v.warp_present(&self.gpu.device));
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            if let Some(interval) = self.generation.take_interval() {
+                // Acquire a second drawable only after relinquishing the first
+                // lease. Neither input, scripts nor physics run a second time.
+                self.gpu.queue.present_after(texture, interval);
+                let surface = self.surface.as_ref().expect("a midpoint requires the main window");
+                match surface.get_current_texture() {
+                    Status::Success(real) | Status::Suboptimal(real) => {
+                        if let Some(window) = &self.window {
+                            window.pre_present_notify();
+                        }
+                        self.generation.present_real(&self.gpu, real, interval);
+                    }
+                    Status::Timeout | Status::Occluded => self.generation.skip("The window is waiting for a drawable"),
+                    Status::Outdated => {
+                        self.generation.skip("The game window changed size");
+                        self.reconfigure();
+                    }
+                    Status::Lost => {
+                        self.generation.reset();
+                        self.surface = None;
+                        self.configured = false;
+                        self.reset_color();
+                        self.recovery.lose(self.detached);
+                    }
+                    Status::Validation => return Err(self.refused()),
+                }
+            } else {
+                self.gpu.queue.present(texture);
+            }
+            #[cfg(any(not(feature = "nanite"), target_arch = "wasm32"))]
             self.gpu.queue.present(texture);
             #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
             drop(warp_latency);

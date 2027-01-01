@@ -377,6 +377,13 @@ impl GraphicsWindow3D {
                         Row::Scale | Row::Aa if self.support.backend == "Metal" => "Set by MetalFX",
                         Row::Scale | Row::Aa if current.graphics.upscaling.uses_nis() => "Set by NIS",
                         Row::Scale | Row::Aa => "Set by DLSS",
+                        Row::Generation if self.support.generation.is_none() => {
+                            if self.support.backend == "Metal" {
+                                "Choose MetalFX"
+                            } else {
+                                "Choose DLSS first"
+                            }
+                        }
                         Row::NisSharpness if self.support.nis.is_none() => "Choose NIS first",
                         Row::Boost if self.support.dynamic_vibrance.is_none() => "Vibrance off",
                         Row::Denoise | Row::Model
@@ -385,7 +392,9 @@ impl GraphicsWindow3D {
                         {
                             "Choose DLSS first"
                         }
-                        Row::RayOcclusion if current.graphics.ambient_occlusion == crate::components3d::Switch3D::Off => {
+                        Row::RayOcclusion
+                            if current.graphics.ambient_occlusion == crate::components3d::Switch3D::Off =>
+                        {
                             "Occlusion off"
                         }
                         Row::RayReflections if current.graphics.reflections == crate::components3d::Switch3D::Off => {
@@ -425,6 +434,12 @@ impl GraphicsWindow3D {
                 let row = self.rows()[i];
                 if let Some(why) = self.disabled(row) {
                     return (why, WARNING);
+                }
+                if row == Row::Generation && self.support.backend == "Metal" {
+                    return (
+                        "MetalFX adds one frame between game updates. Both frames keep a sharp HUD. Turns off camera warp.",
+                        SOFT,
+                    );
                 }
                 if row == Row::Reconstruction && self.support.backend == "Metal" {
                     use crate::components3d::Upscaling3D::*;
@@ -552,7 +567,9 @@ impl GraphicsWindow3D {
             if v.dynamic_configured_hz.is_some() {
                 info += "   /   Dynamic";
             }
-            if let Some(shown) = v.presented {
+            if v.interpolated {
+                info += "   /   MetalFX 2x";
+            } else if let Some(shown) = v.presented {
                 info += &format!("   /   {shown} displayed");
             } else if let Some(us) = v.simulation_to_gpu_us.filter(|_| v.latency != Latency::Off) {
                 info += &format!("   /   {:.1} ms sim to GPU", us as f64 / 1000.);

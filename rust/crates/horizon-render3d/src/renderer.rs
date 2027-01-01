@@ -461,6 +461,16 @@ impl Render3D {
         })
     }
 
+    /// Only use the current full-window view's successfully reconstructed
+    /// motion. A spatial fallback or a retained frame has no such guides.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn interpolation_motion(&self, frame: u32) -> Option<&horizon_gpu::MetalFxMotion> {
+        if self.video.0 != Some(frame) || !self.generation_ready() {
+            return None;
+        }
+        self.views.first()?.resources.interpolation.as_ref()
+    }
+
     /// Reverse-Z depth for a presentation service. Refuse views retained
     /// from another frame, including a cached editor redraw or a loading tick.
     #[cfg(not(target_arch = "wasm32"))]
@@ -735,6 +745,7 @@ impl Render3D {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 targets.evaluation = None;
+                targets.interpolation = None;
             }
             let previous_pick = (view.pick_strands && targets.strands_answer && self.picks.records_view(view_index)).then(|| {
                 let previous = targets.strand_pick_view.get_or_insert_with(|| uniform_buffer(&self.gpu, "view of the drawn hair", size_of::<GpuView>() as u64)).clone();

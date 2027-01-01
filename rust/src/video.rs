@@ -95,11 +95,13 @@ mod native {
             let support = device.map(Device::video_support);
             let generation_supported = support.is_some_and(|s| s.frame_generation.is_ok());
             let Some(device) = device.filter(|_| support.is_some_and(|s| s.reflex.is_ok())) else {
-                return (settings.warp != WarpMode::Off).then(|| Self {
+                let generation_supported = settings.generation_requested()
+                    && device.is_some_and(|d| d.metal_fx_support().interpolation);
+                return (settings.warp != WarpMode::Off || settings.generation_requested()).then(|| Self {
                     id: NEXT.fetch_add(1, Ordering::Relaxed),
                     settings,
                     latency: Latency::Off,
-                    generation_supported: false,
+                    generation_supported,
                     reflex: false,
                 });
             };
@@ -189,6 +191,9 @@ pub struct PresentationReport {
     pub extra_configured: u32,
     pub dynamic_requested_hz: Option<u32>,
     pub dynamic_configured_hz: Option<u32>,
+    /// Whether both the MetalFX midpoint and real frame went to the
+    /// presentation queue. This is not a hardware display counter.
+    pub interpolated: bool,
     /// Number of frames actually displayed according to the driver.
     pub presented: Option<u32>,
     pub status_flags: u32,

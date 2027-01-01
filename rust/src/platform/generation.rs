@@ -1,8 +1,9 @@
-//! Only the main game surface gets the NVIDIA presentation proxy. Keep the
+//! Only the main game surface receives generated frames. Keep the
 //! HUD in a separate premultiplied plane. The presenter retains both planes
 //! until the next frame, including when a readback needs a mirror of its own.
 use super::*;
 use crate::video::{PresentationReport, RealFrame, WarpMode};
+mod metal;
 mod warp;
 use horizon_gpu as gpu;
 use horizon_graphics::GpuLayers;
@@ -10,6 +11,7 @@ use horizon_graphics::GpuLayers;
 #[derive(Default)]
 pub(super) struct Generation {
     active: Option<Active>,
+    metal: metal::Metal,
     layers: Option<Layers>,
     warp: Option<warp::Resources>,
     pub report: PresentationReport,
@@ -49,12 +51,14 @@ impl Generation {
     fn disable_generation(&mut self) {
         self.active = None;
         self.layers = None;
+        self.metal = Default::default();
         self.report.extra_configured = 0;
         self.report.dynamic_configured_hz = None;
     }
 
     pub fn skip(&mut self, why: &'static str) {
         self.active = None;
+        self.metal = Default::default();
         self.report.extra_configured = 0;
         self.report.dynamic_configured_hz = None;
         self.report.unavailable = Some(why);
@@ -93,6 +97,40 @@ impl Generation {
         if !real.settings.generation_requested() {
             self.disable_generation();
             return false;
+        }
+        let metal = gpu.device.metal_fx_support().interpolation;
+        if metal {
+            use crate::render3d::{MetalFxMode, Projection3D, Reconstruction3D};
+            self.active = None;
+            if !allowed || surface.is_none() {
+                self.skip("Requires the primary game surface");
+                return false;
+            }
+            if extra != 1 || dynamic.is_some() {
+                self.skip("MetalFX supports one extra frame per game frame");
+                return false;
+            }
+            let Some([view]) = frame.world3d.as_ref().map(|w| w.views.as_slice()) else {
+                self.skip("Requires a single full-window 3D view");
+                return false;
+            };
+            if view.extent != [config.width, config.height]
+                || !view.debug.is_lit()
+                || view.covered
+                || frame.loads
+                || !matches!(view.camera.projection, Projection3D::Perspective { .. })
+            {
+                self.skip("Waiting for a full-window perspective view");
+                return false;
+            }
+            if !matches!(
+                view.settings.reconstruction,
+                Reconstruction3D::MetalFx(MetalFxMode::Temporal | MetalFxMode::Denoised, _)
+            ) {
+                self.skip("Select a temporal or denoised MetalFX mode");
+                return false;
+            }
+            return true;
         }
         let supported = || -> Result<gpu::GenerationState, &'static str> {
             gpu.device.video_support().frame_generation.map_err(|_| "NVIDIA Frame Generation is unavailable")?;
@@ -178,26 +216,48 @@ impl Generation {
         mut input: FrameInput2D<'_>,
         ms: Option<f64>,
         frame: RealFrame,
+        motion: Option<(&gpu::MetalFxMotion, f64)>,
     ) -> Result<Pipeline2DStats, GraphicsError> {
         let format = view.texture().format();
         if self.layers.as_ref().is_none_or(|l| l.size != size || l.format != format) {
             self.layers = Some(Layers::new(gpu, size, format));
         }
-        let planes = self.layers.as_ref().unwrap();
+        let planes = self.layers.as_mut().unwrap();
+        if let Some((guides, _)) = motion {
+            self.metal.prepare(gpu, planes, guides);
+        }
         let ui = input.ui.take();
         let empty = GpuLayers::default();
         let layers = input.layers.unwrap_or(&empty);
         let mut stats = pipeline.render_frame(&planes.scene, size, scale, input, true, ms)?;
         let canvas = crate::graphics::Canvas::default();
         stats.ui_draws = pipeline.draw_ui_plane(&planes.hud, size, scale, ui.unwrap_or(&canvas), layers)?;
+        if let Some((guides, time)) = motion {
+            self.metal.compose(gpu, planes, guides, time, view, &mut self.report);
+            return Ok(stats);
+        }
         let mut encoder = gpu.encoder("Frame Generation composition");
         let receipt = encoder.tag_display(frame.id, 0, planes.scene.texture(), ui.map(|_| planes.hud.texture()));
-        planes.compose(&mut encoder, view);
+        planes.compose(&mut encoder, view, &planes.group);
         gpu.submit(encoder);
         if !matches!(receipt,Ok(ref r) if r.result()==Some(Ok(()))) {
             self.skip("The driver declined the display layers");
         }
         Ok(stats)
+    }
+
+    pub fn take_interval(&mut self) -> Option<Duration> {
+        self.metal.pending.take()
+    }
+
+    pub fn present_real(&mut self, gpu: &GraphicsDevice, frame: gpu::SurfaceTexture, interval: Duration) {
+        let layers = self.layers.as_ref().expect("only a composed midpoint has a second drawable");
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = gpu.encoder("Compose the real frame after MetalFX");
+        layers.compose(&mut encoder, &view, &layers.group);
+        gpu.submit(encoder);
+        gpu.queue.present_after(frame, interval);
+        self.report.interpolated = true;
     }
 }
 
@@ -213,20 +273,7 @@ struct Layers {
 impl Layers {
     fn new(gpu: &GraphicsDevice, size: [u32; 2], format: gpu::TextureFormat) -> Self {
         let d = &gpu.device;
-        let make = |label| {
-            let t = d.create_texture(&gpu::TextureDescriptor {
-                label: Some(label),
-                size: gpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                dimension: gpu::TextureDimension::D2,
-                mip_level_count: 1,
-                sample_count: 1,
-                format,
-                usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            t.create_view(&Default::default())
-        };
+        let make = |label| Self::plane(gpu, size, format, label, gpu::TextureUsages::RENDER_ATTACHMENT);
         let scene = make("Post-processed scene");
         let hud = make("Premultiplied HUD");
         let shader = d.create_shader_module(gpu::include_wgsl!("generation.wgsl"));
@@ -251,16 +298,51 @@ impl Layers {
             multiview_mask: None,
             cache: horizon_graphics::pipeline_store::of(d).cache(),
         });
-        let group = d.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("Game and HUD"),
-            layout: &mix.get_bind_group_layout(0),
-            entries: &[(0, &scene), (1, &hud)]
-                .map(|(binding, t)| gpu::BindGroupEntry { binding, resource: gpu::BindingResource::TextureView(t) }),
-        });
+        let group = Self::group(gpu, &mix, &scene, &hud);
         Self { size, format, scene, hud, mix, group }
     }
 
-    fn compose(&self, enc: &mut gpu::CommandEncoder, out: &gpu::TextureView) {
+    fn plane(
+        gpu: &GraphicsDevice,
+        size: [u32; 2],
+        format: gpu::TextureFormat,
+        label: &str,
+        usage: gpu::TextureUsages,
+    ) -> gpu::TextureView {
+        gpu.device
+            .create_texture(&gpu::TextureDescriptor {
+                label: Some(label),
+                size: gpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                dimension: gpu::TextureDimension::D2,
+                mip_level_count: 1,
+                sample_count: 1,
+                format,
+                usage: usage | gpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default())
+    }
+
+    fn bind(&self, gpu: &GraphicsDevice, scene: &gpu::TextureView) -> gpu::BindGroup {
+        Self::group(gpu, &self.mix, scene, &self.hud)
+    }
+
+    fn group(
+        gpu: &GraphicsDevice,
+        mix: &gpu::RenderPipeline,
+        scene: &gpu::TextureView,
+        hud: &gpu::TextureView,
+    ) -> gpu::BindGroup {
+        gpu.device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("Game and HUD"),
+            layout: &mix.get_bind_group_layout(0),
+            entries: &[(0, scene), (1, hud)]
+                .map(|(binding, t)| gpu::BindGroupEntry { binding, resource: gpu::BindingResource::TextureView(t) }),
+        })
+    }
+
+    fn compose(&self, enc: &mut gpu::CommandEncoder, out: &gpu::TextureView, group: &gpu::BindGroup) {
         let mut pass = enc.begin_render_pass(&gpu::RenderPassDescriptor {
             label: Some("Final game frame"),
             color_attachments: &[Some(gpu::RenderPassColorAttachment {
@@ -272,7 +354,7 @@ impl Layers {
             ..Default::default()
         });
         pass.set_pipeline(&self.mix);
-        pass.set_bind_group(0, &self.group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
     }
 }
@@ -312,7 +394,7 @@ mod tests {
                 reflex: false,
                 latency: Default::default(),
             };
-            generation.render(&gpu, &mut p, layered.view(), [65, 17], 1., input(), None, frame).unwrap();
+            generation.render(&gpu, &mut p, layered.view(), [65, 17], 1., input(), None, frame, None).unwrap();
             let a = pollster::block_on(direct.read_rgba(&gpu)).unwrap();
             let b = pollster::block_on(layered.read_rgba(&gpu)).unwrap();
             let peak = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();

@@ -281,12 +281,25 @@ impl Reconstruct {
         let evaluation = match ctx.targets.resolution.mode {
             Reconstruction3D::Native | Reconstruction3D::Nis(_) => return,
             Reconstruction3D::MetalFx(_, _) => self.scaler().and_then(|s| {
+                let [w, h] = ctx.targets.size;
+                let jitter_pixels = (ctx.targets.jitter_ndc * Vec2::new(-(w as f32), h as f32) * 0.5).to_array();
+                if ctx.targets.video.1
+                    && let crate::Projection3D::Perspective { fov } = ctx.view.camera.projection
+                {
+                    ctx.targets.interpolation = Some(gpu::MetalFxMotion {
+                        scaler: s.clone(),
+                        depth: t.depth.texture.clone(),
+                        motion: t.motion.texture.clone(),
+                        jitter_pixels,
+                        near: ctx.view.camera.near,
+                        vertical_degrees: fov,
+                        reset,
+                    });
+                }
                 let denoise = self
                     .guides
                     .as_ref()
                     .and_then(|g| Some((g.inputs(ctx.frame, ctx.targets)?, &g.roughness.as_ref()?.texture)));
-                let [w, h] = ctx.targets.size;
-                let jitter_pixels = (ctx.targets.jitter_ndc * Vec2::new(-(w as f32), h as f32) * 0.5).to_array();
                 let request = gpu::MetalFxFrame {
                     color: &ctx.targets.hdr.texture,
                     output: &self.output.texture,

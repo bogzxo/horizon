@@ -25,7 +25,7 @@ impl Preset3D {
         // An explicit provider or warp choice also overrides generation
         // inherited from the game. Auto can still follow a DLSS scene.
         let scale = self.graphics.upscaling;
-        let bypass = (scale != Upscaling3D::Auto && !scale.uses_dlss())
+        let bypass = (scale != Upscaling3D::Auto && !scale.uses_dlss() && !scale.uses_temporal_metal_fx())
             || self.warp.is_some_and(|warp| warp != WarpMode::Off);
         VideoSettings {
             latency: self.latency.unwrap_or(base.latency),
@@ -36,7 +36,7 @@ impl Preset3D {
             } else {
                 self.extra_frames.unwrap_or(base.extra_frames)
             },
-            dynamic_target_hz: if bypass {
+            dynamic_target_hz: if bypass || scale.uses_temporal_metal_fx() {
                 None
             } else if self.extra_frames.is_some() || self.dynamic_target_hz.is_some() {
                 self.dynamic_target_hz

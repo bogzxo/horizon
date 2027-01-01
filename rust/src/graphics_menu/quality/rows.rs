@@ -66,7 +66,7 @@ pub(super) const METAL_DISPLAY: [(&str, &[Row]); 4] = [
     ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
     ("Ray tracing", &[Sun, RayLocal, RayReflections, RayOcclusion, Reach, Geometry]),
-    ("Display", &[Reconstruction, Warp, WarpLimit]),
+    ("Display", &[Reconstruction, Generation, Warp, WarpLimit]),
 ];
 
 pub(super) const METAL_VIEWPORT: [(&str, &[Row]); 4] = [
@@ -157,8 +157,12 @@ impl Row {
             Bloom => "Spreads highlights around bright lights and emissive surfaces.",
             Aa => "Combines earlier samples to reduce shimmer on fine edges.",
             Sun => "Traces direct sunlight against opaque meshes, including casters outside the camera view.",
-            RayLocal => "Use soft rays for nearby point and spot lights with shadows enabled. The atlas covers moving foliage and distant lights.",
-            RayOcclusion => "Shade corners from nearby opaque surfaces even outside the camera view. Uses the ambient occlusion filter.",
+            RayLocal => {
+                "Use soft rays for nearby point and spot lights with shadows enabled. The atlas covers moving foliage and distant lights."
+            }
+            RayOcclusion => {
+                "Shade corners from nearby opaque surfaces even outside the camera view. Uses the ambient occlusion filter."
+            }
             RayReflections => {
                 "Reflects off-screen objects in mirrors and glossy surfaces. Requires Reflections in Lighting."
             }
@@ -233,6 +237,8 @@ impl Row {
             }
             Warp if cfg!(target_arch = "wasm32") => Some("Camera warp requires a native player."),
             Generation if caps.generation.is_some() => caps.generation,
+            Generation if caps.backend == "Metal" => (!mode.uses_temporal_metal_fx() || !supported(mode, caps))
+                .then_some("Select a temporal or denoised MetalFX mode under Upscaling first."),
             Generation
                 if !has_dlss && current.extra_frames.unwrap_or(0) == 0 && current.dynamic_target_hz.is_none() =>
             {
@@ -393,6 +399,7 @@ impl Row {
                 let label = step(&mut v.upscaling, &available[..len], delta);
                 if delta != 0
                     && !v.upscaling.uses_dlss()
+                    && !v.upscaling.uses_temporal_metal_fx()
                     && (preset.extra_frames.is_some_and(|f| f != 0) || preset.dynamic_target_hz.is_some())
                 {
                     preset.extra_frames = Some(0);

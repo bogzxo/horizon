@@ -94,6 +94,12 @@ impl GraphicsSupport3D {
             let fx = device.metal_fx_support();
             let generation = services.frame_generation.err().map(why);
             let limits = generation.is_none().then(|| device.generation_state(0).ok()).flatten();
+            let generation = if backend == "Metal" {
+                (!fx.interpolation || !(fx.temporal || fx.denoised))
+                    .then_some("MetalFX frame interpolation requires a supported device and macOS 26 or later.")
+            } else {
+                generation
+            };
             let extra = limits.map_or(u32::from(generation.is_none()), |s| s.maximum_extra_frames.max(1));
             Self {
                 adapter,

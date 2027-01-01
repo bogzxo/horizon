@@ -507,6 +507,10 @@ impl Upscaling3D {
         matches!(self, Self::NisQuality | Self::NisPerformance | Self::NisSharpen)
     }
 
+    pub fn uses_temporal_metal_fx(self) -> bool {
+        matches!(self, Self::MetalFxQuality | Self::MetalFxPerformance | Self::MetalFxDenoised | Self::MetalFxDenoisedPerformance)
+    }
+
     pub fn uses_dlss(self) -> bool {
         matches!(self,Self::Dlaa | Self::DlssQuality | Self::DlssBalanced | Self::DlssPerformance | Self::DlssUltraPerformance)
     }

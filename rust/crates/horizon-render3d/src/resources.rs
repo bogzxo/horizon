@@ -364,6 +364,8 @@ pub struct ViewResources {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) evaluation: Option<horizon_gpu::VideoResult<horizon_gpu::Evaluation>>,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) interpolation: Option<horizon_gpu::MetalFxMotion>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) vibrance: Option<horizon_gpu::VideoResult<horizon_gpu::Evaluation>>,
     generation: u64,
     /// Rendered pixels.
@@ -479,6 +481,8 @@ impl ViewResources {
             video: (None, false),
             #[cfg(not(target_arch = "wasm32"))]
             evaluation: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            interpolation: None,
             #[cfg(not(target_arch = "wasm32"))]
             vibrance: None,
             view_projection: glam::Mat4::IDENTITY,

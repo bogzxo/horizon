@@ -361,3 +361,49 @@ fn image_controls_validate_and_survive_preset_round_trip() {
     profiles.presets.insert(Quality3D::Auto, p);
     assert!(profiles.validate().is_err());
 }
+
+#[test]
+fn metal_interpolates_only_temporal_game_views_and_keeps_the_choice_per_preset() {
+    let mut w = window();
+    w.support = Support {
+        backend: "Metal".into(),
+        metal_fx_spatial: true,
+        metal_fx_temporal: true,
+        metal_fx_denoised: true,
+        metal_fx_interpolation: true,
+        extra: 1,
+        generation: None,
+        ..Default::default()
+    };
+    w.section(3);
+    assert_eq!(w.rows()[1], Row::Generation);
+    assert!(w.disabled(Row::Generation).is_some());
+    for _ in 0..2 {
+        w.change(Target::Row(0, 1), 1);
+    }
+    assert_eq!(w.preview().current().graphics.upscaling, Upscaling3D::MetalFxQuality);
+    assert_eq!(w.disabled(Row::Generation), None);
+    w.change(Target::Row(1, -1), -1);
+    let inherited = VideoSettings { dynamic_target_hz: Some(120), ..Default::default() };
+    let active = w.preview().current().video(inherited);
+    assert_eq!(active.extra_frames, 1);
+    assert_eq!(active.latency, Latency::Off);
+    assert_eq!(active.dynamic_target_hz, None);
+    assert_eq!(active.warp, WarpMode::Off);
+    for _ in 0..2 {
+        w.change(Target::Row(0, 1), 1);
+    }
+    assert_eq!(w.preview().current().graphics.upscaling, Upscaling3D::MetalFxDenoised);
+    assert_eq!(w.preview().current().video(inherited).extra_frames, 1);
+    w.change(Target::Row(2, 1), 1);
+    assert!(!w.preview().current().video(inherited).generation_requested());
+    w.change(Target::Row(1, -1), -1);
+    for _ in 0..2 {
+        w.change(Target::Row(0, 1), 1);
+    }
+    assert_eq!(w.preview().current().graphics.upscaling, Upscaling3D::MetalFxSpatial);
+    assert!(w.disabled(Row::Generation).is_some());
+    assert!(!w.preview().current().video(inherited).generation_requested());
+    w.editor = true;
+    assert!(!w.rows().contains(&Row::Generation));
+}
