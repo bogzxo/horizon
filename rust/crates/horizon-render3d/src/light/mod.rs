@@ -968,7 +968,19 @@ impl Light {
         if counting {
             self.counts.end(ctx.gpu, &mut ctx.encoder);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let rate = if ctx.targets.capture || ctx.view.cut || ctx.view.debug != crate::DebugView::Lit || ctx.targets.hair.is_some() {
+            0
+        } else {
+            crate::trial::LIGHTING_RATE.get() as u32
+        };
         let pass = ctx.encoder.over_hdr(ctx.targets, "lighting");
+        #[cfg(not(target_arch = "wasm32"))]
+        let coarse = rate != 0 && pass.set_shading_rate(match rate {
+            1 => horizon_gpu::ShadingRate::Wide,
+            2 => horizon_gpu::ShadingRate::Tall,
+            _ => horizon_gpu::ShadingRate::Quad,
+        });
         pass.set_bind_group(0, &view.groups[now], &[]);
         pass.set_bind_group(1, &scene.lights, &[]);
         pass.set_bind_group(2, sky, &[]);
@@ -977,6 +989,11 @@ impl Light {
         for pipeline in split.then_some(plain).into_iter().chain([daylight.unwrap_or(&shadowed.lit)]).chain(own_light) {
             pass.set_pipeline(pipeline);
             pass.draw(0..3, 0..1);
+        }
+        // A following step can borrow this exact pass for further drawing.
+        #[cfg(not(target_arch = "wasm32"))]
+        if coarse {
+            pass.set_shading_rate(horizon_gpu::ShadingRate::Full);
         }
         if let (Some([x, y, wide, high]), Some(hair)) = (ctx.targets.hair, self.hair.made()) {
             pass.set_scissor_rect(x, y, wide, high);

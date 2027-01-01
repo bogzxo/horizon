@@ -78,6 +78,7 @@ enum Draw {
     Viewport(driver::Rect<f32>, Range<f32>),
     Blend([f32; 4]),
     Stencil(u32),
+    Rate(ShadingRate),
     Direct(Range<u32>, Range<u32>),
     Indexed(Range<u32>, i32, Range<u32>),
     Mesh([u32; 3]),
@@ -212,6 +213,17 @@ impl RenderPass<'_> {
     pub fn set_blend_constant(&mut self, c: Color) {
         self.op(Draw::Blend([c.r as f32, c.g as f32, c.b as f32, c.a as f32]));
     }
+    /// Sets the rate for subsequent draws in this pass. Returns false and
+    /// leaves the pass at full rate if the device or attachments do not qualify.
+    pub fn set_shading_rate(&mut self, rate: ShadingRate) -> bool {
+        let pass = self.pass.as_ref().unwrap();
+        if self.stream.ctx.rates.is_none() || pass.samples != 1 || pass.multiview.is_some() {
+            return rate == ShadingRate::Full;
+        }
+        self.op(Draw::Rate(rate));
+        true
+    }
+
     pub fn set_stencil_reference(&mut self, v: u32) {
         self.op(Draw::Stencil(v));
     }
@@ -341,6 +353,18 @@ impl<'a> Batch<'a> {
         let mut program = None;
         let mut vertices = 0u32;
         let mut indices = None;
+        let mut rate = ShadingRate::Full;
+        let set_rate = |raw: &dyn driver::DynCommandEncoder, rate: ShadingRate| {
+            #[cfg(windows)]
+            if let Some(dx) = raw.as_any().downcast_ref::<driver::dx12::CommandEncoder>() {
+                // SAFETY: set_shading_rate validated the sample count and support.
+                // Only the open render pass below calls this closure.
+                unsafe { dx.set_fragment_size(rate.pixels()) };
+                return;
+            }
+            let _ = (raw, rate);
+            unreachable!("driver advertised unsupported shading rates");
+        };
         // SAFETY: the pass owns the validated attachments, referenced
         // resources and compiled programs. All transitions precede the pass.
         unsafe {
@@ -365,6 +389,12 @@ impl<'a> Batch<'a> {
                     Draw::Viewport(r, range) => self.raw.set_viewport(r, range.clone()),
                     Draw::Blend(c) => self.raw.set_blend_constants(c),
                     Draw::Stencil(n) => self.raw.set_stencil_reference(*n),
+                    Draw::Rate(next) => {
+                        if *next != rate {
+                            set_rate(&*self.raw, *next);
+                            rate = *next;
+                        }
+                    }
                     _ => {
                         let p = program.expect("a render pipeline is required");
                         assert_eq!(vertices & p.vertices, p.vertices, "missing vertex buffer");
@@ -389,6 +419,9 @@ impl<'a> Batch<'a> {
                         }
                     }
                 }
+            }
+            if rate != ShadingRate::Full {
+                set_rate(&*self.raw, ShadingRate::Full);
             }
             self.raw.end_render_pass();
             self.raw.encode_deferred_multi_draws();

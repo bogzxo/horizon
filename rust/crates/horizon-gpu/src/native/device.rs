@@ -15,6 +15,7 @@ pub(super) struct Context {
     pub errors: Errors,
     pub ordered_buffers: Bu,
     pub ordered_textures: Tu,
+    pub rates: Option<ShadingRateSupport>,
 }
 
 impl Context {
@@ -38,7 +39,50 @@ pub(super) struct Runtime {
     pub ctx: Arc<Context>,
 }
 
+/// Supported single-sample raster rates. Compute dispatches are unaffected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadingRateSupport {
+    /// Side of an image tile in pixels, when rate attachments are supported.
+    pub image_tile: Option<u32>,
+}
+
+impl ShadingRateSupport {
+    fn query(device: &dyn driver::DynDevice) -> Option<Self> {
+        #[cfg(windows)]
+        if let Some(raw) = device.as_any().downcast_ref::<driver::dx12::Device>() {
+            return raw.shading_rate_tile().map(|side| Self { image_tile: (side != 0).then_some(side) });
+        }
+        let _ = device;
+        None
+    }
+}
+
+/// Fragment footprint. Do not use coarse rates for IDs, coverage or velocity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadingRate {
+    #[default]
+    Full,
+    Wide,
+    Tall,
+    Quad,
+}
+
+impl ShadingRate {
+    pub fn pixels(self) -> [u32; 2] {
+        match self {
+            Self::Full => [1, 1],
+            Self::Wide => [2, 1],
+            Self::Tall => [1, 2],
+            Self::Quad => [2, 2],
+        }
+    }
+}
+
 impl Device {
+    pub fn shading_rates(&self) -> Option<ShadingRateSupport> {
+        self.0.ctx.rates
+    }
+
     pub(super) fn open(
         adapter: Adapter,
         raw: driver::DynOpenDevice,
@@ -47,6 +91,7 @@ impl Device {
         // SAFETY: a new fence belongs to the just-created device.
         let fence = unsafe { raw.device.create_fence() }.map_err(|e| RequestDeviceError(e.to_string()))?;
         let ctx = Arc::new(Context {
+            rates: ShadingRateSupport::query(&*raw.device),
             fence: Some(fence),
             queue: raw.queue,
             device: raw.device,

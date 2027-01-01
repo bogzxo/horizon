@@ -4,6 +4,7 @@
 
 pub mod textures;
 mod crowns;
+mod fragment;
 pub use crowns::{Crown, CrownTable};
 
 use horizon_nanite::gpu::{
@@ -141,6 +142,8 @@ pub const PASSES: &[PassDesc] = &[
     // Compiled once for each entry of `KERNELS` that a scene uses, dry and wet.
     shade_pass("cs_shade_kernel", KERNEL_SHADER),
     wet_pass("cs_shade_kernel", WET_KERNEL_SHADER),
+    fragment::pass(false),
+    fragment::pass(true),
     // In the order of `WETTED`, and always the last. Only made once something is wet.
     wet_pass("cs_shade_standard", WET_SHADER),
     wet_pass("cs_shade_prototype", WET_SHADER),
@@ -349,6 +352,7 @@ struct ViewGroups {
 pub struct Material {
     /// In the order of [`PASSES`], up to the last that every scene needs.
     stages: Vec<Stage>,
+    fragment: [Late<fragment::Resolve>; 2],
     /// Sorts the tiles and finds the motion. Made with the others while its switch is on, else when it is first wanted.
     classify_moves: Option<Stage>,
     arrays: MapArrays,
@@ -382,6 +386,7 @@ impl Material {
         let (stages, classify_moves) = Self::both(gpu, sun);
         Self {
             stages,
+            fragment: Default::default(),
             classify_moves,
             arrays: MapArrays::new(gpu),
             tiles: Tiles::new(gpu, 1),
@@ -407,6 +412,11 @@ impl Material {
     /// either: they are as much work as all others here, and few scenes have rain.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, first: First) {
         let needed = world.weather.as_ref().is_some_and(Weather3D::gets_wet);
+        if crate::trial::FRAGMENT_MATERIAL.on() {
+            for (i, stage) in self.fragment.iter_mut().enumerate() {
+                stage.prepare(first.needs(i == 0 || needed), || fragment::Resolve::new(gpu, i == 1));
+            }
+        }
         let Self { wet, kernels, wet_kernels, .. } = self;
         let used = kernels_of(&world.materials);
         let each = |kernels: &mut [Late<Stage>], needed: bool, pass: usize| {
@@ -444,7 +454,7 @@ impl Material {
     }
 
     pub fn is_making(&self) -> bool {
-        self.wet.is_making() || self.kernels.iter().chain(&self.wet_kernels[..]).any(Late::is_making)
+        self.fragment.iter().any(Late::is_making) || self.wet.is_making() || self.kernels.iter().chain(&self.wet_kernels[..]).any(Late::is_making)
     }
 
     /// How many kernels are there, dry and wet.
@@ -678,6 +688,14 @@ impl Material {
     pub fn shade(&mut self, ctx: &mut FrameContext<'_>) {
         self.refresh(ctx);
         let is_wet = self.refresh_wet(ctx);
+        let mut used = classes_of(&ctx.world.materials);
+        let fragment = crate::trial::FRAGMENT_MATERIAL.on() && !ctx.targets.capture && (used & (1 << CLASS_STANDARD) != 0)
+            && self.fragment[usize::from(is_wet)].get(ctx.gpu, move |gpu| fragment::Resolve::new(gpu, is_wet))
+                .is_some_and(|stage| stage.record(ctx, &self.crowns));
+        if fragment {
+            used &= !(1 << CLASS_STANDARD);
+            ctx.part("shade: standard fragment");
+        }
         let (Some(scene), Some(view), Some((_, maps))) = (&self.scene, &self.views[ctx.view_index], &self.maps) else { return };
         let groups = [&view.shade, &scene.geometry, &scene.shade, maps];
         let wet = match self.wet_views.get(ctx.view_index) {
@@ -700,7 +718,6 @@ impl Material {
         let is_timed = ctx.targets.parts.is_some();
         let mut pass = with_groups(&mut ctx.encoder, groups);
         let kernels = kernels_of(&ctx.world.materials);
-        let mut used = classes_of(&ctx.world.materials);
         if KERNELS.into_iter().any(|list| used >> list & 1 != 0) {
             // Where materials without their kernel go, see `GpuMaterial::plain`.
             used |= 1 << CLASS_CLEARCOAT;
@@ -713,7 +730,7 @@ impl Material {
                 pass = with_groups(&mut ctx.encoder, groups);
             }
         }
-        if self.stages.len() > PLAIN_PASS {
+        if !fragment && self.stages.len() > PLAIN_PASS {
             set(pass, PLAIN_PASS);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(PLAIN_TILES) * 16);
         }

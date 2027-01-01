@@ -682,6 +682,16 @@ pub static HIDDEN_CASTERS: Switch = Switch::new(
     0.0,
     "",
 );
+pub static FRAGMENT_MATERIAL: Switch = Switch::new(
+    "fragment_material",
+    "Standard material evaluation. 0 compact compute tiles, 1 full-screen fragment resolve with four attachments.",
+    [0.0, 1.0, 1.0], 0.0, "",
+);
+pub static LIGHTING_RATE: Switch = Switch::new(
+    "lighting_rate",
+    "Diagnostic lighting footprint. 0 full, 1 wide, 2 tall, 3 quad. Coarse draws can cross silhouettes.",
+    [0.0, 3.0, 1.0], 0.0, "",
+);
 pub static FEW_PASSES: Switch = Switch::new(
     "few_passes",
     "Passes of a frame. 0 one or more for each step, 1 steps that follow each other share one, which costs the processor less",
@@ -691,9 +701,9 @@ pub static FEW_PASSES: Switch = Switch::new(
 );
 pub static CLOSE_APART: Switch = Switch::new(
     "close_apart",
-    "Closing the commands of a frame, which takes the processor longer than recording them. 0 all of them together at the end, otherwise other threads close a part each time the steps have asked for so many passes or copies. The picture is the same",
+    "Split recording after this many pass or copy requests. 0 keeps a single command stream through submission.",
     [0.0, 200.0, 10.0],
-    20.0,
+    0.0,
     "",
 );
 pub static HAND_EARLY: Switch = Switch::new(
@@ -1793,7 +1803,7 @@ pub static ALL: &[&Switch] = &[
     &UPRIGHT_PLANTS, &CASTER_SHADOW_REST, &CASTER_PARTS, &UNDER_WAITS, &LONG_WAITS, &UNDER_PLACES, &SHADOW_WORK_PART, &PLANT_ORDER, &DEBRIS_SHADOW_PIXELS, &SHADOW_REDRAW_PAGES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &SUN_DRIFT, &WHOLE_SHADOWS, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &CULL_CORNERS, &HZB_FOOTPRINT, &WINNER_QUADS, &GTAO_CENTRE, &TAA_CHANNELS, &FOG_COLUMNS,
-    &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &SOFT_REFLECTIONS, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &PAIR_ROOM, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
+    &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &SOFT_REFLECTIONS, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &PAIR_ROOM, &BY_PLACE, &FRAGMENT_MATERIAL, &LIGHTING_RATE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &POSE_ROOMS, &BODY_ZONES, &PACKED_MESHES, &MIXED_BRICKS, &BRICK_STEPS, &BRICK_OFFSETS, &BRICK_FINE, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &PLANT_TILES,
     &WIND_MOTION,

@@ -473,6 +473,25 @@ impl super::Device {
         Ok(compiled_shader)
     }
 
+    /// None on Tier 0. Zero denotes per-draw support without a rate image.
+    pub fn shading_rate_tile(&self) -> Option<u32> {
+        use Direct3D12::*;
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
+        // SAFETY: the feature tag, writable payload and its byte count match.
+        unsafe {
+            self.raw.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS6,
+                <*mut _>::cast(&mut options),
+                size_of_val(&options) as u32,
+            )
+        }.ok()?;
+        match options.VariableShadingRateTier {
+            D3D12_VARIABLE_SHADING_RATE_TIER_1 => Some(0),
+            D3D12_VARIABLE_SHADING_RATE_TIER_2 => Some(options.ShadingRateImageTileSize),
+            _ => None,
+        }
+    }
+
     pub fn raw_device(&self) -> &Direct3D12::ID3D12Device {
         &self.raw
     }

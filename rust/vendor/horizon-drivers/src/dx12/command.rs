@@ -88,6 +88,22 @@ impl Drop for super::CommandEncoder {
 }
 
 impl super::CommandEncoder {
+    /// # Safety
+    /// Call on an open single-sample raster pass on a Tier 1 or Tier 2 device.
+    pub unsafe fn set_fragment_size(&self, size: [u32; 2]) {
+        use Direct3D12::*;
+        let rate = match size {
+            [1, 1] => D3D12_SHADING_RATE_1X1,
+            [2, 1] => D3D12_SHADING_RATE_2X1,
+            [1, 2] => D3D12_SHADING_RATE_1X2,
+            [2, 2] => D3D12_SHADING_RATE_2X2,
+            _ => unreachable!(),
+        };
+        let list: ID3D12GraphicsCommandList5 = self.list.as_ref().unwrap().cast().unwrap();
+        // SAFETY: VRS support was checked and default combiners select the per-draw rate.
+        unsafe { list.RSSetShadingRate(rate, None) };
+    }
+
     unsafe fn push_barrier<'a>(&mut self, barrier: crate::TextureBarrier<'a, super::Texture>) {
         let s0 = conv::map_texture_usage_to_state(barrier.usage.from);
         let s1 = conv::map_texture_usage_to_state(barrier.usage.to);

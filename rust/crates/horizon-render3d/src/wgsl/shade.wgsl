@@ -192,6 +192,11 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     let capacity = (arrayLength(&class_tiles) - CLASSES * 4u) / CLASSES;
     let tile = class_tiles[CLASSES * 4u + list * capacity + place];
     let pixel = vec2<u32>(tile & 0xffffu, tile >> 16u) * 8u + local;
+    return find_pixel(pixel, kind);
+}
+
+fn find_pixel(pixel: vec2<u32>, kind: u32) -> Found {
+    var none: Found;
     if any(pixel >= textureDimensions(visibility)) { return none; }
     let visible = textureLoad(visibility, pixel, 0).xy;
     if visible.x == 0u { return none; }
@@ -214,18 +219,36 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     return Found(true, pixel, number, hit);
 }
 
-/// Writes the G-buffer.
-fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
+/// Identical encoding for storage writes and raster color attachments.
+struct PackedSurface {
+    @location(0) color: vec4<f32>,
+    @location(1) normal: u32,
+    @location(2) parameters: vec4<f32>,
+    @location(3) emission: vec4<f32>,
+}
+fn pack_surface(kind: u32, g: GBuffer, to_eye: vec3<f32>) -> PackedSurface {
     var light = g.emissive * view.glow.x;
     let coat = u32(clamp(g.coat_roughness, 0.0, 1.0) * 15.0 + 0.5);
     if kind == UNLIT {
         // Probes keep light for another exposure than today's.
         if coat == 0u || (view.flags & VIEW_OF_PROBE) != 0u { light += g.color; }
     } else if FIXED_SUN { light += fixed_sun(g, to_eye); }
-    textureStore(gb_color, pixel, sqrt(clamp(vec4<f32>(g.color, g.metallic), vec4<f32>(0.0), vec4<f32>(1.0))));
-    textureStore(gb_normal, pixel, vec4<u32>(octahedral(g.normal), 0u, 0u, 0u));
-    textureStore(gb_params, pixel, vec4<f32>(g.roughness, g.occlusion, g.clearcoat, f32(kind | (coat << 4u)) / 255.0));
-    textureStore(hdr, pixel, vec4<f32>(light, 1.0));
+    return PackedSurface(
+        sqrt(clamp(vec4<f32>(g.color, g.metallic), vec4<f32>(0.0), vec4<f32>(1.0))),
+        octahedral(g.normal),
+        vec4<f32>(g.roughness, g.occlusion, g.clearcoat, f32(kind | (coat << 4u)) / 255.0),
+        vec4<f32>(light, 1.0));
+}
+
+fn store_surface(pixel: vec2<u32>, value: PackedSurface) {
+    textureStore(gb_color, pixel, value.color);
+    textureStore(gb_normal, pixel, vec4<u32>(value.normal, 0u, 0u, 0u));
+    textureStore(gb_params, pixel, value.parameters);
+    textureStore(hdr, pixel, value.emission);
+}
+
+fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
+    store_surface(pixel, pack_surface(kind, g, to_eye));
 }
 
 /// The four samples partition the covered area. Use projected area to keep
@@ -392,26 +415,27 @@ fn dyed(material: GpuMaterial, instance: u32, color: vec3<f32>) -> vec3<f32> {
     return max(color + share * (wanted * wanted * clamp(light / hair, 0.5, 1.5) - color), vec3<f32>(0.0));
 }
 
-fn grey_surface(pixel: vec2<u32>, kind: u32, s: Surface) {
+fn grey(kind: u32, s: Surface) -> PackedSurface {
     var g: GBuffer;
     g.color = vec3<f32>(0.18);
     g.roughness = 1.0;
     g.normal = s.normal;
     g.occlusion = 1.0;
-    fill(pixel, kind, g, s.to_eye);
+    return pack_surface(kind, g, s.to_eye);
 }
 
-fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
-    let found = find(group, local, dispatch);
-    if !found.there { return; }
+fn grey_surface(pixel: vec2<u32>, kind: u32, s: Surface) {
+    store_surface(pixel, grey(kind, s));
+}
+
+fn evaluate_surface(found: Found, dispatch: u32) -> PackedSurface {
     let material = materials[found.material];
     let leaf = TRIAL_PLANT_TILES != 0u && dispatch == STANDARD && (material.shader_class & 15u) == FOLIAGE;
     let kind = select(dispatch, FOLIAGE, leaf);
     var s = surface_of(found.hit);
     let brick = has_bricks(found.hit.cluster) && (kind == STANDARD || kind == FOLIAGE);
     if TRIAL_SHADE_FLOOR == 1u || (TRIAL_SHADE_FLOOR == 3u && brick) || (TRIAL_SHADE_FLOOR == 4u && !brick) {
-        grey_surface(found.pixel, kind, s);
-        return;
+        return grey(kind, s);
     }
     let plant = brick && TRIAL_PLANT_SKY != 0.0 && has_plant_sky(found.hit.instance);
     // A two-by-two footprint in the filtered leaf maps replaces four
@@ -653,10 +677,34 @@ fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
             g.coat_roughness = (round((1.0 - sky) * 7.0) + select(0.0, 8.0, bulk)) / 15.0;
         }
     }
-    fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness), bumps, dry_inside(material)), s.to_eye);
+    var result = pack_surface(kind, weathered(kind, g, s, soaks(material, g.roughness), bumps, dry_inside(material)), s.to_eye);
     if TRIAL_SHADE_FLOOR == 2u {
-        material_count(found.pixel, kind, vec4<u32>(u32(brick), u32(plant), u32(outcrop), 221u));
+        result.color = vec4<f32>(vec4<u32>(u32(brick), u32(plant), u32(outcrop), 221u)) / 255.0;
+        result.parameters = vec4<f32>(173.0, 91.0, 0.0, f32(kind)) / 255.0;
     }
+    return result;
+}
+
+fn shade(group: vec3<u32>, local: vec2<u32>, dispatch: u32) {
+    let found = find(group, local, dispatch);
+    if found.there {
+        store_surface(found.pixel, evaluate_surface(found, dispatch));
+    }
+}
+
+@vertex
+fn vs_material(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let xy = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(xy * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// Keep the exact triangle and the same analytical gradients as the compute
+// path, including when adjacent fragments belong to unrelated triangles.
+@fragment
+fn fs_material(@builtin(position) at: vec4<f32>) -> PackedSurface {
+    let found = find_pixel(vec2<u32>(at.xy), STANDARD);
+    if !found.there { discard; }
+    return evaluate_surface(found, STANDARD);
 }
 
 @compute @workgroup_size(8, 8)
