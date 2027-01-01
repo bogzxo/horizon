@@ -29,6 +29,7 @@ struct FogView {                      // 2736 bytes, uniform
 @group(0) @binding(7) var fog_out: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(8) var depth: texture_depth_2d;
 @group(0) @binding(9) var farthest: texture_2d<f32>;                 // of this frame, see hzb.wgsl
+@group(0) @binding(10) var cover_map: texture_2d<f32>;
 @group(2) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(2) @binding(1) var<storage, read> light_masks: array<u32>;
 
@@ -102,16 +103,15 @@ fn valley_density(p: vec3<f32>, sun: f32) -> f32 {
 
 // RGB is scattering per metre and alpha extinction per metre. Boxes and
 // ellipsoids share a unit boundary in the rotated local frame.
-fn medium_at(p: vec3<f32>, xy: vec2<f32>, sun: f32) -> vec4<f32> {
+fn medium_at(p: vec3<f32>, bits_in: u32, sun: f32, outside: f32) -> vec4<f32> {
     let above = max(view.camera_pos.y + p.y - environment.fog_height, 0.0);
-    let uniform_density = environment.fog_density * exp(-max(environment.fog_falloff, 0.0) * above);
+    let uniform_density = outside * environment.fog_density * exp(-max(environment.fog_falloff, 0.0) * above);
     // Water, low ground and the ambient weather describe the same air.
     // Keep its densest estimate. Independent plumes still add scattering.
     var mist = 0.0;
-    if TRIAL_AUTO_MIST != 0u { mist = valley_density(p, sun); }
+    if TRIAL_AUTO_MIST != 0u { mist = outside * valley_density(p, sun); }
     var result = vec4<f32>(uniform_density * environment.fog_color, uniform_density);
-    let tile = min(vec2<u32>(xy * vec2<f32>(16.0, 9.0)), vec2<u32>(15u, 8u));
-    var bits = fog.tiles[tile.y * 4u + (tile.x >> 2u)][tile.x & 3u];
+    var bits = bits_in;
     while bits != 0u {
         let v = fog.regions[firstTrailingBit(bits)];
         bits &= bits - 1u;
@@ -131,6 +131,13 @@ fn medium_at(p: vec3<f32>, xy: vec2<f32>, sun: f32) -> vec4<f32> {
 
 /// The light that full fog at a point would send to the camera.
 fn fog_light(p: vec3<f32>, primary: vec3<f32>, opposite: vec3<f32>, pair: f32, wide: f32, xy: vec2<f32>) -> vec4<f32> {
+    // Integrate exterior haze along the ray. An eye under a roof still
+    // sees the air out in the street through a door or a glass surface.
+    // Keep authored fog volumes and smoke independent of the weather.
+    let tile = min(vec2<u32>(xy * vec2<f32>(16.0, 9.0)), vec2<u32>(15u, 8u));
+    let bits_here = fog.tiles[tile.y * 4u + (tile.x >> 2u)][tile.x & 3u];
+    let outside = open_from(p + view.camera_pos, 0.0, NO_WATER);
+    if outside <= 0.0 && bits_here == 0u { return vec4<f32>(0.0); }
     var sunshine = 0.0;
     let along = p / max(length(p), 1.0e-4);
     let onward = select(-along, -vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z), (view.flags & VIEW_ORTHO) != 0u);
@@ -240,7 +247,7 @@ fn fog_light(p: vec3<f32>, primary: vec3<f32>, opposite: vec3<f32>, pair: f32, w
             }
         }
     }
-    let media = medium_at(p, xy, sunshine);
+    let media = medium_at(p, bits_here, sunshine, outside);
     return vec4<f32>(sum * (media.rgb / max(media.a, 1.0e-8)), min(media.a * 1000.0, FOG_BRIGHTEST));
 }
 

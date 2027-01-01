@@ -173,10 +173,27 @@ pub(super) struct Around<'w> {
     /// Metres a second of the wind, on average.
     pub wind: Vec3,
     pub camera: Option<Vec3>,
+    /// The camera's topmost surface, shared with rain and snow.
+    pub roofs: Option<&'w Arc<Floor>>,
     /// The last frame is, or will be, on the screen.
     pub drawn: bool,
     /// Nothing of the last frame counts any more.
     pub cut: bool,
+}
+
+/// Outdoor, wind-driven precipitation can reuse the already populated
+/// weather grid. A drip, an indoor fountain, a filtered collision layer or
+/// an emitter beyond the map keeps its own collision height.
+fn rain_sheet(from: &ParticleEmitter3D, origin: Vec3, half: Vec3, floor: &Floor) -> bool {
+    if from.space != ParticleSpace::World || from.layer != crate::physics3d::ALL_LAYERS
+        || from.sprite != ParticleLook3D::Drop || from.collision != ParticleLands3D::Splashes
+        || from.shape != ParticleShape3D::Box || from.wind <= 0. || from.direction.y >= 0.
+    {
+        return false;
+    }
+    let cell = Vec2::new(origin.x, origin.z) / floor.cell - floor.low.as_vec2();
+    let margin = Vec2::new(half.x, half.z) / floor.cell;
+    (cell - margin).min_element() >= 0. && (cell + margin).max_element() < floor.side as f32
 }
 
 impl Flows {
@@ -226,7 +243,14 @@ impl Flows {
             {
                 place.translation += camera;
             }
-            if from.collision != ParticleLands3D::Passes {
+            let weather = around.roofs.filter(|floor| rain_sheet(from, place.translation.into(), half, floor));
+            if weather.is_some() {
+                // A prewarmed rain sheet may begin below a building's roof.
+                // A fresh emitter-local downward search would see only its
+                // floor, often several frames after the first drops appeared.
+                self.lands = true;
+                flow.ground = None;
+            } else if from.collision != ParticleLands3D::Passes {
                 self.lands = true;
                 if let Some(physics) = physics {
                     flow.look_down(from, place.translation.into(), half, wind, physics, &mut budget);
@@ -242,7 +266,12 @@ impl Flows {
                 uses.see(set, TEXELS, true);
             }
             let picture = flow.picture.as_ref().and_then(|picture| materials.earth(picture.run, 0));
-            self.out.push(emitter(from, flow, place, around.time, picture));
+            let mut particles = emitter(from, flow, place, around.time, picture);
+            if let Some(roofs) = weather {
+                particles.outside = true;
+                particles.floor = Some(roofs.clone());
+            }
+            self.out.push(particles);
         }
         self.listed.clear();
         self.by_component.retain(|component, flow| {
@@ -469,12 +498,41 @@ mod tests {
 
         /// The emitter that the renderer gets in a frame.
         fn frame(&mut self, time: f64, place: Vec3) -> Option<Emitter> {
+            self.weather(time, place, None)
+        }
+
+        fn weather(&mut self, time: f64, place: Vec3, roofs: Option<&Arc<Floor>>) -> Option<Emitter> {
             let entity = self.world.entity(self.id)?;
             let component = entity.component_infos().next()?.id;
             self.flows.listed.push((component, Affine3::from_translation(place)));
-            let around = Around { world: &self.world, time, wind: Vec3::ZERO, camera: Some(Vec3::new(5.0, 2.0, 5.0)), drawn: true, cut: false };
+            let around = Around { world: &self.world, time, wind: Vec3::ZERO, camera: Some(Vec3::new(5.0, 2.0, 5.0)), drawn: true, cut: false, roofs };
             self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut vec![]);
             self.flows.out.first().cloned()
+        }
+    }
+
+    #[test]
+    fn prewarmed_weather_uses_the_roof_from_the_first_frame_only_where_covered() {
+        let rain = ParticleEmitter3D {
+            rate: 12000.0, prewarm: true, wind: 1.0, sprite: ParticleLook3D::Drop,
+            shape: ParticleShape3D::Box, size: Vec3::new(12.0, 0.5, 12.0),
+            direction: Vec3::new(2.1, -11.0, 3.7), collision: ParticleLands3D::Splashes,
+            ..Default::default()
+        };
+        let roof = Arc::new(Floor { low: IVec2::splat(-16), cell: 1.0, side: 32, heights: vec![9.0; 32 * 32] });
+        let position = Vec3::Y * 7.0;
+        let mut scene = Scene::new(rain.clone());
+        let first = scene.weather(0.0, position, Some(&roof)).unwrap();
+        assert!(first.outside && first.since.is_infinite());
+        assert!(Arc::ptr_eq(&first.floor.unwrap(), &roof));
+        assert!(!scene.weather(0.1, position + Vec3::X * 20.0, Some(&roof)).unwrap().outside);
+        for local in [
+            ParticleEmitter3D { wind: 0.0, ..rain.clone() },
+            ParticleEmitter3D { layer: 4, ..rain.clone() },
+            ParticleEmitter3D { direction: Vec3::Y, ..rain },
+        ] {
+            let first = Scene::new(local).weather(0.0, position, Some(&roof)).unwrap();
+            assert!(!first.outside && first.floor.is_none());
         }
     }
 

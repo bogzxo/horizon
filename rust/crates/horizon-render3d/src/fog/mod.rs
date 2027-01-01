@@ -23,7 +23,7 @@ use crate::light::{ARRIVING, FROXEL_GRID, froxel_view};
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT};
-use crate::shaders::{CLOUDS, COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
+use crate::shaders::{CLOUDS, COMMON, COVER, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, over_hdr, texture_smooth};
 use crate::trial::FOG_BEHIND;
@@ -36,7 +36,9 @@ mod tests;
 pub(crate) fn seen_environment(world: &RenderWorld3D) -> GpuEnvironment {
     const FOG_REGIONS: u32 = 16;
     let mut seen = world.shares.on(&world.environment);
-    if places::has_regions(world) {
+    // Shelter makes even uniform weather spatial. An analytic integral
+    // across the ray would put the missing density back inside buildings.
+    if places::has_regions(world) || world.weather.as_ref().is_some_and(|weather| weather.cover.is_some()) {
         seen.flags |= FOG_REGIONS;
     }
     seen
@@ -45,7 +47,7 @@ pub(crate) fn seen_environment(world: &RenderWorld3D) -> GpuEnvironment {
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
 const DEEP: TextureViewDimension = TextureViewDimension::D3;
-const SHADER: &[&str] = &[COMMON, TYPES, SKY_LIGHT, CLOUDS, SHADOW, FROXEL_GRID, ARRIVING, VOLUMES, GI, FOG_LOOK, FOG];
+const SHADER: &[&str] = &[COMMON, TYPES, SKY_LIGHT, CLOUDS, SHADOW, FROXEL_GRID, ARRIVING, VOLUMES, GI, FOG_LOOK, COVER, FOG];
 
 /// The fewest and the most places that [`Settings3D::fog_size`](crate::Settings3D::fog_size) may ask for each way.
 const SIZES: [u32; 2] = [16, 256];
@@ -97,6 +99,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(6, C, DEEP),
                 written(7),
                 texture_load(9, C),
+                texture_load(10, C),
             ],
             &probe_bindings(C),
             &[storage(0, C), storage(1, C)],
@@ -274,6 +277,9 @@ impl ViewState {
                 (6, TextureView(&self.volumes[1 - to])),
                 (7, TextureView(&self.volumes[to])),
                 (9, TextureView(&ctx.targets.hzb.view)),
+                // A zero cover reach skips the lookup entirely. Reuse a
+                // compatible read-only binding in dry, uncovered scenes.
+                (10, TextureView(scene.cover.view().unwrap_or(&ctx.targets.hzb.view))),
             ]);
             bind(gpu, "light in the fog", &tools.layouts[LIGHT][0], &all)
         });

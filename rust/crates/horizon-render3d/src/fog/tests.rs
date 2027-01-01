@@ -123,6 +123,37 @@ fn local_fog_obeys_shape_and_extinction_without_background_fog() {
     });
 }
 
+/// One half of the street has a roof over it. The other half still sees the sky.
+#[test]
+#[ignore = "needs a 3D device"]
+fn a_roof_excludes_weather_but_keeps_local_smoke() {
+    Rig::portable(module_path!(), "a_roof_excludes_weather_but_keeps_local_smoke", |rig| {
+        let wall = (Vec3::new(-30.0, -30.0, -18.0), Vec3::new(30.0, 30.0, -17.0));
+        let environment = GpuEnvironment {
+            ambient: [1.0; 3], fog_color: [1.0; 3], fog_density: 0.10, fog_height: 100.0, ..Default::default()
+        };
+        let mut stage = black(&rig, looking(Vec3::ZERO, Vec3::NEG_Z), &[wall], environment);
+        let mut roof = crate::cover::Cover::default();
+        roof.follow(glam::Vec2::ZERO);
+        while let Some(cell) = roof.next_cell() {
+            roof.tell(cell, (cell.place().x < 1.0).then_some(4.0));
+        }
+        stage.world.weather = Some(Weather3D { cover: Some(std::sync::Arc::new(roof)), ..Default::default() });
+        run(&rig, &mut stage, 48);
+        let shot = stage.shoot(&rig);
+        let left = shot.hdr[90 * 320 + 60];
+        let right = shot.hdr[90 * 320 + 260];
+        assert!(left.max_element() < 0.03 && right.min_element() > 0.4, "roof {left:?}, street {right:?}");
+        stage.world.fog_volumes.push(crate::FogVolume3D {
+            position: Vec3::new(-5.0, 0.0, -8.0), size: Vec3::new(9.0, 4.0, 4.0),
+            density: 0.22, edge_fade: 0.25, color: Vec3::new(0.25, 0.5, 1.0), ..Default::default()
+        });
+        run(&rig, &mut stage, 60);
+        let smoke = stage.shoot(&rig).hdr[90 * 320 + 60];
+        assert!(smoke.z > 0.12 && smoke.z > 3.0 * smoke.x, "local smoke {smoke:?}");
+    });
+}
+
 /// A dense, neutral medium in front of a bright amber lamp. Test the HDR
 /// response before display mapping so its shoulder cannot hide a clipped red channel.
 #[test]
