@@ -7,7 +7,7 @@ fn open() -> (Device, Queue) {
     open_with(Features::empty())
 }
 
-fn open_with(required_features: Features) -> (Device, Queue) {
+fn open_with(optional_features: Features) -> (Device, Queue) {
     let wanted = std::env::var("WGPU_BACKEND").unwrap_or_default();
     let mut desc = InstanceDescriptor::new_without_display_handle().with_env();
     if wanted.is_empty() {
@@ -20,6 +20,12 @@ fn open_with(required_features: Features) -> (Device, Queue) {
     if !wanted.is_empty() {
         assert_eq!(format!("{:?}", info.backend).to_lowercase(), wanted);
     }
+    let required_features = if adapter.features().contains(optional_features) {
+        optional_features
+    } else {
+        eprintln!("This adapter cannot record encoder timestamps. Testing dispatch dependencies without timestamps.");
+        Features::empty()
+    };
     pollster::block_on(adapter.request_device(&DeviceDescriptor { required_features, ..Default::default() })).unwrap()
 }
 
@@ -141,7 +147,7 @@ fn odd_rows_partial_volume_and_array_uploads_respect_both_strides() {
 }
 
 #[test]
-#[ignore = "native GPU with timestamps"]
+#[ignore = "native GPU, encoder timestamps when supported"]
 fn dependent_dispatches_rebind_only_the_changed_offsets_and_resolve_sparse_timers() {
     let (device, queue) = open_with(Features::TIMESTAMP_QUERY | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
     let shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -213,22 +219,22 @@ fn dependent_dispatches_rebind_only_the_changed_offsets_and_resolve_sparse_timer
             },
         ],
     });
-    let set = device.create_query_set(&QuerySetDescriptor { label: None, ty: QueryType::Timestamp, count: 5 });
-    let timestamps = device.create_buffer(&BufferDescriptor {
-        label: None,
-        size: 40,
-        usage: BufferUsages::COPY_SRC | BufferUsages::QUERY_RESOLVE,
-        mapped_at_creation: false,
-    });
+    let set = device
+        .features()
+        .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+        .then(|| device.create_query_set(&QuerySetDescriptor { label: None, ty: QueryType::Timestamp, count: 5 }));
+
     let answer = buffer(&device, 44, true);
     let mut enc = device.create_command_encoder(&Default::default());
-    enc.write_timestamp(&set, 0);
+    if let Some(set) = &set {
+        enc.write_timestamp(set, 0);
+    }
     {
         let mut pass = enc
             .begin_compute_pass(&ComputePassDescriptor {
                 label: Some("dependencies"),
-                timestamp_writes: Some(ComputePassTimestampWrites {
-                    query_set: &set,
+                timestamp_writes: set.as_ref().map(|set| ComputePassTimestampWrites {
+                    query_set: set,
                     beginning_of_pass_write_index: Some(1),
                     end_of_pass_write_index: Some(3),
                 }),
@@ -241,13 +247,24 @@ fn dependent_dispatches_rebind_only_the_changed_offsets_and_resolve_sparse_timer
         pass.dispatch_workgroups(1, 1, 1);
         pass.dispatch_workgroups(1, 1, 1);
     }
-    enc.write_timestamp(&set, 4);
-    enc.resolve_query_set(&set, 0..5, &timestamps, 0);
-    enc.copy_buffer_to_buffer(&timestamps, 0, &answer, 0, 40);
+    if let Some(set) = &set {
+        let timestamps = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 40,
+            usage: BufferUsages::COPY_SRC | BufferUsages::QUERY_RESOLVE,
+            mapped_at_creation: false,
+        });
+        enc.write_timestamp(set, 4);
+        enc.resolve_query_set(set, 0..5, &timestamps, 0);
+        enc.copy_buffer_to_buffer(&timestamps, 0, &answer, 0, 40);
+    }
     enc.copy_buffer_to_buffer(&result, 0, &answer, 40, 4);
     queue.submit([enc.finish()]).unwrap();
     let bytes = read(&device, &answer);
     assert_eq!(&bytes[40..], &38u32.to_le_bytes());
+    if set.is_none() {
+        return;
+    }
     let times = bytes[..40].chunks_exact(8).map(|s| u64::from_le_bytes(s.try_into().unwrap())).collect::<Vec<_>>();
     assert_eq!(times[2], 0);
     assert!(times[0] > 0 && times[4] >= times[0] && times[3] >= times[1] && times[1] > 0, "{times:?}");
