@@ -2456,6 +2456,7 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     settings.contact_shadows = look.contact_shadows.or(settings.contact_shadows);
     settings.rays.sun_shadows = look.ray_shadows.or(settings.rays.sun_shadows);
     settings.rays.rtxgi = look.rtxgi.or(settings.rays.rtxgi);
+    look.upscaling.apply(settings);
     if let Some(distance) = look.ray_distance { settings.rays.distance = distance; }
     if let Some(limit) = look.ray_geometry_mib { settings.rays.geometry_mib = limit; }
     if let Some(limit) = look.ray_cache_mib { settings.rays.cache_mib = limit; }

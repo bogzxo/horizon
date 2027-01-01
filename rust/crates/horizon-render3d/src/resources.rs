@@ -358,6 +358,10 @@ impl Frozen {
 /// What one view keeps from frame to frame. It is made anew when the size changes, and then its
 /// `generation` differs from every earlier one.
 pub struct ViewResources {
+    pub(crate) resolution: crate::upscale::Resolution,
+    pub(crate) jitter_ndc: glam::Vec2,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) evaluation: Option<horizon_gpu::VideoResult<horizon_gpu::Evaluation>>,
     generation: u64,
     /// Rendered pixels.
     pub size: [u32; 2],
@@ -448,6 +452,11 @@ fn no_fresh(gpu: &Gpu) -> horizon_gpu::TextureView {
 impl ViewResources {
     /// `generation` has to be one no earlier resources of this view had.
     pub fn new(gpu: &Gpu, size: [u32; 2], generation: u64) -> Self {
+        Self::with_resolution(gpu, crate::upscale::Resolution::native(size), generation)
+    }
+
+    pub(crate) fn with_resolution(gpu: &Gpu, resolution: crate::upscale::Resolution, generation: u64) -> Self {
+        let size = resolution.rendered;
         use horizon_gpu::TextureUsages as U;
         let target = |label: &str, format, usage| Target::new(gpu, label, size, 1, format, usage);
         let (hzb_size, hzb_mips) = view::hzb_size(size);
@@ -459,6 +468,10 @@ impl ViewResources {
         Self {
             generation,
             size,
+            resolution,
+            jitter_ndc: glam::Vec2::ZERO,
+            #[cfg(not(target_arch = "wasm32"))]
+            evaluation: None,
             view_projection: glam::Mat4::IDENTITY,
             uniform: uniform_buffer(gpu, "view", size_of::<GpuView>() as u64),
             visibility: target("visibility", VISIBILITY_FORMAT, U::RENDER_ATTACHMENT),
@@ -471,7 +484,7 @@ impl ViewResources {
             gb_params,
             hdr: target("HDR colour", HDR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST),
-            layer: target("3D layer", LAYER_FORMAT, U::RENDER_ATTACHMENT),
+            layer: Target::new(gpu, "3D layer", resolution.output, 1, LAYER_FORMAT, U::RENDER_ATTACHMENT),
             lined: None,
             occlusion: input("occlusion", flat),
             indirect: {

@@ -57,6 +57,7 @@ mod rays;
 #[cfg(target_arch = "wasm32")]
 mod rehearsal;
 mod renderer;
+mod upscale;
 pub mod resources;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod same_picture;

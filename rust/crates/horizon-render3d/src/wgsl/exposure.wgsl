@@ -43,7 +43,7 @@ fn cs_exposure(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invo
         if light > exp2(LOWEST) {
             // Bright foliage and sunlit rocks have depth. Only gaps to
             // the sky can call for extra exposure on the ground.
-            if inputs.automatic == 2u && textureLoad(depth, pixel, 0) == 0.0 {
+            if inputs.automatic == 2u && textureLoad(depth, (pixel * 2u + 1u) * textureDimensions(depth) / (2u * textureDimensions(color)), 0) == 0.0 {
                 atomicAdd(&local_sky, u32(PARTS));
             }
             let at = clamp((log2(light) - LOWEST) / A_BIN, 0.0, f32(BINS - 1u));

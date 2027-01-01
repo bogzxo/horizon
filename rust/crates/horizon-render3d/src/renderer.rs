@@ -110,6 +110,7 @@ pub struct Render3D {
     begun: Option<Box<Passes>>,
     uploads: Uploads,
     views: Vec<ViewState>,
+    sizes: Vec<crate::upscale::Choice>,
     /// Of views whose first frame comes now, with their numbers.
     firsts: Vec<(usize, Budget)>,
     generations: u64,
@@ -161,6 +162,7 @@ impl Render3D {
             begun: None,
             uploads: Uploads::default(),
             views: vec![],
+            sizes: vec![],
             firsts: vec![],
             generations: 0,
             frame: 0,
@@ -535,8 +537,13 @@ impl Render3D {
         }
         self.gpu.inputs.free();
         self.views.truncate(world.views.len());
+        self.sizes.resize_with(world.views.len(), Default::default);
+        for (i, (choice, view)) in self.sizes.iter_mut().zip(&world.views).enumerate() {
+            choice.update(&self.gpu, view, self.views.get(i).map(|s| &s.resources));
+        }
+        self.stats.reconstruction = self.sizes.first().map(|s| s.stats.clone()).unwrap_or_default();
         self.uploads.lights(&self.gpu, scene, world);
-        self.picks.ask(&self.gpu, world);
+        self.picks.ask(&self.gpu, world, &self.sizes);
         passes.gi.keep_in(self.light.as_ref(), &self.jobs);
         crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
         crate::probe::draw_boxes(passes, &self.gpu, scene, world, self.frame);
@@ -559,10 +566,11 @@ impl Render3D {
         let clouds = crate::clouds::table(&world.clouds);
         let weather = crate::weather::table(&self.gpu, scene, world);
         for (view_index, view) in world.views.iter().enumerate() {
-            let size = view::render_size(view);
-            if self.views.get(view_index).is_none_or(|v| v.resources.size != size) {
+            let resolution = self.sizes[view_index].resolution();
+            let size = resolution.rendered;
+            if self.views.get(view_index).is_none_or(|v| v.resources.resolution != resolution) {
                 self.generations += 1 << 32;
-                let resources = ViewResources::new(&self.gpu, size, self.generations);
+                let resources = ViewResources::with_resolution(&self.gpu, resolution, self.generations);
                 let first = self.firsts.iter().position(|(number, _)| *number == view_index);
                 let budget = first.map(|at| self.firsts.swap_remove(at).1).unwrap_or_default();
                 let mut made = ViewState {
@@ -583,6 +591,9 @@ impl Render3D {
             // Every step sees the error that is really drawn. The shadows need it to know how far a surface can lie
             // from where they have it.
             let mut coarser = view.clone();
+            if resolution.mode != crate::Reconstruction3D::Native {
+                coarser.settings.taa = true;
+            }
             coarser.settings.threshold_px *= self.pressure.coarser() * state.budget.coarser;
             let view = &coarser;
             error_px = view.settings.threshold_px.max(error_px);
@@ -695,6 +706,7 @@ impl Render3D {
                 }
             }
             let targets = &mut state.resources;
+            targets.jitter_ndc = jitter;
             let previous_pick = (view.pick_strands && targets.strands_answer && self.picks.records_view(view_index)).then(|| {
                 let previous = targets.strand_pick_view.get_or_insert_with(|| uniform_buffer(&self.gpu, "view of the drawn hair", size_of::<GpuView>() as u64)).clone();
                 self.gpu.queue.write_buffer(&previous, 0, bytemuck::bytes_of(state.last.as_ref()));
@@ -783,12 +795,13 @@ impl Render3D {
         let (Some((scene, passes)), [view], [state]) = (&mut self.scene, &world.views[..], &mut self.views[..]) else {
             return false;
         };
-        if state.age == 0 || state.resources.size != view::render_size(view) {
+        if state.age == 0 || state.resources.resolution.mode != crate::Reconstruction3D::Native
+            || view.settings.reconstruction != crate::Reconstruction3D::Native || state.resources.size != view::render_size(view) {
             return false;
         }
         let kernels = passes.material.ready_kernels(&self.gpu, &world.materials);
         self.uploads.world(&self.gpu, scene, world, kernels);
-        self.picks.ask(&self.gpu, world);
+        self.picks.ask(&self.gpu, world, &self.sizes);
         let bvh_levels = passes.stream.bvh_levels();
         let mut ctx = FrameContext {
             gpu: &self.gpu,
@@ -1803,7 +1816,7 @@ impl Picks {
     }
 
     /// Tells the shader which pixels the frame that starts is asked about.
-    fn ask(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+    fn ask(&mut self, gpu: &Gpu, world: &RenderWorld3D, sizes: &[crate::upscale::Choice]) {
         if self.slots.iter().all(|slot| slot.stage != PickStage::Asked) {
             return;
         }
@@ -1814,7 +1827,7 @@ impl Picks {
                 slot.stage = PickStage::Done(PickAnswer::Nothing);
                 continue;
             };
-            let size = view::render_size(view);
+            let size = sizes.get(slot.view).map_or_else(|| view::render_size(view), |choice| choice.resolution().rendered);
             let rendered = |axis: usize| {
                 (u64::from(slot.pixel[axis]) * u64::from(size[axis]) / u64::from(view.extent[axis])) as u32
             };

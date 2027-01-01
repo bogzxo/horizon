@@ -203,7 +203,7 @@ impl Post {
                 place.insert([make(HALF, &half), make(GATHER, &gather), make(LAY, &lay)])
             }
         };
-        let (size, half) = (ctx.targets.size, ctx.targets.size.map(|side| side.div_ceil(2)));
+        let (size, half) = (ctx.targets.resolution.output, ctx.targets.resolution.output.map(|side| side.div_ceil(2)));
         let pass = ctx.encoder.compute("depth of field");
         for (at, size) in [(HALF, half), (GATHER, half), (LAY, size)] {
             stages[at].run(pass, &groups[at], size);
@@ -257,7 +257,7 @@ impl Post {
                 place.insert([make(TILES, &tiles), make(WAY, &way)])
             }
         };
-        let size = ctx.targets.size;
+        let size = ctx.targets.resolution.output;
         let pass = ctx.encoder.compute("motion blur");
         // A tile has 16 pixels, and a group looks at every second one.
         stages[TILES].run(pass, &groups[0], size.map(|side| side.div_ceil(2)));
@@ -267,7 +267,7 @@ impl Post {
 }
 
 fn lens_inputs(ctx: &FrameContext<'_>) -> LensInputs {
-    let (view, height) = (ctx.view, ctx.targets.size[1] as f32);
+    let (view, height) = (ctx.view, ctx.targets.resolution.output[1] as f32);
     let lens = &view.settings.lens;
     let (widest, focus) = ((height * WIDEST).min(WIDEST_PIXELS), lens.focus_distance);
     let (spread, focus, far) = match view.camera.projection {
@@ -288,7 +288,7 @@ fn lens_inputs(ctx: &FrameContext<'_>) -> LensInputs {
         reach: (widest * 0.5 / 8.0).ceil().clamp(1.0, 4.0) as u32,
         frame: ctx.frame,
         far,
-        pad: [0.0; 3],
+        pad: [0.0, 1.0 / ctx.targets.resolution.output[0] as f32, 1.0 / height],
     }
 }
 

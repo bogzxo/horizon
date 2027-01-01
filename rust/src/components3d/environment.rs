@@ -158,6 +158,9 @@ pub struct Environment3D {
     /// Use NVIDIA RTXGI for indirect diffuse lighting when available.
     #[serde(default)]
     pub rtxgi: Switch3D,
+    /// HDR reconstruction before lens effects and tone mapping.
+    #[serde(default)]
+    pub upscaling: super::Upscaling3D,
     /// Reach of the visible ray scene in metres.
     #[serde(default)]
     pub ray_distance: Option<f32>,
@@ -252,6 +255,7 @@ impl Default for Environment3D {
             contact_shadows: Switch3D::Auto,
             ray_shadows: Switch3D::Auto,
             rtxgi: Switch3D::Auto,
+            upscaling: super::Upscaling3D::Auto,
             ray_distance: None,
             ray_geometry_mib: None,
             ray_cache_mib: None,

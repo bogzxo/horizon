@@ -364,6 +364,12 @@ impl GameEngine {
                 #[cfg(feature = "nanite")]
                 let counts = film.engine.resources.get::<crate::render3d::Stats3D>().map(|stats| {
                     let mut counts = stats.culled().to_vec();
+                    let video = &stats.reconstruction;
+                    counts.extend([
+                        ("render width", video.rendered[0]), ("render height", video.rendered[1]),
+                        ("layer width", video.output[0]), ("layer height", video.output[1]),
+                        ("DLSS active", u32::from(matches!(video.active, crate::render3d::Reconstruction3D::Dlss(_)))),
+                    ]);
                     if stats.rays.instances != 0 {
                         counts.extend([
                             ("ray instances", stats.rays.instances),

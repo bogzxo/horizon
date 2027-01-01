@@ -14,7 +14,7 @@ struct LensInputs {                   // 48 bytes, uniform
     frame: u32,
     /// Where the depth of a picture without perspective ends, or 0 for one with it.
     far: f32,
-    pad_a: f32, pad_b: f32, pad_c: f32,
+    pad_a: f32, pixel_size: vec2<f32>,
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> lens: LensInputs;
@@ -22,9 +22,13 @@ struct LensInputs {                   // 48 bytes, uniform
 @group(0) @binding(3) var depth: texture_depth_2d;
 @group(0) @binding(4) var linear: sampler;
 
+fn source_pixel(pixel: vec2<u32>) -> vec2<u32> {
+    return vec2<u32>((vec2<f32>(pixel) + 0.5) * view.viewport.xy * lens.pixel_size);
+}
+
 /// Metres to what a pixel shows, and very many for the sky.
 fn metres_at(pixel: vec2<u32>) -> f32 {
-    let deep = textureLoad(depth, pixel, 0);
+    let deep = textureLoad(depth, source_pixel(pixel), 0);
     if lens.far > 0.0 { return (1.0 - deep) * lens.far; }
     return view.near / max(deep, 1.0e-9);
 }

@@ -477,6 +477,36 @@ pub enum LandscapeLight {
     Cinematic,
 }
 
+/// Reconstruction runs on scene-linear HDR before the lens and tone map.
+/// Native uses the view's render scale and its ordinary antialiasing settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reconstruction3D {
+    #[default]
+    Native,
+    Dlss(DlssQuality),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DlssQuality {
+    Dlaa,
+    #[default]
+    Quality,
+    Balanced,
+    Performance,
+    UltraPerformance,
+}
+
+/// The primary view. An active provider has actually recorded a frame.
+/// The first frame and a switch of mode may still be awaiting evaluation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReconstructionStats {
+    pub requested: Reconstruction3D,
+    pub active: Reconstruction3D,
+    pub rendered: [u32; 2],
+    pub output: [u32; 2],
+    pub fallback: Option<std::sync::Arc<str>>,
+}
+
 /// Everything about one view that is a matter of taste or speed. What the scene looks like, such as the
 /// sun and the fog, is in `GpuEnvironment`.
 #[derive(Clone, Debug, PartialEq)]
@@ -498,6 +528,7 @@ pub struct Settings3D {
     /// a small `triangle_budget` that happens anyway, and this keeps more for the plants nearby.
     pub coarser_leaves: bool,
     pub render_scale: f32,
+    pub reconstruction: Reconstruction3D,
     /// Texels of the shadow atlas. Its width counts as the power of two below it.
     pub shadow_pool: [u32; 2],
     /// Pages of the shadow atlas a view may draw in one frame, 0 for no limit. The others show their old shadow for a few
@@ -587,6 +618,7 @@ impl Default for Settings3D {
             lod_distance: 0.0,
             coarser_leaves: false,
             render_scale: 1.0,
+            reconstruction: Reconstruction3D::Native,
             shadow_pool: [4096, 4096],
             shadow_page_limit: 256,
             shadow_work_limit: 12_000,
@@ -935,6 +967,7 @@ pub struct RayStats3D {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stats3D {
     pub rays: RayStats3D,
+    pub reconstruction: ReconstructionStats,
     pub instances: u32,
     /// In all views, those that are in view and weren't hidden in the frame before, and those that were put off because they were.
     pub instances_seen: u32,
@@ -1024,6 +1057,7 @@ impl Default for Stats3D {
     fn default() -> Self {
         Self {
             rays: RayStats3D::default(),
+            reconstruction: ReconstructionStats::default(),
             instances: 0,
             instances_seen: 0,
             instances_put_off: 0,

@@ -21,7 +21,7 @@ const MOST: f32 = 14.0;
 
 /// The way that a pixel goes while the shutter is open, in pixels.
 fn way_at(pixel: vec2<u32>) -> vec2<f32> {
-    let way = unpack2x16float(textureLoad(motion, pixel, 0).x) * view.viewport.xy * lens.shutter;
+    let way = unpack2x16float(textureLoad(motion, source_pixel(pixel), 0).x) * lens.shutter / lens.pixel_size;
     let far = length(way);
     // Also what is no number.
     if !(far < 1.0e5) { return vec2<f32>(0.0); }
@@ -38,7 +38,7 @@ fn cs_blur_tiles(
     @builtin(local_invocation_index) index: u32,
 ) {
     let odd = vec2<u32>((local.y ^ lens.frame) & 1u, (local.x ^ (lens.frame >> 1u)) & 1u);
-    let at = min(group.xy * TILE + local.xy * 2u + odd, textureDimensions(motion) - 1u);
+    let at = min(group.xy * TILE + local.xy * 2u + odd, vec2<u32>(round(1.0 / lens.pixel_size)) - 1u);
     ways[index] = way_at(at);
     workgroupBarrier();
     if index != 0u { return; }

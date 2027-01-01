@@ -8,6 +8,8 @@
 //! would in a camera. A view with a look, dirt on its lens and the like is drawn by a tone map of its own.
 
 mod graded;
+#[cfg(not(target_arch = "wasm32"))]
+mod reconstruct;
 mod lens;
 mod passes;
 mod shown;
@@ -66,7 +68,9 @@ const MOST_IGNORED: f32 = 0.45;
 
 /// Textures of a view, which live as long as its size and these switches stay.
 struct Images {
-    size: [u32; 2],
+    resolution: crate::upscale::Resolution,
+    #[cfg(not(target_arch = "wasm32"))]
+    reconstruct: Option<Box<reconstruct::Reconstruct>>,
     settings: [bool; 3],
     occlusion: Option<Occlusion>,
     history: Option<[Target; 2]>,
@@ -320,11 +324,11 @@ impl Post {
         let switches = [settings.gtao, settings.taa, blooms(settings)];
         let now = self.clock.seconds();
         let view = &mut self.views[ctx.view_index];
-        if view.images.as_ref().is_none_or(|i| i.size != ctx.targets.size || i.settings != switches) {
-            view.images = Some(Images::new(ctx.gpu, ctx.targets.size, switches));
+        if view.images.as_ref().is_none_or(|i| i.resolution != ctx.targets.resolution || i.settings != switches) {
+            view.images = Some(Images::new(ctx.gpu, ctx.targets, switches, &self.sampler));
             (view.groups, view.resolved, view.closed) = (None, None, None);
         }
-        if view.lens.fit(ctx.gpu, ctx.targets.size, focuses(ctx.view), blurs(ctx.view)) {
+        if view.lens.fit(ctx.gpu, ctx.targets.resolution.output, focuses(ctx.view), blurs(ctx.view)) {
             view.groups = None;
         }
         if view.graded.is_some() && !graded::is_wanted(settings) {
@@ -359,7 +363,8 @@ impl Post {
         }
         view.cuts = ctx.view.cut || ctx.view.covered || ctx.targets.begins;
         let environment = ctx.environment();
-        let shortest = ctx.targets.size[0].min(ctx.targets.size[1]);
+        let [width,height] = ctx.targets.resolution.output;
+        let shortest = width.min(height);
         let mut daylight = None;
         if settings.auto_exposure && settings.vegetation.is_some() && settings.landscape_light != crate::LandscapeLight::Basic
             && crate::trial::DAYLIGHT_METER.on()
@@ -558,8 +563,20 @@ impl Post {
 
     pub fn taa(&mut self, ctx: &mut FrameContext<'_>) {
         self.prepare(ctx);
-        self.views[ctx.view_index].keep_motion(ctx);
+        // The native resolver can redo a sample against an older history
+        // image. A provider already consumed that sample, so a retry uses
+        // the newly rendered (stationary) motion without a camera cut.
+        if ctx.targets.resolution.mode == crate::Reconstruction3D::Native {
+            self.views[ctx.view_index].keep_motion(ctx);
+        }
         let Some((view, images, groups)) = self.ready(ctx) else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(reconstruct) = &images.reconstruct {
+            reconstruct.record(ctx, !view.went_on || view.cuts);
+            let view = &mut self.views[ctx.view_index];
+            (view.newest,view.resolved)=(0,Some(ctx.frame));
+            return;
+        }
         // One that takes the place of the last frame writes over what that one has left, and reads what was there before it.
         let written = if view.is_again(ctx) { view.newest } else { 1 - view.newest };
         let Some(group) = groups.resolve.get(written) else { return self.keep(ctx) };
@@ -594,7 +611,7 @@ impl Post {
         }
         let Some((view, images, groups)) = self.ready(ctx) else { return };
         let Some(first) = &groups.bloom_first[Self::picture(view, ctx.frame)] else { return };
-        let size = |level: usize| [0, 1].map(|axis| (ctx.targets.size[axis] >> (level + 1)).max(1));
+        let size = |level: usize| [0, 1].map(|axis| (ctx.targets.resolution.output[axis] >> (level + 1)).max(1));
         let pass = ctx.encoder.compute("bloom");
         self.run(pass, BLOOM_FIRST, first, size(0));
         for (level, group) in groups.bloom_down.iter().enumerate() {
@@ -614,7 +631,7 @@ impl Post {
         let Some(count) = &groups.count[Self::picture(view, ctx.frame)] else { return };
         let pass = ctx.encoder.compute("exposure");
         if ctx.view.settings.auto_exposure {
-            let [width, height] = ctx.targets.size;
+            let [width, height] = if Self::picture(view, ctx.frame)==HDR {ctx.targets.size} else {ctx.targets.resolution.output};
             let stride = stride(width.min(height));
             self.run(pass, COUNT, count, [width.div_ceil(stride), height.div_ceil(stride)]);
         }
@@ -639,7 +656,14 @@ impl Post {
 }
 
 impl Images {
-    fn new(gpu: &Gpu, size: [u32; 2], settings: [bool; 3]) -> Self {
+    fn new(gpu: &Gpu, targets:&crate::resources::ViewResources, settings: [bool; 3], sampler:&horizon_gpu::Sampler) -> Self {
+        let resolution=targets.resolution;
+        let size=targets.size;
+        let native=resolution.mode==crate::Reconstruction3D::Native;
+        #[cfg(not(target_arch = "wasm32"))]
+        let reconstruct=(!native).then(|| Box::new(reconstruct::Reconstruct::new(gpu,targets,sampler)));
+        #[cfg(target_arch = "wasm32")]
+        let _=sampler;
         let [gtao, taa, bloom] = settings;
         let target = |label: &str, size, format| Target::new(gpu, label, size, 1, format, TextureUsages::STORAGE_BINDING);
         let half = size.map(|v| v.div_ceil(2));
@@ -649,8 +673,8 @@ impl Images {
             kept: [(); 2].map(|_| target("GTAO over the frames", half, KEPT_FORMAT)),
             whole: target("occlusion", size, CLOSED_FORMAT),
         });
-        let history = taa.then(|| [(); 2].map(|_| target("TAA history", size, HDR_FORMAT)));
-        let first = size.map(|v| (v / 2).max(1));
+        let history = (taa && native).then(|| [(); 2].map(|_| target("TAA history", size, HDR_FORMAT)));
+        let first = resolution.output.map(|v| (v / 2).max(1));
         let levels = if bloom { BLOOM_LEVELS.min(first[0].max(first[1]).ilog2() + 1) } else { 0 };
         let pyramid = |label: &str, levels: u32| -> Vec<horizon_gpu::TextureView> {
             if levels == 0 {
@@ -666,11 +690,16 @@ impl Images {
             (0..levels).map(|mip| whole.texture.create_view(&level(mip))).collect()
         };
         let (down, up) = (pyramid("bloom down", levels), pyramid("bloom up", levels.saturating_sub(1)));
-        Self { size, settings, occlusion, history, kept: None, down, up }
+        Self { resolution, settings, occlusion, history, kept: None, down, up,
+            #[cfg(not(target_arch = "wasm32"))]
+            reconstruct,
+        }
     }
 
     /// The history at this place.
     fn picture(&self, at: usize) -> Option<&horizon_gpu::TextureView> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if at == 0 && let Some(r) = &self.reconstruct {return Some(&r.output.view);}
         Some(&self.history.as_ref()?.get(at)?.view)
     }
     /// The glow of all sizes together.

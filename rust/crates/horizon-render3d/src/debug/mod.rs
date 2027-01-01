@@ -514,7 +514,7 @@ impl Debug {
         let layer = &ctx.targets.layer;
         let Some(color) = ctx.view.outline else { return layer.view.clone() };
         let usage = horizon_gpu::TextureUsages::RENDER_ATTACHMENT | horizon_gpu::TextureUsages::COPY_DST;
-        let make = || Target::new(ctx.gpu, "3D layer with a line", ctx.targets.size, 1, LAYER_FORMAT, usage);
+        let make = || Target::new(ctx.gpu, "3D layer with a line", ctx.targets.resolution.output, 1, LAYER_FORMAT, usage);
         let lined = ctx.targets.lined.get_or_insert_with(make);
         let whole = layer.texture.size();
         ctx.encoder.copy_texture_to_texture(layer.texture.as_image_copy(), lined.texture.as_image_copy(), whole);

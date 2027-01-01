@@ -479,6 +479,35 @@ impl Gi3D {
     }
 }
 
+/// A saved preference. Auto inherits the project or preset. Native explicitly
+/// returns to Horizon's anti-aliasing and render scale on this view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Upscaling3D {
+    #[default]
+    Auto,
+    Native,
+    Dlaa,
+    DlssQuality,
+    DlssBalanced,
+    DlssPerformance,
+    DlssUltraPerformance,
+}
+
+impl Upscaling3D {
+    pub fn apply(self, settings: &mut Settings3D) {
+        use crate::render3d::{DlssQuality as Q, Reconstruction3D as R};
+        settings.reconstruction = match self {
+            Self::Auto => return,
+            Self::Native => R::Native,
+            Self::Dlaa => R::Dlss(Q::Dlaa),
+            Self::DlssQuality => R::Dlss(Q::Quality),
+            Self::DlssBalanced => R::Dlss(Q::Balanced),
+            Self::DlssPerformance => R::Dlss(Q::Performance),
+            Self::DlssUltraPerformance => R::Dlss(Q::UltraPerformance),
+        };
+    }
+}
+
 /// Something that the quality turns on or off, unless somebody says it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Switch3D {
@@ -650,6 +679,7 @@ pub struct ByHand3D {
     pub contact_shadows: Switch3D,
     pub ray_shadows: Switch3D,
     pub rtxgi: Switch3D,
+    pub upscaling: Upscaling3D,
     pub ray_distance: Option<f32>,
     pub ray_geometry_mib: Option<u32>,
     pub ray_cache_mib: Option<u32>,
@@ -673,6 +703,7 @@ impl ByHand3D {
         settings.contact_shadows = self.contact_shadows.or(settings.contact_shadows);
         settings.rays.sun_shadows = self.ray_shadows.or(settings.rays.sun_shadows);
         settings.rays.rtxgi = self.rtxgi.or(settings.rays.rtxgi);
+        self.upscaling.apply(settings);
         if let Some(distance) = self.ray_distance { settings.rays.distance = distance; }
         if let Some(limit) = self.ray_geometry_mib { settings.rays.geometry_mib = limit; }
         if let Some(limit) = self.ray_cache_mib { settings.rays.cache_mib = limit; }
