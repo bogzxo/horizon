@@ -180,6 +180,15 @@ impl Adapter {
         TextureFormatFeatures { allowed_usages, flags }
     }
 
+    /// Allocated GPU resources and the recommended total on a unified Metal device.
+    /// A snapshot, not a reservation or the machine's installed RAM.
+    pub fn unified_memory_budget(&self) -> Option<(u64, u64)> {
+        #[cfg(target_vendor = "apple")]
+        { self.0.raw.adapter.as_any().downcast_ref::<driver::metal::Adapter>()?.unified_memory_budget() }
+        #[cfg(not(target_vendor = "apple"))]
+        { None }
+    }
+
     /// Dedicated memory, excluding small CPU-visible windows into the same heap.
     pub fn dedicated_memory(&self) -> Option<u64> {
         let native = self.0.raw.adapter.as_any();

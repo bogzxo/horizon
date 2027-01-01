@@ -109,6 +109,21 @@ impl super::Adapter {
     pub fn raw_device(&self) -> &ProtocolObject<dyn MTLDevice> {
         &self.shared.device
     }
+
+    /// Snapshot of unified allocations and the recommended working set, in bytes.
+    /// Do not include a discrete Mac adapter's private memory in the UMA policy.
+    pub fn unified_memory_budget(&self) -> Option<(u64, u64)> {
+        let device = self.raw_device();
+        if self.shared.private_caps.has_unified_memory != Some(true)
+            || !available!(macos = 10.13, ios = 16.0, tvos = 16.0, visionos = 1.0)
+            || !is_valid_objc_call(device, sel!(recommendedMaxWorkingSetSize))
+            || !is_valid_objc_call(device, sel!(currentAllocatedSize))
+        {
+            return None;
+        }
+        let limit = device.recommendedMaxWorkingSetSize();
+        (limit != 0).then(|| (device.currentAllocatedSize() as u64, limit))
+    }
 }
 
 impl crate::Adapter for super::Adapter {

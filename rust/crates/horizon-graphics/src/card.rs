@@ -1,6 +1,20 @@
 //! What a graphics card says about itself, for choosing how much a game asks of it.
 //!
 
+/// Snapshot taken at device selection. Using a stable value avoids resizing the
+/// geometry pool in response to its own allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnifiedMemory {
+    pub allocated: u64,
+    pub recommended: u64,
+}
+
+impl UnifiedMemory {
+    pub fn headroom(self) -> u64 {
+        self.recommended.saturating_sub(self.allocated)
+    }
+}
+
 /// The graphics card a program draws with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -9,12 +23,18 @@ pub struct Card {
     pub backend: horizon_gpu::Backend,
     /// Bytes of its own memory. `None` where nobody says it, as in a browser or on a Mac.
     pub memory: Option<u64>,
+    /// Shared with the CPU. Kept separate from dedicated video memory.
+    pub unified: Option<UnifiedMemory>,
 }
 
 impl Card {
     pub fn of(adapter: &horizon_gpu::Adapter) -> Self {
         let info = adapter.get_info();
-        Self { name: info.name, kind: info.device_type, backend: info.backend, memory: memory(adapter) }
+        #[cfg(not(target_arch = "wasm32"))]
+        let unified = adapter.unified_memory_budget().map(|(allocated, recommended)| UnifiedMemory { allocated, recommended });
+        #[cfg(target_arch = "wasm32")]
+        let unified = None;
+        Self { name: info.name, kind: info.device_type, backend: info.backend, memory: memory(adapter), unified }
     }
 }
 

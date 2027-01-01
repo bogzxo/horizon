@@ -2588,7 +2588,7 @@ mod look_tests {
         use crate::graphics::gpu::{Backend, DeviceType::*};
         let card = |kind, backend, gigabytes: Option<f32>| {
             let memory = gigabytes.map(|size| (size * 1e9) as u64);
-            Quality3D::for_card(&Card { name: String::new(), kind, backend, memory })
+            Quality3D::for_card(&Card { name: String::new(), kind, backend, memory, unified: None })
         };
         // As cards of 2, 4, 12 and 16 GB report themselves.
         assert_eq!(card(DiscreteGpu, Backend::Dx12, Some(2.1)), Quality3D::Performance);
@@ -2601,6 +2601,19 @@ mod look_tests {
         assert_eq!(card(Cpu, Backend::Dx12, None), Quality3D::Performance);
         assert_eq!(card(Other, Backend::BrowserWebGpu, None), Quality3D::Balanced);
 
+        let mac = |available: u64, in_use: u64| {
+            let unified = crate::graphics::UnifiedMemory { recommended: available << 30, allocated: in_use << 30 };
+            let card = Card {
+                name: String::new(), kind: IntegratedGpu, backend: Backend::Metal, memory: None, unified: Some(unified),
+            };
+            Quality3D::mesh_room(&card)
+        };
+        assert_eq!(mac(4, 5), 0);
+        assert_eq!(mac(6, 1), 0);
+        assert_eq!(mac(8, 2), 384 << 20);
+        assert_eq!(mac(12, 2), 512 << 20);
+        assert_eq!(mac(96, 1), 512 << 20);
+
         let of = |quality, scene| {
             let request = ViewRequest3D { quality, for_card: Quality3D::Performance, ..Default::default() };
             settings_of(&request, Some(&Environment3D { quality: scene, ..Default::default() }))
@@ -2609,7 +2622,7 @@ mod look_tests {
         assert_eq!([0, 512 << 20].map(|more| room(more, Quality3D::Balanced)), [256 << 20, 512 << 20]);
         assert_eq!(room(512 << 20, Quality3D::Auto), Settings3D::default().geometry_heap_bytes);
         let large = |memory| {
-            let card = Card { name: String::new(), kind: DiscreteGpu, backend: Backend::Vulkan, memory };
+            let card = Card { name: String::new(), kind: DiscreteGpu, backend: Backend::Vulkan, memory, unified: None };
             Quality3D::mesh_room(&card)
         };
         assert_eq!([Some(4_200_000_000), Some(12_700_000_000), None].map(large), [0, 512 << 20, 0]);

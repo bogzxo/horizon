@@ -548,6 +548,14 @@ impl Quality3D {
     /// a scene has filled the rest, and without it such a scene is drawn coarser.
     pub fn mesh_room(card: &Card) -> u64 {
         const LARGE: u64 = 6 * (950 << 20);
+        // Streaming grows the pool in response to demand. Keep at most one
+        // sixteenth of the initial Metal working-set headroom for geometry.
+        // Round down in 128 MiB steps. Never reduce the scene's chosen quality.
+        if card.backend == Backend::Metal && let Some(budget) = card.unified {
+            let step = 128 << 20;
+            let room = (budget.headroom() / 16 / step * step).min(Self::MESH_ROOM);
+            return if room > 256 << 20 { room } else { 0 };
+        }
         let is_large = card.kind == DeviceType::DiscreteGpu && card.memory.is_some_and(|memory| memory >= LARGE);
         if is_large { Self::MESH_ROOM } else { 0 }
     }
