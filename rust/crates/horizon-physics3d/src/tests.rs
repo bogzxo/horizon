@@ -896,6 +896,30 @@ fn a_spring_arm_shortens_at_once_and_returns_slowly() {
 }
 
 #[test]
+fn a_running_camera_eases_in_before_crossing_the_edge_of_a_wall() {
+    let mut scene = Scene::default();
+    scene.ground();
+    // The player is clear of the wall. The camera arm crosses its side.
+    scene.platform(Vec3::new(5.0, 4.0, 0.2), Vec3::new(2.5, 2.0, 2.1));
+    let id = scene.character(Vec3::new(-3.0, 0.05, 0.));
+    let arm = scene.child(id, "arm", at(Vec3::new(-3.0, 1.6, 0.)));
+    scene.world.add(arm, SpringArm3D { radius: 0.2, return_speed: 8.0, ..Default::default() });
+    scene.step();
+    let mut last = scene.physics.arm_length(arm).unwrap();
+    assert_eq!(last, 4.0);
+    let mut largest = 0.0_f32;
+    for _ in 0..50 {
+        scene.walk(id, Vec3::X * 6.);
+        let now = scene.physics.arm_length(arm).unwrap();
+        largest = largest.max(last - now);
+        if scene.position(id).x >= 0. { assert!(now <= 1.81, "camera crossed wall"); }
+        last = now;
+    }
+    assert!((last - 1.8).abs() < 0.01, "{last}");
+    assert!(largest <= 0.25, "camera jumped {largest} m in one tick");
+}
+
+#[test]
 fn queries_respect_layers_sensors_and_exclude() {
     let mut scene = Scene::default();
     let add = |scene: &mut Scene, x: f32, layer: u32, sensor: bool| {

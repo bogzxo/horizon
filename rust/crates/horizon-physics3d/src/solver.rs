@@ -478,10 +478,34 @@ impl State {
         let filter = crate::Filter { mask: component.layer, exclude: arm.carrier.or(Some(id)), sensors: false };
         let full = component.length.max(0.0);
         let back = vec3(pivot.rotation * vector(Vec3::Z));
-        let hit = self.shapecast(vec3(pivot.translation), back, full, &query::ball(component.radius), filter);
-        let free = hit.map_or(full, |hit| hit.distance);
-        // In at once, and out again at its own speed.
-        let length = free.min(was + component.return_speed.max(0.0) * dt);
+        let pivot = vec3(pivot.translation);
+        let ball = query::ball(component.radius);
+        let clearance = |at| self.shapecast(at, back, full, &ball, filter).map_or(full, |hit| hit.distance);
+        let free = clearance(pivot);
+        let mut length = free.min(was + component.return_speed.max(0.0) * dt);
+        // A wall edge or low canopy can move across the whole arm between
+        // ticks. Look along the character's actual ground motion and start
+        // drawing the camera in early. The current sweep always wins.
+        if full > 0.0 && component.return_speed > 0.0
+            && let Some(walk) = arm.carrier.and_then(|id| self.records.get(&id)?.character.as_ref())
+        {
+            let motion = walk.component.velocity.with_y(0.0);
+            let speed = motion.length();
+            if (0.2..=30.0).contains(&speed) {
+                let reach = (speed * 0.32).min(full * 0.8);
+                // Do not anticipate obstacles beyond a solid wall that the
+                // character cannot cross, even if the input still points at it.
+                let path = self.shapecast(pivot, motion, reach, &ball, filter).map_or(reach, |h| h.distance);
+                let ahead = motion * (path / speed);
+                if path > 0.02 {
+                    let next = clearance(pivot + ahead);
+                    let middle = clearance(pivot + ahead * 0.5);
+                    let nearest = next.min(middle);
+                    let retract = (full / 0.3).max(component.return_speed) * dt;
+                    length = length.min(nearest.max(was - retract));
+                }
+            }
+        }
         if let Some(arm) = self.records.get_mut(&id).and_then(|r| r.arm.as_mut()) {
             arm.length = length;
         }
