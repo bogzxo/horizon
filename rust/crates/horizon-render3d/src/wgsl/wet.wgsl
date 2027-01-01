@@ -90,9 +90,14 @@ fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32, bumps: f32, insid
     g.color = soaked_color(g.color, clamp(soaked, 0.0, 1.0) * (1.0 - g.metallic) * wet);
     let smooth_film = max(g.roughness * TRIAL_WET_ROUGH, select(TRIAL_WET_FILM, TRIAL_WET_LEAF, kind == FOLIAGE));
     let film = min(sqrt(sqrt(pow(smooth_film, 4.0) + 2.0 * FILM_BUMPS * bumps)), 1.0);
-    g.roughness = mix(g.roughness, min(g.roughness, film), wet);
+    // On a slope porous materials absorb rain and shed the rest. A
+    // continuous glossy layer can still form on level ground or a coating.
+    let drains = (1.0 - smoothstep(0.91,0.994,s.normal.y)) * (1.0 - g.metallic);
+    let porous = select(saturate(soaked) * drains,0.0,kind == CLEARCOAT || kind == FOLIAGE);
+    let film_wet = wet * (1.0 - porous);
+    g.roughness = mix(g.roughness, min(g.roughness, film), film_wet);
     if kind == CLEARCOAT { g.coat_roughness = mix(g.coat_roughness, min(g.coat_roughness, max(g.coat_roughness * 0.5, TRIAL_WET_FILM)), wet); }
-    g.normal = normalize(mix(g.normal, s.normal, FILLS * wet));
+    g.normal = normalize(mix(g.normal, s.normal, FILLS * film_wet));
     if kind == FOLIAGE || kind == CLEARCOAT {
         let bead = bead_at(s, rained.wet);
         if bead.covers > 0.0 {
