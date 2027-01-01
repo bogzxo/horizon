@@ -328,6 +328,9 @@ pub fn cook_game(
         }
         service.release(ticket);
         done += 1;
+        if !progress(done, all) {
+            return None;
+        }
     }
     for (ticket, source, kind) in named {
         match wait(|| service.texture_state(ticket), &mut || progress(done, all))? {
@@ -350,6 +353,9 @@ pub fn cook_game(
         }
         service.release(ticket);
         done += 1;
+        if !progress(done, all) {
+            return None;
+        }
     }
     // One part of a model may have failed, and then all of the model has to come along.
     let failed = std::mem::take(&mut game.replaced).into_iter().filter(|path| {
