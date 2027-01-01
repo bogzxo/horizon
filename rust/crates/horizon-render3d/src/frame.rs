@@ -501,7 +501,9 @@ impl Passes {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.light.rays.record_indirect(ctx);
             }
-            Reflections => self.probe.record(ctx),
+            Reflections => self.probe.record(ctx,
+                #[cfg(not(target_arch = "wasm32"))] &mut self.light.rays,
+            ),
             Lighting => self.light.lighting(ctx),
             Sky => self.sky.record(ctx),
             Unlit => self.post.shown(ctx),

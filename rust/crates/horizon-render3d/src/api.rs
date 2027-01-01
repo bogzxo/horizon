@@ -900,6 +900,8 @@ pub struct ShadowCulling {
 pub struct RaySettings3D {
     /// Opaque world-space sun occlusion, including offscreen casters.
     pub sun_shadows: bool,
+    /// Continue unresolved screen reflections against the world acceleration structure.
+    pub reflections: bool,
     /// Indirect diffuse light from the NVIDIA RTXGI radiance cache.
     pub rtxgi: bool,
     /// Geometry within this distance of a camera can enter the ray scene.
@@ -918,14 +920,14 @@ pub struct RaySettings3D {
 impl Default for RaySettings3D {
     fn default() -> Self {
         Self {
-            sun_shadows: false, rtxgi: false, distance: 128., geometry_mib: 192,
+            sun_shadows: false, reflections: false, rtxgi: false, distance: 128., geometry_mib: 192,
             cache_mib: 40, history: 16, scene_scale: 32.,
         }
     }
 }
 
 impl RaySettings3D {
-    pub fn enabled(self) -> bool { self.sun_shadows || self.rtxgi }
+    pub fn enabled(self) -> bool { self.sun_shadows || self.reflections || self.rtxgi }
     pub fn cache_entries(self) -> u32 {
         let entries = u64::from(self.cache_mib.min(160)) * (1 << 20) / 40;
         if entries < 65536 { 0 } else { 1 << entries.ilog2() }
@@ -951,6 +953,11 @@ pub enum RayStatus3D {
 pub struct RayStats3D {
     pub backend: &'static str,
     pub gi_fallback: Option<&'static str>,
+    /// True when the hardware reflection shader was submitted for at least one view.
+    pub reflections: bool,
+    pub reflection_fallback: Option<&'static str>,
+    /// Shared primitive attributes used by GI and specular rays.
+    pub hit_bytes: u64,
     /// Spatial caches and per-view screen history, in bytes.
     pub gi_bytes: u64,
     pub gi_entries: u32,

@@ -9,8 +9,8 @@ use crate::{
     sky::bind,
 };
 use horizon_gpu::{
-    BindGroup, BindingResource::TextureView as Image, Buffer, ComputePipeline, RtxGi, RtxGiCache, RtxGiFrame,
-    RtxGiInputs, RtxGiView, TextureFormat, TextureUsages, TextureView,
+    BindGroup, BindingResource::TextureView as Image, ComputePipeline, RtxGi, RtxGiCache, RtxGiFrame, RtxGiInputs,
+    RtxGiView, TextureFormat, TextureUsages, TextureView,
 };
 
 struct Programs {
@@ -91,49 +91,15 @@ impl Programs {
     }
 }
 
-struct HitTable {
-    scene: RayScene,
-    buffer: Buffer,
-}
-
-impl HitTable {
-    fn new(gpu: &Gpu, scene: &RayScene, cache: &HashMap<Key, Entry>, meshes: &[RayMesh]) -> Option<Self> {
-        // Store normals once per mesh. A tiny table indexed by TLAS order
-        // selects them even when the original instance numbers are sparse.
-        let mut data = vec![0u32; meshes.len().next_multiple_of(2)];
-        let mut offsets = HashMap::with_capacity(cache.len());
-        for entry in cache.values() {
-            let State::Ready(mesh, attributes) = &entry.state else { continue };
-            let words = attributes.faces.len() * 2 + attributes.uv.len() * 3;
-            let end = data.len().checked_add(words.next_multiple_of(2))?;
-            if (end as u64) * 4 > gpu.device.limits().max_storage_buffer_binding_size {
-                return None;
-            }
-            offsets.insert(mesh, (data.len() / 2) as u32);
-            data.extend_from_slice(bytemuck::cast_slice(&attributes.faces));
-            data.extend_from_slice(bytemuck::cast_slice(&attributes.uv));
-            data.resize(end, 0);
-        }
-        for (i, mesh) in meshes.iter().enumerate() {
-            data[i] = *offsets.get(mesh)?;
-        }
-        let bytes = bytemuck::cast_slice(&data);
-        let buffer = storage_buffer(gpu, "Ray hit attributes", bytes.len() as u64);
-        gpu.queue.write_buffer(&buffer, 0, bytes);
-        Some(Self { scene: scene.clone(), buffer })
-    }
-}
-
 pub(crate) struct Indirect {
     support: Option<Result<(), &'static str>>,
     programs: Late<Result<Programs, &'static str>>,
-    hits: Option<HitTable>,
     views: Vec<Option<View>>,
 }
 
 impl Default for Indirect {
     fn default() -> Self {
-        Self { support: None, programs: Late::beside(true), hits: None, views: Vec::new() }
+        Self { support: None, programs: Late::beside(true), views: Vec::new() }
     }
 }
 
@@ -144,7 +110,6 @@ impl Indirect {
     }
 
     pub(super) fn release(&mut self) {
-        self.hits = None;
         self.views.clear();
     }
 
@@ -152,36 +117,13 @@ impl Indirect {
         self.programs.is_making()
     }
 
-    pub(super) fn prepare(
-        &mut self,
-        gpu: &Gpu,
-        world: &RenderWorld3D,
-        scene: &RayScene,
-        cache: &HashMap<Key, Entry>,
-        meshes: &[RayMesh],
-        stats: &mut RayStats3D,
-    ) {
-        // During the initial stream the TLAS can change every frame. Avoid
-        // re-uploading all attributes and clearing the cache for each batch.
-        if stats.pending > 0 && self.hits.is_none() {
-            stats.gi_fallback = Some("Waiting for ray geometry");
-            return;
-        }
+    pub(super) fn prepare(&mut self, gpu: &Gpu, world: &RenderWorld3D, stats: &mut RayStats3D) {
         self.views.resize_with(world.views.len(), || None);
         for (slot, view) in self.views.iter_mut().zip(&world.views) {
             if !view.settings.rays.rtxgi || view.settings.rays.cache_entries() == 0 {
                 *slot = None;
             }
         }
-        if self.hits.as_ref().is_none_or(|h| h.scene != *scene) {
-            self.hits = HitTable::new(gpu, scene, cache, meshes);
-            if self.hits.is_none() {
-                self.views.clear();
-                stats.gi_fallback = Some("Ray hit table exceeds the device binding limit");
-                return;
-            }
-        }
-        stats.gi_bytes = self.hits.as_ref().unwrap().buffer.size();
         stats.gi_fallback = match self.programs.get(gpu, Programs::make) {
             None => Some("Preparing RTXGI pipelines"),
             Some(Err(why)) => Some(*why),
@@ -199,13 +141,13 @@ impl Indirect {
         Some((&v.screen.light, v.screen.now))
     }
 
-    fn record(&mut self, ctx: &mut FrameContext<'_>, stats: &mut RayStats3D) {
+    fn record(&mut self, ctx: &mut FrameContext<'_>, hits: &HitTable, stats: &mut RayStats3D) {
         let options = ctx.view.settings.rays;
         let entries = options.cache_entries();
         if ctx.targets.capture || !options.rtxgi || entries == 0 {
             return;
         }
-        let (Some(hits), Some(Ok(programs))) = (&self.hits, self.programs.made()) else { return };
+        let Some(Ok(programs)) = self.programs.made() else { return };
         let Some(slot) = self.views.get_mut(ctx.view_index) else { return };
         let key = [
             ctx.scene.generation(),
@@ -294,7 +236,9 @@ struct View {
 
 impl RayWorld {
     pub fn record_indirect(&mut self, ctx: &mut FrameContext<'_>) {
-        self.indirect.record(ctx, &mut self.stats);
+        if let Some(hits) = &self.hits {
+            self.indirect.record(ctx, hits, &mut self.stats);
+        }
     }
 }
 

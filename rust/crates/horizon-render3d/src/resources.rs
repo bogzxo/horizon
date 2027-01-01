@@ -408,6 +408,9 @@ pub struct ViewResources {
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B). After the lighting the glass keeps the
     /// picture behind it there.
     pub reflections: horizon_gpu::TextureView,
+    /// Unjittered units in metres, zero when the specular ray missed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub specular_hit: Option<horizon_gpu::TextureView>,
     /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
     pub nearest: horizon_gpu::TextureView,
     /// The reflection probes, for every pass with `probe::LOOKUP`.
@@ -498,6 +501,8 @@ impl ViewResources {
             waits: Default::default(),
             probes: None,
             reflections: input("reflections", flat),
+            #[cfg(not(target_arch = "wasm32"))]
+            specular_hit: None,
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),
             boxes: crate::probe::Shown::new(gpu),
             last: None,

@@ -136,7 +136,7 @@ float2 uv16(uint word) {
 bool trace(RayDesc ray, out Surface s) {
     s = (Surface)0;
     RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-    q.TraceRayInline(world, RAY_FLAG_NONE, 1, ray);
+    q.TraceRayInline(world, RAY_FLAG_NONE, 2, ray);
     q.Proceed();
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
     // Each BLAS contains a single indexed mesh. Its primitive order is

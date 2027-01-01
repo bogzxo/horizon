@@ -2460,7 +2460,8 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     if let Some(limit) = look.ray_cache_mib { settings.rays.cache_mib = limit; }
     if let Some(frames) = look.ray_history { settings.rays.history = frames; }
     if let Some(scale) = look.ray_scene_scale { settings.rays.scene_scale = scale; }
-    settings.reflections = switch(look.reflections, settings.reflections);
+    settings.rays.reflections = look.ray_reflections.or(settings.rays.reflections);
+    settings.reflections = switch(look.reflections, settings.reflections || settings.rays.reflections);
     if let Some(wanted) = look.gi.mode.mode() {
         settings.gi = if is_free { wanted } else { wanted.min(settings.gi) };
     }

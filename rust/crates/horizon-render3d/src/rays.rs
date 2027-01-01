@@ -15,7 +15,9 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+mod hits;
 mod indirect;
+pub(crate) use hits::HitTable;
 mod sun;
 pub(crate) use sun::RaySun;
 
@@ -39,7 +41,7 @@ struct Key {
 }
 
 impl Key {
-    fn for_instance(world: &RenderWorld3D, inst: &GpuInstance, count: u32) -> Option<Self> {
+    fn for_instance(world: &RenderWorld3D, inst: &GpuInstance, count: u32, reflections: bool) -> Option<Self> {
         let mut key = Self { mesh: inst.mesh, opaque: [0; 4], mapped: [0; 4] };
         for slot in 0..(count as usize).min(256) {
             let Some(&index) = world.instance_materials.get(inst.material_base as usize + slot) else { continue };
@@ -48,7 +50,7 @@ impl Key {
                 continue;
             }
             key.opaque[slot / 64] |= 1 << (slot % 64);
-            if mat.emissive_map & 32768 != 0 {
+            if mat.emissive_map & 32768 != 0 || (reflections && mat.base_color_map & 32768 != 0) {
                 key.mapped[slot / 64] |= 1 << (slot % 64);
             }
         }
@@ -185,6 +187,9 @@ pub(crate) struct RayWorld {
     cache: HashMap<Key, Entry>,
     pub(crate) indirect: indirect::Indirect,
     pub scene: Option<RayScene>,
+    pub hits: Option<HitTable>,
+    visible_surfaces: bool,
+    specular_uv: bool,
     pub stats: RayStats3D,
     pub sun: Option<horizon_gpu::ComputePipeline>,
     meshes: Vec<RayMesh>,
@@ -197,6 +202,10 @@ pub(crate) struct RayWorld {
     material_versions: [u64; 2],
     instance_count: usize,
     revision: u64,
+}
+
+fn visibility_mask(flags: u32, surfaces: bool) -> u8 {
+    u8::from(instance_casts_shadow(flags)) | (u8::from(surfaces && flags & INSTANCE_VISIBLE != 0) << 1)
 }
 
 fn near(world: &RenderWorld3D, inst: &GpuInstance, asset: &dyn MeshAsset) -> bool {
@@ -268,7 +277,8 @@ impl RayWorld {
             && world.shares.on(&world.environment).sun_color.iter().any(|&x| x > 0.)
             && Vec3::from_array(world.environment.sun_direction).try_normalize().is_some();
         let gi = effects().any(|s| s.rtxgi);
-        let requested = sun || gi;
+        let reflections = world.views.iter().any(|v| v.settings.reflections && v.settings.rays.reflections);
+        let requested = sun || gi || reflections;
         let supported = gpu.caps.ray_queries && requested;
         let mut fallback = None;
         if gi && supported {
@@ -278,15 +288,22 @@ impl RayWorld {
             }
         }
         let use_cache = gi && fallback.is_none() && supported;
-        let largest =
-            effects().filter(|s| (sun && s.sun_shadows) || (use_cache && s.rtxgi)).map(|s| s.geometry_mib).max();
+        let largest = effects()
+            .filter(|s| (sun && s.sun_shadows) || (use_cache && s.rtxgi) || (reflections && s.reflections))
+            .map(|s| s.geometry_mib)
+            .max();
         if !supported || largest.is_none() {
             if self.limit != 0 || !self.cache.is_empty() || self.scene.is_some() {
                 self.indirect.release();
                 *self = Self { indirect: std::mem::take(&mut self.indirect), ..Default::default() };
             }
             let status = if requested { RayStatus3D::Unsupported } else { RayStatus3D::Off };
-            self.stats = RayStats3D { status, gi_fallback: fallback, ..Default::default() };
+            self.stats = RayStats3D {
+                status,
+                gi_fallback: fallback,
+                reflection_fallback: reflections.then_some("Hardware ray queries unavailable"),
+                ..Default::default()
+            };
             return self.stats;
         }
         let limit = u64::from(largest.unwrap().min(4096)) * MIB;
@@ -294,15 +311,49 @@ impl RayWorld {
             self.indirect.release();
             *self = Self { limit, indirect: std::mem::take(&mut self.indirect), ..Default::default() };
         }
+        if self.specular_uv != reflections || self.visible_surfaces != (use_cache || reflections) {
+            self.views.clear();
+            self.specular_uv = reflections;
+            self.visible_surfaces = use_cache || reflections;
+        }
         self.stats = self.geometry(gpu, world, stream, jobs, sun);
+        self.stats.reflections = false;
+        self.stats.reflection_fallback = None;
+        self.stats.hit_bytes = 0;
         self.stats.rtxgi = false;
         self.stats.gi_bytes = 0;
         self.stats.gi_queries = 0;
         self.stats.gi_entries = 0;
         self.stats.gi_fallback = fallback;
-        if use_cache && let Some(scene) = self.scene.as_ref() {
-            self.indirect.prepare(gpu, world, scene, &self.cache, &self.meshes, &mut self.stats);
+        // Do not continually repack a partial scene during the initial stream.
+        let problem = if !self.visible_surfaces {
+            self.hits = None;
+            None
+        } else if let Some(scene) = &self.scene {
+            if self.stats.pending > 0 && self.hits.is_none() {
+                Some("Waiting for ray geometry")
+            } else {
+                if self.hits.as_ref().is_none_or(|h| h.scene != *scene) {
+                    self.hits = HitTable::new(gpu, scene, &self.cache, &self.meshes);
+                }
+                self.hits.is_none().then_some("Ray hit table exceeds the device binding limit")
+            }
         } else {
+            self.hits = None;
+            Some("No resident ray geometry")
+        };
+        if let Some(hits) = &self.hits {
+            self.stats.hit_bytes = hits.buffer.size();
+        }
+        if reflections {
+            self.stats.reflection_fallback = problem;
+        }
+        if use_cache && self.hits.is_some() {
+            self.indirect.prepare(gpu, world, &mut self.stats);
+        } else {
+            if use_cache {
+                self.stats.gi_fallback = problem;
+            }
             self.indirect.release();
         }
         self.stats
@@ -367,7 +418,10 @@ impl RayWorld {
             .sum::<u64>();
         let max = MAX_INSTANCES.min(gpu.device.limits().max_tlas_instance_count as usize);
         for (index, inst) in world.instances.iter().enumerate() {
-            if !instance_casts_shadow(inst.flags)
+            // Shadow-only objects must never appear in a mirror. A visible
+            // non-caster can still reflect and emit radiance.
+            let mask = visibility_mask(inst.flags, self.visible_surfaces);
+            if mask == 0
                 || inst.flags & (INSTANCE_SWAYS | INSTANCE_PART | INSTANCE_WHOLE | INSTANCE_LEAVES) != 0
                 || inst.pose != 0
             {
@@ -377,7 +431,9 @@ impl RayWorld {
             if asset.header().flags & CLUSTER_SWAYS != 0 || !near(world, inst, &**asset) {
                 continue;
             }
-            let Some(key) = Key::for_instance(world, inst, asset.header().material_slot_count) else { continue };
+            let Some(key) = Key::for_instance(world, inst, asset.header().material_slot_count, self.specular_uv) else {
+                continue;
+            };
             if self.next_meshes.len() >= max
                 || index >= 1 << 24
                 || asset.header().source_triangles > MAX_TRIANGLES
@@ -409,7 +465,7 @@ impl RayWorld {
                 State::Failed | State::Budget => stats.skipped += 1,
                 State::Ready(mesh, _) => {
                     let transform = bytemuck::cast(inst.world);
-                    let pose = RayPose { transform, id: index as u32, mask: 0xff };
+                    let pose = RayPose { transform, id: index as u32, mask };
                     if !pose.is_valid() {
                         stats.skipped += 1;
                         continue;
@@ -491,6 +547,15 @@ impl RayWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ray_masks_separate_shadows_from_visible_surfaces() {
+        assert_eq!(visibility_mask(0, true), 0);
+        assert_eq!(visibility_mask(INSTANCE_VISIBLE, true), 3);
+        assert_eq!(visibility_mask(INSTANCE_VISIBLE | INSTANCE_NO_SHADOW, true), 2);
+        assert_eq!(visibility_mask(INSTANCE_SHADOW_ONLY, true), 1);
+        assert_eq!(visibility_mask(INSTANCE_VISIBLE | INSTANCE_NO_SHADOW, false), 0);
+    }
 
     #[test]
     fn hit_uv_offsets_are_sparse_and_relative_to_each_primitive() {

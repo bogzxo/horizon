@@ -37,6 +37,14 @@ const FLAT: TextureViewDimension = TextureViewDimension::D2;
 /// Levels of the last frame's picture, from half its size on.
 const LEVELS: u32 = 5;
 
+// The portable pipeline needs no ray resources. The native variant
+// substitutes a world-space continuation at the same point, before probes.
+const SCREEN_ONLY: &str = "
+fn store_reflection(pixel: vec2<u32>, light: vec4<f32>) { textureStore(reflections, pixel, light); }
+fn continue_reflection(light: vec4<f32>, p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32) -> vec4<f32> { return light; }";
+#[cfg(not(target_arch = "wasm32"))]
+mod hardware;
+
 const FIRST: usize = 0;
 const NEXT: usize = 1;
 const BLUR: usize = 2;
@@ -93,7 +101,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 0,
-        shader: &[COMMON, TRACE, LOOKUP, REFLECT],
+        shader: &[COMMON, TRACE, LOOKUP, REFLECT, SCREEN_ONLY],
         groups: &[REFLECTED_GROUP],
     },
     boxes::PASSES[0],
@@ -105,7 +113,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 0,
-        shader: &[COMMON, TRACE, LOOKUP, REFLECT, KEPT, include_str!("turns.wgsl")],
+        shader: &[COMMON, TRACE, LOOKUP, REFLECT, SCREEN_ONLY, KEPT, include_str!("turns.wgsl")],
         groups: &[REFLECTED_GROUP, turns::HISTORY],
     },
     // This one only with `trial::SOFT_REFLECTIONS`.
@@ -187,12 +195,16 @@ struct ViewState {
     /// With rays over the screen, and not only with boxes.
     rays: bool,
     turns: Option<turns::Turns>,
+    #[cfg(not(target_arch = "wasm32"))]
+    hardware: Option<hardware::Resources>,
 }
 
 #[derive(Default)]
 pub struct Probe {
     boxes: boxes::Boxes,
     kit: Late<Kit>,
+    #[cfg(not(target_arch = "wasm32"))]
+    hardware: Late<hardware::Program>,
     views: Vec<ViewState>,
 }
 
@@ -330,7 +342,11 @@ fn level(texture: &horizon_gpu::Texture, mip: u32) -> horizon_gpu::TextureView {
 
 impl Probe {
     pub fn new(_gpu: &Gpu) -> Self {
-        Self::default()
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            hardware: Late::beside(true),
+            ..Self::default()
+        }
     }
 
     /// The pipelines, ahead of the first frame, if it has reflections or `always`, and those of the boxes if there are any.
@@ -348,6 +364,8 @@ impl Probe {
     /// Makes the pipelines again from new shaders. The pictures of the boxes stay.
     pub(crate) fn renew(&mut self) {
         self.kit = Late::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.hardware = Late::beside(true); }
         self.views.clear();
     }
 
@@ -361,6 +379,8 @@ impl Probe {
     }
 
     pub fn is_making(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.hardware.is_making() { return true; }
         self.kit.is_making() || self.boxes.is_making()
     }
 
@@ -375,7 +395,9 @@ impl Probe {
     }
 
     /// Leaves `ViewResources::reflections`, and `ViewResources::nearest` for the glass.
-    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+    pub(crate) fn record(&mut self, ctx: &mut FrameContext<'_>,
+        #[cfg(not(target_arch = "wasm32"))] world: &mut crate::rays::RayWorld,
+    ) {
         self.views.resize_with(view_slots(ctx), ViewState::default);
         let state = &mut self.views[ctx.view_index];
         if !ctx.targets.capture && !self.boxes.fits(&ctx.targets.boxes) {
@@ -384,6 +406,8 @@ impl Probe {
         }
         let boxes = if ctx.targets.capture { 0 } else { self.boxes.show(&ctx.targets.boxes, ctx.view.camera.position) };
         let rays = ctx.view.settings.reflections;
+        #[cfg(not(target_arch = "wasm32"))]
+        { ctx.targets.specular_hit = None; }
         if !rays && boxes == 0 || ctx.targets.capture {
             // Lighting and glass take a single texel for no reflections.
             if state.near.take().is_some() {
@@ -429,9 +453,15 @@ impl Probe {
         }
         let (Some(near), Some(mirrored)) = (&state.near, &state.mirrored) else { return };
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let traced = hardware::prepare(ctx, world, &mut self.hardware, &mut state.hardware, &kit.stages[REFLECTED].layout);
+        #[cfg(not(target_arch = "wasm32"))]
+        let can_trace = traced.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let can_trace = false;
         // The picture of another place, or of long ago, would be mirrored where it never was.
         let last = ctx.targets.last.as_ref().filter(|(frame, _)| rays && ctx.frame.wrapping_sub(*frame) == 1 && !ctx.view.cut);
-        let last = last.map(|(_, view)| view.clone()).or_else(|| (boxes > 0).then(|| kit.black.clone()));
+        let last = last.map(|(_, view)| view.clone()).or_else(|| (boxes > 0 || can_trace).then(|| kit.black.clone()));
         if let Some(view) = &last
             && !state.lasts.iter().any(|l| l.view == *view)
         {
@@ -465,20 +495,28 @@ impl Probe {
             kit.run(pass, stage, group, *size);
         }
         ctx.part("reflections: smaller pictures");
-        if !turns::Turns::wanted(ctx) {
+        if can_trace || !turns::Turns::wanted(ctx) {
             state.turns = None;
             ctx.targets.waits.followed = None;
         }
         if let Some(last) = last {
             let group = &last.reflect[ctx.targets.indirect_now];
-            if turns::Turns::wanted(ctx) {
+            if !can_trace && turns::Turns::wanted(ctx) {
                 let stage = kit.in_turns(ctx.gpu);
                 let turns = state.turns.get_or_insert_with(|| turns::Turns::new(ctx.gpu, &stage.history, ctx.targets.size));
                 turns.run(ctx, &stage.pipeline, group, &mirrored.target.texture);
             } else {
                 let pass = ctx.encoder.compute("reflections");
-                kit.run(pass, REFLECTED, group, ctx.targets.size);
-                if let (Some((_, group)), Some(stage)) = (&mirrored.sharp, &kit.soften) {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some((program, resources)) = traced {
+                    resources.dispatch(program, pass, group, ctx.targets.size);
+                    ctx.targets.specular_hit = Some(resources.distance.clone());
+                    world.stats.reflections = true;
+                }
+                if !can_trace {
+                    kit.run(pass, REFLECTED, group, ctx.targets.size);
+                }
+                if !can_trace && let (Some((_, group)), Some(stage)) = (&mirrored.sharp, &kit.soften) {
                     let [width, height] = ctx.targets.size;
                     pass.set_pipeline(&stage.pipeline);
                     pass.set_bind_group(0, group, &[]);

@@ -680,6 +680,7 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
         "auto" = Auto, "native" = Native, "dlaa" = Dlaa, "dlss_quality" = DlssQuality, "dlss_balanced" = DlssBalanced,
         "dlss_performance" = DlssPerformance, "dlss_ultra_performance" = DlssUltraPerformance,
     });
+    let world = choice!(world, ray_reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, rtxgi: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     fields!(world; float: foliage_amount; bool: antialiasing;)

@@ -155,6 +155,9 @@ pub struct Environment3D {
     /// Native sun visibility for rigid opaque geometry. Falls back to the atlas.
     #[serde(default)]
     pub ray_shadows: Switch3D,
+    /// Trace offscreen reflections against visible rigid surfaces where supported.
+    #[serde(default)]
+    pub ray_reflections: Switch3D,
     /// Use NVIDIA RTXGI for indirect diffuse lighting when available.
     #[serde(default)]
     pub rtxgi: Switch3D,
@@ -254,6 +257,7 @@ impl Default for Environment3D {
             ambient_occlusion: Switch3D::Auto,
             contact_shadows: Switch3D::Auto,
             ray_shadows: Switch3D::Auto,
+            ray_reflections: Switch3D::Auto,
             rtxgi: Switch3D::Auto,
             upscaling: super::Upscaling3D::Auto,
             ray_distance: None,

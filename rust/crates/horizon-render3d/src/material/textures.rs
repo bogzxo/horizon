@@ -125,6 +125,17 @@ impl Maps {
     }
 
     /// For a layout of [`map_bindings`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reflected_colors(&self, gpu: &Gpu, layout: &horizon_gpu::BindGroupLayout) -> horizon_gpu::BindGroup {
+        use horizon_gpu::BindingResource::{Sampler, TextureView};
+        // Only sRGB albedo and emission are read by the reflection hit.
+        crate::sky::bind(gpu, "Reflected material maps", layout, &[
+            (0, TextureView(&self.views[0])), (1, TextureView(&self.views[1])),
+            (2, TextureView(&self.views[2])), (3, TextureView(&self.views[3])),
+            (12, Sampler(&self.sampler)), (13, self.ready.as_entire_binding()),
+        ])
+    }
+
     pub fn bind_group(&self, gpu: &Gpu, layout: &horizon_gpu::BindGroupLayout) -> horizon_gpu::BindGroup {
         use horizon_gpu::BindingResource::{Sampler, TextureView};
         let views = self.views.iter().map(TextureView);

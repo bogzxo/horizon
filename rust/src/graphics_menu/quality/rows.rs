@@ -24,6 +24,7 @@ pub(super) enum Row {
     Bloom,
     Aa,
     Sun,
+    RayReflections,
     RtxGi,
     Reach,
     Geometry,
@@ -40,7 +41,7 @@ use Row::*;
 pub(super) const SECTIONS: [(&str, &[Row]); 4] = [
     ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
-    ("Ray tracing", &[Sun, RtxGi, Reach, Geometry, Cache, History, Cells]),
+    ("Ray tracing", &[Sun, RtxGi, RayReflections, Reach, Geometry, Cache, History, Cells]),
     ("Display", &[Reconstruction, Latency, Limit, Generation]),
 ];
 
@@ -71,6 +72,7 @@ impl Row {
             Bloom => "Bloom",
             Aa => "Temporal AA",
             Sun => "Ray-traced sun",
+            RayReflections => "Ray-traced reflections",
             RtxGi => "NVIDIA RTXGI",
             Reach => "Ray distance",
             Geometry => "Geometry budget",
@@ -103,6 +105,7 @@ impl Row {
             Bloom => "Spreads highlights around bright lights and emissive surfaces.",
             Aa => "Combines earlier samples to reduce shimmer on fine edges.",
             Sun => "Traces direct sunlight against opaque meshes, including casters outside the camera view.",
+            RayReflections => "Reflects off-screen objects in mirrors and glossy surfaces. Requires Reflections in Lighting.",
             RtxGi => {
                 "Traces diffuse bounce light and keeps radiance in a spatial cache. Uses additional GPU time and memory."
             }
@@ -131,7 +134,8 @@ impl Row {
             Scale | Aa if has_dlss => {
                 Some("DLSS controls render scale and anti-aliasing. Select Native in Display to adjust them here.")
             }
-            Sun | Reach | Geometry => caps.rays,
+            RayReflections if current.graphics.reflections == Switch3D::Off => Some("Enable Reflections in Lighting first."),
+            Sun | RayReflections | Reach | Geometry => caps.rays,
             RtxGi | Cache | History | Cells => caps.gi,
             Latency | Limit => caps.reflex,
             Generation if caps.generation.is_some() => caps.generation,
@@ -178,6 +182,7 @@ impl Row {
             Bloom => step(&mut v.bloom, modes, delta),
             Aa => step(&mut v.antialiasing, modes, delta),
             Sun => step(&mut v.ray_shadows, modes, delta),
+            RayReflections => step(&mut v.ray_reflections, modes, delta),
             RtxGi => step(&mut v.rtxgi, modes, delta),
             Reach => step(
                 &mut v.ray_distance,
@@ -318,6 +323,7 @@ impl Row {
             Bloom => on(view.bloom),
             Aa => on(view.taa),
             Sun => on(rays.sun_shadows),
+            RayReflections => on(rays.reflections),
             RtxGi => on(rays.rtxgi),
             Reach => format!("{:.0} m", rays.reach()),
             Geometry => format!("{} MiB", rays.geometry_mib),

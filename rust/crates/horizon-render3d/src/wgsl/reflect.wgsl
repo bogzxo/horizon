@@ -46,6 +46,7 @@ const HALF_FROM = 0.15;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 /// What the ray of this pixel found, as `spreads` has it.
+var<private> hit_distance: f32 = 0.0;
 var<private> found_here: vec2<f32> = vec2<f32>(0.0);
 var<workgroup> widest: atomic<u32>;
 var<workgroup> most_found: atomic<u32>;
@@ -108,6 +109,7 @@ fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32, pixel: 
         // Lighting fills in what a box or the light probes know.
         if before.x < 0.0 { return vec4<f32>(0.0); }
     }
+    hit_distance = found.way;
     let level = log2(max(lobe_pixels(roughness, found.way, metres_of(textureLoad(depth, there, 0))), 1.0));
     var light = textureSampleLevel(last, linear, before, 0.0).rgb;
     if level > 0.0 { light = mix(light, textureSampleLevel(last_smaller, linear, before, max(level - 1.0, 0.0)).rgb, min(level, 1.0)); }
@@ -154,7 +156,8 @@ fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
     let n = normal_at(pixel);
     // As lighting leans it.
     let way = normalize(mix(reflect(-to_eye, n), n, roughness * roughness * 0.5));
-    var light = on_screen(p, n, way, roughness, pixel);
+    let screen = on_screen(p, n, way, roughness, pixel);
+    var light = continue_reflection(screen, p, n, way, roughness);
     if boxed && light.a < 1.0 {
         // A picture from the middle of the room knows nothing of the dark below a cupboard, so it is dimmed there, as lighting
         // dims the sky.
@@ -228,7 +231,7 @@ fn cs_reflect(
             workgroupBarrier();
         }
         if inside {
-            textureStore(reflections, id.xy, mirrored_at(id.xy));
+            store_reflection(id.xy, mirrored_at(id.xy));
             if TRIAL_SOFT_REFLECTIONS != 0u { count_found(id.xy); }
         }
         if TRIAL_SOFT_REFLECTIONS != 0u {
@@ -254,5 +257,5 @@ fn cs_reflect(
         light = from_beside(id.xy, local.xy);
         if light.a < 0.0 { light = mirrored_at(id.xy); }
     }
-    textureStore(reflections, id.xy, light);
+    store_reflection(id.xy, light);
 }

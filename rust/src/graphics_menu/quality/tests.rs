@@ -103,7 +103,10 @@ fn saved_edits_are_per_game_and_never_clobber_another_edit() {
     w.file = Some(a);
     w.choose(Quality3D::Balanced);
     w.section(2);
-    w.change(Target::Row(4, 1), 1);
+    for row in [Row::Cache, Row::RayReflections] {
+        let index = w.rows().iter().position(|r| *r == row).unwrap();
+        w.change(Target::Row(index, 1), 1);
+    }
     w.choose(Quality3D::Quality);
     w.section(3);
     w.change(Target::Row(0, -1), 1);
@@ -113,6 +116,8 @@ fn saved_edits_are_per_game_and_never_clobber_another_edit() {
     let (_, saved) = load().unwrap();
     assert_eq!(&saved, w.preview());
     assert_eq!(saved.presets[&Quality3D::Balanced].graphics.ray_cache_mib, Some(10));
+    assert_eq!(saved.presets[&Quality3D::Balanced].graphics.ray_reflections, Switch3D::On);
+    assert_eq!(saved.current().graphics.ray_reflections, Switch3D::Auto);
     assert_eq!(saved.current().graphics.upscaling, Upscaling3D::DlssUltraPerformance);
     assert_eq!(saved.current().latency, Some(Latency::Boost));
     w.change(Target::Reset, 1);

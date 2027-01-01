@@ -2713,6 +2713,59 @@ mod tests {
             }
         }
 
+        /// The reflected emissive sheet is behind the camera and marked as
+        /// visible without casting shadows. Neither SSR nor a shadow ray can
+        /// discover it. A hidden shadow caster must not remain in the image.
+        #[test]
+        #[ignore = "needs a native ray query device"]
+        fn specular_rays_find_a_non_caster_behind_the_camera() {
+            use horizon_nanite::gpu::{INSTANCE_NO_SHADOW, INSTANCE_SHADOW_ONLY};
+            let mut rig = Rig::new(2);
+            let settings = &mut rig.world.views[0].settings;
+            settings.reflections = true;
+            settings.taa = false;
+            settings.auto_exposure = false;
+            settings.exposure_ev100 = 7.;
+            rig.world.materials[0] = GpuMaterial {
+                base_color: [1.; 4], metallic: 1., roughness: 0.04, ..Default::default()
+            };
+            rig.world.materials.push(GpuMaterial {
+                base_color: [0., 0., 0., 1.], emissive: [650., 0., 0.], ..Default::default()
+            });
+            rig.world.instance_materials[2..4].fill(1);
+            let panel = &mut rig.world.instances[1];
+            panel.flags = INSTANCE_VISIBLE | INSTANCE_NO_SHADOW;
+            panel.material_base = 2;
+            panel.world = [[6., 0., 0., 0.], [0., -1., 0., 10.], [0., 0., -6., 0.]];
+            panel.prev_world = panel.world;
+            panel.max_scale = 6.;
+            let count = |rig: &Rig| {
+                rig.picture().chunks_exact(4).filter(|p| p[0] > 100 && p[0].saturating_sub(p[1]) > 55).count()
+            };
+            for _ in 0..8 { rig.draw(); }
+            let before = count(&rig);
+            rig.world.views[0].settings.rays.reflections = true;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                rig.draw();
+                let rays = rig.render.stats().rays;
+                if rays.reflections || std::time::Instant::now() >= deadline || rays.status == crate::RayStatus3D::Unsupported
+                    || rays.reflection_fallback == Some("Reflection shader unavailable")
+                { break; }
+            }
+            let rays = rig.render.stats().rays;
+            assert!(rays.reflections && !rays.rtxgi && !rays.sun_shadows, "{rays:?}");
+            for _ in 0..3 { rig.draw(); }
+            let lit = count(&rig);
+            rig.world.instances[1].flags = INSTANCE_SHADOW_ONLY;
+            rig.world.moved.push(1..2);
+            rig.world.views[0].cut = true;
+            for _ in 0..4 { rig.draw(); }
+            let hidden = count(&rig);
+            eprintln!("Reflected red pixels in SSR / traced / shadow only: {before} / {lit} / {hidden}");
+            assert!(lit > before + 100 && lit > hidden + 100, "{rays:?}");
+        }
+
         /// The card may go while the faces of a probe are drawn, and the game goes on with another.
         #[test]
         #[ignore = "needs a GPU"]

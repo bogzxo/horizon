@@ -89,6 +89,7 @@ impl GraphicsProfiles3D {
             ambient_occlusion,
             contact_shadows,
             ray_shadows,
+            ray_reflections,
             rtxgi,
             upscaling,
             ray_distance,
