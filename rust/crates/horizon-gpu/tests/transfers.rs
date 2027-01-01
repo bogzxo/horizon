@@ -309,6 +309,7 @@ fn an_unused_group_survives_pipeline_switches_in_the_same_pass() {
             @group(2) @binding(0) var<uniform> addend: u32;
             @compute @workgroup_size(1) fn add() { result += addend; }
             @compute @workgroup_size(1) fn double() { result *= 2u; }
+            @compute @workgroup_size(1) fn skip() {}
         "#
             .into(),
         ),
@@ -332,6 +333,7 @@ fn an_unused_group_survives_pipeline_switches_in_the_same_pass() {
         ..Default::default()
     });
     let double = pipeline("double", Some(&layout));
+    let skip = pipeline("skip", Some(&layout));
     let make = |layout: &BindGroupLayout, usage| {
         let buf = device.create_buffer(&BufferDescriptor { label: None, size: 4, mapped_at_creation: false, usage });
         let group = device.create_bind_group(&BindGroupDescriptor {
@@ -347,6 +349,9 @@ fn an_unused_group_survives_pipeline_switches_in_the_same_pass() {
     let mut enc = device.create_command_encoder(&Default::default());
     {
         let mut pass = enc.begin_compute_pass(&Default::default());
+        // The signature has a storage table but this entry reads nothing.
+        pass.set_pipeline(&skip);
+        pass.dispatch_workgroups(1, 1, 1);
         pass.set_bind_group(0, &out, &[]);
         pass.set_bind_group(2, &uniform, &[]);
         for program in [&add, &double, &add] {

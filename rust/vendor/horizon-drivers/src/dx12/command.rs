@@ -382,19 +382,26 @@ impl super::CommandEncoder {
     }
 
     fn reset_signature(&mut self, layout: &super::PipelineLayoutShared) {
+        // Horizon rebinds the groups actually used by the new entry point.
+        // A shared layout can include a nonempty table the shader never reads.
+        // Only the signature's own parameters have values at this point.
+        debug_assert!(layout.total_root_elements as usize <= self.pass.root_elements.len());
+        self.pass.dirty_root_elements = 0;
         if let Some(root_index) = layout.special_constants.as_ref().map(|sc| sc.root_index) {
+            self.pass.dirty_root_elements |= 1 << root_index;
             self.pass.root_elements[root_index as usize] =
                 super::RootElement::SpecialConstants(super::SpecialConstants::default());
         }
         if let Some(root_index) = layout.sampler_heap_root_index {
+            self.pass.dirty_root_elements |= 1 << root_index;
             self.pass.root_elements[root_index as usize] =
                 super::RootElement::SamplerHeapDescriptorTable;
         }
         if let Some(info) = layout.immediates_info.as_ref() {
+            self.pass.dirty_root_elements |= 1 << info.root_index;
             self.pass.root_elements[info.root_index as usize] = super::RootElement::Immediates;
         }
         self.pass.layout = layout.clone();
-        self.pass.dirty_root_elements = (1 << layout.total_root_elements) - 1;
     }
 
     fn write_pass_end_timestamp_if_requested(&mut self) {
@@ -1309,6 +1316,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         group: &super::BindGroup,
         dynamic_offsets: &[wgt::DynamicOffset],
     ) {
+        if self.pass.layout.signature != layout.shared.signature {
+            self.reset_signature(&layout.shared);
+        }
         let info = layout.bind_group_infos[index as usize].as_ref().unwrap();
         let mut root_index = info.base_root_index as usize;
 
@@ -1338,12 +1348,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     end: range.end,
                 };
 
-            if self.pass.layout.signature == layout.shared.signature {
-                self.pass.dirty_root_elements |= 1 << root_index;
-            } else {
-                // D3D12 requires full reset on signature change
-                // but we don't reset it here since it will be reset below
-            };
+            self.pass.dirty_root_elements |= 1 << root_index;
         }
 
         // Bind root descriptors for dynamic uniform buffers
@@ -1366,12 +1371,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             }
         }
 
-        if self.pass.layout.signature == layout.shared.signature {
-            self.pass.dirty_root_elements |= (1 << root_index) - (1 << info.base_root_index);
-        } else {
-            // D3D12 requires full reset on signature change
-            self.reset_signature(&layout.shared);
-        };
+        self.pass.dirty_root_elements |= (1 << root_index) - (1 << info.base_root_index);
     }
     unsafe fn set_immediates(
         &mut self,
