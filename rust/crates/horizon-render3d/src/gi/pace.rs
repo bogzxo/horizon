@@ -9,8 +9,8 @@
 //! That goes for the first round, in which every probe gets some light. In the rounds after it a frame has at most four times the usual
 //! number of faces, see `faces_now` in work.rs, so a fast computer has time left over then.
 //!
-//! There are never fewer than the usual number, also where they take longer than they may. On a computer that has other work too a face
-//! takes several times as long, and with one or two in a frame a room there would wait far too long for its light.
+//! With working GPU timers the usual count is a floor. An interactive device without timers can fall below that floor
+//! when actual presentations are late. Offline captures keep their fixed budgets.
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -94,8 +94,48 @@ impl Marks {
     }
 }
 
+/// Some native drivers have no counter samples. Watch intervals in which
+/// we actually submitted probe faces. Two misses cut the work in half.
+/// A sustained recovery adds only one face, avoiding an immediate jump back
+/// to the workload that made presentation stall.
+#[derive(Default)]
+struct DisplayPace {
+    limit: Option<u32>,
+    late: u32,
+    timely: u32,
+}
+
+impl DisplayPace {
+    fn observe(&mut self, elapsed_ms: f32, refresh_ms: f32, submitted: u32) {
+        let target = if refresh_ms.is_finite() && refresh_ms > 0.0 { refresh_ms } else { 1000.0 / 60.0 };
+        if submitted == 0 || !(0.1..300.0).contains(&elapsed_ms) {
+            self.late = 0;
+            self.timely = 0;
+        } else if elapsed_ms > target * 1.2 {
+            self.timely = 0;
+            self.late += 1;
+            if self.late >= 2 {
+                self.limit = Some((submitted / 2).max(1).min(self.limit.unwrap_or(u32::MAX)));
+                self.late = 0;
+            }
+        } else {
+            self.late = 0;
+            if elapsed_ms <= target * 1.05 && self.limit.is_some() {
+                self.timely += 1;
+                if self.timely >= 48 {
+                    self.limit = self.limit.map(|limit| limit.saturating_add(1));
+                    self.timely = 0;
+                }
+            } else {
+                self.timely = 0;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Pace {
+    display: DisplayPace,
     time: FrameTime,
     /// Milliseconds a face, on the processor and on the GPU.
     faces: [Lately; 2],
@@ -121,7 +161,19 @@ impl Pace {
         self.time.more_ms > 0.0
     }
 
-    /// The faces that fit into this frame, at least `usual`, or `None` where they go by numbers. As long as the GPU says nothing about its
+    pub(super) fn presented(&mut self, elapsed_ms: f32, submitted: u32) {
+        if self.is_on() && !self.has_times() {
+            self.display.observe(elapsed_ms, self.time.refresh_ms, submitted);
+        } else {
+            self.display = DisplayPace::default();
+        }
+    }
+
+    fn has_times(&self) -> bool {
+        self.faces[1].usual().is_some_and(|ms| ms > 0.0)
+    }
+
+    /// The faces that fit into this frame, or `None` where they go by numbers. As long as the GPU says nothing about its
     /// time there are no more than that. In the first seconds of a scene, `early`, they may take [`EARLY`] times as long.
     pub fn fits(&self, usual: u32, early: bool) -> Option<u32> {
         if !self.is_on() || usual == 0 {
@@ -131,9 +183,10 @@ impl Pace {
         let all = self.whole(busy[0].max(busy[1]), if early { EARLY } else { 1.0 });
         let fits = |at: usize| ((all - busy[at]) / self.faces[at].usual().unwrap_or(FIRST).max(0.01)) as u32;
         // Some devices have such marks and answer nothing but zeros.
-        let is_known = self.faces[1].usual().is_some_and(|ms| ms > 0.0);
-        let most = if is_known { fits(1) } else { usual };
-        Some(fits(0).min(most).max(usual))
+        if !self.has_times() {
+            return Some(usual.min(self.display.limit.unwrap_or(usual)));
+        }
+        Some(fits(0).min(fits(1)).max(usual))
     }
 
     /// Milliseconds a face, on the processor and on the GPU.
@@ -367,6 +420,39 @@ mod tests {
         assert_eq!(lately.usual(), Some(0.4));
         lately.note(f32::NAN);
         assert_eq!(lately.usual(), Some(0.4));
+    }
+
+    #[test]
+    fn unmeasured_interactive_frames_back_off_without_starving_the_probe_queue() {
+        let mut pace = Pace::default();
+        let live = FrameTime { more_ms: 3.5, ..Default::default() };
+        pace.expect(live);
+        let step = |p: &mut Pace, ms, faces| {
+            p.presented(ms, faces);
+            p.fits(6, false).unwrap()
+        };
+        assert_eq!(step(&mut pace, 126., 24), 6);
+        assert_eq!(step(&mut pace, 35., 6), 3);
+        assert_eq!(step(&mut pace, 24., 3), 3);
+        assert_eq!(step(&mut pace, 24., 3), 1);
+        for _ in 0..4 { assert_eq!(step(&mut pace, 51., 1), 1); }
+        for _ in 0..47 { assert_eq!(step(&mut pace, 14., 1), 1); }
+        assert_eq!(step(&mut pace, 14., 1), 2);
+        pace.expect(FrameTime::default());
+        assert_eq!(pace.fits(6, false), None);
+        pace.expect(live);
+        pace.faces[1].note(0.35);
+        assert!(step(&mut pace, 30., 2) >= 6);
+    }
+
+    #[test]
+    fn missing_probe_marks_do_not_make_loading_or_idle_frames_limit_interactive_work() {
+        let mut pace = Pace::default();
+        pace.expect(FrameTime { more_ms: 3.5, refresh_ms: 1000.0 / 30., ..Default::default() });
+        for (ms, faces) in [(35.,6), (35.,6), (90.,6), (120.,0), (90.,6), (800.,6), (60.,6), (15.,6)] {
+            pace.presented(ms,faces);
+            assert_eq!(pace.fits(6, false), Some(6));
+        }
     }
 
     #[test]

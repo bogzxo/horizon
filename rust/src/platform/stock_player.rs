@@ -244,6 +244,8 @@ fn presentation(
     }
     let mut losses = 0;
     let mut captures = Vec::new();
+    #[cfg(feature = "nanite")]
+    let mut last_frame = None;
     while let Ok(mut recorded) = frames.recv() {
         captures.append(&mut recorded.captures);
         if proxy.send_event(EventLoopMessage::Taken).is_err() {
@@ -262,6 +264,14 @@ fn presentation(
         let logging = profile.is_some() && log.is_on(0.);
         presenter.acquired = None;
         presenter.loads = recorded.frame.loads;
+        // The presentation thread owns GPU pacing. Simulation can run
+        // ahead or skip recordings, so measure successive draws here.
+        #[cfg(feature = "nanite")]
+        {
+            let now = Instant::now();
+            let elapsed = last_frame.replace(now).map_or(0., |last| (now - last).as_secs_f32());
+            presenter.tell_time(None, elapsed);
+        }
         #[cfg(feature = "nanite")]
         if let Some(scene) = &mut presenter.scene3d {
             scene.render_mut().time_steps(recorded.time_steps);
@@ -292,6 +302,7 @@ fn presentation(
                 presenter.set_diagnostics(profile.clone());
                 #[cfg(feature = "nanite")]
                 {
+                    last_frame = None;
                     last_report = None;
                     let _ = reports.send(Feedback::device(&presenter));
                 }

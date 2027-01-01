@@ -779,8 +779,8 @@ pub struct Work {
     saving: Option<Saving>,
     /// The light has been finished since the volumes came. From then on it only follows what changes.
     found: bool,
-    /// The faces of this frame go by their time.
-    paced: bool,
+    /// Extra faces permitted after the main budget, if the host measures frames.
+    extra_room: Option<u32>,
     pub in_view: InView,
     in_sight: InSight,
     /// When somebody first saw the scene without a cover, as far as its faces go by their time.
@@ -913,7 +913,7 @@ impl Work {
             lamps_come: false,
             saving: None,
             found: false,
-            paced: false,
+            extra_room: None,
             in_view: InView::default(),
             in_sight: InSight::Begins,
             shown: None,
@@ -1060,6 +1060,9 @@ impl Work {
         // A browser has no such clock. A program that rested draws its first frame as fast as any other.
         if !cfg!(target_arch = "wasm32") {
             let since = self.last_frame.replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f32());
+            if !self.covered {
+                passes.gi.pace.presented(since * 1000., self.faces);
+            }
             self.slow = if since < RESTED { (since * 60.0).round().clamp(1.0, SLOW) as u32 } else { 1 };
             self.behind_a_cover = (self.behind_a_cover * (ANSWERS_IN / since.max(0.001)).clamp(0.5, 1.5)).clamp(LEAST_BEHIND_A_COVER, 1.0);
         }
@@ -1640,10 +1643,14 @@ impl Work {
     fn faces_now(&mut self, pace: &Pace, usual: u32) -> u32 {
         let begins = self.starting || self.holds;
         self.found = !begins && (self.found || self.left() == 0);
-        let fits = pace.fits(usual, self.shown.is_none_or(|shown| shown.elapsed() < EARLY)).filter(|_| !self.covered && !self.found);
-        self.paced = fits.is_some();
-        if self.paced {
+        let early = !self.found && self.shown.is_none_or(|shown| shown.elapsed() < EARLY);
+        let fits = pace.fits(usual, early).filter(|_| !self.covered);
+        self.extra_room = fits.map(|n| if self.found { n.saturating_sub(usual) } else { 0 });
+        if fits.is_some() {
             self.shown.get_or_insert_with(Instant::now);
+        }
+        if self.found && !self.covered {
+            return fits.map_or(usual, |n| n.min(usual));
         }
         match (begins, self.covered) {
             (true, true) => (usual as f32 * 4.0 * self.behind_a_cover) as u32,
@@ -1657,10 +1664,12 @@ impl Work {
     /// row, so frames that are slow because of them don't stay so.
     fn faces_on_top(&self, usual: u32) -> u32 {
         // More than fit would be one slow frame after the other. They have their turn among the usual ones.
-        if self.paced || self.ahead.is_empty() && !self.current.is_some_and(|(index, _)| self.probes[index as usize].first) {
+        if self.extra_room == Some(0) || self.ahead.is_empty() && !self.current.is_some_and(|(index, _)| self.probes[index as usize].first) {
             return 0;
         }
-        (usual * PROBE_FIRST.get().max(1.0) as u32 * self.slow - usual).min(self.on_top * FACES)
+        (usual * PROBE_FIRST.get().max(1.0) as u32 * self.slow - usual)
+            .min(self.on_top * FACES)
+            .min(self.extra_room.unwrap_or(u32::MAX))
     }
 
     /// The next probe that is drawn: the nearest to what changed as long as some are allowed `on_top`, and then by turns with the round.
