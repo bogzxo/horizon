@@ -60,7 +60,7 @@ fn fs_seen(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let place = look_place(max(light, vec3<f32>(0.0))) * (steps - 1.0);
         shown = textureSampleLevel(table, linear, (place + 0.5) / steps, 0.0).rgb;
     } else {
-        shown = tone_map_linear(max(inputs.white * light, vec3<f32>(0.0)), inputs.curve);
+        shown = tone_map_scene_linear(max(inputs.white * light, vec3<f32>(0.0)), inputs.curve);
     }
     return vec4<f32>(dithered(shown, pixel), 1.0);
 }

@@ -707,7 +707,7 @@ fn tone_map_matches_cpu_and_dithers() {
             stage.world.environment.tone_map = number;
             film(&rig, &mut stage, picture_camera(), Vec2::ZERO, true);
             let exposure = counted(&rig, &stage).exposure;
-            let expected = resolved(&rig, &stage).into_iter().map(|c| kind.apply_linear(c * exposure));
+            let expected = resolved(&rig, &stage).into_iter().map(|c| kind.apply_scene_linear(c * exposure));
             let (mut sum, mut squares, mut most, mut count) = (0.0, 0.0, 0.0f64, 0.0);
             for (found, expected) in layer(&rig, &stage).into_iter().zip(expected) {
                 for axis in 0..3 {

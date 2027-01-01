@@ -46,7 +46,7 @@ fn looks(exposed: vec3<f32>) -> vec3<f32> {
     let bright = max(luminance(light), 1.0e-6);
     light *= pow(bright / MIDDLE, look.contrast - 1.0);
     light = max(mix(vec3<f32>(luminance(light)), light, look.saturation), vec3<f32>(0.0));
-    var shown = tone_map_linear(light, look.curve);
+    var shown = tone_map_scene_linear(light, look.curve);
     shown = pow(clamp(look.lift + shown * (1.0 - look.lift), vec3<f32>(0.0), vec3<f32>(1.0)), look.power);
     var sum = shown * max(1.0 - look.share_a - look.share_b, 0.0);
     if look.share_a > 0.0 { sum += mapped(table_a, shown, look.from_a, look.over_a) * look.share_a; }

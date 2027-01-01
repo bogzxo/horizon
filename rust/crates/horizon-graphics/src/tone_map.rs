@@ -55,6 +55,18 @@ impl ToneMap {
         self.apply_linear(color.max(Vec3::ZERO).powf(2.2))
     }
 
+    /// A scene can contain many stops above display white. Roll off the
+    /// brightest channel and preserve the colour ratios before the fitted
+    /// ACES curve, which otherwise clips all channels above 7.24 to white.
+    pub fn apply_scene_linear(self, mut light: Vec3) -> Vec3 {
+        let peak = light.max_element();
+        if self == Self::Aces && peak > 1.5 {
+            let excess = peak - 1.5;
+            light *= (1.5 + 4.5 * excess / (4.5 + excess)) / peak;
+        }
+        self.apply_linear(light)
+    }
+
     /// Linear light to display values, the same maths as `tone_map_linear` of [`TONE_MAP_WGSL`].
     /// [`ToneMap::None`] cuts the light off at white. `light` is not negative.
     pub fn apply_linear(self, light: Vec3) -> Vec3 {
@@ -108,6 +120,18 @@ fn tone_map(color: vec3<f32>, kind: u32) -> vec3<f32> {
     if (kind == 0u) { return color; }
     return tone_map_linear(pow(max(color, vec3<f32>(0.0)), vec3<f32>(2.2)), kind);
 }
+fn tone_map_scene_linear(input_light: vec3<f32>, kind: u32) -> vec3<f32> {
+    var light = input_light;
+    if kind == 2u {
+        let peak = max(light.r,max(light.g,light.b));
+        if peak > 1.5 {
+            let excess = peak - 1.5;
+            light *= (1.5 + 4.5 * excess / (4.5 + excess)) / peak;
+        }
+    }
+    return tone_map_linear(light,kind);
+}
+
 fn tone_map_linear(light: vec3<f32>, kind: u32) -> vec3<f32> {
     var mapped = light;
     if (kind == 1u) {
@@ -167,6 +191,19 @@ mod tests {
         // Two stops down and two up. The base curve has 0.266 and 0.738 there.
         let (dark, bright) = (shown(0.045), shown(0.72));
         assert!((0.21..0.24).contains(&dark) && (0.77..0.80).contains(&bright), "{dark} {bright}");
+    }
+
+    #[test]
+    fn hdr_lights_keep_their_chroma_above_display_white() {
+        let warm = Vec3::new(1000., 460., 120.);
+        assert_eq!(ToneMap::Aces.apply_linear(warm), Vec3::ONE);
+        let output = ToneMap::Aces.apply_scene_linear(warm);
+        assert!(output.x > 0.98 && output.x > output.y && output.y > output.z + 0.1, "{output}");
+        let mid = Vec3::new(1.5, 0.58, 0.18);
+        assert_eq!(ToneMap::Aces.apply_scene_linear(mid), ToneMap::Aces.apply_linear(mid));
+        for curve in [ToneMap::None, ToneMap::Reinhard, ToneMap::Agx] {
+            assert_eq!(curve.apply_scene_linear(warm), curve.apply_linear(warm));
+        }
     }
 
     #[test]
