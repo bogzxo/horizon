@@ -7,6 +7,8 @@
 //! Depth of field and motion blur come between TAA and the bloom, so its history stays sharp, and what is blurred glows as it
 //! would in a camera. A view with a look, dirt on its lens and the like is drawn by a tone map of its own.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod ambient;
 mod graded;
 #[cfg(not(target_arch = "wasm32"))]
 mod reconstruct;
@@ -127,6 +129,7 @@ struct View {
     /// The same for the occlusion.
     closed: Option<u32>,
     newest_closed: usize,
+    traced_closed: bool,
     /// The last frame in which the exposure was measured.
     measured: Option<u32>,
     /// By the clock of [`Post`].
@@ -158,6 +161,7 @@ impl View {
             motion: None,
             closed: None,
             newest_closed: 0,
+            traced_closed: false,
             measured: None,
             seconds: 0.0,
             camera: None,
@@ -280,6 +284,8 @@ pub struct Post {
     sampler: horizon_gpu::Sampler,
     black: Target,
     /// In the order of [`PASSES`], from [`LENS_FIRST`] on.
+    #[cfg(not(target_arch = "wasm32"))]
+    ambient: Late<ambient::Ambient>,
     lens: Late<Vec<Stage>>,
     graded: Late<Box<Graded>>,
     shown: Late<Box<Shown>>,
@@ -296,6 +302,8 @@ impl Post {
             draw,
             sampler: linear_sampler(gpu),
             black: Target::new(gpu, "no bloom", [1, 1], 1, HDR_FORMAT, TextureUsages::empty()),
+            #[cfg(not(target_arch = "wasm32"))]
+            ambient: Late::default(),
             lens: Late::default(),
             graded: Late::default(),
             shown: Late::default(),
@@ -306,12 +314,18 @@ impl Post {
 
     /// Makes ahead of the first frame what the look and the lens of this view need, and the unlit materials of the world.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D, first: First) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ambient.prepare(first.needs(gpu.caps.ray_queries && view.settings.gtao && view.settings.rays.occlusion), || {
+            ambient::Ambient::new(gpu, self.stages[OCCLUSION].layout.clone())
+        });
         self.shown.prepare(first.needs(shown::is_wanted(world)), || Box::new(Shown::new(gpu)));
         self.lens.prepare(first.needs(focuses(view) || blurs(view)), || lens::stages(gpu));
         self.graded.prepare(first.needs(graded::is_wanted(&view.settings)), || Box::new(Graded::new(gpu)));
     }
 
     pub fn is_making(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ambient.is_making() { return true; }
         self.lens.is_making() || self.graded.is_making() || self.shown.is_making()
     }
 
@@ -541,23 +555,36 @@ impl Post {
     }
 
     /// Leaves `ViewResources::occlusion`.
-    pub fn gtao(&mut self, ctx: &mut FrameContext<'_>) {
+    pub(crate) fn gtao(&mut self, ctx: &mut FrameContext<'_>, #[cfg(not(target_arch = "wasm32"))] rays: &mut crate::rays::RayWorld) {
         self.prepare(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let traced = self.ambient_ready(ctx, rays);
+        #[cfg(target_arch = "wasm32")]
+        let traced = false;
         let Some((view, images, groups)) = self.ready(ctx) else { return };
         let written = 1 - view.newest_closed;
         let (Some(occlusion), Some(first)) = (&images.occlusion, &groups.occlusion) else { return };
         let [smooth, spread] = &groups.smooth[written];
         // Without TAA there is no jitter that a mean could even out, and a picture is made of its own frame alone.
-        let goes_on = view.goes_on && view.closed.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1);
+        let goes_on = view.traced_closed == traced && view.goes_on && view.closed.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1);
         let keep = (goes_on && ctx.view.settings.taa).into();
         let inputs = GtaoInputs { keep, ..occlusion_inputs(ctx, OCCLUSION_RADIUS) };
         view.occlusion_inputs.write(0, bytemuck::bytes_of(&inputs));
-        let pass = ctx.encoder.compute("GTAO");
+        let pass = ctx.encoder.compute(if traced { "Ray-traced ambient occlusion" } else { "GTAO" });
         let half = [occlusion.raw.texture.width(), occlusion.raw.texture.height()];
-        self.run(pass, OCCLUSION, first, half);
+        if traced {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.ambient.made().expect("ready").dispatch(pass, first, half);
+                rays.stats.occlusion = true;
+            }
+        } else {
+            self.run(pass, OCCLUSION, first, half);
+        }
         self.run(pass, OCCLUSION_SMOOTH, smooth, half);
         self.run(pass, OCCLUSION_SPREAD, spread, half);
         let view = &mut self.views[ctx.view_index];
+        view.traced_closed = traced;
         (view.newest_closed, view.closed) = (written, Some(ctx.frame));
     }
 
@@ -772,7 +799,7 @@ fn occlusion_inputs(ctx: &FrameContext<'_>, radius: f32) -> GtaoInputs {
         far: ORTHO_FAR,
         most: height * 0.5 * OCCLUSION_REACH,
         keep: 0,
-        _pad: 0,
+        ray_reach: ctx.view.settings.rays.reach(),
     }
 }
 

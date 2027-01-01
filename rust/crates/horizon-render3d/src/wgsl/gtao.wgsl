@@ -19,6 +19,7 @@ struct GtaoInputs {
     far: f32,                         // of an orthographic view
     most: f32,                        // half-size pixels a slice may reach
     keep: u32,                        // the last frame goes on in this one
+    ray_reach: f32,                   // distance covered by the optional ray scene
 }
 @group(0) @binding(0) var<uniform> inputs: GtaoInputs;
 @group(0) @binding(9) var<uniform> view: GpuView;

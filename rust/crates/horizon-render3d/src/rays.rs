@@ -278,7 +278,8 @@ impl RayWorld {
             && Vec3::from_array(world.environment.sun_direction).try_normalize().is_some();
         let gi = effects().any(|s| s.rtxgi);
         let reflections = world.views.iter().any(|v| v.settings.reflections && v.settings.rays.reflections);
-        let requested = sun || gi || reflections;
+        let occlusion = world.views.iter().any(|v| v.settings.gtao && v.settings.rays.occlusion);
+        let requested = sun || gi || reflections || occlusion;
         let supported = gpu.caps.ray_queries && requested;
         let mut fallback = None;
         if gi && supported {
@@ -289,7 +290,10 @@ impl RayWorld {
         }
         let use_cache = gi && fallback.is_none() && supported;
         let largest = effects()
-            .filter(|s| (sun && s.sun_shadows) || (use_cache && s.rtxgi) || (reflections && s.reflections))
+            .filter(|s| {
+                (sun && s.sun_shadows) || (use_cache && s.rtxgi) || (reflections && s.reflections)
+                    || (occlusion && s.occlusion)
+            })
             .map(|s| s.geometry_mib)
             .max();
         if !supported || largest.is_none() {
@@ -317,6 +321,7 @@ impl RayWorld {
             self.visible_surfaces = use_cache || reflections;
         }
         self.stats = self.geometry(gpu, world, stream, jobs, sun);
+        self.stats.occlusion = false;
         self.stats.reflections = false;
         self.stats.reflection_fallback = None;
         self.stats.hit_bytes = 0;

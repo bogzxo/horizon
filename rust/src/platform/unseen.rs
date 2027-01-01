@@ -372,6 +372,7 @@ impl GameEngine {
                         ("NIS active", u32::from(matches!(video.active, crate::render3d::Reconstruction3D::Nis(_)))),
                         ("MetalFX active", u32::from(matches!(video.active, crate::render3d::Reconstruction3D::MetalFx(..)))),
                         ("RTX Dynamic Vibrance", u32::from(video.vibrance_active)),
+                        ("Ray occlusion", u32::from(stats.rays.occlusion)),
                         ("Ray reflections", u32::from(stats.rays.reflections)),
                         ("Ray sun shadows", u32::from(stats.rays.sun_shadows)),
                         ("RTXGI active", u32::from(stats.rays.rtxgi)),

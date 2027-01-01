@@ -705,6 +705,7 @@ pub struct ByHand3D {
     pub ambient_occlusion: Switch3D,
     pub contact_shadows: Switch3D,
     pub ray_shadows: Switch3D,
+    pub ray_occlusion: Switch3D,
     /// Continue unresolved reflections in the ray scene where supported.
     pub ray_reflections: Switch3D,
     pub rtxgi: Switch3D,
@@ -737,6 +738,8 @@ impl ByHand3D {
         settings.gtao = self.ambient_occlusion.or(settings.gtao);
         settings.contact_shadows = self.contact_shadows.or(settings.contact_shadows);
         settings.rays.sun_shadows = self.ray_shadows.or(settings.rays.sun_shadows);
+        settings.rays.occlusion = self.ray_occlusion.or(settings.rays.occlusion);
+        if self.ray_occlusion == Switch3D::On && self.ambient_occlusion != Switch3D::Off { settings.gtao = true; }
         settings.rays.rtxgi = self.rtxgi.or(settings.rays.rtxgi);
         settings.rays.reflections = self.ray_reflections.or(settings.rays.reflections);
         if self.ray_reflections == Switch3D::On && self.reflections != Switch3D::Off { settings.reflections = true; }

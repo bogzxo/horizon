@@ -2450,7 +2450,8 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     ByHand3D { shadows: of(look.shadows), textures: of(look.textures), foliage: of(look.foliage), ..Default::default() }
         .apply(settings);
     let switch = |wanted: Switch3D, now: bool| wanted.or(now) && (is_free || now);
-    settings.gtao = switch(look.ambient_occlusion, settings.gtao);
+    settings.rays.occlusion = look.ray_occlusion.or(settings.rays.occlusion);
+    settings.gtao = switch(look.ambient_occlusion, settings.gtao || settings.rays.occlusion);
     settings.contact_shadows = look.contact_shadows.or(settings.contact_shadows);
     settings.rays.sun_shadows = look.ray_shadows.or(settings.rays.sun_shadows);
     settings.rays.rtxgi = look.rtxgi.or(settings.rays.rtxgi);

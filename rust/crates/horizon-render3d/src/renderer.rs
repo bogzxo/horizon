@@ -2679,14 +2679,18 @@ mod tests {
             /// Its rows are a multiple of 256 bytes as they are.
             fn picture(&self) -> Vec<u8> {
                 let view = self.layers.get(GpuLayer(0)).unwrap();
-                let size = view.texture().size();
+                self.read_rgba(view.texture())
+            }
+
+            fn read_rgba(&self, texture: &horizon_gpu::Texture) -> Vec<u8> {
+                let size = texture.size();
                 let row = size.width * 4;
                 let bytes = u64::from(row * size.height);
                 let copy = Late::new(&self.render.gpu, "picture read-back", bytes);
                 let mut encoder = self.device.device.create_command_encoder(&Default::default());
                 let layout = horizon_gpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
                 let into = horizon_gpu::TexelCopyBufferInfo { buffer: &copy.buffer, layout };
-                encoder.copy_texture_to_buffer(view.texture().as_image_copy(), into, size);
+                encoder.copy_texture_to_buffer(texture.as_image_copy(), into, size);
                 self.device.queue.submit([encoder.finish()]);
                 copy.state.store(Late::RECORDED, Ordering::Release);
                 copy.map();
@@ -2719,6 +2723,55 @@ mod tests {
                 pose: 0,
                 ..Zeroable::zeroed()
             }
+        }
+
+        /// The ceiling only casts shadows. A depth-only estimate cannot see it,
+        /// while a traced sample must report it. Removing it must restore
+        /// open sky immediately, even after accumulating a dark history.
+        #[test]
+        #[ignore = "needs a native ray query device"]
+        fn ambient_rays_find_a_shadow_only_ceiling_above_an_open_floor() {
+            use horizon_nanite::gpu::INSTANCE_SHADOW_ONLY;
+            let mut rig = Rig::new(2);
+            let settings = &mut rig.world.views[0].settings;
+            settings.gtao = true;
+            settings.taa = true;
+            let ceiling = &mut rig.world.instances[1];
+            ceiling.flags = INSTANCE_SHADOW_ONLY;
+            ceiling.world = [[1.,0.,0.,0.],[0.,1.,0.,0.32],[0.,0.,1.,0.]];
+            ceiling.prev_world = ceiling.world;
+            let mean = |rig: &Rig| {
+                let texture = rig.render.targets(0).unwrap().occlusion.texture();
+                assert_eq!([texture.width(),texture.height()], [320,200]);
+                let data = rig.read_rgba(texture);
+                let mut total = 0.;
+                for y in 90..110 {
+                    for x in 144..176 {
+                        total += f32::from(data[(y*320+x)*4+3] as i8) / 127.;
+                    }
+                }
+                total / 640.
+            };
+            for _ in 0..8 { rig.draw(); }
+            let open = mean(&rig);
+            rig.world.views[0].settings.rays.occlusion = true;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                rig.draw();
+                let rays = rig.render.stats().rays;
+                if rays.occlusion || rays.status == crate::RayStatus3D::Unsupported || std::time::Instant::now() >= deadline { break; }
+            }
+            let rays = rig.render.stats().rays;
+            assert!(rays.occlusion && !rays.rtxgi && !rays.reflections && !rays.sun_shadows, "{rays:?}");
+            assert_eq!(rays.hit_bytes,0);
+            for _ in 0..10 { rig.draw(); }
+            let closed = mean(&rig);
+            rig.world.views[0].settings.rays.occlusion = false;
+            rig.draw();
+            let restored = mean(&rig);
+            assert!(!rig.render.stats().rays.occlusion);
+            eprintln!("Ambient occlusion on floor, screen / traced / screen: {open} / {closed} / {restored}");
+            assert!(open < 0.12 && closed > open + 0.42 && restored < 0.12, "{rays:?}");
         }
 
         /// The reflected emissive sheet is behind the camera and marked as

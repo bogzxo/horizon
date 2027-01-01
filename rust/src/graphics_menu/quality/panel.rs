@@ -382,6 +382,9 @@ impl GraphicsWindow3D {
                         {
                             "Choose DLSS first"
                         }
+                        Row::RayOcclusion if current.graphics.ambient_occlusion == crate::components3d::Switch3D::Off => {
+                            "Occlusion off"
+                        }
                         Row::RayReflections if current.graphics.reflections == crate::components3d::Switch3D::Off => {
                             "Reflections off"
                         }

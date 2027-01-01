@@ -283,7 +283,7 @@ pub(super) struct GtaoInputs {
     pub far: f32,
     pub most: f32,
     pub keep: u32,
-    pub _pad: u32,
+    pub ray_reach: f32,
 }
 
 /// `PostInputs` in state.wgsl.

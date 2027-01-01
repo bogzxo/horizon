@@ -494,7 +494,9 @@ impl Passes {
             Hair => self.strands.record(ctx),
             Gtao => {
                 self.debug.surfaces(ctx);
-                self.post.gtao(ctx);
+                self.post.gtao(ctx,
+                    #[cfg(not(target_arch = "wasm32"))] &mut self.light.rays,
+                );
             }
             Gi => {
                 self.gi.record(ctx);

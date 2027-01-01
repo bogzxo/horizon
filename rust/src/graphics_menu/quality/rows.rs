@@ -25,6 +25,7 @@ pub(super) enum Row {
     Aa,
     Sun,
     RayReflections,
+    RayOcclusion,
     RtxGi,
     Reach,
     Geometry,
@@ -49,7 +50,7 @@ use Row::*;
 pub(super) const SECTIONS: [(&str, &[Row]); 4] = [
     ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog, NisSharpness]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa, Vibrance, Boost]),
-    ("Ray tracing", &[Sun, RtxGi, RayReflections, Reach, Geometry, Cache, History, Cells]),
+    ("Ray tracing", &[Sun, RtxGi, RayReflections, RayOcclusion, Reach, Geometry, Cache, History, Cells]),
     ("Display", &[Reconstruction, Latency, Limit, Generation, Warp, WarpLimit, Denoise, Model]),
 ];
 
@@ -63,7 +64,7 @@ pub(super) const VIEWPORT: [(&str, &[Row]); 4] = [
 pub(super) const METAL_DISPLAY: [(&str, &[Row]); 4] = [
     ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
     ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
-    ("Ray tracing", &[Sun, RayReflections, Reach, Geometry]),
+    ("Ray tracing", &[Sun, RayReflections, RayOcclusion, Reach, Geometry]),
     ("Display", &[Reconstruction, Warp, WarpLimit]),
 ];
 
@@ -114,6 +115,7 @@ impl Row {
             Aa => "Temporal AA",
             Sun => "Ray-traced sun",
             RayReflections => "Ray-traced reflections",
+            RayOcclusion => "Ray-traced occlusion",
             RtxGi => "NVIDIA RTXGI",
             Reach => "Ray distance",
             Geometry => "Geometry budget",
@@ -153,6 +155,7 @@ impl Row {
             Bloom => "Spreads highlights around bright lights and emissive surfaces.",
             Aa => "Combines earlier samples to reduce shimmer on fine edges.",
             Sun => "Traces direct sunlight against opaque meshes, including casters outside the camera view.",
+            RayOcclusion => "Shade corners from nearby opaque surfaces even outside the camera view. Uses the ambient occlusion filter.",
             RayReflections => {
                 "Reflects off-screen objects in mirrors and glossy surfaces. Requires Reflections in Lighting."
             }
@@ -214,7 +217,10 @@ impl Row {
             RayReflections if current.graphics.reflections == Switch3D::Off => {
                 Some("Enable Reflections in Lighting first.")
             }
-            Sun | RayReflections | Reach | Geometry => caps.rays,
+            RayOcclusion if current.graphics.ambient_occlusion == Switch3D::Off => {
+                Some("Enable Ambient occlusion in Lighting first.")
+            }
+            Sun | RayReflections | RayOcclusion | Reach | Geometry => caps.rays,
             RtxGi | Cache | History | Cells => caps.gi,
             Denoise if caps.ray_reconstruction.is_some() => caps.ray_reconstruction,
             Denoise | Model if !has_dlss => Some("Select DLSS or DLAA under Upscaling first."),
@@ -285,6 +291,7 @@ impl Row {
             Bloom => step(&mut v.bloom, modes, delta),
             Aa => step(&mut v.antialiasing, modes, delta),
             Sun => step(&mut v.ray_shadows, modes, delta),
+            RayOcclusion => step(&mut v.ray_occlusion, modes, delta),
             RayReflections => step(&mut v.ray_reflections, modes, delta),
             RtxGi => step(&mut v.rtxgi, modes, delta),
             Reach => step(
@@ -531,6 +538,7 @@ impl Row {
             Bloom => on(view.bloom),
             Aa => on(view.taa),
             Sun => on(rays.sun_shadows),
+            RayOcclusion => on(rays.occlusion && view.gtao),
             RayReflections => on(rays.reflections),
             RtxGi => on(rays.rtxgi),
             Reach => format!("{:.0} m", rays.reach()),
