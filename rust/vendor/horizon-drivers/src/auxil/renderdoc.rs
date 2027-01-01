@@ -1,5 +1,5 @@
 //! RenderDoc integration - <https://renderdoc.org/>
-#![cfg_attr(not(any(feature = "gles", feature = "vulkan")), allow(dead_code))]
+#![cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 
 use alloc::format;
 use alloc::string::String;
