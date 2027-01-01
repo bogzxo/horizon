@@ -27,6 +27,7 @@ pub struct RtxGiInputs<'a> {
     pub hits: &'a Buffer,
     pub instances: &'a Buffer,
     pub slots: &'a Buffer,
+    /// Two float4s per material, diffuse RGB and emission RGB, alphas reserved.
     pub materials: &'a Buffer,
     pub lamps: &'a Buffer,
     pub samples: &'a TextureView,

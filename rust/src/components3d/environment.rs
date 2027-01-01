@@ -164,6 +164,15 @@ pub struct Environment3D {
     /// Memory budget in MiB for resident ray meshes.
     #[serde(default)]
     pub ray_geometry_mib: Option<u32>,
+    /// Maximum size of the RTXGI spatial cache per view in MiB.
+    #[serde(default)]
+    pub ray_cache_mib: Option<u32>,
+    /// Maximum frames of cache accumulation before weighting new light.
+    #[serde(default)]
+    pub ray_history: Option<u32>,
+    /// Spatial cache resolution. Increase it for finer indirect detail.
+    #[serde(default)]
+    pub ray_scene_scale: Option<f32>,
     /// Smooths edges with the help of earlier frames.
     pub antialiasing: bool,
     /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
@@ -245,6 +254,9 @@ impl Default for Environment3D {
             rtxgi: Switch3D::Auto,
             ray_distance: None,
             ray_geometry_mib: None,
+            ray_cache_mib: None,
+            ray_history: None,
+            ray_scene_scale: None,
             antialiasing: true,
             reflections: Switch3D::Auto,
         }

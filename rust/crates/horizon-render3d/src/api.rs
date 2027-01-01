@@ -868,14 +868,30 @@ pub struct RaySettings3D {
     pub distance: f32,
     /// Upper bound on resident mesh acceleration structures, in MiB.
     pub geometry_mib: u32,
+    /// Maximum spatial radiance cache per view, in MiB. 10, 20, 40, 80 and
+    /// 160 select powers of two. Does not include screen history.
+    pub cache_mib: u32,
+    /// Frames of diffuse radiance to accumulate. Shorter reacts faster.
+    pub history: u32,
+    /// Higher values select smaller world-space cells.
+    pub scene_scale: f32,
 }
 
 impl Default for RaySettings3D {
-    fn default() -> Self { Self { sun_shadows: false, rtxgi: false, distance: 128., geometry_mib: 192 } }
+    fn default() -> Self {
+        Self {
+            sun_shadows: false, rtxgi: false, distance: 128., geometry_mib: 192,
+            cache_mib: 40, history: 16, scene_scale: 32.,
+        }
+    }
 }
 
 impl RaySettings3D {
     pub fn enabled(self) -> bool { self.sun_shadows || self.rtxgi }
+    pub fn cache_entries(self) -> u32 {
+        let entries = u64::from(self.cache_mib.min(160)) * (1 << 20) / 40;
+        if entries < 65536 { 0 } else { 1 << entries.ilog2() }
+    }
     pub fn reach(self) -> f32 {
         if self.distance.is_finite() { self.distance.clamp(1., 16384.) } else { Self::default().distance }
     }
@@ -897,6 +913,11 @@ pub enum RayStatus3D {
 pub struct RayStats3D {
     pub backend: &'static str,
     pub gi_fallback: Option<&'static str>,
+    /// Spatial caches and per-view screen history, in bytes.
+    pub gi_bytes: u64,
+    pub gi_entries: u32,
+    /// Candidate secondary rays in this frame, before background rejection.
+    pub gi_queries: u64,
     pub status: RayStatus3D,
     pub meshes: u32,
     pub instances: u32,

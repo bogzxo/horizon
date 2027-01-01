@@ -496,7 +496,11 @@ impl Passes {
                 self.debug.surfaces(ctx);
                 self.post.gtao(ctx);
             }
-            Gi => self.gi.record(ctx),
+            Gi => {
+                self.gi.record(ctx);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.light.rays.record_indirect(ctx);
+            }
             Reflections => self.probe.record(ctx),
             Lighting => self.light.lighting(ctx),
             Sky => self.sky.record(ctx),

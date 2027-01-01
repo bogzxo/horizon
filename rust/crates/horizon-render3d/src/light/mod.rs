@@ -275,6 +275,8 @@ struct ViewGroup {
     contacts: Option<bend::Contacts>,
     #[cfg(not(target_arch = "wasm32"))]
     traced: Option<crate::rays::RaySun>,
+    #[cfg(not(target_arch = "wasm32"))]
+    irradiance: Option<horizon_gpu::TextureView>,
     /// For each of `ViewResources::indirect`.
     groups: [horizon_gpu::BindGroup; 2],
     /// Writes the bits that `groups` read.
@@ -667,6 +669,8 @@ impl Light {
     }
 
     pub fn is_making(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.rays.indirect.is_making() { return true; }
         self.swaying.is_making() || self.daylight.is_making() || self.hair.is_making() || self.responses.is_making()
     }
 
@@ -719,9 +723,21 @@ impl Light {
             (15, list.as_entire_binding()),
             (16, TextureView(&targets.lit_before)),
         ]);
-        let groups = targets.indirect.each_ref().map(lit);
+        let images = &targets.indirect;
+        #[cfg(not(target_arch = "wasm32"))]
+        let irradiance = self.rays.indirect.images(ctx).map(|(views, _)| views);
+        #[cfg(not(target_arch = "wasm32"))]
+        let images = irradiance.unwrap_or(images);
+        let groups = images.each_ref().map(lit);
         let bits = bind(gpu, "lights that reach a pixel", &self.layouts[BITS][0], &to_bits);
-        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, contacts, #[cfg(not(target_arch = "wasm32"))] traced, groups, bits, list }
+        ViewGroup {
+            made_for: [scene.generation(), targets.generation()], froxel, inputs, contacts,
+            #[cfg(not(target_arch = "wasm32"))]
+            traced,
+            #[cfg(not(target_arch = "wasm32"))]
+            irradiance: irradiance.map(|images| images[0].clone()),
+            groups, bits, list,
+        }
     }
 
     fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
@@ -769,7 +785,9 @@ impl Light {
         self.rays.prepare_sun(ctx);
         if self.views[ctx.view_index].as_ref().is_none_or(|v| {
             #[cfg(not(target_arch = "wasm32"))]
-            if v.traced.as_ref().map(|s| &s.scene) != self.rays.sun_scene(ctx) { return true; }
+            if v.traced.as_ref().map(|s| &s.scene) != self.rays.sun_scene(ctx)
+                || v.irradiance.as_ref() != self.rays.indirect.images(ctx).map(|(images, _)| &images[0])
+            { return true; }
             v.made_for != made_for || v.contacts.is_some() != wants_contacts(ctx)
         }) {
             self.views[ctx.view_index] = Some(self.view_group(ctx));
@@ -828,6 +846,10 @@ impl Light {
         let (Some(scene), Some(view), Some((_, sky))) = (&self.scene, &self.views[ctx.view_index], sky) else { return };
         // Not before, because the steps since the masks may have replaced an image, and then the inputs are new and empty.
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
+        let (now, has_image) = (ctx.targets.indirect_now, ctx.targets.indirect[ctx.targets.indirect_now].texture().width() > 1);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (gi, now, has_image) = self.rays.indirect.images(ctx)
+            .map_or((gi, now, has_image), |(_, i)| (crate::GiMode::Probes as u32, i, true));
         // The faces of the light probes come right behind the views of the world.
         let for_probe = ctx.view_index == ctx.world.views.len();
         let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
@@ -845,7 +867,7 @@ impl Light {
         let single = mode != 0 && !list && capture == 0
             && ctx.view.settings.vegetation.is_some()
             && ctx.view.settings.landscape_light == crate::LandscapeLight::Quality
-            && (gi < crate::GiMode::Probes as u32 || ctx.targets.indirect[ctx.targets.indirect_now].texture().width() == 1)
+            && (gi < crate::GiMode::Probes as u32 || !has_image)
             && crate::trial::FOREST_SUN.on() && crate::trial::FOREST_BITS.on()
             && !crate::trial::LIGHT_COUNTS.on() && !crate::trial::LEAVE_OUT.on();
         let daylight = if single && mode == 2 {
@@ -946,7 +968,6 @@ impl Light {
         if counting {
             self.counts.end(ctx.gpu, &mut ctx.encoder);
         }
-        let now = ctx.targets.indirect_now;
         let pass = ctx.encoder.over_hdr(ctx.targets, "lighting");
         pass.set_bind_group(0, &view.groups[now], &[]);
         pass.set_bind_group(1, &scene.lights, &[]);

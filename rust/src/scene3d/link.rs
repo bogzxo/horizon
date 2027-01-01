@@ -215,6 +215,7 @@ impl Link {
             5 => "graphics pipelines",
             6 => "probe lighting",
             7 => "collision or plant preparation",
+            8 => "native ray geometry",
             _ => "the first complete frame",
         };
         let frames = self.whole.load(Ordering::Acquire);
@@ -1080,11 +1081,12 @@ impl SceneRenderer3D {
         // Pages that throw each other out in a full heap are read for ever.
         let lacks_pages = !gives_up && (pages[1] > 0 || self.reads.load(Ordering::Acquire) > 0);
         // Grass that was painted is there some frames after its ground, and only then its pipelines are made.
-        let lacks = brings || jumped || lacks_pages || gets_finer || self.render.is_making();
+        let ray_geometry = self.render.stats().rays.pending > 0;
+        let lacks = brings || jumped || lacks_pages || gets_finer || ray_geometry || self.render.is_making();
         let waits_for_light = self.waits_for_light(frame, lacks);
         if lacks || waits_for_light {
             let reason = if brings { 1 } else if jumped { 2 } else if lacks_pages { 3 }
-                else if gets_finer { 4 } else if lacks { 5 } else { 6 };
+                else if gets_finer { 4 } else if ray_geometry { 8 } else if lacks { 5 } else { 6 };
             frame.link.pending.store(reason, Ordering::Release);
         }
         frame.link.drew(lacks || waits_for_light);

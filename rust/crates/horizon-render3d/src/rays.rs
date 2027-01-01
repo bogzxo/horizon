@@ -15,10 +15,15 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+mod indirect;
 mod sun;
 pub(crate) use sun::RaySun;
 
-const MAX_JOBS: usize = 4;
+// The page pool, not this submission window, sets thread count. Some
+// districts have hundreds of tiny meshes. Bound both count and volume so
+// their cold start doesn't take a frame for every four chairs.
+const MAX_JOBS: usize = 64;
+const PENDING_TRIANGLES: u64 = 500_000;
 const MAX_TRIANGLES: u64 = 2_000_000;
 const UPLOAD_TRIANGLES: usize = 250_000;
 const MAX_INSTANCES: usize = 65_536;
@@ -132,6 +137,7 @@ impl Entry {
 #[derive(Default)]
 pub(crate) struct RayWorld {
     cache: HashMap<Key, Entry>,
+    pub(crate) indirect: indirect::Indirect,
     pub scene: Option<RayScene>,
     pub stats: RayStats3D,
     pub sun: Option<horizon_gpu::ComputePipeline>,
@@ -210,29 +216,66 @@ impl RayWorld {
     }
 
     pub fn prepare(&mut self, gpu: &Gpu, world: &RenderWorld3D, stream: &Stream, jobs: &dyn PageJobs) -> RayStats3D {
-        let mut active = world.views.iter().map(|v| v.settings.rays).filter(|s| s.enabled());
-        let Some(largest) = active.by_ref().map(|s| s.geometry_mib).max() else {
-            if self.stats.status != RayStatus3D::Off {
-                *self = Self::default();
+        let effects = || world.views.iter().map(|v| v.settings.rays);
+        let sun = effects().any(|s| s.sun_shadows)
+            && world.environment.flags & SUN_SHADOWS != 0
+            && world.environment.sun_color.iter().any(|&x| x > 0.);
+        let gi = effects().any(|s| s.rtxgi);
+        let requested = sun || gi;
+        let supported = gpu.caps.ray_queries && requested;
+        let mut fallback = None;
+        if gi && supported {
+            fallback = self.indirect.reason(gpu);
+            if fallback.is_none() && !effects().any(|s| s.rtxgi && s.cache_entries() > 0) {
+                fallback = Some("RTXGI cache budget below 3 MiB");
             }
+        }
+        let use_cache = gi && fallback.is_none() && supported;
+        let largest =
+            effects().filter(|s| (sun && s.sun_shadows) || (use_cache && s.rtxgi)).map(|s| s.geometry_mib).max();
+        if !supported || largest.is_none() {
+            if self.limit != 0 || !self.cache.is_empty() || self.scene.is_some() {
+                self.indirect.release();
+                *self = Self { indirect: std::mem::take(&mut self.indirect), ..Default::default() };
+            }
+            let status = if requested { RayStatus3D::Unsupported } else { RayStatus3D::Off };
+            self.stats = RayStats3D { status, gi_fallback: fallback, ..Default::default() };
             return self.stats;
-        };
-        if !gpu.caps.ray_queries {
-            return RayStats3D { status: RayStatus3D::Unsupported, ..Default::default() };
         }
-        let limit = u64::from(largest.min(4096)) * MIB;
+        let limit = u64::from(largest.unwrap().min(4096)) * MIB;
         if self.limit != limit {
-            *self = Self { limit, ..Default::default() };
+            self.indirect.release();
+            *self = Self { limit, indirect: std::mem::take(&mut self.indirect), ..Default::default() };
         }
+        self.stats = self.geometry(gpu, world, stream, jobs, sun);
+        self.stats.rtxgi = false;
+        self.stats.gi_bytes = 0;
+        self.stats.gi_queries = 0;
+        self.stats.gi_entries = 0;
+        self.stats.gi_fallback = fallback;
+        if use_cache && let Some(scene) = self.scene.as_ref() {
+            self.indirect.prepare(gpu, world, scene, &self.cache, &self.meshes, &mut self.stats);
+        } else {
+            self.indirect.release();
+        }
+        self.stats
+    }
+
+    fn geometry(
+        &mut self,
+        gpu: &Gpu,
+        world: &RenderWorld3D,
+        stream: &Stream,
+        jobs: &dyn PageJobs,
+        shadow: bool,
+    ) -> RayStats3D {
+        let limit = self.limit;
         let views = world
             .views
             .iter()
             .filter(|v| v.settings.rays.enabled())
             .map(|v| (v.camera.position.floor().as_ivec3().to_array(), v.settings.rays.reach().to_bits()));
         let same_views = views.clone().eq(self.views.iter().copied());
-        let shadow = world.views.iter().any(|v| v.settings.rays.sun_shadows)
-            && world.environment.flags & SUN_SHADOWS != 0
-            && world.environment.sun_color.iter().any(|&x| x > 0.);
         if self.stats.status != RayStatus3D::Off
             && !self.waiting()
             && same_views
@@ -269,6 +312,12 @@ impl RayWorld {
             RayStats3D { backend, rebuilds: self.stats.rebuilds, refits: self.stats.refits, ..Default::default() };
         let mut jobs_left =
             MAX_JOBS.saturating_sub(self.cache.values().filter(|e| matches!(e.state, State::Reading(_))).count());
+        let mut decoding = self
+            .cache
+            .values()
+            .filter(|e| matches!(e.state, State::Reading(_)))
+            .map(|e| e.asset.header().source_triangles)
+            .sum::<u64>();
         let max = MAX_INSTANCES.min(gpu.device.limits().max_tlas_instance_count as usize);
         for (index, inst) in world.instances.iter().enumerate() {
             if !instance_casts_shadow(inst.flags)
@@ -291,11 +340,12 @@ impl RayWorld {
                 continue;
             }
             if self.cache.get(&key).is_none_or(|e| !Arc::ptr_eq(&e.asset, asset)) {
-                if jobs_left == 0 {
+                if jobs_left == 0 || decoding >= PENDING_TRIANGLES {
                     stats.pending += 1;
                     continue;
                 }
                 jobs_left -= 1;
+                decoding += asset.header().source_triangles;
                 self.cache.insert(key, Entry::request(asset, key, jobs));
             }
             let entry = self.cache.get_mut(&key).unwrap();
@@ -322,7 +372,16 @@ impl RayWorld {
                 }
             }
         }
+        let evicted = self.cache.values().any(|e| !e.touched && matches!(e.state, State::Ready(..)));
         self.cache.retain(|_, e| e.touched);
+        if evicted {
+            // Only retry budget refusals after space really became available.
+            let before = self.cache.len();
+            self.cache.retain(|_, e| !matches!(e.state, State::Budget));
+            if self.cache.len() != before {
+                stats.pending += 1;
+            }
+        }
         if self.next_meshes.is_empty() {
             self.scene = None;
         } else if self.scene.is_none() || self.meshes != self.next_meshes {
@@ -378,7 +437,6 @@ impl RayWorld {
                 stats.skipped
             );
         }
-        self.stats = stats;
         stats
     }
 }

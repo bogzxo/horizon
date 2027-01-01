@@ -142,12 +142,12 @@ bool trace(RayDesc ray, out Surface s) {
     uint index = hits.Load(4 * q.CommittedInstanceIndex()) + q.CommittedPrimitiveIndex();
     uint2 primitive = hits.Load2(8 * index);
     uint slot = instances.Load(128 * i + 100) + primitive.y;
-    uint material = slots.Load(4 * slot) * 128;
+    uint material = slots.Load(4 * slot) * 32;
     s.t = q.CommittedRayT();
     s.p = ray.Origin + s.t * ray.Direction;
     s.n = normalize(mul(decode(primitive.x), (float3x3)q.CommittedWorldToObject3x4()));
     if (dot(s.n, ray.Direction) > 0) s.n = -s.n;
-    s.diffuse = saturate(asfloat(materials.Load3(material))) * (1 - saturate(asfloat(materials.Load(material + 32))));
+    s.diffuse = saturate(asfloat(materials.Load3(material)));
     s.emission = max(0.0, asfloat(materials.Load3(material + 16)));
     return true;
 }
@@ -166,14 +166,23 @@ float3 direct(Surface s, inout uint seed) {
     float facing = saturate(dot(s.n, toSun));
     float3 e = 0;
     if (facing > 0 && any(sunlight > 0) && openTo(origin, toSun, reach)) e = sunlight * facing;
-    // One randomly selected local light per segment. Its inverse selection
-    // probability keeps the estimate unbiased regardless of the light count.
+    // Stratified importance resampling. Form an irradiance estimate from
+    // several cheap candidates, then spend a single visibility ray on one
+    // selected in proportion to its contribution. With few lamps test all.
     if (lightCount != 0) {
-        uint base = 64 * min(uint(rand1(seed) * lightCount), lightCount - 1);
-        float4 pos = asfloat(lamps.Load4(base));
-        float3 delta = pos.xyz + (camera - s.p);
-        float d2 = max(dot(delta, delta), 1.0e-8);
-        if (d2 < pos.w * pos.w && dot(delta, s.n) > 0) {
+        const uint count = min(lightCount, 12u);
+        float spacing = float(lightCount) / count;
+        float start = rand1(seed);
+        float sum = 0;
+        float3 chosen = 0;
+        float3 toward = 0;
+        float lengthToLight = 0;
+        [loop] for (uint j = 0; j < count; ++j) {
+            uint base = 64 * min(uint((j + start) * spacing), lightCount - 1);
+            float4 pos = asfloat(lamps.Load4(base));
+            float3 delta = pos.xyz + (camera - s.p);
+            float d2 = max(dot(delta, delta), 1.0e-8);
+            if (d2 >= pos.w * pos.w || dot(delta, s.n) <= 0) continue;
             float3 dir = delta * rsqrt(d2);
             float f = d2 / (pos.w * pos.w);
             float radius = asfloat(lamps.Load(base + 52));
@@ -184,10 +193,16 @@ float3 direct(Surface s, inout uint seed) {
                 float a = saturate((-dot(cone.xyz, dir) - cone.w) / max(inner - cone.w, 0.0001));
                 w *= a*a;
             }
-            if (w > 0 && openTo(origin, dir, sqrt(d2))) {
-                e += asfloat(lamps.Load3(base + 16)) * (lightCount * w * saturate(dot(s.n, dir)));
+            float3 irradiance = asfloat(lamps.Load3(base + 16)) * (w * saturate(dot(s.n, dir)));
+            float power = dot(irradiance, float3(0.25,0.5,0.25));
+            sum += power;
+            if (power > 0 && rand1(seed) * sum < power) {
+                chosen = irradiance / power;
+                toward = dir;
+                lengthToLight = sqrt(d2);
             }
         }
+        if (sum > 0 && openTo(origin, toward, lengthToLight)) e += chosen * (sum * spacing);
     }
     return min(s.emission + e * s.diffuse / pi, 60000.0);
 }

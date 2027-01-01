@@ -644,6 +644,9 @@ pub struct ByHand3D {
     pub rtxgi: Switch3D,
     pub ray_distance: Option<f32>,
     pub ray_geometry_mib: Option<u32>,
+    pub ray_cache_mib: Option<u32>,
+    pub ray_history: Option<u32>,
+    pub ray_scene_scale: Option<f32>,
     pub antialiasing: Switch3D,
     pub bloom: Switch3D,
 }
@@ -664,6 +667,9 @@ impl ByHand3D {
         settings.rays.rtxgi = self.rtxgi.or(settings.rays.rtxgi);
         if let Some(distance) = self.ray_distance { settings.rays.distance = distance; }
         if let Some(limit) = self.ray_geometry_mib { settings.rays.geometry_mib = limit; }
+        if let Some(limit) = self.ray_cache_mib { settings.rays.cache_mib = limit; }
+        if let Some(frames) = self.ray_history { settings.rays.history = frames; }
+        if let Some(scale) = self.ray_scene_scale { settings.rays.scene_scale = scale; }
         settings.taa = self.antialiasing.or(settings.taa);
         settings.bloom = self.bloom.or(settings.bloom);
     }

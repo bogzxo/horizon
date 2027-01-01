@@ -759,6 +759,8 @@ impl Render3D {
         }
         passes.gi.pace.frame_ends(encoder);
         self.picks.end(encoder);
+        #[cfg(not(target_arch = "wasm32"))]
+        { self.stats.rays = passes.light.rays.stats; }
         self.stats.shadows_waiting = passes.shadow.is_waiting();
         self.stats.instances = world.instances.len() as u32;
         self.stats.error_px = error_px;

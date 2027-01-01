@@ -211,6 +211,11 @@ impl PipelineLayout {
     }
 }
 impl ComputePipeline {
+    /// Optional effects may keep their existing provider on a compilation
+    /// failure. The diagnostic is still delivered through the error scope.
+    pub fn is_valid(&self) -> bool {
+        self.0.raw.is_some()
+    }
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
         self.0.layout.group(index)
     }

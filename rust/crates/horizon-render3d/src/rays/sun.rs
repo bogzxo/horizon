@@ -43,6 +43,7 @@ impl RayWorld {
         if ctx.targets.capture
             || !ctx.view.settings.rays.sun_shadows
             || !self.stats.sun_shadows
+            || self.sun.as_ref().is_some_and(|program| !program.is_valid())
             || Vec3::from_array(ctx.seen_environment().sun_direction).try_normalize().is_none()
         {
             return None;
@@ -53,6 +54,10 @@ impl RayWorld {
     pub fn prepare_sun(&mut self, ctx: &FrameContext<'_>) {
         if self.sun.is_none() && self.sun_scene(ctx).is_some() {
             self.sun = Some(make(ctx.gpu));
+        }
+        if self.sun.as_ref().is_some_and(|program| !program.is_valid()) {
+            self.stats.sun_shadows = false;
+            self.stats.status = RayStatus3D::Limited;
         }
     }
 }

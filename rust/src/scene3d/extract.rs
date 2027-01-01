@@ -2458,6 +2458,9 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     settings.rays.rtxgi = look.rtxgi.or(settings.rays.rtxgi);
     if let Some(distance) = look.ray_distance { settings.rays.distance = distance; }
     if let Some(limit) = look.ray_geometry_mib { settings.rays.geometry_mib = limit; }
+    if let Some(limit) = look.ray_cache_mib { settings.rays.cache_mib = limit; }
+    if let Some(frames) = look.ray_history { settings.rays.history = frames; }
+    if let Some(scale) = look.ray_scene_scale { settings.rays.scene_scale = scale; }
     settings.reflections = switch(look.reflections, settings.reflections);
     if let Some(wanted) = look.gi.mode.mode() {
         settings.gi = if is_free { wanted } else { wanted.min(settings.gi) };
