@@ -464,6 +464,13 @@ impl GraphicsWindow3D {
         true
     }
 
+    /// Paint over an editor viewport. Its redraws are independent of game frames,
+    /// so they must not enter the presentation timing or the frame generation rate.
+    #[cfg(feature = "editor")]
+    pub fn paint_viewport(&mut self, ctx: &mut horizon_ui::Paint<'_>, area: Rect, stats: &Stats3D) {
+        self.draw(ctx.canvas, area, 0.0, Some(stats), None);
+    }
+
     /// Paint on the native UI canvas. Render timing uses real frames only.
     pub fn draw(
         &mut self,
