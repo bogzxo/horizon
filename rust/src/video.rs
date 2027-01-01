@@ -33,7 +33,7 @@ pub enum Latency {
 }
 
 /// Insert this resource into the engine to configure the running player.
-/// Zero extra frames leaves the ordinary presentation path untouched.
+/// With dynamic generation off and zero extra frames, presentation is unchanged.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VideoSettings {
     pub latency: Latency,
@@ -44,9 +44,14 @@ pub struct VideoSettings {
     /// An optional driver frame interval in microseconds. Zero is uncapped.
     pub interval_us: u32,
     pub extra_frames: u32,
+    /// Dynamic frame generation supersedes a fixed multiplier. Some(0) follows display refresh.
+    pub dynamic_target_hz: Option<u32>,
 }
 
 impl VideoSettings {
+    pub fn generation_requested(self) -> bool {
+        self.extra_frames > 0 || self.dynamic_target_hz.is_some()
+    }
     /// NVIDIA Frame Generation requires Reflex on every real frame.
     pub fn effective_latency(self) -> Latency {
         self.available_latency(true)
@@ -54,7 +59,7 @@ impl VideoSettings {
 
     fn available_latency(self, generation_supported: bool) -> Latency {
         if self.latency == Latency::Off
-            && (generation_supported && self.extra_frames > 0
+            && (generation_supported && self.generation_requested()
                 || matches!(self.warp, WarpMode::ReflexPrediction | WarpMode::Reflex2))
         {
             Latency::On
@@ -182,6 +187,8 @@ pub struct PresentationReport {
     pub latency: Latency,
     pub extra_requested: u32,
     pub extra_configured: u32,
+    pub dynamic_requested_hz: Option<u32>,
+    pub dynamic_configured_hz: Option<u32>,
     /// Number of frames actually displayed according to the driver.
     pub presented: Option<u32>,
     pub status_flags: u32,

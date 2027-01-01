@@ -40,37 +40,45 @@ pub(super) enum Row {
     WarpLimit,
     Denoise,
     Model,
+    NisSharpness,
+    Vibrance,
+    Boost,
 }
 
 use Row::*;
 pub(super) const SECTIONS: [(&str, &[Row]); 4] = [
-    ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
-    ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
+    ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog, NisSharpness]),
+    ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa, Vibrance, Boost]),
     ("Ray tracing", &[Sun, RtxGi, RayReflections, Reach, Geometry, Cache, History, Cells]),
     ("Display", &[Reconstruction, Latency, Limit, Generation, Warp, WarpLimit, Denoise, Model]),
 ];
 
 pub(super) const VIEWPORT: [(&str, &[Row]); 4] = [
-    ("Quality", &[Detail, Textures, Shadows, Foliage, Fog]),
-    ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom]),
+    ("Quality", &[Detail, Textures, Shadows, Foliage, Fog, NisSharpness]),
+    ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Vibrance, Boost]),
     SECTIONS[2],
     ("Camera", &[Reconstruction, Scale, Aa, ViewWarp, WarpLimit, Denoise, Model]),
 ];
 
 pub(super) const METAL_DISPLAY: [(&str, &[Row]); 4] = [
-    SECTIONS[0],
-    SECTIONS[1],
+    ("Quality", &[Scale, Detail, Textures, Shadows, Foliage, Fog]),
+    ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom, Aa]),
     ("Ray tracing", &[Sun, RayReflections, Reach, Geometry]),
     ("Display", &[Reconstruction, Warp, WarpLimit]),
 ];
 
-pub(super) const METAL_VIEWPORT: [(&str, &[Row]); 4] =
-    [VIEWPORT[0], VIEWPORT[1], METAL_DISPLAY[2], ("Camera", &[Reconstruction, Scale, Aa, ViewWarp, WarpLimit])];
+pub(super) const METAL_VIEWPORT: [(&str, &[Row]); 4] = [
+    ("Quality", &[Detail, Textures, Shadows, Foliage, Fog]),
+    ("Lighting", &[Gi, Reflections, Contact, Ambient, Bloom]),
+    METAL_DISPLAY[2],
+    ("Camera", &[Reconstruction, Scale, Aa, ViewWarp, WarpLimit]),
+];
 
 fn supported(value: Upscaling3D, caps: &Support) -> bool {
     use Upscaling3D::*;
     match value {
         Auto | Native => true,
+        NisSharpen | NisQuality | NisPerformance => caps.nis.is_none(),
         MetalFxSpatial | MetalFxSpatialPerformance => caps.metal_fx_spatial,
         MetalFxQuality | MetalFxPerformance => caps.metal_fx_temporal,
         MetalFxDenoised | MetalFxDenoisedPerformance => caps.metal_fx_denoised,
@@ -120,6 +128,9 @@ impl Row {
             WarpLimit => "Maximum turn",
             Denoise => "Ray Reconstruction",
             Model => "DLSS model",
+            NisSharpness => "NIS sharpness",
+            Vibrance => "RTX Dynamic Vibrance",
+            Boost => "Saturation boost",
         }
     }
 
@@ -155,7 +166,12 @@ impl Row {
             Cache => "Memory per view for indirect light. More space can reduce flicker in large scenes.",
             History => "More frames smooth the light. Fewer frames respond faster when lights move.",
             Cells => "Higher detail uses smaller cells to separate light on nearby surfaces.",
-            Reconstruction => "DLSS reconstructs output from fewer pixels. DLAA improves edges at full resolution.",
+            Reconstruction => {
+                "DLSS uses motion and depth. DLAA keeps full resolution. NIS scales or sharpens after temporal AA."
+            }
+            NisSharpness => "Controls the strength of edge sharpening with NVIDIA Image Scaling.",
+            Vibrance => "Enhances scene colors after tone mapping. Interface colors stay unchanged.",
+            Boost => "Raises saturation in the scene when RTX Dynamic Vibrance is enabled.",
             Latency => {
                 "Reduces queued work before display. Boost also requests higher GPU clocks and may use more power."
             }
@@ -180,6 +196,15 @@ impl Row {
         let mode = current.graphics.upscaling;
         let has_dlss = caps.dlss.is_none() && mode.uses_dlss();
         match self {
+            NisSharpness if caps.nis.is_some() => caps.nis,
+            NisSharpness if !mode.uses_nis() => Some("Choose NIS under Upscaling first."),
+            Vibrance | Boost if caps.dynamic_vibrance.is_some() => caps.dynamic_vibrance,
+            Boost if current.graphics.dynamic_vibrance == Some(0.) => {
+                Some("Enable RTX Dynamic Vibrance to adjust saturation.")
+            }
+            Scale | Aa if mode.uses_nis() && caps.nis.is_none() => {
+                Some("NIS uses temporal anti-aliasing at its own scale. Select Native to adjust them.")
+            }
             Scale | Aa if has_dlss => {
                 Some("DLSS controls render scale and anti-aliasing. Choose Native under Upscaling to adjust them.")
             }
@@ -199,7 +224,9 @@ impl Row {
             }
             Warp if cfg!(target_arch = "wasm32") => Some("Camera warp requires a native player."),
             Generation if caps.generation.is_some() => caps.generation,
-            Generation if !has_dlss && current.extra_frames.unwrap_or(0) == 0 => {
+            Generation
+                if !has_dlss && current.extra_frames.unwrap_or(0) == 0 && current.dynamic_target_hz.is_none() =>
+            {
                 Some("Select DLSS or DLAA first. Frame generation also turns on Reflex.")
             }
             _ => None,
@@ -208,6 +235,22 @@ impl Row {
 
     pub(super) fn change(self, preset: &mut Preset3D, caps: &Support, delta: i32) -> &'static str {
         let v = &mut preset.graphics;
+        let amounts = &[
+            (None, "Auto"),
+            (Some(0.00), "0%"),
+            (Some(0.10), "10%"),
+            (Some(0.20), "20%"),
+            (Some(0.25), "25%"),
+            (Some(0.30), "30%"),
+            (Some(0.40), "40%"),
+            (Some(0.50), "50%"),
+            (Some(0.60), "60%"),
+            (Some(0.70), "70%"),
+            (Some(0.75), "75%"),
+            (Some(0.80), "80%"),
+            (Some(0.90), "90%"),
+            (Some(1.00), "100%"),
+        ];
         let modes = &[(Switch3D::Auto, "Auto"), (Switch3D::On, "On"), (Switch3D::Off, "Off")];
         match self {
             Scale => step(
@@ -303,6 +346,9 @@ impl Row {
                 &[(None, "Auto"), (Some(8.), "Low"), (Some(16.), "Medium"), (Some(32.), "High"), (Some(64.), "Ultra")],
                 delta,
             ),
+            NisSharpness => step(&mut v.nis_sharpness, amounts, delta),
+            Vibrance => step(&mut v.dynamic_vibrance, amounts, delta),
+            Boost => step(&mut v.saturation_boost, amounts, delta),
             Reconstruction => {
                 use Upscaling3D::*;
                 let choices = [
@@ -313,6 +359,9 @@ impl Row {
                     (DlssBalanced, "DLSS Balanced"),
                     (DlssPerformance, "DLSS Performance"),
                     (DlssUltraPerformance, "DLSS Ultra Perf."),
+                    (NisSharpen, "NIS Sharpen"),
+                    (NisQuality, "NIS Quality"),
+                    (NisPerformance, "NIS Performance"),
                     (MetalFxQuality, "MetalFX Quality"),
                     (MetalFxPerformance, "MetalFX Perf."),
                     (MetalFxDenoised, "Denoise Quality"),
@@ -331,8 +380,12 @@ impl Row {
                     }
                 }
                 let label = step(&mut v.upscaling, &available[..len], delta);
-                if delta != 0 && !v.upscaling.uses_dlss() && preset.extra_frames.is_some_and(|f| f != 0) {
+                if delta != 0
+                    && !v.upscaling.uses_dlss()
+                    && (preset.extra_frames.is_some_and(|f| f != 0) || preset.dynamic_target_hz.is_some())
+                {
                     preset.extra_frames = Some(0);
+                    preset.dynamic_target_hz = None;
                 }
                 label
             }
@@ -364,18 +417,36 @@ impl Row {
             ),
             Generation => {
                 let choices = [
-                    (None, "Auto"),
-                    (Some(0), "Off"),
-                    (Some(1), "2x"),
-                    (Some(2), "3x"),
-                    (Some(3), "4x"),
-                    (Some(4), "5x"),
-                    (Some(5), "6x"),
+                    ((None, None), "Auto"),
+                    ((Some(0), None), "Off"),
+                    ((Some(1), None), "2x"),
+                    ((Some(2), None), "3x"),
+                    ((Some(3), None), "4x"),
+                    ((Some(4), None), "5x"),
+                    ((Some(5), None), "6x"),
+                    ((Some(0), Some(0)), "Dynamic"),
+                    ((Some(0), Some(90)), "Dynamic 90"),
+                    ((Some(0), Some(120)), "Dynamic 120"),
+                    ((Some(0), Some(144)), "Dynamic 144"),
+                    ((Some(0), Some(165)), "Dynamic 165"),
+                    ((Some(0), Some(240)), "Dynamic 240"),
                 ];
-                let end = if delta == 0 { choices.len() } else { 2 + caps.extra.min(5) as usize };
-                let label = step(&mut preset.extra_frames, &choices[..end], delta);
-                if delta != 0 && preset.extra_frames.unwrap_or(0) > 0 {
-                    preset.warp = Some(WarpMode::Off);
+                let mut available = choices;
+                let mut len = 0;
+                for entry in choices {
+                    let (n, hz) = entry.0;
+                    if delta == 0 || n.unwrap_or(0) <= caps.extra && (hz.is_none() || caps.dynamic_generation) {
+                        available[len] = entry;
+                        len += 1;
+                    }
+                }
+                let mut selection = (preset.extra_frames, preset.dynamic_target_hz);
+                let label = step(&mut selection, &available[..len], delta);
+                if delta != 0 {
+                    (preset.extra_frames, preset.dynamic_target_hz) = selection;
+                    if preset.extra_frames.unwrap_or(0) > 0 || preset.dynamic_target_hz.is_some() {
+                        preset.warp = Some(WarpMode::Off);
+                    }
                 }
                 label
             }
@@ -416,6 +487,7 @@ impl Row {
                 let label = step(&mut preset.warp, &choices[first..end], delta);
                 if delta != 0 && self == Warp && preset.warp.unwrap_or_default() != WarpMode::Off {
                     preset.extra_frames = Some(0);
+                    preset.dynamic_target_hz = None;
                 }
                 if self == ViewWarp && matches!(preset.warp, None | Some(WarpMode::Off)) {
                     preset.warp = None;
@@ -468,11 +540,15 @@ impl Row {
             Cells => format!("{:.0}", rays.scene_scale),
             Reconstruction => match view.reconstruction {
                 Reconstruction3D::Native => "Native".into(),
+                Reconstruction3D::Nis(mode) => format!("NIS {mode:?}"),
                 Reconstruction3D::Dlss(DlssQuality::Dlaa) => "DLAA".into(),
                 Reconstruction3D::Dlss(_) => "DLSS".into(),
                 Reconstruction3D::MetalFx(mode, _) => format!("MetalFX {mode:?}"),
             },
             Denoise => on(view.dlss.ray_reconstruction && matches!(view.reconstruction, Reconstruction3D::Dlss(_))),
+            NisSharpness => format!("{:.0}%", 100. * view.enhancements.sharpness),
+            Vibrance => format!("{:.0}%", 100. * view.enhancements.vibrance),
+            Boost => format!("{:.0}%", 100. * view.enhancements.saturation_boost),
             Model | Latency | Limit | Generation | ViewWarp | Warp | WarpLimit => return None,
         };
         Some(format!("Auto  /  {value}"))

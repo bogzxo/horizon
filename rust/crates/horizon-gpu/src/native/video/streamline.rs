@@ -58,7 +58,17 @@ unsafe extern "C" {
         model: u32,
         guides: *const Ptr,
     ) -> i32;
-    fn hz_sl_generation(session: Ptr, view: u32, extra: u32) -> i32;
+    fn hz_sl_generation(session: Ptr, view: u32, extra: u32, target: i32) -> i32;
+    fn hz_sl_enhance(
+        session: Ptr,
+        frame: u32,
+        view: u32,
+        cmd: Ptr,
+        input: Ptr,
+        output: Ptr,
+        strength: f32,
+        boost: f32,
+    ) -> i32;
     fn hz_sl_display(session: Ptr, frame: u32, view: u32, list: Ptr, color: Ptr, ui: Ptr) -> i32;
     fn hz_sl_generation_state(session: Ptr, view: u32, out: *mut GenerationState) -> i32;
 }
@@ -135,12 +145,30 @@ impl Session {
     }
     pub fn attach(&mut self, device: &dyn driver::DynDevice) -> VideoResult<VideoSupport> {
         let dx = device.as_any().downcast_ref::<driver::dx12::Device>().ok_or(VideoError::Backend)?;
-        let mut features = [-4i32; 6];
+        let mut features = [-4i32; 8];
         // SAFETY: Context keeps this device alive longer than the session.
-        // The bridge writes exactly six signed feature results.
+        // The bridge writes exactly eight signed feature results.
         result(unsafe { hz_sl_attach(self.0.as_ptr(), dx.raw_device().as_raw(), features.as_mut_ptr()) })?;
-        let [dlss, reflex, frame_generation, reflex_camera, frame_warp, ray_reconstruction] = features.map(result);
-        Ok(VideoSupport { dlss, reflex, frame_generation, reflex_camera, frame_warp, ray_reconstruction })
+        let [
+            dlss,
+            reflex,
+            frame_generation,
+            reflex_camera,
+            frame_warp,
+            ray_reconstruction,
+            image_scaling,
+            dynamic_vibrance,
+        ] = features.map(result);
+        Ok(VideoSupport {
+            dlss,
+            reflex,
+            frame_generation,
+            reflex_camera,
+            frame_warp,
+            ray_reconstruction,
+            image_scaling,
+            dynamic_vibrance,
+        })
     }
     pub fn optimal(&mut self, mode: DlssMode, [width, height]: [u32; 2], rays: bool) -> VideoResult<[u32; 2]> {
         let mut size = [0; 2];
@@ -223,7 +251,7 @@ impl Session {
     }
     pub fn generation_state(&mut self, view: u32) -> VideoResult<GenerationState> {
         let mut out = GenerationState::default();
-        // SAFETY: the output has exactly the C bridge's five u32 fields.
+        // SAFETY: the output has exactly the C bridge's six u32 fields.
         result(unsafe { hz_sl_generation_state(self.0.as_ptr(), view, &mut out) })?;
         Ok(out)
     }
@@ -286,18 +314,41 @@ impl Session {
         self.1.clone()
     }
 
-    pub fn generation(&mut self, view: u32, extra: u32) -> VideoResult<()> {
-        if extra != 0 {
+    pub fn enhance(&mut self, raw: &dyn driver::DynCommandEncoder, f: &Enhancement) -> VideoResult<()> {
+        let dx = raw.as_any().downcast_ref::<driver::dx12::CommandEncoder>().ok_or(VideoError::Backend)?;
+        let input = f.input.as_ref().map_or(std::ptr::null_mut(), resource);
+        let output = resource(&f.output);
+        // SAFETY: submission retains both images until completion. The command
+        // list is open, outside any pass and contains all required transitions.
+        result(unsafe {
+            hz_sl_enhance(
+                self.0.as_ptr(),
+                f.frame,
+                f.view,
+                dx.external_list().as_raw(),
+                input,
+                output,
+                f.strength,
+                f.boost,
+            )
+        })
+    }
+
+    pub fn generation(&mut self, view: u32, extra: u32, target: Option<u32>) -> VideoResult<()> {
+        if extra != 0 || target.is_some() {
             if self.1.strong_count() == 0 {
                 return Err(VideoError::Presentation);
             }
-            if self.generation_state(view)?.maximum_extra_frames < extra {
+            let state = self.generation_state(view)?;
+            if state.maximum_extra_frames < extra
+                || target.is_some_and(|hz| state.supports_dynamic == 0 || hz > i32::MAX as u32)
+            {
                 return Err(VideoError::InvalidInput);
             }
         }
         // SAFETY: the session is locked and the requested count was checked
         // against this adapter's reported multiplier.
-        result(unsafe { hz_sl_generation(self.0.as_ptr(), view, extra) })
+        result(unsafe { hz_sl_generation(self.0.as_ptr(), view, extra, target.map_or(-1, |hz| hz as i32)) })
     }
 
     pub fn display(&mut self, raw: &dyn driver::DynCommandEncoder, input: &DisplayInputs) -> VideoResult<()> {

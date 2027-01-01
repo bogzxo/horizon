@@ -18,6 +18,7 @@ pub(super) struct Generation {
 struct Active {
     device: gpu::Device,
     extra: u32,
+    dynamic: Option<u32>,
     limits: gpu::GenerationState,
 }
 impl Drop for Active {
@@ -49,11 +50,13 @@ impl Generation {
         self.active = None;
         self.layers = None;
         self.report.extra_configured = 0;
+        self.report.dynamic_configured_hz = None;
     }
 
     pub fn skip(&mut self, why: &'static str) {
         self.active = None;
         self.report.extra_configured = 0;
+        self.report.dynamic_configured_hz = None;
         self.report.unavailable = Some(why);
     }
 
@@ -70,12 +73,14 @@ impl Generation {
             self.report = Default::default();
             return false;
         };
-        let extra = real.settings.extra_frames;
+        let dynamic = real.settings.dynamic_target_hz;
+        let extra = if dynamic.is_some() { 0 } else { real.settings.extra_frames };
         let sample =
             if real.reflex && real.id.is_multiple_of(30) { gpu.device.latency_sample().ok().flatten() } else { None };
         self.report = PresentationReport {
             latency: real.latency,
             extra_requested: extra,
+            dynamic_requested_hz: dynamic,
             simulation_to_gpu_us: sample.map_or(self.report.simulation_to_gpu_us, |s| s.simulation_to_gpu_us()),
             camera_to_gpu_us: sample.map_or(self.report.camera_to_gpu_us, |s| s.camera_to_gpu_us()),
             render_queue_us: sample.map_or(self.report.render_queue_us, |s| s.render_queue_us()),
@@ -85,7 +90,7 @@ impl Generation {
         if real.settings.warp != WarpMode::Reflex2 {
             self.warp = None;
         }
-        if extra == 0 {
+        if !real.settings.generation_requested() {
             self.disable_generation();
             return false;
         }
@@ -114,7 +119,10 @@ impl Generation {
                 config.present_mode,
                 gpu::PresentMode::AutoVsync | gpu::PresentMode::Fifo | gpu::PresentMode::FifoRelaxed
             );
-            eligible(state, size, extra, vsync)?;
+            if dynamic.is_some() && state.supports_dynamic == 0 {
+                return Err("Dynamic frame generation is unavailable on this driver");
+            }
+            eligible(state, size, extra.max(1), vsync)?;
             Ok(state)
         };
         let limits = match supported() {
@@ -124,15 +132,20 @@ impl Generation {
                 return false;
             }
         };
-        if self.active.as_ref().is_none_or(|a| a.extra != extra) {
+        if self.active.as_ref().is_none_or(|a| a.extra != extra || a.dynamic != dynamic) {
             self.active = None;
-            if gpu.device.set_frame_generation(0, extra).is_err() {
+            let configure = match dynamic {
+                Some(target) => gpu.device.set_dynamic_frame_generation(0, target),
+                None => gpu.device.set_frame_generation(0, extra),
+            };
+            if configure.is_err() {
                 self.skip("The driver declined frame generation");
                 return false;
             }
-            self.active = Some(Active { device: gpu.device.clone(), extra, limits });
+            self.active = Some(Active { device: gpu.device.clone(), extra, dynamic, limits });
         }
         self.report.extra_configured = extra;
+        self.report.dynamic_configured_hz = dynamic;
         true
     }
 

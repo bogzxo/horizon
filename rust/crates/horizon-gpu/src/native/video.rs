@@ -137,6 +137,8 @@ pub struct VideoSupport {
     /// NVIDIA NGX Frame Warp. The SDK camera functions alone do not enable it.
     pub frame_warp: VideoResult<()>,
     pub frame_generation: VideoResult<()>,
+    pub image_scaling: VideoResult<()>,
+    pub dynamic_vibrance: VideoResult<()>,
 }
 
 impl VideoSupport {
@@ -148,6 +150,8 @@ impl VideoSupport {
             reflex_camera: Err(e),
             frame_warp: Err(e),
             frame_generation: Err(e),
+            image_scaling: Err(e),
+            dynamic_vibrance: Err(e),
         }
     }
 }
@@ -162,6 +166,7 @@ pub struct GenerationState {
     /// Number of real and generated frames presented since the previous query.
     pub presented: u32,
     pub supports_vsync: u32,
+    pub supports_dynamic: u32,
 }
 
 /// Unjittered row-vector transforms. Each row is a column of the equivalent
@@ -337,9 +342,22 @@ impl Device {
         self.video_support().frame_generation?;
         #[cfg(horizon_streamline)]
         if let Some(s) = &self.0.ctx.video.session {
-            return s.lock().generation(view, extra);
+            return s.lock().generation(view, extra, None);
         }
         let _ = (view, extra);
+        Err(VideoError::NotBuilt)
+    }
+
+    /// Vary the multiplier to approach the requested refresh rate. Zero asks
+    /// the driver to follow the active display. The same primary-surface and
+    /// motion requirements apply as for fixed frame generation.
+    pub fn set_dynamic_frame_generation(&self, view: u32, target_hz: u32) -> VideoResult<()> {
+        self.video_support().frame_generation?;
+        #[cfg(horizon_streamline)]
+        if let Some(s) = &self.0.ctx.video.session {
+            return s.lock().generation(view, 0, Some(target_hz));
+        }
+        let _ = (view, target_hz);
         Err(VideoError::NotBuilt)
     }
 
@@ -354,12 +372,14 @@ impl Device {
     }
 }
 
-#[cfg(horizon_streamline)]
-mod streamline;
 #[cfg(target_vendor = "apple")]
 mod metal;
 mod metal_fx;
+#[cfg(horizon_streamline)]
+mod streamline;
 pub use metal_fx::*;
+mod enhance;
+pub use enhance::*;
 mod warp;
 pub(super) use warp::WarpDispatch;
 pub use warp::{FrameWarp, WarpInputs};

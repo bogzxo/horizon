@@ -656,12 +656,22 @@ impl Post {
     /// Draws `ViewResources::layer`.
     pub fn tone_map(&mut self, ctx: &mut FrameContext<'_>) {
         self.prepare(ctx);
-        if graded::is_wanted(&ctx.view.settings) && self.draw_graded(ctx) {
-            return;
+        if !graded::is_wanted(&ctx.view.settings) || !self.draw_graded(ctx) {
+            let Some((view, _, groups)) = self.ready(ctx) else { return };
+            let Some(group) = &groups.draw[Self::picture(view, ctx.frame)] else { return };
+            draw_layer(ctx, &self.draw, group);
         }
-        let Some((view, _, groups)) = self.ready(ctx) else { return };
-        let Some(group) = &groups.draw[Self::picture(view, ctx.frame)] else { return };
-        draw_layer(ctx, &self.draw, group);
+        #[cfg(not(target_arch = "wasm32"))]
+        if ctx.targets.resolution.vibrance {
+            let options = ctx.view.settings.enhancements;
+            ctx.targets.vibrance = Some(ctx.encoder.dynamic_vibrance(horizon_gpu::DynamicVibranceFrame {
+                frame: ctx.targets.video.0.unwrap_or(ctx.frame),
+                view: ctx.view_index as u32,
+                scene: &ctx.targets.layer.texture,
+                intensity: options.vibrance.clamp(0.,1.),
+                saturation_boost: options.saturation_boost.clamp(0.,1.),
+            }));
+        }
     }
 
     fn run(&self, pass: &mut horizon_gpu::ComputePass<'_>, stage: usize, group: &horizon_gpu::BindGroup, size: [u32; 2]) {

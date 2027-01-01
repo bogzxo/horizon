@@ -34,7 +34,7 @@ impl Generation {
         scene.presentation_layers().clear_reprojection();
         let Some(input) = &frame.late_view else {
             if self.report.warp_requested != WarpMode::Off {
-                self.report.warp_reason = Some(if self.report.extra_configured > 0 {
+                self.report.warp_reason = Some(if self.report.extra_configured > 0 || self.report.dynamic_configured_hz.is_some() {
                     "Turn off frame generation to use camera warp"
                 } else if self.report.warp_requested == WarpMode::Reflex2
                     && gpu.device.video_support().frame_warp.is_err()

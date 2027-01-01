@@ -369,6 +369,12 @@ impl GameEngine {
                         ("render width", video.rendered[0]), ("render height", video.rendered[1]),
                         ("layer width", video.output[0]), ("layer height", video.output[1]),
                         ("DLSS Ray Reconstruction", u32::from(video.ray_reconstruction)),
+                        ("NIS active", u32::from(matches!(video.active, crate::render3d::Reconstruction3D::Nis(_)))),
+                        ("MetalFX active", u32::from(matches!(video.active, crate::render3d::Reconstruction3D::MetalFx(..)))),
+                        ("RTX Dynamic Vibrance", u32::from(video.vibrance_active)),
+                        ("Ray reflections", u32::from(stats.rays.reflections)),
+                        ("Ray sun shadows", u32::from(stats.rays.sun_shadows)),
+                        ("RTXGI active", u32::from(stats.rays.rtxgi)),
                         ("DLSS active", u32::from(matches!(video.active, crate::render3d::Reconstruction3D::Dlss(_)))),
                     ]);
                     if stats.rays.instances != 0 {

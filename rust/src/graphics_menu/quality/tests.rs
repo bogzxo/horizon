@@ -294,3 +294,53 @@ fn metal_hides_unsupported_providers_and_uses_the_selected_algorithm() {
         }
     }
 }
+
+#[test]
+fn dynamic_generation_follows_device_limits_and_resets_on_a_warp_or_provider_change() {
+    let mut w = window();
+    w.support.dynamic_generation = true;
+    w.support.nis = None;
+    w.section(3);
+    for _ in 0..2 {
+        w.change(Target::Row(0, 1), 1);
+    }
+    w.change(Target::Row(3, -1), -1);
+    let active = w.preview().current().video(VideoSettings::default());
+    assert_eq!(active.dynamic_target_hz, Some(240));
+    assert_eq!(active.extra_frames, 0);
+    assert!(active.generation_requested());
+    assert_eq!(active.effective_latency(), Latency::On);
+    w.change(Target::Row(4, 1), 1);
+    assert_eq!(w.preview().current().dynamic_target_hz, None);
+    w.change(Target::Row(3, -1), -1);
+    w.change(Target::Row(0, -1), -1);
+    let base = VideoSettings { dynamic_target_hz: Some(144), ..Default::default() };
+    assert!(!w.preview().current().video(base).generation_requested());
+    w.change(Target::Row(0, -1), -1);
+    w.change(Target::Row(0, -1), -1);
+    assert!(w.preview().current().graphics.upscaling.uses_nis());
+    assert!(w.disabled(Row::Generation).is_some());
+    assert!(w.disabled(Row::NisSharpness).is_none());
+}
+
+#[test]
+fn image_controls_validate_and_survive_preset_round_trip() {
+    let mut p = Preset3D::default();
+    p.graphics.nis_sharpness = Some(0.5);
+    p.graphics.dynamic_vibrance = Some(0.25);
+    p.graphics.saturation_boost = Some(0.7);
+    let encoded = serde_json::to_string(&p).unwrap();
+    let decoded: Preset3D = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(p, decoded);
+    let mut v = crate::render3d::Settings3D::default();
+    p.graphics.apply(&mut v);
+    assert_eq!(v.enhancements.sharpness, 0.5);
+    assert_eq!(v.enhancements.vibrance, 0.25);
+    assert_eq!(v.enhancements.saturation_boost, 0.7);
+    let mut profiles = GraphicsProfiles3D::default();
+    profiles.presets.insert(Quality3D::Auto, p);
+    profiles.validate().unwrap();
+    p.graphics.dynamic_vibrance = Some(f32::NAN);
+    profiles.presets.insert(Quality3D::Auto, p);
+    assert!(profiles.validate().is_err());
+}

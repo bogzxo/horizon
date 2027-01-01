@@ -349,3 +349,105 @@ fn reconstruct(rays: bool, metal: Option<MetalFxMode>) {
         assert!(correct > 1880);
     }
 }
+
+#[test]
+#[ignore = "real NIS and Dynamic Vibrance with pixel readback"]
+fn local_enhancements_write_the_requested_scene() {
+    use TextureFormat::*;
+    use TextureUsages as U;
+    let (device, queue) = open();
+    let caps = device.video_support();
+    if caps.image_scaling.is_err() && caps.dynamic_vibrance.is_err() {
+        return;
+    }
+    let make = |width, height, format| {
+        device.create_texture(&TextureDescriptor {
+            label: Some("Enhancement proof"),
+            size: Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: U::STORAGE_BINDING | U::TEXTURE_BINDING | U::COPY_DST | U::COPY_SRC | U::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    let write = |t: &Texture, bytes: &[u8], stride| {
+        queue.write_texture(
+            t.as_image_copy(),
+            bytes,
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(t.height()) },
+            t.size(),
+        )
+    };
+    let source = make(640, 360, Rgba16Float);
+    let result = make(1280, 720, Rgba16Float);
+    let read = |mut enc: CommandEncoder, scene: &Texture, stride: u32, receipt: Evaluation| {
+        let b = device.create_buffer(&BufferDescriptor {
+            label: Some("read back enhanced pixels"),
+            size: stride.into(),
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            TexelCopyTextureInfo { origin: Origin3d { x: 0, y: 359, z: 0 }, ..scene.as_image_copy() },
+            TexelCopyBufferInfo {
+                buffer: &b,
+                layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(1) },
+            },
+            Extent3d { width: scene.width(), height: 1, depth_or_array_layers: 1 },
+        );
+        queue.submit([enc.finish()]).unwrap();
+        assert_eq!(receipt.result(), Some(Ok(())));
+        let (tx, rx) = std::sync::mpsc::channel();
+        b.map_async(MapMode::Read, .., move |r| tx.send(r).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let bytes = b.get_mapped_range(..).unwrap().to_vec();
+        b.unmap();
+        bytes
+    };
+    let mut pixels = vec![[0u16; 4]; 640 * 360];
+    for (i, p) in pixels.iter_mut().enumerate() {
+        p[usize::from(i % 640 >= 320)] = 0x3c00;
+        p[3] = 0x3c00;
+    }
+    write(&source, bytemuck::cast_slice(&pixels), 640 * 8);
+    if caps.image_scaling.is_ok() {
+        let mut enc = device.create_command_encoder(&Default::default());
+        let scale = |sharpness| NisFrame { view: 0, frame: 1, input: &source, output: &result, sharpness };
+        let blank = || device.create_command_encoder(&Default::default()).finish();
+        assert_eq!(enc.nvidia_image_scaling(scale(f32::NAN), blank()).unwrap_err(), VideoError::InvalidInput);
+        let receipt = enc.nvidia_image_scaling(scale(0.4), blank()).unwrap();
+        let bytes = read(enc, &result, 1280 * 8, receipt);
+        let line: &[[u16; 4]] = bytemuck::cast_slice(&bytes);
+        let count = line
+            .iter()
+            .enumerate()
+            .filter(|(i, v)| {
+                let k = usize::from(*i >= 640);
+                (0x3800..=0x4000).contains(&v[k]) && v[1 - k] & 0x7fff < 0x3000
+            })
+            .count();
+        eprintln!("NIS center line: {count}/1280 correct colors");
+        assert!(count > 1250);
+    }
+    if caps.dynamic_vibrance.is_ok() {
+        let t = make(1280, 720, Rgb10a2Unorm);
+        let sample = |i: usize| (3u32 << 30) | (270u32 << 20) | (400u32 << 10) | (440 + (i % 1280) as u32 / 4);
+        let image: Vec<u32> = (0..1280 * 720).map(sample).collect();
+        write(&t, bytemuck::cast_slice(&image), 1280 * 4);
+        let mut enc = device.create_command_encoder(&Default::default());
+        let adjust =
+            |intensity| DynamicVibranceFrame { view: 0, frame: 2, scene: &t, intensity, saturation_boost: 0.5 };
+        assert_eq!(enc.dynamic_vibrance(adjust(1.1)).unwrap_err(), VideoError::InvalidInput);
+        let receipt = enc.dynamic_vibrance(adjust(0.6)).unwrap();
+        let bytes = read(enc, &t, 1280 * 4, receipt);
+        let line: &[u32] = bytemuck::cast_slice(&bytes);
+        let changed = line.iter().enumerate().filter(|(i, p)| **p & 0x3fffffff != sample(*i) & 0x3fffffff).count();
+        eprintln!("Dynamic Vibrance changed {changed} samples. Centre {:08x} to {:08x}", sample(640), line[640]);
+        assert!(changed > 640);
+        assert!((line[640] & 1023) > ((line[640] >> 20) & 1023));
+    }
+}

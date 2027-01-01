@@ -157,7 +157,7 @@ impl LateView {
         if engine.frame().loads
             || view.extent
                 != (engine.frame().viewport.size() * engine.frame().scale_factor).round().as_uvec2().to_array()
-            || (frame.settings.extra_frames != 0 && frame.generation_supported)
+            || (frame.settings.generation_requested() && frame.generation_supported)
         {
             return None;
         }

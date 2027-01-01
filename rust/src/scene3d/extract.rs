@@ -2458,6 +2458,9 @@ fn apply_look(look: &Environment3D, chosen: Quality3D, settings: &mut Settings3D
     settings.dlss.ray_reconstruction = look.ray_reconstruction.or(settings.dlss.ray_reconstruction);
     settings.dlss.model = look.dlss_model;
     settings.dlss.ray_model = look.ray_model;
+    if let Some(value) = look.nis_sharpness { settings.enhancements.sharpness = value; }
+    if let Some(value) = look.dynamic_vibrance { settings.enhancements.vibrance = value; }
+    if let Some(value) = look.saturation_boost { settings.enhancements.saturation_boost = value; }
     if let Some(distance) = look.ray_distance { settings.rays.distance = distance; }
     if let Some(limit) = look.ray_geometry_mib { settings.rays.geometry_mib = limit; }
     if let Some(limit) = look.ray_cache_mib { settings.rays.cache_mib = limit; }

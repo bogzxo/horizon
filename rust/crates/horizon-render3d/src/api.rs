@@ -490,6 +490,8 @@ pub enum Reconstruction3D {
     #[default]
     Native,
     Dlss(DlssQuality),
+    /// NVIDIA Image Scaling after Horizon temporal antialiasing.
+    Nis(NisMode),
     /// Apple's spatial scaler follows Horizon TAA. The temporal scalers
     /// instead consume raw HDR color, reversed depth and motion directly.
     MetalFx(MetalFxMode, MetalFxQuality),
@@ -506,6 +508,28 @@ pub enum DlssQuality {
 }
 
 pub use horizon_gpu::{DlssModel, MetalFxMode, RayModel};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NisMode {
+    Sharpen,
+    #[default]
+    Quality,
+    Performance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageEnhancements3D {
+    /// NIS edge sharpening, 0 to 1.
+    pub sharpness: f32,
+    /// RTX Dynamic Vibrance after tone mapping. Zero bypasses the pass.
+    pub vibrance: f32,
+    /// Extra color intensity when Dynamic Vibrance is enabled.
+    pub saturation_boost: f32,
+}
+
+impl Default for ImageEnhancements3D {
+    fn default() -> Self { Self { sharpness: 0.25, vibrance: 0., saturation_boost: 0.25 } }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MetalFxQuality {
@@ -532,6 +556,8 @@ pub struct DlssOptions3D {
 pub struct ReconstructionStats {
     pub requested: Reconstruction3D,
     pub active: Reconstruction3D,
+    pub vibrance_active: bool,
+    pub vibrance_fallback: Option<std::sync::Arc<str>>,
     /// True only after the device accepted the guided neural reconstruction.
     pub ray_reconstruction: bool,
     pub rendered: [u32; 2],
@@ -562,6 +588,7 @@ pub struct Settings3D {
     pub render_scale: f32,
     pub reconstruction: Reconstruction3D,
     pub dlss: DlssOptions3D,
+    pub enhancements: ImageEnhancements3D,
     /// Texels of the shadow atlas. Its width counts as the power of two below it.
     pub shadow_pool: [u32; 2],
     /// Pages of the shadow atlas a view may draw in one frame, 0 for no limit. The others show their old shadow for a few
@@ -652,6 +679,7 @@ impl Default for Settings3D {
             coarser_leaves: false,
             render_scale: 1.0,
             reconstruction: Reconstruction3D::Native,
+            enhancements: ImageEnhancements3D::default(),
             dlss: DlssOptions3D::default(),
             shadow_pool: [4096, 4096],
             shadow_page_limit: 256,

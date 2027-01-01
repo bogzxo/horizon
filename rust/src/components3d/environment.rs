@@ -171,6 +171,15 @@ pub struct Environment3D {
     pub dlss_model: crate::render3d::DlssModel,
     #[serde(default)]
     pub ray_model: crate::render3d::RayModel,
+    /// NVIDIA Image Scaling sharpening, from zero to one.
+    #[serde(default)]
+    pub nis_sharpness: Option<f32>,
+    /// RTX Dynamic Vibrance intensity after tone mapping. Zero disables it.
+    #[serde(default)]
+    pub dynamic_vibrance: Option<f32>,
+    /// Extra saturation from Dynamic Vibrance, from zero to one.
+    #[serde(default)]
+    pub saturation_boost: Option<f32>,
     /// Reach of the visible ray scene in metres.
     #[serde(default)]
     pub ray_distance: Option<f32>,
@@ -270,6 +279,9 @@ impl Default for Environment3D {
             ray_reconstruction: Switch3D::Auto,
             dlss_model: Default::default(),
             ray_model: Default::default(),
+            nis_sharpness: None,
+            dynamic_vibrance: None,
+            saturation_boost: None,
             ray_distance: None,
             ray_geometry_mib: None,
             ray_cache_mib: None,

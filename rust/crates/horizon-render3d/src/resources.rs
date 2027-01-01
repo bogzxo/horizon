@@ -363,6 +363,8 @@ pub struct ViewResources {
     pub(crate) video: (Option<u32>, bool),
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) evaluation: Option<horizon_gpu::VideoResult<horizon_gpu::Evaluation>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) vibrance: Option<horizon_gpu::VideoResult<horizon_gpu::Evaluation>>,
     generation: u64,
     /// Rendered pixels.
     pub size: [u32; 2],
@@ -477,6 +479,8 @@ impl ViewResources {
             video: (None, false),
             #[cfg(not(target_arch = "wasm32"))]
             evaluation: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            vibrance: None,
             view_projection: glam::Mat4::IDENTITY,
             uniform: uniform_buffer(gpu, "view", size_of::<GpuView>() as u64),
             visibility: target("visibility", VISIBILITY_FORMAT, U::RENDER_ATTACHMENT),
@@ -489,7 +493,8 @@ impl ViewResources {
             gb_params,
             hdr: target("HDR colour", HDR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT | U::COPY_SRC | U::COPY_DST),
-            layer: Target::new(gpu, "3D layer", resolution.output, 1, LAYER_FORMAT, U::RENDER_ATTACHMENT),
+            layer: Target::new(gpu, "3D layer", resolution.output, 1, LAYER_FORMAT,
+                if resolution.vibrance { U::RENDER_ATTACHMENT | U::STORAGE_BINDING } else { U::RENDER_ATTACHMENT }),
             lined: None,
             occlusion: input("occlusion", flat),
             indirect: {

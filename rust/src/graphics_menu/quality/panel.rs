@@ -372,7 +372,10 @@ impl GraphicsWindow3D {
                 if disabled {
                     let reason = match row {
                         Row::Scale | Row::Aa if self.support.backend == "Metal" => "Set by MetalFX",
+                        Row::Scale | Row::Aa if current.graphics.upscaling.uses_nis() => "Set by NIS",
                         Row::Scale | Row::Aa => "Set by DLSS",
+                        Row::NisSharpness if self.support.nis.is_none() => "Choose NIS first",
+                        Row::Boost if self.support.dynamic_vibrance.is_none() => "Vibrance off",
                         Row::Denoise | Row::Model
                             if self.support.dlss.is_none()
                                 && (row != Row::Denoise || self.support.ray_reconstruction.is_none()) =>
@@ -437,6 +440,7 @@ impl GraphicsWindow3D {
                     return (label, SOFT);
                 }
                 if row == Row::Reconstruction
+                    && self.support.nis.is_some()
                     && let Some(why) = self.support.dlss
                 {
                     return (why, WARNING);
@@ -517,6 +521,7 @@ impl GraphicsWindow3D {
         use crate::render3d::{DlssQuality, Reconstruction3D};
         let provider = match r.active {
             Reconstruction3D::Native => "Native",
+            Reconstruction3D::Nis(_) => "NIS",
             Reconstruction3D::Dlss(_) if r.ray_reconstruction => "DLSS RR",
             Reconstruction3D::Dlss(DlssQuality::Dlaa) => "DLAA",
             Reconstruction3D::Dlss(_) => "DLSS",
@@ -528,12 +533,18 @@ impl GraphicsWindow3D {
         if r.output != r.rendered {
             info += &format!(" to {} x {}", r.output[0], r.output[1]);
         }
+        if r.vibrance_active {
+            info += "   /   Vibrance";
+        }
         if let Some(v) = video {
             if v.latency != Latency::Off {
                 info += if v.latency == Latency::Boost { "   /   Reflex Boost" } else { "   /   Reflex" };
             }
             if v.warp_active != WarpMode::Off {
                 info += &format!("   /   {:.2}° warp", v.rotation_millidegrees as f32 * 0.001);
+            }
+            if v.dynamic_configured_hz.is_some() {
+                info += "   /   Dynamic";
             }
             if let Some(shown) = v.presented {
                 info += &format!("   /   {shown} displayed");

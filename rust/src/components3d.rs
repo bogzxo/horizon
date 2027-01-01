@@ -491,6 +491,9 @@ pub enum Upscaling3D {
     DlssBalanced,
     DlssPerformance,
     DlssUltraPerformance,
+    NisSharpen,
+    NisQuality,
+    NisPerformance,
     MetalFxQuality,
     MetalFxPerformance,
     MetalFxDenoised,
@@ -500,6 +503,10 @@ pub enum Upscaling3D {
 }
 
 impl Upscaling3D {
+    pub fn uses_nis(self) -> bool {
+        matches!(self, Self::NisQuality | Self::NisPerformance | Self::NisSharpen)
+    }
+
     pub fn uses_dlss(self) -> bool {
         matches!(self,Self::Dlaa | Self::DlssQuality | Self::DlssBalanced | Self::DlssPerformance | Self::DlssUltraPerformance)
     }
@@ -509,6 +516,9 @@ impl Upscaling3D {
         settings.reconstruction = match self {
             Self::Auto => return,
             Self::Native => R::Native,
+            Self::NisQuality => R::Nis(crate::render3d::NisMode::Quality),
+            Self::NisPerformance => R::Nis(crate::render3d::NisMode::Performance),
+            Self::NisSharpen => R::Nis(crate::render3d::NisMode::Sharpen),
             Self::Dlaa => R::Dlss(Q::Dlaa),
             Self::DlssQuality => R::Dlss(Q::Quality),
             Self::DlssBalanced => R::Dlss(Q::Balanced),
@@ -702,6 +712,9 @@ pub struct ByHand3D {
     pub ray_reconstruction: Switch3D,
     pub dlss_model: crate::render3d::DlssModel,
     pub ray_model: crate::render3d::RayModel,
+    pub nis_sharpness: Option<f32>,
+    pub dynamic_vibrance: Option<f32>,
+    pub saturation_boost: Option<f32>,
     pub ray_distance: Option<f32>,
     pub ray_geometry_mib: Option<u32>,
     pub ray_cache_mib: Option<u32>,
@@ -731,6 +744,9 @@ impl ByHand3D {
         settings.dlss.ray_reconstruction = self.ray_reconstruction.or(settings.dlss.ray_reconstruction);
         if self.dlss_model != Default::default() { settings.dlss.model = self.dlss_model; }
         if self.ray_model != Default::default() { settings.dlss.ray_model = self.ray_model; }
+        if let Some(value) = self.nis_sharpness { settings.enhancements.sharpness = value; }
+        if let Some(value) = self.dynamic_vibrance { settings.enhancements.vibrance = value; }
+        if let Some(value) = self.saturation_boost { settings.enhancements.saturation_boost = value; }
         if let Some(distance) = self.ray_distance { settings.rays.distance = distance; }
         if let Some(limit) = self.ray_geometry_mib { settings.rays.geometry_mib = limit; }
         if let Some(limit) = self.ray_cache_mib { settings.rays.cache_mib = limit; }

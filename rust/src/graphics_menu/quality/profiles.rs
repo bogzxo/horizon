@@ -1,6 +1,7 @@
 //! The saved document is independent of the game scene. A game can keep it
 //! in its own save system, or use the same transactional storage as display.hor.
 use super::*;
+use crate::components3d::Upscaling3D;
 use crate::desktop::{PlatformStorage, StorageBackend};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -15,16 +16,33 @@ pub struct Preset3D {
     pub warp: Option<WarpMode>,
     pub warp_limit_mdeg: Option<u32>,
     pub extra_frames: Option<u32>,
+    pub dynamic_target_hz: Option<u32>,
     pub interval_us: Option<u32>,
 }
 
 impl Preset3D {
     pub fn video(&self, base: VideoSettings) -> VideoSettings {
+        // An explicit provider or warp choice also overrides generation
+        // inherited from the game. Auto can still follow a DLSS scene.
+        let scale = self.graphics.upscaling;
+        let bypass = (scale != Upscaling3D::Auto && !scale.uses_dlss())
+            || self.warp.is_some_and(|warp| warp != WarpMode::Off);
         VideoSettings {
             latency: self.latency.unwrap_or(base.latency),
             warp: self.warp.unwrap_or(base.warp),
             warp_limit_mdeg: self.warp_limit_mdeg.unwrap_or(base.warp_limit_mdeg),
-            extra_frames: self.extra_frames.unwrap_or(base.extra_frames),
+            extra_frames: if bypass || self.dynamic_target_hz.is_some() {
+                0
+            } else {
+                self.extra_frames.unwrap_or(base.extra_frames)
+            },
+            dynamic_target_hz: if bypass {
+                None
+            } else if self.extra_frames.is_some() || self.dynamic_target_hz.is_some() {
+                self.dynamic_target_hz
+            } else {
+                base.dynamic_target_hz
+            },
             interval_us: self.interval_us.unwrap_or(base.interval_us),
         }
     }
@@ -33,6 +51,9 @@ impl Preset3D {
         let v = self.graphics;
         for (name, value, low, high) in [
             ("Render scale", v.render_scale, 0.25, 1.),
+            ("Image sharpening", v.nis_sharpness, 0., 1.),
+            ("Dynamic vibrance", v.dynamic_vibrance, 0., 1.),
+            ("Saturation boost", v.saturation_boost, 0., 1.),
             ("Ray distance", v.ray_distance, 1., 16384.),
             ("Cache detail", v.ray_scene_scale, 1., 1024.),
         ] {
@@ -45,6 +66,7 @@ impl Preset3D {
             ("Light cache", v.ray_cache_mib, 3, 160),
             ("History", v.ray_history, 1, 128),
             ("Additional frames", self.extra_frames, 0, 7),
+            ("Dynamic frame target", self.dynamic_target_hz, 0, 2000),
             ("Warp limit", self.warp_limit_mdeg, 1, 2000),
             ("Frame interval", self.interval_us, 0, 1_000_000),
         ] {
@@ -100,6 +122,9 @@ impl GraphicsProfiles3D {
             ray_reconstruction,
             dlss_model,
             ray_model,
+            nis_sharpness,
+            dynamic_vibrance,
+            saturation_boost,
             ray_distance,
             ray_geometry_mib,
             ray_cache_mib,

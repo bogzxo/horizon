@@ -11,6 +11,7 @@ pub(crate) struct Resolution {
     pub rendered: [u32; 2],
     pub output: [u32; 2],
     pub mode: Reconstruction3D,
+    pub vibrance: bool,
     pub dlss: DlssOptions3D,
 }
 
@@ -20,11 +21,20 @@ impl Resolution {
     }
 
     pub fn native_taa(self) -> bool {
-        matches!(self.mode, Reconstruction3D::Native | Reconstruction3D::MetalFx(MetalFxMode::Spatial, _))
+        matches!(
+            self.mode,
+            Reconstruction3D::Native | Reconstruction3D::Nis(_) | Reconstruction3D::MetalFx(MetalFxMode::Spatial, _)
+        )
     }
 
     pub fn native(size: [u32; 2]) -> Self {
-        Self { rendered: size, output: size, mode: Reconstruction3D::Native, dlss: DlssOptions3D::default() }
+        Self {
+            rendered: size,
+            output: size,
+            mode: Reconstruction3D::Native,
+            vibrance: false,
+            dlss: DlssOptions3D::default(),
+        }
     }
 }
 
@@ -48,12 +58,14 @@ struct Request {
     output: [u32; 2],
     fallback: [u32; 2],
     lit: bool,
+    vibrance: bool,
     dlss: DlssOptions3D,
 }
 
 #[derive(Default)]
 pub(crate) struct Choice {
     request: Option<Request>,
+    vibrance: bool,
     pub stats: ReconstructionStats,
     mode: Reconstruction3D,
     dlss: DlssOptions3D,
@@ -61,7 +73,13 @@ pub(crate) struct Choice {
 
 impl Choice {
     pub fn resolution(&self) -> Resolution {
-        Resolution { mode: self.mode, dlss: self.dlss, rendered: self.stats.rendered, output: self.stats.output }
+        Resolution {
+            mode: self.mode,
+            vibrance: self.vibrance,
+            dlss: self.dlss,
+            rendered: self.stats.rendered,
+            output: self.stats.output,
+        }
     }
 
     pub fn update(&mut self, gpu: &Gpu, view: &View3D, last: Option<&ViewResources>) {
@@ -70,6 +88,7 @@ impl Choice {
             output: view.extent,
             fallback: view::render_size(view),
             lit: view.debug.is_lit(),
+            vibrance: view.settings.enhancements.vibrance > 0. && view.debug.is_lit(),
             dlss: if matches!(view.settings.reconstruction, Reconstruction3D::Dlss(_)) {
                 view.settings.dlss
             } else {
@@ -77,6 +96,20 @@ impl Choice {
             },
         };
         if self.request == Some(request) {
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.vibrance
+                && let Some(result) =
+                    last.filter(|r| r.resolution.vibrance).and_then(|r| match r.vibrance.as_ref()? {
+                        Ok(receipt) => receipt.result(),
+                        Err(err) => Some(Err(*err)),
+                    })
+            {
+                self.stats.vibrance_active = result.is_ok();
+                if let Err(why) = result {
+                    self.vibrance = false;
+                    self.stats.vibrance_fallback = Some(why.to_string().into());
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if self.mode != Reconstruction3D::Native
                 && let Some(result) =
@@ -114,6 +147,14 @@ impl Choice {
             output: request.fallback,
             ..Default::default()
         };
+        self.vibrance = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        if request.vibrance {
+            match gpu.device.video_support().dynamic_vibrance {
+                Ok(()) => self.vibrance = true,
+                Err(why) => self.stats.vibrance_fallback = Some(why.to_string().into()),
+            }
+        }
         if request.mode == Reconstruction3D::Native {
             return;
         }
@@ -123,6 +164,17 @@ impl Choice {
         #[cfg(not(target_arch = "wasm32"))]
         match request.mode {
             Reconstruction3D::Native => (),
+            Reconstruction3D::Nis(mode) => match gpu.device.video_support().image_scaling {
+                Ok(()) => {
+                    let size = match mode {
+                        crate::NisMode::Sharpen => request.output,
+                        crate::NisMode::Quality => request.output.map(|n| n - n / 3),
+                        crate::NisMode::Performance => request.output.map(|n| n.div_ceil(2)),
+                    };
+                    self.enable(request, size, false);
+                }
+                Err(why) => self.disable(request, why.to_string()),
+            },
             Reconstruction3D::MetalFx(mode, quality) => self.metal_fx(gpu, request, mode, quality, None),
             Reconstruction3D::Dlss(q) if request.dlss.ray_reconstruction => {
                 match gpu.device.dlss_rr_input_size(q.mode(), request.output) {
@@ -207,6 +259,8 @@ impl Choice {
             rendered: request.fallback,
             output: request.fallback,
             fallback: Some(reason),
+            vibrance_active: self.stats.vibrance_active,
+            vibrance_fallback: self.stats.vibrance_fallback.take(),
             ..Default::default()
         };
     }

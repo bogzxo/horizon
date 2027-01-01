@@ -246,6 +246,7 @@ impl GraphicsWindow3D {
             current.graphics.upscaling = match s.reconstruction {
                 R::Native => U::Native,
                 R::Dlss(_) => U::Dlaa,
+                R::Nis(_) => U::NisQuality,
                 R::MetalFx(M::Spatial, _) => U::MetalFxSpatial,
                 R::MetalFx(M::Temporal, _) => U::MetalFxQuality,
                 R::MetalFx(M::Denoised, _) => U::MetalFxDenoised,

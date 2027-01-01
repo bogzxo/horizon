@@ -11,6 +11,9 @@ pub struct GraphicsSupport3D {
     pub rays: Option<&'static str>,
     pub gi: Option<&'static str>,
     pub dlss: Option<&'static str>,
+    pub nis: Option<&'static str>,
+    pub dynamic_vibrance: Option<&'static str>,
+    pub dynamic_generation: bool,
     pub metal_fx_spatial: bool,
     pub metal_fx_temporal: bool,
     pub metal_fx_denoised: bool,
@@ -33,6 +36,9 @@ impl Default for GraphicsSupport3D {
             rays: wait,
             gi: wait,
             dlss: wait,
+            nis: wait,
+            dynamic_vibrance: wait,
+            dynamic_generation: false,
             metal_fx_spatial: false,
             metal_fx_temporal: false,
             metal_fx_denoised: false,
@@ -87,11 +93,8 @@ impl GraphicsSupport3D {
             let services = device.video_support();
             let fx = device.metal_fx_support();
             let generation = services.frame_generation.err().map(why);
-            let extra = if generation.is_some() {
-                0
-            } else {
-                device.generation_state(0).map_or(1, |s| s.maximum_extra_frames.max(1))
-            };
+            let limits = generation.is_none().then(|| device.generation_state(0).ok()).flatten();
+            let extra = limits.map_or(u32::from(generation.is_none()), |s| s.maximum_extra_frames.max(1));
             Self {
                 adapter,
                 backend,
@@ -99,6 +102,9 @@ impl GraphicsSupport3D {
                     .then_some("Hardware ray queries are unavailable on this device."),
                 gi: device.rtxgi_support().err(),
                 dlss: services.dlss.err().map(why),
+                nis: services.image_scaling.err().map(why),
+                dynamic_vibrance: services.dynamic_vibrance.err().map(why),
+                dynamic_generation: limits.is_some_and(|s| s.supports_dynamic != 0),
                 metal_fx_spatial: fx.spatial,
                 metal_fx_temporal: fx.temporal,
                 metal_fx_denoised: fx.denoised,
@@ -120,6 +126,9 @@ impl GraphicsSupport3D {
                 rays: why,
                 gi: why,
                 dlss: why,
+                nis: why,
+                dynamic_vibrance: why,
+                dynamic_generation: false,
                 metal_fx_spatial: false,
                 metal_fx_temporal: false,
                 metal_fx_denoised: false,

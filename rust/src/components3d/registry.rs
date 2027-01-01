@@ -679,6 +679,7 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
     let world = choice!(world, upscaling: Upscaling3D {
         "auto" = Auto, "native" = Native, "dlaa" = Dlaa, "dlss_quality" = DlssQuality, "dlss_balanced" = DlssBalanced,
         "dlss_performance" = DlssPerformance, "dlss_ultra_performance" = DlssUltraPerformance,
+        "nis_sharpen" = NisSharpen, "nis_quality" = NisQuality, "nis_performance" = NisPerformance,
         "metalfx_quality" = MetalFxQuality,
         "metalfx_performance" = MetalFxPerformance,
         "metalfx_denoised" = MetalFxDenoised,
@@ -702,6 +703,9 @@ pub(super) fn environment() -> ComponentType<Environment3D> {
     let world = choice!(world, rtxgi: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     fields!(world; float: foliage_amount; bool: antialiasing;)
+        .maybe_float("nis_sharpness", -1.0, |c| c.nis_sharpness, |c, v| c.nis_sharpness = v)
+        .maybe_float("dynamic_vibrance", -1.0, |c| c.dynamic_vibrance, |c, v| c.dynamic_vibrance = v)
+        .maybe_float("saturation_boost", -1.0, |c| c.saturation_boost, |c, v| c.saturation_boost = v)
         .maybe_float("ray_distance", 0.0, |c| c.ray_distance, |c, v| c.ray_distance = v)
         .maybe_uint("ray_geometry_mib", 0, |c| c.ray_geometry_mib, |c, v| c.ray_geometry_mib = v)
         .maybe_uint("ray_cache_mib", 0, |c| c.ray_cache_mib, |c, v| c.ray_cache_mib = v)

@@ -1297,7 +1297,7 @@ impl Presenter {
         // Who measures the card would measure the wait with it.
         #[cfg(feature = "nanite")]
         let ahead = std::mem::take(&mut self.showed)
-            && !frame.video.is_some_and(|v| v.generation_supported && v.settings.extra_frames > 0)
+            && !frame.video.is_some_and(|v| v.generation_supported && v.settings.generation_requested())
             && frame.world3d.is_some()
             && self.probe.is_none()
             && frame.presentation.render_scale.policy

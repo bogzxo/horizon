@@ -249,9 +249,21 @@ impl Reconstruct {
         let draw = &draws[written];
         let mut fallback = ctx.gpu.device.create_command_encoder(&Default::default());
         draw.draw(&mut fallback, [&self.output], "Spatial scaling fallback");
-        let inputs =
-            gpu::MetalFxFrame { color: &history[written].texture, output: &self.output.texture, temporal: None };
-        let evaluation = self.scaler().and_then(|s| ctx.encoder.metal_fx(s, inputs, fallback.finish()));
+        let color = &history[written].texture;
+        let output = &self.output.texture;
+        let evaluation = if matches!(ctx.targets.resolution.mode, Reconstruction3D::Nis(_)) {
+            let inputs = gpu::NisFrame {
+                frame: ctx.targets.video.0.unwrap_or(ctx.frame),
+                view: ctx.view_index as u32,
+                input: color,
+                output,
+                sharpness: ctx.view.settings.enhancements.sharpness.clamp(0., 1.),
+            };
+            ctx.encoder.nvidia_image_scaling(inputs, fallback.finish())
+        } else {
+            let inputs = gpu::MetalFxFrame { color, output, temporal: None };
+            self.scaler().and_then(|s| ctx.encoder.metal_fx(s, inputs, fallback.finish()))
+        };
         self.finish(ctx, draw, evaluation);
     }
 
@@ -262,7 +274,7 @@ impl Reconstruct {
         t.fallback.draw(&mut fallback, [&self.output], "Reconstruction fallback");
         let options = ctx.targets.resolution.dlss;
         let evaluation = match ctx.targets.resolution.mode {
-            Reconstruction3D::Native => return,
+            Reconstruction3D::Native | Reconstruction3D::Nis(_) => return,
             Reconstruction3D::MetalFx(_, _) => self.scaler().and_then(|s| {
                 let denoise = self
                     .guides

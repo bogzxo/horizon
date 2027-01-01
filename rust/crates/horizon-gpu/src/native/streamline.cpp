@@ -14,6 +14,8 @@
 #include <sl_dlss.h>
 #include <sl_dlss_g.h>
 #include <sl_dlss_d.h>
+#include <sl_nis.h>
+#include <sl_deepdvc.h>
 #include <sl_pcl.h>
 #include <sl_reflex.h>
 #ifdef HZ_NGX_WARP
@@ -60,6 +62,8 @@ struct Session {
     CORE(slDLSSSetOptions);
     CORE(slDLSSDGetOptimalSettings);
     CORE(slDLSSDSetOptions);
+    CORE(slNISSetOptions);
+    CORE(slDeepDVCSetOptions);
     CORE(slDLSSGGetState);
     CORE(slDLSSGSetOptions);
     CORE(slReflexGetState);
@@ -100,7 +104,7 @@ struct Session {
         using Flags = sl::PreferenceFlags;
         static constexpr sl::Feature features[] = {
             sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS_G,
-            sl::kFeatureDLSS_RR
+            sl::kFeatureDLSS_RR, sl::kFeatureNIS, sl::kFeatureDeepDVC
         };
         sl::Preferences pref{};
         pref.showConsole = false;
@@ -156,6 +160,10 @@ struct Session {
         results[5] = supported(sl::kFeatureDLSS_RR, adapter);
         if (!results[5] && !(FEATURE(DLSS_RR, slDLSSDGetOptimalSettings) &&
                              FEATURE(DLSS_RR, slDLSSDSetOptions))) results[5] = fail_api;
+        results[6] = supported(sl::kFeatureNIS, adapter);
+        if (!results[6] && !FEATURE(NIS, slNISSetOptions)) results[6] = fail_api;
+        results[7] = supported(sl::kFeatureDeepDVC, adapter);
+        if (!results[7] && !FEATURE(DeepDVC, slDeepDVCSetOptions)) results[7] = fail_api;
         #undef FEATURE
     }
 };
@@ -422,24 +430,73 @@ struct Generation {
     uint32_t max_extra;
     uint32_t presented;
     uint32_t vsync;
+    uint32_t dynamic;
 };
+static_assert(sizeof(Generation) == sizeof(uint32_t) * 6);
 extern "C" int hz_sl_generation_state(Session* s, uint32_t view, Generation* out) noexcept try {
     if (!s->slDLSSGGetState) return unavailable;
     sl::DLSSGState state{};
     auto result = s->slDLSSGGetState(sl::ViewportHandle{view}, state, nullptr);
     if (!ok(result)) return code(result);
     *out = {static_cast<uint32_t>(state.status), state.minWidthOrHeight, state.numFramesToGenerateMax,
-            state.numFramesActuallyPresented, static_cast<uint32_t>(state.bIsVsyncSupportAvailable == sl::eTrue)};
+            state.numFramesActuallyPresented, static_cast<uint32_t>(state.bIsVsyncSupportAvailable == sl::eTrue),
+            static_cast<uint32_t>(state.bIsDynamicMFGSupported == sl::eTrue)};
     return 0;
 } catch (...) { return bridge_exception; }
 
-extern "C" int hz_sl_generation(Session* s, uint32_t view, uint32_t extra) noexcept try {
+extern "C" int hz_sl_generation(Session* s, uint32_t view, uint32_t extra, int32_t target) noexcept try {
     if (!s->slDLSSGSetOptions) return unavailable;
     sl::DLSSGOptions options{};
     options.mode = extra ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
-    if (extra) options.numFramesToGenerate = extra;
+    if (target >= 0) {
+        options.mode = sl::DLSSGMode::eDynamic;
+        options.dynamicTargetFrameRate = static_cast<float>(target);
+    } else if (extra) options.numFramesToGenerate = extra;
     options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
     return code(s->slDLSSGSetOptions(sl::ViewportHandle{view}, options));
+} catch (...) { return bridge_exception; }
+
+// NIS follows temporal anti-aliasing in linear HDR. Dynamic Vibrance uses
+// the final display-referred scene in place, before any UI is painted.
+extern "C" int hz_sl_enhance(Session* s, uint32_t frame, uint32_t view, ID3D12GraphicsCommandList* cmd,
+    ID3D12Resource* input, ID3D12Resource* output, float strength, float boost) noexcept try {
+    if (input ? !s->slNISSetOptions : !s->slDeepDVCSetOptions) return unavailable;
+    if (auto failure = frame_token(s,frame)) return failure;
+    const sl::ViewportHandle viewport{view};
+    const auto dst = output->GetDesc();
+    const sl::Extent to{0,0,static_cast<uint32_t>(dst.Width),dst.Height};
+    using Type = sl::ResourceType;
+    using Life = sl::ResourceLifecycle;
+    sl::Resource result{Type::eTex2d,output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+    sl::ResourceTag resolved{&result,sl::kBufferTypeScalingOutputColor,Life::eValidUntilEvaluate,&to};
+    const sl::BaseStructure* inputs[] = { &viewport };
+    if (input) {
+        const auto src = input->GetDesc();
+        const sl::Extent from{0,0,static_cast<uint32_t>(src.Width),src.Height};
+        sl::NISOptions options{};
+        options.mode = src.Width == dst.Width && src.Height == dst.Height ?
+            sl::NISMode::eSharpen : sl::NISMode::eScaler;
+        options.hdrMode = sl::NISHDR::eLinear;
+        options.sharpness = strength;
+        auto status = s->slNISSetOptions(viewport,options);
+        if (!ok(status)) return code(status);
+        sl::Resource color{Type::eTex2d,input,sampled};
+        sl::ResourceTag tags[] = {
+            {&color,sl::kBufferTypeScalingInputColor,Life::eValidUntilEvaluate,&from}, resolved
+        };
+        status = s->slSetTagForFrame(*s->frame,viewport,tags,uint32_t(std::size(tags)),cmd);
+        if (!ok(status)) return code(status);
+        return code(s->slEvaluateFeature(sl::kFeatureNIS,*s->frame,inputs,1,cmd));
+    }
+    sl::DeepDVCOptions options{};
+    options.mode = sl::DeepDVCMode::eOn;
+    options.intensity = strength;
+    options.saturationBoost = boost;
+    auto status = s->slDeepDVCSetOptions(viewport,options);
+    if (!ok(status)) return code(status);
+    status = s->slSetTagForFrame(*s->frame,viewport,&resolved,1,cmd);
+    if (!ok(status)) return code(status);
+    return code(s->slEvaluateFeature(sl::kFeatureDeepDVC,*s->frame,inputs,1,cmd));
 } catch (...) { return bridge_exception; }
 
 // This tag is made after tone mapping and before UI composition. Both images
