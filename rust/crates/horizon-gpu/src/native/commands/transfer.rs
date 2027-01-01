@@ -64,6 +64,14 @@ impl Region {
         assert!(size.width % bw == 0 && size.height % bh == 0);
         Self { image: tex.clone(), level: info.mip_level, origin: o, aspect: info.aspect }
     }
+    fn full(&self, size: Extent3d) -> bool {
+        let t = &self.image;
+        let extent = t.size().mip_level_size(self.level, t.dimension()).physical_size(t.format());
+        self.aspect == TextureAspect::All
+            && size.width == extent.width
+            && size.height == extent.height
+            && (t.dimension() != TextureDimension::D3 || size.depth_or_array_layers == extent.depth_or_array_layers)
+    }
     fn range(&self, size: Extent3d) -> ImageSubresourceRange {
         let volume = self.image.dimension() == TextureDimension::D3;
         ImageSubresourceRange {
@@ -205,7 +213,7 @@ impl<'a> Batch<'a> {
         );
         self.flush();
         let range = region.range(size);
-        self.texture(texture, range, if upload { Tu::COPY_DST } else { Tu::COPY_SRC });
+        self.use_image(texture, range, if upload { Tu::COPY_DST } else { Tu::COPY_SRC }, upload && region.full(size));
         let stride = u64::from(rows.pitch) * u64::from(rows.per_image);
         let pieces = (0..range.array_layer_count.unwrap())
             .map(|layer| driver::BufferTextureCopy {
@@ -226,7 +234,7 @@ impl<'a> Batch<'a> {
     }
     pub(super) fn blit(&mut self, from: &'a Region, to: &'a Region, size: Extent3d) {
         self.texture(&from.image, from.range(size), Tu::COPY_SRC);
-        self.texture(&to.image, to.range(size), Tu::COPY_DST);
+        self.use_image(&to.image, to.range(size), Tu::COPY_DST, to.full(size));
         let pieces = (0..from.range(size).array_layer_count.unwrap())
             .map(|layer| driver::TextureCopy {
                 src_base: from.base(layer),

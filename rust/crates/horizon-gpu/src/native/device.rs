@@ -7,6 +7,7 @@ handle!(Queue, Runtime);
 /// before the device, which in turn is destroyed before the adapter.
 pub(super) struct Context {
     fence: Option<Box<dyn driver::DynFence>>,
+    pub zeros: std::sync::OnceLock<Box<dyn driver::DynBuffer>>,
     pub queue: Box<dyn driver::DynQueue>,
     pub device: Box<dyn driver::DynDevice>,
     pub adapter: Adapter,
@@ -30,7 +31,12 @@ impl Context {
 impl Drop for Context {
     fn drop(&mut self) {
         // SAFETY: the last owner has gone. Runtime::drop drained the queue.
-        unsafe { self.device.destroy_fence(self.fence.take().unwrap()) }
+        unsafe {
+            if let Some(buffer) = self.zeros.take() {
+                self.device.destroy_buffer(buffer);
+            }
+            self.device.destroy_fence(self.fence.take().unwrap());
+        }
     }
 }
 
@@ -93,6 +99,7 @@ impl Device {
         let ctx = Arc::new(Context {
             rates: ShadingRateSupport::query(&*raw.device),
             fence: Some(fence),
+            zeros: Default::default(),
             queue: raw.queue,
             device: raw.device,
             ordered_buffers: adapter.0.raw.adapter.get_ordered_buffer_usages(),

@@ -2,6 +2,7 @@ use super::*;
 use smallvec::SmallVec;
 use std::sync::atomic::Ordering;
 
+mod initialize;
 mod transfer;
 pub(super) use transfer::*;
 mod pass;
@@ -78,6 +79,7 @@ pub(super) struct Batch<'a> {
     pub ctx: &'a Context,
     pub raw: &'a mut dyn driver::DynCommandEncoder,
     pub serial: u64,
+    pub clears: Vec<Owned<dyn driver::DynTextureView>>,
     pub frames: SmallVec<[&'a Texture; 2]>,
     pub buffers: SmallVec<[driver::BufferBarrier<'a, dyn driver::DynBuffer>; 16]>,
     pub stats: &'a mut QueueStats,
@@ -166,6 +168,10 @@ impl<'a> Batch<'a> {
     }
 
     pub fn texture(&mut self, texture: &'a Texture, range: ImageSubresourceRange, to: Tu) {
+        self.use_image(texture, range, to, false);
+    }
+
+    fn use_image(&mut self, texture: &'a Texture, range: ImageSubresourceRange, to: Tu, overwrites: bool) {
         let image = &texture.0;
         self.ctx.check(&image.ctx);
         if let Storage::Surface(lease) = &image.storage {
@@ -219,6 +225,13 @@ impl<'a> Batch<'a> {
         }
         if barriers.is_empty() {
             return;
+        }
+        if !overwrites && matches!(image.storage, Storage::Device(_)) {
+            for (range, from) in &mut barriers {
+                if *from == Tu::UNINITIALIZED {
+                    *from = self.initialize_image(image, *range);
+                }
+            }
         }
         self.stats.texture_barriers += barriers.len() as u64;
         image.with(|raw| {

@@ -79,55 +79,61 @@ fn uploads_are_ordered_before_copies_and_live_to_the_fence() {
 fn odd_rows_partial_volume_and_array_uploads_respect_both_strides() {
     let (device, queue) = open();
     for dimension in [TextureDimension::D3, TextureDimension::D2] {
-        let size = Extent3d { width: 37, height: 10, depth_or_array_layers: 5 };
-        let image = device.create_texture(&TextureDescriptor {
-            label: Some("partial write"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension,
-            format: TextureFormat::R8Unorm,
-            usage: TextureUsages::COPY_SRC | TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        queue.write_texture(
-            image.as_image_copy(),
-            &vec![101; 37 * 10 * 5],
-            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(37), rows_per_image: Some(10) },
-            size,
-        );
-        queue.submit([]).unwrap();
-        let region = Extent3d { width: 13, height: 6, depth_or_array_layers: 3 };
-        let pixels = (0..600).map(|n| (n % 251) as u8).collect::<Vec<_>>();
-        queue.write_texture(
-            TexelCopyTextureInfo { origin: Origin3d { x: 8, y: 2, z: 1 }, ..image.as_image_copy() },
-            &pixels,
-            TexelCopyBufferLayout { offset: 7, bytes_per_row: Some(19), rows_per_image: Some(9) },
-            region,
-        );
-        let readback = buffer(&device, 256 * 10 * 5, true);
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            image.as_image_copy(),
-            TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(10) },
-            },
-            size,
-        );
-        queue.submit([encoder.finish()]).unwrap();
-        drop(image);
-        let bytes = read(&device, &readback);
-        for z in 0..5 {
-            for y in 0..10 {
-                for x in 0..37 {
-                    let expected = if (1..4).contains(&z) && (2..8).contains(&y) && (8..21).contains(&x) {
-                        pixels[7 + (z - 1) * 9 * 19 + (y - 2) * 19 + x - 8]
-                    } else {
-                        101
-                    };
-                    assert_eq!(bytes[(10 * z + y) * 256 + x], expected, "{dimension:?} {x} {y} {z}");
+        // Reuse the same allocation class. Unwritten regions must be zero
+        // even when the previous allocation contained a complete upload.
+        for initial in [101, 0] {
+            let size = Extent3d { width: 37, height: 10, depth_or_array_layers: 5 };
+            let image = device.create_texture(&TextureDescriptor {
+                label: Some("partial write"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension,
+                format: TextureFormat::R8Unorm,
+                usage: TextureUsages::COPY_SRC | TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            if initial != 0 {
+                queue.write_texture(
+                    image.as_image_copy(),
+                    &vec![initial; 37 * 10 * 5],
+                    TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(37), rows_per_image: Some(10) },
+                    size,
+                );
+                queue.submit([]).unwrap();
+            }
+            let region = Extent3d { width: 13, height: 6, depth_or_array_layers: 3 };
+            let pixels = (0..600).map(|n| (n % 251) as u8).collect::<Vec<_>>();
+            queue.write_texture(
+                TexelCopyTextureInfo { origin: Origin3d { x: 8, y: 2, z: 1 }, ..image.as_image_copy() },
+                &pixels,
+                TexelCopyBufferLayout { offset: 7, bytes_per_row: Some(19), rows_per_image: Some(9) },
+                region,
+            );
+            let readback = buffer(&device, 256 * 10 * 5, true);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                image.as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(10) },
+                },
+                size,
+            );
+            queue.submit([encoder.finish()]).unwrap();
+            drop(image);
+            let bytes = read(&device, &readback);
+            for z in 0..5 {
+                for y in 0..10 {
+                    for x in 0..37 {
+                        let expected = if (1..4).contains(&z) && (2..8).contains(&y) && (8..21).contains(&x) {
+                            pixels[7 + (z - 1) * 9 * 19 + (y - 2) * 19 + x - 8]
+                        } else {
+                            initial
+                        };
+                        assert_eq!(bytes[(10 * z + y) * 256 + x], expected, "{dimension:?} {x} {y} {z}");
+                    }
                 }
             }
         }
@@ -370,12 +376,19 @@ fn an_unused_group_survives_pipeline_switches_in_the_same_pass() {
 fn tile_only_targets_can_be_cleared_and_discarded_in_consecutive_passes() {
     let (device, queue) = open();
     let make = |format| {
-        device.create_texture(&TextureDescriptor {
-            label: Some("tile attachment"),
-            size: Extent3d { width: 127, height: 67, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2,
-            format, usage: transient_attachment_usage(), view_formats: &[], texture_binding_view_dimension: None,
-        }).create_view(&Default::default())
+        device
+            .create_texture(&TextureDescriptor {
+                label: Some("tile attachment"),
+                size: Extent3d { width: 127, height: 67, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: transient_attachment_usage(),
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default())
     };
     let stencil = make(TextureFormat::Stencil8);
     let color = make(TextureFormat::Rg32Uint);
@@ -384,11 +397,14 @@ fn tile_only_targets_can_be_cleared_and_discarded_in_consecutive_passes() {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("clear tile attachments"),
             color_attachments: &[Some(RenderPassColorAttachment {
-                view: &color, depth_slice: None, resolve_target: None,
+                view: &color,
+                depth_slice: None,
+                resolve_target: None,
                 ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Discard },
             })],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                view: &stencil, depth_ops: None,
+                view: &stencil,
+                depth_ops: None,
                 stencil_ops: Some(Operations { load: LoadOp::Clear(value), store: StoreOp::Discard }),
             }),
             ..Default::default()
@@ -398,4 +414,34 @@ fn tile_only_targets_can_be_cleared_and_discarded_in_consecutive_passes() {
     }
     queue.submit([encoder.finish()]);
     device.poll(PollType::wait_indefinitely()).unwrap();
+}
+
+#[test]
+#[ignore = "native GPU"]
+fn a_depth_layer_read_before_its_first_render_is_clear() {
+    let (device, queue) = open();
+    let size = Extent3d { width: 64, height: 4, depth_or_array_layers: 2 };
+    let image = device.create_texture(&TextureDescriptor {
+        label: Some("unused depth"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Depth32Float,
+        usage: TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let readback = buffer(&device, 256 * 4 * 2, true);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        TexelCopyTextureInfo { aspect: TextureAspect::DepthOnly, ..image.as_image_copy() },
+        TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(4) },
+        },
+        size,
+    );
+    queue.submit([encoder.finish()]).unwrap();
+    assert_eq!(read(&device, &readback), vec![0; 2048]);
 }

@@ -318,9 +318,9 @@ impl<'a> Batch<'a> {
             .iter()
             .map(|c| {
                 c.as_ref().map(|c| {
-                    uses.view(&c.view, Tu::COLOR_TARGET);
+                    uses.view(&c.view, Tu::COLOR_TARGET, c.slice.is_none() && !matches!(c.ops.load, LoadOp::Load));
                     let resolve_target = c.resolve.as_ref().map(|v| {
-                        uses.view(v, Tu::COLOR_TARGET);
+                        uses.view(v, Tu::COLOR_TARGET, true);
                         attachment(v, Tu::COLOR_TARGET)
                     });
                     let (ops, clear_value) = ops(Some(c.ops), true);
@@ -343,7 +343,9 @@ impl<'a> Batch<'a> {
             if format.has_stencil_aspect() {
                 usage |= if d.stencil.is_some() { Tu::STENCIL_WRITE } else { Tu::STENCIL_READ };
             }
-            uses.view(&d.view, usage);
+            let full = (!format.has_depth_aspect() || d.depth.is_some_and(|op| !matches!(op.load, LoadOp::Load)))
+                && (!format.has_stencil_aspect() || d.stencil.is_some_and(|op| !matches!(op.load, LoadOp::Load)));
+            uses.view(&d.view, usage, full || d.view.texture().usage().contains(TextureUsages::TRANSIENT_ATTACHMENT));
             let (depth_ops, depth_clear) = ops(d.depth, format.has_depth_aspect());
             let (stencil_ops, stencil_clear) = ops(d.stencil, format.has_stencil_aspect());
             driver::DepthStencilAttachment {

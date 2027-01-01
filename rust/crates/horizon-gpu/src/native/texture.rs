@@ -131,6 +131,8 @@ impl Device {
             assert!(desc.view_formats.iter().all(|f| *f == format), "transient attachment cannot be aliased");
         } else if desc.sample_count == 1 && !format.is_depth_stencil_format() {
             usage |= Tu::COPY_DST;
+        } else {
+            usage |= texture_flags(TextureUsages::RENDER_ATTACHMENT, format);
         }
         let on_chip = transient && ctx.adapter.0.raw.info.transient_saves_memory == Some(true);
         usage.set(Tu::TRANSIENT, on_chip);

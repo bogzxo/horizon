@@ -37,6 +37,7 @@ struct Flight {
     serial: u64,
     native: Box<dyn driver::DynCommandBuffer>,
     encoder: Encoder,
+    _clears: Vec<Owned<dyn driver::DynTextureView>>,
     _work: SmallVec<[CommandBuffer; 2]>,
     pages: Vec<Buffer>,
 }
@@ -128,12 +129,14 @@ impl Timeline {
         }
         #[cfg(target_vendor = "apple")]
         let ray_dependencies;
+        let clears;
         let leases = {
             let mut batch = Batch {
                 ctx,
                 raw: &mut *encoder,
                 serial,
                 frames: SmallVec::new(),
+                clears: Vec::new(),
                 buffers: SmallVec::new(),
                 stats: &mut self.stats,
                 #[cfg(target_vendor = "apple")]
@@ -150,6 +153,7 @@ impl Timeline {
             }
             batch.flush();
             batch.present();
+            clears = batch.clears;
             #[cfg(target_vendor = "apple")]
             {
                 ray_dependencies = batch.ray_dependencies;
@@ -183,7 +187,7 @@ impl Timeline {
             ctx.queue.submit(&[&*native], &frames, (ctx.fence(), serial))?;
         }
         self.stats.submissions = serial;
-        self.flights.push_back(Flight { serial, native, encoder, _work: work, pages });
+        self.flights.push_back(Flight { serial, native, encoder, _clears: clears, _work: work, pages });
         Ok(SubmissionIndex { timeline: self.id, serial })
     }
 }

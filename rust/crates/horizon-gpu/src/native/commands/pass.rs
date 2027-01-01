@@ -164,7 +164,7 @@ impl<'a> Tables<'a> {
 #[derive(Default)]
 pub(super) struct Uses<'a> {
     buffers: SmallVec<[(&'a Buffer, Bu); 16]>,
-    views: SmallVec<[(&'a TextureView, Tu); 16]>,
+    views: SmallVec<[(&'a TextureView, Tu, bool); 16]>,
 }
 impl<'a> Uses<'a> {
     pub fn buffer(&mut self, buffer: &'a Buffer, usage: Bu) {
@@ -175,9 +175,9 @@ impl<'a> Uses<'a> {
             self.buffers.push((buffer, usage));
         }
     }
-    pub fn view(&mut self, view: &'a TextureView, usage: Tu) {
+    pub fn view(&mut self, view: &'a TextureView, usage: Tu, overwrites: bool) {
         let a = &view.0;
-        for (previous, current) in &mut self.views {
+        for (previous, current, full) in &mut self.views {
             let b = &previous.0;
             if a.texture != b.texture {
                 continue;
@@ -185,6 +185,7 @@ impl<'a> Uses<'a> {
             if a.range == b.range {
                 assert!(*current == usage || Tu::INCLUSIVE.contains(*current | usage), "texture read/write conflict");
                 *current |= usage;
+                *full &= overwrites;
                 return;
             }
             if *current == usage && Tu::INCLUSIVE.contains(usage) {
@@ -199,22 +200,22 @@ impl<'a> Uses<'a> {
                 "overlapping texture bindings"
             );
         }
-        self.views.push((view, usage));
+        self.views.push((view, usage, overwrites));
     }
     pub fn group(&mut self, group: &'a Table) {
         for (buffer, usage) in &group.buffers {
             self.buffer(buffer, *usage);
         }
         for (view, usage) in &group.views {
-            self.view(view, *usage);
+            self.view(view, *usage, false);
         }
     }
     pub fn transition(&mut self, batch: &mut Batch<'a>) {
         for (buffer, usage) in self.buffers.drain(..) {
             batch.buffer(buffer, usage, false);
         }
-        for (view, usage) in self.views.drain(..) {
-            batch.texture(&view.0.texture, view.0.range, usage);
+        for (view, usage, full) in self.views.drain(..) {
+            batch.use_image(&view.0.texture, view.0.range, usage, full);
         }
         batch.flush();
     }

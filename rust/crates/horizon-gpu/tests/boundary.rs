@@ -7,6 +7,7 @@ fn check(root: &Path, dir: &Path) {
         "native/bindings.rs",
         "native/buffer.rs",
         "native/commands.rs",
+        "native/commands/initialize.rs",
         "native/commands/pass.rs",
         "native/commands/query.rs",
         "native/commands/render.rs",
