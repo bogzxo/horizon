@@ -521,3 +521,17 @@ fn the_places_in_a_froxel_cover_it() {
     let sum = all.iter().fold([0.0f32; 3], |s, j| [s[0] + j[0], s[1] + j[1], s[2] + j[2]]);
     assert!(sum.iter().all(|s| (s / 16.0).abs() < 0.06), "{sum:?}");
 }
+
+#[test]
+fn fog_history_has_the_same_half_life_at_different_frame_rates() {
+    let keep = |hz: i32| (1.0 - super::fresh_share(100, Some(1.0 / hz as f32))).powi(hz);
+    for hz in [24, 30, 60, 90, 120, 144, 240] {
+        assert!((keep(hz) - keep(60)).abs() < 1.0e-5);
+    }
+    for seconds in [None, Some(0.0), Some(-1.0), Some(f32::NAN), Some(f32::INFINITY)] {
+        assert_eq!(super::fresh_share(0, seconds), 1.0);
+        assert_eq!(super::fresh_share(1, seconds), 1.0);
+        assert!((super::fresh_share(100, seconds) - super::FRESH).abs() < 1.0e-6);
+    }
+    assert!(super::fresh_share(100, Some(1.0)) < 0.27);
+}

@@ -130,7 +130,7 @@ fn medium_at(p: vec3<f32>, xy: vec2<f32>, sun: f32) -> vec4<f32> {
 }
 
 /// The light that full fog at a point would send to the camera.
-fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec4<f32> {
+fn fog_light(p: vec3<f32>, primary: vec3<f32>, opposite: vec3<f32>, pair: f32, wide: f32, xy: vec2<f32>) -> vec4<f32> {
     var sunshine = 0.0;
     let along = p / max(length(p), 1.0e-4);
     let onward = select(-along, -vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z), (view.flags & VIEW_ORTHO) != 0u);
@@ -158,12 +158,14 @@ fn fog_light(p: vec3<f32>, opposite: vec3<f32>, wide: f32, xy: vec2<f32>) -> vec
         let far = smoothstep(205.0, 260.0, length(p));
         var lit = 1.0;
         if (environment.flags & SUN_SHADOWS) != 0u && far < 1.0 {
-            var open = select(0.0, 1.0, sun_lit(p, up));
-            if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u && toward > 0.6 {
-                // Sample opposite halves of a froxel under a backlit
-                // crown so that a thin opening can contribute within a frame.
+            var open = select(0.0, 1.0, sun_lit(primary, up));
+            var second = pair;
+            if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u {
+                second = max(second, smoothstep(0.6, 0.85, toward));
+            }
+            if second > 0.0 {
                 let paired = select(0.0, 1.0, sun_lit(opposite, up));
-                open = mix(open, paired, 0.5 * smoothstep(0.6, 0.85, toward));
+                open = mix(open, paired, 0.5 * second);
             }
             lit = distant_sun(open, p, view.camera_pos, 1.0, up.y);
         }
@@ -297,31 +299,24 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_inv
         previous_density = held.a;
         if held.a <= 0.0 { fresh = 1.0; }
     }
-    // The first look into a froxel that comes into view goes to its middle, which is the least wrong for all of it.
-    let offset = select(fog.jitter, vec3<f32>(0.0), skips && fresh >= 1.0) / size;
+    // As history becomes unreliable, move the jittered sample continuously
+    // towards the centre. A newly exposed cell then has no temporal wobble.
+    let moving = smoothstep(0.10, 0.85, fresh);
+    let offset = fog.jitter * (1.0 - moving) / size;
     let p = fog_point(middle + offset);
-    var opposite = p;
-    if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u {
-        // The longest axis of a near froxel runs along the ray. Keep
-        // one stratified sample in each half even as jitter crosses zero.
-        let other = vec3<f32>(-offset.xy, offset.z - select(-0.5, 0.5, offset.z >= 0.0) / size.z);
-        opposite = fog_point(middle + other);
-    }
     let wide = 0.5 * distance(fog_point(vec3<f32>(middle.xy, f32(id.z) / size.z)), fog_point(vec3<f32>(middle.xy, f32(id.z + 1u) / size.z)));
-    var current: vec4<f32>;
-    if fresh > 0.45 && dot(p, p) < 1600.0 {
-        // With little history, resolve the front and back halves of a near
-        // shaft in the same frame. Weight radiance by local extinction.
-        let shift = vec3<f32>(0.0, 0.0, 0.25 / size.z);
-        let a = fog_point(middle - shift);
-        let b = fog_point(middle + shift);
-        let left = fog_light(a, a, wide, middle.xy);
-        let right = fog_light(b, b, wide, middle.xy);
-        let total = left.a + right.a;
-        current = vec4<f32>((left.rgb * left.a + right.rgb * right.a) / max(total, 1.0e-8), 0.5 * total);
-    } else {
-        current = fog_light(p, opposite, max(wide, 0.05), middle.xy + offset.xy);
+    // Only sunlight needs the extra visibility sample across a near shaft.
+    // Reuse the density, GI and clustered lamp traversal even on a fast turn.
+    let pair = moving * (1.0 - smoothstep(32.0, 40.0, length(p)));
+    var primary = p;
+    var opposite = p;
+    if pair > 0.0 || (TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_FINE_AIR) != 0u) {
+        let quarter = vec3<f32>(0.0, 0.0, 0.25 / size.z);
+        let other = vec3<f32>(-offset.xy, offset.z - select(-0.5, 0.5, offset.z >= 0.0) / size.z);
+        primary = fog_point(middle + mix(offset, -quarter, pair));
+        opposite = fog_point(middle + mix(other, quarter, pair));
     }
+    let current = fog_light(p, primary, opposite, pair, max(wide, 0.05), middle.xy + offset.xy);
     if TRIAL_SUN_SHAFTS != 0.0 && (view.flags & VIEW_STREAMED_AIR) != 0u && fresh < 1.0 {
         // Reprojection drags a shaft across a newly occluded branch at
         // speed. Give the current observation more weight as the camera

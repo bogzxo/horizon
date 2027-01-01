@@ -52,6 +52,16 @@ const SIZES: [u32; 2] = [16, 256];
 /// The share of a new frame once the history is long enough. The places in a froxel come again after 16 frames, and the
 /// history is longer than that.
 const FRESH: f32 = 0.05;
+
+/// Stable temporal response across frame rates. At 60 Hz the accumulated
+/// history retains 95% per frame. A pause still allows the static view to
+/// converge. Clamp isolated stalls so they do not discard a whole light shaft.
+fn fresh_share(frames: u32, seconds: Option<f32>) -> f32 {
+    let dt = seconds.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0 / 60.0);
+    let retain = (1.0 - FRESH).powf((dt * 60.0).clamp(0.25, 6.0));
+    (1.0 / frames.max(1) as f32).max(1.0 - retain)
+}
+
 /// When a light of the surroundings changes by a larger part of itself in a frame, as in a flash, the history counts for no more
 /// than so many frames. A flash of 0.2 s would be over before a longer one has seen it.
 const STEP: f32 = 0.05;
@@ -204,7 +214,7 @@ struct ViewState {
     volumes: [horizon_gpu::TextureView; 2],
     groups: Option<Groups>,
     /// The last frame with fog, its froxels and its camera.
-    last: Option<(u32, GpuFroxelView, Vec3)>,
+    last: Option<(u32, GpuFroxelView, Vec3, f64)>,
     /// Frames that the history holds.
     length: u32,
     /// Whether it was made with [`FOG_BEHIND`], which keeps it in another way.
@@ -408,13 +418,14 @@ impl Fog {
         } else if factors.is_apart(&before, STEP) {
             state.length = state.length.min(AFTER_STEP);
         }
-        let (_, before, from) = last.unwrap_or((0, now, camera));
-        state.last = Some((ctx.frame, now, camera));
+        let (_, before, from, time) = last.unwrap_or((0, now, camera, ctx.world.seconds));
+        let elapsed = ctx.view.seconds.or(Some((ctx.world.seconds - time) as f32));
+        state.last = Some((ctx.frame, now, camera, ctx.world.seconds));
         let inputs = GpuFogView {
             before: before.view,
             moved: (camera - from).into(),
             // Nothing is kept of the first frame. The sun has no shadows in it yet, and shone through every roof for seconds.
-            fresh: (1.0 / state.length.max(1) as f32).max(FRESH),
+            fresh: fresh_share(state.length, elapsed),
             jitter: jitter(ctx.frame),
             gi: ctx.environment().gi_mode.min(ctx.view.settings.gi as u32),
             tan_before: before.tan_half,
