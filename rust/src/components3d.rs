@@ -640,6 +640,10 @@ pub struct ByHand3D {
     pub reflections: Switch3D,
     pub ambient_occlusion: Switch3D,
     pub contact_shadows: Switch3D,
+    pub ray_shadows: Switch3D,
+    pub rtxgi: Switch3D,
+    pub ray_distance: Option<f32>,
+    pub ray_geometry_mib: Option<u32>,
     pub antialiasing: Switch3D,
     pub bloom: Switch3D,
 }
@@ -656,6 +660,10 @@ impl ByHand3D {
         settings.reflections = self.reflections.or(settings.reflections);
         settings.gtao = self.ambient_occlusion.or(settings.gtao);
         settings.contact_shadows = self.contact_shadows.or(settings.contact_shadows);
+        settings.rays.sun_shadows = self.ray_shadows.or(settings.rays.sun_shadows);
+        settings.rays.rtxgi = self.rtxgi.or(settings.rays.rtxgi);
+        if let Some(distance) = self.ray_distance { settings.rays.distance = distance; }
+        if let Some(limit) = self.ray_geometry_mib { settings.rays.geometry_mib = limit; }
         settings.taa = self.antialiasing.or(settings.taa);
         settings.bloom = self.bloom.or(settings.bloom);
     }

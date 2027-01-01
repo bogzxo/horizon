@@ -52,6 +52,8 @@ pub mod post;
 mod priority;
 pub mod probe;
 pub mod raster;
+#[cfg(not(target_arch = "wasm32"))]
+mod rays;
 #[cfg(target_arch = "wasm32")]
 mod rehearsal;
 mod renderer;

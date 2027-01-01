@@ -192,6 +192,7 @@ struct Coming {
 
 pub struct Stream {
     meshes: Vec<Option<Mesh>>,
+    pub(crate) drawn_revision: u64,
     entries: HashMap<u32, Entry>,
     coming: Vec<Coming>,
     /// Meshes that wait for their coarsest level.
@@ -239,10 +240,17 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// Only expose a replacement to ray tracing once the raster view switched to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drawn_mesh(&self, handle: u32) -> Option<&Arc<dyn MeshAsset>> {
+        let id = self.entries.get(&handle)?.shown?;
+        Some(&self.meshes.get(id as usize)?.as_ref()?.asset)
+    }
     pub fn new(_gpu: &Gpu) -> Self {
         Self {
             trace_pages_from: std::env::var("HORIZON_TRACE_PAGES_FROM").ok().and_then(|s| s.parse().ok()),
             meshes: vec![],
+            drawn_revision: 0,
             entries: HashMap::new(),
             coming: vec![],
             pending: vec![],
@@ -848,6 +856,7 @@ impl Stream {
             entry.next = None;
             self.loaded = self.loaded.wrapping_add(1);
             let replaced = entry.shown.replace(id);
+            self.drawn_revision = self.drawn_revision.wrapping_add(1);
             self.pending.swap_remove(at);
             if let Some(replaced) = replaced {
                 self.unregister(ctx.gpu, ctx.scene, replaced);

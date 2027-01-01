@@ -152,6 +152,18 @@ pub struct Environment3D {
     /// Bend screen-space contact shadows from the sun. Off by default.
     #[serde(default)]
     pub contact_shadows: Switch3D,
+    /// Native sun visibility for rigid opaque geometry. Falls back to the atlas.
+    #[serde(default)]
+    pub ray_shadows: Switch3D,
+    /// Use NVIDIA RTXGI for indirect diffuse lighting when available.
+    #[serde(default)]
+    pub rtxgi: Switch3D,
+    /// Reach of the visible ray scene in metres.
+    #[serde(default)]
+    pub ray_distance: Option<f32>,
+    /// Memory budget in MiB for resident ray meshes.
+    #[serde(default)]
+    pub ray_geometry_mib: Option<u32>,
     /// Smooths edges with the help of earlier frames.
     pub antialiasing: bool,
     /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
@@ -229,6 +241,10 @@ impl Default for Environment3D {
             foliage_amount: 1.0,
             ambient_occlusion: Switch3D::Auto,
             contact_shadows: Switch3D::Auto,
+            ray_shadows: Switch3D::Auto,
+            rtxgi: Switch3D::Auto,
+            ray_distance: None,
+            ray_geometry_mib: None,
             antialiasing: true,
             reflections: Switch3D::Auto,
         }

@@ -17,6 +17,10 @@
 //
 // The memory of the group isn't cleared for it, so it clears what it adds to.
 @group(0) @binding(15) var<storage, read_write> tile_lamps: array<u32>;
+// Same upload as LightingInputs. The first word in the second row enables
+// a visibility image, which must be ignored during captures and fallback.
+@group(0) @binding(5) var<uniform> lighting_inputs: array<vec4<u32>,2>;
+@group(0) @binding(11) var traced_sun: texture_2d<f32>;
 
 /// Of a pixel, with the slots of lamps in both.
 const SLOT_WORDS = 2u;
@@ -328,12 +332,20 @@ fn cs_tile_bits(
         beyond = any(abs(sun_clip(9u, mine.position).xy) > vec2<f32>(1.02));
     }
     if beyond { bits.x = ALL_SUN << LAMP_SUN; }
-    if !beyond && is_there && sun_shines && !sun_hides && dot(sunny, sun) < TURNED_AWAY {
+    let detailed = lighting_inputs[1].x != 0u;
+    let in_contact = detailed && is_there && textureLoad(traced_sun, pixel, 0).x == 0.0;
+    if !beyond && is_there && sun_shines && !sun_hides && !in_contact && dot(sunny, sun) < TURNED_AWAY {
         let least = dot(min(tile.normal_lo * sun, tile.normal_hi * sun), vec3<f32>(1.0));
         // The box around the normals doesn't know the other side of a leaf.
         if least < TRIAL_TILE_AWAY + 1.0e-3 || dot(sunny, mine.normal) < 0.0 {
             own_places = sun_places((pixel.x & 3u) | ((pixel.y & 3u) << 2u));
-            if !sun_alone && strips == 2u {
+            // A contact supplies the local edge. On leaves in streamed
+            // daylight retain a centre map sample for offscreen occlusion
+            // and let neighbouring receivers share that result.
+            if (lighting_inputs[1].x & 2u) != 0u && outdoor && mine.leaf && is_foliage(pixel) {
+                let normal = shadow_facing(sunny, sun);
+                bits.x = select(0u, ALL_SUN, sun_lit(mine.position, normal)) << LAMP_SUN;
+            } else if !sun_alone && strips == 2u {
                 let which = ((pixel.x >> 2u) & 1u) | (((pixel.y >> 2u) & 1u) << 1u);
                 look = sun_search(mine.position, sunny, sun, environment.sun_cos_radius, own_places, 1u, which);
             } else if !sun_alone && TRIAL_SUN_TILES == 2u {
@@ -342,7 +354,7 @@ fn cs_tile_bits(
             } else {
                 look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, own_places);
             }
-            if sun_alone {
+            if sun_alone && look.can_be != 0u {
                 bits.x = sun_reads(pixel, mine.position, look, sun, own_places) << LAMP_SUN;
             } else if (atomicLoad(&sun_can_be) & look.can_be) != look.can_be {
                 atomicOr(&sun_can_be, look.can_be);

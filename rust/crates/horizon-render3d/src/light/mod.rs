@@ -84,6 +84,8 @@ const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
         uniform::<GpuFroxelView>(2, C),
         uniform::<FilterPlaces>(3, C),
         texture_depth(4, C),
+        uniform::<LightingInputs>(5, C),
+        texture_load(11, C),
         texture_uint(6, C),
         texture_load(7, C),
         storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
@@ -235,7 +237,7 @@ pub(crate) struct LightingInputs {
     pub split: u32,
     /// 1 if fabric, skin and brushed metal are left to [`Light::responses`].
     pub own_light: u32,
-    /// The view produced a valid Bend visibility image this frame.
+    /// Bit zero marks a valid sun visibility image. Bit one marks Bend contacts.
     pub contact: u32,
     pub reserved: [u32; 3],
 }
@@ -271,6 +273,8 @@ struct ViewGroup {
     froxel: Input,
     inputs: Input,
     contacts: Option<bend::Contacts>,
+    #[cfg(not(target_arch = "wasm32"))]
+    traced: Option<crate::rays::RaySun>,
     /// For each of `ViewResources::indirect`.
     groups: [horizon_gpu::BindGroup; 2],
     /// Writes the bits that `groups` read.
@@ -542,6 +546,8 @@ pub struct Light {
     layouts: Vec<Vec<horizon_gpu::BindGroupLayout>>,
     masks: horizon_gpu::ComputePipeline,
     bend: Option<horizon_gpu::ComputePipeline>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) rays: crate::rays::RayWorld,
     /// See [`PLAIN`].
     plain: horizon_gpu::RenderPipeline,
     daylight: Late<horizon_gpu::RenderPipeline>,
@@ -608,6 +614,8 @@ impl Light {
         Self {
             masks,
             bend: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            rays: Default::default(),
             plain,
             still,
             daylight: Late::default(),
@@ -670,19 +678,28 @@ impl Light {
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
         // And a word for the sun in each row of a tile, see `SUN_APART` in tile_bits.wgsl.
         let list = storage_buffer(gpu, "lamps in a tile", tiles * (u64::from(MAX_LIGHTS / 8) + 32));
+        let contacts = wants_contacts(ctx).then(|| bend::Contacts::new(ctx, &self.layouts[BEND][0]));
+        let contact_view = contacts.as_ref().map(|c| &c.visibility.view);
+        #[cfg(not(target_arch = "wasm32"))]
+        let traced = self.rays.sun_scene(ctx).map(|scene| {
+            crate::rays::RaySun::new(ctx, scene, self.rays.sun.as_ref().unwrap(), contact_view)
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let contact_view = traced.as_ref().map(|s| &s.visibility.view).or(contact_view);
         let to_bits = [
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
             (2, scene.froxel_view.as_entire_binding()),
             (3, self.places.as_entire_binding()),
             (4, TextureView(&targets.depth.view)),
+            (5, inputs.binding()),
+            (11, TextureView(contact_view.unwrap_or(&targets.gb_params.view))),
             (6, TextureView(&targets.gb_normal.view)),
             (7, TextureView(&targets.gb_params.view)),
             (12, TextureView(&targets.reaching.view)),
             (14, self.counts.buffer.as_entire_binding()),
             (15, list.as_entire_binding()),
         ];
-        let contacts = wants_contacts(ctx).then(|| bend::Contacts::new(ctx, &self.layouts[BEND][0]));
         let lit = |indirect: &horizon_gpu::TextureView| bind(gpu, "lighting view", &self.layouts[LIT][0], &[
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
@@ -696,7 +713,7 @@ impl Light {
             (9, TextureView(indirect)),
             (10, TextureView(&targets.reflections)),
             // Reuse an existing read-only view when the shader skips this binding.
-            (11, TextureView(contacts.as_ref().map_or(&targets.gb_params.view, |c| &c.visibility.view))),
+            (11, TextureView(contact_view.unwrap_or(&targets.gb_params.view))),
             (13, TextureView(&targets.reaching.view)),
             (14, TextureView(&targets.motion.view)),
             (15, list.as_entire_binding()),
@@ -704,7 +721,7 @@ impl Light {
         ]);
         let groups = targets.indirect.each_ref().map(lit);
         let bits = bind(gpu, "lights that reach a pixel", &self.layouts[BITS][0], &to_bits);
-        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, contacts, groups, bits, list }
+        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, contacts, #[cfg(not(target_arch = "wasm32"))] traced, groups, bits, list }
     }
 
     fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
@@ -748,7 +765,13 @@ impl Light {
         }
         self.views.resize_with(view_slots(ctx), || None);
         let made_for = [ctx.scene.generation(), ctx.targets.generation()];
-        if self.views[ctx.view_index].as_ref().is_none_or(|v| v.made_for != made_for || v.contacts.is_some() != wants_contacts(ctx)) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.rays.prepare_sun(ctx);
+        if self.views[ctx.view_index].as_ref().is_none_or(|v| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if v.traced.as_ref().map(|s| &s.scene) != self.rays.sun_scene(ctx) { return true; }
+            v.made_for != made_for || v.contacts.is_some() != wants_contacts(ctx)
+        }) {
             self.views[ctx.view_index] = Some(self.view_group(ctx));
         }
         let maps = &ctx.scene.sky;
@@ -844,9 +867,15 @@ impl Light {
             let pipeline = self.bend.get_or_insert_with(|| compute(ctx.gpu, BEND, &self.layouts[BEND], &[]));
             c.record(ctx, pipeline)
         } else { false };
+        let bend = contact;
+        #[cfg(not(target_arch = "wasm32"))]
+        let contact = if let Some(traced) = &view.traced {
+            traced.record(ctx, self.rays.sun.as_ref().unwrap(), contact);
+            true
+        } else { contact };
         let inputs = LightingInputs {
             gi, capture, split: split.into(), own_light: own_light.is_some().into(),
-            contact: contact.into(), ..Default::default()
+            contact: u32::from(contact) | (u32::from(bend) << 1), ..Default::default()
         };
         ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
         let (mut shadowed, mut plain) = (&self.still, &self.plain);

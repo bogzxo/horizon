@@ -1,0 +1,384 @@
+//! Geometry shared by the native lighting passes. Read the same validated
+//! Nanite leaf triangles as rasterization, independently of camera visibility.
+//! Disk reads and decompression run on the existing page workers.
+use crate::{PageJobs, RayStats3D, RayStatus3D, RenderWorld3D, resources::Gpu, stream::Stream};
+use glam::Vec3;
+use horizon_gpu::{RayMesh, RayPose, RayScene};
+use horizon_nanite::{
+    MeshAsset,
+    format::page_is_sound,
+    gpu::*,
+    payload::{ClusterReader, octahedral},
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, mpsc},
+};
+
+mod sun;
+pub(crate) use sun::RaySun;
+
+const MAX_JOBS: usize = 4;
+const MAX_TRIANGLES: u64 = 2_000_000;
+const UPLOAD_TRIANGLES: usize = 250_000;
+const MAX_INSTANCES: usize = 65_536;
+const MIB: u64 = 1 << 20;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+struct Key {
+    mesh: u32,
+    /// An opaque subset may differ between instances with material overrides.
+    opaque: [u64; 4],
+}
+
+impl Key {
+    fn for_instance(world: &RenderWorld3D, inst: &GpuInstance, count: u32) -> Option<Self> {
+        let mut key = Self { mesh: inst.mesh, opaque: [0; 4] };
+        for slot in 0..(count as usize).min(256) {
+            let Some(&index) = world.instance_materials.get(inst.material_base as usize + slot) else { continue };
+            let Some(mat) = world.materials.get(index as usize) else { continue };
+            if matches!(mat.shader_class, CLASS_GLASS | CLASS_HAIR | CLASS_FOLIAGE) || mat.alpha_cutoff > 0. {
+                continue;
+            }
+            key.opaque[slot / 64] |= 1 << (slot % 64);
+        }
+        (key.opaque != [0; 4]).then_some(key)
+    }
+    fn accepts(self, slot: u8) -> bool {
+        self.opaque[slot as usize / 64] & (1 << (slot % 64)) != 0
+    }
+}
+
+#[derive(Default)]
+struct Triangles {
+    vertices: Vec<[f32; 3]>,
+    indices: Vec<u32>,
+    // Octahedral face normal and material slot, indexed by hardware primitive ID.
+    attributes: Vec<[u32; 2]>,
+}
+
+fn decode(asset: &dyn MeshAsset, key: Key) -> Option<Triangles> {
+    let mut page = vec![0u32; PAGE_WORDS as usize];
+    let mut result = Triangles::default();
+    for (id, p) in asset.pages().iter().enumerate() {
+        let first = p.first_cluster as usize;
+        let clusters = asset.clusters().get(first..first + p.cluster_count as usize)?;
+        if !clusters.iter().any(|c| c.child_page == NONE && c.layout_bits & CLUSTER_BRICKS == 0) {
+            continue;
+        }
+        let bytes = bytemuck::cast_slice_mut(&mut page);
+        asset.read_page(id as u32, bytes).ok()?;
+        if !page_is_sound(asset, id as u32, bytes) {
+            return None;
+        }
+        #[cfg(target_endian = "big")]
+        for word in &mut page {
+            *word = u32::from_le(*word);
+        }
+        for c in clusters {
+            if c.child_page != NONE || c.layout_bits & CLUSTER_BRICKS != 0 {
+                continue;
+            }
+            let cluster = ClusterReader::new(page.get(c.data_offset as usize..)?, c)?;
+            let base = u32::try_from(result.vertices.len()).ok()?;
+            result.vertices.extend((0..cluster.vertex_count()).map(|i| cluster.position(i).to_array()));
+            let start = result.indices.len();
+            for t in 0..cluster.triangle_count() {
+                let tri = cluster.triangle(t);
+                if !key.accepts(tri.material_slot) {
+                    continue;
+                }
+                if result.attributes.len() as u64 >= MAX_TRIANGLES {
+                    return None;
+                }
+                let indices = tri.vertices.map(|v| base + u32::from(v));
+                let [a, b, c] = indices.map(|i| Vec3::from_array(result.vertices[i as usize]));
+                let Some(normal) = (b - a).cross(c - a).try_normalize() else { continue };
+                result.indices.extend(indices);
+                result.attributes.push([octahedral(normal), u32::from(tri.material_slot)]);
+            }
+            if start == result.indices.len() {
+                result.vertices.truncate(base as usize)
+            }
+        }
+    }
+    (!result.indices.is_empty()).then_some(result)
+}
+
+enum State {
+    Reading(mpsc::Receiver<Option<Triangles>>),
+    Ready(RayMesh, Box<[[u32; 2]]>),
+    Failed,
+    Budget,
+}
+
+struct Entry {
+    asset: Arc<dyn MeshAsset>,
+    state: State,
+    touched: bool,
+}
+
+impl Entry {
+    fn request(asset: &Arc<dyn MeshAsset>, key: Key, jobs: &dyn PageJobs) -> Self {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let source = asset.clone();
+        jobs.start(Box::new(move || {
+            let _ = tx.send(decode(&*source, key));
+        }));
+        Self { asset: asset.clone(), state: State::Reading(rx), touched: true }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RayWorld {
+    cache: HashMap<Key, Entry>,
+    pub scene: Option<RayScene>,
+    pub stats: RayStats3D,
+    pub sun: Option<horizon_gpu::ComputePipeline>,
+    meshes: Vec<RayMesh>,
+    poses: Vec<RayPose>,
+    // Reused on every moving frame.
+    next_meshes: Vec<RayMesh>,
+    next_poses: Vec<RayPose>,
+    limit: u64,
+    views: Vec<([i32; 3], u32)>,
+    material_versions: [u64; 2],
+    instance_count: usize,
+    revision: u64,
+}
+
+fn near(world: &RenderWorld3D, inst: &GpuInstance, asset: &dyn MeshAsset) -> bool {
+    let head = asset.header();
+    let lo = Vec3::from_array(head.bounds_min);
+    let hi = Vec3::from_array(head.bounds_max);
+    let p = ((lo + hi) * 0.5).extend(1.);
+    let centre = Vec3::from_array(inst.world.map(|row| glam::Vec4::from_array(row).dot(p)));
+    let radius = (hi - lo).length() * 0.5 * inst.max_scale;
+    world.views.iter().any(|v| {
+        v.settings.rays.enabled()
+            && v.camera.position.distance_squared(centre) < (radius + v.settings.rays.reach() + 2.).powi(2)
+    })
+}
+
+impl RayWorld {
+    pub fn waiting(&self) -> bool {
+        self.stats.pending > 0
+    }
+
+    fn finish_reads(&mut self, gpu: &Gpu) {
+        let mut room = self.limit.saturating_sub(
+            self.cache
+                .values()
+                .map(|e| match &e.state {
+                    State::Ready(mesh, _) => mesh.size(),
+                    _ => 0,
+                })
+                .sum::<u64>(),
+        );
+        let mut uploads = UPLOAD_TRIANGLES;
+        for entry in self.cache.values_mut() {
+            entry.touched = false;
+            let State::Reading(rx) = &entry.state else { continue };
+            if uploads == 0 {
+                continue;
+            }
+            let data = match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => continue,
+                Ok(Some(data)) => data,
+                _ => {
+                    entry.state = State::Failed;
+                    continue;
+                }
+            };
+            uploads = uploads.saturating_sub(data.attributes.len());
+            if room == 0 {
+                entry.state = State::Budget;
+                continue;
+            }
+            match gpu.device.create_ray_mesh(&data.vertices, &data.indices) {
+                Ok(mesh) if mesh.size() <= room => {
+                    room -= mesh.size();
+                    entry.state = State::Ready(mesh, data.attributes.into_boxed_slice());
+                }
+                Ok(_) => entry.state = State::Budget,
+                Err(e) => {
+                    horizon_core::log_warning!("Ray mesh skipped: {e}");
+                    entry.state = State::Failed;
+                }
+            }
+        }
+    }
+
+    pub fn prepare(&mut self, gpu: &Gpu, world: &RenderWorld3D, stream: &Stream, jobs: &dyn PageJobs) -> RayStats3D {
+        let mut active = world.views.iter().map(|v| v.settings.rays).filter(|s| s.enabled());
+        let Some(largest) = active.by_ref().map(|s| s.geometry_mib).max() else {
+            if self.stats.status != RayStatus3D::Off {
+                *self = Self::default();
+            }
+            return self.stats;
+        };
+        if !gpu.caps.ray_queries {
+            return RayStats3D { status: RayStatus3D::Unsupported, ..Default::default() };
+        }
+        let limit = u64::from(largest.min(4096)) * MIB;
+        if self.limit != limit {
+            *self = Self { limit, ..Default::default() };
+        }
+        let views = world
+            .views
+            .iter()
+            .filter(|v| v.settings.rays.enabled())
+            .map(|v| (v.camera.position.floor().as_ivec3().to_array(), v.settings.rays.reach().to_bits()));
+        let same_views = views.clone().eq(self.views.iter().copied());
+        let shadow = world.views.iter().any(|v| v.settings.rays.sun_shadows)
+            && world.environment.flags & SUN_SHADOWS != 0
+            && world.environment.sun_color.iter().any(|&x| x > 0.);
+        if self.stats.status != RayStatus3D::Off
+            && !self.waiting()
+            && same_views
+            && self.revision == stream.drawn_revision
+            && self.instance_count == world.instances.len()
+            && !world.material_versions.contains(&0)
+            && self.material_versions == world.material_versions
+            && (world.moved.is_empty() || world.only_marks)
+        {
+            self.stats.sun_shadows = shadow && self.scene.is_some();
+            return self.stats;
+        }
+        self.revision = stream.drawn_revision;
+        self.instance_count = world.instances.len();
+        self.material_versions = world.material_versions;
+        if !same_views {
+            self.views.clear();
+            self.views.extend(views)
+        }
+        self.finish_reads(gpu);
+        self.next_meshes.clear();
+        self.next_poses.clear();
+        let backend = if !self.stats.backend.is_empty() {
+            self.stats.backend
+        } else {
+            match gpu.device.adapter_info().backend {
+                horizon_gpu::Backend::Dx12 => "DXR",
+                horizon_gpu::Backend::Vulkan => "Vulkan",
+                horizon_gpu::Backend::Metal => "Metal",
+                _ => "",
+            }
+        };
+        let mut stats =
+            RayStats3D { backend, rebuilds: self.stats.rebuilds, refits: self.stats.refits, ..Default::default() };
+        let mut jobs_left =
+            MAX_JOBS.saturating_sub(self.cache.values().filter(|e| matches!(e.state, State::Reading(_))).count());
+        let max = MAX_INSTANCES.min(gpu.device.limits().max_tlas_instance_count as usize);
+        for (index, inst) in world.instances.iter().enumerate() {
+            if !instance_casts_shadow(inst.flags)
+                || inst.flags & (INSTANCE_SWAYS | INSTANCE_PART | INSTANCE_WHOLE | INSTANCE_LEAVES) != 0
+                || inst.pose != 0
+            {
+                continue;
+            }
+            let Some(asset) = stream.drawn_mesh(inst.mesh) else { continue };
+            if asset.header().flags & CLUSTER_SWAYS != 0 || !near(world, inst, &**asset) {
+                continue;
+            }
+            let Some(key) = Key::for_instance(world, inst, asset.header().material_slot_count) else { continue };
+            if self.next_meshes.len() >= max
+                || index >= 1 << 24
+                || asset.header().source_triangles > MAX_TRIANGLES
+                || limit == 0
+            {
+                stats.skipped += 1;
+                continue;
+            }
+            if self.cache.get(&key).is_none_or(|e| !Arc::ptr_eq(&e.asset, asset)) {
+                if jobs_left == 0 {
+                    stats.pending += 1;
+                    continue;
+                }
+                jobs_left -= 1;
+                self.cache.insert(key, Entry::request(asset, key, jobs));
+            }
+            let entry = self.cache.get_mut(&key).unwrap();
+            if !entry.touched {
+                if let State::Ready(mesh, attributes) = &entry.state {
+                    stats.meshes += 1;
+                    stats.triangles += attributes.len() as u64;
+                    stats.bytes += mesh.size();
+                }
+                entry.touched = true;
+            }
+            match &entry.state {
+                State::Reading(_) => stats.pending += 1,
+                State::Failed | State::Budget => stats.skipped += 1,
+                State::Ready(mesh, _) => {
+                    let transform = bytemuck::cast(inst.world);
+                    let pose = RayPose { transform, id: index as u32, mask: 0xff };
+                    if !pose.is_valid() {
+                        stats.skipped += 1;
+                        continue;
+                    }
+                    self.next_meshes.push(mesh.clone());
+                    self.next_poses.push(pose);
+                }
+            }
+        }
+        self.cache.retain(|_, e| e.touched);
+        if self.next_meshes.is_empty() {
+            self.scene = None;
+        } else if self.scene.is_none() || self.meshes != self.next_meshes {
+            self.scene = match gpu.device.create_ray_scene(&self.next_meshes, &self.next_poses) {
+                Ok(scene) => {
+                    stats.rebuilds += 1;
+                    Some(scene)
+                }
+                Err(e) => {
+                    horizon_core::log_warning!("Ray scene unavailable: {e}");
+                    stats.skipped += 1;
+                    None
+                }
+            };
+        } else if self.poses != self.next_poses
+            && let Some(scene) = &self.scene
+        {
+            if let Err(e) = gpu.queue.update_ray_scene(scene, &self.next_poses) {
+                horizon_core::log_warning!("Ray updates unavailable: {e}");
+                self.scene = None;
+                stats.skipped += 1;
+            } else {
+                stats.refits += 1
+            }
+        }
+        std::mem::swap(&mut self.meshes, &mut self.next_meshes);
+        std::mem::swap(&mut self.poses, &mut self.next_poses);
+        self.next_meshes.clear();
+        stats.status = if stats.pending > 0 {
+            RayStatus3D::Loading
+        } else if stats.skipped > 0 {
+            RayStatus3D::Limited
+        } else if self.scene.is_none() {
+            RayStatus3D::NoGeometry
+        } else {
+            RayStatus3D::Ready
+        };
+        if let Some(scene) = &self.scene {
+            stats.bytes += scene.size();
+            stats.instances = self.meshes.len() as u32;
+            stats.sun_shadows = shadow;
+        }
+        if stats.status != self.stats.status {
+            horizon_core::log_info!(
+                "Native ray scene {:?} on {:?}, {} meshes, {} triangles, {} instances, {} MiB, {} pending, {} skipped",
+                stats.status,
+                gpu.device.adapter_info().backend,
+                stats.meshes,
+                stats.triangles,
+                stats.instances,
+                stats.bytes / MIB,
+                stats.pending,
+                stats.skipped
+            );
+        }
+        self.stats = stats;
+        stats
+    }
+}

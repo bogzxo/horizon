@@ -11,7 +11,7 @@
 use super::support::*;
 use horizon::glam::{Affine2, Vec2};
 use horizon::graphics::{
-    BlendMode, Canvas, Color, GraphicsDevice, Rect, Renderer2D, horizon_gpu::TextureFormat,
+    BlendMode, Canvas, Color, GraphicsDevice, Rect, Renderer2D, gpu::TextureFormat,
 };
 use horizon::particles::{
     GpuParticleSimulator, ParticleBatchItem, ParticleRenderer2D, ParticleState, ParticleStyle,

@@ -39,7 +39,7 @@ pub use camera::{CameraSight, FlyKeys, ViewCamera};
 use loading::Loading;
 
 use crate::Frame;
-use crate::components3d::Quality3D;
+use crate::components3d::{ByHand3D, Quality3D};
 use crate::graphics::{Card, Font, OwnLayer};
 use crate::loading::progress::Seen;
 use crate::render3d::{Camera, DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D};
@@ -187,6 +187,8 @@ pub struct SceneView {
     pub for_card: Quality3D,
     /// Goes before any quality.
     pub detail: Option<Detail3D>,
+    /// Per-view overrides. Changing them never edits the scene or the player.
+    pub by_hand: ByHand3D,
     /// What is still on its way.
     loading: Loading,
     /// How many pixels a logical one is, for what is drawn in whole pixels.
@@ -269,6 +271,7 @@ impl SceneView {
             quality: Quality3D::Auto,
             for_card: Quality3D::Auto,
             detail: None,
+            by_hand: ByHand3D::default(),
             loading: Loading::default(),
             scale: 1.0,
             asked: None,
@@ -307,6 +310,7 @@ impl SceneView {
         std::mem::swap(&mut self.wind, &mut before.wind);
         (self.debug, self.frozen, self.detail) = (before.debug, before.frozen, before.detail);
         (self.quality, self.for_card) = (before.quality, before.for_card);
+        self.by_hand = before.by_hand;
         (self.culls, self.counts) = (before.culls, before.counts);
         before.let_go();
         self.let_go();
@@ -340,6 +344,7 @@ impl SceneView {
             for_card: self.for_card,
             mesh_room: card.map_or(0, Quality3D::mesh_room),
             detail: self.detail,
+            by_hand: self.by_hand,
             debug: self.debug,
             freeze_culling: self.frozen,
             count_culling: self.counts,

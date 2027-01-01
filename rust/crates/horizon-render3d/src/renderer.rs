@@ -287,6 +287,16 @@ impl Render3D {
         let pages = Capacity::new(&first.settings, &gpu.caps).heap_pages;
         passes.stream.allow(gpu, scene, pages);
         passes.stream.prepare(gpu, scene, world, &self.jobs);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.stats.rays = passes.light.rays.prepare(gpu, world, &passes.stream, &*self.jobs);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.stats.rays.status = if world.views.iter().any(|v| v.settings.rays.enabled()) {
+                crate::RayStatus3D::Unsupported
+            } else { crate::RayStatus3D::Off };
+        }
         passes.material.expect(world.texture_layers);
         drop(slow);
         let slow = SlowRender::scope("3D textures", "take in");
@@ -416,7 +426,7 @@ impl Render3D {
     /// Whether a texture that came in is still getting sharp, a plant is on its way, or light of the probes still comes in, so that the next
     /// picture is another one.
     pub fn is_easing(&self) -> bool {
-        self.scene.as_ref().is_some_and(|(_, passes)| passes.material.is_easing() || passes.gi.is_easing() || passes.stream.is_waiting())
+        self.scene.as_ref().is_some_and(|(_, passes)| passes.material.is_easing() || passes.gi.is_easing() || passes.stream.is_waiting() || self.stats.rays.pending > 0)
     }
 
     /// Where the light of light probes is kept, so that the scene has it at once the next time. If a program ends before it is
@@ -814,6 +824,11 @@ impl Render3D {
         passes.gi.forget();
         passes.probe.forget();
         passes.shadow.forget();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            passes.light.rays = Default::default();
+            self.stats.rays = Default::default();
+        }
         passes.particles.forget();
         if crate::trial::KEEP_SCENE.on() {
             passes.stream.leave(&self.gpu, scene);

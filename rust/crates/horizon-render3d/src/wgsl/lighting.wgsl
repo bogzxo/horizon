@@ -486,7 +486,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                 var open = 1.0;
                 if shadows {
                     var pages = sun_open(seen);
-                    if through && TRIAL_LEAF_BITS == 0u && !forest_sun() { pages = sun_behind(p, noise); }
+                    if through && TRIAL_LEAF_BITS == 0u && !forest_sun() && seen.contact > 0.0 { pages = min(seen.contact, sun_behind(p, noise)); }
                     open = distant_sun(pages, p.position, view.camera_pos, p.crown, to_sun.y);
                 }
                 if open > 0.0 {
@@ -510,7 +510,8 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                 var lit = 1.0;
                 if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
                     if TRIAL_LEAF_BITS != 0u { lit = open; }
-                    else { lit = distant_sun(sun_behind(p, noise), p.position, view.camera_pos, p.crown, to_sun.y); }
+                    else if seen.contact == 0.0 { lit = 0.0; }
+                    else { lit = min(seen.contact, distant_sun(sun_behind(p, noise), p.position, view.camera_pos, p.crown, to_sun.y)); }
                 }
                 if lit > 0.0 { sum += leaf_sun(p, behind, to_sun) * sky_light.sun * lit * cloud_light_at(pixel, p.position, to_sun); }
             }

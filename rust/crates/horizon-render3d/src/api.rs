@@ -530,6 +530,8 @@ pub struct Settings3D {
     /// Short-range detail in direct sunlight using Bend Studio's screen-space shadows.
     /// This works independently of ray tracing and ambient occlusion.
     pub contact_shadows: bool,
+    /// Native scene traversal and its working set. No allocations while off.
+    pub rays: RaySettings3D,
     pub gtao: bool,
     pub taa: bool,
     /// TAA lets go of what was there when a pixel hasn't stood out from the ones around it for all eight places of the jitter.
@@ -599,6 +601,7 @@ impl Default for Settings3D {
             view_culling: true,
             occlusion_culling: true,
             contact_shadows: false,
+            rays: RaySettings3D::default(),
             gtao: true,
             taa: true,
             taa_memory: true,
@@ -854,9 +857,63 @@ pub struct ShadowCulling {
     pub clusters_drawn: u32,
 }
 
+/// Native effects requested by a view. Distances are in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RaySettings3D {
+    /// Opaque world-space sun occlusion, including offscreen casters.
+    pub sun_shadows: bool,
+    /// Indirect diffuse light from the NVIDIA RTXGI radiance cache.
+    pub rtxgi: bool,
+    /// Geometry within this distance of a camera can enter the ray scene.
+    pub distance: f32,
+    /// Upper bound on resident mesh acceleration structures, in MiB.
+    pub geometry_mib: u32,
+}
+
+impl Default for RaySettings3D {
+    fn default() -> Self { Self { sun_shadows: false, rtxgi: false, distance: 128., geometry_mib: 192 } }
+}
+
+impl RaySettings3D {
+    pub fn enabled(self) -> bool { self.sun_shadows || self.rtxgi }
+    pub fn reach(self) -> f32 {
+        if self.distance.is_finite() { self.distance.clamp(1., 16384.) } else { Self::default().distance }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RayStatus3D {
+    #[default]
+    Off,
+    Unsupported,
+    Loading,
+    NoGeometry,
+    Ready,
+    Limited,
+}
+
+/// Actual work submitted by the scene and the reason for any fallback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RayStats3D {
+    pub backend: &'static str,
+    pub gi_fallback: Option<&'static str>,
+    pub status: RayStatus3D,
+    pub meshes: u32,
+    pub instances: u32,
+    pub triangles: u64,
+    pub bytes: u64,
+    pub pending: u32,
+    pub skipped: u32,
+    pub rebuilds: u64,
+    pub refits: u64,
+    pub sun_shadows: bool,
+    pub rtxgi: bool,
+}
+
 /// Of a frame two or three frames ago.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stats3D {
+    pub rays: RayStats3D,
     pub instances: u32,
     /// In all views, those that are in view and weren't hidden in the frame before, and those that were put off because they were.
     pub instances_seen: u32,
@@ -945,6 +1002,7 @@ impl Stats3D {
 impl Default for Stats3D {
     fn default() -> Self {
         Self {
+            rays: RayStats3D::default(),
             instances: 0,
             instances_seen: 0,
             instances_put_off: 0,

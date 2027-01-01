@@ -422,6 +422,7 @@ fn is_leaf(pixel: vec2<u32>) -> bool {
     let kind = u32(params.a * 255.0 + 0.5) & 15u;
     return ((kind == 5u || kind == CLASS_SKIN) && params.z > 0.0) || kind == CLASS_HAIR;
 }
+fn is_foliage(pixel: vec2<u32>) -> bool { return (u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u) == 5u; }
 fn is_hair(pixel: vec2<u32>) -> bool { return (u32(textureLoad(gb_params, pixel, 0).a * 255.0 + 0.5) & 15u) == CLASS_HAIR; }
 
 /// Metres. Strands lie as far as this above and below the cards that throw their shadow.
