@@ -236,6 +236,25 @@ impl<'a> Batch<'a> {
                     for (buffer, _) in &group.0.buffers {
                         self.initialize(buffer);
                     }
+                    // A first read may need a blit encoder on Metal, or a
+                    // render pass for multisampled and depth allocations.
+                    // Neither can be nested inside an open compute encoder.
+                    for (view, usage) in &group.0.views {
+                        let image = &view.0.texture.0;
+                        if cfg!(target_vendor = "apple") || image.samples > 1 || image.format.is_depth_stencil_format()
+                        {
+                            let r = view.0.range;
+                            let new =
+                                (r.base_array_layer..r.base_array_layer + r.array_layer_count.unwrap()).any(|layer| {
+                                    (r.base_mip_level..r.base_mip_level + r.mip_level_count.unwrap()).any(|level| {
+                                        image.state(level, layer).load(Ordering::Relaxed) == Tu::UNINITIALIZED.bits()
+                                    })
+                                });
+                            if new {
+                                self.texture(&view.0.texture, r, *usage);
+                            }
+                        }
+                    }
                 }
                 Op::Indirect(buffer, _) => self.initialize(buffer),
                 _ => {}
