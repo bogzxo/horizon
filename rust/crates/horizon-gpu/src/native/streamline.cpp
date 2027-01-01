@@ -53,6 +53,8 @@ struct Session {
     CORE(slReflexGetState);
     CORE(slReflexSetOptions);
     CORE(slReflexSleep);
+    CORE(slReflexSetCameraData);
+    CORE(slReflexGetPredictedCameraData);
     CORE(slPCLSetMarker);
     #undef CORE
 
@@ -133,6 +135,9 @@ struct Session {
         }
         if (!results[2] && !(FEATURE(DLSS_G, slDLSSGGetState) &&
                              FEATURE(DLSS_G, slDLSSGSetOptions))) results[2] = fail_api;
+        results[3] = results[1];
+        if (!results[3] && !(FEATURE(Reflex, slReflexSetCameraData) &&
+                             FEATURE(Reflex, slReflexGetPredictedCameraData))) results[3] = fail_api;
         #undef FEATURE
     }
 };
@@ -220,7 +225,7 @@ extern "C" int hz_sl_marker(Session* s, uint32_t id, uint32_t mark) noexcept try
         if (!s->slReflexSleep) return unavailable;
         return code(s->slReflexSleep(*s->frame));
     }
-    if (!s->slPCLSetMarker || mark > 5) return unavailable;
+    if (!s->slPCLSetMarker || (mark > 5 && mark != 7 && mark != 8 && (mark < 13 || mark > 19))) return invalid;
     return code(s->slPCLSetMarker(static_cast<sl::PCLMarker>(mark), *s->frame));
 } catch (...) { return bridge_exception; }
 
@@ -235,6 +240,37 @@ static sl::float3 xyz(const float* p) { return {p[0],p[1],p[2]}; }
 static void matrix(sl::float4x4& out, const float* p) {
     for (int i=0; i<4; ++i,p+=4) out.setRow(i, {p[0],p[1],p[2],p[3]});
 }
+struct Pose { float view[16], projection[16]; };
+static_assert(sizeof(Pose) == 32 * sizeof(float));
+static_assert(sizeof(sl::float4x4) == 16 * sizeof(float));
+
+extern "C" int hz_sl_camera(Session* s, uint32_t id, uint32_t view,
+                             const Pose* now, const Pose* previous) noexcept try {
+    if (!s->slReflexSetCameraData) return unavailable;
+    if (auto failure = frame_token(s,id)) return failure;
+    sl::ReflexCameraData in{};
+    matrix(in.worldToViewMatrix, now->view);
+    matrix(in.viewToClipMatrix, now->projection);
+    matrix(in.prevRenderedWorldToViewMatrix, previous->view);
+    matrix(in.prevRenderedViewToClipMatrix, previous->projection);
+    // SetCameraData emits CameraConstructed itself.
+    return code(s->slReflexSetCameraData(sl::ViewportHandle(view), *s->frame, in));
+} catch (...) { return bridge_exception; }
+
+extern "C" int hz_sl_predict(Session* s, uint32_t id, uint32_t view, Pose* out) noexcept try {
+    if (!s->slReflexGetPredictedCameraData) return unavailable;
+    if (auto failure = frame_token(s,id)) return failure;
+    sl::ReflexPredictedCameraData data{};
+    auto result = s->slReflexGetPredictedCameraData(sl::ViewportHandle(view), *s->frame, data);
+    // In the public SDK this first request enables predictions for future frames.
+    if (result == Result::eErrorInvalidState) return -8;
+    if (ok(result)) {
+        std::memcpy(out->view, &data.predictedWorldToViewMatrix, sizeof(out->view));
+        std::memcpy(out->projection, &data.predictedViewToClipMatrix, sizeof(out->projection));
+    }
+    return code(result);
+} catch (...) { return bridge_exception; }
+
 static sl::Constants constants(const Camera& in) {
     sl::Constants c{};
     matrix(c.cameraViewToClip,in.projection);
@@ -352,11 +388,17 @@ extern "C" int hz_sl_report(Session* s, uint64_t* times) noexcept try {
     const auto result = s->slReflexGetState(state);
     if (!ok(result)) return code(result);
     if (!state.latencyReportAvailable) return 0;
-    for (const auto& f : state.frameReport) {
+    for (int i=0; i<sl::kReflexFrameReportCount; ++i) {
+        const auto& f = state.frameReport[i];
+        const auto& camera = state.frameReport2[i];
         if (!f.simStartTime || !f.presentEndTime || f.gpuRenderEndTime < f.simStartTime ||
             f.gpuRenderEndTime <= times[8]) continue;
         const uint64_t row[] = { f.frameID, f.simStartTime, f.simEndTime, f.renderSubmitStartTime,
-            f.renderSubmitEndTime, f.presentStartTime, f.presentEndTime, f.gpuRenderStartTime, f.gpuRenderEndTime };
+            f.renderSubmitEndTime, f.presentStartTime, f.presentEndTime, f.gpuRenderStartTime, f.gpuRenderEndTime,
+            f.inputSampleTime, camera.cameraConstructedTime, f.driverStartTime, f.driverEndTime,
+            f.osRenderQueueStartTime, f.osRenderQueueEndTime, f.gpuActiveRenderTimeUs,
+            f.gpuFrameTimeUs, camera.crossAdapterCopyTimeUs };
+        static_assert(std::size(row) == 18);
         std::memcpy(times, row, sizeof(row));
     }
     return 0;

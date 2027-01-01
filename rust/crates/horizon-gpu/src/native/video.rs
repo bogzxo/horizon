@@ -32,6 +32,56 @@ pub enum LatencyMarker {
     PresentEnd,
     /// Call immediately before sampling input on the real frame.
     Sleep,
+    TriggerFlash = 7,
+    PcLatencyPing = 8,
+    ControllerInputSample = 13,
+    DeltaCalculation = 14,
+    LateWarpPresentStart = 15,
+    LateWarpPresentEnd = 16,
+    CameraConstructed = 17,
+    LateWarpSubmitStart = 18,
+    LateWarpSubmitEnd = 19,
+}
+
+/// Unjittered row-vector matrices, equivalent to columns of the renderer's
+/// column-vector matrices. Positions and orientations are from simulation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct CameraPose {
+    pub world_to_view: [[f32; 4]; 4],
+    pub view_to_clip: [[f32; 4]; 4],
+}
+const _: () = assert!(size_of::<CameraPose>() == 32 * 4);
+
+impl CameraPose {
+    /// The Reflex predictor in Streamline 2.14.16 fills its output with a
+    /// camera-to-world pose despite its field name. Invert this rigid pose
+    /// before exposing the same world-to-view convention as the input.
+    #[cfg(horizon_streamline)]
+    fn from_prediction(mut self) -> VideoResult<Self> {
+        if !self.is_valid() {
+            return Err(VideoError::InvalidInput);
+        }
+        let m = self.world_to_view;
+        let dot = |i: usize, j: usize| -> f32 { (0..3).map(|k| m[i][k] * m[j][k]).sum() };
+        for i in 0..3 {
+            for j in 0..3 {
+                let unit = if i == j { 1. } else { 0. };
+                if (dot(i, j) - unit).abs() > 0.005 {
+                    return Err(VideoError::InvalidInput);
+                }
+                self.world_to_view[i][j] = m[j][i];
+            }
+            self.world_to_view[3][i] = -dot(i, 3);
+        }
+        self.is_valid().then_some(self).ok_or(VideoError::InvalidInput)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        [&self.world_to_view, &self.view_to_clip]
+            .into_iter()
+            .all(|m| m.iter().all(|row| row.iter().all(|v| v.is_finite()) && row.iter().any(|&v| v != 0.)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -71,12 +121,14 @@ pub type VideoResult<T> = Result<T, VideoError>;
 pub struct VideoSupport {
     pub dlss: VideoResult<()>,
     pub reflex: VideoResult<()>,
+    /// Camera submission and prediction. Independent of presentation warp.
+    pub reflex_camera: VideoResult<()>,
     pub frame_generation: VideoResult<()>,
 }
 
 impl VideoSupport {
     fn unavailable(e: VideoError) -> Self {
-        Self { dlss: Err(e), reflex: Err(e), frame_generation: Err(e) }
+        Self { dlss: Err(e), reflex: Err(e), reflex_camera: Err(e), frame_generation: Err(e) }
     }
 }
 
@@ -197,6 +249,39 @@ impl Device {
         let _ = (mode, frame_limit_us);
         Err(VideoError::NotBuilt)
     }
+    /// Submit the game camera just after simulation. Use the current pose
+    /// for both on the first frame, on camera cuts and after a reset.
+    pub fn set_reflex_camera(
+        &self,
+        frame: u32,
+        view: u32,
+        current: &CameraPose,
+        previous: &CameraPose,
+    ) -> VideoResult<()> {
+        self.video_support().reflex_camera?;
+        if !current.is_valid() || !previous.is_valid() {
+            return Err(VideoError::InvalidInput);
+        }
+        #[cfg(horizon_streamline)]
+        if let Some(s) = &self.0.ctx.video.session {
+            return s.lock().camera(frame, view, current, previous);
+        }
+        let _ = (frame, view);
+        Err(VideoError::NotBuilt)
+    }
+
+    /// The first call enables prediction. No pose is available until the SDK
+    /// has received subsequent frames. Never use this as a simulation input.
+    pub fn predicted_camera(&self, frame: u32, view: u32) -> VideoResult<Option<CameraPose>> {
+        self.video_support().reflex_camera?;
+        #[cfg(horizon_streamline)]
+        if let Some(s) = &self.0.ctx.video.session {
+            return s.lock().predict(frame, view);
+        }
+        let _ = (frame, view);
+        Err(VideoError::NotBuilt)
+    }
+
     /// Most recent complete driver report. There is no fabricated timing
     /// while the driver warms up or when reports are not supported.
     pub fn latency_sample(&self) -> VideoResult<Option<LatencySample>> {
@@ -478,10 +563,36 @@ pub struct LatencySample {
     pub present_end: u64,
     pub gpu_start: u64,
     pub gpu_end: u64,
+    /// Zero when missing from the driver report.
+    pub input_sample: u64,
+    pub camera_constructed: u64,
+    pub driver_start: u64,
+    pub driver_end: u64,
+    pub render_queue_start: u64,
+    pub render_queue_end: u64,
+    pub gpu_active_us: u64,
+    pub gpu_frame_us: u64,
+    pub cross_adapter_copy_us: u64,
+}
+
+fn interval(begin: u64, end: u64) -> Option<u64> {
+    if begin == 0 {
+        return None;
+    }
+    end.checked_sub(begin)
 }
 
 impl LatencySample {
     pub fn simulation_to_gpu_us(self) -> Option<u64> {
-        self.gpu_end.checked_sub(self.simulation_start)
+        interval(self.simulation_start, self.gpu_end)
+    }
+    pub fn camera_to_gpu_us(self) -> Option<u64> {
+        interval(self.camera_constructed, self.gpu_end)
+    }
+    pub fn render_queue_us(self) -> Option<u64> {
+        interval(self.render_queue_start, self.render_queue_end)
+    }
+    pub fn input_to_gpu_us(self) -> Option<u64> {
+        interval(self.input_sample, self.gpu_end)
     }
 }

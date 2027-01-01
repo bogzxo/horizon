@@ -21,6 +21,14 @@ unsafe extern "C" {
     fn hz_sl_attach(session: Ptr, device: Ptr, features: *mut i32) -> i32;
     fn hz_sl_optimal(session: Ptr, quality: u32, width: u32, height: u32, size: *mut u32) -> i32;
     fn hz_sl_reflex(session: Ptr, mode: u32, limit: u32) -> i32;
+    fn hz_sl_camera(
+        session: Ptr,
+        frame: u32,
+        view: u32,
+        current: *const CameraPose,
+        previous: *const CameraPose,
+    ) -> i32;
+    fn hz_sl_predict(session: Ptr, frame: u32, view: u32, out: *mut CameraPose) -> i32;
     fn hz_sl_report(session: Ptr, values: *mut u64) -> i32;
     fn hz_sl_marker(session: Ptr, frame: u32, marker: u32) -> i32;
     fn hz_sl_evaluate(
@@ -111,12 +119,12 @@ impl Session {
     }
     pub fn attach(&mut self, device: &dyn driver::DynDevice) -> VideoResult<VideoSupport> {
         let dx = device.as_any().downcast_ref::<driver::dx12::Device>().ok_or(VideoError::Backend)?;
-        let mut features = [-4i32; 3];
+        let mut features = [-4i32; 4];
         // SAFETY: Context keeps this device alive longer than the session.
-        // The bridge writes exactly three signed feature results.
+        // The bridge writes exactly four signed feature results.
         result(unsafe { hz_sl_attach(self.0.as_ptr(), dx.raw_device().as_raw(), features.as_mut_ptr()) })?;
-        let [dlss, reflex, frame_generation] = features.map(result);
-        Ok(VideoSupport { dlss, reflex, frame_generation })
+        let [dlss, reflex, frame_generation, reflex_camera] = features.map(result);
+        Ok(VideoSupport { dlss, reflex, frame_generation, reflex_camera })
     }
     pub fn optimal(&mut self, mode: DlssMode, [width, height]: [u32; 2]) -> VideoResult<[u32; 2]> {
         let mut size = [0; 2];
@@ -131,9 +139,25 @@ impl Session {
         // SAFETY: the session is exclusive and mode is a checked enum.
         result(unsafe { hz_sl_reflex(self.0.as_ptr(), mode as u32, limit) })
     }
+    pub fn camera(&mut self, frame: u32, view: u32, current: &CameraPose, previous: &CameraPose) -> VideoResult<()> {
+        // SAFETY: the bridge copies two fixed-size matrices from each borrowed
+        // pose synchronously under the exclusive device session.
+        result(unsafe { hz_sl_camera(self.0.as_ptr(), frame, view, current, previous) })
+    }
+    pub fn predict(&mut self, frame: u32, view: u32) -> VideoResult<Option<CameraPose>> {
+        let mut pose = CameraPose { world_to_view: [[0.; 4]; 4], view_to_clip: [[0.; 4]; 4] };
+        // SAFETY: the locked session writes exactly two 4x4 matrices to our
+        // C-layout output and never retains its address.
+        let code = unsafe { hz_sl_predict(self.0.as_ptr(), frame, view, &mut pose) };
+        if code == -8 {
+            return Ok(None);
+        }
+        result(code)?;
+        pose.from_prediction().map(Some)
+    }
     pub fn report(&mut self) -> VideoResult<Option<LatencySample>> {
-        let mut times = [0; 9];
-        // SAFETY: the session is locked and the bridge writes nine 64-bit
+        let mut times = [0; 18];
+        // SAFETY: the session is locked and the bridge writes eighteen 64-bit
         // timestamps including the ID, or leaves the report empty.
         result(unsafe { hz_sl_report(self.0.as_ptr(), times.as_mut_ptr()) })?;
         let [
@@ -146,6 +170,15 @@ impl Session {
             present_end,
             gpu_start,
             gpu_end,
+            input_sample,
+            camera_constructed,
+            driver_start,
+            driver_end,
+            render_queue_start,
+            render_queue_end,
+            gpu_active_us,
+            gpu_frame_us,
+            cross_adapter_copy_us,
         ] = times;
         Ok((simulation_start != 0).then_some(LatencySample {
             frame,
@@ -157,6 +190,15 @@ impl Session {
             present_end,
             gpu_start,
             gpu_end,
+            input_sample,
+            camera_constructed,
+            driver_start,
+            driver_end,
+            render_queue_start,
+            render_queue_end,
+            gpu_active_us,
+            gpu_frame_us,
+            cross_adapter_copy_us,
         }))
     }
     pub fn marker(&mut self, frame: u32, marker: LatencyMarker) -> VideoResult<()> {

@@ -44,8 +44,53 @@ fn query_real_provider_and_mark_a_frame() {
     if services.reflex.is_ok() {
         use LatencyMarker::*;
         device.set_reflex(ReflexMode::On, 0).unwrap();
-        for marker in [Sleep, SimulationStart, SimulationEnd, SubmitStart, SubmitEnd, PresentStart, PresentEnd] {
-            device.latency_marker(1, marker).unwrap();
+        let base = camera();
+        let mut previous = CameraPose { world_to_view: base.clip_to_previous, view_to_clip: base.view_to_clip };
+        let mut predictions = 0;
+        let yaw = |i: u32| match i {
+            0..=6 => 0.,
+            7..=9 => (i - 6) as f32 * 0.04,
+            _ => (12. - i as f32) * 0.04,
+        };
+        for id in 1..=14 {
+            for marker in [Sleep, SimulationStart, DeltaCalculation, ControllerInputSample] {
+                device.latency_marker(id, marker).unwrap();
+            }
+            let mut pose = previous;
+            let (s, c) = yaw(id).sin_cos();
+            pose.world_to_view = [[c, 0., -s, 0.], [0., 1., 0., 0.], [s, 0., c, 0.], [0., 0., 0., 1.]];
+            if id <= 6 {
+                pose.world_to_view[3][0] = 0.01 * (id - 1) as f32;
+            }
+            if let Err(why) = services.reflex_camera {
+                assert_eq!(device.predicted_camera(id, 0), Err(why));
+            } else {
+                let mut broken = pose;
+                broken.world_to_view[0][0] = f32::NAN;
+                assert_eq!(device.set_reflex_camera(id, 0, &broken, &previous), Err(VideoError::InvalidInput));
+                device.set_reflex_camera(id, 0, &pose, &previous).unwrap();
+                if let Some(p) = device.predicted_camera(id, 0).unwrap() {
+                    assert!(p.is_valid());
+                    if id <= 6 {
+                        assert!((p.world_to_view[3][0] - id as f32 * 0.01).abs() < 0.0001, "{p:?}");
+                    } else {
+                        let angle = yaw(id) * 2. - yaw(id - 1);
+                        assert!((p.world_to_view[2][0] - angle.sin()).abs() < 0.001, "expected yaw {angle}, got {p:?}");
+                    }
+                    eprintln!(
+                        "Reflex frame {id} predicted view x={} projection x={}",
+                        p.world_to_view[3][0], p.view_to_clip[0][0]
+                    );
+                    predictions += 1;
+                }
+            }
+            previous = pose;
+            for marker in [SimulationEnd, SubmitStart, SubmitEnd, PresentStart, PresentEnd] {
+                device.latency_marker(id, marker).unwrap();
+            }
+        }
+        if services.reflex_camera.is_ok() {
+            assert!(predictions > 0, "camera prediction never became ready");
         }
         device.set_reflex(ReflexMode::Off, 0).unwrap();
     }
@@ -96,7 +141,7 @@ fn dlss_reconstructs_a_two_color_hdr_frame() {
     let mode = DlssMode::Quality;
     let output_size = [1920, 1080];
     let [w, h] = device.dlss_input_size(mode, output_size).unwrap();
-    let make = |[width, height]:[u32;2], format, usage| {
+    let make = |[width, height]: [u32; 2], format, usage| {
         device.create_texture(&TextureDescriptor {
             label: Some("DLSS proof"),
             size: Extent3d { width, height, depth_or_array_layers: 1 },
