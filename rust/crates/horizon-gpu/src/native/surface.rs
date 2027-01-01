@@ -30,8 +30,8 @@ struct Configured {
     config: SurfaceConfiguration,
 }
 
-struct Swap {
-    raw: Box<dyn driver::DynSurface>,
+pub(super) struct Swap {
+    pub(super) raw: Box<dyn driver::DynSurface>,
     driver: Arc<Driver>,
     configured: Mutex<Option<Configured>>,
     acquired: AtomicBool,
@@ -241,6 +241,10 @@ impl Surface<'_> {
             extent: Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
             view_formats: config.view_formats.iter().copied().filter(|f| *f != format).collect(),
         };
+        #[cfg(horizon_streamline)]
+        if let Some(session) = &ctx.video.session {
+            session.lock().hook(swap);
+        }
         // SAFETY: no drawable is borrowed, the driver matches and the format
         // and presentation modes were resolved against this surface.
         let result = unsafe { swap.raw.configure(&*ctx.device, &native) };
@@ -248,6 +252,19 @@ impl Surface<'_> {
         *swap.configured.lock() =
             Some(Configured { ctx: ctx.clone(), runtime: Arc::downgrade(&device.0), config: config.clone() });
         *active = Some(swap.clone());
+    }
+
+    /// Whether this particular surface owns the vendor presentation hooks.
+    /// Secondary viewports remain on the ordinary swap chain.
+    pub fn has_generation_proxy(&self) -> bool {
+        #[cfg(horizon_streamline)]
+        if let Some(swap) = self.active.lock().as_ref()
+            && let Some(config) = &*swap.configured.lock()
+            && let Some(session) = &config.ctx.video.session
+        {
+            return session.lock().primary().ptr_eq(&Arc::downgrade(swap));
+        }
+        false
     }
 
     pub fn get_current_texture(&self) -> CurrentSurfaceTexture {
@@ -316,11 +333,12 @@ impl Queue {
         let image = &frame.texture.0;
         let Storage::Surface(lease) = &image.storage else { unreachable!() };
         self.0.ctx.check(&image.ctx);
-        let _queue = self.0.state.lock();
+        let mut queue = self.0.state.lock();
         let raw = lease.raw.write().take().expect("an image can be presented only once");
         // SAFETY: submit transitioned this acquired image to PRESENT on this
         // queue. The exclusive lease prevents recording work after present.
         let result = unsafe { self.0.ctx.queue.present(&*lease.swap.raw, raw, &[]) };
+        queue.until_present.complete(&lease.swap);
         lease.swap.acquired.store(false, Ordering::Release);
         if let Err(e) = result {
             *lease.swap.failure.lock() = Some(e);

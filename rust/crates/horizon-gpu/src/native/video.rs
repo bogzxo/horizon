@@ -197,6 +197,17 @@ impl Device {
         let _ = (mode, frame_limit_us);
         Err(VideoError::NotBuilt)
     }
+    /// Most recent complete driver report. There is no fabricated timing
+    /// while the driver warms up or when reports are not supported.
+    pub fn latency_sample(&self) -> VideoResult<Option<LatencySample>> {
+        self.video_support().reflex?;
+        #[cfg(horizon_streamline)]
+        if let Some(s) = &self.0.ctx.video.session {
+            return s.lock().report();
+        }
+        Err(VideoError::NotBuilt)
+    }
+
     pub fn latency_marker(&self, id: u32, marker: LatencyMarker) -> VideoResult<()> {
         self.video_support().reflex?;
         #[cfg(horizon_streamline)]
@@ -206,6 +217,18 @@ impl Device {
         let _ = (id, marker);
         Err(VideoError::NotBuilt)
     }
+    /// Choose extra presents per simulation step. Zero disables generation.
+    /// Only use this for the primary surface with valid scene and UI tags.
+    pub fn set_frame_generation(&self, view: u32, extra: u32) -> VideoResult<()> {
+        self.video_support().frame_generation?;
+        #[cfg(horizon_streamline)]
+        if let Some(s) = &self.0.ctx.video.session {
+            return s.lock().generation(view, extra);
+        }
+        let _ = (view, extra);
+        Err(VideoError::NotBuilt)
+    }
+
     pub fn generation_state(&self, view: u32) -> VideoResult<GenerationState> {
         self.video_support().frame_generation?;
         #[cfg(horizon_streamline)]
@@ -332,10 +355,133 @@ impl<'a> Batch<'a> {
             let _ = (frame.frame, frame.view, frame.mode, &frame.camera, frame.for_generation);
             Err(VideoError::NotBuilt)
         };
+        #[cfg(horizon_streamline)]
+        if status.is_ok() && frame.for_generation {
+            if let Some(s) = &self.ctx.video.session {
+                self.until_present.surface = s.lock().primary();
+                self.until_present.motion = Some([frame.textures[1].clone(), frame.textures[2].clone()]);
+            }
+        }
         let _ = frame.evaluation.0.set(status);
         if status.is_err() {
             self.execute(&frame.fallback.commands)?;
         }
         Ok(())
+    }
+}
+
+pub(super) struct DisplayInputs {
+    frame: u32,
+    view: u32,
+    hudless: Texture,
+    ui: Option<Texture>,
+    evaluation: Evaluation,
+}
+
+/// The graphics fence may signal before the presentation thread reaches
+/// Present. Keep separate strong references until that surface consumes them.
+#[derive(Default)]
+pub(super) struct PresentationInputs {
+    surface: Weak<Swap>,
+    #[cfg(horizon_streamline)]
+    motion: Option<[Texture; 2]>,
+    #[cfg(horizon_streamline)]
+    display: Option<(Texture, Option<Texture>)>,
+}
+
+impl PresentationInputs {
+    pub fn complete(&mut self, swap: &Arc<Swap>) {
+        if self.surface.as_ptr() == Arc::as_ptr(swap) {
+            *self = Self::default();
+        }
+    }
+}
+
+impl CommandEncoder {
+    /// Supply post-tone-map color before drawing any HUD, together with
+    /// optional premultiplied UI. Both use the primary back buffer's extent.
+    pub fn tag_display(
+        &mut self,
+        frame: u32,
+        view: u32,
+        hudless: &Texture,
+        ui: Option<&Texture>,
+    ) -> VideoResult<Evaluation> {
+        let ctx = &self.stream.ctx;
+        ctx.video.support.frame_generation?;
+        let valid = |t: &Texture| {
+            Arc::ptr_eq(&t.0.ctx, ctx)
+                && matches!(t.0.storage, Storage::Device(_))
+                && t.dimension() == TextureDimension::D2
+                && t.sample_count() == 1
+                && t.mip_level_count() == 1
+                && t.size() == hudless.size()
+                && t.size().depth_or_array_layers == 1
+                && t.usage().contains(TextureUsages::TEXTURE_BINDING)
+                && matches!(
+                    t.format().remove_srgb_suffix(),
+                    TextureFormat::Rgba8Unorm
+                        | TextureFormat::Bgra8Unorm
+                        | TextureFormat::Rgba16Float
+                        | TextureFormat::Rgb10a2Unorm
+                )
+        };
+        if !valid(hudless) || ui.is_some_and(|t| t == hudless || !valid(t)) {
+            return Err(VideoError::InvalidInput);
+        }
+        let evaluation = Evaluation::default();
+        self.push(Command::Display(Box::new(DisplayInputs {
+            frame,
+            view,
+            hudless: hudless.clone(),
+            ui: ui.cloned(),
+            evaluation: evaluation.clone(),
+        })));
+        Ok(evaluation)
+    }
+}
+
+impl<'a> Batch<'a> {
+    pub(super) fn display(&mut self, input: &'a DisplayInputs) {
+        self.flush();
+        self.texture(&input.hudless, whole(), Tu::RESOURCE);
+        if let Some(t) = &input.ui {
+            self.texture(t, whole(), Tu::RESOURCE);
+        }
+        #[cfg(horizon_streamline)]
+        let status = self.ctx.video.session.as_ref().ok_or(VideoError::NotBuilt).and_then(|s| {
+            let mut session = s.lock();
+            session.display(self.raw, input)?;
+            self.until_present.surface = session.primary();
+            self.until_present.display = Some((input.hudless.clone(), input.ui.clone()));
+            Ok(())
+        });
+        #[cfg(not(horizon_streamline))]
+        let status = {
+            let _ = (input.frame, input.view, &self.until_present);
+            Err(VideoError::NotBuilt)
+        };
+        let _ = input.evaluation.0.set(status);
+    }
+}
+
+/// Reflex marker and GPU timestamps in microseconds. The simulation-to-GPU
+/// interval excludes scanout and monitor latency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LatencySample {
+    pub frame: u64,
+    pub simulation_start: u64,
+    pub simulation_end: u64,
+    pub submit_start: u64,
+    pub submit_end: u64,
+    pub present_start: u64,
+    pub present_end: u64,
+    pub gpu_start: u64,
+    pub gpu_end: u64,
+}
+
+impl LatencySample {
+    pub fn simulation_to_gpu_us(self) -> Option<u64> {
+        self.gpu_end.checked_sub(self.simulation_start)
     }
 }

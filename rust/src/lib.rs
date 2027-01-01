@@ -110,6 +110,7 @@ mod even;
 mod film_sound;
 mod frame_log;
 pub mod graphics_menu;
+pub mod video;
 #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
 pub mod hair3d;
 pub mod inspect2d;

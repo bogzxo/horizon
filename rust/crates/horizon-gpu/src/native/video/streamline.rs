@@ -17,9 +17,11 @@ type Ptr = *mut c_void;
 unsafe extern "C" {
     fn hz_sl_open(path: *const u16, project: *const c_char, api: u32, session: *mut Ptr) -> i32;
     fn hz_sl_close(session: Ptr);
+    fn hz_sl_upgrade(session: Ptr, factory: *mut Ptr) -> i32;
     fn hz_sl_attach(session: Ptr, device: Ptr, features: *mut i32) -> i32;
     fn hz_sl_optimal(session: Ptr, quality: u32, width: u32, height: u32, size: *mut u32) -> i32;
     fn hz_sl_reflex(session: Ptr, mode: u32, limit: u32) -> i32;
+    fn hz_sl_report(session: Ptr, values: *mut u64) -> i32;
     fn hz_sl_marker(session: Ptr, frame: u32, marker: u32) -> i32;
     fn hz_sl_evaluate(
         session: Ptr,
@@ -34,6 +36,8 @@ unsafe extern "C" {
         output: Ptr,
         generate: u32,
     ) -> i32;
+    fn hz_sl_generation(session: Ptr, view: u32, extra: u32) -> i32;
+    fn hz_sl_display(session: Ptr, frame: u32, view: u32, list: Ptr, color: Ptr, ui: Ptr) -> i32;
     fn hz_sl_generation_state(session: Ptr, view: u32, out: *mut GenerationState) -> i32;
 }
 
@@ -54,7 +58,7 @@ fn result(code: i32) -> VideoResult<()> {
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-pub(in crate::native) struct Session(NonNull<c_void>);
+pub(in crate::native) struct Session(NonNull<c_void>, Weak<Swap>);
 
 // SAFETY: the SDK can run on different threads. The owning mutex serializes
 // all calls and Drop takes exclusive ownership before shutting it down.
@@ -98,7 +102,8 @@ impl Session {
         // SAFETY: both strings are terminated, the bridge owns the path copy,
         // and the session out pointer remains valid until this call returns.
         let status = unsafe { hz_sl_open(path.as_ptr(), project.as_ptr(), 0, &mut session) };
-        let loaded = result(status).and_then(|()| NonNull::new(session).map(Self).ok_or(VideoError::Load));
+        let loaded = result(status)
+            .and_then(|()| NonNull::new(session).map(|handle| Self(handle, Weak::new())).ok_or(VideoError::Load));
         if loaded.is_err() {
             ACTIVE.store(false, Ordering::Release);
         }
@@ -125,6 +130,34 @@ impl Session {
     pub fn reflex(&mut self, mode: ReflexMode, limit: u32) -> VideoResult<()> {
         // SAFETY: the session is exclusive and mode is a checked enum.
         result(unsafe { hz_sl_reflex(self.0.as_ptr(), mode as u32, limit) })
+    }
+    pub fn report(&mut self) -> VideoResult<Option<LatencySample>> {
+        let mut times = [0; 9];
+        // SAFETY: the session is locked and the bridge writes nine 64-bit
+        // timestamps including the ID, or leaves the report empty.
+        result(unsafe { hz_sl_report(self.0.as_ptr(), times.as_mut_ptr()) })?;
+        let [
+            frame,
+            simulation_start,
+            simulation_end,
+            submit_start,
+            submit_end,
+            present_start,
+            present_end,
+            gpu_start,
+            gpu_end,
+        ] = times;
+        Ok((simulation_start != 0).then_some(LatencySample {
+            frame,
+            simulation_start,
+            simulation_end,
+            submit_start,
+            submit_end,
+            present_start,
+            present_end,
+            gpu_start,
+            gpu_end,
+        }))
     }
     pub fn marker(&mut self, frame: u32, marker: LatencyMarker) -> VideoResult<()> {
         // SAFETY: the frame token is acquired and retained inside the bridge.
@@ -171,5 +204,52 @@ impl Session {
                 f.for_generation.into(),
             )
         })
+    }
+}
+
+impl Session {
+    pub fn hook(&mut self, swap: &Arc<Swap>) {
+        if self.1.upgrade().is_some_and(|current| !Arc::ptr_eq(&current, swap)) {
+            return;
+        }
+        let Some(dx) = swap.raw.as_any().downcast_ref::<driver::dx12::Surface>() else { return };
+        // SAFETY: configuration is exclusive. slUpgradeInterface consumes the
+        // old factory reference when installing its proxy. Swap::drop drops
+        // the proxy before releasing the device context and SDK.
+        let installed = unsafe { dx.use_presentation_factory(|factory| hz_sl_upgrade(self.0.as_ptr(), factory) == 0) };
+        if installed {
+            self.1 = Arc::downgrade(swap);
+        }
+    }
+    pub fn primary(&self) -> Weak<Swap> {
+        self.1.clone()
+    }
+
+    pub fn generation(&mut self, view: u32, extra: u32) -> VideoResult<()> {
+        if extra != 0 {
+            if self.1.strong_count() == 0 {
+                return Err(VideoError::Presentation);
+            }
+            if self.generation_state(view)?.maximum_extra_frames < extra {
+                return Err(VideoError::InvalidInput);
+            }
+        }
+        // SAFETY: the session is locked and the requested count was checked
+        // against this adapter's reported multiplier.
+        result(unsafe { hz_sl_generation(self.0.as_ptr(), view, extra) })
+    }
+
+    pub fn display(&mut self, raw: &dyn driver::DynCommandEncoder, input: &DisplayInputs) -> VideoResult<()> {
+        if self.1.strong_count() == 0 {
+            return Err(VideoError::Presentation);
+        }
+        let dx = raw.as_any().downcast_ref::<driver::dx12::CommandEncoder>().ok_or(VideoError::Backend)?;
+        // SAFETY: this list is recording between passes. The bridge only
+        // tags images and never closes or retains the native command list.
+        let list = unsafe { dx.external_list().as_raw() };
+        let ui = input.ui.as_ref().map_or(std::ptr::null_mut(), resource);
+        // SAFETY: both textures are in the sampled state. The queue retains
+        // them through the primary surface's next present.
+        result(unsafe { hz_sl_display(self.0.as_ptr(), input.frame, input.view, list, resource(&input.hudless), ui) })
     }
 }

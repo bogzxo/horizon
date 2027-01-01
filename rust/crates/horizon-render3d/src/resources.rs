@@ -360,6 +360,7 @@ impl Frozen {
 pub struct ViewResources {
     pub(crate) resolution: crate::upscale::Resolution,
     pub(crate) jitter_ndc: glam::Vec2,
+    pub(crate) video: (Option<u32>, bool),
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) evaluation: Option<horizon_gpu::VideoResult<horizon_gpu::Evaluation>>,
     generation: u64,
@@ -470,6 +471,7 @@ impl ViewResources {
             size,
             resolution,
             jitter_ndc: glam::Vec2::ZERO,
+            video: (None, false),
             #[cfg(not(target_arch = "wasm32"))]
             evaluation: None,
             view_projection: glam::Mat4::IDENTITY,

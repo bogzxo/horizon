@@ -111,6 +111,8 @@ pub(super) struct Shown {
     refused: Option<RefusedFrames>,
     #[cfg(feature = "nanite")]
     stats3d: Option<Box<crate::render3d::Stats3D>>,
+    #[cfg(feature = "nanite")]
+    video: crate::video::PresentationReport,
 }
 
 /// What comes back with the presenter: the pictures that no frame could be drawn for.
@@ -294,6 +296,8 @@ impl Presenter {
             refused,
             #[cfg(feature = "nanite")]
             stats3d,
+            #[cfg(feature = "nanite")]
+            video: self.generation.report,
         })
     }
 }
@@ -359,6 +363,7 @@ impl<S: Scene> Host<S> {
         if self.awaits_frame() {
             return;
         }
+        let video = crate::video::RealFrame::begin(&self.engine);
         let now = Instant::now();
         self.look_at_display(now);
         let (elapsed, raw) = if self.engine.wants_ahead() {
@@ -402,12 +407,14 @@ impl<S: Scene> Host<S> {
         }
         self.engine.clear_override = Some(self.desktop.clear_color_for(self.engine.config.clear_color));
         self.engine.tick(elapsed);
+        self.engine.simulated(video);
         self.captures.append(&mut self.engine.scenes.commands.captures);
         #[cfg(feature = "tools")]
         if let Some(sink) = self.engine.editor_frame_sink() {
             self.captures.push(sink);
         }
         let mut frame = self.engine.frame().hold();
+        frame.video = video;
         frame.dt = self.engine.frame().dt;
         self.engine.clear_scale_sample();
         let resources = &self.engine.resources;
@@ -484,6 +491,10 @@ impl<S: Scene> Host<S> {
                     self.pacer.retry(Instant::now());
                 }
                 let resources = &mut self.engine.resources;
+                #[cfg(feature = "nanite")]
+                if resources.get::<crate::video::PresentationReport>() != Some(&shown.video) {
+                    resources.insert(shown.video);
+                }
                 if resources.get::<DisplayColorStatus>() != Some(&shown.color) {
                     resources.insert(shown.color);
                 }

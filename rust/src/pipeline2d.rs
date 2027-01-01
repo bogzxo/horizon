@@ -1376,6 +1376,19 @@ impl Pipeline2D {
         self.render_frame(output_view, output_extent, scale_factor, input, true, None)
     }
 
+    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+    pub(crate) fn can_separate_hud(&self, ui: Option<&Canvas>) -> bool {
+        self.config.composition == CompositionMode2D::UiOverWorld && !self.linear_surface
+            && self.glass_panes.is_empty() && self.ui_under_glass.as_ref().is_none_or(Canvas::is_empty)
+            && ui.and_then(Canvas::glass_layers).is_none()
+    }
+
+    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+    pub(crate) fn draw_ui_plane(&mut self, target: &horizon_gpu::TextureView, size: [u32; 2], scale: f32,
+        ui: &Canvas, layers: &GpuLayers) -> Result<RenderStats, GraphicsError> {
+        self.output_renderer.draw_with_layers(target, size, sanitize_scale(scale), ui, Some(Color::TRANSPARENT), layers)
+    }
+
     pub(crate) fn render_frame(
         &mut self,
         output_view: &horizon_gpu::TextureView,

@@ -111,6 +111,7 @@ pub struct Render3D {
     uploads: Uploads,
     views: Vec<ViewState>,
     sizes: Vec<crate::upscale::Choice>,
+    video: (Option<u32>, bool),
     /// Of views whose first frame comes now, with their numbers.
     firsts: Vec<(usize, Budget)>,
     generations: u64,
@@ -163,6 +164,7 @@ impl Render3D {
             uploads: Uploads::default(),
             views: vec![],
             sizes: vec![],
+            video: (None, false),
             firsts: vec![],
             generations: 0,
             frame: 0,
@@ -450,6 +452,20 @@ impl Render3D {
         }
     }
 
+    /// Only an accepted evaluation on this same real frame has valid
+    /// motion and depth tags. A failed dispatch uses the ordinary present.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn generation_ready(&self) -> bool {
+        self.video.1 && self.views.first().is_some_and(|v| {
+            v.resources.video == self.video && matches!(&v.resources.evaluation, Some(Ok(r)) if r.result() == Some(Ok(())))
+        })
+    }
+
+    /// Match the real frame's simulation, reconstruction and presentation.
+    pub fn set_video_frame(&mut self, id: Option<u32>, for_generation: bool) {
+        self.video = (id, for_generation);
+    }
+
     /// What the host of a window knows about the time of its frames, ahead of each of them. The light of a scene that is new is then
     /// found as fast as that allows, and without it by a fixed number of faces a frame.
     pub fn expect_time(&mut self, time: crate::FrameTime) {
@@ -707,6 +723,11 @@ impl Render3D {
             }
             let targets = &mut state.resources;
             targets.jitter_ndc = jitter;
+            targets.video = self.video;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                targets.evaluation = None;
+            }
             let previous_pick = (view.pick_strands && targets.strands_answer && self.picks.records_view(view_index)).then(|| {
                 let previous = targets.strand_pick_view.get_or_insert_with(|| uniform_buffer(&self.gpu, "view of the drawn hair", size_of::<GpuView>() as u64)).clone();
                 self.gpu.queue.write_buffer(&previous, 0, bytemuck::bytes_of(state.last.as_ref()));

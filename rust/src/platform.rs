@@ -57,6 +57,8 @@ pub enum RunError {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod ahead;
+#[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+mod generation;
 #[cfg(any(windows, target_os = "linux"))]
 mod apart;
 #[cfg(any(windows, target_os = "linux"))]
@@ -390,6 +392,9 @@ pub struct Presenter {
     // The surface drops before the window it was created from.
     pub(crate) instance: horizon_gpu::Instance,
     pub(crate) surface_factory: SurfaceFactory,
+    // Drop the generation session before unconfiguring the swap chain.
+    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+    generation: generation::Generation,
     surface: Option<horizon_gpu::Surface<'static>>,
     config: horizon_gpu::SurfaceConfiguration,
     configured: bool,
@@ -728,6 +733,8 @@ impl Presenter {
             recovery: SurfaceRecovery::default(),
             detached_target: None,
             capture_target: None,
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            generation: Default::default(),
             suspended: false,
             lost,
             diagnostics: None,
@@ -754,6 +761,8 @@ impl Presenter {
     }
     /// Configures the swapchain unconditionally when dimensions are non-zero.
     pub fn reconfigure(&mut self) {
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        self.generation.reset();
         if self.config.width != 0
             && self.config.height != 0
             && let Some(surface) = &self.surface
@@ -864,6 +873,8 @@ impl Presenter {
     /// Gives up the surface while the application is suspended. The device, the
     /// pipeline and static resources stay. Transient lighting grids are released.
     pub fn suspend(&mut self) {
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        self.generation.reset();
         self.capture_target = None;
         self.pipeline.release_light_cells();
         self.reset_color();
@@ -1167,6 +1178,10 @@ impl Presenter {
         self.loads = engine.frame().loads;
         let errors = self.errors.count();
         let result = self.present_capturing(engine.frame(), captures);
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        if engine.resources.get::<crate::video::PresentationReport>() != Some(&self.generation.report) {
+            engine.resources.insert(self.generation.report);
+        }
         // wgpu checks a submission before it gives back, so what this frame got wrong is known now.
         if matches!(result, Ok(true)) && self.refused_frames.count(&self.errors, errors) {
             engine.resources.insert(self.refused_frames.clone());
@@ -1273,14 +1288,17 @@ impl Presenter {
         // Who measures the card would measure the wait with it.
         #[cfg(feature = "nanite")]
         let ahead = std::mem::take(&mut self.showed)
+            && !frame.video.is_some_and(|v| v.generation_supported && v.settings.extra_frames > 0)
             && frame.world3d.is_some()
             && self.probe.is_none()
             && frame.presentation.render_scale.policy
                 != crate::presentation::RenderScalePolicy2D::Adaptive;
+        #[cfg(not(target_arch = "wasm32"))]
+        let rendering = frame.video.map(|v| v.submission(&self.gpu.device));
         #[cfg(feature = "nanite")]
         if ahead {
             let _submitting = stage(FrameStage::Submit);
-            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, self.frame_time, &self.errors);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, self.frame_time, &self.errors, false);
         }
         // Waiting for the display to give a frame back is the program waiting, not working.
         let acquiring = stage(FrameStage::Present);
@@ -1409,23 +1427,39 @@ impl Presenter {
             .probe
             .as_mut()
             .and_then(|probe| probe.begin(&self.gpu, profiler.as_deref(), sample_adaptive));
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        let generate = self.generation.begin(&self.gpu, frame, self.surface.as_ref(), &self.config,
+            has_surface && !self.unseen && captures.is_empty() && self.pipeline.can_separate_hud(input.ui));
+        #[cfg(all(feature = "nanite", target_arch = "wasm32"))]
+        let generate = false;
         #[cfg(feature = "nanite")]
         if !ahead {
-            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, self.frame_time, &self.errors);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame, self.frame_time, &self.errors, generate);
         }
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        let generate = if generate && !self.scene3d.as_mut().is_some_and(|s| s.render_mut().generation_ready()) {
+            self.generation.skip("Waiting for the first reconstructed frame");
+            false
+        } else {
+            generate
+        };
         #[cfg(feature = "nanite")]
         if let (Some(_), Some(scene)) = (&frame.world3d, &self.scene3d) {
             input = input.with_layers(scene.layers());
         }
         let size = self.size();
-        self.stats = self.pipeline.render_frame(
-            &view,
-            size,
-            frame.scale_factor,
-            input,
-            has_surface,
-            completed_ms,
-        )?;
+        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        {
+            self.stats = if generate {
+                self.generation.render(&self.gpu, &mut self.pipeline, &view, size, frame.scale_factor, input, completed_ms, frame.video.unwrap())?
+            } else {
+                self.pipeline.render_frame(&view, size, frame.scale_factor, input, has_surface, completed_ms)?
+            };
+        }
+        #[cfg(any(not(feature = "nanite"), target_arch = "wasm32"))]
+        {
+            self.stats = self.pipeline.render_frame(&view, size, frame.scale_factor, input, has_surface, completed_ms)?;
+        }
         if mirror {
             self.capture_target
                 .as_ref()
@@ -1437,6 +1471,8 @@ impl Presenter {
         }
         drop(_slow);
         drop(submitting);
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(rendering);
         if let Some(diagnostics) = &profiler {
             let (world, ui) = (&self.stats.world_draws, &self.stats.ui_draws);
             diagnostics.supply_counters(FrameCounters {
@@ -1461,7 +1497,13 @@ impl Presenter {
             let _presenting = stage(FrameStage::Present);
             #[cfg(feature = "nanite")]
             let since = Instant::now();
+            #[cfg(not(target_arch = "wasm32"))]
+            let latency = frame.video.map(|v| v.present(&self.gpu.device));
             self.gpu.queue.present(texture);
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(latency);
+            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            self.generation.presented(&self.gpu);
             #[cfg(feature = "nanite")]
             {
                 self.waited += since.elapsed();
@@ -1506,6 +1548,7 @@ impl Presenter {
         frame: &Frame,
         time: crate::render3d::FrameTime,
         errors: &ReportedErrors,
+        generate: bool,
     ) {
         let Some(world) = &frame.world3d else {
             if let Some(scene) = renderer {
@@ -1518,6 +1561,7 @@ impl Presenter {
         }
         let Some(scene) = renderer else { return };
         scene.render_mut().expect_time(time);
+        scene.render_mut().set_video_frame(frame.video.map(|v| v.id), generate);
         let before = errors.count();
         let mut encoder = gpu.encoder("Horizon 3D");
         {
@@ -3639,6 +3683,9 @@ impl<S: Scene> Host<S> {
             return;
         }
         p.unseen = unseen && loads;
+        #[cfg(not(target_arch = "wasm32"))]
+        let video = (self.pacer.mode()==RunMode::Game && !p.unseen && !p.detached)
+            .then(|| crate::video::RealFrame::begin(&self.engine)).flatten();
         let now = Instant::now();
         self.look_at_display(now);
         let SinceLast { raw: raw_elapsed, waited, counts: elapsed } = self.since_last(now);
@@ -3690,6 +3737,8 @@ impl<S: Scene> Host<S> {
             Some(self.desktop.clear_color_for(self.engine.config.clear_color));
         self.engine.slept_until_asked = waited.is_some() && self.pacer.mode() != RunMode::Game;
         self.engine.tick(elapsed);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.engine.simulated(video);
         self.captures
             .append(&mut self.engine.scenes.commands.captures);
         #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]

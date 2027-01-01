@@ -134,6 +134,7 @@ impl crate::Instance for super::Instance {
 
                 Ok(super::Surface {
                     factory: self.factory.clone(),
+                    presentation_factory: Default::default(),
                     factory_media: self.factory_media.clone(),
                     target,
                     supports_allow_tearing: self.supports_allow_tearing,

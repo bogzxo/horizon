@@ -128,6 +128,9 @@ impl EngineConfig {
 /// post-process the world without touching the UI drawn over it.
 #[derive(Debug, Default)]
 pub struct Frame {
+    /// Real game-frame identity, shared with the presentation thread.
+    #[doc(hidden)]
+    pub video: Option<crate::video::RealFrame>,
     pub canvas: Canvas,
     /// Screen-space overlay presented over the world, in logical pixels.
     pub ui_canvas: Canvas,
@@ -199,8 +202,10 @@ impl Frame {
             world3d,
             wake_after: _,
             loads: _,
+            video: _,
         } = self;
         Self {
+            video: None,
             canvas: canvas.clone(),
             ui_canvas: ui_canvas.clone(),
             clear_color: *clear_color,
@@ -2486,6 +2491,14 @@ impl GameEngine {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn simulated(&mut self, video: Option<crate::video::RealFrame>) {
+        if let Some(frame) = video {
+            frame.simulated(self);
+        }
+        self.frame.video = video;
+    }
+
     /// Advance one display frame without a window. Native and browser hosts use
     /// this same path. Feed platform events before calling this method.
     pub fn tick(&mut self, elapsed: f32) -> &Frame {
@@ -2861,6 +2874,7 @@ impl GameEngine {
         }
         let drawing = stages.stage(FrameStage::Draw);
         let mut frame = std::mem::take(&mut self.frame);
+        frame.video = None;
         frame.canvas.clear();
         frame.ui_canvas.clear();
         frame.wake_after = None;

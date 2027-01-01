@@ -32,6 +32,7 @@ struct Session {
     const wchar_t* paths[1]{};
     sl::FrameToken* frame{};
     uint32_t frame_id{};
+    uint32_t reflex_mode{~0u}, frame_limit{};
     #define CORE(name) PFun_##name* name{}
     CORE(slInit);
     CORE(slShutdown);
@@ -190,10 +191,16 @@ extern "C" int hz_sl_upgrade(Session* s, void** factory) noexcept try {
 
 extern "C" int hz_sl_reflex(Session* s, uint32_t mode, uint32_t limit_us) noexcept try {
     if (!s->slReflexSetOptions) return unavailable;
+    if (s->reflex_mode == mode && s->frame_limit == limit_us) return 0;
     sl::ReflexOptions o{};
     o.mode = mode == 2 ? sl::eLowLatencyWithBoost : (mode == 1 ? sl::eLowLatency : sl::eOff);
     o.frameLimitUs = limit_us;
-    return code(s->slReflexSetOptions(o));
+    const auto result = s->slReflexSetOptions(o);
+    if (ok(result)) {
+        s->reflex_mode = mode;
+        s->frame_limit = limit_us;
+    }
+    return code(result);
 } catch (...) { return bridge_exception; }
 
 static int frame_token(Session* s, uint32_t id) {
@@ -337,4 +344,20 @@ extern "C" int hz_sl_display(Session* s, uint32_t frame, uint32_t view, ID3D12Gr
         {nullptr,sl::kBufferTypeBackbuffer,until,&full}
     };
     return code(s->slSetTagForFrame(*s->frame, sl::ViewportHandle{view}, tags, uint32_t(std::size(tags)),cmd));
+} catch (...) { return bridge_exception; }
+
+extern "C" int hz_sl_report(Session* s, uint64_t* times) noexcept try {
+    if (!s->slReflexGetState) return unavailable;
+    sl::ReflexState state{};
+    const auto result = s->slReflexGetState(state);
+    if (!ok(result)) return code(result);
+    if (!state.latencyReportAvailable) return 0;
+    for (const auto& f : state.frameReport) {
+        if (!f.simStartTime || !f.presentEndTime || f.gpuRenderEndTime < f.simStartTime ||
+            f.gpuRenderEndTime <= times[8]) continue;
+        const uint64_t row[] = { f.frameID, f.simStartTime, f.simEndTime, f.renderSubmitStartTime,
+            f.renderSubmitEndTime, f.presentStartTime, f.presentEndTime, f.gpuRenderStartTime, f.gpuRenderEndTime };
+        std::memcpy(times, row, sizeof(row));
+    }
+    return 0;
 } catch (...) { return bridge_exception; }

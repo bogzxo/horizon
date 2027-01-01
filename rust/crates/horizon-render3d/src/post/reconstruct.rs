@@ -110,7 +110,7 @@ impl Reconstruct {
         let mut fallback = ctx.gpu.device.create_command_encoder(&Default::default());
         self.fallback.draw(&mut fallback, [&self.output], "Reconstruction fallback");
         let request = gpu::DlssFrame {
-            frame: ctx.frame,
+            frame: ctx.targets.video.0.unwrap_or(ctx.frame),
             view: ctx.view_index as u32,
             mode: mode.mode(),
             camera: camera(ctx.view, ctx.targets.size, ctx.targets.jitter_ndc, reset),
@@ -118,7 +118,7 @@ impl Reconstruct {
             depth: &self.depth.texture,
             motion: &self.motion.texture,
             output: &self.output.texture,
-            for_generation: false,
+            for_generation: ctx.targets.video.1,
         };
         let evaluation = ctx.encoder.dlss(request, fallback.finish());
         if evaluation.is_err() {

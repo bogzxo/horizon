@@ -244,6 +244,7 @@ impl Instance {
             .expect("COM pointer should not be NULL");
         Surface {
             factory: self.factory.clone(),
+            presentation_factory: RwLock::new(None),
             factory_media: self.factory_media.clone(),
             target: SurfaceTarget::Visual(visual.to_owned()),
             supports_allow_tearing: self.supports_allow_tearing,
@@ -263,6 +264,7 @@ impl Instance {
         let surface_handle = Foundation::HANDLE(surface_handle);
         Surface {
             factory: self.factory.clone(),
+            presentation_factory: RwLock::new(None),
             factory_media: self.factory_media.clone(),
             target: SurfaceTarget::SurfaceHandle(surface_handle),
             supports_allow_tearing: self.supports_allow_tearing,
@@ -281,6 +283,7 @@ impl Instance {
                 .expect("COM pointer should not be NULL");
         Surface {
             factory: self.factory.clone(),
+            presentation_factory: RwLock::new(None),
             factory_media: self.factory_media.clone(),
             target: SurfaceTarget::SwapChainPanel(swap_chain_panel.to_owned()),
             supports_allow_tearing: self.supports_allow_tearing,
@@ -314,6 +317,7 @@ struct SwapChain {
 
 pub struct Surface {
     factory: DxgiFactory,
+    presentation_factory: RwLock<Option<Dxgi::IDXGIFactory4>>,
     factory_media: Option<Dxgi::IDXGIFactoryMedia>,
     target: SurfaceTarget,
     supports_allow_tearing: bool,
@@ -329,6 +333,31 @@ unsafe impl Send for Surface {}
 unsafe impl Sync for Surface {}
 
 impl Surface {
+    /// Install a factory for this HWND only. Other editor windows continue
+    /// to use the original DXGI instance. The proxy dies with the swap chain.
+    ///
+    /// # Safety
+    /// The callback must return a valid owned IDXGIFactory4 reference in the
+    /// supplied slot, consuming the old reference if it replaces the pointer.
+    /// Serialize with configure and retain the provider through unconfigure.
+    pub unsafe fn use_presentation_factory(
+        &self, upgrade: impl FnOnce(&mut *mut ffi::c_void) -> bool,
+    ) -> bool {
+        if !matches!(self.target, SurfaceTarget::WndHandle(_)) {
+            return false;
+        }
+        let mut active = self.presentation_factory.write();
+        if active.is_some() { return true; }
+        if self.swap_chain.read().is_some() { return false; }
+        let original = self.factory.deref().clone().into_raw();
+        let mut ptr = original;
+        let upgraded = upgrade(&mut ptr) && ptr != original;
+        // SAFETY: the callback transfers the one cloned COM reference back.
+        let factory = unsafe { Dxgi::IDXGIFactory4::from_raw(ptr) };
+        if upgraded { *active = Some(factory); }
+        upgraded
+    }
+
     pub fn swap_chain(&self) -> Option<Dxgi::IDXGISwapChain3> {
         Some(self.swap_chain.read().as_ref()?.raw.clone())
     }
@@ -1246,7 +1275,7 @@ impl crate::Surface for Surface {
                     SurfaceTarget::WndHandle(hwnd) => {
                         profiling::scope!("IDXGIFactory2::CreateSwapChainForHwnd");
                         unsafe {
-                            self.factory.CreateSwapChainForHwnd(
+                            self.presentation_factory.read().as_ref().unwrap_or(self.factory.deref()).CreateSwapChainForHwnd(
                                 &device.present_queue,
                                 hwnd,
                                 &desc,
@@ -1399,6 +1428,7 @@ impl crate::Surface for Surface {
                 let _raw = sc.release_resources();
             }
         }
+        *self.presentation_factory.write() = None;
     }
 
     unsafe fn acquire_texture(

@@ -49,6 +49,7 @@ pub(super) struct Timeline {
     encoders: Vec<Encoder>,
     uploads: Uploads,
     pub maps: Vec<MapRequest>,
+    pub until_present: PresentationInputs,
 }
 
 impl Default for Timeline {
@@ -60,6 +61,7 @@ impl Default for Timeline {
             encoders: Vec::new(),
             uploads: Uploads::default(),
             maps: Vec::new(),
+            until_present: PresentationInputs::default(),
         }
     }
 }
@@ -135,6 +137,7 @@ impl Timeline {
                 ctx,
                 raw: &mut *encoder,
                 serial,
+                until_present: &mut self.until_present,
                 frames: SmallVec::new(),
                 clears: Vec::new(),
                 buffers: SmallVec::new(),
