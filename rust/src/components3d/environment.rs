@@ -149,7 +149,7 @@ pub struct Environment3D {
     pub foliage_amount: f32,
     /// Darkens corners and gaps where little light gets.
     pub ambient_occlusion: Switch3D,
-    /// Bend screen-space contact shadows from the sun. Off by default.
+    /// Bend screen-space contact shadows from the sun. Auto enables them for streamed vegetation.
     #[serde(default)]
     pub contact_shadows: Switch3D,
     /// Native sun visibility for rigid opaque geometry. Falls back to the atlas.

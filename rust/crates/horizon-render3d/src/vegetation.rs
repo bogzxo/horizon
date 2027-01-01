@@ -62,6 +62,9 @@ impl Vegetation {
 
     pub fn apply(self, settings: &mut Settings3D) {
         settings.vegetation = Some(self);
+        // Visible crowns, grass and individual leaves share the Bend depth sweep. Scene and
+        // user overrides are applied after this preset, so an explicit Off still wins.
+        settings.contact_shadows = true;
         settings.threshold_px = self.error;
         settings.triangle_budget = self.triangles;
         settings.lod_distance = self.falloff;
@@ -109,6 +112,7 @@ mod tests {
             assert!(tier.clusters > last && tier.clusters < horizon_nanite::gpu::VISIBLE_CAP);
             assert!(settings.threshold_px <= tier.brick_px && settings.triangle_budget > 0);
             assert_eq!(settings.vegetation, Some(tier));
+            assert!(settings.contact_shadows);
             last = tier.clusters;
         }
     }

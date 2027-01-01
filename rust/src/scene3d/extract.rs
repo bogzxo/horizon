@@ -2496,6 +2496,21 @@ mod look_tests {
     use crate::render3d::GiMode;
 
     #[test]
+    fn streamed_foliage_gets_bend_unless_the_scene_or_player_opts_out() {
+        let mut view = ViewRequest3D::default();
+        let mut look = Environment3D::default();
+        assert!(settings_for(&view, Some(&look), true).contact_shadows);
+        assert!(!settings_for(&view, Some(&look), false).contact_shadows);
+        look.contact_shadows = Switch3D::Off;
+        assert!(!settings_for(&view, Some(&look), true).contact_shadows);
+        view.by_hand.contact_shadows = Switch3D::On;
+        assert!(settings_for(&view, Some(&look), true).contact_shadows);
+        look.contact_shadows = Switch3D::On;
+        view.by_hand.contact_shadows = Switch3D::Off;
+        assert!(!settings_for(&view, Some(&look), true).contact_shadows);
+    }
+
+    #[test]
     fn single_values_of_a_scene_go_before_its_quality_and_a_player_may_ask_for_less() {
         let after = |look: &Environment3D, chosen: Quality3D, settings: Settings3D| {
             let mut settings = settings;
