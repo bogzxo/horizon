@@ -15,6 +15,10 @@
 #include <sl_dlss_g.h>
 #include <sl_pcl.h>
 #include <sl_reflex.h>
+#ifdef HZ_NGX_WARP
+#include <wrl/client.h>
+#include <nvsdk_ngx.h>
+#endif
 
 namespace {
 using Result = sl::Result;
@@ -23,12 +27,17 @@ constexpr int invalid = -5, bridge_exception = -6, no_frame = -7;
 constexpr bool ok(Result result) { return result == Result::eOk; }
 int code(Result result) { return static_cast<int>(result); }
 
+struct Pose { float view[16], projection[16]; };
+#include "latewarp.hpp"
+
 // All calls (including loads and shutdown) are serialized by the native
 // runtime. One presentation device owns the plugins for their whole lifetime.
 struct Session {
     HMODULE dll{};
     bool initialized{};
     std::wstring folder;
+    std::string project_id;
+    WarpRuntime warp;
     const wchar_t* paths[1]{};
     sl::FrameToken* frame{};
     uint32_t frame_id{};
@@ -59,10 +68,12 @@ struct Session {
     #undef CORE
 
     ~Session() {
+        warp.shutdown();
         if (initialized) slShutdown();
         if (dll) FreeLibrary(dll);
     }
     int load(const wchar_t* directory, const char* project, uint32_t api) {
+        project_id = project;
         folder = directory;
         paths[0] = folder.c_str();
         const auto path = folder + L"\\sl.interposer.dll";
@@ -177,6 +188,7 @@ extern "C" int hz_sl_attach(Session* s, ID3D12Device* device, int* results) noex
     auto result = s->slSetD3DDevice(device);
     if (!ok(result)) return code(result);
     s->features(adapter, results);
+    results[4] = results[1] ? results[1] : s->warp.open(device, s->folder, s->project_id);
     return 0;
 } catch (...) { return bridge_exception; }
 
@@ -240,7 +252,6 @@ static sl::float3 xyz(const float* p) { return {p[0],p[1],p[2]}; }
 static void matrix(sl::float4x4& out, const float* p) {
     for (int i=0; i<4; ++i,p+=4) out.setRow(i, {p[0],p[1],p[2],p[3]});
 }
-struct Pose { float view[16], projection[16]; };
 static_assert(sizeof(Pose) == 32 * sizeof(float));
 static_assert(sizeof(sl::float4x4) == 16 * sizeof(float));
 
@@ -402,4 +413,19 @@ extern "C" int hz_sl_report(Session* s, uint64_t* times) noexcept try {
         std::memcpy(times, row, sizeof(row));
     }
     return 0;
+} catch (...) { return bridge_exception; }
+
+extern "C" int hz_warp_create(uint32_t width, uint32_t height, WarpEffect** out) noexcept try {
+    auto effect = std::make_unique<WarpEffect>();
+    if (auto error = effect->init(width,height)) return error;
+    *out = effect.release();
+    return 0;
+} catch (...) { return bridge_exception; }
+
+extern "C" void hz_warp_destroy(WarpEffect* effect) noexcept { delete effect; }
+
+extern "C" int hz_warp_record(WarpEffect* effect, ID3D12GraphicsCommandList* cmd, uint32_t frame,
+                              ID3D12Resource* color, ID3D12Resource* depth, ID3D12Resource* output,
+                              const Pose* current, const Pose* target) noexcept try {
+    return effect->record(cmd,frame,color,depth,output,*current,*target);
 } catch (...) { return bridge_exception; }

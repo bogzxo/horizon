@@ -86,6 +86,10 @@ impl CameraPose {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VideoError {
+    #[error("NGX Frame Warp omitted from this build")]
+    WarpNotBuilt,
+    #[error("no signed Frame Warp runtime installed")]
+    WarpMissing,
     #[error("Streamline SDK omitted from this build")]
     NotBuilt,
     #[error("no local Streamline runtime")]
@@ -123,12 +127,14 @@ pub struct VideoSupport {
     pub reflex: VideoResult<()>,
     /// Camera submission and prediction. Independent of presentation warp.
     pub reflex_camera: VideoResult<()>,
+    /// NVIDIA NGX Frame Warp. The SDK camera functions alone do not enable it.
+    pub frame_warp: VideoResult<()>,
     pub frame_generation: VideoResult<()>,
 }
 
 impl VideoSupport {
     fn unavailable(e: VideoError) -> Self {
-        Self { dlss: Err(e), reflex: Err(e), reflex_camera: Err(e), frame_generation: Err(e) }
+        Self { dlss: Err(e), reflex: Err(e), reflex_camera: Err(e), frame_warp: Err(e), frame_generation: Err(e) }
     }
 }
 
@@ -327,6 +333,9 @@ impl Device {
 
 #[cfg(horizon_streamline)]
 mod streamline;
+mod warp;
+pub(super) use warp::WarpDispatch;
+pub use warp::{FrameWarp, WarpInputs};
 
 /// The four images are complete, non-aliased, single-sample 2D allocations.
 /// Color is scene-linear HDR, depth reversed and velocity unjittered.

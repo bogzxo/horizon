@@ -15,6 +15,18 @@ type Ptr = *mut c_void;
 // SAFETY: signatures mirror streamline.cpp. No SDK virtual type, COM reference
 // or Rust reference is passed by value across the ABI.
 unsafe extern "C" {
+    fn hz_warp_create(width: u32, height: u32, effect: *mut Ptr) -> i32;
+    fn hz_warp_destroy(effect: Ptr);
+    fn hz_warp_record(
+        effect: Ptr,
+        list: Ptr,
+        frame: u32,
+        color: Ptr,
+        depth: Ptr,
+        output: Ptr,
+        current: *const CameraPose,
+        target: *const CameraPose,
+    ) -> i32;
     fn hz_sl_open(path: *const u16, project: *const c_char, api: u32, session: *mut Ptr) -> i32;
     fn hz_sl_close(session: Ptr);
     fn hz_sl_upgrade(session: Ptr, factory: *mut Ptr) -> i32;
@@ -52,6 +64,8 @@ unsafe extern "C" {
 fn result(code: i32) -> VideoResult<()> {
     Err(match code {
         0 => return Ok(()),
+        -9 => VideoError::WarpNotBuilt,
+        -10 => VideoError::WarpMissing,
         -1 => VideoError::Load,
         -2 => VideoError::Signature,
         -3 | 28 | 30 => VideoError::Interface,
@@ -119,12 +133,12 @@ impl Session {
     }
     pub fn attach(&mut self, device: &dyn driver::DynDevice) -> VideoResult<VideoSupport> {
         let dx = device.as_any().downcast_ref::<driver::dx12::Device>().ok_or(VideoError::Backend)?;
-        let mut features = [-4i32; 4];
+        let mut features = [-4i32; 5];
         // SAFETY: Context keeps this device alive longer than the session.
-        // The bridge writes exactly four signed feature results.
+        // The bridge writes exactly five signed feature results.
         result(unsafe { hz_sl_attach(self.0.as_ptr(), dx.raw_device().as_raw(), features.as_mut_ptr()) })?;
-        let [dlss, reflex, frame_generation, reflex_camera] = features.map(result);
-        Ok(VideoSupport { dlss, reflex, frame_generation, reflex_camera })
+        let [dlss, reflex, frame_generation, reflex_camera, frame_warp] = features.map(result);
+        Ok(VideoSupport { dlss, reflex, frame_generation, reflex_camera, frame_warp })
     }
     pub fn optimal(&mut self, mode: DlssMode, [width, height]: [u32; 2]) -> VideoResult<[u32; 2]> {
         let mut size = [0; 2];
@@ -293,5 +307,56 @@ impl Session {
         // SAFETY: both textures are in the sampled state. The queue retains
         // them through the primary surface's next present.
         result(unsafe { hz_sl_display(self.0.as_ptr(), input.frame, input.view, list, resource(&input.hudless), ui) })
+    }
+}
+
+pub(super) struct Warp {
+    ctx: Arc<Context>,
+    raw: NonNull<c_void>,
+}
+
+// SAFETY: the feature is device-owned, recording and release are serialized
+// by that device's Streamline lock, and the last owner drops after its fence.
+unsafe impl Send for Warp {}
+// SAFETY: all mutation of the handle is confined to the same session lock.
+unsafe impl Sync for Warp {}
+
+impl Warp {
+    pub(super) fn new(ctx: Arc<Context>, [w, h]: [u32; 2]) -> VideoResult<Self> {
+        let mut raw = std::ptr::null_mut();
+        {
+            let _guard = ctx.video.session.as_ref().ok_or(VideoError::NotBuilt)?.lock();
+            // SAFETY: the initialized device owns the NGX context. The bridge
+            // writes one opaque pointer, whose ownership transfers on success.
+            result(unsafe { hz_warp_create(w, h, &mut raw) })?;
+        }
+        Ok(Self { ctx, raw: NonNull::new(raw).ok_or(VideoError::Interface)? })
+    }
+    pub(super) fn record(
+        &self,
+        raw: &dyn driver::DynCommandEncoder,
+        frame: u32,
+        images: &[Texture; 3],
+        current: &CameraPose,
+        target: &CameraPose,
+    ) -> VideoResult<()> {
+        let _guard = self.ctx.video.session.as_ref().ok_or(VideoError::NotBuilt)?.lock();
+        let dx = raw.as_any().downcast_ref::<driver::dx12::CommandEncoder>().ok_or(VideoError::Backend)?;
+        let [color, depth, output] = images.each_ref().map(resource);
+        // SAFETY: the command list is recording outside a pass. All textures
+        // and this feature outlive the submission and share the same device.
+        let list = unsafe { dx.external_list().as_raw() };
+        // SAFETY: each pose consists of two contiguous f32 matrices copied
+        // during the call. The session lock excludes other NGX calls.
+        result(unsafe { hz_warp_record(self.raw.as_ptr(), list, frame, color, depth, output, current, target) })
+    }
+}
+
+impl Drop for Warp {
+    fn drop(&mut self) {
+        let _guard = self.ctx.video.session.as_ref().expect("live NGX session").lock();
+        // SAFETY: our last Arc is gone, including all retained GPU commands.
+        // The context field keeps NGX and the graphics device alive here.
+        unsafe { hz_warp_destroy(self.raw.as_ptr()) }
     }
 }

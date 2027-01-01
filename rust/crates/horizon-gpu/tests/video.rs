@@ -15,6 +15,16 @@ fn query_real_provider_and_mark_a_frame() {
     let (device, _queue) = open();
     let services = device.video_support();
     eprintln!("GPU services {services:?}");
+    for size in [[0, 1], [1, 0], [u32::MAX, 1]] {
+        assert_eq!(device.create_frame_warp(size).err(), Some(VideoError::InvalidInput));
+    }
+    if let Err(reason) = services.frame_warp {
+        assert_eq!(device.create_frame_warp([1280, 720]).err(), Some(reason));
+    } else {
+        // Allocation has no effect on the current swap chain.
+        let _warp = device.create_frame_warp([1280, 720]).unwrap();
+        let _other = device.create_frame_warp([1920, 1080]).unwrap();
+    }
     if cfg!(horizon_streamline)
         && std::env::var_os("HORIZON_STREAMLINE").is_some_and(|v| !v.is_empty())
         && device.adapter_info().backend == Backend::Dx12

@@ -10,6 +10,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(horizon_streamline)");
     println!("cargo:rerun-if-env-changed=HORIZON_STREAMLINE_SDK");
     println!("cargo:rerun-if-changed=src/native/streamline.cpp");
+    println!("cargo:rerun-if-changed=src/native/latewarp.hpp");
+    println!("cargo:rerun-if-env-changed=HORIZON_NGX_SDK");
     if env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc")
         && let Some(sdk) = env::var_os("HORIZON_STREAMLINE_SDK").filter(|s| !s.is_empty())
     {
@@ -17,7 +19,26 @@ fn main() {
         let include = if root.join("sl.h").is_file() { root } else { root.join("include") };
         assert!(include.join("sl.h").is_file(), "HORIZON_STREAMLINE_SDK must point at the Streamline SDK");
         println!("cargo:rerun-if-changed={}", include.display());
-        cc::Build::new()
+        let mut build = cc::Build::new();
+        // Frame Warp is independently opt-in. It needs the NGX client library
+        // and a compatible signed local runtime, neither of which we ship.
+        if let Some(sdk) = env::var_os("HORIZON_NGX_SDK").filter(|s| !s.is_empty()) {
+            let root = PathBuf::from(sdk);
+            let inc = root.join("include");
+            let lib = root.join("lib/Windows_x86_64");
+            assert!(
+                inc.join("nvsdk_ngx.h").is_file() && lib.join("nvsdk_ngx_d.lib").is_file(),
+                "HORIZON_NGX_SDK must contain NVIDIA's NGX headers and x86_64 client library"
+            );
+            println!("cargo:rerun-if-changed={}", inc.display());
+            println!("cargo:rerun-if-changed={}", lib.join("nvsdk_ngx_d.lib").display());
+            println!("cargo:rustc-link-search=native={}", lib.display());
+            println!("cargo:rustc-link-lib=static=nvsdk_ngx_d");
+            println!("cargo:rustc-link-lib=dxgi");
+            println!("cargo:rustc-link-lib=advapi32");
+            build.include(inc).define("HZ_NGX_WARP", "1");
+        }
+        build
             .cpp(true)
             .std("c++17")
             .flag("/EHsc")
